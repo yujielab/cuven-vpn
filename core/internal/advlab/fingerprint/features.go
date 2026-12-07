@@ -78,6 +78,11 @@ func FlightFeatures(fl *Flight) Features {
 		}
 	}
 	f["flight.packets"] = float64(len(fl.Packets))
+	for i, p := range fl.Packets {
+		if i < 3 {
+			f[fmt.Sprintf("pn.len%d", i)] = float64(p.NumberLen) // readable once header protection is off
+		}
+	}
 	if len(fl.Packets) > 0 {
 		p := fl.Packets[0]
 		f["cid.dcid.len"] = float64(len(p.DCID))

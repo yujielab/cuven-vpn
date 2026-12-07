@@ -31,19 +31,23 @@ interval; features are what a passive observer reads from the first flight):
   without refitting, so its intervals are too narrow.
 - P2 oracle, persona `chromium-158-loopback` vs Chromium, per group. The gate is AUC ≤ 0.55 per group with N ≥ 2000
   per side; with 60 per side it is a measurement, not the gate. Measured after compiling the persona from these captures
-  with `cuven-fpc` (2 Initial packets, first packet number 1, the chaos plan's measured ranges, GREASE transport-parameter length
-  0–15):
-  hello 0.85–0.93 (it varies with the persona's random draws), transport parameters 1.00, Initial packetization
-  1.00. What still separates: the 8-byte client SCID (initial_source_connection_id's length,
-  hence the hello length; WP-HOP), the
-  transport-parameter and extension order, and the PADDING/PING counts of the chaos plan. The QUIC persona therefore
-  stays off and 实验性.
+  with `cuven-fpc` (2 Initial packets; first packet number 1, in a 1-byte field, the second packet's in 2 bytes;
+  Chromium's head-and-tail layout with its chaos protection, `splits`; GREASE transport-parameter length 0–15), each
+  run drawing fresh persona flights:
+  - dialed on a socket of its own with an empty client SCID, as Chromium does (chrometls `OwnSocket`, as Cuven Rome's
+    client dials): hello 0.39–0.60, transport parameters 0.48–0.57, Initial packetization 0.45–0.54 over five runs,
+    within the noise of this N;
+  - with quic-go's 8-byte client SCID on a shared socket (netpath): hello about 0.85, transport parameters and Initial
+    packetization 1.00 (the SCID, and initial_source_connection_id's length).
+
+  The QUIC persona therefore stays off and 实验性 until the gate runs with N ≥ 2000.
 
 ## Compiling a persona from them
 
     go run -tags advlab ./cmd/cuven-fpc -persona chrometls/persona/testdata/chromium-158-loopback.json \
       -quic testdata/personas/chromium-158-quic-flights.jsonl -o out.json
 
-It sets the measured first-flight fields (Initial size, DCID length, chaos ranges, GREASE transport-parameter length)
-within the grammar's bounds and lists every deterministic field where persona and captures differ.
+It sets the measured first-flight fields (Initial size, DCID length, first packet number and its length, chaos
+ranges including Chromium's `head` and `splits`, GREASE transport-parameter length) within the grammar's bounds and
+lists every deterministic field where persona and captures differ.
 `TestCompileQUICFixedPoint` keeps the committed persona equal to what the compiler makes of the committed captures.

@@ -477,6 +477,94 @@ func TestInitialPlanChromiumLayout(t *testing.T) {
 	}
 }
 
+// TestInitialPlanChaosProtector: with Splits, each packet is laid out as Chromium 158's chaos protection does
+// (persona.Chaos.Splits). Every packet fits its room, the second one a byte less than the first with a 1-byte first
+// packet number; the ClientHello is covered once in Chromium's head-and-tail / middle split; and the packets' frame
+// counts fall where the 60 committed Chromium captures do (core/testdata/personas): 4–12 CRYPTO frames in the first
+// packet, 3–11 in the second (a cut that draws a 1-byte piece is lost, so one fewer is possible), 2–10 PINGs, and
+// 4.3–4.5 PADDING runs per packet on average once adjacent runs merge.
+func TestInitialPlanChaosProtector(t *testing.T) {
+	c := persona.Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10}, Paddings: [2]int{1, 7},
+		PaddingLength: [2]int{1, 162}, Head: [2]int{55, 86}, Splits: [2]int{2, 10}}
+	const room, draws = 1215, 4000
+	plan := initialPlanFor(c, 1, randomBytes)
+	var runs [2]int
+	for d := range draws {
+		n := 1692 + d%16
+		p := plan(n, room)
+		if len(p) != 2 {
+			t.Fatalf("n %d: plan %v", n, p)
+		}
+		owner := make([]int, n)
+		for i := range owner {
+			owner[i] = -1
+		}
+		for k, packet := range p {
+			var crypto, pings, fills, used int
+			for _, it := range packet {
+				switch it.Kind {
+				case quic.InitialCrypto:
+					crypto++
+					used += itemLength(it)
+					for i := it.Offset; i < it.Offset+it.Length; i++ {
+						if owner[i] != -1 {
+							t.Fatalf("n %d: byte %d twice", n, i)
+						}
+						owner[i] = k
+					}
+				case quic.InitialPing:
+					pings++
+					used++
+				case quic.InitialPadding:
+					used += it.Length
+				case quic.InitialFill:
+					fills++
+				}
+			}
+			free := room - k
+			// At least one cut lands (the first piece cut is longer than a byte); a later one can draw a 1-byte piece.
+			if used > free || fills != 1 || crypto < 3-k || crypto > 12-k || pings < 2 || pings > 10 {
+				t.Fatalf("n %d, packet %d: %d of %d bytes, %d fills, %d CRYPTO, %d PINGs", n, k, used, free, fills, crypto, pings)
+			}
+			// Runs on the wire: adjacent PADDING merge, and the fill is a run only if something is left for it.
+			pad := false
+			for _, it := range packet {
+				if it.Kind == quic.InitialFill && used == free {
+					continue
+				}
+				isPad := it.Kind == quic.InitialPadding || it.Kind == quic.InitialFill
+				if isPad && !pad {
+					runs[k]++
+				}
+				pad = isPad
+			}
+		}
+		head := 0
+		for head < n && owner[head] == 0 {
+			head++
+		}
+		tail := n
+		for tail > 0 && owner[tail-1] == 0 {
+			tail--
+		}
+		for i := head; i < tail; i++ {
+			if owner[i] != 1 {
+				t.Fatalf("n %d: byte %d of the middle in packet %d", n, i, owner[i])
+			}
+		}
+		if first := head + n - tail; head < 55 || head > 86 || first < n/2-4 || first > n/2 {
+			t.Fatalf("n %d: head %d, first packet %d bytes", n, head, first)
+		}
+	}
+	for k := range 2 {
+		mean := float64(runs[k]) / draws
+		t.Logf("packet %d: %.2f PADDING runs on average", k, mean)
+		if mean < 4 || mean > 5 {
+			t.Fatalf("packet %d: %.2f PADDING runs on average; Chromium's are 4.3–4.5", k, mean)
+		}
+	}
+}
+
 func TestServerHelloGroup(t *testing.T) {
 	// A minimal ServerHello with key_share (X25519) after supported_versions.
 	body := append([]byte{3, 3}, make([]byte, 32)...)

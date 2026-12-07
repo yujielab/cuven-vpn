@@ -167,9 +167,8 @@ func retrySender(c *quic.Conn, ctrl congestion.Controller, initial bool) {
 }
 
 // dialPersona dials carrier Q with a browser's first flight (ROME-v1 §4.4): the persona's TLS ClientHello through
-// uTLS, its transport parameters and windows, and its Initial layout (chrometls, quic-go patches 7 to 9). The pin, or
-// the system roots, authenticate the server; the persona never offers 0-RTT. Its source connection IDs are 8 bytes,
-// so the connection gets a transport of its own.
+// uTLS, its transport parameters and windows, its Initial layout and first packet number (chrometls, quic-go patches
+// 7 to 9 and 24). The pin, or the system roots, authenticate the server; the persona never offers 0-RTT.
 func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Config, base *quic.Config, p *persona.Spec) (*quic.Conn, error) {
 	// A socket per connection: the client SCID is empty, as Chromium's (ROME-v1 §4.4); quic.Dial's single-use
 	// transport is the one that allows it.

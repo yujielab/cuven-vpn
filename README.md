@@ -759,7 +759,7 @@ Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的
 | `-rome-users 文件` | 需要 `-https3`。为文件中的用户提供 Cuven Rome；SIGHUP 时重新读取。有这个参数时中继可以没有中继密钥和多设备二维码 |
 | `-rome-turbo-max-mbps N` | 极速模式下行速率的服务器上限，0–100000 Mbit/s；0（默认）不提供极速模式 |
 | `-rome-0rtt` | 接受 QUIC 0-RTT 数据中的票据登录。中继的 QUIC 监听因此接受 0-RTT；Solomon 的 CONNECT-UDP 只在握手完成后受理，转发给 `-decoy-url` 源站的 0-RTT 请求带 `Early-Data: 1`（RFC 8470），源站可回 425 |
-| `-rome-quic-cc bbr1\|newreno` | Rome 连接默认模式的拥塞控制：`bbr1`（默认，BBRv1，移植自 Hysteria 2 v2.14.0，也是它的默认算法）或 `newreno`。连接通过认证时换用，此前的握手报文按中继的 `-quic-cc` 发送；不影响 Cuven Solomon 的会话 |
+| `-rome-quic-cc bbrq\|bbr1\|newreno` | Rome 连接默认模式的拥塞控制：`bbrq`（默认：BBRv1，但在 RTT 探测期保留约 0.75 倍带宽时延积在途，不降到 4 个包，同 QUICHE 的 `probe_rtt_based_on_bdp`）、`bbr1`（BBRv1，移植自 Hysteria 2 v2.14.0，也是它的默认算法）或 `newreno`。连接通过认证时换用，此前的握手报文按中继的 `-quic-cc` 发送；不影响 Cuven Solomon 的会话 |
 | `-rome-resume-grace 时长` | 连接断开后会话保留多久等待客户端恢复，默认 `30s`，0 表示不恢复，最多 `2m` |
 | `-rome-resume-buffer-kb N` | 每个 TCP 流为恢复保留的未确认下行数据，64–65536 KiB，默认 8192（8 MiB） |
 | `-rome-resume-session-kb N` | 一个会话所有流合计的恢复缓冲，不小于 `-rome-resume-buffer-kb`，最多 1048576 KiB；默认 0，取 32768（32 MiB）与 `-rome-resume-buffer-kb` 中较大者 |
@@ -774,7 +774,7 @@ Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的
 
 ### 拥塞控制
 
-默认模式下 Rome 的连接使用 BBR（BBRv1，移植自 Hysteria 2 v2.14.0），不跟随中继的 `-quic-cc`，所以开启 Rome 不改变 Cuven Solomon 会话的算法。实验室模拟线路（20 Mbit/s、80 毫秒往返）上，1%、3%、10% 随机丢包时 NewReno 的下载速率只有 BBR 的约 11%、7%、4%。`-rome-quic-cc newreno` 改回 NewReno。
+默认模式下 Rome 的连接使用 `bbrq`：BBRv1（移植自 Hysteria 2 v2.14.0）的 RTT 探测期改为保留约 0.75 倍带宽时延积在途。原版 BBRv1 在最小往返时延约 10 秒没有刷新时，会降到 4 个包、持续约 200 毫秒加一个往返，80 毫秒线路上长下载约损失 3%。Rome 的算法不跟随中继的 `-quic-cc`，所以开启 Rome 不改变 Cuven Solomon 会话的算法。实验室模拟线路（20 Mbit/s、80 毫秒往返，各 5 轮）上，干净线路下载 `bbrq` 为 19.18 Mbit/s，原版 BBRv1 为 18.68，Hysteria 2 的 BBR 为 18.66；3% 和 10% 随机丢包时三者在误差范围内持平（18.65 / 18.41 / 18.45 和 17.34 / 17.29 / 17.26）。1%、3%、10% 随机丢包时 NewReno 的下载速率只有 BBR 的约 11%、7%、4%。`-rome-quic-cc bbr1` 改用原版 BBRv1，`-rome-quic-cc newreno` 改回 NewReno。
 
 ### 极速模式
 
@@ -804,7 +804,7 @@ Rome 流不能连接本机地址、私有和保留地址（回环、链路本地
 - HY2 和 HTTPS/3 载体的 QUIC/TLS 握手特征来自 quic-go，HTTP/3 的 SETTINGS 宣告支持 CONNECT 和数据报。保活在混淆强度为「关闭」时间隔固定，其他强度下随机（见「流量混淆」）。早期版本保存的原始 UDP 配置在空闲时会在最后一次收到中继报文后 5 到 10 秒发出一次探测（流量混淆开启时每轮间隔为 3–7 秒随机），用来及时发现断线。
 - TCP 备用通道可见：UDP 受阻、「自动」判断 TCP 更快或选择「优先 TCP」时，同一 IP 和端口上出现一条长时间的 TLS 连接，ClientHello 类似 Chrome 133。这一指纹会随 Chrome 更新逐渐过时，只随经过审阅的 uTLS 升级更新。重连时 QUIC 和 TCP 可能并行尝试，落选的 TCP 连接空闲 2–8 秒后关闭。
 - TLS 会话票据和 QUIC 地址令牌让重连更快，服务器可据此关联同一设备的多次连接；不使用 0-RTT。
-- 开启 Cuven Rome 时，中继的 QUIC 监听默认接受 0-RTT（`-rome-0rtt`），拿到会话票据的探测者可以看到这一点。Rome 的极速模式按固定速率发送、丢包时不降速，被动观察者可以从中识别；默认模式使用 BBR（`-rome-quic-cc`），与 Hysteria 2 的默认算法相同。
+- 开启 Cuven Rome 时，中继的 QUIC 监听默认接受 0-RTT（`-rome-0rtt`），拿到会话票据的探测者可以看到这一点。Rome 的极速模式按固定速率发送、丢包时不降速，被动观察者可以从中识别；默认模式使用 BBR（`-rome-quic-cc`，默认 `bbrq`），与 Hysteria 2 默认的 BBRv1 只在 RTT 探测期不同。
 - WireGuard 约每两分钟重新握手一次；连接时长和总流量都可见。
 - 中继的连接上限和每 IP 限制可以从外部探测到。
 - `-https3` 中继默认开启服务器伪装参数（`-server-persona`，见「HTTPS/3 载体与伪装站点」）：探测者在认证前看到的 Alt-Svc 有效期、密钥交换组、QUIC 空闲超时，以及 `-decoy-dir` 静态站点的回应，与一种常见的 Go 网站服务器相同；TCP 端口也接受 TLS 1.2，但 TLS 1.2 连接只能访问伪装站点，载体、测速和登记都要求 TLS 1.3。仍与该服务器不同、探测者可据此区分的有：证书链长度（实验性的 `-pad-chain` 可把 `-tls-cert` 的证书链补到指定字节数）、QUIC 数据报和 HTTP/3 的 H3_DATAGRAM、QUIC 流数上限和接收窗口、HTTP/3 请求头上限、HTTP/2 的并发流上限和宣告的窗口、HTTP/2 不发送 `SETTINGS_NO_RFC7540_PRIORITIES`、没有 `Server` 回复头，以及较短的 TCP 空闲超时和请求头超时。`-server-persona=false`（一键部署 `--no-server-persona`）恢复早期中继的参数。

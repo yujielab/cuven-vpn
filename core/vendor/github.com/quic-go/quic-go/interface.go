@@ -253,6 +253,11 @@ type Config struct {
 	// packet (0–16; upstream: 0). quic-go numbers all spaces from one
 	// counter, so later packets follow it (patch 9).
 	InitialPacketNumber int
+	// Cuven: InitialPacketNumberLength is the length in bytes (1–4) of the
+	// packet number of a client's first Initial packet; 0 keeps upstream's
+	// (2). Later packets keep upstream's. Chromium 158 sends its first
+	// Initial with a 1-byte packet number and the second with 2 (patch 24).
+	InitialPacketNumberLength int
 	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
 	// of each Initial packet: split into fragments, sent in another order,
 	// with PING frames between them (patch 9). It is asked with the data's

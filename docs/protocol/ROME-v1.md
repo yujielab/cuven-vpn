@@ -140,30 +140,37 @@ and updated with that browser's releases:
   - its connection ID lengths, first packet number and Initial datagram size;
   - its first-flight layout. Chromium 158's, in all 60 captured first flights
     (`core/testdata/personas/chromium-158-quic-flights.jsonl`):
-    - the ClientHello spans two Initial packets of 1250 bytes;
+    - the ClientHello spans two Initial packets of 1250 bytes; the first carries a 1-byte packet number (number 1),
+      the second a 2-byte one, and the client's source connection ID is empty;
     - the first packet carries the hello's first 55–86 bytes and its last 759–796 bytes, the second one contiguous
       middle range;
-    - each packet cuts its ranges into CRYPTO pieces in random order, with PING frames and PADDING runs.
+    - in each packet, as QUICHE's chaos protection does: its ranges are cut 2–10 times at random points, 2–10 PING
+      frames are added, each frame in turn takes a PADDING run of a random length up to what is left of the packet,
+      the rest is one more run, and the frames are shuffled.
 
   Where the server name falls follows the browser's extension order. The first packet holds it in 36 of 60 flights,
   and in its bytes from offset 0 in 3 of 60.
 
-  The reference persona does not reproduce this yet. `chromium-158-loopback` in `core/chrometls` offers Chromium's
-  groups and key shares, but it places pieces in random packets. `core/testdata/personas/README.md` measures it fully
-  separable from Chromium on transport parameters and on Initial packetization (AUC 1.00, 60 flights a side) and
-  keeps it experimental. A client takes its first flight from the browser's own captures.
+  The reference persona, `chromium-158-loopback` in `core/chrometls`, reproduces this when the connection has a
+  socket of its own and an empty source connection ID, as the lab client dials it (`-persona`). The repository's
+  passive oracle (`TestP2Oracle`: a logistic classifier per feature group, 60 flights a side) does not tell that
+  first flight from Chromium's. Over five runs it measured AUC 0.39–0.60 on the hello, 0.48–0.57 on transport
+  parameters and 0.45–0.54 on Initial packetization. The same persona with quic-go's 8-byte connection ID scores
+  1.00 on the last two. Sixty flights rule out only coarse differences. DESIGN14 asks for AUC ≤ 0.55 with 2000
+  flights a side before a persona stops being experimental, and `core/testdata/personas/README.md` keeps it
+  experimental. A client takes its first flight from the browser's own captures.
 - **Not to be used:**
   - a random-looking first packet (Salamander-style obfuscation), which no browser sends and which a censor can
     single out because it does not open as a QUIC Initial;
   - QUIC to an address without a server name, which browsers do not do;
   - another site's name.
 
-The server accepts every CRYPTO order, fragmentation and interleaving RFC 9000 allows. The reference server's
-conformance test `TestRomeChromeFirstFlight` dials it with that persona and shows only this: a two-packet,
-out-of-order first flight from a uTLS stack works. The ClientHello is complete only with the second datagram, key
-login uses the TLS exporter of the stack that ran the handshake, and a session and a flow follow. It does not show
-that the persona matches Chromium. The lab client sends that persona's first flight with `-persona`, on carrier Q,
-without 0-RTT.
+The server accepts every CRYPTO order, fragmentation and interleaving RFC 9000 allows, and any packet number
+length. The reference server's conformance test `TestRomeChromeFirstFlight` dials it with that persona as the lab
+client does and shows only this: a two-packet, out-of-order first flight from a uTLS stack works. The ClientHello is
+complete only with the second datagram, key login uses the TLS exporter of the stack that ran the handshake, and a
+session and a flow follow. The oracle above, not this test, measures the match with Chromium. The lab client sends
+that persona's first flight with `-persona`, on carrier Q, without 0-RTT.
 
 A browser's receive windows (Chromium: 6 MiB a stream) stay within §6.5's three quarters of `RESUME_BUFFER` only
 when the server keeps its default of 8 MiB or more. With a smaller buffer the client chooses between the browser's
@@ -512,11 +519,26 @@ least daily.
 ### 9.1 Default mode
 
 Both ends run a congestion controller that responds to congestion as RFC 8085 §3.1 asks. Implementations SHOULD use a
-BBR-family controller, which does not cut its rate for random loss the way a loss-based one does. The reference server
-runs `bbr1` (BBRv1, ported from Hysteria 2 v2.14.0, whose default it is) on Rome's connections unless its operator
-chooses NewReno, and the in-house BBRv3 once it passes its gate; in the field lab, NewReno kept 11 %, 7 % and 4 % of
-`bbr1`'s download rate at 1 %, 3 % and 10 % random loss (20 Mbit/s, 80 ms). On carrier Q the controller is per
-connection.
+BBR-family controller, which does not cut its rate for random loss the way a loss-based one does.
+
+The reference server runs `bbrq` on Rome's connections by default. `bbrq` is BBRv1 (ported from Hysteria 2 v2.14.0,
+whose default it is) except in PROBE_RTT: it keeps 0.75 of the estimated BDP in flight there instead of the 4-packet
+minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 23). Plain BBRv1 drops to 4
+packets for about 200 ms and a round trip every 10 s whenever no lower RTT has renewed its estimate, about 3 % of a
+long transfer at 80 ms. The operator can choose `bbr1` or NewReno instead, and the in-house BBRv3 replaces `bbrq` once
+it passes its gate. The lab client sends with `bbrq` as well.
+
+Field lab, 20 Mbit/s, 80 ms, downloads in Mbit/s, mean and 95 % interval of 5 runs (3–5 at 10 % loss, where some
+runs were void):
+
+| Path | `bbrq` | `bbr1` | Hysteria 2 BBR |
+|---|---|---|---|
+| clean | 19.18 [19.16, 19.20] | 18.68 [18.66, 18.71] | 18.66 [18.64, 18.68] |
+| 3 % random loss | 18.65 [18.59, 18.70] | 18.41 [18.27, 18.55] | 18.45 [18.24, 18.67] |
+| 10 % random loss | 17.34 [17.11, 17.56] | 17.29 [17.16, 17.42] | 17.26 [17.07, 17.44] |
+
+`bbrq` leads on the clean path and ties within the intervals under loss. NewReno kept 11 %, 7 % and 4 % of `bbr1`'s
+download rate at 1 %, 3 % and 10 % random loss. On carrier Q the controller is per connection.
 
 ### 9.2 Turbo mode (极速模式)
 

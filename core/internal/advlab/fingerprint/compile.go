@@ -12,8 +12,9 @@ import (
 // CompileQUIC is the QUIC half of the persona compiler (cuven-fpc, DESIGN14 P1): it sets the persona's measured
 // first-flight fields from captured first flights, and lists every deterministic field where the persona and the
 // captures differ. It changes only fields a capture measures (Initial packet size and DCID length, the chaos plan's
-// ranges, the GREASE transport parameter's length) and never weakens a bound: the result is validated again, and a
-// value the grammar refuses (an empty client SCID, until WP-HOP) stays as it was and is listed.
+// ranges, the first packet number's length, the GREASE transport parameter's length) and never weakens a bound: the
+// result is validated again, and a value the grammar refuses stays as it was and is listed. The client SCID is only
+// listed: an empty one needs a socket per connection (chrometls QUICOptions.OwnSocket, as Rome's client dials).
 func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, error) {
 	// Each step below changes one field of a valid persona, so a refusal
 	// names the field that caused it.
@@ -35,7 +36,8 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 
 	// Packetization.
 	sizes, dcids, scids, firstPNs := map[int]int{}, map[int]int{}, map[int]int{}, map[int]int{}
-	var packets, pieces, pings, paddings, padLen, greaseLen, heads []int
+	firstPNLens, laterPNLens := map[int]int{}, map[int]int{}
+	var packets, pieces, pings, paddings, padLen, greaseLen, heads, splits []int
 	chromiumLayout := true // every flight: two packets, the first with the head and the tail, the second the middle
 	for _, f := range flights {
 		if head, ok := headTailLayout(f); ok {
@@ -49,8 +51,15 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		dcids[len(f.Packets[0].DCID)]++
 		scids[len(f.Packets[0].SCID)]++
 		firstPNs[int(f.Packets[0].Number)]++
+		for i, pk := range f.Packets {
+			if i == 0 {
+				firstPNLens[pk.NumberLen]++
+			} else {
+				laterPNLens[pk.NumberLen]++
+			}
+		}
 		packets = append(packets, len(f.Packets))
-		for _, frames := range f.Frames {
+		for i, frames := range f.Frames {
 			var crypto, ping int
 			var runs []int
 			for _, fr := range frames {
@@ -64,6 +73,11 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 				}
 			}
 			pieces, pings = append(pieces, crypto), append(pings, ping)
+			// Chromium's layout starts a packet with its ranges (two in the first, one in the second); the rest of
+			// its pieces are cuts.
+			if len(f.Frames) == 2 {
+				splits = append(splits, crypto-2+i)
+			}
 			// The longest run is the packet's fill; the others are PADDING runs.
 			if len(runs) > 0 {
 				slices.Sort(runs)
@@ -93,8 +107,19 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 	} else {
 		note("first packet numbers vary (%v): firstPacketNumber kept at %d", firstPNs, out.Initial.FirstPacketNumber)
 	}
+	if n, ok := only(firstPNLens); ok {
+		out.Initial.FirstPacketNumberLength = n
+		if n == 2 {
+			out.Initial.FirstPacketNumberLength = 0 // quic-go's own
+		}
+	} else {
+		note("first packet number lengths vary (%v): firstPacketNumberLength kept at %d", firstPNLens, out.Initial.FirstPacketNumberLength)
+	}
+	if n, ok := only(laterPNLens); len(laterPNLens) > 0 && (!ok || n != 2) {
+		note("later Initial packet number lengths %v; quic-go sends 2", laterPNLens)
+	}
 	if n, ok := only(scids); !ok || n != out.Initial.SCIDLength {
-		note("client SCID lengths %v, persona %d (residual: an empty SCID waits for WP-HOP)", scids, out.Initial.SCIDLength)
+		note("client SCID lengths %v, persona %d (residual: an empty SCID needs a socket per connection, chrometls OwnSocket)", scids, out.Initial.SCIDLength)
 	}
 	if out.Initial.Chaos != nil {
 		c := out.Initial.Chaos
@@ -116,6 +141,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		set("paddingLength", &c.PaddingLength, padLen)
 		if chromiumLayout {
 			set("head", &c.Head, heads)
+			set("splits", &c.Splits, splits)
 		} else if c.Head != (persona.Range{}) {
 			note("chaos head: not every flight has the first packet's head and tail and the second's middle; kept %v", c.Head)
 		}

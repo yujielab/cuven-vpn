@@ -548,6 +548,11 @@ var newClientConnection = func(
 	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
 	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
 	packer.initialPlan = s.config.InitialPlan             // Cuven: patch 9
+	// Cuven: patch 24.
+	if n := s.config.InitialPacketNumberLength; n != 0 {
+		packer.firstInitialPN = protocol.PacketNumber(s.config.InitialPacketNumber)
+		packer.firstInitialPNLen = protocol.PacketNumberLen(n)
+	}
 	if s.config.InitialLayout != nil || s.config.DisableClientHelloScrambling || s.config.InitialPlan != nil {
 		// Cuven: patch 9, the layout replaces upstream's ClientHello scrambling.
 		s.cryptoStreamManager.initialStream.scramble = false
@@ -608,7 +613,8 @@ func (c *Conn) preSetup(r *pathReceiver) {
 
 	c.receivedPacketHandler = *ackhandler.NewReceivedPacketHandler(c.logger)
 	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
-	if c.config.AckDecimation { // Cuven: patch 22
+	// Cuven: patch 22.
+	if c.config.AckDecimation {
 		c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
 	}
 

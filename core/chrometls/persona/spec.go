@@ -193,7 +193,10 @@ type Initial struct {
 	DCIDLength int `json:"dcidLength"` // 8–20
 	// FirstPacketNumber is the packet number of the client's first Initial (0–16; Chromium 158 sends 1).
 	FirstPacketNumber int `json:"firstPacketNumber,omitempty"`
-	SCIDLength        int `json:"scidLength"` // 0 or 8
+	// FirstPacketNumberLength is the length in bytes (1–4) of the first Initial's packet number; 0 keeps quic-go's
+	// (2). Chromium 158 sends 1, then 2 (quic-go patch 24).
+	FirstPacketNumberLength int `json:"firstPacketNumberLength,omitempty"`
+	SCIDLength              int `json:"scidLength"` // 0 or 8
 	// PacketSize is the size of every Initial datagram, 1200–1452.
 	PacketSize int `json:"packetSize"`
 	// Fragments bounds the CRYPTO frames the ClientHello is split into
@@ -224,6 +227,15 @@ type Chaos struct {
 	// bytes are cut into its pieces in random order. Without it the pieces
 	// go to random packets.
 	Head Range `json:"head,omitempty"`
+	// Splits, when set (with Head), lays each packet out as Chromium's chaos
+	// protection does (QUICHE's QuicChaosProtector, as the captures show it):
+	// the packet's ranges are cut Splits times, each time a random piece at a
+	// random point (a 1-byte piece drawn is not cut, and that cut is lost),
+	// Pings PINGs are added, then each frame in turn takes a PADDING run of a
+	// random length up to what is left of the packet, possibly none, what is
+	// left after the last is one more run, and the packet's frames are
+	// shuffled. Pieces, Paddings and PaddingLength are then not used.
+	Splits Range `json:"splits,omitempty"`
 }
 
 // H2 is the HTTP/2 first flight (DESIGN14 P5b, h2lite).
