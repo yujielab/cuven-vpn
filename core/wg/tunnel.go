@@ -324,8 +324,8 @@ type Tunnel struct {
 	obf *clientObfuscation
 	// flowStart pads new inner TCP connections' first data packets (flowstart.go).
 	flowStart flowStart
-	cancel  context.CancelFunc
-	health  healthConfig
+	cancel    context.CancelFunc
+	health    healthConfig
 	// failure records why the tunnel closed itself.
 	failure atomic.Pointer[error]
 }
