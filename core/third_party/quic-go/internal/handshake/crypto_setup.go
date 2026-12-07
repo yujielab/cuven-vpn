@@ -332,6 +332,7 @@ func (h *cryptoSetup) startFromHello(hello []byte, encLevel protocol.EncryptionL
 		h.datagramFrameSize = h.ourParams.MaxDatagramFrameSize // Cuven: patch 34
 		h.datagramsOnResume = choice.DatagramsOnResume
 		h.ourParams.MaxDatagramFrameSize = protocol.InvalidByteCount
+		h.ourParams.DatagramPad = h.datagramFrameSize // Cuven: patch 35, the parameters keep their length
 	}
 	if choice.Driver != nil { // Cuven: patch 16 through the tap
 		// Patch 34: a driver gives no crypto/tls binder guarantee, so it never turns DATAGRAM back on.
