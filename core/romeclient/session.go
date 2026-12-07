@@ -348,13 +348,13 @@ func (s *Session) run(a *attachment) {
 
 // Re-attach backoff (R3): a fast-failing path (RST, ICMP, a quick refusal, or a login that succeeds and then dies)
 // must not turn into a burst of handshakes, which DESIGN20 §4 warns several censors key on: 0.5 s doubling to 30 s,
-// each ×U[0.75, 1.25]. Only an attachment that proved the path starts it over (provenAfter, healthyAfter); so does a
+// each ×U[0.75, 1.25]. Only an attachment that lived healthyAfter starts it over (R3: traffic carried for a while
+// proves nothing, since a rule that kills the flow after N seconds would reset it every time); so does a
 // Reconnect for a path change, at most once per pathResetEvery, which also ends the current wait at once.
 var (
 	retryBase      = 500 * time.Millisecond
 	retryMax       = 30 * time.Second
 	healthyAfter   = 30 * time.Second // an attachment that lived this long proved the path
-	provenAfter    = 3 * time.Second  // or one that carried a PONG or FLOW_ACK this long after its install
 	pathResetEvery = 10 * time.Second
 )
 
@@ -469,13 +469,11 @@ func (s *Session) readCapsules(a *attachment) {
 			s.tickets.Put(t)
 		case rome.CapsulePong:
 			a.pong.Store(s.cfg.Now().UnixNano())
-			a.noteCarried(s.cfg.Now())
 		case rome.CapsuleFlowAck:
 			acks, err := rome.ParseFlowAcks(value)
 			if err != nil {
 				return
 			}
-			a.noteCarried(s.cfg.Now())
 			s.mu.Lock()
 			for _, ack := range acks {
 				if f := s.flows[ack.FlowID]; f != nil {
@@ -758,20 +756,12 @@ type attachment struct {
 	once       sync.Once
 	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
 	installed  atomic.Int64 // unix nanoseconds of the install; 0 before
-	carried    atomic.Bool  // a PONG or FLOW_ACK arrived provenAfter or more after the install
 }
 
-// noteCarried records a PONG or FLOW_ACK: past provenAfter after the install it proves the path.
-func (a *attachment) noteCarried(now time.Time) {
-	if inst := a.installed.Load(); inst != 0 && now.Sub(time.Unix(0, inst)) >= provenAfter {
-		a.carried.Store(true)
-	}
-}
-
-// proven reports whether a proved its path: it lived healthyAfter, or carried a PONG or FLOW_ACK past provenAfter.
+// proven reports whether a proved its path: it lived healthyAfter.
 func (a *attachment) proven(now time.Time) bool {
 	inst := a.installed.Load()
-	return inst != 0 && (a.carried.Load() || now.Sub(time.Unix(0, inst)) >= healthyAfter)
+	return inst != 0 && now.Sub(time.Unix(0, inst)) >= healthyAfter
 }
 
 func (a *attachment) kill() {
