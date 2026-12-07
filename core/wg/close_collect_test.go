@@ -48,12 +48,16 @@ func TestTunnelCollectedAfterClose(t *testing.T) {
 				openRoundTripClose(t, cfg, server, &collected)
 				spaceOpens() // the WireGuard server's flood protection
 			}
-			for range 10 {
+			// A queue's finalizer runs in the finalizer goroutine after one GC,
+			// and only a later GC frees what it pinned; cleanups run
+			// asynchronously too. Keep collecting until the bound below is met
+			// or 10 s have passed, so a loaded runner (-race) does not undercount.
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 				runtime.GC()
-				if collected.min() == cycles {
+				if collected.min() >= cycles/2 {
 					break
 				}
-				time.Sleep(100 * time.Millisecond)
+				time.Sleep(20 * time.Millisecond)
 			}
 			tunnels, devices, managers := collected.tunnel.Load(), collected.device.Load(), collected.manager.Load()
 			if tunnels < cycles/2 || devices < cycles/2 || managers < cycles/2 {
