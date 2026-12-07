@@ -1,0 +1,72 @@
+package mobile
+
+// TCP 加速 (TCP-TERM, DECISIONS #7; hs's client wg/tcpterm.go, edge's relay -tcp-termination): in 标准模式 on the
+// HTTPS/3 carrier, the device's new TCP connections are terminated in the tunnel extension and carried as CONNECT
+// streams to the relay, which dials the destination itself; the inner TCP no longer runs over the lossy path. The
+// relay grants trm only with -tcp-termination (实验性, off); without the grant nothing changes. A refused stream
+// (503) falls back to WireGuard; the egress policy (403) and an unreachable destination (502) reset the connection.
+
+import (
+	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+const experimentTCPTerm = "tcp-term"
+
+// The row's honest claims, pinned by TestTCPTermClaims.
+const (
+	// The relay terminates each TCP connection: it holds the destination, port and the byte stream in its memory
+	// (TLS inside stays end to end); the destination sees the relay's TCP. That is DECISIONS #7's privacy cost.
+	tcpTermSees  = "服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。"
+	tcpTermRelay = "需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。"
+	// Upload: the client's loss-tolerant outer controller (BBRv3 where it installs, else BBRv1); download: the relay
+	// moves a trm session's downlink to BBRv1 (BBRv3 with -bbr3-experimental).
+	tcpTermLoss = "有丢包时两个方向都使用能容忍丢包的拥塞控制。"
+	// shape's official arm on dev 6da4c055, n=3: 1 % loss, 80 ms: down 18.99 vs 1.16, up 18.11 vs 1.27 Mbit/s.
+	tcpTermMeasured = "实验室 1 % 丢包、80 ms 下约 19 Mbit/s，未开启时约 1.2 Mbit/s（3 次），尚未经过实地测试。"
+	tcpTermScope    = "只影响新建的 TCP 连接；UDP（包括 QUIC）仍经 WireGuard。服务器暂时不能代连时，连接照常经 WireGuard 发送。"
+	tcpTermMemory   = "不写入存储：代连中的 TCP 连接只在隧道扩展的内存中保留到连接结束；服务器也只在内存中处理它们。"
+)
+
+// tcpTermination is the switch, process-wide and in memory only, read at each Cuven Solomon start (engine.go).
+var tcpTermination atomic.Bool
+
+// experimentsSmart is whether the last ExperimentalSet's conditions held 智能模式: the engine has no other view of
+// the mode, and tcpTermConfig checks it as well as the row's exclusion (defence in depth).
+var experimentsSmart atomic.Bool
+
+// tcpTermConfig is a Cuven Solomon start's Config.TCPTermination and Config.Mode: on, in 标准模式, only with the switch
+// on, on the HTTPS/3 carrier and never in 高安全模式 or 智能模式 (ExperimentalSet keeps the switch off there too;
+// this is the engine's own check). Off, the mode is left unset, so the tunnel behaves as before.
+func tcpTermConfig(https3, highSecurity bool) (bool, wg.Mode) {
+	if !https3 || highSecurity || experimentsSmart.Load() || !tcpTermination.Load() {
+		return false, wg.ModeUnset
+	}
+	return true, wg.ModeStandard
+}
+
+// setTCPTermination is the row's seam.
+var setTCPTermination = func(on bool) { tcpTermination.Store(on) }
+
+func init() {
+	registerExperiment(experiment{
+		ID:     experimentTCPTerm,
+		Title:  "TCP 加速",
+		Detail: "由服务器代为建立 TCP 连接，丢包时速度更稳",
+		Info: tcpTermSees + tcpTermRelay + tcpTermLoss + tcpTermMeasured + tcpTermScope +
+			"只用于 HTTP/3 通道。下次连接时生效。",
+		Memory:   tcpTermMemory,
+		Section:  experimentSectionConnection,
+		Requires: []string{experimentNeedsCuven, experimentNeedsHTTPS3},
+		Excludes: []string{experimentHighSecurity, experimentNeedsSmart},
+		Locked:   "高安全模式和智能模式下不可用",
+		RelayBit: int(cuventransport.NegTrm),
+		// Never a 对比测试 arm: an arm must never weaken privacy, and this lets the relay see each TCP connection's
+		// destination and bytes, so only the user's own switch turns it on (R1 MINOR).
+		Comparable: false,
+		order:      95,
+		apply:      &setTCPTermination,
+	})
+}
