@@ -87,6 +87,9 @@ type WGSetup struct {
 	// dials itself ("ip:port"), which the client dials through the tunnel.
 	TCPTermination bool
 	HostBulk       string
+	// EnvelopeV4 makes the relay offer the version 4 envelope on both carrier kinds (NEG ev4 and e4c, the relay's
+	// -envelope-v4 h3,tcp) and the client ask for it (wg.Config.EnvelopeV4).
+	EnvelopeV4 bool
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -226,6 +229,10 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if s.SplitEnvelopes {
 		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegSpl)
 	}
+	if s.EnvelopeV4 {
+		cfg.Negotiation.EnvelopeV4 = cuventransport.EnvelopeV4Kinds{H3: true, TCP: true}
+		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegEV4).With(cuventransport.NegE4C)
+	}
 	if s.TCPTermination {
 		bulk, err := netip.ParseAddrPort(s.HostBulk)
 		if err != nil {
@@ -308,6 +315,7 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		ServerName:    s.ServerName,
 		RootCAs:       roots,
 		Carriers:      o.Carriers,
+		EnvelopeV4:    s.EnvelopeV4,
 	}
 	cfg.Obfuscation = coverLevel(o.Obfuscation)
 	if err := enableLossRepair(o.LossRepair); err != nil {
