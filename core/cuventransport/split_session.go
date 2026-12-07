@@ -18,6 +18,10 @@ const (
 	SplitOff
 	// SplitEqual: two halves of about the same length, each sealed with the room as its maximum (lab only).
 	SplitEqual
+	// SplitAdaptive: SplitRoom's pieces, but only while the datagram room is transiently below an envelope (it
+	// changed within the last SplitSettle: PMTUD still searching, or a drop); a room that has stayed the same that long
+	// sends oversize envelopes on the capsule path again, which packs them into full QUIC packets (SplitGate).
+	SplitAdaptive
 )
 
 var splitShape atomic.Int32
@@ -48,7 +52,7 @@ func SealSplitPair(c *Codec, direction Direction, ids *SplitSender, message []by
 	maxPiece := c.SplitPiece(room)
 	var a, b []byte
 	switch CurrentSplitShape() {
-	case SplitRoom:
+	case SplitRoom, SplitAdaptive:
 		a, b, ok = SplitPieces(message, maxPiece)
 	case SplitEqual:
 		half := (len(message) + 1) / 2
@@ -308,4 +312,31 @@ func (r *SplitReassembler) Incomplete() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.incomplete
+}
+
+// SplitSettle is how long the datagram room must stay the same before SplitAdaptive treats a room below an envelope
+// as the path's own (a lasting MTU limit), not PMTUD's search or a drop: the longer of 2 s and 10 smoothed RTTs.
+func SplitSettle(srtt time.Duration) time.Duration { return max(2*time.Second, 10*srtt) }
+
+// SplitGate decides, for one carrier session's sender, whether an envelope too large for the room goes as a Split
+// pair (true) or on the capsule path (false). Under any shape but SplitAdaptive it always splits. It is safe for
+// concurrent use.
+type SplitGate struct {
+	mu    sync.Mutex
+	room  int
+	since time.Time
+}
+
+// Split reports whether to split now, given the current room and smoothed RTT.
+func (g *SplitGate) Split(room int, now time.Time, srtt time.Duration) bool {
+	if CurrentSplitShape() != SplitAdaptive {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if room != g.room || g.since.IsZero() {
+		g.room, g.since = room, now
+		return true
+	}
+	return now.Sub(g.since) < SplitSettle(srtt)
 }

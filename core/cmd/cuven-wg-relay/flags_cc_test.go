@@ -30,7 +30,7 @@ func TestCCNeverOffersUngated(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", allow, err)
 		}
-		if n.Offer.Has(cuventransport.NegBB3) != (strings.Contains(allow, "bbr3") && bbr3.GatePassed && bbr3Available) {
+		if n.Offer.Has(cuventransport.NegBB3) != (strings.Contains(allow, "bbr3") && bbr3.Allowed() && bbr3Available) {
 			t.Fatalf("%s: bb3 offered %v with GatePassed %v", allow, n.Offer.Has(cuventransport.NegBB3), bbr3.GatePassed)
 		}
 		if n.Offer.Has(cuventransport.NegTCC) != (strings.Contains(allow, "breaker") && breakerAvailable) {
@@ -41,11 +41,27 @@ func TestCCNeverOffersUngated(t *testing.T) {
 	if bbr3Allowed(false, true) || bbr3Allowed(true, false) || !bbr3Allowed(true, true) {
 		t.Fatal("bbr3Allowed does not need both the gate and patch 19")
 	}
-	if !bbr3.GatePassed && offer(true, true).Has(cuventransport.NegBB3) {
+	if !bbr3.Allowed() && offer(true, true).Has(cuventransport.NegBB3) {
 		t.Fatal("offer adds bb3 before the gate")
 	}
 	if !breakerAvailable && offer(true, true).Has(cuventransport.NegTCC) {
 		t.Fatal("offer adds tcc before the breaker is wired")
+	}
+}
+
+// TestCCExperimentalBBR3: -bbr3-experimental makes the relay offer bb3 to the sessions -tunnel-cc-allow lets ask,
+// before the gate; never relay-wide, and never without -https3.
+func TestCCExperimentalBBR3(t *testing.T) {
+	t.Cleanup(func() { bbr3.EnableExperimental(false); relayQUICCC = "newreno" })
+	n, err := parseCC(t, "-bbr3-experimental")
+	if err != nil || !n.Offer.Has(cuventransport.NegBB3) {
+		t.Fatalf("-bbr3-experimental: offer %v, %v", n.Offer, err)
+	}
+	if n, err := parseCC(t, "-bbr3-experimental", "-tunnel-cc-allow", "breaker"); err != nil || n.Offer.Has(cuventransport.NegBB3) {
+		t.Fatalf("-tunnel-cc-allow breaker: offer %v, %v", n.Offer, err)
+	}
+	if _, err := parseCC(t, "-bbr3-experimental", "-quic-cc", "bbr3"); err == nil {
+		t.Fatal("-quic-cc bbr3 accepted: the relay-wide sender cannot be BBRv3")
 	}
 }
 

@@ -496,7 +496,7 @@ func TestFlowDuplicationCoalescing(t *testing.T) {
 	setFastResume(t, true)
 	EnableCoalescing(true)
 	saved := processGrants
-	processGrants = &grantMemory{granted: map[string]bool{}}
+	processGrants = newGrantMemory()
 	var mu sync.Mutex
 	var early, sent int
 	hook := func(_ []byte, ac *activeCarrier) {

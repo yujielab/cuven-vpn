@@ -184,7 +184,7 @@ func TestNegBitNames(t *testing.T) {
 	seen := map[string]NegBit{}
 	for b := NegBit(0); b <= MaxNegBit; b++ {
 		name := b.String()
-		if (b == 0 || b > NegE4C) != (name == "") {
+		if (b == 0 || b > NegTrm) != (name == "") {
 			t.Fatalf("bit %d has name %q", b, name)
 		}
 		if name == "" {
@@ -195,7 +195,7 @@ func TestNegBitNames(t *testing.T) {
 		}
 		seen[name] = b
 	}
-	if len(seen) != 20 || NegBit(MaxNegBit+1).String() != "" {
+	if len(seen) != 21 || NegBit(MaxNegBit+1).String() != "" {
 		t.Fatalf("assigned bits: %v", seen)
 	}
 }

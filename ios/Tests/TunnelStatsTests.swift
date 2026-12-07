@@ -718,4 +718,18 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertEqual(ipv6?.pill, "连接后生效")
         XCTAssertEqual(ipv6?.level, .unavailable)
     }
+
+    /// decide's IP-freeze mark travels only while true: absent from the reply otherwise.
+    func testServerIPMarkIsSentOnlyWhileTrue() throws {
+        var live = CoreStatsValues()
+        XCTAssertNil(TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: live, uptimeMillis: 1)
+            .serverIPLikelyBlocked)
+        XCTAssertNil(TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: nil, uptimeMillis: 1)
+            .serverIPLikelyBlocked)
+        live.serverIPLikelyBlocked = true
+        let marked = TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: live, uptimeMillis: 1)
+        XCTAssertEqual(marked.serverIPLikelyBlocked, true)
+        let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: JSONEncoder().encode(marked))
+        XCTAssertEqual(decoded.serverIPLikelyBlocked, true)
+    }
 }

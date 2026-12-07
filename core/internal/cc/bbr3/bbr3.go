@@ -38,6 +38,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 )
 
@@ -52,6 +53,17 @@ import (
 // upload's loss response, the policer (BBRv3 responds through inflight_hi only), clean 80 ms down. GatePassed flips
 // only in a reviewed commit with the full table.
 const GatePassed = false
+
+// experimental is the process's opt-in to BBRv3 before GatePassed (EnableExperimental).
+var experimental atomic.Bool
+
+// EnableExperimental lets this process run BBRv3 although GatePassed is false: the lossy-path lab's loss-tolerant
+// arm (E6 measured it beating NewReno on the lossy cells), a relay operator's -bbr3-experimental, or a client's
+// 实验性 opt-in. It is never the default, and GatePassed keeps its meaning: the shipped default stays NewReno.
+func EnableExperimental(on bool) { experimental.Store(on) }
+
+// Allowed reports whether this process may run BBRv3: the gate passed, or EnableExperimental.
+func Allowed() bool { return GatePassed || experimental.Load() }
 
 // Draft revision this package implements, pinned for the differential test.
 const DraftRevision = "draft-ietf-ccwg-bbr-07"

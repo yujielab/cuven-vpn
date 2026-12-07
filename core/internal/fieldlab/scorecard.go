@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // Label goes on every figure fieldlab produces (DESIGN18 §0).
@@ -62,6 +63,25 @@ func (s Summary) SlowShare() float64 {
 
 // SlowFraction is the share of the median below which a run counts as slow.
 const SlowFraction = 0.7
+
+// FastMbps is the goodput at or above which a run counts as fast: the fast
+// mode of a bimodal row, which the slow share misses when most runs are slow
+// (lead, 2026-12-07; the 20 Mbit/s paths).
+const FastMbps = 15
+
+// FastShare is the fraction of a summary's values at or above FastMbps.
+func (s Summary) FastShare() float64 {
+	if s.N == 0 {
+		return 0
+	}
+	fast := 0
+	for _, v := range s.Values {
+		if v >= FastMbps {
+			fast++
+		}
+	}
+	return float64(fast) / float64(s.N)
+}
 
 // t975 holds the 0.975 quantile of Student's t for 1..30 degrees of freedom.
 var t975 = [...]float64{12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
@@ -136,6 +156,9 @@ type Run struct {
 	LongestGap time.Duration `json:"longestGapNs"`
 	// Intervals are the bytes per Interval of the span.
 	Intervals []int64 `json:"intervals,omitempty"`
+	// ResultSource is where an upload's result came from ("in-band" or
+	// "out-of-band", Transfer.Source); empty for a download.
+	ResultSource string `json:"resultSource,omitempty"`
 	// Stats are the run's counters, read without perturbing it.
 	Stats *RunStats `json:"stats,omitempty"`
 }
@@ -151,6 +174,25 @@ type RunStats struct {
 	MaxLateness time.Duration `json:"maxLatenessNs"`
 	ServerCPU   time.Duration `json:"serverCPUNs"`
 	ClientCPU   time.Duration `json:"clientCPUNs"`
+	// ServerTCP and ClientTCP are the inner TCP stacks' counters (gVisor, the
+	// lab's stand-in for a device kernel); SenderRTOs is the bulk sender's
+	// Timeouts (the server's for a download, the client's for an upload).
+	ServerTCP  *TCPStats `json:"serverTCP,omitempty"`
+	ClientTCP  *TCPStats `json:"clientTCP,omitempty"`
+	SenderRTOs uint64    `json:"senderRTOs"`
+	// SenderRetransmits is the bulk sender's inner Retransmits, and
+	// SenderPathDrops what the path dropped in the sender's direction
+	// (queue, random loss, blackout, blocking, policer, MTU): retransmits
+	// beyond the path's drops were lost inside the tunnel ("in-tunnel loss").
+	SenderRetransmits uint64 `json:"senderRetransmits"`
+	SenderPathDrops   uint64 `json:"senderPathDrops"`
+	// ClientCarrier is the Solomon client's carrier counters (capsules,
+	// datagrams, Split pieces) and RelayCounters the relay's operator
+	// counters; absent for rows without them.
+	// Injected is what the path's attacker sent (Path.Inject).
+	Injected      uint64            `json:"injected,omitempty"`
+	ClientCarrier *netpath.Counters `json:"clientCarrier,omitempty"`
+	RelayCounters map[string]uint64 `json:"relayCounters,omitempty"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
 	// packet seen in each direction.
 	UpMTU   MTUStats `json:"upMTU"`
@@ -231,6 +273,52 @@ func (r *Row) FailsOnPath() (bool, string) {
 		return false, ""
 	}
 	return true, fmt.Sprintf("%d/%d runs flagged: %s", flagged, kept, first)
+}
+
+// InTunnelLoss reports whether the run's bulk sender retransmitted more inner
+// segments than the path dropped in its direction (display only).
+func (r Run) InTunnelLoss() bool {
+	return r.Stats != nil && (r.Stats.ServerTCP != nil || r.Stats.ClientTCP != nil) &&
+		r.Stats.SenderRetransmits > r.Stats.SenderPathDrops
+}
+
+// InTunnelLossShare is the share of the row's kept runs with counters that
+// show in-tunnel loss; ok is false when no run has counters.
+func (r *Row) InTunnelLossShare() (share float64, ok bool) {
+	with, lost := 0, 0
+	for _, run := range r.Runs {
+		if !run.Kept() || run.Stats == nil || (run.Stats.ServerTCP == nil && run.Stats.ClientTCP == nil) {
+			continue
+		}
+		with++
+		if run.InTunnelLoss() {
+			lost++
+		}
+	}
+	if with == 0 {
+		return 0, false
+	}
+	return float64(lost) / float64(with), true
+}
+
+// InnerRTOShare is the share of the row's kept runs, among those with inner
+// TCP counters, whose bulk sender's inner TCP (gVisor, the lab's stand-in)
+// had an RTO; ok is false when no run has counters (runs before 2026-12-07).
+func (r *Row) InnerRTOShare() (share float64, ok bool) {
+	with, rto := 0, 0
+	for _, run := range r.Runs {
+		if !run.Kept() || run.Stats == nil || (run.Stats.ServerTCP == nil && run.Stats.ClientTCP == nil) {
+			continue
+		}
+		with++
+		if run.Stats.SenderRTOs > 0 {
+			rto++
+		}
+	}
+	if with == 0 {
+		return 0, false
+	}
+	return float64(rto) / float64(with), true
 }
 
 // Failed is the number of runs the harness failed.
@@ -620,7 +708,7 @@ func (s *Scorecard) Markdown() string {
 		if c.Note != "" {
 			fmt.Fprintf(&b, " — %s", c.Note)
 		}
-		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR; p10 – p90); slow runs | " +
+		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR; p10 – p90); slow, fast runs | " +
 			"Reference − this row, paired: clean pairs · all kept pairs | Verdict |\n|---|---|---|---|---|---|---|---|---|\n")
 		rows := append([]Row(nil), c.Rows...)
 		sort.SliceStable(rows, func(i, j int) bool {
@@ -682,9 +770,17 @@ func (s *Scorecard) Markdown() string {
 			if r.Summary.N == 0 {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | — | — | — | — | n/a (no kept runs) |\n", r.Protocol, mode, r.Version, counts)
 			} else {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median | %s | %s |\n",
+				rto := ""
+				if share, ok := r.InnerRTOShare(); ok {
+					rto = fmt.Sprintf(", %.0f %% inner RTO", 100*share)
+				}
+				if share, ok := r.InTunnelLossShare(); ok {
+					rto += fmt.Sprintf(", %.0f %% in-tunnel loss", 100*share)
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median, %.0f %% ≥ %d Mbit/s%s | %s | %s |\n",
 					r.Protocol, mode, r.Version, counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1,
-					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction, paired, verdict)
+					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction,
+					100*r.Summary.FastShare(), FastMbps, rto, paired, verdict)
 			}
 			for _, run := range r.Runs {
 				switch {
@@ -693,11 +789,19 @@ func (s *Scorecard) Markdown() string {
 				case run.Flag != "":
 					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): flagged, kept at %.2f: %s", r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Flag))
 				}
+				if run.Kept() && run.Stats != nil && run.Stats.SenderRTOs > 0 {
+					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): inner RTO (lab stand-in), kept at %.2f: the bulk sender's gVisor TCP had %d RTO(s)",
+						r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Stats.SenderRTOs))
+				}
+				if run.Kept() && run.InTunnelLoss() {
+					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): in-tunnel loss, kept at %.2f: the bulk sender retransmitted %d inner segments, the path dropped %d",
+						r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Stats.SenderRetransmits, run.Stats.SenderPathDrops))
+				}
 			}
 		}
 		b.WriteString("\n")
 		if len(notes) > 0 {
-			b.WriteString("Failed and flagged runs:\n\n" + strings.Join(notes, "\n") + "\n\n")
+			b.WriteString("Failed, flagged, inner-RTO and in-tunnel-loss runs:\n\n" + strings.Join(notes, "\n") + "\n\n")
 		}
 		fmt.Fprintf(&b, "%s\n\n", s.provenance(c))
 	}

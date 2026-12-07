@@ -92,8 +92,17 @@ expect_eq() {
     [[ $1 == "$2" ]] || fail "$3: got '$1', want '$2'"
 }
 
+# fresh_domain prints --no-domain for a first installation whose arguments
+# choose no domain: with --yes the installer needs --domain or --no-domain.
+fresh_domain() {
+    [[ ! -e $root/etc/cuven/cuven.conf && " $* " != *" --domain "* && " $* " != *" --no-domain "* &&
+        " $* " != *" --wildcard-domain "* ]] || return 0
+    printf '%s\n' --no-domain
+}
+
 install_cuven() {
-    bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes "$@"
+    # shellcheck disable=SC2046
+    bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes $(fresh_domain "$@") "$@"
 }
 
 ctl() { "$root/usr/local/sbin/cuvenctl" "$@"; }
@@ -112,7 +121,10 @@ exec "$relay" "\$@"
 WRAP
     chmod 755 "$env/relay-old"
 }
-install_old() { bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes "$@"; }
+install_old() {
+    # shellcheck disable=SC2046
+    bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes $(fresh_domain "$@") "$@"
+}
 
 # decode prints the JSON of a CUVEN1 payload.
 decode() {
@@ -263,11 +275,26 @@ test_ip_validation() {
     done
 }
 
+# A first installation must choose a domain (the default) or the bare-IP
+# fallback; with --yes or without a terminal neither is assumed.
+test_domain_choice_required() {
+    new_env domain-choice
+    expect_status 2 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10
+    expect_grep 'choose how clients reach this server: --domain NAME' "$env/err"
+    expect_status 2 setsid -w bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --host 203.0.113.10
+    expect_grep 'choose how clients reach this server' "$env/err"
+    [[ ! -e $root/etc/cuven ]] || fail "files were installed"
+    # An existing bare-IP installation keeps its choice without either option.
+    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes
+    expect_grep 'no domain: clients send no server name' "$env/err"
+}
+
 test_unsubstituted_placeholders() {
     new_env placeholders
-    expect_status 1 bash "$vps/cuven-install.sh" --yes --host 203.0.113.10
+    expect_status 1 bash "$vps/cuven-install.sh" --yes --no-domain --host 203.0.113.10
     expect_grep 'not from a GitHub release' "$env/err"
-    expect_status 1 bash "$vps/cuven-install.sh" --yes --host 203.0.113.10 --binary "$relay" --version v1.0.0
+    expect_status 1 bash "$vps/cuven-install.sh" --yes --no-domain --host 203.0.113.10 --binary "$relay" --version v1.0.0
     expect_grep 'not from a GitHub release' "$env/err"
     [[ ! -e $root/usr/local/bin/cuven-wg-relay && ! -e $root/etc/cuven ]] || fail "files were installed"
     expect_no_grep '^curl ' "$STUB_LOG"
@@ -284,7 +311,7 @@ test_release_download() {
     sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' "$vps/cuven-install.sh" >"$installer"
     export STUB_RELEASE_DIR=$release
 
-    expect_status 0 bash "$installer" --yes --host 203.0.113.10
+    expect_status 0 bash "$installer" --yes --no-domain --host 203.0.113.10
     expect_grep '^curl .*https://github.com/example-owner/cuven-vpn/releases/download/v9.8.7/SHA256SUMS$' "$STUB_LOG"
     expect_grep "^curl .*/v9.8.7/cuven-wg-relay-linux-$arch\$" "$STUB_LOG"
     expect_grep '^curl .*/v9.8.7/cuvenctl$' "$STUB_LOG"
@@ -295,26 +322,26 @@ test_release_download() {
 
     # --version selects another release.
     : >"$STUB_LOG"
-    expect_status 0 bash "$installer" --yes --version v9.8.8-rc.1
+    expect_status 0 bash "$installer" --yes --no-domain --version v9.8.8-rc.1
     expect_grep '^curl .*/releases/download/v9.8.8-rc.1/SHA256SUMS$' "$STUB_LOG"
 
     # A modified asset is refused and nothing is replaced.
     printf 'tampered' >>"$release/cuvenctl"
     local before
     before=$(sha256sum <"$root/usr/local/sbin/cuvenctl")
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep 'SHA-256 verification .* failed' "$env/err"
     expect_eq "$(sha256sum <"$root/usr/local/sbin/cuvenctl")" "$before" "cuvenctl after a failed verification"
 
     # A missing checksum line is refused.
     cp "$vps/cuvenctl" "$release/cuvenctl"
     (cd "$release" && sha256sum cuvenctl >SHA256SUMS)
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep "0 entries for cuven-wg-relay-linux-$arch" "$env/err"
 
     # --binary downloads only cuvenctl and checks only its line.
     : >"$STUB_LOG"
-    expect_status 0 bash "$installer" --yes --binary "$relay"
+    expect_status 0 bash "$installer" --yes --no-domain --binary "$relay"
     expect_no_grep "^curl .*cuven-wg-relay-linux" "$STUB_LOG"
     expect_grep '^curl .*/cuvenctl$' "$STUB_LOG"
 }
@@ -387,7 +414,7 @@ test_release_signature() {
 
     # Signed with the pinned key: installed, sequence recorded.
     tsign "$release" v9.8.7 5
-    expect_status 0 bash "$installer" --yes --host 203.0.113.10
+    expect_status 0 bash "$installer" --yes --no-domain --host 203.0.113.10
     expect_grep 'Release v9.8.7 is signed \(sequence 5\)' "$env/err"
     expect_grep '^release_seq=5$' "$settings"
     expect_grep '^curl .*/v9.8.7/SHA256SUMS.sig$' "$STUB_LOG"
@@ -396,11 +423,11 @@ test_release_signature() {
 
     # A tampered binary.
     printf 'x' >>"$release/cuven-wg-relay-linux-$arch"
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep 'SHA-256 verification .* failed' "$env/err"
     # A tampered SHA256SUMS that matches the tampered binary.
     sed -i "s/^[0-9a-f]\{64\}  cuven-wg-relay-linux-$arch\$/$(sha256sum <"$release/cuven-wg-relay-linux-$arch" | cut -d ' ' -f 1)  cuven-wg-relay-linux-$arch/" "$release/SHA256SUMS"
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep 'does not verify under the pinned release keys' "$env/err"
     cp "$relay" "$release/cuven-wg-relay-linux-$arch"
     # A tampered signature.
@@ -408,23 +435,23 @@ test_release_signature() {
     local sig
     sig=$(<"$release/SHA256SUMS.sig")
     printf '%s\n' "${sig:0:10}$([[ ${sig:10:1} == A ]] && echo B || echo A)${sig:11}" >"$release/SHA256SUMS.sig"
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep 'does not verify under the pinned release keys' "$env/err"
     # A header for another version.
     tsign "$release" v9.9.9 6
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep 'does not verify' "$env/err"
     expect_eq "$(sha256sum <"$root/usr/local/bin/cuven-wg-relay")" "$before" "relay after refused releases"
     # A lower sequence is a rollback; the same sequence reinstalls.
     tsign "$release" v9.8.6 4
-    expect_status 1 bash "$installer" --yes --version v9.8.6
+    expect_status 1 bash "$installer" --yes --no-domain --version v9.8.6
     expect_grep 'sequence 4, below 5 installed before: a rollback' "$env/err"
     tsign "$release" v9.8.7 5
-    expect_status 0 bash "$installer" --yes
+    expect_status 0 bash "$installer" --yes --no-domain
     # An unsigned release after a signed one.
     rm "$release/SHA256SUMS.sig"
     (cd "$release" && sha256sum "cuven-wg-relay-linux-$arch" cuvenctl >SHA256SUMS)
-    expect_status 1 bash "$installer" --yes
+    expect_status 1 bash "$installer" --yes --no-domain
     expect_grep 'is not signed, but this server installed a signed release before \(sequence 5\)' "$env/err"
 
     # cuvenctl verify-release with the same pinned key.
@@ -511,14 +538,14 @@ test_release_signature() {
     export STUB_RELEASE_DIR=$release
     local real=$env/cuven-install.sh required=$env/cuven-install-required.sh
     sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' "$vps/cuven-install.sh" >"$real"
-    expect_status 1 bash "$real" --yes --host 203.0.113.10
+    expect_status 1 bash "$real" --yes --no-domain --host 203.0.113.10
     expect_grep 'does not verify under the pinned release keys' "$env/err"
     rm "$release/SHA256SUMS.sig"
     (cd "$release" && sha256sum "cuven-wg-relay-linux-$arch" cuvenctl >SHA256SUMS)
     sed 's/^RELEASE_SIGNED_REQUIRED=0$/RELEASE_SIGNED_REQUIRED=1/' "$real" >"$required"
-    expect_status 1 bash "$required" --yes --host 203.0.113.10
+    expect_status 1 bash "$required" --yes --no-domain --host 203.0.113.10
     expect_grep 'has no SHA256SUMS.sig and signatures are required' "$env/err"
-    expect_status 0 bash "$real" --yes --host 203.0.113.10
+    expect_status 0 bash "$real" --yes --no-domain --host 203.0.113.10
     expect_grep 'release v9.8.7 is not signed; it is checked against its SHA256SUMS only' "$env/err"
     expect_grep '^release_seq=0$' "$root/etc/cuven/cuven.conf"
 
@@ -534,7 +561,7 @@ test_release_signature() {
             [[ ! -x $file || -e $system/${file##*/} || ${file##*/} == openssl ]] || ln -s "$file" "$system/${file##*/}"
         done
     done
-    PATH="$env/bin:$system" expect_status 1 bash "$installer" --yes --host 203.0.113.10
+    PATH="$env/bin:$system" expect_status 1 bash "$installer" --yes --no-domain --host 203.0.113.10
     expect_grep '^apt-get install -y -q --no-install-recommends openssl$' "$STUB_LOG"
     expect_grep 'needs OpenSSL 3' "$env/err"
 }
@@ -590,6 +617,9 @@ test_install_self_signed() {
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
     expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
+    # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
+    "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
+        fail "the relay does not offer split envelopes by default"
     local setting
     for setting in User=cuven-relay NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes \
         CapabilityBoundingSet=CAP_NET_BIND_SERVICE AmbientCapabilities=CAP_NET_BIND_SERVICE \
@@ -840,7 +870,7 @@ test_ipv6() {
 
     : >"$STUB_LOG"
     expect_status 0 ctl firewall-up
-    expect_grep '^ip6tables -w -t nat -A CUVEN-POSTROUTING -s fd66:66::/64 -o eth0 -j MASQUERADE$' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t nat -A CUVEN-POSTROUTING -s fd66:66::/64 -o eth0 -j MASQUERADE --random-fully$' "$STUB_LOG"
 }
 
 test_domain() {
@@ -993,6 +1023,40 @@ test_packages() {
     expect_grep '^apt-get install -y -q --no-install-recommends .* wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl$' "$STUB_LOG"
 }
 
+# Entry/exit split: --exit-address must be a second address of this server;
+# the forward path SNATs to it and the relay's own dials leave from it.
+test_exit_address() {
+    new_env exit-address
+    export STUB_EXTRA_ADDRESS4=203.0.113.20
+    expect_status 1 install_cuven --host 203.0.113.10 --exit-address 198.51.100.7 --single-device
+    expect_grep 'is not an address of this server' "$env/err"
+    expect_status 1 install_cuven --host 203.0.113.10 --exit-address 203.0.113.10 --single-device
+    expect_grep 'is the entry address' "$env/err"
+    expect_status 2 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20,203.0.113.21 --single-device
+    expect_status 0 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20 --single-device
+    expect_grep '^exit_address=203\.0\.113\.20$' "$root/etc/cuven/cuven.conf"
+    expect_grep '-exit-address 203\.0\.113\.20' "$root/etc/systemd/system/cuven-relay.service"
+    : >"$STUB_LOG"
+    expect_status 0 ctl firewall-up
+    expect_grep '^iptables -w -t nat -A CUVEN-POSTROUTING -s 10\.66\.66\.0/24 -o eth0 -j SNAT --to-source 203\.0\.113\.20 --random-fully$' "$STUB_LOG"
+    expect_status 0 install_cuven --no-exit-address
+    expect_grep '^exit_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '-exit-address' "$root/etc/systemd/system/cuven-relay.service"
+    : >"$STUB_LOG"
+    expect_status 0 ctl firewall-up
+    expect_grep '^iptables -w -t nat -A CUVEN-POSTROUTING -s 10\.66\.66\.0/24 -o eth0 -j MASQUERADE --random-fully$' "$STUB_LOG"
+}
+
+# S32: other tunnel software on the host is named in a warning; the install goes on.
+test_other_tunnels() {
+    new_env other-tunnels
+    STUB_OTHER_TUNNEL=1 expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep 'other tunnel or proxy software listens on this server \(hysteria,openvpn\)' "$env/err"
+    new_env no-other-tunnels
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_no_grep 'other tunnel or proxy software' "$env/err"
+}
+
 test_port_in_use() {
     new_env port-busy
     STUB_PORT_BUSY=1 expect_status 1 install_cuven --host 203.0.113.10
@@ -1027,7 +1091,7 @@ test_firewall() {
         'iptables -w -A CUVEN-FORWARD -o wg-cuven -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
         'iptables -w -A CUVEN-FORWARD -o wg-cuven -j DROP' \
         'iptables -w -I FORWARD -j CUVEN-FORWARD' \
-        'iptables -w -t nat -A CUVEN-POSTROUTING -s 10.66.66.0/24 -o eth0 -j MASQUERADE' \
+        'iptables -w -t nat -A CUVEN-POSTROUTING -s 10.66.66.0/24 -o eth0 -j MASQUERADE --random-fully' \
         'iptables -w -t nat -I POSTROUTING -j CUVEN-POSTROUTING' \
         'ip6tables -w -A CUVEN-INPUT -p udp --dport 51820 ! -i lo -j DROP'; do
         grep -qxF -- "$rule" "$STUB_LOG" || fail "firewall-up did not run: $rule"
@@ -1340,7 +1404,7 @@ test_quic_cc() {
 test_fingerprint_advice() {
     new_env fp-advice
     expect_status 0 install_cuven --help
-    expect_grep '^Recommended: a domain and a decoy' "$env/out"
+    expect_grep '^The default is your own domain: --domain NAME' "$env/out"
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '没有域名' "$env/err"
     expect_grep 'no domain: clients send no server name \(SNI\)' "$env/err"
@@ -1606,7 +1670,7 @@ test_pq_psk() {
     local gated=$env/cuven-install-gated.sh
     sed 's/^PQ_PSK_GATE=1$/PQ_PSK_GATE=0/' "$vps/cuven-install.sh" >"$gated"
     grep -q '^PQ_PSK_GATE=0$' "$gated" || fail "the installer has no PQ_PSK_GATE=1 line"
-    expect_status 1 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 \
+    expect_status 1 bash "$gated" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain --host 203.0.113.10 \
         --single-device --pq-psk
     expect_grep '尚未通过形式化验证与故障注入测试' "$env/err"
     # The default stays off.
@@ -2130,9 +2194,9 @@ test_installer_lock() {
 
 tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
-    test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
+    test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_address_detection
-    test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
+    test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock

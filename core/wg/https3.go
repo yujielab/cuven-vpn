@@ -93,6 +93,10 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
+	trm func() bool
+	// junk sends netpath.DialQUICJunk's random datagram before the first Initial (Config.InitialJunk).
+	junk bool
 	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
 	// network without an RTT sample for the relay. Nil: minHeadStart.
 	headStart  func() time.Duration
@@ -150,6 +154,9 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
+	// the tunnel wants it now (标准); nil without the grant.
+	trm func() bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -219,6 +226,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		MaxIdleTimeout:                 opts.idleTimeout,
 		KeepAlivePeriod:                opts.keepAlive,
 		TokenStore:                     opts.tokenStore,
+		// quic-go patch 25: a forged Version Negotiation or Initial CONNECTION_CLOSE does not abort the dial.
+		IgnoreUnauthenticatedClose: true,
 	}
 	// D15-I14: quic-go patch 15 is armed on every HTTP/3 carrier; it only
 	// acts on datagrams sent with SendDatagramBypass, which the writer uses
@@ -246,6 +255,12 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	dial := netpath.DialQUIC
 	if remembered != nil {
 		dial = netpath.DialQUICEarly
+	}
+	if opts.junk {
+		early := remembered != nil
+		dial = func(ctx context.Context, remote netip.AddrPort, hint netpath.Hint, t *tls.Config, c *quic.Config) (*netpath.QUICConn, error) {
+			return netpath.DialQUICJunk(ctx, remote, hint, t, c, early)
+		}
 	}
 	qc, err := dial(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {
@@ -485,6 +500,10 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).
+	// TCP-TERM (DECISIONS #7): with trm granted in 标准, a loss-tolerant controller instead (https3_cc.go).
+	if p.opts.trm != nil && carrier.features.Granted(negTrm) {
+		carrier.trm = p.opts.trm
+	}
 	carrier.applyAtConnect(p.opts.cc)
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()

@@ -230,3 +230,34 @@ func TestConnectAcceptedAtOnceWithoutDialFirst(t *testing.T) {
 		t.Fatalf("echo %q %v", got, err)
 	}
 }
+
+// TestFallbackOpenSendsNoReset (TCP-TERM): with DialFirst, an open that fails with tunnel.ErrFallback drops the SYN
+// without a reset (the caller sends the connection another way), so connect() is not refused; the open sees the
+// device's source address (tunnel.FlowSource).
+func TestFallbackOpenSendsNoReset(t *testing.T) {
+	sources := make(chan netip.AddrPort, 8)
+	device := relayPipe(t, true, func(ctx context.Context, _ string) (net.Conn, error) {
+		if source, ok := tunnel.FlowSource(ctx); ok {
+			sources <- source
+		}
+		return nil, fmt.Errorf("refused for now: %w", tunnel.ErrFallback)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	conn, err := device.DialTCP(ctx, netip.AddrPortFrom(netip.MustParseAddr("192.0.2.13"), 443))
+	if err == nil {
+		conn.Close()
+		t.Fatal("connect() succeeded")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("connect() failed with %v, want a timeout (no reset)", err)
+	}
+	select {
+	case source := <-sources:
+		if !source.Addr().IsValid() || source.Port() == 0 {
+			t.Fatalf("FlowSource %v", source)
+		}
+	default:
+		t.Fatal("the open saw no FlowSource")
+	}
+}

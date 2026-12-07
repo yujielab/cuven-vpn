@@ -2,6 +2,7 @@ package wg
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -31,7 +32,10 @@ type idleState struct {
 	// wakePending: a wake redial found no usable path, and the next usable network runs it. It belongs to that wake
 	// alone: Sleep and the next Wake clear it (review).
 	wakePending atomic.Bool
-	after       int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
+	// sleepMu orders Sleep and Wake, so a Wake never lands between Sleep's stores and leaves the tunnel asleep
+	// (R4). Inner packets only clear asleep and do not take it.
+	sleepMu sync.Mutex
+	after   int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
 }
 
 func (s *idleState) init(now time.Time) {
@@ -83,6 +87,8 @@ func (s *idleState) noteSend(now time.Time, innerData bool) bool {
 // packet or Wake ends it. Nothing is sent or stopped on the wire.
 func (t *Tunnel) Sleep() {
 	if t != nil && t.mgr != nil {
+		t.mgr.idle.sleepMu.Lock()
+		defer t.mgr.idle.sleepMu.Unlock()
 		t.mgr.idle.sleptAt.Store(time.Now().UnixNano())
 		t.mgr.idle.wakePending.Store(false)
 		t.mgr.idle.asleep.Store(true)
@@ -103,10 +109,13 @@ func (t *Tunnel) Wake(redial bool) bool {
 		return false
 	}
 	m := t.mgr
+	m.idle.sleepMu.Lock()
 	if !m.idle.asleep.CompareAndSwap(true, false) {
+		m.idle.sleepMu.Unlock()
 		return false
 	}
 	m.idle.wakePending.Store(false)
+	m.idle.sleepMu.Unlock()
 	m.idle.wakes.Add(1)
 	m.idle.signal()
 	if !redial || !m.staleAfterSleep() {
@@ -176,6 +185,18 @@ func (t *Tunnel) WakeCounts() (wakes, redials int64) {
 		return -1, -1
 	}
 	return t.mgr.idle.wakes.Load(), t.mgr.idle.wakeRedials.Load()
+}
+
+// IdleRamps returns how many idle-keeper ramps began (wg.EnableIdleKeepers), 0 with the switch off or no cover,
+// -1 for a closed manager.
+func (t *Tunnel) IdleRamps() int64 {
+	if t == nil || t.mgr == nil {
+		return -1
+	}
+	if t.mgr.obf == nil {
+		return 0
+	}
+	return t.mgr.obf.ramps.Load()
 }
 
 func (t *Tunnel) IdlePacketsSent() int64 {

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -25,24 +27,54 @@ const (
 )
 
 // ServeBulk serves the bulk service on l until it is closed.
-func ServeBulk(l net.Listener) {
+func ServeBulk(l net.Listener) { ServeBulkTo(l, "") }
+
+// UploadResultFile is where ServeBulkTo writes each upload's Transfer, in its
+// result directory: the out-of-band copy the runner reads when the tunnel did
+// not deliver the in-band one.
+const UploadResultFile = "upload-result.json"
+
+// ServeBulkTo is ServeBulk that also writes every upload's Transfer to
+// resultDir/UploadResultFile ("" writes none).
+func ServeBulkTo(l net.Listener, resultDir string) {
 	for {
 		c, err := l.Accept()
 		if err != nil {
 			return
 		}
-		go serveBulk(c)
+		go serveBulk(c, resultDir)
 	}
 }
 
-func serveBulk(c net.Conn) {
+// ReadUploadResult reads the out-of-band upload Transfer from dir; ok is
+// false when there is none.
+func ReadUploadResult(dir string) (t Transfer, ok bool) {
+	b, err := os.ReadFile(filepath.Join(dir, UploadResultFile))
+	if err != nil || json.Unmarshal(b, &t) != nil {
+		return Transfer{}, false
+	}
+	return t, true
+}
+
+func writeUploadResult(dir string, t Transfer) {
+	b, err := json.Marshal(t)
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, UploadResultFile+".part")
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, filepath.Join(dir, UploadResultFile))
+	}
+}
+
+func serveBulk(c net.Conn, resultDir string) {
 	defer c.Close()
 	var op [1]byte
 	if _, err := io.ReadFull(c, op[:]); err != nil {
 		return
 	}
 	if op[0] == bulkUpload {
-		serveUpload(c)
+		serveUpload(c, resultDir)
 		return
 	}
 	buf := incompressible(64 << 10)
@@ -81,6 +113,10 @@ type Transfer struct {
 	// LongestGap is the longest time inside the span between reads that
 	// returned data (counting the span's start and end as reads).
 	LongestGap time.Duration `json:"longestGapNs"`
+	// Source says where an upload's result came from: "in-band" (through the
+	// tunnel) or "out-of-band" (the server's file, when the tunnel did not
+	// deliver it); empty for a download.
+	Source string `json:"source,omitempty"`
 	// Failure is the tunnel failure that ended the run, as the client saw it
 	// (the tunnel did not come up, carry a connection or any data): a flag,
 	// with the transfer at zero.
@@ -136,12 +172,30 @@ func (m *meter) add(n int, now time.Time) {
 	m.last = now
 }
 
+// Settle is the start of the span left out of goodput: what a tunnel buffered
+// during the warm-up drains into the first second and would flatter the row
+// (lead, 2026-12-07: every row is measured over seconds 2-10). Stalls and the
+// per-interval counts still cover the whole span.
+const Settle = time.Second
+
 func (m *meter) finish() Transfer {
 	m.t.LongestGap = max(m.t.LongestGap, m.end.Sub(m.last))
-	m.t.Seconds = m.span.Seconds()
+	skip := 0
+	if m.span > 2*Settle {
+		skip = int(Settle / Interval)
+	}
+	m.t.Bytes = 0
+	for _, n := range m.t.Intervals[skip:] {
+		m.t.Bytes += n
+	}
+	m.t.Seconds = (m.span - time.Duration(skip)*Interval).Seconds()
 	m.t.Mbps = float64(m.t.Bytes) * 8 / m.t.Seconds / 1e6
 	return m.t
 }
+
+// ErrNoUploadResult is returned when the server's in-band upload result does
+// not arrive; the runner then reads the out-of-band copy.
+var ErrNoUploadResult = errors.New("fieldlab: no upload result")
 
 // ErrNoData is returned when no data arrives after the warm-up: the tunnel
 // carried no stream, which the runner flags (value 0), never reruns.
@@ -222,7 +276,7 @@ func Upload(c net.Conn, warmup, span time.Duration) (Transfer, error) {
 	_ = c.SetReadDeadline(time.Now().Add(warmup + 2*span + 30*time.Second))
 	var t Transfer
 	if err := json.NewDecoder(c).Decode(&t); err != nil {
-		return Transfer{}, fmt.Errorf("fieldlab: upload result: %w", err)
+		return Transfer{}, fmt.Errorf("%w: %v", ErrNoUploadResult, err)
 	}
 	if t.Bytes == 0 && t.Seconds == 0 {
 		return Transfer{}, ErrNoData
@@ -232,7 +286,7 @@ func Upload(c net.Conn, warmup, span time.Duration) (Transfer, error) {
 
 // serveUpload measures an upload and returns the Transfer on c, then
 // discards the rest until the client closes.
-func serveUpload(c net.Conn) {
+func serveUpload(c net.Conn, resultDir string) {
 	var hdr [16]byte
 	if _, err := io.ReadFull(c, hdr[:]); err != nil {
 		return
@@ -245,6 +299,8 @@ func serveUpload(c net.Conn) {
 	t, err := measureReads(c, warmup, span)
 	if err != nil {
 		t = Transfer{} // the client reports no data
+	} else if resultDir != "" {
+		writeUploadResult(resultDir, t) // before the in-band copy, which a stalled tunnel may never carry
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	if err := json.NewEncoder(c).Encode(t); err != nil {

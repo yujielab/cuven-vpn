@@ -37,7 +37,7 @@ func (o *operatorOptions) start(ctx context.Context) (*cuventransport.RelayCount
 	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
 		return nil, fmt.Errorf("-operator-counters %q must be a loopback address and port", o.counters)
 	}
-	listener, err := net.Listen("tcp", o.counters)
+	listener, err := listenPlainTCP(o.counters)
 	if err != nil {
 		return nil, fmt.Errorf("-operator-counters: %w", err)
 	}

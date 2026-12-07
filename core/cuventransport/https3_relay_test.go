@@ -294,13 +294,24 @@ func TestHTTPS3RelayRejectsLegacyVersions(t *testing.T) {
 	}
 }
 
-// stockNotFound is http.NotFound's body: the default install's answer (no decoy site), as from a stock Go server.
+// stockNotFound is http.NotFound's body: the answer with no decoy site and the persona off, as from a stock Go
+// server. With the persona (the default) the answer is the reference file server's empty 404 (E1,
+// TestServerPersonaNoSite).
 const stockNotFound = "404 page not found\n"
 
 func TestHTTPS3DecoyDefaultsTo404(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{})
 	conn := newH3Client(t, f.mustDial(t))
+	for _, path := range []string{"/", "/healthz", "/index.html", "/robots.txt"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if response, body := get(t, conn, method, path); response.StatusCode != http.StatusNotFound || body != "" {
+				t.Fatalf("persona: %s %s -> %d %q, want the reference's empty 404", method, path, response.StatusCode, body)
+			}
+		}
+	}
+	f = startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{NoServerPersona: true})
+	conn = newH3Client(t, f.mustDial(t))
 	for _, path := range []string{"/", "/healthz", "/index.html", "/robots.txt", ConnectUDPPathForKey(key)} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			response, body := get(t, conn, method, path)
@@ -417,19 +428,30 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{
 		IdleTimeout: preAuth, MaxConnectionsPerIP: 1000, // Isolate the idle timeout from the per-IP limit.
 	})
-	// The room of unauthorized connections (C A8): 40 at MaxPeers 64.
+	// The room of unauthorized connections (C A8): 40 at MaxPeers 64. One address holds at most a quarter of it
+	// (PROBE-D), so the connections come from several.
 	budget := preAuthBudget + min(64, defaultMaxPeers/8)
+	share := (budget/2 - 1) / 2 // each from its own /24, so the network limit (4 × share) does not apply
+	address := func(i int) net.IP { return net.IPv4(127, 0, byte(1+i/share), 1) }
 	var held []*quic.Conn
 	start := time.Now()
-	for range budget + 8 {
-		if conn, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
+	for i := range budget + 8 {
+		if conn, err := f.dial(t, address(i)); err == nil {
 			held = append(held, conn)
 		}
 	}
 	alive := 0
-	for _, conn := range held {
-		if conn.Context().Err() == nil {
-			alive++
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(20 * time.Millisecond) {
+		// A newcomer beyond a full room is admitted into the overflow and closed when its handshake completes if
+		// nothing can give way (closes are asynchronous).
+		alive = 0
+		for _, conn := range held {
+			if conn.Context().Err() == nil {
+				alive++
+			}
+		}
+		if alive <= budget || time.Now().After(deadline) {
+			break
 		}
 	}
 	t.Logf("relay admitted %d of %d idle unauthenticated connections in %v", len(held), budget+8, time.Since(start))
@@ -438,13 +460,24 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 			len(held), alive, budget*2/3, budget)
 	}
 	// Unless dialing was slow enough for the first connections to expire,
-	// the budget is exactly full now.
+	// the budget is exactly full now (an address that already had
+	// connections there replaced its own youngest, PROBE-D, so more were
+	// admitted than are alive), and an address with none is refused.
 	if time.Since(start) < preAuth/2 {
-		if len(held) != budget {
-			t.Fatalf("relay admitted %d connections, want %d", len(held), budget)
+		for deadline := time.Now().Add(time.Second); alive != budget && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond) // evictions close asynchronously
+			alive = 0
+			for _, conn := range held {
+				if conn.Context().Err() == nil {
+					alive++
+				}
+			}
 		}
-		if _, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
-			t.Fatal("relay admitted a connection beyond its budget")
+		if alive != budget {
+			t.Fatalf("%d connections alive, want the budget %d", alive, budget)
+		}
+		if conn, err := f.dial(t, net.IPv4(127, 0, 200, 1)); err == nil && !closedSoon(conn) {
+			t.Fatal("relay kept a connection beyond its budget")
 		}
 	}
 	deadline := time.After(5 * time.Second)
@@ -549,12 +582,16 @@ func TestHTTPS3AdmissionAccounting(t *testing.T) {
 	if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: victim, AddrVerified: true}); err != nil {
 		t.Fatal("spoofed handshakes used up the validated allowance of an address")
 	}
-	// A quarter of the budget is in use, so every new address needs Retry.
-	if a.total != 3 || !a.requireRetry(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 1}) {
-		t.Fatalf("total %d, Retry threshold not applied", a.total)
+	// Below half the budget, a new address needs no Retry (PROBE-D: global load only); at half, every one does.
+	newcomer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 1}
+	if a.total != 3 || a.requireRetry(newcomer) {
+		t.Fatalf("total %d, Retry below half the budget", a.total)
 	}
 	if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: victim, AddrVerified: true}); err != nil {
 		t.Fatal(err)
+	}
+	if a.total != 4 || !a.requireRetry(newcomer) {
+		t.Fatalf("total %d, Retry threshold not applied at half the budget", a.total)
 	}
 	if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: victim, AddrVerified: true}); err == nil {
 		t.Fatal("validated connections exceeded the per-IP limit")
@@ -581,7 +618,7 @@ func TestHTTPS3PreAuthCap(t *testing.T) {
 			return nil
 		}
 		slot := slotCtx.Value(https3SlotKey{}).(*https3Slot)
-		if verified && !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if verified && !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 		return slot
@@ -597,13 +634,14 @@ func TestHTTPS3PreAuthCap(t *testing.T) {
 	}
 	var unauthorized []*https3Slot
 	for i := range 96 {
-		if i == 23 && a.requireRetry(newcomer) {
-			t.Fatal("Retry required at 23 unauthorized connections")
+		// Retry at half the unauthorized room (PROBE-D: global load only).
+		if i == 47 && a.requireRetry(newcomer) {
+			t.Fatal("Retry required at 47 unauthorized connections")
 		}
-		if i == 24 && !a.requireRetry(newcomer) {
-			t.Fatal("no Retry at 24 unauthorized connections")
+		if i == 48 && !a.requireRetry(newcomer) {
+			t.Fatal("no Retry at 48 unauthorized connections")
 		}
-		slot := admit(net.IPv4(10, 1, byte(i>>8), byte(i)), true, time.Duration(200-i)*time.Second)
+		slot := admit(net.IPv4(10, 1, byte(i), 1), true, time.Duration(200-i)*time.Second) // one per /24
 		if slot == nil {
 			t.Fatalf("unauthorized connection %d refused below the cap", i)
 		}
@@ -636,15 +674,29 @@ func waitAdmissionEmpty(t *testing.T, a *https3Admission) {
 	for {
 		a.mu.Lock()
 		total, pending, validated, preAuth, slots := a.total, len(a.pending), len(a.validated), len(a.preAuth), len(a.slots)
+		verifiedPending, overflow, authorized := len(a.verifiedPending), a.overflow, a.authorized
 		a.mu.Unlock()
-		if total == 0 && pending == 0 && validated == 0 && preAuth == 0 && slots == 0 {
+		if total == 0 && pending == 0 && validated == 0 && preAuth == 0 && slots == 0 &&
+			verifiedPending == 0 && overflow == 0 && authorized == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("slots not released: total %d, pending %d, validated %d, pre-auth %d, slots %d",
-				total, pending, validated, preAuth, slots)
+			t.Fatalf("slots not released: total %d, pending %d, verified pending %d, validated %d, pre-auth %d, "+
+				"overflow %d, authorized %d, slots %d", total, pending, verifiedPending, validated, preAuth, overflow,
+				authorized, slots)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// closedSoon reports whether conn is closed within a second (a newcomer the relay admitted into the overflow and then
+// could not serve).
+func closedSoon(conn *quic.Conn) bool {
+	select {
+	case <-conn.Context().Done():
+		return true
+	case <-time.After(time.Second):
+		return false
 	}
 }
 
@@ -674,7 +726,7 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	}
 	serve := func(slot *https3Slot, age time.Duration) {
 		t.Helper()
-		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 	}
@@ -686,16 +738,24 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	first, second := admit(ip, true), admit(ip, true)
 	serve(first, old+time.Second)
 	serve(second, old)
+	// The newcomer is an unfinished handshake until served; its place is made then (the lead's PROBE-D review).
 	third := admit(ip, true)
-	if third == nil || !evicted[first] || evicted[second] {
-		t.Fatal("per-IP limit did not evict the oldest unauthorized connection")
+	if third == nil || evicted[first] || evicted[second] {
+		t.Fatal("an unfinished handshake evicted a served connection, or was refused")
 	}
 	serve(third, young)
+	if !evicted[first] || evicted[second] {
+		t.Fatal("per-IP limit did not evict the oldest unauthorized connection")
+	}
 	if !second.authorize() || !third.authorize() || first.authorize() {
 		t.Fatal("authorization accounting is wrong")
 	}
-	if admit(ip, true) != nil {
-		t.Fatal("authorized connections were evicted")
+	// Authorized connections are not counted per address (CGNAT): a newcomer from the same address is admitted,
+	// and evicts neither.
+	if newcomer := admit(ip, true); newcomer == nil || evicted[second] || evicted[third] {
+		t.Fatal("authorized connections kept their address's newcomer out, or were evicted")
+	} else {
+		newcomer.release()
 	}
 
 	// Per network: eight unauthorized connections fill 192.0.2.0/24; the
@@ -711,31 +771,45 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 			network = append(network, slot)
 		}
 	}
-	if admit(net.IPv4(192, 0, 2, 6), true) != nil {
-		t.Fatal("network limit not enforced while no connection could be evicted")
+	// The network limit applies when a handshake completes (an unfinished one counts per address only).
+	tryServe := func(slot *https3Slot) bool {
+		return slot != nil && slot.serve(nil, time.Now(), func() { evicted[slot] = true }, true)
 	}
-	if admit(net.IPv4(198, 51, 100, 1), true) == nil {
+	if blocked := admit(net.IPv4(192, 0, 2, 6), true); tryServe(blocked) {
+		t.Fatal("network limit not enforced while no connection could be evicted")
+	} else if blocked != nil {
+		blocked.release()
+	}
+	if other := admit(net.IPv4(198, 51, 100, 1), true); !tryServe(other) {
 		t.Fatal("network limit blocked another network")
 	}
 	a.mu.Lock()
 	network[3].served = time.Now().Add(-old)
 	a.mu.Unlock()
-	if admit(net.IPv4(192, 0, 2, 6), true) == nil || !evicted[network[3]] {
+	if !tryServe(admit(net.IPv4(192, 0, 2, 6), true)) || !evicted[network[3]] {
 		t.Fatal("network limit did not evict the oldest unauthorized connection")
 	}
 
 	// Total: 2 authorized + 8 + 1 = 11 of 20. Fill the budget from other
-	// networks with connections that are not yet served.
+	// networks with connections served just now (too young to evict).
 	var fill []*https3Slot
 	for i := range 9 {
 		slot := admit(net.IPv4(203, 0, byte(i), 1), true)
 		if slot == nil {
 			t.Fatal("refused below the budget")
 		}
+		serve(slot, young)
 		fill = append(fill, slot)
 	}
-	if admit(net.IPv4(203, 0, 100, 1), false) != nil || admit(net.IPv4(203, 0, 101, 1), true) != nil {
-		t.Fatal("admitted beyond the budget with nothing to evict")
+	// A full budget: an unvalidated newcomer is refused; a validated one is admitted into the overflow and served
+	// only if a served connection can give way when its handshake completes.
+	if admit(net.IPv4(203, 0, 100, 1), false) != nil {
+		t.Fatal("an unvalidated connection was admitted beyond the budget")
+	}
+	if overflow := admit(net.IPv4(203, 0, 101, 1), true); tryServe(overflow) {
+		t.Fatal("served beyond the budget with nothing to evict")
+	} else if overflow != nil {
+		overflow.release()
 	}
 	a.mu.Lock()
 	network[0].served = time.Now().Add(-old)
@@ -743,7 +817,7 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	if admit(net.IPv4(203, 0, 100, 1), false) != nil {
 		t.Fatal("an unvalidated connection displaced another")
 	}
-	if admit(net.IPv4(203, 0, 101, 1), true) == nil || !evicted[network[0]] {
+	if !tryServe(admit(net.IPv4(203, 0, 101, 1), true)) || !evicted[network[0]] {
 		t.Fatal("budget did not evict the oldest unauthorized connection")
 	}
 
@@ -791,7 +865,7 @@ func TestHTTPS3EvictionPrefersIdleConnections(t *testing.T) {
 	}
 	serve := func(slot *https3Slot, age time.Duration) {
 		t.Helper()
-		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 	}
@@ -803,12 +877,18 @@ func TestHTTPS3EvictionPrefersIdleConnections(t *testing.T) {
 	busy := admit(net.IPv4(203, 0, 113, 1))
 	serve(busy, 3*time.Second)
 	busy.active.Add(1)
+	// The newcomer takes its place when its handshake completes (serve).
 	newcomer := admit(net.IPv4(203, 0, 114, 1))
-	if newcomer == nil || !evicted[idle] || evicted[oldBusy] || evicted[busy] {
-		t.Fatal("eviction did not prefer the idle connection over older busy ones")
+	if newcomer == nil || evicted[idle] {
+		t.Fatal("a newcomer was refused, or evicted at admission")
 	}
 	serve(newcomer, 0) // Idle, but too young to be evicted.
-	if admit(net.IPv4(203, 0, 115, 1)) == nil || !evicted[oldBusy] || evicted[busy] || evicted[newcomer] {
+	if !evicted[idle] || evicted[oldBusy] || evicted[busy] {
+		t.Fatal("eviction did not prefer the idle connection over older busy ones")
+	}
+	last := admit(net.IPv4(203, 0, 115, 1))
+	serve(last, 0)
+	if !evicted[oldBusy] || evicted[busy] || evicted[newcomer] {
 		t.Fatal("a busy connection was not evicted when no idle one could be")
 	}
 	cancel()
@@ -824,19 +904,23 @@ func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
 	f := startHTTPS3Relay(t, RelayConfig{Key: key, MaxPeers: 1}, HTTPS3Options{
 		IdleTimeout: time.Minute, MaxConnectionsPerIP: 1000,
 	})
-	// The room of unauthorized connections (C A8): 32 at MaxPeers 1.
+	// The room of unauthorized connections (C A8): 32 at MaxPeers 1, from several addresses (one holds at most a
+	// quarter of it, PROBE-D).
 	budget := preAuthBudget + min(64, 1/8)
+	address := func(i int) net.IP { return net.IPv4(127, 0, byte(1+i/((budget/2-1)/2)), 1) }
 	start := time.Now()
 	var held []*quic.Conn
-	for range budget {
-		conn, err := f.dial(t, net.IPv4(127, 0, 0, 1))
+	for i := range budget {
+		conn, err := f.dial(t, address(i))
 		if err != nil {
 			t.Fatal(err)
 		}
 		held = append(held, conn)
 	}
 	if time.Since(start) < evictAfter/2 {
-		if _, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
+		// From an address with no connections there: another address's young connections are not evictable, so
+		// the newcomer (admitted into the overflow) is closed when its handshake completes.
+		if conn, err := f.dial(t, net.IPv4(127, 0, 200, 1)); err == nil && !closedSoon(conn) {
 			t.Fatal("a connection served for less than the eviction age was evicted")
 		}
 	}
@@ -921,7 +1005,7 @@ func TestServeHTTPSDecoyAdvertisesHTTP3(t *testing.T) {
 		if got := response.Header.Get("Alt-Svc"); got != `h3=":8443"; ma=2592000` { // the server persona (persona.go)
 			t.Fatalf("Alt-Svc = %q", got)
 		}
-		wantStatus, wantBody := http.StatusNotFound, stockNotFound
+		wantStatus, wantBody := http.StatusNotFound, "" // the persona's empty 404 (E1)
 		if opts.DecoyDir != "" {
 			wantStatus, wantBody = http.StatusOK, "home"
 		}

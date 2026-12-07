@@ -59,7 +59,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only, never together with `fec` in version 1 | hs (carrier), wire (envelope) | landed |
 | 19 | `ev4` | ENVELOPE-V4: the version 4 envelope (counter 4, AEAD(payload \| kind \| zeros), tag 16: a constant 21 B) under the per-request exporter-bound key, on HTTPS/3 and TCP; asked by the client, granted per carrier kind (relay `-envelope-v4=h3,tcp`); the early key of 快速恢复连接 stays v3 (`docs/roadmap/ENVELOPE-V4.md`) | wire | reserved |
 | 20 | `e4c` | ENVELOPE-V4 §4.1a: with `ev4`, the client lacks hardware AES and asks for ChaCha20-Poly1305 instead of AES-256-GCM; the relay echoes it with `ev4` only, and the choice is part of the v4 key derivation, so a mismatch fails at derivation | wire | reserved |
-| 21–63 | — | — | — | free |
+| 21 | `trm` | TCP-TERM (DECISIONS #7, docs/roadmap/TCP-TERM.md): the relay terminates the client's TCP connections on CONNECT streams of the same connection and dials their destinations; asked only in 标准模式 (never 高安全 or 智能), offered with the relay's `-tcp-termination` (实验性, off by default) and only with a loopback WireGuard upstream; Side: relay landed (slice 1, HTTPS/3 only); client pending | edge (relay), hs (client) | landed |
+| 22–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -160,7 +161,12 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
 | 22 | receive-window raise and unsent bytes (`ReceiveStream.RaiseReceiveWindow`, `SendStream.UnsentBytes`; hs throughput spec A) | X2 | landed |
-| 23–99 | — | — | free |
+| 23 | ConnContext cancellation closes the connection (`Conn.closeForContext`; PROBE-D, the relay's unfinished handshakes) | edge (Hook) | landed |
+| 24 | PMTUD re-probe 30 s after a search capped below its maximum (`mtuReprobeAfter`; hs drop table) | hs | landed |
+| 25 | `Config.IgnoreUnauthenticatedClose` (Version Negotiation and Initial-level CONNECTION_CLOSE ignored by the client; owner plan A8) | hs | landed |
+| 26 | HyStart++ (RFC 9406) in the NewReno sender's slow start | hs | landed |
+| 27 | `Conn.RaiseMaxIncomingStreams` (TCP-TERM, raised after authorization) | hs | landed |
+| 28–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

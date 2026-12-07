@@ -146,6 +146,9 @@ ss)
         elif [[ ${STUB_WG_PORT_OWNER:-} == program ]]; then
             echo 'UNCONN 0 0 0.0.0.0:51820 0.0.0.0:* users:(("openvpn",pid=200,fd=5))'
         fi
+    elif [[ ${1:-} == -Hlnptu && $# == 1 && ${STUB_OTHER_TUNNEL:-0} == 1 ]]; then
+        echo 'udp UNCONN 0 0 *:8443 *:* users:(("hysteria",pid=300,fd=7))'
+        echo 'tcp LISTEN 0 511 *:1194 *:* users:(("openvpn",pid=301,fd=6))'
     elif [[ ${1:-} == -Hlnptu && ${STUB_PORT_BUSY:-0} == 1 ]]; then
         echo 'tcp LISTEN 0 511 *:443 *:* users:(("nginx",pid=100,fd=6))'
     elif [[ ${1:-} == -Hlnu && -e $state/active/cuven-relay.service ]]; then
@@ -225,6 +228,12 @@ ip)
             echo "2: eth0    inet6 2001:db8:1::99/64 scope global temporary dynamic \\       valid_lft 86000sec preferred_lft 14000sec"
             echo "2: eth0    inet6 2001:db8:1::10/64 scope global dynamic mngtmpaddr \\       valid_lft 86000sec preferred_lft 14000sec"
         fi
+        ;;
+    "-o -4 addr show scope global")
+        echo "2: eth0    inet ${STUB_ADDRESS4:-45.76.10.20}/24 brd 45.76.10.255 scope global eth0\\       valid_lft forever preferred_lft forever"
+        for address in ${STUB_EXTRA_ADDRESS4:-}; do
+            echo "2: eth0    inet $address/32 scope global eth0\\       valid_lft forever preferred_lft forever"
+        done
         ;;
     "-o -6 addr show scope global")
         for address in ${STUB_IPV6_GLOBAL:-}; do

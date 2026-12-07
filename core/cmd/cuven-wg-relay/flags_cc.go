@@ -36,10 +36,14 @@ func init() {
 // patch and edge's hook in https3_relay.go). Until then the relay never offers tcc, whatever -tunnel-cc-allow says.
 const breakerAvailable = false
 
-// bbr3Available is set in the commit that installs BBRv3 through patch 19 (relay-wide and per session). It is a
-// second switch beside bbr3.GatePassed: flipping GatePassed alone changes nothing here until BBRv3 can be installed,
-// and both must hold (bbr3Allowed).
-const bbr3Available = false
+// bbr3Available: BBRv3 can be installed per session through patch 19 (installDownlink, bbr3.NewQUIC). It is a
+// second switch beside the gate (bbr3.Allowed: GatePassed, or the operator's -bbr3-experimental); both must hold
+// (bbr3Allowed). The relay-wide -quic-cc bbr3 is not installable yet (bbr3RelayWide).
+const bbr3Available = true
+
+// bbr3RelayWide: the relay-wide HTTPS/3 sender cannot be BBRv3 yet (quic-go's Config selects only NewReno or BBRv1),
+// so -quic-cc bbr3 is refused whatever the gate.
+const bbr3RelayWide = false
 
 // bbr3Allowed is the relay's rule for BBRv3, relay-wide or per session: the gate passed and patch 19 installs it.
 func bbr3Allowed(gatePassed, available bool) bool { return gatePassed && available }
@@ -51,8 +55,9 @@ func relayBBR(legacyBBR bool) bool { return legacyBBR || relayQUICCC == "bbr1" }
 var relayQUICCC = "newreno"
 
 type ccOptions struct {
-	quicCC string
-	allow  string
+	quicCC       string
+	allow        string
+	experimental bool
 }
 
 func (o *ccOptions) register(fs *flag.FlagSet) {
@@ -60,6 +65,8 @@ func (o *ccOptions) register(fs *flag.FlagSet) {
 		"with -https3, experimental: the relay-wide QUIC sender for sessions that ask for none: newreno, bbr1 (as -bbr) or bbr3")
 	fs.StringVar(&o.allow, "tunnel-cc-allow", "breaker,bbr3",
 		"with -https3, experimental: downlink controllers a session may ask for: none, breaker, bbr3 or breaker,bbr3 (offered only where this relay can apply them)")
+	fs.BoolVar(&o.experimental, "bbr3-experimental", false,
+		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs)")
 }
 
 // parseAllow parses -tunnel-cc-allow.
@@ -90,7 +97,7 @@ func offer(breaker, bbr bool) cuventransport.NegSet {
 	if breaker && breakerAvailable {
 		s = s.With(cuventransport.NegTCC)
 	}
-	if bbr && bbr3Allowed(bbr3.GatePassed, bbr3Available) {
+	if bbr && bbr3Allowed(bbr3.Allowed(), bbr3Available) {
 		s = s.With(cuventransport.NegBB3)
 	}
 	return s
@@ -107,15 +114,18 @@ func (o *ccOptions) apply(fs *flag.FlagSet, n *cuventransport.Negotiation, https
 	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	if !https && (explicit["quic-cc"] || explicit["tunnel-cc-allow"]) {
-		return errors.New("-quic-cc and -tunnel-cc-allow require -https3")
+	if !https && (explicit["quic-cc"] || explicit["tunnel-cc-allow"] || o.experimental) {
+		return errors.New("-quic-cc, -tunnel-cc-allow and -bbr3-experimental require -https3")
+	}
+	if o.experimental {
+		bbr3.EnableExperimental(true)
 	}
 	switch o.quicCC {
 	case "newreno":
 	case "bbr1":
 	case "bbr3":
-		if !bbr3Allowed(bbr3.GatePassed, bbr3Available) {
-			return errors.New("-quic-cc bbr3 is not available yet (its gate has not passed)")
+		if !bbr3RelayWide || !bbr3Allowed(bbr3.Allowed(), bbr3Available) {
+			return errors.New("-quic-cc bbr3 is not available yet (per session only: -tunnel-cc-allow bbr3)")
 		}
 	default:
 		return fmt.Errorf("-quic-cc: %q is not newreno, bbr1 or bbr3", o.quicCC)

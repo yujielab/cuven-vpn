@@ -1,0 +1,581 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "343be4f3+dirty",
+  "when": "2026-12-07T05:29:58.027970193Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1252",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.08,
+    "loadEnd": 0.71,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk download, 1 % loss [sender set cubic]",
+      "metric": "goodput over 9s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "1 % loss",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "WireGuard (wireguard-go)",
+          "protocol": "WireGuard (wireguard-go)",
+          "mode": "the inner TCP's cubic (WireGuard adds no controller)",
+          "version": "wireguard-go v0.0.0-20261024220952-b3bc704ef0ee",
+          "config": "wireguard-go v0.0.0-20261024220952-b3bc704ef0ee, MTU 1420 (wg-quick default), PSK, no keepalive; client without UDP GSO/GRO, as on iOS (fieldlab.NoOffloadBind); kernel TCP inside",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 600µs over 3511 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 1.1818342261486021,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0.9167719603734478,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 1.4432572611904193,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 1.1806211492374896,
+            "sd": 0.26324474669170217,
+            "lo": 0.5266321668909949,
+            "hi": 1.8346101315839842,
+            "median": 1.1818342261486021,
+            "q1": 1.049303093261025,
+            "q3": 1.3125457436695107,
+            "p10": 0.9697844135284787,
+            "p90": 1.390972654182056,
+            "values": [
+              1.1818342261486021,
+              0.9167719603734478,
+              1.4432572611904193
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 1.1806211492374896,
+            "sd": 0.26324474669170217,
+            "lo": 0.5266321668909949,
+            "hi": 1.8346101315839842,
+            "median": 1.1818342261486021,
+            "q1": 1.049303093261025,
+            "q3": 1.3125457436695107,
+            "p10": 0.9697844135284787,
+            "p90": 1.390972654182056,
+            "values": [
+              1.1818342261486021,
+              0.9167719603734478,
+              1.4432572611904193
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 19.006173437219463,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 19.17168309406093,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 19.289059007660907,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 19.155638512980435,
+            "sd": 0.14212365365248583,
+            "lo": 18.802555289905104,
+            "hi": 19.508721736055765,
+            "median": 19.17168309406093,
+            "q1": 19.0889282656402,
+            "q3": 19.230371050860917,
+            "p10": 19.039275368587756,
+            "p90": 19.26558382494091,
+            "values": [
+              19.006173437219463,
+              19.17168309406093,
+              19.289059007660907
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 19.155638512980435,
+            "sd": 0.14212365365248583,
+            "lo": 18.802555289905104,
+            "hi": 19.508721736055765,
+            "median": 19.17168309406093,
+            "q1": 19.0889282656402,
+            "q3": 19.230371050860917,
+            "p10": 19.039275368587756,
+            "p90": 19.26558382494091,
+            "values": [
+              19.006173437219463,
+              19.17168309406093,
+              19.289059007660907
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 19.31292005827602,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 19.24650166043096,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 19.11088752354101,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 19.223436414082663,
+            "sd": 0.10297228007912623,
+            "lo": 18.967618444283957,
+            "hi": 19.47925438388137,
+            "median": 19.24650166043096,
+            "q1": 19.178694591985984,
+            "q3": 19.27971085935349,
+            "p10": 19.138010350919,
+            "p90": 19.299636378707007,
+            "values": [
+              19.31292005827602,
+              19.24650166043096,
+              19.11088752354101
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 19.223436414082663,
+            "sd": 0.10297228007912623,
+            "lo": 18.967618444283957,
+            "hi": 19.47925438388137,
+            "median": 19.24650166043096,
+            "q1": 19.178694591985984,
+            "q3": 19.27971085935349,
+            "p10": 19.138010350919,
+            "p90": 19.299636378707007,
+            "values": [
+              19.31292005827602,
+              19.24650166043096,
+              19.11088752354101
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "void: 3 bridge stalls (lag \u003e 5ms) in 15.02s, more than the 2 allowed",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 18.43271876278975,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 18.552366662527437,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 18.524581845332005,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 18.50322242354973,
+            "sd": 0.06261847692226823,
+            "lo": 18.34765694878475,
+            "hi": 18.65878789831471,
+            "median": 18.524581845332005,
+            "q1": 18.478650304060878,
+            "q3": 18.53847425392972,
+            "p10": 18.4510913792982,
+            "p90": 18.54680969908835,
+            "values": [
+              18.43271876278975,
+              18.552366662527437,
+              18.524581845332005
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 18.50322242354973,
+            "sd": 0.06261847692226823,
+            "lo": 18.34765694878475,
+            "hi": 18.65878789831471,
+            "median": 18.524581845332005,
+            "q1": 18.478650304060878,
+            "q3": 18.53847425392972,
+            "p10": 18.4510913792982,
+            "p90": 18.54680969908835,
+            "values": [
+              18.43271876278975,
+              18.552366662527437,
+              18.524581845332005
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bulk upload (counted at the receiver), 1 % loss [sender set cubic]",
+      "metric": "goodput over 9s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "1 % loss",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "WireGuard (wireguard-go)",
+          "protocol": "WireGuard (wireguard-go)",
+          "mode": "the inner TCP's cubic (WireGuard adds no controller)",
+          "version": "wireguard-go v0.0.0-20261024220952-b3bc704ef0ee",
+          "config": "wireguard-go v0.0.0-20261024220952-b3bc704ef0ee, MTU 1420 (wg-quick default), PSK, no keepalive; client without UDP GSO/GRO, as on iOS (fieldlab.NoOffloadBind); kernel TCP inside",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.069408043373059,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 1.0152206759402342,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 1.5596444433045191,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 1.5480910542059376,
+            "sd": 0.5271886398752204,
+            "lo": 0.2383761731701146,
+            "hi": 2.8578059352417604,
+            "median": 1.5596444433045191,
+            "q1": 1.2874325596223768,
+            "q3": 1.814526243338789,
+            "p10": 1.1241054294130912,
+            "p90": 1.967455323359351,
+            "values": [
+              2.069408043373059,
+              1.0152206759402342,
+              1.5596444433045191
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 1.5480910542059376,
+            "sd": 0.5271886398752204,
+            "lo": 0.2383761731701146,
+            "hi": 2.8578059352417604,
+            "median": 1.5596444433045191,
+            "q1": 1.2874325596223768,
+            "q3": 1.814526243338789,
+            "p10": 1.1241054294130912,
+            "p90": 1.967455323359351,
+            "values": [
+              2.069408043373059,
+              1.0152206759402342,
+              1.5596444433045191
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 18.87395231333353,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "void: 3 bridge stalls (lag \u003e 5ms) in 15.101s, more than the 2 allowed",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 19.07381968678032,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 19.16356196422293,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 19.03711132144559,
+            "sd": 0.14825338288292378,
+            "lo": 18.66879977783641,
+            "hi": 19.40542286505477,
+            "median": 19.07381968678032,
+            "q1": 18.973886000056922,
+            "q3": 19.118690825501623,
+            "p10": 18.913925788022887,
+            "p90": 19.145613508734407,
+            "values": [
+              18.87395231333353,
+              19.07381968678032,
+              19.16356196422293
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 19.03711132144559,
+            "sd": 0.14825338288292378,
+            "lo": 18.66879977783641,
+            "hi": 19.40542286505477,
+            "median": 19.07381968678032,
+            "q1": 18.973886000056922,
+            "q3": 19.118690825501623,
+            "p10": 18.913925788022887,
+            "p90": 19.145613508734407,
+            "values": [
+              18.87395231333353,
+              19.07381968678032,
+              19.16356196422293
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 19.090459327169622,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 18.996780682658404,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 19.11007772878958,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 19.0657725795392,
+            "sd": 0.06054859037945077,
+            "lo": 18.915349402999436,
+            "hi": 19.216195756078964,
+            "median": 19.090459327169622,
+            "q1": 19.04362000491401,
+            "q3": 19.1002685279796,
+            "p10": 19.015516411560647,
+            "p90": 19.106154048465587,
+            "values": [
+              19.090459327169622,
+              18.996780682658404,
+              19.11007772878958
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 19.0657725795392,
+            "sd": 0.06054859037945077,
+            "lo": 18.915349402999436,
+            "hi": 19.216195756078964,
+            "median": 19.090459327169622,
+            "q1": 19.04362000491401,
+            "q3": 19.1002685279796,
+            "p10": 19.015516411560647,
+            "p90": 19.106154048465587,
+            "values": [
+              19.090459327169622,
+              18.996780682658404,
+              19.11007772878958
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "9a62958d2cf295f2fe20ac6c643d937697b024b9df6b87155961cb3002c39c2e",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 18.340423100755366,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 18.588891990822614,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 18.098163591809406,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 18.342492894462463,
+            "sd": 0.2453707468994803,
+            "lo": 17.73290897273534,
+            "hi": 18.952076816189585,
+            "median": 18.340423100755366,
+            "q1": 18.219293346282385,
+            "q3": 18.464657545788988,
+            "p10": 18.1466154935986,
+            "p90": 18.539198212809165,
+            "values": [
+              18.340423100755366,
+              18.588891990822614,
+              18.098163591809406
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 18.342492894462463,
+            "sd": 0.2453707468994803,
+            "lo": 17.73290897273534,
+            "hi": 18.952076816189585,
+            "median": 18.340423100755366,
+            "q1": 18.219293346282385,
+            "q3": 18.464657545788988,
+            "p10": 18.1466154935986,
+            "p90": 18.539198212809165,
+            "values": [
+              18.340423100755366,
+              18.588891990822614,
+              18.098163591809406
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "method": "dns's speed cells (core/internal/fieldlab/speed: fresh bridge, origin and session per run; rows paired by run index and seed; clean-path preflight per row, a row that does not connect there is not run; void rules and the NOT COMPARABLE judgement as in speed_test.go) over tlab's rivals (core/internal/fieldlab/configs, each configured as its documentation recommends, cited per row) beside dns's rows, all on tlab's container. Rivals' clients run with QUIC_GO_DISABLE_GSO=true. The wireguard-go and amneziawg-go rivals are the rival binary with its own Linux offloads (not iOS-like), as shipped on Linux, unpatched; the iOS-like WireGuard reference for parity is dns's WireGuard row (vendored wireguard-go with fieldlab.NewNoOffloadBind). Row.Binary is the SHA-256 of the binary carrying the row's traffic (the rival's client; the runner itself for dns's rows), Row.Harness that of this test binary; every executed rival binary is listed at the end. Executed rival binaries (SHA-256): hysteria sha256 c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e; sing-box sha256 9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f.",
+  "diagnostics": [
+    "CUVEN_FIELDLAB_PATHS=1 % loss",
+    "CUVEN_FIELDLAB_SECONDS=9",
+    "FIELDLAB_RIVALS=hysteria2-brutal,hysteria2-bbr,tuic-v5",
+    "FIELDLAB_REFERENCE=wg",
+    "n=3 \u003c 10"
+  ]
+}

@@ -1,0 +1,464 @@
+{
+  "commit": "c01a152c97bc593159deda9ec59fb95d6610a7be+dirty",
+  "binaries": {
+    "cuven-wg-relay": "0a9e6e624d46017667cb3db68e322560aed449c1b71ead1946477aadba966b14",
+    "fieldlab-site": "7db7d70f726463b461804e0faa3ed913e7807a83e8c7f305ff547b0744e2382a",
+    "privacy.test (app engine roles)": "1aa6f8aeef47006f262d40e33a8ec191a637966d88996ad477bf67a7042c0436"
+  },
+  "rows": [
+    {
+      "protocol": "solomon-https3",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 791,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 12,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 8,
+      "stablePrefix": 0,
+      "firstSize": [
+        1280,
+        1280
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 330,
+      "connectExchanges": 11,
+      "connectDetail": [
+        {
+          "startMs": 13,
+          "endMs": 7190,
+          "packets": 306,
+          "up": 116,
+          "down": 190,
+          "upBytes": 18059,
+          "downBytes": 193103
+        },
+        {
+          "startMs": 7781,
+          "endMs": 7807,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 34,
+          "downBytes": 1390
+        },
+        {
+          "startMs": 10587,
+          "endMs": 10612,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 34,
+          "downBytes": 126
+        },
+        {
+          "startMs": 15365,
+          "endMs": 15391,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 282,
+          "downBytes": 38
+        },
+        {
+          "startMs": 24078,
+          "endMs": 24104,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 282,
+          "downBytes": 38
+        },
+        {
+          "startMs": 26761,
+          "endMs": 26787,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 27477,
+          "endMs": 27502,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 155,
+          "downBytes": 164
+        },
+        {
+          "startMs": 31696,
+          "endMs": 31721,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 42464,
+          "endMs": 42490,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 51417,
+          "endMs": 51443,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 58849,
+          "endMs": 58875,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 156,
+          "downBytes": 196
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 9999,
+          "endMs": 10025,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 22473,
+          "endMs": 22499,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 25379,
+          "endMs": 25405,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 156,
+          "downBytes": 196
+        },
+        {
+          "startMs": 31051,
+          "endMs": 31077,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 40779,
+          "endMs": 40805,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 156,
+          "downBytes": 164
+        },
+        {
+          "startMs": 54890,
+          "endMs": 54915,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 78986,
+          "endMs": 79014,
+          "packets": 8,
+          "up": 4,
+          "down": 4,
+          "upBytes": 820,
+          "downBytes": 487
+        },
+        {
+          "startMs": 104703,
+          "endMs": 104729,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 127653,
+          "endMs": 127679,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 164
+        },
+        {
+          "startMs": 152712,
+          "endMs": 152738,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 310,
+          "downBytes": 163
+        },
+        {
+          "startMs": 177978,
+          "endMs": 178004,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 164
+        },
+        {
+          "startMs": 199199,
+          "endMs": 199226,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 539,
+          "downBytes": 323
+        },
+        {
+          "startMs": 222198,
+          "endMs": 222225,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 310,
+          "downBytes": 163
+        },
+        {
+          "startMs": 246855,
+          "endMs": 246881,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 163
+        },
+        {
+          "startMs": 272244,
+          "endMs": 272271,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 163
+        },
+        {
+          "startMs": 297415,
+          "endMs": 297441,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 163
+        },
+        {
+          "startMs": 315624,
+          "endMs": 315650,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 340754,
+          "endMs": 340781,
+          "packets": 8,
+          "up": 4,
+          "down": 4,
+          "upBytes": 660,
+          "downBytes": 455
+        },
+        {
+          "startMs": 365574,
+          "endMs": 365600,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 390028,
+          "endMs": 390054,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 164
+        },
+        {
+          "startMs": 414389,
+          "endMs": 414414,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 310,
+          "downBytes": 195
+        },
+        {
+          "startMs": 439085,
+          "endMs": 439110,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 288,
+          "downBytes": 164
+        },
+        {
+          "startMs": 464324,
+          "endMs": 464351,
+          "packets": 9,
+          "up": 5,
+          "down": 4,
+          "upBytes": 681,
+          "downBytes": 455
+        },
+        {
+          "startMs": 483014,
+          "endMs": 483040,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 163
+        },
+        {
+          "startMs": 501090,
+          "endMs": 501115,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 519097,
+          "endMs": 519126,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 163
+        },
+        {
+          "startMs": 541701,
+          "endMs": 541727,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 567401,
+          "endMs": 567427,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 257,
+          "downBytes": 164
+        },
+        {
+          "startMs": 590152,
+          "endMs": 590179,
+          "packets": 7,
+          "up": 4,
+          "down": 3,
+          "upBytes": 560,
+          "downBytes": 297
+        }
+      ],
+      "idleSeconds": 600,
+      "idlePackets": 123,
+      "idleExchanges": 29,
+      "keepaliveMedianMs": 24096,
+      "notes": [
+        "IP 模式（安装脚本默认：自签名证书，二维码携带指纹）",
+        "客户端日志和写入磁盘两栏仅引擎（iOS 应用的日志和存储不在此测量）：the client here is the Go engine (mobile.Engine) in dns's test role, not the iOS app and its extension; what the app stores is stated in README 隐私说明 and PrivacyView, and enforced by StorageManifest and the privacy gate",
+        "relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+        "cuven-wg-relay has no debug log level: default only"
+      ],
+      "engineOnly": true,
+      "sniMode": "IP 模式；推荐的 --domain 安装会像其他协议一样明文发送域名（见 --domain 行）"
+    }
+  ]
+}

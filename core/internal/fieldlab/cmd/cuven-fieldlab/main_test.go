@@ -3,6 +3,10 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"slices"
 	"strings"
 	"testing"
@@ -36,7 +40,21 @@ func TestRowFor(t *testing.T) {
 	if r, err := rowFor(b, "wireguard:mtu=1420,clamp=1300"); err != nil || r.clamp != 1300 {
 		t.Fatalf("wireguard clamp: %+v %v", r, err)
 	}
-	for _, bad := range []string{"solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
+	if r, err := rowFor(b, "solomon:split=1"); err != nil || !r.split || !strings.Contains(r.mode, "split envelopes on (relay -split-envelopes)") {
+		t.Fatalf("split: %+v %v", r, err)
+	}
+	if r, err := rowFor(b, "solomon:split=0,ref=1"); err != nil || r.split || !strings.Contains(r.mode, "split envelopes off") {
+		t.Fatalf("split off: %+v %v", r, err)
+	}
+	if r, err := rowFor(b, "solomon:fec=1"); err != nil || !r.fec || !slices.Contains(r.clientArgs, "-lossrepair") ||
+		!strings.Contains(r.mode, "loss repair on") {
+		t.Fatalf("fec: %+v %v", r, err)
+	}
+	if r, err := rowFor(b, "solomon:trm=1"); err != nil || !r.trm || !slices.Contains(r.clientArgs, "-trm") ||
+		!strings.Contains(r.mode, "TCP termination on") {
+		t.Fatalf("trm: %+v %v", r, err)
+	}
+	for _, bad := range []string{"wireguard:trm=1", "wireguard:fec=1", "solomon:fec=2", "wireguard:split=1", "solomon:split=2", "solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
 		"solomon:clamp=1280", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1", "solomon:mtu=1300,mtu=1340"} {
 		if _, err := rowFor(b, bad); err == nil {
 			t.Fatalf("%q accepted", bad)
@@ -86,5 +104,27 @@ func TestBlackHoleName(t *testing.T) {
 		if got := blackHoleName(in); got != want {
 			t.Fatalf("%q -> %q", in, got)
 		}
+	}
+}
+
+// TestUploadFallback: a missing in-band upload result is replaced by the
+// server's out-of-band copy, marked as such; with neither it is "no data".
+func TestUploadFallback(t *testing.T) {
+	dir := t.TempDir()
+	missing := fieldlab.Transfer{Failure: "no upload result: fieldlab: no upload result: i/o timeout"}
+	if got := uploadFallback(missing, dir); !strings.HasPrefix(got.Failure, "no data: no upload result in band or out of band") || got.Bytes != 0 {
+		t.Fatalf("neither: %+v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fieldlab.UploadResultFile), []byte(`{"bytes":1000,"seconds":10,"mbps":0.0008,"longestGapNs":2000000000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := uploadFallback(missing, dir)
+	if got.Source != "out-of-band" || got.Bytes != 1000 || got.Failure != "" ||
+		!strings.HasPrefix(fieldlab.Flag(got, 20, false), "stall") {
+		t.Fatalf("out of band: %+v", got)
+	}
+	inBand := fieldlab.Transfer{Bytes: 5, Source: "in-band"}
+	if got := uploadFallback(inBand, dir); got.Source != "in-band" || got.Bytes != 5 {
+		t.Fatalf("in band replaced: %+v", got)
 	}
 }

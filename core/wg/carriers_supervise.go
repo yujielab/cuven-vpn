@@ -157,6 +157,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if !m.confirmStall(ctx, ac) {
 		return
 	}
+	m.noteStall(ac, time.Now()) // the IP-freeze rule
 	if ac.conn.kind() == CarrierHTTPS3 {
 		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
 			m.migrations.Add(1)
@@ -199,10 +200,18 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		}
 	}
 	hint := m.currentHint()
+	ac := m.current.Load()
+	if ac != nil && ac.path.SameInterface(hint) && ac.path.Network == hint.Network {
+		// Debounce (A1): the updates that posted this change ended on the path the carrier already uses (a flap
+		// such as Wi-Fi → cellular → Wi-Fi within one supervisor turn, or an update that changed nothing the
+		// carrier depends on). Nothing to move: no migration, no redial. A carrier the old addresses broke is still
+		// found by the stall watchdog.
+		m.pathDebounced.Add(1)
+		return
+	}
 	if s.upgradedOn != hint.Key() {
 		m.endProbation(s)
 	}
-	ac := m.current.Load()
 	if ac == nil {
 		m.recover(ctx, s)
 		return
@@ -232,6 +241,9 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
 	ac.migrateCalls++
 	err := ac.conn.migrate(ctx, hint)
+	if err == nil {
+		ac.path = hint
+	}
 	if err == nil && ac.conn.kind() == CarrierHTTPS3 {
 		// The relay validated the new path (QUIC path validation), so it still holds the session. A UDP socket
 		// swap proves nothing: it is not marked fresh.

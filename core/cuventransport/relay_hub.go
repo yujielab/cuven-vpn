@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,6 +66,8 @@ type relayHub struct {
 	firstFlightPadding bool
 	// counters are the operator counters (DESIGN19 PROBE-E, counters.go); nil when off.
 	counters *RelayCounters
+	// tcpTerm is TCP-TERM's relay-wide state (tcp_term.go); nil unless trm is offered.
+	tcpTerm *tcpTermination
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
 	// dialUpstream opens a session's upstream: the loopback WireGuard, or
@@ -100,7 +103,22 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 	if opts.SpeedTest {
 		speed = newSpeedService(ring, tcpCarrier)
 	}
+	negotiation := cfg.Negotiation
+	var tcpTerm *tcpTermination
+	if negotiation.Offer.Has(NegTrm) {
+		// TCP-TERM: only a relay whose WireGuard server is this host (a loopback upstream, no chain) terminates TCP,
+		// so no new party sees a device's connections.
+		if cfg.Upstream.Addr().IsLoopback() && negotiation.Upstream == nil {
+			egress := newEgress()
+			egress.allow = append([]netip.Prefix(nil), cfg.EgressAllow...)
+			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), egress, opts.Counters)
+			tcpTerm.dial = exitDialer(cfg.ExitAddresses)
+		} else {
+			negotiation.Offer &^= NegSetOf(NegTrm)
+		}
+	}
 	return &relayHub{
+		tcpTerm:            tcpTerm,
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
 		maxSessionsPerKey:  cfg.MaxSessionsPerKey,
@@ -112,7 +130,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		limiter:            newCoverLimiter(opts.CoverBytesPerSecond),
 		tcpCarrier:         tcpCarrier,
 		speed:              speed,
-		negotiation:        cfg.Negotiation,
+		negotiation:        negotiation,
 		dialUpstream:       cfg.Negotiation.Upstream,
 		firstFlightPadding: opts.FirstFlightPadding,
 		counters:           opts.Counters,
@@ -226,6 +244,10 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !granted.bits.Has(NegEV4) {
 			granted.bits &^= NegSetOf(NegE4C)
 		}
+		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
+		if !quic {
+			granted.bits &^= NegSetOf(NegTrm)
+		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
 	return client, ok, granted, headers
@@ -287,11 +309,17 @@ type hubSession struct {
 	// granted holds the WP-NEG positions this session was granted, for the
 	// session's features (WP-PQ, N10, WP-CHAIN) to consult.
 	granted NegSet
+	// counters are the hub's operator counters (nil when off).
+	counters *RelayCounters
 	// sendMu serializes sends, so QUIC capsule fallbacks never interleave.
 	sendMu sync.Mutex
 	// split numbers this session's Split envelopes (DESIGN19 option C), nil unless spl was granted on HTTPS/3;
 	// created with the session, as the client's reassembler is with its carrier session.
 	split *SplitSender
+	// splitGate and splitRTT decide per envelope whether it splits (SplitAdaptive: only while the room is
+	// transiently low); set with split.
+	splitGate SplitGate
+	splitRTT  func() time.Duration
 }
 
 var _ coverOutput = (*hubSession)(nil)
@@ -300,7 +328,7 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	room := s.conn.maxEnvelope()
-	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room {
+	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room && s.splitGate.Split(room, time.Now(), s.splitRTT()) {
 		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
 		first, second, ok, err := SealSplitPair(s.codec, ServerToClient, s.split, data, room)
 		if err != nil {
@@ -310,7 +338,11 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			if err := s.conn.send(first); err != nil {
 				return err
 			}
-			return s.conn.send(second)
+			if err := s.conn.send(second); err != nil {
+				return err
+			}
+			s.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitPiecesSent }, 2)
+			return nil
 		}
 	}
 	if len(data)+s.codec.Overhead() > room {
@@ -352,12 +384,13 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 			codec = codec.WithSizePolicy(policy)
 		}
 	}
-	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	session := &hubSession{conn: conn, codec: codec, granted: granted.bits, counters: h.counters}
 	var splits *SplitReassembler
 	var splitRTT func() time.Duration
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegSpl) {
 		session.split, splits = new(SplitSender), NewSplitReassembler()
 		splitRTT = func() time.Duration { return h3.conn.ConnectionStats().SmoothedRTT }
+		session.splitRTT = splitRTT
 	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
@@ -373,10 +406,20 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	defer func() {
 		cancel()
 		conn.close()
+		if splits != nil {
+			h.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitIncomplete }, splits.Incomplete())
+		}
 		if peer != nil {
 			peer.Close()
 		}
 		workers.Wait()
+		if q, ok := conn.(interface {
+			queueDrops() (overflow, codel uint64)
+		}); ok {
+			overflow, codel := q.queueDrops()
+			h.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSendqOverflow }, overflow)
+			h.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSendqCoDel }, codel)
+		}
 	}()
 
 	incoming := make(chan inbound, relayIncomingQueue)
@@ -424,6 +467,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				if err != nil {
 					continue
 				}
+				h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitPiecesReceived })
 				joined, ok := splits.Add(id, int(index), SplitCount, piece, time.Now(), splitRTT(), splitBuf[:0])
 				if !ok {
 					continue

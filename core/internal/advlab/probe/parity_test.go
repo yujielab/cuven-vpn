@@ -142,8 +142,8 @@ func TestRelayProbeParity(t *testing.T) {
 			relayProbeParity(t, persona, site(t), known)
 		})
 	}
-	// The default install has no decoy site (DESIGN19 PROBE-2): it must answer as a stock Go server that serves
-	// nothing, persona on (the default), with only noDecoyDifferences.
+	// The default install has no decoy site, persona on (the default): it answers as the persona's file server over
+	// an empty site (E1), so it differs from a stock Go server that serves nothing by noDecoyDifferences only.
 	t.Run("no decoy", func(t *testing.T) { relayProbeParity(t, true, "", noDecoyDifferences) })
 }
 
@@ -242,10 +242,24 @@ var personaDifferences = func() map[string]string {
 	return d
 }()
 
-// noDecoyDifferences are the default install's (no decoy site) differences from a stock Go server that serves
-// nothing (http.NotFoundHandler): only two already listed above, none in the HTTP answers (its 404 is the stock
-// one, DESIGN19 PROBE-2).
-var noDecoyDifferences = map[string]string{
-	"quic.wrong-sni datagrams": knownDifferences["quic.wrong-sni datagrams"],
-	"tls.tls12-cbc":            personaDifferences["tls.tls12-cbc"],
-}
+// noDecoyDifferences are the default install's (no decoy site, persona on) differences from a stock Go server that
+// serves nothing (http.NotFoundHandler): two already listed above, and every path's 404. With the persona the relay
+// answers as the reference's file server over an empty site (E1): the reference's empty answer for every path and
+// method, "/", POST and CONNECT included, where the stock server sends net/http's 19-byte text/plain one. The stock Go 404 under the persona's
+// headers would belong to no real server. With the persona off the relay keeps the stock 404 (PROBE-2;
+// cuventransport's TestHTTPS3DecoyDefaultsTo404).
+var noDecoyDifferences = func() map[string]string {
+	d := map[string]string{
+		"quic.wrong-sni datagrams": knownDifferences["quic.wrong-sni datagrams"],
+		"tls.tls12-cbc":            personaDifferences["tls.tls12-cbc"],
+	}
+	for _, proto := range []string{"http1", "h2", "h3"} {
+		for _, probe := range []string{"get-missing", "masque-path", "get-root", "head-root", "post-root", "connect"} {
+			for _, field := range []string{"body", "length", "headers", "header.Content-Length", "header.Content-Type",
+				"header.X-Content-Type-Options"} {
+				d[proto+"."+probe+" "+field] = "persona: the reference's empty 404 over an empty site (E1)"
+			}
+		}
+	}
+	return d
+}()

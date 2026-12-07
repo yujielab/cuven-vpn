@@ -222,7 +222,7 @@ final class ComparisonRecorder {
         current.connected(at: date, day: dayToken(date))
         run = current
         persist()
-        if current.carrierOnly != nil { readCarrier() }
+        if current.gated { readCarrier() }
     }
 
     /// Asks for one statistics snapshot, then runs `then`.
@@ -257,7 +257,7 @@ final class ComparisonRecorder {
         if let fallbacks = snapshot.carrierFallbacks { current.observe(switches: fallbacks) }
         if let wakes = snapshot.wakes { current.observe(wakes: wakes.solomon, redials: wakes.redials) }
         let counted = current.pendingCounts
-        current.observe(carrier: snapshot.carrier)
+        current.observe(carrier: snapshot.carrier, transport: snapshot.transport, experiments: snapshot.experiments)
         run = current
         if current.pendingCounts != counted { persist() }
     }
@@ -274,7 +274,7 @@ final class ComparisonRecorder {
     /// carrier the connection is on now.
     func observe(relayMbps: Double) {
         guard tracking, let current = run else { return }
-        guard current.carrierOnly != nil else {
+        guard current.gated else {
             record(relayMbps: relayMbps)
             return
         }

@@ -173,7 +173,7 @@ loss: no head-of-line delay behind it and no stream flow control. Shape (b): pie
 holds the rest; both are padded by policy.
 
 - **Negotiation.** The client asks for `spl` on HTTPS/3 unless the lab shape is `SplitOff`. The relay grants it only
-  with `-split-envelopes` (default **off**), only on QUIC, and never beside `fec`. The client uses it only on an
+  with `-split-envelopes` (default **on** since batch 9; `-split-envelopes=false` turns it off), only on QUIC, and never beside `fec`. The client uses it only on an
   HTTPS/3 carrier whose relay granted `spl` without `fec`. Older relays and clients ignore the bit, so the capsule
   path stays as before (backward compatible).
 - **Sender and reassembler** (`cuventransport/split_session.go`). Both are per carrier session (per relay session at
@@ -195,8 +195,8 @@ holds the rest; both are padded by policy.
     (app: 诊断).
 - **Lab switch.** `wg.SetSplitShape` / `cuventransport.SetSplitShape`: `SplitRoom` (default), `SplitOff` (the capsule
   path) or `SplitEqual` (equal halves). For decide's classifier arms; the app never sets it.
-- **Flip.** Turning `-split-envelopes` on by default is a separate one-line commit (README/help, installer, VPS-suite
-  assertion) for the lead to take or hold.
+- **Flip (done).** `-split-envelopes` is on by default (README/help; the installer needs no flag; the VPS suite asserts
+  the relay offers it by default).
 - **Tests:**
   - `TestHTTPS3SplitEnvelopes`: 1300-byte path, 60 full-size packets each way, as Split pairs only, no capsules, no
     incomplete; arms room, room with 混淆 off, equal and off.
@@ -204,3 +204,33 @@ holds the rest; both are padded by policy.
   - `TestSplitPaddingAccounting`.
   - The reassembler tests and `FuzzSplitReassembler` (60 s).
 - **Not run here:** device and field (VPS) runs; the post-wiring fieldlab measurement follows the READY.
+
+## Fork patch 25: unauthenticated closes (owner plan A8, R1 OK)
+
+`quic.Config.IgnoreUnauthenticatedClose`, set by `wg`'s HTTPS/3 client: Version Negotiation packets and Initial-level
+CONNECTION_CLOSE frames no longer abort a dial. This raises the bar from one injected packet to a whole injected
+handshake; an injector that wins the ServerHello race still aborts it. A genuine Initial-level refusal (a foreign
+server, a full queue) now costs `quicHandshakeIdle` instead of failing fast. With the carrier race, TCP starts after
+max(300 ms, 3·SRTT), so nothing changes there; a 仅 HTTPS/3 profile waits the full timeout. Cuven's relay never sends
+one: it stays silent before the handshake and refuses only after it, authenticated.
+
+## TCP-TERM client (hs, DECISIONS #7, 实验性, off by default; R1 round 1)
+
+- **Mode gate.** `wg.Config.TCPTermination` with `Config.Mode == ModeStandard` only. `Tunnel.SetMode` leaving 标准
+  stops splitting at once and resets terminated connections.
+- **Routing.** A new TCP connection's SYN goes to a `core/tunnel` netstack (DialFirst); every later segment of that
+  flow follows it.
+  - A flow whose CONNECT stream is open never expires. Its 2 min linger starts when the stream ends or falls back
+    (R1).
+  - TCP to port 53 always stays on WireGuard, for every destination: DNS over TCP keeps the tunnel's path. This is
+    broader than the design's "not the tunnel's DNS address" and deliberate.
+- **Statuses.** 200 splices. 503 re-injects the SYN into WireGuard (`tunnel.ErrFallback`). 403, 502 and anything
+  else reset the app's connection.
+- **Not in slice 1.** The TCP carrier (HTTP/2) CONNECT.
+- **Loss-tolerant outer controller (lead decision).** With `trm` granted in 标准, the HTTPS/3 carrier uploads with
+  BBRv3 where it installs, else BBRv1. It is pinned while `trm` lasts. Leaving 标准 returns to NewReno and the
+  requested controller, retried past patch 19's 10 s rule.
+  - Re-entering 标准 mid-session applies it again only at the next carrier connection (R1 nit).
+  - **Persona (R1, not blocking).** BBR's pacing, ProbeBW's ±25 % gain cycle and ProbeRTT every ~10 s are a
+    recognizable traffic signature. It appears only while `trm` is granted; the classifier cell gets a `trm`-granted
+    arm later.

@@ -116,6 +116,7 @@ type Engine struct {
 	// payload counts inner packets for Stats; final is the last session's
 	// carrier counters, kept at Stop.
 	payload payloadCounters
+	tickets sessionTickets // session tickets kept across restarts (tickets.go)
 	final   wireTotals
 	// level is the obfuscation level for the next start.
 	level cover.Level
@@ -484,6 +485,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 		label = "cuven/wg/https3"
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
+	e.useTicketCaches(caches, highSecurity)
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
 	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)

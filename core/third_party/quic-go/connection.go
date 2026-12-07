@@ -100,6 +100,10 @@ type connRunner interface {
 type closeError struct {
 	err       error
 	immediate bool
+	// Cuven: patch 23. quiet, with immediate: the connection IDs stay for the handshake timeout (at least 3 PTO) as a
+	// closed entry that answers nothing
+	// (as after a remote close), so the peer's next Initial for them starts no new connection.
+	quiet bool
 }
 
 type errSwitchVersion struct {
@@ -1736,7 +1740,8 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 
 func (c *Conn) handleVersionNegotiationPacket(p receivedPacket) error {
 	if c.perspective == protocol.PerspectiveServer || // servers never receive version negotiation packets
-		c.receivedFirstPacket || c.receivedRetry || c.versionNegotiated { // ignore version negotiation packets received after any other packet
+		c.receivedFirstPacket || c.receivedRetry || c.versionNegotiated || // ignore version negotiation packets received after any other packet
+		c.config.IgnoreUnauthenticatedClose { // Cuven: patch 25. Unauthenticated: never aborts the handshake.
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
 				Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
@@ -2095,6 +2100,12 @@ func (c *Conn) handleFrame(
 	case *wire.CryptoFrame:
 		err = c.handleCryptoFrame(frame, encLevel, rcvTime)
 	case *wire.ConnectionCloseFrame:
+		// Cuven: patch 25. A CONNECTION_CLOSE in an Initial packet is unauthenticated; with
+		// IgnoreUnauthenticatedClose a client ignores it and waits for the handshake or its timeout.
+		if encLevel == protocol.EncryptionInitial && c.perspective == protocol.PerspectiveClient && c.config.IgnoreUnauthenticatedClose {
+			c.logger.Debugf("Ignoring a CONNECTION_CLOSE in an Initial packet")
+			break
+		}
 		err = c.handleConnectionCloseFrame(frame)
 	case *wire.ResetStreamFrame:
 		err = c.streamsMap.HandleResetStreamFrame(frame, rcvTime)
@@ -2373,6 +2384,25 @@ func (c *Conn) setCloseError(e *closeError) {
 	}
 }
 
+// Cuven: patch 23. closeForContext closes the connection because the context Transport.ConnContext returned was
+// cancelled: before the handshake completes it is destroyed silently (no CONNECTION_CLOSE: the peer sees the server
+// go quiet, as upstream's handshake timeout shows it, only sooner; its connection IDs stay for the handshake
+// timeout as a closed entry that answers nothing, so a retransmitted Initial or the rest of a split ClientHello
+// starts no new connection), after with CONNECTION_REFUSED. A cancel while the client's Finished is
+// being processed still destroys silently: the client may then think the handshake complete and only time out. A
+// connection already closing keeps its own error (setCloseError keeps the first).
+func (c *Conn) closeForContext(cause error) {
+	select {
+	case <-c.handshakeCompleteChan:
+		c.closeLocal(&qerr.TransportError{ErrorCode: qerr.ConnectionRefused})
+	default:
+		if cause == nil {
+			cause = context.Canceled
+		}
+		c.setCloseError(&closeError{err: cause, immediate: true, quiet: true})
+	}
+}
+
 // closeLocal closes the connection and send a CONNECTION_CLOSE containing the error
 func (c *Conn) closeLocal(e error) {
 	c.setCloseError(&closeError{err: e, immediate: false})
@@ -2495,6 +2525,10 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 	// If this is a remote close we're done here
 	if isRemoteClose {
 		c.connIDGenerator.ReplaceWithClosed(nil, 3*c.rttStats.PTO(true))
+		return
+	}
+	if closeErr.quiet { // Cuven: patch 23. For the handshake timeout: the peer retransmits its Initials as long.
+		c.connIDGenerator.ReplaceWithClosed(nil, max(3*c.rttStats.PTO(true), c.config.HandshakeIdleTimeout))
 		return
 	}
 	if closeErr.immediate {
@@ -3556,6 +3590,18 @@ func (c *Conn) setCongestionControl(ctrl congestion.Controller, now monotime.Tim
 	}
 	c.ccSetAt = now
 	return nil
+}
+
+// RaiseMaxIncomingStreams raises the number of bidirectional streams the peer may have open at once to n, beyond
+// Config.MaxIncomingStreams and the initial_max_streams_bidi already sent (Cuven: patch 27). The limit never shrinks;
+// the peer learns the new limit from a MAX_STREAMS frame sent at once. TCP-TERM: the relay keeps its persona's
+// advertised value for unauthenticated connections and raises it after authorization.
+func (c *Conn) RaiseMaxIncomingStreams(n int64) {
+	if n <= 0 {
+		return
+	}
+	c.streamsMap.RaiseMaxIncomingStreams(uint64(n))
+	c.scheduleSending()
 }
 
 // MaxDatagramPayload is the largest payload SendDatagram accepts now (Cuven: patch 20): what fits a DATAGRAM frame

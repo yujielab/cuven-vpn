@@ -163,7 +163,7 @@ struct ServerSheet: View {
 
     private var empty: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text("还没有服务器。支持 CUVEN1 二维码和 hysteria2:// 链接，也可以从照片或截图识别。在服务器上运行一键部署脚本后，终端会显示二维码。")
+            Text("还没有服务器。支持 CUVEN1 二维码和 hysteria2:// 链接，也可以从照片或截图识别。在服务器上运行一键部署脚本后，终端会显示二维码。部署时默认使用你自己的域名（--domain，自动申请受信任的证书）；只有 IP 地址时可加 --no-domain，但服务器更容易被识别。")
                 .font(.subheadline)
                 .foregroundStyle(PageColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

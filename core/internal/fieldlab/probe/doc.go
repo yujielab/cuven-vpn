@@ -28,8 +28,13 @@
 // # Limits, stated in every report
 //
 //   - The censor reads TCP bytes in order only (no reassembly of reordered segments) and the first QUIC datagram
-//     only; it does not reassemble IP fragments. A ClientHello split across two QUIC datagrams is not read.
+//     only; it does not reassemble IP fragments. A ClientHello split across QUIC datagrams is not read (Solomon's
+//     spans 3 Initials, its post-quantum key share), as Zohaib et al. found of the GFW; GFWReassembling
+//     (Rules.QUICReassemble) is the labelled upper bound that reads it across the first 4 (keeping only the
+//     decrypted CRYPTO data, at most 16 KiB per flow, for at most 1024 flows at once).
 //   - Its prober probes from the lab's client side, exempted by the filter; a real censor probes from many
 //     addresses.
-//   - The censor's state is bounded (65536 flows, 4096 events) and in memory only.
+//   - The censor's state is bounded (65536 flows, 4096 events) and in memory only. A blocked flow pushed out of the
+//     flow table by newer flows stays blocked while it is used (16384 such flows, each forgotten after 10 minutes
+//     of silence); past 16384 at once, the excess is forgotten and passes as a flow whose start was missed.
 package probe

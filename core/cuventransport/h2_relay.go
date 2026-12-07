@@ -255,6 +255,8 @@ func (c *h2EnvelopeConn) sendCover(envelope []byte) bool {
 	return c.queue.PushCover(appendDatagramCapsule(nil, envelope))
 }
 
+func (c *h2EnvelopeConn) queueDrops() (overflow, codel uint64) { return c.queue.Drops() }
+
 func (c *h2EnvelopeConn) maxEnvelope() int { return MaxDatagramSize }
 
 func (c *h2EnvelopeConn) busy() bool {

@@ -123,6 +123,10 @@ enum StorageManifest {
         KeychainService(service: "dev.cuven.vpn.mailbox", site: .both, title: "统计中转",
                         detail: "打开「监控」时的一次请求和回复，已加密，用完即删", holds: .setting,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
+        // SessionTicketKeychain: written by the tunnel extension in the credential's group (DECISIONS.md #7).
+        KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",
+                        detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
+                        holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // ComparisonDayKeychain: in the app's own group, only while a 对比测试 runs.
         KeychainService(service: "dev.cuven.vpn.comparison", site: .app, title: "对比测试密钥",
                         detail: "让对比测试区分天数而不保存日期的随机密钥，结束对比时删除", holds: .secret,

@@ -3,12 +3,15 @@
 package speed
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 )
 
 const mbit = 1_000_000
@@ -32,7 +35,21 @@ func PagePaths() []Path {
 		symmetric("1 % loss, 80 ms", 80*time.Millisecond, 20*mbit, 0.01, nil),
 		symmetric("3 % loss, 80 ms", 80*time.Millisecond, 20*mbit, 0.03, nil),
 		symmetric("bursty (GE ≈ 1.9 %), 80 ms", 80*time.Millisecond, 20*mbit, 0, bursty),
+		access1400(symmetric("clean 80 ms", 80*time.Millisecond, 20*mbit, 0, nil)),
 	}
+}
+
+// AccessName is the agreed name of the access-1400 model (with shape: blackhole-1400 and fragment-1400 are theirs);
+// a path's name starts with it, before ":", and CUVEN_FIELDLAB_PATHS takes the key access-1400.
+const AccessName = "1400 B access link (client kernel knows it; downstream > 1400 B dropped, no ICMP)"
+
+// access1400 gives p DESIGN19's 1400 B path (COST-C) as the access-1400 model (Path.ClientLink): the client's
+// kernel knows the MTU (TCP's MSS is clamped; a datagram above it is fragmented, or refused with DF), and downstream
+// a server packet above 1400 B is dropped without ICMP.
+func access1400(p Path) Path {
+	p.MTU, p.ClientLink = 1400, true
+	p.Name = AccessName + ": " + p.Name
+	return p
 }
 
 // ConnectPaths are the connect-time cells: clean 20 Mbit/s at 20, 80 and 200 ms.
@@ -42,213 +59,6 @@ func ConnectPaths() []Path {
 		symmetric("80 ms", 80*time.Millisecond, 20*mbit, 0, nil),
 		symmetric("200 ms", 200*time.Millisecond, 20*mbit, 0, nil),
 	}
-}
-
-// Cell is one protocol on one path with one sender.
-type Cell struct {
-	Protocol, Path string
-	Summary        Summary
-	// Errs are the distinct errors of failed runs, always shown.
-	Errs []string
-	// Void counts runs discarded because the bridge, not the path, limited them; LagP99 is the worst run's bridge
-	// delivery lag p99 among the kept runs.
-	Void   int
-	LagP99 time.Duration
-	// Note is extra context for the cell (the bulk goodput beside an RPM).
-	Note string
-}
-
-func (c *Cell) fail(err error) {
-	msg := err.Error()
-	if len(msg) > 160 {
-		msg = msg[:160] + "…"
-	}
-	if !slices.Contains(c.Errs, msg) {
-		c.Errs = append(c.Errs, msg)
-	}
-}
-
-// measure runs one job and checks the bridge's health over it: a run the bridge limited is void, not a result.
-func (c *Cell) measure(b *Bridge, s Session, job Job) (Result, bool) {
-	before := b.Health()
-	r, err := Run(b, s, job)
-	h := b.Health().Since(before)
-	if why := h.Void(); why != "" {
-		c.Void++
-		c.fail(fmt.Errorf("void: %s", why))
-		return r, false
-	}
-	if err != nil {
-		c.fail(err)
-		return r, false
-	}
-	c.LagP99 = max(c.LagP99, h.LagQuantile(0.99))
-	return r, true
-}
-
-// Settings are what every cell of a run shares.
-type Settings struct {
-	// Runs is n: each run is a fresh bridge, origin and session, so the interval covers session-to-session spread.
-	Runs int
-	// Sender is the TCP congestion control of the origin and the driver (the inner TCP's, for tunnels).
-	Sender string
-	// Measure is the bulk window after warm-up.
-	Measure time.Duration
-}
-
-var bridgeSeq int
-
-// withSession runs f with p up on a fresh bridge for path, the origin started.
-func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bridge, s Session) error) error {
-	bridgeSeq++
-	b, err := StartBridge(fmt.Sprintf("r%d", bridgeSeq%10000), path, seed)
-	if err != nil {
-		return err
-	}
-	defer b.Close()
-	stop, err := StartOrigin(b, set.Sender)
-	if err != nil {
-		return err
-	}
-	defer stop()
-	s, err := p.Start(b)
-	if err != nil {
-		return fmt.Errorf("start %s: %w", p.Name(), err)
-	}
-	defer s.Stop()
-	if err := CheckVia(b, s); err != nil {
-		return err
-	}
-	return f(b, s)
-}
-
-// PageCell loads the same 50-host page once per run, each run on a fresh session after one warm-up load.
-func PageCell(path Path, p Protocol, set Settings) Cell {
-	cell := Cell{Protocol: p.Name(), Path: path.Name}
-	var times []float64
-	failed := 0
-	for run := range set.Runs {
-		ok := false
-		err := withSession(path, p, set, uint64(1000+run), func(b *Bridge, s Session) error {
-			job := Job{Kind: "page", Seed: 1, Hosts: 50, Deadline: 120 * time.Second, Sender: set.Sender}
-			if _, err := Run(b, s, job); err != nil {
-				return fmt.Errorf("warm-up page: %w", err)
-			}
-			if r, good := cell.measure(b, s, job); good {
-				times, ok = append(times, r.Seconds), true
-			}
-			return nil
-		})
-		if err != nil {
-			cell.fail(err)
-		}
-		if !ok {
-			failed++
-		}
-	}
-	cell.Summary = Summarize(times, failed, "s", false)
-	return cell
-}
-
-// ConnectResult is the connect cells of one protocol on one path.
-type ConnectResult struct {
-	// Cold is client launch to the first inner response byte, a fresh client process with no session state.
-	Cold Cell
-	// Launch is the cold connect's launch-to-ready part (process start, and the handshake for rows that finish it
-	// before ready); Wire the part from the client's first packet on the wire to the first response byte.
-	Launch, Wire Cell
-	// Warm is a new inner connection on the running tunnel, to its first response byte.
-	Warm Cell
-}
-
-// ConnectCells runs one cold and one warm connect per run, each run on a fresh session.
-func ConnectCells(path Path, p Protocol, set Settings) ConnectResult {
-	c := Cell{Protocol: p.Name(), Path: path.Name}
-	res := ConnectResult{Cold: c, Launch: c, Wire: c, Warm: c}
-	var cold, launch, wire, warm []float64
-	coldFailed, warmFailed := 0, 0
-	for run := range set.Runs {
-		coldOK, warmOK := false, false
-		err := withSession(path, p, set, uint64(2000+run), func(b *Bridge, s Session) error {
-			job := Job{Kind: "connect", Deadline: 30 * time.Second, Sender: set.Sender}
-			var d time.Duration
-			if s.RestartClient != nil {
-				var err error
-				if d, err = s.RestartClient(b.ArmFirstUp); err != nil {
-					return fmt.Errorf("restart client: %w", err)
-				}
-			} else {
-				b.ArmFirstUp()
-			}
-			if r, ok := res.Cold.measure(b, s, job); ok {
-				cold = append(cold, d.Seconds()+r.Seconds)
-				launch = append(launch, d.Seconds())
-				if first := b.FirstUp(); !first.IsZero() {
-					wire = append(wire, time.Unix(0, r.End).Sub(first).Seconds())
-				}
-				coldOK = true
-			}
-			if _, err := Run(b, s, job); err != nil {
-				return fmt.Errorf("warm-up connect: %w", err)
-			}
-			if r, ok := res.Warm.measure(b, s, job); ok {
-				warm, warmOK = append(warm, r.Seconds), true
-			}
-			return nil
-		})
-		if err != nil {
-			res.Cold.fail(err)
-			res.Warm.fail(err)
-		}
-		if !coldOK {
-			coldFailed++
-		}
-		if !warmOK {
-			warmFailed++
-		}
-	}
-	res.Cold.Summary = Summarize(cold, coldFailed, "s", false)
-	res.Launch.Summary = Summarize(launch, coldFailed, "s", false)
-	res.Wire.Summary = Summarize(wire, coldFailed+len(cold)-len(wire), "s", false)
-	res.Warm.Summary = Summarize(warm, warmFailed, "s", false)
-	return res
-}
-
-// Table renders cells as a Markdown table, protocols down and paths across, in scale units.
-func Table(title string, protocols []Protocol, paths []Path, cells map[[2]string]Cell, scale float64, unit string, digits int) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s — p50 / p95 %s (mean [95 %% CI], n)\n\n| Protocol |", title, unit)
-	for _, p := range paths {
-		fmt.Fprintf(&b, " %s |", p.Name)
-	}
-	b.WriteString("\n|---|")
-	for range paths {
-		b.WriteString("---|")
-	}
-	b.WriteString("\n")
-	for _, pr := range protocols {
-		fmt.Fprintf(&b, "| %s |", pr.Name())
-		for _, p := range paths {
-			c, ok := cells[[2]string{pr.Name(), p.Name}]
-			if !ok {
-				b.WriteString(" — |")
-				continue
-			}
-			text := c.Summary.Fmt(scale, digits)
-			if c.Void > 0 {
-				text += fmt.Sprintf(" (%d void)", c.Void)
-			}
-			if c.Note != "" {
-				text += "; " + c.Note
-			}
-			if len(c.Errs) > 0 {
-				text += "; errors: " + strings.Join(c.Errs, "; ")
-			}
-			fmt.Fprintf(&b, " %s |", strings.ReplaceAll(text, "|", "/"))
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
 }
 
 // BulkPaths are DESIGN18's bulk cells: clean 20 and 100 Mbit/s at 20, 80 and 200 ms; random loss of 1, 3 and 10 %
@@ -275,6 +85,7 @@ func BulkPaths() []Path {
 		symmetric("3 % loss", 80*time.Millisecond, 20*mbit, 0.03, nil),
 		symmetric("10 % loss", 80*time.Millisecond, 20*mbit, 0.10, nil),
 		policed, bloat, quic,
+		access1400(symmetric("clean 20 Mbit/s 80 ms", 80*time.Millisecond, 20*mbit, 0, nil)),
 	}
 }
 
@@ -288,76 +99,412 @@ func RPMPaths() []Path {
 // warmFor is the bulk warm-up: at least 20 round trips and 5 s.
 func warmFor(p Path) time.Duration { return max(5*time.Second, 20*2*p.Up.Delay) }
 
-// BulkCell runs one bulk transfer in one direction per run, each on a fresh session, Measure long after the
-// warm-up, and summarizes the goodput in Mbit/s.
-func BulkCell(path Path, p Protocol, up bool, set Settings) Cell {
-	cell := Cell{Protocol: p.Name(), Path: path.Name}
-	var rates []float64
-	failed := 0
-	kind := map[bool]string{false: "down", true: "up"}[up]
-	for run := range set.Runs {
-		ok := false
-		err := withSession(path, p, set, uint64(3000+run), func(b *Bridge, s Session) error {
-			job := Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
-			if r, good := cell.measure(b, s, job); good {
-				rates, ok = append(rates, r.Mbit), true
-			}
-			return nil
-		})
-		if err != nil {
-			cell.fail(err)
-		}
-		if !ok {
-			failed++
-		}
-	}
-	cell.Summary = Summarize(rates, failed, "Mbit/s", true)
-	return cell
-}
-
-// RPMCell runs one bulk download per run, each on a fresh session, with 1-byte round trips on a separate idle
-// connection every 100 ms during the window. A run counts only while the download kept at least a tenth of the
-// line rate through the window (so the probes saw a loaded line). The figure is 60 000 / the run's median probe
-// round trip in ms: application-level round trips per minute under load, not the IETF draft's trimmed mean of
-// handshake and in-flow probes.
-func RPMCell(path Path, p Protocol, set Settings) Cell {
-	cell := Cell{Protocol: p.Name(), Path: path.Name}
-	var rpms, goodputs []float64
-	failed := 0
-	floor := float64(path.Down.RateBps) / 1e6 / 10
-	for run := range set.Runs {
-		ok := false
-		err := withSession(path, p, set, uint64(4000+run), func(b *Bridge, s Session) error {
-			job := Job{Kind: "rpm", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
-			r, good := cell.measure(b, s, job)
-			switch {
-			case !good:
-			case len(r.RTTs) == 0:
-				cell.fail(fmt.Errorf("no probe answered"))
-			case floor > 0 && r.Mbit < floor:
-				cell.fail(fmt.Errorf("download at %.1f Mbit/s did not load the line", r.Mbit))
-			default:
-				rtts := slices.Clone(r.RTTs)
-				slices.Sort(rtts)
-				rpms, goodputs, ok = append(rpms, 60_000/quantile(rtts, 0.5)), append(goodputs, r.Mbit), true
-			}
-			return nil
-		})
-		if err != nil {
-			cell.fail(err)
-		}
-		if !ok {
-			failed++
-		}
-	}
-	cell.Summary = Summarize(rpms, failed, "RPM", true)
-	if g := Summarize(goodputs, 0, "Mbit/s", true); g.N > 0 {
-		cell.Note = fmt.Sprintf("download %.1f Mbit/s", g.Mean)
-	}
-	return cell
-}
-
-// UpMbps and DownMbps are the path's bottleneck rates in Mbit/s (0: unlimited), for rows such as Hysteria 2 Brutal
+// UpMbps and DownMbps are a path's bottleneck rates in Mbit/s (0: unlimited), for rows such as Hysteria 2 Brutal
 // that are configured with the line's rate.
-func (p Path) UpMbps() int   { return int(p.Up.RateBps / mbit) }
-func (p Path) DownMbps() int { return int(p.Down.RateBps / mbit) }
+func UpMbps(p Path) int   { return int(p.Up.RateBps / mbit) }
+func DownMbps(p Path) int { return int(p.Down.RateBps / mbit) }
+
+// Settings are what every cell of a run shares.
+type Settings struct {
+	// N is the kept runs each comparison needs (fieldlab.MinRuns for a publishable cell); MaxRuns caps the indices
+	// (void and harness-failed runs are rerun up to it).
+	N, MaxRuns int
+	// Sender is the TCP congestion control of the origin's and the driver's sockets (per socket) and, where the
+	// kernel allows it, of both namespaces' default (which every row's own TCP sockets use).
+	Sender string
+	// Measure is the bulk window after warm-up.
+	Measure time.Duration
+}
+
+// Crosser is a Protocol that says which congestion controller carries its traffic across the lossy path, given the
+// inner sender and the namespaces' default.
+type Crosser interface {
+	Crossing(sender, nsDefault string) string
+}
+
+// Versioner is a Protocol that names its version for the scorecard.
+type Versioner interface{ Version() string }
+
+// Referencer marks the row the others are compared with (Solomon's headline row).
+type Referencer interface{ Reference() bool }
+
+// errHarness marks a failure outside the protocol: the run is rerun and never compared.
+type errHarness struct{ error }
+
+func harness(err error) error { return errHarness{err} }
+
+// local is harness(err) unless err is a ConnectError: a row that did not connect across the path failed itself.
+func local(err error) error {
+	var c ConnectError
+	if errors.As(err, &c) {
+		return err
+	}
+	return harness(err)
+}
+
+// result is one run's outcome: a value, a protocol failure (kept at the penalty value and flagged) or a harness
+// failure (rerun).
+func result(value float64, err error, penalty float64) fieldlab.Run {
+	var h errHarness
+	switch {
+	case err == nil:
+		return fieldlab.Run{Value: value}
+	case errors.As(err, &h):
+		return fieldlab.Run{Harness: clip(h.Error())}
+	default:
+		return fieldlab.Run{Value: penalty, Flag: "failed: " + clip(err.Error())}
+	}
+}
+
+func clip(s string) string {
+	if len(s) > 200 {
+		return s[:200] + "…"
+	}
+	return s
+}
+
+var bridgeSeq int
+
+// withSession runs f with p up on a fresh bridge for path (seed: the run's, the same for every row at an index),
+// the namespaces' default sender set and the origin started. Anything that fails before f is a harness failure.
+func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bridge, s Session) error) error {
+	bridgeSeq++
+	b, err := StartBridge(fmt.Sprintf("r%d", bridgeSeq%10000), path, seed)
+	if err != nil {
+		return harness(err)
+	}
+	defer b.Close()
+	if _, err := b.SetDefaultSender(set.Sender); err != nil {
+		return harness(err)
+	}
+	stop, err := StartOrigin(b, set.Sender)
+	if err != nil {
+		return harness(err)
+	}
+	defer stop()
+	s, err := p.Start(b)
+	if err != nil {
+		return local(fmt.Errorf("start %s: %w", p.Name(), err))
+	}
+	defer s.Stop()
+	if err := CheckVia(b, s); err != nil {
+		return local(err)
+	}
+	return f(b, s)
+}
+
+// measure runs one job and checks the bridge over it: a run the bridge limited is void, a harness failure.
+func measure(b *Bridge, s Session, job Job) (Result, error) {
+	before := b.Health()
+	r, err := Run(b, s, job)
+	if why := b.Health().Since(before).VoidFor(job.Kind); why != "" {
+		return r, harness(fmt.Errorf("void: %s", why))
+	}
+	return r, err
+}
+
+// newCell is a fieldlab.Cell with one row per protocol.
+func newCell(name, metric, unit string, higher bool, path Path, protocols []Protocol, set Settings) fieldlab.Cell {
+	ns := NamespaceSender(set.Sender)
+	_ = pinCPUs() // for CPUSplit; StartBridge reports an error
+	c := fieldlab.Cell{Name: fmt.Sprintf("%s [sender set %s]", name, set.Sender), Metric: metric, Unit: unit,
+		HigherIsBetter: higher, Path: path.Name,
+		PathKind: fmt.Sprintf("two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; "+
+			"sender set %s: harness sockets %s, namespace default %s; %s", set.Sender, set.Sender, ns, CPUSplit())}
+	for _, p := range protocols {
+		row := fieldlab.Row{Key: p.Name(), Protocol: p.Name(), Mode: "sender set " + set.Sender, Config: p.Config()}
+		if x, ok := p.(Crosser); ok {
+			// Mode is what crosses the lossy path, which is not always the sender set (R5).
+			row.Mode = x.Crossing(set.Sender, ns)
+		}
+		if v, ok := p.(Versioner); ok {
+			row.Version = v.Version()
+		}
+		if r, ok := p.(Referencer); ok && r.Reference() {
+			row.Reference = true
+		}
+		c.Rows = append(c.Rows, row)
+	}
+	return c
+}
+
+func seeds(i int) uint64 { return uint64(0x5eed0000 + i) }
+
+// Preflight runs each row once on a clean version of path (the same delay and rate; no loss, policer, queue limit or
+// MTU limit) before a cell, with up to three tries for harness failures. A row that cannot connect on a clean path is
+// misconfigured or broken in the harness, not slow: it is NotRun with the error, never penalised (R5). The same rule
+// applies to every row, tlab's rivals included.
+func Preflight(path Path, protocols []Protocol, set Settings) map[string]string {
+	clean := Path{Name: path.Name + " (preflight, clean)",
+		Up:   emulate.Config{Delay: path.Up.Delay, RateBps: path.Up.RateBps},
+		Down: emulate.Config{Delay: path.Down.Delay, RateBps: path.Down.RateBps}}
+	notRun := map[string]string{}
+	for _, p := range protocols {
+		var err error
+		for range 3 {
+			err = withSession(clean, p, set, seeds(0), func(b *Bridge, s Session) error {
+				_, err := Run(b, s, Job{Kind: "connect", Deadline: 30 * time.Second, Sender: set.Sender})
+				return err
+			})
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
+			notRun[p.Name()] = clip("did not connect on a clean path in the preflight: " + err.Error())
+		}
+	}
+	return notRun
+}
+
+// preflight and runCell are Preflight and fieldlab.RunCell; tests replace them to check a cell's assembly without
+// a lab.
+var (
+	preflight = Preflight
+	runCell   = fieldlab.RunCell
+)
+
+// prepare marks c's rows that failed the preflight NotRun.
+func prepare(c *fieldlab.Cell, notRun map[string]string) {
+	for k := range c.Rows {
+		c.Rows[k].NotRun = notRun[c.Rows[k].Protocol]
+	}
+}
+
+// Voids counts r's runs the bridge voided (rerun as harness failures).
+func Voids(r fieldlab.Row) int {
+	n := 0
+	for _, run := range r.Runs {
+		if strings.HasPrefix(run.Harness, "void: ") {
+			n++
+		}
+	}
+	return n
+}
+
+// NotComparable is the prefix of a cell Note that keeps the cell out of publication.
+const NotComparable = "NOT COMPARABLE ON THIS HOST: "
+
+// VoidMargin is the largest difference in void rate between a row and the reference that a publishable cell may
+// have, whatever Fisher's test says.
+const VoidMargin = 0.2
+
+// judge marks c not comparable (in its Note) when rerunning voids could have censored a row: the reference has no
+// kept run, or a row's void rate differs from the reference's by more than VoidMargin or at Fisher's exact p < 0.05.
+// It also marks the 100 Mbit/s cells diagnostic on hosts below HostCPUsFor100.
+func judge(c *fieldlab.Cell, path Path) {
+	var why []string
+	ref := -1
+	for k, r := range c.Rows {
+		if r.Reference && r.NotRun == "" {
+			ref = k
+		}
+	}
+	if ref >= 0 {
+		rr := c.Rows[ref]
+		rr.Finish()
+		if rr.Summary.N == 0 {
+			why = append(why, fmt.Sprintf("the reference %s kept no run (%d of %d void)", rr.Protocol, Voids(rr), len(rr.Runs)))
+		}
+		for k, r := range c.Rows {
+			if k == ref || r.NotRun != "" || len(r.Runs) == 0 || len(rr.Runs) == 0 {
+				continue
+			}
+			a, n1, b, n2 := Voids(rr), len(rr.Runs), Voids(r), len(r.Runs)
+			diff := math.Abs(float64(a)/float64(n1) - float64(b)/float64(n2))
+			if p := FisherExact(a, n1-a, b, n2-b); p < 0.05 || diff > VoidMargin {
+				why = append(why, fmt.Sprintf("void rate %s %d/%d vs reference %d/%d (Fisher p = %.3g)", r.Protocol, b, n2, a, n1, p))
+			}
+		}
+	}
+	if max(path.Up.RateBps, path.Down.RateBps) >= 100*mbit && allCPUs < HostCPUsFor100 {
+		why = append(why, fmt.Sprintf("diagnostic: 100 Mbit/s cells need a host of at least %d CPUs (this one: %d)", HostCPUsFor100, allCPUs))
+	}
+	if len(why) > 0 {
+		c.Note = strings.TrimSpace(c.Note + " " + NotComparable + strings.Join(why, "; "))
+	}
+}
+
+// HostCPUsFor100 is the smallest host on which the 100 Mbit/s cells may be published: the bridge then has half the
+// CPUs (pinCPUs). On 4 CPUs, R5 measured void rates that depended on the row (QUIC crypto at 100 Mbit/s competing
+// with the bridge), so 4 is below it. 8 is proposed, not yet validated: a host class qualifies once its void rates
+// pass judge on every 100 Mbit/s cell.
+const HostCPUsFor100 = 8
+
+// FisherExact is the two-sided p-value of Fisher's exact test on the 2×2 table [[a, b], [c, d]]: the sum of the
+// probabilities of all tables with the same margins that are no more likely than this one.
+func FisherExact(a, b, c, d int) float64 {
+	n := a + b + c + d
+	row1, col1 := a+b, a+c
+	lf := func(k int) float64 { v, _ := math.Lgamma(float64(k + 1)); return v }
+	prob := func(x int) float64 {
+		return math.Exp(lf(row1) + lf(n-row1) + lf(col1) + lf(n-col1) - lf(n) - lf(x) - lf(row1-x) - lf(col1-x) - lf(n-row1-col1+x))
+	}
+	observed := prob(a)
+	p := 0.0
+	for x := max(0, row1+col1-n); x <= min(row1, col1); x++ {
+		if q := prob(x); q <= observed*(1+1e-7) {
+			p += q
+		}
+	}
+	return min(p, 1)
+}
+
+// PageCell is the page-load cell on path: one page per run on a fresh session, after one warm-up load.
+func PageCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
+	c := newCell("page load, "+path.Name, "time to all bytes of a 50-host page (1–200 KB each)", "s", false, path, protocols, set)
+	const deadline = 120 * time.Second
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var v float64
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			job := Job{Kind: "page", Seed: 1, Hosts: 50, Deadline: deadline, Sender: set.Sender}
+			if _, err := Run(b, s, job); err != nil {
+				return fmt.Errorf("warm-up page: %w", err)
+			}
+			r, err := measure(b, s, job)
+			v = r.Seconds
+			return err
+		})
+		return result(v, err, deadline.Seconds())
+	})
+	judge(&c, path)
+	return c
+}
+
+// ConnectCells are the connect cells on path from one session per run: cold (client launch to the first inner
+// response byte, a fresh client with no session state), its wire part (the client's first packet to that byte),
+// its launch part (launch to ready), and warm (a new inner connection on the running tunnel).
+func ConnectCells(path Path, protocols []Protocol, set Settings) []fieldlab.Cell {
+	const deadline = 30 * time.Second
+	cold := newCell("connect, cold, "+path.Name, "client launch to the first inner response byte", "ms", false, path, protocols, set)
+	type extra struct{ launch, wire, warm fieldlab.Run }
+	extras := map[[2]int]extra{}
+	notRun := preflight(path, protocols, set)
+	prepare(&cold, notRun)
+	runCell(&cold, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var c, l, w, wm float64
+		var warmErr error
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			job := Job{Kind: "connect", Deadline: deadline, Sender: set.Sender}
+			var d time.Duration
+			if s.RestartClient != nil {
+				var err error
+				if d, err = s.RestartClient(b.ArmFirstUp); err != nil {
+					return local(fmt.Errorf("restart client: %w", err))
+				}
+			} else {
+				b.ArmFirstUp()
+			}
+			r, err := measure(b, s, job)
+			if err != nil {
+				return err
+			}
+			c, l = (d.Seconds()+r.Seconds)*1000, d.Seconds()*1000
+			if first := b.FirstUp(); !first.IsZero() {
+				w = float64(time.Unix(0, r.End).Sub(first)) / float64(time.Millisecond)
+			}
+			if _, err := Run(b, s, job); err != nil {
+				warmErr = fmt.Errorf("warm-up connect: %w", err)
+				return nil
+			}
+			r, warmErr = measure(b, s, job)
+			wm = r.Seconds * 1000
+			return nil
+		})
+		run := result(c, err, deadline.Seconds()*1000)
+		e := extra{launch: result(l, err, deadline.Seconds()*1000), wire: result(w, err, deadline.Seconds()*1000)}
+		if err == nil {
+			e.warm = result(wm, warmErr, deadline.Seconds()*1000)
+		} else {
+			e.warm = result(0, err, deadline.Seconds()*1000)
+		}
+		extras[[2]int{k, i}] = e
+		return run
+	})
+	launch := newCell("connect, cold, launch to ready, "+path.Name, "client launch to ready (process start; Solomon also its handshake and the engine's 100 ms handshake poll)", "ms", false, path, protocols, set)
+	wire := newCell("connect, cold, on the wire, "+path.Name, "the client's first packet to the first inner response byte", "ms", false, path, protocols, set)
+	warm := newCell("connect, warm, "+path.Name, "a new inner connection on the running tunnel, to its first response byte", "ms", false, path, protocols, set)
+	for _, c := range []*fieldlab.Cell{&launch, &wire, &warm} {
+		prepare(c, notRun)
+	}
+	for k := range cold.Rows {
+		for _, r := range cold.Rows[k].Runs {
+			e := extras[[2]int{k, r.Index}]
+			for _, pair := range []struct {
+				c   *fieldlab.Cell
+				run fieldlab.Run
+			}{{&launch, e.launch}, {&wire, e.wire}, {&warm, e.warm}} {
+				run := pair.run
+				run.Index, run.Seed = r.Index, r.Seed
+				pair.c.Rows[k].Runs = append(pair.c.Rows[k].Runs, run)
+			}
+		}
+	}
+	for _, c := range []*fieldlab.Cell{&cold, &launch, &wire, &warm} {
+		c.Finish()
+		judge(c, path)
+	}
+	return []fieldlab.Cell{cold, wire, launch, warm}
+}
+
+// BulkCell is one bulk transfer per run in one direction, on a fresh session, Measure long after the warm-up.
+func BulkCell(path Path, protocols []Protocol, up bool, set Settings) fieldlab.Cell {
+	dir := map[bool]string{false: "download", true: "upload (counted at the receiver)"}[up]
+	c := newCell("bulk "+dir+", "+path.Name, fmt.Sprintf("goodput over %v after a warm-up of max(5 s, 20 RTT)", set.Measure), "Mbit/s", true, path, protocols, set)
+	kind := map[bool]string{false: "down", true: "up"}[up]
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var v float64
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			job := Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			r, err := measure(b, s, job)
+			v = r.Mbit
+			return err
+		})
+		return result(v, err, 0)
+	})
+	judge(&c, path)
+	return c
+}
+
+// RPMCell is one bulk download per run with 1-byte round trips on a separate idle connection every 100 ms during
+// the window. A run counts only while the download kept at least a tenth of the line rate. The figure is
+// 60 000 / the run's median probe round trip in ms: application round trips per minute under load (not the IETF
+// draft's trimmed mean of handshake and in-flow probes).
+func RPMCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
+	c := newCell("working latency, "+path.Name, "application round trips per minute under a bulk download", "RPM", true, path, protocols, set)
+	floor := float64(path.Down.RateBps) / 1e6 / 10
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var v float64
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			job := Job{Kind: "rpm", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			r, err := measure(b, s, job)
+			switch {
+			case err != nil:
+				return err
+			case len(r.RTTs) == 0:
+				return fmt.Errorf("no probe answered")
+			case floor > 0 && r.Mbit < floor:
+				return fmt.Errorf("download at %.1f Mbit/s did not load the line", r.Mbit)
+			}
+			rtts := slices.Clone(r.RTTs)
+			slices.Sort(rtts)
+			v = 60_000 / rtts[len(rtts)/2]
+			return nil
+		})
+		return result(v, err, 0)
+	})
+	judge(&c, path) // before return: a deferred judge would run after c is copied out (R5)
+	return c
+}
+
+// joinNames lists the protocols, for logs.
+func joinNames(ps []Protocol) string {
+	var names []string
+	for _, p := range ps {
+		names = append(names, p.Name())
+	}
+	return strings.Join(names, ", ")
+}

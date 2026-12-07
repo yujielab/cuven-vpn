@@ -52,6 +52,8 @@ XCTMain([
         ("testRemovedDuplicatesLeaveNoOrphanedCredentials", DiagnosticsTests.testRemovedDuplicatesLeaveNoOrphanedCredentials),
         ("testChecksShowEachProblemOnceAndNameSharedKeys", DiagnosticsTests.testChecksShowEachProblemOnceAndNameSharedKeys),
         ("testVersionTextCarriesTheCommit", DiagnosticsTests.testVersionTextCarriesTheCommit),
+        ("testTheReportAndTheExtensionRowNameTheBuild", DiagnosticsTests.testTheReportAndTheExtensionRowNameTheBuild),
+        ("testServerIPRowOnlyWhileMarked", DiagnosticsTests.testServerIPRowOnlyWhileMarked),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
@@ -319,6 +321,8 @@ XCTMain([
         ("testEarlySettingsRunSaysArmBHoldsTraffic", ExperimentalTests.testEarlySettingsRunSaysArmBHoldsTraffic),
         ("testRedialRowNeedsCompleteCountsInBothArms", ExperimentalTests.testRedialRowNeedsCompleteCountsInBothArms),
         ("testAnOlderRecordDropsItsAppSideRedials", ExperimentalTests.testAnOlderRecordDropsItsAppSideRedials),
+        ("testASolomonRunCountsOnlyOnWireGuardWithTheFeatureOn", ExperimentalTests.testASolomonRunCountsOnlyOnWireGuardWithTheFeatureOn),
+        ("testAnOlderSolomonRecordMarksItsArmsUnchecked", ExperimentalTests.testAnOlderSolomonRecordMarksItsArmsUnchecked),
         ("testAnUnendedConnectionIsClosedByTheNextStart", ExperimentalTests.testAnUnendedConnectionIsClosedByTheNextStart),
         ("testSamplesAreCapped", ExperimentalTests.testSamplesAreCapped),
         ("testCompletionNeedsSixPeriodsPerArmOnTwoDays", ExperimentalTests.testCompletionNeedsSixPeriodsPerArmOnTwoDays),
@@ -435,6 +439,7 @@ XCTMain([
         ("testTrafficFormat", TunnelStatsTests.testTrafficFormat),
         ("testLiveProtection", TunnelStatsTests.testLiveProtection),
         ("testConfiguredProtection", TunnelStatsTests.testConfiguredProtection),
+        ("testServerIPMarkIsSentOnlyWhileTrue", TunnelStatsTests.testServerIPMarkIsSentOnlyWhileTrue),
     ]),
     testCase([
         ("testCuvenSolomonWithCoverFromTheServer", ProtectionStatusTests.testCuvenSolomonWithCoverFromTheServer),

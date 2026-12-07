@@ -35,6 +35,7 @@ type SwapConn struct {
 
 	mu       sync.Mutex
 	current  *pathConn
+	on       Hint // The path current was opened on (On).
 	sockets  map[*pathConn]struct{}
 	onWrite  func()
 	readBuf  int
@@ -57,6 +58,7 @@ func ListenSwap(remote netip.AddrPort, hint Hint) (*SwapConn, error) {
 	c := &SwapConn{
 		remote:  remote,
 		current: socket,
+		on:      hint,
 		sockets: map[*pathConn]struct{}{socket: {}},
 		queue:   make(chan swapPacket, swapQueueSize),
 		closing: make(chan struct{}),
@@ -90,6 +92,13 @@ func (c *SwapConn) startReader(socket *pathConn) {
 	}()
 }
 
+// On returns the path the current socket was opened on.
+func (c *SwapConn) On() Hint {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.on
+}
+
 // Swap opens a socket on hint's interface and sends through it from now on.
 // The previous socket keeps delivering packets for three seconds. It returns
 // ErrMigrationUnsupported when the path cannot reach the server's family.
@@ -115,6 +124,7 @@ func (c *SwapConn) Swap(hint Hint) error {
 	}
 	old := c.current
 	c.current = socket
+	c.on = hint
 	c.sockets[socket] = struct{}{}
 	socket.setWriteErrorHandler(c.onWrite)
 	c.startReader(socket)
