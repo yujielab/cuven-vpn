@@ -273,12 +273,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func begin(origin: StartOrigin, experimentsOption: String?,
                        completionHandler: @escaping (Error?) -> Void) throws {
-        guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
-              let values = configuration.providerConfiguration,
-              let profileData = values[TunnelConfiguration.profileKey] as? Data,
-              let credential = configuration.passwordReference ?? values[TunnelConfiguration.credentialKey] as? Data else {
+        // A re-signed install can start the extension with a configuration iOS returns without its
+        // providerConfiguration, or as a plain NEVPNProtocol: the app's keychain mirror stands in
+        // (ConfigurationMirror). The routing flags are on NEVPNProtocol either way.
+        let configuration = protocolConfiguration
+        guard session == nil,
+              let start = StartConfiguration.resolve(
+                  provider: (configuration as? NETunnelProviderProtocol)?.providerConfiguration,
+                  passwordReference: configuration.passwordReference,
+                  mirror: ConfigurationMirrorKeychain.read),
+              let profileData = start.values[TunnelConfiguration.profileKey] as? Data else {
             throw TunnelFailure.configuration
         }
+        let values = start.values
+        let credential = start.credential
         // 诊断's 「上次结束」: 「启动中」 until the start ends, so a start iOS ends silently stays so.
         lastStop = KeychainCredential.accessGroup(reference: credential).map(LastStopKeychain.init)
         lastStop?.write(LastStopRecord(event: .starting, at: Date()))
