@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 
@@ -53,6 +54,23 @@ var trmController = func() congestion.Controller { return congestion.BBRv1() }
 // trmSwitch installs controller on conn (patch 19's Conn.SetCongestionControl); tests replace it.
 var trmSwitch = func(conn *quic.Conn, controller congestion.Controller) error {
 	return conn.SetCongestionControl(controller)
+}
+
+// applyTrmDownlinkWhenConfirmed is applyTrmDownlink for a 快速恢复连接 (0-RTT) session: patch 19 refuses a switch
+// before the handshake is confirmed, so it waits for confirmed (the server's HandshakeComplete) in its own goroutine
+// and switches then, unless ctx (the session) ends first. done is closed when it has finished (tests).
+func (h *relayHub) applyTrmDownlinkWhenConfirmed(ctx context.Context, conn *quic.Conn, granted grant,
+	confirmed <-chan struct{}) (done <-chan struct{}) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-confirmed:
+			h.applyTrmDownlink(conn, granted)
+		case <-ctx.Done():
+		}
+	}()
+	return finished
 }
 
 // applyTrmDownlink gives a session granted trm, and no downlink controller, trmController; it reports whether the

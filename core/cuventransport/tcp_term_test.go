@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -383,5 +385,33 @@ func TestApplyTrmDownlink(t *testing.T) {
 	}
 	if n := h.counters.CarrierCCBBR1.Load(); n != 1 {
 		t.Fatalf("carrier_cc_bbr1 %d, want 1 (only the successful switch)", n)
+	}
+}
+
+// TestApplyTrmDownlinkWhenConfirmed (R1): a 快速恢复连接 session granted trm gets the controller once its handshake
+// is confirmed, not before; a session that ends first gets nothing.
+func TestApplyTrmDownlinkWhenConfirmed(t *testing.T) {
+	old := trmSwitch
+	t.Cleanup(func() { trmSwitch = old })
+	var calls atomic.Int32
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { calls.Add(1); return nil }
+	h := &relayHub{counters: &RelayCounters{}}
+	confirmed := make(chan struct{})
+	done := h.applyTrmDownlinkWhenConfirmed(t.Context(), &quic.Conn{}, grant{bits: NegSetOf(NegTrm)}, confirmed)
+	time.Sleep(20 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatal("switched before the handshake was confirmed")
+	}
+	close(confirmed)
+	<-done
+	if calls.Load() != 1 || h.counters.CarrierCCBBR1.Load() != 1 {
+		t.Fatalf("after confirmation: %d switches, carrier_cc_bbr1 %d; want 1 and 1", calls.Load(), h.counters.CarrierCCBBR1.Load())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done = h.applyTrmDownlinkWhenConfirmed(ctx, &quic.Conn{}, grant{bits: NegSetOf(NegTrm)}, make(chan struct{}))
+	cancel()
+	<-done
+	if calls.Load() != 1 {
+		t.Fatal("switched a session that ended before confirmation")
 	}
 }
