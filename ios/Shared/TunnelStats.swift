@@ -124,6 +124,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// refused (a re-signed install) and only the mailbox gets through. Revisions only: no rule,
     /// host or address. nil from an extension that predates it.
     var running: Running? = nil
+    /// TunnelCrack LocalNet: local traffic leaves outside the tunnel and the current Wi-Fi's "LAN" is
+    /// routable (LocalNetworkGuard). Present only while true.
+    var localNetworkExposed: Bool? = nil
 
     struct Running: Codable, Equatable, Sendable {
         var notifications: UInt64?
@@ -559,6 +562,7 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var corePanicMinute: Int64? = nil
     /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
     var running: TunnelStatsSnapshot.Running? = nil
+    var localNetworkExposed = false
 }
 
 extension TunnelStatsSnapshot {
@@ -636,7 +640,8 @@ extension TunnelStatsSnapshot {
             corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),
             serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil,
-            running: facts.running
+            running: facts.running,
+            localNetworkExposed: facts.localNetworkExposed ? true : nil
         )
     }
 }
