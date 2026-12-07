@@ -499,3 +499,15 @@ func (v envelopeV4) sessionCodecWithFlight(key []byte, s TLSSession, stream quic
 	c.flight = &v4Flight{v3: v3, left: v4FlightEnvelopes}
 	return c, nil
 }
+
+// forgiveFailure takes back the failed open a version 4 codec counted for an envelope that then opened under another
+// valid key of the stream (the early key in REL-1b's grace).
+func (c *Codec) forgiveFailure(direction Direction) {
+	if c.version != Version4 || direction > ServerToClient {
+		return
+	}
+	s := c.v4[direction]
+	s.mu.Lock()
+	s.failures = max(s.failures-1, 0)
+	s.mu.Unlock()
+}

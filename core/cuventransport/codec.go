@@ -393,5 +393,9 @@ func (u *codecUpgrade) open(c *Codec, direction Direction, dst, packet []byte) (
 	}
 	early := *c
 	early.upgrade = nil
-	return early.OpenTo(direction, dst, packet)
+	kind, payload, err := early.OpenTo(direction, dst, packet)
+	if n := u.load(); n != nil && err == nil {
+		n.forgiveFailure(direction) // an early-key envelope in the grace is not a failed open (ENVELOPE-V4 §4.3)
+	}
+	return kind, payload, err
 }

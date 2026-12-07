@@ -220,7 +220,8 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		}
 		// ENVELOPE-V4: only on the carrier kinds the operator enabled; e4c (the AEAD choice) only with ev4, and it
 		// is echoed so both ends derive the same key (it is part of the key derivation).
-		if (quic && !h.negotiation.EnvelopeV4.H3) || (!quic && !h.negotiation.EnvelopeV4.TCP) {
+		// The TCP carrier's v4 path (the r-form bearer) is not wired yet, so TCP never grants it for now.
+		if !quic || !h.negotiation.EnvelopeV4.H3 {
 			granted.bits &^= NegSetOf(NegEV4)
 		}
 		if !granted.bits.Has(NegEV4) {
