@@ -96,7 +96,12 @@ func (k *keepBuffer) Acked(received uint64) {
 	k.base += uint64(drop)
 	k.budget.Add(-drop)
 	if k.head == len(k.data) {
-		k.data, k.head = k.data[:0], 0
+		if cap(k.data) > keepSmallArray {
+			k.data = nil // give back a large array once nothing is kept (review M: it is not charged to the budget)
+		} else {
+			k.data = k.data[:0]
+		}
+		k.head = 0
 		k.base = k.next
 	} else if k.head > len(k.data)/2 {
 		k.data = append(k.data[:0], k.data[k.head:]...)
@@ -121,6 +126,15 @@ func (k *keepBuffer) From(offset uint64) ([]byte, bool) {
 		return nil, false
 	}
 	return append([]byte(nil), k.data[k.head+int(offset-k.base):]...), true
+}
+
+// keepSmallArray is the backing array a fully acknowledged buffer may keep for its next writes.
+const keepSmallArray = 16 << 10
+
+func (k *keepBuffer) Unacked() uint64 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.next - k.acked
 }
 
 func (k *keepBuffer) Resumable() bool {
