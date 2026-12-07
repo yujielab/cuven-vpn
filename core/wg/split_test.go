@@ -132,6 +132,59 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatalf("incomplete %d, want 1", r.incompleteCount())
 		}
 	})
+	// advance completes pairs for n ids from first, so the newest id moves on.
+	advance := func(r *splitReassembler, first uint16, n int) {
+		for i := range n {
+			id := first + uint16(i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			r.add(id, 1, 2, b, now, time.Second, nil)
+		}
+	}
+	// R3 probe 1: equal lengths. A stale p0 under id 5, then a whole wrap of the u16, then the fresh p1 of another
+	// message of the same length under id 5: never joined.
+	t.Run("R3 probe 1: equal lengths across a wrap", func(t *testing.T) {
+		r := newSplitReassembler()
+		s0, _ := splitPieces(bytes.Repeat([]byte{0xee}, 1400))
+		r.add(5, 0, 2, s0, now, time.Second, nil)
+		advance(r, 6, 65536-1) // ids 6 … 4: the newest is 4, id 5 comes round next
+		fresh := bytes.Repeat([]byte{0x11}, 1400)
+		f0, f1 := splitPieces(fresh)
+		if _, ok := r.add(5, 1, 2, f1, now, time.Second, nil); ok {
+			t.Fatal("the fresh p1 joined the stale p0")
+		}
+		if got, ok := r.add(5, 0, 2, f0, now, time.Second, nil); !ok || !bytes.Equal(got, fresh) {
+			t.Fatal("the fresh message after the wrap")
+		}
+	})
+	// R3 probe 2: a stale p1 held, then after a wrap the fresh p1 (another length) and p0: the fresh message completes.
+	t.Run("R3 probe 2: a stale same-index half", func(t *testing.T) {
+		r := newSplitReassembler()
+		_, s1 := splitPieces(bytes.Repeat([]byte{0xee}, 1000))
+		r.add(5, 1, 2, s1, now, time.Second, nil)
+		advance(r, 6, 65536-1)
+		fresh := bytes.Repeat([]byte{0x22}, 600)
+		f0, f1 := splitPieces(fresh)
+		r.add(5, 1, 2, f1, now, time.Second, nil)
+		if got, ok := r.add(5, 0, 2, f0, now, time.Second, nil); !ok || !bytes.Equal(got, fresh) {
+			t.Fatal("the fresh message after a stale same-index half")
+		}
+	})
+	t.Run("serial arithmetic across 65535 to 0", func(t *testing.T) {
+		r := newSplitReassembler()
+		r.add(65535, 0, 2, a, now, time.Second, nil)
+		advance(r, 0, 10) // the newest wraps to 9: id 65535 is 10 behind, still pending
+		if got, ok := r.add(65535, 1, 2, b, now, time.Second, nil); !ok || !bytes.Equal(got, payload) {
+			t.Fatal("a pair across the wrap")
+		}
+		r.add(20, 0, 2, a, now, time.Second, nil)
+		advance(r, 21, splitWindow+1) // id 20 falls more than the window behind
+		if _, ok := r.pending[20]; ok {
+			t.Fatal("a half more than the window behind was kept")
+		}
+		if _, ok := r.add(20, 1, 2, b, now, time.Second, nil); ok {
+			t.Fatal("a piece more than the window behind was taken")
+		}
+	})
 	t.Run("a late piece of a completed id opens nothing", func(t *testing.T) {
 		r := newSplitReassembler()
 		r.add(8, 0, 2, a, now, 0, nil)

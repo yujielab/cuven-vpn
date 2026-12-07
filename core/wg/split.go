@@ -25,6 +25,11 @@ const (
 	// instead of opening an entry that would expire as incomplete (R3). A legitimate reuse of an id needs the u16
 	// to wrap, 65,536 messages later.
 	splitRecent = 8
+	// splitWindow is how far (in split ids, RFC 1982 serial arithmetic on the u16) a pending half or a remembered
+	// completed id may fall behind the newest id seen before it is dropped. Reordering never spans 1024 split
+	// messages, while an id comes round again only after 65,536, so a stale half always dies before its id is
+	// reused, whatever the rate and the message lengths (R3: equal-length messages defeat the length rule alone).
+	splitWindow = 1024
 )
 
 // splitPieces returns the two pieces payload is split into: piece 0 is the larger half.
@@ -49,7 +54,13 @@ type splitReassembler struct {
 	// recent holds the last splitRecent completed ids (a ring; next is the slot to overwrite).
 	recent        [splitRecent]uint16
 	nrecent, next int
+	// newest is the newest split id seen (serial arithmetic), once seen is set.
+	newest uint16
+	seen   bool
 }
+
+// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead).
+func splitBehind(newest, id uint16) int { return int(int16(newest - id)) }
 
 type splitEntry struct {
 	pieces  [2][]byte
@@ -73,6 +84,11 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.seen || splitBehind(r.newest, id) < 0 {
+		r.newest, r.seen = id, true
+	} else if splitBehind(r.newest, id) > splitWindow {
+		return dst, false // too late: its message, or the window, is long gone
+	}
 	r.expireLocked(now)
 	if r.recentLocked(id) {
 		return dst, false
@@ -131,10 +147,22 @@ func (r *splitReassembler) recentLocked(id uint16) bool {
 
 func (r *splitReassembler) expireLocked(now time.Time) {
 	for id, e := range r.pending {
-		if !now.Before(e.expires) {
+		if !now.Before(e.expires) || splitBehind(r.newest, id) > splitWindow {
 			delete(r.pending, id)
 			r.incomplete++
 		}
+	}
+	// A remembered completed id leaves the ring by distance too, so it can never swallow a fresh piece after a wrap.
+	var kept [splitRecent]uint16
+	n := 0
+	for _, done := range r.recent[:r.nrecent] {
+		if splitBehind(r.newest, done) <= splitWindow {
+			kept[n] = done
+			n++
+		}
+	}
+	if n != r.nrecent {
+		r.recent, r.nrecent, r.next = kept, n, n%splitRecent
 	}
 }
 
