@@ -1,0 +1,30 @@
+diff --git a/core/internal/fieldlab/privacy/solomon.go b/core/internal/fieldlab/privacy/solomon.go
+index 2f631e63..dc3c953c 100644
+--- a/core/internal/fieldlab/privacy/solomon.go
++++ b/core/internal/fieldlab/privacy/solomon.go
+@@ -77,6 +77,9 @@ func SolomonSetup(carrier string, domain bool, relay string, lab configs.Lab) (*
+ 		return []string{"FIELDLAB_SPEED_ROLE=" + name, "FIELDLAB_SPEED_SPEC=" + spec}
+ 	}
+ 	appEnv := role("solomon", string(appSpec))
++	if v := os.Getenv("FIELDLAB_IDLE_KEEPERS"); v != "" {
++		appEnv = append(appEnv, "FIELDLAB_IDLE_KEEPERS="+v) // the idle-keeper experiment (agile)
++	}
+ 	relayArgs := []string{"-https3", "-listen", endpoint, "-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys}
+ 	mode := "IP 模式（安装脚本默认：自签名证书，二维码携带指纹）"
+ 	if domain {
+//go:build fieldlab && advlab && linux
+
+package privacy
+
+import (
+	"os"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+// Experiment only (agile's branch): FIELDLAB_IDLE_KEEPERS=1 in a role's environment switches on idle keepers.
+func init() {
+	if os.Getenv("FIELDLAB_IDLE_KEEPERS") == "1" {
+		wg.EnableIdleKeepers(true)
+	}
+}
