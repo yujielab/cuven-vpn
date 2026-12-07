@@ -172,6 +172,42 @@ func padTicketParams(entry []byte) []byte {
 	return out
 }
 
+// padTickets pads every QUIC session ticket cfg issues to a stock server's size (padTicketParams), whatever
+// DatagramMark, Rome and early data are set to: the default relay's tickets were 2 bytes short (tlab). It goes ahead of
+// any ticket hook cfg already has (REL-1b's early data), and into each configuration cfg's GetConfigForClient returns.
+// Tickets are sealed and opened with cfg's keys, so a clone of cfg (http3.ConfigureTLSConfig) opens them too.
+func padTickets(cfg *tls.Config) {
+	_, _ = cfg.DecryptTicket(nil, tls.ConnectionState{}) // make cfg's automatic keys before any clone (golang/go#60506)
+	pad := func(conf *tls.Config) {
+		wrap := conf.WrapSession
+		conf.WrapSession = func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
+			for i, x := range ss.Extra {
+				ss.Extra[i] = padTicketParams(x)
+			}
+			if wrap != nil {
+				return wrap(cs, ss)
+			}
+			return cfg.EncryptTicket(cs, ss)
+		}
+		if conf.UnwrapSession == nil {
+			conf.UnwrapSession = cfg.DecryptTicket
+		}
+	}
+	gfc := cfg.GetConfigForClient
+	pad(cfg)
+	if gfc != nil {
+		cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			c, err := gfc(hello)
+			if c == nil || err != nil {
+				return c, err
+			}
+			c = c.Clone()
+			pad(c)
+			return c, nil
+		}
+	}
+}
+
 // datagramMarkNoStamp, set only by the lab (SetDatagramMarkStampForLab, fieldlab and advlab tags), makes the tap
 // decide DATAGRAM from the token alone and serve the listener's own configuration: a resumed marked ticket no longer
 // marks, and tickets are not padded.
