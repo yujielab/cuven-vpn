@@ -79,6 +79,8 @@ type WGSetup struct {
 	// SplitEnvelopes makes the relay offer Split envelopes (NEG spl, the
 	// relay's -split-envelopes; DESIGN19 option C); the client asks by default.
 	SplitEnvelopes bool
+	// LossRepair makes the relay offer NEG fec (the relay's -fec; DESIGN19 LOSSY-1) and the client ask for it.
+	LossRepair bool
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -218,6 +220,9 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if s.SplitEnvelopes {
 		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegSpl)
 	}
+	if s.LossRepair {
+		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegFEC)
+	}
 	var counters cuventransport.RelayCounters
 	defer func() { writeJSON(s.ResultDir, RelayCountersFile, counters.Snapshot()) }()
 	errc := make(chan error, 1)
@@ -278,6 +283,7 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		ServerName:    s.ServerName,
 		RootCAs:       roots,
 		Carriers:      o.Carriers,
+		LossRepair:    s.LossRepair,
 	}
 	cfg.Obfuscation = coverLevel(o.Obfuscation)
 	tunnel, err := wg.Open(ctx, cfg, s.mtu())
