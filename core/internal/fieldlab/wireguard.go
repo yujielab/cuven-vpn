@@ -226,7 +226,9 @@ func BareWireGuardClient(s *WGSetup) (*Stack, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	dev := device.NewDevice(t, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	// The client binds without UDP GSO/GRO, as wireguard-go runs on iOS;
+	// the server keeps the default bind (a Linux server's).
+	dev := device.NewDevice(t, NewNoOffloadBind(), device.NewLogger(device.LogLevelSilent, ""))
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\npreshared_key=%s\nendpoint=%s\nallowed_ip=%s/32\n",
 		hexKey(s.ClientPrivate), hexKey(s.ServerPublic), hexKey(s.PSK), s.Endpoint, ServerInner)); err != nil {
 		dev.Close()

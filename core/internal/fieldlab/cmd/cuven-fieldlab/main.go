@@ -318,11 +318,10 @@ func fragmenting(p fieldlab.Path) fieldlab.Path {
 
 // clientOffloads names the Linux-only offloads the client helpers use that
 // iOS lacks (lead, 2026-12-07); every scorecard's method states it.
-const clientOffloads = "Client-side offloads: Solomon's client (quic-go) sends without UDP GSO, as on iOS " +
-	"(QUIC_GO_DISABLE_GSO=true, which the client helper requires). The bare WireGuard client (wireguard-go's default " +
-	"bind) still sends with UDP GSO and receives with UDP GRO, Linux-only offloads iOS lacks; on this runner the " +
-	"client has no local link MTU (loopback), so they never meet EMSGSIZE, and the path's MTU applies to the " +
-	"segmented datagrams."
+const clientOffloads = "No client-side GSO/GRO, as on iOS: Solomon's client (quic-go) sends without UDP GSO " +
+	"(QUIC_GO_DISABLE_GSO=true, which the client helper requires), and the bare WireGuard client uses " +
+	"fieldlab.NoOffloadBind (one datagram per send and per read, no UDP_SEGMENT, no UDP_GRO). Servers keep " +
+	"their Linux defaults."
 
 // noGSOEnv turns off quic-go's UDP GSO (vendor quic-go internal/udp).
 const noGSOEnv = "QUIC_GO_DISABLE_GSO"
