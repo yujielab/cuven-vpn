@@ -876,6 +876,10 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		if fieldlab.ReadJSON(dir, fieldlab.ClientCarrierFile, &carrier) {
 			stats.ClientCarrier = &carrier
 		}
+		var ucc fieldlab.ClientUplinkCC
+		if fieldlab.ReadJSON(dir, fieldlab.ClientUplinkCCFile, &ucc) {
+			stats.ClientUplinkCC = &ucc
+		}
 		var relay map[string]uint64
 		if fieldlab.ReadJSON(dir, fieldlab.RelayCountersFile, &relay) {
 			stats.RelayCounters = relay
