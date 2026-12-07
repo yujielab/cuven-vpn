@@ -52,16 +52,16 @@ type Config struct {
 	MaxRepair int
 	// NoBudget turns off the decoder's work budget (tests and benchmarks only). The budget bounds what a hostile
 	// (authenticated) peer can make the decoder do per source it sends: every new source earns BudgetRepairs
-	// repairs and BudgetRows kept repairs (or the config's Repairs/Step, if more), the credit is capped at BudgetSlackRepairs and BudgetSlackRows, and a
-	// repair without credit is refused (Refused) before any work. An honest sender stays far inside it: its
-	// heaviest schedule sends 3/8 repairs per source, a forced burst at most 2 per source, and only a repair that
-	// covers a missing source is kept.
+	// repairs and BudgetRows kept repairs (or twice the config's Repairs/Step, if more), the credit is capped at
+	// BudgetSlackRepairs and BudgetSlackRows, and a repair without credit is refused (OverBudget) before any work.
+	// An honest sender stays inside it with headroom: its heaviest schedule sends 3/8 repairs per source and a
+	// forced burst at most 2 per source; only a repair covering a missing source is kept.
 	NoBudget bool
 }
 
 // The decoder's work budget (Config.NoBudget).
 const (
-	BudgetRepairs      = 2   // repairs per new source
+	BudgetRepairs      = 3   // repairs per new source
 	BudgetRows         = 0.5 // kept repairs (covering a missing source) per new source
 	BudgetSlackRepairs = 64  // repairs before any source, and the most saved up
 	BudgetSlackRows    = 32  // kept repairs likewise (one full set of rows)

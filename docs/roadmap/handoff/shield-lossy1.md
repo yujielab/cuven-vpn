@@ -13,26 +13,32 @@ Pure Go, fixed memory, no allocation per packet.
   `ForceBurst(n)`.
 - Decoder: `Source`, `Repair` (deliver must not re-enter), `Missing` (only seqs a received repair covered),
   `Expire(before)` (stops reporting, keeps data), `Begin(seq)` (a decoder created mid-stream), counters
-  Recovered, Expired, Refused, Inconsistent, Redundant.
-- **Work budget, on by default** (R3): every new source earns 2 repairs and half a kept repair (or the config's
-  Repairs/Step if more), capped at 64 and 32; a repair without credit is refused (Refused) from its mask alone,
-  before any work. A repair covering no missing source is dropped unread (Redundant): verifying that it cancels cost
-  as much as using one. An honest sender stays far inside the budget (heaviest schedule 3/8 repairs per source, a
-  forced burst ≤ 2 per source, and only repairs covering a loss are kept).
-- Hostile peer (authenticated: repairs ride in the session's sealed envelopes), R3's pattern (one source every
-  1–16 seqs to slide the window, 4 full-window full-size repairs after each), decoder CPU per packet offered on an
-  idle amd64 Xeon 2.3 GHz: 0.1–2.1 µs with the budget, 5–15 µs without; the honest stream at 10 % loss costs
-  2.1 µs. `TestHostileBudget` asserts ≤ 3 × honest (a ratio, so CI speed does not matter);
-  `BenchmarkDecodeHostileBudget`; `BenchmarkDecodeHostile` is the budget-off worst case (about 29 µs per repair).
+  Recovered, Expired, Refused, Inconsistent, OverBudget, Redundant.
+- **Work budget, on by default** (R3): every new source earns 3 repairs and half a kept repair (a schedule heavier
+  than that earns twice its own Repairs/Step), capped at 64 and 32; a repair without credit is refused from its mask
+  alone, before any work, and counted in **OverBudget**, not Refused: an honest channel under heavy reordering sees
+  a few (1 % adjacent swaps: none; 50 % swaps at 5 % loss: about 2 % of repairs, no recovery lost), so OverBudget
+  alone is not a hostile signal. A refused repair still marks what it covered, so `Missing` keeps reporting those
+  gaps to the ARQ. A repair covering no missing source is dropped unread (Redundant): verifying that it cancels cost
+  as much as using one. `TestBudgetHonest`: the heaviest schedules, a forced burst after every source, up to 10 %
+  loss, and reordering recover exactly what they recover without the budget.
+- Hostile peer (authenticated: repairs ride in the session's sealed envelopes), decoder CPU per packet offered on an
+  idle amd64 Xeon 2.3 GHz, with the budget: up to 5.4 µs (2.4 × the honest stream at 10 % loss, 2.3 µs; the worst is
+  a source every 2 seqs with one full kept repair after each), against up to 15 µs without it. Patterns: R3's (a
+  source every 1–16 seqs, 4 full repairs after each) and the reviewer's (1–2 full kept repairs per source).
+  `TestHostileBudget` asserts ≤ 3 × honest (a ratio, so CI speed does not matter);
+  `BenchmarkDecodeHostileBudget`; `BenchmarkDecodeHostile` is the budget-off worst case.
 - Corruption check: a recovered source that then arrives (ARQ, reordering) is compared; a mismatch counts
   Inconsistent. A relay can stop decoding a session whose Refused or Inconsistent counters climb.
 - CPU (honest): encode about 290 MB/s, decode at 3 % loss about 200 MB/s (under 1 % of a core at 20 Mbit/s).
   arm64 under qemu user emulation (relative only): encode about 37 MB/s, decode 43 MB/s.
 - **Memory: 138 KB per decoder and 45 KB per encoder**, so about 180 KB per session on the relay even with repairs
-  off. Allocate lazily: the ingress creates its encoder when its level first leaves off; the egress creates its
-  decoder on the session's first repair and calls `Begin(seq of the newest source)` before giving it the repair
-  (repairs covering earlier seqs are then refused rather than taken as covering missing sources). A pool of
-  decoders also works; free both after a long time at off.
+  off. Allocate lazily, accepting that protection starts one window (32 sources) after repairs turn on: the ingress
+  creates (or `Reset`s) its encoder when its level leaves off; the egress creates its decoder on the session's first
+  repair and calls `Begin(newest seq received + 1)` before giving it any repair or source. Repairs covering seqs
+  before that are refused (Refused, harmless here) rather than taken as covering missing sources, which would
+  re-deliver a packet and report it to the ARQ. Alternatively keep the decoder while the session negotiated fec, or
+  pool decoders; free both after a long time at off.
 - The 8-bit repair id repeats coefficients only after 256 repairs over the same first seq, which the schedule never
   reaches; a repeated repair is merely redundant (`TestRepairIDWrap`).
 
@@ -44,13 +50,21 @@ Pure Go, fixed memory, no allocation per packet.
   ARQ retransmission) arriving as the new highest seq is "received". Every seq skipped over is a gap, judged when
   the reorder window (NackDelay, 10 ms; RTT/4 without ARQ) has passed: "lost" unless its first copy arrived
   meanwhile (a late, reordered arrival). Repairs and retransmissions never undo a loss: it is the path's loss. The
+  egress must tell an ARQ retransmission from a first copy (a flag in the SeqData, or its own NACK record); if it
+  cannot, the rule still holds as long as the reorder window is shorter than NackDelay + RTT, which it is (a
+  retransmission cannot land inside it). Late arrivals are tracked only for seqs still inside the window (a bounded
+  set: the gaps of the last reorder window). The
   egress keeps two running totals (lost, judged) and reports them every 50 ms on the reverse path.
 - **Ingress:** keeps the reports covering the last 2048 judged seqs (an older or repeated report is ignored).
   - Up, at once: to the highest level j above the current one such that the Wilson 99 % lower bound of the loss over
     those seqs is ≥ the ceiling of level j − 1. One loss more or less never moves it (R3: the per-seq EWMA's
     hysteresis band was narrower than one loss).
-  - Down, only after 3 s at the current level: to the lowest level whose ceiling the loss **since the level was
-    entered** is under 70 % of.
+  - Down, only after 3 s at the current level and never in a report that stepped up: to the lowest level whose
+    ceiling the loss **since the level was entered** is under 70 % of.
+  - Until 2048 seqs have been judged, the window is everything judged so far.
+  - The totals are u32 on the wire: compare and subtract them wrapping (`int32(judged − last) > 0` is newer).
+  - By design, the Wilson rule leaves uniform loss of about 0.3–0.6 % off and about 1.5–2.2 % at level 1: one level
+    late rather than oscillating.
 - R3's probe, now (20 Mbit/s, 80 ms, CUBIC, 60 s, 3 seeds; level changes per minute): 0.2 % 0 0 0 (no repair
   bytes); 0.35 % 2 0 2; 0.4 % 1 3 1; 1–1.2 % 1; 1.5 % 1–2; 1.8–3.5 % 2; 4–4.5 % 2–3; 8 % 3–4. Was 6–80.
   `TestAdaptStable`, `TestAdaptReorder` (1 % adjacent swaps, no loss: no repairs, no retransmissions),
@@ -91,7 +105,8 @@ tlab's bridge, so read the ratios, not the absolute figures.
 | 0 %, 1 % adjacent swaps | 200ms | cubic | — | — | 14.75 ± 1.32 | 0.0000 | 0.0 |
 
 Reading it (deterministic per seed; this table reproduces):
-- Clean paths, and 1 % reordering without loss: 0 repair bytes. (At 200 ms the reordered row's goodput dip is the
+- Clean paths, and 1 % reordering without loss: 0 repair bytes. (The reorder model delays a datagram by 1.5 packet
+  times: an adjacent swap when the link is busy, jitter when it is idle.) (At 200 ms the reordered row's goodput dip is the
   model's inner TCP, not the tunnel: nothing was resent or repaired.)
 - Residual inner loss ≤ 0.01 % in every cell but three: 10 % at 200 ms Reno (0.017 %), GE at 200 ms CUBIC
   (0.027 %); 10 % at 200 ms CUBIC is 0.0065 %.

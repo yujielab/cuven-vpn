@@ -2,6 +2,7 @@ package fec
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 )
@@ -77,17 +78,19 @@ func perPacket(cfg Config, items []hostileItem, rounds int) (time.Duration, *Dec
 }
 
 // TestHostileBudget: under the work budget (on by default) a hostile peer's packets cost the decoder about what an
-// honest stream's do (here within 3×, against about 4–20× without the budget), and the honest stream at 10 % loss
-// is never refused.
+// honest stream's do (here within 3×, measured up to 2.4×, against up to 7× without the budget), and the honest
+// stream at 10 % loss is never refused. The patterns: R3's (a source every 1–16 seqs, 4 full repairs after each)
+// and the first review's (a source every 2 or 4 seqs, 1–2 full repairs after each, all kept).
 func TestHostileBudget(t *testing.T) {
 	honestItems := honestStream(4096)
 	honest, dec := perPacket(defaultCfg, honestItems, 3)
-	if dec.Refused != 0 || dec.Inconsistent != 0 {
-		t.Fatalf("honest stream: refused %d, inconsistent %d", dec.Refused, dec.Inconsistent)
+	if dec.Refused != 0 || dec.OverBudget != 0 || dec.Inconsistent != 0 {
+		t.Fatalf("honest stream: refused %d, over budget %d, inconsistent %d", dec.Refused, dec.OverBudget, dec.Inconsistent)
 	}
 	hostileCfg := Config{Window: 32, Step: 8, Repairs: 3}
-	for _, slide := range []int{1, 2, 4, 8, 16} {
-		items := hostileStream(slide, 4, 1024)
+	for _, pat := range []struct{ slide, k int }{{1, 4}, {2, 4}, {4, 4}, {8, 4}, {16, 4}, {2, 1}, {2, 2}, {4, 1}} {
+		slide := pat.slide
+		items := hostileStream(slide, pat.k, 1024)
 		with, dec := perPacket(hostileCfg, items, 1)
 		without := time.Duration(0)
 		if !testing.Short() {
@@ -95,9 +98,9 @@ func TestHostileBudget(t *testing.T) {
 			noBudget.NoBudget = true
 			without, _ = perPacket(noBudget, items, 1)
 		}
-		t.Logf("slide %2d: %v per packet with the budget (refused %d of %d repairs), %v without; honest %v",
-			slide, with, dec.Refused, len(items)*4/5, without, honest)
-		if with > 3*honest+2*time.Microsecond || with > 50*time.Microsecond && !raceEnabled {
+		t.Logf("slide %2d, %d repairs per source: %v per packet with the budget (%d of %d repairs over it), %v without; honest %v",
+			slide, pat.k, with, dec.OverBudget, 1024*pat.k, without, honest)
+		if !raceEnabled && (with > 3*honest+500*time.Nanosecond || with > 50*time.Microsecond) { // timing is meaningless under -race
 			t.Errorf("slide %d: %v per packet under the budget, honest %v", slide, with, honest)
 		}
 	}
@@ -129,7 +132,8 @@ func BenchmarkDecodeHostileBudget(b *testing.B) {
 // covering nothing missing is dropped unread (Redundant) and needs no row credit.
 func TestBudgetCredit(t *testing.T) {
 	cfg := Config{Window: 32, Step: 8, Repairs: 2}
-	enc, _ := NewEncoder(Config{Window: 32, Step: 1, Repairs: 16, NoBudget: true})
+	wide := Config{Window: 32, Step: 1, Repairs: 16, NoBudget: true}
+	enc, _ := NewEncoder(wide)
 	dec, _ := NewDecoder(cfg)
 	pkt := []byte("payload")
 	var repairs [][]byte
@@ -143,40 +147,68 @@ func TestBudgetCredit(t *testing.T) {
 	for _, rp := range repairs[:40] {
 		_ = dec.Repair(rp, nil)
 	}
-	if dec.Recovered != 32 || dec.Refused != 0 {
-		t.Fatalf("recovered %d, refused %d", dec.Recovered, dec.Refused)
+	if dec.Recovered != 32 || dec.OverBudget != 0 {
+		t.Fatalf("recovered %d, over budget %d", dec.Recovered, dec.OverBudget)
 	}
 	// Every source is here: later repairs are redundant, dropped unread, spending only repair credit, until the 64
-	// of slack are gone (40 spent above).
+	// of slack are gone (40 spent above). Budget refusals are not Refused.
 	for _, rp := range repairs[40:] {
 		_ = dec.Repair(rp, nil)
 	}
-	if dec.Redundant != 8+24 || dec.Refused != 160-24 {
-		t.Fatalf("redundant %d, refused %d", dec.Redundant, dec.Refused)
+	if dec.Redundant != 8+24 || dec.OverBudget != 160-24 || dec.Refused != 0 {
+		t.Fatalf("redundant %d, over budget %d, refused %d", dec.Redundant, dec.OverBudget, dec.Refused)
 	}
-	// A source earns 2 repairs (here redundant ones, covering only it) and half a kept one: a repair covering a
-	// missing seq is still refused.
+	// A source earns 3 repairs and half a kept repair.
 	dec.Source(100, pkt, nil)
-	enc100, _ := NewEncoder(Config{Window: 32, Step: 1, Repairs: 16, NoBudget: true})
-	enc100.Add(100, pkt)
-	before := dec.Refused
-	for range 3 {
-		_ = dec.Repair(enc100.NextRepair(nil), nil)
+	enc2, _ := NewEncoder(wide)
+	enc2.Add(100, pkt)
+	before := dec.OverBudget
+	for range 4 {
+		_ = dec.Repair(enc2.NextRepair(nil), nil)
 	}
-	if dec.Refused != before+1 || dec.Redundant != 34 {
-		t.Fatalf("refused %d, redundant %d after one source and three repairs", dec.Refused-before, dec.Redundant)
+	if dec.OverBudget != before+1 || dec.Redundant != 35 {
+		t.Fatalf("over budget %d, redundant %d after one source and four repairs", dec.OverBudget-before, dec.Redundant)
 	}
-	enc100.Add(102, pkt) // 102 missing
-	before = dec.Refused
-	if _ = dec.Repair(enc100.NextRepair(nil), nil); dec.Refused != before+1 {
-		t.Fatal("a kept repair without row credit was not refused")
+	// Now no repair credit and half a kept repair; a source ahead adds 3 and another half. With 101–103 missing,
+	// one repair is kept and the next two are refused, yet Missing still reports what only the last covered (104,
+	// 105).
+	dec.Source(120, pkt, nil)
+	enc2.Add(101, pkt)
+	enc2.Add(102, pkt)
+	enc2.Add(103, pkt)
+	before = dec.OverBudget
+	_ = dec.Repair(enc2.NextRepair(nil), nil)
+	_ = dec.Repair(enc2.NextRepair(nil), nil)
+	enc2.Add(104, pkt)
+	enc2.Add(105, pkt)
+	_ = dec.Repair(enc2.NextRepair(nil), nil)
+	if dec.OverBudget != before+2 || dec.Recovered != 32 {
+		t.Fatalf("over budget %d, recovered %d", dec.OverBudget-before, dec.Recovered)
 	}
-	dec.Source(103, pkt, nil) // a second half
-	if _ = dec.Repair(enc100.NextRepair(nil), nil); dec.Refused != before+1 || dec.Recovered != 33 {
-		t.Fatalf("refused %d, recovered %d", dec.Refused-before, dec.Recovered)
+	var missing []uint32
+	dec.Missing(func(seq uint32) { missing = append(missing, seq) })
+	if !slices.Equal(missing, []uint32{101, 102, 103, 104, 105}) {
+		t.Fatalf("missing %v", missing)
 	}
-	// The config's own schedule raises the share: Step 1, Repairs 16 earns 16 per source.
-	if d, _ := NewDecoder(Config{Window: 32, Step: 1, Repairs: 16}); d.earnRepairs != 32 || d.earnRows != 32 {
+	// The caps: 100 sources earn far more than the slack, but only the slack is kept.
+	for seq := uint32(200); seq < 300; seq++ {
+		dec.Source(seq, pkt, nil)
+	}
+	enc3, _ := NewEncoder(wide)
+	enc3.Add(299, pkt)
+	before = dec.OverBudget
+	for range 70 {
+		_ = dec.Repair(enc3.NextRepair(nil), nil)
+	}
+	if dec.OverBudget != before+70-BudgetSlackRepairs {
+		t.Fatalf("over budget %d of 70 after the cap", dec.OverBudget-before)
+	}
+	// The config's own schedule raises the share: Step 1, Repairs 16 earns 32 per source (in halves: 64); Step 3,
+	// Repairs 4 (1.33, rounded up to 3 halves) earns 3 per source, the default.
+	if d, _ := NewDecoder(Config{Window: 32, Step: 3, Repairs: 4}); d.earnRepairs != 6 || d.earnRows != 6 {
+		t.Fatalf("earn %d %d", d.earnRepairs, d.earnRows)
+	}
+	if d, _ := NewDecoder(Config{Window: 32, Step: 1, Repairs: 16}); d.earnRepairs != 64 || d.earnRows != 64 {
 		t.Fatalf("earn %d %d", d.earnRepairs, d.earnRows)
 	}
 }
@@ -232,5 +264,109 @@ func TestBegin(t *testing.T) {
 	dec.Missing(func(seq uint32) { got = got || seq < 16 })
 	if got {
 		t.Fatal("a seq before Begin reported missing")
+	}
+}
+
+// honestRun sends n sources through cfg's schedule plus a forced burst of force repairs after every source (the time
+// bound at a low packet rate: the most repairs per source an honest sender sends), with loss and adjacent swaps,
+// and returns the decoder and how many lost sources it never recovered.
+func honestRun(cfg Config, n int, loss, swap float64, force int, budget bool) (*Decoder, int) {
+	enc, _ := NewEncoder(cfg)
+	if !budget {
+		cfg.NoBudget = true
+	}
+	dec, _ := NewDecoder(cfg)
+	r := rand.New(rand.NewPCG(7, 8))
+	pkt := make([]byte, 200)
+	var items []hostileItem
+	lost := map[uint32]bool{}
+	for seq := range uint32(n) {
+		due := enc.Add(seq, pkt)
+		if r.Float64() < loss {
+			lost[seq] = true
+		} else {
+			items = append(items, hostileItem{seq: seq, data: pkt})
+		}
+		if force > 0 {
+			due = enc.ForceBurst(force) // the total owed, Add's included
+		}
+		for range due {
+			if rp := enc.NextRepair(nil); r.Float64() >= loss {
+				items = append(items, hostileItem{repair: true, data: rp})
+			}
+		}
+	}
+	for i := 0; i+1 < len(items); i++ {
+		if r.Float64() < swap {
+			items[i], items[i+1] = items[i+1], items[i]
+			i++
+		}
+	}
+	got := map[uint32]bool{}
+	for _, it := range items {
+		if it.repair {
+			_ = dec.Repair(it.data, func(seq uint32, _ []byte) { got[seq] = true })
+		} else {
+			dec.Source(it.seq, it.data, func(seq uint32, _ []byte) { got[seq] = true })
+		}
+	}
+	unrecovered := 0
+	for seq := range lost {
+		if !got[seq] {
+			unrecovered++
+		}
+	}
+	return dec, unrecovered
+}
+
+// The budget leaves honest senders alone: the heaviest schedules, the forced burst after every source, loss up to
+// 10 % and heavy reordering recover what they recover without it, and almost nothing is refused (the reviewer's
+// cases, which the first budget of 2 repairs and half a kept one per source did refuse).
+func TestBudgetHonest(t *testing.T) {
+	for _, tc := range []struct {
+		cfg         Config
+		loss, swap  float64
+		force       int
+		maxRefusals uint64
+	}{
+		{Config{Window: 32, Step: 32, Repairs: 2}, 0.01, 0, 2, 0},
+		{Config{Window: 32, Step: 32, Repairs: 2}, 0.05, 0, 2, 0},
+		{Config{Window: 32, Step: 8, Repairs: 3}, 0.10, 0, 2, 0},
+		{Config{Window: 32, Step: 4, Repairs: 16}, 0.10, 0, 0, 0},
+		{Config{Window: 32, Step: 32, Repairs: 2}, 0, 0.3, 2, 0},
+		{Config{Window: 32, Step: 1, Repairs: 16}, 0.10, 0, 0, 100}, // 800,000 repairs: a few dozen refused
+		// Half of all packets swapped with the next: repairs ahead of their sources are kept for a moment, so some
+		// are refused (about 2 % of 100,000 repairs), and none of the recovery is lost.
+		{Config{Window: 32, Step: 8, Repairs: 3}, 0.05, 0.5, 2, 3000},
+	} {
+		n := 50000
+		if raceEnabled {
+			n = 5000 // the same checks, ten times fewer sources (-race is slow)
+		}
+		with, unrecovered := honestRun(tc.cfg, n, tc.loss, tc.swap, tc.force, true)
+		_, without := honestRun(tc.cfg, n, tc.loss, tc.swap, tc.force, false)
+		t.Logf("%+v loss %.2f swap %.1f: over budget %d, unrecovered %d (%d without the budget)",
+			tc.cfg, tc.loss, tc.swap, with.OverBudget, unrecovered, without)
+		if with.OverBudget > tc.maxRefusals || unrecovered > without || with.Refused != 0 || with.Inconsistent != 0 {
+			t.Errorf("%+v loss %.2f swap %.1f: over budget %d, refused %d, unrecovered %d against %d",
+				tc.cfg, tc.loss, tc.swap, with.OverBudget, with.Refused, unrecovered, without)
+		}
+	}
+}
+
+// covers sees past the window's end: with the window full, a repair for the newest seqs (whose columns still hold
+// the oldest sources) is kept and recovers, never judged redundant against the aliased columns.
+func TestCoversPastWindow(t *testing.T) {
+	dec, _ := NewDecoder(defaultCfg)
+	pkt := []byte("p")
+	for seq := range uint32(100) {
+		dec.Source(seq, pkt, nil)
+	}
+	enc, _ := NewEncoder(Config{Window: 32, Step: 1, Repairs: 16, NoBudget: true})
+	enc.Add(100, []byte("lost"))
+	var got []uint32
+	_ = dec.Repair(enc.NextRepair(nil), func(seq uint32, b []byte) { got = append(got, seq) })
+	if !slices.Equal(got, []uint32{100}) || dec.Redundant != 0 {
+		t.Fatalf("recovered %v, redundant %d", got, dec.Redundant)
 	}
 }

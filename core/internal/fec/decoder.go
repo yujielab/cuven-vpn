@@ -33,10 +33,13 @@ type Decoder struct {
 	expireBefore uint32
 
 	// Recovered counts sources the repairs gave back; Expired gaps given up while a repair covered them; Refused
-	// repairs not used (malformed, too old, no room, over the work budget); Inconsistent repairs or recoveries that
+	// repairs not used (malformed, too old, no room); Inconsistent repairs or recoveries that
 	// contradicted what was known, including a recovered source that then arrived different (corruption or a
 	// hostile peer; 0 on an honest channel).
 	Recovered, Expired, Refused, Inconsistent uint64
+	// OverBudget counts repairs refused by the work budget (Config.NoBudget): a few on an honest channel under
+	// heavy reordering, not on their own a sign of a hostile peer.
+	OverBudget uint64
 	// Redundant counts well-formed repairs that covered no missing source (every loss was already repaired, or
 	// there was none): dropped unread.
 	Redundant uint64
@@ -55,9 +58,18 @@ func NewDecoder(cfg Config) (*Decoder, error) {
 	if err := cfg.valid(); err != nil {
 		return nil, err
 	}
-	ratio := (2*cfg.Repairs + cfg.Step - 1) / cfg.Step // the schedule's repairs per source, in halves, rounded up
+	// A schedule heavier than the defaults earns twice its own repairs per source (in halves, rounded up; an
+	// exact match would leave the credit a random walk that hits zero).
+	heavy := 2 * ((2*cfg.Repairs + cfg.Step - 1) / cfg.Step)
+	earnRepairs, earnRows := 2*BudgetRepairs, int(2*BudgetRows)
+	if float64(cfg.Repairs) > BudgetRepairs*float64(cfg.Step) {
+		earnRepairs = max(earnRepairs, heavy)
+	}
+	if float64(cfg.Repairs) > BudgetRows*float64(cfg.Step) {
+		earnRows = max(earnRows, heavy)
+	}
 	d := &Decoder{cfg: cfg, creditRepairs: 2 * BudgetSlackRepairs, creditRows: 2 * BudgetSlackRows,
-		earnRepairs: max(2*BudgetRepairs, ratio), earnRows: max(int(2*BudgetRows), ratio)}
+		earnRepairs: earnRepairs, earnRows: earnRows}
 	for i := range d.pivot {
 		d.pivot[i] = -1
 	}
@@ -287,7 +299,8 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 	keep := d.covers(h, last)
 	if !d.cfg.NoBudget {
 		if d.creditRepairs < 2 || keep && d.creditRows < 2 {
-			d.Refused++ // over the work budget
+			d.OverBudget++
+			d.markCovered(h, last) // Missing still reports what it would have covered: the ARQ's candidates
 			return nil
 		}
 		d.creditRepairs -= 2
@@ -330,6 +343,19 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 	d.insert(ri) // it covers a missing source (keep): the window moved only forward, past none of its seqs
 	d.solve(deliver)
 	return nil
+}
+
+// markCovered marks the missing seqs a refused repair covers inside the window, so Missing reports them.
+func (d *Decoder) markCovered(h repairHeader, last uint32) {
+	if !d.started {
+		return
+	}
+	for i := uint32(0); i <= last-h.first; i++ {
+		seq := h.first + i
+		if h.mask&(1<<i) != 0 && int32(seq-d.base) >= 0 && int32(seq-d.top) < 0 && !d.present[col(seq)] {
+			d.covered[col(seq)] = true
+		}
+	}
 }
 
 // covers reports, without any work on symbols, whether the repair covers a source the decoder does not have (so it
