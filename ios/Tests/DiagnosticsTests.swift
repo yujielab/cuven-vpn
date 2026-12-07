@@ -819,6 +819,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(DiagnosticsDocument.make(f).verdict, .sharedApplicationIdentifier)
     }
 
+    /// TunnelCrack LocalNet: 诊断 names a routable "LAN" while local traffic bypasses.
+    func testLocalNetworkExposureRow() {
+        var f = facts()
+        XCTAssertFalse(DiagnosticsDocument.make(f).sections.flatMap(\.rows).contains { $0.key == "局域网" })
+        f.localNetworkExposed = true
+        let row = DiagnosticsDocument.make(f).sections.flatMap(\.rows).first { $0.key == "局域网" }
+        XCTAssertEqual(row?.mark, .warn)
+        XCTAssertEqual(row?.value, "使用公网地址，局域网流量可能绕过 VPN")
+    }
+
     func testSharedApplicationIdentifierIsNamed() {
         let shared = "WJ00000A6.app.example.squash"
         let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: false,

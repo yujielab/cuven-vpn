@@ -7,7 +7,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// DESIGN19 LOSSY-1's relay flags: -fec (off by default until the lab cells are in) offers NEG fec, so an HTTPS/3
+// DESIGN19 LOSSY-1's relay flags: -fec (on by default since the Solomon push; -fec=false turns it off) offers NEG fec, so an HTTPS/3
 // client that asks for it sends and receives its WireGuard messages as SeqData envelopes with repairs sized to the
 // measured loss (cuventransport/fec_session.go). Only with -https3. -fec-max-sessions bounds the sessions holding the
 // codec's memory at once (0: -max-peers/4); a session over it keeps its repairs off.
