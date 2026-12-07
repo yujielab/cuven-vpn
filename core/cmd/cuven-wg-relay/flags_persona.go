@@ -16,6 +16,8 @@ type personaOptions struct {
 	firstFlightPadding bool
 	// h2lite serves HTTP/2 on the TCP port with Cuven's own server (D14-P5b relay, 实验性).
 	h2lite bool
+	// siteSeed is -decoy-site-seed: the seed file of the generated default site (DESIGN19 PROBE-2).
+	siteSeed string
 }
 
 func (p *personaOptions) register(flags *flag.FlagSet) {
@@ -32,6 +34,9 @@ func (p *personaOptions) register(flags *flag.FlagSet) {
 	flags.BoolVar(&p.h2lite, "h2lite-relay", false, "with -https3, serve HTTP/2 on the TCP port with Cuven's own "+
 		"HTTP/2 server: the common server's 1 MiB windows for everyone, raised for authorized carriers only "+
 		"(experimental)")
+	flags.StringVar(&p.siteSeed, "decoy-site-seed", "", "with -https3 and neither -decoy-url nor -decoy-dir, "+
+		"serve a small website generated from the seed in this file (created with a random seed if missing; "+
+		"every install's site differs), with its own 404 page, instead of an empty site")
 	flags.BoolVar(&p.firstFlightPadding, "first-flight-padding", false, "with -https3, give carrier responses a "+
 		"random-length header so their length varies (experimental; clients ignore it)")
 }
