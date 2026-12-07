@@ -261,3 +261,28 @@ func TestIntegrationCoalescingRespectsRelayOff(t *testing.T) {
 		cancel()
 	}
 }
+
+// TestIntegrationCoalescingOffDoesNotRecordRefusal (review): a tunnel with 握手合并 off asks for no cw, so the relay's
+// header grants none; that must not be remembered as the relay refusing, or turning the switch on would skip the
+// next connection's coalescing.
+func TestIntegrationCoalescingOffDoesNotRecordRefusal(t *testing.T) {
+	t.Cleanup(func() { EnableCoalescing(false) })
+	saved := processGrants
+	processGrants = newGrantMemory()
+	t.Cleanup(func() { processGrants = saved })
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+		Offer: cuventransport.NegSetOf(cuventransport.NegCW)}}, cuventransport.HTTPS3Options{})
+	for i, on := range []bool{false, true} {
+		EnableCoalescing(on)
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		before := coalescedFlights.Load()
+		client := itestOpen(t, ctx, env.cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+		if got := coalescedFlights.Load() - before; (got > 0) != on {
+			t.Fatalf("tunnel %d (switch %v): %d coalesced flights", i, on, got)
+		}
+		client.Close()
+		cancel()
+	}
+}
