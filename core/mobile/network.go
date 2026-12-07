@@ -202,6 +202,7 @@ func (s *session) running() bool {
 // the process so a restarted engine resumes TLS and remembers which carrier
 // works. Nothing is persisted.
 type profileCaches struct {
+	key    [sha256.Size]byte // cachesFor's key; session tickets are bound to it (tickets.go)
 	wg     *wg.SessionCaches
 	tls    tls.ClientSessionCache
 	tokens quic.TokenStore
@@ -242,6 +243,7 @@ func cachesFor(label string, fields ...[]byte) *profileCaches {
 		}
 	}
 	caches := &profileCaches{
+		key:    key,
 		wg:     wg.NewSessionCaches(),
 		tls:    tls.NewLRUClientSessionCache(profileCacheSize),
 		tokens: quic.NewLRUTokenStore(profileCacheSize, profileCacheSize),
