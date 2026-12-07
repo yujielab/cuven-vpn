@@ -27,7 +27,7 @@ import (
 //   - TestNullCapture captures one block of rounds in a fresh process and writes its traces and per-capture series
 //     (live heap after a GC, trace duration) to CUVEN_FIELDLAB_DIR; a driver runs it once per block;
 //   - TestNullAnalyse reads every block and reports the rows: the interleaved null (arm A against arm B), the
-//     interleaved split (A's even rounds against its odd rounds), and the drift control (A's first half against its
+//     interleaved split (A's rounds split at random into equal halves (seeded)), and the drift control (A's first half against its
 //     second half, what the halves controls measured), with the series' correlation with the capture index.
 //
 // CUVEN_FIELDLAB=1 runs them; CUVEN_FIELDLAB_BLOCK is the block number and CUVEN_FIELDLAB_ROUNDS its rounds (default
@@ -134,21 +134,57 @@ func TestNullAnalyse(t *testing.T) {
 	if len(arms["a"]) < 4*Folds || len(arms["b"]) < 4*Folds {
 		t.Fatalf("%d and %d traces: too few for the split controls", len(arms["a"]), len(arms["b"]))
 	}
-	idx, heap, dur := make([]float64, len(series)), make([]float64, len(series)), make([]float64, len(series))
-	for k, c := range series {
-		idx[k], heap[k], dur[k] = float64(k), float64(c.Heap), c.Duration.Seconds()
+	// Every block must have the same rounds, so a position in a block means the same thing in all of them.
+	perBlock := map[int][]nullCapture{}
+	for _, c := range series {
+		perBlock[c.Block] = append(perBlock[c.Block], c)
 	}
-	drift := fmt.Sprintf("%d blocks of %d captures, a fresh process each; heap before a capture %.1f–%.1f MB, r(index, heap) %.2f; "+
-		"r(index, duration) %.2f", len(files), len(series)/max(1, len(files)), slices.Min(heap)/1e6, slices.Max(heap)/1e6,
-		pearson(idx, heap), pearson(idx, dur))
+	size := -1
+	for b, cs := range perBlock {
+		if size == -1 {
+			size = len(cs)
+		}
+		if len(cs) != size {
+			t.Fatalf("block %d has %d captures, another %d: mixed CUVEN_FIELDLAB_ROUNDS", b, len(cs), size)
+		}
+	}
+	// Drift inside a process: the correlation of each capture's position in its block (0 is the fresh process's
+	// first) with the heap before it and with its duration, pooled over blocks and per block. Across blocks the heap
+	// is a sawtooth, which a correlation with the run's index would mix in.
+	var pos, heap, dur []float64
+	var perHeap, perDur []float64
+	for _, cs := range perBlock {
+		var p, h, d []float64
+		for k, c := range cs {
+			p, h, d = append(p, float64(k)), append(h, float64(c.Heap)), append(d, c.Duration.Seconds())
+		}
+		pos, heap, dur = append(pos, p...), append(heap, h...), append(dur, d...)
+		perHeap, perDur = append(perHeap, pearson(p, h)), append(perDur, pearson(p, d))
+	}
+	slices.Sort(perHeap)
+	slices.Sort(perDur)
+	growth := 0.0
+	if size > 1 {
+		for _, cs := range perBlock {
+			growth += (float64(cs[len(cs)-1].Heap) - float64(cs[0].Heap)) / float64(len(cs)-1)
+		}
+		growth /= float64(len(perBlock))
+	}
+	drift := fmt.Sprintf("%d blocks of %d captures, a fresh process each; heap growth in a block %.0f KB/capture; "+
+		"r(position in block, heap) pooled %.2f, per block median %.2f (%.2f–%.2f); r(position in block, duration) pooled %.2f, "+
+		"per block median %.2f (%.2f–%.2f)", len(perBlock), size, growth/1e3, pearson(pos, heap), perHeap[len(perHeap)/2],
+		perHeap[0], perHeap[len(perHeap)-1], pearson(pos, dur), perDur[len(perDur)/2], perDur[0], perDur[len(perDur)-1])
 	t.Log(drift)
 	method := methodNote(carrierName, "(no browser in this cell)") + "; " + drift
+	// The split control: arm A's rounds assigned to two equal halves by a seeded random permutation, so neither half
+	// collects the blocks' first (cold-start) rounds or any other position.
+	perm := rand.New(rand.NewPCG(CellSeed, 0x5eed)).Perm(len(arms["a"]))
 	var even, odd []*trace.Trace
-	for k, tr := range arms["a"] {
-		if k%2 == 0 {
-			even = append(even, tr)
+	for k, j := range perm {
+		if k < len(perm)/2 {
+			even = append(even, arms["a"][j])
 		} else {
-			odd = append(odd, tr)
+			odd = append(odd, arms["a"][j])
 		}
 	}
 	half := len(arms["a"]) / 2
@@ -158,7 +194,7 @@ func TestNullAnalyse(t *testing.T) {
 		notes    string
 	}{
 		{arms["a"], arms["b"], "interleaved null: two identical arms, shuffled per round"},
-		{relabel(even, prefix+"-a-even"), relabel(odd, prefix+"-a-odd"), "interleaved split: one arm's even rounds against its odd rounds"},
+		{relabel(even, prefix+"-a-coin0"), relabel(odd, prefix+"-a-coin1"), "interleaved split: one arm's rounds split at random into equal halves (seeded)"},
 		{relabel(arms["a"][:half], prefix+"-a-first"), relabel(arms["a"][half:], prefix+"-a-second"), "drift: one arm's first half against its second half"},
 	} {
 		got, err := Cells(c.pos, c.neg, method, c.notes)
