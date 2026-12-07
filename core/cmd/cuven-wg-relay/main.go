@@ -630,6 +630,9 @@ func run(ctx context.Context, opts relayOptions) error {
 			return err
 		}
 	}
+	if https3.MirageQUIC, https3.MirageQUICOrigin, err = opts.mirage.quicMode(); err != nil {
+		return err
+	}
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)
 }

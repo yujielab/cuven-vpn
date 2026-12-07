@@ -42,8 +42,8 @@ type QUICOptions struct {
 	StageB      bool
 	StageBCache StageBCache
 	// ClientRandom chooses client_random (the Mirage token, see
-	// ClientRandomFunc); stage B only:
-	// with uTLS a set ClientRandom refuses the handshake.
+	// ClientRandomFunc), on stage B and on uTLS (uquicConn reaches the
+	// UQUICConn's UConn; a uTLS whose layout differs refuses the handshake).
 	ClientRandom func(transcript []byte) ([]byte, error)
 	// PinError is the error a pin mismatch fails the handshake with (wrapped
 	// as a TLS alert), so callers keep telling it apart; nil: chrometls's.
@@ -68,8 +68,8 @@ func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
 		return stageBDriver(o)
 	}
 	return func(conf *tls.Config) (quic.ClientTLSDriver, error) {
-		if o.ClientRandom != nil {
-			return nil, errQUICPersona // uTLS hides the QUIC hello; stage B only
+		if o.ClientRandom != nil && !uquicConnOK {
+			return nil, errQUICPersona // this uTLS hides the QUIC hello
 		}
 		p, err := o.persona()
 		if err != nil {
@@ -119,7 +119,7 @@ func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
 		if err := conn.ApplyPreset(spec); err != nil {
 			return nil, errQUICPersona
 		}
-		return &uquicDriver{conn: conn, params: params}, nil
+		return &uquicDriver{conn: conn, params: params, random: o.ClientRandom}, nil
 	}
 }
 
@@ -132,6 +132,9 @@ type uquicDriver struct {
 	// does not report it), 0 until then.
 	initial []byte
 	group   atomic.Uint32
+	// random, when set, chooses client_random (the Mirage token) once the
+	// transport parameters are in the hello, before Start sends it.
+	random func(transcript []byte) ([]byte, error)
 }
 
 // rawParam is one encoded transport parameter.
@@ -162,6 +165,12 @@ func (d *uquicDriver) SetTransportParameters(encoded []byte) {
 func (d *uquicDriver) Start(ctx context.Context) error {
 	if len(d.params.TransportParameters) == 0 {
 		return errQUICPersona
+	}
+	if d.random != nil {
+		uc := uquicConn(d.conn)
+		if uc == nil || applyClientRandom(uc, d.random) != nil {
+			return errQUICPersona
+		}
 	}
 	return tlsError(d.conn.Start(ctx))
 }
