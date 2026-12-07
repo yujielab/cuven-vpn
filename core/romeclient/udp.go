@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go/quicvarint"
@@ -48,6 +49,9 @@ var errUDPClosed = errors.New("romeclient: UDP session closed")
 // udpFlows is the session's udpMux.
 type udpFlows struct {
 	now func() time.Time
+	// sent is the time of the last payload sent (unix nanoseconds): the session counts as active within a second of
+	// it, so a UDP-only session gets pings and the dead-path rule (R3).
+	sent atomic.Int64
 
 	mu      sync.Mutex
 	att     Attachment // nil while detached
@@ -283,6 +287,7 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 		return err
 	}
 	authority := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
+	u.m.sent.Store(u.m.now().UnixNano())
 	u.sendMu.Lock()
 	defer u.sendMu.Unlock()
 	m := u.m
@@ -387,3 +392,6 @@ func (u *udpSocket) Close() error {
 	}
 	return nil
 }
+
+// lastSend is the time of the last UDP payload sent (Session.active).
+func (m *udpFlows) lastSend() time.Time { return time.Unix(0, m.sent.Load()) }

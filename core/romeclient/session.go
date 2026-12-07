@@ -44,9 +44,11 @@ type Session struct {
 	stats    Stats
 	err      error
 
-	nextFlow  atomic.Uint64
-	reconnect chan ReconnectReason
-	check     chan struct{}
+	nextFlow    atomic.Uint64
+	reconnect   chan ReconnectReason
+	check       chan struct{}
+	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
+	retry       time.Duration // the next re-attach delay; 0: retryBase
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
 	resumeBytes atomic.Int64
@@ -60,6 +62,8 @@ type flowHandle interface {
 	acked(received uint64)
 	reattach(a *attachment, resumed bool)
 	active() bool
+	// abort ends the flow with err (the session ended): Read and Write return it, its stream is reset.
+	abort(err error)
 }
 
 // New returns a session for cfg; Start connects it.
@@ -69,7 +73,8 @@ func New(cfg Config) *Session {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{cfg: cfg, key: cfg.Link.PrivateKey(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1)}
+		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1),
+		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	s.cfg.streamWindow = s.windowLimit.Load // S1: resume.go keeps it
 	s.tickets = cfg.Tickets
@@ -250,6 +255,7 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 // install makes a the current attachment and moves the flows to it.
 func (s *Session) install(a *attachment) {
 	s.mu.Lock()
+	s.retry = 0
 	s.att = a
 	s.gen++
 	a.gen = s.gen
@@ -313,11 +319,55 @@ func (s *Session) run(a *attachment) {
 				s.end(err) // a refused login resumes nothing: the engine reports it and reconnects or stops
 				return
 			}
-			if !s.sleep(500 * time.Millisecond) {
+			if !s.backoff() {
 				return
 			}
 		}
 	}
+}
+
+// Re-attach backoff (R3): a fast-failing path (RST, ICMP, a quick refusal) must not turn into a burst of handshakes,
+// which DESIGN20 §4 warns several censors key on: 0.5 s doubling to 30 s, each ×U[0.75, 1.25]. A successful install
+// and a Reconnect for a path change start it over; a path change also ends the current wait at once.
+var (
+	retryBase = 500 * time.Millisecond
+	retryMax  = 30 * time.Second
+)
+
+// backoff waits the next re-attach delay; false when the session ended.
+func (s *Session) backoff() bool {
+	s.mu.Lock()
+	d := s.retry
+	if d == 0 {
+		d = retryBase
+	}
+	s.retry = min(2*d, retryMax)
+	s.mu.Unlock()
+	d = time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-s.ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	case <-s.pathChanged:
+		return true
+	}
+}
+
+func (s *Session) resetBackoff() {
+	s.mu.Lock()
+	s.retry = 0
+	s.mu.Unlock()
+}
+
+func randomFraction() float64 {
+	n, err := rand.Int(rand.Reader, big.NewInt(1<<30))
+	if err != nil {
+		return 0.5
+	}
+	return float64(n.Int64()) / (1 << 30)
 }
 
 func (s *Session) sleep(d time.Duration) bool {
@@ -338,6 +388,9 @@ func (s *Session) readCapsules(a *attachment) {
 		if err != nil {
 			return
 		}
+		// Anything received on the session stream proves the path (R3: on carrier T a PONG can wait behind a
+		// bloated upload queue; the server's FLOW_ACKs and other capsules keep coming meanwhile).
+		a.pong.Store(s.cfg.Now().UnixNano())
 		switch typ {
 		case rome.CapsuleSettings:
 			set, err := rome.ParseSettings(value)
@@ -487,7 +540,14 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	}
 }
 
+// udpActiveWindow: a UDP payload sent this recently makes the session active (pings and the dead-path rule), so a
+// UDP-only session (QUIC browsing, calls, video) is watched as a TCP one is (R3).
+const udpActiveWindow = time.Second
+
 func (s *Session) active() bool {
+	if u, ok := s.udp.(interface{ lastSend() time.Time }); ok && s.cfg.Now().Sub(u.lastSend()) < udpActiveWindow {
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range s.flows {
@@ -536,7 +596,16 @@ func (s *Session) Check() {
 }
 
 // Reconnect moves the session to a new connection (spec §8.2): the engine's path change, wake and dead-path checks.
-func (s *Session) Reconnect(reason ReconnectReason) { s.requestReconnect(reason) }
+func (s *Session) Reconnect(reason ReconnectReason) {
+	if reason == ReconnectPathChange {
+		s.resetBackoff()
+		select {
+		case s.pathChanged <- struct{}{}:
+		default:
+		}
+	}
+	s.requestReconnect(reason)
+}
 
 // OpenUDP returns a UDP session for one local socket (D1).
 func (s *Session) OpenUDP() (tunnel.UDPSession, error) { return s.udp.open() }
@@ -577,7 +646,15 @@ func (s *Session) end(err error) {
 		s.err = err
 		a := s.att
 		s.att = nil
+		flows := make([]flowHandle, 0, len(s.flows))
+		for _, f := range s.flows {
+			flows = append(flows, f)
+		}
 		s.mu.Unlock()
+		// A flow parked for a resume would otherwise wait for good (R3): every flow ends with the session.
+		for _, f := range flows {
+			f.abort(ErrSessionEnded)
+		}
 		s.cancel()
 		s.cond.Broadcast()
 		s.udp.close()

@@ -25,10 +25,11 @@ var errFlowFailed = errors.New("romeclient: flow reset")
 
 // flow is one TCP flow.
 type flow struct {
-	s      *Session
-	id     uint64
-	target string
-	buf    resumeBuffer
+	s         *Session
+	resumeGen uint64 // f.mu; each reattach's resume (R3: a stale one never installs itself)
+	id        uint64
+	target    string
+	buf       resumeBuffer
 
 	wmu sync.Mutex // writes to the current stream: Write and a resume's resend
 	mu  sync.Mutex
@@ -131,17 +132,29 @@ func (f *flow) reattach(a *attachment, resumed bool) {
 	}
 	recv := f.recv
 	f.writable, f.readable = false, false
+	f.resumeGen++
+	gen := f.resumeGen
 	f.mu.Unlock()
-	go f.resume(a, recv)
+	go f.resume(a, recv, gen)
 }
 
-func (f *flow) resume(a *attachment, recv uint64) {
+// staleResume reports whether a resume on a can no longer install itself: a newer reattach started, or a died (R3).
+// Its errors then leave the flow to the newer (or next) resume instead of failing it.
+func (f *flow) staleResume(a *attachment, gen uint64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.resumeGen != gen || a.isDead()
+}
+
+func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
 	ctx, cancel := context.WithTimeout(f.s.ctx, 15*time.Second)
 	defer cancel()
 	h := http.Header{rome.HeaderFlow: {rome.FlowHeader{ID: f.id, Offset: recv, Resume: true}.String()}}
 	str, err := a.c.Open(ctx, request(f.target, a.auth, h))
 	if err != nil {
-		f.lose(err)
+		if !f.staleResume(a, gen) {
+			f.lose(err)
+		}
 		return
 	}
 	rsp, err := str.Response(ctx)
@@ -157,12 +170,21 @@ func (f *flow) resume(a *attachment, recv uint64) {
 	}
 	if err != nil {
 		str.Reset()
-		f.lose(err)
+		if !f.staleResume(a, gen) {
+			f.lose(err)
+		}
 		return
 	}
 	f.wmu.Lock()
 	resend, ok := f.buf.From(fh.Offset)
 	f.mu.Lock()
+	if f.resumeGen != gen || a.isDead() {
+		// A newer resume owns the flow, or this attachment died: drop this one quietly (R3).
+		f.mu.Unlock()
+		f.wmu.Unlock()
+		str.Reset()
+		return
+	}
 	if !ok || fh.Offset > f.sent {
 		f.mu.Unlock()
 		f.wmu.Unlock()
@@ -445,6 +467,9 @@ func (a *attachment) dying() bool {
 
 // lose fails a flow its lost connection took with it (not resumable) and counts it lost once, whichever path saw
 // the loss first: the stream's read or write error, the response, or the reattach.
+// abort ends the flow because the session ended.
+func (f *flow) abort(err error) { f.fail(err) }
+
 func (f *flow) lose(err error) {
 	if f.fail(err) {
 		f.s.countFlow(false)

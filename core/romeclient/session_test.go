@@ -347,3 +347,134 @@ func TestRequirePQ(t *testing.T) {
 		}
 	}
 }
+
+// R3 (a): re-attaching backs off exponentially: five fast-failing attaches wait at least ¾ of 1+2+4+8+16 bases.
+func TestSessionReattachBacksOff(t *testing.T) {
+	saved := retryBase
+	retryBase = 10 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	first, last := newFakeCarrier(), newFakeCarrier()
+	var mu sync.Mutex
+	calls := 0
+	var lostAt, sixthAt time.Time
+	savedRace := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		switch {
+		case calls == 1:
+			return first, nil
+		case calls <= 6:
+			return nil, errors.New("refused at once")
+		default:
+			sixthAt = time.Now()
+			return last, nil
+		}
+	}
+	t.Cleanup(func() { dialRace = savedRace })
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	lostAt = time.Now()
+	_ = first.Close()
+	select {
+	case c := <-last.opened:
+		answer(c, http.StatusOK)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no re-attach")
+	}
+	mu.Lock()
+	waited := sixthAt.Sub(lostAt)
+	mu.Unlock()
+	if min := time.Duration(0.75 * float64(10+20+40+80+160) * float64(time.Millisecond)); waited < min {
+		t.Fatalf("five failures took %v, want at least %v (backoff)", waited, min)
+	}
+}
+
+// R3 (b): a UDP-only session is watched like a TCP one: the server stops answering → a reconnect within ~3–4 s.
+func TestSessionUDPOnlyDeadPath(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }() // the server reads but never answers (no PONG)
+	udp, err := s.OpenUDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(200 * time.Millisecond):
+				_ = udp.Send([]byte("q"), "198.51.100.53:443")
+			}
+		}
+	}()
+	select {
+	case c := <-second.opened:
+		answer(c, http.StatusOK)
+	case <-time.After(6 * time.Second):
+		t.Fatal("a UDP-only session never noticed the dead path")
+	}
+}
+
+// R3 (c): Close ends a flow parked for a resume: Read and Write return an error instead of waiting for good.
+func TestSessionCloseFailsParkedFlow(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	str := <-first.opened
+	answer(str, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, str.upR) }()
+	_ = first.Close() // lost: the flow waits for a resume that the second connection never answers
+	<-second.opened
+	read := make(chan error, 1)
+	go func() { _, err := conn.Read(make([]byte, 8)); read <- err }()
+	time.Sleep(100 * time.Millisecond)
+	_ = s.Close()
+	select {
+	case err := <-read:
+		if err == nil {
+			t.Fatal("Read returned no error after Close")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a flow parked for a resume outlived Close")
+	}
+	if _, err := conn.Write([]byte("x")); err == nil {
+		t.Fatal("Write succeeded after Close")
+	}
+}
