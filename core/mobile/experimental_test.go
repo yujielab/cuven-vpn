@@ -31,6 +31,11 @@ type experimentJSON struct {
 	} `json:"choices"`
 }
 
+
+// defaultsOff is a saved list that turns every DefaultOn row off (TCP 加速, 快速恢复连接), for the tests that expect
+// nothing on but what they name.
+const defaultsOff = "-tcp-term,-fast-resume"
+
 func TestExperimentalListShape(t *testing.T) {
 	// Every registered row, wired or not, as the page will show it once wired.
 	var list []experimentJSON
@@ -252,13 +257,13 @@ func TestRealCatalogueWired(t *testing.T) {
 	if got := ExperimentalSet(experimentQUICPersona, "", "cuven,rawudp"); got != "" {
 		t.Errorf("persona without HTTPS/3: on %q", got)
 	}
-	if got := ExperimentalSet("-tcp-term", experimentPQForward+","+experimentQUICPersona, "cuven,https3"); got != experimentQUICPersona {
+	if got := ExperimentalSet(defaultsOff, experimentPQForward+","+experimentQUICPersona, "cuven,https3"); got != experimentQUICPersona {
 		t.Errorf("arm turned on %q, want only the persona", got)
 	}
 	if got := ExperimentalSet(experimentPQForward, "", "cuven,https3,smart"); got != experimentPQForward {
 		t.Errorf("saved PQ in smart mode: on %q", got)
 	}
-	ExperimentalSet("-tcp-term", "", "cuven,https3") // TCP 加速 is DefaultOn: the user's saved "off"
+	ExperimentalSet(defaultsOff, "", "cuven,https3") // TCP 加速 is DefaultOn: the user's saved "off"
 	for id, on := range state {
 		if on {
 			t.Errorf("%s left on", id)
@@ -459,7 +464,7 @@ func TestEarlySettingsExcludesFallback(t *testing.T) {
 	if got := ExperimentalSet(experimentEarlySettings, "", "hy2,fallback"); got != "" {
 		t.Fatalf("with fallback on = %q", got)
 	}
-	if got := ExperimentalSet("-tcp-term", experimentEarlySettings, "cuven,https3,fallback"); got != "" {
+	if got := ExperimentalSet(defaultsOff, experimentEarlySettings, "cuven,https3,fallback"); got != "" {
 		t.Fatalf("arm with fallback on = %q", got)
 	}
 	// A smart pair has a second profile too (the app sends "smart", not "fallback", for it).
@@ -477,7 +482,7 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 	if got := ExperimentalSet(experimentWakeRedial, "", "hy2"); got != "" {
 		t.Fatalf("hy2 on = %q", got)
 	}
-	if got := ExperimentalSet("-tcp-term", experimentWakeRedial, "cuven,https3"); got != experimentWakeRedial {
+	if got := ExperimentalSet(defaultsOff, experimentWakeRedial, "cuven,https3"); got != experimentWakeRedial {
 		t.Fatalf("arm on = %q", got)
 	}
 	if got := ExperimentalSet("", experimentWakeRedial, "cuven,https3,high"); got != "" {
@@ -588,10 +593,10 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	for _, id := range []string{experimentTunnelCCBreaker, experimentTunnelCCBBR3, experimentTunnelCCAuto} {
-		if got := ExperimentalSet("-tcp-term", id, "cuven,https3"); got != "" {
+		if got := ExperimentalSet(defaultsOff, id, "cuven,https3"); got != "" {
 			t.Errorf("arm %s accepted: %q", id, got)
 		}
-		if got := ExperimentalSet(id+",-tcp-term", "", "cuven,https3"); got != id {
+		if got := ExperimentalSet(id+","+defaultsOff, "", "cuven,https3"); got != id {
 			t.Errorf("saved %s refused: %q", id, got)
 		}
 	}
@@ -672,6 +677,7 @@ func TestTCPTermClaims(t *testing.T) {
 	}{
 		{"", "cuven,https3", true},
 		{"-tcp-term", "cuven,https3", false},
+		{defaultsOff, "cuven,https3", false},
 		{"", "cuven,https3,high", false},
 		{"", "cuven,https3,smart", false},
 		{"", "cuven,rawudp", false},
@@ -687,7 +693,7 @@ func TestTCPTermClaims(t *testing.T) {
 	if got, mode := tcpTermConfig(true, false); got || mode != wg.ModeUnset {
 		t.Errorf("智能模式: %v %v", got, mode)
 	}
-	if on := ExperimentalSet(experimentTCPTerm, "", "cuven,https3"); on != experimentTCPTerm || !tcpTermination.Load() {
+	if on := ExperimentalSet(experimentTCPTerm+",-fast-resume", "", "cuven,https3"); on != experimentTCPTerm || !tcpTermination.Load() {
 		t.Errorf("saved in 标准: %q, switch %v", on, tcpTermination.Load())
 	}
 	for _, c := range []struct {
@@ -709,5 +715,26 @@ func TestCCNameReportsBBR1(t *testing.T) {
 	}
 	if got := ccName(tunnelCCAuto); got != "" {
 		t.Errorf("ccName(auto) = %q, want none (never in effect)", got)
+	}
+}
+
+// 快速恢复连接 is on by default in 标准 on HTTPS/3 (Solomon push); "-fast-resume" saved turns it off; never in 高安全
+// or 智能 (its exclusions).
+func TestFastResumeDefaultOn(t *testing.T) {
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	for _, c := range []struct {
+		saved, conditions string
+		on                bool
+	}{
+		{"", "cuven,https3", true},
+		{"-fast-resume", "cuven,https3", false},
+		{"", "cuven,https3,high", false},
+		{"", "cuven,https3,smart", false},
+		{"", "cuven,rawudp", false},
+	} {
+		got := strings.Contains(","+ExperimentalSet(c.saved, "", c.conditions)+",", ",fast-resume,")
+		if got != c.on || wg.FastResume() != c.on {
+			t.Errorf("saved %q, %s: on %v, wg %v; want %v", c.saved, c.conditions, got, wg.FastResume(), c.on)
+		}
 	}
 }
