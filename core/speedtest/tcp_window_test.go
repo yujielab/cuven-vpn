@@ -18,11 +18,11 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// The speed test's TCP connection announces cuventransport.SpeedTestTCPWindow (8 MiB) per stream and per
+// The speed test's TCP connection announces cuventransport.HostTCPWindow (8 MiB) per stream and per
 // connection, not the carrier's TCPCarrierWindow: its own window must not limit what it measures.
 func TestRelayTCPWindow(t *testing.T) {
-	if cuventransport.SpeedTestTCPWindow != 8<<20 || cuventransport.SpeedTestTCPWindow <= cuventransport.TCPCarrierWindow {
-		t.Fatalf("SpeedTestTCPWindow %d", cuventransport.SpeedTestTCPWindow)
+	if cuventransport.HostTCPWindow != 8<<20 || cuventransport.HostTCPWindow <= cuventransport.TCPCarrierWindow {
+		t.Fatalf("HostTCPWindow %d", cuventransport.HostTCPWindow)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -89,9 +89,9 @@ func TestRelayTCPWindow(t *testing.T) {
 	select {
 	case got := <-seen:
 		// As chrometls' TestHTTP2ClientWindow: INITIAL_WINDOW_SIZE and the connection's WINDOW_UPDATE are the window.
-		if got.stream != cuventransport.SpeedTestTCPWindow || got.conn != cuventransport.SpeedTestTCPWindow {
+		if got.stream != cuventransport.HostTCPWindow || got.conn != cuventransport.HostTCPWindow {
 			t.Fatalf("announced stream window %d, connection increment %d; want %d each", got.stream, got.conn,
-				cuventransport.SpeedTestTCPWindow)
+				cuventransport.HostTCPWindow)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no SETTINGS and WINDOW_UPDATE from the speed test's connection")
