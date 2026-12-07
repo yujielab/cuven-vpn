@@ -107,8 +107,49 @@ func TestStageBQUICClientRandom(t *testing.T) {
 	if !bytes.Equal(zeroed, seen) || !bytes.Equal(raw[6:38], tokenOf(zeroed)) {
 		t.Fatal("the tapped hello does not carry the hook's random over itself")
 	}
-	// The uTLS driver refuses a ClientRandom rather than ignore it.
-	if _, err := QUICDriver(QUICOptions{Pin: pin, ClientRandom: func([]byte) ([]byte, error) { return make([]byte, 32), nil }})(&tls.Config{}); err == nil {
-		t.Fatal("uTLS driver accepted ClientRandom")
+	mu.Unlock()
+
+	// The uTLS driver (no stage B) carries the token too since debf8fa0 (wg's Mirage token on the HTTPS/3 carrier):
+	// the tapped hello's random is the hook's value over that hello.
+	uTLS := func(random func([]byte) ([]byte, error)) (*quic.Conn, error) {
+		c, err := QUICPersonaConfig(&quic.Config{HandshakeIdleTimeout: 3 * time.Second}, QUICOptions{Pin: pin, ClientRandom: random})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		return quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{ServerName: "127.0.0.1"}, c)
 	}
+	seen = nil
+	conn, err = uTLS(func(transcript []byte) ([]byte, error) {
+		seen = transcript
+		return tokenOf(transcript), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.CloseWithError(0, "")
+	mu.Lock()
+	raw = hellos[len(hellos)-1]
+	mu.Unlock()
+	zeroed = bytes.Clone(raw)
+	clear(zeroed[6:38])
+	if !bytes.Equal(zeroed, seen) || !bytes.Equal(raw[6:38], tokenOf(zeroed)) {
+		t.Fatal("the uTLS driver's hello does not carry the hook's random over itself")
+	}
+
+	// Still refused, never ignored: a random that is not 32 bytes fails the handshake, and a uTLS whose layout
+	// uquicConn cannot read refuses the token at the driver.
+	if c, err := uTLS(func([]byte) ([]byte, error) { return make([]byte, 31), nil }); err == nil {
+		c.CloseWithError(0, "")
+		t.Fatal("the uTLS driver sent a hello with a 31-byte client_random hook value")
+	}
+	saved := uquicConnOK
+	uquicConnOK = false
+	_, err = QUICDriver(QUICOptions{Pin: pin, ClientRandom: func([]byte) ([]byte, error) { return make([]byte, 32), nil }})(&tls.Config{})
+	uquicConnOK = saved
+	if err == nil {
+		t.Fatal("the uTLS driver accepted ClientRandom without a readable UQUICConn layout")
+	}
+	mu.Lock()
 }

@@ -222,6 +222,16 @@ func Run(o Options) error {
 		names = append(names, r.Name())
 	}
 	o.Log("contenders: %s", strings.Join(names, ", "))
+	// Resume: a run into an OUT directory that already holds this run's settings keeps every finished path
+	// (matrix-<path>.json) and every finished measure of an unfinished path (matrix-<path>.partial.json), so a
+	// container reclaimed mid-run loses at most the measure it was on. Other settings in OUT are refused.
+	if prev, err := os.ReadFile(filepath.Join(o.Out, "settings.json")); err == nil {
+		var p settings
+		if json.Unmarshal(prev, &p) != nil || fmt.Sprint(p) != fmt.Sprint(currentSettings(o)) {
+			return fmt.Errorf("%s holds a run with other settings (%s); use a new OUT directory", o.Out, strings.TrimSpace(string(prev)))
+		}
+		o.Log("resuming in %s", o.Out)
+	}
 	if err := writeSettings(o); err != nil {
 		return err
 	}
@@ -237,7 +247,21 @@ func Run(o Options) error {
 		if len(o.Paths) > 0 && !slices.Contains(o.Paths, mp.Key) {
 			continue
 		}
+		if sc, err := readCard(filepath.Join(o.Out, "matrix-"+mp.Key+".json")); err == nil {
+			o.Log("%s: already measured, kept", mp.Key)
+			cards = append(cards, sc)
+			continue
+		}
 		sc := newScorecard(o, missing)
+		partial := filepath.Join(o.Out, "matrix-"+mp.Key+".partial.json")
+		var done []string
+		if prev, err := readCard(partial); err == nil {
+			sc = prev
+			done = slices.Clone(sc.Diagnostics[len(sc.Diagnostics)-1:])
+			done = strings.Split(strings.TrimPrefix(done[0], partialMark), ",")
+			sc.Diagnostics = sc.Diagnostics[:len(sc.Diagnostics)-1]
+			o.Log("%s: resuming after %s", mp.Key, strings.Join(done, ", "))
+		}
 		configs.ResetExecuted()
 		add := func(cs ...fieldlab.Cell) {
 			for _, c := range cs {
@@ -248,6 +272,9 @@ func Run(o Options) error {
 			}
 		}
 		for _, m := range o.Measures {
+			if slices.Contains(done, m) {
+				continue
+			}
 			start := time.Now()
 			switch m {
 			case "down":
@@ -268,12 +295,20 @@ func Run(o Options) error {
 				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
 			}
 			o.Log("%s / %s done in %v", mp.Key, m, time.Since(start).Round(time.Second))
+			done = append(done, m)
+			// The finished measures, marked in the last diagnostic (removed when the path completes).
+			cp := *sc
+			cp.Diagnostics = append(slices.Clone(sc.Diagnostics), partialMark+strings.Join(done, ","))
+			if err := cp.WriteJSON(partial); err != nil {
+				return err
+			}
 		}
 		sc.Machine.EndLoad()
 		stamp(sc, rows)
 		if err := write(o.Out, "matrix-"+mp.Key, sc); err != nil {
 			return err
 		}
+		_ = os.Remove(partial)
 		cards = append(cards, sc)
 		// The table is rewritten after every path, so an interrupted run keeps what it measured.
 		if err := writeTable(); err != nil {
@@ -319,8 +354,30 @@ type settings struct {
 	Rivals                []string
 }
 
+// partialMark starts the diagnostic a partial scorecard records its finished measures in.
+const partialMark = "partial; measures done: "
+
+func readCard(path string) (*fieldlab.Scorecard, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var sc fieldlab.Scorecard
+	if err := json.Unmarshal(data, &sc); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if strings.HasSuffix(path, ".partial.json") && (len(sc.Diagnostics) == 0 || !strings.HasPrefix(sc.Diagnostics[len(sc.Diagnostics)-1], partialMark)) {
+		return nil, fmt.Errorf("%s: no finished-measures mark", path)
+	}
+	return &sc, nil
+}
+
+func currentSettings(o Options) settings {
+	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals}
+}
+
 func writeSettings(o Options) error {
-	data, _ := json.MarshalIndent(settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals}, "", "  ")
+	data, _ := json.MarshalIndent(currentSettings(o), "", "  ")
 	return os.WriteFile(filepath.Join(o.Out, "settings.json"), data, 0o644)
 }
 
