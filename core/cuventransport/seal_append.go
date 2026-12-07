@@ -43,7 +43,7 @@ func (c *Codec) SealLimitAppend(dst []byte, direction Direction, kind Kind, payl
 	}
 	start := len(dst)
 	if cap(dst)-start < size {
-		grown := make([]byte, start, start+size)
+		grown := make([]byte, start, start+size+v4NonceSize) // the tail holds a version 4 nonce
 		copy(grown, dst)
 		dst = grown
 	}
@@ -69,9 +69,9 @@ func (c *Codec) SealLimitHeadroom(headroom int, direction Direction, kind Kind, 
 		copy(buf[headroom:], envelope)
 		return buf, nil
 	}
-	buf := make([]byte, headroom+size)
+	buf := make([]byte, headroom+size, headroom+size+v4NonceSize) // the tail holds a version 4 nonce
 	if err := c.sealSizeInto(direction, kind, payload, buf[headroom:]); err != nil {
 		return nil, err
 	}
-	return buf, nil
+	return buf[: headroom+size : headroom+size], nil
 }

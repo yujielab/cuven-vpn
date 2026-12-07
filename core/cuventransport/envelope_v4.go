@@ -185,23 +185,30 @@ func (c *Codec) sealV4Size(direction Direction, kind Kind, payload []byte, size 
 	if err != nil {
 		return nil, err
 	}
-	packet := make([]byte, size)
+	packet := make([]byte, size, size+v4NonceSize)
 	sealV4Into(a, n, kind, payload, packet)
-	return packet, nil
+	return packet[:size:size], nil
 }
 
 // sealV4Into seals in place into packet, which is the whole envelope (len(packet) is its size): the plaintext is
 // written where the ciphertext goes and the AEAD encrypts over it, so no scratch plaintext is allocated (COST-1).
-// The bytes are those of the former copy-then-seal path.
+// The bytes are those of the former copy-then-seal path. The nonce is built in packet's spare capacity when it has
+// v4NonceSize bytes (it would otherwise escape through the AEAD interface: one more allocation).
 func sealV4Into(a cipher.AEAD, n uint64, kind Kind, payload, packet []byte) {
 	binary.BigEndian.PutUint32(packet, uint32(n))
 	plain := packet[v4CounterSize : len(packet)-a.Overhead()]
 	copy(plain, payload)
 	plain[len(payload)] = byte(kind)
 	clear(plain[len(payload)+1:]) // padding is zero
-	var nonce [v4NonceSize]byte
+	var nonce []byte
+	if cap(packet)-len(packet) >= v4NonceSize {
+		nonce = packet[len(packet) : len(packet)+v4NonceSize]
+	} else {
+		nonce = make([]byte, v4NonceSize)
+	}
+	clear(nonce[:4])
 	binary.BigEndian.PutUint64(nonce[4:], n)
-	a.Seal(packet[:v4CounterSize], nonce[:], plain, nil)
+	a.Seal(packet[:v4CounterSize], nonce, plain, nil)
 }
 
 // sealV4SizeInto is sealV4Size into out (len(out) is the size).
