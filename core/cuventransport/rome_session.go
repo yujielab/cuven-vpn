@@ -509,6 +509,9 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 			return controller.Flush()
 		}
 	}
+	// Every write to the stream holds ctrl.mu, the response header too: once ctrl is published, another goroutine
+	// (acknowledge, a flow) may send on it while this one still writes the header.
+	ctrl.mu.Lock()
 	sess.mu.Lock()
 	duplicate := sess.control != nil || sess.conn != rc
 	if !duplicate {
@@ -516,6 +519,7 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 	}
 	sess.mu.Unlock()
 	if duplicate {
+		ctrl.mu.Unlock()
 		w.Header().Set("Proxy-Status", rome.ProxyStatus(rome.ErrRequest))
 		w.WriteHeader(http.StatusBadRequest)
 		if str != nil {
@@ -543,7 +547,9 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		w.Header().Set(rome.HeaderResumed, "?1")
 	}
 	w.WriteHeader(http.StatusOK)
-	if http.NewResponseController(w).Flush() != nil {
+	ferr := http.NewResponseController(w).Flush()
+	ctrl.mu.Unlock()
+	if ferr != nil {
 		return
 	}
 	ticket, terr := s.issueTicket(sess)
