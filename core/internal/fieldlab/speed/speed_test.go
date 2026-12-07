@@ -683,9 +683,14 @@ func TestMTUBaseline(t *testing.T) {
 					dead = false
 				}
 			}
-			line := fmt.Sprintf("| %s | %s | %d | %d | %.2f | %.2f–%.2f | %.2f–%.2f | %d/%d | %v | %.4f | %.4f |",
+			// With no kept run (every run void or failed) deadness is unknown, not true.
+			deadText := fmt.Sprint(dead)
+			if len(good) == 0 {
+				deadText = "n/a"
+			}
+			line := fmt.Sprintf("| %s | %s | %d | %d | %.2f | %.2f–%.2f | %.2f–%.2f | %d/%d | %s | %.4f | %.4f |",
 				strings.SplitN(path.Name, ":", 2)[0], kind, len(good), voids, quantile(good, 0.5), quantile(good, 0.25),
-				quantile(good, 0.75), quantile(good, 0.1), quantile(good, 0.9), slow, len(good), dead,
+				quantile(good, 0.75), quantile(good, 0.1), quantile(good, 0.9), slow, len(good), deadText,
 				quantile(data, 0.5), quantile(reverse, 0.5))
 			if len(fails) > 0 {
 				line += fmt.Sprintf(" failures: %s", strings.Join(fails, "; "))
