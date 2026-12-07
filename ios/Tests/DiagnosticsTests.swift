@@ -233,7 +233,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(row(document, 3, "配置中的扩展")?.mark, .pass)
         XCTAssertEqual(row(document, 3, "路由")?.value, "全部网络 开 · 强制路由 关 · 按需连接 开")
         let text = document.text
-        XCTAssertTrue(text.hasPrefix("Cuven Solomon 诊断\n结论：签名不允许应用与隧道扩展通信"))
+        XCTAssertTrue(text.hasPrefix("Cuven Solomon 诊断\n应用版本：0.2.1 (85)\n结论：签名不允许应用与隧道扩展通信"))
         XCTAssertTrue(text.contains("（规则 2）"))
         // Nothing came through the mailbox, so the verdict says nothing about it.
         XCTAssertEqual(document.verdictLine, document.verdict.line)
@@ -643,5 +643,26 @@ final class DiagnosticsTests: XCTestCase {
             XCTAssertEqual(AppVersionText.commit(odd), "未知", odd)
         }
         XCTAssertEqual(AppVersionText.make(nil), "— · 提交 未知")
+    }
+
+    /// A pasted report names its build on its first lines, and the extension's row carries its own
+    /// commit: an extension built from another commit is marked even with the same build number.
+    func testTheReportAndTheExtensionRowNameTheBuild() {
+        var f = facts()
+        f.appVersion = "0.2.1 (123) · 提交 1a2b3c4d5e6f"
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.text.split(separator: "\n").dropFirst().first, "应用版本：0.2.1 (123) · 提交 1a2b3c4d5e6f")
+
+        var app = signing()
+        app.build = "123"
+        app.commit = "1a2b3c4d5e6f7890abcdef1234567890abcdef12"
+        var appex = signing(identifier: "dev.cuven.vpn.tunnel", appID: "ABCDE12345.dev.cuven.vpn.tunnel")
+        appex.build = "123"
+        appex.commit = app.commit
+        let same = DiagnosticsDocument.make(facts(app: app, appex: appex))
+        XCTAssertEqual(row(same, 3, "扩展包版本")?.value, "123 · 提交 1a2b3c4d5e6f")
+        XCTAssertEqual(row(same, 3, "扩展包版本")?.mark, .pass)
+        appex.commit = "ffffffffffff7890abcdef1234567890abcdef12"
+        XCTAssertEqual(row(DiagnosticsDocument.make(facts(app: app, appex: appex)), 3, "扩展包版本")?.mark, .warn)
     }
 }

@@ -195,6 +195,8 @@ struct DiagnosticsDocument: Equatable, Sendable {
     var sections: [Section]
     /// Added to the verdict line: under rule 2, once the mailbox delivered statistics.
     var verdictNote: String?
+    /// 「应用版本」 as the copied text's first line, so a pasted report names its build.
+    var appVersion: String = ""
 
     /// The verdict line as shown and copied.
     var verdictLine: String {
@@ -224,12 +226,14 @@ struct DiagnosticsDocument: Equatable, Sendable {
             }
         }
         let note = verdict.rule == 2 && facts.mailbox.tally.accepted > 0 ? mailboxNote : nil
-        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note)
+        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note, appVersion: facts.appVersion)
     }
 
     /// The text 「复制诊断信息」 copies: the same lines as the screen, masked the same way.
     var text: String {
-        var lines = ["Cuven Solomon 诊断", "结论：\(verdictLine)" + (verdict.rule.map { "（规则 \($0)）" } ?? "")]
+        var lines = ["Cuven Solomon 诊断"]
+        if !appVersion.isEmpty { lines.append("应用版本：\(appVersion)") }
+        lines.append("结论：\(verdictLine)" + (verdict.rule.map { "（规则 \($0)）" } ?? ""))
         for section in sections {
             lines.append("")
             lines.append("【\(section.title)】")
@@ -527,8 +531,9 @@ struct DiagnosticsDocument: Equatable, Sendable {
         ].joined(separator: " · ")))
         rows.append(Row(key: "应用版本", value: facts.appVersion))
         let appexBuild = facts.appex?.build
-        let sameBuild = appexBuild != nil && appexBuild == facts.app.build
-        rows.append(Row(key: "扩展包版本", value: appexBuild ?? "—", mark: appexBuild == nil ? nil : (sameBuild ? .pass : .warn),
+        let sameBuild = appexBuild != nil && appexBuild == facts.app.build && facts.appex?.commit == facts.app.commit
+        let appexText = appexBuild.map { "\($0) · 提交 \(AppVersionText.commit(facts.appex?.commit))" }
+        rows.append(Row(key: "扩展包版本", value: appexText ?? "—", mark: appexBuild == nil ? nil : (sameBuild ? .pass : .warn),
                         footnote: appexBuild != nil && !sameBuild ? "与应用不同" : nil))
         return rows
     }

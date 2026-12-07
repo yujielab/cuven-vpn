@@ -52,6 +52,7 @@ XCTMain([
         ("testRemovedDuplicatesLeaveNoOrphanedCredentials", DiagnosticsTests.testRemovedDuplicatesLeaveNoOrphanedCredentials),
         ("testChecksShowEachProblemOnceAndNameSharedKeys", DiagnosticsTests.testChecksShowEachProblemOnceAndNameSharedKeys),
         ("testVersionTextCarriesTheCommit", DiagnosticsTests.testVersionTextCarriesTheCommit),
+        ("testTheReportAndTheExtensionRowNameTheBuild", DiagnosticsTests.testTheReportAndTheExtensionRowNameTheBuild),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
