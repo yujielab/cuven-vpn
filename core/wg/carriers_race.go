@@ -99,6 +99,9 @@ func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, reso
 	if len(candidates) == 0 {
 		return nil, errFamilyUnsupported
 	}
+	if m.addressRace && len(candidates) > 1 {
+		return m.connectRace(ctx, candidates, hint)
+	}
 	var lastErr error
 	for _, endpoint := range candidates {
 		ac, err := m.connect(ctx, endpoint, hint)
@@ -128,12 +131,34 @@ func (m *carrierManager) endpointSupported(endpoint netip.AddrPort, hint netpath
 // 优先 TCP (TCP listed first), or on a network where QUIC is impaired, TCP
 // starts alone and QUIC is dialed only if TCP fails.
 func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (*activeCarrier, error) {
+	w, err := m.connectPhaseOne(ctx, endpoint, hint)
+	if err != nil {
+		return nil, err
+	}
+	return m.connectPhaseTwo(ctx, endpoint, hint, w)
+}
+
+// phaseOneWinner is the carrier that won phase 1 of connect against one
+// address, with what phase 2 needs to learn from it or fall back.
+type phaseOneWinner struct {
+	pending                 pendingCarrier
+	kind                    Carrier
+	udp                     bool
+	network                 string
+	failures                raceErrors
+	quicLost                bool
+	quicAllowed, tcpAllowed bool
+}
+
+// connectPhaseOne runs phase 1 of connect: the carriers' race to a pending
+// carrier, nothing authorized yet.
+func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint) (*phaseOneWinner, error) {
 	if m.allowed[CarrierUDP] {
 		pending, err := m.dial.udp(ctx, endpoint, hint)
 		if err != nil {
 			return nil, err
 		}
-		return m.finish(ctx, pending)
+		return &phaseOneWinner{pending: pending, kind: CarrierUDP, udp: true}, nil
 	}
 	now := time.Now()
 	network := hint.Key()
@@ -236,24 +261,40 @@ func (m *carrierManager) connect(ctx context.Context, endpoint netip.AddrPort, h
 	if winner == nil {
 		return nil, failures.result()
 	}
-	// QUIC still handshaking after TCP's head start, TCP and TLS counts as
-	// failed on this network.
-	quicLost := winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil
+	return &phaseOneWinner{
+		pending:  winner.pending,
+		kind:     winner.kind,
+		network:  network,
+		failures: failures,
+		// QUIC still handshaking after TCP's head start, TCP and TLS counts
+		// as failed on this network.
+		quicLost:    winner.kind == CarrierTCP && started[CarrierHTTPS3] && failures.quic == nil,
+		quicAllowed: quicAllowed,
+		tcpAllowed:  tcpAllowed,
+	}, nil
+}
 
-	ac, err := m.finish(ctx, winner.pending)
+// connectPhaseTwo authorizes the phase 1 winner w, and on failure runs both
+// phases of the other carrier against the same address.
+func (m *carrierManager) connectPhaseTwo(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint, w *phaseOneWinner) (*activeCarrier, error) {
+	if w.udp {
+		return m.finish(ctx, w.pending, endpoint)
+	}
+	failures := w.failures
+	ac, err := m.finish(ctx, w.pending, endpoint)
 	if err == nil {
-		m.learn(network, winner.kind, ac, &failures, quicLost)
+		m.learn(w.network, w.kind, ac, &failures, w.quicLost)
 		return ac, nil
 	}
-	failures.set(winner.kind, err)
+	failures.set(w.kind, err)
 	other := CarrierTCP
-	otherAllowed := tcpAllowed
-	if winner.kind == CarrierTCP {
-		other, otherAllowed = CarrierHTTPS3, quicAllowed
+	otherAllowed := w.tcpAllowed
+	if w.kind == CarrierTCP {
+		other, otherAllowed = CarrierHTTPS3, w.quicAllowed
 	}
 	if otherAllowed && ctx.Err() == nil && (other == CarrierHTTPS3 && failures.quic == nil || other == CarrierTCP && failures.tcp == nil) {
 		if ac, err := m.tryCarrier(ctx, other, endpoint, hint); err == nil {
-			m.learn(network, other, ac, &failures, false)
+			m.learn(w.network, other, ac, &failures, false)
 			return ac, nil
 		} else {
 			failures.set(other, err)
@@ -270,7 +311,7 @@ func (m *carrierManager) tryCarrier(ctx context.Context, kind Carrier, endpoint 
 	if err != nil {
 		return nil, err
 	}
-	return m.finish(ctx, pending)
+	return m.finish(ctx, pending, endpoint)
 }
 
 func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
@@ -282,7 +323,7 @@ func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoin
 
 // finish runs phase 2: authorization, then one relay probe. A carrier that
 // can sends the probe in its request body (earlyProber).
-func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*activeCarrier, error) {
+func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, endpoint netip.AddrPort) (*activeCarrier, error) {
 	token, ack, done := m.newProbeWaiter()
 	defer done()
 	authorizeCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
@@ -290,14 +331,53 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	var codec *cuventransport.Codec
 	var err error
 	early, sent := pending.(earlyProber)
-	if sent {
+	var plan openingPlan
+	coalesce, coalesces := pending.(coalescer)
+	// The grant memory knows a relay by its key and its address: another relay behind the same name is new.
+	relay := m.relayID + "|" + endpoint.String()
+	if coalesces {
+		plan = m.opening.planFor(coalesce.carrierKind(), relay, coalesce.zeroRTT())
+	}
+	// A flight that carried the initiation and failed gives it back, at its original age, for the carrier that
+	// tries next (another carrier or address): WireGuard would retransmit only after 5 s, past the relay's
+	// wait for the first WireGuard packet. This helps when the relay refused the request without reading its body
+	// (busy, a stopped stream). When it had already forwarded the initiation, WireGuard refuses the copy (same
+	// timestamp) and the handshake waits for WireGuard's retransmission, as a first handshake lost after
+	// authorization does today.
+	giveBack := func() {
+		if plan.Initiation != nil {
+			m.opening.restore(plan)
+		}
+	}
+	switch {
+	case plan.Initiation != nil:
+		// DESIGN15 I2b: the held WireGuard initiation rides in the request flight, behind the early probe where
+		// the carrier sends one.
+		var probe []byte
+		if sent {
+			probe = token[:]
+		}
+		coalescedFlights.Add(1)
+		if coalesceTestFail != nil && coalesceTestFail(coalesce.carrierKind()) {
+			// As a relay that refuses the request without reading its body (busy, stopped stream).
+			pending.abandon()
+			conn, codec, err = nil, nil, errors.New("test: coalesced flight refused")
+		} else {
+			conn, codec, err = coalesce.authorizeCoalesced(authorizeCtx, probe, plan.Initiation)
+		}
+	case sent:
 		conn, codec, err = early.authorizeWithProbe(authorizeCtx, token[:])
-	} else {
+	default:
 		conn, codec, err = pending.authorize(authorizeCtx)
 	}
 	cancel()
 	if err != nil {
+		giveBack()
 		return nil, err
+	}
+	if coalesces {
+		// A relay that sends no negotiation header (an older build) grants nothing.
+		m.opening.grant(relay, conn.relayFeatures().Granted(cuventransport.NegCW))
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
 	go m.pump(ac)
@@ -306,7 +386,15 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	cancel()
 	if err != nil {
 		_ = conn.Close()
+		giveBack()
 		return nil, err
+	}
+	if plan.Initiation == nil {
+		// An initiation held for a flight that did not carry it goes now, so WireGuard does not wait out its
+		// 5 s retransmission.
+		if held := m.opening.take(); held != nil {
+			_, _ = m.send(ac, cuventransport.Data, held)
+		}
 	}
 	return ac, nil
 }

@@ -33,6 +33,9 @@ var reconnectBackoff = []time.Duration{
 	0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second,
 }
 
+// stormHealthy is how long without a reconnect ends a reconnect storm (reconnect).
+const stormHealthy = 10 * time.Second
+
 var (
 	errReconnecting = errors.New("Hysteria connection is reconnecting")
 	errSessionEnded = errors.New("Hysteria session ended")
@@ -72,8 +75,18 @@ type Session struct {
 	retired    struct{ packets, sent, received uint64 }
 	floors     struct{ packets, sent, received atomic.Uint64 }
 	reconnects atomic.Int64
-	swaps      atomic.Int64
-	curve      atomic.Uint32
+	// installedAt is when the current connection was installed (wall-clock Unix nanoseconds); stormAttempt carries
+	// the reconnect backoff across reconnects while connections die young, and stormAt is the storm's latest
+	// reconnect
+	// young (reconnect; only the supervise goroutine touches them).
+	installedAt  atomic.Int64
+	stormAttempt int
+	stormAt      int64
+	// lastProxied is when the session last proxied a write for the user (Unix nanoseconds): a connection that
+	// carried none dies young whatever its life (the storm guard).
+	lastProxied atomic.Int64
+	swaps       atomic.Int64
+	curve       atomic.Uint32
 }
 
 // DialSession connects and authenticates like Dial, then keeps the session
@@ -144,10 +157,12 @@ func (s *Session) install(client *Client) {
 	if curve := client.connection.ConnectionState().TLS.CurveID; curve != 0 {
 		s.curve.Store(uint32(curve))
 	}
+	s.installedAt.Store(time.Now().UnixNano())
 	s.client.Store(client)
 }
 
 func (s *Session) noteSend() {
+	s.lastProxied.Store(time.Now().UnixNano())
 	s.watchdog.NoteSend()
 	if s.swapWatch.Load() {
 		s.sentAfterSwap.Store(true)
@@ -240,15 +255,47 @@ func (s *Session) supervise() {
 }
 
 // reconnect replaces the connection, with backoff between attempts, until
-// the outage budget is spent while a path is usable.
+// the outage budget is spent while a path is usable. A server (or an on-path
+// attacker) that drops every connection at once made this reconnect at full
+// handshake speed forever (R4's hostile-relay audit): after a young death (the
+// connection lived less than max(1 s, 4 × SRTT), or proxied nothing for the
+// user), reconnect continues the previous backoff, holding a storm to one
+// handshake per about 4 s; while the user's traffic flows, a server that kills
+// each connection after a second looks like a flaky link and gets about one per
+// second. A
+// connection that lived longer (a merely flaky link), or stormHealthy without
+// a reconnect, restarts at the immediate first attempt. The outage budget
+// counts only time without a connection in this reconnect, never a
+// connection's life (R4's second review).
 func (s *Session) reconnect() {
+	var srtt time.Duration
 	if old := s.client.Swap(nil); old != nil {
+		srtt = old.connection.ConnectionStats().SmoothedRTT
 		s.retire(old)
 	}
+	now := time.Now().UnixNano()
+	installed := s.installedAt.Load()
+	lived := time.Duration(now - installed)
+	young := lived >= 0 && (lived < max(time.Second, 4*srtt) || s.lastProxied.Load() <= installed)
+	if since := time.Duration(now - s.stormAt); installed == 0 || !young || since >= stormHealthy || since < 0 {
+		s.stormAttempt, s.stormAt = 0, 0
+	}
 	var online time.Duration
+	first := s.stormAttempt
 	mark := time.Now()
 	lastErr := errSessionEnded
-	for attempt := 0; s.ctx.Err() == nil; attempt++ {
+	if first > 0 {
+		timer := time.NewTimer(jitter(reconnectBackoff[min(first, len(reconnectBackoff)-1)]))
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-s.netCh:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	for attempt := first; s.ctx.Err() == nil; attempt++ {
 		now := time.Now()
 		if s.pathUsable() {
 			online += now.Sub(mark)
@@ -278,6 +325,7 @@ func (s *Session) reconnect() {
 			return
 		}
 		if err == nil {
+			s.stormAttempt, s.stormAt = attempt+1, time.Now().UnixNano()
 			s.install(client)
 			s.reconnects.Add(1)
 			select {

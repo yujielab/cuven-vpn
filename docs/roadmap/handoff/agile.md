@@ -11,20 +11,67 @@ is off or 实验性 until its hook lands; nothing below changes today's behaviou
 | 实验性功能 › 新掩护机器 | 「用模块提供的掩护机器代替内置机器（实验性）。预算、上限和延迟仍由固定引擎控制；低数据模式下自动改回内置机器。」 | switch, default off; the module's version | `wg.EnableCoverMachines(bool)`; the module is `cover-machine` (registered after its signed v1 package) |
 | 实验性功能 › 端点跳跃 | 「在服务器的 IPv6 地址段或端口段之间切换，应对按端口或按流限速。不能应对整个 IP 被封锁。跳跃地址只保存在内存中。」 (DESIGN15 §9) | switch, default off; shown only when the relay advertises hops | arbiter switch (`arbiter.hopping`), to be exported with the Relay-X hook |
 | 诊断 › 限速方式推断（估计） | 「按连接限速 / 按端口限速 / 按地址限速 / 只限速 QUIC / 换端口、换地址和 TCP 都无效 / 未知」 + 「本机估计」 | one label per network, memory only | `mechanism.label()` (exported with the hop hook) |
-| 实验性功能 › 握手合并 | 「把 WireGuard 握手和连接请求一起发送，少一个往返。只对已确认支持的服务器使用。」 | switch, default off | `newOpeningScheduler(coalesce, …)` (tunnel hook below) |
+| 实验性功能 › 握手合并 | as shipped in `core/mobile/experimental_coalesce.go` (see 「握手合并 as built」 below) | switch, default off; refused in 高安全模式 | `wg.EnableCoalescing(bool)` |
 
 ## Hook lines needed (owner → lines)
 
-- **wire** `wg/tunnel.go`: create `newOpeningScheduler(cfg.Coalesce, nil)`, set `bind.opening`; when coalescing, run
-  `configurePeer` before `connectAny` so the initiation exists before the request flight; pass the scheduler to the
-  carrier dials. `cuventransport/features.go`: bits `cw` (2), `cmr` (3), `hop` (7); `cm=` = `cover.Set.Digest()` of
-  the set in use, zeros for the built-ins; Relay-X `hs` (hop secret, `netpath.HopSecret`), `he`, `v6p`, `hr`.
-- **hs** `wg/https3.go`: after the early probe capsule, `codec.Seal(Data, plan.Initiation)` as one more capsule when
-  the plan carries one; `https3Carrier.hop(ctx, hint, target)` calling `netpath.QUICConn.Hop`; patch 15 (I14) after 12.
-- **edge** `wg/tcp_carrier.go`: the initiation as the first Data envelope of the request body; relay
-  `https3_relay.go`, `h2_relay.go`: after authorize, if the first Data envelope `IsCoalescedInitiation`, forward it,
-  then `HoldFlight(ctx, ready)` before writing the 200.
-- **app** `core/mobile/experimental.go`: the three switches above.
+- **wire** `cuventransport/features.go`: bits `cmr` (3), `hop` (7); `cm=` = `cover.Set.Digest()` of the set in use,
+  zeros for the built-ins; Relay-X `hs` (hop secret, `netpath.HopSecret`), `he`, `v6p`, `hr`. (`cw` landed with
+  REL-1a, below.)
+- **hs** `wg/https3.go`: `https3Carrier.hop(ctx, hint, target)` calling `netpath.QUICConn.Hop`.
+- **app** `core/mobile/experimental.go`: the switches above that are not yet wired.
+
+## 握手合并 as built (D15-I2b, DESIGN19 REL-1a)
+
+- **What it does.** With the switch on, the WireGuard handshake initiation rides in the carrier's request flight:
+  on HTTPS/3 as one more capsule after the early probe, on the TCP carrier as the first Data envelope of the request
+  body. The relay reads it only after the exporter-bound HMAC check (no forwarding before authorization), so a
+  replay without 0-RTT achieves nothing. One round trip is saved on both carriers.
+- **First contact coalesces too.** No "confirmed servers only" gate: the old-relay matrix (`wg/oldrelay_test.go`,
+  tag `oldrelay`) showed relays from before negotiation handle it as today: caa0d38, c18e88d, and the released
+  v0.2.0 (c98f880) and v0.1.1 (e6f2f1d, HTTP/3 only, it has no TCP carrier).
+- **No relay code change.** The relay only offers NEG `cw` (2), by default (`cmd/cuven-wg-relay`
+  `-coalesced-handshake`); the client asks for it while the switch is on (`core/REGISTRY.md`).
+- **Memory.** Relays seen granting `cw`: at most 16, keyed by `sha256(relay key)[:8]` + the endpoint address,
+  process memory only; one held initiation at most 4 s. Nothing persisted.
+- **Exclusions.** Not with the post-quantum PSK rotation (`pqr`; enforced in `wg/tunnel.go`). Not in 高安全模式
+  (`Excludes` high, enforced by `ExperimentalSet`): the first flight gains a capsule of about 200 bytes and leaves a
+  round trip earlier, and the opening classifier cell has not measured that. 智能模式 allows it; 高安全 can be
+  reconsidered once wire's opening cell shows no extra separability.
+- **Figures (loopback with a delay proxy, not field).** Old-relay matrix, 100 ms RTT, median of 3 opens per arm,
+  open to handshake: HTTPS/3 318→218 ms and TCP 419→308 ms on caa0d38 and c18e88d; on the releases HTTPS/3 takes
+  one round trip more either way (v0.2.0 420→322 ms, v0.1.1 423→321 ms) and TCP matches (v0.2.0 421→310 ms). Perf cell
+  (`TestPerfCoalescingConnectTime`, `CUVEN_PERF=1`), 80 ms RTT, median of 10: HTTPS/3 259→179 ms, TCP 339→248 ms.
+- **Possible follow-up, not built (lead, 2026-12-03): relay `HoldFlight`.** Holding the relay's 200 until the
+  WireGuard response (≤ 5 ms) could merge them into one flight. The round trip is already saved without it, and it
+  would restructure edge's session read path, so it is not in this release.
+
+## Reconnect storm guard (R4's hostile-relay audit)
+
+- A recovery after a young carrier death (lived < max(1 s, 4 × SRTT), or no inner data: neither an inner packet the
+  client sent nor one wireguard-go authenticated) continues the previous backoff (250 ms … 4 s); anything else, or
+  10 s without a recovery, starts at the immediate first attempt. The outage budget counts only time without a
+  carrier within one recovery, so neither a storm nor a flaky link fails the tunnel. hy2 does the same (young: lived
+  < max(1 s, 4 × SRTT) or nothing proxied for the user).
+- Bounds (R4): with no traffic a storm gets one handshake per ~4 s; with the user's traffic flowing, a relay killing
+  each carrier after ~1.2 s gets about 0.8 handshakes/s, indistinguishable from a flaky link.
+- R4's note: a relay operator who also holds the WireGuard server's keys (the installer runs both on one host) can
+  make inner receipts real; the 1 s floor still bounds that to about one handshake per second.
+
+## BBRv3 (D17 E3): gate status
+
+- `bbr3.GatePassed` is false. The relay never grants `bb3`, and the client installs BBRv3 for upload only once it
+  is true (`wg/cc_bbr3.go`); until then 「BBRv3（实验性）」 stays listed, uploads with NewReno and reports
+  `UplinkCCStatus.BBR3Unavailable`. The E6 lab installs it directly.
+- Last E6 run (df99ab7), Mbit/s down/up, NewReno in brackets: clean 80 ms 31.5/31.2 (33.6/32.5) ✗; the lossy cells
+  beat NewReno ✓; policer 6.2/5.4 ✗; jitter down 1.7 ✗; Jain up 0.919 below bare 0.931 ✗; **FOCI unresponsive
+  (0.78/0.87) ✗**.
+- With patch 19's app-limited signal (`OnAppLimited`, now used instead of the adapter's heuristic), one E6 run:
+  clean 80 ms down 26.3 (39.9) ✗, up 30.2 (30.5); lossy cells beat NewReno ✓; policer 4.7/5.1 (9.0/10.4) ✗; jitter
+  up 4.8 (6.4) ✗; Jain down 0.998 ✓, up 0.912 (NewReno 0.988) ✗; **FOCI down responsive (0.64) ✓, up unresponsive
+  (0.74) ✗**. Open: the upload's loss response, the policer, clean 80 ms down.
+- GatePassed flips only in a reviewed commit with the full table. Once E6's short cells run in CI, the bbr3 FOCI
+  bound is pinned as an expected failure so a fix is noticed.
 
 ## quic-go patch 15 (D15-I14, tunnel congestion control): the interface agile needs from hs
 

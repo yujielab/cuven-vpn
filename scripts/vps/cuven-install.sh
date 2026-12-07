@@ -55,6 +55,7 @@ export PATH LC_ALL=C
     UNIT_FILE=$ROOT/etc/systemd/system/cuven-relay.service
     ENROLL_SOCKET_FILE=$ROOT/etc/systemd/system/cuven-enroll.socket
     ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
+    ENROLL_DROPIN_DIR=$ROOT/etc/systemd/system/cuven-enroll@.service.d
     WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
     MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
@@ -216,7 +217,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -227,7 +228,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -235,6 +236,7 @@ load_settings() {
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        release_seq) [[ $value =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "$SETTINGS: invalid release_seq" ;;
         tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
@@ -256,6 +258,9 @@ load_settings() {
         no_server_persona) S_NO_PERSONA=$value ;;
         quic_cc) S_QUIC_CC=$value ;;
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
+        release_seq) S_RELEASE_SEQ=$value ;;
+        peer_scrub) S_PEER_SCRUB=$value ;;
+        flow_duplication) S_FLOW_DUP=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -350,6 +355,50 @@ wait_for_relay() {
     done
     return 1
 }
+# Signed relay releases (DESIGN19 PRIV-4). The owner signs a release's
+# SHA256SUMS offline with an Ed25519 key (scripts/release/sign-release.sh). Its
+# first line is "# cuven-release v1 seq=N version=V", so a signature binds the
+# file list to one version and a sequence that never goes back; the signature
+# is SHA256SUMS.sig, the 64 raw bytes in standard base64. RELEASE_KEYS are the
+# pinned public keys, raw 32 bytes in standard base64: the current key and the
+# next one, for rotation. A placeholder never verifies, so until the owner pins
+# the real keys every signed release is refused (fail closed).
+RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT PLACEHOLDER-OWNER-RELEASE-KEY-NEXT)
+RELEASE_HEADER_RE='^# cuven-release v1 seq=([1-9][0-9]{0,8}) version=([A-Za-z0-9._+-]{1,64})$'
+
+# openssl_ed25519 succeeds when this host's OpenSSL can verify Ed25519 over raw
+# data (OpenSSL 3: pkeyutl -rawin). OpenSSL 1.1 cannot, and then no signed
+# release can be verified here.
+openssl_ed25519() {
+    command -v openssl >/dev/null && openssl pkeyutl -help 2>&1 | grep -q -- '-rawin'
+}
+
+# verify_release prints the sequence of SUMS ($1) when its first line is the
+# release header for VERSION ($3) and SIG ($2) verifies under a pinned key, and
+# fails otherwise. It needs OpenSSL 3 (Ed25519 with -rawin).
+verify_release() {
+    local sums=$1 sig=$2 version=$3 header seq key dir verified=1
+    header=$(head -n 1 -- "$sums" 2>/dev/null) || return 1
+    [[ $header =~ $RELEASE_HEADER_RE ]] || return 1
+    seq=${BASH_REMATCH[1]}
+    [[ ${BASH_REMATCH[2]} == "$version" ]] || return 1
+    command -v openssl >/dev/null || return 1
+    dir=$(mktemp -d) || return 1
+    if base64 -d <"$sig" >"$dir/sig" 2>/dev/null && [[ $(wc -c <"$dir/sig") == 64 ]]; then
+        for key in "${RELEASE_KEYS[@]}"; do
+            [[ $key =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]] || continue
+            printf -- '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA%s\n-----END PUBLIC KEY-----\n' "$key" >"$dir/key.pem"
+            if openssl pkeyutl -verify -pubin -inkey "$dir/key.pem" -rawin -in "$sums" -sigfile "$dir/sig" >/dev/null 2>&1; then
+                verified=0
+                break
+            fi
+        done
+    fi
+    rm -rf -- "$dir"
+    ((verified == 0)) || return 1
+    printf '%s\n' "$seq"
+}
+
 # END SHARED HELPERS
 
 # hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
@@ -384,7 +433,7 @@ Recommended: a domain and a decoy, --domain NAME with --decoy-dir PATH or
 --decoy-url URL. The relay then shows a name and a real certificate, and
 probes see an ordinary website. A bare IP (the default) still works fully, but
 it is easier to identify: clients send no server name and probes get the
-relay's built-in empty answer.
+relay's built-in default answer (a plain 404).
 
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
@@ -423,7 +472,7 @@ Options:
                     makes probes of the relay see an ordinary web server
   --decoy-url URL   instead reverse proxy those requests to this http or
                     https origin, for example a web server on this host
-  --no-decoy        go back to the relay's built-in empty answer
+  --no-decoy        go back to the relay's built-in default answer (a plain 404)
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
                     server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
@@ -438,7 +487,19 @@ Options:
   --pq-psk          experimental: let clients with 后量子前向安全 rotate
                     their WireGuard pre-shared key with ML-KEM-768 (off by
                     default; it passed its formal model and fault-injection
-                    gates in CI, not yet in the field)
+                    gates in CI, not yet in the field). The rotation rides the
+                    client's own connection when the relay was built with
+                    Go 1.24 or later (release builds are), which negotiates
+                    the hybrid X25519MLKEM768 key exchange
+  --peer-scrub      privacy: clear each WireGuard peer's handshake time and
+                    transfer counters about five minutes after its session
+                    ends (otherwise the kernel keeps them until a reboot)
+  --no-peer-scrub   keep them (the default)
+  --flow-duplication  experimental: send one spaced copy of the messages
+                    that start flows to clients that ask for it (their own
+                    switch), within 3 % of the bytes sent; helps page loads
+                    on lossy networks (DESIGN19 LOSSY-E, not yet measured)
+  --no-flow-duplication  turn it off (the default)
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -448,6 +509,7 @@ Options:
   --server-persona  back to the persona (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
+                    (built with Go 1.24 or later for --pq-psk in the carrier)
   --cuvenctl PATH   install this cuvenctl script instead of downloading
   --yes             do not ask for confirmation
   -h, --help        show this help
@@ -464,7 +526,7 @@ EOF
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -475,6 +537,11 @@ PQ_PSK_GATE=1
 # with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
 # NewReno. --tunnel-cc-allow bbr3 is harmless: the relay offers only what it can.
 BBR3_GATE=0
+# RELEASE_SIGNED_REQUIRED is 1 once the owner pins the release keys (DESIGN19
+# PRIV-4, Q13): every downloaded release must then carry a valid SHA256SUMS.sig.
+# At 0 an unsigned release is accepted with a warning, but only while this
+# server has never installed a signed one; a signed release is always verified.
+RELEASE_SIGNED_REQUIRED=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 
 parse_args() {
@@ -515,7 +582,7 @@ parse_args() {
         --r2-host) OPT_R2_HOST=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --server-persona | --no-server-persona | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --server-persona | --no-server-persona | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -527,6 +594,10 @@ parse_args() {
             --no-r2) OPT_NO_R2=1 ;;
             --pq-psk) OPT_PQ_PSK=1 ;;
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
+            --peer-scrub) OPT_PEER_SCRUB=1 ;;
+            --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
+            --flow-duplication) OPT_FLOW_DUP=1 ;;
+            --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
             --yes) ASSUME_YES=1 ;;
@@ -589,6 +660,8 @@ parse_args() {
         usage_error "--hop-ports must be FIRST-LAST within 1024-65535, at most 4096 ports, without $WG_PORT"
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
+    ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
+    ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
@@ -677,9 +750,11 @@ resolve_options() {
     QUIC_BBR=0
     [[ $QUIC_CC != bbr1 ]] || QUIC_BBR=1
     TUNNEL_CC_ALLOW=${OPT_TUNNEL_CC_ALLOW:-$S_TUNNEL_CC_ALLOW}
+    # The release sequence only grows; a local --binary keeps the last one.
+    RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT=''
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -731,6 +806,12 @@ resolve_options() {
         warn "post-quantum key rotation is turned off until it passes its gates; the configured pre-shared keys are restored"
         PQ_PSK=0
     fi
+    PEER_SCRUB=$S_PEER_SCRUB
+    ((OPT_PEER_SCRUB == 0)) || PEER_SCRUB=1
+    ((OPT_NO_PEER_SCRUB == 0)) || PEER_SCRUB=0
+    FLOW_DUP=$S_FLOW_DUP
+    ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
+    ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -782,12 +863,49 @@ fetch_artifacts() {
             printf '%s  %s\n' "${line%% *}" "$asset" >>"$WORK/download/check"
             download "$base/$asset" "$WORK/download/$asset" || die "could not download $base/$asset"
         done
+        check_release_signature "$base"
         (cd "$WORK/download" && sha256sum --check --strict --quiet check) ||
             die "SHA-256 verification of the downloaded files failed; nothing was installed"
         [[ -n $OPT_BINARY ]] || mv "$WORK/download/cuven-wg-relay-linux-$ARCH" "$WORK/cuven-wg-relay"
         [[ -n $OPT_CUVENCTL ]] || mv "$WORK/download/cuvenctl" "$WORK/cuvenctl"
     fi
     bash -n "$WORK/cuvenctl" || die "cuvenctl is not a valid bash script"
+}
+
+# check_release_signature verifies the downloaded SHA256SUMS against its
+# signature (PRIV-4) and sets RELEASE_SEQ. A release whose sequence is below the
+# one this server last installed is a rollback and is refused, as is an unsigned
+# release once a signed one was installed or when signatures are required.
+check_release_signature() {
+    local base=$1 seq
+    if download "$base/SHA256SUMS.sig" "$WORK/download/SHA256SUMS.sig" 2>/dev/null; then
+        command -v openssl >/dev/null || install_openssl
+        openssl_ed25519 ||
+            die "release $VERSION is signed, and verifying it needs OpenSSL 3 (Ed25519 with -rawin); this host has $(openssl version 2>/dev/null || echo no OpenSSL). Nothing was installed"
+        seq=$(verify_release "$WORK/download/SHA256SUMS" "$WORK/download/SHA256SUMS.sig" "$VERSION") ||
+            die "the signature of release $VERSION does not verify under the pinned release keys; nothing was installed"
+        ((seq >= S_RELEASE_SEQ)) ||
+            die "release $VERSION has sequence $seq, below $S_RELEASE_SEQ installed before: a rollback; nothing was installed"
+        RELEASE_SEQ=$seq
+        log "Release $VERSION is signed (sequence $seq)"
+        return 0
+    fi
+    ((!RELEASE_SIGNED_REQUIRED)) || die "release $VERSION has no SHA256SUMS.sig and signatures are required; nothing was installed"
+    ((S_RELEASE_SEQ == 0)) ||
+        die "release $VERSION is not signed, but this server installed a signed release before (sequence $S_RELEASE_SEQ); nothing was installed"
+    warn "release $VERSION is not signed; it is checked against its SHA256SUMS only"
+}
+
+# record_release_seq raises release_seq in the existing settings right after the
+# new binaries are in place, so a later failure in this run cannot leave a
+# signed upgrade without its sequence (write_settings rewrites it again later).
+record_release_seq() {
+    ((RELEASE_SEQ > S_RELEASE_SEQ)) && [[ -f $SETTINGS ]] || return 0
+    if grep -q '^release_seq=' "$SETTINGS"; then
+        sed -i "s/^release_seq=.*/release_seq=$RELEASE_SEQ/" "$SETTINGS" || die "could not record release sequence $RELEASE_SEQ"
+    else
+        printf 'release_seq=%s\n' "$RELEASE_SEQ" >>"$SETTINGS" || die "could not record release sequence $RELEASE_SEQ"
+    fi
 }
 
 # install_relay_binary installs the relay next to its target and runs it
@@ -804,8 +922,25 @@ install_relay_binary() {
     die "the cuven-wg-relay binary does not run on this machine ($ARCH)"
 }
 
+# install_openssl installs only OpenSSL, which checking a signed release needs
+# before the other packages are installed (a minimal host may lack it).
+install_openssl() {
+    log "Installing OpenSSL to check the release signature"
+    case $PACKAGE_MANAGER in
+    apt)
+        { DEBIAN_FRONTEND=noninteractive apt-get update -q &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends openssl; } ||
+            die "could not install OpenSSL, which checking the signed release $VERSION needs; install the openssl package and run the installer again. Nothing else was changed"
+        ;;
+    dnf)
+        dnf install -y -q openssl ||
+            die "could not install OpenSSL, which checking the signed release $VERSION needs; install the openssl package and run the installer again. Nothing else was changed"
+        ;;
+    esac
+}
+
 install_packages() {
-    local commands=(wg wg-quick qrencode iptables curl ip ss sha256sum)
+    local commands=(wg wg-quick qrencode iptables curl ip ss sha256sum openssl)
     local missing=0 command
     for command in "${commands[@]}"; do
         command -v "$command" >/dev/null || missing=1
@@ -815,18 +950,18 @@ install_packages() {
         log "Required packages are already installed"
         return 0
     fi
-    log "Installing packages: wireguard-tools qrencode iptables ca-certificates curl iproute2"
+    log "Installing packages: wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl"
     case $PACKAGE_MANAGER in
     apt)
         DEBIAN_FRONTEND=noninteractive apt-get update -q ||
             die "apt-get update failed"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-            wireguard-tools qrencode iptables ca-certificates curl iproute2 ||
+            wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl ||
             die "package installation failed"
         ;;
     dnf)
-        local packages=(wireguard-tools qrencode iptables ca-certificates curl iproute)
+        local packages=(wireguard-tools qrencode iptables ca-certificates curl iproute openssl)
         if ! dnf install -y -q "${packages[@]}"; then
             log "Retrying with EPEL enabled"
             if ! dnf install -y -q epel-release || ! dnf install -y -q "${packages[@]}"; then
@@ -1002,7 +1137,7 @@ write_settings() {
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
-        printf 'quic_cc=%s\ntunnel_cc_allow=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1390,6 +1525,38 @@ write_unit() {
             warn "this relay build has no server persona; --no-server-persona changes nothing"
         fi
     fi
+    # Relay amnesia (DESIGN19 PRIV-2, operator option): the helper clears idle peers' handshake times and counters.
+    # With it, a drop-in caps the helper's journal at notice: systemd's per-request lines and the helper's info lines
+    # (enrollments included) would otherwise date every rotation and scrub. Its failures (refusals, a failed scrub,
+    # errors) are logged at warning or err and stay.
+    PEER_SCRUB_IN_EFFECT=0
+    if ((PEER_SCRUB)); then
+        if relay_has_flag peer-scrub; then
+            arguments+=" -peer-scrub"
+            PEER_SCRUB_IN_EFFECT=1
+        else
+            warn "this relay build has no -peer-scrub; --peer-scrub takes effect after an update"
+        fi
+    fi
+    # Selective duplication (DESIGN19 LOSSY-E, experimental): offered to clients that ask for it.
+    if ((FLOW_DUP)); then
+        if relay_has_flag flow-duplication; then
+            arguments+=" -flow-duplication"
+        else
+            warn "this relay build has no -flow-duplication; --flow-duplication takes effect after an update"
+        fi
+    fi
+    if ((PEER_SCRUB_IN_EFFECT)); then
+        mkdir -p "$ENROLL_DROPIN_DIR"
+        write_file "$ENROLL_DROPIN_DIR/cuven-quiet.conf" 0644 root:root <<'EOF' || die "could not write the helper's drop-in"
+# Written by cuven-install.sh (--peer-scrub).
+[Service]
+LogLevelMax=notice
+EOF
+    else
+        rm -f -- "$ENROLL_DROPIN_DIR/cuven-quiet.conf"
+        rmdir -- "$ENROLL_DROPIN_DIR" 2>/dev/null || true
+    fi
     # Post-quantum pre-shared key rotation (D-25, experimental), through the enrollment helper.
     if ((PQ_PSK)); then
         if relay_has_flag pq-psk-rotation; then
@@ -1655,6 +1822,7 @@ main() {
     fingerprint_advice
     install_relay_binary
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
+    record_release_seq
     create_user
     setup_directories
     MASQUERADE=$S_MASQUERADE
@@ -1689,6 +1857,9 @@ main() {
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
         log "Endpoint hopping (experimental): ${HOP_PREFIX:-no IPv6 prefix}, ${HOP_PORTS:-no port range}; --no-hop removes it."
     fi
+    if ((PEER_SCRUB_IN_EFFECT)); then
+        log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
+    fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."
     fi
@@ -1696,6 +1867,11 @@ main() {
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
+    # The relay logs the same at startup (noDecoyWarning); the summary is where an operator reads it.
+    if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then
+        warn "没有伪装站点：所有不是 Cuven 授权连接的请求都得到一个普通的 404，服务器还声明 HTTP/3（alt-svc）且不发送 Server 头，主动探测可以把它与普通网站区分开。推荐：--decoy-url（你控制的网站）或 --decoy-dir。"
+        warn "no decoy site: every request that is not an authorized Cuven carrier gets a plain 404 from a server that announces HTTP/3 (alt-svc) and sends no Server header, which an active prober can tell apart from an ordinary website. Recommended: --decoy-url URL (a site you control) or --decoy-dir PATH."
+    fi
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
 }
 
@@ -1716,7 +1892,7 @@ fingerprint_advice() {
         FINGERPRINT_NOTE="Easier to identify: bare IP without a server name. Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
-        warn "no decoy: probes get the relay's built-in empty answer. Recommended: --decoy-dir PATH or --decoy-url URL."
+        warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."
         FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
     fi
 }

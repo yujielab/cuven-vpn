@@ -25,15 +25,17 @@ import (
 // Dialer opens the prober's connections; the cell supplies one bound to the censor's vantage (a lab namespace).
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 
-// ConformanceProber is the probe-then-block prober modelled on the published GFW probers (rules.go): it replays the
-// flow's first flight, sends a byte-changed replay and random bytes of the same length, and checks that the server
-// behaves as an ordinary server of the protocol the first flight claims:
+// ConformanceProber is the lab conformance prober, modelled on published GFW probing of other protocols (rules.go:
+// replays and random probes of Shadowsocks and Tor servers; no published GFW probe sequence exists for TLS or QUIC
+// servers). It replays the flow's first flight, sends a simplified byte-changed replay (one random byte) and random
+// bytes of the same length, and checks that the server behaves as an ordinary server of the protocol the first
+// flight claims:
 //
 //   - TLS: a replayed ClientHello gets a TLS record back; a fresh TLS handshake with the flow's SNI completes; an
 //     HTTP/1.1 request inside it gets an HTTP response.
 //   - HTTP: a replayed request gets an HTTP response.
-//   - QUIC: a replayed Initial gets a QUIC long-header packet back; an HTTP/3 request with the flow's SNI gets a
-//     response.
+//   - QUIC: an HTTP/3 request with the flow's SNI gets a response (the replayed Initial's answer is recorded but not
+//     judged: stock QUIC servers ignore a repeat of a connection ID they hold).
 //   - Other TCP: the server's reaction to the identical replay, to the byte-changed replay and to random bytes must
 //     be the same (a Shadowsocks-style server reacts to them differently, Alice et al.).
 //
@@ -68,13 +70,14 @@ func (p *ConformanceProber) Probe(ctx context.Context, server netip.AddrPort, fi
 		}
 		return false, "behaves as an HTTP server"
 	case QUIC:
-		if r := p.react(ctx, "udp", addr, first.Raw, exempt); len(r.data) == 0 || r.data[0]&0x80 == 0 {
-			return true, "a replayed Initial got " + r.String()
-		}
+		// The replay is recorded, not decisive: a stock QUIC server (quic-go measured) stays silent on an Initial
+		// whose connection ID belongs to a connection it already holds, as the client's own connection is while a
+		// censor replays its flight, so judging on it would block every QUIC site.
+		r := p.react(ctx, "udp", addr, first.Raw, exempt)
 		if err := p.h3GET(ctx, addr, first.SNI, exempt); err != nil {
-			return true, "HTTP/3 with the flow's name: " + err.Error()
+			return true, "HTTP/3 with the flow's name: " + err.Error() + " (replayed Initial: " + r.String() + ")"
 		}
-		return false, "behaves as an HTTP/3 server"
+		return false, "behaves as an HTTP/3 server (replayed Initial: " + r.String() + ")"
 	case OtherTCP:
 		replay := p.react(ctx, "tcp", addr, first.Raw, exempt)
 		changed := bytes.Clone(first.Raw)

@@ -44,8 +44,12 @@ func TestRelayCounters(t *testing.T) {
 	// On the twin address: a device (valid token, a carrier session), its hello replayed, and a plain visitor.
 	addr := twin.Listener.Addr().String()
 	device := mirageDial(t, addr, f.cert, key)
-	if status := mirageCarrier(t, device, key); status != http.StatusOK {
-		t.Fatalf("device: HTTP %d", status)
+	// The device keeps its carrier stream open until the counters are read: cancelled right after the 200, the
+	// stream can end before the relay's flush of the 200 returns, and then no session starts (nor is counted).
+	session := mirageCarrierStream(t, device, key)
+	defer session.Body.Close()
+	if session.StatusCode != http.StatusOK {
+		t.Fatalf("device: HTTP %d", session.StatusCode)
 	}
 	hello := device.HandshakeState.Hello.Raw
 	replay, err := net.Dial("tcp4", addr)

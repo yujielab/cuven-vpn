@@ -21,7 +21,7 @@ var revertAtStartup = true
 func init() {
 	registerRelayExtension(relayExtension{
 		name: "pq",
-		bits: []cuventransport.NegBit{cuventransport.NegPQR},
+		bits: []cuventransport.NegBit{cuventransport.NegPQR, cuventransport.NegPQI},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
 			on := fs.Bool("pq-psk-rotation", false, "with -https3, experimental and expert-only: rotate each device's "+
 				"WireGuard pre-shared key with ML-KEM-768 when its client asks (后量子前向安全); needs the enrollment "+
@@ -45,7 +45,8 @@ func init() {
 					return errors.New("-pq-psk-rotation belongs on the next relay; chain mode does not route rotations yet")
 				}
 				helper := pqpsk.UnixHelper{Path: *socket, Timeout: 8 * time.Second}
-				n.Offer = n.Offer.With(cuventransport.NegPQR)
+				// pqi (DESIGN19 PRIV-1): the same route on the carrier connection, padded.
+				n.Offer = n.Offer.With(cuventransport.NegPQR).With(cuventransport.NegPQI)
 				n.Routes = append(n.Routes, func(ring *cuventransport.KeyRing, next cuventransport.RouteHandler) cuventransport.RouteHandler {
 					return cuventransport.NewPQRoutes(ring, helper, next)
 				})

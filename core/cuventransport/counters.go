@@ -12,7 +12,8 @@ import (
 type RelayCounters struct {
 	// DecoyRequests counts requests the decoy answered (every unauthenticated request, on every carrier port).
 	DecoyRequests atomic.Uint64
-	// CarrierSessions counts authorized carrier sessions started (HTTPS/3 and TCP).
+	// CarrierSessions counts authorized carrier sessions started (HTTPS/3 and TCP). A TCP session starts once its
+	// 200 is flushed: a stream the client cancels before then is neither a session nor refused.
 	CarrierSessions atomic.Uint64
 	// CarrierRefused counts authorized carrier requests the relay refused, on both carriers: 409 (a second stream
 	// on the connection), 503 (relay busy, admission), a failed join or a codec error.

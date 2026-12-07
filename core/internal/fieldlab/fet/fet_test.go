@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -232,11 +233,11 @@ func TestReportIntervals(t *testing.T) {
 		t.Fatalf("%+v %v", table, err)
 	}
 	r := table.Rows[0]
-	if r.Protocol != "random" || r.N != 40 || r.Flagged != 30 || r.FlaggedShare != 0.75 || r.Saved["Ex2 first six printable"] != 10 {
+	if r.Protocol != "random" || r.N != 40 || !r.Applicable || *r.Flagged != 30 || *r.FlaggedShare != 0.75 || r.Saved["Ex2 first six printable"] != 10 {
 		t.Fatalf("%+v", r)
 	}
-	if r.FlaggedTimesP != 0.75*BlockProbability || r.FlaggedTimesPInterval[1] != r.FlaggedInterval[1]*BlockProbability {
-		t.Fatalf("intervals %+v", r)
+	if want := 1 - math.Pow(1-0.75*BlockProbability, 10); math.Abs(*r.BlockWithin10-want) > 1e-12 {
+		t.Fatalf("block within 10: %v, want %v", *r.BlockWithin10, want)
 	}
 	// Wilson score interval for 30/40 at z = 1.96: 0.59807–0.85808 (computed by hand from the formula).
 	if lo, hi := r.FlaggedInterval[0], r.FlaggedInterval[1]; math.Abs(lo-0.59807) > 1e-4 || math.Abs(hi-0.85808) > 1e-4 {
@@ -251,11 +252,23 @@ func TestReportIntervals(t *testing.T) {
 		}
 	}
 	w := table.Rows[1]
-	if w.Flagged != 0 || w.Hypothetical != 1 || w.Saved["UDP (TCP only)"] != 20 {
+	if w.Applicable || w.Flagged != nil || w.FlaggedShare != nil || w.BlockWithin10 != nil || w.TCPRuleOnUDP != 1 || w.Saved["UDP (TCP only)"] != 20 {
 		t.Fatalf("udp row %+v", w)
 	}
+	// In JSON a UDP row carries no flagged fields at all (not a measured 0 %), a TCP row carries them.
+	js, _ := json.Marshal(table)
+	var decoded struct{ Rows []map[string]any }
+	json.Unmarshal(js, &decoded)
+	for _, row := range decoded.Rows {
+		_, has := row["flaggedShare"]
+		if row["applicable"] != (row["transport"] == "tcp") || has != (row["transport"] == "tcp") {
+			t.Errorf("JSON row %v", row)
+		}
+	}
 	md := table.Markdown()
-	if !strings.Contains(md, Label) || !strings.Contains(md, Caveat) || !strings.Contains(md, "| wg |  | udp | 20 | — (TCP only) | — (TCP only) | 100.0 %") {
+	if !strings.Contains(md, Label) || !strings.Contains(md, Caveat) || !strings.Contains(md, "| wg |  | udp | 20 | — (TCP only) | — (TCP only) |") ||
+		!strings.Contains(md, "Sensitivity note, not a verdict") || !strings.Contains(md, "| wg |  | 20 | 100.0 %") ||
+		!strings.Contains(md, "if the server is in an affected range (§6)") || !strings.Contains(md, "Wilson 95 %") {
 		t.Fatal(md)
 	}
 	piped, _ := Report([]Sample{{Protocol: "a|b", Mode: "x\ny", Transport: "tcp", Payload: "00"}}, BlockProbability)
@@ -282,6 +295,11 @@ func TestReadSamples(t *testing.T) {
 		`{"protocol":"x","transport":"tcp","payload":"","addr":"192.0.2.1"}`, // no extra fields: no addresses
 		`{"protocol":"x","transport":"tcp","payload":""} {"addr":"192.0.2.1"}`,
 		`{"PROTOCOL":"x","transport":"tcp","payload":""}`,
+		`{"protocol":"203.0.113.5:443","transport":"tcp","payload":""}`, // labels only: no address
+		`{"protocol":"Solomon","transport":"tcp","payload":""}`,
+		`{"protocol":"-x","transport":"tcp","payload":""}`,
+		`{"protocol":"x","mode":"a b","transport":"tcp","payload":""}`,
+		`{"protocol":"` + strings.Repeat("x", 33) + `","transport":"tcp","payload":""}`,
 		`{"protocol":"x","transport":"tcp","payload":""} x`,
 		`{"transport":"tcp","payload":""}`,
 		`{"protocol":"x","transport":"tcp","payload":"` + strings.Repeat("00", MaxPayload+1) + `"}`,

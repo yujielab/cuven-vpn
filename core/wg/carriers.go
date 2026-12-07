@@ -102,6 +102,8 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
+	addressRace  bool
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
@@ -111,6 +113,12 @@ type carrierManager struct {
 	caches    *SessionCaches
 	health    healthConfig
 	obf       *clientObfuscation
+	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
+	// its grant memory.
+	opening *openingScheduler
+	relayID string
+	// idle is the inner-activity state of local idle (DESIGN19 COST-5a, wg/idle.go).
+	idle idleState
 
 	// endpoints are the relay addresses; the supervisor re-resolves host
 	// names on reconnects. endpoint is the one in use.
@@ -140,6 +148,15 @@ type carrierManager struct {
 	// current one last changed (Unix nanoseconds); the throttle controller
 	// waits health.switchDwell after it.
 	changedAt atomic.Int64
+	// freshAt is when the relay last showed it holds the session on a new path or carrier: an install, or a QUIC
+	// migration it validated (Unix nanoseconds). REL-B's wake redial spares a carrier fresh since the sleep began.
+	freshAt atomic.Int64
+	// installedAt is when the current carrier was installed (wall-clock Unix nanoseconds, so a sleep counts): the
+	// reconnect storm guard measures carrier lifetimes from it (carriers_supervise.go).
+	installedAt atomic.Int64
+	// innerReceived reads when wireguard-go last delivered an authenticated packet (memoryTUN.written); nil in
+	// tests without a TUN.
+	innerReceived func() int64
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
@@ -156,6 +173,8 @@ type carrierManager struct {
 	netCh      chan struct{}
 	// switchCh: another network on the same interface (Hint.Network changed without an interface change).
 	switchCh chan struct{}
+	// redialCh: Tunnel.Wake after a sleep longer than the idle timeout (DESIGN19 REL-B).
+	redialCh chan struct{}
 	checkCh  chan struct{}
 	throttle chan struct{}
 	sendSeen atomic.Bool
@@ -187,6 +206,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		stallCh:      make(chan struct{}, 1),
 		netCh:        make(chan struct{}, 1),
 		switchCh:     make(chan struct{}, 1),
+		redialCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
@@ -197,6 +217,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 	if p := activeThrottle.Load(); p != nil {
 		m.shadow.classifier = p.Classifier
 	}
+	m.idle.init(time.Now())
 	return m
 }
 
@@ -364,6 +385,9 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	m.lastAct.Store(time.Now().UnixNano())
 	switch kind {
 	case cuventransport.Data:
+		if isWireGuardTransportData(payload) {
+			m.idle.noteInner(time.Now())
+		}
 		m.obf.receivedData(wire, payload)
 		m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
 		return len(payload), true
@@ -424,12 +448,15 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 	if err := write(envelope); err != nil {
 		return 0, err
 	}
-	m.lastAct.Store(time.Now().UnixNano())
+	now := time.Now()
+	m.lastAct.Store(now.UnixNano())
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
 		// A keepalive is never answered, so it cannot show a dead path.
 		m.watchdog.NoteSend()
 	}
-	if !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
+	// Local idle (COST-5a): while no inner packet crosses, no throttle window is armed.
+	active := m.idle.noteSend(now, kind == cuventransport.Data && isWireGuardTransportData(payload))
+	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
 	return len(envelope), nil
@@ -478,7 +505,9 @@ func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
 	if err != nil || !ac.conn.writeCover(envelope) {
 		return 0, false
 	}
-	m.lastAct.Store(time.Now().UnixNano())
+	now := time.Now()
+	m.lastAct.Store(now.UnixNano())
+	m.idle.noteSend(now, false) // Counted in IdlePacketsSent while idle; never inner, so it arms no throttle window.
 	return len(envelope), true
 }
 
@@ -606,6 +635,8 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	}
 	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
 	m.noteChange()
+	m.freshAt.Store(time.Now().UnixNano())
+	m.installedAt.Store(time.Now().UnixNano())
 	// The next send arms a throttle window on the new carrier: a QUIC
 	// carrier that follows TCP must not inherit the flag TCP's sends left.
 	m.sendSeen.Store(false)

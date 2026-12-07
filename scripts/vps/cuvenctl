@@ -45,6 +45,7 @@ export PATH LC_ALL=C
     UNIT_FILE=$ROOT/etc/systemd/system/cuven-relay.service
     ENROLL_SOCKET_FILE=$ROOT/etc/systemd/system/cuven-enroll.socket
     ENROLL_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-enroll@.service
+    ENROLL_DROPIN_DIR=$ROOT/etc/systemd/system/cuven-enroll@.service.d
     WG_DROPIN_DIR=$ROOT/etc/systemd/system/wg-quick@wg-cuven.service.d
     SYSCTL_FILE=$ROOT/etc/sysctl.d/99-cuven.conf
     MODULES_FILE=$ROOT/etc/modules-load.d/cuven.conf
@@ -206,7 +207,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -217,7 +218,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -225,6 +226,7 @@ load_settings() {
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
+        release_seq) [[ $value =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "$SETTINGS: invalid release_seq" ;;
         tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
@@ -246,6 +248,9 @@ load_settings() {
         no_server_persona) S_NO_PERSONA=$value ;;
         quic_cc) S_QUIC_CC=$value ;;
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
+        release_seq) S_RELEASE_SEQ=$value ;;
+        peer_scrub) S_PEER_SCRUB=$value ;;
+        flow_duplication) S_FLOW_DUP=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -340,6 +345,50 @@ wait_for_relay() {
     done
     return 1
 }
+# Signed relay releases (DESIGN19 PRIV-4). The owner signs a release's
+# SHA256SUMS offline with an Ed25519 key (scripts/release/sign-release.sh). Its
+# first line is "# cuven-release v1 seq=N version=V", so a signature binds the
+# file list to one version and a sequence that never goes back; the signature
+# is SHA256SUMS.sig, the 64 raw bytes in standard base64. RELEASE_KEYS are the
+# pinned public keys, raw 32 bytes in standard base64: the current key and the
+# next one, for rotation. A placeholder never verifies, so until the owner pins
+# the real keys every signed release is refused (fail closed).
+RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT PLACEHOLDER-OWNER-RELEASE-KEY-NEXT)
+RELEASE_HEADER_RE='^# cuven-release v1 seq=([1-9][0-9]{0,8}) version=([A-Za-z0-9._+-]{1,64})$'
+
+# openssl_ed25519 succeeds when this host's OpenSSL can verify Ed25519 over raw
+# data (OpenSSL 3: pkeyutl -rawin). OpenSSL 1.1 cannot, and then no signed
+# release can be verified here.
+openssl_ed25519() {
+    command -v openssl >/dev/null && openssl pkeyutl -help 2>&1 | grep -q -- '-rawin'
+}
+
+# verify_release prints the sequence of SUMS ($1) when its first line is the
+# release header for VERSION ($3) and SIG ($2) verifies under a pinned key, and
+# fails otherwise. It needs OpenSSL 3 (Ed25519 with -rawin).
+verify_release() {
+    local sums=$1 sig=$2 version=$3 header seq key dir verified=1
+    header=$(head -n 1 -- "$sums" 2>/dev/null) || return 1
+    [[ $header =~ $RELEASE_HEADER_RE ]] || return 1
+    seq=${BASH_REMATCH[1]}
+    [[ ${BASH_REMATCH[2]} == "$version" ]] || return 1
+    command -v openssl >/dev/null || return 1
+    dir=$(mktemp -d) || return 1
+    if base64 -d <"$sig" >"$dir/sig" 2>/dev/null && [[ $(wc -c <"$dir/sig") == 64 ]]; then
+        for key in "${RELEASE_KEYS[@]}"; do
+            [[ $key =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]] || continue
+            printf -- '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA%s\n-----END PUBLIC KEY-----\n' "$key" >"$dir/key.pem"
+            if openssl pkeyutl -verify -pubin -inkey "$dir/key.pem" -rawin -in "$sums" -sigfile "$dir/sig" >/dev/null 2>&1; then
+                verified=0
+                break
+            fi
+        done
+    fi
+    rm -rf -- "$dir"
+    ((verified == 0)) || return 1
+    printf '%s\n' "$seq"
+}
+
 # END SHARED HELPERS
 
 usage() {
@@ -376,7 +425,19 @@ Single-device clients:
                     revoke): remove its WireGuard peer and relay key
 
   list              list the codes, the clients and the devices
-  status            show the services, the server settings and the counts
+  status [--peers]  show the services, the server settings and the counts;
+                    --peers adds each WireGuard peer's handshake time and
+                    transfer counters
+  upgrade DIR VERSION
+                    upgrade to a release you downloaded into DIR (its
+                    cuven-install.sh, SHA256SUMS and SHA256SUMS.sig): runs the
+                    installer only after verifying it and its sequence with
+                    the release keys pinned on this server
+  verify-release DIR VERSION
+                    check a downloaded release before using it: DIR holds
+                    SHA256SUMS, SHA256SUMS.sig and the assets; the signature
+                    must verify under the pinned release keys, and every asset
+                    present must match. Needs OpenSSL 3. Nothing is installed.
   perf [SECONDS]    sample for SECONDS (5 to 300, default 30) the CPU of the
                     relay, the enrollment helper and softirq, and the traffic
                     of the default interface; run it during a 测速 relay test.
@@ -953,7 +1014,15 @@ cmd_list() {
 }
 
 cmd_status() {
-    (($# == 0)) || usage_error "status takes no arguments"
+    local peers=0
+    case $# in
+    0) ;;
+    1)
+        [[ $1 == --peers ]] || usage_error "status takes only --peers"
+        peers=1
+        ;;
+    *) usage_error "status takes only --peers" ;;
+    esac
     require_root status
     require_installed
     lock
@@ -976,8 +1045,76 @@ cmd_status() {
     printf 'installed release: %s\n' "${S_VERSION:-local build}"
     if wg show "$WG_IF" >/dev/null 2>&1; then
         printf '\n'
-        wg show "$WG_IF"
+        if ((peers)); then
+            wg show "$WG_IF"
+        else
+            # Per-peer handshake times and transfer counters only on request (DESIGN19 PRIV-2).
+            wg show "$WG_IF" | awk '/^peer: / { exit } { print }'
+            printf 'peers: %s (status --peers shows their handshake times and transfer counters)\n' \
+                "$(wg show "$WG_IF" peers | grep -c . || true)"
+        fi
     fi
+}
+
+# check_release_dir verifies DIR's signed SHA256SUMS for VERSION and every asset
+# present in DIR, and sets RELEASE_DIR_SEQ and RELEASE_DIR_CHECKED.
+check_release_dir() {
+    local dir=$1 version=$2 seq checked=0 hash name
+    [[ -f $dir/SHA256SUMS && -f $dir/SHA256SUMS.sig ]] || die "$dir has no SHA256SUMS and SHA256SUMS.sig"
+    openssl_ed25519 || die "verifying a release needs OpenSSL 3 (Ed25519 with -rawin); this host has $(openssl version 2>/dev/null || echo none)"
+    seq=$(verify_release "$dir/SHA256SUMS" "$dir/SHA256SUMS.sig" "$version") ||
+        die "the signature of $version does not verify under the pinned release keys"
+    while read -r hash name; do
+        name=${name#\*}
+        name=${name#./}
+        [[ $hash =~ ^[0-9a-f]{64}$ && $name =~ ^[A-Za-z0-9._+-]+$ ]] || die "SHA256SUMS has an invalid line"
+        [[ -f $dir/$name ]] || continue
+        [[ $(sha256sum <"$dir/$name") == "$hash  -" ]] || die "$name does not match the signed SHA256SUMS"
+        checked=$((checked + 1))
+    done < <(grep -v '^#' "$dir/SHA256SUMS")
+    ((checked > 0)) || die "none of the signed files is in $dir"
+    RELEASE_DIR_SEQ=$seq RELEASE_DIR_CHECKED=$checked
+}
+
+cmd_verify_release() {
+    (($# == 2)) || usage_error "verify-release takes DIR and VERSION"
+    check_release_dir "$1" "$2"
+    printf 'signed release %s, sequence %s: %s file(s) verified\n' "$2" "$RELEASE_DIR_SEQ" "$RELEASE_DIR_CHECKED"
+}
+
+# cmd_upgrade runs a new release's installer only after this cuvenctl, with the
+# keys pinned when the server was installed, has verified it: DIR holds the
+# release's cuven-install.sh, SHA256SUMS and SHA256SUMS.sig. Piping a fresh
+# installer into bash would let a forged release bring its own keys. DIR may be
+# writable by another user, so each file is copied once (symbolic links
+# followed) into a directory only root can open, and every check and the run
+# use those copies: the bytes checked are the bytes signed and the bytes run.
+cmd_upgrade() {
+    (($# == 2)) || usage_error "upgrade takes DIR and VERSION"
+    require_root upgrade
+    require_installed
+    local dir=$1 version=$2 name
+    [[ -f $dir/cuven-install.sh ]] || die "$dir has no cuven-install.sh"
+    [[ -f $dir/SHA256SUMS && -f $dir/SHA256SUMS.sig ]] || die "$dir has no SHA256SUMS and SHA256SUMS.sig"
+    # Removed by cleanup when cuvenctl exits.
+    make_secret_dir
+    for name in SHA256SUMS SHA256SUMS.sig cuven-install.sh; do
+        cp --dereference -- "$dir/$name" "$SECRETS/$name" || die "could not copy $name from $dir"
+    done
+    grep -qE "^[0-9a-f]{64} [ *](\./)?cuven-install\.sh\$" "$SECRETS/SHA256SUMS" ||
+        die "the release's SHA256SUMS does not list cuven-install.sh"
+    check_release_dir "$SECRETS" "$version"
+    ((RELEASE_DIR_SEQ >= S_RELEASE_SEQ)) ||
+        die "release $version has sequence $RELEASE_DIR_SEQ, below $S_RELEASE_SEQ installed: a rollback"
+    grep -qxF "CUVEN_VERSION='$version'" "$SECRETS/cuven-install.sh" ||
+        die "cuven-install.sh in $dir is not the $version installer"
+    log "Release $version verified (sequence $RELEASE_DIR_SEQ); running its installer"
+    # Not exec: cleanup must remove the copies afterwards. The function is parsed
+    # already, so exiting here reads nothing more of a cuvenctl file the
+    # installer may have replaced.
+    local status=0
+    bash "$SECRETS/cuven-install.sh" --yes || status=$?
+    exit "$status"
 }
 
 # perf_cgroup_usec prints the CPU microseconds of a systemd unit or slice from
@@ -1202,6 +1339,7 @@ cmd_uninstall() {
     systemctl stop 'cuven-enroll@*.service' >/dev/null 2>&1 9>&- || true
     systemctl reset-failed 'cuven-enroll@*' >/dev/null 2>&1 9>&- || true
     rm -f -- "$ENROLL_SOCKET_FILE" "$ENROLL_SERVICE_FILE"
+    rm -rf -- "$ENROLL_DROPIN_DIR"
     rm -rf -- "$WG_DROPIN_DIR"
     systemctl daemon-reload >/dev/null 2>&1 9>&- || true
     local file
@@ -1266,6 +1404,8 @@ main() {
     list) cmd_list "$@" ;;
     status) cmd_status "$@" ;;
     perf) cmd_perf "$@" ;;
+    verify-release) cmd_verify_release "$@" ;;
+    upgrade) cmd_upgrade "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     firewall-up | firewall-down)
         (($# == 0)) || usage_error "$command takes no arguments"

@@ -10,7 +10,7 @@ import (
 )
 
 // TestH2liteRelayAnnounceThenRaise: with h2lite's server every peer sees the reference's 1 MiB windows; an
-// authorized carrier stream then gets WINDOW_UPDATEs raising its stream and connection windows to TCPCarrierWindow.
+// authorized carrier stream then gets WINDOW_UPDATEs raising its stream and connection windows to relayCarrierWindow.
 func TestH2liteRelayAnnounceThenRaise(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{H2liteRelay: true})
@@ -75,7 +75,7 @@ func TestH2liteRelayAnnounceThenRaise(t *testing.T) {
 	if initial != 1<<20 || connWindow != 1<<20 {
 		t.Fatalf("announced %d per stream and %d per connection, want 1 MiB", initial, connWindow)
 	}
-	if status != "200" || initial+streamRaise != TCPCarrierWindow || connWindow+connRaise != TCPCarrierWindow {
+	if status != "200" || initial+streamRaise != relayCarrierWindow || connWindow+connRaise != relayCarrierWindow {
 		t.Fatalf("status %s, raised to %d per stream and %d per connection", status, initial+streamRaise, connWindow+connRaise)
 	}
 }
