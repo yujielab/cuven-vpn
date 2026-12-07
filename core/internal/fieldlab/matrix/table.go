@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,15 +56,27 @@ func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 		b.WriteString("\n|---|")
 		b.WriteString(strings.Repeat("---|", len(sc.Cells)))
 		b.WriteString("\n")
-		for k := range sc.Cells[0].Rows {
-			name := sc.Cells[0].Rows[k].Protocol
-			if sc.Cells[0].Rows[k].Reference {
+		// Rows line up by name: cells joined from two runs may list different rows, in different orders.
+		var names []string
+		ref := map[string]bool{}
+		for _, c := range sc.Cells {
+			for _, r := range c.Rows {
+				if !slices.Contains(names, r.Protocol) {
+					names = append(names, r.Protocol)
+				}
+				ref[r.Protocol] = ref[r.Protocol] || r.Reference
+			}
+		}
+		for _, n := range names {
+			name := n
+			if ref[n] {
 				name = "**" + name + "** (ref)"
 			}
 			fmt.Fprintf(&b, "| %s |", name)
 			for _, c := range sc.Cells {
-				if k >= len(c.Rows) {
-					b.WriteString(" |")
+				k := slices.IndexFunc(c.Rows, func(r fieldlab.Row) bool { return r.Protocol == n })
+				if k < 0 {
+					b.WriteString(" — |")
 					continue
 				}
 				r := c.Rows[k]

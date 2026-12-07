@@ -354,6 +354,31 @@ type settings struct {
 	Rivals                []string
 }
 
+// joinCell adds c to sc: a new cell is appended; a cell sc already has gains c's rows. A row that did not run on one
+// side gives way to the side where it ran; a row that ran on both is refused (two measurements of one cell).
+func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
+	i := slices.IndexFunc(sc.Cells, func(p fieldlab.Cell) bool { return p.Name == c.Name })
+	if i < 0 {
+		sc.Cells = append(sc.Cells, c)
+		return nil
+	}
+	p := &sc.Cells[i]
+	for _, r := range c.Rows {
+		j := slices.IndexFunc(p.Rows, func(q fieldlab.Row) bool { return q.Protocol == r.Protocol })
+		switch {
+		case j < 0:
+			p.Rows = append(p.Rows, r)
+		case p.Rows[j].NotRun != "":
+			p.Rows[j] = r
+		case r.NotRun != "":
+		default:
+			return fmt.Errorf("cell %q: row %s ran in more than one directory", c.Name, r.Protocol)
+		}
+	}
+	p.Finish()
+	return nil
+}
+
 // partialMark starts the diagnostic a partial scorecard records its finished measures in.
 const partialMark = "partial; measures done: "
 
@@ -383,7 +408,8 @@ func writeSettings(o Options) error {
 
 // Merge combines the OUT directories of runs split by -paths (one lab per host) into one MATRIX.md in out: every
 // matrix-<path>.json in path-class order, then each directory's cost-cell.json and any extra files. The runs must
-// share their settings and rows (a mismatch is refused: their figures would not be comparable).
+// share their measurement settings; rows may differ. A path in two directories (an added measure, or rows run on
+// another host) is joined cell by cell, and rows line up by name.
 func Merge(dirs []string, out string, extraFiles []string) error {
 	var first *settings
 	byKey := map[string]*fieldlab.Scorecard{}
@@ -411,21 +437,32 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			} else if err != nil {
 				return err
 			}
-			if byKey[mp.Key] != nil {
-				return fmt.Errorf("path %s is in more than one directory", mp.Key)
-			}
 			var sc fieldlab.Scorecard
 			if err := json.Unmarshal(data, &sc); err != nil {
 				return fmt.Errorf("%s/matrix-%s.json: %w", d, mp.Key, err)
 			}
-			byKey[mp.Key] = &sc
-			if len(sc.Cells) > 0 {
-				for _, r := range sc.Cells[0].Rows {
+			for _, c := range sc.Cells {
+				for _, r := range c.Rows {
 					if !slices.ContainsFunc(rows, func(c Contender) bool { return c.Name == r.Protocol }) {
 						rows = append(rows, Contender{Name: r.Protocol, Version: r.Version})
 					}
 				}
 			}
+			// A path measured in two directories (an added measure, or rows run on another host) joins cell by
+			// cell; the same cell with the same row twice is refused.
+			if prev := byKey[mp.Key]; prev != nil {
+				for _, c := range sc.Cells {
+					if err := joinCell(prev, c); err != nil {
+						return fmt.Errorf("path %s: %w", mp.Key, err)
+					}
+				}
+				prev.Diagnostics = append(prev.Diagnostics, sc.Diagnostics...)
+				if sc.Commit != prev.Commit {
+					prev.Diagnostics = append(prev.Diagnostics, "joined from commit "+sc.Commit+" ("+d+")")
+				}
+				continue
+			}
+			byKey[mp.Key] = &sc
 		}
 		if _, err := os.Stat(filepath.Join(d, "cost-cell.json")); err == nil {
 			extraFiles = append(extraFiles, filepath.Join(d, "cost-cell.json"))
@@ -441,6 +478,13 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			cards = append(cards, sc)
 			if !slices.Contains(commits, sc.Commit) {
 				commits = append(commits, sc.Commit)
+			}
+			for _, dg := range sc.Diagnostics {
+				if c, ok := strings.CutPrefix(dg, "joined from commit "); ok {
+					if c, _, _ = strings.Cut(c, " "); !slices.Contains(commits, c) {
+						commits = append(commits, c)
+					}
+				}
 			}
 		} else {
 			missing = append(missing, mp.Key)
