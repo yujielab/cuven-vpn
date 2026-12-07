@@ -247,6 +247,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{
 		RootCAs: opts.roots, PinError: errCertificatePin,
 		SessionCache: opts.persona.utls, StageBCache: opts.persona.stageB,
+		ClientRandom: mirageClientRandom(opts.relayKey), // PROBE-1 (mirage_token.go)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
