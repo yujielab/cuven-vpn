@@ -7,6 +7,7 @@
 //
 //	cuven-matrix -bin DIR -out OUT [-n 10] [-paths clean,loss1,...] [-measures down,up,connect,reconnect,page,cost]
 //	cuven-matrix -smoke -bin DIR -out OUT   # n=1, clean path, short windows: checks the wiring only
+//	cuven-matrix -quick -paths loss3 -rivals "" -solomon "A=obf:1,ref:1;B=obf:1,relay:-flag=x,env:K=V"  # fast A/B
 package main
 
 import (
@@ -24,6 +25,7 @@ func main() {
 	speed.RunRole() // the origin, driver, wg and solomon roles re-execute this binary
 	var o matrix.Options
 	var rivals, paths, measures string
+	quick := flag.Bool("quick", false, "quick A/B: n=3, one path (first of -paths, default clean), 10 s windows, 5 pages, 5 s outage; pick the pair with -solomon/-rivals")
 	smoke := flag.Bool("smoke", false, "smoke run: n=1, the clean path, 5 s windows, 3 pages (wiring check, never a result)")
 	flag.StringVar(&o.Bin, "bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
 	flag.StringVar(&o.Out, "out", "matrix-out", "output directory")
@@ -57,6 +59,13 @@ func main() {
 		if len(o.Paths) == 0 {
 			o.Paths = []string{"clean"}
 		}
+	}
+	if *quick {
+		o.N, o.MaxRuns, o.Measure, o.PageLoads, o.Outage = 3, 6, 10*time.Second, 5, 5*time.Second
+		if len(o.Paths) == 0 {
+			o.Paths = []string{"clean"}
+		}
+		o.Paths = o.Paths[:1]
 	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "cuven-matrix: needs root (network namespaces and TUN devices)")

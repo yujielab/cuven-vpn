@@ -31,7 +31,9 @@ import (
 // DefaultSolomon is the Solomon rows: every app default the final build can ship, one row each. The reference row
 // (标准, the app's defaults) is the one every rival is compared with. Format: Label=key:value,... with keys obf
 // (0 off, 1 平衡, 2 强), transport (0 自动, 1 优先 TCP, 2 仅 HTTPS/3), cc (0 NewReno, 1 断路器, 2 BBRv3, 3 自动),
-// hs (高安全: 1), shaping, ref (1: the reference). Rows are separated by ";".
+// hs (高安全: 1), shaping, ref (1: the reference), relay (one cuven-wg-relay flag, -flag=value; repeatable) and env
+// (KEY=VALUE for the client engine and the relay; repeatable). Rows are separated by ";". relay and env make every
+// track's switch selectable per row, e.g. "A=obf:1,ref:1;B=obf:1,relay:-split-envelopes,env:CUVEN_X=1".
 const DefaultSolomon = "标准=obf:1,transport:0,cc:0,ref:1;" +
 	"高安全=obf:1,transport:0,hs:1;" +
 	"强混淆=obf:2,transport:0;" +
@@ -113,6 +115,17 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 		m := &speed.SolomonMode{Label: label}
 		for _, f := range strings.Split(kv, ",") {
 			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
+			switch k {
+			case "relay": // one relay flag per key, -flag=value form
+				m.RelayArgs = append(m.RelayArgs, v)
+				continue
+			case "env": // KEY=VALUE for the client engine and the relay
+				if !strings.Contains(v, "=") {
+					return nil, fmt.Errorf("solomon row %q: env:%s wants KEY=VALUE", label, v)
+				}
+				m.Env = append(m.Env, v)
+				continue
+			}
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("solomon row %q: %s: %v", label, k, err)

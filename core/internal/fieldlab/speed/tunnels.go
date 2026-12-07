@@ -239,9 +239,9 @@ func random32() []byte {
 }
 
 // startRole runs the test binary as role in ns with spec, and waits for its "ready" line.
-func startRole(b *Bridge, ns, role, spec string, wait time.Duration) (stop func(), err error) {
+func startRole(b *Bridge, ns, role, spec string, wait time.Duration, env ...string) (stop func(), err error) {
 	cmd := b.Command(ns, self())
-	cmd.Env = append(CleanEnv(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
+	cmd.Env = append(append(CleanEnv(), env...), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
 	if role == "solomon" {
 		// The app's client sends without UDP GSO, as on iOS (quic-go uses no GRO).
 		cmd.Env = append(cmd.Env, "QUIC_GO_DISABLE_GSO=true")
@@ -416,6 +416,9 @@ type SolomonMode struct {
 	Reference bool
 	// Note is quoted in Config (what the mode stands for).
 	Note string
+	// RelayArgs are extra cuven-wg-relay flags for this row; Env extra KEY=VALUE variables for its client engine and
+	// its relay (a track's switch, so the final pass can A/B every item).
+	RelayArgs, Env []string
 }
 
 func (s Solomon) Name() string {
@@ -426,8 +429,9 @@ func (s Solomon) Name() string {
 }
 func (s Solomon) Config() string {
 	if m := s.Mode; m != nil {
-		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
-			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, strings.Join(s.RelayArgs, " "))
+		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, env [%s], MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
+			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, strings.Join(m.Env, " "),
+			strings.Join(append(append([]string{}, s.RelayArgs...), m.RelayArgs...), " "))
 	}
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
 	extra := ""
@@ -496,7 +500,14 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	}
 	args := append([]string{"-https3", "-listen", netip.AddrPortFrom(ServerAddr, 443).String(),
 		"-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys}, s.RelayArgs...)
+	var extraEnv []string
+	if m := s.Mode; m != nil {
+		args, extraEnv = append(args, m.RelayArgs...), m.Env
+	}
 	relay := b.Command(b.ServerNS, s.Relay, args...)
+	if len(extraEnv) > 0 {
+		relay.Env = append(CleanEnv(), extraEnv...)
+	}
 	stopRelay, err := startAfter(relay, time.Second)
 	if err != nil {
 		stopWG()
@@ -513,7 +524,9 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		conf.HighSecurity, conf.Shaping = m.HighSecurity, m.Shaping
 	}
 	spec, _ := json.Marshal(conf)
-	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) }, true)
+	client0 := clientRestarter(func() (func(), error) {
+		return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second, extraEnv...)
+	}, true)
 	if _, err := client0.restart(nil); err != nil {
 		stopRelay()
 		stopWG()
