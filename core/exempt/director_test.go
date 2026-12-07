@@ -461,3 +461,33 @@ func TestPoolPTR(t *testing.T) {
 		t.Fatal("non-pool PTR accepted")
 	}
 }
+
+// SetServers (Cuven Rome's entrances and TLS name, from the engine): no rule may cover the relay's name, the rules in
+// effect are checked again, and no direct flow goes to an entrance address even when an exempt name resolves to it.
+func TestSetServersGuardsTheRelay(t *testing.T) {
+	d, _ := newTestDirector(t, publicAnswer)
+	entrance := netip.MustParseAddr("93.184.216.34")
+	other := netip.MustParseAddr("93.184.216.35")
+	pool, _ := d.pool.Assign("exempt-test.com", []netip.Addr{entrance, other}, time.Minute)
+	if _, addrs, err := d.candidates(pool); err != nil || len(addrs) != 2 {
+		t.Fatalf("before SetServers: %v, %v", addrs, err)
+	}
+	d.SetServers(nil, []netip.Addr{netip.AddrFrom16(entrance.As16())}) // a v4-mapped form matches too
+	if _, addrs, err := d.candidates(pool); err != nil || len(addrs) != 1 || addrs[0] != other {
+		t.Fatalf("an entrance address is a direct candidate: %v, %v", addrs, err)
+	}
+	if !d.match("www.exempt-test.com") {
+		t.Fatal("the rule went away with addresses only")
+	}
+	d.SetServers([]string{"relay.exempt-test.com"}, nil)
+	if d.match("www.exempt-test.com") {
+		t.Fatal("a rule covering the relay's name stayed in effect")
+	}
+	if n := d.SetRules([]names.Rule{{Domain: "exempt-test.com"}, {Domain: "ok-site.com"}}, 8); n != 1 {
+		t.Fatalf("SetRules kept %d rules, want 1 (the relay's name is covered by the other)", n)
+	}
+	d.SetServers(nil, nil) // the next engine has other servers: the given rules apply again
+	if !d.match("www.exempt-test.com") || d.Revision() != 8 {
+		t.Fatal("the rules did not come back once the relay's name was gone")
+	}
+}

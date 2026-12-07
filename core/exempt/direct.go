@@ -47,7 +47,7 @@ func (d *Director) candidates(pool netip.Addr) (string, []netip.Addr, error) {
 	hint := d.hint()
 	var out []netip.Addr
 	for _, addr := range real {
-		if neverDirect(addr) {
+		if neverDirect(addr) || d.isServer(addr) { // the relay's own entrances stay in the tunnel's hands
 			continue
 		}
 		if hint.Available && !hint.Supports(addr) {

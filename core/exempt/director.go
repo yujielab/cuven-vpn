@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,6 +87,10 @@ type Director struct {
 
 	rules    atomic.Pointer[names.RuleSet]
 	revision atomic.Int64
+	// rulesMu orders SetRules and SetServers; given keeps the rules as last given, so SetServers re-checks them.
+	rulesMu  sync.Mutex
+	given    []names.Rule
+	servers  atomic.Pointer[serverSet]
 	pool     *Pool
 	resolver *resolver
 	direct   *tunnel.Tunnel
@@ -203,10 +208,53 @@ func (d *Director) Close() {
 // SetRules replaces the rules. Rules that fail names.Check are dropped. Mappings of names the new rules no longer
 // cover are revoked at once and their direct flows reset. It returns the number of rules in effect.
 func (d *Director) SetRules(rules []names.Rule, revision int64) int {
+	d.rulesMu.Lock()
+	defer d.rulesMu.Unlock()
+	d.given = append(d.given[:0:0], rules...)
+	return d.applyRules(rules, revision)
+}
+
+// serverSet is the running relay's own servers, added by the engine (Cuven Rome: the link's TLS name and entrance
+// addresses, which the app never sees).
+type serverSet struct {
+	hosts []string
+	addrs []netip.Addr
+}
+
+// SetServers adds the running relay's servers to Config.ServerHosts: no rule may cover hosts (the rules in effect are
+// checked again), and no direct flow goes to addrs. It replaces the previous call's servers.
+func (d *Director) SetServers(hosts []string, addrs []netip.Addr) {
+	set := &serverSet{hosts: append([]string(nil), hosts...)}
+	for _, a := range addrs {
+		set.addrs = append(set.addrs, a.Unmap())
+	}
+	d.rulesMu.Lock()
+	defer d.rulesMu.Unlock()
+	d.servers.Store(set)
+	d.applyRules(d.given, d.revision.Load())
+}
+
+// serverHosts is Config.ServerHosts plus SetServers' hosts.
+func (d *Director) serverHosts() []string {
+	set := d.servers.Load()
+	if set == nil || len(set.hosts) == 0 {
+		return d.cfg.ServerHosts
+	}
+	return append(append([]string(nil), d.cfg.ServerHosts...), set.hosts...)
+}
+
+// isServer reports whether addr is one of SetServers' addresses.
+func (d *Director) isServer(addr netip.Addr) bool {
+	set := d.servers.Load()
+	return set != nil && slices.Contains(set.addrs, addr.Unmap())
+}
+
+func (d *Director) applyRules(rules []names.Rule, revision int64) int {
+	servers := d.serverHosts()
 	valid := make([]names.Rule, 0, len(rules))
 	for _, rule := range rules {
 		name, _, code := names.Normalize(rule.Domain)
-		if code != names.OK || names.Check(name, rule.Exact, d.cfg.ServerHosts) != names.OK {
+		if code != names.OK || names.Check(name, rule.Exact, servers) != names.OK {
 			continue
 		}
 		valid = append(valid, names.Rule{Domain: name, Exact: rule.Exact})
