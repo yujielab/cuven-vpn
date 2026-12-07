@@ -21,7 +21,9 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // pageBytes is the page the baselines load and the tunnel's inner transfer carries.
@@ -33,7 +35,7 @@ const pageBytes = 40 << 10
 const browserScript = `
 const { chromium } = require('playwright');
 (async () => {
-  const [url, origin, spki, mode, name] = process.argv.slice(2);
+  const [url, origin, spki, mode, name, hold] = process.argv.slice(2);
   const browser = await chromium.launch({ args: [
     ...(mode === 'tcp' ? ['--disable-quic'] : ['--enable-quic', '--origin-to-force-quic-on=' + origin]),
     '--ignore-certificate-errors-spki-list=' + spki, '--disable-background-networking',
@@ -42,6 +44,7 @@ const { chromium } = require('playwright');
   const resp = await page.goto(url, { waitUntil: 'load', timeout: 15000 });
   const proto = await page.evaluate(() => performance.getEntriesByType('navigation')[0].nextHopProtocol);
   const version = browser.version();
+  if (+hold > 0) await page.waitForTimeout(+hold); // the page stays open, idle
   await browser.close();
   console.log(resp.status(), proto, version);
 })().catch(e => { console.error(e); process.exit(1); });
@@ -60,7 +63,7 @@ func (p *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html")
 	// An empty icon link: Chromium then asks for no favicon, whose 404 would race the browser's close.
 	_, _ = w.Write([]byte(`<link rel="icon" href="data:,">` + "\n"))
-	_, _ = w.Write([]byte(strings.Repeat("<p>Solomon field lab baseline page.</p>\n", pageBytes/40)))
+	_, _ = w.Write([]byte(strings.Repeat("<p>Solomon field lab baseline page.</p>\n", labPath.workload()/40)))
 }
 
 // baseline is a loopback page server behind a field lab relay: HTTP/3 (quic-go) or HTTP/2 over TLS/TCP (net/http).
@@ -99,6 +102,7 @@ func startBaseline(tcp bool, cert tls.Certificate, delay time.Duration) (*baseli
 		_ = server.Close()
 		return nil, err
 	}
+	relay.SetPathMTU(labPath.mtu)
 	return &baseline{relay: relay, pages: pages, close: func() { relay.Close(); _ = server.Close() }}, nil
 }
 
@@ -129,10 +133,10 @@ func browserTrace(name string, tcp bool, cert tls.Certificate, delay time.Durati
 	if tcp {
 		mode, label, proto = "tcp", "chromium-h2", "HTTP/2 on TLS/TCP"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+labPath.hold)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", script, "https://"+relayName+":"+port+"/", relayName+":"+port,
-		base64.StdEncoding.EncodeToString(spki[:]), mode, relayName)
+		base64.StdEncoding.EncodeToString(spki[:]), mode, relayName, fmt.Sprint(labPath.hold.Milliseconds()))
 	cmd.Dir = dir
 	cmd.Env = append(noProxyEnv(), "NODE_PATH="+nodePath())
 	out, err := cmd.CombinedOutput()
@@ -145,7 +149,7 @@ func browserTrace(name string, tcp bool, cert tls.Certificate, delay time.Durati
 	}
 	time.Sleep(3 * delay) // the close passes the relay
 	return b.relay.Trace(trace.Meta{Name: name, Label: label, Source: trace.SourceInProcess,
-		Notes: "Playwright Chromium " + fields[2] + ", one 40 KB page over " + proto + ", closed; field lab relay"}), fields[2], nil
+		Notes: fmt.Sprintf("Playwright Chromium %s, one %d-byte page over %s (server quic-go/net-http), closed; field lab relay", fields[2], labPath.workload(), proto)}), fields[2], nil
 }
 
 // stockTrace loads the same page with a stock Go client through the relay, then closes it: quic-go's HTTP/3 client,
@@ -206,4 +210,26 @@ func nodePath() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// labPath is the emulated path and workload of the cell that runs, for the captures it makes; the zero value is the
+// default (no path MTU, inner MSS 1200, the relay's default offer). Cells set it before capturing and reset it after.
+var labPath labPathSettings
+
+type labPathSettings struct {
+	mtu   int                               // path MTU in IPv4 packet bytes on the UDP relays (0: none)
+	mss   int                               // inner TCP MSS (0: 1200)
+	bytes int                               // the page and the inner transfer (0: pageBytes)
+	hold  time.Duration                     // after the page or transfer, how long the client stays open, idle
+	relay func(*cuventransport.RelayConfig) // changes Solomon's relay configuration
+	// beforeClose sees the tunnel after the transfer, before it closes (a cell's check of its counters).
+	beforeClose func(*wg.Tunnel) error
+}
+
+// workload is the bytes the page and the inner transfer carry.
+func (p *labPathSettings) workload() int {
+	if p.bytes > 0 {
+		return p.bytes
+	}
+	return pageBytes
 }
