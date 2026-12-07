@@ -636,7 +636,7 @@ Hysteria 2 模式下可在[实验性功能](#实验性功能)中开启「连接�
 
 `-peer-scrub`（需要 `-https3` 和登记助手的套接字 `-pq-psk-socket`，默认 `/run/cuven-enroll.sock`，套接字不存在时中继拒绝启动；默认关闭，一键部署用 `--peer-scrub` 开启）：每分钟请登记助手清零最近一次握手已超过 5 分钟的 WireGuard 设备的握手时间和收发字节数，见一键部署的 `--peer-scrub`。中继自己不知道哪个会话属于哪台设备，判断依据只是内核记录的握手时间。
 
-`-operator-counters 地址`（需要 `-https3`，默认关闭）在本机回环地址（如 `127.0.0.1:9471`，不接受其他地址）上以纯文本提供中继自启动以来的累计计数：伪装站点回应的请求、开始的载体会话、被拒绝的载体请求（同一连接的第二个流、繁忙、加入失败或编码错误）、双向都转发过 WireGuard 数据的会话，以及 Mirage 的有效令牌、无令牌或令牌无效、重放的次数、Origin Twin 转接和拒绝的连接数。每行一个 `名称 数值`，按名称排序（`carrier_refused`、`carrier_relayed`、`carrier_sessions`、`decoy_requests`、`mirage_misses`、`mirage_replays`、`mirage_valid`、`twin_refused`、`twin_splices`）。计数只在内存中，不含地址、密钥或时间，不写日志；它用于运营者自己对比中继功能开启前后的可用性。
+`-operator-counters 地址`（需要 `-https3`，默认关闭）在本机回环地址（如 `127.0.0.1:9471`，不接受其他地址）上以纯文本提供中继自启动以来的累计计数：伪装站点回应的请求、开始的载体会话、被拒绝的载体请求（同一连接的第二个流、繁忙、加入失败或编码错误）、双向都转发过 WireGuard 数据的会话，以及 Mirage 的有效令牌、无令牌或令牌无效、重放的次数、Origin Twin 转接和拒绝的连接数。每行一个 `名称 数值`，按名称排序（`carrier_refused`、`carrier_relayed`、`carrier_sessions`、`decoy_requests`、`mirage_misses`、`mirage_replays`、`mirage_valid`、`twin_refused`、`twin_splices`）。计数只在内存中，不含地址、密钥或时间，不写日志；它用于运营者自己对比中继功能开启前后的可用性。HTTP/3 载体连接的接收窗口超过 512 KiB 的部分共用一个预算：设置了 `GOMEMLIMIT` 时为它的四分之一，否则为本机内存（中继所在 cgroup 的上限，没有上限时为物理内存）的八分之一，最多 256 MiB（512 MiB 内存的 VPS 为 64 MiB）；预算用完时连接保持原有窗口（`carrier_window_budget_full` 计数）。早期数据（0-RTT）请求收到 425 的次数单独计入 `carrier_too_early`，不计入被拒绝的载体请求，因为截获设备首个数据包的人可以重放它。
 
 `-shape`（实验性，需要 `-https3`，默认关闭）让中继对协商了 `shp` 的会话，在默认桶填充选出的大小上按内置的下行大小表加长下行报文，不会更短；其他会话仍用默认桶填充。`-shape-max-mbps`（Mbit/s，默认 200，0–100000，只在开启 `-shape` 时检查）是每个会话的下行速率阈值，不限制速率：会话的下行速率超过它期间改用默认桶填充，0 表示不设阈值。一键部署不开启 `-shape`。目前的应用不请求 `shp`，所以开启后不改变任何连接。
 
