@@ -44,6 +44,8 @@ struct DiagnosticsFacts: Sendable {
         var includeAllNetworks: Bool?
         var enforceRoutes: Bool?
         var onDemand: Bool?
+        /// The configuration routes device communication (AirPlay, CarPlay) through the tunnel.
+        var deviceCommunication: Bool? = nil
     }
 
     /// Block D: the statistics mailbox in this app process.
@@ -91,6 +93,9 @@ struct DiagnosticsFacts: Sendable {
     var http3Packets: TunnelStatsSnapshot.HTTP3Packets? = nil
     /// The core's IP-freeze mark from the same reply; shown only while true.
     var serverIPLikelyBlocked = false
+    /// 监控's key-exchange rows (TLS group, envelope, WireGuard) from the same reply; nil while not
+    /// connected or without a reply.
+    var keyExchange: [KeyExchangeRows.Row]? = nil
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -523,6 +528,9 @@ struct DiagnosticsDocument: Equatable, Sendable {
         case .notApplicable, nil:
             break
         }
+        for exchange in facts.keyExchange ?? [] {
+            rows.append(Row(key: exchange.title, value: exchange.value))
+        }
         if facts.serverIPLikelyBlocked {
             rows.append(Row(key: "服务器 IP", value: "可能已被封锁", mark: .warn,
                             footnote: "连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"))
@@ -534,7 +542,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
             "全部网络 \(onOff(connection.includeAllNetworks))",
             "强制路由 \(onOff(connection.enforceRoutes))",
             "按需连接 \(onOff(connection.onDemand))",
-        ].joined(separator: " · ")))
+        ].joined(separator: " · ") + (connection.deviceCommunication.map { " · 设备通信 \($0 ? "经隧道" : "可绕过")" } ?? "")))
         rows.append(Row(key: "应用版本", value: facts.appVersion))
         let appexBuild = facts.appex?.build
         let sameBuild = appexBuild != nil && appexBuild == facts.app.build && facts.appex?.commit == facts.app.commit

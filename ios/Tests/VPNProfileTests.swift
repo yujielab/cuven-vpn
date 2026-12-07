@@ -116,6 +116,7 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertFalse(routing.enforceRoutes)
         XCTAssertTrue(routing.excludeLocalNetworks)
         XCTAssertFalse(routing.includeSystemServices)
+        XCTAssertFalse(routing.includeDeviceCommunication)
         XCTAssertTrue(routing.satisfies(profile))
     }
 
@@ -350,6 +351,7 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(routing.includeAllNetworks)
         XCTAssertFalse(routing.excludeLocalNetworks)
         XCTAssertTrue(routing.includeSystemServices)
+        XCTAssertTrue(routing.includeDeviceCommunication, "AirPlay, CarPlay and device traffic too (F7)")
         XCTAssertTrue(routing.satisfies(wg))
     }
 

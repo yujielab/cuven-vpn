@@ -53,6 +53,7 @@ struct StatsSource {
             alwaysOn: alwaysOn,
             includeAllNetworks: routing.includeAllNetworks,
             systemServices: routing.includeSystemServices,
+            deviceCommunication: routing.includeDeviceCommunication,
             blockLAN: blockLAN,
             strictInbound: strict && transport == .cuvenWG,
             dnsPath: dnsPath,

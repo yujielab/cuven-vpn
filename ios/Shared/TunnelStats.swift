@@ -30,6 +30,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         var alwaysOn: Bool
         var includeAllNetworks: Bool
         var systemServices: Bool
+        /// AirPlay, CarPlay and other device communication use the tunnel; nil from an extension that
+        /// predates it.
+        var deviceCommunication: Bool? = nil
         var blockLAN: Bool
         var strictInbound: Bool
         /// "https" | "tunnel": "https" only while iOS itself encrypts the system's DNS (`dnsPath`
@@ -504,6 +507,7 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var alwaysOn: Bool
     var includeAllNetworks: Bool
     var systemServices: Bool
+    var deviceCommunication: Bool? = nil
     var blockLAN: Bool
     var strictInbound: Bool
     /// The DNS the extension installed (before the first install, the one the start installs).
@@ -575,6 +579,7 @@ extension TunnelStatsSnapshot {
                 alwaysOn: facts.alwaysOn,
                 includeAllNetworks: facts.includeAllNetworks,
                 systemServices: facts.systemServices,
+                deviceCommunication: facts.deviceCommunication,
                 blockLAN: facts.blockLAN,
                 strictInbound: facts.strictInbound,
                 dns: facts.dnsPath.protectionDNS,

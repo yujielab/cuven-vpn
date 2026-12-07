@@ -54,6 +54,8 @@ XCTMain([
         ("testVersionTextCarriesTheCommit", DiagnosticsTests.testVersionTextCarriesTheCommit),
         ("testTheReportAndTheExtensionRowNameTheBuild", DiagnosticsTests.testTheReportAndTheExtensionRowNameTheBuild),
         ("testServerIPRowOnlyWhileMarked", DiagnosticsTests.testServerIPRowOnlyWhileMarked),
+        ("testRoutingRowNamesDeviceCommunication", DiagnosticsTests.testRoutingRowNamesDeviceCommunication),
+        ("testKeyExchangeRowsWhileConnected", DiagnosticsTests.testKeyExchangeRowsWhileConnected),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
@@ -451,6 +453,7 @@ XCTMain([
         ("testConfiguredDNSRowNamesTheExemptionResolver", ProtectionStatusTests.testConfiguredDNSRowNamesTheExemptionResolver),
         ("testSettingsDNSRowFollowsTheInstalledResolver", ProtectionStatusTests.testSettingsDNSRowFollowsTheInstalledResolver),
         ("testInstallsResolverMirrorsTheExtension", ProtectionStatusTests.testInstallsResolverMirrorsTheExtension),
+        ("testDeviceCommunicationFollowsTheSystemServices", ProtectionStatusTests.testDeviceCommunicationFollowsTheSystemServices),
     ]),
     testCase([
         ("testTheCoverShowsFromDeactivationUntilTheSceneIsActiveAgain", LocalHardeningTests.testTheCoverShowsFromDeactivationUntilTheSceneIsActiveAgain),

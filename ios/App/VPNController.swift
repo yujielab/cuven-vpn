@@ -1167,6 +1167,8 @@ final class VPNController: ObservableObject {
             configuration.excludeAPNs = false
             configuration.excludeCellularServices = false
         }
+        // AirPlay, CarPlay and Xcode device traffic: through the tunnel with the system services.
+        configuration.excludeDeviceCommunication = !routing.includeDeviceCommunication
 
         let previous = manager.protocolConfiguration
         let wasEnabled = manager.isEnabled
@@ -2096,7 +2098,8 @@ extension VPNController {
             providerBundleIdentifier: configuration?.providerBundleIdentifier,
             includeAllNetworks: configuration?.includeAllNetworks,
             enforceRoutes: configuration?.enforceRoutes,
-            onDemand: configuration == nil ? nil : manager?.isOnDemandEnabled
+            onDemand: configuration == nil ? nil : manager?.isOnDemandEnabled,
+            deviceCommunication: configuration.map { !$0.excludeDeviceCommunication }
         )
         guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences() else {
             return (connection, nil)

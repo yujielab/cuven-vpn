@@ -93,7 +93,8 @@ enum ProtectionStatus {
                      keyExchange: String?, phase: String) -> ProtectionSummary {
         var rows: [ProtectionRow] = []
         rows.append(killSwitch(alwaysOn: p.alwaysOn, reconnecting: phase == "reconnecting"))
-        rows.append(bypass(on: p.includeAllNetworks, systemServices: p.systemServices))
+        rows.append(bypass(on: p.includeAllNetworks, systemServices: p.systemServices,
+                           deviceCommunication: p.deviceCommunication))
         rows.append(dns(path: p.dnsPathValue, https: p.dns == "https"))
         rows.append(postQuantum(p.postQuantum, keyExchange: keyExchange))
         if let obfuscation = p.obfuscation {
@@ -115,7 +116,7 @@ enum ProtectionStatus {
     static func configured(_ c: ConfiguredProtection, obfuscationTitle: String?) -> ProtectionSummary {
         var rows: [ProtectionRow] = []
         rows.append(killSwitch(alwaysOn: c.alwaysOn, reconnecting: false))
-        rows.append(bypass(on: c.preventsBypass, systemServices: c.strict))
+        rows.append(bypass(on: c.preventsBypass, systemServices: c.strict, deviceCommunication: c.strict))
         rows.append(dns(path: c.dnsPath, https: c.strict))
         if c.postQuantumRequired {
             rows.append(ProtectionRow(kind: .postQuantum, title: "后量子", detail: "连接时要求后量子密钥交换",
@@ -152,14 +153,20 @@ enum ProtectionStatus {
                              pill: alwaysOn ? "始终开启" : "仅连接期间", level: alwaysOn ? .on : .partial)
     }
 
-    private static func bypass(on: Bool, systemServices: Bool) -> ProtectionRow {
+    /// `deviceCommunication` nil: an extension that does not report it.
+    static func bypass(on: Bool, systemServices: Bool, deviceCommunication: Bool?) -> ProtectionRow {
         guard on else {
             return ProtectionRow(kind: .bypass, title: "防绕过", detail: "部分应用的流量可能不经 VPN",
                                  pill: "可绕过", level: .partial)
         }
-        return ProtectionRow(kind: .bypass, title: "防绕过",
-                             detail: systemServices ? "系统服务也经隧道" : "APNs、Wi-Fi 通话等系统例外仍绕过",
-                             pill: "已强制", level: .on)
+        let detail: String
+        switch (systemServices, deviceCommunication) {
+        case (true, true): detail = "系统服务和 AirPlay、CarPlay 等设备通信也经隧道"
+        case (true, false): detail = "系统服务也经隧道；AirPlay、CarPlay 等设备通信仍绕过，重新保存配置后也经隧道"
+        case (true, nil): detail = "系统服务也经隧道"
+        case (false, _): detail = "APNs、Wi-Fi 通话、AirPlay 等系统例外仍绕过"
+        }
+        return ProtectionRow(kind: .bypass, title: "防绕过", detail: detail, pill: "已强制", level: .on)
     }
 
     /// The DNS row from the path the extension installed (`dnsPath`); from an extension that predates

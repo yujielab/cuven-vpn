@@ -7,12 +7,18 @@ struct TunnelRoutingPolicy: Equatable, Sendable {
     let excludeLocalNetworks: Bool
     /// APNs and cellular services also use the tunnel (excludeAPNs and excludeCellularServices off).
     let includeSystemServices: Bool
+    /// AirPlay, CarPlay and other device-to-device traffic also uses the tunnel
+    /// (excludeDeviceCommunication off; iOS 17). Set with `includeSystemServices` (高安全模式, 智能模式);
+    /// a configuration saved before it reads false and still starts (reported, not enforced).
+    let includeDeviceCommunication: Bool
 
-    init(includeAllNetworks: Bool, enforceRoutes: Bool, excludeLocalNetworks: Bool, includeSystemServices: Bool) {
+    init(includeAllNetworks: Bool, enforceRoutes: Bool, excludeLocalNetworks: Bool, includeSystemServices: Bool,
+         includeDeviceCommunication: Bool = false) {
         self.includeAllNetworks = includeAllNetworks
         self.enforceRoutes = enforceRoutes
         self.excludeLocalNetworks = excludeLocalNetworks
         self.includeSystemServices = includeSystemServices
+        self.includeDeviceCommunication = includeDeviceCommunication
     }
 
     /// The stricter value of each flag across every profile the tunnel may use.
@@ -23,6 +29,7 @@ struct TunnelRoutingPolicy: Equatable, Sendable {
         enforceRoutes = blockLAN && !allNetworks
         excludeLocalNetworks = !blockLAN
         includeSystemServices = profiles.contains { $0.strict }
+        includeDeviceCommunication = includeSystemServices
     }
 
     /// Whether these flags give `profile` the routing it asks for.
