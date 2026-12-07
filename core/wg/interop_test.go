@@ -122,9 +122,9 @@ var interopPaths = []struct {
 	carrier Carrier
 }{{"HTTPS3", true, CarrierHTTPS3}, {"TCP", true, CarrierTCP}, {"UDP", false, CarrierUDP}}
 
-// TestReleaseInteropOldRelay: the current client, every new feature asked for, against the v0.2.0 relay. Known
-// failure (2026-12-07): with EnvelopeV4 the TCP carrier sends the r-form bearer on first contact, which a relay from
-// before ENVELOPE-V4 does not know: HTTP 404 (the decoy), so TCP fails while HTTPS/3 and raw UDP pass.
+// TestReleaseInteropOldRelay: the current client, every new feature asked for, against the v0.2.0 relay. It caught
+// the TCP carrier sending ENVELOPE-V4's r-form bearer on first contact (HTTP 404 from the v0.2.0 decoy); the r-form
+// now goes only to a relay known to have granted ev4 (envelope_v4.go tcpFeatures).
 func TestReleaseInteropOldRelay(t *testing.T) {
 	bin := buildOldRelay(t, v020Commit)
 	for _, path := range interopPaths {
