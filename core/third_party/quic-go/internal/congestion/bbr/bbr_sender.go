@@ -730,7 +730,17 @@ func (b *bbrSender) getTargetCongestionWindow(gain float64) protocol.ByteCount {
 // The target congestion window during PROBE_RTT.
 func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
 	if b.probeRttGain > 0 && !b.probeRttFull { // Cuven: patch 23
-		return max(b.getTargetCongestionWindow(b.probeRttGain), b.minCongestionWindow)
+		// Sized from the minimum that expired, not from the sample that expired
+		// it: that sample carries the standing queue the window is to drain.
+		rtt := b.getMinRtt()
+		if b.minRttBeforeProbe > 0 && b.minRttBeforeProbe < rtt {
+			rtt = b.minRttBeforeProbe
+		}
+		window := protocol.ByteCount(b.probeRttGain * float64(bdpFromRttAndBandwidth(rtt, b.bandwidthEstimate())))
+		if window == 0 {
+			window = protocol.ByteCount(b.probeRttGain * float64(b.initialCongestionWindow))
+		}
+		return max(window, b.minCongestionWindow)
 	}
 	return b.minCongestionWindow
 }

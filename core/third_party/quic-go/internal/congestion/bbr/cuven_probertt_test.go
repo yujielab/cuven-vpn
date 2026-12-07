@@ -60,9 +60,10 @@ func runProbeRtt(b *bbrSender, clock *testClock, rtt time.Duration) bool {
 func TestProbeRTTGentleWindow(t *testing.T) {
 	b, clock := probeRttSender(t)
 	enterProbeRtt(t, b, clock, 95*time.Millisecond) // the expiring sample carries a little queue
-	bdp := bdpFromRttAndBandwidth(95*time.Millisecond, b.bandwidthEstimate())
+	// The window is 0.75 of the BDP at the minimum that expired (80 ms), not at the queued sample (95 ms).
+	bdp := bdpFromRttAndBandwidth(80*time.Millisecond, b.bandwidthEstimate())
 	if w := b.GetCongestionWindow(); w < bdp*7/10 || w > bdp*8/10 {
-		t.Fatalf("PROBE_RTT window %d, want about 0.75 of the BDP %d", w, bdp)
+		t.Fatalf("PROBE_RTT window %d, want about 0.75 of the BDP %d at the expired minimum", w, bdp)
 	}
 	if !runProbeRtt(b, clock, 81*time.Millisecond) {
 		t.Fatal("PROBE_RTT did not end after the gentle window found the minimum RTT")
