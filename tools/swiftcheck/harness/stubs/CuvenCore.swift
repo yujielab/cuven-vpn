@@ -16,6 +16,8 @@ open class MobileEngine {
     open func setWakeRedial(_ on: Bool) {}
     open func sleep() -> Bool { false }
     open func wake() -> Bool { false }
+    open func setSessionTickets(_ data: Data?) {}
+    open func sessionTickets() -> Data? { nil }
     open func setShield(_ s: MobileShield?) {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
