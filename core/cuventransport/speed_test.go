@@ -979,9 +979,73 @@ func TestCarrierWindowBudgetFromMemoryLimit(t *testing.T) {
 		t.Fatalf("GOMEMLIMIT 256 MiB: budget %d, want 64 MiB", got)
 	}
 	debug.SetMemoryLimit(math.MaxInt64)
-	if got := carrierWindowBudget(); got != carrierWindowBudgetMax {
-		t.Fatalf("no memory limit: budget %d, want %d", got, carrierWindowBudgetMax)
+	if got, want := carrierWindowBudget(), windowBudgetFor(math.MaxInt64, hostMemory(os.ReadFile)); got != want {
+		t.Fatalf("no GOMEMLIMIT: budget %d, want the host rule's %d", got, want)
 	}
+}
+
+// TestCarrierWindowBudgetFromHost (R2's minor): without GOMEMLIMIT the budget is an eighth of the host's memory, its
+// cgroup limit when it has one (v2, else v1) and physical memory otherwise, at most 256 MiB.
+func TestCarrierWindowBudgetFromHost(t *testing.T) {
+	const meminfo = "MemTotal:        1015808 kB\nMemFree:          123456 kB\n" // 992 MiB
+	files := func(m map[string]string) func(string) ([]byte, error) {
+		return func(name string) ([]byte, error) {
+			if v, ok := m[name]; ok {
+				return []byte(v), nil
+			}
+			return nil, os.ErrNotExist
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		host  uint64
+	}{
+		{"physical only", map[string]string{"/proc/meminfo": meminfo}, 992 << 20},
+		{"cgroup v2 below physical", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory.max": "536870912\n"}, 512 << 20},
+		{"cgroup v2 unlimited", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory.max": "max\n"}, 992 << 20},
+		{"cgroup v1", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory/memory.limit_in_bytes": "268435456"}, 256 << 20},
+		{"cgroup v1 unlimited", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712"}, 992 << 20},
+		{"cgroup above physical", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory.max": "4294967296"}, 992 << 20},
+		{"unknown", nil, 0},
+	} {
+		if got := hostMemory(files(c.files)); got != c.host {
+			t.Errorf("%s: host memory %d, want %d", c.name, got, c.host)
+		}
+	}
+	for _, c := range []struct {
+		limit int64
+		host  uint64
+		want  uint64
+	}{
+		{math.MaxInt64, 512 << 20, 64 << 20},             // a 512 MiB VPS
+		{math.MaxInt64, 1 << 30, 128 << 20},              // 1 GiB
+		{math.MaxInt64, 8 << 30, carrierWindowBudgetMax}, // capped
+		{math.MaxInt64, 0, carrierWindowBudgetMax},       // unknown host
+		{256 << 20, 8 << 30, 64 << 20},                   // GOMEMLIMIT wins when set
+	} {
+		if got := windowBudgetFor(c.limit, c.host); got != c.want {
+			t.Errorf("GOMEMLIMIT %d, host %d: budget %d, want %d", c.limit, c.host, got, c.want)
+		}
+	}
+}
+
+// FuzzHostMemory: the cgroup and meminfo parsers never panic, and a limit is never read as more than its digits say.
+func FuzzHostMemory(f *testing.F) {
+	f.Add([]byte("max\n"), []byte("MemTotal: 1015808 kB\n"))
+	f.Add([]byte("536870912"), []byte("MemTotal: 18446744073709551615 kB"))
+	f.Fuzz(func(t *testing.T, cgroup, meminfo []byte) {
+		if v := parseCgroupLimit(cgroup); v >= 1<<62 {
+			t.Fatalf("cgroup limit %d", v)
+		}
+		parseMemTotal(meminfo)
+		hostMemory(func(name string) ([]byte, error) {
+			if name == "/proc/meminfo" {
+				return meminfo, nil
+			}
+			return cgroup, nil
+		})
+	})
 }
 
 // TestPatch22Wired: once quic-go patch 22 is listed in CUVEN.md, the relay's real request stream must have the two

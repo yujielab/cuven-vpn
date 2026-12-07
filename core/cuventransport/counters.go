@@ -25,6 +25,10 @@ type RelayCounters struct {
 	// window had no room, or because the capsule would have left more than CapsuleBacklog unsent on the stream
 	// (HTTPS/3 carrier; an envelope too large for a DATAGRAM goes as a capsule on the stream).
 	CarrierCapsuleDropped atomic.Uint64
+	// CarrierTooEarly counts early (0-RTT) carrier requests answered 425, which the client redoes in 1-RTT: a nonce
+	// already admitted, or no room without eviction. Descriptive, not part of the A/B decision: whoever captured a
+	// device's early flight can drive it, so it is kept out of CarrierRefused (R2).
+	CarrierTooEarly atomic.Uint64
 	// CarrierWindowBudgetFull counts HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
 	// window growth past today's 512 KiB because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent;
 	// once per connection.
@@ -47,6 +51,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_relayed":            c.CarrierRelayed.Load(),
 		"carrier_capsule_dropped":    c.CarrierCapsuleDropped.Load(),
 		"carrier_window_budget_full": c.CarrierWindowBudgetFull.Load(),
+		"carrier_too_early":          c.CarrierTooEarly.Load(),
 		"mirage_valid":               c.MirageValid.Load(),
 		"mirage_misses":              c.MirageMisses.Load(),
 		"mirage_replays":             c.MirageReplays.Load(),
@@ -65,6 +70,11 @@ func (c *RelayCounters) add(field func(*RelayCounters) *atomic.Uint64) {
 // refused counts an authorized carrier request the relay refused.
 func (c *RelayCounters) refused() {
 	c.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierRefused })
+}
+
+// tooEarly counts an early carrier request answered 425.
+func (c *RelayCounters) tooEarly() {
+	c.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTooEarly })
 }
 
 // relayedOnce counts one session in CarrierRelayed the first time it has passed a WireGuard frame each way.

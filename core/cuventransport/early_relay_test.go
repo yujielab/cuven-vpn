@@ -410,8 +410,11 @@ func TestEarlyNonceOnce(t *testing.T) {
 			if earlySessions.Load() != sessions || earlyTooEarly.Load() != tooEarly+1 {
 				t.Fatal("a repeated nonce started a session or was not counted")
 			}
-			if counters.CarrierRefused.Load() != 1 {
-				t.Fatalf("the 425 is not in carrier_refused (%d)", counters.CarrierRefused.Load())
+			// A repeated early flight on a fresh connection (what a captured flight's replay can do) is descriptive
+			// only: carrier_too_early, never carrier_refused, the A/B's decision metric (R2).
+			if counters.CarrierRefused.Load() != 0 || counters.CarrierTooEarly.Load() != 1 {
+				t.Fatalf("the 425: carrier_refused %d (want 0), carrier_too_early %d (want 1)",
+					counters.CarrierRefused.Load(), counters.CarrierTooEarly.Load())
 			}
 			// The 1-RTT redo on the same connection.
 			stream, codec := authorize(t, &h3Client{conn: conn, http: h3}, key)

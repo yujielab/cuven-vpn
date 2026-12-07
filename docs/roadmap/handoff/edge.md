@@ -118,7 +118,7 @@ A/B on their own relay. D-31: no promotion without it.
 
 **Counters.** `-operator-counters 127.0.0.1:9471` (with `-https3`; loopback only, off by default) serves totals since
 the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
-`carrier_capsule_dropped`, `carrier_refused`, `carrier_relayed`, `carrier_sessions`,
+`carrier_capsule_dropped`, `carrier_refused`, `carrier_relayed`, `carrier_sessions`, `carrier_too_early`,
 `carrier_window_budget_full`, `decoy_requests`,
 `mirage_valid`, `mirage_misses`,
 `mirage_replays`, `twin_splices`, `twin_refused`. Read them with `curl -s 127.0.0.1:9471` (GET or HEAD only; at
@@ -130,18 +130,23 @@ net/http's 4 KiB slack). A restart resets them.
 - `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
   (relay busy), a failed join or a codec error (both carriers).
 - `carrier_sessions`: authorized sessions started (a session can start and never relay). An early (0-RTT) session
-  counts once its handshake completes; a 425 counts in `carrier_refused`. A TCP session counts once its 200 is
-  flushed; a stream the client cancels before then is neither a session nor refused.
+  counts once its handshake completes; a 425 counts in `carrier_too_early`, not `carrier_refused`. A TCP session
+  counts once its 200 is flushed; a stream the client cancels before then is neither a session nor refused.
+- `carrier_too_early`: early (0-RTT) carrier requests answered 425 (a nonce already admitted, or no room without
+  evicting); the client redoes them in 1-RTT. Descriptive: whoever captured a device's early flight can drive it
+  (R2), so it is kept out of `carrier_refused`.
 - `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
   no room, or because the capsule would have left more than max(64 KiB, 50 ms at cwnd/srtt) unsent on the stream
   (the backlog bound, lead decision 3; on once quic-go patch 22 is on dev) (HTTPS/3; an envelope too large for a
   DATAGRAM goes as a capsule). Descriptive: the throughput lab's
   measure of the PMTUD-phase loss, not an A/B decision metric.
 - `carrier_window_budget_full`: HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
-  window growth past today's 512 KiB because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent;
-  once per connection. Such a connection keeps what it has (at least today's 512 KiB) and may grow again once
-  budget is freed. Non-zero means the budget is short for the carriers' bursts: a larger GOMEMLIMIT raises it
-  (up to 256 MiB); a lower -max-peers only means fewer connections share it.
+  window growth past today's 512 KiB because the relay's window budget was spent; once per connection. The budget
+  is a quarter of GOMEMLIMIT when it is set, otherwise an eighth of the host's memory (the relay's cgroup limit,
+  else physical memory: 64 MiB on a 512 MiB VPS, 128 MiB on 1 GiB), at most 256 MiB (R2; hostmem.go). Such a
+  connection keeps what it has (at least today's 512 KiB) and may grow again once budget is freed. Non-zero means
+  the budget is short for the carriers' bursts: more memory (or a GOMEMLIMIT) raises it, up to 256 MiB; a lower
+  -max-peers only means fewer connections share it.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
@@ -180,7 +185,8 @@ net/http's 4 KiB slack). A restart resets them.
    - for Origin Twin or the Mirage origin: `twin_refused` is 0 on every B day (the splice bounds were never
      reached).
    Otherwise B stays off.
-9. Descriptive only, never part of the decision: `decoy_requests`, `mirage_replays` and `twin_splices`.
+9. Descriptive only, never part of the decision: `decoy_requests`, `mirage_replays`, `twin_splices` and
+   `carrier_too_early`.
    Outsiders can drive these. Report them beside the result as context (probe pressure, replays seen).
 
 The counters count sessions and requests, not devices: one device that reconnects often weighs more. A result is
@@ -419,7 +425,8 @@ unauthorized room and the budget hold under 2000 addresses; carriers still admit
   raises the CONNECT-UDP stream to 2 MiB and its connection to 2.5 MiB (RaiseReceiveWindow, hs's quic-go patch 22;
   MAX_STREAM_DATA / MAX_DATA in 1-RTT packets, invisible to probers, who never authorize), and auto-tuning may grow
   them to 4 / 5 MiB. What carrier and speed test connections grow past 512 KiB comes out of one budget,
-  min(256 MiB, GOMEMLIMIT/4) (`carrier_window_budget_full`); N unread connections hold at most the budget plus
+  min(256 MiB, GOMEMLIMIT/4, or host memory/8 without GOMEMLIMIT) (`carrier_window_budget_full`); N unread
+  connections hold at most the budget plus
   N × 512 KiB (TestCarrierWindowBudget). Open: patch 22 is on hs's branch, not yet on dev or in REGISTRY.md; until
   it is, the raise is called through an interface and is a no-op, and TestCarrierRaisedAtAuthorization skips
   (it passed with 7a8d57e cherry-picked). Once the patch is on dev the call becomes direct, so a changed

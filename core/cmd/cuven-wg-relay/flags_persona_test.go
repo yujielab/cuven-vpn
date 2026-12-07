@@ -152,7 +152,7 @@ func TestOperatorCounters(t *testing.T) {
 	body, _ := io.ReadAll(response.Body)
 	response.Body.Close()
 	if !strings.Contains(string(body), "decoy_requests 3\n") || !strings.Contains(string(body), "mirage_replays 1\n") ||
-		!strings.HasPrefix(string(body), "carrier_capsule_dropped 0\ncarrier_refused 0\ncarrier_relayed 0\ncarrier_sessions 0\ncarrier_window_budget_full 0\n") {
+		!strings.HasPrefix(string(body), "carrier_capsule_dropped 0\ncarrier_refused 0\ncarrier_relayed 0\ncarrier_sessions 0\ncarrier_too_early 0\ncarrier_window_budget_full 0\n") {
 		t.Fatalf("counters:\n%s", body)
 	}
 	// Only GET and HEAD.

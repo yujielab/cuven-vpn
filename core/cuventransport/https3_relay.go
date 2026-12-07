@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,7 +81,7 @@ const (
 	// bounds.
 	carrierRaiseStream     = 2 << 20
 	carrierRaiseConnection = 5 << 19
-	// carrierWindowBudgetMax caps the window budget: min(256 MiB, GOMEMLIMIT/4).
+	// carrierWindowBudgetMax caps the window budget (carrierWindowBudget, hostmem.go).
 	carrierWindowBudgetMax  = 256 << 20
 	carrierConnectionWindow = 5 << 20
 )
@@ -343,16 +342,6 @@ type https3Admission struct {
 	windowRaised atomic.Uint64
 	// counters, when set, counts carrier_window_budget_full.
 	counters *RelayCounters
-}
-
-// carrierWindowBudget returns min(carrierWindowBudgetMax, GOMEMLIMIT/4): a small VPS that sets a memory limit
-// keeps its carrier windows to a quarter of it.
-func carrierWindowBudget() uint64 {
-	budget := uint64(carrierWindowBudgetMax)
-	if limit := debug.SetMemoryLimit(-1); limit > 0 && uint64(limit)/4 < budget {
-		budget = uint64(limit) / 4
-	}
-	return budget
 }
 
 // reserveWindow takes n bytes of the window budget, unless that exceeds it.
@@ -922,14 +911,14 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			}
 			if !h.early.admitNonce(nonce) {
 				earlyTooEarly.Add(1)
-				h.hub.counters.refused() // PROBE-E: an authorized request refused (the client redoes it in 1-RTT)
+				h.hub.counters.tooEarly() // descriptive: a replayed early flight can drive it (R2), so not carrier_refused
 				http.Error(w, "too early", http.StatusTooEarly)
 				return true
 			}
 			if !slot.promoteEarly() {
 				// No room without evicting another connection (R4): redo in 1-RTT, after the handshake.
 				earlyTooEarly.Add(1)
-				h.hub.counters.refused()
+				h.hub.counters.tooEarly()
 				http.Error(w, "too early", http.StatusTooEarly)
 				return true
 			}
