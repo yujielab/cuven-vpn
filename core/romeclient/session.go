@@ -304,9 +304,13 @@ func (s *Session) run(a *attachment) {
 		s.stats.Reconnections++
 		s.mu.Unlock()
 		s.udp.detach()
-		a.kill()
+		// The old connection is not closed yet: a clean close ends the session on the server (spec §8.2), which
+		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
+		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
+		old := a
 		if reason == ReconnectGoAway && a.retryAfter > 0 {
 			if !s.sleep(a.retryAfter) {
+				old.kill()
 				return
 			}
 		}
@@ -314,14 +318,17 @@ func (s *Session) run(a *attachment) {
 			next, err := s.attach(s.ctx, false)
 			if err == nil {
 				s.install(next)
+				old.kill()
 				a = next
 				break
 			}
 			if errors.Is(err, ErrRefused) {
+				old.kill()
 				s.end(err) // a refused login resumes nothing: the engine reports it and reconnects or stops
 				return
 			}
 			if !s.backoff() {
+				old.kill()
 				return
 			}
 		}
