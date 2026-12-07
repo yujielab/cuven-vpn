@@ -3,10 +3,12 @@ package mobile
 import (
 	"context"
 	"io"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/exempt"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
@@ -36,6 +38,25 @@ type romeState struct {
 	pending []byte
 	store   romeclient.TicketStore
 	session atomic.Pointer[romeclient.Session]
+	// The link's TLS name and entrance addresses, for 例外网络's server set (the app never sees them), and the
+	// exemption layer the engine is attached to.
+	hosts    []string
+	addrs    []netip.Addr
+	director *exempt.Director
+}
+
+// servers returns the running Rome link's server set; none for the other transports.
+func (e *Engine) servers() ([]string, []netip.Addr) {
+	e.rome.mu.Lock()
+	defer e.rome.mu.Unlock()
+	return e.rome.hosts, e.rome.addrs
+}
+
+// attachedTo records the exemption layer e carries packets for (Bypass.Attach), or nil.
+func (e *Engine) attachedTo(d *exempt.Director) {
+	e.rome.mu.Lock()
+	defer e.rome.mu.Unlock()
+	e.rome.director = d
 }
 
 // StartRome starts the engine on a Cuven Rome session for link (a ROME1: link; its seed stays in memory only).
@@ -58,6 +79,15 @@ func (e *Engine) StartRome(link string, mtu int64, blockLAN, highSecurity bool) 
 		Network:    currentHint().Key(),
 	}
 	e.rome.mu.Lock()
+	// 例外网络 never covers the relay: its TLS name and entrances join the layer's server set, as Solomon's server
+	// host does through NewBypass (the app keeps no Rome address).
+	e.rome.hosts, e.rome.addrs = nil, append([]netip.Addr(nil), l.Hosts...)
+	if l.SNI != "" {
+		e.rome.hosts = []string{l.SNI}
+	}
+	if e.rome.director != nil {
+		e.rome.director.SetServers(e.rome.hosts, e.rome.addrs)
+	}
 	pending := e.rome.pending
 	e.rome.pending = nil
 	e.rome.store = nil
