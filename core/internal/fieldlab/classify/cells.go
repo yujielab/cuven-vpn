@@ -130,3 +130,20 @@ func Cells(positive, negative []*trace.Trace, method, notes string) ([]Row, erro
 	}
 	return rows, nil
 }
+
+// StripTiming returns copies of traces with every record at time zero: the sizes, directions and order stay, and
+// every feature set reads sizes only (CUMUL is timing-free; bursts then split on direction alone; the flow and opening
+// timings are zero). Labels get a "sizes:" prefix.
+func StripTiming(traces []*trace.Trace) []*trace.Trace {
+	out := make([]*trace.Trace, len(traces))
+	for i, t := range traces {
+		c := &trace.Trace{Meta: t.Meta, Records: make([]trace.Record, len(t.Records))}
+		c.Meta.Label = "sizes:" + t.Meta.Label
+		for k, r := range t.Records {
+			r.T = 0
+			c.Records[k] = r
+		}
+		out[i] = c
+	}
+	return out
+}

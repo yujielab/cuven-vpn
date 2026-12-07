@@ -11,7 +11,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -54,7 +56,13 @@ func serveWG(spec string) error {
 	if err != nil {
 		return fmt.Errorf("create tun: %w", err)
 	}
-	wg := device.NewDevice(dev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	// The client sends and receives without UDP GSO/GRO, as on iOS (fieldlab.NoOffloadBind); the server keeps
+	// wireguard-go's default bind, as a Linux server would.
+	var bind conn.Bind = conn.NewDefaultBind()
+	if c.Endpoint != "" {
+		bind = fieldlab.NewNoOffloadBind()
+	}
+	wg := device.NewDevice(dev, bind, device.NewLogger(device.LogLevelSilent, ""))
 	ipc := fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n",
 		c.Private, c.Listen, c.PeerKey, c.PSK, c.Peer)
 	if c.Endpoint != "" {
@@ -118,9 +126,16 @@ func serveSolomon(spec string) error {
 	if err := e.SetTransportPreference(c.Transport); err != nil {
 		return err
 	}
+	if err := c.validate(); err != nil {
+		return fmt.Errorf("harness configuration: %w", err)
+	}
 	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, false, true,
 		c.ServerName, c.Pin, 0); err != nil {
-		return fmt.Errorf("start: %w", err)
+		if engineValidation(err) {
+			return fmt.Errorf("harness configuration: start: %w", err)
+		}
+		// Past validation, StartWireGuard fails only dialling or in the handshake: the protocol did not connect.
+		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
 	fmt.Println("ready")
 	errs := make(chan error, 2)
@@ -159,6 +174,38 @@ func serveSolomon(spec string) error {
 	return <-errs
 }
 
+// validate checks what StartWireGuard validates before it dials (keys, pin, MTU), so a harness misconfiguration is
+// never charged to the protocol as a connect failure (R5).
+func (c solomonConfig) validate() error {
+	for name, k := range map[string]string{"private key": c.Private, "peer key": c.PeerKey, "PSK": c.PSK, "relay key": c.RelayKey} {
+		if b, err := base64.StdEncoding.DecodeString(k); err != nil || len(b) != 32 {
+			return fmt.Errorf("%s is not 32 bytes of base64", name)
+		}
+	}
+	if b, err := hex.DecodeString(c.Pin); err != nil || len(b) != 32 {
+		return fmt.Errorf("certificate pin %q is not a SHA-256 in hex", c.Pin)
+	}
+	if c.MTU < 1280 || c.MTU > 9000 {
+		return fmt.Errorf("MTU %d out of the engine's range", c.MTU)
+	}
+	if _, err := netip.ParseAddrPort(c.Endpoint); err != nil {
+		return fmt.Errorf("endpoint: %w", err)
+	}
+	return nil
+}
+
+// engineValidation reports whether err is one of the engine's own validation errors (mobile/engine.go), which it
+// returns before dialling.
+func engineValidation(err error) bool {
+	for _, s := range []string{"certificate pin must be", "tunnel MTU must be", "unknown traffic shaping mode",
+		"experimental traffic shaper", "packet engine has already been used"} {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
+}
+
 // openTUN creates a TUN device in this namespace (IFF_TUN | IFF_NO_PI) and returns it as a file.
 func openTUN(name string) (*os.File, error) {
 	return tunFile(name)
@@ -185,7 +232,34 @@ func random32() []byte {
 func startRole(b *Bridge, ns, role, spec string, wait time.Duration) (stop func(), err error) {
 	cmd := b.Command(ns, self())
 	cmd.Env = append(CleanEnv(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
+	if role == "solomon" {
+		// The app's client sends without UDP GSO, as on iOS (quic-go uses no GRO).
+		cmd.Env = append(cmd.Env, "QUIC_GO_DISABLE_GSO=true")
+	}
 	return startReady(cmd, wait)
+}
+
+// NotReadyError is a process that was still running but not ready by its deadline. For a client that dials across
+// the emulated path (Solomon's engine waits for its handshake before ready), it is the protocol failing to connect,
+// not the harness.
+type NotReadyError struct {
+	What   string
+	Wait   time.Duration
+	Stderr string
+}
+
+func (e *NotReadyError) Error() string {
+	return fmt.Sprintf("%s still running but not ready after %v: %s", e.What, e.Wait, strings.TrimSpace(e.Stderr))
+}
+
+// clientErr classifies an error starting a row's client: not ready in time is a ConnectError (the protocol did not
+// connect across the path); anything else (the process exited, could not start) stays a local failure.
+func clientErr(err error) error {
+	var nr *NotReadyError
+	if errors.As(err, &nr) {
+		return ConnectError{err}
+	}
+	return err
 }
 
 // startReady starts cmd and waits until it prints a line "ready" (or, for tools that do not, until wait passes
@@ -222,10 +296,14 @@ func startReady(cmd *exec.Cmd, wait time.Duration) (stop func(), err error) {
 	case <-ready:
 		return stop, nil
 	case <-exited:
-		return nil, fmt.Errorf("%s exited: %s", filepath.Base(cmd.Args[len(cmd.Args)-1]), stderr.String())
+		err := fmt.Errorf("%s exited: %s", filepath.Base(cmd.Args[len(cmd.Args)-1]), stderr.String())
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == exitConnectFailed {
+			return nil, ConnectError{err}
+		}
+		return nil, err
 	case <-time.After(wait):
 		stop()
-		return nil, fmt.Errorf("%s did not start in %v: %s", cmd.Args, wait, stderr.String())
+		return nil, &NotReadyError{What: filepath.Base(cmd.Args[len(cmd.Args)-1]), Wait: wait, Stderr: stderr.String()}
 	}
 }
 
@@ -270,7 +348,14 @@ func (w BareWireGuard) Config() string {
 	if w.mtu() != 1420 {
 		return fmt.Sprintf("as the WireGuard row, at MTU %d (Solomon's app MTU), as a control", w.mtu())
 	}
-	return "wireguard-go " + wireguardVersion() + ", MTU 1420 (wg-quick default), PSK, no keepalive; kernel TCP inside"
+	return "wireguard-go " + wireguardVersion() + ", MTU 1420 (wg-quick default), PSK, no keepalive; client without " +
+		"UDP GSO/GRO, as on iOS (fieldlab.NoOffloadBind); kernel TCP inside"
+}
+
+func (BareWireGuard) Version() string { return "wireguard-go " + wireguardVersion() }
+
+func (BareWireGuard) Crossing(sender, _ string) string {
+	return "the inner TCP's " + sender + " (WireGuard adds no controller)"
 }
 
 func (w BareWireGuard) Start(b *Bridge) (Session, error) {
@@ -285,7 +370,7 @@ func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 	clientSpec, _ := json.Marshal(wgConfig{TUN: "wgc", MTU: w.mtu(), Addr: InnerClient, Peer: InnerServer,
 		Private: hex.EncodeToString(client.private), PeerKey: hex.EncodeToString(server.public), PSK: psk,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 51820).String()})
-	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) })
+	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) }, false)
 	if _, err := client0.restart(nil); err != nil {
 		stopServer()
 		return Session{}, err
@@ -300,6 +385,8 @@ type Solomon struct {
 	Carrier string
 	// Relay is the built cuven-wg-relay binary.
 	Relay string
+	// RelayArgs are extra relay flags (e.g. -split-envelopes), appended after the defaults and named in Config.
+	RelayArgs []string
 }
 
 func (s Solomon) Name() string {
@@ -307,8 +394,32 @@ func (s Solomon) Name() string {
 }
 func (s Solomon) Config() string {
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
+	extra := ""
+	if len(s.RelayArgs) > 0 {
+		extra = " " + strings.Join(s.RelayArgs, " ")
+	}
 	return "app defaults (标准, 流量混淆 平衡, MTU 1280), 传输方式 " + pref +
-		"; relay: cuven-wg-relay -https3 (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go"
+		"; relay: cuven-wg-relay -https3" + extra + " (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go"
+}
+
+// Version is the checkout the engine and the relay are built from.
+func (Solomon) Version() string {
+	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	if err != nil {
+		return "this checkout"
+	}
+	return "this checkout (" + strings.TrimSpace(string(out)) + ")"
+}
+
+// Reference marks Solomon HTTPS/3 as the cell's reference row.
+func (s Solomon) Reference() bool { return s.Carrier == "https3" }
+
+func (s Solomon) Crossing(sender, nsDefault string) string {
+	if s.Carrier == "tcp" {
+		return "the outer TCP (upload: the client's namespace default " + nsDefault +
+			"; download: BBR, which the relay sets on its TCP sockets) over the inner TCP's " + sender
+	}
+	return "the outer QUIC NewReno (client and relay, the defaults) over the inner TCP's " + sender
 }
 
 func (s Solomon) Start(b *Bridge) (Session, error) {
@@ -339,8 +450,9 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		cleanup()
 		return Session{}, err
 	}
-	relay := b.Command(b.ServerNS, s.Relay, "-https3", "-listen", netip.AddrPortFrom(ServerAddr, 443).String(),
-		"-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys)
+	args := append([]string{"-https3", "-listen", netip.AddrPortFrom(ServerAddr, 443).String(),
+		"-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys}, s.RelayArgs...)
+	relay := b.Command(b.ServerNS, s.Relay, args...)
 	stopRelay, err := startAfter(relay, time.Second)
 	if err != nil {
 		stopWG()
@@ -352,7 +464,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
 		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]})
-	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) })
+	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) }, true)
 	if _, err := client0.restart(nil); err != nil {
 		stopRelay()
 		stopWG()
@@ -419,13 +531,18 @@ func wireguardVersion() string {
 	return "(vendored)"
 }
 
-// restarter runs one client process at a time.
+// restarter runs one client process at a time. waitsOnPath is whether the client's "ready" waits for the path
+// (Solomon's engine handshakes first; wireguard-go is ready when its device is up): only then is a client not ready by
+// its deadline the protocol failing to connect.
 type restarter struct {
-	start   func() (func(), error)
-	current func()
+	start       func() (func(), error)
+	current     func()
+	waitsOnPath bool
 }
 
-func clientRestarter(start func() (func(), error)) *restarter { return &restarter{start: start} }
+func clientRestarter(start func() (func(), error), waitsOnPath bool) *restarter {
+	return &restarter{start: start, waitsOnPath: waitsOnPath}
+}
 
 // restart stops the running client, if any, calls beforeStart, and starts a fresh one; it returns the time from
 // launch to ready.
@@ -437,6 +554,9 @@ func (r *restarter) restart(beforeStart func()) (time.Duration, error) {
 	launched := time.Now()
 	stop, err := r.start()
 	if err != nil {
+		if r.waitsOnPath {
+			return 0, clientErr(err)
+		}
 		return 0, err
 	}
 	r.current = stop

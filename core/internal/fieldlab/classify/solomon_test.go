@@ -89,7 +89,11 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 	if carrier == wg.CarrierTCP {
 		relay, err = NewTCPRelay(side.addr(), delay)
 	} else {
-		relay, err = NewRelay(side.addr(), delay)
+		var r *Relay
+		if r, err = NewRelay(side.addr(), delay); err == nil {
+			r.SetPathMTU(labPath.mtu)
+			relay = r
+		}
 	}
 	if err != nil {
 		side.close()
@@ -116,6 +120,7 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 	}
 	var initiationAt atomic.Pointer[time.Time]
 	o := side.options(relay.Addr(), relayKey, level, carrier)
+	o.Relay = labPath.relay
 	o.ToServer = func(msg []byte) {
 		if len(msg) == 148 && msg[0] == 1 {
 			now := time.Now()
@@ -144,8 +149,18 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 	if _, _, err := srv.ReadFrom(buf); err != nil {
 		return nil, 0, err
 	}
-	if r := sim.TCPTransfer(client, srv, sim.TCPOptions{Bytes: pageBytes, MSS: 1200, CC: sim.Reno, Deadline: 10 * time.Second}); r.Partial {
+	mss := 1200
+	if labPath.mss > 0 {
+		mss = labPath.mss
+	}
+	if r := sim.TCPTransfer(client, srv, sim.TCPOptions{Bytes: int64(labPath.workload()), MSS: mss, CC: sim.Reno, Deadline: 30 * time.Second}); r.Partial {
 		return nil, 0, fmt.Errorf("%s: the inner transfer did not complete", name)
+	}
+	time.Sleep(labPath.hold) // idle, the tunnel open
+	if labPath.beforeClose != nil {
+		if err := labPath.beforeClose(stack.Client); err != nil {
+			return nil, 0, fmt.Errorf("%s: %w", name, err)
+		}
 	}
 	stack.Close()
 	closed = true

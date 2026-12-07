@@ -146,6 +146,9 @@ ss)
         elif [[ ${STUB_WG_PORT_OWNER:-} == program ]]; then
             echo 'UNCONN 0 0 0.0.0.0:51820 0.0.0.0:* users:(("openvpn",pid=200,fd=5))'
         fi
+    elif [[ ${1:-} == -Hlnptu && $# == 1 && ${STUB_OTHER_TUNNEL:-0} == 1 ]]; then
+        echo 'udp UNCONN 0 0 *:8443 *:* users:(("hysteria",pid=300,fd=7))'
+        echo 'tcp LISTEN 0 511 *:1194 *:* users:(("openvpn",pid=301,fd=6))'
     elif [[ ${1:-} == -Hlnptu && ${STUB_PORT_BUSY:-0} == 1 ]]; then
         echo 'tcp LISTEN 0 511 *:443 *:* users:(("nginx",pid=100,fd=6))'
     elif [[ ${1:-} == -Hlnu && -e $state/active/cuven-relay.service ]]; then

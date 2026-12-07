@@ -62,7 +62,9 @@ jobs:
           echo 'fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2  hysteria' | sha256sum -c
           chmod +x hysteria
           echo "CUVEN_HYSTERIA_BIN=$PWD/hysteria" >> "$GITHUB_ENV"
-      - run: go test -race ./...
+      # -timeout 30m: core/internal/fec/sim's controller simulations run past go test's 10-minute default under
+      # the race detector; they still run in full here.
+      - run: go test -race -timeout 30m ./...
       # The race detector makes the floor tests draw 10^6 sizes instead of 10^7 and shortens their
       # exhaustive checks, and it leaves out the deployed-accuracy record; run them in full here.
       - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)

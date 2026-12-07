@@ -83,7 +83,8 @@ type EventKind uint8
 const (
 	// EvCarrierUp: a carrier was authorized (client).
 	EvCarrierUp EventKind = 1
-	// EvIdleEnd: real data, in either direction, after at least IdleEventFloor of silence (client). Input
+	// EvIdleEnd: real data (inner transport data with content: never a WireGuard handshake or keepalive), in either
+	// direction, after at least IdleEventFloor of silence (client). Input
 	// InSilence.
 	EvIdleEnd EventKind = 2
 	// EvRealSent: a real packet that is not a keepalive left in the machine's direction.

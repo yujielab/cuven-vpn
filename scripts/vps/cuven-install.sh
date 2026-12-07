@@ -1818,6 +1818,7 @@ main() {
     detect_addresses
     detect_firewall
     check_port_free
+    warn_other_tunnels
 
     fingerprint_advice
     install_relay_binary
@@ -1895,6 +1896,20 @@ fingerprint_advice() {
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."
         FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
     fi
+}
+
+# warn_other_tunnels warns when other tunnel or proxy software listens on
+# this host (S32): a censor that recognizes it on this address may block the
+# address, and the Cuven relay on it with it. It only warns: the operator may
+# know better (a protocol kept for another purpose, on another address).
+warn_other_tunnels() {
+    local found
+    found=$(ss -Hlnptu 2>/dev/null |
+        grep -oE 'users:\(\("(openvpn|xray|v2ray|sing-box|hysteria|hysteria2|tuic-server|ss-server|ssserver|ss-local|trojan|trojan-go|naive|charon|pluto|xl2tpd|pptpd|ocserv|brook|gost|frps)"' |
+        sed -E 's/.*"(.*)"/\1/' | sort -u | paste -sd, - || true)
+    [[ -n $found ]] || return 0
+    warn "这台服务器上还有其他隧道或代理软件在监听（$found）。审查方识别出其中任何一个都可能封锁这个地址，中继也随之不可用。推荐为 Cuven 使用一台单独的服务器。"
+    warn "other tunnel or proxy software listens on this server ($found). A censor that recognizes any of it may block this address, and the relay with it. Recommended: a server of its own for Cuven."
 }
 
 # Everything runs from main, so a partially downloaded script does nothing

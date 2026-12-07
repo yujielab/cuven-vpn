@@ -336,3 +336,40 @@ func TestSessionFlakyLinkSurvives(t *testing.T) {
 		t.Fatalf("a gap of %v without a connection", worst)
 	}
 }
+
+// TestSessionNetworkChangeDebounce (A1): updates that end on the path the socket already uses swap nothing; a
+// change that ends elsewhere still swaps.
+func TestSessionNetworkChangeDebounce(t *testing.T) {
+	server := startSessionServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	wifi := netpath.Hint{Available: true, Name: "en1", Type: netpath.InterfaceWiFi}
+	cell := netpath.Hint{Available: true, Name: "pdp_ip0", Type: netpath.InterfaceCellular}
+	config := server.config()
+	config.Hint = wifi
+	session, err := DialSession(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	session.hintKnown.Store(true)
+	session.hint.Store(&cell)
+	session.hint.Store(&wifi)
+	post(session.netCh)
+	deadline := time.Now().Add(3 * time.Second)
+	for session.pathDebounced.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := session.Counters().PathMigrations; session.pathDebounced.Load() != 1 || got != 0 {
+		t.Fatalf("a flap back to the socket's path: %d debounced, %d swaps", session.pathDebounced.Load(), got)
+	}
+	if !session.NetworkChanged(cell) {
+		t.Fatal("NetworkChanged returned false")
+	}
+	for session.Counters().PathMigrations != 1 && time.Now().Before(deadline.Add(3*time.Second)) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := session.Counters().PathMigrations; got != 1 {
+		t.Fatalf("a real change: %d swaps, want 1", got)
+	}
+}

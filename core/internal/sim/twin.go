@@ -73,6 +73,8 @@ type StackOptions struct {
 	TCPListener net.Listener
 	// Config, when set, changes the client's configuration before it opens.
 	Config func(*wg.Config)
+	// Relay, when set, changes the relay's configuration before it serves (its WP-NEG offer, for one).
+	Relay func(*cuventransport.RelayConfig)
 	// RelayKey, when set, is the relay's transport key (32 bytes) in place of a random one, so stacks opened one
 	// after another meet the same relay identity (the client remembers relays by key and address).
 	RelayKey []byte
@@ -124,6 +126,9 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: upstreamAddr, MaxPeersPerIP: 64}
+	if o.Relay != nil {
+		o.Relay(&relayCfg)
+	}
 	go func() {
 		if o.TCPListener != nil {
 			udp, _ := relayConn.(*net.UDPConn)

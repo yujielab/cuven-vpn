@@ -47,6 +47,12 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     /// counts them), as far as the statistics were read.
     var solomonWakes: Int64?
     var wakeRedials: Int64?
+    /// Connections of a gated run (`ComparisonRun.gated`) that came up but, by every reading, never ran
+    /// what the run compares: a fallback to Hysteria 2 or to the TCP carrier, or arm B's feature not on.
+    var notCounted: Int?
+    /// Recorded before connections were checked for that (record version < 4) in a run of a Cuven
+    /// Solomon feature: some may have run on Hysteria 2. The report says so; nothing is guessed.
+    var fallbackUnchecked: Bool?
     /// Some connection of this arm counted wakes but no redials (an extension or core from before the
     /// redial counter, e.g. a run spanning that update): its redial total is partial, never shown.
     var wakeRedialsPartial: Bool?
@@ -111,6 +117,11 @@ struct ComparisonRun: Equatable, Sendable {
     /// (its period, day and handshake) once a statistics reading shows it on that carrier, and only
     /// speed tests made while it is there are kept. nil: every connection counts when it comes up.
     let carrierOnly: String?
+    /// The feature needs Cuven Solomon (`requires` "cuven"): a connection counts only once a reading
+    /// shows it on WireGuard (not after a fallback to Hysteria 2) and, in arm B, with the feature on.
+    let solomonOnly: Bool
+    /// A connection counts only once a statistics reading shows it running what the run compares.
+    var gated: Bool { carrierOnly != nil || solomonOnly }
     private(set) var arm: ComparisonArm
     /// When the current arm began; nil before the first connection.
     private(set) var armSince: Date?
@@ -139,6 +150,10 @@ struct ComparisonRun: Equatable, Sendable {
         var counted = false
         /// The carrier the latest statistics reading showed.
         var carrier: String?
+        /// The latest reading showed it running what the run compares (`qualifies`).
+        var qualifies = false
+        /// A statistics reading arrived for it.
+        var read = false
         /// A speed test started while the latest reading showed the run's carrier: the switch
         /// count of that reading (`relayStarted`).
         var relaySwitches: Int64?
@@ -157,6 +172,7 @@ struct ComparisonRun: Equatable, Sendable {
         featureTitle = feature.title
         alternatives = feature.alternatives
         carrierOnly = Self.carrierOnly(feature)
+        solomonOnly = feature.requires.contains("cuven")
         arm = .a
         tallies = [.a: ComparisonTally(), .b: ComparisonTally()]
     }
@@ -174,12 +190,19 @@ struct ComparisonRun: Equatable, Sendable {
             record.b.wakeRedials = nil
             if (record.a.solomonWakes ?? 0) > 0 { record.a.wakeRedialsPartial = true }
             if (record.b.solomonWakes ?? 0) > 0 { record.b.wakeRedialsPartial = true }
-            record.v = ComparisonRecord.version
         }
+        if record.v < 4 && feature.requires.contains("cuven") {
+            // Connections were counted without checking for a fallback to Hysteria 2 (or, in arm B,
+            // that the feature was on): an arm that counted any is marked, not guessed at.
+            if record.a.connections > 0 { record.a.fallbackUnchecked = true }
+            if record.b.connections > 0 { record.b.fallbackUnchecked = true }
+        }
+        record.v = ComparisonRecord.version
         featureID = feature.id
         featureTitle = feature.title
         alternatives = feature.alternatives
         carrierOnly = Self.carrierOnly(feature)
+        solomonOnly = feature.requires.contains("cuven")
         arm = record.armB ? .b : .a
         armSince = now
         armCounted = record.armCounted
@@ -208,9 +231,9 @@ struct ComparisonRun: Equatable, Sendable {
         } else {
             armSince = now
         }
-        // A `carrierOnly` run counts a connection only once it counts or fails, so one the app
-        // never saw end (a relaunch) leaves nothing behind.
-        if carrierOnly == nil { tallies[arm, default: ComparisonTally()].connections += 1 }
+        // A gated run counts a connection only once it counts or fails, so one the app never saw end
+        // (a relaunch) leaves nothing behind.
+        if !gated { tallies[arm, default: ComparisonTally()].connections += 1 }
         pending = Pending(arm: arm, startedAt: now)
         return arm
     }
@@ -238,14 +261,14 @@ struct ComparisonRun: Equatable, Sendable {
         current.connectedAt = now
         current.day = day
         pending = current
-        if carrierOnly == nil { countPending() }
+        if !gated { countPending() }
     }
 
     /// Counts the tracked connection's period, day and handshake, once.
     private mutating func countPending() {
         guard var current = pending, let connectedAt = current.connectedAt, !current.counted else { return }
         current.counted = true
-        if carrierOnly != nil { tallies[current.arm, default: ComparisonTally()].connections += 1 }
+        if gated { tallies[current.arm, default: ComparisonTally()].connections += 1 }
         if current.arm == arm && !armCounted {
             armCounted = true
             tallies[arm, default: ComparisonTally()].periods += 1
@@ -261,7 +284,7 @@ struct ComparisonRun: Equatable, Sendable {
     /// `carrierOnly` run the latest reading shows it on that carrier.
     var pendingCounts: Bool {
         guard let current = pending, current.counted else { return false }
-        return carrierOnly == nil || current.carrier == carrierOnly
+        return !gated || current.qualifies
     }
 
     /// A statistics snapshot of the tracked connection: its carrier switch count so far.
@@ -281,12 +304,22 @@ struct ComparisonRun: Equatable, Sendable {
     }
 
     /// A statistics snapshot of the tracked connection: the carrier it runs on now (nil while no
-    /// engine runs).
-    mutating func observe(carrier: String?) {
+    /// engine runs), its transport ("cuvenWG" | "hy2") and the 实验性功能 ids on for the session (nil
+    /// from an extension that predates them). A gated run counts the connection once a reading shows
+    /// it running what the run compares: the run's carrier, WireGuard for a Cuven Solomon feature, and
+    /// in arm B the feature on.
+    mutating func observe(carrier: String?, transport: String? = nil, experiments: [String]? = nil) {
         guard var current = pending, current.connectedAt != nil else { return }
         current.carrier = carrier
+        current.read = true
+        var qualifies = carrierOnly == nil || carrier == carrierOnly
+        if solomonOnly {
+            qualifies = qualifies && carrier != nil && transport == VPNTransport.cuvenWG.rawValue
+                && (current.arm == .a || experiments?.contains(featureID) == true)
+        }
+        current.qualifies = qualifies
         pending = current
-        if let carrierOnly, carrier == carrierOnly { countPending() }
+        if gated && qualifies { countPending() }
     }
 
     /// When the tracked connection started: tells it apart from a later one.
@@ -297,7 +330,7 @@ struct ComparisonRun: Equatable, Sendable {
     /// after it still does, with no carrier switch in between.
     mutating func relayStarted() {
         guard var current = pending else { return }
-        current.relaySwitches = carrierOnly != nil && pendingCounts ? current.switches : nil
+        current.relaySwitches = gated && pendingCounts ? current.switches : nil
         pending = current
     }
 
@@ -305,7 +338,7 @@ struct ComparisonRun: Equatable, Sendable {
     /// only if it is still that connection).
     mutating func observe(relayMbps: Double, startedAt: Date? = nil) {
         guard var current = pending, pendingCounts, startedAt == nil || startedAt == current.startedAt else { return }
-        if carrierOnly != nil {
+        if gated {
             let before = current.relaySwitches
             current.relaySwitches = nil
             pending = current
@@ -322,15 +355,22 @@ struct ComparisonRun: Equatable, Sendable {
         if current.connectedAt == nil {
             // A start the app itself cancelled is neither a failure nor a connection.
             if requestedByApp {
-                if carrierOnly == nil { tallies[current.arm, default: ComparisonTally()].connections -= 1 }
+                if !gated { tallies[current.arm, default: ComparisonTally()].connections -= 1 }
             } else {
-                if carrierOnly != nil { tallies[current.arm, default: ComparisonTally()].connections += 1 }
+                if gated { tallies[current.arm, default: ComparisonTally()].connections += 1 }
                 tallies[current.arm, default: ComparisonTally()].failures += 1
             }
             return
         }
-        // Up, but never seen on the carrier the run compares on: not part of the comparison.
-        guard current.counted else { return }
+        // Up, but never seen running what the run compares (a fallback, or arm B's feature off):
+        // not part of the comparison, and counted as such when a reading showed it.
+        guard current.counted else {
+            if gated && current.read {
+                tallies[current.arm, default: ComparisonTally()].notCounted =
+                    (tallies[current.arm]?.notCounted ?? 0) + 1
+            }
+            return
+        }
         tallies[current.arm, default: ComparisonTally()].tcpSwitches += current.switches
         if countsWakes {
             var tally = tallies[current.arm, default: ComparisonTally()]
@@ -389,6 +429,9 @@ struct ComparisonRun: Equatable, Sendable {
             Row(title: "中转测速中位数", a: mbps(a.medianRelayMbps), b: mbps(b.medianRelayMbps)),
             Row(title: "天数", a: "\(a.dayCount)", b: "\(b.dayCount)"),
         ]
+        if gated, (a.notCounted ?? 0) + (b.notCounted ?? 0) > 0 {
+            rows.append(Row(title: "因回退或功能未生效未计入", a: "\(a.notCounted ?? 0)", b: "\(b.notCounted ?? 0)"))
+        }
         if countsWakes {
             rows.append(Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"))
             // Only with complete counts in both arms: one arm's (or a partial) number against
@@ -410,6 +453,12 @@ struct ComparisonRun: Equatable, Sendable {
         ]
         if carrierOnly == "https3" {
             lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
+        }
+        if solomonOnly {
+            lines.append("只计入在 Cuven Solomon（WireGuard）上运行、且 B 组开启了该功能的连接；回退到 Hysteria 2 的连接不计入")
+        }
+        if tally(.a).fallbackUnchecked == true || tally(.b).fallbackUnchecked == true {
+            lines.append("更新前记录的连接未区分是否回退到 Hysteria 2，可能包含未运行该功能的连接")
         }
         if let armNote { lines.append(armNote) }
         if countsWakes {
@@ -450,11 +499,13 @@ struct ComparisonRun: Equatable, Sendable {
 /// The id is its only text; there is no name, address, key, time or traffic content.
 struct ComparisonRecord: Codable, Equatable, Sendable {
     /// 2: the latest day is a keyed token, never a day number (records of version 1 are dropped).
-    static let version = 3
+    /// 4: a Cuven Solomon feature's connections count only on WireGuard with arm B's feature on.
+    static let version = 4
     /// Records of version 2 are still read: their wake redial counts were the extension's own (before
     /// the core owned the redial, DESIGN19 REL-B) and are dropped, so a run that spans the update never
     /// compares them with the core's.
-    static let readable: Set<Int> = [2, 3]
+    /// Records of version 3 are read with arms of a Cuven Solomon feature marked `fallbackUnchecked`.
+    static let readable: Set<Int> = [2, 3, 4]
 
     var v = Self.version
     var feature: String

@@ -276,6 +276,8 @@ type hubSession struct {
 	// granted holds the WP-NEG positions this session was granted, for the
 	// session's features (WP-PQ, N10, WP-CHAIN) to consult.
 	granted NegSet
+	// counters are the hub's operator counters (nil when off).
+	counters *RelayCounters
 	// sendMu serializes sends, so QUIC capsule fallbacks never interleave.
 	sendMu sync.Mutex
 	// split numbers this session's Split envelopes (DESIGN19 option C), nil unless spl was granted on HTTPS/3;
@@ -299,7 +301,11 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			if err := s.conn.send(first); err != nil {
 				return err
 			}
-			return s.conn.send(second)
+			if err := s.conn.send(second); err != nil {
+				return err
+			}
+			s.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitPiecesSent }, 2)
+			return nil
 		}
 	}
 	if len(data)+v3Overhead > room {
@@ -341,7 +347,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 			codec = codec.WithSizePolicy(policy)
 		}
 	}
-	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	session := &hubSession{conn: conn, codec: codec, granted: granted.bits, counters: h.counters}
 	var splits *SplitReassembler
 	var splitRTT func() time.Duration
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegSpl) {
@@ -362,10 +368,20 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	defer func() {
 		cancel()
 		conn.close()
+		if splits != nil {
+			h.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitIncomplete }, splits.Incomplete())
+		}
 		if peer != nil {
 			peer.Close()
 		}
 		workers.Wait()
+		if q, ok := conn.(interface {
+			queueDrops() (overflow, codel uint64)
+		}); ok {
+			overflow, codel := q.queueDrops()
+			h.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSendqOverflow }, overflow)
+			h.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSendqCoDel }, codel)
+		}
 	}()
 
 	incoming := make(chan []byte, relayIncomingQueue)
@@ -410,6 +426,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				if err != nil {
 					continue
 				}
+				h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitPiecesReceived })
 				joined, ok := splits.Add(id, int(index), SplitCount, piece, time.Now(), splitRTT(), splitBuf[:0])
 				if !ok {
 					continue
