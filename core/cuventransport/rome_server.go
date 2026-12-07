@@ -188,7 +188,8 @@ func (s *RomeServer) LoadUsers() (*RomeUsers, string, error) {
 }
 
 // ApplyUsers puts loaded users in use and returns their number. Sessions of users that were removed or disabled, or
-// whose public key changed, end at once, and their tickets stop working.
+// whose public key changed, end within romeGoAwayWait (after their ROME_GOAWAY, or without it when the client does
+// not read), and their tickets stop working.
 func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 	users := loaded.users
 	old := s.users.Load()
@@ -209,8 +210,21 @@ func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 	}
 	s.mu.Unlock()
 	for _, sess := range ended {
-		sess.goAway(rome.GoAwayDisabled)
-		sess.close()
+		// Not on this goroutine: a client that does not read its session stream would hold the write, and with it
+		// this reload (SIGHUP's, which also applies Solomon's key changes) and the session it ends. The GOAWAY gets
+		// romeGoAwayWait; closing the session ends a write still blocked.
+		go func() {
+			sent := make(chan struct{})
+			go func() {
+				sess.goAway(rome.GoAwayDisabled)
+				close(sent)
+			}()
+			select {
+			case <-sent:
+			case <-time.After(romeGoAwayWait):
+			}
+			sess.close()
+		}()
 	}
 	return len(users.byID)
 }
