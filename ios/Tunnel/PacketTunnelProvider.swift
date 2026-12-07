@@ -139,15 +139,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let pathAvailable = session.path?.available != false
             self.worker.async {
                 // First, so the core ends its idle sleep and (唤醒后立即重连) replaces a carrier older than
-                // a sleep that outlasted its idle timeout. Engine.Wake reports whether the core asked for
-                // that redial (agile): then it covers the wake (a redial, a carrier found fresh on its
-                // re-check, or a redial waiting for a usable network) and no probe is sent, so the
-                // probe cannot pre-empt it and 对比测试's WakeRedials stays exact. When it did not ask
-                // (switch off, a short sleep, a fresh carrier, Hysteria 2), today's check runs.
-                let redialAsked = engine.wake()
+                // a sleep that outlasted its idle timeout. The probe still follows, whatever the switch:
+                // the core does not say whether it redialled, and a wake it skipped (a carrier used
+                // during the sleep, a sleep shorter than the timeout) must not lose today's check.
+                _ = engine.wake()
                 // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only an
                 // engine that cannot verify itself (Hysteria 2) is judged by its idle time.
-                let verifies = redialAsked ? true : engine.checkConnection()
+                let verifies = engine.checkConnection()
                 let idle = engine.idleSeconds()
                 let carrier = engine.stats()?.carrier
                 self.state.async {
