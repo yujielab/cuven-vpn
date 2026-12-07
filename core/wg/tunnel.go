@@ -458,6 +458,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				policy:       cfg.SizePolicy,
 				hint:         hint,
 				junk:         cfg.InitialJunk,
+				trm:          m.trm.wanted,
 				idleTimeout:  health.quicIdle,
 				keepAlive:    quicKeepAlive,
 				sessionCache: caches.quicTLS,

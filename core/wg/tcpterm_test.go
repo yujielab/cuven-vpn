@@ -1,6 +1,8 @@
 package wg
 
 import (
+	"context"
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -115,4 +117,72 @@ func TestParseTCP(t *testing.T) {
 	if key, syn, ok := parseTCP(v6); !ok || !syn || key.dst.Port() != 443 || !key.src.Addr().Is6() {
 		t.Fatalf("IPv6 SYN: %v %v %v", key, syn, ok)
 	}
+}
+
+// openTermCCTunnel opens an HTTPS/3 tunnel with TCP-TERM on and mode, against a relay offering offer.
+func openTermCCTunnel(t *testing.T, offer cuventransport.NegSet, mode Mode) *Tunnel {
+	t.Helper()
+	saved := newBBR3
+	newBBR3 = nil // BBRv3 is not installable here: BBRv1 stands in, as in production until agile's adapter lands
+	t.Cleanup(func() { newBBR3 = saved })
+	env := newTestEnv(t, true, 0)
+	restartRelayOffering(t, env, offer)
+	cfg := env.cfg
+	cfg.TCPTermination, cfg.Mode = true, mode
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	tunnel, err := Open(ctx, cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tunnel.Close() })
+	assertPacketRoundTrip(t, ctx, tunnel, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	return tunnel
+}
+
+func waitUplinkCC(t *testing.T, tunnel *Tunnel, want TunnelCC, within time.Duration) UplinkCCStatus {
+	t.Helper()
+	var st UplinkCCStatus
+	for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if st, _ = tunnel.UplinkCC(); st.InEffect == want {
+			return st
+		}
+	}
+	t.Fatalf("upload controller %+v, want %d", st, want)
+	return st
+}
+
+// Lead decision (DECISIONS #7): with trm granted in 标准 the carrier uploads with a loss-tolerant controller (BBRv1
+// until BBRv3 installs), Stats say so, and SetUplinkCC is refused; in 智能, or without the relay's grant, it stays
+// NewReno; leaving 标准 returns to NewReno (past patch 19's 10 s rule).
+func TestTCPTermLossTolerantUplink(t *testing.T) {
+	trm := cuventransport.NegSetOf(negTrm)
+	t.Run("granted in 标准", func(t *testing.T) {
+		tunnel := openTermCCTunnel(t, trm, ModeStandard)
+		st := waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
+		if !st.TCPTermination {
+			t.Fatalf("%+v", st)
+		}
+		if err := tunnel.SetUplinkCC(TunnelCCNewReno); !errors.Is(err, ErrUplinkCCPinned) {
+			t.Fatalf("SetUplinkCC while pinned: %v", err)
+		}
+		tunnel.SetMode(ModeSmart)
+		if st := waitUplinkCC(t, tunnel, TunnelCCNewReno, 15*time.Second); st.TCPTermination {
+			t.Fatalf("after leaving 标准: %+v", st)
+		}
+	})
+	t.Run("智能", func(t *testing.T) {
+		tunnel := openTermCCTunnel(t, trm, ModeSmart)
+		time.Sleep(200 * time.Millisecond)
+		if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCNewReno || st.TCPTermination {
+			t.Fatalf("%+v", st)
+		}
+	})
+	t.Run("not granted", func(t *testing.T) {
+		tunnel := openTermCCTunnel(t, 0, ModeStandard)
+		time.Sleep(200 * time.Millisecond)
+		if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCNewReno || st.TCPTermination {
+			t.Fatalf("%+v", st)
+		}
+	})
 }

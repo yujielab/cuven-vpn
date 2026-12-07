@@ -100,6 +100,12 @@ func (t *tcpTerm) setMode(m Mode) {
 	}
 	if t.standard.Swap(m == ModeStandard) && m != ModeStandard {
 		t.reset()
+		// Never outside 标准: the current carrier leaves TCP-TERM's loss-tolerant controller.
+		if ac := t.mgr.current.Load(); ac != nil {
+			if c, ok := ac.conn.(*https3Carrier); ok {
+				go c.dropTCPTermCCRetrying()
+			}
+		}
 	}
 }
 
