@@ -777,11 +777,13 @@ jobs:
       - name: List the available simulators
         run: xcrun simctl list devices available
       # Only the logic tests (QR payload decoding, profile validation, keychain); layout and
-      # camera behaviour are checked on a real iPhone. A run whose test host was killed (SIGTERM or SIGKILL)
-      # before it connected to the simulator (09f89ad4: "Test crashed with signal term before establishing
-      # connection") is tried once more, and only when no test failed. Not retried: a host killed or a connection
-      # lost mid-test (3908bf6's Calendar hang was one), and a crash of the app itself at launch (another signal,
-      # or "Early unexpected exit"), which can be a real bug.
+      # camera behaviour are checked on a real iPhone. Each test may run 2 minutes (the allowance is per test, so a
+      # hang fails that test instead of the job's timeout). A run whose test host never started is tried once more,
+      # and only when no test failed: the host killed (SIGTERM or SIGKILL) before it connected to the simulator
+      # (09f89ad4), or the simulator unable to install or launch it (0432edf5: "Application ... is unknown to
+      # FrontBoard"); a bundle that cannot install fails twice. Not retried: a host killed or a connection lost
+      # mid-test (3908bf6's Calendar hang was one), and a crash of the app itself at launch (another signal, or
+      # "Early unexpected exit"), which can be a real bug.
       - name: Run the unit tests on iPhone Duo
         run: |
           mkdir -p "$RUNNER_TEMP/test-results"
@@ -789,14 +791,15 @@ jobs:
             xcodebuild -project Cuven.xcodeproj -scheme Cuven -configuration Debug \
               -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.2' -derivedDataPath DerivedData \
               -only-testing:CuvenTests -resultBundlePath "$RUNNER_TEMP/test-results/unit-$1.xcresult" \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
               CUVEN_COMMIT="$CUVEN_COMMIT" CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO -quiet test 2>&1 |
               tee "$RUNNER_TEMP/test-results/unit-$1.log"
           }
           unit 1 && exit 0
           log=$RUNNER_TEMP/test-results/unit-1.log
-          never='encountered an error \(Test crashed with signal (term|kill) before establishing connection'
+          never='encountered an error \((Test crashed with signal (term|kill) before establishing connection|Failed to install or launch the test runner)'
           if grep -q -E "$never" "$log" && ! grep -q '^Failing tests:' "$log"; then
-            echo "::warning::the test host was killed before it connected to the simulator (no test failed); running the tests once more"
+            echo "::warning::the test host never started on the simulator (no test failed); running the tests once more"
             unit 2
           else
             exit 1
