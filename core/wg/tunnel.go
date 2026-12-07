@@ -131,6 +131,10 @@ type Config struct {
 	// The app must not set it in 高安全 or 智能. It sends nothing while the
 	// 混淆 level 2 delay line holds data (copies bypass the delay line).
 	FlowDuplication bool
+	// EnvelopeV4 (ENVELOPE-V4, 实验性, off by default) asks an HTTPS/3 relay for the version 4 envelope (NEG
+	// ev4): 21 B of overhead per packet instead of 47 B, under a per-request key. A client without hardware AES
+	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3.
+	EnvelopeV4 bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC

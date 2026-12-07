@@ -170,7 +170,7 @@ func TestSplitPaddingAccounting(t *testing.T) {
 	if len(carrier.sent) != 2 || carrier.sent[0] != 1000 {
 		t.Fatalf("sent envelopes of %v bytes", carrier.sent)
 	}
-	if got, want := m.paddingSent.Load(), int64(carrier.sent[0]+carrier.sent[1]-size-splitFraming); got != want {
+	if got, want := m.paddingSent.Load(), int64(carrier.sent[0]+carrier.sent[1]-size-cuventransport.SplitCount*(envelopeOverhead+cuventransport.SplitHeader)); got != want {
 		t.Fatalf("padding sent %d bytes, want %d", got, want)
 	}
 
@@ -188,7 +188,7 @@ func TestSplitPaddingAccounting(t *testing.T) {
 			t.Fatalf("piece %d: %d, %v", i, n, ok)
 		}
 	}
-	if got, want := m.paddingReceived.Load(), int64(len(first)+len(second)-size-splitFraming); got != want {
+	if got, want := m.paddingReceived.Load(), int64(len(first)+len(second)-size-cuventransport.SplitCount*(envelopeOverhead+cuventransport.SplitHeader)); got != want {
 		t.Fatalf("padding received %d bytes, want %d", got, want)
 	}
 	if from.splitWire.Load() != 0 {
