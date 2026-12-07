@@ -1207,3 +1207,20 @@ func TestAnsweredWindowCoversServerRekey(t *testing.T) {
 		t.Fatalf("answeredWindow %v is shorter than a server rekey cycle", answeredWindow)
 	}
 }
+
+// TestRelayDoubleMove (R1): a device of a capped key that moves twice in quick
+// succession (A → A' → A'') gets a path each time: A' is answered and waits
+// over the cap, A'' is admitted at once although A and A' are still answered.
+func TestRelayDoubleMove(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 1,
+		IdleTimeout: time.Minute})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	a, a1, a2 := localSocket(t), localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, a, codec, now, 1, wireGuardData(9))
+	confirmDevice(t, r, upstream, a1, codec, now.Add(time.Second), 2, wireGuardData(9))
+	confirmDevice(t, r, upstream, a2, codec, now.Add(30*time.Second), 3, wireGuardData(9))
+	if p := r.peers[socketAddr(a2)]; p == nil || !p.overKey {
+		t.Fatal("the second move got no path")
+	}
+}

@@ -87,6 +87,9 @@ type RelayConfig struct {
 	// taking the slot from an idle rebinding client; the displaced socket
 	// closes, so WireGuard's answer to it is lost and the client waits for its
 	// next handshake to be answered.
+	// Also residual (R1): an envelope dropped by the trial-decryption limiter
+	// never reaches open, so its nonce is not spent and it can be replayed
+	// once; like any never-answered newcomer it ends no answered session.
 	MaxSessionsPerKey int
 	// Negotiation is what an HTTPS relay offers through WP-NEG. The zero
 	// value offers nothing: the relay then answers a negotiating client with
