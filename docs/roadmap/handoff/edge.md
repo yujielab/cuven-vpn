@@ -293,9 +293,17 @@ Lab only (tags fieldlab and advlab). It contains:
   - Result: 6 of 6 answer as a TLS or HTTP/3 server.
   - The TCP flight is a 3.8–4.2 KB ClientHello naming the relay.
   - The QUIC ClientHello spans three 1280-byte Initials, because of the post-quantum key share. A censor that reads
-    only the first datagram (as Zohaib et al. found the GFW to be) decrypts the Initial but reads no SNI.
-  - A stock QUIC server stays silent on a repeat of an Initial whose connection ID it holds, so the replayed
-    Initial is recorded but not judged.
+    only the first datagram (as Zohaib et al. found the GFW to be) decrypts the Initial but reads no SNI. **A
+    reassembling censor would read the relay's name:** the labelled upper-bound variant GFWReassembling
+    (Rules.QUICReassemble, the first 4 Initial datagrams) reads "fieldlab.test" from the real flight and drops it on
+    a QUIC block of that name; the GFW model passes it (checked in the test).
+  - The replayed Initial is recorded but not judged. Measured (TestQUICReplayConditions, a quic-go client's flight,
+    each condition on fresh servers): while the client's connection is open, stock quic-go and the relay both stay
+    silent to the first datagram and to the whole flight; after it closes (3 s later) or on a server that never saw
+    it, both answer the first datagram with an Initial ACK and the whole flight with a full handshake. The relay
+    answers as stock quic-go in all 6 rows (asserted). In TestSolomonRealFlights the two replays run after the client
+    closed, one after the other on the same connection ID, which is why FlightReplay sees an Initial ACK and the
+    prober silence.
   - Not yet covered: 0-RTT flights. The first connection holds no ticket, and REL-1b's early data is not on dev.
   - Mirage strict is absent because today's client core sends no Mirage token (no caller sets chrometls'
     ClientRandom): strict refuses its TCP carrier with a 404.

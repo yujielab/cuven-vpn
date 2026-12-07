@@ -194,6 +194,32 @@ func realFlights(t *testing.T, setup *fieldlab.WGSetup, opts cuventransport.HTTP
 	return cap, relay
 }
 
+// checkReassembly feeds the real QUIC flight to a QUIC Initial block on sni, as the GFW model (first datagram
+// only) and as the reassembling upper bound: the model must pass every datagram, the upper bound must read the name
+// and drop the flow.
+func checkReassembly(t *testing.T, shape string, datagrams [][]byte, sni string) {
+	t.Helper()
+	if sni == "" {
+		t.Errorf("%s: a reassembling censor read no SNI from the real flight", shape)
+		return
+	}
+	for _, reassemble := range []bool{false, true} {
+		rules := QUICInitialBlock([]string{sni}).Rules
+		rules.QUICReassemble = reassemble
+		c := NewCensor(rules)
+		dropped := false
+		for _, d := range datagrams {
+			if c.Packet(ipv4(protoUDP, clientEnd, serverEnd, 0, 0, d), true, time.Unix(0, 0)) != Pass {
+				dropped = true
+			}
+		}
+		c.Close()
+		if dropped != reassemble {
+			t.Errorf("%s: a QUIC block on %q, reassembling %v: dropped %v", shape, sni, reassemble, dropped)
+		}
+	}
+}
+
 // startShapeKeyed is startShape with a given relay key and WireGuard upstream.
 func startShapeKeyed(t *testing.T, cert tls.Certificate, key []byte, upstream netip.AddrPort, opts cuventransport.HTTPS3Options) netip.AddrPort {
 	t.Helper()
@@ -230,6 +256,15 @@ func startShapeKeyed(t *testing.T, cert tls.Certificate, key []byte, upstream ne
 // Mirage strict is not among the shapes: today's client core sends no Mirage token (no caller in core/wg sets
 // chrometls' ClientRandom), so Mirage strict refuses its TCP carrier (the relay answers 404); compat, which routes
 // nothing differently, is the shape a relay runs until compat shows every key covered (handoff, X4).
+//
+// QUIC: the censor models the GFW and reads the first datagram only (Zohaib et al.), and Solomon's ClientHello
+// spans 3 Initials (the post-quantum key share), so its SNI is not read: HelloSplit. A reassembling censor would read
+// the relay's name; the upper-bound variant (GFWReassembling, Rules.QUICReassemble) is run on the real flight here and
+// must read it and block on it, while the GFW model must not.
+//
+// QUIC replays: the prober's and FlightReplay's run after the client has closed, one after the other on the same
+// connection ID, so the second meets the state the first left (FlightReplay: an Initial ACK; the prober: silence).
+// The conditions are recorded on their own, each on fresh servers, by TestQUICReplayConditions.
 //
 // Stated limits: the client's first connection carries no 0-RTT (it holds no ticket yet; REL-1b's early data,
 // with its coalesced WireGuard initiation, needs a resumed connection and the relay's -early-data, not on dev);
@@ -281,6 +316,12 @@ func TestSolomonRealFlights(t *testing.T) {
 				}
 				first = classifyUDP(datagrams[0])
 				replay = FlightReplay("replay", "udp", datagrams[0]).Run(t.Context(), target)
+				reassembled := classifyUDPFlight(datagrams)
+				fmt.Fprintf(&report, "%-30s %-6v a reassembling censor reads SNI %q from %d datagrams\n",
+					shape.name, carrier, reassembled.SNI, len(datagrams))
+				if first.HelloSplit {
+					checkReassembly(t, shape.name, datagrams, reassembled.SNI)
+				}
 			}
 			if first.Kind != TLS && first.Kind != QUIC {
 				t.Errorf("%s over %v: the real first flight classified as %v", shape.name, carrier, first.Kind)

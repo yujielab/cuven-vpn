@@ -440,6 +440,22 @@ func FuzzQUICInitial(f *testing.F) {
 	})
 }
 
+// FuzzQUICFlight: reassembling a flight of datagrams never panics, keeps the first datagram as Raw, and reads an SNI
+// only from a QUIC first datagram.
+func FuzzQUICFlight(f *testing.F) {
+	initial := quicInitial(f, "seed.test")
+	f.Add(initial, initial[:len(initial)/2], []byte{})
+	f.Fuzz(func(t *testing.T, a, b, c []byte) {
+		if len(a) == 0 {
+			return
+		}
+		got := classifyUDPFlight([][]byte{a, b, c})
+		if !bytes.Equal(got.Raw, a) || (got.SNI != "" && got.Kind != QUIC) {
+			t.Fatalf("flight read as %+v", got)
+		}
+	})
+}
+
 // TestFilter: the bridge adapter maps verdicts to (drop, reset), and the censor keeps no reference to pkt.
 func TestFilter(t *testing.T) {
 	c := NewCensor(Rules{Whitelist: true, Action: Reset})

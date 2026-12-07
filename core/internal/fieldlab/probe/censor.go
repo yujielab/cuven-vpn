@@ -53,6 +53,10 @@ type Rules struct {
 	// QUICBlock blocks QUIC flows whose Initial names an SNI on QUICBlockSNI (nil: every QUIC Initial read).
 	QUICBlock    bool
 	QUICBlockSNI []string
+	// QUICReassemble reads a QUIC ClientHello spread over the flow's first maxReassembled datagrams (a large
+	// post-quantum key share) before judging the flow; the datagrams before the last pass. An upper-bound variant:
+	// Zohaib et al. found the GFW reads the first datagram only (rules.go, GFWReassembling).
+	QUICReassemble bool
 	// FET blocks fully encrypted first flights (Wu et al.), each with probability FETRate (0: always), and then
 	// every flow from that client address to that server endpoint for FETResidual.
 	FET         bool
@@ -130,7 +134,8 @@ type flow struct {
 	seqKnown    bool
 	serverBytes int
 	lastSeen    time.Time
-	fet         bool // fet.Judge's verdict on the first data packet
+	fet         bool     // fet.Judge's verdict on the first data packet
+	datagrams   [][]byte // QUICReassemble: the flow's first datagrams so far
 }
 
 type probeJob struct {
@@ -141,6 +146,8 @@ type probeJob struct {
 // Bounds of the censor's state.
 const (
 	maxFlows = 1 << 16
+	// maxReassembled bounds the datagrams QUICReassemble reads per flow.
+	maxReassembled = 4
 	// maxEvicted bounds the evicted blocked flows remembered; blockedFlowMemory is how long one is remembered (a lab
 	// parameter: a blocked flow that has been silent this long is taken to be gone).
 	maxEvicted        = 1 << 14
@@ -280,7 +287,16 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 		if len(s.payload) == 0 {
 			return Pass
 		}
-		f.first = classifyUDP(append([]byte(nil), s.payload...))
+		if c.rules.QUICReassemble {
+			f.datagrams = append(f.datagrams, append([]byte(nil), s.payload...))
+			f.first = classifyUDPFlight(f.datagrams)
+			if f.first.HelloSplit && len(f.datagrams) < maxReassembled {
+				return Pass // the ClientHello continues: read on
+			}
+			f.datagrams = nil
+		} else {
+			f.first = classifyUDP(append([]byte(nil), s.payload...))
+		}
 	}
 	f.decided = true
 	f.buf = nil
