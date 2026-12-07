@@ -318,3 +318,34 @@ more than the run-to-run spread in the lossy cells.
 - **Level elsewhere:** at 1 % and 3 % the arms are equal within the spread. At 1 %/200 ms losstol is slightly lower.
 - **Three handshake timeouts in the losstol arm,** including one at 0 % loss, against none for BBRv1. An upload run
   also fell to 10.71 at 10 %/200 ms. Unexplained; for r17-losscc to look at before a rerun.
+
+### Decision rerun: trm + losstol (r17-losscc e6a5414f) against trm + BBRv1, n = 3, interleaved
+
+Same setup as the decision run above, on e6a5414f: losstol is BBRv1's own CanSend, window and pacing until random
+loss is detected, and the relay wraps it like BBRv1. **No run failed** (the handshake timeouts of c8f0e273 are gone).
+
+| cell | dir | trm + BBRv1 | trm + losstol | mean Δ |
+|---|---|---|---|---|
+| 0 %, 80 ms | down | 18.63 18.62 18.62 | 18.63 18.64 18.63 | 0 (identical) |
+| 0 %, 80 ms | up | 18.63 18.63 18.64 | 18.63 18.63 18.64 | 0 (identical) |
+| 1 %, 80 ms | down | 18.59 18.66 18.54 | 18.62 18.63 18.50 | 0 |
+| 1 %, 80 ms | up | 19.52 19.49 18.76 | 19.40 18.62 18.78 | −0.32 |
+| 3 %, 80 ms | down | 19.08 19.29 19.16 | 19.38 18.69 19.52 | +0.02 |
+| 3 %, 80 ms | up | 19.11 19.24 19.20 | 18.78 19.52 19.56 | +0.10 |
+| 10 %, 80 ms | down | 17.84 17.48 18.21 | 19.48 19.45 18.28 | **+1.23** |
+| 10 %, 80 ms | up | 18.16 18.40 17.79 | 19.20 19.21 19.45 | **+1.17** |
+| 1 %, 200 ms | down | 18.44 19.46 19.45 | 18.57 18.38 18.41 | −0.66 |
+| 1 %, 200 ms | up | 19.33 19.42 19.46 | 19.33 18.30 18.30 | −0.76 |
+| 3 %, 200 ms | down | 18.35 19.04 19.30 | 18.50 18.44 19.48 | −0.09 |
+| 3 %, 200 ms | up | 19.09 19.09 18.45 | 19.38 18.48 18.11 | −0.22 |
+| 10 %, 200 ms | down | 18.19 17.85 17.57 | 19.78 19.49 18.69 | **+1.45** |
+| 10 %, 200 ms | up | 17.39 18.39 8.40 | 18.82 19.17 16.04 | **+3.28** |
+
+**Reading:**
+- **0 %:** identical by construction.
+- **1 % and 3 %:** equal within the run-to-run spread. At 1 %/200 ms losstol's means are about 3.5–4 % lower,
+  inside BBRv1's own spread (18.44–19.46).
+- **10 %:** losstol is clearly ahead, by 6–7 % beyond the spread, and steadier. BBRv1 had one 8.40 upload at
+  10 %/200 ms.
+- **The lead's rule** (≥ BBRv1 in every cell, above it beyond the spread in the lossy cells) is met at 10 % only. The
+  1 %/200 ms cell is the judgment call.
