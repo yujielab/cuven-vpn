@@ -189,7 +189,12 @@ type https3Carrier struct {
 	qsid uint64
 	// owned sends a sealed buffer: the connection's SendDatagramOwned (quic-go patch 28).
 	owned ownedDatagramSender
+	// deliver, once the manager sets it (H7), takes received datagram envelopes instead of incoming.
+	deliver atomic.Pointer[func([]byte) bool]
 }
+
+// setDeliver makes the carrier a directDeliverer (H7).
+func (s *https3Carrier) setDeliver(deliver func([]byte) bool) { s.deliver.Store(&deliver) }
 
 // ownedDatagramSender is quic-go patch 28's SendDatagramOwned.
 type ownedDatagramSender interface {
@@ -569,6 +574,12 @@ func (s *https3Carrier) receiveDatagrams() {
 			return
 		}
 		if envelope, ok := cuventransport.ParseConnectUDPDatagram(data); ok {
+			if deliver := s.deliver.Load(); deliver != nil {
+				if !(*deliver)(envelope) {
+					return
+				}
+				continue
+			}
 			s.enqueue(envelope)
 		}
 	}

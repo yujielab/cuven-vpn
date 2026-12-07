@@ -23,6 +23,7 @@ const (
 
 type memoryTUN struct {
 	mtu     int
+	batch   int // BatchSize, fixed when made (hotLargeBatch)
 	ingress chan []byte
 	egress  chan []byte
 	done    chan struct{}
@@ -38,6 +39,7 @@ var _ tun.Device = (*memoryTUN)(nil)
 func newMemoryTUN(mtu int) *memoryTUN {
 	return &memoryTUN{
 		mtu:     mtu,
+		batch:   batchSize(),
 		ingress: make(chan []byte, packetQueueSize),
 		egress:  make(chan []byte, packetQueueSize),
 		done:    make(chan struct{}),
@@ -49,7 +51,7 @@ func (t *memoryTUN) File() *os.File           { return nil }
 func (t *memoryTUN) MTU() (int, error)        { return t.mtu, nil }
 func (t *memoryTUN) Name() (string, error)    { return "Cuven", nil }
 func (t *memoryTUN) Events() <-chan tun.Event { return t.events }
-func (t *memoryTUN) BatchSize() int           { return packetBatchSize }
+func (t *memoryTUN) BatchSize() int           { return t.batch }
 
 func (t *memoryTUN) Close() error {
 	t.close.Do(func() {

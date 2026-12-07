@@ -24,7 +24,28 @@ var (
 	// hotBatchWake (H5, COST-3 stage A): a batch of WireGuard messages from the bind wakes the HTTPS/3 or TCP
 	// writer once, after the whole batch is queued, rather than once per message.
 	hotBatchWake atomic.Bool
+	// hotLargeBatch (COST-3 stage A): wireguard-go moves up to packetBatchSizeLarge (64) packets per call between
+	// the TUN, its workers and the bind instead of packetBatchSize (8): fewer calls and goroutine wakes per burst.
+	// It never waits to fill a batch (memoryTUN.Read and the bind's receive return what is there), and wireguard-go's
+	// buffer pools are bounded on iOS (PreallocatedBuffersPerPool), so steady memory does not grow. Read when a
+	// tunnel's WireGuard device is made.
+	hotLargeBatch atomic.Bool
+	// hotDirectDatagrams (H7): the HTTPS/3 carrier's datagram reader hands each envelope to the bind's sink itself,
+	// rather than through the carrier's incoming queue and the manager's pump goroutine: one goroutine hop and
+	// one channel fewer per downlink packet. Capsules still go through the pump. Read when the pump starts.
+	hotDirectDatagrams atomic.Bool
 )
+
+// packetBatchSizeLarge is hotLargeBatch's batch size.
+const packetBatchSizeLarge = 64
+
+// batchSize is the batch size wireguard-go is given now.
+func batchSize() int {
+	if hotLargeBatch.Load() {
+		return packetBatchSizeLarge
+	}
+	return packetBatchSize
+}
 
 func init() {
 	hotSealedDatagram.Store(true)
@@ -32,16 +53,18 @@ func init() {
 	hotOwnedReceive.Store(true)
 	hotTUNPool.Store(true)
 	hotBatchWake.Store(true)
+	hotLargeBatch.Store(true)
+	hotDirectDatagrams.Store(true)
 }
 
 // HotPath names the switches for SetHotPath.
 type HotPath struct {
-	SealedDatagram, SealedCapsule, OwnedReceive, TUNPool, BatchWake bool
+	SealedDatagram, SealedCapsule, OwnedReceive, TUNPool, BatchWake, LargeBatch, DirectDatagrams bool
 }
 
 // DefaultHotPath is every switch at its default.
 func DefaultHotPath() HotPath {
-	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true}
+	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true, LargeBatch: true, DirectDatagrams: true}
 }
 
 // SetHotPath sets the client hot-path switches; HotPath{} is the former path everywhere (the control arm).
@@ -51,6 +74,8 @@ func SetHotPath(h HotPath) {
 	hotOwnedReceive.Store(h.OwnedReceive)
 	hotTUNPool.Store(h.TUNPool)
 	hotBatchWake.Store(h.BatchWake)
+	hotLargeBatch.Store(h.LargeBatch)
+	hotDirectDatagrams.Store(h.DirectDatagrams)
 }
 
 // CurrentHotPath reports the switches.
@@ -58,6 +83,7 @@ func CurrentHotPath() HotPath {
 	return HotPath{
 		SealedDatagram: hotSealedDatagram.Load(), SealedCapsule: hotSealedCapsule.Load(),
 		OwnedReceive: hotOwnedReceive.Load(), TUNPool: hotTUNPool.Load(), BatchWake: hotBatchWake.Load(),
+		LargeBatch: hotLargeBatch.Load(), DirectDatagrams: hotDirectDatagrams.Load(),
 	}
 }
 

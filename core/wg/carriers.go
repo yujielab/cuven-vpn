@@ -372,30 +372,50 @@ func (m *carrierManager) pump(ac *activeCarrier) {
 	if r, ok := ac.conn.(ownedReader); ok && hotOwnedReceive.Load() {
 		owned = r.readsOwned()
 	}
+	if d, ok := ac.conn.(directDeliverer); ok && hotDirectDatagrams.Load() {
+		// H7 (hotpath.go): the carrier's datagram reader hands envelopes to the sink itself, one goroutine hop
+		// fewer; this pump keeps whatever still comes through readPacket.
+		d.setDeliver(func(envelope []byte) bool { return m.forward(ac, envelope, owned) })
+	}
 	for {
 		envelope, err := ac.conn.readPacket()
 		if err != nil {
 			return
 		}
-		if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
-			continue
-		}
-		var item inboundItem
-		if owned {
-			item = inboundItem{owned: envelope, n: len(envelope), from: ac}
-		} else {
-			buf := envelopeBuffers.Get().(*[cuventransport.MaxDatagramSize]byte)
-			item = inboundItem{buf: buf, n: copy(buf[:], envelope), from: ac}
-		}
-		select {
-		case m.sink <- item:
-		case <-m.closing:
-			item.release()
-			return
-		case <-ac.conn.done():
-			item.release()
+		if !m.forward(ac, envelope, owned) {
 			return
 		}
+	}
+}
+
+// directDeliverer is a carrier whose reader can hand envelopes to the manager directly (H7). deliver reports false
+// once the carrier or the manager is closing.
+type directDeliverer interface {
+	setDeliver(deliver func(envelope []byte) bool)
+}
+
+// forward hands one envelope from ac to the bind's sink, as it is when owned (H3) or copied into a pooled buffer.
+// It reports false once the manager or the carrier is closing.
+func (m *carrierManager) forward(ac *activeCarrier, envelope []byte, owned bool) bool {
+	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return true
+	}
+	var item inboundItem
+	if owned {
+		item = inboundItem{owned: envelope, n: len(envelope), from: ac}
+	} else {
+		buf := envelopeBuffers.Get().(*[cuventransport.MaxDatagramSize]byte)
+		item = inboundItem{buf: buf, n: copy(buf[:], envelope), from: ac}
+	}
+	select {
+	case m.sink <- item:
+		return true
+	case <-m.closing:
+		item.release()
+		return false
+	case <-ac.conn.done():
+		item.release()
+		return false
 	}
 }
 
