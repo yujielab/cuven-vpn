@@ -87,6 +87,15 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if name := opts.ServerHeader; name != "" && opts.DecoyURL == "" {
+		// DESIGN19 PROBE-2: one Server header on every decoy answer, on HTTP/1.1, HTTP/2 and HTTP/3 alike (a proxied
+		// origin keeps its own).
+		inner := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Server", name)
+			inner.ServeHTTP(w, r)
+		})
+	}
 	return countDecoy(h, opts.Counters), release, nil
 }
 

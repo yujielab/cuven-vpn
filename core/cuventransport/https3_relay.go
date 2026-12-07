@@ -118,6 +118,10 @@ type HTTPS3Options struct {
 	// from the install's seed (DESIGN19 PROBE-2, decoy_site.go), served by the
 	// persona's file server with its own 404 page.
 	DecoySite *GeneratedSite
+	// ServerHeader, when set, is the Server header of every static or default
+	// decoy answer on all three HTTP versions (DESIGN19 PROBE-2; off by default:
+	// a server name invites checks of the stack values it implies).
+	ServerHeader string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
 	// MaxConnectionsPerIP limits the unauthorized QUIC connections of one

@@ -531,7 +531,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		return err
 	}
 	https3 := cuventransport.HTTPS3Options{
-		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, DecoySite: decoySite, MaxConnectionsPerIP: opts.maxPeersPerIP,
+		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, DecoySite: decoySite, ServerHeader: opts.persona.serverHeader, MaxConnectionsPerIP: opts.maxPeersPerIP,
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
 		CoverBytesPerSecond:  opts.coverMaxMbps * 1_000_000 / 8,
 		BBRCongestionControl: relayBBR(opts.bbr), // -quic-cc (flags_cc.go); -bbr is its alias.
