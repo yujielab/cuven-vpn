@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/conn"
 )
 
@@ -49,6 +50,16 @@ func TestNoOffloadBindSendsSingly(t *testing.T) {
 	if b.BatchSize() != 1 {
 		t.Fatalf("batch size %d", b.BatchSize())
 	}
+	// The socket buffers are wireguard-go's 7 MB (the kernel doubles the value it reports), or rmem_max when the
+	// process may not force past it.
+	raw, _ := b.conn.SyscallConn()
+	_ = raw.Control(func(fd uintptr) {
+		v, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
+		if err != nil || v < 1<<20 && os.Geteuid() == 0 {
+			t.Errorf("SO_RCVBUF %d (%v), want wireguard-go's %d", v, err, socketBufferSize)
+		}
+		t.Logf("SO_RCVBUF %d", v)
+	})
 }
 
 // TestNoOffloadBindReceives: a datagram sent to the bind arrives through its ReceiveFunc with its source.
