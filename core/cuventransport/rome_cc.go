@@ -222,8 +222,9 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 // rate counts packet headers, R does not) sees its queue overflow, raises its rate for the loss, overflows more, and
 // ends at the 0.8 floor, sending 25 % more than the line delivers and keeping the queue full (the field lab measured
 // 1.25 wire bytes per payload byte and 372 RPM, against BBR's 490). After a round whose lowest RTT sample shows a
-// standing queue, the queue cap C holds the rate just under what the line delivered; it grows again by 5 % per round
-// without one.
+// standing queue, the queue cap C holds the rate just under what the line delivered over the run of such rounds, and
+// returns to that rate as soon as an RTT sample is back at the base, so the line is never left short; it grows again
+// by 5 % per round without one. A forced drain renews the base RTT when no sample has confirmed it for 8 s.
 type romeTurbo struct {
 	rate        float64 // R, bytes per second
 	rtt         congestion.RTT
