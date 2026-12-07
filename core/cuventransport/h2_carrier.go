@@ -29,9 +29,11 @@ const h2Protocol = "h2"
 // change, not the frames or their sizes.
 const TCPCarrierWindow = 4 << 20
 
-// SpeedTestTCPWindow is the client's HTTP/2 receive window on the speed test's TCP connection
-// (chrometls.NewHTTP2ClientConnWindow): the relay's own 8 MiB, so the test's window does not limit what it measures.
-const SpeedTestTCPWindow = relayCarrierWindow
+// HostTCPWindow is the HTTP/2 receive window of TCP clients that do not run in the iOS extension's memory
+// (chrometls.NewHTTP2ClientConnWindow): the speed test, whose own window must not limit what it measures, and chain
+// mode's relay-to-relay carrier (carrierdial). The relay's own 8 MiB. The extension's TCP carrier, enrollment and the
+// PQ side request keep TCPCarrierWindow (NewHTTP2ClientConn).
+const HostTCPWindow = relayCarrierWindow
 
 // relayCarrierWindow is the relay's own HTTP/2 receive window on a TCP port with the carrier (uploads): unchanged
 // at 8 MiB, which the relay announces to every connection when the persona is off (pinned in testdata/persona/

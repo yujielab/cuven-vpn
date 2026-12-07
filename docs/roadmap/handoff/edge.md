@@ -352,8 +352,11 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
   84 Mbit/s. The harness reached about 50 Mbit/s at most there.
 - So the measurement cannot separate 2, 4 and 8 MiB. 4 MiB is chosen on the BDP margin (2.5 MB at 100 Mbit/s ×
   200 ms) and the extension's memory, not on a measured difference.
-- The speed test's TCP connection keeps 8 MiB (`SpeedTestTCPWindow`, chrometls.NewHTTP2ClientConnWindow), so its
-  own window does not limit what it measures (lead's decision; speedtest TestRelayTCPWindow).
+- TCP clients outside the iOS extension's memory keep 8 MiB (`HostTCPWindow`, chrometls.NewHTTP2ClientConnWindow):
+  the speed test, so its own window does not limit what it measures, and chain mode's relay-to-relay carrier
+  (carrierdial). The extension's TCP carrier, enrollment and the PQ side request keep 4 MiB (NewHTTP2ClientConn).
+  Lead's decisions on R3's and R2's findings; pinned by speedtest TestRelayTCPWindow, carrierdial TestDialWindow and
+  chrometls TestHTTP2ClientWindow.
 - n = 3 per cell; this is a sizing check, not a scorecard row.
 
 ## Open items
