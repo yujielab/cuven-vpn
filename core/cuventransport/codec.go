@@ -292,6 +292,9 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 		return direction == ClientToServer && size == PQInitFragmentSize
 	case PQAck:
 		return direction == ServerToClient && size == PQAckSize
+	case Split:
+		// Both directions, version 3 only; a Split payload's header and one non-empty piece (split.go).
+		return size > SplitHeader && size <= SplitHeader+SplitMaxMessage/SplitCount
 	default:
 		return kind != 0 && kind == testValidKind && size > 0 && size <= MaxPayloadSize
 	}
@@ -302,7 +305,7 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 var testValidKind Kind
 
 // v3Only reports whether kind exists only in version 3 envelopes.
-func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck }
+func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck || kind == Split }
 
 // REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
 
