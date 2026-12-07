@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
@@ -23,7 +24,7 @@ func (m *carrierManager) newCarrierFEC(ac *activeCarrier) {
 	if !h3 || !ac.conn.relayFeatures().Granted(cuventransport.NegFEC) {
 		return
 	}
-	ac.fec = cuventransport.NewFECSession(clientFECPort{ac: ac, c: c}, nil, &m.fecCounters, m.currentHint().Constrained())
+	ac.fec = cuventransport.NewFECSession(clientFECPort{m: m, ac: ac, c: c}, nil, &m.fecCounters, m.currentHint().Constrained())
 	go func() {
 		<-ac.conn.done()
 		ac.fec.Close()
@@ -32,6 +33,7 @@ func (m *carrierManager) newCarrierFEC(ac *activeCarrier) {
 
 // clientFECPort is an HTTPS/3 carrier session as its FECSession sees it.
 type clientFECPort struct {
+	m  *carrierManager
 	ac *activeCarrier
 	c  *https3Carrier
 }
@@ -45,6 +47,16 @@ func (p clientFECPort) SendFEC(kind cuventransport.Kind, payload []byte) bool {
 }
 
 func (p clientFECPort) Room() int { return p.c.maxEnvelope() }
+
+// NoteFEC books repair and retransmission bytes under the data report's FEC tag, never as data or cover.
+func (p clientFECPort) NoteFEC(n int) { p.m.obf.bookFEC(cover.Upstream, n) }
+
+// bookFEC books n bytes of LOSSY-1 repairs or retransmissions in dir (nothing without the 混淆 layer).
+func (o *clientObfuscation) bookFEC(dir cover.Direction, n int) {
+	if o != nil {
+		o.ledger.Add(dir, cover.SourceFEC, n)
+	}
+}
 
 func (p clientFECPort) RTT() (time.Duration, time.Duration) {
 	st := p.c.stats()

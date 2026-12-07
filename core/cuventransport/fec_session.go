@@ -43,6 +43,8 @@ type FECPort interface {
 	Room() int
 	// RTT returns the smoothed and the minimum round trip time (0 when unknown).
 	RTT() (srtt, minRTT time.Duration)
+	// NoteFEC books n bytes of repairs or retransmissions just queued (the data report's FEC tag).
+	NoteFEC(n int)
 }
 
 // FECLimiter bounds the sessions that hold encoder or decoder memory at once (a relay's cap); nil: no bound.
@@ -208,6 +210,7 @@ func (s *FECSession) repairsLocked(n int) {
 			return
 		}
 		if s.port.SendFEC(Repair, s.repairBuf) {
+			s.port.NoteFEC(len(s.repairBuf) + v3Overhead)
 			s.counters.RepairsSent.Add(1)
 			s.counters.RepairBytes.Add(uint64(len(s.repairBuf)))
 		}
@@ -383,6 +386,7 @@ func (s *FECSession) nackLocked(n SeqNack, now time.Duration) {
 		}
 		s.scratch = AppendSeqData(s.scratch[:0], seq, SeqTLVs{}, e.msg[:e.n])
 		if s.port.SendFEC(SeqData, s.scratch) {
+			s.port.NoteFEC(len(s.scratch) + v3Overhead)
 			s.counters.Retransmits.Add(1)
 			s.counters.RetransmitByte.Add(uint64(e.n))
 		}

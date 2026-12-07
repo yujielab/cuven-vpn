@@ -54,6 +54,7 @@ func (l *fecLink) SendFEC(kind Kind, payload []byte) bool {
 	return true
 }
 
+func (l *fecLink) NoteFEC(int)                       {}
 func (l *fecLink) Room() int                         { return MaxDatagramSize }
 func (l *fecLink) RTT() (srtt, minRTT time.Duration) { return 2 * l.delay, 2 * l.delay }
 func newFECPair(loss float64, delay time.Duration) (*FECSession, *FECSession, *fecLink, *fecLink) {
