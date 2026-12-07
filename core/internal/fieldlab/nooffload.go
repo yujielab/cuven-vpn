@@ -3,7 +3,12 @@
 package fieldlab
 
 import (
+	"context"
 	"errors"
+	"strconv"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 	"net"
 	"net/netip"
 	"sync"
@@ -29,6 +34,9 @@ func NewNoOffloadBind() *NoOffloadBind { return &NoOffloadBind{} }
 
 var errBindOpen = errors.New("fieldlab: bind already open")
 
+// socketBufferSize is wireguard-go's socket buffer size (conn/controlfns.go).
+const socketBufferSize = 7 << 20
+
 // Open listens on port (0: any) on IPv4.
 func (b *NoOffloadBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	b.mu.Lock()
@@ -36,10 +44,21 @@ func (b *NoOffloadBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if b.conn != nil {
 		return nil, 0, errBindOpen
 	}
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{Port: int(port)})
+	lc := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
+		return rc.Control(func(fd uintptr) {
+			// wireguard-go's own buffer sizes (conn/controlfns_unix.go, on Darwin and iOS too; the FORCE variants
+			// as conn/controlfns_linux.go tries them, past rmem_max when privileged). Not an offload.
+			_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, socketBufferSize)
+			_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUF, socketBufferSize)
+			_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, socketBufferSize)
+			_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUFFORCE, socketBufferSize)
+		})
+	}}
+	pc, err := lc.ListenPacket(context.Background(), "udp4", net.JoinHostPort("", strconv.Itoa(int(port))))
 	if err != nil {
 		return nil, 0, err
 	}
+	c := pc.(*net.UDPConn)
 	b.conn = c
 	receive := func(bufs [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 		n, from, err := c.ReadFromUDPAddrPort(bufs[0])
