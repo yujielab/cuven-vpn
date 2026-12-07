@@ -26,7 +26,7 @@ open class MobileEngine {
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
 public func MobileSetNetworkIdentity(_ identity: String?) {}
 public func MobileLastPanic() -> String { "" }
-public func MobileRomeLinkSummary(_ link: String?, _ error: NSErrorPointer) -> String { "" }
+public func MobileRomeLinkSummary(_ link: String?, _ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
 open class MobileStats {
     public init() {}
     open var payloadBytesSent: Int64 = 0
