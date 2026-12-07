@@ -203,6 +203,35 @@ host_ipv6_in_prefix() {
     done < <(ip -o -6 addr show scope global 2>/dev/null || true)
 }
 
+# valid_exit_addresses accepts one or two comma-separated addresses (valid_ip),
+# at most one IPv4 and one IPv6: the exit addresses of an entry/exit split.
+valid_exit_addresses() {
+    local list=$1 address v4=0 v6=0
+    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
+    for address in ${list//,/ }; do
+        if valid_ipv4 "$address"; then
+            ((v4++ == 0)) || return 1
+        elif valid_ipv6 "$address"; then
+            ((v6++ == 0)) || return 1
+        else
+            return 1
+        fi
+    done
+}
+
+# exit_address_for prints the exit address of a family (4 or 6) from the list
+# $1, if any.
+exit_address_for() {
+    local address
+    for address in ${1//,/ }; do
+        case $2 in
+        4) valid_ipv4 "$address" && printf '%s\n' "$address" ;;
+        6) valid_ipv6 "$address" && printf '%s\n' "$address" ;;
+        esac
+    done
+    return 0
+}
+
 # valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
 # 4096 ports, without WireGuard's port.
 valid_port_range() {
@@ -217,7 +246,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -233,6 +262,7 @@ load_settings() {
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
         r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
+        exit_address) [[ -z $value ]] || valid_exit_addresses "$value" || die "$SETTINGS: invalid exit_address" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
@@ -261,6 +291,7 @@ load_settings() {
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
+        exit_address) S_EXIT_ADDRESS=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -484,6 +515,14 @@ Options:
                     endpoint bulletins (实验性); the app keeps loading modules
                     from GitHub until you switch it
   --no-r2           forget the R2 hostname
+  --exit-address A[,A6]
+                    separate the exit from the entry: clients still connect
+                    to --host, but the tunnel's traffic leaves from A (and
+                    A6 for IPv6), a second address of this server, so
+                    destinations and blocklists see only it. Needs a second
+                    IP from your provider; each must be an address of this
+                    server, not --host
+  --no-exit-address traffic leaves from the entry address again
   --pq-psk          experimental: let clients with 后量子前向安全 rotate
                     their WireGuard pre-shared key with ML-KEM-768 (off by
                     default; it passed its formal model and fault-injection
@@ -543,6 +582,7 @@ BBR3_GATE=0
 # server has never installed a signed one; a signed release is always verified.
 RELEASE_SIGNED_REQUIRED=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
+OPT_EXIT_ADDRESS='' OPT_NO_EXIT_ADDRESS=0
 
 parse_args() {
     local option value
@@ -554,14 +594,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -580,9 +620,10 @@ parse_args() {
         --hop-prefix) OPT_HOP_PREFIX=${value,,} ;;
         --hop-ports) OPT_HOP_PORTS=$value ;;
         --r2-host) OPT_R2_HOST=${value,,} ;;
+        --exit-address) OPT_EXIT_ADDRESS=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --server-persona | --no-server-persona | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --server-persona | --no-server-persona | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -592,6 +633,7 @@ parse_args() {
             --no-decoy) OPT_NO_DECOY=1 ;;
             --no-hop) OPT_NO_HOP=1 ;;
             --no-r2) OPT_NO_R2=1 ;;
+            --no-exit-address) OPT_NO_EXIT_ADDRESS=1 ;;
             --pq-psk) OPT_PQ_PSK=1 ;;
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
             --peer-scrub) OPT_PEER_SCRUB=1 ;;
@@ -792,6 +834,19 @@ resolve_options() {
     if [[ -n $HOP_PORTS ]]; then
         local first=${HOP_PORTS%-*} last=${HOP_PORTS#*-}
         ((PORT < first || PORT > last)) || die "--hop-ports $HOP_PORTS contains the relay port $PORT"
+    fi
+    EXIT_ADDRESS=${OPT_EXIT_ADDRESS:-$S_EXIT_ADDRESS}
+    ((OPT_NO_EXIT_ADDRESS == 0)) || EXIT_ADDRESS=''
+    if [[ -n $OPT_EXIT_ADDRESS ]]; then
+        valid_exit_addresses "$OPT_EXIT_ADDRESS" ||
+            usage_error "--exit-address takes one or two addresses, at most one IPv4 and one IPv6, separated by a comma"
+        local exit
+        for exit in ${OPT_EXIT_ADDRESS//,/ }; do
+            [[ $exit != "${OPT_HOST:-$S_HOST}" ]] ||
+                die "--exit-address $exit is the entry address (--host); the exit must be a second address of this server"
+            host_has_address "$exit" ||
+                die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
+        done
     fi
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
@@ -1138,6 +1193,7 @@ write_settings() {
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
+        printf 'exit_address=%s\n' "$EXIT_ADDRESS"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1565,6 +1621,15 @@ EOF
             warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
         fi
     fi
+    # Entry/exit split: the WireGuard path's SNAT is cuvenctl firewall-up's; the
+    # relay's own dials toward destinations (TCP termination) leave from it too.
+    if [[ -n $EXIT_ADDRESS ]]; then
+        if relay_has_flag exit-address; then
+            arguments+=" -exit-address $EXIT_ADDRESS"
+        else
+            warn "this relay build has no -exit-address; the tunnel's forwarded traffic leaves from $EXIT_ADDRESS, the relay's own connections after an update"
+        fi
+    fi
     # Endpoint hopping (R-07, experimental): the system part is cuvenctl
     # firewall-up's; the relay offers it only when its build has the flags.
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
@@ -1896,6 +1961,17 @@ fingerprint_advice() {
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."
         FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
     fi
+}
+
+# host_has_address succeeds when $1 is a global address of an interface of
+# this host.
+host_has_address() {
+    local line fields
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        [[ ${#fields[@]} -ge 4 && ${fields[3]%/*} == "$1" ]] && return 0
+    done < <(ip -o -4 addr show scope global 2>/dev/null || true; ip -o -6 addr show scope global 2>/dev/null || true)
+    return 1
 }
 
 # warn_other_tunnels warns when other tunnel or proxy software listens on
