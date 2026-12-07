@@ -184,3 +184,24 @@ func (e *Engine) RomeTickets() []byte {
 	}
 	return store.Export()
 }
+
+// fillRome adds the running Rome session's counters to stats while the live session is Rome's (a Rome backend that
+// is draining after a switch to Solomon is not reported). No address.
+func (e *Engine) fillRome(stats *Stats, carrier string) {
+	stats.RomeFlowsLost = -1
+	if carrier != carrierRome {
+		return
+	}
+	s := e.rome.session.Load()
+	if s == nil {
+		return
+	}
+	st := s.Stats()
+	if st.Carrier != 0 {
+		stats.RomeCarrier = st.Carrier.String()
+	}
+	stats.RomeEarly = st.Early
+	stats.RomeResumed = int64(st.Resumed)
+	stats.RomeFlowsResumed = int64(st.FlowsResumed)
+	stats.RomeFlowsLost = int64(st.FlowsLost)
+}
