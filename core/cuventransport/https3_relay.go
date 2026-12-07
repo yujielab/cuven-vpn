@@ -294,6 +294,10 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 // https3QUICConfig returns the QUIC configuration of the relay's listener.
 func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	config := &quic.Config{
+		// The smallest QUIC allows (RFC 9000 §14.1): the handshake fits a 1280-byte path MTU, IPv6's minimum and
+		// what a cellular 464XLAT path to an IPv4 server leaves (the owner's 5G); PMTUD grows it afterwards. At
+		// quic-go's default 1280 the server's first flight is 1308-1328 B on the wire and such a path drops it.
+		InitialPacketSize:              1200,
 		EnableDatagrams:                true,
 		CongestionControlBBR:           opts.BBRCongestionControl,
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
