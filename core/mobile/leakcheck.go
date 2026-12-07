@@ -64,6 +64,9 @@ type leakCheckConfig struct {
 	// TunnelAddrs are the tunnel's own addresses (the extension's interface addresses): a probe whose socket got one
 	// went into the tunnel, which is not a leak.
 	TunnelAddrs []string `json:"tunnelAddrs"`
+	// LocalNetworkAllowed is the profile's excludeLocalNetworks (the app's default: !blockLAN): the dns and lan
+	// probes are then not run and read 「按设置允许（局域网不经隧道）」.
+	LocalNetworkAllowed bool `json:"localNetworkAllowed"`
 }
 
 var (
@@ -100,6 +103,10 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		*out = a.Unmap()
 		return err == nil && probeTarget(*out)
 	}
+	// A link-local resolver is the local network itself (reached outside the tunnel under any routing): refused.
+	if a, err := netip.ParseAddr(in.Resolver6); err == nil && a.IsLinkLocalUnicast() {
+		return nil, errLeakConfig
+	}
 	if !parsePort(in.Relay4, &cfg.Relay4) || !parsePort(in.Relay6, &cfg.Relay6) ||
 		!parseAddr(in.Resolver4, &cfg.Resolver4) || !parseAddr(in.Resolver6, &cfg.Resolver6) || !parseAddr(in.Gateway, &cfg.Gateway) {
 		return nil, errLeakConfig
@@ -126,6 +133,7 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		cfg.Pin = pin
 	}
 	cfg.GatewayPort = in.GatewayPort
+	cfg.LocalNetworkAllowed = in.LocalNetworkAllowed
 	if len(in.TunnelAddrs) > 8 {
 		return nil, errLeakConfig
 	}
@@ -137,7 +145,7 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		cfg.TunnelAddrs = append(cfg.TunnelAddrs, a.Unmap().WithZone(""))
 	}
 	cfg.Timeout = time.Duration(in.TimeoutMs) * time.Millisecond
-	if len(cfg.Probes()) == 0 {
+	if len(cfg.Probes()) == 0 && len(cfg.Allowed()) == 0 {
 		return nil, errLeakConfig
 	}
 	cfg.Link = leakCheckLink(in.InterfaceName, in.InterfaceIndex)
@@ -159,10 +167,12 @@ type leakReport struct {
 	Phase string `json:"phase"` // "control", "test" or a transition
 	// Capped: the transition's probing hit its 2-minute limit before FinishTransition, so only the first 2 minutes
 	// were judged.
-	Capped       bool                `json:"capped,omitempty"`
-	Results      []leakcheck.Result  `json:"results,omitempty"`
-	Verdicts     []leakcheck.Verdict `json:"verdicts,omitempty"`
-	BeforeUnlock leakcheck.Verdict   `json:"beforeUnlock"`
+	Capped bool `json:"capped,omitempty"`
+	// SampledEveryMs: a transition's rounds started this often; a pass covers those samples, not every moment.
+	SampledEveryMs int64               `json:"sampledEveryMs,omitempty"`
+	Results        []leakcheck.Result  `json:"results,omitempty"`
+	Verdicts       []leakcheck.Verdict `json:"verdicts,omitempty"`
+	BeforeUnlock   leakcheck.Verdict   `json:"beforeUnlock"`
 }
 
 func (r leakReport) json() string {
@@ -219,10 +229,11 @@ func (c *LeakCheck) Test() (string, error) {
 	if changed {
 		verdicts = leakcheck.NoPass(verdicts)
 	}
+	verdicts = append(verdicts, cfg.Allowed()...)
 	return leakReport{Phase: "test", Results: round, Verdicts: verdicts}.json(), nil
 }
 
-// StartTransition starts a round every half second (rounds overlap: a silent probe takes its whole timeout) while the app drives the transition ("reconnect" or
+// StartTransition starts a round every transitionEvery (rounds overlap: a silent probe takes its whole timeout) while the app drives the transition ("reconnect" or
 // "network_change"). It needs the control and no transition in progress.
 func (c *LeakCheck) StartTransition(kind string) error {
 	quiet()
@@ -238,7 +249,7 @@ func (c *LeakCheck) StartTransition(kind string) error {
 	c.transition, c.cancel, c.abort, c.done, c.capped = t, cancel, cancelAbort, done, ctx
 	cfg := c.snapshotLocked()
 	go func() {
-		done <- leakcheck.During(ctx, abort, c.dialer, cfg, 500*time.Millisecond)
+		done <- leakcheck.During(ctx, abort, c.dialer, cfg, transitionEvery)
 		clear(cfg.RelayKey)
 	}()
 	return nil
@@ -246,6 +257,9 @@ func (c *LeakCheck) StartTransition(kind string) error {
 
 // leakCheckLink reads the bound interface's addresses (tests replace it).
 var leakCheckLink = leakcheck.InterfaceLink
+
+// transitionEvery is how often a transition's rounds start (they overlap: each waits out its own timeout).
+const transitionEvery = 200 * time.Millisecond
 
 // transitionCap bounds a transition's probing (tests shorten it).
 var transitionCap = 2 * time.Minute
@@ -284,11 +298,14 @@ func (c *LeakCheck) FinishTransition() (string, error) {
 	if closed {
 		return "", errLeakState
 	}
-	verdicts := leakcheck.JudgeTransition(t, capped, control, rounds...)
+	verdicts := leakcheck.JudgeTransition(t, capped, transitionEvery, control, rounds...)
 	if changed {
 		verdicts = leakcheck.NoPass(verdicts)
 	}
-	return leakReport{Phase: string(t), Capped: capped, Verdicts: verdicts}.json(), nil
+	c.mu.Lock()
+	verdicts = append(verdicts, c.cfg.Allowed()...)
+	c.mu.Unlock()
+	return leakReport{Phase: string(t), Capped: capped, SampledEveryMs: transitionEvery.Milliseconds(), Verdicts: verdicts}.json(), nil
 }
 
 // NetworkChanged tells the check the physical network changed (the app's path monitor saw the physical interface

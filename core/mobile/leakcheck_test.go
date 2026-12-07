@@ -41,14 +41,16 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		`{"interfaceName":"lo","gateway":"224.0.0.1"}`,                           // multicast
 		`{"interfaceName":"lo","relay4":"192.0.2.1:0","relayKey":"` + key + `"}`, // port 0
 		`{"interfaceName":"lo","gateway":"192.168.1.1","tunnelAddrs":["x"]}`,
-		`{"interfaceName":"lo","gateway":"fe80::1"}`, // IPv6 link-local without its zone
+		`{"interfaceName":"lo","gateway":"fe80::1"}`,       // IPv6 link-local without its zone
+		`{"interfaceName":"lo","resolver6":"fe80::1%en0"}`, // a link-local resolver is the LAN itself
+		`{"interfaceName":"lo","resolver6":"fe80::1%en0","localNetworkAllowed":true}`,
 	} {
 		if _, err := NewLeakCheck(bad); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
 	}
 	c, err := NewLeakCheck(`{"interfaceName":"eth0","interfaceIndex":4,"relay4":"192.0.2.1:443","relay6":"[2001:db8::1]:443","relayKey":"` + key +
-		`","pin":"` + strings.Repeat("ab", 32) + `","resolver4":"192.168.1.1","resolver6":"fe80::1%en0","gateway":"192.168.1.1"}`)
+		`","pin":"` + strings.Repeat("ab", 32) + `","resolver4":"192.168.1.1","resolver6":"2001:db8::53","gateway":"192.168.1.1"}`)
 	if err != nil || len(c.cfg.Probes()) != 5 {
 		t.Fatalf("%v", err)
 	}
@@ -108,7 +110,7 @@ func TestLeakCheckWitness(t *testing.T) {
 		t.Fatal(control)
 	}
 	test, err := c.Test()
-	if err != nil || !strings.Contains(test, `"probe":"witness4","outcome":"leak"`) {
+	if err != nil || !strings.Contains(test, vd("witness4", "leak")) {
 		t.Fatal(test, err)
 	}
 	if authorized.Load() != 2 || refused.Load() != 0 {
@@ -272,14 +274,14 @@ func TestLeakCheckLinkChange(t *testing.T) {
 		t.Fatal(control)
 	}
 	answer.Store(false)
-	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"no_leak_observed"`) {
+	if test, _ := c.Test(); !strings.Contains(test, vd("dns4", "no_leak_observed")) {
 		t.Fatal("same network:", test)
 	}
 	mu.Lock()
 	addrs = []netip.Addr{netip.MustParseAddr("192.0.2.99")}
 	mu.Unlock()
 	test, _ := c.Test()
-	if !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) || !strings.Contains(test, `"probe":"lan","outcome":"leak"`) {
+	if !strings.Contains(test, vd("dns4", "undetermined")) || !strings.Contains(test, vd("lan", "leak")) {
 		t.Fatal("another network:", test)
 	}
 	// Back on the control's addresses, but the app saw the network change (the same lease elsewhere): no pass
@@ -288,7 +290,7 @@ func TestLeakCheckLinkChange(t *testing.T) {
 	addrs = []netip.Addr{netip.MustParseAddr("192.0.2.10")}
 	mu.Unlock()
 	c.NetworkChanged()
-	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) || !strings.Contains(test, `"probe":"lan","outcome":"leak"`) {
+	if test, _ := c.Test(); !strings.Contains(test, vd("dns4", "undetermined")) || !strings.Contains(test, vd("lan", "leak")) {
 		t.Fatal("after NetworkChanged:", test)
 	}
 	if err := c.StartTransition("reconnect"); err != nil {
@@ -298,8 +300,8 @@ func TestLeakCheckLinkChange(t *testing.T) {
 		t.Fatal("a control during a transition:", control)
 	}
 	time.Sleep(700 * time.Millisecond) // complete rounds: lan leaks in them, dns4 is silent
-	if out, _ := c.FinishTransition(); !strings.Contains(out, `"probe":"dns4","outcome":"undetermined"`) ||
-		!strings.Contains(out, `"probe":"lan","outcome":"leak"`) {
+	if out, _ := c.FinishTransition(); !strings.Contains(out, vd("dns4", "undetermined")) ||
+		!strings.Contains(out, vd("lan", "leak")) {
 		t.Fatal("a transition after NetworkChanged:", out)
 	}
 	// A control that started before a change vouches for nothing: the change lands during it (same lease).
@@ -309,13 +311,13 @@ func TestLeakCheckLinkChange(t *testing.T) {
 	c.Control()
 	<-slow
 	answer.Store(false)
-	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) {
+	if test, _ := c.Test(); !strings.Contains(test, vd("dns4", "undetermined")) {
 		t.Fatal("a control older than the change:", test)
 	}
 	answer.Store(true)
 	c.Control() // a new control on this network clears it
 	answer.Store(false)
-	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"no_leak_observed"`) {
+	if test, _ := c.Test(); !strings.Contains(test, vd("dns4", "no_leak_observed")) {
 		t.Fatal("after a new control:", test)
 	}
 }
@@ -389,7 +391,7 @@ func TestLeakCheckChangeDuringControl(t *testing.T) {
 		t.Fatal(control)
 	}
 	answer.Store(false)
-	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) {
+	if test, _ := c.Test(); !strings.Contains(test, vd("dns4", "undetermined")) {
 		t.Fatal("a control the change landed in:", test)
 	}
 
@@ -415,5 +417,44 @@ func TestLeakCheckChangeDuringControl(t *testing.T) {
 	}
 	if err := c.StartTransition("reconnect"); err != nil { // and free again afterwards
 		t.Fatal(err)
+	}
+}
+
+// vd is a verdict's JSON prefix as the report writes it.
+func vd(probe, outcome string) string {
+	return `"probe":"` + probe + `","name":"` + leakcheck.Probe(probe).Name() + `","outcome":"` + outcome + `"`
+}
+
+// The app's default profile lets the local network bypass the tunnel: the dns and lan probes are not run, and read
+// 「按设置允许（局域网不经隧道）」 in the test and in a transition, which also says how often it sampled.
+func TestLeakCheckLocalNetworkAllowed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	leakTestLoopback = true
+	t.Cleanup(func() { leakTestLoopback = false })
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	c, err := NewLeakCheck(`{"interfaceName":"lo","gateway":"127.0.0.1","gatewayPort":` +
+		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"resolver4":"127.0.0.1","localNetworkAllowed":true,"timeoutMs":200}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if control := c.Control(); strings.Contains(control, `"probe":"lan"`) {
+		t.Fatal("the lan probe ran:", control)
+	}
+	test, err := c.Test()
+	if err != nil || strings.Contains(test, `"results":[{`) || !strings.Contains(test, vd("lan", "local_allowed")) ||
+		!strings.Contains(test, vd("dns4", "local_allowed")) || !strings.Contains(test, "按设置允许（局域网不经隧道）") {
+		t.Fatal(test, err)
+	}
+	if err := c.StartTransition("reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	out, err := c.FinishTransition()
+	if err != nil || !strings.Contains(out, `"sampledEveryMs":200`) || !strings.Contains(out, vd("lan", "local_allowed")) {
+		t.Fatal(out, err)
 	}
 }
