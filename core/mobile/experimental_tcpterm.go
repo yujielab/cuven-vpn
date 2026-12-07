@@ -20,7 +20,7 @@ const (
 	// The relay terminates each TCP connection: it holds the destination, port and the byte stream in its memory
 	// (TLS inside stays end to end); the destination sees the relay's TCP. That is DECISIONS #7's privacy cost.
 	tcpTermSees  = "服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。"
-	tcpTermRelay = "需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。"
+	tcpTermRelay = "默认开启（只在标准模式、HTTP/3 通道）；需要服务器开启 -tcp-termination，否则和现在一样。"
 	// Upload: the client's loss-tolerant outer controller (BBRv3 where it installs, else BBRv1); download: the relay
 	// moves a trm session's downlink to BBRv1 (BBRv3 with -bbr3-experimental).
 	tcpTermLoss = "有丢包时两个方向都使用能容忍丢包的拥塞控制。"
@@ -32,8 +32,9 @@ const (
 	tcpTermMemory   = "不写入存储：代连中的 TCP 连接（目标地址和端口）只在隧道扩展的内存中，连接结束后约 2 分钟删除；服务器也只在内存中处理它们。"
 )
 
-// tcpTermination is the switch, process-wide and in memory only, read at each Cuven Solomon start (engine.go).
-var tcpTermination atomic.Bool
+// tcpTermination is the switch, process-wide and in memory only, read at each Cuven Solomon start (engine.go). On
+// until the first ExperimentalSet (the row is DefaultOn); tcpTermConfig still checks 标准 and HTTPS/3.
+var tcpTermination = func() *atomic.Bool { var b atomic.Bool; b.Store(true); return &b }()
 
 // experimentsSmart is whether the last ExperimentalSet's conditions held 智能模式: the engine has no other view of
 // the mode, and tcpTermConfig checks it as well as the row's exclusion (defence in depth).
@@ -68,7 +69,9 @@ func init() {
 		// Never a 对比测试 arm: an arm must never weaken privacy, and this lets the relay see each TCP connection's
 		// destination and bytes, so only the user's own switch turns it on (R1 MINOR).
 		Comparable: false,
-		order:      95,
-		apply:      &setTCPTermination,
+		// On by default in 标准 (owner-approved, Solomon push); "-tcp-term" in the saved list turns it off.
+		DefaultOn: true,
+		order:     95,
+		apply:     &setTCPTermination,
 	})
 }
