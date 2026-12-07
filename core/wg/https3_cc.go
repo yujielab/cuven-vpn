@@ -74,7 +74,7 @@ func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
 // requestLocked records cc as asked for (reported even when refused) and applies it.
 func (s *https3Carrier) requestLocked(cc TunnelCC) error {
 	s.cc.requested = cc
-	s.cc.unavailable = cc == TunnelCCBBR3 && newBBR3 == nil
+	s.cc.unavailable = cc == TunnelCCBBR3 && uplinkBBR3() == nil
 	err := s.applyLocked(cc)
 	s.cc.err = err
 	return err
@@ -86,11 +86,12 @@ func (s *https3Carrier) requestLocked(cc TunnelCC) error {
 // returned instead and BBRv3 stays, reported as in effect.
 func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 	granted := cc != TunnelCCBreaker || s.features.Granted(cuventransport.NegTCC)
-	wantBBR3 := cc == TunnelCCBBR3 && newBBR3 != nil
+	makeBBR3 := uplinkBBR3()
+	wantBBR3 := cc == TunnelCCBBR3 && makeBBR3 != nil
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
 		before := s.conn.ConnectionStats().CCFallbacks // a fallback from here on, Start included, replaced it
-		if err := setCongestionControl(s.conn, newBBR3()); err != nil {
+		if err := setCongestionControl(s.conn, makeBBR3()); err != nil {
 			return err
 		}
 		s.cc.fallbacks = before

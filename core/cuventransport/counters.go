@@ -55,6 +55,10 @@ type RelayCounters struct {
 	// TwinSplices counts connections spliced to the origin on shape T's twin address; TwinRefused those closed
 	// because the splice bounds were reached.
 	TwinSplices, TwinRefused atomic.Uint64
+	// CarrierDownlinkBreaker and CarrierDownlinkBBR3 count HTTPS/3 sessions whose granted downlink controller (NEG
+	// tcc, bb3) the relay installed; CarrierDownlinkWithdrawn those whose grant it withdrew because the switch failed
+	// (the session keeps the relay-wide sender), so a withdrawn grant cannot hide in a lab's result.
+	CarrierDownlinkBreaker, CarrierDownlinkBBR3, CarrierDownlinkWithdrawn atomic.Uint64
 }
 
 // Snapshot returns the counters by name, for the operator endpoint.
@@ -81,6 +85,9 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"mirage_replays":                c.MirageReplays.Load(),
 		"twin_splices":                  c.TwinSplices.Load(),
 		"twin_refused":                  c.TwinRefused.Load(),
+		"carrier_downlink_breaker":      c.CarrierDownlinkBreaker.Load(),
+		"carrier_downlink_bbr3":         c.CarrierDownlinkBBR3.Load(),
+		"carrier_downlink_withdrawn":    c.CarrierDownlinkWithdrawn.Load(),
 	}
 }
 
