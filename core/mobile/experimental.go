@@ -78,7 +78,6 @@ const (
 	experimentNeedsSmart  = "smart"  // 智能模式
 	experimentNeedsHTTPS3 = "https3" // Cuven Solomon over the HTTPS/3 carrier
 	experimentNeedsRawUDP = "rawudp" // Cuven Solomon over raw UDP
-	experimentNeedsHy2    = "hy2"    // Hysteria 2
 	// experimentHighSecurity is a condition, never a requirement: 高安全模式 is on, so no 对比测试 arm is accepted.
 	experimentHighSecurity = "high"
 	// experimentFallback is a condition only exclusions name: the configuration has a second profile (automatic
@@ -88,7 +87,6 @@ const (
 
 var experimentConditions = map[string]bool{
 	experimentNeedsCuven: true, experimentNeedsSmart: true, experimentNeedsHTTPS3: true, experimentNeedsRawUDP: true,
-	experimentNeedsHy2:     true,
 	experimentHighSecurity: true,
 	experimentFallback:     true,
 }

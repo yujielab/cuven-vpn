@@ -437,11 +437,12 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 		saved, arm, conditions string
 		on                     bool
 	}{
-		{"dial-first", "", "hy2", true},
-		{"dial-first", "", "hy2,high", true},
-		{"", "dial-first", "hy2", true},
-		{"", "dial-first", "hy2,high", false},
-		{"dial-first", "", "cuven,https3", false},
+		// 例外网络's direct relay only (Hysteria 2 left the client): no transport requirement.
+		{"dial-first", "", "cuven,https3", true},
+		{"dial-first", "", "cuven,https3,high", true},
+		{"", "dial-first", "cuven,https3", true},
+		{"", "dial-first", "cuven,https3,high", false},
+		{"dial-first", "", "", true},
 	} {
 		got := ExperimentalSet(c.saved, c.arm, c.conditions)
 		if strings.Contains(","+got+",", ",dial-first,") != c.on || experimentOn(experimentDialFirst) != c.on {
