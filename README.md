@@ -156,8 +156,8 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | 选项 | 作用 |
 | --- | --- |
 | `--domain 域名` | 向 Let's Encrypt 申请该域名的证书，二维码携带域名、不含指纹。域名须已解析到本机，TCP 和 UDP 443 须可从公网访问。验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。使用即表示接受 CA 的服务条款 |
-| 不带 `--domain` | 在 `/etc/cuven/tls` 生成自签名证书，二维码携带证书指纹、不含域名 |
-| `--no-domain` | 把使用 `--domain` 的安装改回自签名证书 |
+| 两者都不带 | 首次安装默认使用自己的域名：脚本在终端询问域名，留空并确认后才使用裸 IP；带 `--yes` 或没有终端时拒绝运行（退出码 2），须给出 `--domain` 或 `--no-domain`。再次运行沿用上次的选择 |
+| `--no-domain` | 备用方案：使用裸 IP，在 `/etc/cuven/tls` 生成自签名证书，二维码携带证书指纹、不含域名。可以完全正常使用，但客户端不发送服务器名称，服务器更容易被识别，脚本会给出警告。也用于把使用 `--domain` 的安装改回自签名证书 |
 | `--host IP` | 写入二维码的公网 IPv4 或 IPv6 地址。默认取默认路由网卡的地址；该地址是私有或 CGNAT 地址等找不到公网地址的情况下，才查询 api.ipify.org 或 api64.ipify.org |
 | `--port 端口` | 中继端口，默认 443，不能是 WireGuard 使用的 51820；使用 `--domain` 时必须是 443 |
 | `--name 名称` | 第一个多设备二维码的名称，默认 `home`，1–24 个 `A-Z a-z 0-9 _ -` 字符；与 `--single-device` 同用时是第一个客户端的名称，默认 `iphone`，1–32 个 `A-Z a-z 0-9 . _ -` 字符 |
