@@ -239,7 +239,7 @@ final class TunnelStatsTests: XCTestCase {
     /// The 监控 row said 加密 DNS · HTTPS whenever the plan had a DoH URL, also in 智能模式 with 例外网络,
     /// whose resolver forwards plain DNS inside the tunnel. The report now follows the installed DNS.
     func testSmartModeWithExemptionsReportsPlainDNS() throws {
-        let smart = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", smartMode: true))
+        let smart = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true))
         XCTAssertNotNil(smart.dnsOverHTTPSURL)
         let withExemptions = TunnelDNSChoice(plan: smart, resolver: "198.19.255.9")
         XCTAssertEqual(withExemptions.path, .corePlain)
@@ -260,7 +260,7 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertEqual(ProtectionStatus.live(s).rows.first { $0.kind == .dns }?.pill, "HTTPS")
 
         // 标准 profiles have no DoH URL: plain DNS to the chosen servers.
-        let standard = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2"))
+        let standard = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", transport: .hy2))
         XCTAssertEqual(TunnelDNSChoice(plan: standard, resolver: nil).path, .plain)
         XCTAssertEqual(TunnelDNSChoice(plan: standard, resolver: "198.19.255.9").path, .corePlain)
     }
@@ -702,7 +702,7 @@ final class TunnelStatsTests: XCTestCase {
     }
 
     func testConfiguredProtection() throws {
-        let profile = try VPNProfile(host: "203.0.113.2", requirePostQuantum: true, preventBypass: false)
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, requirePostQuantum: true, preventBypass: false)
         let summary = ProtectionStatus.configured(profile, exemptionsEnabled: false, obfuscationTitle: nil)
         XCTAssertTrue(summary.configured)
         XCTAssertEqual(summary.header, "未连接 · 下次连接时生效")
@@ -712,7 +712,7 @@ final class TunnelStatsTests: XCTestCase {
                        "nothing to require: Hysteria 2's switch is gone")
         XCTAssertEqual(summary.rows.first { $0.kind == .ipv6 }?.pill, "可绕过")
 
-        let alwaysOn = try VPNProfile(host: "203.0.113.2", alwaysOn: true)
+        let alwaysOn = try VPNProfile(host: "203.0.113.2", transport: .hy2, alwaysOn: true)
         let ipv6 = ProtectionStatus.configured(alwaysOn, exemptionsEnabled: false, obfuscationTitle: nil)
             .rows.first { $0.kind == .ipv6 }
         XCTAssertEqual(ipv6?.pill, "连接后生效")

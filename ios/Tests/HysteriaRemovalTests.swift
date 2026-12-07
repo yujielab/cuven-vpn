@@ -16,6 +16,12 @@ final class HysteriaRemovalTests: XCTestCase {
         }
     }
 
+    func testTheDefaultTransportIsCuvenSolomon() {
+        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.1"), "a Solomon profile needs its peer") { error in
+            XCTAssertEqual(error as? ProfileError, .wireGuard)
+        }
+    }
+
     func testOnlyAnHysteriaPrimaryIsRemoved() {
         let hy2 = Data(#"{"transport":"hy2","host":"203.0.113.1"}"#.utf8)
         let cuven = Data(#"{"transport":"cuvenWG","host":"203.0.113.1"}"#.utf8)

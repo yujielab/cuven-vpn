@@ -471,11 +471,11 @@ final class DiagnosticsTests: XCTestCase {
     func testBareIPServerIsAWarning() throws {
         typealias Name = DiagnosticsFacts.ServerName
         let wg = WireGuardProfile(tunnelAddresses: ["10.66.66.2/32"], peerPublicKey: "BmAkMV/wQBpsSkPpxpkV3vlOxd/4WQj60mUv9x7D2YA=")
-        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1")), .bareIP, "Hysteria 2 by IP, no SNI")
-        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", serverName: "relay.example.com")), .domain)
-        XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com")), .domain)
-        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", serverName: "203.0.113.1")), .bareIP)
-        XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com", serverName: "203.0.113.1")), .bareIP,
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .hy2)), .bareIP, "Hysteria 2 by IP, no SNI")
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .hy2, serverName: "relay.example.com")), .domain)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com", transport: .hy2)), .domain)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .hy2, serverName: "203.0.113.1")), .bareIP)
+        XCTAssertEqual(Name.of(try VPNProfile(host: "relay.example.com", transport: .hy2, serverName: "203.0.113.1")), .bareIP,
                        "serverName decides when set: an IP literal sends no SNI")
         XCTAssertEqual(Name.of(try VPNProfile(host: "203.0.113.1", transport: .cuvenWG, wireGuard: wg,
                                               https3Camouflage: true)), .bareIP)
@@ -792,7 +792,7 @@ final class DiagnosticsTests: XCTestCase {
     /// plant one): same endpoint, same credential reference, same profile digest. The mirror
     /// carries no mailbox key and no 例外规则.
     func testStartConfigurationFallsBackToTheMirrorOnly() throws {
-        let profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7"))
+        let profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7", transport: .hy2))
         let endpoint = try XCTUnwrap(try VPNProfile.decode(profile).endpoint)
         let mirror = ConfigurationMirror(profile: profile, credential: Data([2]), alternateProfile: nil,
                                          alternateCredential: nil, automaticFallback: true, notifications: Data([5]),
@@ -822,9 +822,9 @@ final class DiagnosticsTests: XCTestCase {
 
         // R1: a planted mirror is ignored, and with no matching one the start has no configuration.
         var plantedPin = mirror
-        plantedPin.profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7", certificatePin: String(repeating: "a", count: 64)))
+        plantedPin.profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7", transport: .hy2, certificatePin: String(repeating: "a", count: 64)))
         var plantedServer = mirror
-        plantedServer.profile = try JSONEncoder().encode(try VPNProfile(host: "198.51.100.9"))
+        plantedServer.profile = try JSONEncoder().encode(try VPNProfile(host: "198.51.100.9", transport: .hy2))
         var plantedCredential = mirror
         plantedCredential.credential = Data([66])
         for planted in [plantedPin, plantedServer, plantedCredential] {

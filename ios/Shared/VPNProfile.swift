@@ -115,7 +115,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
 
     init(
         host: String,
-        transport: VPNTransport = .hy2,
+        transport: VPNTransport = .cuvenWG,
         wireGuard: WireGuardProfile? = nil,
         port: Int = 443,
         serverName: String? = nil,

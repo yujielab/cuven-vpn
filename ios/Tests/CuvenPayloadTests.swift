@@ -402,7 +402,7 @@ final class CuvenPayloadTests: XCTestCase {
         XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(profile)), profile)
 
         // Switches only tighten: turning the strict modes off keeps the carrier and the pin.
-        let relaxed = try profile.withSwitches(of: VPNProfile(host: "198.51.100.1", preventBypass: false))
+        let relaxed = try profile.withSwitches(of: VPNProfile(host: "198.51.100.1", transport: .hy2, preventBypass: false))
         XCTAssertFalse(relaxed.strict)
         XCTAssertFalse(relaxed.preventBypass)
         XCTAssertTrue(relaxed.https3Camouflage)
@@ -450,32 +450,32 @@ final class CuvenPayloadTests: XCTestCase {
 
     func testAlternateTakesThePrimarySwitchesItsServerAllows() throws {
         let smartWG = try ScannedConfiguration.parse(Self.golden).server.defaultProfile()
-        let hy2 = try VPNProfile(host: "203.0.113.2")
+        let hy2 = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         let aligned = try hy2.withSwitches(of: smartWG)
         XCTAssertTrue(aligned.smartMode)
         XCTAssertTrue(aligned.requirePostQuantum)
         XCTAssertTrue(smartWG.allowsFallback(to: aligned))
         XCTAssertTrue(TunnelRoutingPolicy(profiles: [smartWG, aligned]).satisfies(aligned))
         // Strict modes need a numeric server, so a named HY2 server cannot follow them.
-        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com").withSwitches(of: smartWG))
+        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", transport: .hy2).withSwitches(of: smartWG))
         // A switch only one protocol has keeps the alternate's own value.
-        let normalWG = try smartWG.withSwitches(of: VPNProfile(host: "198.51.100.1"))
+        let normalWG = try smartWG.withSwitches(of: VPNProfile(host: "198.51.100.1", transport: .hy2))
         XCTAssertFalse(normalWG.smartMode)
         XCTAssertTrue(normalWG.https3Camouflage)
-        let strictPQ = try VPNProfile(host: "edge.example.com", requirePostQuantum: true)
+        let strictPQ = try VPNProfile(host: "edge.example.com", transport: .hy2, requirePostQuantum: true)
         XCTAssertTrue(try strictPQ.withSwitches(of: normalWG).requirePostQuantum)
     }
 
     func testDNSPresetsMapToProfileFields() throws {
         // Profiles saved before presets existed, without custom DNS, read as Cloudflare.
-        XCTAssertEqual(try DNSPreset(profile: VPNProfile(host: "203.0.113.2")), .cloudflare)
+        XCTAssertEqual(try DNSPreset(profile: VPNProfile(host: "203.0.113.2", transport: .hy2)), .cloudflare)
         XCTAssertNotNil(DNSPreset.quad9.values.encrypted)
         XCTAssertNotNil(DNSPreset.google.values.encrypted)
         for preset in DNSPreset.allCases {
             let values = preset.values
             for strict in [false, true] {
                 let profile = try VPNProfile(
-                    host: "203.0.113.2", customDNSServers: values.servers, useCustomDNS: values.useCustom,
+                    host: "203.0.113.2", transport: .hy2, customDNSServers: values.servers, useCustomDNS: values.useCustom,
                     encryptedDNS: values.encrypted, smartMode: strict
                 )
                 let decoded = try VPNProfile.decode(JSONEncoder().encode(profile))
@@ -492,7 +492,7 @@ final class CuvenPayloadTests: XCTestCase {
             }
         }
         // Servers typed into an earlier version match no preset and are kept as they are.
-        let custom = try VPNProfile(host: "203.0.113.2", customDNSServers: ["192.0.2.53"], useCustomDNS: true)
+        let custom = try VPNProfile(host: "203.0.113.2", transport: .hy2, customDNSServers: ["192.0.2.53"], useCustomDNS: true)
         XCTAssertNil(DNSPreset(profile: custom))
         XCTAssertEqual(DNSValues(profile: custom).servers, ["192.0.2.53"])
     }

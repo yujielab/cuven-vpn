@@ -497,7 +497,7 @@ final class ExperimentalTests: XCTestCase {
     }
 
     func testCoreArgumentsAndConditions() throws {
-        let hy2 = try VPNProfile(host: "203.0.113.1", experiments: ["hop", "rot"])
+        let hy2 = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop", "rot"])
         let args = ExperimentalStart.coreArguments(profile: hy2, option: "x-1,bad id")
         XCTAssertEqual(args.saved, "hop,rot")
         XCTAssertEqual(args.arm, "x-1", "arm ids stay apart for the core's stricter rule")
@@ -512,7 +512,7 @@ final class ExperimentalTests: XCTestCase {
 
     func testAppProcessArgumentsFollowTheExtensionsPath() throws {
         XCTAssertTrue(ExperimentalStart.appArguments(nil, arm: "x") == ("", "", ""), "nothing without a configuration")
-        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["hop"])
+        let profile = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop"])
         let args = ExperimentalStart.appArguments(profile, arm: "ack-thinning,bad id")
         XCTAssertEqual(args.arm, "ack-thinning", "the arm is cleaned exactly as for the extension")
         XCTAssertEqual(args.saved, "hop")
@@ -543,7 +543,7 @@ final class ExperimentalTests: XCTestCase {
     }
 
     func testProfileKeepsAValidSortedList() throws {
-        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["rot", "hop", "rot", "bad id", ""])
+        let profile = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["rot", "hop", "rot", "bad id", ""])
         XCTAssertEqual(profile.experiments, ["hop", "rot"])
         let decoded = try VPNProfile.decode(JSONEncoder().encode(profile))
         XCTAssertEqual(decoded.experiments, ["hop", "rot"])
@@ -553,12 +553,12 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(try alternate.withSwitches(of: profile).experiments, ["hop", "rot"],
                        "the alternate protocol inherits the list; the core drops what it cannot use")
         let many = (0..<50).map { "f\($0)" }
-        XCTAssertEqual(try VPNProfile(host: "203.0.113.1", experiments: many).experiments.count, VPNProfile.maxExperiments)
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: many).experiments.count, VPNProfile.maxExperiments)
     }
 
     func testOldProfilesLoadWithoutExperiments() throws {
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: JSONEncoder().encode(VPNProfile(host: "203.0.113.1", experiments: ["hop"]))
+            with: JSONEncoder().encode(VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop"]))
         ) as? [String: Any])
         fields.removeValue(forKey: "experiments")
         XCTAssertEqual(try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields)).experiments, [])
@@ -568,7 +568,7 @@ final class ExperimentalTests: XCTestCase {
     }
 
     func testSettingsChangesCountExperiments() throws {
-        let saved = try SettingsValues(profile: VPNProfile(host: "203.0.113.1", experiments: ["hop"]))
+        let saved = try SettingsValues(profile: VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop"]))
         var draft = saved
         draft.experiments = ["rot"]
         XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: saved, draftDiffers: true), [.experiments])

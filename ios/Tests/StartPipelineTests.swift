@@ -58,7 +58,7 @@ final class StartPipelineTests: XCTestCase {
                        "开启自动切换或智能模式时不可用：备用服务器可能使用不同的路由和 DNS。")
         XCTAssertEqual(ExperimentalCatalog.unavailableReason(row, in: C(transport: .cuvenWG, smartMode: true)),
                        "开启自动切换或智能模式时不可用：备用服务器可能使用不同的路由和 DNS。", "a smart pair has a second profile too")
-        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["early-settings"])
+        let profile = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["early-settings"])
         XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil, fallback: true).conditions, "fallback")
         XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil).conditions, "",
                        "no new condition without fallback")

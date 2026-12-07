@@ -5,9 +5,9 @@ import XCTest
 
 final class VPNProfileTests: XCTestCase {
     func testHighSecurityRequiresAnIPButAllowsASeparateTLSName() throws {
-        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", highSecurity: true))
+        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", transport: .hy2, highSecurity: true))
         let profile = try VPNProfile(
-            host: "2001:db8::1", serverName: "edge.example.com", highSecurity: true
+            host: "2001:db8::1", transport: .hy2, serverName: "edge.example.com", highSecurity: true
         )
         let decoded = try VPNProfile.decode(JSONEncoder().encode(profile))
         XCTAssertTrue(decoded.highSecurity)
@@ -15,7 +15,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testLegacyProfileLoadsWithHighSecurityOff() throws {
-        let profile = try VPNProfile(host: "edge.example.com")
+        let profile = try VPNProfile(host: "edge.example.com", transport: .hy2)
         let data = try JSONEncoder().encode(profile)
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         fields.removeValue(forKey: "highSecurity")
@@ -28,7 +28,7 @@ final class VPNProfileTests: XCTestCase {
     func testEncryptedDNSRequiresHTTPSAndLiteralBootstrap() throws {
         let url = try XCTUnwrap(URL(string: "https://resolver.example.com/dns-query"))
         let dns = try EncryptedDNSProfile(url: url, bootstrapServers: ["203.0.113.1"]).validated()
-        let profile = try VPNProfile(host: "203.0.113.2", highSecurity: true, encryptedDNS: dns)
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true, encryptedDNS: dns)
         XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(profile)).encryptedDNS, dns)
         XCTAssertThrowsError(try EncryptedDNSProfile(url: url, bootstrapServers: ["resolver.example.com"]).validated())
         let http = try XCTUnwrap(URL(string: "http://resolver.example.com/dns-query"))
@@ -45,7 +45,7 @@ final class VPNProfileTests: XCTestCase {
             host: "203.0.113.2", transport: .cuvenWG, wireGuard: peer,
             serverName: "edge.example.com", highSecurity: true, https3Camouflage: true
         )
-        let hy2 = try VPNProfile(host: "203.0.113.2", highSecurity: true, https3Camouflage: true)
+        let hy2 = try VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true, https3Camouflage: true)
         XCTAssertTrue(plain.https3Camouflage)
         XCTAssertFalse(plain.strict)
         XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(plain)), plain)
@@ -57,13 +57,13 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testProfileNameIsOptionalAndValidated() throws {
-        let named = try VPNProfile(host: "203.0.113.2", name: "home-1.vpn_A")
+        let named = try VPNProfile(host: "203.0.113.2", transport: .hy2, name: "home-1.vpn_A")
         XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(named)).name, "home-1.vpn_A")
         for bad in ["", "my vpn", String(repeating: "a", count: 33), "名称"] {
-            XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", name: bad), bad)
+            XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", transport: .hy2, name: bad), bad)
         }
         // Profiles without a name, including those saved before names existed, have no key.
-        let data = try JSONEncoder().encode(VPNProfile(host: "203.0.113.2"))
+        let data = try JSONEncoder().encode(VPNProfile(host: "203.0.113.2", transport: .hy2))
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertNil(fields["name"])
         XCTAssertNil(try VPNProfile.decode(data).name)
@@ -93,7 +93,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testNewProfilesPreventBypassByDefault() throws {
-        let profile = try VPNProfile(host: "203.0.113.2")
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         XCTAssertTrue(profile.preventBypass)
         XCTAssertFalse(profile.smartMode)
         XCTAssertFalse(profile.strict)
@@ -107,8 +107,8 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testAlwaysOnIsSavedAndOffInOlderProfiles() throws {
-        XCTAssertFalse(try VPNProfile(host: "203.0.113.2").alwaysOn)
-        let profile = try VPNProfile(host: "203.0.113.2", alwaysOn: true)
+        XCTAssertFalse(try VPNProfile(host: "203.0.113.2", transport: .hy2).alwaysOn)
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, alwaysOn: true)
         let data = try JSONEncoder().encode(profile)
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(fields["alwaysOn"] as? Bool, true)
@@ -126,7 +126,7 @@ final class VPNProfileTests: XCTestCase {
 
     func testAlwaysOnForcesAllNetworkRoutingAndKeepsTheOtherSwitches() throws {
         let profile = try VPNProfile(
-            host: "203.0.113.2", autoConnect: .wifi, blockLAN: true, preventBypass: false, alwaysOn: true
+            host: "203.0.113.2", transport: .hy2, autoConnect: .wifi, blockLAN: true, preventBypass: false, alwaysOn: true
         )
         XCTAssertFalse(profile.preventBypass)
         XCTAssertTrue(profile.preventsBypass)
@@ -151,7 +151,7 @@ final class VPNProfileTests: XCTestCase {
 
     func testOnDemandRulesFollowAlwaysOnThenAutoConnect() throws {
         func rules(_ autoConnect: AutoConnect, alwaysOn: Bool) throws -> [NEOnDemandRule] {
-            try VPNProfile(host: "203.0.113.2", autoConnect: autoConnect, alwaysOn: alwaysOn).onDemandRules
+            try VPNProfile(host: "203.0.113.2", transport: .hy2, autoConnect: autoConnect, alwaysOn: alwaysOn).onDemandRules
         }
         // Always-on connects on every network, whatever auto-connect is set to.
         for mode in AutoConnect.allCases {
@@ -161,7 +161,7 @@ final class VPNProfileTests: XCTestCase {
             XCTAssertEqual(connect.interfaceTypeMatch, NEOnDemandRuleInterfaceType.any, mode.rawValue)
         }
 
-        XCTAssertFalse(try VPNProfile(host: "203.0.113.2").connectsOnDemand)
+        XCTAssertFalse(try VPNProfile(host: "203.0.113.2", transport: .hy2).connectsOnDemand)
         XCTAssertTrue(try rules(.off, alwaysOn: false).isEmpty)
 
         let all = try rules(.all, alwaysOn: false)
@@ -193,14 +193,14 @@ final class VPNProfileTests: XCTestCase {
     // MARK: Obfuscation level (SPEC4 §8.1)
 
     func testObfuscationLevelDefaultsToBalancedAndRoundTrips() throws {
-        let fresh = try VPNProfile(host: "203.0.113.2")
+        let fresh = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         XCTAssertEqual(fresh.obfuscationLevel, .balanced)
         // Smart mode does not force a level.
-        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true, obfuscationLevel: .off)
+        let smart = try VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true, obfuscationLevel: .off)
         XCTAssertEqual(smart.obfuscationLevel, .off)
 
         for level in ObfuscationLevel.allCases {
-            let profile = try VPNProfile(host: "203.0.113.2", alwaysOn: true, obfuscationLevel: level)
+            let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, alwaysOn: true, obfuscationLevel: level)
             let data = try JSONEncoder().encode(profile)
             let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             XCTAssertEqual(fields["obfuscationLevel"] as? String, level.rawValue)
@@ -213,7 +213,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testObfuscationLevelMissingOrUnknownLoadsAsBalanced() throws {
-        let profile = try VPNProfile(host: "203.0.113.2", obfuscationLevel: .strong)
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, obfuscationLevel: .strong)
         var fields = try XCTUnwrap(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any]
         )
@@ -229,7 +229,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testAlternateInheritsTheObfuscationLevel() throws {
-        let alternate = try VPNProfile(host: "203.0.113.2", obfuscationLevel: .balanced)
+        let alternate = try VPNProfile(host: "203.0.113.2", transport: .hy2, obfuscationLevel: .balanced)
         let primary = try VPNProfile(
             host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443, obfuscationLevel: .strong
         )
@@ -245,7 +245,7 @@ final class VPNProfileTests: XCTestCase {
     func testTransportPreferenceDefaultsToAutoAndRoundTrips() throws {
         let fresh = try Self.cuvenHTTPS3()
         XCTAssertEqual(fresh.transportPreference, .auto)
-        XCTAssertEqual(try VPNProfile(host: "203.0.113.2").transportPreference, .auto)
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.2", transport: .hy2).transportPreference, .auto)
         // Smart mode does not force a preference.
         let smart = try Self.cuvenHTTPS3(smartMode: true, transportPreference: .https3Only)
         XCTAssertEqual(smart.transportPreference, .https3Only)
@@ -289,7 +289,7 @@ final class VPNProfileTests: XCTestCase {
     func testTransportPreferenceFollowsOnlyTheSameProtocol() throws {
         // A Hysteria 2 alternate keeps its own value, and so does a Cuven Solomon alternate of a
         // Hysteria 2 primary: only Cuven Solomon over HTTPS/3 has the setting.
-        let hy2 = try VPNProfile(host: "203.0.113.2")
+        let hy2 = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         let cuven = try Self.cuvenHTTPS3(transportPreference: .preferTCP)
         XCTAssertEqual(try hy2.withSwitches(of: cuven).transportPreference, .auto)
         XCTAssertEqual(try cuven.withSwitches(of: hy2).transportPreference, .preferTCP)
@@ -302,13 +302,13 @@ final class VPNProfileTests: XCTestCase {
         // The TCP carrier notice is for a fallback; under 优先 TCP the user chose TCP.
         XCTAssertEqual(try TransportPreference.allCases.map { try Self.cuvenHTTPS3(transportPreference: $0).prefersTCPCarrier },
                        [false, true, false])
-        XCTAssertFalse(try VPNProfile(host: "203.0.113.2").prefersTCPCarrier)
+        XCTAssertFalse(try VPNProfile(host: "203.0.113.2", transport: .hy2).prefersTCPCarrier)
     }
 
     func testSmartModeForcesTheStrictestSettings() throws {
-        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", smartMode: true))
+        XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", transport: .hy2, smartMode: true))
         let hy2 = try VPNProfile(
-            host: "203.0.113.2", serverName: "edge.example.com", preventBypass: false,
+            host: "203.0.113.2", transport: .hy2, serverName: "edge.example.com", preventBypass: false,
             smartMode: true, experimentalShaping: true
         )
         XCTAssertTrue(hy2.strict)
@@ -344,10 +344,10 @@ final class VPNProfileTests: XCTestCase {
     func testCertificatePinIsNormalisedAndValidated() throws {
         let pin = Array(repeating: "AB", count: 32).joined(separator: ":")
         let normalised = String(repeating: "ab", count: 32)
-        XCTAssertEqual(try VPNProfile(host: "203.0.113.2", certificatePin: pin).certificatePin, normalised)
-        XCTAssertNil(try VPNProfile(host: "203.0.113.2", certificatePin: " ").certificatePin)
-        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "a", count: 62)))
-        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "g", count: 64)))
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.2", transport: .hy2, certificatePin: pin).certificatePin, normalised)
+        XCTAssertNil(try VPNProfile(host: "203.0.113.2", transport: .hy2, certificatePin: " ").certificatePin)
+        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", transport: .hy2, certificatePin: String(repeating: "a", count: 62)))
+        XCTAssertThrowsError(try VPNProfile(host: "203.0.113.2", transport: .hy2, certificatePin: String(repeating: "g", count: 64)))
 
         // Cuven WG uses the pin only with the HTTPS/3 carrier.
         let raw = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), certificatePin: pin)
@@ -361,7 +361,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testProfilesSavedBeforeSmartModeLoad() throws {
-        let profile = try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "1", count: 64))
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, certificatePin: String(repeating: "1", count: 64))
         let data = try JSONEncoder().encode(profile)
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         fields.removeValue(forKey: "smartMode")
@@ -376,7 +376,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testRemovedSettingsAreDetected() throws {
-        let profile = try VPNProfile(host: "203.0.113.2")
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         let current = try JSONEncoder().encode(profile)
         XCTAssertFalse(VPNProfile.containsRemovedSettings(current))
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: current) as? [String: Any])
@@ -388,14 +388,14 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testFallbackPairsSmartModeOnlyWithSmartMode() throws {
-        let normalHY2 = try VPNProfile(host: "203.0.113.2")
+        let normalHY2 = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         let normalWG = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 51821)
-        let smartHY2 = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let smartHY2 = try VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true)
         let smartWG = try VPNProfile(
             host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443, smartMode: true
         )
-        let highHY2 = try VPNProfile(host: "203.0.113.2", highSecurity: true)
-        let strictPQ = try VPNProfile(host: "203.0.113.2", requirePostQuantum: true)
+        let highHY2 = try VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true)
+        let strictPQ = try VPNProfile(host: "203.0.113.2", transport: .hy2, requirePostQuantum: true)
         XCTAssertTrue(normalHY2.allowsFallback(to: normalWG))
         XCTAssertTrue(normalWG.allowsFallback(to: normalHY2))
         XCTAssertTrue(smartHY2.allowsFallback(to: smartWG))
@@ -409,7 +409,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testRoutingPolicyUsesTheStricterOfBothProfiles() throws {
-        let open = try VPNProfile(host: "203.0.113.2", preventBypass: false)
+        let open = try VPNProfile(host: "203.0.113.2", transport: .hy2, preventBypass: false)
         let blocking = try VPNProfile(
             host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 51821,
             blockLAN: true, preventBypass: false
@@ -426,7 +426,7 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(combined.satisfies(open))
         XCTAssertTrue(combined.satisfies(blocking))
 
-        let bypass = try VPNProfile(host: "203.0.113.4")
+        let bypass = try VPNProfile(host: "203.0.113.4", transport: .hy2)
         let all = TunnelRoutingPolicy(profiles: [open, bypass, blocking])
         XCTAssertTrue(all.includeAllNetworks)
         XCTAssertFalse(all.enforceRoutes)
@@ -435,34 +435,34 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(all.satisfies(blocking))
         XCTAssertFalse(TunnelRoutingPolicy(profiles: [open]).satisfies(bypass))
 
-        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let smart = try VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true)
         XCTAssertFalse(all.satisfies(smart))
         XCTAssertTrue(TunnelRoutingPolicy(profiles: [open, smart]).satisfies(smart))
     }
 
     func testStrictProfilesUseHTTPSDNS() throws {
-        let smart = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", smartMode: true))
+        let smart = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true))
         XCTAssertEqual(smart.dnsOverHTTPSURL?.absoluteString, TunnelNetworkPlan.cloudflareDNSOverHTTPS)
         XCTAssertEqual(smart.dnsServers, TunnelNetworkPlan.cloudflareDNSServers)
 
         let url = try XCTUnwrap(URL(string: "https://resolver.example.com/dns-query"))
         let resolver = try EncryptedDNSProfile(url: url, bootstrapServers: ["203.0.113.53"]).validated()
         let custom = try TunnelNetworkPlan(
-            profile: VPNProfile(host: "203.0.113.2", encryptedDNS: resolver, smartMode: true)
+            profile: VPNProfile(host: "203.0.113.2", transport: .hy2, encryptedDNS: resolver, smartMode: true)
         )
         XCTAssertEqual(custom.dnsOverHTTPSURL, url)
         XCTAssertEqual(custom.dnsServers, ["203.0.113.53"])
 
-        let high = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", highSecurity: true))
+        let high = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true))
         XCTAssertNotNil(high.dnsOverHTTPSURL)
 
-        let normal = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2"))
+        let normal = try TunnelNetworkPlan(profile: VPNProfile(host: "203.0.113.2", transport: .hy2))
         XCTAssertNil(normal.dnsOverHTTPSURL)
         XCTAssertEqual(normal.dnsServers, VPNProfile.defaultDNSServers)
     }
 
     func testPlaceholderAddressesAreRandomPerPlan() throws {
-        let profile = try VPNProfile(host: "203.0.113.2")
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         var generator = SplitMix64(seed: 1)
         let first = try TunnelNetworkPlan(profile: profile, using: &generator)
         let second = try TunnelNetworkPlan(profile: profile, using: &generator)
