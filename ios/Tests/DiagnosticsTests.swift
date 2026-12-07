@@ -508,16 +508,17 @@ final class DiagnosticsTests: XCTestCase {
         var base = facts()
         base.http3Packets = packets
         let document = DiagnosticsDocument.make(base)
-        let row = try XCTUnwrap(document.sections.flatMap(\.rows).first { $0.key == "HTTP/3 报文" })
+        let row = try XCTUnwrap(document.sections.flatMap(\.rows).first { $0.key == "HTTP/3 报文（本次连接）" })
         XCTAssertEqual(row.value, "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5")
         XCTAssertNil(row.mark, "no mark until there is device data")
-        XCTAssertTrue(document.text.contains("HTTP/3 报文：数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5"))
+        XCTAssertTrue(document.text.contains("HTTP/3 报文（本次连接）：数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5"),
+                      "the counts are the tunnel session's, across reconnects")
 
         XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "tcp", live: live), "TCP carrier: no line")
         XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "udp", live: live), "raw UDP: no line")
         XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: nil, live: live), "reconnecting: no line")
         XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: CoreStatsValues()), "uncounted: no line")
-        XCTAssertNil(DiagnosticsDocument.make(facts()).sections.flatMap(\.rows).first { $0.key == "HTTP/3 报文" })
+        XCTAssertNil(DiagnosticsDocument.make(facts()).sections.flatMap(\.rows).first { $0.key.hasPrefix("HTTP/3 报文") })
         XCTAssertEqual(DiagnosticsFacts.http3PacketsText(.init(carrier: "https3", live: {
             var none = CoreStatsValues(); none.datagramsSent = 0; none.capsulesSent = 0; none.capsuleDrops = 0; return none
         }())!), "数据报 0 · 数据流 0（0.0%）· 丢弃 0")

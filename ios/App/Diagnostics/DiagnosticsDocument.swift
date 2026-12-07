@@ -85,8 +85,9 @@ struct DiagnosticsFacts: Sendable {
     var mailbox = MailboxState(keyConfigured: false)
     /// How the saved profile names its server on a TLS carrier (DESIGN19 FP-3); nil without one.
     var serverName: ServerName? = nil
-    /// How the running HTTPS/3 carrier sent its envelopes, from one statistics reply; nil on another
-    /// carrier, while the counters are unknown, or with no reply.
+    /// How the tunnel's HTTPS/3 carriers sent their envelopes over this tunnel session (cumulative
+    /// across reconnects), from one statistics reply; nil on another carrier, while the counters are
+    /// unknown, or with no reply.
     var http3Packets: TunnelStatsSnapshot.HTTP3Packets? = nil
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
@@ -512,7 +513,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
             break
         }
         if let packets = facts.http3Packets {
-            rows.append(Row(key: "HTTP/3 报文", value: DiagnosticsFacts.http3PacketsText(packets)))
+            rows.append(Row(key: "HTTP/3 报文（本次连接）", value: DiagnosticsFacts.http3PacketsText(packets)))
         }
         rows.append(Row(key: "路由", value: [
             "全部网络 \(onOff(connection.includeAllNetworks))",
