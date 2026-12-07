@@ -50,6 +50,7 @@ const probeEveryRounds = 16
 var (
 	_ congestion.Controller = (*BBR1)(nil)
 	_ congestion.SelfPacing = (*BBR1)(nil)
+	_ congestion.Resumer    = (*BBR1)(nil)
 	_ AmbientLossSetter     = (*BBR1)(nil)
 	_ AmbientLossSetter     = (*Controller)(nil)
 )
@@ -118,6 +119,14 @@ func (b *BBR1) OnRTTUpdated() {
 	}
 	if b.roundRTTMin == 0 || r < b.roundRTTMin {
 		b.roundRTTMin = r
+	}
+}
+
+// Resume forwards careful resume (LOSSY-5) to BBRv1, as patch 19 asks of a wrapper: without it a reconnect's
+// rearm, which plain BBRv1 takes, would be dropped.
+func (b *BBR1) Resume(cwnd int, rtt time.Duration) {
+	if r, ok := b.inner.(congestion.Resumer); ok {
+		r.Resume(cwnd, rtt)
 	}
 }
 
