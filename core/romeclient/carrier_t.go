@@ -91,7 +91,7 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		state := uc.ConnectionState()
 		nc, exporter = uc, state.ExportKeyingMaterial
 	} else {
-		tc := tls.Client(raw, tlsConfig(l, []string{"h2", "http/1.1"}, cache))
+		tc := tls.Client(raw, tlsConfig(l, []string{"h2", "http/1.1"}, carrierCache(cache, "rome-t/")))
 		if err := tc.HandshakeContext(ctx); err != nil {
 			_ = raw.Close()
 			return nil, err
@@ -115,6 +115,28 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 	t := &tCarrier{nc: nc, cc: cc, sni: strings.ToLower(l.SNI), exporter: exporter, done: make(chan struct{})}
 	go t.watch()
 	return t, nil
+}
+
+// carrierCache keeps carrier T's TLS sessions under keys of their own (review P): crypto/tls keys a session by SNI
+// on both carriers, so a T session would replace carrier Q's, the only one that can carry 0-RTT.
+func carrierCache(cache tls.ClientSessionCache, prefix string) tls.ClientSessionCache {
+	if cache == nil {
+		return nil
+	}
+	return prefixedCache{cache, prefix}
+}
+
+type prefixedCache struct {
+	tls.ClientSessionCache
+	prefix string
+}
+
+func (p prefixedCache) Get(key string) (*tls.ClientSessionState, bool) {
+	return p.ClientSessionCache.Get(p.prefix + key)
+}
+
+func (p prefixedCache) Put(key string, cs *tls.ClientSessionState) {
+	p.ClientSessionCache.Put(p.prefix+key, cs)
 }
 
 // newH2ClientConn starts HTTP/2 on c as chrometls does for the persona: no compression, no idle PINGs (the session

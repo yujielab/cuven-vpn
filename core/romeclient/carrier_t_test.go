@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,5 +260,44 @@ func TestCarrierTResetDoesNotBlock(t *testing.T) {
 	}
 	if _, err := str.Write([]byte("x")); err == nil {
 		t.Fatal("a write after Reset succeeded")
+	}
+}
+
+// keyRecorder is a session cache that records the keys it is asked for.
+type keyRecorder struct {
+	tls.ClientSessionCache
+	mu   sync.Mutex
+	keys []string
+}
+
+func (k *keyRecorder) Get(key string) (*tls.ClientSessionState, bool) {
+	k.mu.Lock()
+	k.keys = append(k.keys, key)
+	k.mu.Unlock()
+	return k.ClientSessionCache.Get(key)
+}
+
+// Review P: carrier T keeps its TLS sessions under its own key, so a T session never replaces carrier Q's
+// 0-RTT-capable one for the same SNI.
+func TestCarrierTSessionKeySeparate(t *testing.T) {
+	s := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519MLKEM768})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	rec := &keyRecorder{ClientSessionCache: tls.NewLRUClientSessionCache(4)}
+	cfg := s.config(false)
+	c, err := dialCarrier(ctx, cfg, CarrierT, s.addr, rec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.keys) == 0 {
+		t.Fatal("carrier T did not consult the session cache")
+	}
+	for _, k := range rec.keys {
+		if k == cfg.Link.SNI || k == strings.ToLower(cfg.Link.SNI) {
+			t.Fatalf("carrier T uses carrier Q's session key %q", k)
+		}
 	}
 }
