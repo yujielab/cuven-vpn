@@ -294,13 +294,24 @@ func TestHTTPS3RelayRejectsLegacyVersions(t *testing.T) {
 	}
 }
 
-// stockNotFound is http.NotFound's body: the default install's answer (no decoy site), as from a stock Go server.
+// stockNotFound is http.NotFound's body: the answer with no decoy site and the persona off, as from a stock Go
+// server. With the persona (the default) the answer is the reference file server's empty 404 (E1,
+// TestServerPersonaNoSite).
 const stockNotFound = "404 page not found\n"
 
 func TestHTTPS3DecoyDefaultsTo404(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{})
 	conn := newH3Client(t, f.mustDial(t))
+	for _, path := range []string{"/", "/healthz", "/index.html", "/robots.txt"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			if response, body := get(t, conn, method, path); response.StatusCode != http.StatusNotFound || body != "" {
+				t.Fatalf("persona: %s %s -> %d %q, want the reference's empty 404", method, path, response.StatusCode, body)
+			}
+		}
+	}
+	f = startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{NoServerPersona: true})
+	conn = newH3Client(t, f.mustDial(t))
 	for _, path := range []string{"/", "/healthz", "/index.html", "/robots.txt", ConnectUDPPathForKey(key)} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			response, body := get(t, conn, method, path)
@@ -994,7 +1005,7 @@ func TestServeHTTPSDecoyAdvertisesHTTP3(t *testing.T) {
 		if got := response.Header.Get("Alt-Svc"); got != `h3=":8443"; ma=2592000` { // the server persona (persona.go)
 			t.Fatalf("Alt-Svc = %q", got)
 		}
-		wantStatus, wantBody := http.StatusNotFound, stockNotFound
+		wantStatus, wantBody := http.StatusNotFound, "" // the persona's empty 404 (E1)
 		if opts.DecoyDir != "" {
 			wantStatus, wantBody = http.StatusOK, "home"
 		}

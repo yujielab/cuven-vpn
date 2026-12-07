@@ -110,8 +110,9 @@ type HTTPS3Options struct {
 	DecoyURL string
 	// DecoyDir is a directory of static files served when DecoyURL is
 	// empty. Directories are never listed and dot files are hidden. With
-	// neither option every decoy request gets the stock Go server's 404
-	// (http.NotFound), from a server that announces HTTP/3 and has no site.
+	// neither option every decoy request gets the persona's empty 404 (the
+	// reference file server over an empty site, E1), or with NoServerPersona
+	// the stock Go server's 404 (http.NotFound).
 	DecoyDir string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
