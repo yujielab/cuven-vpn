@@ -16,14 +16,14 @@ import (
 //   - -quic-cc newreno|bbr1|bbr3: the relay-wide sender of the HTTPS/3 carrier for sessions that ask for nothing.
 //     newreno is the default; bbr1 is what -bbr has always meant (-bbr stays its alias); bbr3 is refused until
 //     patch 19 can install it and bbr3.GatePassed.
-//   - -tunnel-cc-allow none|breaker|bbr3|breaker,bbr3 (default breaker,bbr3): the downlink controllers a session may
-//     ask for with NEG tcc (断路器, patch 15's breaker) or bb3 (BBRv3). The relay offers a position only when it can
-//     honour it: bb3 only once bbr3.GatePassed, tcc only once breakerAvailable. A client asking for both gets
-//     neither (relay_hub).
+//   - -tunnel-cc-allow (default breaker,bbr3,bbr1): the downlink controllers a session may ask for with NEG tcc
+//     (断路器, patch 15's breaker), bb3 (BBRv3) or bb1 (BBRv1). The relay offers a position only when it can honour
+//     it: bb3 only once bbr3.GatePassed, tcc only once breakerAvailable. A client asking for more than one gets none
+//     of them (relay_hub).
 func init() {
 	registerRelayExtension(relayExtension{
 		name: "cc",
-		bits: []cuventransport.NegBit{cuventransport.NegTCC, cuventransport.NegBB3},
+		bits: []cuventransport.NegBit{cuventransport.NegTCC, cuventransport.NegBB3, cuventransport.NegBB1},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
 			var o ccOptions
 			o.register(fs)
