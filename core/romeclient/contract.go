@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"time"
@@ -301,8 +300,3 @@ func (n *noResume) Release()                   {}
 func (s *Session) Relay() tunnel.Relay {
 	return tunnel.Relay{OpenTCP: s.OpenTCP, OpenUDP: s.OpenUDP, Done: s.Done()}
 }
-
-// interface checks
-var (
-	_ net.Conn = (*flowConn)(nil)
-)
