@@ -60,7 +60,9 @@ func init() {
 		Locked:     "高安全模式和智能模式下不可用",
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		order:      90,
-		apply:      &setFastResume,
+		// REL-1b, owner-approved for 标准 (the Solomon push): on by default; 高安全 and 智能 still exclude it.
+		DefaultOn: true,
+		order:     90,
+		apply:     &setFastResume,
 	})
 }

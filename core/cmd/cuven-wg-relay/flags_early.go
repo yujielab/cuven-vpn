@@ -18,7 +18,7 @@ func init() {
 	registerRelayExtension(relayExtension{
 		name: "early",
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("early-data", false,
+			on := fs.Bool("early-data", true,
 				"with -https3, experimental (实验性, 快速恢复连接): accept 0-RTT resumption, with single-use nonces and tickets kept in memory only")
 			return func(_ *cuventransport.Negotiation, https bool) error {
 				if *on && !https {
