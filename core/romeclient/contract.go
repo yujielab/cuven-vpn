@@ -14,8 +14,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"time"
@@ -144,10 +144,17 @@ type EarlyState struct {
 type DialFunc func(ctx context.Context, cfg *Config, kind CarrierKind, addr netip.AddrPort, tlsCache tls.ClientSessionCache,
 	early *EarlyState) (Carrier, error)
 
-// dialCarrier is R1's (Q) and A1's (T) seam: stubs until they land.
-var dialCarrier DialFunc = func(context.Context, *Config, CarrierKind, netip.AddrPort, tls.ClientSessionCache,
-	*EarlyState) (Carrier, error) {
-	return nil, errors.New("romeclient: carriers not implemented (R1, A1)")
+// dialers holds each carrier's dial: R1 registers carrier Q, A1 carrier T (each in its own file's init).
+var dialers = map[CarrierKind]DialFunc{}
+
+// dialCarrier dials kind with its registered dialer.
+func dialCarrier(ctx context.Context, cfg *Config, kind CarrierKind, addr netip.AddrPort, cache tls.ClientSessionCache,
+	early *EarlyState) (Carrier, error) {
+	d := dialers[kind]
+	if d == nil {
+		return nil, fmt.Errorf("romeclient: carrier %v not implemented", kind)
+	}
+	return d(ctx, cfg, kind, addr, cache, early)
 }
 
 // dialRace is A1's seam: the entrance addresses in order, each with carrier Q first and T after the head start (or
@@ -209,7 +216,8 @@ func NewTicketStore(link rome.Link) TicketStore { return newTicketStore(link) }
 type udpMux interface {
 	// open returns a tunnel.UDPSession whose Send(payload, "ip:port") opens one flow per destination.
 	open() (tunnel.UDPSession, error)
-	// attach starts using a new attachment: re-open resumable flows (flags bit 1), then send queued payloads.
+	// attach starts using a new attachment: re-open resumable flows (flags bit 1) when it resumed the session
+	// (Attachment.Resumed); payloads sent while detached were dropped (spec §7.3).
 	attach(a Attachment)
 	// detach stops sending: the connection is gone (payloads meanwhile are dropped, spec §7.3).
 	detach()
@@ -245,6 +253,8 @@ type Attachment interface {
 	MaxDatagramPayload() int
 	// NextFlowID returns a new flow ID of the session (TCP and UDP share one space, never reused).
 	NextFlowID() uint64
+	// Resumed reports whether this attachment resumed the session (its flows may be re-requested, spec §8.2).
+	Resumed() bool
 }
 
 // ---- Resume buffer seam (S1) ---------------------------------------------------------------------------------
@@ -293,8 +303,3 @@ func (n *noResume) Release()                   {}
 func (s *Session) Relay() tunnel.Relay {
 	return tunnel.Relay{OpenTCP: s.OpenTCP, OpenUDP: s.OpenUDP, Done: s.Done()}
 }
-
-// interface checks
-var (
-	_ net.Conn = (*flowConn)(nil)
-)
