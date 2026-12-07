@@ -338,6 +338,10 @@ alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 | Empty or all-zero plaintext (R3) | malformed, refused, not a failed open |
 | Call sites (R1) | the full list in §3, including the ledger's envelopeOverhead and shield's MaxRepair; wireGuardMTU fixed |
 
+Synthetic traffic models stay v3 (lead): `modules/kind_shaper.go` and `shaping/train` use v3's overhead only to
+generate synthetic v3 traffic for module acceptance and the lab trainer, never to seal. The runtime size policy gets
+minWire from the codec. They change when v4 becomes a default candidate; that is shape's decision.
+
 Order of work once R1 and R3 agree:
 
 1. Reservation: REGISTRY rows for NEG bit 19 and the v4 envelope.
