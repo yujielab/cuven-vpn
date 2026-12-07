@@ -93,6 +93,8 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
+	trm func() bool
 	// junk sends netpath.DialQUICJunk's random datagram before the first Initial (Config.InitialJunk).
 	junk bool
 	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
@@ -152,6 +154,9 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
+	// the tunnel wants it now (标准); nil without the grant.
+	trm func() bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -483,6 +488,10 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).
+	// TCP-TERM (DECISIONS #7): with trm granted in 标准, a loss-tolerant controller instead (https3_cc.go).
+	if p.opts.trm != nil && carrier.features.Granted(negTrm) {
+		carrier.trm = p.opts.trm
+	}
 	carrier.applyAtConnect(p.opts.cc)
 	go carrier.receiveDatagrams()
 	go carrier.receiveCapsules()
