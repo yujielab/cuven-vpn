@@ -636,7 +636,7 @@ func TestTCPTermClaims(t *testing.T) {
 		"服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。",
 		"需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。",
 		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
-		"实验室 1 % 丢包、80 ms 下约 19 Mbit/s，未开启时约 1.2 Mbit/s（3 次），尚未经过实地测试。",
+		"实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载约 19、上传约 18 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载约 19、上传约 15 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。",
 		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。",
 	} {
 		if !strings.Contains(row.Info, want) {
