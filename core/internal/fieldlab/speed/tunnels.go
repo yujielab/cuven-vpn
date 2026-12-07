@@ -157,6 +157,7 @@ func serveSolomon(spec string) error {
 		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
 	fmt.Println("ready")
+	go logCarrierState(e) // speed/carrierstate.go: the carrier, 0-RTT and granted controller per run
 	errs := make(chan error, 2)
 	go func() {
 		buf := make([]byte, 1<<16)

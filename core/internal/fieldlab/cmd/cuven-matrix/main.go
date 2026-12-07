@@ -31,7 +31,7 @@ func main() {
 	flag.StringVar(&o.Bin, "bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
 	flag.StringVar(&o.Out, "out", "matrix-out", "output directory")
 	addSolomon := flag.String("add-solomon", "", "Solomon rows appended to -solomon (same format), e.g. a guard row on some hosts only")
-	flag.StringVar(&o.Solomon, "solomon", matrix.DefaultSolomon, "Solomon rows: Label=obf:N,transport:N,cc:N,hs:0|1,shaping:N,ref:0|1;...")
+	flag.StringVar(&o.Solomon, "solomon", matrix.DefaultSolomon, "Solomon rows: Label=obf:N,transport:N,cc:N,hs:0|1,fq:0|1,losstol:0|1,shaping:N,ref:0|1;... (none: rival rows only)")
 	flag.StringVar(&rivals, "rivals", strings.Join(matrix.DefaultRivals, ","), "rival rows (configs names; name*2 = Brutal at twice the rate); empty for none")
 	flag.StringVar(&paths, "paths", "", "path classes (clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock); empty for all")
 	flag.StringVar(&measures, "measures", "", "measures ("+strings.Join(matrix.Measures, ",")+"); empty for all")

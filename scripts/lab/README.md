@@ -78,7 +78,10 @@ Then fetch the three result directories onto one machine. Each one holds `settin
 cd core && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -merge /tmp/m-a,/tmp/m-b,/tmp/m-c -out /tmp/matrix-final
 ```
 
-`-merge` refuses directories that ran with different measurement settings (rows may differ, as with the guard row), or that contain the same path class twice.
+`-merge` refuses directories that ran with different measurement settings; rows may differ, as with the guard row. A
+path class found in two directories is joined cell by cell. That covers a measure added later (shield's UDP cells), or
+rival rows run on another host. Rows line up by name, a row that did not run on one side gives way to the side where
+it ran, and a row that ran in both is refused.
 It marks the table when the runs measured different commits, and lists any path class missing from all of them.
 The merged `MATRIX.md` lists path classes in the usual order, followed by the cost cell.
 
