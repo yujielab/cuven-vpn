@@ -351,6 +351,11 @@ type ServerHelloDecision struct {
 	// Driver, if set, runs this connection's TLS instead of crypto/tls
 	// (patch 16); TLSConfig is then unused.
 	Driver ServerTLSDriver
+	// TicketExtra (patch 33), if set, is appended as one more element of tls.SessionState.Extra to every session
+	// ticket this connection issues, after quic-go's own. A later resumption shows it to the tap: decrypt the
+	// hello's PSK identity with tls.Config.DecryptTicket and look for it in the state's Extra. Use the same length
+	// for every connection (a marked stamp and an unmarked filler alike), so the ticket's size never tells them apart.
+	TicketExtra []byte
 }
 
 // Cuven: InitialItem is one frame of a planned Initial packet (Config.InitialPlan, patch 9).
