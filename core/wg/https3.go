@@ -593,7 +593,12 @@ func (s *https3Carrier) readPacket() ([]byte, error) {
 
 // writePacket queues envelope for the writer goroutine; a full queue drops
 // it. The carrier keeps envelope.
-func (s *https3Carrier) writePacket(envelope []byte) error { return s.push(envelope, false) }
+func (s *https3Carrier) writePacket(envelope []byte) error { return s.push(envelope, false, false) }
+
+// writeKeep implements keepWriter (REL-4 part 1).
+func (s *https3Carrier) writeKeep(envelope []byte, eligible bool) error {
+	return s.push(envelope, eligible, true)
+}
 
 // bypassEligibleWriter is a carrier that can send an envelope through the
 // datagram congestion-control bypass (D15-I14) when it is on.
@@ -603,16 +608,18 @@ type bypassEligibleWriter interface {
 	writeBypassEligible(envelope []byte) error
 }
 
-func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.push(envelope, true) }
+func (s *https3Carrier) writeBypassEligible(envelope []byte) error {
+	return s.push(envelope, true, false)
+}
 
-func (s *https3Carrier) push(envelope []byte, eligible bool) error {
+func (s *https3Carrier) push(envelope []byte, eligible, keep bool) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
 	}
-	s.queue.PushDataMarked(envelope, eligible) // Dropped when full.
+	s.queue.PushDataKeep(envelope, eligible, keep) // Dropped when full (a flow-start one into KeepReserve).
 	return nil
 }
 
