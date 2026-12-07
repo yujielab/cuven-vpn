@@ -143,3 +143,8 @@ included). Solomon TCP carrier (IP and `--domain`): flagged 0/12 each, saved by 
 HTTPS/3: UDP, not applicable (the sensitivity note flags its QUIC Initials 12/12, as it does Hysteria 2's, TUIC's and
 a browser's). Shadowsocks 2022 12/12 flagged; Trojan and VLESS+REALITY 0/12 (Ex5). `2026-12-03-rivals` is the
 earlier run, kept for history (Solomon pending there).
+
+## 8. LOSSY-1 隧道丢包修复, for **wire**
+
+Moved to [shield-lossy1.md](shield-lossy1.md) (the codec, the controller and the simulated table), so the fec range
+merges without the loss cells.
