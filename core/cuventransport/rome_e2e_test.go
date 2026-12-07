@@ -663,9 +663,11 @@ func TestRomePadding(t *testing.T) {
 	if _, err := session.Write(rome.AppendSettings(nil, rome.Settings{rome.SettingPadding: 2})); err != nil {
 		t.Fatal(err)
 	}
-	// Before any flow the real bytes (settings and ticket) leave no budget for idle padding.
+	// Before any flow the real bytes (settings and ticket) leave no budget for idle padding: only the first write's
+	// ROME_PADDING, at most 259 bytes on the wire (a 2-byte type, a 2-byte length and romeFirstPadMax).
+	firstPadMax := int64(len(appendPaddingCapsule(nil, romeFirstPadMax)))
 	time.Sleep(300 * time.Millisecond)
-	if n := padBytes.Load(); n > romeFirstPadMax+3 {
+	if n := padBytes.Load(); n > firstPadMax {
 		t.Fatalf("%d padding bytes before any flow", n)
 	}
 	flow, rsp := c.request(t, flowRequest(echoTCP(t), auth))
@@ -687,7 +689,7 @@ func TestRomePadding(t *testing.T) {
 		t.Fatal("no padding in the idle gap")
 	}
 	realBytes := size + controlBytes.Load()
-	if limit := int64(romeIdlePadBudget*float64(realBytes)) + romeFirstPadMax + 3; after > limit {
+	if limit := int64(romeIdlePadBudget*float64(realBytes)) + firstPadMax; after > limit {
 		t.Fatalf("%d padding bytes for %d real bytes, more than the budget %d", after, realBytes, limit)
 	}
 }
