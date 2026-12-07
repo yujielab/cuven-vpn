@@ -14,11 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/leakcheck"
 )
 
 func TestNewLeakCheckConfig(t *testing.T) {
@@ -87,6 +89,12 @@ func TestLeakCheckWitness(t *testing.T) {
 		copy(answer.Nonce[:], nonce)
 		w.Write(cuventransport.AppendWitnessAnswer(nil, answer))
 	}))
+	var conns atomic.Int32
+	server.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			conns.Add(1)
+		}
+	}
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
@@ -113,8 +121,8 @@ func TestLeakCheckWitness(t *testing.T) {
 	if _, err := c.Test(); err == nil {
 		t.Fatal("a test after Close")
 	}
-	if authorized.Load()+refused.Load() != 2 {
-		t.Fatal("a request after Close")
+	if authorized.Load()+refused.Load() != 2 || conns.Load() != 2 {
+		t.Fatalf("after Close: %d requests, %d connections", authorized.Load()+refused.Load(), conns.Load())
 	}
 }
 
@@ -218,5 +226,60 @@ func TestLeakCheckCloseAndCap(t *testing.T) {
 		if b != 0 {
 			t.Fatal("Close left the relay key")
 		}
+	}
+}
+
+// The interface the control saw: a test round on an interface that lost its address (the device moved to another
+// network) reads every silent probe as an error, so 「无法判断」, never a pass; a leak stays a leak.
+func TestLeakCheckLinkChange(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	addrs := []netip.Addr{netip.MustParseAddr("192.0.2.10")}
+	var mu sync.Mutex
+	leakTestLoopback = true
+	leakCheckLink = func(string, int) func() []netip.Addr {
+		return func() []netip.Addr { mu.Lock(); defer mu.Unlock(); return slices.Clone(addrs) }
+	}
+	t.Cleanup(func() { leakTestLoopback, leakCheckLink = false, leakcheck.InterfaceLink })
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	resolver, _ := net.ListenPacket("udp4", "127.0.0.1:0") // answers the control only
+	defer resolver.Close()
+	answer := atomic.Bool{}
+	answer.Store(true)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := resolver.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if answer.Load() {
+				resolver.WriteTo(buf[:n], from)
+			}
+		}
+	}()
+	restore := leakcheck.SetDNSPortForTest(uint16(resolver.LocalAddr().(*net.UDPAddr).Port))
+	defer restore()
+	c, err := NewLeakCheck(`{"interfaceName":"lo","gateway":"127.0.0.1","gatewayPort":` +
+		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"resolver4":"127.0.0.1","timeoutMs":300}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if control := c.Control(); !strings.Contains(control, `"probe":"dns4","answered":true`) {
+		t.Fatal(control)
+	}
+	answer.Store(false)
+	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"no_leak_observed"`) {
+		t.Fatal("same network:", test)
+	}
+	mu.Lock()
+	addrs = []netip.Addr{netip.MustParseAddr("192.0.2.99")}
+	mu.Unlock()
+	test, _ := c.Test()
+	if !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) || !strings.Contains(test, `"probe":"lan","outcome":"leak"`) {
+		t.Fatal("another network:", test)
 	}
 }
