@@ -10,56 +10,76 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// TestTunnelCollectedAfterClose: a closed Tunnel, and with it the WireGuard
-// device, its queues and the carrier manager, must become garbage. The
+// TestTunnelCollectedAfterClose: a closed Tunnel, its WireGuard device (with
+// the device's queues) and its carrier manager must become garbage. The
 // manager used to keep Peer.SendKeepalive after Close, which closed a cycle
 // through wireguard-go's queue finalizers (finalizer fn -> device -> bind ->
 // manager -> Peer -> the finalizer's own queue): the finalizers never ran and
 // no closed tunnel was ever freed, about 50–250 KB per open and close.
 //
-// A stopped wireguard-go peer timer can stay in the runtime's timer heap as a
-// zombie until its original deadline and keep its own tunnel reachable for a
-// while, so the test asks for most tunnels, not every one. Before the fix none
-// was collected.
+// A stopped wireguard-go peer timer stays in the runtime's timer heap until its
+// original deadline (up to an hour for a timer that was never armed, since
+// Peer.NewTimer starts with time.AfterFunc(time.Hour)) unless the runtime sweeps
+// it first, and it keeps its own tunnel reachable meanwhile. So the test asks
+// for most tunnels, not every one. Before the fix none was collected.
 func TestTunnelCollectedAfterClose(t *testing.T) {
-	for _, mode := range []string{"https3", "udp"} {
+	for _, mode := range []string{"https3", "tcp", "udp"} {
 		t.Run(mode, func(t *testing.T) {
 			var (
 				cfg    Config
 				server *memoryTUN
 			)
-			if mode == "udp" {
+			switch mode {
+			case "udp":
 				env := newTestEnv(t, false, 0)
 				cfg, server = env.cfg, env.server.tun
-			} else {
+			case "tcp":
+				env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+				cfg, server = env.cfg, env.server.tun
+				cfg.Carriers = []Carrier{CarrierTCP}
+			default:
 				env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
 				cfg, server = env.cfg, env.server.tun
 				cfg.Carriers = []Carrier{CarrierHTTPS3}
 			}
 			const cycles = 6
-			var collected atomic.Int32
+			var collected collectedParts
 			for range cycles {
 				openRoundTripClose(t, cfg, server, &collected)
 				spaceOpens() // the WireGuard server's flood protection
 			}
 			for range 10 {
 				runtime.GC()
-				if collected.Load() == cycles {
+				if collected.min() == cycles {
 					break
 				}
 				time.Sleep(100 * time.Millisecond)
 			}
-			if got := collected.Load(); got < cycles/2 {
-				t.Fatalf("%d of %d closed tunnels were collected; a closed Tunnel is still reachable", got, cycles)
+			tunnels, devices, managers := collected.tunnel.Load(), collected.device.Load(), collected.manager.Load()
+			if tunnels < cycles/2 || devices < cycles/2 || managers < cycles/2 {
+				t.Fatalf("of %d closed tunnels, %d Tunnels, %d devices and %d carrier managers were collected; "+
+					"a closed tunnel is still reachable", cycles, tunnels, devices, managers)
 			}
 		})
 	}
 }
 
+// collectedParts counts the collected Tunnels, WireGuard devices and carrier
+// managers. The device and the manager are watched separately: if the manager
+// ever stopped referring to the Tunnel, a leaked device would no longer keep
+// the Tunnel alive and watching the Tunnel alone would miss it.
+type collectedParts struct {
+	tunnel, device, manager atomic.Int32
+}
+
+func (c *collectedParts) min() int32 {
+	return min(c.tunnel.Load(), c.device.Load(), c.manager.Load())
+}
+
 // openRoundTripClose opens a tunnel, completes one packet round trip, watches
-// the Tunnel's collection and closes it. The tunnel is not referenced after it
-// returns.
-func openRoundTripClose(t *testing.T, cfg Config, server *memoryTUN, collected *atomic.Int32) {
+// the collection of its parts and closes it. Nothing refers to the tunnel
+// after it returns.
+func openRoundTripClose(t *testing.T, cfg Config, server *memoryTUN, collected *collectedParts) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -67,32 +87,12 @@ func openRoundTripClose(t *testing.T, cfg Config, server *memoryTUN, collected *
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	roundTripOnce(t, ctx, tunnel, server)
-	runtime.AddCleanup(tunnel, func(c *atomic.Int32) { c.Add(1) }, collected)
+	eventuallyRoundTrip(t, ctx, tunnel, server, 1280)
+	count := func(c *atomic.Int32) { c.Add(1) }
+	runtime.AddCleanup(tunnel, count, &collected.tunnel)
+	runtime.AddCleanup(tunnel.device, count, &collected.device)
+	runtime.AddCleanup(tunnel.mgr, count, &collected.manager)
 	if err := tunnel.Close(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func roundTripOnce(t *testing.T, ctx context.Context, client *Tunnel, server *memoryTUN) {
-	t.Helper()
-	for attempt := byte(0); attempt < 10; attempt++ {
-		up := makeTestPacket(itestClient, itestServer, 1280)
-		up[len(up)-1] = attempt
-		if err := client.WritePacket(up); err != nil {
-			t.Fatal(err)
-		}
-		if !receiveMatching(ctx, server.egress, up, time.Second) {
-			continue
-		}
-		down := makeTestPacket(itestServer, itestClient, 1280)
-		down[len(down)-1] = attempt
-		if err := server.inject(down); err != nil {
-			t.Fatal(err)
-		}
-		if receiveMatching(ctx, client.tun.egress, down, time.Second) {
-			return
-		}
-	}
-	t.Fatal("no packet round trip completed")
 }
