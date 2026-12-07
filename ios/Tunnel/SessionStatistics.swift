@@ -69,10 +69,7 @@ extension CoreStatsValues {
             tunnelCCRequested: stats.tunnelCCRequested,
             datagramsSent: stats.datagramsSent,
             capsulesSent: stats.capsulesSent,
-            capsuleDrops: stats.capsuleDrops,
-            splitPiecesSent: stats.splitPiecesSent,
-            splitPiecesReceived: stats.splitPiecesReceived,
-            splitIncomplete: stats.splitIncomplete
+            capsuleDrops: stats.capsuleDrops
         )
     }
 }
