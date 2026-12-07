@@ -10,6 +10,10 @@ import "sync/atomic"
 
 var wireShaping atomic.Bool
 
+// 2026-12 Solomon push: wire shaping is on by default, drawing packet sizes from the flow profile
+// (shaping/profile.WirePolicy) rather than the fixed ladder of cuventransport.WirePolicy.
+func init() { wireShaping.Store(true) }
+
 // SetWireShaping turns wire shaping on or off for HTTP/3 carriers dialled afterwards.
 func SetWireShaping(on bool) { wireShaping.Store(on) }
 
