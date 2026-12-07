@@ -1538,7 +1538,7 @@ test_peer_privacy() {
     expect_status 2 install_cuven --flow-duplication --no-flow-duplication
     # A relay build without -peer-scrub: a warning, no drop-in and no summary line claiming the scrub.
     old_relay
-    sed -i 's/hop-ports)( |/hop-ports|peer-scrub)( |/' "$env/relay-old"
+    sed -i 's/decoy-site-seed)( |/decoy-site-seed|peer-scrub)( |/' "$env/relay-old"
     grep -qF 'peer-scrub)' "$env/relay-old" || fail "the old relay still offers -peer-scrub"
     expect_status 0 install_old --peer-scrub
     expect_grep 'has no -peer-scrub' "$env/err"
