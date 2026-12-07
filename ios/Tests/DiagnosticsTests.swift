@@ -764,6 +764,61 @@ final class DiagnosticsTests: XCTestCase {
 
     /// The owner's field case: one App ID for app and extension, every configuration 「其他」. 诊断
     /// names the cause (rule 9) instead of 「配置重复」.
+    /// The field result: connected from the keychain mirror under a shared App ID. 诊断 says so
+    /// instead of rule 9's 「请重新签名」, marks the refused messages as expected, takes 监控 and the
+    /// revisions from the mailbox, and names the reason for the empty 「配置中的扩展」.
+    func testReSignedConnectedTellsTheTruth() throws {
+        let shared = "WJ00000A6.app.example.squash"
+        let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: true,
+                                                   status: "已连接", inUse: true)
+        var ledger = MessageLedger()
+        for kind in [ProviderMessageKind.ping, .stats, .activeTransport, .notify, .exemptSettings] {
+            ledger.sent(kind)
+            ledger.record(kind, .nilReply, millis: 3, sinceLaunch: 30, whileUp: true)
+        }
+        var f = facts(app: signing(appID: shared), appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared),
+                      ledger: ledger, ping: .unanswered(.nilReply), configurations: [other], provider: nil)
+        f.tunnelRunning = true
+        f.reSigned = true
+        f.mirrorKeyBound = true
+        f.mailboxDelivered = true
+        f.running = TunnelStatsSnapshot.Running(notifications: 7, exemptions: 2, trackers: nil, mirror: "v2")
+        f.revisions = .init(notifyAcknowledged: 0, notifyCurrent: 7, exemptionsAcknowledged: 0, exemptionsCurrent: 3)
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.verdict, .reSignedConnected)
+        XCTAssertEqual(document.verdict.rule, 9)
+        XCTAssertEqual(document.verdict.line, "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；监控、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。")
+        XCTAssertEqual(row(document, 2, "ping")?.value, "经统计中转")
+        XCTAssertEqual(row(document, 2, "ping")?.mark, .pass)
+        XCTAssertEqual(row(document, 2, ProviderMessageKind.stats.title)?.value, "经统计中转")
+        XCTAssertEqual(row(document, 2, ProviderMessageKind.activeTransport.title)?.value, "经统计中转")
+        for kind in [ProviderMessageKind.notify, .exemptSettings] {
+            XCTAssertEqual(row(document, 2, kind.title)?.value, "预期（重签名）", kind.title)
+            XCTAssertEqual(row(document, 2, kind.title)?.mark, .warn, "⚠, never ✗")
+        }
+        XCTAssertFalse(document.sections[2].rows.contains { $0.mark == .fail }, "nothing in block B fails for the shared App ID alone")
+        XCTAssertEqual(row(document, 2, "通知设置版本")?.value, "已确认（经统计中转）")
+        XCTAssertEqual(row(document, 2, "例外规则版本")?.value, "重新连接后生效")
+        XCTAssertEqual(row(document, 3, "配置中的扩展")?.value, "—（iOS 未保存，重签名所致）")
+        XCTAssertEqual(row(document, 4, "统计中转密钥")?.value, "已配置（钥匙串副本）")
+
+        // The tunnel started from a version 1 mirror (before K was mirrored).
+        f.running?.mirror = "v1"
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 4, "统计中转密钥")?.value, "已配置 · 重新连接一次后可用")
+        f.mirrorKeyBound = false
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 4, "统计中转密钥")?.value, "未配置")
+        // Without a mailbox snapshot, block B still marks the refusals as expected.
+        f.mailboxDelivered = false
+        f.running = nil
+        let quiet = DiagnosticsDocument.make(f)
+        XCTAssertEqual(row(quiet, 2, "ping")?.value, "预期（重签名）")
+        XCTAssertEqual(row(quiet, 2, "通知设置版本")?.value, "—")
+
+        // Not connected: rule 9's conclusion as before.
+        f.tunnelRunning = false
+        XCTAssertEqual(DiagnosticsDocument.make(f).verdict, .sharedApplicationIdentifier)
+    }
+
     func testSharedApplicationIdentifierIsNamed() {
         let shared = "WJ00000A6.app.example.squash"
         let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: false,

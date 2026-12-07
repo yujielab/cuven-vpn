@@ -2203,6 +2203,19 @@ extension VPNController {
 
     static let mirroredChangesNotice = "重签名模式下，改动在重新连接后生效"
 
+    /// The settings revisions the running session reported through the mailbox, taken as its
+    /// acknowledgements (they only ever grow within a session). Revisions only.
+    func noteRunningRevisions(_ running: TunnelStatsSnapshot.Running?) {
+        guard let running, status != .disconnected, status != .invalid else { return }
+        if let notifications = running.notifications, notifications > extensionPreferencesRevision {
+            extensionPreferencesRevision = notifications
+        }
+        if let applied = running.exemptions, applied > extensionExemptionsRevision {
+            extensionExemptionsRevision = applied
+            if applied >= exemptions.revision { exemptionsDeliveryDeferred = false }
+        }
+    }
+
     /// 重新连接: writes the configuration and its mirror with the current settings, then restarts the
     /// tunnel, which reads them at start. `busy` holds throughout, as for every restart.
     func reconnectToApplyMirroredChanges() async {
