@@ -106,18 +106,6 @@ func (m *udpFlows) open() (tunnel.UDPSession, error) {
 	return u, nil
 }
 
-// attachmentResumed reports whether a continues the session the flows were opened on. The session's own attachment
-// knows; any other Attachment (tests) counts as resumed unless it says otherwise.
-func attachmentResumed(a Attachment) bool {
-	if at, ok := a.(*attachment); ok {
-		return at.resumed
-	}
-	if r, ok := a.(interface{ Resumed() bool }); ok {
-		return r.Resumed()
-	}
-	return true
-}
-
 func (m *udpFlows) attach(a Attachment) {
 	m.mu.Lock()
 	if m.closed {
@@ -127,7 +115,7 @@ func (m *udpFlows) attach(a Attachment) {
 	m.att = a
 	var reopen []*udpFlow
 	var closes []uint64
-	if attachmentResumed(a) {
+	if a.Resumed() {
 		for _, f := range m.byID {
 			reopen = append(reopen, f)
 		}
