@@ -25,6 +25,10 @@ if [ ${#need[@]} -gt 0 ]; then
 fi
 "$ROOT/scripts/lab/build-rivals.sh" "$BIN"
 mkdir -p "$OUT"
+# A run that was cut (a session's 2 h job limit, a reclaimed shell) leaves its lab behind: stop its processes and
+# remove its namespaces before resuming, so the new run's bridge names and ports are free.
+pkill -9 -f "^$OUT/cuven-matrix" 2>/dev/null || true
+for ns in $(ip netns list 2>/dev/null | awk '/^fl-/{print $1}'); do ip netns del "$ns" 2>/dev/null || true; done
 (cd "$ROOT/core" && go build -tags 'fieldlab advlab' -o "$OUT/cuven-matrix" ./internal/fieldlab/cmd/cuven-matrix)
 cd "$ROOT/core" # Solomon's Version and the scorecards read the checkout's commit
 # The paced per-role CPU-per-GB cell (core/wg TestPerfCostCell, r17-crypto), merged into MATRIX.md with -extra,
