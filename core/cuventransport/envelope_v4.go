@@ -463,10 +463,20 @@ type v4Flight struct {
 // openInbound opens one received envelope: a capsule through the flight allowance when the codec has one, a
 // datagram (or a capsule without an allowance) as OpenTo.
 func (c *Codec) openInbound(direction Direction, dst []byte, in inbound) (Kind, []byte, error) {
-	if !in.capsule || c.flight == nil || direction != ClientToServer {
+	if c.flight == nil || direction != ClientToServer {
 		return c.OpenTo(direction, dst, in.packet)
 	}
 	f := c.flight
+	if !in.capsule {
+		// A datagram never opens as v3; a v4 one closes the allowance as a v4 capsule does (R3).
+		kind, payload, err := c.OpenTo(direction, dst, in.packet)
+		if err == nil {
+			f.mu.Lock()
+			f.closed = true
+			f.mu.Unlock()
+		}
+		return kind, payload, err
+	}
 	f.mu.Lock()
 	if !f.closed && f.left > 0 {
 		if kind, payload, err := f.v3.OpenTo(direction, dst, in.packet); err == nil {

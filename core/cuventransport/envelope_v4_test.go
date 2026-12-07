@@ -389,6 +389,15 @@ func TestV4RequestFlight(t *testing.T) {
 			t.Fatal("a v3 envelope after the response was accepted")
 		}
 	})
+	t.Run("v3 capsule after a v4 datagram refused", func(t *testing.T) {
+		client3, client4, relay := flightPair(t)
+		if err := open(relay, seal(client4, Data, []byte{1}), false); err != nil {
+			t.Fatal(err)
+		}
+		if open(relay, seal(client3, Data, []byte{2}), true) == nil {
+			t.Fatal("a v3 capsule after a v4 datagram was accepted")
+		}
+	})
 	t.Run("v3 datagram refused", func(t *testing.T) {
 		client3, _, relay := flightPair(t)
 		if open(relay, seal(client3, Data, []byte{1}), false) == nil {
@@ -406,4 +415,49 @@ func TestV4RequestFlight(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestV4EarlyGraceNotFailures (R3): envelopes under the early key of 快速恢复连接, opened in the grace after an upgrade
+// to a v4 session codec, are not failed v4 opens: more than V4DesyncFailures of them never desync.
+func TestV4EarlyGraceNotFailures(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	var nonce [EarlyNonceSize]byte
+	relayEarly, err := NewHTTPS3EarlyCodec(key, nonce, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientEarly, _ := NewHTTPS3EarlyCodec(key, nonce, 4)
+	v4, _ := NewHTTPS3CodecV4Session(key, v4Session("s", "h3"), 4, false)
+	if err := relayEarly.Upgrade(v4); err != nil {
+		t.Fatal(err)
+	}
+	for i := range V4DesyncFailures + 10 {
+		p, err := clientEarly.Seal(ClientToServer, Data, []byte{byte(i), 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := relayEarly.Open(ClientToServer, p); err != nil {
+			t.Fatalf("early envelope %d in the grace: %v", i, err)
+		}
+	}
+	if relayEarly.Desynced(ClientToServer) || relayEarly.upgraded().Desynced(ClientToServer) {
+		t.Fatal("early-key envelopes in the grace counted as failed v4 opens")
+	}
+}
+
+// TestNegotiateEV4NotOnTCP (R3): on the TCP carrier ev4 and e4c are never granted, whatever the client asks.
+func TestNegotiateEV4NotOnTCP(t *testing.T) {
+	sid := [SessionIDSize]byte(bytes.Repeat([]byte{6}, SessionIDSize))
+	h := newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegEV4, NegE4C),
+		EnvelopeV4: EnvelopeV4Kinds{H3: true, TCP: true}}}, HTTPS3Options{}, true)
+	for _, asks := range []NegSet{NegSetOf(NegE4C), NegSetOf(NegEV4, NegE4C), NegSetOf(NegEV4)} {
+		_, _, granted, _ := h.negotiateTCP(ClientFeatures{SessionID: sid, Bits: asks}.Header())
+		if granted.bits.Has(NegEV4) || granted.bits.Has(NegE4C) {
+			t.Fatalf("TCP asked %v granted %v", asks, granted.bits)
+		}
+		_, _, granted, _ = h.negotiate(ClientFeatures{SessionID: sid, Bits: asks}.Header())
+		if granted.bits.Has(NegE4C) && !granted.bits.Has(NegEV4) {
+			t.Fatalf("HTTP/3 asked %v granted e4c without ev4", asks)
+		}
+	}
 }
