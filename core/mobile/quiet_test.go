@@ -67,6 +67,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.Wake":            func() { engine.Wake() },
 		"Engine.SetWakeRedial":   func() { engine.SetWakeRedial(false) },
 		"Engine.SetSmartCarrier": func() { engine.SetSmartCarrier(true) },
+		"SetLossyUploader":       func() { SetLossyUploader("bbr1") },
 		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
 		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
 		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
