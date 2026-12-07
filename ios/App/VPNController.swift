@@ -751,10 +751,12 @@ final class VPNController: ObservableObject {
             // A configuration that names another extension (saved by a copy signed with other
             // identifiers) is saved again with this app's, so the tunnel can start; a save also
             // removes duplicate configurations (诊断 rule 9 tells the user to connect for this).
-            // A configuration from before the mailbox gets its key K when 连接 starts it (SPEC8-mailbox).
+            // A configuration from before the mailbox gets its key K when 连接 starts it (SPEC8-mailbox),
+            // and a strict one from before F7 its device communication flag (iOS 17.4 or later).
             if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||
                 autoConnectPaused || !manager.isEnabled || !Self.namesRuntimeExtension(manager) ||
-                !duplicateConfigurations.isEmpty || (!wasRunning && Self.mailboxKey(in: manager) == nil) {
+                !duplicateConfigurations.isEmpty || (!wasRunning && Self.mailboxKey(in: manager) == nil) ||
+                (!wasRunning && Self.needsDeviceCommunicationSave(manager)) {
                 // A save itself might make iOS stop the running tunnel.
                 if wasRunning { await announceStop() }
                 try await persist(profile, manager: manager)
@@ -771,6 +773,14 @@ final class VPNController: ObservableObject {
             refreshStatus()
             self.error = error.localizedDescription
         }
+    }
+
+    /// A saved strict configuration that still lets device communication bypass (saved before F7).
+    static func needsDeviceCommunicationSave(_ manager: NETunnelProviderManager) -> Bool {
+        guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+        return TunnelRoutingPolicy.needsDeviceCommunicationSave(
+            includesSystemServices: !configuration.excludeAPNs && !configuration.excludeCellularServices,
+            excludesDeviceCommunication: DeviceCommunication.included(in: configuration).map { !$0 })
     }
 
     /// The relay segment of 测速 (SPEC11 §5) for the tunnel running now, or nil when there is none:
@@ -1167,8 +1177,11 @@ final class VPNController: ObservableObject {
             configuration.excludeAPNs = false
             configuration.excludeCellularServices = false
         }
-        // AirPlay, CarPlay and Xcode device traffic: through the tunnel with the system services.
-        configuration.excludeDeviceCommunication = !routing.includeDeviceCommunication
+        // AirPlay, CarPlay and Xcode device traffic: through the tunnel with the system services
+        // (iOS 17.4 or later).
+        if #available(iOS 17.4, *) {
+            configuration.excludeDeviceCommunication = !routing.includeDeviceCommunication
+        }
 
         let previous = manager.protocolConfiguration
         let wasEnabled = manager.isEnabled
@@ -2099,7 +2112,7 @@ extension VPNController {
             includeAllNetworks: configuration?.includeAllNetworks,
             enforceRoutes: configuration?.enforceRoutes,
             onDemand: configuration == nil ? nil : manager?.isOnDemandEnabled,
-            deviceCommunication: configuration.map { !$0.excludeDeviceCommunication }
+            deviceCommunication: DeviceCommunication.included(in: configuration)
         )
         guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences() else {
             return (connection, nil)

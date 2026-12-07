@@ -745,4 +745,18 @@ private struct SplitMix64: RandomNumberGenerator {
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return z ^ (z >> 31)
     }
+
+    /// F7: 连接 saves a strict configuration from before the device communication flag again (iOS
+    /// 17.4 or later); nothing else, and nothing below 17.4 (nil).
+    func testAnOlderStrictConfigurationIsSavedAgainForDeviceCommunication() {
+        XCTAssertTrue(TunnelRoutingPolicy.needsDeviceCommunicationSave(includesSystemServices: true,
+                                                                       excludesDeviceCommunication: true))
+        XCTAssertFalse(TunnelRoutingPolicy.needsDeviceCommunicationSave(includesSystemServices: true,
+                                                                        excludesDeviceCommunication: false))
+        XCTAssertFalse(TunnelRoutingPolicy.needsDeviceCommunicationSave(includesSystemServices: false,
+                                                                        excludesDeviceCommunication: true))
+        XCTAssertFalse(TunnelRoutingPolicy.needsDeviceCommunicationSave(includesSystemServices: true,
+                                                                        excludesDeviceCommunication: nil),
+                       "below iOS 17.4 the flag does not exist")
+    }
 }
