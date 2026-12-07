@@ -5,9 +5,14 @@ import (
 	"sync/atomic"
 )
 
-// DefaultBudget is the share of a direction's bytes the wire policy may add as padding (3 %): above it, packets go
-// out at their own size until the share falls back under it.
-const DefaultBudget = 0.03
+// DefaultBudget is the share of a direction's bytes the wire policy may add as padding: above it, packets go out at
+// their own size until the share falls back under it. Downstream is allowed more (5 %): tlab's classcell separates
+// Solomon by its full-size packets (1354–1390 B against HTTP/3's 1441 B), and lifting those to the profile's top
+// class costs about that much on bulk.
+const (
+	DefaultBudget     = 0.03
+	DefaultDownBudget = 0.05
+)
 
 // WirePolicy is a quic.PacketSizePolicy that draws each ack-eliciting 1-RTT packet's size from one direction of a
 // profile, conditioned on being at least the packet's own size (and at most max). ACK-only packets keep their natural
@@ -31,6 +36,9 @@ func NewWirePolicy(p *Profile, up bool, budget float64) *WirePolicy {
 	}
 	if budget <= 0 {
 		budget = DefaultBudget
+		if !up {
+			budget = DefaultDownBudget
+		}
 	}
 	return &WirePolicy{s: newSampler(d.Sizes), budget: budget}
 }

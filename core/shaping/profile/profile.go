@@ -1,6 +1,7 @@
 // Package profile is Solomon's runtime flow profile (DESIGN19 §2.3, the 2026-12 Solomon push): the size and timing
 // statistics of real HTTP/3 browsing that the carrier's shaping aims at, per direction. tlab owns the
-// classifier-driven target (a JSON file in this format); Builtin is a stand-in until it arrives.
+// classifier-driven target (a JSON file in this format); Builtin is tlab's h3-browse-v1 (core/h3profile/profiles on
+// claude/r16-tlab): 200 plain-HTTP/3 lab traces, not real browsing, to be replaced as tlab refines it.
 //
 // The QUIC wire policy (WirePolicy) is the first consumer: instead of padding every ack-eliciting packet up a fixed
 // ladder of eleven sizes (itself a fingerprint: a browser's packet sizes are not eleven values), it draws each
@@ -31,9 +32,16 @@ type Profile struct {
 	Source string    `json:"source"`
 	Up     Direction `json:"up"`
 	Down   Direction `json:"down"`
+	// BurstGapMs: packets closer than this belong to one burst.
+	BurstGapMs float64 `json:"burstGapMs"`
 	// Burst and Idle are the timing statistics (used by the timing shaper; WirePolicy ignores them).
 	Burst Burst `json:"burst"`
-	Idle  Hist  `json:"idle"`
+	Idle  Idle  `json:"idle"`
+}
+
+// Idle describes idle periods between bursts.
+type Idle struct {
+	GapMs Hist `json:"gapMs"`
 }
 
 // Direction is one direction's statistics.
@@ -43,9 +51,8 @@ type Direction struct {
 	Sizes Hist `json:"sizes"`
 }
 
-// Burst describes request/response bursts: packets closer than GapMs's lower part belong to one burst.
+// Burst describes request/response bursts (Profile.BurstGapMs splits them).
 type Burst struct {
-	SplitMs      float64 `json:"splitMs"`
 	GapMs        Hist    `json:"gapMs"`
 	UpPerBurst   Hist    `json:"upPerBurst"`
 	DownPerBurst Hist    `json:"downPerBurst"`
