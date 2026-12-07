@@ -166,7 +166,8 @@ final class DiagnosticsModel {
             reSigned: vpn.configurationFromMirror || lastStop?.fromMirror == true,
             mirrorKeyBound: vpn.adoptedMirror?.mailboxKey != nil,
             running: snapshot?.running,
-            mailboxDelivered: mailboxDelivered
+            mailboxDelivered: mailboxDelivered,
+            localNetworkExposed: snapshot?.localNetworkExposed == true
         )
         document = DiagnosticsDocument.make(facts)
     }

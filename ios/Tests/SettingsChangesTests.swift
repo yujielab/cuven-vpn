@@ -44,7 +44,8 @@ final class SettingsChangesTests: XCTestCase {
             values.alwaysOn = true
             values.obfuscation = .strong
             values.transportPreference = .preferTCP
-            values.blockLAN = true
+            // 阻止局域网访问 is on by default (TunnelCrack LocalNet): the edit turns it off.
+            values.blockLAN = false
             values.dns = .quad9
         }
         let fields = SettingsChanges.fields(draft: draft, saved: SettingsValues(profile: saved), draftDiffers: true)

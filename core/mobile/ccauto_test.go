@@ -42,6 +42,7 @@ func ccTestWindow(perMille uint64, srtt time.Duration, policed bool) ccWindow {
 }
 
 func TestCCAutoRule(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	var a ccAuto
 	at := time.Unix(1_800_000_000, 0)
 	step := func(network string, w ccWindow) (int64, bool) {
@@ -160,6 +161,7 @@ func TestCCAutoForgetsOldNetworks(t *testing.T) {
 // controller's policer signal: no change on clean, jitter, bloat, app-limited and policed cells; lossy, long cells
 // pick L; short or light-loss cells do not. Decisions are a function of the windows alone, so seeds and replays agree.
 func TestCCAutoOnRecordedCells(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	cells := map[string][]ccWindow{}
 	var order []string
 	for _, name := range []string{"sim-stack-train-2026-12-02.jsonl", "sim-stack-held-2026-12-02.jsonl"} {
@@ -326,6 +328,7 @@ func TestSetTunnelCC(t *testing.T) {
 // StartWireGuard hands the choice to wg: fixed controllers as chosen, 自动 as a chooser over this engine's rule, and in
 // 高安全模式 always NewReno without a chooser (wg sends what the config says).
 func TestTunnelCCConfig(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	resetNetworkIdentity(t)
 	for _, test := range []struct {
 		mode        int64
@@ -461,6 +464,7 @@ func (v *viewTunnel) uplinks() []wg.TunnelCC {
 // moves both back to NewReno at once; a network change moves the upload controller to that network's choice.
 // 高安全 runs no feed.
 func TestAutoFeed(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	resetHint(t)
 	resetNetworkIdentity(t)
 	restore := ccPollInterval

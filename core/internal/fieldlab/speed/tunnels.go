@@ -118,6 +118,28 @@ type solomonConfig struct {
 	// Experiments, when set, is the 实验性功能 call the app makes at each start: mobile.ExperimentalSet(saved, "",
 	// conditions), which turns on the rows' DefaultOn features (TCP 加速 among them) unless saved says "no-<id>".
 	Experiments *solomonExperiments `json:",omitempty"`
+	// StatsDir, when set (FIELDLAB_SPEED_STATS in the harness's environment), receives the client engine's Stats
+	// every second as <StatsLabel>-<pid>.json: the controllers in effect (TunnelCCDownload "none" where the relay
+	// withdrew the grant, e.g. an early session) and LOSSY-1's counters, for the run's record.
+	StatsDir   string `json:",omitempty"`
+	StatsLabel string `json:",omitempty"`
+}
+
+// dumpStats writes e's Stats to dir every second until the process ends.
+func dumpStats(e *mobile.Engine, dir, label string) {
+	name := filepath.Join(dir, fmt.Sprintf("%s-%d.json", strings.NewReplacer("/", "_", " ", "_").Replace(label), os.Getpid()))
+	started := time.Now()
+	for {
+		time.Sleep(time.Second)
+		b, err := json.Marshal(struct {
+			Started, At time.Time
+			Stats       *mobile.Stats
+		}{started, time.Now(), e.Stats()})
+		if err == nil {
+			_ = os.WriteFile(name+".tmp", b, 0o644)
+			_ = os.Rename(name+".tmp", name)
+		}
+	}
 }
 
 type solomonExperiments struct{ Saved, Conditions string }
@@ -165,6 +187,9 @@ func serveSolomon(spec string) error {
 		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
 	fmt.Println("ready")
+	if c.StatsDir != "" {
+		go dumpStats(e, c.StatsDir, c.StatsLabel)
+	}
 	go logCarrierState(e) // speed/carrierstate.go: the carrier, 0-RTT and granted controller per run
 	errs := make(chan error, 2)
 	go func() {
@@ -552,7 +577,8 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	conf := solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
-		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue}
+		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue,
+		StatsDir: os.Getenv("FIELDLAB_SPEED_STATS"), StatsLabel: s.Name()}
 	if m := s.Mode; m != nil {
 		conf.Obfuscation, conf.Transport, conf.TunnelCC = m.Obfuscation, m.Transport, m.TunnelCC
 		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue

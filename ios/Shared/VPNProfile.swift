@@ -95,6 +95,11 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// 追踪器拦截 (DESIGN13 C3–C6). Profiles saved before this switch load with the default of D-11:
     /// on where 防止应用绕过 VPN is in force, off otherwise (until device gate G1 has run).
     let trackerBlocking: Bool
+    /// Which default 阻止局域网访问 started from. 1: local network allowed by default (saved before
+    /// TunnelCrack LocalNet's fix, read for a profile without the key). 2: blocked by default, so a
+    /// saved `blockLAN` of false is the user's choice. `migratingLocalNetworkDefault` moves a version 1
+    /// profile that allowed the local network to the new default.
+    let localNetworkDefault: Int
 
     var dnsServers: [String] { useCustomDNS ? customDNSServers : Self.defaultDNSServers }
 
@@ -123,7 +128,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         useCustomDNS: Bool = false,
         autoConnect: AutoConnect = .off,
         requirePostQuantum: Bool = false,
-        blockLAN: Bool = false,
+        blockLAN: Bool = true,
         preventBypass: Bool = true,
         highSecurity: Bool = false,
         https3Camouflage: Bool = false,
@@ -136,7 +141,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         obfuscationLevel: ObfuscationLevel = .balanced,
         transportPreference: TransportPreference = .auto,
         experiments: [String] = [],
-        trackerBlocking: Bool? = nil
+        trackerBlocking: Bool? = nil,
+        localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,6 +187,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.transportPreference = transportPreference
         self.experiments = Self.experimentIDs(experiments)
         self.trackerBlocking = trackerBlocking ?? (preventBypass || highSecurity || smartMode || alwaysOn)
+        self.localNetworkDefault = localNetworkDefault
     }
 
     /// The longest list `experiments` keeps.
@@ -206,7 +213,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
         case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
-        case transportPreference, experiments, trackerBlocking
+        case transportPreference, experiments, trackerBlocking, localNetworkDefault
     }
 
     init(from decoder: any Decoder) throws {
@@ -238,7 +245,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
                 TransportPreference.self, forKey: .transportPreference
             )) ?? .auto,
             experiments: (try? saved.decodeIfPresent([String].self, forKey: .experiments)) ?? [],
-            trackerBlocking: try? saved.decodeIfPresent(Bool.self, forKey: .trackerBlocking)
+            trackerBlocking: try? saved.decodeIfPresent(Bool.self, forKey: .trackerBlocking),
+            localNetworkDefault: (try? saved.decodeIfPresent(Int.self, forKey: .localNetworkDefault)) ?? 1
         )
     }
 
@@ -248,6 +256,25 @@ struct VPNProfile: Codable, Sendable, Equatable {
             host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
+            highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
+            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
+            transportPreference: transportPreference, experiments: experiments, trackerBlocking: trackerBlocking,
+            localNetworkDefault: localNetworkDefault
+        )
+    }
+
+    /// 阻止局域网访问's current default (TunnelCrack LocalNet): on.
+    static let currentLocalNetworkDefault = 2
+
+    /// A profile saved under the old default that allowed the local network moves to the new one
+    /// (blocked); nil when nothing changes. A profile saved under the new default keeps its choice.
+    func migratingLocalNetworkDefault() throws -> VPNProfile? {
+        guard localNetworkDefault < Self.currentLocalNetworkDefault, !blockLAN else { return nil }
+        return try VPNProfile(
+            host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
+            customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
+            requirePostQuantum: requirePostQuantum, blockLAN: true, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
             smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
             name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,

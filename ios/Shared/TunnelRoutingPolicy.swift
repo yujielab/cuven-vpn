@@ -22,13 +22,15 @@ struct TunnelRoutingPolicy: Equatable, Sendable {
         self.includeDeviceCommunication = includeDeviceCommunication
     }
 
-    /// The stricter value of each flag across every profile the tunnel may use.
-    init(profiles: [VPNProfile]) {
+    /// The stricter value of each flag across every profile the tunnel may use. `localNetwork`:
+    /// the current network's `LocalNetworkGuard` verdict; on a routable "LAN" (TunnelCrack LocalNet)
+    /// local traffic goes through the tunnel even where the profile allows the local network.
+    init(profiles: [VPNProfile], localNetwork: LocalNetworkGuard.Verdict = .unknown) {
         let blockLAN = profiles.contains { $0.blocksLAN }
         let allNetworks = profiles.contains { $0.preventsBypass }
         includeAllNetworks = allNetworks
         enforceRoutes = blockLAN && !allNetworks
-        excludeLocalNetworks = !blockLAN
+        excludeLocalNetworks = !blockLAN && !(allNetworks && localNetwork == .block)
         includeSystemServices = profiles.contains { $0.strict }
         includeDeviceCommunication = includeSystemServices
     }
