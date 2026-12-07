@@ -418,7 +418,7 @@ jobs:
           (cd core && CGO_ENABLED=0 go build -trimpath -mod=vendor -o "$RUNNER_TEMP/cuven-wg-relay" ./cmd/cuven-wg-relay)
           # The QR code holds the code secret, so only its size goes to the log.
           size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
-            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
+            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --no-domain --yes --name ci | wc -c)
           test "$size" -gt 0
       - name: Relay residue at T+5 min
         if: steps.decide.outputs.run == 'true'
@@ -446,7 +446,7 @@ jobs:
           # The installer prints the QR code of the first multi-device code (ci) on standard
           # output. It holds the code secret, so only its size goes to the log.
           size=$(sudo scripts/vps/cuven-install.sh --binary "$RUNNER_TEMP/cuven-wg-relay" \
-            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --yes --name ci | wc -c)
+            --cuvenctl scripts/vps/cuvenctl --host 127.0.0.1 --no-domain --yes --name ci | wc -c)
           test "$size" -gt 0
       - name: Check the services and the TLS decoy on TCP 443
         run: |
