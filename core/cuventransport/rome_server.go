@@ -542,9 +542,11 @@ func (s *RomeServer) newSession(user *romeUser, rc *romeConn) (*romeSession, int
 	// The user was looked up before verification: a reload may have removed or disabled it, or changed its key, since.
 	// ApplyUsers stores the users before it looks for their sessions under s.mu, so a session added here either sees
 	// the new users or is found by that look.
-	if u := s.users.Load().lookup(user.id); u == nil || u.disabled || !u.public.Equal(user.public) {
+	u := s.users.Load().lookup(user.id)
+	if u == nil || u.disabled || !u.public.Equal(user.public) {
 		return nil, 0
 	}
+	user = u // the current record: limits a racing reload changed, and keySince, are this one's
 	if s.perUser[user.id] >= user.sessions {
 		return nil, http.StatusTooManyRequests
 	}
@@ -589,6 +591,12 @@ func (s *RomeServer) forget(sess *romeSession) {
 // issueTicket returns a ROME_TICKET capsule for a session.
 func (s *RomeServer) issueTicket(sess *romeSession) ([]byte, error) {
 	now := s.now()
+	if ks := sess.user.keySince; !ks.IsZero() && now.Unix() <= ks.Unix() {
+		// Tickets carry whole seconds and login refuses one issued in keySince's second (an earlier key's). A
+		// session of the current key, started in that second, dates its ticket to the next second; an earlier
+		// key's session holds that key's keySince, so this never helps its tickets.
+		now = time.Unix(ks.Unix()+1, 0)
+	}
 	t := rome.Ticket{KeyID: sess.user.id, SessionID: sess.id, Issued: now, Expires: now.Add(romeTicketLifetime)}
 	if _, err := rand.Read(t.ID[:]); err != nil {
 		return nil, err

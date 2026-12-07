@@ -142,3 +142,50 @@ func TestRomeReloadRemovedGoAwayDisabled(t *testing.T) {
 		t.Fatalf("capsule %#x: reason %d %v, want disabled", typ, reason, err)
 	}
 }
+
+// Fix-check MINOR: tickets carry whole seconds and login refuses one issued in keySince's second, so the first ticket
+// of a key changed (or a user added) in the same second was refused. It is dated to the next second.
+func TestRomeTicketInKeySinceSecond(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line(""))
+	_, newKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := romeUserKey{id: u.id, key: newKey}
+	if err := os.WriteFile(f.server.opts.UsersFile, []byte(changed.line("")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Early in a second, so the reload, the login and its ticket share it.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 10*time.Millisecond)))
+	if _, err := f.server.ReloadUsers(); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, ticket, _ := openSessionQ(t, f.dialQ(t), changed)
+	c := f.dialQ(t)
+	if _, rsp := c.request(t, sessionRequest(ticketValue(t, c, ticket))); rsp.StatusCode != http.StatusOK {
+		t.Fatalf("the new key's first ticket, issued in the reload's second: %d", rsp.StatusCode)
+	}
+}
+
+// Fix-check NIT: newSession builds the session from the current user record, so limits a reload changed between
+// the login's lookup and the session's start apply.
+func TestRomeNewSessionCurrentLimits(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line("flows=10"))
+	stale := f.server.users.Load().lookup(u.id)
+	if err := os.WriteFile(f.server.opts.UsersFile, []byte(u.line("flows=2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.server.ReloadUsers(); err != nil {
+		t.Fatal(err)
+	}
+	sess, _ := f.server.newSession(stale, &romeConn{})
+	if sess == nil {
+		t.Fatal("no session")
+	}
+	defer sess.close()
+	if sess.user.flows != 2 {
+		t.Fatalf("session flows %d, want the reloaded 2", sess.user.flows)
+	}
+}
