@@ -2,6 +2,8 @@ package wg
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"runtime"
@@ -154,6 +156,51 @@ func TestPerfCostCell(t *testing.T) {
 		t.Logf("run %d/%d done", run+1, runs)
 	}
 
+	if out := os.Getenv("CUVEN_COST_SCORECARD"); out != "" {
+		rowName := map[Carrier]string{CarrierHTTPS3: "Solomon HTTPS/3", CarrierTCP: "Solomon TCP carrier", CarrierNone: "wireguard-go (bare)"}
+		var cells []costCell
+		for _, role := range []string{"client", "relay", "wgserver"} {
+			for _, load := range loads {
+				for _, up := range dirs {
+					path := "loopback in-process"
+					c := costCell{
+						Name:     fmt.Sprintf("%s CPU per GB, paced %d %% %s, %s", role, load, dirName(up), path),
+						Metric:   role + " CPU seconds per GB of delivered inner traffic",
+						Unit:     "CPU-s/GB",
+						Path:     path,
+						PathKind: "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+						Note:     fmt.Sprintf("offered %.0f Mbit/s inner", full[up]*float64(load)/100),
+					}
+					for i, p := range paths {
+						s := samples[key{i, up, load}]
+						values := map[string][]float64{"client": s.client, "relay": s.relay, "wgserver": s.wgserver}[role]
+						row := costRow{Key: rowName[p.carrier], Protocol: rowName[p.carrier], Reference: p.carrier == CarrierHTTPS3}
+						for run, v := range values {
+							row.Runs = append(row.Runs, costRun{Index: run, Value: v})
+						}
+						c.Rows = append(c.Rows, row)
+					}
+					cells = append(cells, c)
+				}
+			}
+		}
+		line, err := json.MarshalIndent(map[string]any{
+			"label":  "paced cost cell (TestPerfCostCell)",
+			"when":   time.Now().UTC(),
+			"method": "wg.TestPerfCostCell: calibrate by flood, then the same paced inner load on every path, runs interleaved across paths",
+			"machine": map[string]any{
+				"cpus": runtime.NumCPU(), "gomaxprocs": runtime.GOMAXPROCS(0), "go": runtime.Version(), "os": runtime.GOOS,
+			},
+			"cells": cells,
+		}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, line, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for i, p := range paths {
 		for _, up := range dirs {
 			for _, load := range loads {
@@ -188,6 +235,35 @@ func TestPerfCostCell(t *testing.T) {
 }
 
 const costProfileHz = 1000
+
+// costCell, costRow and costRun write the JSON shape of internal/fieldlab's Cell, Row and Run (that package builds
+// only under the fieldlab and advlab tags), so cuven-matrix -extra merges the file; the matrix calls Finish.
+type costCell struct {
+	Name           string    `json:"name"`
+	Metric         string    `json:"metric"`
+	Unit           string    `json:"unit"`
+	HigherIsBetter bool      `json:"higherIsBetter"`
+	Path           string    `json:"path"`
+	PathKind       string    `json:"pathKind"`
+	Note           string    `json:"note,omitempty"`
+	Rows           []costRow `json:"rows"`
+}
+
+type costRow struct {
+	Key       string    `json:"key"`
+	Protocol  string    `json:"protocol"`
+	Mode      string    `json:"mode"`
+	Version   string    `json:"version"`
+	Config    string    `json:"config"`
+	Reference bool      `json:"reference,omitempty"`
+	Runs      []costRun `json:"runs"`
+}
+
+type costRun struct {
+	Index int     `json:"index"`
+	Seed  uint64  `json:"seed"`
+	Value float64 `json:"value"`
+}
 
 // processCPU is the process's user plus system CPU time so far.
 func processCPU() time.Duration {
