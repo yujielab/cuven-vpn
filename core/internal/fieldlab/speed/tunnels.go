@@ -112,6 +112,9 @@ type solomonConfig struct {
 	HighSecurity bool  `json:",omitempty"`
 	Shaping      int64 `json:",omitempty"`
 	FairQueue    bool  // FQ-TUNNEL U (wg.EnableFairQueue)
+	// LossTolerantCC, when set, is wg.LossTolerantCC for the client (TCP-TERM's upload controller); nil keeps the
+	// build's default.
+	LossTolerantCC *bool `json:",omitempty"`
 }
 
 func serveSolomon(spec string) error {
@@ -127,6 +130,9 @@ func serveSolomon(spec string) error {
 		return err
 	}
 	wg.EnableFairQueue(c.FairQueue)
+	if c.LossTolerantCC != nil {
+		wg.LossTolerantCC(*c.LossTolerantCC)
+	}
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
@@ -419,6 +425,9 @@ type SolomonMode struct {
 	Shaping      int64
 	// FairQueue is the client's upstream fair queue (FQ-TUNNEL U).
 	FairQueue bool
+	// LossTolerantCC, when set, is the client's wg.LossTolerantCC (TCP-TERM's upload controller); nil: the build's
+	// default.
+	LossTolerantCC *bool
 	// Reference marks the matrix's reference row.
 	Reference bool
 	// Note is quoted in Config (what the mode stands for).
@@ -440,8 +449,8 @@ func (s Solomon) Name() string {
 }
 func (s Solomon) Config() string {
 	if m := s.Mode; m != nil {
-		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, fair queue %t, env [%s], MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
-			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, m.FairQueue, strings.Join(m.Env, " "),
+		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, fair queue %t, client loss-tolerant CC %s, env [%s], MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
+			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, m.FairQueue, boolOr(m.LossTolerantCC, "build default"), strings.Join(m.Env, " "),
 			strings.Join(append(append([]string{}, s.RelayArgs...), m.RelayArgs...), " "))
 	}
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
@@ -533,6 +542,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	if m := s.Mode; m != nil {
 		conf.Obfuscation, conf.Transport, conf.TunnelCC = m.Obfuscation, m.Transport, m.TunnelCC
 		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue
+		conf.LossTolerantCC = m.LossTolerantCC
 	}
 	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) {
@@ -641,4 +651,12 @@ func (r *restarter) stop() {
 		r.current()
 		r.current = nil
 	}
+}
+
+// boolOr renders an optional switch.
+func boolOr(b *bool, unset string) string {
+	if b == nil {
+		return unset
+	}
+	return fmt.Sprint(*b)
 }

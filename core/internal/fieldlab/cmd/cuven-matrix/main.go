@@ -30,6 +30,7 @@ func main() {
 	smoke := flag.Bool("smoke", false, "smoke run: n=1, the clean path, 5 s windows, 3 pages (wiring check, never a result)")
 	flag.StringVar(&o.Bin, "bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
 	flag.StringVar(&o.Out, "out", "matrix-out", "output directory")
+	addSolomon := flag.String("add-solomon", "", "Solomon rows appended to -solomon (same format), e.g. a guard row on some hosts only")
 	flag.StringVar(&o.Solomon, "solomon", matrix.DefaultSolomon, "Solomon rows: Label=obf:N,transport:N,cc:N,hs:0|1,shaping:N,ref:0|1;...")
 	flag.StringVar(&rivals, "rivals", strings.Join(matrix.DefaultRivals, ","), "rival rows (configs names; name*2 = Brutal at twice the rate); empty for none")
 	flag.StringVar(&paths, "paths", "", "path classes (clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock); empty for all")
@@ -52,6 +53,9 @@ func main() {
 			}
 		}
 		return out
+	}
+	if *addSolomon != "" {
+		o.Solomon += ";" + *addSolomon
 	}
 	o.Rivals, o.Paths, o.Measures, o.Extra = split(rivals), split(paths), split(measures), split(extra)
 	if o.Rivals == nil {
