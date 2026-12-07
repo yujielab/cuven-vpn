@@ -1,11 +1,11 @@
 {
-  "commit": "00152ed36402d6573f16f9da28a17c7d149b6129",
+  "commit": "80a9d201a4ec5d8f5ae58d9e443e1d28127e9866",
   "binaries": {
     "amneziawg-go": "512c0650a2e3fd66b4a451fb7906ed0fa00f8ed3a55068ab9189a1b95d5a7293",
     "awg": "69d1349275a1a97853478c75b62019fcd6707022f231c794e7f45b00e3d0f8e9",
-    "fieldlab-site": "cb8c38428682510d1564ee6e6cf26b348189fde27540411bdb5d252cbc9ea2fe",
+    "fieldlab-site": "77a06ea4742190049088c811badb7afe9b698606478a79a219fe6dff3e98665e",
     "hysteria": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
-    "privacy.test (the harness)": "b46bce150fd01625119e6ab4d48833a96654613386867fed1f46bd484ad4cc7b",
+    "privacy.test (the harness)": "205b2489b0b5342e11d0e112193d8de187eeb45d4717399a2ac99dcf16fcec0a",
     "sing-box": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
     "wg": "db75235c853de9bb1c20df798ab86c9a3bc4bdf3fc66758e1aaed6f5e23973a8",
     "wireguard": "260a633a96cffcc4bd35c2c42473ce0c02401a3bce3fc2fbe8b8d8e4c7d5cb62",
@@ -31,16 +31,71 @@
         "/tmp/env-manager.log",
         "/tmp/environment-manager.out"
       ],
-      "stableSame": 21,
+      "stableSame": 20,
       "stablePrefix": 4,
       "firstSize": [
         148,
         148
       ],
+      "connectSeconds": 60,
+      "connectPackets": 25,
+      "connectExchanges": 3,
+      "connectDetail": [
+        {
+          "startMs": 108,
+          "packets": 23,
+          "up": 14,
+          "down": 9,
+          "upBytes": 1508,
+          "downBytes": 1276
+        },
+        {
+          "startMs": 10128,
+          "packets": 1,
+          "up": 0,
+          "down": 1,
+          "upBytes": 0,
+          "downBytes": 32
+        },
+        {
+          "startMs": 35129,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 129,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 25130,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 50130,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
       "idleSeconds": 60,
       "idlePackets": 3,
       "idleExchanges": 3,
-      "keepaliveMedianMs": 25001
+      "keepaliveMedianMs": 25000
     },
     {
       "protocol": "wireguard",
@@ -58,12 +113,15 @@
         "urlPath": false
       },
       "filesWritten": null,
-      "stableSame": 21,
+      "stableSame": 20,
       "stablePrefix": 4,
       "firstSize": [
         148,
         148
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -88,19 +146,74 @@
       "stableSame": 0,
       "stablePrefix": 0,
       "firstSize": [
-        56,
-        40
+        45,
+        66
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 37,
+      "connectExchanges": 3,
+      "connectDetail": [
+        {
+          "startMs": 109,
+          "packets": 35,
+          "up": 26,
+          "down": 9,
+          "upBytes": 2313,
+          "downBytes": 1336
+        },
+        {
+          "startMs": 10135,
+          "packets": 1,
+          "up": 0,
+          "down": 1,
+          "upBytes": 0,
+          "downBytes": 32
+        },
+        {
+          "startMs": 35136,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 136,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 25137,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 50138,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
       ],
       "idleSeconds": 60,
-      "idlePackets": 2,
-      "idleExchanges": 2,
-      "keepaliveMedianMs": 25000
+      "idlePackets": 3,
+      "idleExchanges": 3,
+      "keepaliveMedianMs": 25001
     },
     {
       "protocol": "amneziawg",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 5957,
+        "bytes": 5817,
         "clientAddress": false,
         "destination": false,
         "urlPath": false
@@ -112,12 +225,15 @@
         "urlPath": false
       },
       "filesWritten": null,
-      "stableSame": 1,
+      "stableSame": 0,
       "stablePrefix": 0,
       "firstSize": [
-        46,
-        68
+        56,
+        55
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -186,14 +302,117 @@
         4588
       ],
       "stableSame": 12,
-      "stablePrefix": 6,
+      "stablePrefix": 0,
       "firstSize": [
         1250,
         1250
       ],
+      "connectSeconds": 60,
+      "connectPackets": 62,
+      "connectExchanges": 6,
+      "connectDetail": [
+        {
+          "startMs": 9,
+          "packets": 52,
+          "up": 28,
+          "down": 24,
+          "upBytes": 12114,
+          "downBytes": 12074
+        },
+        {
+          "startMs": 10164,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20199,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30226,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40261,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50296,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 332,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 10366,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20401,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30437,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40473,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50508,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
       "idleSeconds": 60,
-      "idlePackets": 10,
-      "idleExchanges": 5,
+      "idlePackets": 12,
+      "idleExchanges": 6,
       "keepaliveMedianMs": 10035
     },
     {
@@ -258,12 +477,15 @@
         4588,
         4588
       ],
-      "stableSame": 13,
+      "stableSame": 12,
       "stablePrefix": 0,
       "firstSize": [
         1250,
         1250
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -331,15 +553,118 @@
         4588,
         4588
       ],
-      "stableSame": 13,
-      "stablePrefix": 0,
+      "stableSame": 14,
+      "stablePrefix": 6,
       "firstSize": [
         1250,
         1250
       ],
+      "connectSeconds": 60,
+      "connectPackets": 62,
+      "connectExchanges": 6,
+      "connectDetail": [
+        {
+          "startMs": 7,
+          "packets": 52,
+          "up": 28,
+          "down": 24,
+          "upBytes": 11475,
+          "downBytes": 12450
+        },
+        {
+          "startMs": 10162,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20197,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30233,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40261,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50296,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 332,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 10367,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20402,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30437,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40473,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50508,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
       "idleSeconds": 60,
-      "idlePackets": 10,
-      "idleExchanges": 5,
+      "idlePackets": 12,
+      "idleExchanges": 6,
       "keepaliveMedianMs": 10035
     },
     {
@@ -410,6 +735,9 @@
         1250,
         1250
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -419,7 +747,7 @@
       "protocol": "tuic-v5",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 2523,
+        "bytes": 2487,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
@@ -483,14 +811,117 @@
         4588,
         4588
       ],
-      "stableSame": 16,
+      "stableSame": 10,
       "stablePrefix": 0,
       "firstSize": [
         1280,
         1280
       ],
+      "connectSeconds": 60,
+      "connectPackets": 53,
+      "connectExchanges": 6,
+      "connectDetail": [
+        {
+          "startMs": 119,
+          "packets": 33,
+          "up": 17,
+          "down": 16,
+          "upBytes": 10064,
+          "downBytes": 8695
+        },
+        {
+          "startMs": 10122,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 50
+        },
+        {
+          "startMs": 20121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 30131,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 40121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 50125,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 50
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 129,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 10121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 20131,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 30121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 40122,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 50131,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        }
+      ],
       "idleSeconds": 60,
-      "idlePackets": 22,
+      "idlePackets": 24,
       "idleExchanges": 6,
       "keepaliveMedianMs": 10000
     },
@@ -504,7 +935,7 @@
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2469,
+        "bytes": 2464,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -562,12 +993,15 @@
         4588,
         4588
       ],
-      "stableSame": 11,
-      "stablePrefix": 0,
+      "stableSame": 14,
+      "stablePrefix": 5,
       "firstSize": [
         1280,
         1280
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -597,14 +1031,14 @@
             "http/1.1"
           ],
           "groups": [
-            19018,
+            64250,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            19018,
+            64250,
             4588,
             29
           ],
@@ -620,14 +1054,14 @@
             "http/1.1"
           ],
           "groups": [
-            19018,
+            43690,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            19018,
+            43690,
             4588,
             29
           ],
@@ -643,14 +1077,14 @@
             "http/1.1"
           ],
           "groups": [
-            19018,
+            39578,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            19018,
+            39578,
             4588,
             29
           ],
@@ -666,14 +1100,14 @@
             "http/1.1"
           ],
           "groups": [
-            56026,
+            60138,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            56026,
+            60138,
             4588,
             29
           ],
@@ -689,30 +1123,59 @@
         4588,
         4588
       ],
-      "stableSame": 51,
-      "stablePrefix": 3,
+      "stableSame": 56,
+      "stablePrefix": 4,
       "firstSize": [
         1791,
-        1759,
-        1823,
-        1823
+        1791,
+        1791,
+        1759
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 40,
+      "connectExchanges": 3,
+      "connectDetail": [
+        {
+          "startMs": 116,
+          "packets": 24,
+          "up": 14,
+          "down": 10,
+          "upBytes": 4324,
+          "downBytes": 4660
+        },
+        {
+          "startMs": 800,
+          "packets": 12,
+          "up": 8,
+          "down": 4,
+          "upBytes": 48,
+          "downBytes": 48
+        },
+        {
+          "startMs": 2122,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 0,
+          "downBytes": 48
+        }
       ],
       "idleSeconds": 60,
-      "idlePackets": 6,
-      "idleExchanges": 2,
-      "keepaliveMedianMs": 975
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
     },
     {
       "protocol": "vless-reality-vision",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 4844,
+        "bytes": 4796,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 4872,
+        "bytes": 4853,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -726,14 +1189,14 @@
             "http/1.1"
           ],
           "groups": [
-            47802,
+            35466,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            47802,
+            35466,
             4588,
             29
           ],
@@ -749,14 +1212,14 @@
             "http/1.1"
           ],
           "groups": [
-            2570,
+            60138,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            2570,
+            60138,
             4588,
             29
           ],
@@ -772,14 +1235,14 @@
             "http/1.1"
           ],
           "groups": [
-            47802,
+            14906,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            47802,
+            14906,
             4588,
             29
           ],
@@ -795,14 +1258,14 @@
             "http/1.1"
           ],
           "groups": [
-            31354,
+            10794,
             4588,
             29,
             23,
             24
           ],
           "keyShares": [
-            31354,
+            10794,
             4588,
             29
           ],
@@ -818,14 +1281,17 @@
         4588,
         4588
       ],
-      "stableSame": 65,
-      "stablePrefix": 3,
+      "stableSame": 62,
+      "stablePrefix": 4,
       "firstSize": [
-        1791,
-        1791,
+        1759,
         1823,
-        1823
+        1759,
+        1791
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -835,13 +1301,13 @@
       "protocol": "trojan",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 2283,
+        "bytes": 2278,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2467,
+        "bytes": 2472,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -951,13 +1417,26 @@
         4588,
         4588
       ],
-      "stableSame": 218,
+      "stableSame": 220,
       "stablePrefix": 11,
       "firstSize": [
         1527,
         1527,
         1527,
         1527
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 32,
+      "connectExchanges": 1,
+      "connectDetail": [
+        {
+          "startMs": 117,
+          "packets": 32,
+          "up": 16,
+          "down": 16,
+          "upBytes": 3601,
+          "downBytes": 4242
+        }
       ],
       "idleSeconds": 60,
       "idlePackets": 0,
@@ -968,13 +1447,13 @@
       "protocol": "trojan",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 2283,
+        "bytes": 2288,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2477,
+        "bytes": 2472,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -1084,7 +1563,7 @@
         4588,
         4588
       ],
-      "stableSame": 217,
+      "stableSame": 227,
       "stablePrefix": 11,
       "firstSize": [
         1527,
@@ -1092,6 +1571,9 @@
         1527,
         1527
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,
@@ -1101,13 +1583,13 @@
       "protocol": "shadowsocks-2022",
       "logLevel": "default",
       "serverLogs": {
-        "bytes": 2375,
+        "bytes": 2390,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2479,
+        "bytes": 2484,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
@@ -1116,10 +1598,23 @@
       "stableSame": 1,
       "stablePrefix": 0,
       "firstSize": [
-        699,
-        417,
-        474,
-        666
+        338,
+        441,
+        528,
+        289
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 20,
+      "connectExchanges": 1,
+      "connectDetail": [
+        {
+          "startMs": 118,
+          "packets": 20,
+          "up": 12,
+          "down": 8,
+          "upBytes": 817,
+          "downBytes": 564
+        }
       ],
       "idleSeconds": 60,
       "idlePackets": 0,
@@ -1130,26 +1625,29 @@
       "protocol": "shadowsocks-2022",
       "logLevel": "debug",
       "serverLogs": {
-        "bytes": 2390,
+        "bytes": 2395,
         "clientAddress": true,
         "destination": true,
         "urlPath": false
       },
       "clientLogs": {
-        "bytes": 2118,
+        "bytes": 2114,
         "clientAddress": false,
         "destination": true,
         "urlPath": false
       },
       "filesWritten": null,
-      "stableSame": 2,
+      "stableSame": 0,
       "stablePrefix": 0,
       "firstSize": [
-        252,
-        209,
-        485,
-        310
+        663,
+        455,
+        250,
+        188
       ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
       "idleSeconds": 0,
       "idlePackets": 0,
       "idleExchanges": 0,

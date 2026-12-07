@@ -1,6 +1,6 @@
 # FET first packets, Linux lab, 2026-12-06
 
-These are shield's FET input files. Each line has exactly the keys protocol, mode, transport and payload. The payload is the first client payload to the server, as hex, from one fresh client session. There is one capture per session (tcpdump --immediate-mode) and n = 12 sessions per variant. They were built and run at commit 00152ed, with the same binaries (SHA-256) as 2026-12-06-linux.md. Lab keys and test certificates are made fresh each run, and the SNI is www.fieldlab.test.
+These are shield's FET input files. Each line has exactly the keys protocol, mode, transport and payload. The payload is the first client payload to the server, as hex, from one fresh client session. There is one capture per session (tcpdump --immediate-mode) and n = 12 sessions per variant. They were built and run at commit 00152ed, with the same rival binaries (SHA-256) as the 2026-12-06 privacy run (2026-12-06-linux.md, in git history at 68b5381; the rival binaries are unchanged in 2026-12-07-linux.md). Lab keys and test certificates are made fresh each run, and the SNI is www.fieldlab.test.
 
 - 2026-12-06-fet-first-packets.jsonl: the rivals (privacy.TestFirstPackets).
 - 2026-12-06-fet-first-packets-solomon.jsonl: Cuven Solomon (privacy.TestFirstPacketsSolomon). The app engine runs against cuven-wg-relay built at 00152ed, in IP mode (installer default, no SNI) and --domain mode (recommended, SNI in clear).
