@@ -80,7 +80,8 @@ type Config struct {
 	// Link returns the bound interface's current addresses (InterfaceLink: link-local ones left out, they are the
 	// same on every network), nil when it is gone or down; LinkAddrs are its addresses when the control ran
 	// (Control). A round counts only while the interface keeps them, checked before, every 100 ms during and after
-	// the round: the same IPv4 addresses, and one of the IPv6 ones (temporary addresses rotate). Otherwise (the
+	// the round: the same IPv4 addresses, and one of the IPv6 ones (temporary addresses rotate), or none if the
+	// control's network had none. Otherwise (the
 	// interface died, flapped, or the device moved to another network) silence says nothing about the path traffic
 	// now takes, and every probe not answered is an error. Nil Link: no check (tests, the lab).
 	Link      func() []netip.Addr
@@ -98,23 +99,33 @@ func InterfaceLink(ifname string, ifindex int) func() []netip.Addr {
 		} else {
 			ifi, err = net.InterfaceByName(ifname)
 		}
-		if err != nil || ifi.Flags&net.FlagUp == 0 || ifname != "" && ifi.Name != ifname {
+		if err != nil || !usable(ifi.Flags) || ifname != "" && ifi.Name != ifname {
 			return nil
 		}
 		addrs, err := ifi.Addrs()
 		if err != nil {
 			return nil
 		}
-		var out []netip.Addr
-		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok {
-				if ip, ok := netip.AddrFromSlice(n.IP); ok && !ip.Unmap().IsLinkLocalUnicast() {
-					out = append(out, ip.Unmap().WithZone(""))
-				}
+		return networkAddrs(addrs)
+	}
+}
+
+// usable: the interface is up and running (a Wi-Fi interface that lost its association stays up, keeps its
+// addresses, and drops what it is given: silence that would read as a pass).
+func usable(f net.Flags) bool { return f&net.FlagUp != 0 && f&net.FlagRunning != 0 }
+
+// networkAddrs is the interface's addresses that identify its network: link-local ones are left out (the same on
+// every network).
+func networkAddrs(addrs []net.Addr) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(n.IP); ok && !ip.Unmap().IsLinkLocalUnicast() {
+				out = append(out, ip.Unmap().WithZone(""))
 			}
 		}
-		return out
 	}
+	return out
 }
 
 // linkHolds reports whether the bound interface is up with an address and, once the control has run, still has its
@@ -150,7 +161,7 @@ func sameLink(then, now []netip.Addr) bool {
 	}
 	then6, now6 := family(then, false), family(now, false)
 	if len(then6) == 0 {
-		return len(then4) > 0
+		return len(then4) > 0 && len(now6) == 0 // IPv6 that the control's network did not have: another network
 	}
 	for _, a := range now6 {
 		if slices.Contains(then6, a) {
@@ -161,8 +172,9 @@ func sameLink(then, now []netip.Addr) bool {
 }
 
 // Control runs the positive controls (with the tunnel off) and returns them with the interface's addresses for
-// Config.LinkAddrs. Without an address at the start, or with the addresses changing during the round, every
-// reading is an error: the control would vouch for a network it did not probe.
+// Config.LinkAddrs. Without an address at the start, or with the link changing at any point of the round (before,
+// during or after), every reading is an error, answered ones too: the control would vouch for a network it did not
+// probe.
 func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, []netip.Addr) {
 	cfg.LinkAddrs = nil
 	if cfg.Link != nil {
@@ -175,8 +187,8 @@ func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, []netip.Addr)
 			return out, nil
 		}
 	}
-	out := Round(ctx, d, cfg)
-	if cfg.LinkAddrs != nil && !cfg.linkHolds() {
+	out, stale := round(ctx, d, cfg)
+	if stale {
 		for i := range out {
 			out[i] = Result{Probe: out[i].Probe, Err: true}
 		}
@@ -262,6 +274,12 @@ func (c Config) Probes() []Probe {
 // Round runs every probe of cfg once, in parallel, and returns their results in Probes order. If the bound interface
 // did not hold (Config.Link) before, during and after, every reading but a leak is an error.
 func Round(ctx context.Context, d Dialer, cfg Config) []Result {
+	out, _ := round(ctx, d, cfg)
+	return out
+}
+
+// round is Round, also reporting whether the link did not hold.
+func round(ctx context.Context, d Dialer, cfg Config) ([]Result, bool) {
 	probes := cfg.Probes()
 	out := make([]Result, len(probes))
 	var stale atomic.Bool
@@ -303,8 +321,9 @@ func Round(ctx context.Context, d Dialer, cfg Config) []Result {
 				out[i] = Result{Probe: out[i].Probe, Err: true} // the link changed: nothing but a leak counts
 			}
 		}
+		return out, true
 	}
-	return out
+	return out, false
 }
 
 func run(ctx context.Context, d Dialer, cfg Config, p Probe) Result {
