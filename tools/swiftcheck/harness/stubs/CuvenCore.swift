@@ -13,6 +13,9 @@ open class MobileEngine {
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}
     open func setDialFirst(_ on: Bool) {}
+    open func setWakeRedial(_ on: Bool) {}
+    open func sleep() -> Bool { false }
+    open func wake() -> Bool { false }
     open func setShield(_ s: MobileShield?) {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
