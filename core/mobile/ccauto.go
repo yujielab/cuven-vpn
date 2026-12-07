@@ -119,8 +119,8 @@ const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
 
 // ccLossyLong is L, the controller 自动 picks on a lossy, long path: a three-way switch (lead decision), set by name
 // with SetLossyUploader: "losstol" (the default: r17-losscc's loss-tolerant controller, BBRv1 with the random-loss
-// compensation, at or above BBRv1 in every cell of the lead's interleaved A/B), "bbr1" (BBRv1, what TUIC and
-// Hysteria ship) or "bbr3".
+// compensation; shield's interleaved A/B, n=3: identical to BBRv1 at 0 % loss, equal within the run-to-run spread at
+// 1–3 %, the 1 %/200 ms mean slightly lower, ahead at 10 %), "bbr1" (BBRv1, what TUIC and Hysteria ship) or "bbr3".
 var ccLossyLong = int64(wg.TunnelCCLossTol)
 
 // ccLossTol is r17-losscc's loss-tolerant controller as a wg.TunnelCC value; -1 until it registers one (then
