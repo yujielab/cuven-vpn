@@ -178,6 +178,13 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer dest.Close()
+	if dialedSelf(dest) && !t.egress.exempt(destination.Addr()) {
+		// An own address that appeared between the egress policy's refreshes (docker0, a new IP, DHCP): the kernel
+		// answered from the destination address itself (R1).
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusForbidden)
+		return
+	}
 	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
@@ -189,6 +196,19 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	// window budget, still bounds what all streams hold together.
 	raiseConnectWindow(w)
 	splice(ctx, cancel, st, stream, dest, t.now)
+}
+
+// dialedSelf reports whether conn's local and remote IPs are the same: the destination was one of the host's own
+// addresses.
+func dialedSelf(conn net.Conn) bool {
+	local, lok := conn.LocalAddr().(*net.TCPAddr)
+	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
+	if !lok || !rok {
+		return false
+	}
+	l, _ := netip.AddrFromSlice(local.IP)
+	r, _ := netip.AddrFromSlice(remote.IP)
+	return l.Unmap() == r.Unmap()
 }
 
 // refuseConnect answers a CONNECT stream with status and ends it: HTTP/3 sends a CONNECT's response headers only

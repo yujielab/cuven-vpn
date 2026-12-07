@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -583,5 +584,42 @@ func TestTCPTermRefusesToStartWithoutHostAddresses(t *testing.T) {
 	interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
 	if _, err := HostAddresses(); err == nil {
 		t.Fatal("no address at all was accepted")
+	}
+}
+
+// selfConn is a net.Conn whose local and remote addresses are the same IP (a dial that reached an own address the
+// egress policy had not seen yet).
+type selfConn struct{ net.Conn }
+
+func (selfConn) LocalAddr() net.Addr {
+	return &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 40000}
+}
+func (selfConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 22} }
+
+// TestTCPTermRefusesDialedSelf (R1): a dial that lands on one of the host's own addresses, one that appeared between
+// the egress policy's refreshes, is refused with 403 and counted as refused, whatever the table said.
+func TestTCPTermRefusesDialedSelf(t *testing.T) {
+	counters := &RelayCounters{}
+	egress := newEgressPolicy()
+	egress.ownFunc = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("192.0.2.99")}, nil }
+	term := newTCPTermination(4, 1<<40, egress, counters)
+	term.dial = func(context.Context, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		return selfConn{a}, nil
+	}
+	s := term.newSession(t.Context(), "")
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodConnect, "https://relay.test", nil)
+	r.Host = "93.184.216.34:22" // allowed by the table: the host's addresses it knows do not include it
+	s.serveConnectTCP(w, r, nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("a dial that reached an own address got %d, want 403", w.Code)
+	}
+	if counters.CarrierTCPRefused.Load() != 1 || counters.CarrierTCPStreams.Load() != 0 {
+		t.Fatalf("refused %d, streams %d", counters.CarrierTCPRefused.Load(), counters.CarrierTCPStreams.Load())
+	}
+	if term.active.Load() != 0 {
+		t.Fatal("the refused stream kept its place")
 	}
 }
