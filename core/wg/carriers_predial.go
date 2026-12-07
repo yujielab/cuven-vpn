@@ -39,13 +39,35 @@ var (
 	// tcpFirstOnBlockedUDP: a path change onto a network known to block or impair UDP goes to TCP without trying the
 	// QUIC migration first (switch "tcp-first-blocked-udp").
 	tcpFirstOnBlockedUDP atomic.Bool
+	// suspectPredial: the watchdog's early suspicion (about 1–1.5 RTT of ACK silence) or an OS path-risk hint starts
+	// the pre-dial before the stall threshold (switch "suspect-predial").
+	suspectPredial atomic.Bool
+	// fastStall: the stall threshold's floor is 500 ms instead of 1 s; the confirming probe guards the verdict
+	// (switch "fast-stall").
+	fastStall atomic.Bool
+	// boundedMigration: with a pre-dialed leg waiting, a QUIC migration gets max(300 ms, 3·SRTT) before the swap
+	// (switch "bounded-migration").
+	boundedMigration atomic.Bool
 )
 
 func init() {
 	predialOn.Store(true)
 	predialSkipMigrate.Store(true)
 	tcpFirstOnBlockedUDP.Store(true)
+	suspectPredial.Store(true)
+	fastStall.Store(true)
+	boundedMigration.Store(true)
 }
+
+// EnableSuspectPredial starts the pre-dial on early suspicion and on path-risk hints (default on). Read when a
+// tunnel starts.
+func EnableSuspectPredial(on bool) { suspectPredial.Store(on) }
+
+// EnableFastStall lowers the stall floor from 1 s to 500 ms (default on). Read when a tunnel starts.
+func EnableFastStall(on bool) { fastStall.Store(on) }
+
+// EnableBoundedMigration bounds a QUIC migration to max(300 ms, 3·SRTT) while a pre-dialed leg waits (default on).
+func EnableBoundedMigration(on bool) { boundedMigration.Store(on) }
 
 // EnablePredial turns pre-dial on suspicion and on path changes on or off (default on).
 func EnablePredial(on bool) { predialOn.Store(on) }
@@ -60,6 +82,10 @@ func EnableTCPFirstOnBlockedUDP(on bool) { tcpFirstOnBlockedUDP.Store(on) }
 const (
 	// speculativeTCPEvery is the per-network floor between speculative TCP connections.
 	speculativeTCPEvery = 60 * time.Second
+	// suspectPredialEvery is the floor between pre-dials started on suspicion (a stall always may start one).
+	suspectPredialEvery = 5 * time.Second
+	// minMigrationBudget is the floor of a migration's bound while a pre-dialed leg waits.
+	minMigrationBudget = 300 * time.Millisecond
 	// maxSpeculativeNetworks bounds the limiter's memory.
 	maxSpeculativeNetworks = 32
 )
@@ -70,9 +96,10 @@ type PredialStats struct {
 	Swapped   uint64 // pre-dialed legs that went to phase 2 and were installed
 	Discarded uint64 // pre-dialed legs closed unused (the probe answered, a migration worked, the path moved)
 	TCPFirst  uint64 // path changes sent TCP-first because the network is known to impair UDP
+	Suspected uint64 // pre-dials started on early suspicion or a path-risk hint
 }
 
-var predialCounters struct{ started, swapped, discarded, tcpFirst atomic.Uint64 }
+var predialCounters struct{ started, swapped, discarded, tcpFirst, suspected atomic.Uint64 }
 
 // ReadPredialStats returns the counters.
 func ReadPredialStats() PredialStats {
@@ -81,6 +108,7 @@ func ReadPredialStats() PredialStats {
 		Swapped:   predialCounters.swapped.Load(),
 		Discarded: predialCounters.discarded.Load(),
 		TCPFirst:  predialCounters.tcpFirst.Load(),
+		Suspected: predialCounters.suspected.Load(),
 	}
 }
 
@@ -358,6 +386,7 @@ func (m *carrierManager) connectPredialed(ctx context.Context, p *predial, hint 
 func (m *carrierManager) connectRecover(ctx context.Context, s *supervisor, hint netpath.Hint) (*activeCarrier, error) {
 	if p := s.pre; p != nil {
 		s.pre = nil
+		stopTimer(&s.preTimer)
 		migrationFailed := s.preMigrationFailed
 		s.preMigrationFailed = false
 		ac, err := m.connectPredialed(ctx, p, hint, migrationFailed)
@@ -370,9 +399,80 @@ func (m *carrierManager) connectRecover(ctx context.Context, s *supervisor, hint
 
 // dropPredial discards the supervisor's pre-dial, if any.
 func (s *supervisor) dropPredial() {
+	stopTimer(&s.preTimer)
 	if s.pre != nil {
 		s.pre.discard()
 		s.pre = nil
 	}
 	s.preMigrationFailed = false
+}
+
+// armWatchdogSuspicion wires the watchdog's early suspicion and the fast stall floor, per the switches at start.
+func (m *carrierManager) armWatchdogSuspicion() {
+	m.watchdog.SetFastStall(fastStall.Load())
+	if suspectPredial.Load() && predialOn.Load() {
+		m.watchdog.SetSuspect(func() { post(m.suspectCh) })
+	}
+}
+
+// handleSuspect starts a pre-dial on suspicion: no probe, no swap. The stall that may follow takes it over
+// (predialForStall); if none follows, preTimer closes it.
+func (m *carrierManager) handleSuspect(ctx context.Context, s *supervisor) {
+	if !suspectPredial.Load() || s.pre != nil {
+		return
+	}
+	now := time.Now()
+	if !s.suspectAt.IsZero() && now.Sub(s.suspectAt) < suspectPredialEvery && now.Sub(s.suspectAt) >= 0 {
+		return
+	}
+	if m.current.Load() == nil || !m.pathUsable() {
+		return
+	}
+	p := m.startPredial(ctx, m.currentHint(), false, false)
+	if p == nil {
+		return
+	}
+	s.suspectAt = now
+	predialCounters.suspected.Add(1)
+	s.pre = p
+	stopTimer(&s.preTimer)
+	// Kept until the stall verdict could have come, plus the leg's own dial time.
+	s.preTimer = time.NewTimer(phaseOneTimeout + 2*m.watchdog.Threshold())
+}
+
+// predialForStall returns the pre-dial for a stall being confirmed: the one suspicion started on this path, or a
+// new one.
+func (m *carrierManager) predialForStall(ctx context.Context, s *supervisor) *predial {
+	hint := m.currentHint()
+	if p := s.pre; p != nil && p.hint.Key() == hint.Key() && p.hint.SameInterface(hint) {
+		s.pre = nil
+		stopTimer(&s.preTimer)
+		return p
+	}
+	s.dropPredial()
+	return m.startPredial(ctx, hint, false, false)
+}
+
+// migrationBudget bounds a QUIC migration to max(300 ms, 3·SRTT) while a pre-dialed leg waits, so a path that
+// drops UDP moves to the leg about one round trip after detection instead of after QUIC's own timeout.
+func (m *carrierManager) migrationBudget(ctx context.Context, p *predial) (context.Context, context.CancelFunc) {
+	if p == nil || !boundedMigration.Load() {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, max(minMigrationBudget, 3*time.Duration(m.lastSRTT.Load())))
+}
+
+// PathAtRisk tells the tunnel the OS sees its path degrading before traffic stalls (iOS NWPathMonitor: the current
+// interface left availableInterfaces, the path became satisfiable-only, or another interface became preferred but
+// is not primary yet). The tunnel pre-dials a replacement (QUIC phase 1, and TCP when the network calls for it) and
+// keeps it ready for the stall or path change that may follow; nothing is swapped on the hint alone. It never blocks
+// and returns false once the tunnel has closed.
+func (t *Tunnel) PathAtRisk() bool {
+	select {
+	case <-t.tun.done:
+		return false
+	default:
+	}
+	post(t.mgr.suspectCh)
+	return true
 }
