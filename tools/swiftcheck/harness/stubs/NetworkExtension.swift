@@ -26,6 +26,7 @@ open class NEVPNProtocol {
     open var excludeLocalNetworks = false
     open var excludeAPNs = true
     open var excludeCellularServices = true
+    open var excludeDeviceCommunication = true
 }
 open class NETunnelProviderProtocol: NEVPNProtocol {
     open var providerBundleIdentifier: String?
