@@ -39,14 +39,15 @@ func main() {
 	mtu := flag.Int("mtu", 1280, "TUN and engine MTU")
 	stats := flag.String("stats", "", "file the engine's Stats are written to (JSON)")
 	ready := flag.String("ready", "", "file created once the session is up")
+	transport := flag.Int64("transport", 0, "Engine.SetTransportPreference: 0 自动 (Q first), 1 prefer TCP (carrier T first), 2 HTTPS/3 only (Q only)")
 	flag.Parse()
-	if err := run(*linkFile, *tunName, *addr, *route, *mtu, *stats, *ready); err != nil {
+	if err := run(*linkFile, *tunName, *addr, *route, *mtu, *transport, *stats, *ready); err != nil {
 		fmt.Fprintln(os.Stderr, "cuven-romecore-labclient:", err)
 		os.Exit(1)
 	}
 }
 
-func run(linkFile, tunName, addr, route string, mtu int, statsFile, readyFile string) error {
+func run(linkFile, tunName, addr, route string, mtu int, transport int64, statsFile, readyFile string) error {
 	link, err := os.ReadFile(linkFile)
 	if err != nil {
 		return err
@@ -75,6 +76,9 @@ func run(linkFile, tunName, addr, route string, mtu int, statsFile, readyFile st
 	}
 
 	e := mobile.NewEngine()
+	if err := e.SetTransportPreference(transport); err != nil {
+		return fmt.Errorf("-transport: %w", err)
+	}
 	start := time.Now()
 	if err := e.StartRome(string(trimSpace(link)), int64(mtu), false, false); err != nil {
 		e.Stop()

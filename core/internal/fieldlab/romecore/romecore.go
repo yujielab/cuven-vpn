@@ -51,6 +51,9 @@ type Client struct {
 	Bin, Link, Dir string
 	// MTU of the TUN device and the engine (0: 1280, the app's).
 	MTU int
+	// Transport is Engine.SetTransportPreference: 0 自动 (carrier Q first), 1 prefer TCP (carrier T first), 2
+	// HTTPS/3 only (carrier Q only).
+	Transport int
 }
 
 // Running is a started client.
@@ -80,6 +83,7 @@ func (c Client) Start(b *speed.Bridge) (*Running, error) {
 	}
 	cmd := b.Command(b.ClientNS, filepath.Join(c.Bin, Binary), "-link", c.Link, "-tun", "flrome0",
 		"-addr", TUNAddr.String(), "-route", netip.PrefixFrom(InnerServer, 32).String(), "-mtu", strconv.Itoa(mtu),
+		"-transport", strconv.Itoa(c.Transport),
 		"-stats", c.StatsFile(), "-ready", ready)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = c.Dir, log, log
 	launched := time.Now()
