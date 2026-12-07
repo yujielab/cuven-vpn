@@ -1,0 +1,357 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "f2419da5acfad7d2b5d1d1a1349efc4ecf0b2802",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3004",
+    "binaries": {
+      "cuven-rome-labclient": "6b2419b09e6e99b00e80b19f9deeff19db3ccde9dbf306acc6cf85ace1e91898",
+      "cuven-rome-relay": "b94cb6c0783b4864c943b2d2724b99f7d8d982a5e25cabdff9d2b31ca9702f88",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "e01aded781605fcbe605d2b456c5dece8860c87a0c7d514d67ac265e518e43ac"
+    },
+    "cells": [
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "1 % loss",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.945148831437766,
+        "Lo": 18.904133952720365,
+        "Hi": 18.986163710155168,
+        "P50": 18.95145785231246,
+        "P95": 18.97155051131003,
+        "Min": 18.889675394651366,
+        "Max": 18.972584272150286,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 225
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "1 % loss",
+        "N": 3,
+        "Failed": 2,
+        "Unit": "Mbit/s",
+        "Mean": 18.988654631163595,
+        "Lo": 18.75599298712492,
+        "Hi": 19.22131627520227,
+        "P50": 18.933217300365083,
+        "P95": 19.064618682090217,
+        "Min": 18.933217300365083,
+        "Max": 19.096782272441793,
+        "Errs": [
+          "void: 0.10 % of packets delivered more than 5ms late (bound 0.1 %)",
+          "void: 0.15 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 2,
+        "LagP99Micros": 200
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "QUIC-only throttle 1 Mbit/s",
+        "N": 2,
+        "Failed": 3,
+        "Unit": "Mbit/s",
+        "Mean": 0.9628966168104535,
+        "Lo": 0.9600864544254452,
+        "Hi": 0.9657067791954618,
+        "P50": 0,
+        "P95": 0.963029317694367,
+        "Min": 0.9626754486705976,
+        "Max": 0.9631177849503093,
+        "Errs": [
+          "void: bridge delivery lag p99 ≤ 650µs over 4753 packets exceeds 500µs",
+          "void: bridge delivery lag p99 ≤ 825µs over 4772 packets exceeds 500µs",
+          "void: 0.12 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 3,
+        "LagP99Micros": 500
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "QUIC-only throttle 1 Mbit/s",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 0.959433247610106,
+        "Lo": 0.9511989209175897,
+        "Hi": 0.9676675743026222,
+        "P50": 0.9608528735153771,
+        "P95": 0.9628771738226196,
+        "Min": 0.9517927783002573,
+        "Max": 0.9630995101627695,
+        "Errs": [
+          "void: 0.21 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 450
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "bloat 1 s FIFO",
+        "N": 3,
+        "Failed": 2,
+        "Unit": "Mbit/s",
+        "Mean": 18.66900226103543,
+        "Lo": 18.597844447508496,
+        "Hi": 18.740160074562365,
+        "P50": 18.644537363866068,
+        "P95": 18.6927992799211,
+        "Min": 18.644537363866068,
+        "Max": 18.70050899345509,
+        "Errs": [
+          "void: bridge delivery lag p99 ≤ 750µs over 87922 packets exceeds 500µs",
+          "void: 0.15 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 2,
+        "LagP99Micros": 350
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "bloat 1 s FIFO",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 19.09112095397801,
+        "Lo": 19.088198379265915,
+        "Hi": 19.094043528690104,
+        "P50": 19.09069971009811,
+        "P95": 19.093829514267544,
+        "Min": 19.08803306302607,
+        "Max": 19.09412043113307,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 125
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 100 Mbit/s 20 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 94.0620216392452,
+        "Lo": 93.94577067770807,
+        "Hi": 94.17827260078234,
+        "P50": 94.11288007078818,
+        "P95": 94.1422532314021,
+        "Min": 93.9255139279951,
+        "Max": 94.14820919777884,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 100 Mbit/s 20 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 95.48472170367513,
+        "Lo": 95.40931044696596,
+        "Hi": 95.56013296038431,
+        "P50": 95.46645109511336,
+        "P95": 95.53744942488662,
+        "Min": 95.4486387429315,
+        "Max": 95.55448338259247,
+        "Errs": [
+          "void: 0.14 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 250
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 100 Mbit/s 200 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 92.4042549573639,
+        "Lo": 92.38753292111146,
+        "Hi": 92.42097699361635,
+        "P50": 92.40105902842319,
+        "P95": 92.41885226427875,
+        "Min": 92.39119462671864,
+        "Max": 92.4191616721881,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 275
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 100 Mbit/s 200 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 94.94162596086703,
+        "Lo": 94.5796145070029,
+        "Hi": 95.30363741473116,
+        "P50": 95.11804135014722,
+        "P95": 95.1574200797673,
+        "Min": 94.49624491262645,
+        "Max": 95.16155520108511,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 100 Mbit/s 80 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 93.29975289562597,
+        "Lo": 93.01370712026416,
+        "Hi": 93.58579867098778,
+        "P50": 93.25316790550406,
+        "P95": 93.49547505571418,
+        "Min": 93.13000676523701,
+        "Max": 93.55384612226936,
+        "Errs": [
+          "void: 0.14 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 275
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 100 Mbit/s 80 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 95.32650849879201,
+        "Lo": 94.99382583278641,
+        "Hi": 95.6591911647976,
+        "P50": 95.39099355559335,
+        "P95": 95.450436584853,
+        "Min": 95.01561792847882,
+        "Max": 95.45092013772305,
+        "Errs": [
+          "void: 0.12 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 300
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 20 Mbit/s 20 ms",
+        "N": 3,
+        "Failed": 2,
+        "Unit": "Mbit/s",
+        "Mean": 18.846956255329662,
+        "Lo": 18.840572304168333,
+        "Hi": 18.85334020649099,
+        "P50": 18.845169524243246,
+        "P95": 18.849080563392743,
+        "Min": 18.845169524243246,
+        "Max": 18.849901191739328,
+        "Errs": [
+          "void: bridge delivery lag p99 ≤ 925µs over 89510 packets exceeds 500µs",
+          "void: bridge delivery lag p99 ≤ 1.7ms over 89240 packets exceeds 500µs"
+        ],
+        "Void": 2,
+        "LagP99Micros": 400
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 20 Mbit/s 20 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 19.0743345752455,
+        "Lo": 19.070975958744892,
+        "Hi": 19.07769319174611,
+        "P50": 19.074344742986604,
+        "P95": 19.0758674107022,
+        "Min": 19.071346990880613,
+        "Max": 19.07589682879874,
+        "Errs": [
+          "void: bridge delivery lag p99 ≤ 600µs over 69299 packets exceeds 500µs"
+        ],
+        "Void": 1,
+        "LagP99Micros": 450
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 20 Mbit/s 200 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.5374406823438,
+        "Lo": 18.397223731043834,
+        "Hi": 18.677657633643765,
+        "P50": 18.486927581159595,
+        "P95": 18.689054118476097,
+        "Min": 18.486658686688145,
+        "Max": 18.739481877743145,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 150
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 20 Mbit/s 200 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 19.02926959467498,
+        "Lo": 19.024248599560174,
+        "Hi": 19.034290589789784,
+        "P50": 19.02871288184645,
+        "P95": 19.032496573559325,
+        "Min": 19.02554937085099,
+        "Max": 19.033222247264717,
+        "Errs": [
+          "void: bridge delivery lag p99 ≤ 725µs over 67216 packets exceeds 500µs"
+        ],
+        "Void": 1,
+        "LagP99Micros": 150
+      },
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "policer 10 Mbit/s",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 9.46981245972661,
+        "Lo": 9.405913643494774,
+        "Hi": 9.533711275958446,
+        "P50": 9.447418039530774,
+        "P95": 9.515300101605671,
+        "Min": 9.440586511970642,
+        "Max": 9.528418406874444,
+        "Errs": [
+          "void: 0.12 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 350
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "policer 10 Mbit/s",
+        "N": 2,
+        "Failed": 3,
+        "Unit": "Mbit/s",
+        "Mean": 9.609127246642633,
+        "Lo": 9.592137729195295,
+        "Hi": 9.62611676408997,
+        "P50": 0,
+        "P95": 9.609929521982503,
+        "Min": 9.60779012107618,
+        "Max": 9.610464372209083,
+        "Errs": [
+          "void: 0.20 % of packets delivered more than 5ms late (bound 0.1 %)",
+          "void: 0.15 % of packets delivered more than 5ms late (bound 0.1 %)",
+          "void: bridge delivery lag p99 ≤ 1.625ms over 36511 packets exceeds 500µs"
+        ],
+        "Void": 3,
+        "LagP99Micros": 225
+      }
+    ]
+  }
+]
