@@ -457,6 +457,10 @@ func watchCC(live *session, reporter ccReporter) {
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegTrm):
+				// TCP 加速: the relay moved this session's downlink to a loss-tolerant controller (BBRv1, or BBRv3 with
+				// its -bbr3-experimental), not its default (batch 15 review).
+				snap.download = "trm"
 			case granted.Has(cuventransport.NegTCC):
 				snap.download = "breaker"
 			default:

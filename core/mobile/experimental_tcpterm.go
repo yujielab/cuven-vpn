@@ -24,10 +24,11 @@ const (
 	// Upload: the client's loss-tolerant outer controller (BBRv3 where it installs, else BBRv1); download: the relay
 	// moves a trm session's downlink to BBRv1 (BBRv3 with -bbr3-experimental).
 	tcpTermLoss = "有丢包时两个方向都使用能容忍丢包的拥塞控制。"
-	// shape's official arm on dev 6da4c055, n=3: 1 % loss, 80 ms: down 18.99 vs 1.16, up 18.11 vs 1.27 Mbit/s.
-	tcpTermMeasured = "实验室 1 % 丢包、80 ms 下约 19 Mbit/s，未开启时约 1.2 Mbit/s（3 次），尚未经过实地测试。"
-	tcpTermScope    = "只影响新建的 TCP 连接；UDP（包括 QUIC）仍经 WireGuard。服务器暂时不能代连时，连接照常经 WireGuard 发送。"
-	tcpTermMemory   = "不写入存储：代连中的 TCP 连接只在隧道扩展的内存中保留到连接结束；服务器也只在内存中处理它们。"
+	// shape's official arm, dev 5a356769 (418ca892), n=10, 80 ms, mean vs WireGuard-1280: 1 % down 18.93 vs 1.14, up
+	// 18.21 vs 1.21; 3 % down 18.88 vs 0.61, up 14.83 vs 0.61 Mbit/s; no 95 % CI overlaps.
+	tcpTermMeasured = "实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载约 19、上传约 18 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载约 19、上传约 15 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。"
+	tcpTermScope    = "只影响新建的 TCP 连接；UDP（包括 QUIC）仍经 WireGuard。服务器暂时不能代连时，连接照常经 WireGuard 发送。通道重连或切换时，所有代连中的 TCP 连接都会被重置（经 WireGuard 的连接不受影响）。"
+	tcpTermMemory   = "不写入存储：代连中的 TCP 连接（目标地址和端口）只在隧道扩展的内存中，连接结束后约 2 分钟删除；服务器也只在内存中处理它们。"
 )
 
 // tcpTermination is the switch, process-wide and in memory only, read at each Cuven Solomon start (engine.go).

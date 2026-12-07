@@ -39,9 +39,6 @@ const (
 	ModeHighSecurity             // 高安全
 )
 
-// tcpTermEnablesBBR3: Open with TCP-TERM turns on experimental BBRv3 (tests turn it off to exercise BBRv1).
-var tcpTermEnablesBBR3 = true
-
 // tcpTermLinger keeps a terminated flow's routing after its stream ends, so its last packets (FIN, ACK, a late
 // retransmission) still reach the netstack and are answered there; a fallback flow's routing lasts as long, so the
 // device's retransmitted SYN does not loop back into the netstack.
@@ -69,19 +66,17 @@ type tcpTerm struct {
 	flows map[tcpTermKey]*tcpTermFlow
 	stop  context.CancelFunc
 	now   func() time.Time
+	// after schedules a flow's deletion at its linger's end (time.AfterFunc; tests replace it), so a finished
+	// flow's destination is not kept until a later SYN sweeps it (batch 15 review).
+	after func(time.Duration, func()) *time.Timer
 }
 
 func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte, mtu int) *tcpTerm {
 	if !cfg.TCPTermination {
 		return nil
 	}
-	// The TCP-TERM experiment brings agile's experimental BBRv3 with it (lead, 2026-12-07): its loss-tolerant
-	// outer controller is BBRv3 wherever it installs (BBR3Installable), BBRv1 otherwise. Process-wide, as the switch.
-	if tcpTermEnablesBBR3 {
-		EnableExperimentalBBR3(true)
-	}
 	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{},
-		now: time.Now}
+		now: time.Now, after: time.AfterFunc}
 	t.standard.Store(cfg.Mode == ModeStandard)
 	return t
 }
@@ -172,6 +167,7 @@ func (t *tcpTerm) route(packet []byte) bool {
 		t.sweep(now)
 		flow = &tcpTermFlow{syn: slices.Clone(packet), until: now.Add(tcpTermLinger)}
 		t.flows[key] = flow
+		t.expireLocked(key, flow)
 	}
 	stack, err := t.stackLocked()
 	t.mu.Unlock()
@@ -294,6 +290,7 @@ func (t *tcpTerm) fallback(key tcpTermKey) error {
 	if flow != nil {
 		syn, flow.syn, flow.fallback, flow.open = flow.syn, nil, true, false
 		flow.until = t.now().Add(tcpTermLinger)
+		t.expireLocked(key, flow)
 	}
 	t.mu.Unlock()
 	if syn != nil {
@@ -316,8 +313,21 @@ func (t *tcpTerm) linger(key tcpTermKey) {
 	t.mu.Lock()
 	if flow := t.flows[key]; flow != nil {
 		flow.syn, flow.open, flow.until = nil, false, t.now().Add(tcpTermLinger)
+		t.expireLocked(key, flow)
 	}
 	t.mu.Unlock()
+}
+
+// expireLocked deletes key's flow at the end of its linger, unless its stream opened meanwhile or a later event
+// moved its end (t.mu held).
+func (t *tcpTerm) expireLocked(key tcpTermKey, flow *tcpTermFlow) {
+	t.after(flow.until.Sub(t.now()), func() {
+		t.mu.Lock()
+		if t.flows[key] == flow && !flow.open && !t.now().Before(flow.until) {
+			delete(t.flows, key)
+		}
+		t.mu.Unlock()
+	})
 }
 
 // parseTCP returns a TCP packet's 4-tuple (source, destination) and whether it is a connection's first SYN (SYN

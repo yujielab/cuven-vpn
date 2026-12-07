@@ -273,6 +273,11 @@ func TestSetTunnelCC(t *testing.T) {
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "breaker" })
 	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegBB3) })
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "bbr3" })
+	// TCP 加速: the relay moved the downlink to its loss-tolerant controller, not 「服务器未启用」 (batch 15 review).
+	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegTrm) })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "trm" })
+	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegBB3) })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "bbr3" })
 	// A new carrier connection starts its count at 0: the session's total keeps the earlier fallbacks, even when the
 	// new connection's count is not smaller (it is known by its age).
 	stack.set(func(c *ccTunnel) { c.age, c.status.CCFallbacks = time.Second, 2 })
