@@ -1,0 +1,37 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "cc7fa4f09af4decd49e482f050caac0a06d2d329",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3004",
+    "binaries": {
+      "cuven-rome-labclient": "27f6d00e19a7a754c1c6b22aebf1b422f3195c5c8c30a7eb9394b4298371e385",
+      "cuven-rome-relay": "4a6923574cc5ce338bbabd4282a216cbfff679a2b63325180ef09b64f344d749",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "4bd3f941fee18bdfb32caf3fa32fa97e197a160d7d68893290e164708f0f1125"
+    },
+    "cells": [
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.897592392009706,
+        "Lo": 18.6924390035856,
+        "Hi": 19.10274578043381,
+        "P50": 18.990082965781458,
+        "P95": 19.019593133755127,
+        "Min": 18.638142945142985,
+        "Max": 19.02164482330654,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 225
+      }
+    ]
+  }
+]
