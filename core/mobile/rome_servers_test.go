@@ -94,3 +94,36 @@ func TestRomeServersAttachRacesStart(t *testing.T) {
 		bypass.Close()
 	}
 }
+
+// An old engine's late push never replaces the next engine's set: the director orders them, and an engine that is
+// no longer attached skips (dns).
+func TestRomeServersOldEngineLatePush(t *testing.T) {
+	saved := dialRomeSession
+	dialRomeSession = func(context.Context, romeclient.Config) (*romeclient.Session, error) {
+		return nil, errors.New("no relay in this test")
+	}
+	t.Cleanup(func() { dialRomeSession = saved })
+	l := rome.Link{Name: "test", Hosts: []netip.Addr{netip.MustParseAddr("93.184.216.34")}, Port: 443,
+		SNI: "relay.ok-site.com"}
+	l.Seed[0] = 1
+	link, err := l.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bypass.Close()
+	_ = bypass.SetRules(`{"v":1,"enabled":true,"revision":1,"rules":[{"domain":"ok-site.com"}]}`)
+	old := NewEngine()
+	bypass.Attach(old)
+	next := NewEngine() // not Rome: no servers
+	bypass.Attach(next)
+	_ = old.StartRome(link, 1380, false, false) // the old engine's late push
+	if n := bypass.RuleCount(); n != 1 {
+		t.Fatalf("%d rules in effect: the old engine's late push replaced the next engine's set", n)
+	}
+	old.Stop()
+	next.Stop()
+}

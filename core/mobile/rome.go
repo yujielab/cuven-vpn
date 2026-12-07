@@ -43,8 +43,6 @@ type romeState struct {
 	hosts    []string
 	addrs    []netip.Addr
 	director *exempt.Director
-	// pushMu orders pushServers calls, so the last state read is the last one set (Attach and StartRome race).
-	pushMu sync.Mutex
 }
 
 // attachedTo records the exemption layer e carries packets for (Bypass.Attach), or nil, and hands it e's servers.
@@ -55,17 +53,22 @@ func (e *Engine) attachedTo(d *exempt.Director) {
 	e.pushServers()
 }
 
-// pushServers sets the attached exemption layer's server set to e's (none for the other transports). SetServers
-// runs outside e.rome.mu (it closes direct flows); pushMu keeps the pushes in order.
+// pushServers sets the attached exemption layer's server set to e's (none for the other transports). The director
+// orders the pushes of every engine that shares it (dns): e reads its state under the director's lock, and skips
+// once it is no longer attached, so an old engine's late push never replaces the next one's. Lock order: the
+// director's push lock, then e.rome.mu (released before the director closes any flow).
 func (e *Engine) pushServers() {
-	e.rome.pushMu.Lock()
-	defer e.rome.pushMu.Unlock()
 	e.rome.mu.Lock()
-	director, hosts, addrs := e.rome.director, e.rome.hosts, e.rome.addrs
+	director := e.rome.director
 	e.rome.mu.Unlock()
-	if director != nil {
-		director.SetServers(hosts, addrs)
+	if director == nil {
+		return
 	}
+	director.UpdateServers(func() ([]string, []netip.Addr, bool) {
+		e.rome.mu.Lock()
+		defer e.rome.mu.Unlock()
+		return e.rome.hosts, e.rome.addrs, e.rome.director == director
+	})
 }
 
 // StartRome starts the engine on a Cuven Rome session for link (a ROME1: link; its seed stays in memory only).
