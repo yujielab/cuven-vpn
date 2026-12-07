@@ -132,3 +132,19 @@ func TestFlowResetOnLossWithoutResumeBuffer(t *testing.T) {
 		t.Fatalf("stats %+v", st)
 	}
 }
+
+// Flow IDs above rome.MaxFlowID are reserved: the session ends instead of handing one out (R3 NIT).
+func TestFlowIDsSpentEndSession(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	s, _ := startSession(t, Config{Link: link}, c)
+	s.nextFlow.Store(rome.MaxFlowID)
+	if _, err := s.OpenTCP(context.Background(), "198.51.100.9:443"); err == nil {
+		t.Fatal("a flow opened past MaxFlowID")
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the session did not end")
+	}
+}
