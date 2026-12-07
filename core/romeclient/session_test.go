@@ -195,6 +195,46 @@ func TestSessionKeyLoginTicketsGoAway(t *testing.T) {
 	}
 }
 
+// GOAWAY 4 (maintenance; edge sends it when a reload changes the user's limits): the server ended the session, so the
+// client closes the old connection at once (the server closes it about 1 s later otherwise) and logs in again after
+// retry_after.
+func TestSessionGoAwayMaintenanceClosesAndRetriesAfter(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	sent := time.Now()
+	if _, err := ctrl.downW.Write(rome.AppendGoAway(nil, rome.GoAwayMaintenance, 300)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first.Done():
+		if d := time.Since(sent); d > 200*time.Millisecond {
+			t.Fatalf("the old connection closed %v after the GOAWAY", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the client kept the connection the server ended")
+	}
+	select {
+	case c := <-second.opened:
+		if d := time.Since(sent); d < 300*time.Millisecond {
+			t.Fatalf("logged in again %v after the GOAWAY, before its retry_after", d)
+		}
+		answer(c, http.StatusOK)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no login after the GOAWAY")
+	}
+}
+
 // R1: a ticket the server refuses (spent before a restart) is dropped and the login is retried with the key.
 func TestSessionSpentTicketRetriesWithKey(t *testing.T) {
 	link, _ := testLink(t)
