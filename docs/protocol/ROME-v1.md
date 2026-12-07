@@ -525,17 +525,18 @@ Both ends run a congestion controller that responds to congestion as RFC 8085 §
 BBR-family controller, which does not cut its rate for random loss the way a loss-based one does.
 
 The reference server runs `bbrq` on Rome's connections by default. `bbrq` is BBRv1 (ported from Hysteria 2 v2.14.0,
-whose default it is) except in PROBE_RTT: it first keeps 0.75 of the estimated BDP in flight instead of the 4-packet
-minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 23). If that finds no RTT within
-1.125 times the minimum that expired (a standing queue the gentle window did not drain, as when several flows share a
-bottleneck), PROBE_RTT continues at the minimum window, as BBRv1's does, before it renews the minimum RTT. Plain
+whose default it is) except in PROBE_RTT: it first keeps 0.75 of the BDP at the minimum RTT that expired in flight instead of the 4-packet
+minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 23; QUICHE sizes it from the RTT
+sample that expired the minimum, which carries the standing queue). If that finds no RTT within 1.125 times the
+minimum that expired (a standing queue the gentle window did not drain, as when several flows share a bottleneck),
+PROBE_RTT continues at the minimum window, as BBRv1's does, before it renews the minimum RTT. Plain
 BBRv1 drops to 4 packets for about 200 ms and a round trip every 10 s whenever no lower RTT has renewed its estimate,
 about 3 % of a long transfer at 80 ms. The operator can choose `bbr1` or NewReno instead, and the in-house BBRv3 replaces `bbrq` once
 it passes its gate. The lab client sends with `bbrq` as well.
 
 Field lab, one flow, 20 Mbit/s, 80 ms, downloads in Mbit/s, mean and 95 % interval of 5 runs, fewer where the lab
-voided runs: 4 for `bbrq` at 3 % loss, and 3, 3 and 4 at 10 %. These cells ran before the fallback above was added;
-one flow drains its own queue in the gentle window, so the fallback does not change them:
+voided runs: 4 for `bbrq` at 3 % loss, and 3, 3 and 4 at 10 %. These cells ran before the fallback above was added
+(the final build's cells are in `core/internal/fieldlab/romelab/results/2026-12-07-lead.md`):
 
 | Path | `bbrq` | `bbr1` | Hysteria 2 BBR |
 |---|---|---|---|

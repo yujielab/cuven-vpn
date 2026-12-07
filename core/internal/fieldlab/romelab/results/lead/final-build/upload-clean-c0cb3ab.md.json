@@ -1,0 +1,56 @@
+[
+  {
+    "table": "Bulk goodput, upload (counted at the receiver)",
+    "commit": "42fb10a32ec058a47930ef54ef52e59785f8d222",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3004",
+    "binaries": {
+      "cuven-rome-labclient": "27f6d00e19a7a754c1c6b22aebf1b422f3195c5c8c30a7eb9394b4298371e385",
+      "cuven-rome-relay": "4a6923574cc5ce338bbabd4282a216cbfff679a2b63325180ef09b64f344d749",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "4bd3f941fee18bdfb32caf3fa32fa97e197a160d7d68893290e164708f0f1125"
+    },
+    "cells": [
+      {
+        "Protocol": "hysteria2-bbr",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 18.595359075772357,
+        "Lo": 18.586347811982492,
+        "Hi": 18.604370339562223,
+        "P50": 18.597773289907295,
+        "P95": 18.59967103640122,
+        "Min": 18.58252291673961,
+        "Max": 18.59968929823953,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 375
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 18.563856423340873,
+        "Lo": 18.54680142406581,
+        "Hi": 18.580911422615937,
+        "P50": 18.555931739896028,
+        "P95": 18.573939674522357,
+        "Min": 18.553422266153852,
+        "Max": 18.574542228432726,
+        "Errs": [
+          "void: 0.12 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 300
+      }
+    ]
+  }
+]
