@@ -69,7 +69,7 @@ struct ExemptionsView: View {
 
     @ViewBuilder
     private var banners: some View {
-        if vpn.exemptionsDeliveryDeferred {
+        if vpn.exemptionsDeliveryDeferred || vpn.mirroredChangesAwaitReconnect {
             ExemptionsDeferredCallout()
                 .transition(.opacity)
         }
@@ -228,7 +228,9 @@ struct ExemptionsDeferredCallout: View {
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        if SigningState.shared.blocksMessages {
+        if vpn.mirroredChangesAwaitReconnect {
+            MirroredChangesCallout()
+        } else if SigningState.shared.blocksMessages {
             PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning,
                        detail: "当前签名不允许应用与隧道扩展通信。", actionTitle: "查看诊断") {
                 router.openDiagnosticsFromSettings()
@@ -237,6 +239,21 @@ struct ExemptionsDeferredCallout: View {
             PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning, actionTitle: "知道了") {
                 vpn.dismissExemptionsDeferral()
             }
+        }
+    }
+}
+
+/// A re-signed install (`VPNController.configurationFromMirror`): a change saved while the tunnel
+/// runs reaches the extension only through the keychain mirror it reads at start, so it applies
+/// after reconnecting. 重新连接 writes the configuration and its mirror, then restarts the tunnel.
+/// Shown where such changes are made: 例外网络, 例外规则 and 通知.
+struct MirroredChangesCallout: View {
+    @EnvironmentObject private var vpn: VPNController
+
+    var body: some View {
+        PanelStrip(VPNController.mirroredChangesNotice, tone: .warning,
+                   detail: "签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息。", actionTitle: "重新连接") {
+            Task { await vpn.reconnectToApplyMirroredChanges() }
         }
     }
 }

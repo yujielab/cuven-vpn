@@ -54,6 +54,9 @@ struct NotificationSettingsView: View {
     var body: some View {
         PanelPage("通知", description: "连接出现问题时提醒你，即使应用没有打开。") {
             systemBanner
+            if vpn.mirroredChangesAwaitReconnect {
+                MirroredChangesCallout()
+            }
         } content: {
             PanelCard {
                 PanelToggleRow(
