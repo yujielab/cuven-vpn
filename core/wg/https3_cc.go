@@ -73,8 +73,8 @@ var ErrUplinkCCPinned = errors.New("wg: the upload controller is pinned to TCP-T
 
 // lossTolerant returns TCP-TERM's outer controller: BBRv3 where it installs, else BBRv1.
 func lossTolerant() (congestion.Controller, TunnelCC) {
-	if newBBR3 != nil {
-		return newBBR3(), TunnelCCBBR3
+	if f := uplinkBBR3(); f != nil { // BBR3Installable
+		return f(), TunnelCCBBR3
 	}
 	return congestion.BBRv1(), TunnelCCBBR1
 }

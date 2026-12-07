@@ -501,7 +501,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).
 	// TCP-TERM (DECISIONS #7): with trm granted in 标准, a loss-tolerant controller instead (https3_cc.go).
-	if p.opts.trm != nil && carrier.features.Granted(negTrm) {
+	if p.opts.trm != nil && carrier.features.Granted(cuventransport.NegTrm) {
 		carrier.trm = p.opts.trm
 	}
 	carrier.applyAtConnect(p.opts.cc)
