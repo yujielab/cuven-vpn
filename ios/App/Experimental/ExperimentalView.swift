@@ -144,9 +144,9 @@ struct ExperimentalView: View {
             }
         }
         return Binding(
-            get: { ExperimentalCatalog.isOn(feature, in: vpn.experiments) },
+            get: { vpn.experiments.contains(feature.id) },
             set: { isOn in
-                vpn.experiments = ExperimentalCatalog.setting(isOn, feature, in: vpn.experiments)
+                if isOn { vpn.experiments.insert(feature.id) } else { vpn.experiments.remove(feature.id) }
             }
         )
     }

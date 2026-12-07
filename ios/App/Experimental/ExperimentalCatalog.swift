@@ -33,9 +33,6 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
     let locked: String?
     /// A picker's options, today's behaviour first (its id is ""); nil for a switch.
     let choices: [Choice]?
-    /// On unless the saved list holds "-<id>" (TCP 加速, 快速恢复连接 in 标准, the owner's Solomon
-    /// push); absent (an older core) means off unless saved.
-    let defaultOn: Bool?
     /// For one choice of a picker offered to 对比测试 (`ExperimentalCatalog.candidates`): the ids of
     /// all the picker's choices, which exclude one another. Not part of the core's JSON.
     var alternatives: [String] = []
@@ -59,14 +56,12 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, detail, info, memory, section, requires, relayBit, failsClosed, comparable, profile
-        case excludes, locked, choices, defaultOn
+        case excludes, locked, choices
     }
 
     init(id: String, title: String, detail: String, info: String, memory: String, section: String,
          requires: [String], relayBit: Int, failsClosed: Bool, comparable: Bool, profile: Bool,
-         excludes: [String]? = nil, locked: String? = nil, choices: [Choice]? = nil, alternatives: [String] = [],
-         defaultOn: Bool? = nil) {
-        self.defaultOn = defaultOn
+         excludes: [String]? = nil, locked: String? = nil, choices: [Choice]? = nil, alternatives: [String] = []) {
         self.id = id
         self.title = title
         self.detail = detail
@@ -210,31 +205,10 @@ enum ExperimentalCatalog {
             } else if feature.isPicker {
                 on = choice(feature, in: experiments) != nil
             } else {
-                on = isOn(feature, in: experiments)
+                on = experiments.contains(feature.id)
             }
             return on && unavailableReason(feature, in: configuration) == nil
         }.count
-    }
-
-    /// A switch's state in the saved list: its id; for a default-on switch, anything but "-<id>".
-    static func isOn(_ feature: ExperimentalFeature, in experiments: Set<String>) -> Bool {
-        if feature.defaultOn == true { return experiments.contains(feature.id) || !experiments.contains("-" + feature.id) }
-        return experiments.contains(feature.id)
-    }
-
-    /// The saved list with `feature` turned `on`: a default-on switch saves "-<id>" when off and
-    /// nothing when on; any other saves its id when on.
-    static func setting(_ on: Bool, _ feature: ExperimentalFeature, in experiments: Set<String>) -> Set<String> {
-        var experiments = experiments
-        if feature.defaultOn == true {
-            experiments.remove(feature.id)
-            if on { experiments.remove("-" + feature.id) } else { experiments.insert("-" + feature.id) }
-        } else if on {
-            experiments.insert(feature.id)
-        } else {
-            experiments.remove(feature.id)
-        }
-        return experiments
     }
 
     /// The choice of `picker` that `ids` turn on: the one of its choice ids among them, or nil
