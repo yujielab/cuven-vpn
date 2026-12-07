@@ -129,6 +129,10 @@ type RunStats struct {
 	MaxLateness time.Duration `json:"maxLatenessNs"`
 	ServerCPU   time.Duration `json:"serverCPUNs"`
 	ClientCPU   time.Duration `json:"clientCPUNs"`
+	// UpMTU and DownMTU are what the path MTU dropped and the largest
+	// packet seen in each direction.
+	UpMTU   MTUStats `json:"upMTU"`
+	DownMTU MTUStats `json:"downMTU"`
 }
 
 // Kept reports whether the run is compared (it did not fail in the harness).

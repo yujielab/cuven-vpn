@@ -11,9 +11,12 @@
 package probe
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -166,8 +169,55 @@ func tlsState(s tls.ConnectionState) Transcript {
 	if len(s.PeerCertificates) > 0 {
 		tr["leaf"] = digest(s.PeerCertificates[0].Raw)
 		tr["chain"] = fmt.Sprint(len(s.PeerCertificates))
+		maps.Copy(tr, LeafParameters(s.PeerCertificates[0]))
 	}
 	return tr
+}
+
+// LeafParameters are the leaf certificate's parameters a prober reads at a glance (DESIGN19 PROBE-2): what its subject
+// CN is (none, an IP address, a DNS name, localhost), which kinds of names it has, its validity in days, its key, key
+// usage, extended key usage, basic constraints and serial length. Values, not the certificate's bytes, so two
+// certificates made the same way compare equal.
+func LeafParameters(c *x509.Certificate) Transcript {
+	cn := "none"
+	switch name := c.Subject.CommonName; {
+	case name == "":
+	case strings.EqualFold(name, "localhost"):
+		cn = "localhost"
+	case net.ParseIP(name) != nil:
+		cn = "ip"
+	default:
+		cn = "dns"
+	}
+	var san []string
+	if len(c.DNSNames) > 0 {
+		san = append(san, "dns")
+	}
+	if len(c.IPAddresses) > 0 {
+		san = append(san, "ip")
+	}
+	if len(c.EmailAddresses)+len(c.URIs) > 0 {
+		san = append(san, "other")
+	}
+	key := fmt.Sprintf("%v", c.PublicKeyAlgorithm)
+	if k, ok := c.PublicKey.(*ecdsa.PublicKey); ok {
+		key += "-" + k.Curve.Params().Name
+	}
+	var eku []string
+	for _, u := range c.ExtKeyUsage {
+		eku = append(eku, fmt.Sprint(int(u)))
+	}
+	return Transcript{
+		"leaf.cn":          cn,
+		"leaf.san":         strings.Join(san, ","),
+		"leaf.days":        fmt.Sprint(int(c.NotAfter.Sub(c.NotBefore).Hours() / 24)),
+		"leaf.key":         key,
+		"leaf.ku":          fmt.Sprintf("%#x", int(c.KeyUsage)),
+		"leaf.eku":         strings.Join(eku, ","),
+		"leaf.ca":          fmt.Sprintf("%v/%v", c.BasicConstraintsValid, c.IsCA),
+		"leaf.serial_bits": fmt.Sprint(c.SerialNumber.BitLen()),
+		"leaf.self_signed": fmt.Sprint(bytes.Equal(c.RawIssuer, c.RawSubject)),
+	}
 }
 
 // tlsError names a failed handshake by the alert the server sent, or how it ended.

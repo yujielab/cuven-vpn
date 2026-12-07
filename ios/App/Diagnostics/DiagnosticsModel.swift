@@ -161,11 +161,7 @@ final class DiagnosticsModel {
         return .unanswered(ProviderOutcomeClass(outcome))
     }
 
-    /// 「{CFBundleShortVersionString} ({CFBundleVersion})」; also in 扩展资源's 拷贝 text.
-    static var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
-        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return version }
-        return "\(version) (\(build))"
-    }
+    /// 「{CFBundleShortVersionString} ({CFBundleVersion}) · 提交 {commit}」 (`AppVersionText`); also in
+    /// 扩展资源's 拷贝 text.
+    static var appVersion: String { AppVersionText.make(Bundle.main.infoDictionary) }
 }

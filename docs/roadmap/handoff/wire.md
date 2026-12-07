@@ -14,10 +14,25 @@ UI needs for the app track. Every switch here lives on 设置 › 通用 › 实
 - Error text for `ErrPostQuantumUnavailable`: 「服务器未完成后量子密钥协商。请关闭「后量子前向安全」或更新服务器。」
 - Honest-claims limit: forward secrecy against a recorder who later learns the QR, keychain or server keys, under
   one assumption (ML-KEM-768). Not against an active attacker who already holds those keys. Never "quantum-proof".
-- Known gap (REGISTRY §1, `pqr`): each rotation is a separate, unpadded TCP connection on the carrier's path and
-  ClientHello, not yet inside a cover episode (waits on WP-OPEN). The relay side is off by default; installer
-  `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models; pq-chaos.sh in the VPS job, Actions
-  run 47044612785); it has not been tested in the field.
+- In the carrier (DESIGN19 PRIV-1, NEG `pqi`, REGISTRY §1): when the relay grants `pqi` and the carrier's TLS key
+  exchange is X25519MLKEM768, the rotation and the revert are one more request on the carrier's own connection
+  (HTTP/3 request or HTTP/2 stream), request and answer padded to 1280 B each; no second TCP connection. Otherwise,
+  or when the in-carrier request fails, the separate, unpadded connection (`pqr`) is used, unless `wg.Config.PQInCarrierOnly` is set, which fails closed
+  with `ErrPostQuantumUnavailable` instead. **App: set `PQInCarrierOnly` with the switch in 智能 and 高安全** (no
+  silent fallback there); the switch stays a user switch, never implied by a mode. The display row of the key
+  exchange per layer (PRIV-A) can use `Tunnel.KeyExchange()`.
+- Connect-time cell (`TestPQConnectTimeCell`, `CUVEN_PQ_CELL=20`, loopback relay, HTTPS/3, 25 ms each way on QUIC
+  and TCP, n=20 per arm): off median 207.5 ms (p95 208.4); on in the carrier 260.3 ms (262.8), one round trip more;
+  on over the separate connection 314.6 ms (316.3). Lab only; no device or field number yet.
+- Still open: the request is not inside a cover episode (WP-OPEN); nothing in core/mobile sets `PQInCarrierOnly`
+  yet, so every mode falls back today (the lead routes the wiring to app/decide); in 标准 a failed in-carrier
+  request falls back to the separate connection, the pattern PRIV-1 removes; a rotation and a revert differ in
+  timing (ML-KEM encapsulation only on rotate), to be measured in the §5 gate; status codes differ by a few HPACK
+  bytes (refusals are padded to 1280 B like the answers since R1's review). The
+  §5 substitute gate's distinguishability AUC (hundreds of traces) is not run. On TCP 443 dropped: in the lab an
+  HTTPS/3 tunnel rotates without opening any TCP connection (`TestPQRotationInCarrier`); no field cell yet. The relay
+  side is off by default; installer `--pq-psk` turns it on. Its D-25 gates passed in CI on 3908bf6 (Formal models;
+  pq-chaos.sh in the VPS job, Actions run 47044612785); it has not been tested in the field.
 - 诊断 › PQ status per layer (TLS · 信封 · WireGuard): 信封 = 后量子（会话密钥） when the raw UDP carrier's codec is a PQ
   session (`Tunnel` will expose it with I12b; ask wire for the getter when the card is built).
 
@@ -178,3 +193,118 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 - Server-side only; the app shows 「经过 2 个中继」 in 诊断 when `RelayFeatures.X.Hops == 2` (granted `ch`).
 - Copy (server README, DESIGN15 §9): 「双供应商链路：入口服务器只知道你的 IP，出口服务器只知道访问目标。两家供应商合谋或同时观察
   两端时仍可关联，单个用户没有匿名集。」
+
+## Signed relay releases — DESIGN19 PRIV-4
+
+- **What is signed.** A release's `SHA256SUMS`, whose first line is `# cuven-release v1 seq=N version=V`, signed with an
+  offline Ed25519 key into `SHA256SUMS.sig` (64 raw bytes, base64). The header binds the file list to one version and a
+  sequence that only grows. The installer itself (`cuven-install.sh`) is one of the signed files.
+- **What checks it.** The pinned public keys `RELEASE_KEYS` (current and next, for rotation) live in the shared block
+  of `cuven-install.sh` and `cuvenctl`. `cuven-install.sh` verifies a downloaded release's `SHA256SUMS.sig` with
+  OpenSSL 3 and refuses a tampered binary, `SHA256SUMS`, signature or header, a sequence below the server's
+  `release_seq` (recorded in `/etc/cuven/cuven.conf` as soon as the new binaries are in place), and an unsigned
+  release once a signed one was installed. A local `--binary`/`--cuvenctl` is the operator's own and is not checked.
+- **Upgrading safely.** Pinning protects an upgrade only if the code that checks it is the code already on the server.
+  `curl … | sudo bash` runs whatever installer the release now holds, with its own keys. The protected path is two
+  commands: download the new release's `cuven-install.sh`, `SHA256SUMS` and `SHA256SUMS.sig` into a directory, then
+  `sudo cuvenctl upgrade DIR vX.Y.Z`. The installed `cuvenctl` verifies the installer, the signature and the sequence
+  with the keys pinned on this server, and only then runs it; the installer then verifies its own downloads.
+  `cuvenctl verify-release DIR VERSION` checks a downloaded release by hand.
+- **First install.** Protected only if the user checks the installer out of band: publish the public keys and the
+  installer's SHA-256 outside the release account, and document the two-command install (download `cuven-install.sh`,
+  compare `sha256sum cuven-install.sh` with the published value, then `sudo bash cuven-install.sh …`).
+- **OpenSSL 3.** Verification needs `openssl pkeyutl -rawin` (OpenSSL 3: Debian 12, Ubuntu 22.04 and later). On
+  Debian 11 or Ubuntu 20.04 (OpenSSL 1.1) a signed release is refused with a message that says so, and once signatures
+  are required those hosts cannot install at all. That needs an owner decision (drop them, or accept it).
+- **Today (owner Q13 open).** Both pinned keys are placeholders that never verify, so every signed release is refused
+  (fail closed), and `RELEASE_SIGNED_REQUIRED=0` keeps unsigned releases installable with a warning. Rule, enforced by
+  `test_release_signature`: pinning real keys and `RELEASE_SIGNED_REQUIRED=1` go in the same commit, so there is no
+  window in which a release can drop its signature.
+- **Owner steps (offline computer, in a checkout that has the release tag, with the Go release named by core/go.mod's
+  `go` line installed: the reproducible build runs with `GOTOOLCHAIN=local` and never downloads one).**
+  `scripts/release/sign-release.sh keygen release-1-release-key.pem` (and `release-2-release-key.pem`, the rotation
+  key; keygen accepts only names ending in `release-key.pem`, which `.gitignore` excludes); for each release, download
+  its assets into DIR, then `sign-release.sh sign DIR vX.Y.Z SEQ release-1-release-key.pem`. Before signing it checks
+  that DIR holds exactly what the tag builds: the relay binaries against a reproducible build of the tag, `cuvenctl` and
+  `cuven-install.sh` against the tag's sources, and refuses anything else, so a release tampered with before the owner
+  downloads it is never signed. `release.seq` next to the key (or `--seq-file FILE`) records the highest sequence
+  signed for the release line, whichever key signed it, and a sequence at or below it is refused (keygen creates it with 0; a missing
+  record is refused unless `--first-release`); keep both keys in one
+  directory so a rotation does not restart the count. Upload `SHA256SUMS` and `SHA256SUMS.sig`, replacing the
+  workflow's unsigned `SHA256SUMS`. The private keys never leave that computer.
+- **Test signatures.** `sign --unattested` (no source check) needs `CUVEN_SIGN_TEST_ONLY=1`, refuses any key pinned in
+  the checkout's `RELEASE_KEYS`, keeps the sequence record too, and writes the header `… unattested`, which the shipped
+  installer and `cuvenctl` refuse; `test_release_signature` relaxes the pattern in its own copies.
+- **`cuvenctl upgrade` copies first.** It copies `SHA256SUMS`, `SHA256SUMS.sig` and `cuven-install.sh` once each
+  (symbolic links followed) into a root-only directory under /run, verifies and runs only those copies, and removes
+  them on exit, so a user who can write DIR cannot swap a file between the check and the run. A signed release on a
+  host without OpenSSL installs the `openssl` package first (it is in the package list too).
+- **Reproducibility.** `scripts/release/repro-relay.sh` builds the relay twice from source archives at different paths
+  with empty caches and requires the same bytes; CI's `repro` job runs it on two runner images and compares (on pushes
+  to main and by hand, not on pull requests); the release workflow builds with the same flags (`-buildvcs=false`) and
+  fails unless its binaries equal a reproducible build of the tag. The app and xcframework are not covered: their reproducibility is "not verified".
+
+## GC arm — DESIGN19 COST-B
+
+- Go API (NE): `mobile.SetGCArm(percent int64)` (0 off, the default; otherwise GOGC clamped to 200–400) and
+  `mobile.GCArmStats()` → "arm-GOGC applied-GOGC checks held live-heap-bytes" for the device read-out (COST-A):
+  applied is 100 when off; checks counts collections only; held counts collections at which no soft memory limit
+  was set. Package `core/internal/gctune`.
+- Behaviour: GOGC raised to the arm's value while a soft memory limit is set, else held at 100. SetGCArm sets the
+  engine's 32 MiB limit if no engine has yet (same once). Go's heap goal is the smaller of the GOGC goal and the
+  limit's, so the limit is the guard and the arm saves collections only while the live heap is well below it (about
+  10–13 MiB live); there is no heap gate (the earlier 24/18 MiB gate did nothing under the limit, per the lead's
+  review). The 24 MiB below is the §5 listing criterion only. The arm looks only after a collection (finalizer
+  sentinel), never on a timer, so an idle tunnel wakes nothing. Nothing stored. The arm owns GOGC while on.
+- Not listed yet: the app lists it in 实验性功能 only after a device reading shows live heap ≤ 24 MiB and the GC
+  share of CPU down (DESIGN19 §5). No claim before that.
+
+## Staggered address race — DESIGN19 REL-A
+
+- Go API: `wg.Config.AddressRace bool` (实验性, off by default). With it, a relay with several addresses (a host name
+  with A and AAAA records) is raced RFC 8305 style: the address last used first, then families interleaved, the next
+  one 250 ms later or at once when one fails. Only phase 1 (the TCP/TLS and QUIC handshakes) is raced; the first
+  pending carrier wins, the others are cancelled or abandoned before they send a request, and only the winner is
+  authorized. A loser therefore never reaches the relay's lease registry, whose takeover would end the winner 2 s
+  later (R5). A failure in phase 2, a rejection included (a stale address now serving another site), is that
+  address's alone: the race runs again over the addresses left. Client only, nothing on the wire changes. Without
+  it the addresses are tried one after another, as before.
+- Lab (`TestAddressRaceDeadAddress`, fake carriers): first address dead → connected in ≈ 250 ms with the race; the
+  sequential order was still waiting for the dead address when the test's 3 s limit ended it. Healthy relay → same
+  time as before (under 1 ms with fake carriers), second address never dialled.
+  `TestIntegrationAddressRaceOneSession` (real relay at 127.0.0.1 and 127.0.0.2, HTTPS/3, 200 ms and 100 ms one
+  way): no reconnect after 5 s and one session on the relay; the previous full-connect race failed it with one
+  forced reconnect. `TestAddressRaceRejectionFallsThrough`: a fast rejecting address does not stop a slower correct
+  one, and the correct address is authorized once.
+- Before listing: DESIGN19 §5's device gate (20 cold starts per network type, wake-to-first-byte). No claim before.
+
+## Relay amnesia — DESIGN19 PRIV-2
+
+- Operator option, off by default: installer `--peer-scrub` (`--no-peer-scrub`), relay `-peer-scrub`. The relay asks
+  the root helper every minute (`pqpsk.PeerScrubLine`); the helper, under its lock, first finishes any interrupted
+  transaction (`Recover`), then removes every WireGuard peer whose latest handshake is more than 5 minutes old and adds
+  it back from the configuration, which zeroes its handshake time and transfer counters. It converges: a configured
+  peer missing from the interface (a sync that failed after a removal, or a helper that died in between) is put back
+  on the next scrub, and the sync error is returned until then (`TestPeerScrubHealsFailedSync`).
+- Why a live Cuven session is never scrubbed: the client sends a keepalive every 25 s (or the obfuscation's own), so
+  WireGuard handshakes at least every 2 minutes, and it declares its tunnel dead after 200 s without a handshake
+  (`wg/tunnel.go`): a live session's handshake age at the relay stays under about 235 s, below 300 s. A plain
+  WireGuard client without keepalives can be scrubbed while idle; the relay then cannot reach it until it sends again
+  (its next packet costs one ordinary handshake). A peer that rotated its PQ key within 5 minutes is skipped, as the
+  stale sweep skips it. Under the helper's lock the scrub never overlaps a rotation, a revert, an enrollment, a
+  revocation or a revert-all (`TestPeerScrubRacesEverything`, failing syncs included). The helper logs nothing on
+  success. The liveness signal is the kernel's handshake age: the relay does not know which peer a session is.
+- `cuvenctl status` shows the interface and a peer count; per-peer handshake times and counters only with `--peers`.
+- Other residue the option handles: the helper's tmpfs rotation log (`/run/cuven-pq/rotations`, "hash(peer) kind
+  time" lines) is pruned of entries past the 5-minute window on every scrub and removed when empty; a drop-in
+  (`cuven-enroll@.service.d/cuven-quiet.conf`, `LogLevelMax=notice`) keeps the helper's info lines out of the
+  journal, enrollment lines included; the helper logs its failures (refusals, a failed scrub, fatal errors) with
+  sd-daemon prefixes at warning or err, so they stay. Whether systemd's own per-instance lines (Started/Deactivated for each
+  socket-activated request) are filtered by it depends on the systemd version and is not verified here:
+  `residue.sh` prints the measured count of journal lines about the helper's instances on the runner. The summary
+  line about the scrub appears only when the relay build has `-peer-scrub`.
+- Residue cells: `TestPeerScrubResidue` (store, fake WireGuard, T+5 min) and `scripts/vps/test/residue.sh` in its own
+  CI job (pushes to main, tags, by hand, and pull requests touching scripts/vps, the store or pqpsk; real kernel
+  WireGuard: positive control after a session, then handshake time and counters zero at T+5 min + one period).
+  Conntrack and the resolver are not judged yet (on the CI runner the client is 127.0.0.1); process memory is not
+  claimed. Claim wording: "a test you can rerun on your own relay", never "no logs" for the host.

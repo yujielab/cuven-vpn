@@ -246,7 +246,8 @@ func TestEnrollHelper(t *testing.T) {
 		if decodeErr != nil || resp.OK || resp.Error != test.want {
 			t.Fatalf("%s: answer %q, want %s", test.name, answer, test.want)
 		}
-		if !strings.Contains(journal, "refused: "+string(test.want)) {
+		// A refusal is logged at warning, so it passes --peer-scrub's LogLevelMax=notice (R1).
+		if !strings.Contains(journal, "refused: "+string(test.want)) || !strings.HasPrefix(journal, journalWarning) {
 			t.Fatalf("%s: journal %q", test.name, journal)
 		}
 		sameSnapshot(t, root, before, test.name)

@@ -211,7 +211,7 @@ test_syntax() {
         bash -n "$script" || fail "bash -n $script"
     done
     if command -v shellcheck >/dev/null; then
-        shellcheck "$vps/cuven-install.sh" "$vps/cuvenctl" "$here"/*.sh || fail "shellcheck found problems"
+        shellcheck "$vps/cuven-install.sh" "$vps/cuvenctl" "$here"/*.sh "$here"/../../release/*.sh || fail "shellcheck found problems"
     elif [[ ${CUVEN_REQUIRE_SHELLCHECK:-0} == 1 ]]; then
         fail "shellcheck is not installed"
     else
@@ -317,6 +317,226 @@ test_release_download() {
     expect_status 0 bash "$installer" --yes --binary "$relay"
     expect_no_grep "^curl .*cuven-wg-relay-linux" "$STUB_LOG"
     expect_grep '^curl .*/cuvenctl$' "$STUB_LOG"
+}
+
+# PRIV-4 (DESIGN19): a release whose SHA256SUMS is signed is verified against the
+# pinned keys; a tampered binary, SHA256SUMS, signature or a lower sequence is
+# refused, as is an unsigned release once a signed one was installed. The pinned
+# keys are placeholders, so the real installer refuses every signed release. The
+# test signs with a throwaway key made here and never kept.
+test_release_signature() {
+    new_env release-sig
+    local release=$env/release installer=$env/cuven-install.sh key=$env/release-key.pem pub sign
+    sign=$here/../../release/sign-release.sh
+    mkdir -p "$release"
+    cp "$relay" "$release/cuven-wg-relay-linux-$arch"
+    "$sign" keygen "$key" >/dev/null
+    pub=$("$sign" public "$key")
+    # tsign signs a test release: --unattested, and from a sequence record reset to 0 so the test can go back.
+    tsign() {
+        printf '0\n' >"${key%/*}/release.seq"
+        CUVEN_SIGN_TEST_ONLY=1 "$sign" sign --unattested "$@" "$key" >/dev/null 2>&1
+    }
+    # The release's cuvenctl pins the same test key, as a real release pins the owner's, and accepts the
+    # "unattested" header that only test signatures carry.
+    local pin="s#^RELEASE_KEYS=(.*#RELEASE_KEYS=(PLACEHOLDER-OWNER-RELEASE-KEY-CURRENT $pub)#"
+    local relax="s#^\\(RELEASE_HEADER_RE=.*{1,64})\\)\\\$'\$#\\1( unattested)?\$'#"
+    sed -e "$pin" "$vps/cuvenctl" >"$env/cuvenctl.strict"
+    sed -e "$pin" -e "$relax" "$vps/cuvenctl" >"$release/cuvenctl"
+    sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' \
+        -e "$pin" -e "$relax" "$vps/cuven-install.sh" >"$installer"
+    grep -qF "$pub" "$installer" || fail "the test key was not pinned"
+    grep -qF '( unattested)?$' "$installer" || fail "the test header was not allowed"
+    grep -qF '( unattested)?$' "$release/cuvenctl" || fail "the test header was not allowed in cuvenctl"
+
+    # sign-release.sh: --unattested only with CUVEN_SIGN_TEST_ONLY=1 and never with a pinned key; the sequence
+    # record is kept in both modes, for the release line rather than the key; keygen names keys .gitignore excludes.
+    expect_status 1 "$sign" sign --unattested "$release" v9.8.7 5 "$key"
+    expect_grep 'is for tests only' "$env/err"
+    [[ ! -e $release/SHA256SUMS ]] || fail "a refused --unattested wrote SHA256SUMS"
+    local pinned=$env/pinned-checkout
+    mkdir -p "$pinned/scripts/release" "$pinned/scripts/vps"
+    cp "$sign" "$pinned/scripts/release/"
+    cp "$installer" "$pinned/scripts/vps/cuven-install.sh"
+    cp "$release/cuvenctl" "$pinned/scripts/vps/cuvenctl"
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 1 "$pinned/scripts/release/sign-release.sh" sign --unattested "$release" v9.8.7 5 "$key"
+    expect_grep 'refuses a key pinned in RELEASE_KEYS' "$env/err"
+    expect_status 1 "$sign" keygen "$env/other.pem"
+    expect_grep 'NAME-release-key.pem' "$env/err"
+    expect_eq "$(<"$env/release.seq")" 0 "sequence record created by keygen"
+    "$sign" keygen "$env/next-release-key.pem" >/dev/null
+    tsign "$release" v9.8.7 7
+    expect_eq "$(<"${key%/*}/release.seq")" 7 "sequence record after a test signature"
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 1 "$sign" sign --unattested "$release" v9.8.7 7 "$env/next-release-key.pem"
+    expect_grep 'sequence 7 is not above 7, the highest signed for this release line' "$env/err"
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 0 "$sign" sign --unattested --seq-file "$env/line.seq" --first-release "$release" v9.8.7 8 "$env/next-release-key.pem"
+    expect_eq "$(<"$env/line.seq")" 8 "--seq-file record"
+    expect_grep '^# cuven-release v1 seq=8 version=v9.8.7 unattested$' "$release/SHA256SUMS"
+    # A missing record (a typo, or keys moved without it) is refused unless --first-release.
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 1 "$sign" sign --unattested --seq-file "$env/typo.seq" "$release" v9.8.7 9 "$key"
+    expect_grep 'no sequence record at' "$env/err"
+    CUVEN_SIGN_TEST_ONLY=1 expect_status 0 "$sign" sign --unattested --seq-file "$env/typo.seq" --first-release "$release" v9.8.7 1 "$key"
+    expect_grep 'sequence record .*typo.seq: 0; signing sequence 1' "$env/err"
+    # The shipped header pattern refuses a test signature even under a pinned key.
+    tsign "$release" v9.8.7 5
+    expect_status 1 bash "$env/cuvenctl.strict" verify-release "$release" v9.8.7
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    expect_status 0 bash "$release/cuvenctl" verify-release "$release" v9.8.7
+    export STUB_RELEASE_DIR=$release
+    local settings=$root/etc/cuven/cuven.conf
+
+    # Signed with the pinned key: installed, sequence recorded.
+    tsign "$release" v9.8.7 5
+    expect_status 0 bash "$installer" --yes --host 203.0.113.10
+    expect_grep 'Release v9.8.7 is signed \(sequence 5\)' "$env/err"
+    expect_grep '^release_seq=5$' "$settings"
+    expect_grep '^curl .*/v9.8.7/SHA256SUMS.sig$' "$STUB_LOG"
+    local before
+    before=$(sha256sum <"$root/usr/local/bin/cuven-wg-relay")
+
+    # A tampered binary.
+    printf 'x' >>"$release/cuven-wg-relay-linux-$arch"
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'SHA-256 verification .* failed' "$env/err"
+    # A tampered SHA256SUMS that matches the tampered binary.
+    sed -i "s/^[0-9a-f]\{64\}  cuven-wg-relay-linux-$arch\$/$(sha256sum <"$release/cuven-wg-relay-linux-$arch" | cut -d ' ' -f 1)  cuven-wg-relay-linux-$arch/" "$release/SHA256SUMS"
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    cp "$relay" "$release/cuven-wg-relay-linux-$arch"
+    # A tampered signature.
+    tsign "$release" v9.8.7 5
+    local sig
+    sig=$(<"$release/SHA256SUMS.sig")
+    printf '%s\n' "${sig:0:10}$([[ ${sig:10:1} == A ]] && echo B || echo A)${sig:11}" >"$release/SHA256SUMS.sig"
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    # A header for another version.
+    tsign "$release" v9.9.9 6
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'does not verify' "$env/err"
+    expect_eq "$(sha256sum <"$root/usr/local/bin/cuven-wg-relay")" "$before" "relay after refused releases"
+    # A lower sequence is a rollback; the same sequence reinstalls.
+    tsign "$release" v9.8.6 4
+    expect_status 1 bash "$installer" --yes --version v9.8.6
+    expect_grep 'sequence 4, below 5 installed before: a rollback' "$env/err"
+    tsign "$release" v9.8.7 5
+    expect_status 0 bash "$installer" --yes
+    # An unsigned release after a signed one.
+    rm "$release/SHA256SUMS.sig"
+    (cd "$release" && sha256sum "cuven-wg-relay-linux-$arch" cuvenctl >SHA256SUMS)
+    expect_status 1 bash "$installer" --yes
+    expect_grep 'is not signed, but this server installed a signed release before \(sequence 5\)' "$env/err"
+
+    # cuvenctl verify-release with the same pinned key.
+    tsign "$release" v9.8.7 5
+    expect_status 0 bash "$release/cuvenctl" verify-release "$release" v9.8.7
+    expect_grep 'signed release v9.8.7, sequence 5: 2 file\(s\) verified' "$env/out"
+    expect_status 1 bash "$vps/cuvenctl" verify-release "$release" v9.8.7
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    cp "$release/cuvenctl" "$env/cuvenctl.good"
+    printf 'x' >>"$release/cuvenctl"
+    expect_status 1 bash "$env/cuvenctl.good" verify-release "$release" v9.8.7
+    expect_grep 'cuvenctl does not match the signed SHA256SUMS' "$env/err"
+    cp "$env/cuvenctl.good" "$release/cuvenctl"
+
+    # cuvenctl upgrade: the installed cuvenctl verifies the release's installer and sequence before running it.
+    cp "$installer" "$release/cuven-install.sh"
+    tsign "$release" v9.8.7 6
+    : >"$STUB_LOG"
+    expect_status 0 ctl upgrade "$release" v9.8.7
+    expect_grep 'Release v9.8.7 verified \(sequence 6\); running its installer' "$env/err"
+    expect_grep '^release_seq=6$' "$settings"
+    expect_grep '^curl .*/v9.8.7/SHA256SUMS.sig$' "$STUB_LOG"
+    # DIR's installer as a symbolic link to the signed one is followed once, into the private copy.
+    mv "$release/cuven-install.sh" "$env/installer-target.sh"
+    ln -s "$env/installer-target.sh" "$release/cuven-install.sh"
+    expect_status 0 ctl upgrade "$release" v9.8.7
+    rm "$release/cuven-install.sh"
+    mv "$env/installer-target.sh" "$release/cuven-install.sh"
+    # A swap after verification: a sha256sum that rewrites DIR's installer as soon as it has hashed it. The
+    # private copy was checked and runs; the forged file in DIR never does.
+    mkdir -p "$env/swap-bin"
+    {
+        printf '#!/bin/bash\n%q "$@"\nstatus=$?\n' "$(command -v sha256sum)"
+        # shellcheck disable=SC2016 # $status belongs to the stub.
+        printf 'printf %q >>%q\nexit $status\n' "touch $env/forged-ran" "$release/cuven-install.sh"
+    } >"$env/swap-bin/sha256sum"
+    chmod +x "$env/swap-bin/sha256sum"
+    PATH="$env/swap-bin:$PATH" expect_status 0 ctl upgrade "$release" v9.8.7
+    grep -qF forged-ran "$release/cuven-install.sh" || fail "the swap stub did not run"
+    [[ ! -e $env/forged-ran ]] || fail "a file swapped after verification ran"
+    [[ -z $(find "$root/run" -maxdepth 1 -name 'cuvenctl.*' 2>/dev/null) ]] || fail "upgrade left its private copy"
+    # The reverse: DIR holds a forged installer when it is copied and the genuine one afterwards (a cp that
+    # restores it). The check must judge the copy, which is what runs: refused, and the forged script never runs.
+    printf '\ntouch "%s/forged-ran"\n' "$env" >>"$release/cuven-install.sh"
+    {
+        printf '#!/bin/bash\n%q "$@"\nstatus=$?\n' "$(command -v cp)"
+        # shellcheck disable=SC2016 # $1, $3 and $status belong to the stub.
+        printf '[[ $1 != --dereference || $3 != %q ]] || %q %q %q\nexit $status\n' "$release/cuven-install.sh" \
+            "$(command -v cp)" "$installer" "$release/cuven-install.sh"
+    } >"$env/swap-bin/cp"
+    chmod +x "$env/swap-bin/cp"
+    rm "$env/swap-bin/sha256sum"
+    PATH="$env/swap-bin:$PATH" expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'cuven-install.sh does not match the signed SHA256SUMS' "$env/err"
+    cmp -s "$installer" "$release/cuven-install.sh" || fail "the restoring cp stub did not run"
+    [[ ! -e $env/forged-ran ]] || fail "a file forged at copy time ran"
+    rm "$env/swap-bin/cp"
+    cp "$installer" "$release/cuven-install.sh"
+    # A forged installer (its own keys) is never run.
+    printf '\ntouch "%s/forged-ran"\n' "$env" >>"$release/cuven-install.sh"
+    expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'cuven-install.sh does not match the signed SHA256SUMS' "$env/err"
+    [[ ! -e $env/forged-ran ]] || fail "a forged installer ran"
+    cp "$installer" "$release/cuven-install.sh"
+    # A lower sequence, or no signature, is refused.
+    tsign "$release" v9.8.7 5
+    expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'sequence 5, below 6 installed: a rollback' "$env/err"
+    rm "$release/SHA256SUMS.sig"
+    expect_status 1 ctl upgrade "$release" v9.8.7
+    expect_grep 'has no SHA256SUMS and SHA256SUMS.sig' "$env/err"
+    rm "$release/cuven-install.sh"
+    tsign "$release" v9.8.7 6
+
+    # The shipped installer and cuvenctl either keep placeholder keys or require signatures: pinning the real keys
+    # and setting RELEASE_SIGNED_REQUIRED=1 go in the same commit.
+    if grep -qE '^RELEASE_KEYS=\(.*[A-Za-z0-9+/]{43}=' "$vps/cuven-install.sh"; then
+        grep -qx 'RELEASE_SIGNED_REQUIRED=1' "$vps/cuven-install.sh" || fail "real release keys are pinned but signatures are not required"
+    fi
+
+    # A fresh server: the placeholders refuse every signed release (fail closed); an unsigned release still
+    # installs with a warning while signatures are not required, and not once they are.
+    new_env release-sig-fresh
+    export STUB_RELEASE_DIR=$release
+    local real=$env/cuven-install.sh required=$env/cuven-install-required.sh
+    sed -e 's/@CUVEN_VERSION@/v9.8.7/g' -e 's#@CUVEN_REPO@#example-owner/cuven-vpn#g' "$vps/cuven-install.sh" >"$real"
+    expect_status 1 bash "$real" --yes --host 203.0.113.10
+    expect_grep 'does not verify under the pinned release keys' "$env/err"
+    rm "$release/SHA256SUMS.sig"
+    (cd "$release" && sha256sum "cuven-wg-relay-linux-$arch" cuvenctl >SHA256SUMS)
+    sed 's/^RELEASE_SIGNED_REQUIRED=0$/RELEASE_SIGNED_REQUIRED=1/' "$real" >"$required"
+    expect_status 1 bash "$required" --yes --host 203.0.113.10
+    expect_grep 'has no SHA256SUMS.sig and signatures are required' "$env/err"
+    expect_status 0 bash "$real" --yes --host 203.0.113.10
+    expect_grep 'release v9.8.7 is not signed; it is checked against its SHA256SUMS only' "$env/err"
+    expect_grep '^release_seq=0$' "$root/etc/cuven/cuven.conf"
+
+    # A signed release on a host without OpenSSL: the installer installs the openssl package before it checks the
+    # signature (here the stub installs nothing, so the check then refuses and says why).
+    new_env release-sig-no-openssl
+    export STUB_RELEASE_DIR=$release
+    tsign "$release" v9.8.7 6
+    local dir file system=$env/system
+    mkdir -p "$system"
+    for dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+        for file in "$dir"/*; do
+            [[ ! -x $file || -e $system/${file##*/} || ${file##*/} == openssl ]] || ln -s "$file" "$system/${file##*/}"
+        done
+    done
+    PATH="$env/bin:$system" expect_status 1 bash "$installer" --yes --host 203.0.113.10
+    expect_grep '^apt-get install -y -q --no-install-recommends openssl$' "$STUB_LOG"
+    expect_grep 'needs OpenSSL 3' "$env/err"
 }
 
 # check_payload decodes a payload and compares it with the server state. It
@@ -680,7 +900,7 @@ test_packages() {
     command -v wg-quick >/dev/null && fail "wg-quick is still on PATH"
     expect_status 0 install_cuven --host 203.0.113.10
     expect_grep '^apt-get update -q$' "$STUB_LOG"
-    expect_grep '^apt-get install -y -q --no-install-recommends .* wireguard-tools qrencode iptables ca-certificates curl iproute2$' "$STUB_LOG"
+    expect_grep '^apt-get install -y -q --no-install-recommends .* wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl$' "$STUB_LOG"
 }
 
 test_port_in_use() {
@@ -931,8 +1151,8 @@ test_tuning_without_bbr() {
     expect_no_grep 'congestion|qdisc' "$file"
     [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "the module file stayed without BBR"
     expect_grep "this kernel has no BBR, so the relay's TCP port uses cubic\.$" "$env/err"
-    # No tuning warning; the bare-IP fingerprint advice (FP-3) is the only one.
-    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名') == 0 ]] ||
+    # No tuning warning; the fingerprint advice (FP-3, and the summary's no-decoy warning) is the only one.
+    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名\|^warning: no decoy site:\|^warning: 没有伪装站点') == 0 ]] ||
         fail "unexpected warning" "$(grep '^warning' "$env/err")"
 
     new_env tuning-container
@@ -1034,6 +1254,7 @@ test_fingerprint_advice() {
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '没有域名' "$env/err"
     expect_grep 'no domain: clients send no server name \(SNI\)' "$env/err"
+    expect_grep 'no decoy site: every request that is not an authorized Cuven carrier gets a plain 404' "$env/err"
     expect_grep 'Easier to identify: bare IP without a server name' "$env/err"
     expect_grep 'Cuven Solomon is installed' "$env/err"
     # A decoy alone does not hide the missing name.
@@ -1045,6 +1266,49 @@ test_fingerprint_advice() {
     expect_grep 'no decoy: probes get the relay' "$env/err"
     expect_status 0 install_cuven --decoy-url https://127.0.0.1:8443
     expect_no_grep 'Easier to identify\|no decoy\|no domain' "$env/err"
+}
+
+# PRIV-2 (DESIGN19): cuvenctl status shows per-peer handshake times and transfer
+# counters only with --peers; the installer's --peer-scrub passes -peer-scrub.
+test_peer_privacy() {
+    new_env peer-privacy
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_status 0 ctl status
+    expect_grep '^interface: wg-cuven$' "$env/out"
+    expect_grep '^peers: 1 \(status --peers shows' "$env/out"
+    expect_no_grep 'latest handshake\|transfer:\|^peer: ' "$env/out"
+    expect_status 0 ctl status --peers
+    expect_grep '^peer: ' "$env/out"
+    expect_grep 'latest handshake' "$env/out"
+    expect_status 2 ctl status --all
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_no_grep 'peer-scrub' "$unit"
+    local quiet=$root/etc/systemd/system/cuven-enroll@.service.d/cuven-quiet.conf
+    [[ ! -e $quiet ]] || fail "the helper's journal drop-in exists without --peer-scrub"
+    expect_status 0 install_cuven --peer-scrub
+    expect_grep ' -peer-scrub( |$)' "$unit"
+    expect_grep '^peer_scrub=1$' "$settings"
+    expect_grep '^LogLevelMax=notice$' "$quiet"
+    expect_grep 'Peer scrub: idle peers' "$env/err"
+    expect_status 0 install_cuven
+    expect_grep ' -peer-scrub( |$)' "$unit"
+    expect_status 0 install_cuven --no-peer-scrub
+    expect_no_grep 'peer-scrub' "$unit"
+    expect_grep '^peer_scrub=0$' "$settings"
+    [[ ! -e $quiet ]] || fail "the helper's journal drop-in stays after --no-peer-scrub"
+    expect_status 2 install_cuven --peer-scrub --no-peer-scrub
+    # A relay build without -peer-scrub: a warning, no drop-in and no summary line claiming the scrub.
+    old_relay
+    sed -i 's/hop-ports)( |/hop-ports|peer-scrub)( |/' "$env/relay-old"
+    grep -qF 'peer-scrub)' "$env/relay-old" || fail "the old relay still offers -peer-scrub"
+    expect_status 0 install_old --peer-scrub
+    expect_grep 'has no -peer-scrub' "$env/err"
+    expect_no_grep 'Peer scrub: idle peers' "$env/err"
+    [[ ! -e $quiet ]] || fail "the helper's journal drop-in without a relay that scrubs"
+    # Uninstalling removes the drop-in directory.
+    expect_status 0 install_cuven --peer-scrub
+    expect_status 0 ctl uninstall --yes
+    [[ ! -e ${quiet%/*} ]] || fail "uninstall left the helper's drop-in directory"
 }
 
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window
@@ -1769,7 +2033,7 @@ tests=(
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
     test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
-    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
+    test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
 )
 failed=()

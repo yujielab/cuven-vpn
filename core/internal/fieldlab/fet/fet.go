@@ -6,7 +6,8 @@
 // the first client data packet of each protocol in the field lab.
 //
 // 依据公开论文实现的规则，不代表实际审查系统: this is the rule as the paper states it, not the censor. The paper says
-// itself that the order of the rules is unknown and that they may not be exhaustive (§4).
+// itself that the order of the rules is unknown and that they may not be exhaustive (§4). Ex1's bounds are inclusive
+// as in Algorithm 1; Figure 1(d) and §8.2 say strict, so only ratios of exactly 3.4 or 4.6 bits per byte differ.
 //
 // The package is lab tooling behind the build tag fieldlab, never linked into the app or the Network Extension. Its
 // inputs are first packets of lab-generated connections between lab processes, never captures of anyone's traffic.
@@ -92,9 +93,10 @@ type Verdict struct {
 	// Holds is every exemption that holds; First is the first of them in the paper's order (0 when Flagged).
 	Holds Exemption
 	First Exemption
-	// Hypothetical is the verdict on the payload alone, ignoring NotTCP: what the rule would say if the censor
-	// enabled it for UDP ("This is merely a stopgap measure, as the censor can enable their censorship for UDP",
-	// Appendix A).
+	// Hypothetical is the verdict on the payload alone, ignoring NotTCP: the TCP rule applied unchanged to a UDP
+	// payload. Not in the paper: Appendix A only calls UDP a stopgap the censor could extend ("the censor can enable
+	// their censorship for UDP"), which motivates the question, not these rules on UDP. Applied unchanged they flag
+	// every QUIC Initial, browsers' included.
 	Hypothetical bool
 }
 

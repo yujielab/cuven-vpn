@@ -83,8 +83,11 @@ type HTTPS3Options struct {
 	DecoyURL string
 	// DecoyDir is a directory of static files served when DecoyURL is
 	// empty. Directories are never listed and dot files are hidden. With
-	// neither option every decoy request gets an empty 404 response.
+	// neither option every decoy request gets the stock Go server's 404
+	// (http.NotFound), from a server that announces HTTP/3 and has no site.
 	DecoyDir string
+	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
+	Counters *RelayCounters
 	// MaxConnectionsPerIP limits concurrent QUIC connections per IPv4
 	// address or IPv6 /64 once their address is validated. While fewer than
 	// a quarter of the budget is in use, as many more may be in a handshake
@@ -134,8 +137,18 @@ type HTTPS3Options struct {
 	Mirage MirageMode
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
+	// MirageOrigin is DESIGN19 PROBE-1's Mirage 直通 (实验性, an operator opt-in, off by default; D-20): with Mirage
+	// strict, the TCP port's connections without a valid token (replays included) are spliced to the operator's
+	// own origin web server instead of the decoy-only server, exactly as shape T splices (twin.go, origin_dial.go;
+	// the same bounds, PROXY header and private-origin rule), but on the relay's primary address. It needs a domain
+	// relay whose origin serves the relay's very certificate chain (the same ACME certificate files): the start
+	// check verifies the origin's chain for Domain (WebPKI, or Roots) and the splice runs only while that chain is
+	// byte for byte the relay's own, checked at start and every twinCompareEvery; otherwise those connections get
+	// the decoy-only server, as without the option. Its Listener stays nil (the relay's TCP listener serves). nil:
+	// none. TCP only: the QUIC port is not covered.
+	MirageOrigin *TwinOptions
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
-	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to TCPCarrierWindow for an authorized
+	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to relayCarrierWindow for an authorized
 	// carrier only (announce, then raise).
 	H2liteRelay bool
 	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
@@ -764,16 +777,19 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	if !slot.claimed.CompareAndSwap(false, true) {
 		http.Error(w, "one CONNECT-UDP stream per connection", http.StatusConflict)
+		h.hub.counters.refused()
 		return true
 	}
 	defer slot.claimed.Store(false)
 	if !h.hub.acquire() {
 		http.Error(w, "relay busy", http.StatusServiceUnavailable)
+		h.hub.counters.refused()
 		return true
 	}
 	defer h.hub.release()
 	if !slot.authorize() {
 		http.Error(w, "relay busy", http.StatusServiceUnavailable)
+		h.hub.counters.refused()
 		return true
 	}
 	// From here the connection is exempt from the pre-auth maximum age and
@@ -798,6 +814,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	defer h.hub.claim(entry, client, valid, cancel)()
 	leave, ok := h.hub.join(entry, cancel)
 	if !ok {
+		h.hub.counters.refused()
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
@@ -814,6 +831,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		codec, err = NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
 	}
 	if err != nil {
+		h.hub.counters.refused()
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
@@ -828,6 +846,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	if early {
 		earlySessions.Add(1)
 	}
+	h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }

@@ -1133,6 +1133,13 @@ final class VPNController: ObservableObject {
         let writtenTrackers: TrackerSettings? = carried[TunnelConfiguration.trackersKey] != nil ? trackerSettings : nil
         // The mailbox key K (SPEC8-mailbox) is kept across saves, with the time it was made; a
         // configuration without one gets a new one, made now.
+        // The configuration's generation (ExtensionErasure): kept across saves; a new configuration
+        // (the first, or the first after 「删除配置和密钥」) gets a new one, and its first start clears the
+        // extension's copies of the deleted one.
+        providerConfiguration[TunnelConfiguration.generationKey] =
+            ((manager.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
+            ?? ExtensionErasure.makeGeneration()
         let keptMailboxKey = Self.mailboxKey(in: manager)
         providerConfiguration[TunnelConfiguration.mailboxKey] = keptMailboxKey ?? Mailbox.makeKey()
         let mailboxKeyCreated = keptMailboxKey == nil ? Date() : Self.mailboxKeyCreated(in: manager)

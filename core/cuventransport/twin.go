@@ -1,8 +1,10 @@
 package cuventransport
 
 import (
+	"bytes"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 
 	"context"
 	"crypto/tls"
@@ -12,6 +14,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/mirage"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -35,8 +38,9 @@ import (
 // ProxyProtocol sends each visitor's address to the origin in a PROXY protocol v2 header.
 //
 // Residuals, stated: the origin sees connections from the relay's address (a TCP splice, not a transparent proxy); a
-// spliced connection takes one extra hop of latency; the origin is dialled only once the peek has decided, so a
-// client that sends a partial hello and goes silent reaches the origin up to the peek's 10 s late; the relay's
+// spliced connection takes one extra hop of latency; every admitted connection, a device's included, opens a
+// connection to the origin when it is accepted (origin_dial.go, DESIGN19 PROBE-1), closed without a byte when the
+// token verifies; the relay's
 // certificate is the relay's own (same domain, same CA in practice), and the start check and a periodic check only
 // warn when its key type or chain length differs from the origin's.
 
@@ -60,6 +64,15 @@ type TwinOptions struct {
 	// package itself never logs, internal/nolog).
 	Warn func(format string, args ...any)
 
+	// primary marks PROBE-1's Mirage origin (HTTPS3Options.MirageOrigin): no Listener of its own, the relay's TCP
+	// port (loop) instead, and splices only while the origin's certificate chain is the relay's own (same).
+	primary bool
+	loop    net.Addr
+	same    atomic.Bool
+	// down is set by a failed check or a failed early dial, until a check succeeds: connections without a token
+	// then get the decoy-only server, and no early dial cuts a slow device's peek.
+	down atomic.Bool
+
 	mu       sync.Mutex
 	resolved string // Origin's address, resolved once by Check
 	chain    [][]byte
@@ -77,14 +90,63 @@ var (
 	twinMaxSplicesIP = 32
 	// twinLinger is how long a spliced connection stays half-closed after the origin ended its side.
 	twinLinger = time.Second
-	// twinCompareEvery is how often the relay's certificate is compared with the origin's.
-	twinCompareEvery = 12 * time.Hour
+	// twinCompareEvery is how often the origin is checked again and the relay's certificate compared with its own: a
+	// certificate the origin renewed on its own is noticed within this.
+	twinCompareEvery = 5 * time.Minute
+	// twinRecheck is how soon the origin is checked again after a failed check, or while its chain is not the
+	// relay's (the Mirage origin).
+	twinRecheck = time.Minute
 )
 
 // Check verifies that the origin answers with a valid certificate for Domain, and resolves its address once (every
 // splice dials that address). cuven-wg-relay calls it before it reports ready; the relay calls it again at start.
 func (t *TwinOptions) Check() error {
-	if t.Listener == nil || t.Origin == "" || t.Domain == "" || !hasCertificate(t.TLS) {
+	err := t.check()
+	t.down.Store(err != nil)
+	if t.primary {
+		same := err == nil && t.sameChain()
+		if was := t.same.Swap(same); was != same || !same {
+			if same {
+				t.report("Mirage origin: the origin serves the relay's own certificate; connections without a " +
+					"token are spliced to it")
+			} else if err == nil {
+				t.report("Mirage origin: the origin's certificate chain is not the relay's own (give both the same " +
+					"certificate files; restart the relay after the origin renews): connections without a token get " +
+					"the decoy-only server until they match")
+			} else {
+				t.report("Mirage origin: %v; connections without a token get the decoy-only server", err)
+			}
+		}
+	}
+	return err
+}
+
+// CheckMirageOrigin makes t the Mirage origin of the relay's TCP port at listen (HTTPS3Options.MirageOrigin) and
+// runs Check. cuven-wg-relay calls it before it reports ready; the relay calls it again at start. An origin whose
+// chain is not the relay's is no error: the relay starts and keeps the decoy-only server for those connections.
+//
+// An origin that cannot be reached or does not answer with a certificate for Domain is no error either: a relay that
+// restarts during an origin outage keeps serving its devices, with the decoy-only server for everyone else until a
+// later check succeeds. Only a configuration the relay can never use (not host:port, a private origin without
+// AllowPrivateOrigin, the relay's own port) is.
+func (t *TwinOptions) CheckMirageOrigin(listen net.Addr) error {
+	t.primary, t.loop = true, listen
+	if err := t.Check(); err != nil && !errors.As(err, new(*originDownError)) {
+		return err
+	}
+	return nil
+}
+
+// originDownError is a check failure that a later check may not repeat: the origin unreachable, or its TLS or
+// certificate wrong for now.
+type originDownError struct{ error }
+
+func (e *originDownError) Unwrap() error { return e.error }
+
+func originDown(err error) error { return &originDownError{err} }
+
+func (t *TwinOptions) check() error {
+	if (t.Listener == nil) != t.primary || t.Origin == "" || t.Domain == "" || !hasCertificate(t.TLS) {
 		return errors.New("Origin Twin needs a listener, an origin, the relay's domain and its certificate")
 	}
 	host, port, err := net.SplitHostPort(t.Origin)
@@ -95,27 +157,31 @@ func (t *TwinOptions) Check() error {
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
 	if err != nil || len(addrs) == 0 {
-		return fmt.Errorf("Origin Twin: cannot resolve the origin %s: %w", host, err)
+		return originDown(fmt.Errorf("Origin Twin: cannot resolve the origin %s: %w", host, err))
 	}
 	resolved := net.JoinHostPort(addrs[0], port)
 	if ip, err := netip.ParseAddr(addrs[0]); err == nil && !t.AllowPrivateOrigin && privateOrigin(ip.Unmap()) {
 		return fmt.Errorf("Origin Twin: the origin %s is a loopback, private or link-local address (%s): every "+
 			"visitor would reach it from the relay's own address; use a public origin, or allow it explicitly", t.Origin, ip)
 	}
-	if twinLoops(resolved, t.Listener.Addr()) {
+	listen := t.loop
+	if t.Listener != nil {
+		listen = t.Listener.Addr()
+	}
+	if twinLoops(resolved, listen) {
 		return fmt.Errorf("Origin Twin: the origin %s is the twin address itself", t.Origin)
 	}
 	dialer := &net.Dialer{Timeout: twinDialTimeout}
 	raw, err := dialer.DialContext(ctx, "tcp", resolved)
 	if err != nil {
-		return fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err)
+		return originDown(fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err))
 	}
 	if t.ProxyProtocol {
 		// An origin that requires PROXY protocol drops a connection without the header: the check's own is LOCAL.
 		_ = raw.SetWriteDeadline(time.Now().Add(twinDialTimeout))
 		if _, err := raw.Write(proxyHeaderLocal()); err != nil {
 			raw.Close()
-			return fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err)
+			return originDown(fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err))
 		}
 	}
 	conn := tls.Client(raw, &tls.Config{ServerName: t.Domain, RootCAs: t.Roots})
@@ -124,9 +190,9 @@ func (t *TwinOptions) Check() error {
 		raw.Close()
 		var verify *tls.CertificateVerificationError
 		if errors.As(err, &verify) {
-			return fmt.Errorf("Origin Twin: the origin's certificate does not cover %s: %w", t.Domain, err)
+			return originDown(fmt.Errorf("Origin Twin: the origin's certificate does not cover %s: %w", t.Domain, err))
 		}
-		return fmt.Errorf("Origin Twin: TLS with the origin %s failed: %w", t.Origin, err)
+		return originDown(fmt.Errorf("Origin Twin: TLS with the origin %s failed: %w", t.Origin, err))
 	}
 	var chain [][]byte
 	for _, c := range conn.ConnectionState().PeerCertificates {
@@ -177,16 +243,8 @@ func (t *TwinOptions) compare() {
 	t.mu.Lock()
 	origin := t.chain
 	t.mu.Unlock()
-	if len(origin) == 0 {
-		return
-	}
-	var relay *tls.Certificate
-	if len(t.TLS.Certificates) > 0 {
-		relay = &t.TLS.Certificates[0]
-	} else if t.TLS.GetCertificate != nil {
-		relay, _ = t.TLS.GetCertificate(relayHelloInfo(t.Domain))
-	}
-	if relay == nil || len(relay.Certificate) == 0 {
+	relay := t.relayCertificate()
+	if len(origin) == 0 || relay == nil {
 		return
 	}
 	leaf, err1 := x509.ParseCertificate(relay.Certificate[0])
@@ -208,6 +266,33 @@ func (t *TwinOptions) compare() {
 			theirs.PublicKeyAlgorithm, len(origin), length(origin))
 	}
 }
+
+// relayCertificate is the certificate the relay presents to a current TLS 1.3 client, or nil.
+func (t *TwinOptions) relayCertificate() *tls.Certificate {
+	var relay *tls.Certificate
+	if len(t.TLS.Certificates) > 0 {
+		relay = &t.TLS.Certificates[0]
+	} else if t.TLS.GetCertificate != nil {
+		relay, _ = t.TLS.GetCertificate(relayHelloInfo(t.Domain))
+	}
+	if relay == nil || len(relay.Certificate) == 0 {
+		return nil
+	}
+	return relay
+}
+
+// sameChain reports whether the origin presented, at the last check, exactly the relay's certificate chain.
+func (t *TwinOptions) sameChain() bool {
+	t.mu.Lock()
+	origin := t.chain
+	t.mu.Unlock()
+	relay := t.relayCertificate()
+	return relay != nil && slices.EqualFunc(relay.Certificate, origin, bytes.Equal)
+}
+
+// active reports whether connections without a token go to the origin now: always for shape T, and for the Mirage
+// origin only while the origin serves the relay's own chain.
+func (t *TwinOptions) active() bool { return !t.down.Load() && (!t.primary || t.same.Load()) }
 
 func (t *TwinOptions) report(format string, args ...any) {
 	if t.Warn != nil {
@@ -231,8 +316,13 @@ func relayHelloInfo(domain string) *tls.ClientHelloInfo {
 
 // twinRoute is how serveTCP's Mirage split treats shape T's connections without a token.
 type twinRoute struct {
-	// splice takes a connection that goes to the origin.
-	splice func(net.Conn)
+	// active reports whether connections without a token go to the origin now; otherwise they go to the decoy-only
+	// server.
+	active func() bool
+	// dial starts the origin connection for an accepted connection, or returns nil while the route is not active.
+	dial func(net.Conn) *originDial
+	// splice takes a connection that goes to the origin, with its dial (nil: none was started).
+	splice func(net.Conn, *originDial)
 	// relayHello reports whether a hello without a token still goes to the relay (a pending ACME challenge).
 	relayHello func(hello []byte) bool
 }
@@ -255,12 +345,27 @@ func (t *TwinOptions) acmeChallenge(hello []byte) bool {
 // serveTwin serves the twin address until ctx ends.
 func (r *httpsRelay) serveTwin(ctx context.Context) error {
 	twin := r.opts.Twin
-	router := newMirageRouter(MirageStrict, r.cfg.KeyRing)
+	router := newMirageRouter(MirageStrict, r.cfg.KeyRing, r.tokens)
+	router.counters = r.opts.Counters
 	var carrier *relayHub
 	if !r.opts.DisableTCPCarrier {
 		carrier = r.hub
 	}
 	h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
+	route, stop := r.originRoute(ctx, twin)
+	defer stop()
+	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
+	return serveTCP(ctx, twin.Listener, twin.TLS, carrier, r.opts.Routes, r.decoy, h3Port, admission,
+		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route)
+}
+
+// originRoute is the twinRoute of origin (shape T's, or the Mirage origin of the relay's TCP port) until ctx ends:
+// it checks the origin again every twinCompareEvery, dials it early for every connection while it is active, and
+// splices within the twin's bounds. stop waits for the splices to end.
+func (r *httpsRelay) originRoute(ctx context.Context, origin *TwinOptions) (route *twinRoute, stop func()) {
+	// failed is signalled by an early dial that could not reach the origin: the route is down at once and the
+	// origin is checked again a twinRecheck later.
+	failed := make(chan struct{}, 1)
 	go func() {
 		timer := time.NewTimer(time.Minute)
 		defer timer.Stop()
@@ -268,28 +373,66 @@ func (r *httpsRelay) serveTwin(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return
+			case <-failed:
+				timer.Reset(twinRecheck)
 			case <-timer.C:
-				_ = twin.Check()
-				twin.compare()
-				timer.Reset(twinCompareEvery)
+				err := origin.Check()
+				origin.compare()
+				if err != nil || !origin.active() {
+					// Failed or not the relay's chain: look again soon rather than in an hour, so a brief outage
+					// does not swap the origin's site for the decoy for long.
+					timer.Reset(twinRecheck)
+				} else {
+					timer.Reset(twinCompareEvery)
+				}
 			}
 		}
 	}()
+	onFail := func() {
+		if !origin.down.Swap(true) {
+			origin.report("the origin is unreachable: connections without a token get the decoy-only server " +
+				"until a check succeeds (within a minute)")
+		}
+		select {
+		case failed <- struct{}{}:
+		default:
+		}
+	}
 	splices := newTwinSplices()
-	defer splices.close()
-	route := &twinRoute{relayHello: twin.acmeChallenge, splice: func(conn net.Conn) {
-		if lc, ok := conn.(*limitConn); ok && lc.slot != nil {
-			// The relay's admission is not the origin's: a spliced connection leaves it for the twin's bounds.
-			lc.slot.release()
-			lc.slot = nil
-		}
-		if !splices.start(conn, func() { spliceToOrigin(ctx, conn, twin.origin(), twin.ProxyProtocol) }) {
-			conn.Close()
-		}
-	}}
-	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
-	return serveTCP(ctx, twin.Listener, twin.TLS, carrier, r.opts.Routes, r.decoy, h3Port, admission,
-		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route)
+	route = &twinRoute{
+		relayHello: origin.acmeChallenge,
+		dial: func(conn net.Conn) *originDial {
+			if !origin.active() || !splices.room(conn) {
+				// A splice would be refused (its bounds are reached): no early dial either, so the bounds also bound
+				// the dials; such a connection, if it carries no token, is closed by splice as before.
+				return nil
+			}
+			return dialOrigin(ctx, origin.origin(), conn, origin.ProxyProtocol, onFail)
+		},
+		splice: func(conn net.Conn, dial *originDial) {
+			if lc, ok := conn.(*limitConn); ok && lc.slot != nil {
+				// The relay's admission is not the origin's: a spliced connection leaves it for the twin's bounds.
+				lc.slot.release()
+				lc.slot = nil
+			}
+			if !splices.start(conn, func() {
+				if dial == nil {
+					// No early dial (the route was not active, or the bounds were full, at the accept): dial now.
+					dial = dialOrigin(ctx, origin.origin(), conn, origin.ProxyProtocol, onFail)
+					dial.peeked()
+				}
+				spliceToOrigin(ctx, conn, dial)
+			}) {
+				r.opts.Counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.TwinRefused })
+				dial.discard()
+				conn.Close()
+				return
+			}
+			r.opts.Counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.TwinSplices })
+		},
+	}
+	route.active = origin.active
+	return route, splices.close
 }
 
 // twinSplices bounds the spliced connections (in all, per IP bucket and per wide prefix, never evicting) and starts
@@ -333,6 +476,16 @@ func (s *twinSplices) start(conn net.Conn, f func()) bool {
 	return true
 }
 
+// room reports whether conn would fit the bounds now (start may still refuse it later).
+func (s *twinSplices) room(conn net.Conn) bool {
+	bucket := addrBucket(conn.RemoteAddr())
+	prefix := widePrefix(bucket)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.count < twinMaxSplices && s.perBucket[bucket] < twinMaxSplicesIP &&
+		s.perPrefix[prefix] < prefixConnectionFactor*twinMaxSplicesIP
+}
+
 func (s *twinSplices) close() {
 	s.mu.Lock()
 	s.closed = true
@@ -340,27 +493,36 @@ func (s *twinSplices) close() {
 	s.wg.Wait()
 }
 
-// spliceToOrigin copies conn (its peeked prefix first) to a new connection to origin and back. When the origin ends
-// its side the connection ends; when the client ends its side the origin's answer still flows. Either direction
-// ends after twinSpliceIdle without bytes in both, and everything ends with ctx.
-func spliceToOrigin(ctx context.Context, conn net.Conn, origin string, proxyProtocol bool) {
+// spliceToOrigin copies conn (its peeked prefix first) to the origin connection dial made and back, after what the
+// origin already sent. When the origin ends its side the connection ends; when the client ends its side the
+// origin's answer still flows. Either direction ends after twinSpliceIdle without bytes in both, and everything ends
+// with ctx.
+func spliceToOrigin(ctx context.Context, conn net.Conn, dial *originDial) {
 	defer conn.Close()
 	if lc, ok := conn.(*limitConn); ok {
 		lc.deadlineCap = time.Time{}
 	}
 	_ = conn.SetDeadline(time.Time{})
-	dialer := &net.Dialer{Timeout: twinDialTimeout}
-	upstream, err := dialer.DialContext(ctx, "tcp", origin)
+	upstream, early, earlyErr, err := dial.wait()
 	if err != nil {
+		if reset(err) || errors.Is(err, syscall.ECONNREFUSED) {
+			// The origin refused or reset the connection: the client sees a reset too, the nearest a splice gets
+			// to a refused connect.
+			abort(conn)
+		}
 		return
 	}
 	defer upstream.Close()
-	if proxyProtocol {
-		_ = upstream.SetWriteDeadline(time.Now().Add(twinDialTimeout))
-		if _, err := upstream.Write(proxyHeaderV2(conn.RemoteAddr(), conn.LocalAddr())); err != nil {
+	if len(early) > 0 {
+		_ = conn.SetWriteDeadline(time.Now().Add(twinDialTimeout))
+		if _, err := conn.Write(early); err != nil {
 			return
 		}
-		_ = upstream.SetWriteDeadline(time.Time{})
+		_ = conn.SetWriteDeadline(time.Time{})
+	}
+	if reset(earlyErr) {
+		abort(conn)
+		return
 	}
 	closeBoth := func() {
 		conn.Close()
@@ -371,17 +533,43 @@ func spliceToOrigin(ctx context.Context, conn net.Conn, origin string, proxyProt
 	var activity idleClock
 	activity.touch()
 	fromOrigin, fromClient := make(chan struct{}), make(chan struct{})
+	// originReset is set when the origin reset the connection, seen on either side (a read from it, or a write to it
+	// that failed); the client then sees a reset too. A client reset is passed to the origin the same way.
+	var originReset atomic.Bool
 	go func() {
 		defer close(fromClient)
-		copyIdle(upstream, conn, &activity)
+		readErr, writeErr := copyIdle(upstream, conn, &activity)
+		if reset(readErr) || broken(readErr) {
+			// The client reset: so does the origin's connection, as when the client reaches the origin itself.
+			abort(upstream)
+			return
+		}
+		if broken(writeErr) {
+			originReset.Store(true)
+			abort(conn)
+			return
+		}
 		closeWrite(upstream)
 	}()
 	go func() {
 		defer close(fromOrigin)
-		copyIdle(conn, upstream, &activity)
+		readErr, writeErr := copyIdle(conn, upstream, &activity)
+		if reset(readErr) {
+			originReset.Store(true)
+		}
+		if broken(writeErr) {
+			abort(upstream) // the client reset
+		}
 	}()
 	select {
 	case <-fromOrigin:
+		if originReset.Load() {
+			// The origin reset (it closed with the client's bytes unread): the client sees the reset too.
+			abort(conn)
+			upstream.Close()
+			<-fromClient
+			return
+		}
 		// The origin is done: so is the connection, as on the origin itself. Its FIN goes first, and what the
 		// client still sends meets the closed origin; a client that stays silent is closed after twinLinger.
 		closeWrite(conn)
@@ -393,9 +581,29 @@ func spliceToOrigin(ctx context.Context, conn net.Conn, origin string, proxyProt
 		closeBoth()
 		<-fromClient
 	case <-fromClient:
-		closeWrite(conn)
+		// The client is done sending (or reset): the origin's answer still flows until the origin ends.
 		<-fromOrigin
+		if originReset.Load() {
+			abort(conn)
+		}
 	}
+}
+
+// reset reports whether err is a TCP reset from the peer.
+func reset(err error) bool { return errors.Is(err, syscall.ECONNRESET) }
+
+// broken reports whether a write failed because the peer reset the connection.
+func broken(err error) bool { return reset(err) || errors.Is(err, syscall.EPIPE) }
+
+// abort closes c with a TCP reset (SO_LINGER 0) instead of a FIN.
+func abort(c net.Conn) {
+	if lc, ok := c.(*limitConn); ok {
+		c = lc.Conn
+	}
+	if tcp, ok := c.(*net.TCPConn); ok {
+		_ = tcp.SetLinger(0)
+	}
+	c.Close()
 }
 
 // idleClock is the time of the last byte in either direction of a splice.
@@ -416,8 +624,9 @@ func (c *idleClock) deadline() time.Time {
 	return c.last.Add(twinSpliceIdle)
 }
 
-// copyIdle copies src to dst until EOF, an error, or twinSpliceIdle without bytes in either direction.
-func copyIdle(dst, src net.Conn, activity *idleClock) {
+// copyIdle copies src to dst until EOF, an error, or twinSpliceIdle without bytes in either direction, and returns
+// the error that ended it: of a read from src, or of a write to dst.
+func copyIdle(dst, src net.Conn, activity *idleClock) (readErr, writeErr error) {
 	bufp := spliceBuffers.Get().(*[]byte)
 	defer spliceBuffers.Put(bufp)
 	buf := *bufp
@@ -427,7 +636,7 @@ func copyIdle(dst, src net.Conn, activity *idleClock) {
 		if n > 0 {
 			activity.touch()
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
+				return nil, werr
 			}
 		}
 		if err != nil {
@@ -435,7 +644,7 @@ func copyIdle(dst, src net.Conn, activity *idleClock) {
 			if errors.As(err, &ne) && ne.Timeout() && time.Now().Before(activity.deadline()) {
 				continue // the other direction kept the splice alive
 			}
-			return
+			return err, nil
 		}
 	}
 }

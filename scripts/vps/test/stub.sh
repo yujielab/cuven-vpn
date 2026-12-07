@@ -172,7 +172,12 @@ wg)
         public-key) server_private_key | wg_key pubkey ;;
         allowed-ips) awk -F '\t' '{ print $1 "\t" $2 }' "$state/peers" ;;
         latest-handshakes) awk -F '\t' '{ print $1 "\t0" }' "$state/peers" ;;
-        '') echo "interface: wg-cuven" ;;
+        peers) awk -F '\t' '{ print $1 }' "$state/peers" ;;
+        '')
+            echo "interface: wg-cuven"
+            echo "  listening port: 51820"
+            awk -F '\t' '{ print ""; print "peer: " $1; print "  latest handshake: 1 minute ago"; print "  transfer: 1.20 MiB received, 3.40 MiB sent" }' "$state/peers"
+            ;;
         *) exit 1 ;;
         esac
         ;;

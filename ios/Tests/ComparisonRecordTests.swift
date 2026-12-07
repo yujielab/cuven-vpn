@@ -96,11 +96,15 @@ final class ComparisonRecordTests: XCTestCase {
 
     func testARecordForAnUnknownOrMalformedFeatureIsRemoved() throws {
         let store = try played()
-        _ = recorder(store, catalogue: [])
+        XCTAssertFalse(recorder(store).droppedRun, "a run of a candidate is restored")
+        let dropped = recorder(store, catalogue: [])
         XCTAssertNil(store.data)
+        XCTAssertTrue(dropped.droppedRun, "the page says a run was removed (its feature is no longer a candidate)")
         store.data = Data("{".utf8)
-        XCTAssertNil(recorder(store).run)
+        let malformed = recorder(store)
+        XCTAssertNil(malformed.run)
         XCTAssertNil(store.data)
+        XCTAssertFalse(malformed.droppedRun, "a malformed file names no feature")
     }
 
     func testRelaunchAdoptsOnlyTheLoadedConfiguration() throws {
