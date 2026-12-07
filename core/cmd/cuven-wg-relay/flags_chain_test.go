@@ -27,7 +27,8 @@ func TestChainFlags(t *testing.T) {
 		return opts.extensions.apply(https)
 	}
 	n, err := apply(true, "-https3", "-chain-to", "192.0.2.7:443", "-chain-pin", pin, "-chain-key-file", keyFile)
-	if err != nil || n.Offer != cuventransport.NegSetOf(cuventransport.NegCH) || n.Upstream == nil {
+	// cw is offered by default (flags_open.go); this checks chain's own position.
+	if err != nil || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW) != cuventransport.NegSetOf(cuventransport.NegCH) || n.Upstream == nil {
 		t.Fatalf("offer %v, upstream %v, %v", n.Offer, n.Upstream != nil, err)
 	}
 	if e := n.Extras(cuventransport.NegSetOf(cuventransport.NegCH)); e.Hops != 2 {
@@ -59,7 +60,7 @@ func TestChainFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err = apply(true, "-https3", "-chain-from-key", fromFile, "-chain-from", "192.0.2.9")
-	if err != nil || len(n.ChainFrom.Keys) != 1 || len(n.ChainFrom.Addrs) != 1 || n.Offer != 0 {
+	if err != nil || len(n.ChainFrom.Keys) != 1 || len(n.ChainFrom.Addrs) != 1 || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW) != 0 {
 		t.Fatalf("allowance %+v, %v", n.ChainFrom, err)
 	}
 	for _, args := range [][]string{

@@ -169,9 +169,16 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 // size policy applied, or an error wrapping errTCPCarrierRejected or
 // errTCPCarrierNoResponse.
 func (c *tcpCarrier) authorize(ctx context.Context) (*cuventransport.Codec, error) {
+	return c.authorizeCoalesced(ctx, nil)
+}
+
+// authorizeCoalesced is authorize with the held WireGuard initiation as the request body's first capsule, sent in
+// the request's flight (DESIGN15 I2b, DESIGN19 REL-1a). The relay reads the body only once it has authorized the
+// request.
+func (c *tcpCarrier) authorizeCoalesced(ctx context.Context, initiation []byte) (*cuventransport.Codec, error) {
 	ctx, cancel := context.WithTimeout(ctx, tcpAuthorizeTimeout)
 	defer cancel()
-	codec, err := c.request(ctx)
+	codec, err := c.request(ctx, initiation)
 	if err != nil {
 		c.Close()
 		return nil, err
@@ -179,7 +186,7 @@ func (c *tcpCarrier) authorize(ctx context.Context) (*cuventransport.Codec, erro
 	return codec, nil
 }
 
-func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error) {
+func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventransport.Codec, error) {
 	session := chrometls.Session(c.tls)
 	authorization, err := cuventransport.HTTPS2Authorization(c.opts.relayKey, session)
 	if err != nil {
@@ -189,8 +196,17 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 	if err != nil {
 		return nil, &tcpStageError{stage: "session key", err: err}
 	}
+	var early []byte
+	if initiation != nil {
+		envelope, err := codec.WithSizePolicy(c.opts.policy).SealLimit(cuventransport.ClientToServer, cuventransport.Data,
+			initiation, cuventransport.MaxDatagramSize)
+		if err != nil {
+			return nil, &tcpStageError{stage: "coalesced handshake", err: err}
+		}
+		early = appendTCPCapsule(envelope)
+	}
 	if tcpCarrierH2lite.Load() {
-		return c.requestH2lite(ctx, authorization, codec)
+		return c.requestH2lite(ctx, authorization, codec, early)
 	}
 	client, err := chrometls.NewHTTP2ClientConn(c.tls)
 	if err != nil {
@@ -220,7 +236,8 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 			"User-Agent": {""},
 		},
 		// The body stays open for the life of the carrier; nothing is
-		// written to it before the response headers arrive.
+		// written to it before the response headers arrive, except a
+		// coalesced WireGuard initiation (early).
 		Body:          body,
 		ContentLength: -1,
 	}).WithContext(c.ctx) // The stream lives as long as the carrier.
@@ -233,6 +250,17 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 		response, err := client.RoundTrip(request)
 		results <- result{response, err}
 	}()
+	// The early capsule goes as the transport reads the body, behind the headers; writeLoop starts only after it,
+	// so the two never interleave. A failed request ends the pipe (closeBody), which ends this write.
+	earlyDone := make(chan struct{})
+	if early != nil {
+		go func() {
+			defer close(earlyDone)
+			_, _ = bodyWriter.Write(early)
+		}()
+	} else {
+		close(earlyDone)
+	}
 	var response *http.Response
 	select {
 	case r := <-results:
@@ -264,7 +292,14 @@ func (c *tcpCarrier) request(ctx context.Context) (*cuventransport.Codec, error)
 	}
 	c.storeRelayFeatures(response.Header)
 	go c.readLoop(response.Body)
-	go c.writeLoop(bodyWriter)
+	go func() {
+		select {
+		case <-earlyDone:
+		case <-c.ctx.Done():
+			return
+		}
+		c.writeLoop(bodyWriter)
+	}()
 	return codec.WithSizePolicy(c.opts.policy), nil
 }
 
@@ -279,7 +314,7 @@ var tcpCarrierH2lite atomic.Bool
 var tcpFirstFlightPadding atomic.Bool
 
 // requestH2lite is request's HTTP/2 layer on h2lite: the same request, settings and windows as x/net's.
-func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, codec *cuventransport.Codec) (*cuventransport.Codec, error) {
+func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, codec *cuventransport.Codec, early []byte) (*cuventransport.Codec, error) {
 	client := h2lite.NewClientConn(c.tls, h2lite.DefaultClientConfig(cuventransport.TCPCarrierWindow))
 	c.mu.Lock()
 	c.client = client
@@ -306,6 +341,17 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	c.mu.Lock()
 	c.closeBody = func() { _ = stream.Close() }
 	c.mu.Unlock()
+	// The early capsule is written beside the wait for the response, as on x/net: a write that waits for flow
+	// control never holds authorization past ctx, and a relay that answers first is classified by its answer.
+	earlyDone := make(chan struct{})
+	if early != nil {
+		go func() {
+			defer close(earlyDone)
+			_, _ = stream.Write(early)
+		}()
+	} else {
+		close(earlyDone)
+	}
 	response, err := stream.Response(ctx)
 	if err != nil {
 		stream.Close()
@@ -330,7 +376,14 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	}
 	c.storeRelayFeatures(response.HTTPHeader())
 	go c.readLoop(stream)
-	go c.writeLoop(stream)
+	go func() {
+		select {
+		case <-earlyDone:
+		case <-c.ctx.Done():
+			return
+		}
+		c.writeLoop(stream)
+	}()
 	return codec.WithSizePolicy(c.opts.policy), nil
 }
 

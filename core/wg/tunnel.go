@@ -227,6 +227,12 @@ type healthConfig struct {
 	// outage is how long the tunnel may go without a carrier while a path
 	// is usable before it fails and the app reconnects.
 	outage time.Duration
+	// stormHealthy is how long the tunnel must go without a recovery for the reconnect storm guard to start afresh
+	// (carriers_supervise.go stormState).
+	stormHealthy time.Duration
+	// relayIdle is the relay's -idle-timeout for TCP and UDP sessions (its default): REL-B's wake redial treats a
+	// longer sleep as having outlasted the session.
+	relayIdle time.Duration
 	// upgradeAfter is the first delay before a TCP carrier tries QUIC again;
 	// it doubles up to 10 minutes and resets after healthyAfter of healthy
 	// QUIC.
@@ -270,6 +276,8 @@ var defaultHealth = healthConfig{
 	quicKeepAlive:  10 * time.Second,
 	udpKeepAlive:   10 * time.Second,
 	outage:         20 * time.Second,
+	stormHealthy:   10 * time.Second,
+	relayIdle:      60 * time.Second,
 	upgradeAfter:   30 * time.Second,
 	healthyAfter:   5 * time.Minute,
 	throttleWindow: 10 * time.Second,
@@ -392,6 +400,10 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		caches = NewSessionCaches()
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
+	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
+	// the relay before the first handshake.
+	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
+	m.relayID = relayFingerprint(relayKey)
 	m.addressRace = cfg.AddressRace
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
@@ -411,7 +423,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	features := cuventransport.ClientFeatures{
 		SessionID:     carrierSessionID(relayKey, &keys.private),
 		CoverLevel:    int(cfg.Obfuscation),
-		Bits:          pqBits(cfg) &^ 1,
+		Bits:          (pqBits(cfg) | m.opening.bits()) &^ 1,
 		MachineDigest: cfg.MachineDigest,
 		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
 	}
@@ -478,7 +490,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// relay address.
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
+	m.innerReceived = tun.written.Load
 	bind := newRelayBind(wgEndpoint, m)
+	bind.opening = m.opening
 	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
@@ -495,11 +509,29 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if err := dev.Up(); err != nil {
 		return nil, err
 	}
+	if m.opening.coalescing() {
+		// The initiation must exist before the request flight: the bind holds it while no carrier is up, and the
+		// first carrier sends it in its flight or right after authorization (finish).
+		if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
+			return nil, errors.New("could not configure WireGuard peer")
+		}
+		if obf.ownsKeepalives() {
+			// Without a persistent keepalive, adding the peer starts no handshake: start it, so the
+			// initiation exists for the request flight.
+			if peer := dev.LookupPeer(keys.public); peer != nil {
+				peer.SendKeepalive()
+			}
+		}
+	}
 	first, err := m.connectAny(starting, cfg.Hint, false)
 	if err != nil {
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	// An initiation held after the carrier's flight and before its install goes now.
+	if held := m.opening.take(); held != nil {
+		m.sendWireGuard([][]byte{held})
+	}
 	var rotator *pqRotator
 	if cfg.HTTPS3 && first.conn.relayFeatures().Granted(cuventransport.NegPQR) {
 		if rotator, err = newPQRotator(cfg, m, relayKey, &keys); err != nil {
@@ -522,9 +554,12 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 	go obf.run(lifetime)
 	// Adding the peer with a persistent keepalive sends the first
-	// handshake now, over the carrier.
-	if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
-		return nil, errors.New("could not configure WireGuard peer")
+	// handshake now, over the carrier (when coalescing, it was added before
+	// the dial).
+	if !m.opening.coalescing() {
+		if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
+			return nil, errors.New("could not configure WireGuard peer")
+		}
 	}
 	if peer := dev.LookupPeer(keys.public); peer != nil {
 		keepalive := peer.SendKeepalive
@@ -593,6 +628,21 @@ func (p tcpPending) authorize(ctx context.Context) (carrierConn, *cuventransport
 
 func (p tcpPending) abandon() { p.carrier.abandon() }
 
+// carrierKind implements coalescer.
+func (p tcpPending) carrierKind() Carrier { return CarrierTCP }
+
+func (p tcpPending) zeroRTT() bool { return false }
+
+// authorizeCoalesced implements coalescer: the TCP carrier sends no early probe, only the initiation.
+func (p tcpPending) authorizeCoalesced(ctx context.Context, _, initiation []byte) (carrierConn, *cuventransport.Codec, error) {
+	codec, err := p.carrier.authorizeCoalesced(ctx, initiation)
+	if err != nil {
+		_ = p.carrier.Close()
+		return nil, nil, err
+	}
+	return p.carrier, codec, nil
+}
+
 // tlsServerName is the TLS server name for an endpoint: serverName when set,
 // else the endpoint's host.
 func tlsServerName(endpoint, serverName string) string {
@@ -646,7 +696,10 @@ func configurePeer(dev *device.Device, endpoint netip.AddrPort, keys *peerKeys, 
 }
 
 func waitForHandshake(ctx context.Context, dev *device.Device) (*handshakeWatch, error) {
-	tick := time.NewTicker(100 * time.Millisecond)
+	// 10 ms: the handshake often completes a few milliseconds after the carrier (with 握手合并 its response comes
+	// with the relay's answer), and a coarser poll would add up to a whole interval to every connect. It runs only
+	// until the first handshake.
+	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		handshake, err := lastHandshake(dev)
