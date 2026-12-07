@@ -2101,7 +2101,10 @@ WRAP
     : >"$STUB_LOG"
     expect_status 0 "${install[@]}" --host 203.0.113.10 --domain relay.example.com --single-device
     expect_grep '^mirage=1$' "$settings"
-    expect_grep '^ExecStart=.* -mirage strict -mirage-origin 127\.0\.0\.1:8443 -mirage-origin-cert any -twin-origin-private( |$)' "$unit"
+    # Compat by default (today's apps send no token): the origin runs, the relay only counts.
+    expect_grep '^ExecStart=.* -mirage-origin 127\.0\.0\.1:8443 -twin-origin-private( |$)' "$unit"
+    expect_no_grep ' -mirage strict' "$unit"
+    expect_grep '^mirage_strict=0$' "$settings"
     expect_grep '^ExecStart=.*/caddy run --config /etc/cuven-origin/Caddyfile --adapter caddyfile$' "$origin"
     expect_grep '^DynamicUser=yes$' "$origin"
     expect_grep '^BindReadOnlyPaths=/etc/cuven-origin/empty:/srv/cuven-decoy$' "$origin"
@@ -2110,6 +2113,12 @@ WRAP
     expect_grep 'header >Alt-Svc "h3=\\":443\\"; ma=2592000"' "$caddyfile"
     expect_grep '^systemctl restart cuven-origin\.service$' "$STUB_LOG"
     expect_grep 'Mirage pass-through \(experimental\)' "$env/err"
+    # --mirage-strict splices, for apps that send the token; refused without --mirage.
+    expect_status 0 "${install[@]}" --mirage-strict
+    expect_grep '^ExecStart=.* -mirage-origin 127\.0\.0\.1:8443 -twin-origin-private -mirage strict( |$)' "$unit"
+    expect_grep '^mirage_strict=1$' "$settings"
+    expect_status 0 "${install[@]}" --no-mirage-strict
+    expect_no_grep ' -mirage strict' "$unit"
 
     # An upgrade keeps it; a decoy URL is proxied by the origin.
     expect_status 0 "${install[@]}" --decoy-url https://www.example.org
@@ -2132,6 +2141,8 @@ WRAP
     new_env mirage-ip
     expect_status 1 install_cuven --host 203.0.113.10 --no-domain --single-device --mirage
     expect_grep '\-\-mirage needs --domain' "$env/err"
+    expect_status 1 install_cuven --host 203.0.113.10 --no-domain --single-device --mirage-strict
+    expect_grep '\-\-mirage-strict needs --mirage' "$env/err"
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '^mirage=0$' "$root/etc/cuven/cuven.conf"
 

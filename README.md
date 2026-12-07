@@ -199,8 +199,10 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--rome-turbo-mbps N` | Rome 用户可以请求的极速模式（固定速率发送）下行速率上限，0–100000 Mbit/s（中继参数 `-rome-turbo-max-mbps`）；默认 0，不提供极速模式。每个用户另需自己的上限（`cuvenctl rome add 名称 --turbo MBPS`），两者取较小值。极速模式对线路上的其他流量不公平，也更容易被识别，见「极速模式」 |
 | `--no-rome-0rtt` | Rome 不接受 QUIC 0-RTT 数据中的票据登录（不加中继参数 `-rome-0rtt`） |
 | `--rome-0rtt` | Rome 接受 0-RTT 票据登录（默认），每张票据只能用一次 |
-| `--mirage` | 实验性，有 `--domain` 的新安装默认开启：没有设备令牌的连接（探测者）经中继转给本机的真实网站服务器 Caddy（安装为 `cuven-origin.service`，监听 127.0.0.1:8443，用自己经 80 端口 HTTP-01 取得的 Let's Encrypt 证书，提供伪装站点），探测者面对的是这个网站服务器而不是中继。需要支持 `-mirage-origin-cert` 的中继版本，之前设置会保留到更新后生效；裸 IP 不提供。会打开 TCP 80 端口 |
+| `--mirage` | 实验性，有 `--domain` 的新安装默认开启：在本机运行真实的网站服务器 Caddy（`cuven-origin.service`，监听 127.0.0.1:8443，用自己经 80 端口 HTTP-01 取得的 Let's Encrypt 证书，提供伪装站点），中继加 `-mirage-origin`。目前的应用还不发送设备令牌，所以默认只统计令牌、不转接；`--mirage-strict` 才把没有设备令牌的连接（探测者）转给这个网站服务器。需要支持 `-mirage-origin-cert` 的中继版本，之前设置会保留到更新后生效；裸 IP 不提供。会打开 TCP 80 端口 |
 | `--no-mirage` | 关闭直通并删除 `cuven-origin.service`，没有设备令牌的连接回到中继自己的回答；升级不会再打开它 |
+| `--mirage-strict` | 配合 `--mirage`（实验性，默认关闭）：TCP 端口上没有设备令牌的连接转给本机网站服务器，探测者面对真实的网站。只有发送设备令牌的应用还能用 TCP 载体，所以只在你的应用都发送令牌后开启 |
+| `--no-mirage-strict` | 回到只统计令牌（默认） |
 | `--version vX.Y.Z` | 安装指定 Release |
 | `--binary 路径`、`--cuvenctl 路径` | 使用本地文件，不下载 |
 | `--yes` | 不询问确认 |

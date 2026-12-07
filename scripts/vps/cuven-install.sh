@@ -254,7 +254,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
@@ -266,7 +266,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt | mirage) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -312,6 +312,7 @@ load_settings() {
         exit_address) S_EXIT_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
         mirage) S_MIRAGE=$value ;;
+        mirage_strict) S_MIRAGE_STRICT=$value ;;
         rome_0rtt) S_ROME_0RTT=$value ;;
         rome_turbo_mbps) S_ROME_TURBO=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
@@ -646,6 +647,11 @@ Options:
                     certificate through port 80), which serves the decoy; a
                     prober talks to that server, not to the relay
   --no-mirage       turn it off: such connections get the relay's own answers
+  --mirage-strict   with --mirage, splice the TCP port's connections without a
+                    device token to the origin (experimental, off by default:
+                    only apps that send the token can then use the TCP carrier;
+                    without it the relay only counts tokens)
+  --no-mirage-strict  back to counting only (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
                     (built with Go 1.24 or later for --pq-psk in the carrier)
@@ -667,7 +673,7 @@ OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
-OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0
+OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0 OPT_MIRAGE_STRICT=0 OPT_NO_MIRAGE_STRICT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -731,7 +737,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -761,6 +767,8 @@ parse_args() {
             --no-rome-0rtt) OPT_NO_ROME_0RTT=1 ;;
             --mirage) OPT_MIRAGE=1 ;;
             --no-mirage) OPT_NO_MIRAGE=1 ;;
+            --mirage-strict) OPT_MIRAGE_STRICT=1 ;;
+            --no-mirage-strict) OPT_NO_MIRAGE_STRICT=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -780,6 +788,7 @@ parse_args() {
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
     ((OPT_ROME == 0 || OPT_NO_ROME == 0)) || usage_error "--rome and --no-rome cannot be combined"
     ((OPT_MIRAGE == 0 || OPT_NO_MIRAGE == 0)) || usage_error "--mirage and --no-mirage cannot be combined"
+    ((OPT_MIRAGE_STRICT == 0 || OPT_NO_MIRAGE_STRICT == 0)) || usage_error "--mirage-strict and --no-mirage-strict cannot be combined"
     ((OPT_ROME_0RTT == 0 || OPT_NO_ROME_0RTT == 0)) || usage_error "--rome-0rtt and --no-rome-0rtt cannot be combined"
     [[ -z $OPT_ROME_TURBO ]] || valid_turbo_mbps "$OPT_ROME_TURBO" ||
         usage_error "--rome-turbo-mbps must be a number from 0 to 100000"
@@ -1094,6 +1103,14 @@ resolve_options() {
     if ((MIRAGE)) && [[ -z $DOMAIN ]]; then
         ((OPT_MIRAGE == 0)) || die "--mirage needs --domain: the website origin gets its own certificate for the name"
         MIRAGE=0
+    fi
+    # Strict (the splice) only for apps that send the device token: off until such an app ships.
+    MIRAGE_STRICT=$S_MIRAGE_STRICT
+    ((OPT_MIRAGE_STRICT == 0)) || MIRAGE_STRICT=1
+    ((OPT_NO_MIRAGE_STRICT == 0)) || MIRAGE_STRICT=0
+    if ((MIRAGE_STRICT && !MIRAGE)); then
+        ((OPT_MIRAGE_STRICT == 0)) || die "--mirage-strict needs --mirage"
+        MIRAGE_STRICT=0
     fi
     PQ_PSK=$S_PQ_PSK
     if ((OPT_PQ_PSK)); then
@@ -1465,7 +1482,7 @@ write_settings() {
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
         printf 'rome=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_0RTT" "$ROME_TURBO"
-        printf 'mirage=%s\n' "$MIRAGE"
+        printf 'mirage=%s\nmirage_strict=%s\n' "$MIRAGE" "$MIRAGE_STRICT"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -2047,7 +2064,10 @@ write_unit() {
     fi
     # PROBE-1, Mirage 直通: connections without a device token go to the local origin (setup_origin).
     if ((MIRAGE_ON)); then
-        arguments+=" -mirage strict -mirage-origin 127.0.0.1:$ORIGIN_PORT -mirage-origin-cert any -twin-origin-private"
+        # Compat (the relay's default with an origin) counts device tokens and splices nothing: today's apps send
+        # none. --mirage-strict splices the TCP port's untokened connections, for apps that send the token.
+        arguments+=" -mirage-origin 127.0.0.1:$ORIGIN_PORT -twin-origin-private"
+        ((MIRAGE_STRICT == 0)) || arguments+=" -mirage strict"
     fi
     # The escape hatch from the relay's server persona (X5 P4b), when the build has it.
     if ((NO_PERSONA)); then
@@ -2489,7 +2509,11 @@ main() {
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
     if ((MIRAGE_ON)); then
-        log "Mirage pass-through (experimental): connections without a device token reach the website origin $ORIGIN_UNIT (Caddy, its own Let's Encrypt certificate through port 80); --no-mirage turns it off."
+        if ((MIRAGE_STRICT)); then
+            log "Mirage pass-through (experimental, strict): TCP connections without a device token reach the website origin $ORIGIN_UNIT (Caddy, its own Let's Encrypt certificate through port 80); --no-mirage-strict goes back to counting, --no-mirage removes it."
+        else
+            log "Mirage pass-through (experimental): the website origin $ORIGIN_UNIT (Caddy) runs and the relay counts device tokens; --mirage-strict splices connections without a token to it once your apps send tokens; --no-mirage removes it."
+        fi
     fi
     [[ -z $MIRAGE_NOTE ]] || log "$MIRAGE_NOTE"
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
