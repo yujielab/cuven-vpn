@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"io"
+	"iter"
 	"math"
 	"net"
 	"net/http"
@@ -62,6 +63,17 @@ func tcpSpeedClient(t *testing.T, f *tcpRelayFixture) speedClient {
 // speedClients returns an HTTP/3 and an HTTP/2 client of f.
 func speedClients(t *testing.T, f *tcpRelayFixture) []speedClient {
 	return []speedClient{h3SpeedClient(t, f.h3()), tcpSpeedClient(t, f)}
+}
+
+// eachSpeedClient yields the clients of speedClients, each dialed right before its turn: a client dialed up front
+// sits idle while the other's half runs, and an h2lite relay (CUVEN_H2LITE_RELAY=1) closes an idle connection after
+// its IdleTimeout (TestSpeedRequestLimits: "http2: client conn could not be established" after 60 s under load).
+func eachSpeedClient(t *testing.T, f *tcpRelayFixture) iter.Seq[speedClient] {
+	return func(yield func(speedClient) bool) {
+		if yield(h3SpeedClient(t, f.h3())) {
+			yield(tcpSpeedClient(t, f))
+		}
+	}
 }
 
 // send sends one request and returns the response with its body unread.
@@ -144,7 +156,7 @@ func TestSpeedRoutes(t *testing.T) {
 	if _, err := rand.Read(upload); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range speedClients(t, f) {
+	for c := range eachSpeedClient(t, f) {
 		for _, key := range [][]byte{key1, key2} {
 			response, body := c.speed(t, key, http.MethodGet, SpeedPingRoute, nil)
 			checkSpeedAnswer(t, c, response, http.StatusNoContent, true)
@@ -231,7 +243,7 @@ func TestSpeedDecoyWithoutAuthorization(t *testing.T) {
 	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
 	for _, opts := range []HTTPS3Options{{DecoyURL: origin.URL, SpeedTest: true}, {DecoyURL: origin.URL}} {
 		f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, opts)
-		for _, c := range speedClients(t, f) {
+		for c := range eachSpeedClient(t, f) {
 			// A bearer from another connection.
 			var foreign string
 			if c.name == "HTTP/3" {
@@ -326,7 +338,7 @@ func TestSpeedFeatureAnnounced(t *testing.T) {
 func TestSpeedRequestLimits(t *testing.T) {
 	key, other := bytes.Repeat([]byte{7}, KeySize), bytes.Repeat([]byte{8}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key, Keys: [][]byte{other}}, HTTPS3Options{SpeedTest: true})
-	for _, c := range speedClients(t, f) {
+	for c := range eachSpeedClient(t, f) {
 		for query, status := range map[string]int{
 			"":                                   http.StatusBadRequest,
 			"?":                                  http.StatusBadRequest,
