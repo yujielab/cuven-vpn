@@ -1,0 +1,176 @@
+package cuventransport
+
+import (
+	"encoding/binary"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fecLink is one direction of a fake path: it copies each envelope's payload to the peer's session after delay,
+// dropping a share of them.
+type fecLink struct {
+	mu    sync.Mutex
+	r     *rand.Rand
+	loss  float64
+	delay time.Duration
+	peer  *FECSession
+	got   func(msg []byte)
+	full  atomic.Bool // the local queue refuses everything
+	sent  atomic.Int64
+}
+
+func (l *fecLink) SendFEC(kind Kind, payload []byte) bool {
+	if l.full.Load() {
+		return false
+	}
+	l.sent.Add(1)
+	l.mu.Lock()
+	drop := l.r.Float64() < l.loss
+	l.mu.Unlock()
+	if drop {
+		return true
+	}
+	p := append([]byte(nil), payload...)
+	time.AfterFunc(l.delay, func() { l.peer.Receive(kind, p, l.got) })
+	return true
+}
+
+func (l *fecLink) Room() int                         { return MaxDatagramSize }
+func (l *fecLink) RTT() (srtt, minRTT time.Duration) { return 2 * l.delay, 2 * l.delay }
+func newFECPair(loss float64, delay time.Duration) (*FECSession, *FECSession, *fecLink, *fecLink) {
+	ab := &fecLink{r: rand.New(rand.NewPCG(1, 2)), loss: loss, delay: delay}
+	ba := &fecLink{r: rand.New(rand.NewPCG(3, 4)), loss: loss, delay: delay}
+	a := NewFECSession(ab, nil, nil, false)
+	b := NewFECSession(ba, nil, nil, false)
+	ab.peer, ba.peer = b, a
+	return a, b, ab, ba
+}
+
+// Messages from a to b over a lossy path: b reports the loss, a's controller turns repairs on, b recovers and NACKs
+// the rest, and nearly every message arrives (each exactly once or as a duplicate WireGuard drops).
+func TestFECSessionRecovers(t *testing.T) {
+	a, b, ab, ba := newFECPair(0.03, 10*time.Millisecond)
+	defer a.Close()
+	defer b.Close()
+	var mu sync.Mutex
+	got := map[uint32]bool{}
+	ab.got = func(msg []byte) {
+		mu.Lock()
+		got[binary.BigEndian.Uint32(msg)] = true
+		mu.Unlock()
+	}
+	ba.got = func([]byte) {}
+	msg := make([]byte, 1200)
+	const n = 8000
+	for i := range uint32(n) {
+		binary.BigEndian.PutUint32(msg, i)
+		if !a.Send(msg) {
+			t.Fatal("refused")
+		}
+		if i%4 == 0 {
+			time.Sleep(time.Millisecond) // about 4000 messages a second (40 Mbit/s): 2 s
+		}
+		if i%500 == 0 {
+			b.Send([]byte("reverse")) // some traffic back too
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	missing := 0
+	for i := uint32(n / 2); i < n; i++ { // after the controller settled
+		if !got[i] {
+			missing++
+		}
+	}
+	mu.Unlock()
+	c := a.counters
+	t.Logf("level %d, missing %d of %d; repairs %d, recovered %d, retransmits %d, NACKs %d, out of ring %d",
+		a.Level(), missing, n, c.RepairsSent.Load(), b.counters.Recovered.Load(), c.Retransmits.Load(),
+		b.counters.NacksSent.Load(), c.NackOutOfRing.Load())
+	if a.Level() == 0 || c.RepairsSent.Load() == 0 || b.counters.Recovered.Load() == 0 {
+		t.Fatal("repairs never started")
+	}
+	if missing > n/2/300 { // 3 % lost on the path; under 0.33 % left of the second half
+		t.Fatalf("%d of the last %d missing", missing, n/2)
+	}
+}
+
+// A clean path costs nothing but the SeqData header and the reports: no repairs, the encoder never allocated.
+func TestFECSessionCleanAndLocalDrops(t *testing.T) {
+	a, b, ab, ba := newFECPair(0, 5*time.Millisecond)
+	defer a.Close()
+	defer b.Close()
+	var delivered atomic.Int64
+	ab.got = func([]byte) { delivered.Add(1) }
+	ba.got = func([]byte) {}
+	for range 2000 {
+		a.Send(make([]byte, 100))
+	}
+	time.Sleep(200 * time.Millisecond)
+	if delivered.Load() != 2000 || a.counters.RepairsSent.Load() != 0 || a.enc != nil {
+		t.Fatalf("delivered %d, repairs %d, encoder %v", delivered.Load(), a.counters.RepairsSent.Load(), a.enc != nil)
+	}
+	// Our own queue refusing SeqData is counted and never read as path loss by our controller.
+	ab.full.Store(true)
+	for range 100 {
+		a.Send(make([]byte, 100))
+	}
+	ab.full.Store(false)
+	for range 3000 {
+		a.Send(make([]byte, 100))
+	}
+	time.Sleep(300 * time.Millisecond)
+	if a.counters.LocalDrops.Load() < 100 || a.Level() != 0 {
+		t.Fatalf("local drops %d, level %d", a.counters.LocalDrops.Load(), a.Level())
+	}
+	// A message too large for a SeqData envelope is left to the caller.
+	if a.Send(make([]byte, MaxPayloadSize)) {
+		t.Fatal("an oversized message was taken")
+	}
+}
+
+// The limiter keeps a session's repairs off when no slot is free, counted.
+func TestFECSessionLimiter(t *testing.T) {
+	lim := &fecTestLimiter{max: 0}
+	ab := &fecLink{r: rand.New(rand.NewPCG(1, 2)), loss: 0.05, delay: 5 * time.Millisecond}
+	ba := &fecLink{r: rand.New(rand.NewPCG(3, 4)), delay: 5 * time.Millisecond}
+	a := NewFECSession(ab, lim, nil, false)
+	b := NewFECSession(ba, nil, nil, false)
+	defer a.Close()
+	defer b.Close()
+	ab.peer, ba.peer, ab.got, ba.got = b, a, func([]byte) {}, func([]byte) {}
+	for i := range 6000 {
+		a.Send(make([]byte, 500))
+		if i%60 == 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if a.counters.Capped.Load() == 0 || a.counters.RepairsSent.Load() != 0 || a.enc != nil {
+		t.Fatalf("capped %d, repairs %d", a.counters.Capped.Load(), a.counters.RepairsSent.Load())
+	}
+}
+
+type fecTestLimiter struct {
+	mu       sync.Mutex
+	max, cur int
+}
+
+func (l *fecTestLimiter) Acquire() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cur >= l.max {
+		return false
+	}
+	l.cur++
+	return true
+}
+
+func (l *fecTestLimiter) Release() {
+	l.mu.Lock()
+	l.cur--
+	l.mu.Unlock()
+}

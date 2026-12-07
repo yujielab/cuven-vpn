@@ -262,10 +262,28 @@ func (j *LossJudge) Arrive(seq uint32, firstCopy bool, now time.Duration) {
 }
 
 // Judge judges the gaps whose reorder window has passed at now.
-func (j *LossJudge) Judge(now time.Duration) {
+func (j *LossJudge) Judge(now time.Duration) { j.JudgeFunc(now, nil) }
+
+// JudgeFunc is Judge, calling fn (when not nil) with each gap judged and whether it was lost.
+func (j *LossJudge) JudgeFunc(now time.Duration, fn func(seq uint32, lost bool)) {
 	for len(j.pending) > 0 && now-j.pending[0].since >= j.window {
+		g := j.pending[0]
 		j.judgeOldest()
+		if fn != nil {
+			fn(g.seq, !g.arrived)
+		}
 	}
+}
+
+// Pending returns how many gaps wait out the reorder window.
+func (j *LossJudge) Pending() int { return len(j.pending) }
+
+// Next returns the seq after the newest seen (0 before any).
+func (j *LossJudge) Next() uint32 {
+	if !j.started {
+		return 0
+	}
+	return j.highest + 1
 }
 
 func (j *LossJudge) judgeOldest() {

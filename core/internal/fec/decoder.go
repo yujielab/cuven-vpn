@@ -467,6 +467,11 @@ func alone(r *row) bool {
 // givenUp reports whether seq is before the caller's deadline mark.
 func (d *Decoder) givenUp(seq uint32) bool { return d.expired && int32(seq-d.expireBefore) < 0 }
 
+// Present reports whether seq is in the window and its source is known (arrived or recovered).
+func (d *Decoder) Present(seq uint32) bool {
+	return d.started && int32(seq-d.base) >= 0 && seq-d.base < span && d.present[col(seq)]
+}
+
 // Missing calls fn for every seq inside the window, up to the highest seen, that a received repair covers and that
 // has neither arrived nor been recovered nor been given up: the candidates for the caller's bounded retransmission.
 // Seqs the sender skipped or never protected are not reported.

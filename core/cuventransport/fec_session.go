@@ -1,0 +1,472 @@
+package cuventransport
+
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fec"
+)
+
+// DESIGN19 LOSSY-1 on one carrier session (NegFEC, HTTPS/3 only; docs/roadmap/handoff/shield-lossy1.md is the
+// specification). FECSession is both halves on one side of the session:
+//
+//   - the sender of this side's direction: every WireGuard message goes as a SeqData envelope numbered per direction;
+//     the encoder (allocated only while the level is not off) adds repairs per the level, which internal/fec's
+//     Controller picks from the peer's loss reports, and a burst of two once a source has waited min RTT/8; an ARQ
+//     ring of at most fecRingSize sources answers the peer's NACKs while a source is younger than 2·RTT + 50 ms;
+//   - the receiver of the peer's direction: internal/fec's LossJudge judges every sequence number once (10 ms
+//     reorder window), its running totals go back every 50 ms in the loss TLV (with this side's Low Data Mode flag);
+//     the decoder is created on the first repair (Begin past the newest seq) and recovers sources; a seq judged lost
+//     and not recovered is NACKed once.
+//
+// Memory per session: about 45 KB (encoder) + up to fecRingSize sources while the level is not off, about 138 KB
+// (decoder) while repairs arrive; both freed after fecIdle without use. A relay bounds how many sessions hold them
+// (FECLimiter). Nothing is stored or logged.
+
+const (
+	fecWindow       = 32
+	fecRingSize     = 256
+	fecReorder      = 10 * time.Millisecond // NACK delay and the loss judge's reorder window
+	fecReportEvery  = 50 * time.Millisecond
+	fecIdle         = 60 * time.Second // encoder and ring freed after this long at off; decoder after this long without repairs
+	fecQuietReports = time.Second      // no reports after this long without arrivals
+	fecMinForce     = 2 * time.Millisecond
+)
+
+// FECPort is the carrier session as an FECSession sees it.
+type FECPort interface {
+	// SendFEC seals payload as kind (SeqData or Repair) and queues it; false when it was not queued (dropped
+	// locally).
+	SendFEC(kind Kind, payload []byte) bool
+	// Room is the largest envelope the path carries now.
+	Room() int
+	// RTT returns the smoothed and the minimum round trip time (0 when unknown).
+	RTT() (srtt, minRTT time.Duration)
+}
+
+// FECLimiter bounds the sessions that hold encoder or decoder memory at once (a relay's cap); nil: no bound.
+type FECLimiter interface {
+	Acquire() bool
+	Release()
+}
+
+// FECCounters are one side's LOSSY-1 counters (atomics; the client sums them across carriers, the relay across
+// sessions).
+type FECCounters struct {
+	RepairsSent, RepairBytes    atomic.Uint64 // repair envelopes queued and their payload bytes
+	Retransmits, RetransmitByte atomic.Uint64 // ARQ resends and their message bytes
+	Recovered                   atomic.Uint64 // sources the decoder gave back
+	OverBudget, Refused         atomic.Uint64 // repairs the decoder's budget refused, or refused otherwise
+	NackOutOfRing               atomic.Uint64 // NACKed seqs no longer in the ring (or too old): not resent
+	NacksSent                   atomic.Uint64 // NACK TLVs sent
+	LocalDrops                  atomic.Uint64 // SeqData our own queue refused (its seq reused: no gap, never repaired)
+	Capped                      atomic.Uint64 // times the limiter kept a session's repairs off
+}
+
+type fecRingEntry struct {
+	seq  uint32
+	at   time.Duration
+	used bool
+	n    int
+	msg  [fec.MaxProtected]byte
+}
+
+// FECSession is LOSSY-1's state on one side of one carrier session. Safe for concurrent use.
+type FECSession struct {
+	port        FECPort
+	limiter     FECLimiter
+	counters    *FECCounters
+	start       time.Time
+	constrained atomic.Bool // this side's Low Data Mode (sent in its reports)
+
+	mu sync.Mutex
+	// sender
+	next       uint32
+	ctl        *fec.Controller
+	enc        *fec.Encoder
+	ring       []fecRingEntry // fecRingSize while allocated
+	offSince   time.Duration
+	pendSince  time.Duration // when the first source since the last burst was added
+	held       bool // holds a limiter slot
+	capped     bool // the limiter refused: repairs stay off
+	// receiver
+	judge       *fec.LossJudge
+	dec         *fec.Decoder
+	lastRepair  time.Duration
+	lastArrival time.Duration
+	nackedSeqs  map[uint32]bool // NACKed and not yet seen again: a later copy is a retransmission
+	nacks       []SeqNack       // pending NACKs, each a 32-seq mask
+	reportDue   bool
+	lastReport  time.Duration
+	timer       *time.Timer
+	armed       bool // a tick is scheduled
+	closed      bool
+	scratch     []byte
+	repairBuf   []byte
+}
+
+// NewFECSession returns the session's LOSSY-1 state; constrained is this side's Low Data Mode at the start.
+func NewFECSession(port FECPort, limiter FECLimiter, counters *FECCounters, constrained bool) *FECSession {
+	if counters == nil {
+		counters = new(FECCounters)
+	}
+	s := &FECSession{port: port, limiter: limiter, counters: counters, start: time.Now(),
+		judge: fec.NewLossJudge(fecReorder), nackedSeqs: map[uint32]bool{}}
+	s.constrained.Store(constrained)
+	s.ctl = fec.NewController(false, 0)
+	return s
+}
+
+func (s *FECSession) now() time.Duration { return time.Since(s.start) }
+
+// SetConstrained records this side's Low Data Mode (sent in the next report).
+func (s *FECSession) SetConstrained(on bool) { s.constrained.Store(on) }
+
+// Level returns the sender's current level index (0: off).
+func (s *FECSession) Level() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lv, _ := s.ctl.Level()
+	return lv
+}
+
+// Close stops the timers and frees the codec state.
+func (s *FECSession) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.freeSenderLocked()
+	s.dec = nil
+	s.releaseLocked()
+}
+
+// Send sends msg (a WireGuard message) as a SeqData envelope, with any pending TLVs, then the repairs it makes due.
+// It reports false, sending nothing, when msg does not fit a SeqData envelope at the current room: the caller sends it
+// as plain Data (unnumbered, unprotected).
+func (s *FECSession) Send(msg []byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	room := s.port.Room() - v3Overhead
+	if SeqDataHeader+len(msg) > min(room, MaxPayloadSize) {
+		return false
+	}
+	now := s.now()
+	tlvs := s.tlvsLocked(room - SeqDataHeader - len(msg))
+	seq := s.next
+	s.next++
+	s.scratch = AppendSeqData(s.scratch[:0], seq, tlvs, msg)
+	if !s.port.SendFEC(SeqData, s.scratch) {
+		// Our own queue refused it: the seq is reused (nothing carrying it left), so the peer sees no gap and
+		// repairs never cover it.
+		s.next--
+		s.counters.LocalDrops.Add(1)
+		s.restoreTLVsLocked(tlvs)
+		return true
+	}
+	s.sentLocked(seq, msg, now)
+	return true
+}
+
+// sentLocked feeds a queued source to the encoder and the ring and sends the repairs due.
+func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
+	if s.enc == nil {
+		return
+	}
+	if len(msg) == 0 {
+		s.enc.Skip(seq)
+		return
+	}
+	if s.enc.Pending() == 0 {
+		s.pendSince = now
+	}
+	e := &s.ring[seq%fecRingSize]
+	e.seq, e.at, e.used = seq, now, len(msg) <= len(e.msg)
+	e.n = copy(e.msg[:], msg)
+	s.enc.SetMaxRepair(max(fec.MinRepair, min(s.port.Room()-v3Overhead, fec.MaxRepair)))
+	s.repairsLocked(s.enc.Add(seq, msg))
+	s.armLocked(now)
+}
+
+func (s *FECSession) repairsLocked(n int) {
+	for range n {
+		s.repairBuf = s.enc.NextRepair(s.repairBuf[:0])
+		if len(s.repairBuf) == 0 {
+			return
+		}
+		if s.port.SendFEC(Repair, s.repairBuf) {
+			s.counters.RepairsSent.Add(1)
+			s.counters.RepairBytes.Add(uint64(len(s.repairBuf)))
+		}
+	}
+}
+
+// tlvsLocked takes the pending report and one NACK that fit space bytes.
+func (s *FECSession) tlvsLocked(space int) SeqTLVs {
+	var t SeqTLVs
+	if s.reportDue && space >= seqLossSize {
+		lost, judged := s.judge.Totals()
+		t.Loss = &SeqLoss{Lost: lost, Judged: judged, Constrained: s.constrained.Load()}
+		s.reportDue, space = false, space-seqLossSize
+	}
+	if len(s.nacks) > 0 && space >= seqNackSize {
+		n := s.nacks[0]
+		s.nacks = s.nacks[1:]
+		t.Nack = &SeqNack{First: n.First, Mask: n.Mask}
+		s.counters.NacksSent.Add(1)
+	}
+	return t
+}
+
+// restoreTLVsLocked puts back TLVs whose envelope was dropped locally.
+func (s *FECSession) restoreTLVsLocked(t SeqTLVs) {
+	if t.Loss != nil {
+		s.reportDue = true
+	}
+	if t.Nack != nil {
+		s.nacks = append([]SeqNack{{First: t.Nack.First, Mask: t.Nack.Mask}}, s.nacks...)
+		s.counters.NacksSent.Add(^uint64(0))
+	}
+}
+
+// Receive takes a SeqData or Repair payload from the peer and calls deliver with every WireGuard message it yields
+// (the message itself, recovered ones), after the session's lock is released. It reports false for a payload it
+// cannot parse.
+func (s *FECSession) Receive(kind Kind, payload []byte, deliver func(msg []byte)) bool {
+	var out [][]byte
+	s.mu.Lock()
+	ok := s.receiveLocked(kind, payload, func(msg []byte) { out = append(out, append([]byte(nil), msg...)) })
+	s.mu.Unlock()
+	for _, m := range out {
+		deliver(m)
+	}
+	return ok
+}
+
+func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byte)) bool {
+	if s.closed {
+		return true
+	}
+	now := s.now()
+	switch kind {
+	case SeqData:
+		seq, tlvs, msg, err := ParseSeqData(payload)
+		if err != nil {
+			return false
+		}
+		if tlvs.Loss != nil {
+			s.reportLocked(*tlvs.Loss, now)
+		}
+		if tlvs.Nack != nil {
+			s.nackLocked(*tlvs.Nack, now)
+		}
+		retx := s.nackedSeqs[seq]
+		delete(s.nackedSeqs, seq)
+		s.judge.Arrive(seq, !retx, now)
+		s.lastArrival = now
+		if s.dec != nil {
+			s.dec.Source(seq, msg, func(_ uint32, m []byte) { deliver(m) })
+		}
+		if len(msg) > 0 {
+			deliver(msg)
+		}
+		s.armLocked(now)
+	case Repair:
+		if s.dec == nil {
+			if !s.acquireLocked() {
+				return true
+			}
+			s.dec, _ = fec.NewDecoder(fec.Config{Window: fecWindow, Step: fecWindow, Repairs: 2})
+			s.dec.Begin(s.judge.Next())
+		}
+		s.lastRepair = now
+		before := s.dec.Recovered
+		ob, rf := s.dec.OverBudget, s.dec.Refused
+		if s.dec.Repair(payload, func(_ uint32, m []byte) { deliver(m) }) != nil {
+			return false
+		}
+		s.counters.Recovered.Add(s.dec.Recovered - before)
+		s.counters.OverBudget.Add(s.dec.OverBudget - ob)
+		s.counters.Refused.Add(s.dec.Refused - rf)
+	}
+	return true
+}
+
+// reportLocked feeds the peer's loss report to the controller (less our own local drops) and applies the level.
+func (s *FECSession) reportLocked(r SeqLoss, now time.Duration) {
+	s.ctl.SetConstrained(r.Constrained)
+	if !s.ctl.Report(r.Lost, r.Judged, now) {
+		return
+	}
+	lv, l := s.ctl.Level()
+	if lv == 0 {
+		s.offSince = now
+		if s.enc != nil {
+			s.enc.SetSchedule(0, 0)
+		}
+		return
+	}
+	if s.enc == nil && !s.allocSenderLocked() {
+		return
+	}
+	s.enc.SetSchedule(l.Step, l.Repairs)
+}
+
+// allocSenderLocked allocates the encoder and the ring when the level leaves off (within the limiter).
+func (s *FECSession) allocSenderLocked() bool {
+	if !s.acquireLocked() {
+		if !s.capped {
+			s.capped = true
+			s.counters.Capped.Add(1)
+		}
+		return false
+	}
+	s.capped = false
+	s.enc, _ = fec.NewEncoder(fec.Config{Window: fecWindow, Step: fecWindow, Repairs: 2})
+	s.ring = make([]fecRingEntry, fecRingSize)
+	return true
+}
+
+func (s *FECSession) freeSenderLocked() { s.enc, s.ring = nil, nil }
+
+func (s *FECSession) acquireLocked() bool {
+	if s.held || s.limiter == nil {
+		s.held = true
+		return true
+	}
+	if !s.limiter.Acquire() {
+		return false
+	}
+	s.held = true
+	return true
+}
+
+func (s *FECSession) releaseLocked() {
+	if s.held && s.enc == nil && s.dec == nil {
+		s.held = false
+		if s.limiter != nil {
+			s.limiter.Release()
+		}
+	}
+}
+
+// nackLocked resends the NACKed sources still in the ring and younger than 2·RTT + 50 ms.
+func (s *FECSession) nackLocked(n SeqNack, now time.Duration) {
+	srtt, _ := s.port.RTT()
+	limit := 2*max(srtt, 0) + 50*time.Millisecond
+	for i := range uint32(32) {
+		if n.Mask&(1<<i) == 0 {
+			continue
+		}
+		seq := n.First + i
+		if s.ring == nil {
+			s.counters.NackOutOfRing.Add(1)
+			continue
+		}
+		e := &s.ring[seq%fecRingSize]
+		if !e.used || e.seq != seq || now-e.at > limit {
+			s.counters.NackOutOfRing.Add(1)
+			continue
+		}
+		s.scratch = AppendSeqData(s.scratch[:0], seq, SeqTLVs{}, e.msg[:e.n])
+		if s.port.SendFEC(SeqData, s.scratch) {
+			s.counters.Retransmits.Add(1)
+			s.counters.RetransmitByte.Add(uint64(e.n))
+		}
+		e.used = false // once
+	}
+}
+
+// armLocked schedules a tick in fecReorder unless one is scheduled (a busy stream must not keep postponing it).
+func (s *FECSession) armLocked(time.Duration) {
+	if s.closed || s.armed {
+		return
+	}
+	s.armed = true
+	if s.timer == nil {
+		s.timer = time.AfterFunc(fecReorder, s.tick)
+		return
+	}
+	s.timer.Reset(fecReorder)
+}
+
+// tick judges matured gaps (NACKing the lost ones the decoder did not recover), sends the report every 50 ms while
+// SeqData arrives, forces a burst once a source waited min RTT/8, and frees idle state.
+func (s *FECSession) tick() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armed = false
+	if s.closed {
+		return
+	}
+	now := s.now()
+	s.judge.JudgeFunc(now, func(seq uint32, lost bool) {
+		if lost && s.dec != nil && !s.dec.Present(seq) {
+			s.addNackLocked(seq)
+		}
+	})
+	active := now-s.lastArrival < fecQuietReports
+	if active && now-s.lastReport >= fecReportEvery {
+		s.reportDue, s.lastReport = true, now
+	}
+	if s.enc != nil && s.enc.Pending() > 0 {
+		_, minRTT := s.port.RTT()
+		if now-s.pendSince >= max(minRTT/8, fecMinForce) {
+			s.repairsLocked(s.enc.ForceBurst(2))
+		}
+	}
+	// TLVs that waited a whole tick without data to ride on go alone.
+	if s.reportDue || len(s.nacks) > 0 {
+		room := s.port.Room() - v3Overhead
+		tlvs := s.tlvsLocked(room - SeqDataHeader)
+		seq := s.next
+		s.next++
+		s.scratch = AppendSeqData(s.scratch[:0], seq, tlvs, nil)
+		if s.port.SendFEC(SeqData, s.scratch) {
+			if s.enc != nil {
+				s.enc.Skip(seq)
+			}
+		} else {
+			s.next--
+			s.counters.LocalDrops.Add(1)
+			s.restoreTLVsLocked(tlvs)
+		}
+	}
+	if lv, _ := s.ctl.Level(); lv == 0 && s.enc != nil && now-s.offSince >= fecIdle {
+		s.freeSenderLocked()
+	}
+	if s.dec != nil && now-s.lastRepair >= fecIdle {
+		s.dec = nil
+	}
+	s.releaseLocked()
+	if active || s.judge.Pending() > 0 || s.enc != nil && s.enc.Pending() > 0 {
+		s.armLocked(now)
+	}
+}
+
+// addNackLocked adds seq to the pending NACKs (merged into a 32-seq mask where it fits) and remembers it, so its
+// retransmission is not judged as a first copy.
+func (s *FECSession) addNackLocked(seq uint32) {
+	s.nackedSeqs[seq] = true
+	if len(s.nackedSeqs) > 4*fecRingSize { // bounded: forget the oldest-looking at random (map order)
+		for k := range s.nackedSeqs {
+			delete(s.nackedSeqs, k)
+			break
+		}
+	}
+	for i := range s.nacks {
+		if d := seq - s.nacks[i].First; d < 32 {
+			s.nacks[i].Mask |= 1 << d
+			return
+		}
+	}
+	if len(s.nacks) < 64 {
+		s.nacks = append(s.nacks, SeqNack{First: seq, Mask: 1})
+	}
+}
