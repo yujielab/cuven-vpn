@@ -118,9 +118,10 @@ type Engine struct {
 	live      *session
 	// payload counts inner packets for Stats; final is the last session's
 	// carrier counters, kept at Stop.
-	payload payloadCounters
-	tickets sessionTickets // session tickets kept across restarts (tickets.go)
-	final   wireTotals
+	payload   payloadCounters
+	tickets   sessionTickets   // session tickets kept across restarts (tickets.go)
+	protocols protocolRegistry // this run's Solomon/Rome registration and switch state (protocol.go)
+	final     wireTotals
 	// level is the obfuscation level for the next start.
 	level cover.Level
 	// transport is the transport preference for the next StartWireGuard
