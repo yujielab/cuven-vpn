@@ -2207,12 +2207,16 @@ write_unit() {
     elif relay_has_flag early-data; then
         arguments+=" -early-data=false"
     fi
+    # The relay's -flow-duplication defaults on in newer builds, so "off" (the
+    # installer's default) is passed explicitly to any build that has the flag.
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
         else
             warn "this relay build has no -flow-duplication; --flow-duplication takes effect after an update"
         fi
+    elif relay_has_flag flow-duplication; then
+        arguments+=" -flow-duplication=false"
     fi
     if ((PEER_SCRUB_IN_EFFECT)); then
         mkdir -p "$ENROLL_DROPIN_DIR"
