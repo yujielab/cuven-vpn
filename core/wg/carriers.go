@@ -150,6 +150,8 @@ type carrierManager struct {
 	paddingReceived atomic.Int64
 	reconnects      atomic.Int64
 	migrations      atomic.Int64
+	// rescues counts first carriers replaced before the first handshake (rescueStartup).
+	rescues atomic.Int64
 	// pathDebounced counts network changes handleNetwork dropped because the path ended where the carrier is (A1).
 	pathDebounced atomic.Int64
 	fallbacks     atomic.Int64
