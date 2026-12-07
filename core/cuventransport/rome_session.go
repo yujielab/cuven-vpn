@@ -17,8 +17,13 @@ import (
 )
 
 const (
-	romeUDPPendingMax      = 8
-	romeUDPPendingBytes    = 64 << 10
+	romeUDPPendingMax   = 8
+	romeUDPPendingBytes = 64 << 10
+	// On carrier Q a flow's first HTTP Datagrams can be read before its ROME_UDP_OPEN (datagrams and the session
+	// stream are read apart): a session holds datagrams for up to romeUDPEarlyFlows unused flow IDs, within
+	// romeUDPPendingMax per flow and romeUDPPendingBytes in all, for romeUDPEarlyWait, so §7.1's promise holds.
+	romeUDPEarlyFlows      = 8
+	romeUDPEarlyWait       = 2 * time.Second
 	romeUDPIdle            = 60 * time.Second
 	romeUDPIdleDNS         = 10 * time.Second
 	romeUDPSweep           = 5 * time.Second
@@ -75,6 +80,8 @@ type romeSession struct {
 	flows       int             // Open flows, TCP and UDP.
 	ids         map[uint64]bool // Flow IDs used in the session.
 	udp         map[uint64]*romeUDP
+	early       map[uint64]*romeEarlyUDP // Datagrams read before their flow's ROME_UDP_OPEN (romeUDPEarlyWait).
+	earlyBytes  int
 	tcp         map[uint64]*romeTCPFlow // Resumable TCP flows.
 	cc          ccState
 	ccMu        sync.Mutex // serializes the connection's sender changes (applySender, requestCC, turboBreaker)
@@ -664,6 +671,9 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 		_ = s.sendControl(rome.AppendUDPStatus(nil, rome.UDPStatus{FlowID: o.FlowID, Status: uint64(code),
 			Error: romeUDPError(errType)}))
 	}
+	s.mu.Lock()
+	early := s.takeEarlyLocked(o.FlowID)
+	s.mu.Unlock()
 	if o.Flags&rome.UDPResume != 0 {
 		s.mu.Lock()
 		f := s.udp[o.FlowID]
@@ -686,6 +696,10 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 		return
 	}
 	f := &romeUDP{id: o.FlowID, dns: a.Port == 53}
+	for _, p := range early {
+		f.pending = append(f.pending, p)
+		f.pendingBytes += len(p)
+	}
 	f.touch()
 	s.mu.Lock()
 	if s.closed() {
@@ -749,6 +763,9 @@ func (s *romeSession) readUDP(f *romeUDP, conn *net.UDPConn) {
 func (s *romeSession) udpFromClient(id uint64, payload []byte) {
 	s.mu.Lock()
 	f := s.udp[id]
+	if f == nil {
+		s.holdEarlyLocked(id, payload)
+	}
 	s.mu.Unlock()
 	if f == nil {
 		return
@@ -817,4 +834,56 @@ func (s *romeSession) sweepUDP(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// romeEarlyUDP is the datagrams of a flow ID whose ROME_UDP_OPEN has not been read yet.
+type romeEarlyUDP struct {
+	at       time.Time
+	payloads [][]byte
+	bytes    int
+}
+
+// holdEarlyLocked keeps a datagram for a flow ID the session has not used yet, within the early bounds; s.mu is held.
+func (s *romeSession) holdEarlyLocked(id uint64, payload []byte) {
+	if id == 0 || s.ids[id] {
+		return // a flow that was opened and has ended, or a TCP flow: dropped (§7.2)
+	}
+	now := time.Now()
+	for k, e := range s.early {
+		if now.Sub(e.at) > romeUDPEarlyWait {
+			s.earlyBytes -= e.bytes
+			delete(s.early, k)
+		}
+	}
+	e := s.early[id]
+	if e == nil {
+		if len(s.early) >= romeUDPEarlyFlows {
+			return
+		}
+		if s.early == nil {
+			s.early = map[uint64]*romeEarlyUDP{}
+		}
+		e = &romeEarlyUDP{at: now}
+		s.early[id] = e
+	}
+	if len(e.payloads) >= romeUDPPendingMax || s.earlyBytes+len(payload) > romeUDPPendingBytes {
+		return
+	}
+	e.payloads = append(e.payloads, append([]byte(nil), payload...))
+	e.bytes += len(payload)
+	s.earlyBytes += len(payload)
+}
+
+// takeEarlyLocked removes and returns the datagrams held for id; s.mu is held.
+func (s *romeSession) takeEarlyLocked(id uint64) [][]byte {
+	e := s.early[id]
+	if e == nil {
+		return nil
+	}
+	delete(s.early, id)
+	s.earlyBytes -= e.bytes
+	if time.Since(e.at) > romeUDPEarlyWait {
+		return nil
+	}
+	return e.payloads
 }
