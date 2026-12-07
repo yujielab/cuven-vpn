@@ -223,7 +223,7 @@ the set after the freeze.
 | E0 | Port the Rome server and `core/rome` onto dev's tree, on a branch (not dev) | edge | (ongoing) | — |
 | R1 | Session core: carrier Q dial with the Solomon quic-go config (Initial 1200, patch 25, pin, `X25519MLKEM768`), type 1 login, session capsules, keepalive, GOAWAY | hs | 2 | R0 |
 | R2 | TCP flows: CONNECT, pipelining, optimistic data and DialFirst, `Proxy-Status` mapping, the `tunnel.Relay` adapter | hs | 2 | R1 |
-| W1 | Link and tickets: `RomeLinkSummary`; TicketStore (≤2 tickets, TLS state, SETTINGS), Export/Import bound to the link digest, take-before-send, spent-ticket retry, type 2 login, 0-RTT gated by mode | wire | 2.5 | R0 (store), R1 (login hook) |
+| W1 | Link and tickets: `RomeLinkSummary`; TicketStore (≤2 tickets, TLS state, SETTINGS, EARLY_DATA), Export/Import bound to the link digest, take-before-send. Type 2 login, the spent-ticket retry and 0-RTT gating are already in R1's attach | wire | 2 | R0 (store), R1 (login hook) |
 | A1 | Carriers: carrier T (HTTP/2, TLS persona, ALPN h2/http1.1), Q→T race with Solomon's head start, blocked-QUIC memory (`netpath`), entrance addresses in order, persona Q at 1200 | agile | 2 | R0 |
 | D1 | UDP: per-destination flows, `ROME_UDP_OPEN`/STATUS/CLOSE, HTTP Datagrams with DATAGRAM-capsule fallback, resumable UDP | dns | 1.5 | R0 (udpMux), R1 for e2e |
 | S1 | Resumption: lift flow.go's buffers and offsets as `resumeBuffer` (unit-tested alone from R0), memory caps, triggers, re-attach on Q↔T; byte-exact e2e | shield | 3 (1.5 before R2, 1.5 after) | R0, then R2 |
