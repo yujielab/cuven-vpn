@@ -161,7 +161,11 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
 | 22 | receive-window raise and unsent bytes (`ReceiveStream.RaiseReceiveWindow`, `SendStream.UnsentBytes`; hs throughput spec A) | X2 | landed |
 | 23 | ConnContext cancellation closes the connection (`Conn.closeForContext`; PROBE-D, the relay's unfinished handshakes) | edge (Hook) | landed |
-| 24–99 | — | — | free |
+| 24 | PMTUD re-probe 30 s after a search capped below its maximum (`mtuReprobeAfter`; hs drop table) | hs | landed |
+| 25 | `Config.IgnoreUnauthenticatedClose` (Version Negotiation and Initial-level CONNECTION_CLOSE ignored by the client; owner plan A8) | hs | landed |
+| 26 | HyStart++ (RFC 9406) in the NewReno sender's slow start | hs | landed |
+| 27 | `Conn.RaiseMaxIncomingStreams` (TCP-TERM, raised after authorization) | hs | landed |
+| 28–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

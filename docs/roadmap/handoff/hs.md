@@ -204,3 +204,12 @@ holds the rest; both are padded by policy.
   - `TestSplitPaddingAccounting`.
   - The reassembler tests and `FuzzSplitReassembler` (60 s).
 - **Not run here:** device and field (VPS) runs; the post-wiring fieldlab measurement follows the READY.
+
+## Fork patch 25: unauthenticated closes (owner plan A8, R1 OK)
+
+`quic.Config.IgnoreUnauthenticatedClose`, set by `wg`'s HTTPS/3 client: Version Negotiation packets and Initial-level
+CONNECTION_CLOSE frames no longer abort a dial. This raises the bar from one injected packet to a whole injected
+handshake; an injector that wins the ServerHello race still aborts it. A genuine Initial-level refusal (a foreign
+server, a full queue) now costs `quicHandshakeIdle` instead of failing fast. With the carrier race, TCP starts after
+max(300 ms, 3·SRTT), so nothing changes there; a 仅 HTTPS/3 profile waits the full timeout. Cuven's relay never sends
+one: it stays silent before the handshake and refuses only after it, authenticated.

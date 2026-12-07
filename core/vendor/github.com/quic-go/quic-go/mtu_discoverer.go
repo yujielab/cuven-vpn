@@ -1,6 +1,8 @@
 package quic
 
 import (
+	"time"
+
 	"github.com/quic-go/quic-go/internal/ackhandler"
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
@@ -16,6 +18,10 @@ const (
 	maxMTUDiff protocol.ByteCount = 20
 	// send a probe packet every mtuProbeDelay RTTs
 	mtuProbeDelay = 5
+	// Cuven: patch 24. A search that ended below its maximum (probes lost, maybe to congestion rather than to their
+	// size) searches above the current size again this long after its last probe, so a few losses during a burst do
+	// not cap the packet size for the connection's life. A real size limit costs a few lost probes per period.
+	mtuReprobeAfter = 30 * time.Second
 	// Once maxLostMTUProbes MTU probe packets larger than a certain size are lost,
 	// MTU discovery won't probe for larger MTUs than this size.
 	// The algorithm used here is resilient to packet loss of (maxLostMTUProbes - 1) packets.
@@ -88,6 +94,8 @@ type mtuFinder struct {
 	// on initialization, we treat the maximum size as the first "lost" packet
 	lost             [maxLostMTUProbes]protocol.ByteCount
 	lastProbeWasLost bool
+	// Cuven: patch 24. ceiling is init's maximum.
+	ceiling protocol.ByteCount
 
 	// The generation is used to ignore ACKs / losses for probe packets sent before a reset.
 	// Resets happen when the connection is migrated to a new path.
@@ -113,6 +121,7 @@ func newMTUDiscoverer(
 
 func (f *mtuFinder) init(start, max protocol.ByteCount) {
 	f.min = start
+	f.ceiling = max // Cuven: patch 24.
 	for i := range f.lost {
 		if i == 0 {
 			f.lost[i] = max
@@ -143,8 +152,20 @@ func (f *mtuFinder) ShouldSendProbe(now monotime.Time) bool {
 	if f.lastProbeTime.IsZero() {
 		return false
 	}
-	if f.inFlight != protocol.InvalidByteCount || f.done() {
+	if f.inFlight != protocol.InvalidByteCount {
 		return false
+	}
+	if f.done() {
+		// Cuven: patch 24. Search above the current size again once in a while when losses ended the search below
+		// the maximum.
+		if f.ceiling-f.min <= maxMTUDiff+1 || now.Before(f.lastProbeTime.Add(mtuReprobeAfter)) {
+			return false
+		}
+		for i := range f.lost {
+			f.lost[i] = protocol.InvalidByteCount
+		}
+		f.lost[0], f.lastProbeWasLost = f.ceiling, false
+		return true
 	}
 	return !now.Before(f.lastProbeTime.Add(mtuProbeDelay * f.rttStats.SmoothedRTT()))
 }

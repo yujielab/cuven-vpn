@@ -75,13 +75,11 @@ var discardLog = log.New(io.Discard, "", 0)
 
 // newDecoyHandler returns the handler for every request that is not an
 // authorized CONNECT-UDP request: a reverse proxy to opts.DecoyURL, static
-// files from opts.DecoyDir, or, without either (the default install), with
-// the server persona the reference file server over an empty site (an empty
-// 404, as the persona's server gives it; E1), and without the persona the
+// files from opts.DecoyDir, or, without either (the default install), the
 // stock Go server's answer for a path it does not serve: http.NotFound's
 // 19-byte text/plain 404 with nosniff, for every method (DESIGN19 PROBE-2:
-// an empty 404 under Go's own headers was a Cuven-specific answer). The
-// returned function releases the static file root.
+// an empty 404 was a Cuven-specific answer). The returned function releases
+// the static file root.
 func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 	h, release, err := newDecoy(opts)
 	if err != nil {
@@ -121,17 +119,12 @@ func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 			}
 			files.ServeHTTP(w, r)
 		})
-	case !opts.NoServerPersona:
-		// E1: with the persona and no site, the reference's file server over an empty site, so that every answer
-		// (an empty 404, a 308 for CONNECT) matches the persona's headers byte for byte; the stock Go 404 under
-		// the persona's headers belongs to no real server.
-		handler = dropBody(personaStatic(emptyFS{}).ServeHTTP)
 	default:
 		return dropBody(http.NotFound), release, nil
 	}
 	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); the other decoys keep
 	// the empty 404 for it.
-	personaConnect := opts.DecoyURL == "" && !opts.NoServerPersona
+	personaConnect := opts.DecoyURL == "" && opts.DecoyDir != "" && !opts.NoServerPersona
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect && !personaConnect {
 			w.WriteHeader(http.StatusNotFound)
@@ -352,11 +345,6 @@ func stripCarrierHeaders(header http.Header) {
 	header.Del("Authorization")
 	header.Del(http3.CapsuleProtocolHeader)
 }
-
-// emptyFS is a site with no files.
-type emptyFS struct{}
-
-func (emptyFS) Open(string) (fs.File, error) { return nil, fs.ErrNotExist }
 
 // decoyFS hides dot files and directories without an index.html, so the
 // file server never lists a directory. os.Root keeps symlinks inside the root.

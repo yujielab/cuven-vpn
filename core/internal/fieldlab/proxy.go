@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -307,8 +308,7 @@ func (p *UDPProxy) Close() {
 	p.downQ.close()
 }
 
-// delayQueue runs actions at their times, in order (a link's arrival times
-// never decrease, so a FIFO suffices).
+// delayQueue runs actions at their times, in time order.
 type delayQueue struct {
 	mu     sync.Mutex
 	items  []delayed
@@ -341,7 +341,14 @@ func (q *delayQueue) push(at time.Time, act func()) {
 		q.mu.Unlock()
 		return
 	}
-	q.items = append(q.items, delayed{at, act})
+	// Insert by time, scanning from the tail: a link's own arrivals never
+	// decrease, but an injected replay is due later than the originals that
+	// follow it, and must not hold them back.
+	i := len(q.items)
+	for i > 0 && q.items[i-1].at.After(at) {
+		i--
+	}
+	q.items = slices.Insert(q.items, i, delayed{at, act})
 	q.mu.Unlock()
 	select {
 	case q.wake <- struct{}{}:

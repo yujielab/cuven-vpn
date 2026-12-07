@@ -2,6 +2,7 @@ package netpath
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -53,7 +54,28 @@ var simDial func(ctx context.Context, remote netip.AddrPort, tlsConf *tls.Config
 
 // DialQUIC opens a socket for hint and runs the QUIC handshake to remote.
 func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config) (*QUICConn, error) {
-	return dialQUIC(ctx, remote, hint, tlsConf, conf, false)
+	return dialQUIC(ctx, remote, hint, tlsConf, conf, false, false)
+}
+
+// DialQUICJunk is DialQUIC (DialQUICEarly when early) that first sends one datagram of random bytes from the new
+// socket to remote (hs, owner plan A7, 实验性): an on-path parser that keys on a flow's first packet sees no QUIC
+// Initial there. The datagram is JunkMaxSize bytes or fewer in the short-header form, so a QUIC server drops it
+// without a stateless reset or a Version Negotiation packet. Browsers never send one: callers keep it off by default.
+func DialQUICJunk(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config, early bool) (*QUICConn, error) {
+	return dialQUIC(ctx, remote, hint, tlsConf, conf, early, true)
+}
+
+// JunkMaxSize bounds DialQUICJunk's datagram: at most quic-go's smallest stateless-reset trigger (42 bytes).
+const JunkMaxSize = 42
+
+// junkDatagram returns 16 to JunkMaxSize random bytes whose first bit is clear (a short header form).
+func junkDatagram() []byte {
+	var n [1]byte
+	_, _ = rand.Read(n[:])
+	b := make([]byte, 16+int(n[0])%(JunkMaxSize-16+1))
+	_, _ = rand.Read(b)
+	b[0] &^= 0x80
+	return b
 }
 
 // DialQUICEarly is DialQUIC with 0-RTT (quic-go's DialEarly, hs's REL-1b): with a resumable ticket that allows early
@@ -61,10 +83,10 @@ func DialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tl
 // Conn.ConnectionState().Offered0RTT and handle quic.Err0RTTRejected. Without such a ticket it is DialQUIC. The Cuven
 // Sim's path has no 0-RTT: there it is DialQUIC.
 func DialQUICEarly(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config) (*QUICConn, error) {
-	return dialQUIC(ctx, remote, hint, tlsConf, conf, true)
+	return dialQUIC(ctx, remote, hint, tlsConf, conf, true, false)
 }
 
-func dialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config, early bool) (*QUICConn, error) {
+func dialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config, early, junk bool) (*QUICConn, error) {
 	remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
 	if simDial != nil {
 		return simDial(ctx, remote, tlsConf, conf)
@@ -72,6 +94,9 @@ func dialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tl
 	socket, err := listenPath(remote, hint)
 	if err != nil {
 		return nil, err
+	}
+	if junk { // A7: a lost junk datagram changes nothing, so its error is ignored.
+		_, _ = socket.WriteTo(junkDatagram(), net.UDPAddrFromAddrPort(remote))
 	}
 	transport := &quic.Transport{Conn: socket, ConnectionIDLength: connectionIDLength}
 	dial := transport.Dial
