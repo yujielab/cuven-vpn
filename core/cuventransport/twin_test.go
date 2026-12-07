@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -280,11 +281,31 @@ func TestTwinBoundsSplicesPerAddress(t *testing.T) {
 	if got := int(open.Load()); got != twinMaxSplicesIP {
 		t.Fatalf("%d connections from one address reached the origin, want %d", got, twinMaxSplicesIP)
 	}
-	// The first ones are still spliced: nothing was evicted.
-	for _, c := range conns[:4] {
-		c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-		if _, err := c.Read(make([]byte, 1)); err == io.EOF {
-			t.Fatal("an early spliced connection was closed")
+	// Which connections are spliced is a race (each accepted connection takes its splice in its own goroutine), not
+	// the first ones dialed; the others are closed. Exactly twinMaxSplicesIP stay open, and the same ones are still
+	// open later: nothing spliced is evicted by the connections over the bound.
+	stillOpen := func() map[int]bool {
+		open := map[int]bool{}
+		for i, c := range conns {
+			c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+			if _, err := c.Read(make([]byte, 1)); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				open[i] = true // the read timed out: still open
+			}
+		}
+		return open
+	}
+	first := stillOpen()
+	if len(first) != twinMaxSplicesIP {
+		t.Fatalf("%d client connections stay open, want %d", len(first), twinMaxSplicesIP)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if later := stillOpen(); len(later) != len(first) {
+		t.Fatalf("%d of %d spliced connections were closed later", len(first)-len(later), len(first))
+	} else {
+		for i := range first {
+			if !later[i] {
+				t.Fatalf("spliced connection %d was closed later", i)
+			}
 		}
 	}
 	runtime.GC()

@@ -354,11 +354,15 @@ func TestSpeedRequestLimits(t *testing.T) {
 		checkSpeedAnswer(t, c, response, http.StatusRequestEntityTooLarge, true)
 
 		// Two requests of a key at a time: a third gets 503, another key is
-		// not affected, and the key's room returns when one ends.
+		// not affected, and the key's room returns when one ends. The two held
+		// downloads go on connections of their own: unread on c's connection,
+		// they could fill its receive window and hold up the pings' answers
+		// (seen once in 96 stressed runs: a ping answered after 60 s).
 		var open []*http.Response
 		for range SpeedConcurrentPerKey {
-			response := c.send(t, http.MethodGet, SpeedPathForKey(key)+SpeedDownRoute+"?bytes=50000000",
-				http.Header{"Authorization": {c.authorization(key)}}, nil, 0)
+			holder := freshSpeedClient(t, f, c)
+			response := holder.send(t, http.MethodGet, SpeedPathForKey(key)+SpeedDownRoute+"?bytes=50000000",
+				http.Header{"Authorization": {holder.authorization(key)}}, nil, 0)
 			checkSpeedAnswer(t, c, response, http.StatusOK, true)
 			open = append(open, response)
 		}
@@ -374,6 +378,15 @@ func TestSpeedRequestLimits(t *testing.T) {
 		open[1].Body.Close()
 		waitSpeedIdle(t, f.relay.hub.ring, key)
 	}
+}
+
+// freshSpeedClient returns a client of c's kind on a new connection.
+func freshSpeedClient(t *testing.T, f *tcpRelayFixture, c speedClient) speedClient {
+	t.Helper()
+	if c.name == "HTTP/3" {
+		return h3SpeedClient(t, f.h3())
+	}
+	return tcpSpeedClient(t, f)
 }
 
 // waitSpeedIdle waits until no speed test request of key is in progress.
