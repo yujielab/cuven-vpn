@@ -2,6 +2,7 @@ package wg
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -233,6 +234,42 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatalf("%d of 120 pairs completed after a late piece", delivered)
 		}
 	})
+	// R3: both halves of one (and of two) old messages held back together, 1500 behind, with 20 halves in flight:
+	// only those messages are lost.
+	for _, old := range []int{1, 2} {
+		t.Run(fmt.Sprintf("both halves of %d old messages far behind", old), func(t *testing.T) {
+			r := newSplitReassembler()
+			advance(r, 2000, 50)
+			for id := uint16(2050); id < 2070; id++ {
+				r.add(id, 0, 2, a, now, time.Second, nil)
+			}
+			before := r.incompleteCount()
+			for i := range old {
+				id := uint16(2070 - 1500 + i)
+				r.add(id, 0, 2, a, now, time.Second, nil)
+				r.add(id, 1, 2, b, now, time.Second, nil)
+			}
+			if got := r.incompleteCount() - before; got != uint64(2*old) {
+				t.Fatalf("incomplete +%d, want +%d", got, 2*old)
+			}
+			delivered := 0
+			for id := uint16(2050); id < 2070; id++ {
+				if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+					delivered++
+				}
+			}
+			for i := range 100 {
+				id := uint16(2070 + i)
+				r.add(id, 0, 2, a, now, time.Second, nil)
+				if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+					delivered++
+				}
+			}
+			if delivered != 120 {
+				t.Fatalf("%d of 120 pairs completed", delivered)
+			}
+		})
+	}
 	t.Run("a lone far-ahead stray costs nothing", func(t *testing.T) {
 		r := newSplitReassembler()
 		advance(r, 300, 10)
@@ -250,7 +287,7 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatalf("%d of 100 delivered, incomplete +%d", delivered, r.incompleteCount()-before)
 		}
 	})
-	t.Run("a sequence restarted behind is followed after two pieces", func(t *testing.T) {
+	t.Run("a sequence restarted behind is followed after eight pieces", func(t *testing.T) {
 		r := newSplitReassembler()
 		advance(r, 5000, 10)
 		delivered := 0
@@ -261,11 +298,11 @@ func TestSplitReassembler(t *testing.T) {
 				delivered++
 			}
 		}
-		if delivered < 99 {
+		if delivered < 100-splitConfirmBehind-1 {
 			t.Fatalf("%d of 100 delivered after a restart behind", delivered)
 		}
 	})
-	t.Run("a restarted sequence is followed after two pieces", func(t *testing.T) {
+	t.Run("a sequence restarted ahead is followed after two pieces", func(t *testing.T) {
 		r := newSplitReassembler()
 		advance(r, 40000, 10)
 		delivered := 0

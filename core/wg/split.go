@@ -60,10 +60,22 @@ type splitReassembler struct {
 	// newest is the newest split id seen (serial arithmetic), once seen is set.
 	newest uint16
 	seen   bool
-	// candidate is a far-ahead id waiting for a second piece near it before the tracker moves there (hasCandidate).
-	candidate    uint16
-	hasCandidate bool
+	// candidate is a far id the tracker may move to (hasCandidate); chainLast is the newest id of the consecutive
+	// pieces confirming it, confirmations how many there were, and backward whether it lies behind the newest id.
+	candidate, chainLast uint16
+	hasCandidate         bool
+	backward             bool
+	confirmations        int
 }
+
+// splitConfirmAhead and splitConfirmBehind are how many consecutive pieces with strictly increasing ids near a far
+// candidate move the tracker there: one for a jump ahead (a restarted sender); more for a move back, which a correct
+// sender never causes (its counter lives with the reassembler, per carrier session) and which the two halves of
+// held-back old messages must not fake (R3).
+const (
+	splitConfirmAhead  = 1
+	splitConfirmBehind = 8
+)
 
 // splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead). A distance of exactly
 // 32768 reads as ahead (int16 of -32768): deterministic, and never reached by a sequential sender.
@@ -100,11 +112,25 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 		// (counted incomplete) and nothing moves, unless the very next piece lands near it too: then the sequence
 		// really moved, and the tracker follows (pending halves given up). R3: resetting on a single late piece, and
 		// back on the next current one, was sustained loss under ordinary reordering.
-		if !r.hasCandidate || abs(splitBehind(r.candidate, id)) > splitWindow {
-			r.candidate, r.hasCandidate = id, true
-			r.incomplete++
+		r.incomplete++ // this piece costs itself, whatever follows
+		switch {
+		case r.hasCandidate && id == r.chainLast:
+			return dst, false // the other half of the same message: never a confirmation
+		case r.hasCandidate && splitBehind(id, r.chainLast) > 0 && splitBehind(id, r.candidate) <= splitWindow:
+			r.chainLast = id
+			r.confirmations++
+		default:
+			r.candidate, r.chainLast, r.hasCandidate, r.backward, r.confirmations = id, id, true, d > 0, 0
 			return dst, false
 		}
+		need := splitConfirmAhead
+		if r.backward {
+			need = splitConfirmBehind
+		}
+		if r.confirmations < need {
+			return dst, false
+		}
+		r.incomplete-- // the confirming piece is kept: it starts the new region
 		r.incomplete += uint64(len(r.pending))
 		clear(r.pending)
 		r.nrecent, r.next = 0, 0
