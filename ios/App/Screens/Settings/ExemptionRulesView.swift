@@ -56,7 +56,7 @@ struct ExemptionRulesView: View {
                 .listRowBackground(Color.clear)
                 .selectionDisabled()
             }
-            if vpn.exemptionsDeliveryDeferred {
+            if vpn.exemptionsDeliveryDeferred || vpn.mirroredChangesAwaitReconnect {
                 Section {
                     ExemptionsDeferredCallout()
                         .listRowInsets(EdgeInsets())
