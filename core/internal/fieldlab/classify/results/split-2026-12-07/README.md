@@ -21,3 +21,24 @@ Each Solomon capture was checked to have split, or not, with the tunnel's split 
 
 **Not quotable.** The Solomon-vs-Chromium rows read the harness at least as much as the protocol (see ../README.md):
 quote them only as "separable in this harness". The build commit is also unpushed.
+
+## Sizes-only follow-up (1 MB workload)
+
+`split-sizes-1mb-h3-blackhole1400-n200.json` is the same pair with a different workload: 1 MB, so Chromium's page and
+Solomon's inner transfer both run long stretches of full-size packets. Its rows come in two versions, full features
+and sizes only (`sizes:`, every record's time zeroed, so timing is removed).
+
+**Build.** A local merge, 1d9b809e, of decide d9e0e643 and hs af3ff1cd. It is unpushed, so this run is not quotable.
+
+**Downstream packet sizes** from the smoke run:
+
+| class | sizes (bytes) |
+|---|---|
+| baseline (served by quic-go, stuck at 1280 because the black hole drops its path-MTU probes) | 1280 |
+| off | 1366 |
+| room | 1357, plus 126/158 remainders |
+| equal | 798/1054 |
+
+With timing removed, every arm still reads 1.000 against the browser, because each arm's packet sizes differ from
+the baseline's. Room still can't be ranked against equal against a browser here. That needs a baseline whose packet
+sizes overlap Solomon's: the QUIC persona or size shaping.
