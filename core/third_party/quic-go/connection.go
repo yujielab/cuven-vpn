@@ -393,7 +393,7 @@ var newConnection = func(
 				s.cuvenNoDatagrams.Store(true)
 			}
 			choice := handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}
-			if onResume := d.DatagramsOnResume; onResume != nil && d.NoDatagrams { // Cuven: patch 34
+			if onResume := d.DatagramsOnResume; onResume != nil && d.NoDatagrams && d.Driver == nil { // Cuven: patch 34
 				choice.DatagramsOnResume = func(extra [][]byte) bool {
 					if !onResume(extra) {
 						return false

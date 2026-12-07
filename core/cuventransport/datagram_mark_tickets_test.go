@@ -176,3 +176,100 @@ func TestDatagramMarkTicketOverhead(t *testing.T) {
 			len(datagramMarkStamp)+3)
 	}
 }
+
+// pinnedCache always offers one session: a forged one, here.
+type pinnedCache struct{ cs *tls.ClientSessionState }
+
+func (p pinnedCache) Get(string) (*tls.ClientSessionState, bool) { return p.cs, true }
+func (pinnedCache) Put(string, *tls.ClientSessionState)          {}
+
+// Fix-check 2, item 1 (hs's end-to-end ask): a captured stamped identity sent with a binder the sender cannot make
+// (its own session's secret) is the identity crypto/tls picks, so DatagramsOnResume says yes, but the binder check
+// then aborts the handshake: the sender never completes it and never sees the DATAGRAM offer.
+func TestDatagramMarkStampedIdentityBadBinder(t *testing.T) {
+	cert := newTestCertificate(t)
+	server := cert.server.Clone()
+	server.NextProtos = []string{"test"}
+	listenTLS := server.Clone()
+	tickets := &markTickets{}
+	tickets.bind(listenTLS, server)
+	var token atomic.Bool
+	token.Store(true)
+	var stampedResumes atomic.Int32
+	real := datagramMarkTap(func([]byte) bool { return token.Swap(false) }, tickets)
+	conf := &quic.Config{EnableDatagrams: true}
+	conf.ServerHelloTap = func(info *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
+		d, err := real(info, hello)
+		if onResume := d.DatagramsOnResume; onResume != nil {
+			d.DatagramsOnResume = func(extra [][]byte) bool {
+				ok := onResume(extra)
+				if ok {
+					stampedResumes.Add(1)
+				}
+				return ok
+			}
+		}
+		return d, err
+	}
+	ln, err := quic.ListenAddr("127.0.0.1:0", listenTLS, conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			go func() { <-c.Context().Done() }()
+		}
+	}()
+	ticketOf := func() *tls.ClientSessionState {
+		t.Helper()
+		cache := &notifyingCache{ClientSessionCache: tls.NewLRUClientSessionCache(4), put: make(chan struct{}, 1)}
+		client := cert.client("test")
+		client.ClientSessionCache = cache
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		c, err := quic.DialAddr(ctx, ln.Addr().String(), client, &quic.Config{EnableDatagrams: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseWithError(0, "")
+		select {
+		case <-cache.put:
+		case <-ctx.Done():
+			t.Fatal("no session ticket")
+		}
+		cs, _ := cache.Get(client.ServerName)
+		return cs
+	}
+	marked := ticketOf()   // the token connection: a stamped ticket (the captured identity)
+	attacker := ticketOf() // an unmarked connection: the prober's own session and secret
+	stampedIdentity, _, err := marked.ResumptionState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ownState, err := attacker.ResumptionState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := tls.NewResumptionState(stampedIdentity, ownState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := cert.client("test")
+	client.ClientSessionCache = pinnedCache{forged}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	c, err := quic.DialAddr(ctx, ln.Addr().String(), client, &quic.Config{EnableDatagrams: true})
+	if err == nil {
+		defer c.CloseWithError(0, "")
+		t.Fatalf("a stamped identity with a bad binder completed the handshake (DATAGRAM %v)",
+			c.ConnectionState().SupportsDatagrams.Remote)
+	}
+	if stampedResumes.Load() != 1 {
+		t.Fatalf("DatagramsOnResume said yes %d times; the forged hello did not reach it", stampedResumes.Load())
+	}
+}
