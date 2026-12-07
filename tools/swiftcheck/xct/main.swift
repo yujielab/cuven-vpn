@@ -527,6 +527,7 @@ XCTMain([
         ("testFailClosedStartUsesOrAwaitsTheEarlyInstall", StartPipelineTests.testFailClosedStartUsesOrAwaitsTheEarlyInstall),
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
+        ("testEveryStartAttemptIsBounded", StartPipelineTests.testEveryStartAttemptIsBounded),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

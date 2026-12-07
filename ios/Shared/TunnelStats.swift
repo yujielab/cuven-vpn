@@ -174,7 +174,7 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
             guard (1...3).contains(mode) || (mode == 0 && pinned) else { return nil }
             self.mode = mode
             upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3", "bbr1"]) }
-            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "none"]) }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "trm", "none"]) }
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
             bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil
