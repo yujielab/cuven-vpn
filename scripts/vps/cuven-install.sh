@@ -588,12 +588,13 @@ Options:
                     switch), within 3 % of the bytes sent; helps page loads
                     on lossy networks (DESIGN19 LOSSY-E, not yet measured)
   --no-flow-duplication  turn it off (the default)
-  --tcp-termination experimental: the relay terminates the TCP connections of
-                    clients that ask for it (标准模式) and dials their
-                    destinations itself. The relay then sees each one's
-                    destination address, port and bytes (in its memory) and
-                    websites see the server's TCP
-  --no-tcp-termination  turn it off (the default)
+  --tcp-termination the relay terminates the TCP connections of clients that
+                    ask for it (标准模式 only) and dials their destinations
+                    itself. The relay then sees each one's destination
+                    address, port and bytes (in its memory) and websites see
+                    the server's TCP. On by default for new installations;
+                    an existing installation keeps its setting
+  --no-tcp-termination  turn it off
   --early-data      experimental: accept 0-RTT for 快速恢复连接 (one round trip
                     less on reconnects within 10 minutes); the connect request
                     sent in 0-RTT has no forward secrecy
@@ -631,6 +632,13 @@ OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
 # run 47044612785. The rotation stays off unless --pq-psk asks for it.
 PQ_PSK_GATE=1
+# TCP_TERM_NEW_DEFAULT (TCP-TERM default, DECISIONS #7): 1 turns -tcp-termination
+# on for a new installation unless --no-tcp-termination is given; clients ask
+# for it only in 标准模式, so 高安全 and 智能 never use it. An existing
+# installation keeps what it has. A relay build without the flag drops the
+# default with a warning instead of refusing the install. 0 restores opt-in.
+TCP_TERM_NEW_DEFAULT=${CUVEN_TCP_TERM_NEW_DEFAULT:-1}
+TCP_TERM_DEFAULTED=0
 # BBR3_GATE is 1 once the relay's BBRv3 passes its gate (agile flips
 # bbr3.GatePassed and patch 19 installs it); until then a relay refuses to start
 # with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
@@ -1043,6 +1051,10 @@ resolve_options() {
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
     TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA
+    TCP_TERM_DEFAULTED=0
+    if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
+        TCP_TERM=1 TCP_TERM_DEFAULTED=1
+    fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
     ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
@@ -1708,6 +1720,10 @@ setup_dns_token() {
 # check_relay_features fails, with a message, when the relay binary given
 # cannot run an opt-in that is on (rather than dropping it silently).
 check_relay_features() {
+    if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
+        warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
+        TCP_TERM=0 TCP_TERM_DEFAULTED=0
+    fi
     if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
         return 1
@@ -1853,6 +1869,11 @@ write_unit() {
     # TCP-TERM and 0-RTT (实验性, opt-in; check_relay_features refused a build
     # without them). The unit always runs -https3 with the loopback
     # upstream 127.0.0.1:$WG_PORT that -tcp-termination needs.
+    if ((TCP_TERM && TCP_TERM_DEFAULTED)) &&
+        ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
+        warn "TCP termination needs -https3 and a loopback upstream; it stays off"
+        TCP_TERM=0 TCP_TERM_DEFAULTED=0
+    fi
     if ((TCP_TERM)); then
         [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
             die "--tcp-termination needs -https3 and a loopback upstream"
@@ -2204,7 +2225,7 @@ main() {
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
     if ((TCP_TERM)); then
-        log "TCP termination (experimental): on for clients that ask for it; --no-tcp-termination turns it off."
+        log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."
         warn "中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP。"
         warn "the relay sees the destination address, port and bytes of each TCP connection it terminates (in its process memory), and websites see the server's TCP."
     fi
