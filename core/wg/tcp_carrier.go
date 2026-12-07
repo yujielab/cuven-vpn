@@ -423,7 +423,7 @@ func firstFlightPad() int {
 func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 	defer c.Close()
 	defer body.Close()
-	parser := http3.NewCapsuleParser(body)
+	parser := http3.NewCapsuleParser(cuventransport.CapsuleReader(body))
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
 		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])

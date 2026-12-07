@@ -1273,7 +1273,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	var capsules sync.WaitGroup
 	capsules.Go(func() {
 		defer cancel()
-		parser := http3.NewCapsuleParser(c.stream)
+		parser := http3.NewCapsuleParser(CapsuleReader(c.stream))
 		var scratch [MaxDatagramSize]byte
 		for {
 			packet, err := ReadConnectUDPCapsule(parser, scratch[:])

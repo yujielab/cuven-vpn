@@ -560,7 +560,7 @@ func (s *https3Carrier) receiveDatagrams() {
 
 func (s *https3Carrier) receiveCapsules() {
 	defer s.Close()
-	parser := http3.NewCapsuleParser(s.stream)
+	parser := http3.NewCapsuleParser(cuventransport.CapsuleReader(s.stream))
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
 		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
