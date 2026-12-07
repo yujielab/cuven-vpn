@@ -161,6 +161,11 @@ type HTTPS3Options struct {
 	// ack-eliciting 1-RTT packet within FullPadReach of the path's maximum up to it, as real H3 servers fill bulk
 	// packets. cuven-wg-relay -fullpad=false sets it.
 	NoFullPad bool
+	// AckDecimation acknowledges the client's upstream as Chromium does once it carries bulk data (quic-go patch
+	// 28): every 10 ack-eliciting packets or a quarter of the minimum RTT instead of every 2; gaps and ECN-CE are
+	// still acknowledged at once. It saves the client receiving ACKs and the relay sending them; nothing else on
+	// the wire changes. cuven-wg-relay -quic-ack-decimation sets it.
+	AckDecimation bool
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
 	// Routes, if set, is offered every request that is not an authorized carrier request,
@@ -357,6 +362,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		InitialPacketSize:              1200,
 		EnableDatagrams:                true,
 		CongestionControlBBR:           opts.BBRCongestionControl,
+		AckDecimation:                  opts.AckDecimation, // quic-go patch 28
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
 		MaxIdleTimeout:                 max(https3IdleTimeout, cfg.IdleTimeout),
 		MaxIncomingStreams:             16,

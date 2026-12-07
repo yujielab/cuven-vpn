@@ -157,6 +157,14 @@ func serveSolomon(spec string) error {
 		return err
 	}
 	wg.EnableFairQueue(c.FairQueue)
+	// Track switches an A/B row turns on through its Env (CUVEN_FIELDLAB_UDP_ROWS): 隧道丢包修复 and quic-go patch
+	// 28's ACK decimation.
+	if os.Getenv("CUVEN_LOSSREPAIR") == "1" {
+		wg.EnableLossRepair(true)
+	}
+	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
+		wg.SetQUICAckDecimation(true)
+	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
