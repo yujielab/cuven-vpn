@@ -111,8 +111,9 @@ var labTCPTermBBR3 atomic.Bool
 // shipped BBRv1. Carrier connections installing the controller afterwards read it. Never set by the app.
 func LabTCPTermUplinkBBR3(on bool) { labTCPTermBBR3.Store(on) }
 
-// lossTolerantCC is LossTolerantCC's switch: on by default (the lead's interleaved A/B: losstol, BBRv1 with the
-// random-loss compensation, at or above BBRv1 in every cell).
+// lossTolerantCC is LossTolerantCC's switch: on by default (losstol, BBRv1 with the random-loss compensation).
+// shield's interleaved A/B, n=3: identical to BBRv1 at 0 % loss, equal within the run-to-run spread at 1–3 % (the
+// 1 %/200 ms mean slightly lower), ahead at 10 %.
 var lossTolerantCC = func() *atomic.Bool { var b atomic.Bool; b.Store(true); return &b }()
 
 // LossTolerantCC switches TCP-TERM's upload controller (标准, the trm carrier) between the loss-tolerant controller
