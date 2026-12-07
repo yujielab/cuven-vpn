@@ -497,7 +497,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                      hasAlternate: session.alternate != nil, state: session.earlySettings) {
             preinstallSettings(session)
         }
-        if session.hasStartupFallback || (!session.routesInstalled && session.nextEndpoint < session.endpoints.count) {
+        if let limit = StartPipeline.attemptLimit(routesInstalled: session.routesInstalled,
+                                                  hasStartupFallback: session.hasStartupFallback,
+                                                  endpointsLeft: session.nextEndpoint < session.endpoints.count) {
             let deadline = DispatchWorkItem { [weak self, weak session, weak engine] in
                 guard let self, let session, let engine, self.session === session, session.engine === engine else {
                     return
@@ -505,7 +507,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.connectionFailed(session, reason: .attempt)
             }
             session.attemptDeadline = deadline
-            state.asyncAfter(deadline: .now() + .seconds(8), execute: deadline)
+            state.asyncAfter(deadline: .now() + .seconds(limit), execute: deadline)
         }
         let connection = session.current
         let blockLAN = session.blockLAN
