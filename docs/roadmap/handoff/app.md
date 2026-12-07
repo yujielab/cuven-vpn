@@ -61,11 +61,13 @@ copy of the app under another bundle id neither sees nor deletes it.
 
 | Commit(s) | Needs |
 |---|---|
-| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook. Wiring pq-forward must also pass whether the connection has it on to `KeyExchangeRows.rows(pqForward:)` (MonitorCards), or 监控's 信封 and WireGuard rows understate it |
+| seams in `experimental_{quicpersona,ackthin,pqforward}.go` (one line each, in the file's comment) | hs chrometls; edge ackthin; wire `RawUDPPostQuantum` + `PQPresharedKeyRotation` engine hook. Wiring pq-forward must also feed `KeyExchangeRows.rows(pqEnvelope:pskRotated:)` (MonitorCards), or 监控's 信封 and WireGuard rows understate it: `pqEnvelope` when the raw-UDP envelope exchange (I12a) ran; `pskRotated` only once a PSK rotation (I12b) ran, i.e. an HTTPS/3 profile with the relay's pqr grant, not the switch alone (a raw-UDP-only profile gets I12a but no rotation). The WireGuard text says 「预共享密钥每次连接及每 2 小时以 ML-KEM-768 更换」: the rotation also runs before each connection's first handshake. The row's ⓘ must then cover both carriers (lead, R2 truth audit): 「HTTP/3 通道：每次连接和每两小时为 WireGuard 更换一次预共享密钥（标准 ML-KEM-768）。UDP 通道：每次连接为封装层做一次 X25519 + ML-KEM-768 混合密钥交换。开启后，在完成之前不放行流量。需要服务器支持。」 |
 | cherry-pick `1cab213` (报文大小整形 copy as U1) | shape U1 integration |
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
-| (done: cd694c5 reverted with decide's spellings) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
+| (done after merge 64500c83, lead: BBRv3 gated) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
+| `git revert 98784031` (快速恢复连接's ⓘ: 「如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。」; every earlier fast-resume held pair is net zero, do not revert them) | hs's REL-1b follow-ups on dev: 2235de11, Hook f97cbf8b, fe53dbfd and R3's head-start fix |
+| `git revert 30d3cd66` (Stats.DatagramsSent/CapsulesSent/CapsuleDrops, hooks ceb88e8c stats.go + 5937524a stats_test.go + 9a26b2b2 stub, and the extension's read 7dc3d0c3: 诊断's 「HTTP/3 报文（本次连接）」 line shows) | hs's netpath capsule counters on dev |
 | `git revert e1bb87d` (restores the extension's read of `Stats.IdlePacketsSent` into 扩展资源 「空闲时发出的包」, COST-A) | agile's counter (COST-5a): outer packets sent while no inner packet crossed for ≥ N s; int64, -1 unknown |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
@@ -181,3 +183,30 @@ only makes connect() stricter (handoff/dns.md §7). It is an engine switch (no s
 `NewBypass`'s JSON. Comparable. In a smart pair whose primary is Cuven Solomon, the Hysteria 2 alternate runs without
 it (the row follows the saved profile's transport).
 - Lead: the README sentences in handoff/dns.md §7.
+
+## H-APP-6 DESIGN19 Phase B: device-only glue (not run on Linux)
+
+The decisions are pure and tested (`StartPipeline`, `WakeCheck`, `ExtensionResources`, `KeyExchangeRows`,
+`DiagnosticsFacts.ServerName`). The provider code around them compiles in check_main but runs only on a device:
+
+REL-5 提前安装隧道设置 (`early-settings`):
+- the preinstall call site in `connect()` after `resolve()` (`StartPipeline.preinstalls`: first attempt of a fixed
+  profile, routes not installed);
+- `preinstallSettings`' completion: acts only while `earlySettings == .pending`; on failure marks `.failed`, and a
+  fail-closed start waiting on it (`failClosedAwaitingSettings`) goes on to install as today;
+- both 8 s timers (`StartPipeline.settingsWait`): the connection's `.wait` (guarded by `self.session === session`,
+  `session.engine === engine`, `session.awaitingSettings === engine`) and the fail-closed `.awaitEarly` (guarded by
+  `self.session === session`, `failClosedAwaitingSettings`). After either fires, a late answer of the early install
+  is ignored and the system applies the same settings again;
+- `settingsReady` (activates the connection once the early settings are current, instead of installing again);
+- `finishFailClosed` (始终开启's fail-closed start using or awaiting the early install);
+- `values[automaticFallbackKey]` into `ExperimentalStart.coreArguments(…, fallback:)`, which locks the row with a
+  second profile.
+Device gate (not run): 20 cold starts per network type; the "during start" leak row.
+
+REL-B 唤醒后立即重连 (`wake-redial`): `wake()`'s early `idleSeconds()` read, the skipped `checkConnection()`, the
+0 s retry through `connectionFailed(.wake, immediate:)`, and the Solomon-wake counters in `SessionStatistics`.
+Device gate (not run): wake-to-first-byte (Solomon only).
+
+COST-A 扩展资源: 「空闲时发出的包」 stays 「—」 while e1bb87d holds the extension's read of `Stats.IdlePacketsSent`
+(agile's counter); 「Go 垃圾回收」 and 「CPU 时间」 read on a device only.

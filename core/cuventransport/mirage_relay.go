@@ -1,7 +1,9 @@
 package cuventransport
 
 import (
+	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +23,8 @@ const (
 	// MirageStrict: a TCP connection whose ClientHello carries no valid token reaches a decoy-only server, which has
 	// no carrier and no speed test but keeps the enrollment routes (their paths are code-authenticated and anything
 	// else gets the decoy), so an app without Mirage can always enroll and nothing a prober sees changes when a code
-	// opens or closes; one with a valid token, replayed or not, reaches the relay.
+	// opens or closes; one with a valid token reaches the relay, once: a replayed token is routed as no token
+	// (mirage_replay.go, DESIGN19 PROBE-A).
 	MirageStrict
 )
 
@@ -40,12 +43,19 @@ type mirageRouter struct {
 	table *keyTable // the key table the current snapshot was built from
 	snap  *mirageSnapshot
 	seen  map[*keyEntry]bool
+	// tokens makes each token one-shot (PROBE-A).
+	tokens *tokenCache
+	// counters, when set, receives the operator counters (PROBE-E).
+	counters *RelayCounters
 
-	valid, invalid atomic.Uint64
+	valid, invalid, replays atomic.Uint64
 }
 
-func newMirageRouter(mode MirageMode, ring *KeyRing) *mirageRouter {
-	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool)}
+// newMirageRouter returns a router of mode over ring. tokens is the relay's one token cache (PROBE-A), shared by
+// every router of the relay (the TCP port and the twin address), so a token seen on one address is a replay on the
+// other.
+func newMirageRouter(mode MirageMode, ring *KeyRing, tokens *tokenCache) *mirageRouter {
+	return &mirageRouter{mode: mode, ring: ring, now: time.Now, seen: make(map[*keyEntry]bool), tokens: tokens}
 }
 
 // mirageSnapshot is a verifier with the key entries in the same order, so a verdict's index names the right entry
@@ -97,13 +107,24 @@ func (m *mirageRouter) check(hello []byte) bool {
 	m.refreshLocked()
 	snap := m.snap
 	m.mu.Unlock()
-	verdict := snap.verifier.Verify(hello, m.now())
+	// One clock for the token and its cache entry: the wall clock alone (Round(0) drops the monotonic reading).
+	// Tokens verify on wall-clock minutes; a cache expiring on monotonic time would forget a hello while a backward
+	// wall-clock step makes its token valid again, and let its replay through (R2's probe).
+	now := m.now().Round(0)
+	verdict := snap.verifier.Verify(hello, now)
 	entries := snap.entries
 	if !verdict.Valid {
 		m.invalid.Add(1)
+		m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageMisses })
+		return false
+	}
+	if random, _, err := mirage.Digest(hello); err != nil || !m.tokens.first(random, now) {
+		m.replays.Add(1)
+		m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageReplays })
 		return false
 	}
 	m.valid.Add(1)
+	m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageValid })
 	if verdict.Key < len(entries) {
 		m.mu.Lock()
 		first := !m.seen[entries[verdict.Key]]
@@ -141,6 +162,7 @@ func (m *mirageRouter) toDecoy(hello []byte, helloErr error) bool {
 	valid := helloErr == nil && m.check(hello)
 	if helloErr != nil {
 		m.invalid.Add(1)
+		m.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.MirageMisses })
 	}
 	return m.mode == MirageStrict && !valid
 }
@@ -152,8 +174,8 @@ type mirageSplit struct {
 	router *mirageRouter
 	relay  *chanListener
 	decoy  *chanListener
-	// twin, when set (shape T, twin.go), takes every connection that is not routed to the relay instead of the
-	// decoy listener.
+	// twin, when set (shape T, twin.go, or the Mirage origin of the relay's TCP port), takes every connection that
+	// is not routed to the relay instead of the decoy listener, while it is active.
 	twin    *twinRoute
 	closing sync.Once
 }
@@ -193,7 +215,18 @@ func (s *mirageSplit) run() {
 func (s *mirageSplit) route(conn net.Conn) {
 	budget := time.Now().Add(miragePeekTimeout)
 	_ = conn.SetReadDeadline(budget)
-	raw, hello, err := mirage.ReadClientHello(conn)
+	// With an origin (shape T, or the Mirage origin), the origin is dialled now, while the hello is read
+	// (origin_dial.go): its own timeouts run from the moment the visitor connected.
+	var dial *originDial
+	if s.twin != nil {
+		dial = s.twin.dial(conn)
+	}
+	peek := &greedyReader{r: conn}
+	_, hello, err := mirage.ReadClientHello(peek)
+	raw := peek.buf
+	if dial != nil {
+		dial.peeked()
+	}
 	_ = conn.SetReadDeadline(time.Time{})
 	lc, ok := conn.(*limitConn)
 	if !ok {
@@ -208,16 +241,45 @@ func (s *mirageSplit) route(conn net.Conn) {
 	// have without Mirage.
 	target := s.relay
 	if s.router.toDecoy(hello, err) && !(s.twin != nil && err == nil && s.twin.relayHello(hello)) {
-		if s.twin != nil {
+		if s.twin != nil && (dial != nil || s.twin.active()) {
 			lc.deadlineCap = time.Time{}
-			s.twin.splice(conn)
+			s.twin.splice(conn, dial)
 			return
 		}
 		target = s.decoy
 	}
+	dial.discard()
 	if !target.deliver(conn) {
 		conn.Close()
 	}
+}
+
+// greedyReader reads as much as the connection has (up to its buffer) on each read and keeps it all: what the peek
+// read is replayed as one prefix, so the server behind it (the relay, the decoy-only server or an origin) reads the
+// client's bytes in the same chunks as without the peek. Reading only what the hello parser asks for would split a
+// garbage first flight into the parser's 5 bytes and the rest, and an origin that closes after the 5 bytes would
+// then reset the connection where, reached directly, it ends it with a FIN (DESIGN19 PROBE-1).
+type greedyReader struct {
+	r   io.Reader
+	buf []byte // every byte read
+	off int    // how much of buf has been returned
+}
+
+// greedyChunk is how much greedyReader asks for when its buffer is drained: one TLS record and its header.
+const greedyChunk = 5 + 1<<14
+
+func (g *greedyReader) Read(p []byte) (int, error) {
+	if g.off == len(g.buf) {
+		g.buf = slices.Grow(g.buf, greedyChunk)
+		n, err := g.r.Read(g.buf[len(g.buf) : len(g.buf)+greedyChunk])
+		g.buf = g.buf[:len(g.buf)+n]
+		if n == 0 {
+			return 0, err
+		}
+	}
+	n := copy(p, g.buf[g.off:])
+	g.off += n
+	return n, nil
 }
 
 func (s *mirageSplit) Close() error {

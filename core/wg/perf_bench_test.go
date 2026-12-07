@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
@@ -101,6 +102,7 @@ func perfHTTPS3Writer(tb testing.TB) (perfQueued, *perfDatagramSink) {
 		writer: newDatagramLimiter(sink, 0),
 		queue:  sendq.New(quicDataQueue, quicCoverQueue),
 		ctx:    ctx, cancel: cancel,
+		srtt: func() time.Duration { return 20 * time.Millisecond }, // no QUIC connection here
 	}
 	done := make(chan struct{})
 	go func() {

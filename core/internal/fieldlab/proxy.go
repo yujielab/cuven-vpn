@@ -16,7 +16,39 @@ import (
 type Path struct {
 	Name     string
 	Up, Down emulate.Config
+	// MTU is the path MTU in bytes of IPv4 packet; 0 means DefaultMTU.
+	// Bigger packets are dropped without ICMP (a PMTU black hole) and
+	// counted, unless Fragment is set.
+	MTU int
+	// Fragment delivers a packet bigger than MTU as two IPv4 fragments
+	// instead: one extra 20-byte header, each fragment crossing the link
+	// (and its loss) on its own, the datagram delivered only if both
+	// arrive. A packet that needs more than two fragments is dropped.
+	Fragment bool
 }
+
+// DefaultMTU is the path MTU when Path.MTU is zero.
+const DefaultMTU = 1500
+
+// udpIPv4Overhead is the IPv4 and UDP header bytes around a datagram.
+const udpIPv4Overhead = 28
+
+func (p Path) mtu() int {
+	if p.MTU > 0 {
+		return p.MTU
+	}
+	return DefaultMTU
+}
+
+// MTUStats are what a proxy's path MTU did in one direction.
+type MTUStats struct {
+	Oversize   uint64 // datagrams dropped for exceeding the MTU
+	Fragmented uint64 // datagrams sent as two fragments (Path.Fragment)
+	MaxSize    int    // the largest IPv4 packet seen, delivered or not
+}
+
+// ipv4Header is the bytes a second fragment adds.
+const ipv4Header = 20
 
 // UDPProxy relays UDP between clients and one server address through a
 // Path, unprivileged: clients send to Addr; for each client address the proxy
@@ -27,10 +59,14 @@ type UDPProxy struct {
 	target *net.UDPAddr
 	up     *emulate.Link
 	down   *emulate.Link
+	mtu    int
+	frag   bool
 
 	mu       sync.Mutex
 	backends map[netip.AddrPort]*net.UDPConn
 	closed   bool
+	upMTU    MTUStats
+	downMTU  MTUStats
 	upQ      *delayQueue
 	downQ    *delayQueue
 }
@@ -49,6 +85,8 @@ func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, erro
 		up:       emulate.NewLink(path.Up, seed),
 		down:     emulate.NewLink(path.Down, seed^0x5bd1e995),
 		backends: map[netip.AddrPort]*net.UDPConn{},
+		mtu:      path.mtu(),
+		frag:     path.Fragment,
 		upQ:      newDelayQueue(),
 		downQ:    newDelayQueue(),
 	}
@@ -58,6 +96,54 @@ func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, erro
 
 // Addr is where clients send.
 func (p *UDPProxy) Addr() netip.AddrPort { return p.front.LocalAddr().(*net.UDPAddr).AddrPort() }
+
+// MTUStats returns the path MTU's counters for each direction.
+func (p *UDPProxy) MTUStats() (up, down MTUStats) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.upMTU, p.downMTU
+}
+
+// split applies the path MTU to an n-byte datagram in one direction: the
+// sizes (in the links' convention, UDP payload bytes) of the one or two
+// pieces that cross the link, or nil when it is dropped.
+func (p *UDPProxy) split(n int, st *MTUStats) []int {
+	size := n + udpIPv4Overhead
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st.MaxSize = max(st.MaxSize, size)
+	if size <= p.mtu {
+		return []int{n}
+	}
+	// The first fragment carries the largest multiple of 8 payload bytes
+	// that fits; the second the rest behind its own header.
+	first := (p.mtu - ipv4Header) &^ 7
+	second := size - ipv4Header - first + ipv4Header
+	if !p.frag || second > p.mtu {
+		st.Oversize++
+		return nil
+	}
+	st.Fragmented++
+	a := first + ipv4Header - udpIPv4Overhead
+	return []int{a, n + ipv4Header - a}
+}
+
+// cross sends the pieces of a datagram over link and returns when the
+// datagram is complete, or false if any piece was dropped.
+func (p *UDPProxy) cross(link *emulate.Link, pieces []int, pkt emulate.Packet) (time.Time, bool) {
+	var done time.Time
+	for _, size := range pieces {
+		pkt.Size = size
+		at, reason := link.Process(time.Now(), pkt)
+		if reason != emulate.Delivered {
+			return time.Time{}, false
+		}
+		if at.After(done) {
+			done = at
+		}
+	}
+	return done, true
+}
 
 // MaxLateness is the most any packet was delivered after its scheduled time.
 func (p *UDPProxy) MaxLateness() time.Duration { return max(p.upQ.lateness(), p.downQ.lateness()) }
@@ -83,9 +169,13 @@ func (p *UDPProxy) readFront() {
 		if err != nil {
 			continue
 		}
+		pieces := p.split(n, &p.upMTU)
+		if pieces == nil {
+			continue
+		}
 		data := append([]byte(nil), buf[:n]...)
-		at, reason := p.up.Process(time.Now(), p.packet(data, from))
-		if reason != emulate.Delivered {
+		at, ok := p.cross(p.up, pieces, p.packet(data, from))
+		if !ok {
 			continue
 		}
 		p.upQ.push(at, func() { _, _ = back.Write(data) })
@@ -115,9 +205,13 @@ func (p *UDPProxy) backend(client netip.AddrPort) (*net.UDPConn, error) {
 			if err != nil {
 				return
 			}
+			pieces := p.split(n, &p.downMTU)
+			if pieces == nil {
+				continue
+			}
 			data := append([]byte(nil), buf[:n]...)
-			at, reason := p.down.Process(time.Now(), p.packet(data, client))
-			if reason != emulate.Delivered {
+			at, ok := p.cross(p.down, pieces, p.packet(data, client))
+			if !ok {
 				continue
 			}
 			to := net.UDPAddrFromAddrPort(client)

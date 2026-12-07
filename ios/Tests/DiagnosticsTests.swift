@@ -497,6 +497,34 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(row(nil))
     }
 
+    /// hs's capsule counters: one 诊断 line with counts only, on HTTPS/3 with the counters known, in the
+    /// copy too; nothing on TCP or raw UDP, nor while uncounted. No mark.
+    func testHTTP3PacketsLine() throws {
+        var live = CoreStatsValues()
+        live.datagramsSent = 38_120
+        live.capsulesSent = 1_234
+        live.capsuleDrops = 5
+        let packets = try XCTUnwrap(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: live))
+        var base = facts()
+        base.http3Packets = packets
+        let document = DiagnosticsDocument.make(base)
+        let row = try XCTUnwrap(document.sections.flatMap(\.rows).first { $0.key == "HTTP/3 报文（本次连接）" })
+        XCTAssertEqual(row.value, "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5")
+        XCTAssertNil(row.mark, "no mark until there is device data")
+        XCTAssertTrue(document.text.contains("HTTP/3 报文（本次连接）：数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5"),
+                      "the counts are the tunnel session's, across reconnects")
+
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "tcp", live: live), "TCP carrier: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "udp", live: live), "raw UDP: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: nil, live: live), "reconnecting: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: CoreStatsValues()), "uncounted: no line")
+        XCTAssertNil(DiagnosticsDocument.make(facts()).sections.flatMap(\.rows).first { $0.key.hasPrefix("HTTP/3 报文") })
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(.init(carrier: "https3", live: {
+            var none = CoreStatsValues(); none.datagramsSent = 0; none.capsulesSent = 0; none.capsuleDrops = 0; return none
+        }())!), "数据报 0 · 数据流 0（0.0%）· 丢弃 0")
+        XCTAssertEqual(DiagnosticsFacts.grouped(1_234_567), "1,234,567")
+    }
+
     func testRevisionRowsWithoutATunnel() {
         func revisionRows(_ revisions: DiagnosticsFacts.Revisions) -> [DiagnosticsDocument.Row] {
             var base = facts()
@@ -578,5 +606,20 @@ final class DiagnosticsTests: XCTestCase {
         ], verdictNote: nil)
         XCTAssertTrue(DiagnosticsChecks.issues(clean).isEmpty)
         XCTAssertEqual(DiagnosticsChecks.headline(clean), DiagnosticsVerdict.healthy.level == .ok ? "全部正常" : clean.verdictLine)
+    }
+
+    /// The version row carries the build's commit (Info.plist CuvenCommit, from CI), 12 hex digits,
+    /// or 「未知」.
+    func testVersionTextCarriesTheCommit() {
+        let info: [String: Any] = ["CFBundleShortVersionString": "0.2.1", "CFBundleVersion": "123",
+                                   "CuvenCommit": "1A2B3C4D5E6F7890abcdef1234567890abcdef12"]
+        XCTAssertEqual(AppVersionText.make(info), "0.2.1 (123) · 提交 1a2b3c4d5e6f")
+        var missing = info
+        missing.removeValue(forKey: "CuvenCommit")
+        XCTAssertEqual(AppVersionText.make(missing), "0.2.1 (123) · 提交 未知", "a missing key reads 未知")
+        for odd in ["unknown", "", "$(CUVEN_COMMIT)", "1a2b3c", "zz2b3c4d5e6f7890"] {
+            XCTAssertEqual(AppVersionText.commit(odd), "未知", odd)
+        }
+        XCTAssertEqual(AppVersionText.make(nil), "— · 提交 未知")
     }
 }

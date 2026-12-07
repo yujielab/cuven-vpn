@@ -63,6 +63,8 @@ type relayHub struct {
 	speed *speedService
 	// firstFlightPadding: carrier responses carry Cuven-Relay-P (D14-P5c, firstflight.go).
 	firstFlightPadding bool
+	// counters are the operator counters (DESIGN19 PROBE-E, counters.go); nil when off.
+	counters *RelayCounters
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
 	// dialUpstream opens a session's upstream: the loopback WireGuard, or
@@ -113,6 +115,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		negotiation:        cfg.Negotiation,
 		dialUpstream:       cfg.Negotiation.Upstream,
 		firstFlightPadding: opts.FirstFlightPadding,
+		counters:           opts.Counters,
 	}
 }
 
@@ -312,6 +315,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		}
 	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
 	var dup *relayDup
@@ -389,6 +393,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 						if session.send(Data, response[:n]) != nil {
 							return
 						}
+						relayed.downstream()
 						dup.observe(response[:n])
 					}
 				})
@@ -396,6 +401,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 			if _, err := peer.Write(payload); err != nil {
 				return
 			}
+			relayed.upstream()
 			activity.Reset(h.idleTimeout)
 		}
 	}

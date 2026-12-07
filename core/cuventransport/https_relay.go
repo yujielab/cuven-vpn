@@ -54,6 +54,7 @@ type httpsRelay struct {
 	decoy        http.Handler
 	releaseDecoy func()
 	mirage       *mirageRouter // nil with Mirage off
+	tokens       *tokenCache   // the relay's one Mirage token cache (PROBE-A); nil with Mirage and Twin off
 }
 
 func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Config, cfg RelayConfig, opts HTTPS3Options) (*httpsRelay, error) {
@@ -86,18 +87,33 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 			return nil, err
 		}
 	}
+	if opts.MirageOrigin != nil {
+		if opts.Mirage != MirageStrict || tcp == nil || opts.MirageOrigin.Listener != nil {
+			return nil, errors.New("a Mirage origin needs Mirage strict on the relay's TCP port, and no listener of its own")
+		}
+		if err := opts.MirageOrigin.CheckMirageOrigin(tcp.Addr()); err != nil {
+			return nil, err
+		}
+	}
 	hub := newRelayHub(cfg.KeyRing, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
 	decoy, release, err := newDecoyHandler(opts)
 	if err != nil {
 		return nil, err
 	}
 	var router *mirageRouter
+	var tokens *tokenCache
+	if opts.Mirage != MirageOff || opts.Twin != nil {
+		// One token cache for the relay: a hello captured on one address and replayed on the other is a replay.
+		tokens = newTokenCache()
+	}
 	if opts.Mirage != MirageOff {
-		router = newMirageRouter(opts.Mirage, cfg.KeyRing)
+		router = newMirageRouter(opts.Mirage, cfg.KeyRing, tokens)
 		router.report = opts.MirageReport
+		router.counters = opts.Counters
 	}
 	r := &httpsRelay{
 		mirage: router,
+		tokens: tokens,
 		udp:    udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
 		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
 		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
@@ -157,9 +173,15 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 			carrier = r.hub
 		}
 		h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
+		var origin *twinRoute
+		if r.opts.MirageOrigin != nil {
+			var stop func()
+			origin, stop = r.originRoute(ctx, r.opts.MirageOrigin)
+			defer stop()
+		}
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, nil)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, origin)
 		}()
 	}
 	if r.opts.Twin != nil {

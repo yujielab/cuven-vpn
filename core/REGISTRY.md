@@ -40,7 +40,7 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 |---|---|---|---|---|
 | 0 | — | never assigned: DESIGN15's `pad` was dropped, padding is `shp` or `wsh` | — | reserved |
 | 1 | `morph` | D15-I2a morphed first flight | WP-OPEN | reserved |
-| 2 | `cw` | D15-I2b WireGuard initiation coalesced with the carrier request | WP-OPEN | reserved |
+| 2 | `cw` | D15-I2b / D19 REL-1a WireGuard initiation coalesced with the carrier request (握手合并): asked by `wg/opening.go` (`openingScheduler.bits`, while the 实验性 switch is on and not with `pqr`; 高安全模式 refuses the switch); offered by the relay by default (`cmd/cuven-wg-relay/flags_open.go`, `-coalesced-handshake`, on). A first contact coalesces too: relays from before NEG handle it as today (`wg/oldrelay_test.go`) | WP-OPEN | landed |
 | 3 | `cmr` | D15 cover-machine runtime (`cm=` stays the digest) | WP-CMR | reserved |
 | 4 | `pqr` | D15-I12b post-quantum PSK rotation (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 5 | `boot` | D14-R1 (D15-I4) QUIC handshake hiding bootstrap | X11 | reserved |
@@ -157,7 +157,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | landed |
 | 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
-| 22–99 | — | — | free |
+| 22 | receive-window raise and unsent bytes (`ReceiveStream.RaiseReceiveWindow`, `SendStream.UnsentBytes`; hs throughput spec A) | X2 | landed |
+| 23–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -327,7 +328,7 @@ against its allotment. Memory in MiB only.
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on) |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on); the TCP carrier's download window, the largest buffer a relay can fill, is 4 MiB (`TCPCarrierWindow`, 8 MiB before; 2, 4 and 8 MiB measured equal in goodput, handoff edge.md), so R4's worst case during a QUIC/TCP overlap (≈ 11.5 MiB at 8 MiB) falls by 4 MiB; the HTTPS/3 carrier's receive windows, raised after the 200 (hs A, patch 22: 2 MiB stream / 2.5 MiB connection, auto-tuned to at most 4 / 5 MiB), add up to 5 MiB per carrier, 10 MiB with two overlapping (was 2 MiB), so +8 MiB: ≈ 15.5 MiB in theory for the overlap. In practice what can be held is about the relay's congestion window (0.2–0.4 MiB at 20 Mbit/s, 80 ms) plus the capsule backlog bound (handoff hs.md, HTTPS/3 throughput); not measured on a device |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 

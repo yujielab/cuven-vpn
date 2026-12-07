@@ -30,7 +30,8 @@ enum StorageManifest {
     /// What an entry holds, in the terms of the privacy promise: never traffic, and sites,
     /// addresses and keys only where named here.
     enum Holds: String, Sendable, Equatable {
-        /// Settings and state flags: no site, address, key or traffic.
+        /// Settings and state flags: no site, address, key or traffic. May hold names of services
+        /// from the tracker catalogue (追踪器放行), never sites the user visited.
         case setting
         /// Names of sites: the 例外规则 the user added (DESIGN13 H6 moves them into a sealed
         /// keychain item in W3).
@@ -69,11 +70,13 @@ enum StorageManifest {
         DefaultsKey(name: "NotificationPreferences", site: .both, title: "通知偏好",
                     detail: "哪些状态通知开启", holds: .setting),
         DefaultsKey(name: "StatusNoticeLog", site: .tunnel, title: "通知限频记录",
-                    detail: "通知类型和时间，24 小时后删除", holds: .setting),
+                    detail: "通知类型和时间；超过 24 小时的在下次记录时删除", holds: .setting),
         DefaultsKey(name: "StatusNoticeAlerts", site: .tunnel, title: "提醒次数",
                     detail: "最近一小时内的提醒时间，最多 4 个", holds: .setting),
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
                     detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
+        DefaultsKey(name: "ConfigurationGeneration", site: .tunnel, title: "配置编号（扩展）",
+                    detail: "扩展最近启动过的配置的随机编号（最多 4 个）；配置换新（如删除后重新添加）时，先清除扩展保存的例外规则、通知偏好、通知记录、提醒次数和传输方式记录", holds: .setting),
         DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
                     detail: "扩展用过的最新模块索引序号，用来拒绝旧的模块数据；只是一个数字，保留到卸载应用", holds: .setting),
     ]
@@ -163,7 +166,7 @@ enum StorageManifest {
                  protection: .complete, excludedFromBackup: true),
         // ComparisonFileStore: only while a 对比测试 runs (the lead approved it, 2026-12-02).
         FileArea(path: "Library/Application Support", names: ["Comparison.json", "Comparison.json.tmp"],
-                 title: "对比测试的统计", detail: "所测功能的编号和两组的次数、时长与测速结果，不含日期、地址或网站",
+                 title: "对比测试的统计", detail: "所测功能的编号，两组的次数、时长、测速结果和天数，以及只有本机密钥才能核对的最近一天标记（不是日期）；不含地址或网站",
                  place: "应用支持文件夹", holds: .setting, protection: .complete, excludedFromBackup: true),
     ]
 
@@ -214,9 +217,9 @@ enum StorageManifest {
 
     static let configuration: [ConfigurationKey] = [
         ConfigurationKey(name: "Profile", group: "服务器配置",
-                         detail: "地址、端口、证书指纹和各项开关，来自二维码", holds: .server),
+                         detail: "地址、端口和证书指纹（来自二维码），以及你设置的各项开关", holds: .server),
         ConfigurationKey(name: "AlternateProfile", group: "服务器配置",
-                         detail: "地址、端口、证书指纹和各项开关，来自二维码", holds: .server),
+                         detail: "地址、端口和证书指纹（来自二维码），以及你设置的各项开关", holds: .server),
         ConfigurationKey(name: "Credential", group: "凭据引用",
                          detail: "指向钥匙串中的凭据，本身不是密钥", holds: .reference),
         ConfigurationKey(name: "AlternateCredential", group: "凭据引用",
@@ -229,6 +232,8 @@ enum StorageManifest {
                          detail: "你放行的追踪服务在追踪器列表中的编号和名称，供隧道扩展读取", holds: .setting),
         ConfigurationKey(name: "Notifications", group: "通知偏好",
                          detail: "供隧道扩展发送状态通知时读取", holds: .setting),
+        ConfigurationKey(name: "Generation", group: "配置编号",
+                         detail: "新建配置时生成的随机编号，让隧道扩展知道配置已换新", holds: .setting),
         ConfigurationKey(name: "MailboxKey", group: "统计中转密钥",
                          detail: "加密统计中转的随机密钥和生成时间", holds: .secret),
         ConfigurationKey(name: "MailboxKeyCreated", group: "统计中转密钥",

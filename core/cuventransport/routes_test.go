@@ -62,7 +62,7 @@ func TestEmptyRingWithRoutes(t *testing.T) {
 	if response, body := get(t, client, http.MethodGet, "/route"); response.StatusCode != http.StatusTeapot || body != "route" {
 		t.Fatalf("route: %d %q", response.StatusCode, body)
 	}
-	if response, body := get(t, client, http.MethodGet, "/other"); response.StatusCode != http.StatusNotFound || body != "" {
+	if response, body := get(t, client, http.MethodGet, "/other"); response.StatusCode != http.StatusNotFound || body != stockNotFound {
 		t.Fatalf("decoy: %d %q", response.StatusCode, body)
 	}
 	// CONNECT-UDP with a key the ring does not hold reaches the decoy.

@@ -12,6 +12,7 @@
       "CFBundleShortVersionString": "0.2.1",
       "CFBundleSupportedPlatforms": ["iPhoneOS"],
       "CFBundleVersion": "1",
+      "CuvenCommit": "1a2b3c4d5e6f7890abcdef1234567890abcdef12",
       "DTPlatformName": "iphoneos",
       "DTSDKName": "iphoneos27.2",
       "DTXcode": "2720",
@@ -52,6 +53,7 @@
       "CFBundleShortVersionString": "0.2.1",
       "CFBundleSupportedPlatforms": ["iPhoneOS"],
       "CFBundleVersion": "1",
+      "CuvenCommit": "1a2b3c4d5e6f7890abcdef1234567890abcdef12",
       "DTSDKName": "iphoneos27.2",
       "MinimumOSVersion": "17.0",
       "NSExtension": {

@@ -1,8 +1,18 @@
 package main
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
+	"net"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -72,4 +82,135 @@ func TestTwinFlags(t *testing.T) {
 		t.Fatalf("%+v %v", twin, err)
 	}
 	twin.Listener.Close()
+}
+
+func TestMirageOriginFlags(t *testing.T) {
+	strict := cuventransport.MirageStrict
+	if o, err := (&mirageOptions{mode: strict}).mirageOrigin("relay.example", nil); o != nil || err != nil {
+		t.Error("no -mirage-origin must mean no origin")
+	}
+	if _, err := (&mirageOptions{origin: "origin.example:443", mode: cuventransport.MirageCompat}).mirageOrigin("relay.example", nil); err == nil {
+		t.Error("-mirage-origin without -mirage strict accepted")
+	}
+	if _, err := (&mirageOptions{origin: "origin.example", mode: strict}).mirageOrigin("relay.example", nil); err == nil {
+		t.Error("an origin without a port accepted")
+	}
+	// The domain is -acme-domain, or else the certificate's first DNS name; an IP-only certificate has none.
+	config := func(dnsNames []string, ips []string) *tls.Config {
+		template, err := certificateTemplate(ips, dnsNames, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	}
+	m := &mirageOptions{origin: "origin.example:443", mode: strict, twinProxy: true}
+	if _, err := m.mirageOrigin("", config(nil, []string{"192.0.2.1"})); err == nil {
+		t.Error("an IP-only relay accepted")
+	}
+	o, err := m.mirageOrigin("", config([]string{"relay.example", "www.relay.example"}, nil))
+	if err != nil || o.Domain != "relay.example" || !o.ProxyProtocol || o.Listener != nil {
+		t.Fatalf("%+v %v", o, err)
+	}
+	if o, err = m.mirageOrigin("acme.example", nil); err != nil || o.Domain != "acme.example" {
+		t.Fatalf("%+v %v", o, err)
+	}
+}
+
+// TestOperatorCounters: the endpoint is loopback only, serves the counters as sorted "name value" lines, and stops
+// with its context; without the flag there are no counters.
+func TestOperatorCounters(t *testing.T) {
+	if c, err := (&operatorOptions{}).start(t.Context()); c != nil || err != nil {
+		t.Fatal("counters without the flag")
+	}
+	for _, addr := range []string{"0.0.0.0:0", "192.0.2.1:9471", "localhost:9471", "9471"} {
+		if _, err := (&operatorOptions{counters: addr}).start(t.Context()); err == nil {
+			t.Errorf("%s accepted", addr)
+		}
+	}
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	counters, err := (&operatorOptions{counters: addr}).start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counters.DecoyRequests.Add(3)
+	counters.MirageReplays.Add(1)
+	response, err := http.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if !strings.Contains(string(body), "decoy_requests 3\n") || !strings.Contains(string(body), "mirage_replays 1\n") ||
+		!strings.HasPrefix(string(body), "carrier_refused 0\ncarrier_relayed 0\ncarrier_sessions 0\n") {
+		t.Fatalf("counters:\n%s", body)
+	}
+	// Only GET and HEAD.
+	if response, err := http.Post("http://"+addr+"/", "text/plain", strings.NewReader("x")); err != nil ||
+		response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: %v %v", response, err)
+	}
+	// operatorConnections at once: a fifth waits until one of four silent connections ends.
+	var silent []net.Conn
+	for range operatorConnections {
+		c, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		silent = append(silent, c)
+	}
+	time.Sleep(100 * time.Millisecond)
+	impatient := &http.Client{Timeout: 500 * time.Millisecond}
+	if _, err := impatient.Get("http://" + addr + "/"); err == nil {
+		t.Fatal("a fifth connection was served while four were open")
+	}
+	silent[0].Close()
+	if response, err := (&http.Client{Timeout: 3 * time.Second}).Get("http://" + addr + "/"); err != nil {
+		t.Fatalf("after a slot freed: %v", err)
+	} else {
+		response.Body.Close()
+	}
+	for _, c := range silent[1:] {
+		c.Close()
+	}
+	// A silent connection is closed by the 5 s read timeout.
+	quiet, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	quiet.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.ReadAll(quiet); err != nil || time.Since(start) > 6*time.Second {
+		t.Fatalf("a silent connection ended after %v (%v)", time.Since(start), err)
+	}
+	quiet.Close()
+	// A header block past the limit (MaxHeaderBytes 4 KiB plus net/http's 4 KiB slack) gets 431.
+	request, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/", nil)
+	request.Header.Set("X-Filler", strings.Repeat("a", 9<<10))
+	if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != http.StatusRequestHeaderFieldsTooLarge {
+		t.Fatalf("an oversized header: %v %v", response, err)
+	} else {
+		response.Body.Close()
+	}
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := http.Get("http://" + addr + "/"); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the endpoint outlived its context")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

@@ -72,6 +72,16 @@ type WGSetup struct {
 	Endpoint string
 	// InnerMTU is the tunnel MTU at both ends (SolomonMTU when zero).
 	InnerMTU int
+	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
+	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
+	ClampMTU int
+}
+
+func (s *WGSetup) stackMTU() int {
+	if s.ClampMTU > 0 {
+		return min(s.ClampMTU, s.mtu())
+	}
+	return s.mtu()
 }
 
 func (s *WGSetup) mtu() int {
@@ -150,7 +160,7 @@ func hexKey(b64 string) string {
 // relay on RelayPort (QUIC) and RelayTCPPort, forwarding to the device. ready
 // is called once everything listens.
 func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) error {
-	t, err := newStackTUN(ServerInner, s.mtu())
+	t, err := newStackTUN(ServerInner, s.mtu(), s.stackMTU())
 	if err != nil {
 		return err
 	}
@@ -212,7 +222,7 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 // BareWireGuardClient opens a bare wireguard-go client towards s.Endpoint and
 // returns its inner stack.
 func BareWireGuardClient(s *WGSetup) (*Stack, func(), error) {
-	t, err := newStackTUN(ClientInner, s.mtu())
+	t, err := newStackTUN(ClientInner, s.mtu(), s.stackMTU())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -258,7 +268,7 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 	if err != nil {
 		return nil, nil, err
 	}
-	st, err := NewStack(ClientInner, s.mtu(), tunnel.WritePacket)
+	st, err := NewStack(ClientInner, s.stackMTU(), tunnel.WritePacket)
 	if err != nil {
 		tunnel.Close()
 		return nil, nil, err

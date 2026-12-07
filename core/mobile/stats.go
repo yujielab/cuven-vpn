@@ -55,6 +55,11 @@ type Stats struct {
 	// without HTTPS/3), 0 before Start.
 	ThrottleRuleAgree, ThrottleRuleDiffer int64
 	ThrottleCandidateEarlier              int64
+	// IdlePacketsSent is the outer envelopes (datagrams on HTTPS/3 and raw UDP; envelopes on the TCP carrier, which
+	// share segments) sent while no inner packet crossed for 30 s, or while the system slept: what idleness costs on
+	// the wire, keepalives and cover (DESIGN19 COST-5a, COST-A). -1 when the transport does not count them (HY2),
+	// 0 before Start. Memory only.
+	IdlePacketsSent int64
 	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
 	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
 	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
@@ -83,6 +88,14 @@ type Stats struct {
 	TunnelCCUpload, TunnelCCDownload string
 	TunnelCCAutoSwitches             int64
 	TunnelCCFallbacks                int64
+	// TunnelCCBBR3Unavailable: BBRv3 was chosen and NewReno uploads instead, since BBRv3 has not passed its gate.
+	TunnelCCBBR3Unavailable bool
+	// The HTTPS/3 carrier's envelopes sent as QUIC DATAGRAMs, as DATAGRAM capsules on the request stream, and dropped
+	// for want of the relay's receive window (netpath.Counters); -1 when not counted. Counts only (诊断's HTTP/3 报文).
+	DatagramsSent, CapsulesSent, CapsuleDrops int64
+	// TunnelCCRequested is the upload controller asked for, 自动 resolved ("newreno", "breaker", "bbr3"; "" as
+	// TunnelCCUpload).
+	TunnelCCRequested string
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -114,9 +127,13 @@ func (e *Engine) Stats() *Stats {
 	stats.PaddingBytesSent, stats.PaddingBytesReceived = c.PaddingBytesSent, c.PaddingBytesReceived
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
+	stats.DatagramsSent, stats.CapsulesSent, stats.CapsuleDrops = c.DatagramsSent, c.CapsulesSent, c.CapsuleDrops
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
+	stats.IdlePacketsSent = wire.idleSent
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
+	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
+	stats.TunnelCCRequested = wire.ccRequested
 	stats.TunnelCCAutoSwitches = -1
 	if e.autoOn.Load() {
 		stats.TunnelCCAutoSwitches = e.auto.switchCount()
@@ -219,7 +236,14 @@ type wireTotals struct {
 	// The tunnel's controllers ("" unknown) and fallbacks (-1 unknown), from ccReporter.
 	ccUpload, ccDownload string
 	ccFallbacks          int64
+	ccBBR3Unavailable    bool
+	ccRequested          string
+	// idleSent is IdlePacketsSent (-1 unknown), from idleSource.
+	idleSent int64
 }
+
+// idleSource is implemented by *wg.Tunnel: envelopes sent while idle (DESIGN19 COST-5a).
+type idleSource interface{ IdlePacketsSent() int64 }
 
 // shaperStatsSource is implemented by *shaping.Provable.
 type shaperStatsSource interface{ Stats() shaping.ProvableStats }
@@ -266,6 +290,7 @@ type counterSource interface{ Counters() netpath.Counters }
 var uncounted = netpath.Counters{
 	PaddingBytesSent: -1, PaddingBytesReceived: -1, CoverBytesSent: -1, CoverBytesReceived: -1,
 	CarrierReconnects: -1, PathMigrations: -1, CarrierFallbacks: -1,
+	DatagramsSent: -1, CapsulesSent: -1, CapsuleDrops: -1,
 }
 
 // wireSnapshot reads the session's carrier counters. It never blocks.
@@ -277,8 +302,14 @@ func (s *session) wireSnapshot() wireTotals {
 	}
 	totals.shaper = shaperOff
 	totals.ccFallbacks = -1
+	totals.idleSent = -1
+	if source, ok := s.tunnel.(idleSource); ok {
+		totals.idleSent = source.IdlePacketsSent()
+	}
 	if snap := s.cc.Load(); snap != nil {
 		totals.ccUpload, totals.ccDownload, totals.ccFallbacks = snap.upload, snap.download, snap.fallbacks
+		totals.ccBBR3Unavailable = snap.bbr3Unavailable
+		totals.ccRequested = snap.requested
 	}
 	if s.shaper != nil {
 		totals.shaper = shaperReading{read: true, on: true, stats: s.shaper.Stats()}
