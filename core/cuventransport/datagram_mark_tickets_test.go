@@ -128,9 +128,10 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 	}
 }
 
-// tlab's fingerprint pass (n=50 per arm, AUC 1.0 on a 1-2 B gap): every ticket of a DatagramMark relay, marked,
-// unmarked or resumed from a marked one, with REL-1b's early data on or off and with or without Rome, is exactly the size
-// of a stock quic-go server's (default Config, DATAGRAM, the same 0-RTT setting) for the same session.
+// tlab's fingerprint pass (n=50 per arm, AUC 1.0 on a 1-2 B gap): every relay ticket is exactly the size of a stock
+// quic-go server's (default Config, DATAGRAM, the same 0-RTT setting) for the same session, over the whole grid of
+// DatagramMark, Rome and REL-1b's early data. The real relay (ServeHTTPS3Relay) serves fresh and resumed sessions; a
+// marked session, which needs a Mirage token, is served by the relay's own tap and transport parameters.
 func TestDatagramMarkTicketStockSize(t *testing.T) {
 	cert := newTestCertificate(t)
 	users := t.TempDir() + "/users"
@@ -207,6 +208,7 @@ func TestDatagramMarkTicketStockSize(t *testing.T) {
 			conf.ServerHelloTap = datagramMarkTap(func([]byte) bool { return token.Swap(false) }, tickets)
 			addr := serve(listenTLS, conf)
 			marked, plain := newCache(), newCache()
+			relayTicketsMatch(t, cert, early, rome, stock, ticket, newCache)
 			for _, c := range []struct {
 				name     string
 				cache    *notifyingCache
@@ -221,6 +223,47 @@ func TestDatagramMarkTicketStockSize(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// relayTicketsMatch checks the real relay's fresh and resumed tickets against stock, DatagramMark off and on.
+func relayTicketsMatch(t *testing.T, cert testCertificate, early, rome bool, stock int64,
+	ticket func(string, *notifyingCache) (int64, bool), newCache func() *notifyingCache) {
+	t.Helper()
+	users := t.TempDir() + "/users"
+	if err := os.WriteFile(users, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := bytes.Repeat([]byte{7}, KeySize)
+	for _, mark := range []bool{false, true} {
+		opts := HTTPS3Options{EarlyData: early, DatagramMark: mark}
+		if rome {
+			rs, err := NewRomeServer(RomeOptions{UsersFile: users, EarlyData: early})
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.Rome = rs
+		}
+		listener := localSocket(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(localSocket(t))}, opts)
+		}()
+		addr := listener.LocalAddr().String()
+		cache := newCache()
+		for _, name := range []string{"fresh", "resumed"} {
+			size, datagram := ticket(addr, cache)
+			if datagram == mark {
+				t.Errorf("relay early %v, Rome %v, mark %v, %s: DATAGRAM %v", early, rome, mark, name, datagram)
+			}
+			if size != stock {
+				t.Errorf("relay early %v, Rome %v, mark %v, %s: ticket %d B, stock quic-go's %d B", early, rome, mark,
+					name, size, stock)
+			}
+		}
+		cancel()
+		<-done
 	}
 }
 

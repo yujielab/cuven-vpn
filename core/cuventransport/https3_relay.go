@@ -323,6 +323,7 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		// per nonce (romeNonces; no ticket hooks, the listener's tickets are Rome's).
 		relay.romeNonces = newEarlyData()
 	}
+	padTickets(quicTLS) // every ticket is a stock quic-go server's size (tlab)
 	listenTLS := http3.ConfigureTLSConfig(quicTLS)
 	if t := opts.datagramTickets; t != nil {
 		t.bind(listenTLS, quicTLS)
