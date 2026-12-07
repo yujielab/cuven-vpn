@@ -22,6 +22,11 @@ func raiseServer(t *testing.T, conf *quic.Config, stream, conn uint64) (*quic.Li
 // raiseServerAfter is raiseServer reading the stream's first read bytes before
 // it raises.
 func raiseServerAfter(t *testing.T, conf *quic.Config, stream, conn uint64, read int) (*quic.Listener, <-chan struct{}) {
+	return raiseServerThen(t, conf, stream, conn, read, 0)
+}
+
+// raiseServerThen is raiseServerAfter reading then more bytes after the raise.
+func raiseServerThen(t *testing.T, conf *quic.Config, stream, conn uint64, read, then int) (*quic.Listener, <-chan struct{}) {
 	t.Helper()
 	ln, err := quic.ListenAddr("127.0.0.1:0", serverTLS(t), conf)
 	if err != nil {
@@ -43,6 +48,11 @@ func raiseServerAfter(t *testing.T, conf *quic.Config, stream, conn uint64, read
 		}
 		if stream != 0 || conn != 0 {
 			str.RaiseReceiveWindow(stream, conn)
+		}
+		if then > 0 {
+			if _, err := io.ReadFull(str, make([]byte, then)); err != nil {
+				return
+			}
 		}
 		raised <- struct{}{}
 		<-c.Context().Done()
@@ -140,6 +150,21 @@ func TestRaiseReceiveWindow(t *testing.T) {
 	t.Run("raised mid-stream: bytes read plus the new size", func(t *testing.T) {
 		ln, raised := raiseServerAfter(t, smallWindows(), 2<<20, 5<<19, 48<<10)
 		within(t, creditAfter(t, ln, raised, 48<<10), 48<<10+2<<20)
+	})
+	// R3: a raise just above the current size, with most of the window's credit still unused (no window update
+	// would be due), still grants it at once.
+	t.Run("raised slightly, credit unused", func(t *testing.T) {
+		const size = 64<<10 + 64<<10/10
+		ln, raised := raiseServer(t, smallWindows(), size, 5<<19)
+		within(t, credit(t, ln, raised), 1+size)
+	})
+	// R3: a raise below the current size changes nothing: once a full window is read, the update still grants the
+	// whole earlier size.
+	t.Run("a smaller raise keeps the size", func(t *testing.T) {
+		ln, raised := raiseServerThen(t, smallWindows(), 16<<10, 16<<10, 1, 64<<10-1)
+		if got := creditAfter(t, ln, raised, 64<<10); got < 64<<10+64<<10-(1<<10) {
+			t.Fatalf("credit %d bytes after a full window was read, want at least %d", got, 2*(64<<10))
+		}
 	})
 	t.Run("never shrinks", func(t *testing.T) {
 		ln, raised := raiseServer(t, smallWindows(), 16<<10, 16<<10)
