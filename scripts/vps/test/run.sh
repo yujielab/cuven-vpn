@@ -114,7 +114,7 @@ old_relay() {
     cat >"$env/relay-old" <<WRAP
 #!/usr/bin/env bash
 if [[ \${1:-} == -h ]]; then
-    "$relay" -h 2>&1 | grep -Ev '^  -(quic-cc|tunnel-cc-allow|hop-prefix|hop-ports)( |\$)' || true
+    "$relay" -h 2>&1 | grep -Ev '^  -(quic-cc|tunnel-cc-allow|hop-prefix|hop-ports|decoy-site-seed)( |\$)' || true
     exit 0
 fi
 exec "$relay" "\$@"
@@ -927,7 +927,7 @@ test_wildcard() {
 
     expect_status 0 install_cuven --host 203.0.113.10 --single-device \
         --wildcard-domain Example.COM --dns-provider cloudflare --dns-token-file "$env/token"
-    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare$' "$unit"
+    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed$' "$unit"
     expect_grep '^LoadCredential=dns-token:/etc/cuven/dns-token$' "$unit"
     expect_no_grep 'tls-cert' "$unit"
     expect_eq "$(cat "$token")" AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab "token"
@@ -1468,10 +1468,18 @@ test_quic_cc() {
 # plainly on a bare IP and on a domain without a decoy; the bare-IP install still
 # works as before.
 test_fingerprint_advice() {
+    new_env fp-advice-site
+    # PROBE-2: a new install serves the generated default site, so the plain-404 warning is not given.
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep 'Decoy: a small website generated for this server' "$env/err"
+    expect_no_grep 'no decoy site: every request' "$env/err"
+    expect_grep ' -decoy-site-seed /etc/cuven/site-seed( |$)' "$root/etc/systemd/system/cuven-relay.service"
+    [[ -s $root/etc/cuven/site-seed ]] || fail "no site seed"
+    expect_grep '^default_site=1$' "$root/etc/cuven/cuven.conf"
     new_env fp-advice
     expect_status 0 install_cuven --help
     expect_grep '^The default is your own domain: --domain NAME' "$env/out"
-    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device --no-default-site
     expect_grep '没有域名' "$env/err"
     expect_grep 'no domain: clients send no server name \(SNI\)' "$env/err"
     expect_grep 'no decoy site: every request that is not an authorized Cuven carrier gets a plain 404' "$env/err"

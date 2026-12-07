@@ -557,8 +557,9 @@ Options:
                     makes probes of the relay see an ordinary web server
   --decoy-url URL   instead reverse proxy those requests to this http or
                     https origin, for example a web server on this host
-  --no-decoy        go back to the relay's built-in default answer (the
-                    generated default site, or a plain 404 without it)
+  --no-decoy        go back to the relay's built-in default answer (a plain
+                    404); also turns off the generated default site unless
+                    --default-site is given too
   --default-site    with no --decoy-dir or --decoy-url, serve a small website
                     generated for this server, different on every install,
                     with its own 404 page (default for new installs)
@@ -1037,6 +1038,7 @@ resolve_options() {
         done
     fi
     DEFAULT_SITE=$S_DEFAULT_SITE
+    ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
     ((OPT_DEFAULT_SITE == 0)) || DEFAULT_SITE=1
     ((OPT_NO_DEFAULT_SITE == 0)) || DEFAULT_SITE=0
     NO_PERSONA=$S_NO_PERSONA
