@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
 // TestRomeRefusesWithoutHostAddresses: a relay that cannot read the host's addresses (a sandbox without
@@ -111,5 +114,69 @@ func TestRomeReachedSelf(t *testing.T) {
 	p.ownAt = time.Now().Add(-2 * time.Minute)
 	if !p.isOwn(netip.MustParseAddr("198.51.100.9")) {
 		t.Fatal("an address added later was not read again")
+	}
+}
+
+// Fix-check NIT: dialTCP and dialUDP check the dialed socket with reachedSelf, and NewRomeServer's own-address set is
+// the refreshing one. The dial of a public destination is routed to a socket from the host to itself (an address the
+// host gained after its last read), which must be refused with ErrProhibited.
+func TestRomeEgressDialsCheckSelf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rome-users")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := interfaceAddrs
+	t.Cleanup(func() { interfaceAddrs = old })
+	interfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("203.0.113.7"), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	s, err := NewRomeServer(RomeOptions{UsersFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	udp := localSocket(t)
+	s.egress.testDial = func(_ *net.Dialer, ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		if network == "udp" {
+			return d.DialContext(ctx, "udp4", udp.LocalAddr().String())
+		}
+		return d.DialContext(ctx, "tcp4", ln.Addr().String())
+	}
+	dest := rome.Authority{Addr: netip.MustParseAddr("8.8.8.8"), Port: 443}
+	if conn, errType := s.egress.dialTCP(t.Context(), dest); errType != rome.ErrProhibited {
+		if conn != nil {
+			conn.Close()
+		}
+		t.Fatalf("dialTCP reaching the host itself: %q, want %q", errType, rome.ErrProhibited)
+	}
+	if conn, errType := s.egress.dialUDP(t.Context(), dest); errType != rome.ErrProhibited {
+		if conn != nil {
+			conn.Close()
+		}
+		t.Fatalf("dialUDP reaching the host itself: %q, want %q", errType, rome.ErrProhibited)
+	}
+	// The set is read again: an address the host gains is its own after the next refresh.
+	interfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("8.8.8.8"), Mask: net.CIDRMask(32, 32)}}, nil
+	}
+	s.egress.own.mu.Lock()
+	s.egress.own.ownAt = time.Time{}
+	s.egress.own.mu.Unlock()
+	if s.egress.allowed(netip.MustParseAddr("8.8.8.8"), 443, true) {
+		t.Fatal("an address the host gained was allowed after a refresh")
 	}
 }

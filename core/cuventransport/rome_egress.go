@@ -25,6 +25,16 @@ type romeEgress struct {
 	resolver    *net.Resolver
 	dialTimeout time.Duration
 	lookupWait  time.Duration
+	// testDial, set by tests only, replaces the dialer's DialContext.
+	testDial func(d *net.Dialer, ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// dial connects with d, or with testDial when a test set it.
+func (e *romeEgress) dial(d *net.Dialer, ctx context.Context, network, address string) (net.Conn, error) {
+	if e.testDial != nil {
+		return e.testDial(d, ctx, network, address)
+	}
+	return d.DialContext(ctx, network, address)
 }
 
 var errProhibited = errors.New("Rome egress: destination prohibited")
@@ -203,7 +213,7 @@ func (e *romeEgress) dialTCP(ctx context.Context, a rome.Authority) (net.Conn, s
 				addr := addrs[started]
 				started++
 				go func() {
-					conn, err := e.dialer(addr, true).DialContext(ctx, "tcp", netip.AddrPortFrom(addr, a.Port).String())
+					conn, err := e.dial(e.dialer(addr, true), ctx, "tcp", netip.AddrPortFrom(addr, a.Port).String())
 					results <- result{conn, err}
 				}()
 				if started < len(addrs) {
@@ -257,7 +267,7 @@ func (e *romeEgress) dialUDP(ctx context.Context, a rome.Authority) (*net.UDPCon
 	if errType != "" {
 		return nil, errType
 	}
-	conn, err := e.dialer(addrs[0], false).DialContext(ctx, "udp", netip.AddrPortFrom(addrs[0], a.Port).String())
+	conn, err := e.dial(e.dialer(addrs[0], false), ctx, "udp", netip.AddrPortFrom(addrs[0], a.Port).String())
 	if err != nil {
 		return nil, classifyDialError(err)
 	}
