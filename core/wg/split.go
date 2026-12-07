@@ -66,6 +66,10 @@ type splitReassembler struct {
 	hasCandidate         bool
 	backward             bool
 	confirmations        int
+	// lastNear is when a piece within the window of the newest id last arrived: a move back also needs the current
+	// region silent for splitMaxExpiry (R3: an in-order burst of held-back old messages, from a radio's HARQ or a
+	// Wi-Fi block ack, confirms any fixed count, while a restarted sender falls silent in the old region).
+	lastNear time.Time
 }
 
 // splitConfirmAhead and splitConfirmBehind are how many consecutive pieces with strictly increasing ids near a far
@@ -105,7 +109,7 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	defer r.mu.Unlock()
 	switch d := splitBehind(r.newest, id); {
 	case !r.seen:
-		r.newest, r.seen = id, true
+		r.newest, r.seen, r.lastNear = id, true, now
 	case d > splitWindow || d < -splitWindow:
 		// Far from the newest id, either way: a piece the path held back past the window (a radio retransmission,
 		// ECMP), one stray piece, or the peer's sequence restarted (a lifetime mismatch). The piece costs only itself
@@ -127,18 +131,18 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 		if r.backward {
 			need = splitConfirmBehind
 		}
-		if r.confirmations < need {
+		if r.confirmations < need || r.backward && now.Sub(r.lastNear) < splitMaxExpiry {
 			return dst, false
 		}
 		r.incomplete-- // the confirming piece is kept: it starts the new region
 		r.incomplete += uint64(len(r.pending))
 		clear(r.pending)
 		r.nrecent, r.next = 0, 0
-		r.newest, r.hasCandidate = id, false
+		r.newest, r.hasCandidate, r.lastNear = id, false, now
 	case d < 0:
-		r.newest, r.hasCandidate = id, false
+		r.newest, r.hasCandidate, r.lastNear = id, false, now
 	default:
-		r.hasCandidate = false
+		r.hasCandidate, r.lastNear = false, now
 	}
 	r.expireLocked(now)
 	if r.recentLocked(id) {

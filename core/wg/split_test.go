@@ -236,7 +236,7 @@ func TestSplitReassembler(t *testing.T) {
 	})
 	// R3: both halves of one (and of two) old messages held back together, 1500 behind, with 20 halves in flight:
 	// only those messages are lost.
-	for _, old := range []int{1, 2} {
+	for _, old := range []int{1, 2, 9, 32} {
 		t.Run(fmt.Sprintf("both halves of %d old messages far behind", old), func(t *testing.T) {
 			r := newSplitReassembler()
 			advance(r, 2000, 50)
@@ -291,10 +291,13 @@ func TestSplitReassembler(t *testing.T) {
 		r := newSplitReassembler()
 		advance(r, 5000, 10)
 		delivered := 0
-		for i := range 100 { // the peer restarted at 0, 5,000 ids behind
+		// The peer restarted at 0, 5,000 ids behind; its old region falls silent. While it was heard within the last
+		// second the tracker stays; after that, eight confirming pieces move it.
+		later := now.Add(splitMaxExpiry + 100*time.Millisecond)
+		for i := range 100 {
 			id := uint16(i)
-			r.add(id, 0, 2, a, now, time.Second, nil)
-			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+			r.add(id, 0, 2, a, later, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, later, time.Second, nil); ok && bytes.Equal(got, payload) {
 				delivered++
 			}
 		}
