@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +53,9 @@ const (
 	// (the client's envelopes, and the relay's through NEG shp).
 	ArmTrmH3P = "solomon-trm-h3p"
 	ArmV3H3P  = "solomon-v3-h3p"
+	// ArmHySal is a rival: Hysteria 2 (BBR, no bandwidth stated) with Salamander obfuscation, the same HTTPS/2
+	// application workload through its SOCKS5 inbound. The binary is CLASSCELL_HYSTERIA.
+	ArmHySal = "hysteria2-salamander"
 )
 
 // baseArm strips the profile suffix.
@@ -396,6 +400,123 @@ func runH3(ctx context.Context, nested bool, seed uint64, dir string, record fun
 	return stop(), proxy.Addr().Port(), err
 }
 
+// runHysteria runs the workload through a Hysteria 2 server and client with Salamander on both sides, the client's
+// UDP crossing the same fieldlab.UDPProxy path. The application is HTTPS/2 to a host-address server, as the trm
+// arm's; nested opens a fresh inner TLS connection per page load.
+func runHysteria(ctx context.Context, nested bool, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+	bin := os.Getenv("CLASSCELL_HYSTERIA")
+	if bin == "" {
+		return "", 0, fmt.Errorf("set CLASSCELL_HYSTERIA to the hysteria binary")
+	}
+	s, err := fieldlab.NewWGSetup() // only for its certificate
+	if err != nil {
+		return "", 0, err
+	}
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, []byte(s.CertPEM), 0o600); err != nil {
+		return "", 0, err
+	}
+	if err := os.WriteFile(keyFile, []byte(s.KeyPEM), 0o600); err != nil {
+		return "", 0, err
+	}
+	host, err := hostIPv4()
+	if err != nil {
+		return "", 0, err
+	}
+	hl, err := net.Listen("tcp4", net.JoinHostPort(host.String(), "0"))
+	if err != nil {
+		return "", 0, err
+	}
+	defer hl.Close()
+	go serveH2(hl, s)
+	hyPort, err := freePort("udp")
+	if err != nil {
+		return "", 0, err
+	}
+	socksPort, err := freePort("tcp")
+	if err != nil {
+		return "", 0, err
+	}
+	const obfs = "obfs:\n  type: salamander\n  salamander:\n    password: fieldlab-salamander-password\n"
+	server := fmt.Sprintf("listen: 127.0.0.1:%d\ntls:\n  cert: %s\n  key: %s\nauth:\n  type: password\n  password: fieldlab-hy-password\n%s",
+		hyPort, certFile, keyFile, obfs)
+	proxy, err := fieldlab.NewUDPProxy(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), hyPort), cleanPath, seed)
+	if err != nil {
+		return "", 0, err
+	}
+	defer proxy.Close()
+	client := fmt.Sprintf("server: %s\nauth: fieldlab-hy-password\ntls:\n  sni: %s\n  ca: %s\n%ssocks5:\n  listen: 127.0.0.1:%d\n",
+		proxy.Addr(), s.ServerName, certFile, obfs, socksPort)
+	start := func(role, conf string) (func(), error) {
+		file := filepath.Join(dir, "hy-"+role+".yaml")
+		if err := os.WriteFile(file, []byte(conf), 0o600); err != nil {
+			return nil, err
+		}
+		logf, err := os.Create(filepath.Join(dir, role+".log"))
+		if err != nil {
+			return nil, err
+		}
+		cmd := exec.Command(bin, role, "-c", file)
+		cmd.Stdout, cmd.Stderr = logf, logf
+		if err := cmd.Start(); err != nil {
+			logf.Close()
+			return nil, err
+		}
+		return func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); logf.Close() }, nil
+	}
+	stopServer, err := start("server", server)
+	if err != nil {
+		return "", 0, err
+	}
+	defer stopServer()
+	stop, err := record(proxy.Addr().Port())
+	if err != nil {
+		return "", 0, err
+	}
+	stopClient, err := start("client", client)
+	if err != nil {
+		stop()
+		return "", 0, err
+	}
+	defer stopClient()
+	socks := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(socksPort)))
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if c, err := net.DialTimeout("tcp", socks, time.Second); err == nil {
+			c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			stop()
+			out, _ := os.ReadFile(filepath.Join(dir, "client.log"))
+			return "", 0, fmt.Errorf("hysteria client not ready: %s", out)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(s.CertPEM))
+	proxyURL, _ := url.Parse("socks5://" + socks)
+	tr := &http.Transport{ForceAttemptHTTP2: true, Proxy: http.ProxyURL(proxyURL),
+		TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: s.ServerName}}
+	defer tr.CloseIdleConnections()
+	hc := &http.Client{Transport: tr}
+	target := "https://" + hl.Addr().String() + "/stream?ms="
+	var newPage func()
+	if nested {
+		newPage = tr.CloseIdleConnections
+	}
+	err = workloadPages(ctx, seed, func(ctx context.Context, d time.Duration) error {
+		req, _ := http.NewRequestWithContext(ctx, "GET", target+strconv.Itoa(int(d/time.Millisecond)), nil)
+		resp, err := hc.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = io.Copy(io.Discard, resp.Body)
+		return err
+	}, newPage)
+	return stop(), proxy.Addr().Port(), err
+}
+
 // TestCaptureArm captures CLASSCELL_N (default 200) traces of CLASSCELL_ARM into CLASSCELL_OUT/<arm>/ (root,
 // tcpdump). Seeds are 1..N, the same for every arm, so the workloads match trace by trace.
 func TestCaptureArm(t *testing.T) {
@@ -431,6 +552,8 @@ func TestCaptureArm(t *testing.T) {
 		var port uint16
 		if b, nested := nestedArm(arm); b == ArmH3 {
 			pcap, port, err = runH3(ctx, nested, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
+		} else if b == ArmHySal {
+			pcap, port, err = runHysteria(ctx, nested, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		} else {
 			pcap, port, err = runSolomon(ctx, arm, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		}
@@ -515,10 +638,10 @@ func TestClassify(t *testing.T) {
 	row("oracle: synthetic browse vs synthetic browse (same model)", browse[:200], browse[200:])
 	row("oracle: synthetic browse vs synthetic tunnel", browse[:200], classify.Synthesize(classify.SynthTunnel, 200, seed+1))
 	arms := map[string][]*trace.Trace{}
-	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmH3, ArmTrmH3P, ArmV3H3P} {
+	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmH3, ArmTrmH3P, ArmV3H3P, ArmHySal} {
 		arms[a] = load(t, filepath.Join(out, a))
 	}
-	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmTrmH3P, ArmV3H3P} {
+	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmTrmH3P, ArmV3H3P, ArmHySal} {
 		if len(arms[a]) > 0 && len(arms[ArmH3]) > 0 {
 			row(a+" vs "+ArmH3, arms[a], arms[ArmH3])
 		}
@@ -527,6 +650,9 @@ func TestClassify(t *testing.T) {
 		if len(arms[a]) > 0 && len(arms[ArmV3]) > 0 {
 			row(a+" vs "+ArmV3, arms[a], arms[ArmV3])
 		}
+	}
+	if len(arms[ArmTrm]) > 0 && len(arms[ArmHySal]) > 0 {
+		row(ArmTrm+" vs "+ArmHySal, arms[ArmTrm], arms[ArmHySal])
 	}
 	t.Log("\n" + b.String())
 	if err := os.WriteFile(filepath.Join(out, "classcell.md"), []byte(b.String()), 0o644); err != nil {
