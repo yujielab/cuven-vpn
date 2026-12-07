@@ -960,3 +960,40 @@ func TestRelayOverCapCeilingDisplacesUnanswered(t *testing.T) {
 		t.Fatal("key B's rebinding did not displace key A's never-answered newcomer")
 	}
 }
+
+// TestRelayKeepaliveOnlyVictim (lead): over ten minutes of a keepalive-only
+// idle client (client data every 25 s, never answered; a WireGuard handshake
+// response every 120 s), the session stays answered at every step, so a
+// newcomer from another address at each keepalive never ends it under
+// MaxSessionsPerKey 1, and no sweep removes it.
+func TestRelayKeepaliveOnlyVictim(t *testing.T) {
+	for _, version := range []Version{Version3, Version2} {
+		t.Run(fmt.Sprint("v", version), func(t *testing.T) {
+			r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 1,
+				Version: version, IdleTimeout: time.Minute})
+			codec := testVersionCodec(t, 7, version)
+			start := time.Now()
+			victim := localSocket(t)
+			confirmDevice(t, r, upstream, victim, codec, start, 1, wireGuardData(9))
+			for step := 1; step <= 24; step++ { // 24 × 25 s = 10 min
+				now := start.Add(time.Duration(step) * 25 * time.Second)
+				if step%5 == 0 { // ~every 120 s: a rekey, answered with a handshake response
+					r.peers[socketAddr(victim)].lastConfirmed.Store(now.UnixNano())
+				}
+				sendData(t, r, upstream, victim, codec, now, 1, uint64(step)) // the keepalive
+				if !r.answered(now, r.peers[socketAddr(victim)]) {
+					t.Fatalf("step %d: the idle victim counts as unanswered", step)
+				}
+				if version == Version2 {
+					r.legacyData = newReplayCache(replayCapacity)
+				}
+				r.deliver(now, socketAddr(localSocket(t)), encode(t, codec, Data, transportData(uint32(100+step), 0)))
+				drain(upstream)
+				r.sweep(now.Add(unconfirmedPeerTTL)) // the newcomer, never answered, is swept
+				if r.peers[socketAddr(victim)] == nil {
+					t.Fatalf("step %d: the idle victim's session was ended", step)
+				}
+			}
+		})
+	}
+}
