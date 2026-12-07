@@ -63,7 +63,7 @@ func (c *Codec) sealV3SizeInto(direction Direction, kind Kind, payload []byte, p
 			return err
 		}
 	} else {
-		clear(cleartext[v3MetadataSize+len(payload):]) // packet may be a reused buffer (sealV3SizeInto)
+		clear(cleartext[v3MetadataSize+len(payload):]) // packet may be a reused buffer (SealLimitAppend)
 	}
 	c.keys[direction].Seal(cleartext[:0], nonce, cleartext, nil)
 	return nil
