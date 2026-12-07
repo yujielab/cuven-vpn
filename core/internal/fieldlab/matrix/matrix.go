@@ -74,6 +74,9 @@ type Options struct {
 	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
 	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
 	Extra []string
+	// StopAfter, when set, ends the run cleanly at the first row boundary after this long (checkpointed; the same
+	// command resumes it): a session whose jobs are capped runs the matrix as fresh jobs that each end in time.
+	StopAfter time.Duration
 	// Log receives progress lines.
 	Log func(format string, args ...any)
 }
@@ -105,6 +108,15 @@ func (o *Options) defaults() {
 	}
 }
 
+// Every Solomon row also makes the app's 实验性功能 call (mobile.ExperimentalSet) as the app does at each start, so
+// its DefaultOn features run (TCP 加速 in 标准 over HTTPS/3); app:0 skips it, exp:<id> adds a saved id (no-tcp-term).
+//
+// InstallerRelayArgs are the relay flags a new install of scripts/vps/cuven-install.sh adds by default that change
+// what a session gets (03c51d21: TCP termination, 0-RTT early data and flow duplication on; the TCP decoy as the
+// unit runs it). Every Solomon row gets them unless it says installer:0, so the matrix measures what users run. The
+// relay-wide controller stays NewReno and no -tunnel-cc-allow is set, as in a default install.
+var InstallerRelayArgs = []string{"-tcp-decoy=true", "-tcp-termination", "-early-data", "-flow-duplication"}
+
 // ParseSolomon parses DefaultSolomon's format.
 func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 	var out []speed.Protocol
@@ -121,9 +133,19 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 			return nil, fmt.Errorf("solomon row %q: want Label=key:value,...", item)
 		}
 		m := &speed.SolomonMode{Label: label}
+		installer, appExp := true, true
 		for _, f := range strings.Split(kv, ",") {
 			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
 			switch k {
+			case "installer": // installer:0 leaves out InstallerRelayArgs (the bare relay)
+				installer = v != "0"
+				continue
+			case "app": // app:0 skips the app's ExperimentalSet call (its DefaultOn features stay off)
+				appExp = v != "0"
+				continue
+			case "exp": // a saved 实验性功能 id for ExperimentalSet, e.g. exp:no-tcp-term (repeatable)
+				m.ExperimentsSaved = strings.Trim(m.ExperimentsSaved+","+v, ",")
+				continue
 			case "relay": // one relay flag per key, -flag=value form
 				m.RelayArgs = append(m.RelayArgs, v)
 				continue
@@ -160,6 +182,10 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 				return nil, fmt.Errorf("solomon row %q: unknown key %q", label, k)
 			}
 		}
+		if installer {
+			m.RelayArgs = append(slices.Clone(InstallerRelayArgs), m.RelayArgs...)
+		}
+		m.AppExperiments = appExp
 		m.Note = "Solomon mode " + label
 		out = append(out, speed.Solomon{Carrier: "mode", Relay: relay, Mode: m})
 	}
@@ -210,6 +236,7 @@ func Run(o Options) error {
 	}
 	o.Outage, o.PageLoads = speed.Outage, speed.PageLoads
 	speed.RetryInPlace(3) // rows run one at a time (checkpoints) keep their run indices aligned
+	began := time.Now()
 	rows, missing, err := Contenders(o)
 	if err != nil {
 		return err
@@ -311,6 +338,10 @@ func Run(o Options) error {
 				if slices.Contains(done, key) {
 					continue
 				}
+				if o.StopAfter > 0 && time.Since(began) > o.StopAfter {
+					o.Log("stopping after %v at %s / %s (checkpointed): run the same command to continue", o.StopAfter, mp.Key, key)
+					return ErrStopped
+				}
 				for _, c := range cells([]speed.Protocol{row}) {
 					for _, r := range c.Rows {
 						o.Log("%s | %s: mean %.3f [%.3f, %.3f] n=%d %s", c.Name, r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N, r.NotRun)
@@ -404,6 +435,14 @@ func cellOf(m, name string) bool {
 // joinCell adds c to sc: a new cell is appended; a cell sc already has gains c's rows. A row that did not run on one
 // side gives way to the side where it ran; a row that ran on both is refused (two measurements of one cell).
 func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
+	return joinCellMode(sc, c, false)
+}
+
+// Supersede makes -merge take a row that ran in two directories from the later one (a Solomon re-run on a fixed
+// build replacing the first pass's Solomon rows) instead of refusing it.
+var Supersede bool
+
+func joinCellMode(sc *fieldlab.Scorecard, c fieldlab.Cell, supersede bool) error {
 	i := slices.IndexFunc(sc.Cells, func(p fieldlab.Cell) bool { return p.Name == c.Name })
 	if i < 0 {
 		sc.Cells = append(sc.Cells, c)
@@ -418,6 +457,8 @@ func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
 		case p.Rows[j].NotRun != "":
 			p.Rows[j] = r
 		case r.NotRun != "":
+		case supersede:
+			p.Rows[j] = r
 		default:
 			return fmt.Errorf("cell %q: row %s ran in more than one directory", c.Name, r.Protocol)
 		}
@@ -425,6 +466,9 @@ func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
 	p.Finish()
 	return nil
 }
+
+// ErrStopped is Run ending at StopAfter with work left (checkpointed).
+var ErrStopped = errors.New("stopped at -stop-after; run the same command to continue")
 
 // partialMark starts the diagnostic a partial scorecard records its finished measures in.
 const partialMark = "partial; measures done: "
@@ -499,7 +543,7 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			// cell; the same cell with the same row twice is refused.
 			if prev := byKey[mp.Key]; prev != nil {
 				for _, c := range sc.Cells {
-					if err := joinCell(prev, c); err != nil {
+					if err := joinCellMode(prev, c, Supersede); err != nil {
 						return fmt.Errorf("path %s: %w", mp.Key, err)
 					}
 				}

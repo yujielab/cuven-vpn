@@ -102,7 +102,7 @@ final class TrackerShieldTests: XCTestCase {
     // MARK: Profile
 
     func testSwitchDefaultsFollowD11() throws {
-        let fresh = try VPNProfile(host: "203.0.113.1")
+        let fresh = try VPNProfile(host: "203.0.113.1", transport: .hy2)
         XCTAssertTrue(fresh.trackerBlocking, "a new configuration prevents bypass, so the switch starts on")
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(fresh)) as? [String: Any])
         fields.removeValue(forKey: "trackerBlocking")
@@ -111,7 +111,7 @@ final class TrackerShieldTests: XCTestCase {
         XCTAssertFalse(older.trackerBlocking, "saved before the switch, without 防止应用绕过 VPN: off")
         fields["preventBypass"] = true
         XCTAssertTrue(try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields)).trackerBlocking)
-        let off = try VPNProfile(host: "203.0.113.1", trackerBlocking: false)
+        let off = try VPNProfile(host: "203.0.113.1", transport: .hy2, trackerBlocking: false)
         XCTAssertFalse(try VPNProfile.decode(JSONEncoder().encode(off)).trackerBlocking, "a saved choice stays")
         XCTAssertFalse(try off.withAlwaysOn(true).trackerBlocking)
     }

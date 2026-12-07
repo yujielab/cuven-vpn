@@ -457,7 +457,8 @@ final class StatusNoticeMachineTests: XCTestCase {
             XCTAssertNil(text.range(of: "VPN|IP|Cuven|Solomon", options: [.regularExpression, .caseInsensitive]), text)
             XCTAssertNil(text.range(of: "[0-9%:]", options: .regularExpression), text)
         }
-        XCTAssertEqual(StatusNoticeCopy.all.count, 18)
+        // 19 with the LocalNet notice (TunnelCrack, localNetwork).
+        XCTAssertEqual(StatusNoticeCopy.all.count, 19)
         for notice in StatusNoticeCopy.all {
             checkGeneric(notice.title)
             checkGeneric(notice.body)

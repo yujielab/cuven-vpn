@@ -353,8 +353,11 @@ enum RegistrationResult {
     }
 
     /// `{"ok":false}` throws `.server(code:)`; anything malformed throws `.invalidResult`.
-    static func configuration(json: Data, code: MultiDeviceCode, privateKey: String) throws
+    static func configuration(json: Data, code: MultiDeviceCode, privateKey: String,
+                              summarize: (String) throws -> String = RomeLink.coreSummary) throws
         -> (configuration: ScannedConfiguration, isNew: Bool) {
+        // A 2-in-1 code: the same server's Rome link, read straight from the scanned code.
+        let rome = try code.romeLink.map { try RomeLink.decode($0, summarize: summarize).summary }
         guard let result = try? JSONDecoder().decode(Wire.self, from: json), result.v == 1 else {
             throw DeviceRegistrationError.invalidResult
         }
@@ -376,10 +379,10 @@ enum RegistrationResult {
             let server = ServerDetails(
                 transport: .cuvenWG, name: name, host: code.host, port: code.port,
                 serverName: code.serverName, certificatePin: code.certificatePin,
-                wireGuard: wireGuard, https3: true
+                wireGuard: wireGuard, https3: true, rome: rome
             )
             let credential = try WireGuardCredential(
-                privateKey: privateKey, relayKey: relayKey, presharedKey: presharedKey
+                privateKey: privateKey, relayKey: relayKey, presharedKey: presharedKey, romeLink: code.romeLink
             ).encoded()
             _ = try server.defaultProfile()
             return (ScannedConfiguration(server: server, credential: credential), isNew)

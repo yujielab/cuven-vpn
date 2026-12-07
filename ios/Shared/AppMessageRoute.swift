@@ -19,6 +19,8 @@ enum AppMessageRoute: Equatable {
     case activeTransport
     /// `cuven.privacy.v1 ` + the control JSON (`PrivacyReply`).
     case privacy(String)
+    /// `cuven.protocol.switch <solomon|rome>` (`ProtocolSwitch`).
+    case switchProtocol(VPNTransport)
     /// Anything else, including a known prefix with an unreadable body.
     case unknown
 
@@ -32,6 +34,7 @@ enum AppMessageRoute: Equatable {
         if data == TunnelStatsSnapshot.messageData { return .stats }
         if data == Data(activeTransportName.utf8) { return .activeTransport }
         if let control = PrivacyReply.controlJSON(data) { return .privacy(control) }
+        if let transport = ProtocolSwitch.decode(data) { return .switchProtocol(transport) }
         return .unknown
     }
 }
