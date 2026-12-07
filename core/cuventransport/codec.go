@@ -81,13 +81,16 @@ const (
 // reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
 // after the prs bit (NegPrs) is negotiated. SeqData and Repair are reserved for DESIGN19 LOSSY-1 (NegFEC, HTTPS/3
 // only), refused until it lands: SeqData is a Data envelope with a 32-bit sequence number ahead of the packet, and
-// Repair carries one repair symbol of core/internal/fec.
+// Repair carries one repair symbol of core/internal/fec. Split is reserved for DESIGN19 throughput option C (NegSpl,
+// HTTPS/3 only), refused until it lands: one of two pieces of a WireGuard message too large for the DATAGRAM room
+// (split.go).
 const (
 	PQInit     Kind = 5
 	PQAck      Kind = 6
 	DataReport Kind = 7
 	SeqData    Kind = 8
 	Repair     Kind = 9
+	Split      Kind = 10
 )
 
 var (
