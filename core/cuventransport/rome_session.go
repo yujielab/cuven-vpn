@@ -467,9 +467,10 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		str = w.(http3.HTTPStreamer).HTTPStream()
 		reader = str
 		ctrl.write = func(b []byte) error { _, err := str.Write(b); return err }
-		// A peer without DATAGRAM (it offered none, as a client may on a -quic-datagram-mark relay) gets UDP in
-		// DATAGRAM capsules on the session stream, as on carrier T (ROME-v1 allows either).
-		if rc.quic == nil || rc.quic.MaxDatagramPayload() > 0 {
+		// A connection without DATAGRAM both ways (the peer offered none, or this relay offered none: a
+		// -quic-datagram-mark relay to an unmarked hello, fork patch 32) gets UDP in DATAGRAM capsules on the session
+		// stream, as on carrier T (ROME-v1 allows either).
+		if rc.quic == nil || rc.quic.MaxDatagramPayload() > 0 && rc.quic.DatagramsEnabledLocally() {
 			ctrl.datagram = str.SendDatagram
 		}
 	default:

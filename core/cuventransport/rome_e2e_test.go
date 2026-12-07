@@ -62,6 +62,12 @@ type romeFixture struct {
 // startRomeRelay serves a relay with Rome only (no Solomon key) on loopback UDP and TCP.
 func startRomeRelay(t *testing.T, opts RomeOptions, users string) *romeFixture {
 	t.Helper()
+	return startRomeRelayWith(t, opts, users, RelayConfig{}, HTTPS3Options{})
+}
+
+// startRomeRelayWith is startRomeRelay with the relay's own configuration and options (Rome and Upstream are set).
+func startRomeRelayWith(t *testing.T, opts RomeOptions, users string, cfg RelayConfig, h3 HTTPS3Options) *romeFixture {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "rome-users")
 	if err := os.WriteFile(path, []byte(users), 0o600); err != nil {
 		t.Fatal(err)
@@ -83,8 +89,8 @@ func startRomeRelay(t *testing.T, opts RomeOptions, users string) *romeFixture {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeHTTPSRelay(ctx, udp, tcp, f.cert.server, f.cert.server, RelayConfig{Upstream: socketAddr(upstream)},
-			HTTPS3Options{Rome: server})
+		cfg.Upstream, h3.Rome = socketAddr(upstream), server
+		done <- ServeHTTPSRelay(ctx, udp, tcp, f.cert.server, f.cert.server, cfg, h3)
 	}()
 	t.Cleanup(func() {
 		cancel()
