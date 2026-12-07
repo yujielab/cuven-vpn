@@ -390,8 +390,10 @@ func (s *RomeServer) authorize(rc *romeConn, r *http.Request) int {
 	if rc.carrier == romeT {
 		protocol = "h2"
 	}
+	// The key exchange is known from the ClientHello, so an early login is checked as a 1-RTT one is (§5.2 step 1),
+	// before anything is dialed; confirmEarly checks again once the handshake completes.
 	if state.Version != tls.VersionTLS13 || state.NegotiatedProtocol != protocol || (early && !s.opts.EarlyData) ||
-		(!early && state.CurveID != tls.X25519MLKEM768) {
+		state.CurveID != tls.X25519MLKEM768 {
 		return 0
 	}
 	a, err := rome.ParseAuthorization(value)
