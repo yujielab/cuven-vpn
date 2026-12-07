@@ -361,8 +361,9 @@ caps, capped at 3 % of the bytes sent plus 16 KiB in each direction; counted by 
 drawn uniformly per copy or burst, and each copy gets its own envelope padding. The remaining tell: a second datagram
 of about the original's size within 8–15 ms after handshakes, flow starts, burst ends and (relay) the first data after
 50 ms of downstream silence. The client sends no copy while its 混淆 level 2 delay line holds data, since a copy sealed
-outside the delay line could leave before its delayed original (the relay has no delay line). LOSSY-E stays off and
-实验性 until a classifier cell shows it is no worse.
+outside the delay line could leave before its delayed original (the relay's delay line takes a message before the
+duplicator sees it, so the relay copies only what it sends undelayed). LOSSY-E stays off and 实验性 until a classifier
+cell shows it is no worse.
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 

@@ -438,6 +438,9 @@ func TestFlowDuplicationFastResume(t *testing.T) {
 		}
 		client.Close()
 		cancel()
+		if !dupDrained(d, 2*time.Second) {
+			t.Fatalf("round %d: the duplicator's queue outlived Close", round)
+		}
 		time.Sleep(50 * time.Millisecond) // the ticket arrives after the handshake
 	}
 }
@@ -447,5 +450,36 @@ func TestFlowDuplicationFastResume(t *testing.T) {
 func TestFlowDuplicationNotBeforeHandshake(t *testing.T) {
 	if handshakeComplete(&failoverCarrier{}) {
 		t.Fatal("a carrier that is not HTTPS/3 counted as handshake-complete")
+	}
+}
+
+// dupDrained waits for stop (run by context.AfterFunc when the tunnel's lifetime ends) to clear the queue.
+func dupDrained(d *flowDuplicator, within time.Duration) bool {
+	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		d.mu.Lock()
+		empty := d.count == 0 && d.tail == nil
+		d.mu.Unlock()
+		if empty {
+			return true
+		}
+	}
+	return false
+}
+
+// TestFlowDuplicatorStopClearsQueue: entries staged before stop cannot match a message sent after it.
+func TestFlowDuplicatorStopClearsQueue(t *testing.T) {
+	h := newDupHarness(true)
+	d := h.d
+	syn := dupTestTCP(60, 0x02)
+	for range 3 {
+		d.noteInner(syn)
+	}
+	d.stop()
+	if d.count != 0 || d.tail != nil {
+		t.Fatalf("stop left %d queued entries", d.count)
+	}
+	d.outbound([][]byte{wgTransport(d, len(syn), 1)})
+	if len(h.taken()) != 0 {
+		t.Fatal("a copy went out for an entry staged before stop")
 	}
 }
