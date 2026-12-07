@@ -204,7 +204,9 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", defaultPeersPerIP,
 		"maximum concurrent sessions or HTTPS/3 connections per IPv4 address or IPv6 /64, 1 to 1024")
 	flags.IntVar(&opts.maxSessionsPerKey, "max-sessions-per-key", 0,
-		"maximum concurrent sessions per relay key, 0 (unlimited) to 1024; a new session ends the key's oldest")
+		"maximum concurrent sessions per relay key, 0 (unlimited) to 1024; a new session ends the key's oldest. "+
+			"Default 0 with -https3; on raw UDP 4 when the key file has more than one key (one per device) and 0 "+
+			"with a single shared key (with a warning); set explicitly, it always wins")
 	flags.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")
 	flags.IntVar(&opts.version, "envelope-version", int(cuventransport.Version3),
 		"envelope version; 1 and 2 are deprecated and allowed only for raw UDP serving old clients")
@@ -478,6 +480,13 @@ func run(ctx context.Context, opts relayOptions) error {
 		log.Printf("Cuven WireGuard relay listening on %s using raw UDP, envelope version %d and %d key(s)",
 			conn.LocalAddr(), version, len(set.relay))
 		config.Keys = set.relay
+		var how string
+		config.MaxSessionsPerKey, how = rawSessionsPerKey(opts, len(set.relay))
+		log.Printf("sessions per relay key: %s (%s)", sessionsLimit(config.MaxSessionsPerKey), how)
+		if config.MaxSessionsPerKey == 0 && !opts.maxSessionsPerKeySet {
+			log.Printf("warning: the key file has a single relay key shared by every device, so its holder can " +
+				"occupy every session slot; give each device its own key, or set -max-sessions-per-key")
+		}
 		notifyReady()
 		return cuventransport.ServeRelay(ctx, conn, config)
 	}
@@ -858,4 +867,32 @@ func writeNewKey(w io.Writer) error {
 	}
 	_, err := fmt.Fprintln(w, base64.StdEncoding.EncodeToString(key))
 	return err
+}
+
+// rawSessionsDefault is -max-sessions-per-key's raw UDP default when the key
+// file holds more than one key (one per device), as the installer's HTTPS
+// value.
+const rawSessionsDefault = 4
+
+// rawSessionsPerKey returns the raw UDP relay's sessions-per-key cap and how
+// it was chosen: an explicit -max-sessions-per-key always wins (0 included);
+// otherwise rawSessionsDefault with more than one key, and 0 (unlimited)
+// with a single key, which devices then share, so a default cap would cut
+// them off on upgrade.
+func rawSessionsPerKey(opts relayOptions, keys int) (int, string) {
+	switch {
+	case opts.maxSessionsPerKeySet:
+		return opts.maxSessionsPerKey, "set by -max-sessions-per-key"
+	case keys > 1:
+		return rawSessionsDefault, fmt.Sprintf("default for a key file with %d keys, one per device", keys)
+	default:
+		return 0, "default for a key file with a single shared key"
+	}
+}
+
+func sessionsLimit(n int) string {
+	if n == 0 {
+		return "unlimited"
+	}
+	return strconv.Itoa(n)
 }

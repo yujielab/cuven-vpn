@@ -369,3 +369,28 @@ func TestEnrollmentFlags(t *testing.T) {
 		}
 	}
 }
+
+// TestRawSessionsPerKey (lead, PROBE-D minor c): the raw UDP default cap is 4
+// with more than one key and 0 with a single shared key; an explicit
+// -max-sessions-per-key always wins, 0 included.
+func TestRawSessionsPerKey(t *testing.T) {
+	for name, c := range map[string]struct {
+		args []string
+		keys int
+		want int
+	}{
+		"per-device keys":           {nil, 3, rawSessionsDefault},
+		"one shared key":            {nil, 1, 0},
+		"explicit 0 with many keys": {[]string{"-max-sessions-per-key", "0"}, 3, 0},
+		"explicit 2 with one key":   {[]string{"-max-sessions-per-key", "2"}, 1, 2},
+		"explicit 9 with many keys": {[]string{"-max-sessions-per-key", "9"}, 5, 9},
+	} {
+		opts, err := parseFlags(append([]string{"-listen", "127.0.0.1:0"}, c.args...), io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, how := rawSessionsPerKey(opts, c.keys); got != c.want || how == "" {
+			t.Fatalf("%s: %d (%s), want %d", name, got, how, c.want)
+		}
+	}
+}
