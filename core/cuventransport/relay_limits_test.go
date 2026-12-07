@@ -997,3 +997,28 @@ func TestRelayKeepaliveOnlyVictim(t *testing.T) {
 		})
 	}
 }
+
+// TestRelayDropsSplit: the raw UDP relay carries no Split piece (option C is
+// HTTPS/3 only), whether it starts a session or arrives in one, even when the
+// piece itself looks like a WireGuard message. Once validPayload accepts Split
+// (hs's carrier commit) the envelope opens; it is still dropped because a
+// Split payload's first four bytes, little-endian, are id | index<<16 |
+// count<<24 with count 2, never a WireGuard message type (1 to 4).
+func TestRelayDropsSplit(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	client, other := localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, client, codec, now, 1, wireGuardData(9))
+	piece := AppendSplit(nil, 1, 0, transportData(1, 5))
+	packet, err := codec.sealV3Size(ClientToServer, Split, piece, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.deliver(now, socketAddr(client), packet)
+	r.deliver(now, socketAddr(other), packet)
+	expectSilence(t, upstream, "the raw relay forwarded a Split piece")
+	if r.peers[socketAddr(other)] != nil {
+		t.Fatal("a Split envelope started a session")
+	}
+}
