@@ -12,7 +12,7 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
-// quic-go patch 32 (client side of patch 10's tap, DESIGN19 PROBE-1): the stock HTTP/3 carrier (persona off) runs
+// The Mirage token on the stock carrier, through patch 7's ClientTLSDriver (no fork change; DESIGN19 PROBE-1): the stock HTTP/3 carrier (persona off) runs
 // crypto/tls's own QUIC ClientHello, which offers no hook for client_random, and the Go standard library cannot be
 // patched from the fork. StockQUICDriver keeps that hello and adds the hook: per connection it lets crypto/tls build
 // its QUIC ClientHello for the same tls.Config (without a session, as a stock client without a ticket sends it),
@@ -21,8 +21,9 @@ import (
 // the key shares and the random are fresh. A hello that uTLS cannot reproduce fails the connection closed, never
 // a different hello.
 //
-// The driver never resumes and never offers 0-RTT (patch 7), so the caller uses it only when it does not want
-// either: wg uses it while 快速恢复连接 is off.
+// The driver never resumes and never offers 0-RTT (patch 7), and its tickets cannot feed crypto/tls's cache for a
+// later 0-RTT (quic-go keeps the server's transport parameters in the session through session events, which a driver
+// never sends). wg uses it only while 快速恢复连接 is off; there, every dial with the token is a full handshake.
 
 var errStockQUIC = errors.New("chrometls: stock QUIC hello with client_random failed")
 
