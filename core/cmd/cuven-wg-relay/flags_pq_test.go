@@ -19,21 +19,21 @@ import (
 
 // TestPQRotationFlag: -pq-psk-rotation offers pqr and adds the rotation route, only with -https3; off by default.
 func TestPQRotationFlag(t *testing.T) {
-	// -coalesced-handshake=false, -split-envelopes=false: cw and spl are offered by default (flags_open.go,
-	// flags_split.go); this checks pq's own default.
-	opts, err := parseFlags([]string{"-https3", "-coalesced-handshake=false", "-split-envelopes=false"}, io.Discard)
+	// Other extensions offer their positions by default; this checks pq's own (pqr, pqi) and its route.
+	pq := cuventransport.NegSetOf(cuventransport.NegPQR, cuventransport.NegPQI)
+	opts, err := parseFlags([]string{"-https3"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := opts.extensions.apply(true); err != nil || !n.IsZero() {
-		t.Fatalf("default offer %v, %v", n.Offer, err)
+	if n, err := opts.extensions.apply(true); err != nil || n.Offer&pq != 0 || len(n.Routes) != 0 {
+		t.Fatalf("default offer %v, routes %d, %v", n.Offer, len(n.Routes), err)
 	}
 	opts, err = parseFlags([]string{"-https3", "-pq-psk-rotation", "-pq-psk-socket", "/run/x.sock"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	n, err := opts.extensions.apply(true)
-	if err != nil || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW, cuventransport.NegSpl) != cuventransport.NegSetOf(cuventransport.NegPQR, cuventransport.NegPQI) || len(n.Routes) != 1 {
+	if err != nil || n.Offer&pq != pq || len(n.Routes) != 1 {
 		t.Fatalf("offer %v, routes %d, %v", n.Offer, len(n.Routes), err)
 	}
 	ring, err := cuventransport.NewKeyRing([][]byte{bytes.Repeat([]byte{7}, 32)})

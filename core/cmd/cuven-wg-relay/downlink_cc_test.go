@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"testing"
 	"time"
 
@@ -85,6 +86,29 @@ func TestDownlinkSwitch(t *testing.T) {
 			t.Fatalf("after bb3 an install gave %v, want ErrCongestionControlTooSoon (nothing was installed)", err)
 		}
 	})
+	t.Run("bb1 installs BBRv1", func(t *testing.T) {
+		server := confirmedConn(t)
+		if err := installDownlink(server, cuventransport.NegBB1, false, false); err != nil {
+			t.Fatalf("bb1: %v", err)
+		}
+		if err := server.SetCongestionControl(congestion.NewReno()); !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+			t.Fatalf("after bb1 an install gave %v, want ErrCongestionControlTooSoon (nothing was installed)", err)
+		}
+	})
+	// downlinkSwitch reads the process-wide BBRv3 gate, which -bbr3-experimental (on by default) opens in any test
+	// that parses flags: close it here and restore it, so the refusal is tested whatever ran before.
+	t.Run("downlinkSwitch refuses bb3 while the gate is closed", func(t *testing.T) {
+		if bbr3.GatePassed {
+			t.Skip("BBRv3 passed its gate: no closed gate to test")
+		}
+		was := bbr3.Allowed()
+		bbr3.EnableExperimental(false)
+		t.Cleanup(func() { bbr3.EnableExperimental(was) })
+		server := confirmedConn(t)
+		if err := downlinkSwitch(server, cuventransport.NegBB3); !errors.Is(err, errBBR3NotInstallable) {
+			t.Fatalf("got %v, want %v", err, errBBR3NotInstallable)
+		}
+	})
 	for _, c := range []struct {
 		name       string
 		controller cuventransport.NegBit
@@ -96,7 +120,7 @@ func TestDownlinkSwitch(t *testing.T) {
 	} {
 		t.Run(c.name+" is refused", func(t *testing.T) {
 			server := confirmedConn(t)
-			err := downlinkSwitch(server, c.controller)
+			err := installDownlink(server, c.controller, false, false) // breaker not wired, BBRv3 gate closed
 			if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 				t.Fatalf("got %v, want %v", err, c.want)
 			}
