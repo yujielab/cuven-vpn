@@ -218,3 +218,12 @@ Device gate (not run): wake-to-first-byte (Solomon only).
 
 COST-A 扩展资源: 「空闲时发出的包」, 「Go 垃圾回收」 and 「CPU 时间」 read on a device only (the hold on
 `Stats.IdlePacketsSent` was released with agile's counter in batch 6).
+
+## Re-sign field fix (mirror v2): README and PrivacyView text for the lead
+
+README line 124, replace the whole bullet with:
+- 为兼容重签名，钥匙串中另存一份 VPN 配置（服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用），删除配置和密钥时删除。隧道扩展只在 iOS 交给它的配置缺少服务器设置时读取这份副本（App 和隧道扩展被签成同一个 App ID 时会发生），且只在连接开始时读取一次。若签名使用带通配符的钥匙串组，用同一证书签名的其他应用能读到这份副本，包括例外规则中的域名和统计中转密钥（和连接凭据一样）；它们改动过的副本会被拒绝，因为 VPN 配置中记录了整份副本的摘要，隧道不会使用。此模式下 iOS 拒收应用与隧道扩展之间的消息：监控、当前协议和通知确认经统计中转，例外规则和通知设置的改动在重新连接后生效。
+
+PrivacyView, the sentence 「为兼容重签名，钥匙串中另存一份 VPN 配置（…），删除配置和密钥时删除；若签名使用带通配符的钥匙串组，用同一证书签名的其他应用也能读到这份副本（和连接凭据一样）。」 becomes:
+「为兼容重签名，钥匙串中另存一份 VPN 配置（服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用），删除配置和密钥时删除；若签名使用带通配符的钥匙串组，用同一证书签名的其他应用能读到这份副本，包括例外规则中的域名（和连接凭据一样），改动过的副本会被拒绝；此模式下例外规则和通知设置的改动在重新连接后生效。」
+And in the same paragraph, 「例外网络的规则保存在应用的偏好设置、系统 VPN 配置和隧道扩展的缓存中」 → 「例外网络的规则保存在应用的偏好设置、系统 VPN 配置（重签名时另在上述钥匙串副本中）和隧道扩展的缓存中」.
