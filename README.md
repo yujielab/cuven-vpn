@@ -365,7 +365,8 @@ Go 实现位于 `core/cuvenpayload`，测试向量位于 `core/cuvenpayload/test
 iOS 的限制：
 
 - 手动断开（在 Cuven Solomon 中确认断开，或在 iOS“设置”中断开）后，流量不经 VPN 直接发出。
-- DHCP、强制门户（captive portal）登录、VoLTE 等运营商服务和伴随设备（如 Apple Watch）的流量始终绕过隧道。APNs 推送和 Wi-Fi 通话、短信也绕过隧道，除非开启智能模式或高安全模式。
+- DHCP、强制门户（captive portal）登录、VoLTE 等运营商服务和伴随设备（如 Apple Watch）的流量始终绕过隧道。APNs 推送和 Wi-Fi 通话、短信也绕过隧道，除非开启智能模式或高安全模式。AirPlay、CarPlay 等设备通信同样绕过隧道，开启智能模式或高安全模式时也经隧道（iOS 的 `excludeDeviceCommunication` 关闭）；早期版本保存的配置重新保存后生效，「诊断」的「路由」行显示「设备通信 经隧道」或「可绕过」。
+- 更新 Cuven Solomon 时 iOS 会停止隧道；开启「防止应用绕过 VPN」（或始终开启、高安全模式、智能模式）时，隧道重新启动前网络会被阻断。
 - 设备重启后首次解锁之前，扩展读不到钥匙串中的连接密钥，隧道无法启动。
 
 ## 状态通知
