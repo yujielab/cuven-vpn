@@ -296,7 +296,8 @@ func sealV4Fast(s *v4State, n uint64, kind Kind, payload []byte, size int) ([]by
 	packet[v4CounterSize+len(payload)] = byte(kind)
 	binary.BigEndian.PutUint64(nonce[4:], n)
 	// In place: the ciphertext overwrites the plaintext exactly (dst = packet[:4], plaintext = packet[4:plainEnd]).
-	return a.Seal(packet[:v4CounterSize], nonce, packet[v4CounterSize:plainEnd], nil), nil
+	out := a.Seal(packet[:v4CounterSize], nonce, packet[v4CounterSize:plainEnd], nil)
+	return out[:size:size], nil
 }
 
 // openV4Fast is openV4 with the AEAD outside the mutex: decode and the window check under the lock, the open
