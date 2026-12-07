@@ -167,12 +167,14 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// The upload controller asked for, 自动 resolved: "newreno" | "breaker" | "bbr3"; nil unknown.
         var requested: String?
 
-        /// nil for mode 0 (NewReno): nothing experimental to show.
+        /// nil for mode 0 (NewReno), unless TCP 加速 (TCP-TERM) pins the upload to BBRv1 ("bbr1"):
+        /// otherwise nothing experimental to show.
         init?(mode: Int64, live: CoreStatsValues?) {
-            guard (1...3).contains(mode) else { return nil }
+            let pinned = live?.tunnelCCUpload == "bbr1"
+            guard (1...3).contains(mode) || (mode == 0 && pinned) else { return nil }
             self.mode = mode
-            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3"]) }
-            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "none"]) }
+            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3", "bbr1"]) }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "none"]) }
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
             bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil
