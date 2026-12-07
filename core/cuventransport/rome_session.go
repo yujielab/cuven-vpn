@@ -376,11 +376,6 @@ func (s *romeSession) sendUDP(id uint64, payload []byte) error {
 	return c.sendUDP(id, payload)
 }
 
-// goAway sends ROME_GOAWAY when the control stream is attached.
-func (s *romeSession) goAway(reason uint64) {
-	_ = s.sendControl(rome.AppendGoAway(nil, reason, 0))
-}
-
 func (s *romeSession) controlStream() *romeControl {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -887,4 +882,16 @@ func (s *romeSession) takeEarlyLocked(id uint64) [][]byte {
 		return nil
 	}
 	return e.payloads
+}
+
+// connectionDone is closed when the session's current carrier Q connection ends; nil (never ready) on carrier T or
+// while detached.
+func (s *romeSession) connectionDone() <-chan struct{} {
+	s.mu.Lock()
+	rc := s.conn
+	s.mu.Unlock()
+	if rc == nil || rc.quic == nil {
+		return nil
+	}
+	return rc.quic.Context().Done()
 }

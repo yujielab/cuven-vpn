@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -78,6 +79,9 @@ const (
 	romeDefaultSessionBuffer = 32 << 20
 	romeDefaultTotalBuffer   = 256 << 20
 	romeMinTotalBuffer       = 16 << 20
+	// romeLimitsRetrySpreadMS bounds the random retry_after of the ROME_GOAWAY (maintenance) that ends a session
+	// whose user's limits a reload changed.
+	romeLimitsRetrySpreadMS = 5000
 	// romeFinishLinger is how long a finished flow keeps its buffer for a last ROME_FLOW_ACK that does not come, while
 	// its connection lives: longer than the QUIC idle timeout, so that a connection that stopped working meanwhile is
 	// detected (and the flow detached, kept for a resume) before the buffer goes.
@@ -216,32 +220,49 @@ func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 		}
 	}
 	s.users.Store(users)
-	var ended []*romeSession
+	type ending struct {
+		sess         *romeSession
+		reason       uint64
+		retryAfterMS uint64
+	}
+	var ended []ending
 	s.mu.Lock()
 	for _, sess := range s.sessions {
-		// A session holds its user's limits from its start: one whose limits changed ends too, and its client logs in
-		// again (a ticket of the same key still works) under the new ones.
-		if u := users.lookup(sess.user.id); u == nil || u.disabled || !u.public.Equal(sess.user.public) ||
-			!u.sameLimits(sess.user) {
-			ended = append(ended, sess)
+		switch u := users.lookup(sess.user.id); {
+		case u == nil || u.disabled || !u.public.Equal(sess.user.public):
+			// Final for the client (§5): the user is gone, paused or has a new key.
+			ended = append(ended, ending{sess: sess, reason: rome.GoAwayDisabled})
+		case !u.sameLimits(sess.user):
+			// A session holds its user's limits from its start: it ends, and the client logs in again with its ticket
+			// after retry_after under the new limits. The wait is spread so that a reload changing many users' limits
+			// does not bring all their logins back in one round trip.
+			ended = append(ended, ending{sess: sess, reason: rome.GoAwayMaintenance,
+				retryAfterMS: uint64(mrand.Int64N(romeLimitsRetrySpreadMS + 1))})
 		}
 	}
 	s.mu.Unlock()
-	for _, sess := range ended {
+	for _, e := range ended {
 		// Not on this goroutine: a client that does not read its session stream would hold the write, and with it
 		// this reload (SIGHUP's, which also applies Solomon's key changes) and the session it ends. The GOAWAY gets
 		// romeGoAwayWait; closing the session ends a write still blocked.
 		go func() {
+			deadline := time.After(romeGoAwayWait)
 			sent := make(chan struct{})
 			go func() {
-				sess.goAway(rome.GoAwayDisabled)
+				_ = e.sess.sendControl(rome.AppendGoAway(nil, e.reason, e.retryAfterMS))
 				close(sent)
 			}()
 			select {
 			case <-sent:
-			case <-time.After(romeGoAwayWait):
+				// Closing the connection at once would drop the capsule still in its send buffer: the client gets
+				// the rest of the wait to read it, and its own close ends the wait.
+				select {
+				case <-e.sess.connectionDone():
+				case <-deadline:
+				}
+			case <-deadline:
 			}
-			sess.close()
+			e.sess.close()
 		}()
 	}
 	return len(users.byID)

@@ -94,7 +94,7 @@ func TestRomeReloadLimitsEndSessions(t *testing.T) {
 	u := newRomeUserKey(t)
 	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line("flows=10"))
 	c := f.dialQ(t)
-	openSessionQ(t, c, u)
+	_, capsules, _, _, _ := openSessionQ(t, c, u)
 	if _, err := f.server.ReloadUsers(); err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +108,37 @@ func TestRomeReloadLimitsEndSessions(t *testing.T) {
 	if _, err := f.server.ReloadUsers(); err != nil {
 		t.Fatal(err)
 	}
+	// Not final for the client (hs): maintenance, with a retry_after spread over [0, romeLimitsRetrySpreadMS], after
+	// which it logs in again with its ticket.
+	typ, value := readCapsule(t, capsules)
+	reason, retry, err := rome.ParseGoAway(value)
+	if typ != rome.CapsuleGoAway || err != nil || reason != rome.GoAwayMaintenance || retry > romeLimitsRetrySpreadMS {
+		t.Fatalf("capsule %#x: reason %d, retry_after %d ms, %v; want maintenance within %d ms", typ, reason, retry, err,
+			romeLimitsRetrySpreadMS)
+	}
 	deadline := time.Now().Add(romeGoAwayWait + 2*time.Second)
 	for f.server.Sessions() != 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if n := f.server.Sessions(); n != 0 {
 		t.Fatalf("%d sessions kept their old limits after the reload", n)
+	}
+}
+
+// A removed user's session gets ROME_GOAWAY disabled (1), final for the client (§5).
+func TestRomeReloadRemovedGoAwayDisabled(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line(""))
+	c := f.dialQ(t)
+	_, capsules, _, _, _ := openSessionQ(t, c, u)
+	if err := os.WriteFile(f.server.opts.UsersFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.server.ReloadUsers(); err != nil {
+		t.Fatal(err)
+	}
+	typ, value := readCapsule(t, capsules)
+	if reason, _, err := rome.ParseGoAway(value); typ != rome.CapsuleGoAway || err != nil || reason != rome.GoAwayDisabled {
+		t.Fatalf("capsule %#x: reason %d %v, want disabled", typ, reason, err)
 	}
 }
