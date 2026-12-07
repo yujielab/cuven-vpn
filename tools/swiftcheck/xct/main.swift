@@ -56,6 +56,7 @@ XCTMain([
         ("testServerIPRowOnlyWhileMarked", DiagnosticsTests.testServerIPRowOnlyWhileMarked),
         ("testRoutingRowNamesDeviceCommunication", DiagnosticsTests.testRoutingRowNamesDeviceCommunication),
         ("testKeyExchangeRowsWhileConnected", DiagnosticsTests.testKeyExchangeRowsWhileConnected),
+        ("testDNSKeyExchangeRowOnlyForTheSystemsDoH", DiagnosticsTests.testDNSKeyExchangeRowOnlyForTheSystemsDoH),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),

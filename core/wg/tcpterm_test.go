@@ -17,6 +17,7 @@ import (
 // R1 item 4: trm is asked for only when TCPTermination is on and the effective mode is 标准; 智能, 高安全 and an
 // unset mode never ask, and leaving 标准 stops asking (and splitting) at once.
 func TestTCPTermModeGate(t *testing.T) {
+	t.Cleanup(func() { EnableExperimentalBBR3(false) }) // newTCPTerm turns the process-wide switch on
 	for _, c := range []struct {
 		on   bool
 		mode Mode
@@ -58,6 +59,7 @@ func TestTCPTermNilSafe(t *testing.T) {
 // sweep at a later SYN (2 min + 1 s on) leaves it, and its next segment still goes to the netstack. Once the stream
 // ends, the linger starts and a later sweep forgets it.
 func TestTCPTermLongLivedFlow(t *testing.T) {
+	t.Cleanup(func() { EnableExperimentalBBR3(false) }) // newTCPTerm turns the process-wide switch on
 	clock := time.Now()
 	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
 	term.now = func() time.Time { return clock }
