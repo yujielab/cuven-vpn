@@ -68,7 +68,8 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 	)
 	if cfg.Persona {
 		// chrometls closes raw on failure, requires TLS 1.3 and ALPN h2, and checks the pin or the system roots.
-		// Its session cache is uTLS's, not crypto/tls's: a persona connection does not resume.
+		// Its session cache is uTLS's, not crypto/tls's: a persona connection does not resume. Known cost (v1,
+		// accepted by hs): a full TLS handshake every time, one more round trip than a resumed connection.
 		uc, err := chrometls.Client(ctx, raw, chrometls.Options{ServerName: l.SNI, Pin: l.Pin})
 		if err != nil {
 			return nil, err
