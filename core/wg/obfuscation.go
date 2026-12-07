@@ -138,8 +138,9 @@ type clientObfuscation struct {
 	// keepalive, so the monitor's probe rides the same radio wake (alignedKeeper).
 	aligned      atomic.Bool
 	keeperFired  chan struct{}
-	wgAttempt    int64 // Tick of the keeper's last keepalive.
-	passiveFor   int64 // passiveFrom value passiveDelay was drawn for.
+	ramps        atomic.Int64 // Idle ramps begun (tests).
+	wgAttempt    int64        // Tick of the keeper's last keepalive.
+	passiveFor   int64        // passiveFrom value passiveDelay was drawn for.
 	passiveDelay time.Duration
 	quicDelay    time.Duration
 	quicAttempt  time.Time
@@ -323,6 +324,9 @@ func (o *clientObfuscation) sentData(wire int, msg []byte) {
 	if isWireGuardKeepalive(msg) {
 		return
 	}
+	if isWireGuardTransport(msg) {
+		o.unstretch()
+	}
 	o.realData(now, t)
 	_, profile, machines := o.current()
 	o.mu.Lock()
@@ -353,6 +357,9 @@ func (o *clientObfuscation) receivedData(wire int, msg []byte) {
 	// the keeper answers earlier, after a random delay.
 	if isWireGuardTransport(msg) && o.passiveFrom.CompareAndSwap(0, t) && !o.passiveArmed.Load() {
 		o.poke()
+	}
+	if isWireGuardTransport(msg) {
+		o.unstretch()
 	}
 	o.realData(now, t)
 }
@@ -420,7 +427,6 @@ func (o *clientObfuscation) coverBytes() (sent, received uint64) {
 // realData raises EvIdleEnd when real data follows a long enough silence:
 // the built-in FRONT machine starts an after-idle episode.
 func (o *clientObfuscation) realData(now time.Time, t int64) {
-	o.unstretch()
 	silence := time.Duration(t - o.lastReal.Swap(t))
 	if silence < cover.IdleEventFloor {
 		return
@@ -434,7 +440,8 @@ func (o *clientObfuscation) realData(now time.Time, t int64) {
 	}
 }
 
-// unstretch returns keeper delays drawn from the idle range to today's ranges on the first inner packet, and wakes
+// unstretch returns keeper delays drawn from the idle range to today's ranges on the first inner packet (transport
+// data with content: never a handshake, so wireguard-go's ~120 s rekey does not end an idle ramp, R4), and wakes
 // the loop so the next deadline follows them.
 func (o *clientObfuscation) unstretch() {
 	if !o.stretched.Load() {
@@ -505,6 +512,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	case idle && o.idleFrom == 0:
 		o.idleFrom, o.ramp = t, cover.Uniform(o.rng, o.rampMin, o.rampMax)
 		o.stretched.Store(true)
+		o.ramps.Add(1)
 	case !on && o.stretched.Load():
 		o.resetRampLocked() // The switch was turned off.
 	}

@@ -674,3 +674,32 @@ func TestAlignedKeeper(t *testing.T) {
 	}
 	EnableIdleKeepers(false)
 }
+
+// TestRekeyKeepsIdleRamp (R4): WireGuard handshake messages (wireguard-go's ~120 s rekey) do not end the idle ramp;
+// only inner transport data with content does.
+func TestRekeyKeepsIdleRamp(t *testing.T) {
+	EnableIdleKeepers(true)
+	defer EnableIdleKeepers(false)
+	o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 12)
+	o.rampMin, o.rampMax = time.Second, 2*time.Second
+	link.mu.Lock()
+	link.idle = true
+	link.mu.Unlock()
+	coverDrive(o, clock, clock.Now().Add(time.Minute))
+	if !o.stretched.Load() || o.ramps.Load() != 1 {
+		t.Fatalf("stretched %v after %d ramps", o.stretched.Load(), o.ramps.Load())
+	}
+	initiation := make([]byte, wgInitiationSize)
+	initiation[0] = 1
+	response := make([]byte, 92)
+	response[0] = 2
+	o.sentData(len(initiation)+coverOverhead, initiation)
+	o.receivedData(len(response)+coverOverhead, response)
+	if !o.stretched.Load() {
+		t.Fatal("a rekey ended the idle ramp")
+	}
+	o.receivedData(200, coverTransportMessage(1, 200))
+	if o.stretched.Load() {
+		t.Fatal("inner transport data did not end the ramp")
+	}
+}
