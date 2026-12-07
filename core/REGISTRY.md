@@ -156,7 +156,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
 | 22 | receive-window raise and unsent bytes (`ReceiveStream.RaiseReceiveWindow`, `SendStream.UnsentBytes`; hs throughput spec A) | X2 | landed |
-| 23 | ConnContext cancellation closes the connection (`Conn.closeForContext`; PROBE-D, the relay's unfinished handshakes) | edge (Hook) | landing |
+| 23 | ConnContext cancellation closes the connection (`Conn.closeForContext`; PROBE-D, the relay's unfinished handshakes) | edge (Hook) | landed |
 | 24–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
