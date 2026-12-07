@@ -78,8 +78,15 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	if e.have[index] {
 		return dst, false // a duplicate piece; a replayed one never gets here (the codec's replay window)
 	}
-	other := e.pieces[1-index]
-	if e.have[1-index] && len(other)+len(piece) > maxSplitTotal {
+	if e.have[1-index] && !splitPair(index, piece, e.pieces[1-index]) {
+		// The u16 id wrapped within the expiry (R1: about 730 Mbit/s of split traffic): a stale half of an earlier
+		// message under the same id. Splitting gives piece 0 the same length as piece 1 or one more, so a pair that
+		// breaks that rule was never one message: the new piece replaces the stale entry instead of joining it.
+		r.incomplete++
+		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
+		r.pending[id] = e
+	}
+	if other := e.pieces[1-index]; e.have[1-index] && len(other)+len(piece) > maxSplitTotal {
 		delete(r.pending, id)
 		r.incomplete++
 		return dst, false
@@ -92,6 +99,17 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	delete(r.pending, id)
 	dst = append(dst, e.pieces[0]...)
 	return append(dst, e.pieces[1]...), true
+}
+
+// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 is
+// as long as piece 1 or one byte longer (SplitPieces).
+func splitPair(index int, piece, other []byte) bool {
+	first, second := piece, other
+	if index == 1 {
+		first, second = other, piece
+	}
+	d := len(first) - len(second)
+	return d == 0 || d == 1
 }
 
 func (r *splitReassembler) expireLocked(now time.Time) {

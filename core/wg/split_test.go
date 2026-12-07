@@ -94,6 +94,24 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatal("the newest pair after eviction")
 		}
 	})
+	// R1: the id wrapped within the expiry; a stale piece 0 and a fresh piece 1 of another length under the same
+	// id are not one message: the fresh piece replaces the stale entry and joins its own piece 0.
+	t.Run("a wrapped id replaces, never joins", func(t *testing.T) {
+		r := newSplitReassembler()
+		stale0, _ := splitPieces(bytes.Repeat([]byte{1}, 1300))
+		r.add(9, 0, 2, stale0, now, time.Second, nil)
+		fresh := bytes.Repeat([]byte{2}, 600)
+		f0, f1 := splitPieces(fresh)
+		if _, ok := r.add(9, 1, 2, f1, now, time.Second, nil); ok {
+			t.Fatal("a fresh piece joined a stale half of another length")
+		}
+		if r.incompleteCount() != 1 {
+			t.Fatalf("incomplete %d, want 1 (the stale half)", r.incompleteCount())
+		}
+		if got, ok := r.add(9, 0, 2, f0, now, time.Second, nil); !ok || !bytes.Equal(got, fresh) {
+			t.Fatal("the fresh message after the replacement")
+		}
+	})
 	t.Run("a pair at the cap is accepted", func(t *testing.T) {
 		r := newSplitReassembler()
 		big := make([]byte, cuventransport.MaxPayloadSize)
