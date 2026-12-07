@@ -74,6 +74,7 @@ func (e *Engine) tunnelCCMode() int64 {
 func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
 	mode := e.tunnelCCMode()
 	e.autoOn.Store(!highSecurity && mode == tunnelCCAuto)
+	e.smartHigh.Store(highSecurity)
 	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
 		return wg.TunnelCCNewReno, nil
 	}

@@ -127,7 +127,11 @@ type carrierManager struct {
 	// attempts caps the carrier races per minute (connectAny), whoever asks: a reconnect storm, an upgrade, a redial.
 	attempts attemptLimiter
 	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
-	ipBlocked    atomic.Bool
+	ipBlocked atomic.Bool
+	// prefOverride is 智能's live carrier choice (SetCarrierPreference), CarrierNone when none; prefCh asks the
+	// supervisor to move to it.
+	prefOverride atomic.Int32
+	prefCh       chan struct{}
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
@@ -239,6 +243,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		stallCh:      make(chan struct{}, 1),
 		netCh:        make(chan struct{}, 1),
 		switchCh:     make(chan struct{}, 1),
+		prefCh:       make(chan struct{}, 1),
 		redialCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
@@ -267,10 +272,14 @@ func (m *carrierManager) setCarriers(carriers []Carrier) {
 // Config.Carriers, except that 优先 TCP behaves as 自动 while the relay does
 // not offer TCP.
 func (m *carrierManager) preferredCarrier(now time.Time) Carrier {
-	if m.preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
+	preferred := m.preferred
+	if o := Carrier(m.prefOverride.Load()); o != CarrierNone && m.allowed[o] {
+		preferred = o // 智能's live choice (SetCarrierPreference)
+	}
+	if preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
 		return CarrierHTTPS3
 	}
-	return m.preferred
+	return preferred
 }
 
 // noteChange records a carrier change or a path change for the throttle
@@ -1031,4 +1040,30 @@ func (m *carrierManager) freezeOrder(network string, candidates []netip.AddrPort
 		return 1
 	})
 	return candidates
+}
+
+// SetCarrierPreference is 智能's live carrier choice (the auto engine, core/mobile): kind becomes the preferred
+// carrier on every path until changed, and the supervisor moves to it at once, make-before-break, when the current
+// carrier is another kind (a failed move keeps the current carrier; the usual upgrade backoff then retries).
+// CarrierNone returns to the profile's own preference. A kind the profile does not allow is refused.
+func (t *Tunnel) SetCarrierPreference(kind Carrier) error {
+	if t == nil || t.mgr == nil {
+		return errors.New("no tunnel")
+	}
+	m := t.mgr
+	if kind != CarrierNone && (int(kind) >= len(m.allowed) || !m.allowed[kind]) {
+		return fmt.Errorf("carrier %v is not allowed by this profile", kind)
+	}
+	if Carrier(m.prefOverride.Swap(int32(kind))) != kind {
+		post(m.prefCh)
+	}
+	return nil
+}
+
+// CarrierPreference is 智能's live carrier choice, CarrierNone when none is set.
+func (t *Tunnel) CarrierPreference() Carrier {
+	if t == nil || t.mgr == nil {
+		return CarrierNone
+	}
+	return Carrier(t.mgr.prefOverride.Load())
 }
