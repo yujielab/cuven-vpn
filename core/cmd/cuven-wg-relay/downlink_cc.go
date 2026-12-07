@@ -9,6 +9,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 )
 
 // errBBR3NotInstallable: BBRv3 is not allowed on this relay (bbr3Allowed), so a bb3 grant is withdrawn.
@@ -41,12 +42,12 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		if !breaker {
 			return errBreakerNotInstallable
 		}
-		return conn.SetCongestionControl(congestion.NewReno())
+		return conn.SetCongestionControl(police.Wrap(congestion.NewReno()))
 	case cuventransport.NegBB3:
 		if !bbr3 {
 			return errBBR3NotInstallable
 		}
-		return conn.SetCongestionControl(newDownlinkBBR3())
+		return conn.SetCongestionControl(police.Wrap(newDownlinkBBR3()))
 	}
 	return fmt.Errorf("no downlink controller for NEG position %d", controller)
 }
