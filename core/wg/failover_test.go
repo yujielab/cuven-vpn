@@ -164,7 +164,15 @@ func TestSwapWithExpiredKeypair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(10 * time.Millisecond)
+	// The new initiation must not reach the server within its flood and replay limits of the last one: wireguard-go
+	// drops an initiation from the same peer within HandshakeInitationRate (20 ms) of the previous one, and TAI64N
+	// timestamps are whitened to about 16.8 ms, so a second one inside that window is a replay. The 10 ms this test
+	// used to wait left the new initiation 11–17 ms after the server's handshake under load: dropped, and the next one
+	// came only with WireGuard's 5 s retransmission (2–5 % of runs on 4 busy CPUs). A real swap is not that close to a
+	// fresh handshake with its keys expired.
+	if wait := time.Until(time.Unix(0, serverBefore).Add(3 * device.HandshakeInitationRate)); wait > 0 {
+		time.Sleep(wait)
+	}
 	peer.ExpireCurrentKeypairs()
 	swapped := time.Now()
 	_ = client.mgr.current.Load().conn.Close()
