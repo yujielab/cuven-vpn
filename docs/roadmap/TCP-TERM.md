@@ -64,7 +64,10 @@ congestion control; and the relay's own TCP to the destination runs on the serve
     exactly as today.
   - A browser's connection also opens many request streams, so an observer sees no new shape. Stream sizes and
     timings follow the app's TCP, which the WireGuard path's envelopes already reveal in aggregate.
-- **TCP carrier (HTTP/2).** The same CONNECT, on an HTTP/2 stream.
+- **TCP carrier (HTTP/2): not terminated.** Sessions on the TCP carrier keep every packet in WireGuard. The relay's
+  net/http HTTP/2 server cannot half-close: a CONNECT handler that ends its response also resets the request body,
+  so one direction's FIN could not pass while the other runs. The gain there is small anyway: the outer TCP already
+  recovers carrier loss, so the inner TCP sees delay, not loss. The relay strips `trm` from TCP-carrier grants.
 - **Stream limit (a fork patch, hs; it takes the next free number when it lands).** The persona sends
   `initial_max_streams_bidi` 16, and an unauthenticated connection must keep it (P4b). Authorization raises the
   connection's concurrent stream limit to 128: a server-side `Conn.RaiseMaxIncomingStreams`, in the same way as
@@ -119,7 +122,7 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 
 ## Slices (each READY on its own)
 
-1. **Relay:** `trm` NEG bit (REGISTRY Hook); CONNECT on authorized HTTP/3 and HTTP/2 carrier connections; the dial and
+1. **Relay:** `trm` NEG bit (REGISTRY Hook); CONNECT on authorized HTTP/3 carrier connections (landed: 49ee071d); the dial and
    egress policy; bounds; counters. Unit tests plus a relay-side race test. Flag off.
 2. **Fork patch, next free number** (hs): per-connection raise of the stream limit after authorization, with the persona test
    unchanged for unauthenticated connections.
