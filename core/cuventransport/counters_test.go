@@ -69,7 +69,8 @@ func TestRelayCounters(t *testing.T) {
 	visitor.Write([]byte("GET / HTTP/1.1\r\nHost: relay.test\r\n\r\n"))
 
 	want := map[string]uint64{"carrier_sessions": 2, "carrier_refused": 1, "carrier_relayed": 1, "carrier_capsule_dropped": 0, "carrier_too_early": 0, "carrier_window_budget_full": 0,
-		"carrier_capsules_sent": 0, "carrier_split_pieces_sent": 0, "carrier_split_pieces_received": 0, "carrier_split_incomplete": 0,
+		"carrier_capsules_sent": 0, "carrier_downlink_bbr3": 0, "carrier_downlink_breaker": 0, "carrier_downlink_withdrawn": 0,
+		"carrier_split_pieces_sent": 0, "carrier_split_pieces_received": 0, "carrier_split_incomplete": 0,
 		"carrier_sendq_overflow": 0, "carrier_sendq_codel": 0, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
 		"mirage_misses": 1, "twin_splices": 2, "twin_refused": 0}
 	deadline := time.Now().Add(3 * time.Second)
