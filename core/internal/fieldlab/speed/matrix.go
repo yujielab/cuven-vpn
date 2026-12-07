@@ -368,7 +368,7 @@ func nsUsage(ns string) (cpu float64, hwm int64) {
 	return cpu, hwm
 }
 
-// harnessRole reports whether pid is one of the harness's own processes (origin, driver).
+// harnessRole reports whether pid is one of the harness's own processes (origin, driver, site).
 func harnessRole(pid string) bool {
 	env, err := os.ReadFile("/proc/" + pid + "/environ")
 	if err != nil {
@@ -376,7 +376,7 @@ func harnessRole(pid string) bool {
 	}
 	for _, kv := range bytes.Split(env, []byte{0}) {
 		if v, ok := bytes.CutPrefix(kv, []byte(roleEnv+"=")); ok {
-			return string(v) == "origin" || string(v) == "driver"
+			return string(v) == "origin" || string(v) == "driver" || string(v) == "site"
 		}
 	}
 	return false
