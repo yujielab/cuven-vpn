@@ -418,8 +418,8 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 	t.Fatal("隧道拥塞控制 is not in the catalogue")
 }
 
-// 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, on for Hysteria 2 only,
-// in 高安全模式 too (it only makes connect() stricter), never for Cuven Solomon.
+// 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, with no transport
+// requirement (it covers 例外网络's direct relay and Cuven Rome), in 高安全模式 too (it only makes connect() stricter).
 func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	var listed []experimentJSON
@@ -441,7 +441,8 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 		{"dial-first", "", "rome,high", true},
 		{"", "dial-first", "rome", true},
 		{"", "dial-first", "rome,high", false},
-		{"dial-first", "", "cuven,https3", false},
+		{"dial-first", "", "cuven,https3", true},
+		{"dial-first", "", "", true},
 	} {
 		got := ExperimentalSet(c.saved, c.arm, c.conditions)
 		if strings.Contains(","+got+",", ",dial-first,") != c.on || experimentOn(experimentDialFirst) != c.on {

@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -24,7 +25,8 @@ func RomeLinkSummary(link string) (string, error) {
 	quiet()
 	l, err := rome.ParseLink(link)
 	if err != nil {
-		return "", err
+		// A fixed message: ParseLink's can quote a key name taken from the link (wire, R1).
+		return "", errRomeLink
 	}
 	clear(l.Seed[:])
 	carriers := ""
@@ -45,6 +47,8 @@ func RomeLinkSummary(link string) (string, error) {
 	}{l.Name, len(l.Hosts), l.Port, l.SNI, l.Pin != nil, carriers})
 	return string(out), err
 }
+
+var errRomeLink = errors.New("not a valid ROME1: link")
 
 // carrierRome is Stats.Carrier while a Rome session runs.
 const carrierRome = "rome"

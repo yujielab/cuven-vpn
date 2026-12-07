@@ -197,7 +197,7 @@ carriers: raw UDP has no exporter.
 | `cuven/enroll/v1 seal` | HKDF info of the seal key | `cuvenenroll/derive.go`, `DeviceRegistration.swift` | landed |
 | `cuven/enroll/v1 response` | HKDF info of the response key | `cuvenenroll/derive.go` | landed |
 | `cuven/enroll/v1 sealed` | context of the sealed response | `cuvenenroll/derive.go` | landed |
-| `cuven/hy2` | session-cache key label, Hysteria 2 profiles | `mobile/engine.go` | landed |
+| `cuven/hy2` | session-cache key label of the Hysteria 2 profiles, retired with them (DECISIONS #8); kept so it is never reused | — | reserved |
 | `cuven/wg/udp` | session-cache key label, WireGuard raw UDP | `mobile/engine.go` | landed |
 | `cuven/wg/https3` | session-cache key label, WireGuard HTTPS carriers | `mobile/engine.go` | landed |
 | `EXPORTER-Cuven-HTTP3-Authorization` | TLS exporter of the HTTP/3 carrier's authorization | `cuventransport/connect_udp.go` | landed |

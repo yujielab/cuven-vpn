@@ -15,11 +15,11 @@ func init() {
 		ID:     experimentDialFirst,
 		Title:  "连接前先确认目标",
 		Detail: "目标接受后连接才算建立，失败时立即重置",
-		Info: "Cuven Rome 模式下，只有目标接受连接后设备上的连接才算建立；目标拒绝、不可达或无应答时都会以重置失败。" +
-			"例外网络的直连也一样。只在实验室测过，尚未经过实地测试。下次连接时生效。",
+		Info: "例外网络的直连，以及 Cuven Rome 的连接，只有目标接受后才算建立；目标拒绝、不可达或无应答时都会以重置失败。" +
+			"只在实验室测过，尚未经过实地测试。下次连接时生效。",
 		Memory:     "不保留任何数据：等待中的连接只在内存中保留到目标应答或超时。",
 		Section:    experimentSectionConnection,
-		Requires:   []string{experimentNeedsRome},
+		Requires:   []string{},
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
 		order:      70,
