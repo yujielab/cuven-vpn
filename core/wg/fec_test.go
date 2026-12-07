@@ -14,11 +14,23 @@ import (
 // client without LossRepair (or a relay without fec) stays on plain Data. The rate stays inside what QUIC's own
 // congestion control carries at 3 % loss (above it the relay's send queue drops, the outer window's business).
 func TestHTTPS3LossRepair(t *testing.T) {
+	testHTTPS3LossRepair(t, cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegFEC, cuventransport.NegSpl)}, false)
+}
+
+// The same over envelope v4 (NEG ev4, asked by default): SeqData and Repair are envelope kinds like any other, so
+// fec and ev4 are granted together and repair works the same (shield, UDP cells: the relay used to drop fec beside
+// ev4, which left the push's loss repair off on every HTTPS/3 connection).
+func TestHTTPS3LossRepairOverEnvelopeV4(t *testing.T) {
+	testHTTPS3LossRepair(t, cuventransport.Negotiation{
+		Offer:      cuventransport.NegSetOf(cuventransport.NegFEC, cuventransport.NegSpl, cuventransport.NegEV4, cuventransport.NegE4C),
+		EnvelopeV4: cuventransport.EnvelopeV4Kinds{H3: true}}, true)
+}
+
+func testHTTPS3LossRepair(t *testing.T, offer cuventransport.Negotiation, ev4 bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	before := cuventransport.FECRelayCounters.RepairsSent.Load()
-	env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegFEC, cuventransport.NegSpl)}},
-		cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{MaxCoverLevel: 2})
 	cfg := env.cfg
 	cfg.Carriers = []Carrier{CarrierHTTPS3}
 	cfg.LossRepair = true
@@ -27,6 +39,12 @@ func TestHTTPS3LossRepair(t *testing.T) {
 	ac := client.mgr.current.Load()
 	if ac == nil || ac.fec == nil || ac.splitOut != nil {
 		t.Fatal("fec not granted, or spl granted beside it")
+	}
+	if got := client.RelayGranted().Has(cuventransport.NegEV4); got != ev4 {
+		t.Fatalf("ev4 granted %t, want %t", got, ev4)
+	}
+	if want := map[bool]int{true: 21, false: 47}[ev4]; ac.codec.Overhead() != want {
+		t.Fatalf("envelope overhead %d, want %d", ac.codec.Overhead(), want)
 	}
 	env.quic.delay.Store(int64(20 * time.Millisecond))
 	env.quic.loss.Store(30_000) // 3 %
