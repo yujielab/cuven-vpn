@@ -289,9 +289,9 @@ type SolomonOptions struct {
 	LossRepair bool
 	// TCPTermination asks the relay for TCP-TERM (标准 only).
 	TCPTermination bool
-	// TCPTermBBR1 keeps TCP-TERM's upload controller on BBRv1 instead of
-	// experimental BBRv3 (wg.LabTCPTermBBR1).
-	TCPTermBBR1 bool
+	// TCPTermBBR3 puts TCP-TERM's upload on BBRv3 instead of production's
+	// BBRv1 (wg.LabTCPTermUplinkBBR3).
+	TCPTermBBR3 bool
 }
 
 // SolomonClient opens Solomon's client core (core/wg.Open, what the app
@@ -317,7 +317,7 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		return nil, nil, err
 	}
 	if o.TCPTermination {
-		if err := applyClientTCPTerm(&cfg, o.TCPTermBBR1); err != nil {
+		if err := applyClientTCPTerm(&cfg, o.TCPTermBBR3); err != nil {
 			return nil, nil, err
 		}
 	}
