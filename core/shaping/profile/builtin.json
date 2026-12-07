@@ -1,0 +1,9 @@
+{
+  "format": "cuven-flow-profile",
+  "version": 1,
+  "source": "stand-in: hand-written from general properties of HTTP/3 page loads (small client requests and control frames, server responses mostly full-size with short tails); not a capture; replace with tlab's classifier-driven profile",
+  "up": {"sizes": [[50, 5], [80, 15], [120, 20], [200, 20], [350, 18], [600, 10], [1000, 5], [1252, 6], [1500, 1]]},
+  "down": {"sizes": [[60, 10], [120, 6], [250, 5], [500, 5], [900, 5], [1200, 6], [1252, 55], [1500, 8]]},
+  "burst": {"splitMs": 50, "gapMs": [[100, 20], [500, 30], [2000, 30], [10000, 20]], "upPerBurst": [[2, 30], [5, 30], [20, 30], [100, 10]], "downPerBurst": [[2, 10], [10, 30], [50, 30], [1000, 30]]},
+  "idle": [[1000, 30], [5000, 30], [30000, 30], [120000, 10]]
+}
