@@ -172,6 +172,28 @@ Then:
 - AEAD limits: ChaCha20-Poly1305 has no practical confidentiality limit. The integrity bound of 2^36 failed opens
   (RFC 9001 §6.6) is never approached, because of the desync rule (§4.3).
 
+### 4.1a AEAD choice (owner's plan D7/D16/S15)
+
+v4's AEAD is AES-256-GCM, with the 96-bit nonce = 4 zero bytes ‖ the 64-bit counter; direction is separated by key,
+under the same uniqueness rules as §4.1. Go's AES-GCM runs about 3.7 GB/s on Apple silicon against about 0.75 GB/s for
+XChaCha20-Poly1305 (M1), and relays have AES-NI.
+
+AES-GCM's confidentiality limit is lower than ChaCha20's: about 2^23 envelopes per key (RFC 9001 §6.6), which a busy
+stream reaches in minutes. Each key therefore rolls to a subkey at every 2^23 envelopes:
+
+- subkey = HKDF(stream key, label "cuven/v4/epoch", counter >> 23);
+- both ends compute the subkey from the counter they already decode, so there is no message and no new state beyond
+  a cached current and previous subkey for reordering across the boundary.
+
+ChaCha20-Poly1305 (no epochs needed) is used instead only when the client lacks hardware AES:
+
+- the client decides once, at derivation, and says so in its v4 request (a flag carried with the `ev4` ask, both
+  ends deriving the AEAD from it);
+- the relay supports both; never chosen per packet.
+
+The integrity limit (2^52 forgeries for AES-GCM) stays far beyond the desync rule (§4.3). R3 checks this with the v4
+code.
+
 ### 4.2 Authentication
 
 - Every envelope is still authenticated under a key only the relay-key holder and the TLS endpoints can derive.
