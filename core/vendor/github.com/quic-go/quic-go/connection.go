@@ -144,6 +144,9 @@ type Conn struct {
 	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
 	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
 	cuvenNoDatagrams atomic.Bool
+	// Cuven: patch 33. cuvenInitialSize: the ClientHello tap's ServerHelloDecision.InitialPacketSize for this
+	// connection (0: Config.InitialPacketSize). Set on the run loop before the server's first flight.
+	cuvenInitialSize protocol.ByteCount
 
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.
@@ -387,6 +390,11 @@ var newConnection = func(
 			d, err := hook(info, hello)
 			if d.NoDatagrams { // Cuven: patch 32
 				s.cuvenNoDatagrams.Store(true)
+			}
+			if size := protocol.ByteCount(d.InitialPacketSize); size >= protocol.MinInitialPacketSize { // Cuven: patch 33
+				s.cuvenInitialSize = size
+				s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(size)))
+				s.sentPacketHandler.SetMaxDatagramSize(size)
 			}
 			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
 		}
@@ -1014,7 +1022,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 		}
 	}
 
-	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+	initialPacketSize := c.migrationPacketSize()
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -1419,7 +1427,7 @@ func (c *Conn) handleShortHeaderPacket(
 		return true, err
 	}
 	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
-	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+	initialPacketSize := c.migrationPacketSize()
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -3112,7 +3120,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			return err
 		}
 	}
-	initialPacketSize := c.config.initialPacketSize()
+	initialPacketSize := c.initialPacketSize()
 	if packetSize >= initialPacketSize {
 		if err != nil {
 			initialPacketSize = protocol.MinInitialPacketSize
@@ -3145,13 +3153,30 @@ func (c *Conn) sendConnectionClose(e error) ([]byte, error) {
 	return packet.buffer.Data, c.conn.Write(packet.buffer.Data, 0, ecn)
 }
 
+// initialPacketSize is Config.InitialPacketSize, or this connection's from the ClientHello tap (Cuven: patch 33).
+func (c *Conn) initialPacketSize() protocol.ByteCount {
+	if c.cuvenInitialSize != 0 {
+		return c.cuvenInitialSize
+	}
+	return c.config.initialPacketSize()
+}
+
+// migrationPacketSize is the packet size a path migration starts over from: upstream's
+// cmp.Or(Config.InitialPacketSize, 1200), or this connection's tap choice (Cuven: patch 33).
+func (c *Conn) migrationPacketSize() protocol.ByteCount {
+	if c.cuvenInitialSize != 0 {
+		return c.cuvenInitialSize
+	}
+	return protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+}
+
 func (c *Conn) maxPacketSize() protocol.ByteCount {
 	if c.perspective == protocol.PerspectiveServer && c.peerParams.Load() == nil {
 		// Use 1200-byte server packets until we've received the client's transport parameters.
 		return protocol.MinInitialPacketSize
 	}
 	if c.mtuDiscoverer == nil {
-		return c.config.initialPacketSize()
+		return c.initialPacketSize()
 	}
 	return c.mtuDiscoverer.CurrentSize()
 }

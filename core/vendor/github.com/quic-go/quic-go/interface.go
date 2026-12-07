@@ -351,6 +351,10 @@ type ServerHelloDecision struct {
 	// Driver, if set, runs this connection's TLS instead of crypto/tls
 	// (patch 16); TLSConfig is then unused.
 	Driver ServerTLSDriver
+	// InitialPacketSize (patch 33), if at least 1200, is this connection's Config.InitialPacketSize: the size of the
+	// server's first flight and where path MTU discovery starts. A relay can answer its own clients (1200, so the
+	// handshake crosses a 1280-byte path MTU) and everyone else (quic-go's 1280, as an ordinary HTTP/3 site) apart.
+	InitialPacketSize int
 }
 
 // Cuven: InitialItem is one frame of a planned Initial packet (Config.InitialPlan, patch 9).
