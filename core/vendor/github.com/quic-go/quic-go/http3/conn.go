@@ -361,11 +361,18 @@ func (c *rawConn) sendDatagram(streamID quic.StreamID, b []byte, bypass bool) er
 			},
 		})
 	}
+	if CuvenOwnedDatagrams { // Cuven: patch 31, data is ours and fresh: handed over, not copied again
+		return c.conn.CuvenSendDatagramOwned(data, bypass)
+	}
 	if bypass { // Cuven: patch 15
 		return c.conn.SendDatagramBypass(data)
 	}
 	return c.conn.SendDatagram(data)
 }
+
+// CuvenOwnedDatagrams (Cuven: patch 31) hands each datagram's freshly built slice to the QUIC connection instead of
+// having it copied again; on by default, false is upstream's copy.
+var CuvenOwnedDatagrams = true
 
 func (c *rawConn) receiveDatagrams() error {
 	for {
