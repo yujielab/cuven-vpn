@@ -14,6 +14,11 @@ var (
 	// BBRv3 measured 4.5× working latency under bufferbloat for 1.6–4.4 % goodput (shield, 2026-12-uplink-bbr3)
 	// and treats random loss below 2 % as no congestion signal.
 	pushAutoCC = true
+	// pushTCPTerm asks for TCP-TERM (NEG trm) in 标准 over HTTPS/3: the device's TCP ends at the client, so path
+	// loss never reaches it, which is why proxies (Hysteria 2, TUIC) beat a packet tunnel under loss. The relay
+	// offers trm only with a loopback -upstream, so the WireGuard server's host, which already sees every inner
+	// packet, sees nothing new. The row's own switch stays as an explicit opt-in.
+	pushTCPTerm = true
 )
 
 func init() {

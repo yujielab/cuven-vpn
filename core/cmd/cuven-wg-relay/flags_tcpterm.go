@@ -11,7 +11,8 @@ func init() {
 		name: "tcp-termination",
 		bits: []cuventransport.NegBit{cuventransport.NegTrm},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("tcp-termination", false, "with -https3 (实验性): terminate the TCP connections of "+
+			on := fs.Bool("tcp-termination", true, // Solomon push: on by default (still only with a loopback -upstream)
+			 "with -https3 (实验性): terminate the TCP connections of "+
 				"标准模式 clients that ask for it (NEG trm) on CONNECT streams, dialing their destinations from "+
 				"this host; offered only when -upstream is a loopback address, so the WireGuard server's host "+
 				"sees nothing new (docs/roadmap/TCP-TERM.md)")
