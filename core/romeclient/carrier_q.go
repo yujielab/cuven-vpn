@@ -17,6 +17,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -105,12 +106,26 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
+	scid := 0
+	if cfg.Persona && early == nil {
+		// The QUIC persona (review F; ROME-CLIENT §6): chrometls's driver sends the persona's ClientHello and
+		// transport parameters. It never resumes nor sends 0-RTT (AllowEarly is off with the persona). An error is
+		// final: never a stock QUIC hello instead (DESIGN14 §3), the race falls back to carrier T.
+		pq, n, err := chrometls.ActiveQUICConfig(qc, l.Pin, chrometls.QUICOptions{})
+		if err != nil {
+			return nil, err
+		}
+		// The persona's Initial size (1280 in builtin.json) would drop the handshake on a 1280-byte path MTU: capped
+		// at 1200, as wg's HTTPS/3 carrier does (a stated persona residual).
+		pq.InitialPacketSize = min(pq.InitialPacketSize, quicInitialPacketSize)
+		qc, scid = pq, n
+	}
 	sock, err := net.ListenUDP("udp", nil)
 	if err != nil {
 		return nil, err
 	}
 	udp := net.UDPAddrFromAddrPort(addr)
-	tr := &quic.Transport{Conn: sock}
+	tr := &quic.Transport{Conn: sock, ConnectionIDLength: scid}
 	var conn *quic.Conn
 	if early != nil {
 		conn, err = tr.DialEarly(ctx, udp, tc, qc)
@@ -164,8 +179,8 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 func (q *qCarrier) Kind() CarrierKind { return CarrierQ }
 func (q *qCarrier) Exporter() rome.Exporter {
 	return func(label string, context []byte, length int) ([]byte, error) {
-		cs := q.conn.ConnectionState().TLS
-		return cs.ExportKeyingMaterial(label, context, length)
+		// quic-go's (patch 7): crypto/tls's ExportKeyingMaterial panics after a driver's handshake (the persona).
+		return q.conn.ConnectionState().ExportKeyingMaterial(label, context, length)
 	}
 }
 func (q *qCarrier) ServerName() string                 { return q.sni }
