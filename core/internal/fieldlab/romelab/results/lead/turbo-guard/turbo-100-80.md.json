@@ -1,0 +1,39 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "d6900bffad958d7066e26a909655b6ef0a9948e3",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3004",
+    "binaries": {
+      "cuven-rome-labclient": "156bd5f08a336b18d71877cfb15f0fbed4c2e3f04941e1b8e9e2ecef23f121f6",
+      "cuven-rome-relay": "24868f67342fd2545c74a2881eb0b849b3b254057ae343c210cf7fbe15d1eabf",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "20688cbeb417b7dfbb3863d43bc0e65ddf46c9024d54f3fb1cfde2b7a6678550"
+    },
+    "cells": [
+      {
+        "Protocol": "rome-turbo",
+        "Path": "clean 100 Mbit/s 80 ms",
+        "N": 4,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 95.9854208484049,
+        "Lo": 95.87346398032639,
+        "Hi": 96.09737771648341,
+        "P50": 95.99572290464951,
+        "P95": 96.0447798101547,
+        "Min": 95.88760718890664,
+        "Max": 96.05518191690334,
+        "Errs": [
+          "void: 0.12 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 1,
+        "LagP99Micros": 400
+      }
+    ]
+  }
+]
