@@ -44,7 +44,10 @@ func splitExpiry(srtt time.Duration) time.Duration {
 }
 
 // splitReassembler joins the halves of Split envelopes of one carrier session, in memory only; safe for concurrent
-// use.
+// use. It relies on the peer assigning split ids SEQUENTIALLY per carrier session (wire's SplitPieces contract: id
+// increments per direction and session): the serial-distance expiry and the recent-completed ring assume it (R3: no
+// loss across a wrap with sequential ids; random ids would let the ring drop about 8 in 65,536 new messages). The
+// sender in this package assigns them that way (wiring commit, with its test).
 type splitReassembler struct {
 	mu      sync.Mutex
 	pending map[uint16]*splitEntry
