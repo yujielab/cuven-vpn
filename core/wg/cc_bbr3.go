@@ -33,3 +33,7 @@ func uplinkBBR3() func() congestion.Controller {
 	}
 	return nil
 }
+
+// BBR3Installable reports whether this client can upload with BBRv3 now: the gate passed, or
+// EnableExperimentalBBR3. The relay-side check is bbr3.Allowed() (with -bbr3-experimental).
+func BBR3Installable() bool { return uplinkBBR3() != nil }
