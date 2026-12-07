@@ -511,7 +511,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
         switch facts.serverName {
         case .bareIP:
             rows.append(Row(key: "服务器名称", value: "仅 IP 地址（无 SNI）", mark: .warn,
-                            footnote: "直接用 IP 地址和证书指纹连接、不发送域名，这种连接更容易被识别。建议在服务器上改用域名中继（安装时加 --domain 和伪装站点），IP 地址方式仍可继续使用。"))
+                            footnote: "直接用 IP 地址和自签名证书指纹连接、不发送域名，这是备用方式，更容易被识别。默认应使用你自己的域名：在服务器上重新运行一键部署脚本并加 --domain 你的域名（以及伪装站点）。IP 地址方式仍可继续使用。"))
         case .domain:
             rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
         case .notApplicable, nil:
