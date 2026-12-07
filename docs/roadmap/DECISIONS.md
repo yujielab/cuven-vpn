@@ -43,3 +43,10 @@ Answers given by the owner through the question dialog. They are binding for eve
    - **0-RTT session tickets: allowed.** Session tickets may be stored in the device keychain (this device only, never
      synced) for 0-RTT cold connects, and are erased with 删除配置和密钥.
    - **Smart mode preferring Hysteria 2 on lossy paths: deferred** until LOSSY-1's 1 % / 3 % lab numbers are in.
+8. **Client protocols** (owner, 2026-12-07: 「客户端只支持Rome和Solomon协议」, with 「兼容cuven rome协议」).
+   - The iOS client supports exactly two protocols: Cuven Solomon and Cuven Rome (DESIGN20, `docs/protocol/ROME-v1.md`,
+     on `claude/dazzling-cannon-a8slgc` until merged). Hysteria 2 leaves the app in the Rome version; existing HY2
+     profiles get a notice to rescan and are removed. The relay keeps no HY2 server (it never had one).
+   - The Rome client is built by the lead's tracks (this replaces DESIGN20 §0.6 "the owner builds the client").
+   - Re-sign compatibility (Plan B): the tunnel reads a keychain copy of its configuration when iOS hands it one
+     without ours; the owner accepted that the re-signer's wildcard keychain group exposes it like the credential.
