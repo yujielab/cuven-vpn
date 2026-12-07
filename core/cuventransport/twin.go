@@ -369,7 +369,7 @@ func (r *httpsRelay) serveTwin(ctx context.Context) error {
 	h3Port := r.udp.LocalAddr().(*net.UDPAddr).Port
 	route, stop := r.originRoute(ctx, twin)
 	defer stop()
-	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
+	admission := newDecoyAdmission()
 	return serveTCP(ctx, twin.Listener, twin.TLS, carrier, r.opts.Routes, r.decoy, h3Port, admission,
 		!r.opts.NoServerPersona, router, r.opts.H2liteRelay, route)
 }

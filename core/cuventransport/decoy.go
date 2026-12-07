@@ -31,10 +31,14 @@ const (
 	// decoyBodyLimit is the largest request body the decoy proxy forwards.
 	decoyBodyLimit = 1 << 20
 	// decoyBodyChunk is the unit in which the decoy proxy holds a body.
-	decoyBodyChunk         = 32 << 10
-	decoyMaxConnections    = 512
-	decoyMaxConnectionsIP  = 32
-	decoyReadHeaderTimeout = 10 * time.Second
+	decoyBodyChunk      = 32 << 10
+	decoyMaxConnections = 512
+	// decoyMaxConnectionsIP and decoyMaxConnectionsPrefix bound one address's and one network's connections (PROBE-D:
+	// 64 per address, so a single-address prober sees no limit before 64; over it, the address's own oldest idle
+	// connection is closed, not the newcomer refused). The network bound stays 128, as before.
+	decoyMaxConnectionsIP     = 64
+	decoyMaxConnectionsPrefix = 128
+	decoyReadHeaderTimeout    = 10 * time.Second
 	// decoyMaxStreams bounds the concurrent HTTP/2 requests of one TCP
 	// connection, as MaxIncomingStreams does on QUIC.
 	decoyMaxStreams = 16
@@ -401,7 +405,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 		return err
 	}
 	defer release()
-	admission := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
+	admission := newDecoyAdmission()
 	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona, nil, opts.H2liteRelay, nil)
 }
 
@@ -528,6 +532,14 @@ func newTCPAdmission(total, perIP int) *tcpAdmission {
 	}
 }
 
+// newDecoyAdmission returns the TCP port's admission: decoyMaxConnections in all, decoyMaxConnectionsIP per address
+// and decoyMaxConnectionsPrefix per network.
+func newDecoyAdmission() *tcpAdmission {
+	a := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
+	a.perPrefix = decoyMaxConnectionsPrefix
+	return a
+}
+
 // tcpSlot is one admitted connection of the TCP port.
 type tcpSlot struct {
 	admission *tcpAdmission
@@ -581,7 +593,10 @@ func (a *tcpAdmission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr) 
 	}
 	var oldest, oldestIdle *tcpSlot
 	for s := range a.slots {
-		if s.authorized || s.held.heldLocked(now) || now.Sub(s.accepted) < preAuthEvictAfter || !inTheWay(s) {
+		// An address's own connections may be evicted at any age (PROBE-D: a newcomer replaces the address's oldest
+		// rather than being refused); another address's only after preAuthEvictAfter, so churn cannot displace them.
+		young := now.Sub(s.accepted) < preAuthEvictAfter && s.bucket != bucket
+		if s.authorized || s.held.heldLocked(now) || young || !inTheWay(s) {
 			continue
 		}
 		if oldest == nil || s.accepted.Before(oldest.accepted) {

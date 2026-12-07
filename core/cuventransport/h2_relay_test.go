@@ -552,9 +552,10 @@ func TestTCPCarrierOutlastsConnectionFlood(t *testing.T) {
 		held.Wait()
 		return count
 	}
+	// Each network holds decoyMaxConnectionsPrefix: two addresses of decoyMaxConnectionsIP.
 	admitted := 0
-	for network := 1; network <= 4; network++ {
-		admitted += flood(network, 4)
+	for network := 1; network <= decoyMaxConnections/decoyMaxConnectionsPrefix; network++ {
+		admitted += flood(network, decoyMaxConnectionsPrefix/decoyMaxConnectionsIP)
 	}
 	if admitted != decoyMaxConnections {
 		t.Fatalf("the flood holds %d connections, want all %d", admitted, decoyMaxConnections)

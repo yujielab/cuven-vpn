@@ -153,11 +153,17 @@ func (r tcpRow) String() string {
 // openAndHoldTCP opens n TLS connections to addr from 127.0.0.1, holds them idle, and records how many complete
 // their handshake and how many are still open after pause (a read that times out is open).
 func openAndHoldTCP(t *testing.T, addr netip.AddrPort, n int, pause time.Duration) tcpRow {
+	return openAndHoldTCPFrom(t, netip.MustParseAddr("127.0.0.1"), addr, n, pause, nil)
+}
+
+// openAndHoldTCPFrom is openAndHoldTCP from the address from; during the pause it calls meanwhile, if set.
+func openAndHoldTCPFrom(t *testing.T, from netip.Addr, addr netip.AddrPort, n int, pause time.Duration, meanwhile func()) tcpRow {
 	t.Helper()
 	var row tcpRow
 	var conns []*tls.Conn
+	dialer := &net.Dialer{Timeout: 3 * time.Second, LocalAddr: &net.TCPAddr{IP: from.AsSlice()}}
 	for i := 1; i <= n; i++ {
-		raw, err := net.DialTimeout("tcp4", addr.String(), 3*time.Second)
+		raw, err := dialer.Dial("tcp4", addr.String())
 		if err == nil {
 			c := tls.Client(raw, &tls.Config{ServerName: "site.test", InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}})
 			c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -172,6 +178,9 @@ func openAndHoldTCP(t *testing.T, addr netip.AddrPort, n int, pause time.Duratio
 		if row.firstFailed == 0 {
 			row.firstFailed, row.failure = i, err.Error()
 		}
+	}
+	if meanwhile != nil {
+		meanwhile()
 	}
 	time.Sleep(pause)
 	for _, c := range conns {
@@ -214,17 +223,39 @@ func TestAdmissionParity(t *testing.T) {
 		row := openAndHold(t, s.start(t), n, 2*time.Second)
 		fmt.Fprintf(&report, "QUIC %-20s %d connections from one address: %s\n", s.name, n, row)
 	}
-	const nTCP = 48
+	// TCP (PROBE-D gate): 80 connections from one address, while 8 from another address are held. A prober sees no
+	// refusal; past 64, its own oldest connections are closed as idle ones are; the other address's stay open.
+	const nTCP, perAddress, others = 80, 64, 8
 	for _, s := range []struct {
 		name  string
+		relay bool
 		start func(*testing.T) netip.AddrPort
 	}{
-		{"relay (persona)", servers[0].start},
-		{"relay (no persona)", servers[1].start},
-		{"Go TLS server", func(t *testing.T) netip.AddrPort { return httptestTLS(t, cert) }},
+		{"relay (persona)", true, servers[0].start},
+		{"relay (no persona)", true, servers[1].start},
+		{"Go TLS server", false, func(t *testing.T) netip.AddrPort { return httptestTLS(t, cert) }},
 	} {
-		row := openAndHoldTCP(t, s.start(t), nTCP, 2*time.Second)
-		fmt.Fprintf(&report, "TCP  %-20s %d connections from one address: %s\n", s.name, nTCP, row)
+		addr := s.start(t)
+		var other tcpRow
+		otherDone := make(chan struct{})
+		row := openAndHoldTCPFrom(t, netip.MustParseAddr("127.0.0.1"), addr, nTCP, 2*time.Second, nil)
+		go func() {
+			defer close(otherDone)
+			other = openAndHoldTCPFrom(t, netip.MustParseAddr("127.0.0.2"), addr, others, 3*time.Second, nil)
+		}()
+		row2 := openAndHoldTCPFrom(t, netip.MustParseAddr("127.0.0.1"), addr, nTCP, time.Second, nil)
+		<-otherDone
+		fmt.Fprintf(&report, "TCP  %-20s %d connections from one address: %s; again beside %d from another: %s; the other: %s\n",
+			s.name, nTCP, row, others, row2, other)
+		if row.failed != 0 || row2.failed != 0 {
+			t.Errorf("TCP %s: a single-address prober was refused (%s / %s)", s.name, row, row2)
+		}
+		if other.aliveAtEnd != others {
+			t.Errorf("TCP %s: a prober from one address closed %d of another address's connections", s.name, others-other.aliveAtEnd)
+		}
+		if s.relay && (row.aliveAtEnd != perAddress || row2.aliveAtEnd > perAddress) {
+			t.Errorf("TCP %s: one address holds %d / %d connections, want at most %d", s.name, row.aliveAtEnd, row2.aliveAtEnd, perAddress)
+		}
 	}
 	t.Logf("admission, as a prober sees it:\n%s", report.String())
 }

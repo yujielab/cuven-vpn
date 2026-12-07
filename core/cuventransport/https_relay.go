@@ -116,7 +116,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		tokens: tokens,
 		udp:    udp, tcp: tcp, quicTLS: quicTLS, tcpTLS: tcpTLS, cfg: cfg, opts: opts, hub: hub,
 		admission:    newHTTPS3Admission(cfg.MaxPeers+preAuthBudget, opts.MaxConnectionsPerIP),
-		tcpAdmission: newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP),
+		tcpAdmission: newDecoyAdmission(),
 		decoy:        decoy, releaseDecoy: release,
 	}
 	r.admission.counters = opts.Counters

@@ -168,7 +168,7 @@ func TestTwinSplicesLeaveTheAdmission(t *testing.T) {
 	tcpStartRelayWithCert(t, cert, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{Twin: twin})
 	addr := twin.Listener.Addr().String()
 	var conns []net.Conn
-	for range decoyMaxConnectionsIP {
+	for range twinMaxSplicesIP {
 		c, err := net.Dial("tcp4", addr)
 		if err != nil {
 			t.Fatal(err)
@@ -177,12 +177,17 @@ func TestTwinSplicesLeaveTheAdmission(t *testing.T) {
 		conns = append(conns, c)
 	}
 	time.Sleep(1500 * time.Millisecond)
-	extra, err := net.Dial("tcp4", addr)
-	if err != nil {
-		t.Fatal(err)
+	// More than the admission's per-address limit of newcomers, each admitted (it would evict the address's oldest,
+	// were the spliced ones still in the admission) and then refused a splice by the twin's own bound.
+	for range decoyMaxConnectionsIP + 1 {
+		extra, err := net.Dial("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer extra.Close()
+		extra.Write([]byte("GET / HTTP/1.1\r\n"))
 	}
-	defer extra.Close()
-	extra.Write([]byte("GET / HTTP/1.1\r\n"))
+	time.Sleep(100 * time.Millisecond)
 	closed := 0
 	for _, c := range conns {
 		c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
@@ -192,7 +197,7 @@ func TestTwinSplicesLeaveTheAdmission(t *testing.T) {
 		c.Close()
 	}
 	if closed > 0 {
-		t.Errorf("connection #%d from one IP closed %d earlier spliced connection(s)", decoyMaxConnectionsIP+1, closed)
+		t.Errorf("%d newcomers from one IP closed %d earlier spliced connection(s)", decoyMaxConnectionsIP+1, closed)
 	}
 }
 
