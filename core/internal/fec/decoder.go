@@ -43,6 +43,9 @@ type Decoder struct {
 	// Redundant counts well-formed repairs that covered no missing source (every loss was already repaired, or
 	// there was none): dropped unread.
 	Redundant uint64
+	// work counts the elimination's byte operations (multiply-adds of symbol and coefficient bytes), the cost the
+	// budget bounds: a load-independent measure for the tests (TestHostileBudget).
+	work uint64
 }
 
 type row struct {
@@ -256,6 +259,7 @@ func (d *Decoder) known(c int) {
 			continue
 		}
 		mulAdd(r.sym[:], sym, r.coef[c])
+		d.work += uint64(len(sym))
 		r.n = max(r.n, len(sym))
 		r.coef[c] = 0
 		if r.pivot == c { // only one row has a nonzero in a pivot column
@@ -334,6 +338,7 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 				return nil
 			}
 			mulAdd(r.sym[:], d.src[c][:d.srcN[c]], k)
+			d.work += uint64(d.srcN[c])
 			r.n = max(r.n, d.srcN[c])
 		} else {
 			r.coef[c] = k
@@ -423,6 +428,7 @@ func (d *Decoder) addRow(dst, src *row, k byte) {
 		}
 	}
 	mulAdd(dst.sym[:], src.sym[:src.n], k)
+	d.work += uint64(span + src.n)
 	dst.n = max(dst.n, src.n)
 }
 
