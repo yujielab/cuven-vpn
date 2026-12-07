@@ -110,6 +110,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"LeakCheck.Test":             func() { _, _ = (&LeakCheck{}).Test() },
 		"LeakCheck.StartTransition":  func() { _ = (&LeakCheck{}).StartTransition("x") },
 		"LeakCheck.FinishTransition": func() { _, _ = (&LeakCheck{}).FinishTransition() },
+		"LeakCheck.NetworkChanged":   func() { (&LeakCheck{}).NetworkChanged() },
 		"LeakCheck.Close":            func() { (&LeakCheck{}).Close() },
 		"Bypass.Close":               func() { newBypass().Close() },
 
