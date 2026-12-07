@@ -532,6 +532,9 @@ func (m *carrierManager) carrier() Carrier {
 	return CarrierNone
 }
 
+// innerIdle implements coverLink: COST-5a's local idle.
+func (m *carrierManager) innerIdle() bool { return m.idle.idle(time.Now()) }
+
 func (m *carrierManager) relayCoverLevel() cover.Level {
 	if m.current.Load() == nil {
 		return cover.Off

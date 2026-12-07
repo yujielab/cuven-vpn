@@ -41,7 +41,20 @@ type coverLink interface {
 	// keepalive makes wireguard-go send a keepalive now, or start a
 	// handshake when it has no current keypair (Peer.SendKeepalive).
 	keepalive()
+	// innerIdle reports whether the tunnel is locally idle (COST-5a: no inner
+	// packet for 30 s, or asleep).
+	innerIdle() bool
 }
+
+// idleKeepers is the 实验性 idle-keeper switch (EnableIdleKeepers), off by default.
+var idleKeepers atomic.Bool
+
+// EnableIdleKeepers turns the idle-keeper experiment on or off for every tunnel: while a tunnel is locally idle
+// (COST-5a), both keepers draw their silence from cover.IdleKeeperMin to cover.IdleKeeperMax instead of today's
+// ranges, and the first inner packet returns them to today's at once. The connect and idle-end episodes are
+// unchanged (the idle-end episode covers the onset). Off by default: it changes the idle rhythm, so it needs the
+// classifier cells before it can be listed.
+func EnableIdleKeepers(on bool) { idleKeepers.Store(on) }
 
 const (
 	// coverOverhead is the fixed length a version 3 envelope adds.
@@ -107,6 +120,8 @@ type clientObfuscation struct {
 	bytes        cover.Bucket
 	startupUntil time.Time
 	wgDelay      time.Duration
+	// stretched: the keeper delays were drawn from the idle range (idleKeepers); real data redraws them.
+	stretched    bool
 	wgAttempt    int64 // Tick of the keeper's last keepalive.
 	passiveFor   int64 // passiveFrom value passiveDelay was drawn for.
 	passiveDelay time.Duration
@@ -386,6 +401,7 @@ func (o *clientObfuscation) coverBytes() (sent, received uint64) {
 // realData raises EvIdleEnd when real data follows a long enough silence:
 // the built-in FRONT machine starts an after-idle episode.
 func (o *clientObfuscation) realData(now time.Time, t int64) {
+	o.unstretch()
 	silence := time.Duration(t - o.lastReal.Swap(t))
 	if silence < cover.IdleEventFloor {
 		return
@@ -395,6 +411,20 @@ func (o *clientObfuscation) realData(now time.Time, t int64) {
 	woke := machines.Dispatch(cover.EvIdleEnd, profile, now, cover.Inputs{Room: o.room(), Silence: silence}, o.push)
 	o.mu.Unlock()
 	if woke {
+		o.poke()
+	}
+}
+
+// unstretch returns keeper delays drawn from the idle range to today's ranges on the first inner packet, and wakes
+// the loop so the next deadline follows them.
+func (o *clientObfuscation) unstretch() {
+	o.mu.Lock()
+	was := o.stretched
+	if was {
+		o.wgDelay, o.quicDelay, o.stretched = cover.WGKeepalive(o.rng), cover.QUICKeeper(o.rng), false
+	}
+	o.mu.Unlock()
+	if was {
 		o.poke()
 	}
 }
@@ -421,11 +451,16 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	kind := o.link.carrier()
 	activity := o.link.lastActivity()
 
+	idle := idleKeepers.Load() && o.link.innerIdle()
+
 	o.mu.Lock()
 	fireWG := time.Duration(t-max(o.lastWG.Load(), o.wgAttempt)) >= o.wgDelay
 	if fireWG {
 		o.wgAttempt = t
 		o.wgDelay = cover.WGKeepalive(o.rng)
+		if idle {
+			o.wgDelay, o.stretched = cover.IdleKeeper(o.rng), true
+		}
 	}
 	// Clear the flag before reading passiveFrom, so a receive that sets it
 	// afterwards either is seen here or wakes the loop.
@@ -445,6 +480,9 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	if now.Sub(laterOf(activity, o.quicAttempt)) >= o.quicDelay {
 		o.quicAttempt = now
 		o.quicDelay = cover.QUICKeeper(o.rng)
+		if idle {
+			o.quicDelay, o.stretched = cover.IdleKeeper(o.rng), true
+		}
 		if kind == CarrierHTTPS3 {
 			quicDataLen = cover.SmallDataLen(o.rng)
 		}
