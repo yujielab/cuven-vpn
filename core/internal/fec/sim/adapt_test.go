@@ -94,11 +94,11 @@ func TestSweepAdaptive(t *testing.T) {
 }
 
 // adapt: up at once only on evidence (the Wilson lower bound over the last 2048 judged seqs past the ceiling below
-// the target), down only after the dwell, to the lowest level the loss since the level was entered allows (the first
-// review's case: 7 % then 1.4 %, 0.9 %, 0.1 %).
+// the target), down only after the dwell and on evidence too (the upper bound of the loss since the level was
+// entered under 70 % of the lower level's ceiling; the first review's case: 7 % then 1.4 %, 0.9 %, 0.05 %).
 func TestAdaptSteps(t *testing.T) {
 	enc, _ := fec.NewEncoder(fec.Config{Window: 32, Step: 32, Repairs: 2})
-	s := &sim{p: Params{Levels: DefaultLevels}, enc: enc}
+	s := &sim{p: Params{Levels: ConstrainedLevels}, enc: enc} // the table is written for the 0.3 % off band
 	s.setLevel(0)
 	var lost, judged int
 	for i, tc := range []struct {
@@ -112,9 +112,12 @@ func TestAdaptSteps(t *testing.T) {
 		{time.Second, 28, 3},     // 1.4 %: no step down inside the dwell
 		{2 * time.Second, 28, 2}, // after it: 1.4 % since level 3 was entered is over 70 % of 1.5 %: level 2
 		{time.Second, 18, 2},     // 0.9 %: dwell again
-		{2 * time.Second, 18, 1}, // 0.9 % since: under 70 % of 1.5 %
-		{3 * time.Second, 2, 0},  // 0.1 %: off
-		{0, 0, 0},                // an old or repeated report is ignored
+		{2 * time.Second, 18, 2}, // 0.9 % since, but over 4096 seqs the upper bound (1.34 %) is not under 1.05 %
+		{3 * time.Second, 6, 1},  // 42 of 6144 since: upper bound 1.01 %, under 70 % of 1.5 %
+		{time.Second, 1, 1},      // 0.05 %: inside the dwell
+		{time.Second, 1, 1},
+		{time.Second, 1, 0}, // 3 of 6144 since: upper bound 0.19 %, under 70 % of 0.3 %: off
+		{0, 0, 0},           // an old or repeated report is ignored
 	} {
 		s.now += tc.after
 		if tc.after > 0 {
@@ -129,6 +132,9 @@ func TestAdaptSteps(t *testing.T) {
 	if s.level != 0 || len(s.reports) == 0 || s.reports[len(s.reports)-1].judged != judged {
 		t.Fatal("an older report was taken")
 	}
+	if hi := wilsonUpper(42, 6144); hi < 0.0100 || hi > 0.0102 {
+		t.Fatalf("wilsonUpper(42, 6144) = %v", hi)
+	}
 	if lo := wilsonLower(0, 100); lo != 0 {
 		t.Fatalf("wilsonLower(0, 100) = %v", lo)
 	}
@@ -140,15 +146,33 @@ func TestAdaptSteps(t *testing.T) {
 // The controller holds still under steady loss: R3's probe (20 Mbit/s, 80 ms, CUBIC, 60 s, 3 seeds) gave 58–80
 // switches a minute at 0.2–0.4 % with the per-seq EWMA. Now: at most a few, and no repair bytes at 0.2 %.
 func TestAdaptStable(t *testing.T) {
-	for _, loss := range []float64{0.002, 0.0035, 0.015, 0.04} {
+	for _, tc := range []struct {
+		levels []Level
+		loss   float64
+	}{
+		// Around the default off band (0.1 %), which R3 looks at.
+		{DefaultLevels, 0.0005}, {DefaultLevels, 0.001}, {DefaultLevels, 0.0015},
+		{DefaultLevels, 0.0035}, {DefaultLevels, 0.015}, {DefaultLevels, 0.04},
+		// Low Data Mode keeps 0.3 %: no repair bytes at 0.2 %.
+		{ConstrainedLevels, 0.002}, {ConstrainedLevels, 0.0035},
+	} {
 		for seed := range uint64(3) {
-			p := adaptive(base(uniform(loss), 80*time.Millisecond, "cubic", seed+1))
+			p := adaptive(base(uniform(tc.loss), 80*time.Millisecond, "cubic", seed+1))
+			p.Levels = tc.levels
 			p.Duration = time.Minute
 			r := Run(p)
-			if r.Switches > 4 || loss == 0.002 && r.RepairBytes > 0 {
-				t.Errorf("%.2f %% seed %d: %d switches, %d repair bytes, levels %v", 100*loss, seed, r.Switches, r.RepairBytes, r.LevelTime)
+			constrained := tc.levels[0].MaxLoss == ConstrainedLevels[0].MaxLoss
+			if r.Switches > 4 || constrained && tc.loss == 0.002 && r.RepairBytes > 0 {
+				t.Errorf("%.2f %% (off below %.1f %%) seed %d: %d switches, %d repair bytes, levels %v",
+					100*tc.loss, 100*tc.levels[0].MaxLoss, seed, r.Switches, r.RepairBytes, r.LevelTime)
 			}
 		}
+	}
+	// No repair bytes at 0.02 % under the default either.
+	p := adaptive(base(uniform(0.0002), 80*time.Millisecond, "cubic", 1))
+	p.Duration = time.Minute
+	if r := Run(p); r.RepairBytes > 0 {
+		t.Errorf("0.02 %%: %d repair bytes", r.RepairBytes)
 	}
 }
 
