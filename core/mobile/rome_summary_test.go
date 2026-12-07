@@ -60,9 +60,11 @@ func TestRomeLinkSummary(t *testing.T) {
 		!strings.Contains(out, `"pinned":true`) {
 		t.Fatalf("summary %s, %v", out, err)
 	}
-	for _, bad := range []string{"", "ROME1:", "ROME1:!!!", "hy2://x", text + "x"} {
-		if _, err := RomeLinkSummary(bad); err == nil {
-			t.Fatalf("%q accepted", bad)
+	// Errors are one fixed message: ParseLink's can quote a key name from the link.
+	unknownKey := rome.LinkPrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"secret-looking-key":1}`))
+	for _, bad := range []string{"", "ROME1:", "ROME1:!!!", "hy2://x", text + "x", unknownKey} {
+		if _, err := RomeLinkSummary(bad); err == nil || err.Error() != "not a valid ROME1: link" {
+			t.Fatalf("%q: %v", bad, err)
 		}
 	}
 }

@@ -1,6 +1,10 @@
 package romeclient
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
@@ -32,6 +36,12 @@ const (
 	recordTLS        = 4 // key u16-len | ticket u16-len | state u16-len
 
 	linkDigestLabel = "cuven/rome/tickets/v1"
+	// exportKeyLabel derives the export's sealing key from the link's seed: the exported tickets and TLS sessions
+	// log in without the Ed25519 key (type 2), so the bytes must be useless without the link (R1).
+	exportKeyLabel = "cuven/rome/tickets/v1 export"
+	// exportHeader is format | link digest | nonce; the records follow sealed (AES-256-GCM, header as AAD).
+	exportHeader  = 1 + 32 + 12
+	exportMinimum = exportHeader + 16
 )
 
 var (
@@ -71,6 +81,7 @@ type storedTicket struct {
 // ticketStore is W1's TicketStore.
 type ticketStore struct {
 	digest [32]byte
+	seal   cipher.AEAD // keyed from the link's seed (exportKeyLabel)
 	tls    *tlsSessions
 
 	mu       sync.Mutex
@@ -80,7 +91,20 @@ type ticketStore struct {
 }
 
 func newRomeTicketStore(link rome.Link) TicketStore {
-	return &ticketStore{digest: linkDigest(link), tls: newTLSSessions()}
+	s := &ticketStore{digest: linkDigest(link), tls: newTLSSessions()}
+	key, err := hkdf.Key(sha256.New, link.Seed[:], s.digest[:], exportKeyLabel, 32)
+	if err != nil {
+		panic(err) // fixed sizes: cannot fail
+	}
+	defer clear(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		panic(err)
+	}
+	if s.seal, err = cipher.NewGCM(block); err != nil {
+		panic(err)
+	}
+	return s
 }
 
 func init() { newTicketStore = newRomeTicketStore }
@@ -93,8 +117,10 @@ func (s *ticketStore) Take() (*rome.TicketCapsule, *EarlyState, bool) {
 	defer s.mu.Unlock()
 	now := ticketNow()
 	for len(s.tickets) > 0 {
-		t := s.tickets[len(s.tickets)-1]
-		s.tickets = s.tickets[:len(s.tickets)-1]
+		last := len(s.tickets) - 1
+		t := s.tickets[last]
+		s.tickets[last] = storedTicket{} // no secret left in the backing array
+		s.tickets = s.tickets[:last]
 		if !now.Before(t.expires) {
 			clear(t.capsule.Secret[:])
 			continue
@@ -123,10 +149,16 @@ func (s *ticketStore) Put(t rome.TicketCapsule) {
 	t.Ticket = slices.Clone(t.Ticket)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if cap(s.tickets) < maxRomeTickets+1 {
+		// One backing array for the store's life: append never moves secrets to a new one and leaves the old behind.
+		s.tickets = append(make([]storedTicket, 0, maxRomeTickets+1), s.tickets...)
+	}
 	s.tickets = append(s.tickets, storedTicket{capsule: t, expires: ticketNow().Add(lifetime)})
 	for len(s.tickets) > maxRomeTickets {
-		clear(s.tickets[0].capsule.Secret[:])
-		s.tickets = s.tickets[1:]
+		// Shift in place, so the dropped secret is overwritten and the freed slot zeroed (never left unreachable).
+		copy(s.tickets, s.tickets[1:])
+		s.tickets[len(s.tickets)-1] = storedTicket{}
+		s.tickets = s.tickets[:len(s.tickets)-1]
 	}
 }
 
@@ -139,9 +171,7 @@ func (s *ticketStore) Remember(settings rome.Settings, h3 *http3.Settings) {
 
 func (s *ticketStore) Forget() {
 	s.mu.Lock()
-	for i := range s.tickets {
-		clear(s.tickets[i].capsule.Secret[:])
-	}
+	clear(s.tickets[:cap(s.tickets)])
 	s.tickets, s.settings, s.h3 = nil, nil, nil
 	s.mu.Unlock()
 	s.tls.forget()
@@ -153,13 +183,14 @@ func (s *ticketStore) empty() bool {
 	return len(s.tickets) == 0 && s.settings == nil && s.h3 == nil && s.tls.empty()
 }
 
-// Export returns the store for the keychain: format, link digest, then records, newest tickets last; nil when there
-// is no ticket and no TLS session (settings alone are not worth a keychain item).
+// Export returns the store for the keychain: format, link digest, nonce, then the records sealed under the link's
+// key, newest tickets last; nil when there is no ticket and no TLS session (settings alone are not worth a keychain
+// item).
 func (s *ticketStore) Export() []byte {
-	out := append([]byte{ticketStoreFormat}, s.digest[:]...)
+	var out []byte // the plaintext records
 	records := 0
 	add := func(kind byte, body []byte) {
-		if len(body) > 0xffff || len(out)+3+len(body) > MaxTicketStoreExport {
+		if len(body) > 0xffff || exportMinimum+len(out)+3+len(body) > MaxTicketStoreExport {
 			return
 		}
 		out = append(out, kind)
@@ -209,11 +240,17 @@ func (s *ticketStore) Export() []byte {
 	for _, e := range s.tls.export() {
 		add(recordTLS, e)
 	}
+	defer clear(out)
 	if records == 0 {
-		clear(out)
 		return nil
 	}
-	return out
+	sealed := make([]byte, exportHeader, exportMinimum+len(out))
+	sealed[0] = ticketStoreFormat
+	copy(sealed[1:], s.digest[:])
+	if _, err := rand.Read(sealed[1+32 : exportHeader]); err != nil {
+		return nil
+	}
+	return s.seal.Seal(sealed, sealed[1+32:exportHeader], out, sealed[:exportHeader])
 }
 
 // Import restores an export into an empty store. Another link's export, or a store that already holds state (it is
@@ -223,15 +260,25 @@ func (s *ticketStore) Import(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
-	if len(data) > MaxTicketStoreExport || len(data) < 1+32 || data[0] != ticketStoreFormat {
+	if len(data) > MaxTicketStoreExport || len(data) < exportMinimum || data[0] != ticketStoreFormat {
 		return errTicketStoreFormat
 	}
+	// Another link's export, or one that does not open under this link's key (another seed, or tampered with),
+	// imports nothing.
+	if [32]byte(data[1:33]) != s.digest {
+		return nil
+	}
+	plain, err := s.seal.Open(nil, data[1+32:exportHeader], data[exportHeader:], data[:exportHeader])
+	if err != nil {
+		return nil
+	}
+	defer clear(plain)
 	type record struct {
 		kind byte
 		body []byte
 	}
 	var records []record
-	for rest := data[1+32:]; len(rest) > 0; {
+	for rest := plain; len(rest) > 0; {
 		if len(rest) < 3 {
 			return errTicketStoreFormat
 		}
@@ -296,7 +343,7 @@ func (s *ticketStore) Import(data []byte) error {
 			sessions = append(sessions, f)
 		}
 	}
-	if [32]byte(data[1:33]) != s.digest || !s.empty() {
+	if !s.empty() {
 		for i := range tickets {
 			clear(tickets[i].capsule.Secret[:])
 		}
@@ -307,7 +354,9 @@ func (s *ticketStore) Import(data []byte) error {
 		tickets = tickets[len(tickets)-maxRomeTickets:]
 	}
 	s.mu.Lock()
-	s.tickets, s.settings, s.h3 = tickets, settings, h3
+	s.tickets = append(make([]storedTicket, 0, maxRomeTickets+1), tickets...)
+	clear(tickets)
+	s.settings, s.h3 = settings, h3
 	s.mu.Unlock()
 	s.tls.restore(sessions)
 	return nil
@@ -447,7 +496,7 @@ func (c *tlsSessions) export() [][]byte {
 func (c *tlsSessions) restore(sessions [][3][]byte) {
 	for i := len(sessions) - 1; i >= 0; i-- {
 		f := sessions[i]
-		state, err := tls.ParseSessionState(f[2])
+		state, err := tls.ParseSessionState(slices.Clone(f[2])) // the plaintext is cleared after Import
 		if err != nil {
 			continue
 		}

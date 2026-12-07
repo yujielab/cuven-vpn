@@ -47,6 +47,16 @@ func TestTicketStoreSingleUse(t *testing.T) {
 	for i := byte(1); i <= 3; i++ {
 		s.Put(ticket(i, 3600))
 	}
+	// The oldest beyond two is dropped without a trace in the backing array, which never moves.
+	st := s.(*ticketStore)
+	if cap(st.tickets) != maxRomeTickets+1 {
+		t.Fatalf("backing array of %d", cap(st.tickets))
+	}
+	for _, slot := range st.tickets[:cap(st.tickets)] {
+		if slot.capsule.Secret[0] == 1 {
+			t.Fatal("the dropped ticket is still in the backing array")
+		}
+	}
 	s.Put(rome.TicketCapsule{Lifetime: 3600}) // no body: ignored
 	s.Put(ticket(9, 0))                       // no lifetime: ignored
 	for _, want := range []byte{3, 2} {
@@ -57,6 +67,12 @@ func TestTicketStoreSingleUse(t *testing.T) {
 	}
 	if _, _, ok := s.Take(); ok {
 		t.Fatal("a ticket was taken twice, or the oldest beyond two was kept")
+	}
+	// Taken and dropped tickets leave nothing behind in the slice's backing array.
+	for i, old := range st.tickets[:cap(st.tickets)] {
+		if old.capsule.Secret != ([32]byte{}) || old.capsule.Ticket != nil {
+			t.Fatalf("backing array slot %d still holds ticket %d", i, old.capsule.Secret[0])
+		}
 	}
 	// A ticket put back unsent keeps its expiry (Take reports the remaining lifetime).
 	s.Put(ticket(4, 60))
@@ -177,7 +193,25 @@ func TestTicketStoreExportImport(t *testing.T) {
 			t.Fatalf("%s: another link's export was imported", name)
 		}
 	}
-	// The name and the seed are not bound (renaming a profile keeps its tickets).
+	// The same entrance with another seed: the export does not open under its key, so nothing is imported.
+	reseeded := ticketLink()
+	reseeded.Seed[0]++
+	if r := NewTicketStore(reseeded); r.Import(data) != nil || r.Export() != nil {
+		t.Fatal("an export opened under another seed")
+	}
+	// Any flipped byte after the digest (nonce, ciphertext or tag) means tampering: nothing is imported.
+	for _, at := range []int{33, 50, len(data) - 1} {
+		tampered := append([]byte(nil), data...)
+		tampered[at] ^= 1
+		if r := NewTicketStore(link); r.Import(tampered) != nil || r.Export() != nil {
+			t.Fatalf("a tampered export (byte %d) was imported", at)
+		}
+	}
+	// Neither a ticket's secret nor its body appears in the clear.
+	if bytes.Contains(data, []byte{2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) || bytes.Contains(data, []byte{'t', 2}) {
+		t.Fatal("the export holds a ticket in the clear")
+	}
+	// The name is not bound (renaming a profile keeps its tickets).
 	renamed := ticketLink()
 	renamed.Name = "office"
 	if r := NewTicketStore(renamed); r.Import(data) != nil || r.Export() == nil {
@@ -206,16 +240,25 @@ func TestTicketStoreMalformed(t *testing.T) {
 	s.Remember(rome.Settings{rome.SettingEarlyData: 1}, &http3.Settings{})
 	s.Put(ticket(1, 3600))
 	good := s.Export()
-	digest := linkDigest(link)
-	header := append([]byte{ticketStoreFormat}, digest[:]...)
+	st := s.(*ticketStore)
+	// seal builds an export with these plaintext records, sealed under the link's key as Export does.
+	seal := func(plain []byte) []byte {
+		out := append([]byte{ticketStoreFormat}, st.digest[:]...)
+		out = append(out, make([]byte, 12)...)
+		return st.seal.Seal(out, out[33:45], plain, out[:45])
+	}
+	plain, err := st.seal.Open(nil, good[33:45], good[45:], good[:45])
+	if err != nil {
+		t.Fatal(err)
+	}
 	record := func(kind byte, body []byte) []byte {
-		return append(append(append([]byte(nil), header...), kind, byte(len(body)>>8), byte(len(body))), body...)
+		return seal(append([]byte{kind, byte(len(body) >> 8), byte(len(body))}, body...))
 	}
 	bad := map[string][]byte{
 		"format":        append([]byte{2}, good[1:]...),
-		"short":         good[:20],
-		"truncated":     good[:len(good)-1],
-		"trailing":      append(append([]byte(nil), good...), 1),
+		"short":         good[:44],
+		"truncated":     seal(plain[:len(plain)-1]),
+		"trailing":      seal(append(append([]byte(nil), plain...), 1)),
 		"kind":          record(9, nil),
 		"short ticket":  record(recordTicket, make([]byte, 40)),
 		"long ticket":   record(recordTicket, make([]byte, 32+8+rome.MaxTicketSize+1)),
@@ -224,7 +267,7 @@ func TestTicketStoreMalformed(t *testing.T) {
 		"h3 flags":      record(recordH3Settings, []byte{4}),
 		"tls fields":    record(recordTLS, []byte{0, 5, 1}),
 		"tls trailing":  record(recordTLS, []byte{0, 0, 0, 0, 0, 0, 9}),
-		"oversized":     append(append([]byte(nil), header...), make([]byte, MaxTicketStoreExport)...),
+		"oversized":     append(append([]byte(nil), good...), make([]byte, MaxTicketStoreExport)...),
 		"empty h3 body": record(recordH3Settings, nil),
 	}
 	for name, data := range bad {
@@ -240,7 +283,7 @@ func TestTicketStoreMalformed(t *testing.T) {
 		t.Fatal("nil input is not an error")
 	}
 	// A TLS session TLS cannot parse is skipped; the rest imports.
-	withBadTLS := append(append([]byte(nil), good...), recordTLS, 0, 9, 0, 1, 'k', 0, 1, 'x', 0, 1, 'y')
+	withBadTLS := seal(append(append([]byte(nil), plain...), recordTLS, 0, 9, 0, 1, 'k', 0, 1, 'x', 0, 1, 'y'))
 	fresh := NewTicketStore(link)
 	if err := fresh.Import(withBadTLS); err != nil {
 		t.Fatal(err)

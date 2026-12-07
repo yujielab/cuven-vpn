@@ -11,6 +11,8 @@ import (
 // (hs) wires them to core/romeclient, W1 (wire) fills RomeLinkSummary and the ticket store. Rome replaces the
 // Hysteria 2 relay (DECISIONS #8) once it lands.
 
+var errRomeLink = errors.New("not a valid ROME1: link")
+
 var errRomeNotImplemented = errors.New("Cuven Rome: not available in this build")
 
 // RomeLinkSummary decodes a ROME1: link and returns a JSON summary without any secret: {"name", "hosts" (count),
@@ -19,7 +21,8 @@ func RomeLinkSummary(link string) (string, error) {
 	quiet()
 	l, err := rome.ParseLink(link)
 	if err != nil {
-		return "", err
+		// A fixed message: ParseLink's can quote a key name taken from the link.
+		return "", errRomeLink
 	}
 	clear(l.Seed[:])
 	carriers := ""
