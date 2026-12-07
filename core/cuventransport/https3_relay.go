@@ -20,6 +20,8 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 const (
@@ -114,6 +116,14 @@ type HTTPS3Options struct {
 	// reference file server over an empty site, E1), or with NoServerPersona
 	// the stock Go server's 404 (http.NotFound).
 	DecoyDir string
+	// DecoySite, when DecoyURL and DecoyDir are empty, is a website generated
+	// from the install's seed (DESIGN19 PROBE-2, decoy_site.go), served by the
+	// persona's file server with its own 404 page.
+	DecoySite *GeneratedSite
+	// ServerHeader, when set, is the Server header of every static or default
+	// decoy answer on all three HTTP versions (DESIGN19 PROBE-2; off by default:
+	// a server name invites checks of the stack values it implies).
+	ServerHeader string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
 	// MaxConnectionsPerIP limits the unauthorized QUIC connections of one
@@ -147,6 +157,10 @@ type HTTPS3Options struct {
 	// pacing holds back the inner TCP's ramp-up. It changes nothing on the
 	// wire.
 	BBRCongestionControl bool
+	// NoFullPad turns off DESIGN19 R17's downstream full-size padding (fullpad.go): by default the relay pads each
+	// ack-eliciting 1-RTT packet within FullPadReach of the path's maximum up to it, as real H3 servers fill bulk
+	// packets. cuven-wg-relay -fullpad=false sets it.
+	NoFullPad bool
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
 	// Routes, if set, is offered every request that is not an authorized carrier request,
@@ -162,13 +176,20 @@ type HTTPS3Options struct {
 	// EarlyData accepts 0-RTT on the HTTPS/3 port for 快速恢复连接 (DESIGN19 REL-1b, 实验性; early_relay.go): a
 	// CONNECT-UDP request in a client's 0-RTT data starts its session one round trip earlier. Off: 0-RTT stays off.
 	EarlyData bool
+	// EarlyInitiation (with EarlyData; REL-1b): an early session forwards one WireGuard handshake initiation that
+	// follows the probe before the QUIC handshake completes, so WireGuard answers with the handshake (earlyGate).
+	EarlyInitiation bool
+	// EarlyWindow (with EarlyData; REL-1b) is how old a ticket may be and still carry early data. At most 10
+	// minutes (or 0): the original rules. Longer: requests must carry clock-stamped nonces (early_relay.go), so the
+	// nonce cache stays minutes long and 0-RTT keeps working after a long idle.
+	EarlyWindow time.Duration
 	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, the TCP
 	// port's TLS versions and suites of the given configuration (TLS 1.3 only with a pinned certificate, TLS 1.2 with
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
 	// QUIC idle timeout of max(15 s, IdleTimeout).
 	NoServerPersona bool
-	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
-	// covered until the server CRYPTO tap (quic-go patch 10) lands.
+	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port has its
+	// own mode, MirageQUIC.
 	Mirage MirageMode
 	// DatagramMark (DESIGN19, 实验性; off by default until clients send the mark): the QUIC port offers DATAGRAM
 	// frames only to a connection whose ClientHello carries a valid, first-seen Mirage token in client_random (the
@@ -193,6 +214,13 @@ type HTTPS3Options struct {
 	// the decoy-only server, as without the option. Its Listener stays nil (the relay's TCP listener serves). nil:
 	// none. TCP only: the QUIC port is not covered.
 	MirageOrigin *TwinOptions
+	// MirageQUIC is PROBE-1's Mirage on the HTTPS/3 (QUIC) port (mirage_quic.go, 实验性): MirageCompat opens each
+	// new client's Initial packets and counts its token; MirageStrict also sends every client without a valid token,
+	// datagram for datagram, to MirageQUICOrigin's UDP port while that origin answers (and MirageOrigin, when set, is
+	// active). MirageOff: the socket is handed to quic-go untouched.
+	MirageQUIC MirageMode
+	// MirageQUICOrigin is the origin's UDP host:port for MirageQUIC strict.
+	MirageQUICOrigin string
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
 	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to relayCarrierWindow for an authorized
 	// carrier only (announce, then raise).
@@ -277,7 +305,8 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	// request but CONNECT-UDP and Rome's waits for the handshake (awaitHandshake).
 	quicConfig := https3QUICConfig(cfg, opts)
 	if opts.EarlyData {
-		relay.early = newEarlyData()
+		relay.early = newEarlyDataWindow(opts.EarlyWindow)
+		relay.earlyInitiation = opts.EarlyInitiation
 		if err := relay.early.configure(quicTLS); err != nil {
 			return err
 		}
@@ -335,6 +364,22 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
+		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
+		ResumeOnMigration: relayResumeOnMigration,
+	}
+	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
+	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
+	var inner interface {
+		PacketSize(size, max int, ackOnly bool) int
+	}
+	if profile.RelayWire() {
+		inner = profile.NewWirePolicy(profile.Active(), false, 0)
+	}
+	switch {
+	case !opts.NoFullPad:
+		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
+	case inner != nil:
+		config.PacketSizePolicy = inner
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
@@ -1075,6 +1120,8 @@ type https3Relay struct {
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
 	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
 	allow0RTT bool
+	// earlyInitiation: HTTPS3Options.EarlyInitiation.
+	earlyInitiation bool
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
@@ -1266,7 +1313,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var err error
 	if early {
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
-		carrier.early = &earlyGate{conn: conn, codec: codec}
+		carrier.early = &earlyGate{conn: conn, codec: codec, initiation: h.earlyInitiation}
 		if err == nil {
 			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec, grantedV4(granted))
 		}
@@ -1300,17 +1347,30 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	} else {
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	}
+	var trmDone <-chan struct{} // LOSSY-5: an early session's TCP-TERM controller installed (or given up)
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
 		// refuses a change before), and this session's CONNECT streams, on this connection only, while it runs.
 		if early {
-			h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
+			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
 		} else {
 			h.hub.applyTrmDownlink(conn, granted)
 		}
 		trm := h.hub.tcpTerm.newSession(ctx, bearer)
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
+	}
+	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
+	h.hub.applyGuardDownlink(ctx, conn, granted, early)
+	// LOSSY-5: careful resume of the downlink, after any controller install above (patch 19 restarts it).
+	if resume := startRelayResume(ctx.Done(), conn, key); resume != nil && trmDone != nil {
+		go func() {
+			select {
+			case <-trmDone:
+				resume.arm()
+			case <-ctx.Done():
+			}
+		}()
 	}
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
@@ -1346,7 +1406,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	var capsules sync.WaitGroup
 	capsules.Go(func() {
 		defer cancel()
-		parser := http3.NewCapsuleParser(c.stream)
+		parser := http3.NewCapsuleParser(CapsuleReader(c.stream))
 		var scratch [MaxDatagramSize]byte
 		for {
 			packet, err := ReadConnectUDPCapsule(parser, scratch[:])
@@ -1406,6 +1466,10 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	c.queue.PushData(envelope) // Dropped when full.
 	return nil
 }
+
+// full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
+// under overload, Solomon push). A drop it reports is counted as a queue overflow.
+func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 // sendCover queues envelope behind any data; it reports false when the cover
 // queue is full. The connection keeps envelope.

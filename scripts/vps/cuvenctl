@@ -30,6 +30,7 @@ export PATH LC_ALL=C
     SETTINGS=$CONF_DIR/cuven.conf
     DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
+    SITE_SEED=$CONF_DIR/site-seed
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
     TLS_CERT=$TLS_DIR/cert.pem
@@ -245,8 +246,11 @@ load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
     S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
+    S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
+    S_DEFAULT_SITE=0
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
         [[ -z $line || $line == '#'* ]] && continue
@@ -256,7 +260,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -296,6 +300,7 @@ load_settings() {
         flow_duplication) S_FLOW_DUP=$value ;;
         tcp_termination) S_TCP_TERM=$value ;;
         early_data) S_EARLY_DATA=$value ;;
+        default_site) S_DEFAULT_SITE=$value ;;
         wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;

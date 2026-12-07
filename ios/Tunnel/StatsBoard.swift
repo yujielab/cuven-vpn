@@ -37,6 +37,8 @@ struct StatsSource {
     var shield: MobileShield? = nil
     /// 追踪器拦截 is on for the session: without a shield the report says it is not working.
     var shieldWanted = false
+    /// The settings revisions the session started with.
+    var running: TunnelStatsSnapshot.Running? = nil
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -65,7 +67,8 @@ struct StatsSource {
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
             tunnelCC: tunnelCC,
             wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes),
-            experiments: experiments
+            experiments: experiments,
+            running: running
         )
     }
 
@@ -124,7 +127,22 @@ enum ExtensionMemory {
     static func sample() -> TunnelStatsSnapshot.Memory? {
         let core = MobileReadMemory()
         return TunnelStatsSnapshot.Memory.make(task: taskVMInfo(), goHeapLive: core?.goHeapLive,
-                                               gcCycles: core?.gcCycles, cpuMillis: cpuMillis())
+                                               gcCycles: core?.gcCycles, cpuMillis: cpuMillis(),
+                                               wakeups: wakeups())
+    }
+
+    /// This process's wake-ups since it started (`task_info(TASK_POWER_INFO)`, COST-A): interrupt
+    /// wake-ups and those from platform idle; nil when the call fails.
+    static func wakeups() -> (all: Int64, idle: Int64)? {
+        var info = task_power_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_power_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { words in
+                task_info(mach_task_self_, task_flavor_t(TASK_POWER_INFO), words, &count)
+            }
+        }
+        guard status == KERN_SUCCESS else { return nil }
+        return (Int64(clamping: info.task_interrupt_wakeups), Int64(clamping: info.task_platform_idle_wakeups))
     }
 
     /// CPU time this process has used since it started, user and system, in milliseconds (COST-A).

@@ -20,7 +20,7 @@ const (
 	// The relay terminates each TCP connection: it holds the destination, port and the byte stream in its memory
 	// (TLS inside stays end to end); the destination sees the relay's TCP. That is DECISIONS #7's privacy cost.
 	tcpTermSees  = "服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。"
-	tcpTermRelay = "需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。"
+	tcpTermRelay = "需要服务器开启 -tcp-termination（一键部署的新服务器默认开启；旧版服务器不支持时自动保持关闭），否则和现在一样。"
 	// Upload: the client's loss-tolerant outer controller (BBRv3 where it installs, else BBRv1); download: the relay
 	// moves a trm session's downlink to BBRv1 (BBRv3 with -bbr3-experimental).
 	tcpTermLoss = "有丢包时两个方向都使用能容忍丢包的拥塞控制。"
@@ -65,6 +65,9 @@ func init() {
 		Excludes: []string{experimentHighSecurity, experimentNeedsSmart},
 		Locked:   "高安全模式和智能模式下不可用",
 		RelayBit: int(cuventransport.NegTrm),
+		// On by default in 标准 over HTTPS/3 (the Solomon push: the device's TCP ends at the client, so path loss never
+		// reaches it, as with Hysteria 2 and TUIC); "no-tcp-term" turns it off. The exclusions above still hold.
+		DefaultOn: true,
 		// Never a 对比测试 arm: an arm must never weaken privacy, and this lets the relay see each TCP connection's
 		// destination and bytes, so only the user's own switch turns it on (R1 MINOR).
 		Comparable: false,

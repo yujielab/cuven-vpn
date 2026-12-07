@@ -39,6 +39,13 @@ type supervisor struct {
 	rot rotationState
 	// storm carries the reconnect backoff across recoveries while carriers die young (recover).
 	storm stormState
+	// pre is the speculative carrier pre-dialed on suspicion or beside a migration (carriers_predial.go), handed to
+	// the next recover; preMigrationFailed says a QUIC migration on the new path failed before it.
+	pre                *predial
+	preMigrationFailed bool
+	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
+	preTimer  *time.Timer
+	suspectAt time.Time
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -78,11 +85,15 @@ func stopTimer(t **time.Timer) {
 func (m *carrierManager) supervise(ctx context.Context) {
 	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter(), rot: newRotationState()}
 	defer func() {
+		s.dropPredial()
 		stopTimer(&s.rot.timer)
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
+		if m.pref.gap != nil {
+			m.pref.gap.Stop()
+		}
 	}()
 	for {
 		ac := m.current.Load()
@@ -107,10 +118,17 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleStall(ctx, s)
 		case <-m.checkCh:
 			m.handleStall(ctx, s)
+		case <-m.suspectCh:
+			m.handleSuspect(ctx, s)
+		case <-timerC(s.preTimer):
+			s.preTimer = nil
+			s.dropPredial()
 		case <-m.netCh:
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
 			m.networkSwitched(s)
+		case <-m.pref.ch:
+			m.handlePreference(ctx, s)
 		case <-m.redialCh:
 			m.redialAfterSleep(ctx, s)
 		case <-m.throttle:
@@ -154,16 +172,27 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac == nil || !m.pathUsable() {
 		return
 	}
+	// REL-2 / PROBE-4: pre-dial a replacement beside the probe, or keep the one suspicion started
+	// (carriers_predial.go).
+	pre := m.predialForStall(ctx, s)
 	if !m.confirmStall(ctx, ac) {
+		pre.discard()
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
 	if ac.conn.kind() == CarrierHTTPS3 {
-		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
-			m.migrations.Add(1)
-			// The throttle windows measured the stalled path.
-			m.pathChanged(s)
-			return
+		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
+		if !(pre.ready() && predialSkipMigrate.Load()) {
+			mctx, cancel := m.migrationBudget(ctx, pre, false)
+			err := m.migrate(mctx, ac, m.currentHint())
+			cancel()
+			if err == nil {
+				pre.discard()
+				m.migrations.Add(1)
+				// The throttle windows measured the stalled path.
+				m.pathChanged(s)
+				return
+			}
 		}
 		if m.caches.memory.quicStalled(time.Now()) {
 			m.caches.memory.setImpaired(m.currentHint().Key(), true)
@@ -172,6 +201,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 		m.relapse(s)
 	}
+	s.pre = pre
 	m.recover(ctx, s)
 }
 
@@ -212,6 +242,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	if s.upgradedOn != hint.Key() {
 		m.endProbation(s)
 	}
+	s.dropPredial()
 	if ac == nil {
 		m.recover(ctx, s)
 		return
@@ -221,8 +252,24 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	case kind == CarrierHTTPS3 && m.tcpRemedy(now) &&
 		m.caches.memory.activeVerdict(hint.Key(), now) == verdictTCPBetter:
 		m.pathChanged(s)
+	case kind == CarrierHTTPS3 && tcpFirstOnBlockedUDP.Load() && m.allowed[CarrierTCP] &&
+		!m.caches.memory.tcpUnsupported(now) && m.caches.memory.impaired(hint.Key()):
+		// REL-2: a network known to block or impair UDP goes to TCP at once (the race starts TCP-first there),
+		// keeping QUIC until TCP is installed.
+		predialCounters.tcpFirst.Add(1)
+		m.pathChanged(s)
 	case kind == CarrierHTTPS3 || kind == CarrierUDP:
-		if err := m.migrate(ctx, ac, hint); err == nil {
+		// REL-2: the TCP leg is pre-dialed beside the migration, so a migration that fails on a network blocking
+		// UDP continues on TCP at once.
+		var pre *predial
+		if kind == CarrierHTTPS3 && !ac.path.SameInterface(hint) {
+			pre = m.startPredial(ctx, hint, true, true)
+		}
+		mctx, cancel := m.migrationBudget(ctx, pre, true)
+		err := m.migrate(mctx, ac, hint)
+		cancel()
+		if err == nil {
+			pre.discard()
 			m.migrations.Add(1)
 			m.pathChanged(s)
 			if want := m.preferredCarrier(now); s.throttle.trial == nil && m.returnable(kind, want) {
@@ -230,6 +277,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 			}
 			return
 		}
+		s.pre, s.preMigrationFailed = pre, pre != nil
 	}
 	m.recover(ctx, s)
 }
@@ -301,7 +349,7 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 		}
 		raceCtx, cancel := context.WithTimeout(ctx, budget-online)
 		m.raceCancel.Store(&cancel)
-		ac, err := m.connectAny(raceCtx, m.currentHint(), m.resolveOnReconnect)
+		ac, err := m.connectRecover(raceCtx, s, m.currentHint())
 		m.raceCancel.Store(nil)
 		interrupted := raceCtx.Err() != nil && ctx.Err() == nil && time.Since(mark) < budget-online
 		cancel()

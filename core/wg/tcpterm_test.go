@@ -258,11 +258,16 @@ func TestTCPTermUplinkBBR1NeverTheGate(t *testing.T) {
 		t.Fatal("TCP-TERM opened the process-wide BBRv3 gate")
 	}
 	saved := newBBR3
-	newBBR3 = bbr3.NewQUIC // the gate open: the trm carrier still gets BBRv1
-	t.Cleanup(func() { newBBR3 = saved; LabTCPTermUplinkBBR3(false) })
+	newBBR3 = bbr3.NewQUIC // the gate open: the trm carrier still gets the loss-tolerant controller
+	t.Cleanup(func() { newBBR3 = saved; LabTCPTermUplinkBBR3(false); LossTolerantCC(false) })
 	if _, cc := lossTolerant(); cc != TunnelCCBBR1 {
 		t.Fatalf("gate open: %v, want BBRv1", cc)
 	}
+	LossTolerantCC(true)
+	if _, cc := lossTolerant(); cc != TunnelCCLossTol {
+		t.Fatalf("LossTolerantCC on: %v, want the loss-tolerant controller", cc)
+	}
+	LossTolerantCC(false)
 	newBBR3 = nil
 	LabTCPTermUplinkBBR3(true)
 	if _, cc := lossTolerant(); cc != TunnelCCBBR3 || BBR3Installable() {

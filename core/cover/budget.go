@@ -157,6 +157,9 @@ const (
 	// periodogram machine.
 	SourceP5
 	SourceP8
+	// SourceFEC: DESIGN19 LOSSY-1's repair envelopes and bounded retransmissions (NEG fec). Outside the 混淆 caps:
+	// charged to the outer congestion window, shown on its own (REGISTRY §11.3).
+	SourceFEC
 	// NumSources is the number of sources.
 	NumSources
 )
@@ -187,7 +190,7 @@ func CapOverToday(level Level) float64 {
 // against CapOverToday.
 func (s Source) newSince11() bool {
 	switch s {
-	case SourceKeeper, SourceCMR, SourceSize:
+	case SourceKeeper, SourceCMR, SourceSize, SourceFEC:
 		return false
 	}
 	return true

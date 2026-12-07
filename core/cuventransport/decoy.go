@@ -87,6 +87,15 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if name := opts.ServerHeader; name != "" && opts.DecoyURL == "" {
+		// DESIGN19 PROBE-2: one Server header on every decoy answer, on HTTP/1.1, HTTP/2 and HTTP/3 alike (a proxied
+		// origin keeps its own).
+		inner := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Server", name)
+			inner.ServeHTTP(w, r)
+		})
+	}
 	return countDecoy(h, opts.Counters), release, nil
 }
 
@@ -121,6 +130,9 @@ func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 			}
 			files.ServeHTTP(w, r)
 		})
+	case opts.DecoySite != nil:
+		// DESIGN19 PROBE-2: the per-install generated site, with its own 404 page.
+		handler = dropBody(generatedSiteHandler(opts.DecoySite).ServeHTTP)
 	case !opts.NoServerPersona:
 		// E1: with the persona and no site, the reference's file server over an empty site, so that every answer
 		// (an empty 404, a 308 for CONNECT) matches the persona's headers byte for byte; the stock Go 404 under
@@ -131,7 +143,7 @@ func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 	}
 	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); the other decoys keep
 	// the empty 404 for it.
-	personaConnect := opts.DecoyURL == "" && !opts.NoServerPersona
+	personaConnect := opts.DecoyURL == "" && (!opts.NoServerPersona || (opts.DecoyDir == "" && opts.DecoySite != nil))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect && !personaConnect {
 			w.WriteHeader(http.StatusNotFound)

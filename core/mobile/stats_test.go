@@ -140,6 +140,8 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
 		test.want.DatagramsSent, test.want.CapsulesSent, test.want.CapsuleDrops = -1, -1, -1
 		test.want.SplitPiecesSent, test.want.SplitPiecesReceived, test.want.SplitIncomplete = -1, -1, -1
+		test.want.FECRepairsSent, test.want.FECRepairBytes, test.want.FECRetransmits = -1, -1, -1
+		test.want.FECRecovered, test.want.FECOverBudget, test.want.FECLevel = -1, -1, -1
 		// Nor does it have a throttle controller.
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
 		// Shaping 0 runs no provable shaper.
@@ -152,6 +154,9 @@ func TestStatsWireSource(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()
+			if err := engine.SetTunnelCC(tunnelCCNewReno); err != nil { // 自动 is not chosen (it is the default now)
+				t.Fatal(err)
+			}
 			if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
 				false, false, test.https3, "relay.example", "", 0); err != nil {
 				t.Fatal(err)

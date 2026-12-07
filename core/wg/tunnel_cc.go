@@ -1,6 +1,10 @@
 package wg
 
-import "github.com/yujielab/cuven-vpn/core/cuventransport"
+import (
+	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
 
 // TunnelCC is the tunnel congestion controller the user picks (DESIGN17 E7, 实验性功能 「隧道拥塞控制」). It applies
 // only to the HTTPS/3 carrier: upload through the client's own controller (hs threads it into QUICOptions.CC) and
@@ -13,9 +17,14 @@ const (
 	TunnelCCBreaker                 // 「断路器（实验性）」: NewReno with patch 15; asks for tcc
 	TunnelCCBBR3                    // 「BBRv3（实验性）」: asks for bb3
 	TunnelCCAuto                    // 「自动（实验性）」: Config.CCChooser picks one of the above per carrier connection
-	// TunnelCCBBR1 is only reported (UplinkCCStatus.InEffect), never asked for: BBRv1 (quic-go's
-	// internal/congestion/bbr), TCP-TERM's loss-tolerant outer controller until BBRv3 installs.
+	// TunnelCCBBR1 is BBRv1 (quic-go's internal/congestion/bbr): TCP-TERM's loss-tolerant outer controller until
+	// BBRv3 installs, 自动's loss-tolerant upload controller, and (NEG bb1, Solomon push) 自动's download controller.
 	TunnelCCBBR1
+	// TunnelCCLossTol is the loss-tolerant controller (core/internal/cc/losstol): TCP-TERM's outer controller in 标准
+	// while LossTolerantCC is on (off by default: trm + BBRv1 won shield's lossy A/B), and 自动's lossy-long uploader
+	// with SetLossyUploader("losstol") (r17).
+	// Asked for, it uploads with losstol and asks the relay for BBRv3 downlink (bb3; no losstol NEG bit yet).
+	TunnelCCLossTol
 )
 
 // resolveTunnelCC returns the controller to ask for now: cfg.TunnelCC, or for TunnelCCAuto what cfg.CCChooser
@@ -28,7 +37,7 @@ func resolveTunnelCC(cfg Config) TunnelCC {
 			cc = cfg.CCChooser()
 		}
 	}
-	if cc > TunnelCCBBR3 {
+	if cc == TunnelCCAuto || (cc > TunnelCCBBR1 && cc != TunnelCCLossTol) {
 		return TunnelCCNewReno
 	}
 	return cc
@@ -39,16 +48,43 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 	switch cc {
 	case TunnelCCBreaker:
 		return cuventransport.NegSetOf(cuventransport.NegTCC)
-	case TunnelCCBBR3:
+	case TunnelCCBBR3, TunnelCCLossTol:
 		return cuventransport.NegSetOf(cuventransport.NegBB3)
+	case TunnelCCBBR1:
+		return cuventransport.NegSetOf(cuventransport.NegBB1)
 	}
 	return 0
+}
+
+// autoDownlink is 自动's download controller (the one download setter, SetAutoDownlinkCC): BBRv1 (NEG bb1) wherever
+// 自动 is not on NewReno, i.e. on every path without a detected policer, clean or lossy (Solomon push, lead's 自动
+// table: BBRv1 matched BBRv3 under loss and beat it on clean and bloated downloads, TestCCLab 2026-12-07; BBRv3 fails
+// FOCI-down). The upload follows 自动's own picks (mobile ccClean, ccLossyLong).
+var autoDownlink atomic.Uint32
+
+func init() { autoDownlink.Store(uint32(TunnelCCBBR1)) }
+
+// SetAutoDownlinkCC sets 自动's download controller: TunnelCCBBR1, TunnelCCBBR3 or TunnelCCNewReno (ask for none).
+func SetAutoDownlinkCC(cc TunnelCC) { autoDownlink.Store(uint32(cc)) }
+
+// downlinkCC is the controller asked of the relay for this connection's download: 自动's download controller unless
+// 自动 is on NewReno (a policer), else the controller chosen.
+func downlinkCC(cfg Config) TunnelCC {
+	cc := resolveTunnelCC(cfg)
+	if cfg.TunnelCC == TunnelCCAuto && cc != TunnelCCNewReno {
+		return TunnelCC(autoDownlink.Load())
+	}
+	return cc
 }
 
 // quicFeatures are the client features of one HTTPS/3 carrier connection: base plus the downlink controller,
 // resolved at each connection so 自动 follows its chooser without reconnecting on its own (E5).
 func quicFeatures(cfg Config, base cuventransport.ClientFeatures) cuventransport.ClientFeatures {
-	base.Bits = (base.Bits | downlinkCCBits(resolveTunnelCC(cfg))) &^ 1
+	base.Bits = (base.Bits | downlinkCCBits(downlinkCC(cfg))) &^ 1
+	if cfg.LossRepair || lossRepair.Load() {
+		// DESIGN19 LOSSY-1 (fec.go); with cuventransport.FECWithSplit the relay grants spl beside it.
+		base.Bits = base.Bits.With(cuventransport.NegFEC)
+	}
 	if cuventransport.CurrentSplitShape() != cuventransport.SplitOff {
 		// DESIGN19 option C: Split envelopes instead of capsules for envelopes over the DATAGRAM room.
 		base.Bits = base.Bits.With(cuventransport.NegSpl)

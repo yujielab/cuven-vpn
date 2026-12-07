@@ -40,6 +40,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var packetReadPending = false
     /// 诊断's 「上次结束」 record of the current start; used on the state queue only.
     private var lastStop: LastStopKeychain?
+    /// The configuration values and credential reference this start read (`StartConfiguration`),
+    /// and how a mirror was bound ("v2", "v1"; nil without one); state queue only.
+    private var startValues: [String: Any]?
+    private var startCredential: Data?
+    private var mirrorBinding: String?
     /// Status notifications; used on the state queue only.
     private lazy var notices = StatusNotifier(queue: state)
     /// The newest 例外网络 settings the app delivered, for the next start (the app's copy in the saved
@@ -118,6 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Engine.Sleep only stores two atomics: called here, so the system's sleep never waits
             // behind a blocking start or connect on the worker queue.
             _ = self.session?.engine?.sleep()
+            self.mailbox.setAsleep(true)
             completionHandler()
             self.keepTickets(self.session)
         }
@@ -128,6 +134,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// replaces a carrier the relay has likely dropped: the core owns that redial, DESIGN19 REL-B);
     /// otherwise today's check runs.
     override func wake() {
+        mailbox.setAsleep(false)
         state.async {
             guard let session = self.session else { return }
             // A path change during sleep may not have reached the monitor's handler yet. One it
@@ -202,14 +209,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// 监控's statistics through the keychain when iOS refuses the app's messages (SPEC8-mailbox).
     private let mailbox = TunnelMailbox(build: PacketTunnelProvider.build)
 
-    /// Starts the mailbox with K from the configuration this start read (no KVO), in the access
-    /// group of the primary credential. An older configuration without K has no mailbox until the
-    /// app saves it again and the tunnel restarts.
+    /// Starts the mailbox with K from the configuration values this start read (no KVO; on a
+    /// re-signed install the keychain mirror's, bound by its version 2 username), in the access group
+    /// of the primary credential. An older configuration without K has no mailbox until the app
+    /// saves it again and the tunnel restarts. The mirror is never read again during the session.
     private func startMailbox() {
-        let configuration = protocolConfiguration as? NETunnelProviderProtocol
-        let values = configuration?.providerConfiguration
-        mailbox.start(key: Mailbox.key(in: values),
-                      credential: configuration?.passwordReference ?? values?[TunnelConfiguration.credentialKey] as? Data)
+        mailbox.start(key: Mailbox.key(in: startValues), credential: startCredential)
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
@@ -273,14 +278,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func begin(origin: StartOrigin, experimentsOption: String?,
                        completionHandler: @escaping (Error?) -> Void) throws {
-        guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
-              let values = configuration.providerConfiguration,
-              let profileData = values[TunnelConfiguration.profileKey] as? Data,
-              let credential = configuration.passwordReference ?? values[TunnelConfiguration.credentialKey] as? Data else {
+        // A re-signed install can start the extension with a configuration iOS returns without its
+        // providerConfiguration, or as a plain NEVPNProtocol: the app's keychain mirror stands in
+        // (ConfigurationMirror). The routing flags are on NEVPNProtocol either way.
+        let configuration = protocolConfiguration
+        guard session == nil,
+              let start = StartConfiguration.resolve(
+                  provider: (configuration as? NETunnelProviderProtocol)?.providerConfiguration,
+                  passwordReference: configuration.passwordReference,
+                  serverAddress: configuration.serverAddress, username: configuration.username,
+                  mirrors: ConfigurationMirrorKeychain.readAll),
+              let profileData = start.values[TunnelConfiguration.profileKey] as? Data else {
             throw TunnelFailure.configuration
         }
+        let values = start.values
+        let credential = start.credential
+        startValues = values
+        startCredential = credential
+        mirrorBinding = start.fromMirror ? (start.mirrorVersion >= 2 ? "v2" : "v1") : nil
+        // On a re-signed install iOS strips the notification preferences with the rest: the mirror's.
+        if start.fromMirror { notices.loadPreferences(values: values) }
         // 诊断's 「上次结束」: 「启动中」 until the start ends, so a start iOS ends silently stays so.
-        lastStop = KeychainCredential.accessGroup(reference: credential).map(LastStopKeychain.init)
+        lastStop = KeychainCredential.accessGroup(reference: credential).map { LastStopKeychain(accessGroup: $0) }
+        lastStop?.fromMirror = start.fromMirror
         lastStop?.write(LastStopRecord(event: .starting, at: Date()))
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
@@ -342,6 +362,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             exemptionCache.save(exemptions)
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
+        // What 监控 and 诊断 compare with the app's revisions (revisions only).
+        session.running = TunnelStatsSnapshot.Running(
+            notifications: (values[TunnelConfiguration.notificationsKey] as? Data)
+                .flatMap(NotificationPreferences.decode)?.revision,
+            exemptions: exemptions.revision,
+            trackers: (values[TunnelConfiguration.trackersKey] as? Data).flatMap(TrackerSettings.decode)?.revision,
+            mirror: mirrorBinding
+        )
         // 追踪器拦截: one shield for the session, attached to every engine and to the 例外网络 layer.
         session.shieldWanted = profile.trackerBlocking
         if profile.trackerBlocking {
@@ -1064,9 +1092,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         )
         let firstInstalled = session.awaitingInstalledPath
         session.awaitingInstalledPath = false
+        // Physical interfaces only: a tunnel interface coming or going says nothing about the path.
+        let availableNames = Set(path.availableInterfaces.filter { interface in
+            switch interface.type {
+            case .wifi, .cellular, .wiredEthernet:
+                true
+            default:
+                false
+            }
+        }.map(\.name))
+        let previousNames = session.availableInterfaceNames
+        session.availableInterfaceNames = availableNames
         guard let previous else { return }
         let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
         let availabilityChanged = previous.available != available
+        // DESIGN19 REL-2: the interface in use stays but the path degrades (requires a connection) or the set of
+        // interfaces changes (Wi-Fi Assist bringing up cellular, a second interface joining or leaving). The core
+        // pre-dials a replacement carrier so a stall or move that follows recovers in about one round trip; it
+        // never swaps on this hint alone.
+        if session.ready, let engine = session.engine, available, !switchedInterface,
+           path.status == .requiresConnection || (previousNames != nil && previousNames != availableNames) {
+            _ = engine.pathAtRisk()
+        }
         // The first update after the routes are installed reports only a new interface or a change
         // of availability: an engine's first report makes the core move its carrier, which flags
         // that differ from the start's (cost, address families) are not worth.
@@ -1428,6 +1475,8 @@ private final class Session {
     /// Failed reconnects since the last connection that stayed up for 30 seconds.
     var failedReconnects = 0
     var monitor: NWPathMonitor?
+    /// The interface names of the monitor's latest path (REL-2's path-risk hint); nil before the first update.
+    var availableInterfaceNames: Set<String>?
     /// The first connection has not started: it waits for the monitor's first path update.
     var awaitingPath = true
     var path: PhysicalPath? {
@@ -1556,6 +1605,8 @@ private final class Session {
     var shieldReading = false
     /// 追踪器拦截 is on for this session (the report shows a fault when no shield could start).
     var shieldWanted = false
+    /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
+    var running: TunnelStatsSnapshot.Running?
 
     /// Ends the shield's part of the session; the caller detaches and closes it.
     func takeShield() -> MobileShield? {
@@ -1620,7 +1671,8 @@ private final class Session {
             tunnelCC: tunnelCC,
             experiments: experimentsOn,
             shield: shield,
-            shieldWanted: shieldWanted
+            shieldWanted: shieldWanted,
+            running: running
         )
     }
 

@@ -140,3 +140,13 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 
 - **Refused SYNs:** re-injected into WireGuard only on 503; on 403, an RST.
 - **Idle timeout:** 2 h is kept. A session full of idle streams closes the longest-idle one.
+
+## Default in 标准 (r17)
+
+- **Client:** shield's `pushTCPTerm` (core/mobile/push_defaults.go) asks for `trm` in 标准 on HTTPS/3; 高安全 and
+  智能 never ask. The BBRv1 `trm` uplink is unchanged.
+- **Relay:** unchanged: `-tcp-termination` offers `trm` to every client that asks (loopback upstream, HTTPS/3).
+- **Installer:** `TCP_TERM_NEW_DEFAULT` (1; env `CUVEN_TCP_TERM_NEW_DEFAULT`) adds `-tcp-termination` on a new
+  installation unless `--no-tcp-termination`; an existing installation keeps its stored setting. A relay build
+  without the flag, or a unit without `-https3` and a loopback upstream, drops the default with a warning.
+- The final measurement sets the shipped values.

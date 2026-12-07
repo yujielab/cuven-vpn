@@ -60,6 +60,12 @@ type TwinOptions struct {
 	AllowPrivateOrigin bool
 	// ProxyProtocol starts every spliced connection to the origin with a PROXY protocol v2 header.
 	ProxyProtocol bool
+	// CertMode is PROBE-1's certificate rule for the Mirage origin (ignored for shape T, which always needs a
+	// certificate for Domain): OriginCertSame (the zero value) splices only while the origin serves the relay's very
+	// chain; OriginCertCover while its certificate is valid for Domain (any chain: in TLS 1.3 the certificate is
+	// encrypted, so only a prober that completes a handshake sees it, and that prober is always spliced); OriginCertAny
+	// accepts any reachable origin, a third-party site included, whose own certificate the prober then sees.
+	CertMode OriginCertMode
 	// Warn receives the operator warnings of the periodic certificate comparison (cuven-wg-relay logs them; the
 	// package itself never logs, internal/nolog).
 	Warn func(format string, args ...any)
@@ -78,6 +84,18 @@ type TwinOptions struct {
 	chain    [][]byte
 	mismatch string // compare's last warning: it is repeated only when it changes
 }
+
+// OriginCertMode is the Mirage origin's certificate rule (TwinOptions.CertMode).
+type OriginCertMode uint8
+
+const (
+	// OriginCertSame: the origin must serve the relay's own certificate chain, byte for byte.
+	OriginCertSame OriginCertMode = iota
+	// OriginCertCover: the origin's certificate must be valid for the relay's domain (WebPKI or Roots).
+	OriginCertCover
+	// OriginCertAny: any origin that accepts a TCP connection (a third-party site included); no certificate check.
+	OriginCertAny
+)
 
 var (
 	// twinDialTimeout bounds the start check and each splice's dial.
@@ -106,10 +124,12 @@ func (t *TwinOptions) Check() error {
 	wasDown := t.down.Swap(err != nil)
 	reported := false
 	if t.primary {
-		same := err == nil && t.sameChain()
+		same := err == nil && (t.CertMode != OriginCertSame || t.sameChain())
 		if was := t.same.Swap(same); was != same || !same {
 			reported = true
-			if same {
+			if same && t.CertMode != OriginCertSame {
+				t.report("Mirage origin: the origin is reachable; connections without a token are spliced to it")
+			} else if same {
 				t.report("Mirage origin: the origin serves the relay's own certificate; connections without a " +
 					"token are spliced to it")
 			} else if err == nil {
@@ -152,7 +172,8 @@ func (e *originDownError) Unwrap() error { return e.error }
 func originDown(err error) error { return &originDownError{err} }
 
 func (t *TwinOptions) check() error {
-	if (t.Listener == nil) != t.primary || t.Origin == "" || t.Domain == "" || !hasCertificate(t.TLS) {
+	anyCert := t.primary && t.CertMode == OriginCertAny
+	if (t.Listener == nil) != t.primary || t.Origin == "" || (!anyCert && (t.Domain == "" || !hasCertificate(t.TLS))) {
 		return errors.New("Origin Twin needs a listener, an origin, the relay's domain and its certificate")
 	}
 	host, port, err := net.SplitHostPort(t.Origin)
@@ -181,6 +202,14 @@ func (t *TwinOptions) check() error {
 	raw, err := dialer.DialContext(ctx, "tcp", resolved)
 	if err != nil {
 		return originDown(fmt.Errorf("Origin Twin: cannot reach the origin %s: %w", t.Origin, err))
+	}
+	if anyCert {
+		// Any origin: reachable is enough. Its certificate is whatever it is; a prober sees the real site's.
+		raw.Close()
+		t.mu.Lock()
+		t.resolved, t.chain = resolved, nil
+		t.mu.Unlock()
+		return nil
 	}
 	if t.ProxyProtocol {
 		// An origin that requires PROXY protocol drops a connection without the header: the check's own is LOCAL.
@@ -284,6 +313,9 @@ func (t *TwinOptions) compare() {
 
 // relayCertificate is the certificate the relay presents to a current TLS 1.3 client, or nil.
 func (t *TwinOptions) relayCertificate() *tls.Certificate {
+	if t.TLS == nil {
+		return nil
+	}
 	var relay *tls.Certificate
 	if len(t.TLS.Certificates) > 0 {
 		relay = &t.TLS.Certificates[0]

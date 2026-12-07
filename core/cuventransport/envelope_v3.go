@@ -30,24 +30,43 @@ func (c *Codec) sizePolicy() SizePolicy {
 	return c.policy
 }
 
+// V3ZeroPadding leaves version 3 padding as zeros instead of filling it from crypto/rand. The padding is inside the
+// AEAD, so its ciphertext is indistinguishable either way, and the receiver never reads it (only the stated payload
+// length); a cover envelope, which is all padding, then costs one AEAD pass instead of a random fill and a pass.
+// false is the previous behaviour, kept as the control arm.
+var V3ZeroPadding = true
+
 // sealV3Size seals payload into an envelope of exactly size bytes, which
 // must lie in [len(payload)+v3Overhead, MaxDatagramSize].
 func (c *Codec) sealV3Size(direction Direction, kind Kind, payload []byte, size int) ([]byte, error) {
 	packet := make([]byte, size)
+	if err := c.sealV3SizeInto(direction, kind, payload, packet); err != nil {
+		return nil, err
+	}
+	return packet, nil
+}
+
+// sealV3SizeInto is sealV3Size into packet (len(packet) is the size), sealed in place.
+func (c *Codec) sealV3SizeInto(direction Direction, kind Kind, payload []byte, packet []byte) error {
+	size := len(packet)
 	nonce := packet[:v3NonceSize]
 	cleartext := packet[v3NonceSize : size-chacha20poly1305.Overhead]
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
+		return err
 	}
 	cleartext[0] = byte(kind)
 	binary.BigEndian.PutUint32(cleartext[1:5], uint32(c.clock().Unix()))
 	binary.BigEndian.PutUint16(cleartext[5:v3MetadataSize], uint16(len(payload)))
 	copy(cleartext[v3MetadataSize:], payload)
-	if _, err := rand.Read(cleartext[v3MetadataSize+len(payload):]); err != nil {
-		return nil, err
+	if !V3ZeroPadding {
+		if _, err := rand.Read(cleartext[v3MetadataSize+len(payload):]); err != nil {
+			return err
+		}
+	} else {
+		clear(cleartext[v3MetadataSize+len(payload):]) // packet may be a reused buffer (SealLimitAppend)
 	}
 	c.keys[direction].Seal(cleartext[:0], nonce, cleartext, nil)
-	return packet, nil
+	return nil
 }
 
 func (c *Codec) openV3(direction Direction, dst []byte, packet []byte) (Kind, []byte, error) {

@@ -40,6 +40,7 @@ export PATH LC_ALL=C
     SETTINGS=$CONF_DIR/cuven.conf
     DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
+    SITE_SEED=$CONF_DIR/site-seed
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
     TLS_CERT=$TLS_DIR/cert.pem
@@ -255,8 +256,11 @@ load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
     S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
+    S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
+    S_DEFAULT_SITE=0
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
         [[ -z $line || $line == '#'* ]] && continue
@@ -266,7 +270,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -306,6 +310,7 @@ load_settings() {
         flow_duplication) S_FLOW_DUP=$value ;;
         tcp_termination) S_TCP_TERM=$value ;;
         early_data) S_EARLY_DATA=$value ;;
+        default_site) S_DEFAULT_SITE=$value ;;
         wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
@@ -512,8 +517,10 @@ The default is your own domain: --domain NAME, a name that resolves to this
 server, gets a publicly trusted (Let's Encrypt) certificate, so the relay shows
 a name and a real certificate; add --decoy-dir PATH or --decoy-url URL so probes
 see an ordinary website. A first installation asks for the domain on the
-terminal; with --yes or without a terminal it needs --domain NAME or
---no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
+terminal and, without one, offers a free name for this server's IPv4 address
+(--auto-domain: A-B-C-D.sslip.io, a real server name with a Let's Encrypt
+certificate, no DNS work). With --yes or without a terminal it needs
+--domain NAME, --auto-domain or --no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
 easier to identify (clients send no server name, the certificate is
 self-signed, and without a decoy probes get the relay's plain 404).
 
@@ -522,6 +529,10 @@ Options:
                     already resolve to this server; the QR code carries the
                     name. Without it the relay uses a self-signed
                     certificate and the QR code carries its pin.
+  --auto-domain     a free name for the server's IPv4 address under sslip.io
+                    (A-B-C-D.sslip.io) with a Let's Encrypt certificate:
+                    clients send a real server name without your own domain.
+                    Needs port 443 and an IPv4 address; otherwise the bare IP
   --no-domain       fallback: use the bare IP with a self-signed certificate
                     (easier to identify); also switches an installation that
                     uses --domain back to it
@@ -574,7 +585,13 @@ Options:
                     makes probes of the relay see an ordinary web server
   --decoy-url URL   instead reverse proxy those requests to this http or
                     https origin, for example a web server on this host
-  --no-decoy        go back to the relay's built-in default answer (a plain 404)
+  --no-decoy        go back to the relay's built-in default answer (a plain
+                    404); also turns off the generated default site unless
+                    --default-site is given too
+  --default-site    with no --decoy-dir or --decoy-url, serve a small website
+                    generated for this server, different on every install,
+                    with its own 404 page (default for new installs)
+  --no-default-site the relay's plain 404 instead
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
                     server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
@@ -610,16 +627,18 @@ Options:
                     switch), within 3 % of the bytes sent; helps page loads
                     on lossy networks (DESIGN19 LOSSY-E, not yet measured)
   --no-flow-duplication  turn it off (the default)
-  --tcp-termination experimental: the relay terminates the TCP connections of
-                    clients that ask for it (标准模式) and dials their
-                    destinations itself. The relay then sees each one's
-                    destination address, port and bytes (in its memory) and
-                    websites see the server's TCP
-  --no-tcp-termination  turn it off (the default)
-  --early-data      experimental: accept 0-RTT for 快速恢复连接 (one round trip
-                    less on reconnects within 10 minutes); the connect request
-                    sent in 0-RTT has no forward secrecy
-  --no-early-data   turn it off (the default)
+  --tcp-termination the relay terminates the TCP connections of clients that
+                    ask for it (标准模式 only) and dials their destinations
+                    itself. The relay then sees each one's destination
+                    address, port and bytes (in its memory) and websites see
+                    the server's TCP. On by default for new installations;
+                    an existing installation keeps its setting
+  --no-tcp-termination  turn it off
+  --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
+                    reconnects within 10 minutes); the connect request sent in
+                    0-RTT has no forward secrecy. On by default for a new
+                    install; an existing install keeps its saved choice
+  --no-early-data   turn it off
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -668,17 +687,24 @@ Manage codes and clients afterwards with cuvenctl (cuvenctl help).
 EOF
 }
 
-OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
+OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
 OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0 OPT_MIRAGE_STRICT=0 OPT_NO_MIRAGE_STRICT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
 # run 47044612785. The rotation stays off unless --pq-psk asks for it.
 PQ_PSK_GATE=1
+# TCP_TERM_NEW_DEFAULT (TCP-TERM default, DECISIONS #7): 1 turns -tcp-termination
+# on for a new installation unless --no-tcp-termination is given; clients ask
+# for it only in 标准模式, so 高安全 and 智能 never use it. An existing
+# installation keeps what it has. A relay build without the flag drops the
+# default with a warning instead of refusing the install. 0 restores opt-in.
+TCP_TERM_NEW_DEFAULT=${CUVEN_TCP_TERM_NEW_DEFAULT:-1}
+TCP_TERM_DEFAULTED=0
 # BBR3_GATE is 1 once the relay's BBRv3 passes its gate (agile flips
 # bbr3.GatePassed and patch 19 installs it); until then a relay refuses to start
 # with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
@@ -737,10 +763,11 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
+            --auto-domain) OPT_AUTO_DOMAIN=1 ;;
             --single-device) OPT_SINGLE=1 ;;
             --quic-bbr) OPT_QUIC_BBR=1 ;;
             --no-quic-bbr) OPT_NO_QUIC_BBR=1 ;;
@@ -760,6 +787,8 @@ parse_args() {
             --no-early-data) OPT_NO_EARLY_DATA=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
+            --default-site) OPT_DEFAULT_SITE=1 ;;
+            --no-default-site) OPT_NO_DEFAULT_SITE=1 ;;
             --no-wildcard) OPT_NO_WILDCARD=1 ;;
             --rome) OPT_ROME=1 ;;
             --no-rome) OPT_NO_ROME=1 ;;
@@ -783,6 +812,10 @@ parse_args() {
     if [[ -n $OPT_DOMAIN ]]; then
         ((OPT_NO_DOMAIN == 0)) || usage_error "--domain and --no-domain cannot be combined"
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
+    fi
+    if ((OPT_AUTO_DOMAIN)); then
+        [[ -z $OPT_DOMAIN$OPT_WILDCARD_DOMAIN ]] && ((OPT_NO_DOMAIN == 0)) ||
+            usage_error "--auto-domain cannot be combined with --domain, --wildcard-domain or --no-domain"
     fi
     check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
@@ -841,6 +874,7 @@ parse_args() {
     ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
     ((OPT_EARLY_DATA == 0 || OPT_NO_EARLY_DATA == 0)) || usage_error "--early-data and --no-early-data cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
+    ((OPT_DEFAULT_SITE == 0 || OPT_NO_DEFAULT_SITE == 0)) || usage_error "--default-site and --no-default-site cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
 
@@ -938,15 +972,18 @@ new_wildcard_label() {
 # a bare IP the fallback the operator picks knowingly. It asks on the terminal;
 # with --yes or without a terminal it refuses.
 choose_domain() {
-    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for the bare IP: "
+    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for other choices: "
     if [[ ${ASSUME_YES:-0} == 1 ]] || ! { printf '%s' "$prompt" >/dev/tty; } 2>/dev/null; then
-        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
+        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate), --auto-domain (a free A-B-C-D.sslip.io name for the address) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
     fi
     while :; do
-        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME or --no-domain"
+        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME, --auto-domain or --no-domain"
         answer=${answer,,}
         if [[ -z $answer ]]; then
-            if confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
+            if confirm "No domain of your own: use a free name for this server's IPv4 address (A-B-C-D.sslip.io) with a Let's Encrypt certificate instead? Clients then send a real server name (recommended over the bare IP)."; then
+                DOMAIN=$AUTO_DOMAIN
+                return
+            elif confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
                 DOMAIN=''
                 return
             fi
@@ -958,6 +995,22 @@ choose_domain() {
         fi
         printf '%s' "$prompt" >/dev/tty
     done
+}
+
+# AUTO_DOMAIN marks --auto-domain until the address is known.
+AUTO_DOMAIN='@auto'
+
+# resolve_auto_domain turns the --auto-domain marker into A-B-C-D.sslip.io for
+# HOST (DESIGN19 FP-3), or the bare IP when that cannot work (an IPv6 HOST).
+resolve_auto_domain() {
+    [[ $DOMAIN == "$AUTO_DOMAIN" ]] || return 0
+    if valid_ipv4 "$HOST" && public_ipv4 "$HOST"; then
+        DOMAIN="${HOST//./-}.sslip.io"
+        log "Using the free server name $DOMAIN (sslip.io answers it with $HOST); clients send it as the server name"
+    else
+        warn "--auto-domain needs a public IPv4 address; $HOST has none, so the bare IP is used"
+        DOMAIN=''
+    fi
 }
 
 # resolve_options merges the options with a previous installation's settings.
@@ -975,6 +1028,8 @@ resolve_options() {
         DOMAIN=$OPT_DOMAIN
     elif ((OPT_NO_DOMAIN)); then
         DOMAIN=''
+    elif ((OPT_AUTO_DOMAIN)); then
+        DOMAIN=$AUTO_DOMAIN
     elif ((HAVE_PREVIOUS)) || [[ -n $OPT_WILDCARD_DOMAIN ]]; then
         DOMAIN=$PREV_DOMAIN # --wildcard-domain is a choice too; it clears DOMAIN below
     else
@@ -996,6 +1051,11 @@ resolve_options() {
         WILDCARD_DOMAIN='' WILDCARD_LABEL='' WILDCARD_MODE=''
     fi
     PREV_SERVER_NAME=$(server_name)
+    if [[ $DOMAIN == "$AUTO_DOMAIN" && $PORT != 443 ]]; then
+        ((OPT_AUTO_DOMAIN == 0)) || die "--auto-domain needs port 443: the CA validates the name with TLS-ALPN-01 on TCP 443"
+        warn "port $PORT is not 443, so no free server name: the bare IP is used"
+        DOMAIN=''
+    fi
     if [[ -n $DOMAIN && $PORT != 443 ]]; then
         die "--domain needs port 443: the CA validates the domain with TLS-ALPN-01 on TCP 443"
     fi
@@ -1025,7 +1085,7 @@ resolve_options() {
     RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1086,6 +1146,10 @@ resolve_options() {
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
         done
     fi
+    DEFAULT_SITE=$S_DEFAULT_SITE
+    ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
+    ((OPT_DEFAULT_SITE == 0)) || DEFAULT_SITE=1
+    ((OPT_NO_DEFAULT_SITE == 0)) || DEFAULT_SITE=0
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
@@ -1128,7 +1192,16 @@ resolve_options() {
     FLOW_DUP=$S_FLOW_DUP
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
-    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA
+    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
+    TCP_TERM_DEFAULTED=0
+    if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
+        TCP_TERM=1 TCP_TERM_DEFAULTED=1
+    fi
+    # 快速恢复连接 (REL-1b): a new install accepts 0-RTT by default; an existing
+    # install keeps its saved choice. --no-early-data turns it off.
+    if ((HAVE_PREVIOUS == 0 && OPT_EARLY_DATA == 0 && OPT_NO_EARLY_DATA == 0)); then
+        EARLY_DATA=1 EARLY_DATA_DEFAULTED=1
+    fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
     ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
@@ -1483,6 +1556,7 @@ write_settings() {
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
         printf 'rome=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_0RTT" "$ROME_TURBO"
         printf 'mirage=%s\nmirage_strict=%s\n' "$MIRAGE" "$MIRAGE_STRICT"
+        printf 'default_site=%s\n' "$DEFAULT_SITE"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1805,9 +1879,17 @@ setup_dns_token() {
 # check_relay_features fails, with a message, when the relay binary given
 # cannot run an opt-in that is on (rather than dropping it silently).
 check_relay_features() {
+    if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
+        warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
+        TCP_TERM=0 TCP_TERM_DEFAULTED=0
+    fi
     if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
         return 1
+    fi
+    if ((EARLY_DATA && EARLY_DATA_DEFAULTED)) && ! relay_has_flag early-data "$1"; then
+        warn "this relay build has no -early-data; 0-RTT stays off"
+        EARLY_DATA=0
     fi
     if ((EARLY_DATA)) && ! relay_has_flag early-data "$1"; then
         log "error: this relay build has no -early-data; update it or pass --no-early-data"
@@ -1838,7 +1920,7 @@ check_relay_features() {
 relay_has_flag() {
     local help
     help=$("${2:-$RELAY_BIN}" -h 2>&1 || true)
-    grep -q -- "^  -$1\b" <<<"$help"
+    grep -qE -- "^  -$1( |$)" <<<"$help"
 }
 
 # setup_decoy copies --decoy-dir to $DECOY_DEST, readable by the relay, or
@@ -2061,6 +2143,19 @@ write_unit() {
         arguments+=" -decoy-dir /etc/cuven/decoy"
     elif [[ -n $DECOY_URL ]]; then
         arguments+=" -decoy-url $DECOY_URL"
+    elif ((DEFAULT_SITE)); then
+        # DESIGN19 PROBE-2: a small site generated from this install's own seed (no two installs alike), with its
+        # own 404 page, instead of an empty site. The seed is made once and kept.
+        if relay_has_flag decoy-site-seed; then
+            if [[ ! -s $SITE_SEED ]]; then
+                od -An -tx1 -N32 /dev/urandom | tr -d ' \n' | write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
+                    die "could not create $SITE_SEED"
+            fi
+            arguments+=" -decoy-site-seed /etc/cuven/site-seed"
+            DEFAULT_SITE_IN_EFFECT=1
+        else
+            warn "this relay build has no -decoy-site-seed; the generated default site takes effect after an update"
+        fi
     fi
     # PROBE-1, Mirage 直通: connections without a device token go to the local origin (setup_origin).
     if ((MIRAGE_ON)); then
@@ -2094,12 +2189,23 @@ write_unit() {
     # TCP-TERM and 0-RTT (实验性, opt-in; check_relay_features refused a build
     # without them). The unit always runs -https3 with the loopback
     # upstream 127.0.0.1:$WG_PORT that -tcp-termination needs.
+    if ((TCP_TERM && TCP_TERM_DEFAULTED)) &&
+        ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
+        warn "TCP termination needs -https3 and a loopback upstream; it stays off"
+        TCP_TERM=0 TCP_TERM_DEFAULTED=0
+    fi
     if ((TCP_TERM)); then
         [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
             die "--tcp-termination needs -https3 and a loopback upstream"
         arguments+=" -tcp-termination"
     fi
-    ((EARLY_DATA == 0)) || arguments+=" -early-data"
+    # The relay's -early-data defaults on in newer builds, so "off" is passed
+    # explicitly to any build that has the flag.
+    if ((EARLY_DATA)); then
+        arguments+=" -early-data"
+    elif relay_has_flag early-data; then
+        arguments+=" -early-data=false"
+    fi
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
@@ -2432,6 +2538,7 @@ main() {
     install_packages
     check_wireguard
     detect_addresses
+    resolve_auto_domain
     detect_firewall
     check_port_free
     warn_other_tunnels
@@ -2477,6 +2584,8 @@ main() {
     [[ -z $ALLOW_IN_EFFECT ]] || log "Per-session downlink controllers clients may ask for: $ALLOW_IN_EFFECT (experimental; --tunnel-cc-allow default returns to the relay's own)."
     if ((DECOY_DIR)); then
         log "Decoy: the static site in /etc/cuven/decoy."
+    elif ((DEFAULT_SITE_IN_EFFECT)); then
+        log "Decoy: a small website generated for this server (no two servers alike); --no-default-site returns to the plain 404, --decoy-dir or --decoy-url serve your own."
     elif [[ -n $DECOY_URL ]]; then
         log "Decoy: requests that are not from Cuven clients go to $DECOY_URL."
     fi
@@ -2487,7 +2596,7 @@ main() {
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
     if ((TCP_TERM)); then
-        log "TCP termination (experimental): on for clients that ask for it; --no-tcp-termination turns it off."
+        log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."
         warn "中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP。"
         warn "the relay sees the destination address, port and bytes of each TCP connection it terminates (in its process memory), and websites see the server's TCP."
     fi
@@ -2518,7 +2627,7 @@ main() {
     [[ -z $MIRAGE_NOTE ]] || log "$MIRAGE_NOTE"
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
     # The relay logs the same at startup (noDecoyWarning); the summary is where an operator reads it.
-    if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then
+    if ((!DECOY_DIR && !DEFAULT_SITE_IN_EFFECT)) && [[ -z $DECOY_URL ]]; then
         warn "没有伪装站点：所有不是 Cuven 授权连接的请求都得到一个普通的 404，服务器还声明 HTTP/3（alt-svc）且不发送 Server 头，主动探测可以把它与普通网站区分开。推荐：--decoy-url（你控制的网站）或 --decoy-dir。"
         warn "no decoy site: every request that is not an authorized Cuven carrier gets a plain 404 from a server that announces HTTP/3 (alt-svc) and sends no Server header, which an active prober can tell apart from an ordinary website. Recommended: --decoy-url URL (a site you control) or --decoy-dir PATH."
     fi
@@ -2540,9 +2649,9 @@ fingerprint_advice() {
         decoy=1
     fi
     if [[ -z $DOMAIN$WILDCARD_DOMAIN ]]; then
-        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url。裸 IP 仍可完全正常使用。"
-        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url. A bare IP still works fully."
-        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url；没有域名时可用 --auto-domain（免费的 A-B-C-D.sslip.io 名称）。裸 IP 仍可完全正常使用。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url; without one, --auto-domain gives a free A-B-C-D.sslip.io name. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME (or --auto-domain) with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."

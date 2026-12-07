@@ -64,3 +64,13 @@ struct task_vm_info {
 typealias task_vm_info_data_t = task_vm_info
 func task_info(_ target_task: task_name_t, _ flavor: task_flavor_t, _ task_info_out: task_info_t!,
                _ task_info_outCnt: UnsafeMutablePointer<mach_msg_type_number_t>!) -> kern_return_t { 0 }
+var TASK_POWER_INFO: Int32 { 21 }
+struct task_power_info {
+    var total_user: UInt64 = 0
+    var total_system: UInt64 = 0
+    var task_interrupt_wakeups: UInt64 = 0
+    var task_platform_idle_wakeups: UInt64 = 0
+    var task_timer_wakeups_bin_1: UInt64 = 0
+    var task_timer_wakeups_bin_2: UInt64 = 0
+}
+typealias task_power_info_data_t = task_power_info

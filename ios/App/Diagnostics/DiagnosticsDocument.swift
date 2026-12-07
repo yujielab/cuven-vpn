@@ -106,6 +106,16 @@ struct DiagnosticsFacts: Sendable {
     /// The minute the extension first read that report (minutes since 1970).
     var corePanicMinute: Int64? = nil
     var tunnelRunning = false
+    /// A re-signed install whose tunnel runs from the keychain mirror: the app read its configuration
+    /// from the mirror, or the extension's 「上次结束」 record says this start did.
+    var reSigned = false
+    /// K is in the verified version 2 mirror, the app's source of K on a re-signed install.
+    var mirrorKeyBound = false
+    /// What the running session reported through the statistics mailbox on this refresh (its settings
+    /// revisions and mirror binding); nil without such a snapshot.
+    var running: TunnelStatsSnapshot.Running? = nil
+    /// The mailbox delivered a snapshot on this refresh.
+    var mailboxDelivered = false
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -291,8 +301,19 @@ struct DiagnosticsDocument: Equatable, Sendable {
             passesGate: facts.app.passesGate,
             allowsProviderIPC: facts.app.allowsProviderIPC,
             messages: facts.ledger.evidence,
-            configurationConflict: configurationConflict(facts)
+            configurationConflict: configurationConflict(facts),
+            sharedApplicationIdentifier: sharedApplicationIdentifier(facts),
+            reSignedConnected: facts.reSigned && facts.tunnelRunning
         )
+    }
+
+    /// The app and the extension carry one application-identifier, and every configuration iOS
+    /// returns lacks both the provider and the profile (诊断 shows each as 「其他」).
+    static func sharedApplicationIdentifier(_ facts: DiagnosticsFacts) -> Bool {
+        guard let app = facts.app.signature.entitlements?.applicationIdentifier,
+              app == facts.appex?.signature.entitlements?.applicationIdentifier,
+              let configurations = facts.configurations, !configurations.isEmpty else { return false }
+        return configurations.allSatisfy { !$0.isCuven }
     }
 
     /// C2 > 1, or the configuration in use names another extension; nil while unknown.
@@ -404,12 +425,20 @@ struct DiagnosticsDocument: Equatable, Sendable {
     static let listedKinds: [ProviderMessageKind] = [.stats, .probe, .activeTransport, .notify, .exemptSettings, .capture]
 
     private static func messageRows(_ facts: DiagnosticsFacts) -> [Row] {
-        var rows = [pingRow(facts)]
+        let reSigned = facts.reSigned && facts.tunnelRunning
+        var rows = [reSigned ? reSignedRow("ping", facts.ledger.tally(.ping), delivered: facts.mailboxDelivered)
+            : pingRow(facts)]
         let ledger = facts.ledger
         var kinds = listedKinds
         if ledger.tally(.other).sent > 0 { kinds.append(.other) }
         for kind in kinds {
-            rows.append(tallyRow(kind.title, ledger.tally(kind)))
+            if reSigned {
+                // 监控 and 当前协议 come through the mailbox's snapshot; the rest wait for a reconnect.
+                let viaMailbox = facts.mailboxDelivered && (kind == .stats || kind == .activeTransport)
+                rows.append(reSignedRow(kind.title, ledger.tally(kind), delivered: viaMailbox))
+            } else {
+                rows.append(tallyRow(kind.title, ledger.tally(kind)))
+            }
         }
         if let first = ledger.first {
             rows.append(Row(key: "本次运行的首个结果",
@@ -420,12 +449,44 @@ struct DiagnosticsDocument: Equatable, Sendable {
                             footnote: "VPN 连接期间还没有发出消息；应用已运行 \(duration(facts.uptime))"))
         }
         let revisions = facts.revisions
+        if reSigned {
+            rows.append(reSignedRevisionRow("通知设置版本", running: facts.running?.notifications,
+                                            current: revisions.notifyCurrent))
+            rows.append(reSignedRevisionRow("例外规则版本", running: facts.running?.exemptions,
+                                            current: revisions.exemptionsCurrent))
+            return rows
+        }
         rows.append(revisionRow("通知设置版本", acknowledged: revisions.notifyAcknowledged, current: revisions.notifyCurrent,
                                 saved: revisions.notifySaved, connected: revisions.tunnelConnected))
         rows.append(revisionRow("例外规则版本", acknowledged: revisions.exemptionsAcknowledged,
                                 current: revisions.exemptionsCurrent, saved: revisions.exemptionsSaved,
                                 connected: revisions.tunnelConnected))
         return rows
+    }
+
+    /// Re-sign mode: a message kind is 「经统计中转 ✓」 when the mailbox delivered what it asks for,
+    /// otherwise its refusal is expected (⚠ 「预期（重签名）」), never ✗.
+    private static func reSignedRow(_ title: String, _ tally: MessageTally, delivered: Bool) -> Row {
+        let counts = tallySummary(tally).map { [$0.value] + $0.notes } ?? []
+        if delivered {
+            return Row(key: title, value: "经统计中转", mark: .pass,
+                       footnote: (["iOS 拒收消息（重签名）"] + counts).joined(separator: "；"))
+        }
+        guard tally.sent > 0 else { return Row(key: title, value: "未发送") }
+        let failing = tally.replies == 0 && tally.late == 0
+        return Row(key: title, value: failing ? "预期（重签名）" : counts.first ?? "—", mark: failing ? .warn : .pass,
+                   footnote: failing ? counts.joined(separator: "；") : nil)
+    }
+
+    /// Re-sign mode: the revision the running session started with (through the mailbox) against
+    /// the app's: 「已确认」 or 「重新连接后生效」.
+    private static func reSignedRevisionRow(_ key: String, running: UInt64?, current: UInt64) -> Row {
+        if current == 0 { return Row(key: key, value: "未设置") }
+        guard let running else {
+            return Row(key: key, value: "—", footnote: "打开「监控」后经统计中转确认")
+        }
+        if running >= current { return Row(key: key, value: "已确认（经统计中转）", mark: .pass) }
+        return Row(key: key, value: "重新连接后生效", mark: .warn, footnote: "重签名模式下，改动在重新连接后生效")
     }
 
     /// The one ping row: the latest answer, with this run's ping counts in the footnote.
@@ -547,13 +608,15 @@ struct DiagnosticsDocument: Equatable, Sendable {
             let matches = provider == facts.runtimeProviderIdentifier
             rows.append(Row(key: "配置中的扩展", value: provider, mark: matches ? .pass : .fail,
                             footnote: matches ? nil : "与本应用的扩展不同；断开 VPN 后点「连接」时更正"))
+        } else if facts.reSigned {
+            rows.append(Row(key: "配置中的扩展", value: "—（iOS 未保存，重签名所致）", mark: .warn))
         } else {
             rows.append(Row(key: "配置中的扩展", value: "—", footnote: "尚未保存配置"))
         }
         switch facts.serverName {
         case .bareIP:
             rows.append(Row(key: "服务器名称", value: "仅 IP 地址（无 SNI）", mark: .warn,
-                            footnote: "直接用 IP 地址和自签名证书指纹连接、不发送域名，这是备用方式，更容易被识别。默认应使用你自己的域名：在服务器上重新运行一键部署脚本并加 --domain 你的域名（以及伪装站点）。IP 地址方式仍可继续使用。"))
+                            footnote: "直接用 IP 地址和自签名证书指纹连接、不发送域名，这是备用方式，更容易被识别：普通网页几乎都发送域名，连到一台服务器 IP、不带域名的 TLS 或 QUIC 握手，一条简单规则就能把它挑出来并封锁该 IP。默认应使用你自己的域名：在服务器上重新运行一键部署脚本并加 --domain 你的域名（以及伪装站点）；没有域名时可加 --auto-domain，使用免费的 A-B-C-D.sslip.io 名称。IP 地址方式仍可继续使用。"))
         case .domain:
             rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
         case .notApplicable, nil:
@@ -584,7 +647,15 @@ struct DiagnosticsDocument: Equatable, Sendable {
             rows.append(Row(key: "上次结束", value: "内部错误（已自动重连）· "
                                 + ([Self.panicWhere(panic)] + (time.map { [$0] } ?? [])).joined(separator: " · "), mark: .warn,
                             footnote: "复制诊断信息时附上错误位置"))
-        } else if let record = facts.lastStop,
+        }
+        if facts.lastStop?.fromMirror == true || facts.running?.mirror != nil {
+            let full = facts.running?.mirror == "v2"
+            rows.append(Row(key: "配置来源", value: "隧道从钥匙串读取了配置（重签名兼容）", mark: .warn,
+                            footnote: full || facts.running == nil
+                                ? "iOS 交给隧道的 VPN 配置缺少应用保存的内容；监控、当前协议和通知确认经统计中转，例外规则在重新连接后生效"
+                                : "这次连接读取的是旧版副本，没有统计中转密钥和例外规则；重新连接一次后可用"))
+        }
+        if facts.corePanic == nil, let record = facts.lastStop,
            let text = record.text(tunnelRunning: facts.tunnelRunning, time: Self.minuteText(record.date)) {
             rows.append(Row(key: "上次结束", value: text, mark: record.event == .starting ? .warn : nil))
         }
@@ -607,7 +678,18 @@ struct DiagnosticsDocument: Equatable, Sendable {
         let state = facts.mailbox
         let tally = state.tally
         var rows: [Row]
-        if !state.keyConfigured {
+        if facts.reSigned {
+            // K lives in the bound keychain mirror; a tunnel that started from an older mirror lacks it.
+            if !facts.mirrorKeyBound {
+                rows = [Row(key: "统计中转密钥", value: "未配置", mark: .warn,
+                            footnote: "点「例外网络」或「通知」页的「重新连接」即可配置")]
+            } else if facts.running?.mirror == "v1" || state.keyAwaitsReconnect {
+                rows = [Row(key: "统计中转密钥", value: "已配置 · 重新连接一次后可用", mark: .warn,
+                            footnote: "隧道在密钥写入钥匙串副本之前启动")]
+            } else {
+                rows = [Row(key: "统计中转密钥", value: "已配置（钥匙串副本）", mark: .pass)]
+            }
+        } else if !state.keyConfigured {
             rows = [Row(key: "统计中转密钥", value: "未配置", mark: .warn, footnote: "断开 VPN 后重新连接一次即可配置")]
         } else if state.keyAwaitsReconnect {
             rows = [Row(key: "统计中转密钥", value: "已配置 · 隧道尚未使用", mark: .warn,

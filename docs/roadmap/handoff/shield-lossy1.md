@@ -146,3 +146,137 @@ Reading it (deterministic per seed; this table reproduces):
 - Optimistic in the model, so the bridge must confirm: the time bound and the deadline use the true RTT; loss
   reports cost nothing (the real 20 reports a second are a TLV on the reverse path); a loss at the very end of a
   run is not counted; overhead's denominator includes inner retransmissions.
+
+## Wiring (shield took it over from wire; branch claude/r16-shield-lossy1)
+
+- **Negotiation:** NEG bit 16 `fec`, HTTPS/3 only (the relay drops it on other carriers); spl is never granted beside it,
+  and fec is never granted beside wire's `ev4` (bit 19) until a test covers fec over envelope v4 (lead's decision).
+  Client: `wg.Config.LossRepair`, or `wg.EnableLossRepair(on)` from the 实验性 row 隧道丢包修复
+  (`mobile/experimental_lossrepair.go`: Requires Cuven + HTTPS/3, Excludes 高安全 and 智能, RelayBit 16). Relay:
+  `-fec` (off by default), `-fec-max-sessions` (0: `-max-peers`/4).
+- **Envelopes:** kinds 8 SeqData and 9 Repair, version 3 only. SeqData TLV type 2 is `lost u32 | judged u32 | flags u8`
+  (bit 0: Low Data Mode).
+- **One object per side of a carrier session:** `cuventransport.FECSession`, used by the client (`wg/fec.go`) and the
+  relay hub (`relay_hub.go`). Every Data message goes as SeqData. A message too large for SeqData at the current room
+  goes as plain Data, unnumbered and unprotected.
+- **Allocation:** the encoder and a 256-source ARQ ring exist only while the level is not off. They are freed after
+  60 s without a source, whatever the level (R3: a session quiet at a level above off kept them and its slot). The
+  level is kept, and the next source allocates them again unless the session is capped. The decoder is created on
+  the first Repair (`Begin` past the newest seq) and freed after 60 s without one. When a session goes quiet holding
+  either, one tick is scheduled at 60 s, so freeing and the limiter slot's release do not wait for traffic. The relay
+  caps the sessions holding either (`FECRelayCounters.Capped`).
+- **Reports:** only data arrivals keep the 50 ms reports going. A report-only envelope counted as an arrival before R3's
+  follow-up, and two idle sessions then reported to each other about 19 times a second each, indefinitely.
+  Pending sources keep the 10 ms ticks only while a forced burst can still become due.
+- **Seal errors:** `FECPort.SendFEC` returns `ErrFECRefused` for a local queue refusal (a local drop, seq reused) and
+  the seal error otherwise; then `Send` returns false and the caller sends plain Data.
+- **Local drops:** a send our own queue refuses reuses its seq, so there is no gap and it is never repaired. Our
+  CoDel drops after sealing are not seen (the queue has no drop callback), so the peer counts them as path loss. This
+  residual is rare (edge's simulation: 1–7 CoDel drops per 30 s run).
+- **Forced repairs:** the min RTT/8 burst is bounded by a credit of 2 × the level's Repairs/Step per source. At a low
+  packet rate every source got a burst of two (100–200 % overhead), and on a lossy path QUIC's own congestion
+  control then lost more than repair recovered: `TestHTTPS3LossRepair` at 3 % went from 126 of 600 lost (33 without
+  fec) to 0 of 600 with the bound.
+- **Counters:** `mobile.Stats.FEC*` (client), the relay's operator endpoint `fec_*`, and data-report tag
+  `cover.SourceFEC` (repair and retransmission bytes, outside the 混淆 caps). A retransmission received downstream is
+  booked as data, not FEC.
+- **Tests:**
+  - `internal/fec`: TestControllerSteps, TestControllerSlidingAndConstrained, TestLossJudge, TestEncoderDrop;
+    `fec/sim` runs the same Controller and LossJudge.
+  - `cuventransport`: TestFECSessionRecovers, TestFECSessionCleanAndLocalDrops (with a seal error),
+    TestFECSessionLimiter, TestFECSessionIdleFrees (fails without the quiet tick), TestSplitGrant (fec never on TCP,
+    never beside ev4), TestSeqData (loss TLV of length 8 or 10 rejected); `internal/fec`: TestControllerLostClamp.
+  - `wg`: TestHTTPS3LossRepair, end to end against the in-process relay at 3 % datagram loss.
+
+## Lab (shape's runner, `core/internal/fieldlab/results/2026-12-lossy1-fec/`)
+
+1 % loss, n = 3 (Mbit/s): fec=0 down 1.12 / up 1.28; fec=1 down 1.42 / up 1.65; WireGuard-1280 down 1.16 / up 1.26.
+3 % loss, smoke n = 1: fec=0 0.41 / 0.54; fec=1 0.71 / 0.61; WireGuard-1280 0.37 / 0.52.
+
+- fec is active: level 1, 170–430 repairs per run, no capsule drops, no over-budget.
+- The gain is real in direction but not significant at n = 3.
+- Throughput is capped by congestion control: the path is inner-TCP-limited, WireGuard is no faster, and the carrier's
+  QUIC controller backs off on random loss. 4× the forced-repair credit doubled the repairs and gained nothing.
+- So the simulation's several-fold gains need an outer controller that ignores random loss (tunnel-CC: tcc/bb3).
+- `-fec` stays off by default.
+
+BBRv3 as the outer controller, both ways (`cc=bbr3`, lab install before its gate; README in the results directory):
+
+- **1 % loss, n = 3:** fec=0 1.12 / 1.12; fec=1 1.75 / 1.79; repair overhead about 10–12 %.
+- **3 % loss, n = 1:** fec=0 0.51 / 0.51; fec=1 1.68 / 1.15.
+- **The outer controller was not the limit:** with fec off, BBRv3 is no faster than NewReno. That corrects the reading
+  above.
+- **What limits it:** the loss the inner TCP still sees. Repair recovers about half the drops; ARQ resends arrive an
+  RTT late.
+- **A time-sized level-1 window gave no clear gain:** one repair per min RTT / 8 (n = 1 smoke, not committed) reached
+  1 % 1.64 / 2.29 and 3 % 1.20 / 1.07 at about 19 % overhead.
+- **Parked:** LOSSY-1 stays experimental and off by default.
+
+## fec + split: compatibility note (design only; nothing built)
+
+**Today.** The relay grants `spl` and `fec` never together (fec wins). With fec, a Data message too large for a SeqData
+envelope at the current room goes as plain Data. On HTTPS/3, an envelope over the DATAGRAM room then rides the
+reliable stream as a capsule, which is what `spl` exists to avoid. This only matters on paths under about 1446 B and
+during PMTUD. The lab (path MTU 1500) saw no capsule drops.
+
+**Options:**
+
+1. **Pieces as fec sources (recommended if fec is revived for small-MTU paths).** Split first, then send each piece
+   as its own SeqData source with a new TLV type 3, `piece`: `id u16 | index u8`, 5 bytes with its header. Repairs
+   cover pieces like any source (each piece is at most the room, so a repair still fits a datagram). A lost piece is
+   repaired or NACKed instead of losing the pair. The receiver reassembles after fec delivery, as `split_session.go`
+   does now, and drops an incomplete pair once both seqs are judged.
+   - Cost: 5 TLV bytes and one seq per extra piece.
+   - Wire change: REGISTRY row 16 (TLV 3), the grant rule (allow spl with fec), one reviewer round.
+2. **fec over whole messages, the SeqData envelope split.** Rejected: a repair is as long as its longest source, so a
+   message over the room makes a repair over the room — a capsule again, or the source left unprotected.
+3. **Keep them exclusive (status quo).** Right while LOSSY-1 is parked and off by default.
+
+**Tests for option 1, if built:**
+- A pair at 3 % loss recovers through repair.
+- An incomplete pair is dropped, not delivered.
+- A piece TLV outside SeqData is rejected.
+- A SeqData is never split without the TLV.
+- The grant table: spl+fec on HTTPS/3, neither on TCP, fec never with ev4.
+
+## Results: lossy A/B on the trm path (Solomon push, 2026-12-07)
+
+**Decision (lead):** TCP-TERM with BBRv1 at both ends: relay `-trm-cc bbr1`, client `LossTolerantCC` off. No fec or
+dup on the trm path.
+
+**Setup:**
+- **Tree:** a scratch merge of claude/r16-shield@8d7cc14a with claude/r17-losscc (b97d0d0f for the losstol rows).
+- **Runner:** shape's loopback fieldlab runner (`-tags 'fieldlab advlab tcpterm'`).
+- **Path:** 20 Mbit/s both ways, a drop-tail queue of 1 BDP, random loss each way.
+- **Measurement:** gVisor inner TCP, bulk goodput over seconds 2–10 of an 8 s span; n = 1 per cell (a quick A/B, not a
+  publishable cell).
+- **Scratch-only knobs:**
+  - `FIELDLAB_LT=1` sets `wg.LossTolerantCC(true)` and the relay's `TrmLossTolerant`.
+  - `FIELDLAB_TRMCC=bbr3` sets `wg.LabTCPTermUplinkBBR3` and the relay's `TrmBBR3`.
+  - `FIELDLAB_DUP=1` turns on NEG dup.
+- **Checks:** every arm's downlink controller was confirmed in the relay counters (`carrier_cc_bbr1`,
+  `cc_trm_losstol`).
+
+Goodput in Mbit/s, down / up:
+
+| arm | 1 %, 80 ms | 3 %, 80 ms | 10 %, 80 ms | 1 %, 200 ms | 3 %, 200 ms | 10 %, 200 ms |
+|---|---|---|---|---|---|---|
+| no trm (dev today) | 1.02 / 1.23 | 0.55 / 0.57 | 0.25 / 0.01 | 0.30 / 0.25 | 0.16 / 0.25 | 0.14 / 0.04 |
+| **trm + BBRv1** | **18.84 / 18.66** | **19.17 / 19.24** | **17.61 / 18.07** | **19.70 / 19.63** | **19.07 / 19.10** | **18.02 / –¹** |
+| trm + BBRv3 | 18.44 / 18.39 | 17.05 / 17.08 | 2.53 / 2.29 | 18.36 / 19.44 | 16.40 / 17.55 | 11.06 / 8.78 |
+| trm + losstol (b97d0d0f) | 14.13 / 13.93 | 14.69 / 14.36 | 12.80 / 7.60 | 13.46 / 12.06 | 12.85 / 12.22 | 11.07 / 9.98 |
+| trm + losstol (9c39ae8e) | 14.38 / 13.73 | 14.77 / 14.00 | 14.97 / 13.23 | 12.65 / 12.41 | 12.16 / 11.83 | 9.61 / 0.61 |
+| trm + losstol + fec + dup | 14.74 / 13.94 | 15.16 / 13.24 | 11.97 / 10.23 | 12.14 / 12.09 | 12.34 / 12.02 | 11.03 / 8.87 |
+
+¹ Harness, not a rate: the run is flagged "no upload result in band or out of band" (the server's result file was
+not delivered at 10 % loss and 200 ms). The download in the same cell is 18.02.
+
+- **trm is the whole win:** 90–98 % of the line rate up to 10 % loss and 200 ms, against 0.1–1.2 Mbit/s for the
+  packet tunnel, whose inner TCP sees every loss.
+- **BBRv3** collapses at 10 % loss: its 2 % loss threshold caps inflight.
+- **losstol at b97d0d0f** sat at 60–75 % of the link even at 1 % loss. r17-losscc traced this to steady-state
+  under-sending. Its fixes in 9c39ae8e did not move the lab: 12–15 Mbit/s, against BBRv1's 18–19.7.
+- **fec and dup** add nothing on the trm path: TCP rides streams, not SeqData. fec stays for the datagram path (UDP,
+  QUIC in the browser).
+- **The fec level A/B** (3 % loss, n = 1, packet tunnel): the old levels gave 0.59/0.65 Mbit/s, the denser levels
+  0.57/0.61 with about twice the repairs. `fec.PushLevels` is off (8d7cc14a).

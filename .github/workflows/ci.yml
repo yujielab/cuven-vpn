@@ -69,6 +69,9 @@ jobs:
       # exhaustive checks, and it leaves out the deployed-accuracy record; run them in full here.
       - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)
         run: go test -count=1 -run '^TestFloor' ./shaping/...
+      # Under the race detector core/internal/fec/sim runs shorter spans and fewer seeds (same assertions); in full here.
+      - name: LOSSY-1 controller simulations without the race detector (full spans and seeds)
+        run: go test -count=1 ./internal/fec/sim
       - run: go vet ./...
       - name: Vet the build-tagged code (sim seams, the Sim; the ACK-thinning lab, which only the perf job runs)
         run: |

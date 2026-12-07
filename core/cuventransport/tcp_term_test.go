@@ -246,6 +246,10 @@ func TestTCPTermNotOfferedWithRemoteUpstream(t *testing.T) {
 // TestTCPTermLimits: at the global cap a new stream is refused with 503 (the device's SYN then goes through
 // WireGuard); a session whose 128 places are taken closes its longest-idle stream for a newcomer instead (R1).
 func TestTCPTermLimits(t *testing.T) {
+	// R1's formula at the 32 KiB copy buffers it was written for (TestTCPTermLimitsBuffer covers larger ones).
+	saved := TCPTermCopyBuffer
+	TCPTermCopyBuffer = 32 << 10
+	t.Cleanup(func() { TCPTermCopyBuffer = saved })
 	term := newTCPTermination(1, 3*tcpTermStreamCost, newEgressPolicy(), nil)
 	if term.limit != 3 {
 		t.Fatalf("limit %d, want min(1 × 128, budget / 64 KiB) = 3", term.limit)
@@ -434,7 +438,7 @@ func TestTrmControllerFollowsBBR3(t *testing.T) {
 		if on && (bbr3 != 1 || bbr1 != 0) || !on && (bbr1 != 1 || bbr3 != 0) {
 			t.Errorf("TrmBBR3 %v: carrier_cc_bbr1 %d, carrier_cc_bbr3 %d", on, bbr1, bbr3)
 		}
-		if c, _ := trmController(); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
+		if c, _ := trmController(nil); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
 			t.Errorf("TrmBBR3 %v: controller %T", on, c)
 		}
 		TrmBBR3 = old
@@ -668,5 +672,15 @@ func TestTCPTermBoundExitRefusesOwnAddress(t *testing.T) {
 				t.Fatalf("got %d, want %d", w.Code, c.want)
 			}
 		})
+	}
+}
+
+// A larger copy buffer counts its real cost against the global cap: 2 × TCPTermCopyBuffer per stream.
+func TestTCPTermLimitsBuffer(t *testing.T) {
+	saved := TCPTermCopyBuffer
+	TCPTermCopyBuffer = 64 << 10
+	t.Cleanup(func() { TCPTermCopyBuffer = saved })
+	if term := newTCPTermination(1, 6*tcpTermStreamCost, newEgressPolicy(), nil); term.limit != 3 {
+		t.Fatalf("limit %d, want budget / 128 KiB = 3", term.limit)
 	}
 }

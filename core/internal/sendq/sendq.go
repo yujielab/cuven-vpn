@@ -27,9 +27,26 @@ const (
 )
 
 type item struct {
-	data []byte
-	at   time.Time
-	mark bool // the pusher's mark (PushDataMarked)
+	data  []byte
+	at    time.Time
+	tag   uint8 // the pusher's tag (PushDataTag); bit 0 is PushDataMarked's mark
+	start bool  // a flow-start item (Tag.Start): never dropped by CoDel, admitted past a full queue
+}
+
+// ReuseBacking (client hot path, COST-1) makes a queue reuse its data array once it drains, instead of letting it
+// go and allocating a new one on the next push; off is the former behaviour. Read per push. FIFO mode only: fair
+// mode keeps per-flow queues (flowsched.go).
+var ReuseBacking atomic.Bool
+
+func init() { ReuseBacking.Store(true) }
+
+// codelState is one CoDel instance's state (RFC 8289): the whole queue's in FIFO mode, each flow's in fair mode.
+type codelState struct {
+	firstAbove time.Time
+	dropNext   time.Time
+	count      int
+	lastCount  int
+	dropping   bool
 }
 
 // Queue holds what waits for one writer: up to dataLimit data items and
@@ -46,16 +63,25 @@ type Queue struct {
 	coverLimit  int
 	writingData bool
 	wake        chan struct{}
+	dequeued    chan struct{} // signalled when a data item leaves (Dequeued)
 	now         func() time.Time
+	base        []item // the data array's start (ReuseBacking)
+	holds       atomic.Int32
 
 	// CoDel parameters and state, written by the writer under mu.
-	target     time.Duration
-	interval   time.Duration
-	firstAbove time.Time
-	dropNext   time.Time
-	count      int
-	lastCount  int
-	dropping   bool
+	target   time.Duration
+	interval time.Duration
+	cs       codelState
+
+	// Fair mode (SetFair, flowsched.go): per-flow queues served by deficit round robin, new flows first, and a
+	// flow-start lane ahead of them. data stays empty while fair is on; queued counts every data item.
+	fair      bool
+	queued    int
+	prio      []item
+	flows     map[uint64]*flowQueue
+	newFlows  []*flowQueue
+	oldFlows  []*flowQueue
+	startSeen atomic.Uint64
 
 	overflow atomic.Uint64
 	codel    atomic.Uint64
@@ -64,7 +90,8 @@ type Queue struct {
 // New returns an empty queue.
 func New(dataLimit, coverLimit int) *Queue {
 	return &Queue{
-		dataLimit: dataLimit, coverLimit: coverLimit, wake: make(chan struct{}, 1), now: time.Now,
+		dataLimit: dataLimit, coverLimit: coverLimit, wake: make(chan struct{}, 1), dequeued: make(chan struct{}, 1),
+		now:    time.Now,
 		target: Target, interval: Interval,
 	}
 }
@@ -97,17 +124,98 @@ func (q *Queue) PushData(data []byte) bool { return q.PushDataMarked(data, false
 // (the HTTP/3 carrier marks the envelopes that may use the datagram
 // congestion-control bypass).
 func (q *Queue) PushDataMarked(data []byte, mark bool) bool {
+	return q.pushTagged(data, markBit(mark), Tag{})
+}
+
+// PushDataTag is PushData with a tag that PopTag returns with the item; bit 0 is PushDataMarked's mark, the other
+// bits are the pusher's.
+func (q *Queue) PushDataTag(data []byte, tag uint8) bool { return q.pushTagged(data, tag, Tag{}) }
+
+func markBit(mark bool) uint8 {
+	if mark {
+		return 1
+	}
+	return 0
+}
+
+// PushDataTagged is PushDataMarked with the inner flow the item belongs to (Tag). A flow-start item is never
+// dropped by CoDel and is admitted up to PrioLimit items past a full queue; in fair mode it is also served first.
+// Without a tag (the zero Tag) it behaves as PushDataMarked.
+func (q *Queue) PushDataTagged(data []byte, mark bool, tag Tag) bool {
+	return q.pushTagged(data, markBit(mark), tag)
+}
+
+// PushDataTagBits is PushDataTagged with PushDataTag's tag bits (the client's sealed HTTP/3 datagrams).
+func (q *Queue) PushDataTagBits(data []byte, bits uint8, tag Tag) bool {
+	return q.pushTagged(data, bits, tag)
+}
+
+func (q *Queue) pushTagged(data []byte, bits uint8, tag Tag) bool {
+	it := item{data: data, tag: bits, start: tag.Start}
 	q.mu.Lock()
-	if len(q.data) >= q.dataLimit {
+	it.at = q.now()
+	if tag.Start {
+		q.startSeen.Add(1)
+	}
+	if q.fair {
+		ok := q.pushFairLocked(it, tag.Flow)
+		q.mu.Unlock()
+		if ok && q.holds.Load() == 0 {
+			q.signal()
+		}
+		return ok
+	}
+	limit := q.dataLimit
+	if it.start {
+		limit += PrioLimit
+	}
+	if len(q.data) >= limit {
 		q.mu.Unlock()
 		q.overflow.Add(1)
 		return false
 	}
-	q.data = append(q.data, item{data: data, at: q.now(), mark: mark})
+	if ReuseBacking.Load() && q.base != nil && len(q.data) < cap(q.base)/2 && len(q.data) == cap(q.data) {
+		// The array's free room is all in front of the queue: move the queue back to its start.
+		n := copy(q.base[:len(q.data)], q.data)
+		clear(q.base[n:cap(q.base)])
+		q.data = q.base[:n]
+	} else if len(q.data) == 0 && ReuseBacking.Load() && q.base != nil {
+		q.data = q.base[:0]
+	}
+	grow := len(q.data) == cap(q.data)
+	q.data = append(q.data, it)
+	if grow {
+		q.base = q.data[:0]
+	}
 	q.dataBytes += len(data)
 	q.mu.Unlock()
-	q.signal()
+	if q.holds.Load() == 0 {
+		q.signal()
+	}
 	return true
+}
+
+// Hold makes pushes skip the writer's wake until the matching Release, which wakes it once (COST-3 stage A: one
+// wake per burst). Holds nest and may come from several goroutines.
+func (q *Queue) Hold() { q.holds.Add(1) }
+
+// Release ends a Hold and wakes the writer.
+func (q *Queue) Release() {
+	q.holds.Add(-1)
+	q.signal()
+}
+
+// DataFull reports whether PushData would drop now (the data queue is at its limit). A sender that does work per
+// item (sealing) checks it first and skips the work; the drop is counted as an overflow either way.
+func (q *Queue) DataFull() bool {
+	q.mu.Lock()
+	// Fair mode drops from the longest flow, not the newcomer, so a new item is never refused up front.
+	full := !q.fair && len(q.data) >= q.dataLimit
+	q.mu.Unlock()
+	if full {
+		q.overflow.Add(1)
+	}
+	return full
 }
 
 // PushCover queues a cover item. It reports false when the cover queue is full.
@@ -119,7 +227,9 @@ func (q *Queue) PushCover(cover []byte) bool {
 	}
 	q.cover = append(q.cover, cover)
 	q.mu.Unlock()
-	q.signal()
+	if q.holds.Load() == 0 {
+		q.signal()
+	}
 	return true
 }
 
@@ -145,8 +255,8 @@ func (q *Queue) Next(buf []byte, limit int, done <-chan struct{}) ([]byte, bool)
 		now := q.now()
 		start := len(buf)
 		for {
-			if len(buf) > start && len(q.data) > 0 && len(buf)+len(q.data[0].data) > limit {
-				break
+			if len(buf) > start && (q.fair || len(q.data) > 0 && len(buf)+len(q.data[0].data) > limit) {
+				break // fair mode cannot peek the next item, so it coalesces nothing (its writers use Pop)
 			}
 			data, ok := q.dequeueLocked(now)
 			if !ok {
@@ -155,7 +265,7 @@ func (q *Queue) Next(buf []byte, limit int, done <-chan struct{}) ([]byte, bool)
 			buf = append(buf, data.data...)
 		}
 		q.writingData = len(buf) > start
-		if len(q.data) == 0 {
+		if q.dataLenLocked() == 0 {
 			for len(q.cover) > 0 && (len(buf) == start || len(buf)+len(q.cover[0]) <= limit) {
 				buf = append(buf, popFront(&q.cover)...)
 			}
@@ -182,72 +292,86 @@ func (q *Queue) Pop(done <-chan struct{}) (data []byte, cover, ok bool) {
 
 // PopMarked is Pop that also returns a data item's mark (PushDataMarked).
 func (q *Queue) PopMarked(done <-chan struct{}) (data []byte, cover, mark, ok bool) {
+	data, cover, tag, ok := q.PopTag(done)
+	return data, cover, tag&1 != 0, ok
+}
+
+// PopTag is Pop that also returns a data item's tag (PushDataTag).
+func (q *Queue) PopTag(done <-chan struct{}) (data []byte, cover bool, tag uint8, ok bool) {
 	for {
 		select {
 		case <-done:
-			return nil, false, false, false
+			return nil, false, 0, false
 		default:
 		}
 		q.mu.Lock()
 		if d, got := q.dequeueLocked(q.now()); got {
 			q.writingData = true
 			q.mu.Unlock()
-			return d.data, false, d.mark, true
+			return d.data, false, d.tag, true
 		}
 		if len(q.cover) > 0 {
 			c := popFront(&q.cover)
 			q.mu.Unlock()
-			return c, true, false, true
+			return c, true, 0, true
 		}
 		q.mu.Unlock()
 		select {
 		case <-q.wake:
 		case <-done:
-			return nil, false, false, false
+			return nil, false, 0, false
 		}
 	}
 }
 
-// dequeueLocked is RFC 8289's dequeue: it returns the next data item that is
-// not dropped, if any.
+// dequeueLocked returns the next data item that is not dropped, if any: in fair mode by flowsched.go's
+// scheduler, otherwise in order through the queue's one CoDel.
 func (q *Queue) dequeueLocked(now time.Time) (item, bool) {
-	data, okToDrop, got := q.doDequeueLocked(now)
+	if q.fair {
+		return q.dequeueFairLocked(now)
+	}
+	return q.codelDequeueLocked(&q.cs, &q.data, now)
+}
+
+// codelDequeueLocked is RFC 8289's dequeue over the items in *queue with CoDel state c.
+func (q *Queue) codelDequeueLocked(c *codelState, queue *[]item, now time.Time) (item, bool) {
+	data, okToDrop, got := q.doDequeueLocked(c, queue, now)
 	if !got {
-		q.dropping = false
+		c.dropping = false
 		return item{}, false
 	}
-	if q.dropping {
+	if c.dropping {
 		if !okToDrop {
-			q.dropping = false
+			c.dropping = false
 		}
-		for q.dropping && !now.Before(q.dropNext) {
+		for c.dropping && !now.Before(c.dropNext) {
 			q.codel.Add(1)
-			q.count++
-			data, okToDrop, got = q.doDequeueLocked(now)
+			c.count++
+			data, okToDrop, got = q.doDequeueLocked(c, queue, now)
 			if !got {
-				q.dropping = false
+				c.dropping = false
 				return item{}, false
 			}
 			if !okToDrop {
-				q.dropping = false
+				c.dropping = false
 			} else {
-				q.dropNext = q.controlLaw(q.dropNext, q.count)
+				c.dropNext = q.controlLaw(c.dropNext, c.count)
 			}
 		}
 		return data, true
 	}
 	if okToDrop {
 		q.codel.Add(1)
-		data, _, got = q.doDequeueLocked(now)
-		q.dropping = true
-		delta := q.count - q.lastCount
-		if delta > 1 && now.Sub(q.dropNext) < 16*q.interval {
-			q.count = delta
+		data, _, got = q.doDequeueLocked(c, queue, now)
+		c.dropping = true
+		delta := c.count - c.lastCount
+		if delta > 1 && now.Sub(c.dropNext) < 16*q.interval {
+			c.count = delta
 		} else {
-			q.count = 1
+			c.count = 1
 		}
-		q.dropNext = q.controlLaw(now, q.count)
-		q.lastCount = q.count
+		c.dropNext = q.controlLaw(now, c.count)
+		c.lastCount = c.count
 		if !got {
 			return item{}, false
 		}
@@ -255,32 +379,39 @@ func (q *Queue) dequeueLocked(now time.Time) (item, bool) {
 	return data, true
 }
 
-// doDequeueLocked removes the head data item and reports whether its sojourn
-// time has stayed above Target for a whole Interval.
-func (q *Queue) doDequeueLocked(now time.Time) (data item, okToDrop, got bool) {
-	if len(q.data) == 0 {
-		q.firstAbove = time.Time{}
+// doDequeueLocked removes the head item of *queue and reports whether its sojourn time has stayed above Target
+// for a whole Interval. A flow-start item is never ok to drop.
+func (q *Queue) doDequeueLocked(c *codelState, queue *[]item, now time.Time) (data item, okToDrop, got bool) {
+	if len(*queue) == 0 {
+		c.firstAbove = time.Time{}
 		return item{}, false, false
 	}
-	head := q.data[0]
-	q.data[0] = item{}
-	q.data = q.data[1:]
-	if len(q.data) == 0 {
-		q.data = nil
+	head := (*queue)[0]
+	(*queue)[0] = item{}
+	*queue = (*queue)[1:]
+	if len(*queue) == 0 {
+		*queue = nil
 	}
 	q.dataBytes -= len(head.data)
+	if q.fair {
+		q.queued--
+	}
+	select {
+	case q.dequeued <- struct{}{}:
+	default:
+	}
 	sojourn := now.Sub(head.at)
 	// The last item in the queue is never dropped (RFC 8289 §5.3: at most one
 	// MTU in the queue).
-	if sojourn < q.target || len(q.data) == 0 {
-		q.firstAbove = time.Time{}
+	if sojourn < q.target || len(*queue) == 0 || head.start {
+		c.firstAbove = time.Time{}
 		return head, false, true
 	}
-	if q.firstAbove.IsZero() {
-		q.firstAbove = now.Add(q.interval)
+	if c.firstAbove.IsZero() {
+		c.firstAbove = now.Add(q.interval)
 		return head, false, true
 	}
-	return head, !now.Before(q.firstAbove), true
+	return head, !now.Before(c.firstAbove), true
 }
 
 func (q *Queue) controlLaw(t time.Time, count int) time.Time {
@@ -309,7 +440,7 @@ func (q *Queue) Written() {
 func (q *Queue) Waiting() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.writingData || len(q.data) > 0
+	return q.writingData || q.dataLenLocked() > 0
 }
 
 // CoverQueued returns the number of queued cover items.
@@ -323,8 +454,20 @@ func (q *Queue) CoverQueued() int {
 func (q *Queue) DataQueued() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.dataLenLocked()
+}
+
+// dataLenLocked returns the number of queued data items (q.mu held).
+func (q *Queue) dataLenLocked() int {
+	if q.fair {
+		return q.queued
+	}
 	return len(q.data)
 }
+
+// Dequeued is signalled whenever a data item leaves the queue (written or dropped): a producer that keeps the
+// queue shallow (the client's fair queue, internal/fq) waits on it for room.
+func (q *Queue) Dequeued() <-chan struct{} { return q.dequeued }
 
 // Drops returns the data items dropped so far because the queue was full and
 // because CoDel dropped them.

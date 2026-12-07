@@ -187,7 +187,7 @@ func (c *h2EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 		defer c.close()
 		c.writeLoop()
 	})
-	parser := http3.NewCapsuleParser(c.body)
+	parser := http3.NewCapsuleParser(CapsuleReader(c.body))
 	var scratch [MaxDatagramSize]byte
 read:
 	for {
@@ -234,6 +234,9 @@ func (c *h2EnvelopeConn) writeLoop() {
 		}
 	}
 }
+
+// full reports whether a data envelope would be dropped now (RelaySkipSealWhenFull).
+func (c *h2EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 func (c *h2EnvelopeConn) send(envelope []byte) error {
 	select {

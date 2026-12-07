@@ -317,6 +317,17 @@ type Config struct {
 	// acknowledged of packets sent after it. NewReno only; BBR ignores it.
 	// Ignored by servers.
 	CarefulResume func() (cwnd uint64, rtt time.Duration, ok bool)
+	// Cuven: ResumeOnMigration, if set, is asked on each path migration
+	// (LOSSY-5): a client's switch to a new local address (old and new are
+	// local addresses), a server's switch to a client's new address (remote
+	// addresses), with the old path's congestion window (bytes) and smoothed
+	// RTT. Returning ok arms careful resume on the new path with the window
+	// and RTT it returns (the old path's, or ones the caller remembers for the
+	// new path), under the same rules as CarefulResume: the jump happens only
+	// if the new path's smoothed RTT is within a factor of two of rtt, and
+	// retreats on loss. It runs on the run loop: it must be fast and must not
+	// block.
+	ResumeOnMigration func(old, new net.Addr, cwnd uint64, rtt time.Duration) (uint64, time.Duration, bool)
 	// Cuven: ServerTLSDriver, if set on a server, creates each connection's
 	// TLS stack instead of crypto/tls (patch 16): the relay's cuventls. The
 	// driver never accepts 0-RTT. A factory error closes the connection.
@@ -344,6 +355,11 @@ type ClientInfo struct {
 
 // Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
 type ClientTLSDriver = handshake.TLSDriver
+
+// Cuven: ClientSessionStoringDriver is a ClientTLSDriver that may emit QUICStoreSession (patch 7's extension; see
+// handshake.SessionStoringDriver): its tickets land in crypto/tls's ClientSessionCache with quic-go's Extra, so a later
+// dial without the driver resumes, 0-RTT included.
+type ClientSessionStoringDriver = handshake.SessionStoringDriver
 
 // Cuven: ServerTLSDriver is a server TLS stack for patch 16
 // (Config.ServerTLSDriver, ServerHelloDecision.Driver).

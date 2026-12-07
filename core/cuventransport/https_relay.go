@@ -114,7 +114,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	}
 	var router *mirageRouter
 	var tokens *tokenCache
-	if opts.Mirage != MirageOff || opts.Twin != nil || opts.DatagramMark {
+	if opts.Mirage != MirageOff || opts.Twin != nil || opts.DatagramMark || opts.MirageQUIC != MirageOff {
 		// One token cache for the relay: a hello captured on one address and replayed on the other is a replay.
 		tokens = newTokenCache()
 	}
@@ -125,8 +125,18 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	}
 	if opts.DatagramMark {
 		// The QUIC port's own router over the relay's one token cache: a hello replayed from TCP to QUIC is a replay.
-		opts.datagramMark = newMirageRouter(MirageStrict, cfg.KeyRing, tokens)
-		opts.datagramMark.counters = opts.Counters
+		markTokens := tokens
+		if opts.MirageQUIC != MirageOff {
+			// Mirage on the QUIC port (mirage_quic.go) has already checked this hello's token, against the shared
+			// cache, before quic-go sees it; a second check there would find it spent and take DATAGRAM from every
+			// genuine client. The mark gets a cache of its own, and Mirage's counters count the hello once. A
+			// replayed QUIC hello cannot finish the handshake, so it never reads the DATAGRAM offer either way.
+			markTokens = newTokenCache()
+		}
+		opts.datagramMark = newMirageRouter(MirageStrict, cfg.KeyRing, markTokens)
+		if opts.MirageQUIC == MirageOff {
+			opts.datagramMark.counters = opts.Counters
+		}
 		opts.datagramTickets = &markTickets{}
 	}
 	r := &httpsRelay{
@@ -189,7 +199,22 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 	}
 	results := make(chan error, 2)
 	servers := 1
-	go func() { results <- serveHTTP3(ctx, r.udp, r.quicTLS, r.cfg, r.opts, r.hub, r.decoy, r.admission) }()
+	packets := r.udp
+	if udp, ok := r.udp.(*net.UDPConn); ok && r.opts.MirageQUIC != MirageOff {
+		// PROBE-1 on the QUIC port (mirage_quic.go): its own router over the relay's one token cache, so a hello
+		// seen on TCP and replayed over QUIC (or the reverse) is a replay.
+		router := newMirageRouter(r.opts.MirageQUIC, r.cfg.KeyRing, r.tokens)
+		router.report = r.opts.MirageReport
+		router.counters = r.opts.Counters
+		var active func() bool
+		allowPrivate := false
+		if r.opts.MirageOrigin != nil {
+			active, allowPrivate = r.opts.MirageOrigin.active, r.opts.MirageOrigin.AllowPrivateOrigin
+		}
+		packets = newMirageQUICConn(ctx, udp, r.opts.MirageQUIC, router, r.opts.MirageQUICOrigin, active, allowPrivate,
+			r.opts.Counters)
+	}
+	go func() { results <- serveHTTP3(ctx, packets, r.quicTLS, r.cfg, r.opts, r.hub, r.decoy, r.admission) }()
 	if r.tcp != nil {
 		servers++
 		var carrier *relayHub

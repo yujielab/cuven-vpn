@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -256,13 +257,25 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	if err != nil {
 		return speed.Session{}, err
 	}
+	// The lab site (REALITY's borrowed site, Trojan's fallback, Hysteria's masquerade upstream), as configs.StartSite
+	// runs it in the configuration lab.
+	_, cert, key, err := configs.TestCerts(lab)
+	if err != nil {
+		return speed.Session{}, err
+	}
+	stopSite, err := speed.StartSite(b, net.JoinHostPort(lab.ServerIP, fmt.Sprint(lab.SitePort)), cert, key)
+	if err != nil {
+		return speed.Session{}, fmt.Errorf("lab site: %w", err)
+	}
 	server, err := r.side(b, b.ServerNS, "server", dir, setup.Server)
 	if err != nil {
+		stopSite()
 		return speed.Session{}, err
 	}
 	client, err := r.side(b, b.ClientNS, "client", dir, setup.Client)
 	if err != nil {
 		server.stop()
+		stopSite()
 		return speed.Session{}, err
 	}
 	// The origin listens on every address of the server namespace: a proxy's server dials it at the server's own
@@ -281,6 +294,7 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	s.Stop = func() {
 		client.stop()
 		server.stop()
+		stopSite()
 		if r.LogDir == "" {
 			os.RemoveAll(dir)
 		}

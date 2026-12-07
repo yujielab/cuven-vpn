@@ -42,6 +42,10 @@ type experiment struct {
 	FailsClosed bool `json:"failsClosed"`
 	// Comparable marks a feature 对比测试 may alternate against today's behaviour.
 	Comparable bool `json:"comparable"`
+	// DefaultOn (the Solomon push, lead 2026-12-07): the feature is on unless the saved list turns it off with
+	// "no-<id>", wherever its requirements and exclusions allow (高安全 and 智能 exclusions still hold). The final
+	// measurement sets which rows keep it.
+	DefaultOn bool `json:"defaultOn"`
 	// Profile is true for a feature the configuration carries in its own field (the extension passes it to the
 	// engine as a start parameter) rather than through ExperimentalSet.
 	Profile bool `json:"profile"`
@@ -227,7 +231,7 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			}
 			continue
 		}
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable)
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable) || (e.DefaultOn && !fromSaved["no-"+e.ID])
 		enabled := wanted && experimentMeets(e, met)
 		if e.apply != nil {
 			(*e.apply)(enabled)

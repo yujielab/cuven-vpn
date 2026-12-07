@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"bufio"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -260,12 +262,21 @@ const (
 
 // SendConnectUDPPath is SendConnectUDP, reporting how the envelope went, so
 // callers can count capsules and capsules dropped under flow control.
+const (
+	capsuleHeaderSize    = 3 // One-byte type and at most two bytes for length.
+	connectUDPBufferSize = capsuleHeaderSize + 1 + MaxDatagramSize
+)
+
+var connectUDPBuffers = sync.Pool{New: func() any { return new([connectUDPBufferSize]byte) }}
+
 func SendConnectUDPPath(stream DatagramWriter, envelope []byte) (SendPath, error) {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return SentDatagram, errFrame
 	}
-	const capsuleHeaderSize = 3 // One-byte type and at most two bytes for length.
-	var datagram [capsuleHeaderSize + 1 + MaxDatagramSize]byte
+	// A pooled buffer (CPU per GB): an array here escapes through DatagramWriter and costs an allocation and a
+	// clear per packet. http3 copies the datagram before SendDatagram returns, and TryWriteAll before it returns.
+	datagram := connectUDPBuffers.Get().(*[connectUDPBufferSize]byte)
+	defer connectUDPBuffers.Put(datagram)
 	data := datagram[capsuleHeaderSize : capsuleHeaderSize+1+copy(datagram[capsuleHeaderSize+1:], envelope)]
 	err := stream.SendDatagram(data)
 	var tooLarge *quic.DatagramTooLargeError
@@ -288,6 +299,22 @@ func ParseConnectUDPDatagram(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return data[prefix:], true
+}
+
+// BufferedCapsules (Solomon push, CPU per GB; on by default): capsule streams are read through a bufio.Reader, so
+// the capsule parser's varints (read byte by byte otherwise) and payload cost one stream read per buffer fill
+// instead of about five per capsule. On net/http's HTTP/2 server each read is a channel round trip and a flow
+// control update (TestPerfRelayCost, TCP carrier).
+var BufferedCapsules = true
+
+const capsuleReadBuffer = 64 << 10
+
+// CapsuleReader returns r as the capsule parser should read it: buffered when BufferedCapsules is on.
+func CapsuleReader(r io.Reader) io.Reader {
+	if !BufferedCapsules {
+		return r
+	}
+	return bufio.NewReaderSize(r, capsuleReadBuffer)
 }
 
 // ReadConnectUDPCapsule reads the next context-zero DATAGRAM capsule into scratch.

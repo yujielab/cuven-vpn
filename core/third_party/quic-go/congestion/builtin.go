@@ -77,7 +77,19 @@ func (b *builtin) OnPacketAcked(pn int64, priorInFlight int) {
 	b.s.OnPacketAcked(protocol.PacketNumber(pn), protocol.ByteCount(priorInFlight))
 }
 
+// Resume arms careful resume (Resumer) on the fork's own sender: NewReno's patch 12, BBRv1's LOSSY-5.
+func (b *builtin) Resume(cwnd int, rtt time.Duration) {
+	if cr, ok := b.s.(icc.CarefulResumer); ok && cwnd > 0 {
+		cr.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+	}
+}
+
 func (b *builtin) OnAckEvent(e AckEvent) {
+	if cr, ok := b.s.(icc.CarefulResumer); ok { // PipeSize of careful resume: what was delivered after the jump
+		for _, p := range e.Acked {
+			cr.CarefulResumeAcked(protocol.PacketNumber(p.PacketNumber), protocol.ByteCount(p.Bytes))
+		}
+	}
 	// NoCongestion losses are skipped; the abandoned ones, which alone may be reported spurious, are remembered as
 	// the ack handler does, so their spurious reports are skipped too, whichever sender this is (NewReno takes no
 	// ACK events, but hears spurious losses).
