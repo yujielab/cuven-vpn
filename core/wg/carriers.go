@@ -61,8 +61,10 @@ type carrierDialers struct {
 
 // activeCarrier is an authorized carrier and its codec.
 type activeCarrier struct {
-	conn  carrierConn
-	codec *cuventransport.Codec
+	// desynced is set once its version 4 codec desynced and it was closed (counted once).
+	desynced atomic.Bool
+	conn     carrierConn
+	codec    *cuventransport.Codec
 	// splitOut and splitIn are this carrier session's Split envelope sender and reassembler (DESIGN19 option C),
 	// created together when the session's spl grant allows it (newCarrierSplit), nil otherwise.
 	splitOut *cuventransport.SplitSender
@@ -388,8 +390,8 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.buf[:item.n])
 	envelopeBuffers.Put(item.buf)
 	if err != nil {
-		if item.from.codec.Desynced(cuventransport.ServerToClient) {
-			// ENVELOPE-V4 §4.3: close this request; the manager reconnects (with its backoff) on a fresh key.
+		if item.from.codec.Desynced(cuventransport.ServerToClient) && item.from.desynced.CompareAndSwap(false, true) {
+			// ENVELOPE-V4 §4.3: close this request once; the manager reconnects (with its backoff) on a fresh key.
 			m.v4Desyncs.Add(1)
 			_ = item.from.conn.Close()
 		}
