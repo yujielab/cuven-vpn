@@ -343,10 +343,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		tickets := opts.datagramTickets
 		config.ServerHelloTap = func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
 			// The token first: a valid one is spent whatever the PSK.
-			if !router.check(hello) && !tickets.resumes(hello) {
-				return quic.ServerHelloDecision{NoDatagrams: true}, nil
-			}
-			return quic.ServerHelloDecision{TLSConfig: tickets.config()}, nil
+			marked := router.check(hello) || tickets.resumes(hello)
+			return quic.ServerHelloDecision{NoDatagrams: !marked, TLSConfig: tickets.config(marked)}, nil
 		}
 	}
 	if opts.Rome != nil {

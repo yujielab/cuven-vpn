@@ -11,26 +11,44 @@ import (
 // datagramMarkStamp marks a session ticket the relay issued on a connection that DatagramMark offered DATAGRAM to
 // (a valid Mirage token, or a resumption of such a ticket). A client resuming with it, through stock crypto/tls 0-RTT,
 // carries no token, so the tap counts a PSK that opens to a stamped ticket as marked (DESIGN19, option (c) with
-// r17-policer and hs). The stamp is inside the ticket's encryption: only the relay's ticket keys can make or read it.
-var datagramMarkStamp = []byte("cuven-dgmark-1")
+// r17-policer and hs). Every other ticket carries datagramMarkFiller instead, so stamped and unstamped tickets are the
+// same size; both are inside the ticket's encryption, where only the relay's ticket keys reach. The filler is longer
+// by datagramTicketParamSize: quic-go stores the connection's transport parameters in its own ticket entry, and
+// max_datagram_frame_size is among them only where DATAGRAM was offered (TestDatagramMarkTicketResumes checks the
+// sizes match).
+var (
+	datagramMarkStamp  = []byte("cuven-dgmark-1")
+	datagramMarkFiller = append([]byte("cuven-dgmark-0"), make([]byte, datagramTicketParamSize)...)
+)
+
+// datagramTicketParamSize is max_datagram_frame_size's encoding in quic-go's ticket entry: ID 0x20 (1 byte), length
+// (1 byte), value 16383 (2 bytes).
+const datagramTicketParamSize = 4
 
 // maxMarkIdentities caps the PSK identities the tap tries to open; Chrome offers one.
 const maxMarkIdentities = 4
 
 // markTickets stamps and recognizes the tickets of marked connections. Bound once in serve before the listener
 // starts: keys is the configuration that holds the relay's ticket keys (the one REL-1b's early data rotates), and
-// every stamped ticket is encrypted and decrypted with them whichever per-connection configuration served it.
+// every ticket of the QUIC port is encrypted and decrypted with them whichever per-connection configuration served it.
 type markTickets struct {
-	keys   atomic.Pointer[tls.Config]
-	marked atomic.Pointer[tls.Config]
+	keys     atomic.Pointer[tls.Config]
+	marked   atomic.Pointer[tls.Config]
+	unmarked atomic.Pointer[tls.Config]
 }
 
-// bind builds the configuration served to marked connections: base (the listener's), with every ticket it issues
-// stamped ahead of any ticket hook base already has (REL-1b's early data stamp).
+// bind builds the configurations the tap serves: base (the listener's), with every ticket it issues carrying the
+// stamp (marked) or the filler (unmarked), added ahead of any ticket hook base already has (REL-1b's early data).
 func (m *markTickets) bind(base, keys *tls.Config) {
-	marked := base.Clone()
+	m.keys.Store(keys)
+	m.marked.Store(markConfig(base, keys, datagramMarkStamp))
+	m.unmarked.Store(markConfig(base, keys, datagramMarkFiller))
+}
+
+func markConfig(base, keys *tls.Config, field []byte) *tls.Config {
+	out := base.Clone()
 	gfc := base.GetConfigForClient
-	marked.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+	out.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		conf := base
 		if gfc != nil {
 			c, err := gfc(hello)
@@ -43,24 +61,30 @@ func (m *markTickets) bind(base, keys *tls.Config) {
 		conf.GetConfigForClient = nil
 		wrap := conf.WrapSession
 		conf.WrapSession = func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
-			ss.Extra = append(ss.Extra, bytes.Clone(datagramMarkStamp))
+			ss.Extra = append(ss.Extra, bytes.Clone(field))
 			if wrap != nil {
 				return wrap(cs, ss)
 			}
 			return keys.EncryptTicket(cs, ss)
 		}
+		if conf.UnwrapSession == nil {
+			// A clone's automatic ticket keys are its own: resumption must open tickets with the keys that made them.
+			conf.UnwrapSession = keys.DecryptTicket
+		}
 		return conf, nil
 	}
-	m.keys.Store(keys)
-	m.marked.Store(marked)
+	return out
 }
 
-// config returns the configuration of a marked connection, nil before bind.
-func (m *markTickets) config() *tls.Config {
+// config returns the configuration of a marked or unmarked connection, nil before bind.
+func (m *markTickets) config(marked bool) *tls.Config {
 	if m == nil {
 		return nil
 	}
-	return m.marked.Load()
+	if marked {
+		return m.marked.Load()
+	}
+	return m.unmarked.Load()
 }
 
 // resumes reports whether hello offers a PSK identity that opens, with the relay's ticket keys, to a stamped ticket.

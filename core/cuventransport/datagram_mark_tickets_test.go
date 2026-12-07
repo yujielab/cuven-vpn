@@ -11,15 +11,19 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// notifyingCache signals each ticket the client stores.
+// notifyingCache signals each ticket the client stores, and keeps the last one's length.
 type notifyingCache struct {
 	tls.ClientSessionCache
-	put chan struct{}
+	put  chan struct{}
+	size atomic.Int64
 }
 
 func (c *notifyingCache) Put(key string, cs *tls.ClientSessionState) {
 	c.ClientSessionCache.Put(key, cs)
 	if cs != nil {
+		if ticket, _, err := cs.ResumptionState(); err == nil {
+			c.size.Store(int64(len(ticket)))
+		}
 		select {
 		case c.put <- struct{}{}:
 		default:
@@ -55,10 +59,8 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 	token.Store(true)
 	conf := &quic.Config{EnableDatagrams: true, Allow0RTT: true}
 	conf.ServerHelloTap = func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
-		if !token.Swap(false) && !tickets.resumes(hello) {
-			return quic.ServerHelloDecision{NoDatagrams: true}, nil
-		}
-		return quic.ServerHelloDecision{TLSConfig: tickets.config()}, nil
+		marked := token.Swap(false) || tickets.resumes(hello)
+		return quic.ServerHelloDecision{NoDatagrams: !marked, TLSConfig: tickets.config(marked)}, nil
 	}
 	ln, err := quic.ListenAddrEarly("127.0.0.1:0", listenTLS, conf)
 	if err != nil {
@@ -76,7 +78,8 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 	}()
 	addr := ln.Addr().(*net.UDPAddr)
 
-	dial := func(cache *notifyingCache) bool {
+	// dial reports whether the relay offered DATAGRAM, and fails unless the connection resumed exactly when resume.
+	dial := func(cache *notifyingCache, resume bool) bool {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -92,28 +95,34 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 		case <-ctx.Done():
 			t.Fatal("no session ticket")
 		}
+		if got := c.ConnectionState().TLS.DidResume; got != resume {
+			t.Fatalf("resumed %v, want %v", got, resume)
+		}
 		return c.ConnectionState().SupportsDatagrams.Remote
 	}
 	newCache := func() *notifyingCache {
-		return &notifyingCache{tls.NewLRUClientSessionCache(4), make(chan struct{}, 1)}
+		return &notifyingCache{ClientSessionCache: tls.NewLRUClientSessionCache(4), put: make(chan struct{}, 1)}
 	}
 
 	marked := newCache()
-	if !dial(marked) {
+	if !dial(marked, false) {
 		t.Fatal("the token connection got no DATAGRAM")
 	}
-	if !dial(marked) {
+	if !dial(marked, true) {
 		t.Fatal("a resumption of a stamped ticket got no DATAGRAM")
 	}
-	if !dial(marked) {
+	if !dial(marked, true) {
 		t.Fatal("a resumption of a resumed connection's ticket got no DATAGRAM")
 	}
 	plain := newCache()
-	if dial(plain) {
+	if dial(plain, false) {
 		t.Fatal("a fresh hello got DATAGRAM")
 	}
-	if dial(plain) {
+	if dial(plain, true) {
 		t.Fatal("a resumption of an unmarked ticket got DATAGRAM")
+	}
+	if m, p := marked.size.Load(), plain.size.Load(); m != p {
+		t.Fatalf("stamped ticket %d B, unmarked %d B", m, p)
 	}
 }
 
