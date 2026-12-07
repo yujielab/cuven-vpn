@@ -379,3 +379,57 @@ func TestEarlyQRememberedAfterHandshake(t *testing.T) {
 		t.Fatal("an early Q whose handshake never completed did not mark QUIC blocked")
 	}
 }
+
+// Review NIT: a UDP send that spends the last flow ID ends the session without deadlocking (NextFlowID runs under
+// the UDP mux's lock, and ending the session closes the mux).
+func TestUDPSpentFlowIDsNoDeadlock(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	s, ctrl := startSession(t, Config{Link: link}, c)
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	s.nextFlow.Store(rome.MaxFlowID)
+	u, err := s.OpenUDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = u.Send([]byte("q"), "198.51.100.9:53"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a UDP send that spent the flow IDs deadlocked")
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("spent flow IDs did not end the session")
+	}
+}
+
+// Review NIT: a long GOAWAY 4 retry_after gives way to a path change (the new path is not the server's maintenance).
+func TestGoAwayRetryAfterYieldsToPathChange(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	if _, err := ctrl.downW.Write(rome.AppendGoAway(nil, rome.GoAwayMaintenance, 60_000)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	s.Reconnect(ReconnectPathChange)
+	select {
+	case c := <-second.opened:
+		answer(c, http.StatusOK)
+	case <-time.After(3 * time.Second):
+		t.Fatal("a path change waited out a 60 s retry_after")
+	}
+}
