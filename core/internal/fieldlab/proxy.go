@@ -16,9 +16,21 @@ import (
 type Path struct {
 	Name     string
 	Up, Down emulate.Config
-	// MTU is the largest IP packet the path carries; 0 is 1500. The speed bridge (fieldlab/speed) drops and counts
-	// larger packets; UDPProxy does not apply it.
+	// MTU is the path MTU in bytes of IPv4 packet; 0 means DefaultMTU.
+	// Bigger packets are dropped without ICMP (a PMTU black hole) and
+	// counted, unless Fragment is set.
 	MTU int
+	// Fragment delivers a packet bigger than MTU as two IPv4 fragments
+	// instead: one extra 20-byte header, each fragment crossing the link
+	// (and its loss) on its own, the datagram delivered only if both
+	// arrive. A packet that needs more than two fragments is dropped.
+	Fragment bool
+	// ClientLink: the client's own link has the MTU, so its kernel knows it
+	// (MSS clamped, local fragmentation or EMSGSIZE); downstream packets above
+	// it are dropped without ICMP. This is the access-1400 model; it excludes
+	// Fragment. Only a path layer with a client-side link (dns's bridge) can
+	// apply it: NewUDPProxy refuses it.
+	ClientLink bool
 }
 
 // UDPProxy relays UDP between clients and one server address through a
