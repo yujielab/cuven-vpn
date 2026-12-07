@@ -106,6 +106,18 @@ final class VPNProfileTests: XCTestCase {
         ).validated())
     }
 
+    /// TunnelCrack LocalNet: the saved routing follows LocalNetworkGuard's verdict, local traffic
+    /// through the tunnel on a routable LAN.
+    func testRoutingFollowsTheVerdict() throws {
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
+        XCTAssertTrue(TunnelRoutingPolicy(profiles: [profile]).excludeLocalNetworks)
+        let guarded = TunnelRoutingPolicy(profiles: [profile], localNetwork: .block)
+        XCTAssertTrue(guarded.includeAllNetworks)
+        XCTAssertFalse(guarded.excludeLocalNetworks)
+        XCTAssertTrue(guarded.satisfies(profile))
+        XCTAssertTrue(TunnelRoutingPolicy(profiles: [profile], localNetwork: .unknown).excludeLocalNetworks)
+    }
+
     func testNewProfilesPreventBypassByDefault() throws {
         let profile = try VPNProfile(host: "203.0.113.2")
         XCTAssertTrue(profile.preventBypass)

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 import SwiftUI
 import UserNotifications
@@ -106,6 +107,10 @@ final class VPNController: ObservableObject {
     @Published private(set) var configurationFromMirror = false
     /// That mirror (version 2: with K and 例外网络; version 1: without), until the next `load`.
     private(set) var adoptedMirror: ConfigurationMirror?
+    /// TunnelCrack LocalNet: the current Wi-Fi or wired network's `LocalNetworkGuard` verdict, which
+    /// the saved routing follows (`applyLocalNetworkGuardIfNeeded`).
+    @Published private(set) var localNetworkVerdict: LocalNetworkGuard.Verdict = .unknown
+    private var localNetworkMonitor: NWPathMonitor?
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     /// Set when 删除配置 removed the configurations but not every key; the next launch without a
@@ -407,6 +412,8 @@ final class VPNController: ObservableObject {
                 await self.syncExemptionsIfNeeded()
                 await self.syncTrackersIfNeeded()
                 await self.syncMailboxKeyIfNeeded()
+                self.startLocalNetworkMonitor()
+                await self.applyLocalNetworkGuardIfNeeded()
             }
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
@@ -422,6 +429,8 @@ final class VPNController: ObservableObject {
             Task { await self.refreshNotificationSettings() }
             // A live preference send may have failed while the app was away.
             Task { await self.resendNotificationPreferencesIfNeeded() }
+            // The network may have changed while the app was away (TunnelCrack LocalNet).
+            Task { await self.applyLocalNetworkGuardIfNeeded() }
             Task { await self.resendExemptionsIfNeeded() }
         }
         guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
@@ -1215,7 +1224,7 @@ final class VPNController: ObservableObject {
         // routing of the two.
         var policyProfiles = [primary.profile]
         if fallback, let alternate { policyProfiles.append(alternate.profile) }
-        let routing = TunnelRoutingPolicy(profiles: policyProfiles)
+        let routing = TunnelRoutingPolicy(profiles: policyProfiles, localNetwork: localNetworkVerdict)
 
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
@@ -2160,6 +2169,57 @@ extension VPNController {
         // Read back before the status (RESEARCH7-ipc-code §6.4).
         try? await manager.loadFromPreferences()
         refreshStatus()
+    }
+}
+
+// MARK: - TunnelCrack LocalNet (LocalNetworkGuard)
+
+extension VPNController {
+    /// Follows the device's networks while the app runs, so a Wi-Fi with a routable "LAN" gets local
+    /// traffic through the tunnel (and an ordinary one gets local network access back).
+    func startLocalNetworkMonitor() {
+        guard localNetworkMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in await self?.applyLocalNetworkGuardIfNeeded() }
+        }
+        monitor.start(queue: .main)
+        localNetworkMonitor = monitor
+    }
+
+    /// Saves the configuration again when its excludeLocalNetworks no longer matches the current
+    /// network's verdict (TunnelCrack LocalNet, §6.1.2), and restarts a running tunnel once so the new
+    /// flag takes effect. Nothing changes on cellular (no verdict) or without includeAllNetworks,
+    /// where the flag has no effect. Runs only when nothing else is saving.
+    func applyLocalNetworkGuardIfNeeded() async {
+        let verdict = LocalNetworkGuard.currentVerdict()
+        guard verdict != .unknown else { return }
+        localNetworkVerdict = verdict
+        guard idle, !applyingSettings, let manager, let profile = savedProfile,
+              let primary = enrollments[profile.transport],
+              let configured = manager.protocolConfiguration, configured.includeAllNetworks else { return }
+        let alternate = alternateEnrollment(for: profile)
+        var profiles = [profile]
+        if savedAutomaticFallback, let alternate { profiles.append(alternate.profile) }
+        let wanted = TunnelRoutingPolicy(profiles: profiles, localNetwork: verdict).excludeLocalNetworks
+        guard configured.excludeLocalNetworks != wanted else { return }
+        let running = tunnelRunning
+        busy = true
+        defer { busy = false }
+        if running {
+            applyingSettings = true
+            await announceStop()
+        }
+        do {
+            try await manager.loadFromPreferences()
+            try await writeConfiguration(primary: primary, alternate: alternate, fallback: savedAutomaticFallback,
+                                         onDemand: manager.isOnDemandEnabled, manager: manager)
+        } catch {
+            applyingSettings = false
+            return
+        }
+        try? await manager.loadFromPreferences()
+        if running { await restartTunnel(manager) }
     }
 }
 

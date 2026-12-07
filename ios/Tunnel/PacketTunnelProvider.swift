@@ -1052,6 +1052,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func pathChanged(_ path: Network.NWPath, session: Session) {
         let available = path.status != .unsatisfied
+        // TunnelCrack LocalNet: this configuration lets local traffic bypass and the network's "LAN"
+        // is routable. The app re-saves the flag when it runs; until then 诊断 says so.
+        let exposed = LocalNetworkGuard.exposes(
+            includeAllNetworks: protocolConfiguration.includeAllNetworks,
+            excludeLocalNetworks: protocolConfiguration.excludeLocalNetworks,
+            verdict: LocalNetworkGuard.currentVerdict()
+        )
+        if session.localNetworkExposed != exposed { session.localNetworkExposed = exposed }
         // Tells networks on one interface apart for the core's per-network carrier memory. Set before
         // this path reaches the core, which keeps only a salted digest; the address is never logged,
         // stored or shown. A path without a usable network keeps the last identity, so a short outage
@@ -1607,6 +1615,10 @@ private final class Session {
     var shieldWanted = false
     /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
     var running: TunnelStatsSnapshot.Running?
+    /// TunnelCrack LocalNet exposure on the current network (`LocalNetworkGuard.exposes`).
+    var localNetworkExposed = false {
+        didSet { publishStats() }
+    }
 
     /// Ends the shield's part of the session; the caller detaches and closes it.
     func takeShield() -> MobileShield? {
@@ -1672,7 +1684,8 @@ private final class Session {
             experiments: experimentsOn,
             shield: shield,
             shieldWanted: shieldWanted,
-            running: running
+            running: running,
+            localNetworkExposed: localNetworkExposed
         )
     }
 

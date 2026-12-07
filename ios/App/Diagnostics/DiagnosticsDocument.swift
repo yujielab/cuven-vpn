@@ -116,6 +116,8 @@ struct DiagnosticsFacts: Sendable {
     var running: TunnelStatsSnapshot.Running? = nil
     /// The mailbox delivered a snapshot on this refresh.
     var mailboxDelivered = false
+    /// TunnelCrack LocalNet: the running tunnel lets local traffic bypass on a routable "LAN".
+    var localNetworkExposed = false
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -628,6 +630,10 @@ struct DiagnosticsDocument: Equatable, Sendable {
         // iOS's own DNS over HTTPS: its TLS key exchange is not visible to the app or the extension.
         if facts.dnsPath == .osDoH {
             rows.append(Row(key: "DNS 密钥交换", value: "由 iOS 决定（不可见）"))
+        }
+        if facts.localNetworkExposed {
+            rows.append(Row(key: "局域网", value: "使用公网地址，局域网流量可能绕过 VPN", mark: .warn,
+                            footnote: "当前网络把公网地址段当作局域网。应用打开时会改为让局域网流量也经过 VPN，并重新连接一次"))
         }
         if facts.serverIPLikelyBlocked {
             rows.append(Row(key: "服务器 IP", value: "可能已被封锁", mark: .warn,
