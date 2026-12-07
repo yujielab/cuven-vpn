@@ -186,7 +186,7 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 					b.health.oversize.Add(1)
 					continue
 				}
-				if pieces = fragment(buf[:n], pathMTU(b.Path), frag); pieces == nil {
+				if pieces = fragment(buf[:n], pathMTU(b.Path), frag, uint16(b.health.fragmented.Load())); pieces == nil {
 					b.health.oversize.Add(1) // needs more than two fragments, or not IPv4
 					continue
 				}
@@ -245,6 +245,7 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 				return
 			}
 			_, _ = out.Write(q.data)
+		b.health.wire[dir(up)].Add(uint64(len(q.data)))
 			data := q.data
 			packetPool.Put(&data)
 			b.health.lag(up, time.Since(q.at))
@@ -347,9 +348,11 @@ var packetPool = sync.Pool{New: func() any { b := make([]byte, 0, bridgeMTU); re
 
 // packetOf is what the link sees of one IP packet. up orients the flow: the client namespace's end is the client.
 // fragment splits the IPv4 packet b, larger than mtu, into two fragments built in scratch (len(b) + 60 bytes or
-// more), as a router would (RFC 791), keeping b's own fragment offset and more-fragments bit. It returns nil when b
-// is not IPv4 or needs more than two fragments.
-func fragment(b []byte, mtu int, scratch []byte) [][]byte {
+// more), as a router would (RFC 791), keeping b's own fragment offset and more-fragments bit. Both carry IP ID id
+// (when b is not itself a fragment): Linux sends DF datagrams with ID 0, so reassembly at the receiver would mix
+// fragments of different datagrams; the model (Path.Fragment) delivers a datagram exactly when both fragments
+// arrive. It returns nil when b is not IPv4 or needs more than two fragments.
+func fragment(b []byte, mtu int, scratch []byte, id uint16) [][]byte {
 	if len(b) < 20 || b[0]>>4 != 4 {
 		return nil
 	}
@@ -375,6 +378,9 @@ func fragment(b []byte, mtu int, scratch []byte) [][]byte {
 	binary.BigEndian.PutUint16(f2[6:8], (offset+uint16(first/8))|more)
 	for _, f := range [][]byte{f1, f2} {
 		binary.BigEndian.PutUint16(f[2:4], uint16(len(f)))
+		if offset == 0 && more == 0 {
+			binary.BigEndian.PutUint16(f[4:6], id)
+		}
 		f[10], f[11] = 0, 0
 		binary.BigEndian.PutUint16(f[10:12], ipChecksum(f[:ihl]))
 	}
@@ -540,6 +546,8 @@ type health struct {
 	oversize, filtered atomic.Uint64
 	// fragmented counts packets the bridge split into two fragments (Path.Fragment).
 	fragmented atomic.Uint64
+	// wire counts the IP bytes delivered in each direction (dir: 0 up, 1 down).
+	wire [2]atomic.Uint64
 	// late and overMax count lags above LateLag and the bridge's lag limit exactly (limit: 0 is MaxLag); maxLag is
 	// the largest lag seen, in ns.
 	limit         time.Duration
@@ -587,6 +595,8 @@ type Health struct {
 	// Oversize counts packets above the path MTU, dropped; Filtered those the Filter dropped; Fragmented those split
 	// in two (Path.Fragment).
 	Oversize, Filtered, Fragmented uint64
+	// UpBytes and DownBytes are the IP bytes the bridge delivered in each direction.
+	UpBytes, DownBytes uint64
 	// Late and OverMax count packets delivered more than LateLag and Limit late (exact, beyond the histogram);
 	// Stalls the episodes of lag above LateLag.
 	Late, OverMax, Stalls uint64
@@ -608,6 +618,7 @@ func (b *Bridge) Health() Health {
 	var h Health
 	h.Overflow = b.health.overflow.Load()
 	h.Oversize, h.Filtered, h.Fragmented = b.health.oversize.Load(), b.health.filtered.Load(), b.health.fragmented.Load()
+	h.UpBytes, h.DownBytes = b.health.wire[dir(true)].Load(), b.health.wire[dir(false)].Load()
 	h.Late, h.OverMax, h.Stalls = b.health.late.Load(), b.health.overMax.Load(), b.health.stalls.Load()
 	h.At, h.Limit = time.Now(), cmp.Or(b.health.limit, MaxLag)
 	h.LargestLag = time.Duration(b.health.maxLag.Load())
@@ -621,7 +632,8 @@ func (b *Bridge) Health() Health {
 // Since is the counters accumulated after before.
 func (h Health) Since(before Health) Health {
 	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
-		Filtered: h.Filtered - before.Filtered, Fragmented: h.Fragmented - before.Fragmented, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
+		Filtered: h.Filtered - before.Filtered, Fragmented: h.Fragmented - before.Fragmented,
+		UpBytes: h.UpBytes - before.UpBytes, DownBytes: h.DownBytes - before.DownBytes, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
 		Late: h.Late - before.Late, OverMax: h.OverMax - before.OverMax, Stalls: h.Stalls - before.Stalls,
 		LargestLag: h.LargestLag, At: h.At, Span: h.At.Sub(before.At), Limit: h.Limit}
 	for i := range d.Buckets {

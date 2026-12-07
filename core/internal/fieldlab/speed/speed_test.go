@@ -486,7 +486,7 @@ func TestFragment(t *testing.T) {
 	for i := 20; i < len(pkt); i++ {
 		pkt[i] = byte(i)
 	}
-	fs := fragment(pkt, 1400, make([]byte, 1<<16+128))
+	fs := fragment(pkt, 1400, make([]byte, 1<<16+128), 7)
 	if len(fs) != 2 || len(fs[0]) != 1396 || len(fs[1]) != 20+1460-1376 {
 		t.Fatalf("fragments %d, sizes %v", len(fs), []int{len(fs[0]), len(fs[1])})
 	}
@@ -494,14 +494,14 @@ func TestFragment(t *testing.T) {
 		t.Fatalf("flags %#x %#x", binary.BigEndian.Uint16(fs[0][6:8]), binary.BigEndian.Uint16(fs[1][6:8]))
 	}
 	for _, f := range fs {
-		if ipChecksum(f[:20]) != 0 || int(binary.BigEndian.Uint16(f[2:4])) != len(f) {
+		if ipChecksum(f[:20]) != 0 || int(binary.BigEndian.Uint16(f[2:4])) != len(f) || binary.BigEndian.Uint16(f[4:6]) != 7 {
 			t.Fatal("bad header")
 		}
 	}
 	if !bytes.Equal(append(slices.Clone(fs[0][20:]), fs[1][20:]...), pkt[20:]) {
 		t.Fatal("payloads do not join back")
 	}
-	if fragment(make([]byte, 3000), 1400, make([]byte, 1<<16+128)) != nil {
+	if fragment(make([]byte, 3000), 1400, make([]byte, 1<<16+128), 0) != nil {
 		t.Fatal("a packet needing three fragments was split")
 	}
 }
@@ -544,6 +544,135 @@ func TestMTUModels(t *testing.T) {
 		}
 		if !c.fragment && (h.Oversize == 0 || h.Fragmented != 0) {
 			t.Fatalf("%s: nothing dropped", c.name)
+		}
+	}
+}
+
+// MTUPaths are the three agreed 1400 B models on a 20 Mbit/s, 80 ms line: access-1400 (this bridge's), and
+// blackhole-1400 and fragment-1400 with shape's names, as a cross-check of shape's runner.
+func MTUPaths() []Path {
+	line := func(name string) Path { return symmetric(name, 80*time.Millisecond, 20*mbit, 0, nil) }
+	black := line("1400 B path, PMTU black hole both ways (no ICMP): clean 20 Mbit/s 80 ms")
+	black.MTU = 1400
+	frag := line("1400 B path, fragmenting: clean 20 Mbit/s 80 ms")
+	frag.MTU, frag.Fragment = 1400, true
+	return []Path{access1400(line("clean 20 Mbit/s 80 ms")), black, frag}
+}
+
+// quantile is the q-quantile of sorted xs, linearly interpolated.
+func quantile(xs []float64, q float64) float64 {
+	if len(xs) == 0 {
+		return math.NaN()
+	}
+	pos := q * float64(len(xs)-1)
+	i := int(pos)
+	if i+1 >= len(xs) {
+		return xs[len(xs)-1]
+	}
+	return xs[i] + (pos-float64(i))*(xs[i+1]-xs[i])
+}
+
+// TestMTUBaseline measures Solomon HTTPS/3 (平衡) on MTUPaths in both directions, for hs's option C before/after:
+// per cell n runs (CUVEN_FIELDLAB_RUNS, default 5) of goodput (the bulk cell's method), the slow share (runs under
+// half the line rate), a dead flag (no run above 0.5 Mbit/s), and IP bytes on the wire per payload byte, from a
+// second transfer in the same session with no warm-up (the bridge's delivered bytes in each direction over it,
+// divided by the bytes the receiver counted). Void and harness-failed runs are rerun, up to 3n.
+//
+//	cd core && CUVEN_FIELDLAB=1 CUVEN_FIELDLAB_MTU=1 go test -tags fieldlab,advlab ./internal/fieldlab/speed -run TestMTUBaseline -timeout 0 -v
+func TestMTUBaseline(t *testing.T) {
+	requireLab(t)
+	if os.Getenv("CUVEN_FIELDLAB_MTU") != "1" {
+		t.Skip("set CUVEN_FIELDLAB_MTU=1")
+	}
+	relay, err := BuildRelay(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Solomon{Carrier: "https3", Relay: relay}
+	set := settings()[0]
+	n := 5
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_RUNS")); err == nil && v > 0 {
+		n = v
+	}
+	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	var md strings.Builder
+	fmt.Fprintf(&md, "# Solomon HTTPS/3 (平衡) on the 1400 B models, %s\n\nRAW. Commit %s; sender set %s; %s. "+
+		"n kept runs per cell; goodput over %v after max(5 s, 20 RTT); slow: under 10 Mbit/s (half the line); dead: no "+
+		"run above 0.5 Mbit/s; wire/payload: IP bytes the bridge delivered in the data direction (and the reverse) over a "+
+		"second 10 s transfer with no warm-up, per payload byte the receiver counted.\n\n"+
+		"| path | direction | n | void | median Mbit/s | Q1–Q3 | p10–p90 | slow | dead | wire/payload data dir | reverse/payload |\n"+
+		"|---|---|---|---|---|---|---|---|---|---|---|\n",
+		time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(string(commit)), set.Sender, CPUSplit(), set.Measure)
+	for _, path := range keep(MTUPaths()) {
+		for _, kind := range []string{"down", "up"} {
+			var good, data, reverse []float64
+			voids, fails := 0, []string{}
+			for i := 0; len(good) < n && i < 3*n; i++ {
+				var g, d, r float64
+				err := withSession(path, p, set, seeds(i), func(b *Bridge, s Session) error {
+					res, err := measure(b, s, Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure,
+						Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender})
+					if err != nil {
+						return err
+					}
+					g = res.Mbit
+					before := b.Health()
+					res, err = Run(b, s, Job{Kind: kind, Measure: 10 * time.Second, Deadline: time.Minute, Sender: set.Sender})
+					h := b.Health().Since(before)
+					t.Logf("%s %s run %d: overhead transfer %.2f Mbit/s, %d B payload, wire up %d down %d, fragmented %d, oversize %d, err %v",
+						path.Name, kind, i, res.Mbit, res.Bytes, h.UpBytes, h.DownBytes, h.Fragmented, h.Oversize, err)
+					if err == nil && res.Bytes > 0 {
+						fwd, back := h.DownBytes, h.UpBytes
+						if kind == "up" {
+							fwd, back = back, fwd
+						}
+						d, r = float64(fwd)/float64(res.Bytes), float64(back)/float64(res.Bytes)
+					}
+					return nil
+				})
+				run := result(g, err, 0)
+				switch {
+				case run.Harness != "":
+					if strings.HasPrefix(run.Harness, "void: ") {
+						voids++
+					}
+					t.Logf("%s %s run %d: rerun: %s", path.Name, kind, i, run.Harness)
+					continue
+				case run.Flag != "":
+					fails = append(fails, run.Flag)
+				}
+				good = append(good, run.Value)
+				if d > 0 {
+					data, reverse = append(data, d), append(reverse, r)
+				}
+			}
+			slices.Sort(good)
+			slices.Sort(data)
+			slices.Sort(reverse)
+			slow, dead := 0, true
+			for _, g := range good {
+				if g < 10 {
+					slow++
+				}
+				if g > 0.5 {
+					dead = false
+				}
+			}
+			line := fmt.Sprintf("| %s | %s | %d | %d | %.2f | %.2f–%.2f | %.2f–%.2f | %d/%d | %v | %.4f | %.4f |",
+				strings.SplitN(path.Name, ":", 2)[0], kind, len(good), voids, quantile(good, 0.5), quantile(good, 0.25),
+				quantile(good, 0.75), quantile(good, 0.1), quantile(good, 0.9), slow, len(good), dead,
+				quantile(data, 0.5), quantile(reverse, 0.5))
+			if len(fails) > 0 {
+				line += fmt.Sprintf(" failures: %s", strings.Join(fails, "; "))
+			}
+			t.Log(line)
+			md.WriteString(line + "\n")
+		}
+	}
+	t.Log("\n" + md.String())
+	if dir := os.Getenv("CUVEN_FIELDLAB_OUT"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "mtu-baseline.md"), []byte(md.String()), 0o644)
 		}
 	}
 }
