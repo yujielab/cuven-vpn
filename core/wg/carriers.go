@@ -443,36 +443,35 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 		return 0, errNoCarrier
 	}
 	limit := ac.conn.maxEnvelope()
-	if n, sent, err := m.sendSplit(ac, kind, payload, limit); sent { // DESIGN19 option C (split.go)
-		if err != nil {
-			return 0, err
-		}
-		m.lastAct.Store(time.Now().UnixNano())
-		m.watchdog.NoteSend()
-		return n, nil
-	} else if err != nil {
-		return 0, err
-	}
-	if len(payload)+envelopeOverhead > limit {
-		// The envelope takes the fallback path whatever its padding, so
-		// pad it as usual rather than reveal its exact length there.
-		limit = cuventransport.MaxDatagramSize
-	}
-	envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
+	// DESIGN19 option C (split.go): a Data message too large for the datagram room goes as two Split envelopes;
+	// either way the bookkeeping below runs (the idle tracker, the watchdog, the throttle window).
+	wire, split, err := m.sendSplit(ac, kind, payload, limit)
 	if err != nil {
 		return 0, err
 	}
-	// Only inner WireGuard data may use the HTTP/3 carrier's datagram
-	// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
-	// envelope whose WireGuard message is transport data with content (type
-	// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
-	// probes, cover, capsules and stream frames stay under the window.
-	write := ac.conn.writePacket
-	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
-		write = w.writeBypassEligible
-	}
-	if err := write(envelope); err != nil {
-		return 0, err
+	if !split {
+		if len(payload)+envelopeOverhead > limit {
+			// The envelope takes the fallback path whatever its padding, so
+			// pad it as usual rather than reveal its exact length there.
+			limit = cuventransport.MaxDatagramSize
+		}
+		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
+		if err != nil {
+			return 0, err
+		}
+		// Only inner WireGuard data may use the HTTP/3 carrier's datagram
+		// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
+		// envelope whose WireGuard message is transport data with content (type
+		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
+		// probes, cover, capsules, split pieces and stream frames stay under the window.
+		write := ac.conn.writePacket
+		if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
+			write = w.writeBypassEligible
+		}
+		if err := write(envelope); err != nil {
+			return 0, err
+		}
+		wire = len(envelope)
 	}
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
@@ -485,7 +484,7 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
-	return len(envelope), nil
+	return wire, nil
 }
 
 // isWireGuardTransportData reports a WireGuard transport message with content
