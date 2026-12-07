@@ -283,6 +283,10 @@ func (s *Session) install(a *attachment) bool {
 	case <-s.reconnect:
 	default:
 	}
+	if a.goaway.Load() {
+		// ...but one this attachment's own GOAWAY queued before install stands (fix-check I).
+		s.requestReconnect(ReconnectGoAway)
+	}
 	s.att = a
 	s.gen++
 	a.gen = s.gen
@@ -474,6 +478,15 @@ func randomFraction() float64 {
 // maxRetryAfter caps GOAWAY 4's retry_after.
 const maxRetryAfter = 5 * time.Minute
 
+// retryAfterDelay is a retry_after in milliseconds as a wait, at most maxRetryAfter (compared before multiplying:
+// a varint up to 2^62 ms overflows a Duration).
+func retryAfterDelay(ms uint64) time.Duration {
+	if ms >= uint64(maxRetryAfter/time.Millisecond) {
+		return maxRetryAfter
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // sleepUnlessPathChange waits d, or less when a path change comes (the new path is not the server's maintenance
 // window's business; its bypass stays for takePathBypass). False when the session ended.
 func (s *Session) sleepUnlessPathChange(d time.Duration) bool {
@@ -554,10 +567,10 @@ func (s *Session) readCapsules(a *attachment) {
 				return
 			case rome.GoAwayMaintenance:
 				// Capped: a server's (or a forger's) retry_after must not park the client for days.
-				a.retryAfter.Store(int64(min(time.Duration(retry)*time.Millisecond, maxRetryAfter)))
-				s.requestReconnect(ReconnectGoAway)
+				a.retryAfter.Store(int64(retryAfterDelay(retry)))
+				a.requestReconnect(ReconnectGoAway)
 			default:
-				s.requestReconnect(ReconnectGoAway)
+				a.requestReconnect(ReconnectGoAway)
 			}
 		case rome.CapsuleUDPStatus, rome.CapsuleUDPClose:
 			s.udp.capsule(typ, value)
@@ -697,6 +710,13 @@ func randomPadding(max int) []byte {
 	return b
 }
 
+// requestReconnect is s.requestReconnect for the server's GOAWAY on a, remembered on a: install's drain of stale
+// requests keeps it.
+func (a *attachment) requestReconnect(r ReconnectReason) {
+	a.goaway.Store(true)
+	a.s.requestReconnect(r)
+}
+
 // requestReconnect asks run to move to a new connection.
 func (s *Session) requestReconnect(r ReconnectReason) {
 	select {
@@ -823,6 +843,7 @@ type attachment struct {
 	resumed    bool
 	early      bool
 	gen        uint64
+	goaway     atomic.Bool  // the server sent GOAWAY on this attachment (a reconnect it asked for)
 	retryAfter atomic.Int64 // GOAWAY 4's retry_after (ns): written by readCapsules, read by run
 	wmu        sync.Mutex   // session stream writes
 	ctrlq      chan []byte  // control capsules for writeControl (post)

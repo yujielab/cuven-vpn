@@ -594,3 +594,86 @@ func TestDroppedFlowAckResent(t *testing.T) {
 		t.Fatal("the FLOW_ACK the full queue refused was never sent again")
 	}
 }
+
+// blockingBody is a response body whose Close waits (x/net/http2's RST_STREAM behind a blocked TCP write holds it).
+type blockingBody struct {
+	io.Reader
+	release chan struct{}
+}
+
+func (b blockingBody) Close() error { <-b.release; return nil }
+
+// Fix-check NIT (Reset hardening, 00639b70): carrier T's Reset cancels the request first and never waits on the
+// response body's close.
+func TestCarrierTResetDoesNotWaitOnBody(t *testing.T) {
+	_, w := io.Pipe()
+	body := newLazyBody()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	body.set(blockingBody{release: release})
+	cancelled := make(chan struct{})
+	s := &tStream{w: w, body: body, cancel: func() { close(cancelled) }}
+	done := make(chan struct{})
+	go func() { s.Reset(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Reset waited on the response body's close")
+	}
+	select {
+	case <-cancelled:
+	default:
+		t.Fatal("Reset did not cancel the request")
+	}
+}
+
+// Fix-check I: install drops a reconnect queued for the connection already gone, not one the new attachment's own
+// GOAWAY queued before install.
+func TestInstallKeepsOwnGoAway(t *testing.T) {
+	link, _ := testLink(t)
+	s := New(Config{Link: link})
+	t.Cleanup(func() { _ = s.Close() })
+	a := &attachment{s: s, c: newFakeCarrier(), ctrl: newFakeStream(nil), dead: make(chan struct{}),
+		ctrlq: make(chan []byte, ctrlQueue)}
+	a.requestReconnect(ReconnectGoAway) // readCapsules, before install
+	if !s.install(a) {
+		t.Fatal("install refused")
+	}
+	select {
+	case r := <-s.reconnect:
+		if r != ReconnectGoAway {
+			t.Fatalf("reconnect %v, want the GOAWAY", r)
+		}
+	default:
+		t.Fatal("install dropped the new attachment's own GOAWAY")
+	}
+}
+
+// Fix-check NIT: GOAWAY 4's retry_after is capped at maxRetryAfter for any value, a varint-sized one included.
+func TestGoAwayRetryAfterCapped(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	s, ctrl := startSession(t, Config{Link: link}, c)
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	s.mu.Lock()
+	a := s.att
+	s.mu.Unlock()
+	if _, err := ctrl.downW.Write(rome.AppendGoAway(nil, rome.GoAwayMaintenance, 1<<61)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for a.retryAfter.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := time.Duration(a.retryAfter.Load()); got != maxRetryAfter {
+		t.Fatalf("retry_after 2^61 ms waits %v, want %v", got, maxRetryAfter)
+	}
+	for _, c := range []struct {
+		ms   uint64
+		want time.Duration
+	}{{0, 0}, {1500, 1500 * time.Millisecond}, {300_000, maxRetryAfter}, {1<<62 - 1, maxRetryAfter}} {
+		if got := retryAfterDelay(c.ms); got != c.want {
+			t.Errorf("retryAfterDelay(%d) = %v, want %v", c.ms, got, c.want)
+		}
+	}
+}
