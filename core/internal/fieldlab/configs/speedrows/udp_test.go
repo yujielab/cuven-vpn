@@ -18,7 +18,7 @@ import (
 // Solomon HTTPS/3 (dev defaults) against Hysteria 2 with BBR and with Brutal. The cells are the real-time flow's
 // loss and jitter, and an inner-QUIC (HTTP/3) download, on speed.UDPPaths (1/3/10 % × 80/200 ms). The usual
 // settings() environment applies (CUVEN_FIELDLAB_RUNS, _SECONDS, CUVEN_FIELDLAB_PATHS as substrings of the path
-// names, separated by "|"); CUVEN_FIELDLAB_CELLS picks "rt" and/or "h3".
+// names, separated by "|"); CUVEN_FIELDLAB_UDP_CLEANPATHS adds speed.UDPCleanPaths; CUVEN_FIELDLAB_CELLS picks "rt" and/or "h3".
 func TestUDPCells(t *testing.T) {
 	bin := requireLab(t)
 	relay, err := speed.BuildRelay(t.TempDir())
@@ -26,6 +26,14 @@ func TestUDPCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	protocols := []speed.Protocol{speed.Solomon{Carrier: "https3", Relay: relay}}
+	// CUVEN_FIELDLAB_UDP_ROWS adds 自动 Solomon rows, one per comma-separated entry: its fields are KEY=VALUE
+	// variables for the client engine and relay, or (starting with "-") cuven-wg-relay flags.
+	for _, v := range strings.Split(os.Getenv("CUVEN_FIELDLAB_UDP_ROWS"), ",") {
+		if v != "" {
+			protocols = append(protocols, speed.Solomon{Carrier: "https3", Relay: relay, Mode: &speed.SolomonMode{
+				Label: "HTTPS/3 " + v, Obfuscation: 1, Transport: 2, TunnelCC: 3, Env: envOf(v), RelayArgs: flagsOf(v)}})
+		}
+	}
 	// CUVEN_FIELDLAB_UDP_CC adds Solomon rows with SetTunnelCC(n) for each listed n (shield's A/B of the outer
 	// controller under the UDP flow), e.g. "1,4".
 	for _, v := range strings.Split(os.Getenv("CUVEN_FIELDLAB_UDP_CC"), ",") {
@@ -48,7 +56,11 @@ func TestUDPCells(t *testing.T) {
 	for _, set := range settings() {
 		sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: buildCommit, When: time.Now(),
 			Machine: fieldlab.ThisMachine(), Diagnostics: diagnostics(set)}
-		for _, path := range speed.UDPPaths() {
+		paths := speed.UDPPaths()
+		if os.Getenv("CUVEN_FIELDLAB_UDP_CLEANPATHS") != "" {
+			paths = append(speed.UDPCleanPaths(), paths...)
+		}
+		for _, path := range paths {
 			if filter != "" && !matchAny(path.Name, filter) {
 				continue
 			}
@@ -75,4 +87,22 @@ func matchAny(name, list string) bool {
 		}
 	}
 	return false
+}
+
+func envOf(v string) (out []string) {
+	for _, f := range strings.Fields(v) {
+		if !strings.HasPrefix(f, "-") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func flagsOf(v string) (out []string) {
+	for _, f := range strings.Fields(v) {
+		if strings.HasPrefix(f, "-") {
+			out = append(out, f)
+		}
+	}
+	return out
 }

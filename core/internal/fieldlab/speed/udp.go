@@ -429,6 +429,14 @@ func udpNotRun(protocols []Protocol, notRun map[string]string) map[string]string
 	return out
 }
 
+// UDPCleanPaths are the UDP cells' clean references: 20 Mbit/s 80 ms without loss, and the same line behind a 1 s
+// drop-tail FIFO (bloat), where a controller change on the lossy paths must not cost anything.
+func UDPCleanPaths() []Path {
+	bloat := symmetric("bloat 1 s FIFO, 80ms", 80*time.Millisecond, 20*mbit, 0, nil)
+	bloat.Up.QueueBytes, bloat.Down.QueueBytes = 20*mbit/8, 20*mbit/8
+	return []Path{symmetric("0 % loss, 80ms", 80*time.Millisecond, 20*mbit, 0, nil), bloat}
+}
+
 // UDPPaths are the UDP cells' paths: 20 Mbit/s, random loss of 1, 3 and 10 % both ways, at 80 and 200 ms RTT.
 func UDPPaths() []Path {
 	var out []Path
