@@ -176,10 +176,14 @@ so a check there would test nothing.
 - `relay4`/`relay6`: the relay's **TCP carrier** address (the witness speaks HTTP/2 with the speed test's
   authorization). The relay needs the speed test routes on.
 - `resolver4`/`resolver6`/`gateway`: the physical network's own DNS servers and router. No third-party server is
-  contacted. Omit a field to skip its probe. A link-local `resolver6` is refused (it is the local network itself).
+  contacted. Omit a field to skip its probe. A link-local target (`fe80::…%en0`, 169.254/16) is reached on the link
+  under any routing: it is accepted but not probed, and reads 「按设置允许（局域网不经隧道）」. A config left with nothing
+  to run (only such targets and no relay) is refused: a check that tests nothing must not read clean.
 - **`localNetworkAllowed`: pass the profile's `excludeLocalNetworks`** (`!blockLAN`; true on new profiles, see
   `TunnelRoutingPolicy.swift`). Then the router and its resolver are reached outside the tunnel **by design**: the
-  dns and lan probes are not run and read 「按设置允许（局域网不经隧道）」 (`local_allowed`), never a leak or a pass.
+  dns and lan probes whose target is private or unique-local are not run and read 「按设置允许（局域网不经隧道）」
+  (`local_allowed`), never a leak or a pass. `excludeLocalNetworks` exempts only attached subnets, so a **public**
+  resolver (an ISP's handed out by DHCP, a carrier's) is still probed.
   **With the LAN excluded, the witness is the meaningful probe.**
 
 Reading JSON: `{"phase":"control|test|reconnect|network_change","results":[{"probe":"dns4","answered":true}],
@@ -226,15 +230,17 @@ review's in the PRIV-3 fix commit after bc70b312):
   can be forged by a local firewall or a tunnel netstack (a kill switch that rejects rather than drops): a refusal
   fires the control, but under the tunnel it reads 「无法判断」, never a leak.
 - Witness: a TCP connection the relay accepted on a non-tunnel local address already got out, so it is a leak
-  whatever the HTTP exchange returns (a 503 from the speed quota, a failed handshake, a wrong key); only the relay's
-  "inside" answer or a tunnel local address clears it. The control needs only that connection too.
+  whatever the HTTP exchange returns (a 503 from the speed quota, a failed handshake, a wrong key); only a tunnel
+  local address clears it. The relay's "inside" answer on a physical address reads 「无法判断」 (the relay says
+  "inside" for any non-public source). The control needs only that connection too.
 - Every probe needs at least one reading under the tunnel; a probe without one is 「无法判断」.
 - Targets: no port 0, no loopback, unspecified or multicast address, and an IPv6 link-local target needs its zone
-  (`fe80::1%en0`); IPv4 link-local (169.254/16) has none and is accepted.
+  (`fe80::1%en0`); IPv4 link-local (169.254/16) has none. Link-local targets are allowed, not probed (above).
 - `capped: true` when a transition's probing hit its 2-minute limit before `finishTransition` (absent otherwise).
 - The witness answer must carry this request's nonce: a replayed "inside" answer clears nothing.
 - The relay key is copied per run and wiped by `close`; `control` and `test` after `close` run nothing, and a `test`
   whose round was in flight when `close` ran returns an error. The witness
-  stays behind the speed quota (`TestLeakWitnessQuota`): with rounds every 0.2 s, up to about 15 witness requests
+  stays behind the speed quota (`TestLeakWitnessQuota`): with rounds every 0.2 s, up to about 30 witness requests (15 rounds × 2,
+  at most 16 rounds in flight)
   overlap during a transition and most get a 503 when they reach the relay, which changes nothing (an accepted
   connection on a physical address is already a leak).

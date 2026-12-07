@@ -41,9 +41,9 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		`{"interfaceName":"lo","gateway":"224.0.0.1"}`,                           // multicast
 		`{"interfaceName":"lo","relay4":"192.0.2.1:0","relayKey":"` + key + `"}`, // port 0
 		`{"interfaceName":"lo","gateway":"192.168.1.1","tunnelAddrs":["x"]}`,
-		`{"interfaceName":"lo","gateway":"fe80::1"}`,       // IPv6 link-local without its zone
-		`{"interfaceName":"lo","resolver6":"fe80::1%en0"}`, // a link-local resolver is the LAN itself
-		`{"interfaceName":"lo","resolver6":"fe80::1%en0","localNetworkAllowed":true}`,
+		`{"interfaceName":"lo","gateway":"fe80::1"}`,                                // IPv6 link-local without its zone
+		`{"interfaceName":"lo","resolver6":"fe80::1%en0"}`,                          // only a link-local target: nothing to run
+		`{"interfaceName":"lo","gateway":"192.168.1.1","localNetworkAllowed":true}`, // only allowed targets: a check that runs nothing
 	} {
 		if _, err := NewLeakCheck(bad); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -55,10 +55,10 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	c.Close()
-	// IPv4 has no zones: a 169.254/16 gateway is the network's own. Tunnel addresses are kept unmapped and unzoned,
-	// as the socket's address is compared.
-	c, err = NewLeakCheck(`{"interfaceName":"eth0","gateway":"169.254.1.1","tunnelAddrs":["::ffff:10.0.0.2","fe80::2%utun3"]}`)
-	if err != nil {
+	// IPv4 has no zones: a 169.254/16 gateway is accepted, and as a link-local target it is allowed, not probed.
+	// Tunnel addresses are kept unmapped and unzoned, as the socket's address is compared.
+	c, err = NewLeakCheck(`{"interfaceName":"eth0","gateway":"169.254.1.1","resolver4":"192.168.1.1","tunnelAddrs":["::ffff:10.0.0.2","fe80::2%utun3"]}`)
+	if err != nil || len(c.cfg.Allowed()) != 1 || c.cfg.Allowed()[0].Probe != "lan" {
 		t.Fatal(err)
 	}
 	if want := []netip.Addr{netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fe80::2")}; !slices.Equal(c.cfg.TunnelAddrs, want) {
@@ -435,17 +435,30 @@ func TestLeakCheckLocalNetworkAllowed(t *testing.T) {
 	t.Cleanup(func() { leakTestLoopback = false })
 	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
 	defer gateway.Close()
+	relay, _ := net.Listen("tcp4", "127.0.0.1:0") // the witness still runs: it accepts and closes
+	defer relay.Close()
+	go func() {
+		for {
+			c, err := relay.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	key := strings.Repeat("B", 42) + "E="
 	c, err := NewLeakCheck(`{"interfaceName":"lo","gateway":"127.0.0.1","gatewayPort":` +
-		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"resolver4":"127.0.0.1","localNetworkAllowed":true,"timeoutMs":200}`)
+		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"resolver4":"127.0.0.1","relay4":"` + relay.Addr().String() +
+		`","relayKey":"` + key + `","localNetworkAllowed":true,"timeoutMs":200}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if control := c.Control(); strings.Contains(control, `"probe":"lan"`) {
-		t.Fatal("the lan probe ran:", control)
+	if control := c.Control(); strings.Contains(control, `"probe":"lan"`) || !strings.Contains(control, `"probe":"witness4"`) {
+		t.Fatal("the probes run:", control)
 	}
 	test, err := c.Test()
-	if err != nil || strings.Contains(test, `"results":[{`) || !strings.Contains(test, vd("lan", "local_allowed")) ||
+	if err != nil || strings.Contains(test, `"results":[{"probe":"lan"`) || !strings.Contains(test, vd("lan", "local_allowed")) ||
 		!strings.Contains(test, vd("dns4", "local_allowed")) || !strings.Contains(test, "按设置允许（局域网不经隧道）") {
 		t.Fatal(test, err)
 	}

@@ -64,8 +64,9 @@ type leakCheckConfig struct {
 	// TunnelAddrs are the tunnel's own addresses (the extension's interface addresses): a probe whose socket got one
 	// went into the tunnel, which is not a leak.
 	TunnelAddrs []string `json:"tunnelAddrs"`
-	// LocalNetworkAllowed is the profile's excludeLocalNetworks (the app's default: !blockLAN): the dns and lan
-	// probes are then not run and read 「按设置允许（局域网不经隧道）」.
+	// LocalNetworkAllowed is the profile's excludeLocalNetworks (the app's default: !blockLAN): dns and lan probes
+	// with a private or unique-local target are then not run and read 「按设置允许（局域网不经隧道）」 (link-local
+	// targets always).
 	LocalNetworkAllowed bool `json:"localNetworkAllowed"`
 }
 
@@ -102,10 +103,6 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		a, err := netip.ParseAddr(s)
 		*out = a.Unmap()
 		return err == nil && probeTarget(*out)
-	}
-	// A link-local resolver is the local network itself (reached outside the tunnel under any routing): refused.
-	if a, err := netip.ParseAddr(in.Resolver6); err == nil && a.IsLinkLocalUnicast() {
-		return nil, errLeakConfig
 	}
 	if !parsePort(in.Relay4, &cfg.Relay4) || !parsePort(in.Relay6, &cfg.Relay6) ||
 		!parseAddr(in.Resolver4, &cfg.Resolver4) || !parseAddr(in.Resolver6, &cfg.Resolver6) || !parseAddr(in.Gateway, &cfg.Gateway) {
@@ -145,7 +142,7 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		cfg.TunnelAddrs = append(cfg.TunnelAddrs, a.Unmap().WithZone(""))
 	}
 	cfg.Timeout = time.Duration(in.TimeoutMs) * time.Millisecond
-	if len(cfg.Probes()) == 0 && len(cfg.Allowed()) == 0 {
+	if len(cfg.Probes()) == 0 { // a check that runs nothing (only allowed targets) would read clean: refused
 		return nil, errLeakConfig
 	}
 	cfg.Link = leakCheckLink(in.InterfaceName, in.InterfaceIndex)

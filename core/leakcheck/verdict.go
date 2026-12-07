@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -110,7 +111,17 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 	)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var inFlight atomic.Int32
 	for stop.Err() == nil && abort.Err() == nil {
+		if inFlight.Load() >= maxRoundsInFlight { // a long timeout: skip this tick rather than pile up rounds
+			select {
+			case <-stop.Done():
+			case <-abort.Done():
+			case <-ticker.C:
+			}
+			continue
+		}
+		inFlight.Add(1)
 		mu.Lock()
 		i := len(rounds)
 		rounds = append(rounds, nil)
@@ -118,6 +129,7 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer inFlight.Add(-1)
 			r := Round(abort, d, cfg)
 			mu.Lock()
 			rounds[i] = r
@@ -132,6 +144,10 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 	wg.Wait()
 	return rounds
 }
+
+// maxRoundsInFlight bounds a transition's overlapping rounds (sockets, link polls and queries to the router):
+// with the default 3 s timeout and 200 ms rounds about 15 overlap.
+const maxRoundsInFlight = 16
 
 // JudgeTransition is Judge for a transition's rounds. Every probe stays bound to the interface it started on, so a
 // network change can show a leak on the old network but never certify the new one: its 「本次检查未发现泄漏」 reads
