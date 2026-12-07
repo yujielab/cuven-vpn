@@ -211,3 +211,30 @@ BBRv3 as the outer controller, both ways (`cc=bbr3`, lab install before its gate
 - **A time-sized level-1 window gave no clear gain:** one repair per min RTT / 8 (n = 1 smoke, not committed) reached
   1 % 1.64 / 2.29 and 3 % 1.20 / 1.07 at about 19 % overhead.
 - **Parked:** LOSSY-1 stays experimental and off by default.
+
+## fec + split: compatibility note (design only; nothing built)
+
+**Today.** The relay grants `spl` and `fec` never together (fec wins). With fec, a Data message too large for a SeqData
+envelope at the current room goes as plain Data. On HTTPS/3, an envelope over the DATAGRAM room then rides the
+reliable stream as a capsule, which is what `spl` exists to avoid. This only matters on paths under about 1446 B and
+during PMTUD. The lab (path MTU 1500) saw no capsule drops.
+
+**Options:**
+
+1. **Pieces as fec sources (recommended if fec is revived for small-MTU paths).** Split first, then send each piece
+   as its own SeqData source with a new TLV type 3, `piece`: `id u16 | index u8`, 5 bytes with its header. Repairs
+   cover pieces like any source (each piece is at most the room, so a repair still fits a datagram). A lost piece is
+   repaired or NACKed instead of losing the pair. The receiver reassembles after fec delivery, as `split_session.go`
+   does now, and drops an incomplete pair once both seqs are judged.
+   - Cost: 5 TLV bytes and one seq per extra piece.
+   - Wire change: REGISTRY row 16 (TLV 3), the grant rule (allow spl with fec), one reviewer round.
+2. **fec over whole messages, the SeqData envelope split.** Rejected: a repair is as long as its longest source, so a
+   message over the room makes a repair over the room — a capsule again, or the source left unprotected.
+3. **Keep them exclusive (status quo).** Right while LOSSY-1 is parked and off by default.
+
+**Tests for option 1, if built:**
+- A pair at 3 % loss recovers through repair.
+- An incomplete pair is dropped, not delivered.
+- A piece TLV outside SeqData is rejected.
+- A SeqData is never split without the TLV.
+- The grant table: spl+fec on HTTPS/3, neither on TCP, fec never with ev4.
