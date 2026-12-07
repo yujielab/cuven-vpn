@@ -1,7 +1,7 @@
 # Envelope v4: a lighter envelope inside an authenticated carrier (design note, wire)
 
-Status: design, revised after R1's and R3's reviews and the lead's decisions where they differed (§9). R1 and R3
-re-check it together before any code. Owner: wire. Asked by the lead after hs's measurement of the clean-path gap to
+Status: design. Second revision, after the re-review: R1 found it SOUND with minors; R3 asked for two important
+changes, folded into §4.1, and minors in §3 and §4.3. §4.1 and the changed parts go back to R3 before any code. Owner: wire. Asked by the lead after hs's measurement of the clean-path gap to
 WireGuard.
 
 ## 1. Problem
@@ -43,7 +43,9 @@ AEAD_key( payload | kind 1 | zero padding (0 or more bytes) ) | tag 16
 - Inner layout (R1): TLS 1.3's inner plaintext (RFC 8446 §5.2). The payload comes first, then the kind byte, then
   any number of zero bytes. The receiver strips trailing zeros; the last non-zero byte is the kind, and everything
   before it is the payload. Kinds start at 1, so the kind byte is never zero. The payload may itself end in zeros,
-  because the kind byte sits after it.
+  because the kind byte sits after it. An authenticated plaintext that is empty or all zeros has no kind byte. It is
+  refused as malformed, which is not a failed open for the desync rule (§4.3) (R3). Test: an empty and an all-zero
+  plaintext sealed under the right key are refused as malformed.
 - Overhead: 4 + 1 + 16 = **21 B**, constant, with any padding from 0 bytes up. There is no length field and no flag,
   so every size from payload + 21 B to MaxDatagramSize can be reached. An earlier draft added 2 B of length only when
   padded, which made payload + 22 unreachable. The codec would then either have left an off-grid size that reveals
@@ -60,20 +62,35 @@ AEAD_key( payload | kind 1 | zero padding (0 or more bytes) ) | tag 16
 
 Per-kind layouts (R1), where v3 kept meaning in the padding or depended on v3's size:
 
-- **Data, Split, PQInit/PQAck on HTTPS, SeqData, Repair**: the payload as in v3, unchanged.
+- **Data, Probe, ProbeAck, Split, PQInit/PQAck on HTTPS, SeqData, Repair**: the payload as in v3, unchanged.
+- Kind parsers take the codec's version, since DataReport has two layouts (R1).
 - **DataReport**: v3 hides its TLV in the padding, but v4's padding must be zeros. v4 carries it in the payload,
   like SeqData: `tlvLen u8 | TLVs | WireGuard message`, with an explicit inner length.
 - **Cover**: sealed through the same codec method as every other kind, so the size policy sees v4's overhead and
   cover sizes come out on the same targets.
 
-Every hard-coded `v3Overhead` on HTTPS paths becomes `codec.Overhead()` and `codec.SplitPiece(room)` (R1):
+Every hard-coded v3 overhead on an HTTPS path goes through `codec.Overhead()` and `codec.SplitPiece(room)` (R1):
 
-- the relay hub's send-split decision;
+- the relay hub's send-split decision and its oversized fallback that pads to MaxDatagramSize (`relay_hub.go:305`);
 - `SplitPiece`;
 - `hubSession.maxDataLen`;
-- the client's `carriers.go`.
+- `SealCover`'s minWire and its as-Data path (`cover_codec.go:22`, `:29`);
+- `cover_relay.go:326`;
+- the shaper's minWire (`modules/kind_shaper.go:102`), which would otherwise sit 26 B off;
+- `wg/obfuscation.go:48` coverOverhead;
+- the client's `carriers.go`;
+- the client's paddingSent and ledger accounting: `envelopeOverhead` (`wg/tunnel.go:37`, 47 today) becomes per codec,
+  or every v4 Data envelope would book −26 B to the ledger;
+- LOSSY-1's MaxRepair (≤ 1405 B, derived from v3's overhead today; shield's), coordinated with shield when v4 code
+  starts.
 
-Test: a v4 session splits at room − 21 − 4.
+`wireGuardMTU` (`wg/tunnel.go:34`) stays fixed.
+
+Boundary tests (R1), so that a leftover constant fails:
+
+- v4: data of room − 21 goes unsplit and seals to exactly room. Data of room − 20 is split; piece 0 carries room − 25
+  bytes and seals to exactly room.
+- v3: the same at room − 47 and room − 51.
 
 ## 4. Security argument
 
@@ -84,17 +101,38 @@ Test: a v4 session splits at room − 21 − 4.
 - **HTTPS/3:** `HKDF(relay key, TLS exporter "EXPORTER-Cuven-HTTP3-WireGuard" with the request stream ID as context,
   label cuven/wireguard-envelope/v4)`. This is the derivation of `NewHTTPS3CodecSession` with its own HKDF label, so
   a v3 key and a v4 key are never the same key.
-- **TCP carrier (R1, R3):** `NewHTTPS2Codec` derives per request but without stream context (`h2_relay.go:128`,
-  `tcp_carrier.go:195`, `carrierdial.go:75`). The TCP connection already carries side requests (PRIV-1's in-carrier
-  rotation, `tcp_carrier.go:619`), so under v4 a second codec on that connection would start at counter 0 under the
-  same key: keystream and Poly1305 key reuse. v4 on TCP therefore derives from the exporter
-  `"EXPORTER-Cuven-H2-WireGuard-v4"` with the HTTP/2 stream ID (u64, big endian) as context, then HKDF with label
-  `cuven/wireguard-envelope/v4`, mirroring HTTPS/3. "One carrier stream per connection" stays as a second layer.
+- **TCP carrier (R3, lead's decision):** `NewHTTPS2Codec` derives per request but without per-request context
+  (`h2_relay.go:128`, `tcp_carrier.go:195`, `carrierdial.go:75`). The TCP connection already carries side requests
+  (PRIV-1's in-carrier rotation, `tcp_carrier.go:619`), so under v4 a second codec on that connection would start at
+  counter 0 under the same key: keystream and Poly1305 key reuse.
+
+  Neither end can read the HTTP/2 stream ID today: the relay is a `net/http` handler, the client's `x/net` path does
+  not expose it, and only h2lite tracks IDs. So the context is a per-request value both ends know from the
+  authenticated request, the same rule on every HTTP/2 stack, never the stream ID and never a constant.
+
+  The carrier request carries no fresh per-request value today: its bearer is `HMAC(relay key, TLS exporter
+  "EXPORTER-Cuven-H2-Authorization")`, one value per TLS session. With `ev4` the client therefore sends a 16-byte
+  random value r in the bearer, in the shape REL-1b already uses for HTTP/3's early authorization:
+  `base64url(r 16 ‖ HMAC-SHA256(relay key, exporter ‖ r) 32)`.
+
+  That bearer is the same length as an existing bearer form (`earlyAuthorizationSize`, 48 B before encoding). It adds
+  no header and no new length, so the HEADERS frame stays within today's size distribution, with one more bearer
+  length that HTTP/3 early authorizations already show.
+
+  The v4 key is `HKDF(relay key, exporter "EXPORTER-Cuven-H2-WireGuard-v4" with context r, label
+  cuven/wireguard-envelope/v4)`. The relay derives from the r it received after verifying the bearer, and refuses a
+  repeated r on one connection: it keeps the set of r seen, at most a few per connection. A bearer replayed on another
+  connection already fails, because the HMAC binds the exporter. "One carrier stream per connection" stays as a
+  second layer.
+
+  Tests, through the real request path: two carrier requests on one connection get different keys; a replayed request
+  value is refused by the request authorization, on the same connection and on another.
+
 - **Directions:** `keys[client→server]` and `keys[server→client]` are derived separately and differ.
 
 Tests before merge:
 
-- two codecs on one connection with different streams get different keys (HTTPS/3 and TCP);
+- two codecs on one connection with different streams or requests get different keys (HTTPS/3 and TCP);
 - the two directions' keys differ;
 - a v3 and a v4 codec of the same stream have different keys.
 
@@ -103,8 +141,22 @@ Sender-state rules (R3), each with a test:
 - (a) The counter is taken by one atomic add inside Seal. Every Seal consumes one value, whatever happens to the send.
 - (b) A re-send reuses the sealed bytes and never re-seals with the same counter: the oversized and capsule fallback
   paths resend the same bytes, and LOSSY-E copies are sealed as new envelopes.
-- (c) The codec cannot be copied (a `noCopy` field, checked by vet), so no copy can carry a counter that runs in
-  parallel.
+- (c) **Copies share one counter (R3).** The codebase copies codecs by value on purpose:
+  - `Codec.WithSizePolicy` (`copied := *c`, `codec.go:165`);
+  - `Upgrade` (`n := *session`, `connect_udp.go:149`);
+  - the TCP carrier, which seals the coalesced initiation via one WithSizePolicy copy (`tcp_carrier.go:201`) and later
+    seals via others (`:303`, `:387`);
+  - `relay_hub.go:314` and `wg/https3.go:386`.
+
+  A by-value counter would restart at 0 in every copy: keystream and Poly1305 key reuse. So all v4 sender state (the
+  64-bit counter) and receiver state (decode reference and window) live in one heap-allocated object per (key,
+  direction), which every copy points to. WithSizePolicy and Upgrade copy the pointer.
+
+  Tests:
+  - Seal through the original and two WithSizePolicy copies of one v4 codec: every counter is distinct and
+    increasing.
+  - Upgrade's lazy path and its goroutine path give one session codec per (session, stream); `upgradeWhenConfirmed`
+    keeps its `sync.Once`.
 - (d) The two directions' keys differ (above).
 - (e) The receiver's decode reference and window move only after a successful open.
 
@@ -142,6 +194,12 @@ Then:
   fails, and there is no window.
 - **Desync rule (R3):** after 1024 consecutive failed opens on one stream (a decode gone wrong after a gap, or
   garbage), the receiver closes the request, and the carrier opens a new one with a fresh key and counter.
+  - A failed open is an envelope that fails authentication under every key currently valid for the stream.
+  - These do not count: window drops (too old, or repeated), malformed plaintexts (§3), and envelopes opened under
+    the early key during REL-1b's grace.
+  - The count resets on any successful open.
+  - Reopens back off, doubling from 1 s and capped at 60 s, and are counted in the stats.
+  - Tests: the threshold, the reset, that drops do not count, and the backoff.
 - LOSSY-E copies are separate envelopes with their own counters, so the window does not drop them; WireGuard does.
 - The v3 timestamp and its 90 s MaxClockSkew are not needed in v4, and v4 does not depend on the two ends' clocks.
 
@@ -151,8 +209,8 @@ Then:
   envelope under the exporter-bound key). Its data is replayable 0-RTT data, so the timestamp and random nonce stay
   right there.
 - With `ev4` granted, the exporter-bound key opens v4 only and never tries v3 (R1).
-- No downgrade is therefore possible by key, not by arrival order: a reordered early datagram still opens under the
-  early key and is not dropped, and nothing under the exporter-bound key can be v3.
+- No downgrade is therefore possible, by key, not by arrival order. A reordered early datagram opens under the early
+  key while that key is open (as in v3), and none can be opened as v3 under the exporter-bound key (R1).
 - The grant is bound to the authenticated request, so an on-path party cannot force v3 without breaking QUIC or TLS.
 
 ### 4.5 Relay key lookup
@@ -221,7 +279,8 @@ alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 
 ## 8. Storage, logging and modes
 
-- Nothing is stored: counters and windows (1 KiB for 8192 bits) live in the codec in memory and die with the stream.
+- Nothing is stored: counters and windows (1 KiB for 8192 bits) live in the per-(key, direction) state object in
+  memory and die with the stream. The TCP relay's set of request values r lives with the connection.
   Nothing is logged per packet.
 - 高安全: v4 is not weaker (same AEAD strength, a per-stream key, replay protection no longer dependent on clocks).
   It may be allowed there once the classifier cell is in.
@@ -240,6 +299,11 @@ alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 | Kinds in v3 padding | DataReport: `tlvLen \| TLVs \| message`; Cover sealed through the same codec method (R1) |
 | Overhead constants | `codec.Overhead()` and `codec.SplitPiece` everywhere on HTTPS paths (R1) |
 | Tell | inner MTU fixed at 1280; the classifier compares v3 and v4 at the same MTU (R1) |
+| Codec copies (R3, second round) | one heap-allocated state object per (key, direction) shared by every copy; test through WithSizePolicy copies and Upgrade |
+| TCP context (R3, lead) | a 16-byte per-request r in the bearer, in REL-1b's early-authorization shape, never the stream ID; repeated r refused per connection |
+| Desync detail (R3) | what counts as a failed open; reset on success; 1 s to 60 s backoff, counted |
+| Empty or all-zero plaintext (R3) | malformed, refused, not a failed open |
+| Call sites (R1) | the full list in §3, including the ledger's envelopeOverhead and shield's MaxRepair; wireGuardMTU fixed |
 
 Order of work once R1 and R3 agree:
 
