@@ -148,7 +148,7 @@ func browserTrace(name string, tcp bool, cert tls.Certificate, delay time.Durati
 	}
 	time.Sleep(3 * delay) // the close passes the relay
 	return b.relay.Trace(trace.Meta{Name: name, Label: label, Source: trace.SourceInProcess,
-		Notes: "Playwright Chromium " + fields[2] + ", one 40 KB page over " + proto + ", closed; field lab relay"}), fields[2], nil
+		Notes: fmt.Sprintf("Playwright Chromium %s, one %d-byte page over %s (server quic-go/net-http), closed; field lab relay", fields[2], labPath.workload(), proto)}), fields[2], nil
 }
 
 // stockTrace loads the same page with a stock Go client through the relay, then closes it: quic-go's HTTP/3 client,
