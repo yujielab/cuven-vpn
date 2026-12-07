@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ type fakeStream struct {
 	downR    *io.PipeReader
 	downW    *io.PipeWriter
 	response chan *http.Response
+	// Write and CloseWrite must not overlap (http3's request stream is not safe for that): overlapped records it.
+	writing, overlapped atomic.Bool
 }
 
 func newFakeStream(req *http.Request) *fakeStream {
@@ -34,8 +37,20 @@ func newFakeStream(req *http.Request) *fakeStream {
 }
 
 func (s *fakeStream) Read(b []byte) (int, error)  { return s.downR.Read(b) }
-func (s *fakeStream) Write(b []byte) (int, error) { return s.upW.Write(b) }
-func (s *fakeStream) CloseWrite() error           { return s.upW.Close() }
+func (s *fakeStream) Write(b []byte) (int, error) {
+	if s.writing.Swap(true) {
+		s.overlapped.Store(true)
+	}
+	defer s.writing.Store(false)
+	return s.upW.Write(b)
+}
+func (s *fakeStream) CloseWrite() error {
+	if s.writing.Swap(true) {
+		s.overlapped.Store(true)
+	}
+	defer s.writing.Store(false)
+	return s.upW.Close()
+}
 func (s *fakeStream) Reset() {
 	s.upW.CloseWithError(errFlowFailed)
 	s.downW.CloseWithError(errFlowFailed)

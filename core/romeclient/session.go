@@ -784,7 +784,13 @@ func (s *Session) end(err error) {
 			// for its resume grace, counted against the user's sessions (a 429 on the next start). Close waits for
 			// the server's end of the stream (readCapsules then kills a), at most closeGrace; an end from
 			// readCapsules itself (GOAWAY) does not wait.
-			_ = a.ctrl.CloseWrite()
+			// The FIN goes after any control write in progress (the stream is not safe for both at once), off this
+			// goroutine: a write blocked on a dead path must not hold Close past closeGrace (kill ends it).
+			go func() {
+				a.wmu.Lock()
+				defer a.wmu.Unlock()
+				_ = a.ctrl.CloseWrite()
+			}()
 			if err == nil {
 				t := time.NewTimer(closeGrace)
 				select {
