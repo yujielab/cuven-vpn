@@ -71,7 +71,7 @@ type uplinkCC struct {
 	// reapply: TCP-TERM's controller was left but the requested controller is not applied yet (patch 19 refused it).
 	reapply bool
 	// lt is the loss-tolerant controller TCP-TERM installed (nil otherwise), fed by setAmbientLoss.
-	lt *losstol.Controller
+	lt losstol.AmbientLossSetter
 }
 
 // setAmbientLoss gives the carrier's loss-tolerant controller, if one is in place, the path's random loss as an
@@ -138,7 +138,7 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		return err
 	}
 	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.bbr1, s.cc.lossTol, s.cc.err = kind, before, false, false, false, nil
-	s.cc.lt, _ = ctrl.(*losstol.Controller)
+	s.cc.lt, _ = ctrl.(losstol.AmbientLossSetter)
 	s.setDatagramBypass(false)
 	return nil
 }
@@ -225,11 +225,12 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 		s.cc.fallbacks = before
 	case wantLT && !s.cc.lossTol:
 		before := s.conn.ConnectionStats().CCFallbacks
-		lt := losstol.New(losstol.Default)
-		if err := setCongestionControl(s.conn, lt); err != nil {
+		ctrl := losstol.NewQUIC()
+		if err := setCongestionControl(s.conn, ctrl); err != nil {
 			return err
 		}
-		s.cc.fallbacks, s.cc.lt = before, lt
+		s.cc.fallbacks = before
+		s.cc.lt, _ = ctrl.(losstol.AmbientLossSetter)
 	case wantBBR1 && !s.cc.bbr1:
 		// BBRv1 (quic-go's own BBR, the controller TUIC and Hysteria ship): tolerant of random loss, where NewReno
 		// halves its window on every loss.

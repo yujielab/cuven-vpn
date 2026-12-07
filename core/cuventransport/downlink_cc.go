@@ -120,7 +120,7 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	}()
 	if ok {
 		h.counters.add(counter)
-		if lt, isLT := controller.(*losstol.Controller); isLT {
+		if lt, isLT := controller.(losstol.AmbientLossSetter); isLT {
 			registerTrmLossTol(conn, lt)
 		}
 	}
@@ -130,9 +130,9 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 // trmLossTol maps a trm session's connection to its loss-tolerant downlink controller, so the session's FEC egress
 // loss (LOSSY-1's FECLossObserver on the relay port) can be fed to it: trmAmbientLoss. An entry lives as long as
 // its connection.
-var trmLossTol sync.Map // *quic.Conn → *losstol.Controller
+var trmLossTol sync.Map // *quic.Conn → losstol.AmbientLossSetter
 
-func registerTrmLossTol(conn *quic.Conn, lt *losstol.Controller) {
+func registerTrmLossTol(conn *quic.Conn, lt losstol.AmbientLossSetter) {
 	trmLossTol.Store(conn, lt)
 	go func() {
 		<-conn.Context().Done()
@@ -148,7 +148,7 @@ func trmAmbientLoss(conn *quic.Conn, f float64) {
 		return
 	}
 	if v, ok := trmLossTol.Load(conn); ok {
-		v.(*losstol.Controller).SetAmbientLoss(f)
+		v.(losstol.AmbientLossSetter).SetAmbientLoss(f)
 	}
 }
 

@@ -52,6 +52,10 @@ type Config struct {
 	QueueBackoff bool
 	// NoAckHeight leaves the measured ACK aggregation out of the window (BBRv1 adds it; a lab arm).
 	NoAckHeight bool
+	// OwnCore makes NewQUIC the own-core controller (Controller: its own bandwidth model and gain cycle) instead of
+	// BBR1 (quic-go's BBRv1 with the loss compensation on top). Off by default: in shield's lossy A/B the own core
+	// trailed BBRv1 by 25–40 % for reasons the simulation does not reproduce, so the default keeps BBRv1's model.
+	OwnCore bool
 }
 
 func (c Config) withDefaults() Config {
@@ -176,8 +180,15 @@ func New(cfg Config) *Controller { return &Controller{cfg: cfg.withDefaults()} }
 // install the controller (QueueBackoff, NoAckHeight, NoCompensation are the A/B arms).
 var Default Config
 
-// NewQUIC returns a controller with the Default configuration as a patch 19 congestion.Controller.
-func NewQUIC() congestion.Controller { return New(Default) }
+// NewQUIC returns the loss-tolerant controller with the Default configuration as a patch 19 congestion.Controller:
+// BBR1 (BBRv1 with the loss compensation), or the own-core Controller with Default.OwnCore. Both are
+// AmbientLossSetters.
+func NewQUIC() congestion.Controller {
+	if Default.OwnCore {
+		return New(Default)
+	}
+	return NewBBR1(Default)
+}
 
 // SetAmbientLoss gives the controller an outside measure of the path's random loss (a fraction, 0 to 1), such as
 // the FEC egress's judged loss; 0 withdraws it. Safe from any goroutine.
