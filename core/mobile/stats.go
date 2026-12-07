@@ -65,6 +65,10 @@ type Stats struct {
 	// path), so 对比测试's arms count both the same way (DESIGN19 REL-B). -1 when the transport does not take part
 	// (HY2), 0 before Start. Memory only.
 	Wakes, WakeRedials int64
+	// IdleKeeperRamps counts the idle-keeper ramps begun (闲置时减少心跳, 实验性: the keepers' silences widen once
+	// the tunnel is idle). -1 when the transport does not take part (HY2), 0 before Start or with the switch off.
+	// Memory only.
+	IdleKeeperRamps int64
 	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
 	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
 	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
@@ -145,6 +149,7 @@ func (e *Engine) Stats() *Stats {
 	stats.IdlePacketsSent = wire.idleSent
 	stats.ServerIPLikelyBlocked = wire.ipBlocked
 	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
+	stats.IdleKeeperRamps = wire.idleRamps
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
@@ -259,6 +264,8 @@ type wireTotals struct {
 	ipBlocked bool
 	// wakes and wakeRedials are Wakes and WakeRedials (-1 unknown), from wakeSource.
 	wakes, wakeRedials int64
+	// idleRamps is IdleKeeperRamps (-1 unknown), from rampSource.
+	idleRamps int64
 }
 
 // idleSource is implemented by *wg.Tunnel: envelopes sent while idle (DESIGN19 COST-5a).
@@ -266,6 +273,9 @@ type idleSource interface{ IdlePacketsSent() int64 }
 
 // wakeSource is implemented by *wg.Tunnel: REL-B's wake counts.
 type wakeSource interface{ WakeCounts() (wakes, redials int64) }
+
+// rampSource is implemented by *wg.Tunnel: idle-keeper ramps begun.
+type rampSource interface{ IdleRamps() int64 }
 
 // shaperStatsSource is implemented by *shaping.Provable.
 type shaperStatsSource interface{ Stats() shaping.ProvableStats }
@@ -335,6 +345,10 @@ func (s *session) wireSnapshot() wireTotals {
 	totals.wakes, totals.wakeRedials = -1, -1
 	if source, ok := s.tunnel.(wakeSource); ok {
 		totals.wakes, totals.wakeRedials = source.WakeCounts()
+	}
+	totals.idleRamps = -1
+	if source, ok := s.tunnel.(rampSource); ok {
+		totals.idleRamps = source.IdleRamps()
 	}
 	if snap := s.cc.Load(); snap != nil {
 		totals.ccUpload, totals.ccDownload, totals.ccFallbacks = snap.upload, snap.download, snap.fallbacks

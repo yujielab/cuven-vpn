@@ -541,6 +541,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	if afterFirstInstall != nil {
+		afterFirstInstall()
+	}
 	// An initiation held after the carrier's flight and before its install goes now.
 	if held := m.opening.take(); held != nil {
 		m.sendWireGuard([][]byte{held})
@@ -610,7 +613,28 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			}
 		}()
 	}
+	rescueCtx, stopRescue := context.WithCancel(starting)
+	rescued := make(chan struct{})
+	initiate := func() {
+		// A fresh initiation now: wireguard-go sends at most one per 5 s, and the first may have reached the server
+		// (resending it would be a replay). Before the first handshake the peer has no session to lose, so it is
+		// added again, which resets that limit, and its first initiation goes on the new carrier.
+		// With the PQ rotator its revert may change the peer's key meanwhile: the peer is kept, and the next
+		// initiation waits for wireguard-go's own retransmission.
+		if rotator == nil {
+			dev.RemovePeer(keys.public)
+			if configurePeer(dev, wgEndpoint, &keys, persistentKeepalive) != nil {
+				return
+			}
+		}
+		if p := dev.LookupPeer(keys.public); p != nil {
+			p.SendKeepalive()
+		}
+	}
+	go func() { defer close(rescued); m.rescueStartup(rescueCtx, dev, initiate) }()
 	watch, err := waitForHandshake(starting, dev)
+	stopRescue()
+	<-rescued // The supervisor owns the carrier from here.
 	if err != nil {
 		return nil, err
 	}

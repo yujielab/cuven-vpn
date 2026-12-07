@@ -46,6 +46,23 @@ is off or 实验性 until its hook lands; nothing below changes today's behaviou
   WireGuard response (≤ 5 ms) could merge them into one flight. The round trip is already saved without it, and it
   would restructure edge's session read path, so it is not in this release.
 
+## 闲置时减少心跳 (idle keepers, DESIGN19 COST-5a follow-up): gate status
+
+- Built: wg.EnableIdleKeepers (off by default). Once the tunnel is idle, the keepers' silences widen over a
+  randomized 30–120 s ramp to 18–26 s. Then the WireGuard keepalive is the single keeper and the health probe rides
+  it. Only inner transport data ends the ramp (a rekey does not).
+- Byte gate PASSED at c01a152c. tlab ran n=3 interleaved; Solomon HTTPS/3, 平衡; 600 s idle window; medians:
+  - wakes: 534 → 180 per hour
+  - idle bytes: 2.36 → 1.27 KB/min
+  - radio-on time: 447 → 151 s per 600 s
+  - no rekey burst in either arm
+- Ships as a listed 实验性 switch, default off (DECISIONS #3): mobile/experimental_idlekeepers.go, refused in 高安全模式.
+  Stats.IdleKeeperRamps counts the ramps.
+- Default on waits for a device reading: whether NAT bindings survive the 18–26 s keepers on cellular.
+- Decision (b), shipped in batch 9: WireGuard handshakes and keepalives do not raise EvIdleEnd. decide's cell found
+  no cost from it: both arms scored 1.000 against Chromium idle; with vs without the rekey episode scored 0.983,
+  against a null of 0.571. Without the rekey episode, idle records fell by 60 %.
+
 ## Reconnect storm guard (R4's hostile-relay audit)
 
 - A recovery after a young carrier death (lived < max(1 s, 4 × SRTT), or no inner data: neither an inner packet the
