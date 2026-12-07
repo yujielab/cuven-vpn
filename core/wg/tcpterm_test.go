@@ -3,6 +3,7 @@ package wg
 import (
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -44,6 +45,35 @@ func TestTCPTermNilSafe(t *testing.T) {
 	term.setMode(ModeStandard)
 	if term.wanted() || term.route(tcpPacket4(0x02)) || term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm) {
 		t.Fatal("a nil tcpTerm acted")
+	}
+}
+
+// R1: a terminated connection that lives longer than tcpTermLinger keeps its routing while its stream is open: a
+// sweep at a later SYN (2 min + 1 s on) leaves it, and its next segment still goes to the netstack. Once the stream
+// ends, the linger starts and a later sweep forgets it.
+func TestTCPTermLongLivedFlow(t *testing.T) {
+	clock := time.Now()
+	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
+	term.now = func() time.Time { return clock }
+	t.Cleanup(term.reset)
+	a, _, _ := parseTCP(tcpPacket4(0x02))
+	term.flows[a] = &tcpTermFlow{until: clock.Add(tcpTermLinger)}
+	term.opened(a)
+	clock = clock.Add(tcpTermLinger + time.Second)
+	term.mu.Lock()
+	term.sweep(clock) // as a new SYN B would
+	term.mu.Unlock()
+	if !term.route(tcpPacket4(0x10)) {
+		t.Fatal("the long-lived connection's next segment left the netstack")
+	}
+	term.linger(a)
+	clock = clock.Add(tcpTermLinger + time.Second)
+	term.mu.Lock()
+	term.sweep(clock)
+	_, kept := term.flows[a]
+	term.mu.Unlock()
+	if kept {
+		t.Fatal("a finished flow outlived its linger")
 	}
 }
 

@@ -52,6 +52,7 @@ type tcpTermKey struct{ src, dst netip.AddrPort }
 type tcpTermFlow struct {
 	syn      []byte // the device's SYN, re-injected into WireGuard on a 503
 	fallback bool   // the relay sent it back to WireGuard
+	open     bool   // its CONNECT stream is open: the flow never expires (R1)
 	until    time.Time
 }
 
@@ -67,13 +68,15 @@ type tcpTerm struct {
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
 	flows map[tcpTermKey]*tcpTermFlow
 	stop  context.CancelFunc
+	now   func() time.Time
 }
 
 func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte, mtu int) *tcpTerm {
 	if !cfg.TCPTermination {
 		return nil
 	}
-	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{}}
+	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{},
+		now: time.Now}
 	t.standard.Store(cfg.Mode == ModeStandard)
 	return t
 }
@@ -142,7 +145,7 @@ func (t *tcpTerm) route(packet []byte) bool {
 	if !ok {
 		return false
 	}
-	now := time.Now()
+	now := t.now()
 	t.mu.Lock()
 	flow := t.flows[key]
 	if flow != nil && flow.fallback {
@@ -168,10 +171,11 @@ func (t *tcpTerm) route(packet []byte) bool {
 	return true
 }
 
-// sweep forgets flows past their linger (t.mu held).
+// sweep forgets flows past their linger (t.mu held). A flow whose stream is open never expires, however long it
+// lives; its linger starts when the stream ends (R1).
 func (t *tcpTerm) sweep(now time.Time) {
 	for key, flow := range t.flows {
-		if now.After(flow.until) {
+		if !flow.open && now.After(flow.until) {
 			delete(t.flows, key)
 		}
 	}
@@ -254,6 +258,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	}
 	switch response.StatusCode {
 	case http.StatusOK:
+		t.opened(key)
 		return newTermConn(stream, c, func() { t.linger(key) }), nil
 	case http.StatusServiceUnavailable:
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
@@ -273,8 +278,8 @@ func (t *tcpTerm) fallback(key tcpTermKey) error {
 	flow := t.flows[key]
 	var syn []byte
 	if flow != nil {
-		syn, flow.syn, flow.fallback = flow.syn, nil, true
-		flow.until = time.Now().Add(tcpTermLinger)
+		syn, flow.syn, flow.fallback, flow.open = flow.syn, nil, true, false
+		flow.until = t.now().Add(tcpTermLinger)
 	}
 	t.mu.Unlock()
 	if syn != nil {
@@ -283,11 +288,20 @@ func (t *tcpTerm) fallback(key tcpTermKey) error {
 	return tunnel.ErrFallback
 }
 
-// linger keeps a finished flow's routing for tcpTermLinger, then forgets it.
+// opened marks key's flow as carried by an open stream: it no longer expires.
+func (t *tcpTerm) opened(key tcpTermKey) {
+	t.mu.Lock()
+	if flow := t.flows[key]; flow != nil {
+		flow.syn, flow.open = nil, true
+	}
+	t.mu.Unlock()
+}
+
+// linger keeps a finished flow's routing for tcpTermLinger after its stream ended, then forgets it.
 func (t *tcpTerm) linger(key tcpTermKey) {
 	t.mu.Lock()
 	if flow := t.flows[key]; flow != nil {
-		flow.syn, flow.until = nil, time.Now().Add(tcpTermLinger)
+		flow.syn, flow.open, flow.until = nil, false, t.now().Add(tcpTermLinger)
 	}
 	t.mu.Unlock()
 }
