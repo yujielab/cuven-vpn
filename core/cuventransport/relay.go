@@ -41,8 +41,10 @@ type RelayConfig struct {
 	Keys     [][]byte
 	Upstream netip.AddrPort
 	MaxPeers int
-	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64.
-	// Zero selects 16.
+	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64
+	// that WireGuard has not yet confirmed; confirmed sessions are bounded by
+	// MaxPeers alone, so devices behind one carrier-grade NAT address all
+	// connect (PROBE-D). Zero selects 16.
 	MaxPeersPerIP int
 	IdleTimeout   time.Duration
 	// Version selects the envelope version. Zero selects version 3. Versions
@@ -687,7 +689,7 @@ func (r *udpRelay) open(dst, packet []byte) (*Codec, Kind, []byte, bool) {
 // evicting anything, so a nonce is not spent on a session that cannot exist.
 func (r *udpRelay) canAdmit(remote netip.AddrPort) bool {
 	bucket := ipBucket(remote.Addr())
-	if r.perIP[bucket] >= r.cfg.MaxPeersPerIP && !r.findUnconfirmed(bucket, true).IsValid() {
+	if r.unconfirmedAtLimit(bucket) && !r.findUnconfirmed(bucket, true).IsValid() {
 		return false
 	}
 	if len(r.peers) >= r.cfg.MaxPeers && !r.findUnconfirmed(bucket, false).IsValid() {
@@ -702,7 +704,7 @@ func (r *udpRelay) canAdmit(remote netip.AddrPort) bool {
 // it came from, codec itself unless codec holds a post-quantum session key.
 func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Codec) *relayPeer {
 	bucket := ipBucket(remote.Addr())
-	if r.perIP[bucket] >= r.cfg.MaxPeersPerIP && !r.evictUnconfirmed(bucket, true) {
+	if r.unconfirmedAtLimit(bucket) && !r.evictUnconfirmed(bucket, true) {
 		return nil
 	}
 	if len(r.peers) >= r.cfg.MaxPeers && !r.evictUnconfirmed(bucket, false) {
@@ -726,6 +728,23 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Co
 		peer.reply(r.listener, remote)
 	})
 	return peer
+}
+
+// unconfirmedAtLimit reports whether bucket holds MaxPeersPerIP sessions that
+// WireGuard has not confirmed. Confirmed sessions do not count: they are real
+// devices, possibly many behind one carrier-grade NAT address, and MaxPeers
+// bounds them. The scan runs only when the bucket's total reaches the limit.
+func (r *udpRelay) unconfirmedAtLimit(bucket netip.Addr) bool {
+	if r.perIP[bucket] < r.cfg.MaxPeersPerIP {
+		return false
+	}
+	unconfirmed := 0
+	for _, peer := range r.peers {
+		if peer.bucket == bucket && !peer.confirmed.Load() {
+			unconfirmed++
+		}
+	}
+	return unconfirmed >= r.cfg.MaxPeersPerIP
 }
 
 func (r *udpRelay) evictUnconfirmed(bucket netip.Addr, sameIP bool) bool {

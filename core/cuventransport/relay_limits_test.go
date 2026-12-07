@@ -351,3 +351,57 @@ func TestSourceLimiter(t *testing.T) {
 		}
 	}
 }
+
+// TestRelayCGNATDevices (PROBE-D): at MaxPeersPerIP 16, 40 confirmed sessions
+// from one address are all relayed; unconfirmed ones from that address are
+// still held to 16, the newest replacing the oldest, and the confirmed
+// sessions are never evicted for them.
+func TestRelayCGNATDevices(t *testing.T) {
+	const devices = 40
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeers: 128})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	clients := make([]*net.UDPConn, devices)
+	for i := range clients {
+		clients[i] = localSocket(t)
+		// Each device has its own WireGuard index: one index's counters
+		// repeated from another address are dropped as copies.
+		r.deliver(now, socketAddr(clients[i]), encode(t, codec, Data, transportData(uint32(10+i), 0)))
+		_, peer := read(t, upstream)
+		write(t, upstream, peer, wireGuardData(9))
+		read(t, clients[i])
+	}
+	for i, client := range clients {
+		r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(uint32(100+i), 1)))
+		if request, _ := read(t, upstream); !bytes.Equal(request, transportData(uint32(100+i), 1)) {
+			t.Fatalf("device %d was not relayed", i)
+		}
+	}
+	var pending []netip.AddrPort
+	for i := range defaultMaxPeersPerIP + 4 {
+		now = now.Add(time.Millisecond) // distinct creation times, so "oldest" is defined
+		socket := localSocket(t)
+		r.deliver(now, socketAddr(socket), encode(t, codec, Data, transportData(uint32(1000+i), 0)))
+		read(t, upstream)
+		pending = append(pending, socketAddr(socket))
+	}
+	unconfirmed := 0
+	for _, peer := range r.peers {
+		if !peer.confirmed.Load() {
+			unconfirmed++
+		}
+	}
+	if unconfirmed != defaultMaxPeersPerIP {
+		t.Fatalf("%d unconfirmed sessions from one address, want %d", unconfirmed, defaultMaxPeersPerIP)
+	}
+	for _, old := range pending[:4] {
+		if r.peers[old] != nil {
+			t.Fatal("an older unconfirmed session outlived the per-IP limit")
+		}
+	}
+	for i, client := range clients {
+		if p := r.peers[socketAddr(client)]; p == nil || !p.confirmed.Load() {
+			t.Fatalf("confirmed device %d was evicted", i)
+		}
+	}
+}
