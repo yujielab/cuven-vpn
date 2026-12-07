@@ -1,6 +1,10 @@
 package wg
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
 
 // DESIGN14 P5a (X6), the client half of 「wire-shaping」 (实验性, off by default): with it on, the HTTP/3 carrier's
 // quic-go pads every ack-eliciting 1-RTT packet it sends alone in a datagram to a wire target
@@ -19,3 +23,20 @@ func SetWireShaping(on bool) { wireShaping.Store(on) }
 
 // WireShaping reports whether HTTP/3 carriers dialled now shape their packets.
 func WireShaping() bool { return wireShaping.Load() }
+
+// minimalSize leaves envelopes at their own size: on an HTTP/3 carrier with wire shaping on, the packet policy
+// decides every 1-RTT packet's size on the wire, so bucket padding underneath only costs bytes (2026-12 Solomon push).
+type minimalSize struct{}
+
+func (minimalSize) TargetSize(_ cuventransport.Direction, _ cuventransport.Kind, minWire, _ int) int {
+	return minWire
+}
+
+// https3EnvelopePolicy is the envelope policy of an HTTP/3 carrier: the configured one, or minimalSize when none is
+// configured and wire shaping is on.
+func https3EnvelopePolicy(configured cuventransport.SizePolicy) cuventransport.SizePolicy {
+	if configured == nil && WireShaping() {
+		return minimalSize{}
+	}
+	return configured
+}

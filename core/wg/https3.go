@@ -409,7 +409,7 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
 	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	codec = codec.WithSizePolicy(p.opts.policy)
+	codec = codec.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
@@ -492,7 +492,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 		}
 		if v4 != nil {
-			codec = v4.WithSizePolicy(p.opts.policy)
+			codec = v4.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 		}
 	}
 	carrier.writer.room = connection.MaxDatagramPayload
