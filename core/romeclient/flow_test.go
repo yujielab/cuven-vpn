@@ -34,7 +34,7 @@ func startSession(t *testing.T, cfg Config, c *fakeCarrier) (*Session, *fakeStre
 func TestFlowDataAndHalfClose(t *testing.T) {
 	link, _ := testLink(t)
 	c := newFakeCarrier()
-	s, _ := startSession(t, Config{Link: link}, c)
+	s, ctrl := startSession(t, Config{Link: link}, c)
 	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +63,11 @@ func TestFlowDataAndHalfClose(t *testing.T) {
 	}
 	if b := <-up; !bytes.Equal(b, []byte("hello")) {
 		t.Fatalf("uplink %q", b)
+	}
+	// The flow ends once the server acknowledged the uplink (review O), as a server's ROME_FLOW_ACK does.
+	fh, _ := strconv.ParseUint(str.req.Header[rome.HeaderFlow][0], 10, 64)
+	if _, err := ctrl.downW.Write(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: fh, Received: 5}})); err != nil {
+		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for s.Stats().ActiveFlows != 0 && time.Now().Before(deadline) {

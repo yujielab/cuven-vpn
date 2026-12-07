@@ -286,6 +286,8 @@ type resumeBuffer interface {
 	From(offset uint64) ([]byte, bool)
 	// Resumable reports whether every unacknowledged byte is still kept.
 	Resumable() bool
+	// Unacked is how many sent bytes the peer has not acknowledged yet.
+	Unacked() uint64
 	// Release returns the buffer's share of the session budget (flow finished).
 	Release()
 }
@@ -303,6 +305,7 @@ func (n *noResume) Sent(b []byte) uint64 {
 func (n *noResume) Acked(uint64)               {}
 func (n *noResume) From(uint64) ([]byte, bool) { return nil, false }
 func (n *noResume) Resumable() bool            { return false }
+func (n *noResume) Unacked() uint64            { return 0 } // nothing to resume, nothing to wait for
 func (n *noResume) Release()                   {}
 
 // ---- The session's surface (R1/R2; what mobile and tunnel use) -----------------------------------------------

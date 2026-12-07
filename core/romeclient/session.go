@@ -509,13 +509,21 @@ func (s *Session) readCapsules(a *attachment) {
 			if err != nil {
 				return
 			}
+			type flowAck struct {
+				f        flowHandle
+				received uint64
+			}
+			var due []flowAck
 			s.mu.Lock()
 			for _, ack := range acks {
 				if f := s.flows[ack.FlowID]; f != nil {
-					f.acked(ack.Received)
+					due = append(due, flowAck{f, ack.Received})
 				}
 			}
 			s.mu.Unlock()
+			for _, d := range due { // outside s.mu: an ack can finish a flow, which removes it (review O)
+				d.f.acked(d.received)
+			}
 		case rome.CapsuleGoAway:
 			reason, retry, err := rome.ParseGoAway(value)
 			if err != nil {

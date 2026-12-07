@@ -404,7 +404,10 @@ func (f *flow) Close() error {
 }
 
 // acked drops uplink bytes the server has received (ROME_FLOW_ACK).
-func (f *flow) acked(received uint64) { f.buf.Acked(received) }
+func (f *flow) acked(received uint64) {
+	f.buf.Acked(received)
+	f.finishIfDone() // a flow whose directions ended waits for this (review O)
+}
 
 func (f *flow) active() bool {
 	f.mu.Lock()
@@ -426,7 +429,9 @@ func (f *flow) ackDue() (uint64, bool) {
 // finishIfDone forgets a flow whose both directions ended, after its last ROME_FLOW_ACK (spec §6.5).
 func (f *flow) finishIfDone() {
 	f.mu.Lock()
-	done := f.upEOF && f.downEOF && f.failed == nil && !f.finished
+	// The uplink's tail must be acknowledged too (review O): a cut right after the server's FIN would otherwise lose it
+	// and our FIN, with nothing left to resume them from.
+	done := f.upEOF && f.downEOF && f.failed == nil && !f.finished && f.buf.Unacked() == 0
 	var final uint64
 	var a *attachment
 	if done {

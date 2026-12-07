@@ -230,3 +230,46 @@ func TestOpenTCPDetachedHonoursContext(t *testing.T) {
 		t.Fatal("OpenTCP ignored its context while the session was detached")
 	}
 }
+
+// Review O: a flow whose both directions ended is kept (resumable) until the server acknowledged its uplink tail; the
+// acknowledgement finishes it.
+func TestFinishWaitsForUplinkAck(t *testing.T) {
+	_, f, a, _ := reviewFlow(t)
+	f.mu.Lock()
+	f.att = a
+	f.mu.Unlock()
+	tail := []byte("the uplink tail")
+	f.buf.Sent(tail)
+	f.mu.Lock()
+	f.sent, f.upEOF, f.downEOF = uint64(len(tail)), true, true
+	f.mu.Unlock()
+	f.finishIfDone()
+	f.mu.Lock()
+	finished := f.finished
+	f.mu.Unlock()
+	if finished {
+		t.Fatal("the flow finished before the server acknowledged its uplink tail")
+	}
+	f.acked(uint64(len(tail)))
+	f.mu.Lock()
+	finished = f.finished
+	f.mu.Unlock()
+	if !finished {
+		t.Fatal("the flow did not finish once its uplink was acknowledged")
+	}
+}
+
+// Review M: a fully acknowledged buffer gives back a large backing array (it is not charged to the session budget).
+func TestAckedBufferReleasesArray(t *testing.T) {
+	link, _ := testLink(t)
+	s := New(Config{Link: link})
+	defer s.Close()
+	k := newResumeBuffer(s).(*keepBuffer)
+	k.Sent(make([]byte, 200<<10))
+	k.Acked(200 << 10)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if c := cap(k.data); c > 16<<10 {
+		t.Fatalf("a fully acknowledged buffer keeps a %d-byte array", c)
+	}
+}
