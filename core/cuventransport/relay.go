@@ -114,6 +114,9 @@ type Negotiation struct {
 	// EnvelopeV4 lists the carrier kinds an offered ev4 is granted on (ENVELOPE-V4: HTTPS/3 and TCP ship
 	// separately).
 	EnvelopeV4 EnvelopeV4Kinds
+	// FECMaxSessions bounds the sessions holding LOSSY-1 codec memory at once (NegFEC; 0: MaxPeers/4, at least 1);
+	// a session over it keeps its repairs off (FECRelayCounters.Capped).
+	FECMaxSessions int
 	// Extras returns the optional RelayXHeader items for one authorized
 	// session that was granted granted (never empty: Extras is not called
 	// for a session granted nothing). Its Present and Granted fields are
@@ -342,6 +345,7 @@ func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
 	insertRate := max(1, perIP/4)
 	r := &udpRelay{
 		listener:      listener,
+		batch:         newBatchConn(listener, true), // RelaySocketBatch (udpbatch.go)
 		upstream:      net.UDPAddrFromAddrPort(cfg.Upstream),
 		cfg:           cfg,
 		peers:         make(map[netip.AddrPort]*relayPeer, cfg.MaxPeers),
@@ -382,11 +386,18 @@ func newUDPRelay(listener *net.UDPConn, cfg RelayConfig) (*udpRelay, error) {
 
 type udpRelay struct {
 	listener *net.UDPConn
-	upstream *net.UDPAddr
-	cfg      RelayConfig
-	codecs   []*Codec
-	peers    map[netip.AddrPort]*relayPeer
-	perIP    map[netip.Addr]int
+	// batch is the listener's socket batching (udpbatch.go); nil reads and writes one datagram per call.
+	batch *batchConn
+	// dirty are the sessions with upstream datagrams queued in this read batch; serve flushes them before it reads
+	// the socket again.
+	dirty []*relayPeer
+	// queueUpstream is set by serve, which flushes dirty; other callers of handle get each datagram written at once.
+	queueUpstream bool
+	upstream      *net.UDPAddr
+	cfg           RelayConfig
+	codecs        []*Codec
+	peers         map[netip.AddrPort]*relayPeer
+	perIP         map[netip.Addr]int
 	// overKey counts sessions admitted over MaxSessionsPerKey that have not
 	// confirmed yet; at most MaxPeers/8 (at least 1).
 	overKey int
@@ -436,10 +447,14 @@ func (r *udpRelay) close() {
 }
 
 func (r *udpRelay) serve() error {
-	var packet [MaxDatagramSize + 1]byte
+	reader := newUDPBatchReader(r.listener, r.batch, MaxDatagramSize+1, RelaySocketBatch.size(false))
+	r.queueUpstream = true
 	var cleartext [MaxDatagramSize]byte
 	var nextSweep time.Time
 	for {
+		if !reader.pending() {
+			r.flushUpstream()
+		}
 		now := time.Now()
 		if !now.Before(nextSweep) {
 			r.sweep(now)
@@ -448,16 +463,25 @@ func (r *udpRelay) serve() error {
 				return err
 			}
 		}
-		n, remote, err := r.listener.ReadFromUDPAddrPort(packet[:])
+		packet, remote, err := reader.next()
 		if err != nil {
 			if e, ok := err.(net.Error); ok && e.Timeout() {
 				continue
 			}
 			return err
 		}
-		remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
-		r.handle(time.Now(), remote, packet[:n], cleartext[:0])
+		r.handle(time.Now(), remote, packet, cleartext[:0])
 	}
+}
+
+// flushUpstream writes the upstream datagrams queued in this read batch.
+func (r *udpRelay) flushUpstream() {
+	for i, peer := range r.dirty {
+		peer.dirty = false
+		_ = peer.upw.flush()
+		r.dirty[i] = nil
+	}
+	r.dirty = r.dirty[:0]
 }
 
 func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []byte) {
@@ -739,8 +763,14 @@ func (r *udpRelay) acknowledge(codec *Codec, token []byte, remote netip.AddrPort
 
 func (r *udpRelay) forward(now time.Time, peer *relayPeer, payload []byte) {
 	peer.observe(payload)
-	if _, err := peer.conn.Write(payload); err == nil {
+	if err := peer.upw.write(payload); err == nil {
 		peer.lastActive = now
+		if !r.queueUpstream {
+			_ = peer.upw.flush()
+		} else if peer.upw.queued() && !peer.dirty {
+			peer.dirty = true
+			r.dirty = append(r.dirty, peer)
+		}
 	}
 }
 
@@ -955,6 +985,8 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Co
 	}
 	peer := &relayPeer{conn: conn, codec: codec, static: static, bucket: bucket, created: now, lastActive: now,
 		overKey: plan == keyOver}
+	peer.up = newBatchConn(conn, false)
+	peer.upw = newBatchWriter(conn, peer.up, netip.AddrPort{}, RelaySocketBatch.size(true))
 	r.peers[remote] = peer
 	r.perIP[bucket]++
 	if peer.overKey {
@@ -962,7 +994,7 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Co
 	}
 	r.workers.Go(func() {
 		defer func() { <-r.workerSlots }()
-		peer.reply(r.listener, remote)
+		peer.reply(r.listener, r.batch, remote)
 	})
 	return peer
 }
@@ -1062,7 +1094,12 @@ func relayReadError(ctx context.Context, err error) error {
 
 // relayPeer is one session. Only the read loop uses its plain fields.
 type relayPeer struct {
-	conn       *net.UDPConn
+	conn *net.UDPConn
+	// up is conn's socket batching and upw the read loop's queue of datagrams to WireGuard (udpbatch.go); dirty
+	// marks the session in udpRelay.dirty.
+	up         *batchConn
+	upw        *batchWriter
+	dirty      bool
 	codec      *Codec
 	static     *Codec // The relay key's codec; codec unless the session runs on a post-quantum key.
 	bucket     netip.Addr
@@ -1125,16 +1162,22 @@ func (p *relayPeer) carried(index uint32, counter uint64) bool {
 	return false
 }
 
-func (p *relayPeer) reply(listener *net.UDPConn, remote netip.AddrPort) {
+func (p *relayPeer) reply(listener *net.UDPConn, batch *batchConn, remote netip.AddrPort) {
 	defer p.closed.Store(true)
 	defer p.conn.Close()
-	var packet [MaxPayloadSize + 1]byte
+	// Reads from WireGuard a batch at a time and writes the envelopes to the client a batch at a time, flushed
+	// before every read that would block (RelaySocketBatch, udpbatch.go).
+	size := RelaySocketBatch.size(true)
+	reader := newUDPBatchReader(p.conn, p.up, MaxPayloadSize+1, size)
+	out := newBatchWriter(listener, batch, remote, size)
 	for {
-		size, err := p.conn.Read(packet[:])
+		if !reader.pending() {
+			_ = out.flush()
+		}
+		payload, _, err := reader.next()
 		if err != nil {
 			return
 		}
-		payload := packet[:size]
 		if !isWireGuardFrame(payload) {
 			continue
 		}
@@ -1146,7 +1189,7 @@ func (p *relayPeer) reply(listener *net.UDPConn, remote netip.AddrPort) {
 		}
 		data, err := p.codec.Seal(ServerToClient, Data, payload)
 		if err == nil {
-			_, _ = listener.WriteToUDPAddrPort(data, remote)
+			_ = out.write(data)
 		}
 	}
 }

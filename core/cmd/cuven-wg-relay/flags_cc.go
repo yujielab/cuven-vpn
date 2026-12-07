@@ -65,7 +65,8 @@ func (o *ccOptions) register(fs *flag.FlagSet) {
 		"with -https3, experimental: the relay-wide QUIC sender for sessions that ask for none: newreno, bbr1 (as -bbr) or bbr3")
 	fs.StringVar(&o.allow, "tunnel-cc-allow", "breaker,bbr3,bbr1",
 		"with -https3: downlink controllers a session may ask for, comma-separated: breaker, bbr3, bbr1 (BBRv1, asked on lossy or long paths), or none (offered only where this relay can apply them)")
-	fs.BoolVar(&o.experimental, "bbr3-experimental", false,
+	fs.BoolVar(&o.experimental, "bbr3-experimental", true, // Solomon push: BBRv3 offered by default
+
 		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs); "+
 			"with -tcp-termination it also moves every trm session's downlink from BBRv1 to BBRv3")
 }
@@ -123,10 +124,10 @@ func (o *ccOptions) apply(fs *flag.FlagSet, n *cuventransport.Negotiation, https
 	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	if !https && (explicit["quic-cc"] || explicit["tunnel-cc-allow"] || o.experimental) {
+	if !https && (explicit["quic-cc"] || explicit["tunnel-cc-allow"] || explicit["bbr3-experimental"]) {
 		return errors.New("-quic-cc, -tunnel-cc-allow and -bbr3-experimental require -https3")
 	}
-	if o.experimental {
+	if o.experimental && https {
 		bbr3.EnableExperimental(true)
 	}
 	switch o.quicCC {

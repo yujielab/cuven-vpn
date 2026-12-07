@@ -293,8 +293,7 @@ type packetTunnel interface {
 // transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine {
 	quiet()
-	// 自动 by default (Solomon push, lead 2026-12-07): BBRv1 both ways on a lossy or long path, NewReno elsewhere.
-	return &Engine{level: cover.Balanced, tunnelCC: tunnelCCAuto}
+	return &Engine{level: cover.Balanced, tunnelCC: pushTunnelCC()}
 }
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
@@ -493,6 +492,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
 	applyShaperCost(sizePolicy)
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
+	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -514,6 +514,9 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
 			Mode:           termMode,
+			// Solomon push (push_defaults.go): loss repair and flow-start duplication in 标准.
+			LossRepair:      lossRepair,
+			FlowDuplication: flowDup,
 		}, int(mtu))
 		return stack, nil, err
 	})

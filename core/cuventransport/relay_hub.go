@@ -47,6 +47,8 @@ type relayHub struct {
 	ring *KeyRing
 	// dupCopies is RelayConfig.FlowDupCopies (nil when unset).
 	dupCopies *atomic.Uint64
+	// fecSlots bounds the sessions holding LOSSY-1 codec memory (Negotiation.FECMaxSessions).
+	fecSlots FECLimiter
 	// maxSessionsPerKey bounds the concurrent sessions of one key; zero is
 	// unlimited.
 	maxSessionsPerKey int
@@ -121,6 +123,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		tcpTerm:            tcpTerm,
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
+		fecSlots:           NewFECSlots(fecMaxSessions(cfg)),
 		maxSessionsPerKey:  cfg.MaxSessionsPerKey,
 		upstream:           net.UDPAddrFromAddrPort(cfg.Upstream),
 		idleTimeout:        cfg.IdleTimeout,
@@ -214,6 +217,13 @@ func (h *relayHub) negotiateTCP(value string) (ClientFeatures, bool, grant, rela
 // downlinkCC are the positions that choose the session's downlink controller (DESIGN17 E4).
 var downlinkCC = NegSetOf(NegTCC, NegBB3, NegBB1)
 
+// FECWithSplit (Solomon push, on) grants spl beside fec. A Data message too large for one datagram then goes as
+// two unprotected Split envelopes instead of a capsule on the reliable stream, and every other message stays a
+// numbered SeqData. fec declines what does not fit a SeqData envelope (FECSession.Send), and split takes only what
+// does not fit the room, so the two never handle the same message. Split pieces carry no seq, so the loss judge
+// sees no gap for them. The protected-pieces variant is shield-lossy1.md's design note, option 1.
+var FECWithSplit = true
+
 func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bool, grant, relayHeaders) {
 	client, ok := ParseClientFeatures(value)
 	var granted grant
@@ -231,11 +241,6 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || client.Bits&downlinkCC == downlinkCC {
 			granted.bits &^= downlinkCC
 		}
-		// DESIGN19 option C: Split envelopes only on HTTPS/3 (the DATAGRAM room), and never with fec in v1 (fec
-		// wins; REGISTRY §1): a client asking for both gets at most one.
-		if !quic || granted.bits.Has(NegFEC) {
-			granted.bits &^= NegSetOf(NegSpl)
-		}
 		// ENVELOPE-V4: only on the carrier kinds the operator enabled; e4c (the AEAD choice) only with ev4, and it
 		// is echoed so both ends derive the same key (it is part of the key derivation).
 		if (quic && !h.negotiation.EnvelopeV4.H3) || (!quic && !h.negotiation.EnvelopeV4.TCP) {
@@ -243,6 +248,18 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		}
 		if !granted.bits.Has(NegEV4) {
 			granted.bits &^= NegSetOf(NegE4C)
+		}
+		// DESIGN19 LOSSY-1: fec only on HTTPS/3 (the DATAGRAM path), and never beside ev4 until a test covers fec
+		// over envelope v4 (lead's decision on R3's merge note; REGISTRY row 16). Decided after ev4's own carrier
+		// filter, so an ev4 the operator does not grant on this carrier does not cost the session fec.
+		if !quic || granted.bits.Has(NegEV4) {
+			granted.bits &^= NegSetOf(NegFEC)
+		}
+		// DESIGN19 option C: Split envelopes only on HTTPS/3 (the DATAGRAM room), and never with fec in v1 (fec
+		// wins; REGISTRY §1): a client asking for both gets at most one.
+		// After the fec rule, so a fec dropped for ev4 does not cost the session spl.
+		if !quic || granted.bits.Has(NegFEC) && !FECWithSplit {
+			granted.bits &^= NegSetOf(NegSpl)
 		}
 		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
 		if !quic {
@@ -320,6 +337,44 @@ type hubSession struct {
 	// transiently low); set with split.
 	splitGate SplitGate
 	splitRTT  func() time.Duration
+	// fec is LOSSY-1's state (fec_session.go), nil unless fec was granted on HTTPS/3.
+	fec *FECSession
+}
+
+// relayFECPort is an HTTPS/3 session as its FECSession sees it.
+type relayFECPort struct {
+	s  *hubSession
+	h3 *h3EnvelopeConn
+}
+
+func (p relayFECPort) SendFEC(kind Kind, payload []byte) error {
+	p.s.sendMu.Lock()
+	defer p.s.sendMu.Unlock()
+	packet, err := p.s.codec.SealLimit(ServerToClient, kind, payload, p.h3.maxEnvelope())
+	if err != nil {
+		return err
+	}
+	if !p.h3.queue.PushData(packet) {
+		return ErrFECRefused
+	}
+	return nil
+}
+
+func (p relayFECPort) Room() int { return p.h3.maxEnvelope() }
+
+func (relayFECPort) NoteFEC(int) {} // the relay keeps no data report; FECRelayCounters count the bytes
+
+func (p relayFECPort) RTT() (time.Duration, time.Duration) {
+	stats := p.h3.conn.ConnectionStats()
+	return stats.SmoothedRTT, stats.MinRTT
+}
+
+// fecMaxSessions is the relay's bound on sessions with LOSSY-1 codec memory.
+func fecMaxSessions(cfg RelayConfig) int {
+	if cfg.Negotiation.FECMaxSessions > 0 {
+		return cfg.Negotiation.FECMaxSessions
+	}
+	return max(1, cfg.MaxPeers/4)
 }
 
 var _ coverOutput = (*hubSession)(nil)
@@ -334,6 +389,9 @@ func (s *hubSession) srtt() time.Duration {
 }
 
 func (s *hubSession) send(kind Kind, data []byte) error {
+	if s.fec != nil && kind == Data && s.fec.Send(data) {
+		return nil // as SeqData (a message too large for one goes on as plain Data)
+	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	// RelaySkipSealWhenFull: an envelope the carrier would drop anyway is not sealed (no counter, no AEAD work).
@@ -407,6 +465,10 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		splitRTT = func() time.Duration { return h3.conn.ConnectionStats().SmoothedRTT }
 		session.splitRTT = splitRTT
 	}
+	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegFEC) {
+		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
+		defer session.fec.Close()
+	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
@@ -450,7 +512,53 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	var splitBuf [SplitMaxMessage]byte
 	activity := time.AfterFunc(https3RequestTimeout, cancel)
 	defer activity.Stop()
+	// upw queues the datagrams to WireGuard while more envelopes wait in incoming, and is flushed before the loop
+	// blocks (RelaySocketBatch, udpbatch.go); without batching it writes each at once.
+	var upw *hubUpstreamWriter
+	// forward writes one WireGuard message from the client upstream, dialing it (and starting the downstream
+	// reader) on the first.
+	forward := func(payload []byte) error {
+		if !isWireGuardFrame(payload) {
+			return nil
+		}
+		if peer == nil {
+			var err error
+			if peer, err = h.upstreamConn(ctx); err != nil {
+				return err
+			}
+			upstream := peer
+			workers.Go(func() {
+				defer cancel()
+				readUpstream(upstream, func(response []byte) bool { // recvmmsg batches (relay_batch.go)
+					if !isWireGuardFrame(response) || rc.downstream(response) {
+						return true
+					}
+					if session.send(Data, response) != nil {
+						return false
+					}
+					relayed.downstream()
+					dup.observe(response)
+					return true
+				})
+			})
+		}
+		if upw == nil {
+			upw = newHubUpstreamWriter(peer)
+		}
+		if err := upw.write(payload); err != nil {
+			return err
+		}
+		relayed.upstream()
+		activity.Reset(h.idleTimeout)
+		return nil
+	}
+	var fecOut [][]byte
 	for {
+		if upw != nil && upw.queued() && len(incoming) == 0 {
+			if upw.flush() != nil {
+				return
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -488,37 +596,24 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 					continue
 				}
 				payload = joined
+			case SeqData, Repair:
+				if session.fec == nil {
+					continue
+				}
+				fecOut = fecOut[:0]
+				session.fec.Receive(kind, payload, func(m []byte) { fecOut = append(fecOut, m) })
+				for _, m := range fecOut {
+					if forward(m) != nil {
+						return
+					}
+				}
+				continue
 			default:
 				continue
 			}
-			if !isWireGuardFrame(payload) {
-				continue
-			}
-			if peer == nil {
-				if peer, err = h.upstreamConn(ctx); err != nil {
-					return
-				}
-				upstream := peer
-				workers.Go(func() {
-					defer cancel()
-					readUpstream(upstream, func(response []byte) bool { // recvmmsg batches (relay_batch.go)
-						if !isWireGuardFrame(response) || rc.downstream(response) {
-							return true
-						}
-						if session.send(Data, response) != nil {
-							return false
-						}
-						relayed.downstream()
-						dup.observe(response)
-						return true
-					})
-				})
-			}
-			if _, err := peer.Write(payload); err != nil {
+			if forward(payload) != nil {
 				return
 			}
-			relayed.upstream()
-			activity.Reset(h.idleTimeout)
 		}
 	}
 }

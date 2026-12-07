@@ -75,7 +75,7 @@ const (
 	NegRel   NegBit = 13 // DESIGN12 U7: the relay half of the release scheduler
 	NegBB3   NegBit = 14 // DESIGN17 E4: downlink BBRv3 for this session (granted only once bbr3.GatePassed)
 	NegPQI   NegBit = 15 // DESIGN19 PRIV-1: the PQ rotation rides the carrier connection, padded
-	NegFEC   NegBit = 16 // DESIGN19 LOSSY-1 (reserved): loss repair on the HTTPS/3 DATAGRAM path, SeqData and Repair
+	NegFEC   NegBit = 16 // DESIGN19 LOSSY-1 (fec_session.go): loss repair on the HTTPS/3 DATAGRAM path, SeqData and Repair
 	NegDup   NegBit = 17 // DESIGN19 LOSSY-E: the relay duplicates flow-start messages toward this client
 	NegSpl   NegBit = 18 // DESIGN19 option C (reserved): Split envelopes when a Data envelope exceeds the DATAGRAM room
 	NegEV4   NegBit = 19 // ENVELOPE-V4: the 21 B envelope on the HTTPS carriers, granted per carrier kind
