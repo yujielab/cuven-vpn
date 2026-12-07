@@ -241,6 +241,13 @@ type romeTurbo struct {
 	baseRTT               time.Duration // the lowest RTT sample, renewed when older than turboBaseRTTWindow
 	baseRTTAt             time.Time
 	cap                   float64 // C, bytes per second; 0: none
+	// The current run of rounds with a standing queue, when the line was busy: its acknowledged bytes and length,
+	// whose mean is the line's delivery rate; drainFrom is that rate while C drains the queue, else 0.
+	satAcked  int
+	satTime   time.Duration
+	drainFrom float64
+	probeTill time.Time     // a forced drain that renews the base RTT runs until then
+	probeMin  time.Duration // its lowest RTT sample
 	lowPeriods            int
 	severeSince           time.Time
 	ended                 bool
@@ -249,9 +256,15 @@ type romeTurbo struct {
 
 const (
 	turboBaseRTTWindow = 10 * time.Second
-	turboQueueMin      = 3 * time.Millisecond // a standing queue: the round's lowest RTT above base + max(base/8, this)
+	turboQueueMin      = 6 * time.Millisecond // a standing queue: the round's lowest RTT above base + max(base/8, this)
 	turboDrain         = 0.95                 // C after a round with a standing queue, as a share of the delivery rate
 	turboCapGrowth     = 1.05                 // C's growth per round without one
+	// A drain stops just short of empty, when an RTT sample is back within max(base/32, this) of base, so the line
+	// is never left short; every turboBaseRTTWindow less turboProbeLead a forced drain to empty, for two round
+	// trips at turboProbeDrain, renews the base RTT, which a queue that never empties would let drift upwards.
+	turboDrainedMargin = time.Millisecond
+	turboProbeLead     = 2 * time.Second
+	turboProbeDrain    = 0.9
 )
 
 var _ congestion.Controller = (*romeTurbo)(nil)
@@ -278,6 +291,7 @@ func (t *romeTurbo) Start(st congestion.State) {
 	t.acked, t.lost, t.cleanAcked, t.cleanLost = 0, 0, 0, 0
 	t.roundAcked, t.roundLost, t.roundMinRTT, t.sample = 0, 0, 0, 0
 	t.baseRTT, t.baseRTTAt, t.cap = 0, time.Time{}, 0 // a new path: forget the old one's queue
+	t.satAcked, t.satTime, t.drainFrom, t.probeTill, t.probeMin = 0, 0, 0, time.Time{}, 0
 }
 
 func (t *romeTurbo) OnPacketSent(congestion.SentPacket) {}
@@ -316,8 +330,26 @@ func (t *romeTurbo) OnAckEvent(e congestion.AckEvent) {
 		if t.baseRTT == 0 || s <= t.baseRTT || e.Time.Sub(t.baseRTTAt) > turboBaseRTTWindow {
 			t.baseRTT, t.baseRTTAt = s, e.Time
 		}
+		if drained := s <= t.baseRTT+max(t.baseRTT/32, turboDrainedMargin); drained {
+			t.baseRTTAt = e.Time // a sample at the base confirms it
+			if t.drainFrom > 0 {
+				t.cap, t.drainFrom = max(t.cap, t.drainFrom), 0
+			}
+		}
+		if !t.probeTill.IsZero() && (t.probeMin == 0 || s < t.probeMin) {
+			t.probeMin = s
+		}
 	}
 	srtt := t.srtt()
+	switch {
+	case t.probeTill.IsZero() && t.baseRTT > 0 && e.Time.Sub(t.baseRTTAt) > turboBaseRTTWindow-turboProbeLead:
+		t.probeTill, t.probeMin = e.Time.Add(2*srtt), 0 // no sample has confirmed the base for a while
+	case !t.probeTill.IsZero() && e.Time.After(t.probeTill):
+		if t.probeMin > 0 {
+			t.baseRTT, t.baseRTTAt = t.probeMin, e.Time // the drained path's RTT
+		}
+		t.probeTill, t.probeMin = time.Time{}, 0
+	}
 	if d := e.Time.Sub(t.roundStart); d >= srtt && len(e.Acked) > 0 { // a loss timer's event does not end a round
 		t.endRound(d)
 		t.roundStart = e.Time
@@ -342,9 +374,11 @@ func (t *romeTurbo) endRound(d time.Duration) {
 	switch {
 	case t.roundMinRTT == 0:
 	case queue:
-		delivered := float64(t.roundAcked) / d.Seconds()
-		t.cap = max(turboDrain*delivered/max(t.ackClean, turboMinAck), t.rate/2)
+		t.satAcked, t.satTime = t.satAcked+t.roundAcked, t.satTime+d
+		delivered := float64(t.satAcked) / t.satTime.Seconds() / max(t.ackClean, turboMinAck)
+		t.cap, t.drainFrom = max(turboDrain*delivered, t.rate/2), delivered
 	default:
+		t.satAcked, t.satTime = 0, 0
 		t.cleanAcked += t.roundAcked
 		t.cleanLost += t.roundLost
 		if t.cap > 0 {
@@ -400,11 +434,14 @@ func (t *romeTurbo) srtt() time.Duration {
 	return 100 * time.Millisecond
 }
 
-// PacingRate is min(R / max(A_c, 0.8), C).
+// PacingRate is min(R / max(A_c, 0.8), C), and turboProbeDrain of that during a forced drain.
 func (t *romeTurbo) PacingRate() float64 {
 	p := t.rate / max(t.ackClean, turboMinAck)
 	if t.cap > 0 {
 		p = min(p, t.cap)
+	}
+	if !t.probeTill.IsZero() {
+		p *= turboProbeDrain
 	}
 	return p
 }
