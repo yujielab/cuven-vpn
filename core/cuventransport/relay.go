@@ -390,11 +390,11 @@ type udpRelay struct {
 	dirty []*relayPeer
 	// queueUpstream is set by serve, which flushes dirty; other callers of handle get each datagram written at once.
 	queueUpstream bool
-	upstream *net.UDPAddr
-	cfg      RelayConfig
-	codecs   []*Codec
-	peers    map[netip.AddrPort]*relayPeer
-	perIP    map[netip.Addr]int
+	upstream      *net.UDPAddr
+	cfg           RelayConfig
+	codecs        []*Codec
+	peers         map[netip.AddrPort]*relayPeer
+	perIP         map[netip.Addr]int
 	// overKey counts sessions admitted over MaxSessionsPerKey that have not
 	// confirmed yet; at most MaxPeers/8 (at least 1).
 	overKey int
