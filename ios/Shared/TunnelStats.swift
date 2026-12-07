@@ -104,6 +104,12 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// 对比测试 counts a connection only while the feature under test ran; nil from an extension that
     /// predates it. Feature ids only, never kept by the app.
     var experiments: [String]? = nil
+    /// The core's last recovered panic (MobileLastPanic, sanitized by the core: no addresses), at most
+    /// `maxCorePanic` characters; nil when there was none.
+    var corePanic: String? = nil
+    static let maxCorePanic = 600
+    /// The minute the extension first read `corePanic` (minutes since 1970).
+    var corePanicMinute: Int64? = nil
     /// How the tunnel's HTTPS/3 carriers sent their envelopes: cumulative over every HTTPS/3 carrier
     /// this tunnel session has had (the counts survive reconnects and a fallback to TCP and back).
     /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
@@ -167,12 +173,14 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// The upload controller asked for, 自动 resolved: "newreno" | "breaker" | "bbr3"; nil unknown.
         var requested: String?
 
-        /// nil for mode 0 (NewReno): nothing experimental to show.
+        /// nil for mode 0 (NewReno), unless TCP 加速 (TCP-TERM) pins the upload to BBRv1 ("bbr1"):
+        /// otherwise nothing experimental to show.
         init?(mode: Int64, live: CoreStatsValues?) {
-            guard (1...3).contains(mode) else { return nil }
+            let pinned = live?.tunnelCCUpload == "bbr1"
+            guard (1...3).contains(mode) || (mode == 0 && pinned) else { return nil }
             self.mode = mode
-            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3"]) }
-            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "none"]) }
+            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3", "bbr1"]) }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "trm", "none"]) }
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
             bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil
@@ -525,6 +533,9 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var wakes: TunnelStatsSnapshot.Wakes? = nil
     /// The 实验性功能 ids on for the session (`TunnelStatsSnapshot.experiments`).
     var experiments: [String]? = nil
+    /// hs's MobileLastPanic: the core's last recovered panic, sanitized (no addresses); nil when none.
+    var corePanic: String? = nil
+    var corePanicMinute: Int64? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -598,6 +609,8 @@ extension TunnelStatsSnapshot {
             privacy: privacy,
             wakes: facts.wakes,
             experiments: facts.experiments,
+            corePanic: facts.corePanic.flatMap { $0.isEmpty ? nil : String($0.prefix(maxCorePanic)) },
+            corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),
             serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
         )

@@ -23,6 +23,7 @@ open class MobileEngine {
 }
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
 public func MobileSetNetworkIdentity(_ identity: String?) {}
+public func MobileLastPanic() -> String { "" }
 open class MobileStats {
     public init() {}
     open var payloadBytesSent: Int64 = 0

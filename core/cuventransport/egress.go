@@ -1,6 +1,8 @@
 package cuventransport
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -24,7 +26,10 @@ type egressPolicy struct {
 	mu      sync.Mutex
 	own     map[netip.Addr]bool
 	ownAt   time.Time
-	ownFunc func() []netip.Addr
+	ownFunc func() ([]netip.Addr, error)
+	// ownFailed is set while the host's addresses could not be read: every destination is then refused (fail
+	// closed), never allowed.
+	ownFailed bool
 }
 
 // forwardDrops are cuvenctl's CUVEN-FORWARD destination drops (firewall_family): keep the two in step.
@@ -55,7 +60,7 @@ var newEgress = newEgressPolicy
 
 func newEgressPolicy() *egressPolicy {
 	deny := append(append(append([]netip.Prefix(nil), forwardDrops...), wireGuardSubnets...), neverForwarded...)
-	return &egressPolicy{deny: deny, ownFunc: hostAddresses}
+	return &egressPolicy{deny: deny, ownFunc: HostAddresses}
 }
 
 // allowed reports whether the relay may connect to destination.
@@ -77,30 +82,58 @@ func (p *egressPolicy) allowed(destination netip.AddrPort) bool {
 	return !p.isOwn(addr)
 }
 
+// exempt reports whether addr is in the allow list (RelayConfig.EgressAllow: tests and the lab).
+func (p *egressPolicy) exempt(addr netip.Addr) bool {
+	for _, prefix := range p.allow {
+		if prefix.Contains(addr.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOwn reports whether addr is one of the host's addresses, or true for every address while they cannot be read
+// (fail closed: a relay that cannot tell its own addresses would let a client reach services bound to them).
 func (p *egressPolicy) isOwn(addr netip.Addr) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.own == nil || time.Since(p.ownAt) >= time.Minute {
-		p.own = map[netip.Addr]bool{}
-		for _, a := range p.ownFunc() {
+		addrs, err := p.ownFunc()
+		p.ownAt = time.Now()
+		if err != nil {
+			p.own, p.ownFailed = map[netip.Addr]bool{}, true
+			return true
+		}
+		p.own, p.ownFailed = map[netip.Addr]bool{}, false
+		for _, a := range addrs {
 			p.own[a.Unmap()] = true
 		}
-		p.ownAt = time.Now()
 	}
-	return p.own[addr]
+	return p.ownFailed || p.own[addr]
 }
 
-// hostAddresses lists the host's interface addresses.
-func hostAddresses() []netip.Addr {
-	addrs, err := net.InterfaceAddrs()
+// interfaceAddrs reads the host's interface addresses; tests replace it.
+var interfaceAddrs = net.InterfaceAddrs
+
+// errHostAddresses says why the host's addresses cannot be read under the installer's sandbox.
+var errHostAddresses = errors.New("cannot read this host's addresses: the relay needs AF_NETLINK for -tcp-termination " +
+	"and -exit-address (systemd RestrictAddressFamilies must include AF_NETLINK)")
+
+// HostAddresses lists the host's interface addresses. It fails when they cannot be read (net.InterfaceAddrs needs
+// AF_NETLINK, which a sandbox may forbid) or when there are none: callers must then fail closed.
+func HostAddresses() ([]netip.Addr, error) {
+	addrs, err := interfaceAddrs()
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: %v", errHostAddresses, err)
 	}
 	var out []netip.Addr
 	for _, a := range addrs {
 		if prefix, err := netip.ParsePrefix(a.String()); err == nil {
-			out = append(out, prefix.Addr())
+			out = append(out, prefix.Addr().Unmap())
 		}
 	}
-	return out
+	if len(out) == 0 {
+		return nil, errHostAddresses
+	}
+	return out, nil
 }

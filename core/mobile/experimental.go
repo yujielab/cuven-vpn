@@ -205,6 +205,7 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			met[c] = true
 		}
 	}
+	experimentsSmart.Store(met[experimentNeedsSmart])
 	active := map[string]bool{}
 	var on []string
 	for _, e := range experiments {

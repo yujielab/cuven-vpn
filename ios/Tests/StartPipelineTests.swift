@@ -72,4 +72,16 @@ final class StartPipelineTests: XCTestCase {
         XCTAssertFalse(WakeCheck.redials(idle: 30, verifies: false))
         XCTAssertEqual((0...6).map { WakeCheck.retryDelay(attempts: $0) }, [1, 2, 4, 8, 16, 30, 30])
     }
+
+    /// Every attempt of a start is bounded: 8 s while another address or the fallback profile is
+    /// left (as before), 30 s for the last, so a start always ends with an error iOS records.
+    func testEveryStartAttemptIsBounded() {
+        XCTAssertEqual(StartPipeline.attemptLimit(routesInstalled: false, hasStartupFallback: true, endpointsLeft: false), 8)
+        XCTAssertEqual(StartPipeline.attemptLimit(routesInstalled: false, hasStartupFallback: false, endpointsLeft: true), 8)
+        XCTAssertEqual(StartPipeline.attemptLimit(routesInstalled: false, hasStartupFallback: false, endpointsLeft: false), 30,
+                       "one address, no fallback: the last attempt is bounded too")
+        XCTAssertNil(StartPipeline.attemptLimit(routesInstalled: true, hasStartupFallback: false, endpointsLeft: false),
+                     "reconnects keep their own backoff")
+        XCTAssertNil(StartPipeline.attemptLimit(routesInstalled: true, hasStartupFallback: false, endpointsLeft: true))
+    }
 }

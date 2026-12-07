@@ -150,7 +150,11 @@ final class DiagnosticsModel {
             keyExchange: snapshot.map {
                 KeyExchangeRows.rows(transport: $0.transport, carrier: $0.carrier, tlsGroup: $0.keyExchange)
             },
-            dnsPath: snapshot?.protection.dnsPathValue
+            dnsPath: snapshot?.protection.dnsPathValue,
+            lastStop: vpn.credentialAccessGroup().flatMap { LastStopKeychain(accessGroup: $0).read() },
+            corePanic: snapshot?.corePanic,
+            corePanicMinute: snapshot?.corePanicMinute,
+            tunnelRunning: vpn.status == .connected || vpn.status == .connecting || vpn.status == .reasserting
         )
         document = DiagnosticsDocument.make(facts)
     }

@@ -352,4 +352,26 @@ final class TunnelCCTests: XCTestCase {
                                                from: JSONSerialization.data(withJSONObject: older))
         XCTAssertNil(decoded.tunnelCC)
     }
+
+    /// TCP 加速 (TCP-TERM) pins the upload to BBRv1: the reply carries it through the parser, also
+    /// with the picker at NewReno (mode 0), and 监控 names it.
+    func testTCPTermsBBRv1ReachesTheLine() throws {
+        var live = CoreStatsValues()
+        live.carrier = "https3"
+        live.tunnelCCUpload = "bbr1"
+        live.tunnelCCDownload = "none"
+        let pinned = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 0, live: live))
+        XCTAssertEqual(pinned.upload, "bbr1")
+        XCTAssertEqual(TunnelCCLine.value(pinned, carrier: "https3"), "上传 BBRv1 · 下载 服务器未启用")
+        XCTAssertEqual(TunnelCCLine.footnote(pinned), "已选NewReno · TCP 加速期间固定为 BBRv1")
+        let chosen = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 2, live: live))
+        XCTAssertEqual(TunnelCCLine.value(chosen, carrier: "https3"), "上传 BBRv1 · 下载 服务器未启用")
+        live.tunnelCCDownload = "trm"
+        let both = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 0, live: live))
+        XCTAssertEqual(TunnelCCLine.value(both, carrier: "https3"), "上传 BBRv1 · 下载 能容忍丢包（服务器）")
+        live.tunnelCCUpload = "newreno"
+        XCTAssertNil(TunnelStatsSnapshot.TunnelCC(mode: 0, live: live), "NewReno without TCP 加速: nothing to show")
+        let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.TunnelCC.self, from: JSONEncoder().encode(pinned))
+        XCTAssertEqual(decoded, pinned)
+    }
 }
