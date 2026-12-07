@@ -50,7 +50,7 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 func quicFeatures(cfg Config, base cuventransport.ClientFeatures) cuventransport.ClientFeatures {
 	base.Bits = (base.Bits | downlinkCCBits(resolveTunnelCC(cfg))) &^ 1
 	if cfg.LossRepair || lossRepair.Load() {
-		// DESIGN19 LOSSY-1 (fec.go); the relay grants spl and fec never together, fec first.
+		// DESIGN19 LOSSY-1 (fec.go); with cuventransport.FECWithSplit the relay grants spl beside it.
 		base.Bits = base.Bits.With(cuventransport.NegFEC)
 	}
 	if cuventransport.CurrentSplitShape() != cuventransport.SplitOff {

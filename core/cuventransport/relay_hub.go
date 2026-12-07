@@ -217,6 +217,13 @@ func (h *relayHub) negotiateTCP(value string) (ClientFeatures, bool, grant, rela
 // downlinkCC are the positions that choose the session's downlink controller (DESIGN17 E4).
 var downlinkCC = NegSetOf(NegTCC, NegBB3)
 
+// FECWithSplit (Solomon push, on) grants spl beside fec. A Data message too large for one datagram then goes as
+// two unprotected Split envelopes instead of a capsule on the reliable stream, and every other message stays a
+// numbered SeqData. fec declines what does not fit a SeqData envelope (FECSession.Send), and split takes only what
+// does not fit the room, so the two never handle the same message. Split pieces carry no seq, so the loss judge
+// sees no gap for them. The protected-pieces variant is shield-lossy1.md's design note, option 1.
+var FECWithSplit = true
+
 func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bool, grant, relayHeaders) {
 	client, ok := ParseClientFeatures(value)
 	var granted grant
@@ -251,7 +258,7 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		// DESIGN19 option C: Split envelopes only on HTTPS/3 (the DATAGRAM room), and never with fec in v1 (fec
 		// wins; REGISTRY §1): a client asking for both gets at most one.
 		// After the fec rule, so a fec dropped for ev4 does not cost the session spl.
-		if !quic || granted.bits.Has(NegFEC) {
+		if !quic || granted.bits.Has(NegFEC) && !FECWithSplit {
 			granted.bits &^= NegSetOf(NegSpl)
 		}
 		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
