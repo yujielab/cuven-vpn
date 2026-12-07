@@ -2,6 +2,7 @@ package wg
 
 import (
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,18 +72,20 @@ type uplinkCC struct {
 // upload controller cannot be changed then (DECISIONS #7, lead 2026-12-07).
 var ErrUplinkCCPinned = errors.New("wg: the upload controller is pinned to TCP-TERM's loss-tolerant controller")
 
-// lossTolerant returns TCP-TERM's outer controller: BBRv3 where it installs, else BBRv1.
-// labTCPTermBBR1 is LabTCPTermUplinkBBR1's switch.
-var labTCPTermBBR1 atomic.Bool
+// labTCPTermBBR3 is LabTCPTermUplinkBBR3's switch.
+var labTCPTermBBR3 atomic.Bool
 
-// LabTCPTermUplinkBBR1 is a lab knob (fieldlab, shape): with on, TCP-TERM's loss-tolerant upload controller is BBRv1
-// even where BBRv3 installs, to compare the two on the same cells. Process-wide; carrier connections installing the
-// controller afterwards read it. Never set by the app.
-func LabTCPTermUplinkBBR1(on bool) { labTCPTermBBR1.Store(on) }
+// LabTCPTermUplinkBBR3 is a lab knob (fieldlab, shape): with on, TCP-TERM's upload controller is agile's BBRv3,
+// installed for the trm carrier only (the process-wide BBRv3 gate is not touched), as the reference arm against the
+// shipped BBRv1. Carrier connections installing the controller afterwards read it. Never set by the app.
+func LabTCPTermUplinkBBR3(on bool) { labTCPTermBBR3.Store(on) }
 
+// lossTolerant returns TCP-TERM's outer controller: BBRv1 (quic-go's internal/congestion/bbr). BBRv3 lost to it at
+// 3 % loss (shape, n=10: its 2 % loss threshold caps inflight by design) and has not passed its gate (agile), so the
+// trm carrier never uses it outside the lab knob, and TCP-TERM never touches the BBRv3 gate (batch 15 review).
 func lossTolerant() (congestion.Controller, TunnelCC) {
-	if f := uplinkBBR3(); f != nil && !labTCPTermBBR1.Load() { // BBR3Installable
-		return f(), TunnelCCBBR3
+	if labTCPTermBBR3.Load() {
+		return bbr3.NewQUIC(), TunnelCCBBR3
 	}
 	return congestion.BBRv1(), TunnelCCBBR1
 }
