@@ -157,7 +157,7 @@ func (b *Bypass) Attach(e *Engine) {
 	defer b.mu.Unlock()
 	if b.engine != nil && b.engine != e {
 		b.engine.inbound.Store(nil)
-		b.engine.attachedTo(nil)
+		b.engine.attachedTo(nil) // sets nothing: the director is gone from it
 	}
 	b.engine = e
 	if e == nil {
@@ -166,7 +166,6 @@ func (b *Bypass) Attach(e *Engine) {
 	}
 	// The engine's own servers (Cuven Rome's TLS name and entrances) join the server set; none for the others.
 	e.attachedTo(b.director)
-	b.director.SetServers(e.servers())
 	hook := b.director.RewriteInbound
 	e.inbound.Store(&hook)
 	b.director.Attach(&exempt.Sink{
