@@ -233,3 +233,28 @@ func TestSessionHighSecurityNoTickets(t *testing.T) {
 		t.Fatal("高安全模式 used the ticket store")
 	}
 }
+
+// Check (the engine's wake check) sends a PING; without a PONG within 3 s the session moves to a new connection,
+// even with no flow active.
+func TestSessionCheckReconnectsWithoutPong(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	s.Check()
+	select {
+	case ctrl2 := <-second.opened:
+		answer(ctrl2, http.StatusOK)
+	case <-time.After(6 * time.Second):
+		t.Fatal("no reconnect after an unanswered check")
+	}
+}

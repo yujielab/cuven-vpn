@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
@@ -103,6 +104,21 @@ func romeOrder(preference int64) []romeclient.CarrierKind {
 type romeCloser struct {
 	e *Engine
 	s *romeclient.Session
+}
+
+// NetworkChanged moves the session to a new connection on the new path (the session resumes; QUIC migration is not
+// relied on); with no usable path it waits for the next report.
+func (c romeCloser) NetworkChanged(h netpath.Hint) bool {
+	if h.Available {
+		c.s.Reconnect(romeclient.ReconnectPathChange)
+	}
+	return true
+}
+
+// CheckConnection verifies the session's path (a PING, a reconnect after 3 s without a PONG).
+func (c romeCloser) CheckConnection() bool {
+	c.s.Check()
+	return true
 }
 
 func (c romeCloser) Close() error {
