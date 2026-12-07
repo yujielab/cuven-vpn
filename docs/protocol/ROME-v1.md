@@ -155,7 +155,7 @@ and updated with that browser's releases:
   socket of its own and an empty source connection ID, as the lab client dials it (`-persona`). The repository's
   passive oracle (`TestP2Oracle`: a logistic classifier per feature group, 60 flights a side) does not tell that
   first flight from Chromium's. Over five runs it measured AUC 0.48–0.58 on the hello, 0.49–0.57 on transport
-  parameters and 0.35–0.57 on Initial packetization (`core/internal/fieldlab/romelab/results/lead/firstflight/`).
+  parameters and 0.35–0.57 on Initial packetization (`claude/dazzling-cannon-a8slgc@c5896d56:core/internal/fieldlab/romelab/results/lead/firstflight/`).
   The same persona with quic-go's 8-byte connection ID scores 1.00 on the last two. The oracle sees only its
   features: an independent review found the first packet's share of the hello, which none covered and which the
   persona then got wrong, so a match on these features is not a match on everything. Sixty flights rule out only
@@ -538,7 +538,7 @@ it passes its gate. The lab client sends with `bbrq` as well.
 
 Field lab, one flow, 20 Mbit/s, 80 ms, downloads in Mbit/s, mean and 95 % interval of 5 runs, fewer where the lab
 voided runs: 4 for `bbrq` at 3 % loss, and 3, 3 and 4 at 10 %. These cells ran before the fallback above was added
-(the final build's cells are in `core/internal/fieldlab/romelab/results/2026-12-07-lead.md`):
+(the final build's cells are in `claude/dazzling-cannon-a8slgc@c5896d56:core/internal/fieldlab/romelab/results/2026-12-07-lead.md`):
 
 | Path | `bbrq` | `bbr1` | Hysteria 2 BBR |
 |---|---|---|---|
@@ -674,7 +674,7 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
 - Acknowledge as current Chromium does once a download is under way (ACK decimation): after the first 100
   ack-eliciting packets, every 10 of them or after a quarter of the minimum RTT (at least 1 ms), never later than
   `max_ack_delay`, and missing packets at once. The field lab measured, at 100 Mbit/s with the same BBR sender,
-  alternating with Hysteria 2, five pairs without a void run (`romelab/results/2026-12-07-lead.md`):
+  alternating with Hysteria 2, five pairs without a void run (`claude/dazzling-cannon-a8slgc@c5896d56:core/internal/fieldlab/romelab/results/2026-12-07-lead.md`):
   - packets up per packet down: 0.072 against 0.193;
   - the server's CPU per GB: 0.873 [0.830, 0.915] of Hysteria 2's (paired), from about 1.08 in an earlier batch;
   - wire bytes both ways per payload byte: 1.070 against 1.077.

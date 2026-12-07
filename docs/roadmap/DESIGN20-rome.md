@@ -127,7 +127,7 @@ and exit addresses, per-user session, flow and rate limits, padding levels 0–2
 `cuven-wg-relay -rome-new-user`, `cuven-install.sh --rome` and `cuvenctl rome`, probe parity on both carriers,
 end-to-end tests with a test client, and the spec's test vectors (`core/rome/testdata/ROME-v1-vectors.json`). A lab
 client (`core/cmd/cuven-rome-labclient`) and the emulated field lab (`core/internal/fieldlab/romelab`) measured Rome
-against Hysteria 2 v2.14.0 (results in `romelab/results/`). After those measurements: Rome's connections send with
+against Hysteria 2 v2.14.0 (results in `claude/dazzling-cannon-a8slgc@c5896d56:core/internal/fieldlab/romelab/results/`). After those measurements: Rome's connections send with
 `bbrq` by default (`-rome-quic-cc`: BBRv1 that keeps 0.75 of the BDP in flight in PROBE_RTT, quic-go patch 29); resume buffers are 8 MiB per flow by default, bounded per session (32 MiB) and per
 server (256 MiB); finished flows release their slot and destination at once; the relay's CPU per GB fell from about 20 % to about 8 %
 above Hysteria 2's (resume bytes kept in the buffers they were read into). The owner's own privacy measure is

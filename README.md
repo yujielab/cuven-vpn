@@ -194,7 +194,7 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--no-pq-psk` | 关闭轮换（默认）；之前开启过时，把每个 Peer 的预共享密钥恢复为配置中的值 |
 | `--no-server-persona` | 备用开关：中继不再让探测者看到的协议栈参数（Alt-Svc、密钥交换组、QUIC 空闲超时等）与常见的 Go 网站服务器一致，改回早期版本的值（中继参数 `-server-persona=false`）。只在客户端与这些参数不兼容时使用 |
 | `--server-persona` | 改回与常见的 Go 网站服务器一致的参数（默认） |
-| `--rome` | 同一个中继还在相同端口提供 Cuven Rome（见「Cuven Rome」），使用同一张证书和伪装站点（中继参数 `-rome-users /etc/cuven/rome-users`）。Rome 还没有用户时添加一个名为 `home` 的用户并显示其链接的二维码。中继版本没有 Rome 时脚本拒绝 `--rome`（退出码 1，不改动设置）；以前保存的 `--rome` 遇到这种版本时关闭 Rome 并给出警告 |
+| `--rome` | 同一个中继还在相同端口提供 Cuven Rome（见「Cuven Rome」），使用同一张证书和伪装站点（中继参数 `-rome-users /etc/cuven/rome-users`）。Rome 还没有用户时添加一个名为 `home` 的用户并显示其链接的二维码。链接只显示这一次（服务器不保存私钥），请保存好；目前还没有发布的应用能使用它（见「Cuven Rome」）。中继版本没有 Rome 时脚本拒绝 `--rome`（退出码 1，不改动设置）；以前保存的 `--rome` 遇到这种版本时关闭 Rome 并给出警告 |
 | `--no-rome` | 停止提供 Cuven Rome，保留 `/etc/cuven/rome-users`，再次使用 `--rome` 时这些用户的链接照常可用 |
 | `--rome-turbo-mbps N` | Rome 用户可以请求的极速模式（固定速率发送）下行速率上限，0–100000 Mbit/s（中继参数 `-rome-turbo-max-mbps`）；默认 0，不提供极速模式。每个用户另需自己的上限（`cuvenctl rome add 名称 --turbo MBPS`），两者取较小值。极速模式对线路上的其他流量不公平，也更容易被识别，见「极速模式」 |
 | `--no-rome-0rtt` | Rome 不接受 QUIC 0-RTT 数据中的票据登录（不加中继参数 `-rome-0rtt`） |
@@ -769,7 +769,7 @@ HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测
 
 ## Cuven Rome
 
-Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的代理，服务端终结 TCP），但与 Hysteria 2 不兼容。完整规范见 [docs/protocol/ROME-v1.md](docs/protocol/ROME-v1.md)，设计取舍和对照 Hysteria 2 的目标见 [docs/roadmap/DESIGN20-rome.md](docs/roadmap/DESIGN20-rome.md)。服务端已在中继中实现，与 Cuven Solomon 共用同一个进程、端口、证书、伪装站点和服务器伪装参数；客户端由 Cuven Rome 应用另行实现，本仓库只含测试用的客户端代码。
+Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的代理，服务端终结 TCP），但与 Hysteria 2 不兼容。完整规范见 [docs/protocol/ROME-v1.md](docs/protocol/ROME-v1.md)，设计取舍和对照 Hysteria 2 的目标见 [docs/roadmap/DESIGN20-rome.md](docs/roadmap/DESIGN20-rome.md)。服务端已在中继中实现，与 Cuven Solomon 共用同一个进程、端口、证书、伪装站点和服务器伪装参数；目前还没有发布的客户端支持 Rome：服务端已就绪，客户端正在 `core/romeclient` 中为 Cuven 应用开发；在此之前只有实验室客户端 `core/cmd/cuven-rome-labclient` 能连接。
 
 - **载体**：载体 Q 是 HTTP/3（UDP），会话是 `:protocol rome` 的扩展 CONNECT；载体 T 是 TLS 上的 HTTP/2（TCP，同一端口），会话是带 `rome-session: ?1` 的普通 CONNECT。TCP 流是普通 CONNECT 请求，失败以状态码和 `Proxy-Status` 说明原因（拒绝、不可达、DNS、超时、禁止）；UDP 流在会话中用胶囊打开，数据走 HTTP 数据报（载体 T 上用 DATAGRAM 胶囊）。
 - **认证**：第一次连接用链接中的 Ed25519 私钥签名，签名绑定这条 TLS 连接的导出密钥和 SNI；之后用服务器发的单次票据（7 天有效，只能用一次）。会话只在密钥交换为 `X25519MLKEM768` 的 TLS 1.3 连接上建立。认证失败的请求得到伪装站点的回应，与没有 Rome 时相同。
@@ -781,7 +781,7 @@ Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的
 
 | 命令 | 作用 |
 | --- | --- |
-| `rome add 名称 [--rate MBPS] [--turbo MBPS] [--sessions N] [--show-text \| --payload-only]` | 添加用户并显示一次其 `ROME1:` 链接的二维码。链接含用户的私钥，服务器只保存公钥；`--show-text` 另外显示链接文本，`--payload-only` 只显示文本。`--rate` 限制该用户所有会话合计的下行速率，`--turbo` 允许它请求不超过该速率的极速模式（还受服务器的 `--rome-turbo-mbps` 限制），`--sessions` 限制同时的会话数（1–64，默认 4）。名称 1–32 个 `A-Z a-z 0-9 . _ -` 字符，与 Solomon 的客户端和二维码名称互不影响 |
+| `rome add 名称 [--rate MBPS] [--turbo MBPS] [--sessions N] [--show-text \| --payload-only]` | 添加用户并显示一次其 `ROME1:` 链接的二维码（只显示这一次，请保存；目前还没有发布的应用能使用它）。链接含用户的私钥，服务器只保存公钥；`--show-text` 另外显示链接文本，`--payload-only` 只显示文本。`--rate` 限制该用户所有会话合计的下行速率，`--turbo` 允许它请求不超过该速率的极速模式（还受服务器的 `--rome-turbo-mbps` 限制），`--sessions` 限制同时的会话数（1–64，默认 4）。名称 1–32 个 `A-Z a-z 0-9 . _ -` 字符，与 Solomon 的客户端和二维码名称互不影响 |
 | `rome remove 名称` | 删除用户：它的会话立即结束，链接不再能连接 |
 | `rome disable 名称`、`rome enable 名称` | 暂停用户（会话立即结束），或恢复它用原链接连接 |
 | `rome list` | 列出用户：名称、状态、会话数、速率上限、极速模式上限和密钥 ID |
