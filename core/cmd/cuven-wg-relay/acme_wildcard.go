@@ -154,18 +154,26 @@ func (c *cloudflareDNS) call(ctx context.Context, method, path string, body any)
 	return result.Result, nil
 }
 
-func (c *cloudflareDNS) zoneID(ctx context.Context, zone string) (string, error) {
-	raw, err := c.call(ctx, http.MethodGet, "/zones?name="+url.QueryEscape(zone), nil)
-	if err != nil {
-		return "", err
+// zoneID finds the zone that holds name: name itself or the nearest parent with at least two labels, so the
+// wildcard domain need not be the zone apex.
+func (c *cloudflareDNS) zoneID(ctx context.Context, name string) (string, error) {
+	for zone := name; strings.Count(zone, ".") >= 1; {
+		raw, err := c.call(ctx, http.MethodGet, "/zones?name="+url.QueryEscape(zone), nil)
+		if err != nil {
+			return "", err
+		}
+		var zones []struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &zones) != nil || len(zones) > 1 || (len(zones) == 1 && zones[0].ID == "") {
+			return "", fmt.Errorf("Cloudflare answered the zone lookup for %s unexpectedly", zone)
+		}
+		if len(zones) == 1 {
+			return zones[0].ID, nil
+		}
+		_, zone, _ = strings.Cut(zone, ".")
 	}
-	var zones []struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(raw, &zones) != nil || len(zones) != 1 || zones[0].ID == "" {
-		return "", fmt.Errorf("Cloudflare zone %s not found for this token", zone)
-	}
-	return zones[0].ID, nil
+	return "", fmt.Errorf("no Cloudflare zone holds %s for this token", name)
 }
 
 func (c *cloudflareDNS) present(ctx context.Context, zone, name, value string) (string, error) {
@@ -385,37 +393,87 @@ func (w *wildcardCertificates) accountKey() (crypto.Signer, error) {
 	return key, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600)
 }
 
-// store writes the chain and key to the cache (0600) and installs them.
+// The cache keeps the key and chain in one PEM file, replaced by rename, so a failed or interrupted write never
+// leaves a mismatched pair; the pair it replaced stays as the fallback.
+const (
+	wildcardPEM     = "wildcard.pem"
+	wildcardPrevPEM = "wildcard.prev.pem"
+)
+
+// store checks the chain and key, writes them to the cache (0600) and installs them.
 func (w *wildcardCertificates) store(chain [][]byte, key *ecdsa.PrivateKey) error {
-	var certPEM []byte
-	for _, der := range chain {
-		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
-	}
 	der, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
 		return err
 	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
-	if err := os.WriteFile(filepath.Join(w.cache, "cert.pem"), certPEM, 0o600); err != nil {
-		return err
+	data := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	for _, der := range chain {
+		data = append(data, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
 	}
-	if err := os.WriteFile(filepath.Join(w.cache, "key.pem"), keyPEM, 0o600); err != nil {
-		return err
-	}
-	return w.load()
-}
-
-// load installs the cached certificate, if any and valid for the domain.
-func (w *wildcardCertificates) load() error {
-	pair, err := tls.LoadX509KeyPair(filepath.Join(w.cache, "cert.pem"), filepath.Join(w.cache, "key.pem"))
+	pair, err := w.parse(data)
 	if err != nil {
 		return err
 	}
-	if pair.Leaf == nil || pair.Leaf.VerifyHostname("x."+w.domain) != nil || pair.Leaf.VerifyHostname(w.domain) != nil {
-		return errors.New("cached certificate does not cover the wildcard domain")
+	temporary, err := os.CreateTemp(w.cache, ".wildcard-*.pem") // 0600
+	if err != nil {
+		return err
 	}
-	w.cert.Store(&pair)
+	_, err = temporary.Write(data)
+	if err == nil {
+		err = temporary.Sync()
+	}
+	if closeErr := temporary.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(temporary.Name())
+		return err
+	}
+	current := filepath.Join(w.cache, wildcardPEM)
+	if _, err := os.Stat(current); err == nil {
+		if err := os.Rename(current, filepath.Join(w.cache, wildcardPrevPEM)); err != nil {
+			os.Remove(temporary.Name())
+			return err
+		}
+	}
+	if err := os.Rename(temporary.Name(), current); err != nil {
+		os.Remove(temporary.Name())
+		return err
+	}
+	w.cert.Store(pair)
 	return nil
+}
+
+// load installs the cached certificate, or the previous one when the current file is missing or unusable.
+func (w *wildcardCertificates) load() error {
+	var first error
+	for _, name := range []string{wildcardPEM, wildcardPrevPEM} {
+		data, err := os.ReadFile(filepath.Join(w.cache, name))
+		var pair *tls.Certificate
+		if err == nil {
+			pair, err = w.parse(data)
+		}
+		if err == nil {
+			w.cert.Store(pair)
+			return nil
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// parse reads a key and chain PEM and checks that it covers the wildcard domain.
+func (w *wildcardCertificates) parse(data []byte) (*tls.Certificate, error) {
+	pair, err := tls.X509KeyPair(data, data)
+	if err != nil {
+		return nil, err
+	}
+	if pair.Leaf == nil || pair.Leaf.VerifyHostname("x."+w.domain) != nil || pair.Leaf.VerifyHostname(w.domain) != nil {
+		return nil, errors.New("cached certificate does not cover the wildcard domain")
+	}
+	return &pair, nil
 }
 
 // acmeCacheDir is -acme-cache, or $STATE_DIRECTORY/acme.
