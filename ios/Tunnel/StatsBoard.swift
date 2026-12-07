@@ -96,7 +96,10 @@ struct StatsSource {
 /// hs's MobileLastPanic: the core's last recovered panic report (sanitized, no addresses), read per
 /// reply; nil until the core reports one.
 enum CorePanic {
-    static func read() -> String? { nil }
+    static func read() -> String? {
+        let report = MobileLastPanic()
+        return report.isEmpty ? nil : report
+    }
 }
 
 /// The extension's memory for 诊断 › 扩展资源 (ROADMAP16 §1.7): one `task_info` call and one read of
