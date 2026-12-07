@@ -652,11 +652,25 @@ func TestTCPTermClaims(t *testing.T) {
 		t.Errorf("memory = %q", row.Memory)
 	}
 	if !slices.Contains(row.Excludes, experimentHighSecurity) || !slices.Contains(row.Excludes, experimentNeedsSmart) ||
-		!slices.Contains(row.Requires, experimentNeedsHTTPS3) || row.RelayBit != int(cuventransport.NegTrm) {
+		!slices.Contains(row.Requires, experimentNeedsHTTPS3) || row.RelayBit != int(cuventransport.NegTrm) ||
+		row.Comparable {
 		t.Errorf("row gates: requires %v, excludes %v, relay bit %d", row.Requires, row.Excludes, row.RelayBit)
 	}
-	saved := tcpTermination.Load()
-	t.Cleanup(func() { tcpTermination.Store(saved) })
+	saved, savedSmart := tcpTermination.Load(), experimentsSmart.Load()
+	t.Cleanup(func() { ExperimentalSet("", "", ""); tcpTermination.Store(saved); experimentsSmart.Store(savedSmart) })
+	// Never a 对比测试 arm: an arm id alone does not turn it on.
+	if on := ExperimentalSet("", experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
+		t.Errorf("an arm turned TCP 加速 on: %q", on)
+	}
+	// 智能模式: the switch stays off, and tcpTermConfig refuses even with the switch forced on.
+	ExperimentalSet(experimentTCPTerm, "", "cuven,https3,smart")
+	tcpTermination.Store(true)
+	if got, mode := tcpTermConfig(true, false); got || mode != wg.ModeUnset {
+		t.Errorf("智能模式: %v %v", got, mode)
+	}
+	if on := ExperimentalSet(experimentTCPTerm, "", "cuven,https3"); on != experimentTCPTerm || !tcpTermination.Load() {
+		t.Errorf("saved in 标准: %q, switch %v", on, tcpTermination.Load())
+	}
 	for _, c := range []struct {
 		on, https3, high bool
 		want             bool

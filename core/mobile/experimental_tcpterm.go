@@ -33,11 +33,15 @@ const (
 // tcpTermination is the switch, process-wide and in memory only, read at each Cuven Solomon start (engine.go).
 var tcpTermination atomic.Bool
 
+// experimentsSmart is whether the last ExperimentalSet's conditions held 智能模式: the engine has no other view of
+// the mode, and tcpTermConfig checks it as well as the row's exclusion (defence in depth).
+var experimentsSmart atomic.Bool
+
 // tcpTermConfig is a Cuven Solomon start's Config.TCPTermination and Config.Mode: on, in 标准模式, only with the switch
-// on, on the HTTPS/3 carrier and never in 高安全模式 (ExperimentalSet keeps the switch off there too; this is the
-// engine's own check). Off, the mode is left unset, so the tunnel behaves as before.
+// on, on the HTTPS/3 carrier and never in 高安全模式 or 智能模式 (ExperimentalSet keeps the switch off there too;
+// this is the engine's own check). Off, the mode is left unset, so the tunnel behaves as before.
 func tcpTermConfig(https3, highSecurity bool) (bool, wg.Mode) {
-	if !https3 || highSecurity || !tcpTermination.Load() {
+	if !https3 || highSecurity || experimentsSmart.Load() || !tcpTermination.Load() {
 		return false, wg.ModeUnset
 	}
 	return true, wg.ModeStandard
@@ -53,13 +57,15 @@ func init() {
 		Detail: "由服务器代为建立 TCP 连接，丢包时速度更稳",
 		Info: tcpTermSees + tcpTermRelay + tcpTermLoss + tcpTermMeasured + tcpTermScope +
 			"只用于 HTTP/3 通道。下次连接时生效。",
-		Memory:     tcpTermMemory,
-		Section:    experimentSectionConnection,
-		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
-		Excludes:   []string{experimentHighSecurity, experimentNeedsSmart},
-		Locked:     "高安全模式和智能模式下不可用",
-		RelayBit:   int(cuventransport.NegTrm),
-		Comparable: true,
+		Memory:   tcpTermMemory,
+		Section:  experimentSectionConnection,
+		Requires: []string{experimentNeedsCuven, experimentNeedsHTTPS3},
+		Excludes: []string{experimentHighSecurity, experimentNeedsSmart},
+		Locked:   "高安全模式和智能模式下不可用",
+		RelayBit: int(cuventransport.NegTrm),
+		// Never a 对比测试 arm: an arm must never weaken privacy, and this lets the relay see each TCP connection's
+		// destination and bytes, so only the user's own switch turns it on (R1 MINOR).
+		Comparable: false,
 		order:      95,
 		apply:      &setTCPTermination,
 	})
