@@ -247,7 +247,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
@@ -259,7 +259,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -296,6 +296,8 @@ load_settings() {
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
+        tcp_termination) S_TCP_TERM=$value ;;
+        early_data) S_EARLY_DATA=$value ;;
         wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
@@ -586,6 +588,16 @@ Options:
                     switch), within 3 % of the bytes sent; helps page loads
                     on lossy networks (DESIGN19 LOSSY-E, not yet measured)
   --no-flow-duplication  turn it off (the default)
+  --tcp-termination experimental: the relay terminates the TCP connections of
+                    clients that ask for it (标准模式) and dials their
+                    destinations itself. The relay then sees each one's
+                    destination address, port and bytes (in its memory) and
+                    websites see the server's TCP
+  --no-tcp-termination  turn it off (the default)
+  --early-data      experimental: accept 0-RTT for 快速恢复连接 (one round trip
+                    less on reconnects within 10 minutes); the connect request
+                    sent in 0-RTT has no forward secrecy
+  --no-early-data   turn it off (the default)
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -613,7 +625,7 @@ OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -676,7 +688,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -693,6 +705,10 @@ parse_args() {
             --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
             --flow-duplication) OPT_FLOW_DUP=1 ;;
             --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
+            --tcp-termination) OPT_TCP_TERM=1 ;;
+            --no-tcp-termination) OPT_NO_TCP_TERM=1 ;;
+            --early-data) OPT_EARLY_DATA=1 ;;
+            --no-early-data) OPT_NO_EARLY_DATA=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
             --no-wildcard) OPT_NO_WILDCARD=1 ;;
@@ -759,6 +775,8 @@ parse_args() {
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
     ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
     ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
+    ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
+    ((OPT_EARLY_DATA == 0 || OPT_NO_EARLY_DATA == 0)) || usage_error "--early-data and --no-early-data cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
@@ -1024,6 +1042,11 @@ resolve_options() {
     FLOW_DUP=$S_FLOW_DUP
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
+    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA
+    ((OPT_TCP_TERM == 0)) || TCP_TERM=1
+    ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
+    ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
+    ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -1130,8 +1153,16 @@ install_relay_binary() {
     mkdir -p "${RELAY_BIN%/*}"
     temporary=$(mktemp "${RELAY_BIN%/*}/.cuven-wg-relay.XXXXXX")
     if cat "$WORK/cuven-wg-relay" >"$temporary" && chmod 0755 "$temporary" && chown root:root "$temporary" &&
-        "$temporary" -generate-key >/dev/null 2>&1 && mv -f "$temporary" "$RELAY_BIN"; then
-        return 0
+        "$temporary" -generate-key >/dev/null 2>&1; then
+        # The opt-ins are checked on the new binary before it replaces the old
+        # one, so a refusal leaves the server as it was.
+        if ! check_relay_features "$temporary"; then
+            rm -f "$temporary"
+            exit 1
+        fi
+        if mv -f "$temporary" "$RELAY_BIN"; then
+            return 0
+        fi
     fi
     rm -f "$temporary"
     die "the cuven-wg-relay binary does not run on this machine ($ARCH)"
@@ -1354,7 +1385,7 @@ write_settings() {
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
-        printf 'exit_address=%s\n' "$EXIT_ADDRESS"
+        printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1674,12 +1705,26 @@ setup_dns_token() {
     [[ -s $DNS_TOKEN ]] || die "$DNS_TOKEN is missing; pass --dns-token-file"
 }
 
-# relay_has_flag reports whether the installed relay binary knows -NAME. The
+# check_relay_features fails, with a message, when the relay binary given
+# cannot run an opt-in that is on (rather than dropping it silently).
+check_relay_features() {
+    if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
+        log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
+        return 1
+    fi
+    if ((EARLY_DATA)) && ! relay_has_flag early-data "$1"; then
+        log "error: this relay build has no -early-data; update it or pass --no-early-data"
+        return 1
+    fi
+}
+
+# relay_has_flag reports whether the relay binary (the installed one, or the
+# second argument) knows -NAME. The
 # help text is captured first: grep -q closing the pipe early would make the
 # relay die of SIGPIPE, which pipefail reports as a failure.
 relay_has_flag() {
     local help
-    help=$("$RELAY_BIN" -h 2>&1 || true)
+    help=$("${2:-$RELAY_BIN}" -h 2>&1 || true)
     grep -q -- "^  -$1\b" <<<"$help"
 }
 
@@ -1805,6 +1850,15 @@ write_unit() {
         fi
     fi
     # Selective duplication (DESIGN19 LOSSY-E, experimental): offered to clients that ask for it.
+    # TCP-TERM and 0-RTT (实验性, opt-in; check_relay_features refused a build
+    # without them). The unit always runs -https3 with the loopback
+    # upstream 127.0.0.1:$WG_PORT that -tcp-termination needs.
+    if ((TCP_TERM)); then
+        [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
+            die "--tcp-termination needs -https3 and a loopback upstream"
+        arguments+=" -tcp-termination"
+    fi
+    ((EARLY_DATA == 0)) || arguments+=" -early-data"
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
@@ -1850,6 +1904,12 @@ EOF
             warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
         fi
     fi
+    # TCP-TERM's own-address egress block and -exit-address read the host's
+    # addresses over netlink; without it the relay cannot see them.
+    local netlink=''
+    if ((TCP_TERM)) || [[ -n $EXIT_ADDRESS ]]; then
+        netlink=' AF_NETLINK'
+    fi
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
 [Unit]
@@ -1886,7 +1946,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$netlink
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -2142,6 +2202,16 @@ main() {
     fi
     if ((PEER_SCRUB_IN_EFFECT)); then
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
+    fi
+    if ((TCP_TERM)); then
+        log "TCP termination (experimental): on for clients that ask for it; --no-tcp-termination turns it off."
+        warn "中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP。"
+        warn "the relay sees the destination address, port and bytes of each TCP connection it terminates (in its process memory), and websites see the server's TCP."
+    fi
+    if ((EARLY_DATA)); then
+        log "0-RTT for 快速恢复连接 (experimental): on; --no-early-data turns it off."
+        warn "0-RTT 的连接请求没有前向保密。"
+        warn "the connect request sent in 0-RTT has no forward secrecy."
     fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."

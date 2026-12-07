@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 )
@@ -96,6 +97,14 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		}
 	}
 	hub := newRelayHub(cfg.KeyRing, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
+	if hub.tcpTerm != nil {
+		// TCP-TERM's egress policy needs the host's own addresses (a client must never reach services bound to
+		// them): a relay that cannot read them does not start (fail closed; the installer's sandbox once lacked
+		// AF_NETLINK, so every own address was allowed).
+		if _, err := hub.tcpTerm.egress.ownFunc(); err != nil {
+			return nil, fmt.Errorf("-tcp-termination: %w", err)
+		}
+	}
 	decoy, release, err := newDecoyHandler(opts)
 	if err != nil {
 		return nil, err
