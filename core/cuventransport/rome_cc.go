@@ -243,15 +243,15 @@ type romeTurbo struct {
 	cap                   float64 // C, bytes per second; 0: none
 	// The current run of rounds with a standing queue, when the line was busy: its acknowledged bytes and length,
 	// whose mean is the line's delivery rate; drainFrom is that rate while C drains the queue, else 0.
-	satAcked  int
-	satTime   time.Duration
-	drainFrom float64
-	probeTill time.Time     // a forced drain that renews the base RTT runs until then
-	probeMin  time.Duration // its lowest RTT sample
-	lowPeriods            int
-	severeSince           time.Time
-	ended                 bool
-	notify                func(rate float64, end bool)
+	satAcked    int
+	satTime     time.Duration
+	drainFrom   float64
+	probeTill   time.Time     // a forced drain that renews the base RTT runs until then
+	probeMin    time.Duration // its lowest RTT sample
+	lowPeriods  int
+	severeSince time.Time
+	ended       bool
+	notify      func(rate float64, end bool)
 }
 
 const (
