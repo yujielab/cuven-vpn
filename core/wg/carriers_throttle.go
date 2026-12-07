@@ -325,7 +325,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 // tcpRemedy reports whether the controller may move to TCP: 自动, with TCP
 // allowed and offered by the relay.
 func (m *carrierManager) tcpRemedy(now time.Time) bool {
-	return m.preferred == CarrierHTTPS3 && m.allowed[CarrierTCP] && !m.caches.memory.tcpUnsupported(now)
+	return m.preferredCarrier(now) == CarrierHTTPS3 && m.allowed[CarrierTCP] && !m.caches.memory.tcpUnsupported(now)
 }
 
 // mayMigrate reports whether remedy 1 may move ac to a new source port: not

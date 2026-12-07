@@ -24,10 +24,11 @@ const (
 type swapReason uint8
 
 const (
-	swapFirst     swapReason = iota // the tunnel's first carrier
-	swapReconnect                   // replaces a failed carrier
-	swapTrial                       // TCP replaces a throttled QUIC carrier (carriers_throttle.go)
-	swapUpgrade                     // the preferred carrier replaces the other one
+	swapFirst      swapReason = iota // the tunnel's first carrier
+	swapReconnect                    // replaces a failed carrier
+	swapTrial                        // TCP replaces a throttled QUIC carrier (carriers_throttle.go)
+	swapUpgrade                      // the preferred carrier replaces the other one
+	swapPreference                   // SetCarrierPreference's carrier replaces the current one (carrier_switch.go)
 )
 
 type legResult struct {
@@ -182,7 +183,7 @@ func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.Add
 	memory := &m.caches.memory
 	quicAllowed := m.allowed[CarrierHTTPS3]
 	tcpAllowed := m.allowed[CarrierTCP] && !memory.tcpUnsupported(now)
-	tcpFirst := tcpAllowed && (m.preferred == CarrierTCP || quicAllowed && memory.impaired(network))
+	tcpFirst := tcpAllowed && (m.preferredCarrier(now) == CarrierTCP || quicAllowed && memory.impaired(network))
 
 	legs := make(chan legResult, 2)
 	raceCtx, cancelRace := context.WithCancel(ctx)
