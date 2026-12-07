@@ -17,6 +17,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -68,7 +69,11 @@ func requirePQ(cs tls.ConnectionState) error {
 func init() {
 	dialers[CarrierQ] = func(ctx context.Context, cfg *Config, _ CarrierKind, addr netip.AddrPort, cache tls.ClientSessionCache,
 		early *EarlyState) (Carrier, error) {
-		return dialQ(ctx, cfg, addr, cache, early)
+		q, err := dialQ(ctx, cfg, addr, cache, early)
+		if err != nil {
+			return nil, err // never a nil *qCarrier in a non-nil Carrier
+		}
+		return q, nil
 	}
 }
 
@@ -80,6 +85,10 @@ type qCarrier struct {
 	sock  *net.UDPConn
 	once  sync.Once
 	early bool
+	// verified closes when the handshake completed with X25519MLKEM768 (spec §4.3); a connection that completes
+	// with another group is closed instead, so verified never closes and Done does. HandshakeComplete returns it:
+	// nothing uses the connection's 1-RTT keys (the session's flows, its exporter) before it.
+	verified chan struct{}
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -94,14 +103,36 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		MaxIncomingStreams:         -1,
 		CongestionControlBBR:       true,
 		IgnoreUnauthenticatedClose: true,
+		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
+	scid := 0
+	if cfg.Persona {
+		// The QUIC persona (review F; ROME-CLIENT §6): chrometls's driver sends the persona's ClientHello and
+		// transport parameters, applied here from Config.Persona alone (fix-check F: not chrometls's process-wide
+		// switch, which nothing turns on). It never sends 0-RTT: an early state is dropped and the ticket login
+		// goes after the handshake (AllowEarly is off with the persona anyway). An error is final: never a stock
+		// QUIC hello instead (DESIGN14 §3), the race falls back to carrier T.
+		early = nil
+		p, err := chrometls.Persona()
+		if err != nil {
+			return nil, err
+		}
+		pq, err := chrometls.QUICPersonaConfig(qc, chrometls.QUICOptions{Pin: l.Pin, Persona: p})
+		if err != nil {
+			return nil, err
+		}
+		// The persona's Initial size (1280 in builtin.json) would drop the handshake on a 1280-byte path MTU: capped
+		// at 1200, as wg's HTTPS/3 carrier does (a stated persona residual).
+		pq.InitialPacketSize = min(pq.InitialPacketSize, quicInitialPacketSize)
+		qc, scid = pq, p.Initial.SCIDLength
+	}
 	sock, err := net.ListenUDP("udp", nil)
 	if err != nil {
 		return nil, err
 	}
 	udp := net.UDPAddrFromAddrPort(addr)
-	tr := &quic.Transport{Conn: sock}
+	tr := &quic.Transport{Conn: sock, ConnectionIDLength: scid}
 	var conn *quic.Conn
 	if early != nil {
 		conn, err = tr.DialEarly(ctx, udp, tc, qc)
@@ -112,31 +143,39 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
+	verified := make(chan struct{})
 	if early == nil {
+		// Dial returns after the handshake: check the group before anything else.
 		if err := requirePQ(conn.ConnectionState().TLS); err != nil {
 			_ = conn.CloseWithError(0, "")
 			_ = sock.Close()
 			return nil, err
 		}
+		close(verified)
 	}
 	h3 := &http3.Transport{EnableDatagrams: true}
 	if early != nil {
 		h3.RememberedSettings = early.Settings
 	}
-	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil}
+	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
+		verified: verified}
 	go func() {
 		<-conn.Context().Done()
 		_ = tr.Close()
 		_ = sock.Close()
 	}()
 	if early != nil {
-		// The PQ check waits for the handshake; a 0-RTT flight without it reaches only the website.
+		// A 0-RTT (resumed) connection: the group is known only once the handshake completes. Until then only the
+		// 0-RTT flight goes out (the session request with type 2 early authorization, and its pipelined flows,
+		// spec §8.3); verified gates every later use, and a classical group closes the connection (fail closed, R1).
 		go func() {
 			select {
 			case <-conn.HandshakeComplete():
 				if requirePQ(conn.ConnectionState().TLS) != nil {
 					_ = conn.CloseWithError(0, "")
+					return
 				}
+				close(verified)
 			case <-conn.Context().Done():
 			}
 		}()
@@ -147,15 +186,47 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 func (q *qCarrier) Kind() CarrierKind { return CarrierQ }
 func (q *qCarrier) Exporter() rome.Exporter {
 	return func(label string, context []byte, length int) ([]byte, error) {
-		cs := q.conn.ConnectionState().TLS
-		return cs.ExportKeyingMaterial(label, context, length)
+		// quic-go's (patch 7): crypto/tls's ExportKeyingMaterial panics after a driver's handshake (the persona).
+		return q.conn.ConnectionState().ExportKeyingMaterial(label, context, length)
 	}
 }
 func (q *qCarrier) ServerName() string                 { return q.sni }
-func (q *qCarrier) HandshakeComplete() <-chan struct{} { return q.conn.HandshakeComplete() }
-func (q *qCarrier) Early() bool                        { return q.conn.ConnectionState().Used0RTT }
-func (q *qCarrier) Done() <-chan struct{}              { return q.conn.Context().Done() }
-func (q *qCarrier) Close() error                       { return q.conn.CloseWithError(0, "") }
+func (q *qCarrier) HandshakeComplete() <-chan struct{} { return q.verified }
+
+// Handshaking reports whether the QUIC handshake is still running: a request opened now goes out as 0-RTT data
+// (review E; HandshakeComplete lags it by the PQ check).
+func (q *qCarrier) Handshaking() bool {
+	select {
+	case <-q.conn.HandshakeComplete():
+		return false
+	default:
+		return q.early
+	}
+}
+
+// Heard is closed once the server answered on this connection: a packet from it, or the handshake done (review D).
+// An early (0-RTT) dial returns before that; until then the dial race goes on.
+func (q *qCarrier) Heard() <-chan struct{} {
+	heard := make(chan struct{})
+	go func() {
+		defer close(heard)
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for q.conn.ConnectionStats().PacketsReceived == 0 {
+			select {
+			case <-q.conn.HandshakeComplete():
+				return
+			case <-q.conn.Context().Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return heard
+}
+func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
+func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
+func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }
 
 func (q *qCarrier) ServerH3Settings() *http3.Settings {
 	select {

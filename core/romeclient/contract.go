@@ -51,7 +51,12 @@ type Config struct {
 	Order []CarrierKind
 	// HighSecurity (高安全模式): no tickets kept or exported, no 0-RTT (ROME-CLIENT §9).
 	HighSecurity bool
-	// Persona dials carrier Q and T with the browser persona's first flight (Initial 1200 B, lead 2026-12-07).
+	// AllowEarly permits 0-RTT. The engine sets it only in 标准模式 without the persona (the owner's 0-RTT ruling,
+	// as wg's 快速恢复连接); off, a ticket is still used, after the handshake (R1).
+	AllowEarly bool
+	// Persona dials carrier Q with the browser persona's QUIC ClientHello and transport parameters (Initial capped
+	// at 1200 B, lead 2026-12-07), never with 0-RTT, and carrier T with the persona's TLS hello. On Q it does so
+	// whatever chrometls's process-wide QUIC switch says; an error fails the Q dial (the race falls back to T).
 	Persona bool
 	// DialFirst completes the device's TCP handshake only after the flow's 200 (spec §6.2; 连接前先确认目标).
 	DialFirst bool
@@ -61,6 +66,10 @@ type Config struct {
 	Network string
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+
+	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
+	// window growth asks it.
+	streamWindow func() (limit uint64, known bool)
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
@@ -103,7 +112,8 @@ type Carrier interface {
 	Exporter() rome.Exporter
 	// ServerName is the SNI sent, lowercase, or "" (it is the A of spec §5.2).
 	ServerName() string
-	// HandshakeComplete is closed when the TLS handshake (1-RTT keys) completed.
+	// HandshakeComplete is closed when the TLS handshake (1-RTT keys) completed with X25519MLKEM768 (spec §4.3). A
+	// connection whose handshake completes with another group is closed instead (Done), never reported complete.
 	HandshakeComplete() <-chan struct{}
 	// Early reports whether the connection sent 0-RTT data the server accepted (valid after HandshakeComplete).
 	Early() bool
@@ -243,11 +253,21 @@ func (noUDP) datagram(uint64, []byte) {}
 func (noUDP) capsule(uint64, []byte)  {}
 func (noUDP) close()                  {}
 
+// Capsule is one capsule for the session stream.
+type Capsule struct {
+	Type  uint64
+	Value []byte
+}
+
 // Attachment is the session's current connection as the UDP mux and the flows see it.
 type Attachment interface {
 	Kind() CarrierKind
-	// SendCapsule writes one capsule on the session stream (serialized with every other writer).
+	// SendCapsule queues one capsule for the session stream's writer, in order with every other capsule; it waits
+	// while the queue is full (the stream stalled), and fails once the attachment died.
 	SendCapsule(typ uint64, value []byte) error
+	// PostCapsules queues capsules as SendCapsule does but never waits (the session's run goroutine, review B):
+	// false when the queue is full or the attachment died, and none was queued.
+	PostCapsules(cs []Capsule) bool
 	// SendDatagram sends an HTTP Datagram on the session stream (carrier Q), ErrNoDatagrams on T.
 	SendDatagram(payload []byte) error
 	MaxDatagramPayload() int
@@ -278,6 +298,8 @@ type resumeBuffer interface {
 	From(offset uint64) ([]byte, bool)
 	// Resumable reports whether every unacknowledged byte is still kept.
 	Resumable() bool
+	// Unacked is how many sent bytes the peer has not acknowledged yet.
+	Unacked() uint64
 	// Release returns the buffer's share of the session budget (flow finished).
 	Release()
 }
@@ -295,6 +317,7 @@ func (n *noResume) Sent(b []byte) uint64 {
 func (n *noResume) Acked(uint64)               {}
 func (n *noResume) From(uint64) ([]byte, bool) { return nil, false }
 func (n *noResume) Resumable() bool            { return false }
+func (n *noResume) Unacked() uint64            { return 0 } // nothing to resume, nothing to wait for
 func (n *noResume) Release()                   {}
 
 // ---- The session's surface (R1/R2; what mobile and tunnel use) -----------------------------------------------
