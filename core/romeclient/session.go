@@ -47,6 +47,12 @@ type Session struct {
 	nextFlow  atomic.Uint64
 	reconnect chan ReconnectReason
 	check     chan struct{}
+	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
+	// maxSendBufferTotal.
+	resumeBytes atomic.Int64
+	// windowLimit is the largest receive window a stream may grow to (S1, resume.go): 0 until the server's
+	// SETTINGS give RESUME_BUFFER.
+	windowLimit atomic.Uint64
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -65,6 +71,7 @@ func New(cfg Config) *Session {
 	s := &Session{cfg: cfg, key: cfg.Link.PrivateKey(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
+	s.cfg.streamWindow = s.windowLimit.Load // S1: resume.go keeps it
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -330,6 +337,7 @@ func (s *Session) readCapsules(a *attachment) {
 			s.mu.Lock()
 			s.settings = set
 			s.mu.Unlock()
+			s.windowLimit.Store(streamWindowLimit(set))
 			s.tickets.Remember(set, a.c.ServerH3Settings())
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)

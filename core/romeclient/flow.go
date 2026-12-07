@@ -97,8 +97,12 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 		err = fmt.Errorf("romeclient: flow refused: HTTP %d %s", rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
 	}
 	if err != nil {
-		if a.isDead() && f.buf.Resumable() {
-			return nil // the resume decides
+		if a.dying() {
+			if f.buf.Resumable() {
+				return nil // the resume decides
+			}
+			f.lose(err)
+			return err
 		}
 		f.fail(err)
 		return err
@@ -122,8 +126,7 @@ func (f *flow) reattach(a *attachment, resumed bool) {
 	}
 	if !resumed || !f.buf.Resumable() {
 		f.mu.Unlock()
-		f.fail(errors.New("romeclient: flow not resumable"))
-		f.s.countFlow(false)
+		f.lose(errors.New("romeclient: flow not resumable"))
 		return
 	}
 	recv := f.recv
@@ -138,8 +141,7 @@ func (f *flow) resume(a *attachment, recv uint64) {
 	h := http.Header{rome.HeaderFlow: {rome.FlowHeader{ID: f.id, Offset: recv, Resume: true}.String()}}
 	str, err := a.c.Open(ctx, request(f.target, a.auth, h))
 	if err != nil {
-		f.fail(err)
-		f.s.countFlow(false)
+		f.lose(err)
 		return
 	}
 	rsp, err := str.Response(ctx)
@@ -155,8 +157,7 @@ func (f *flow) resume(a *attachment, recv uint64) {
 	}
 	if err != nil {
 		str.Reset()
-		f.fail(err)
-		f.s.countFlow(false)
+		f.lose(err)
 		return
 	}
 	f.wmu.Lock()
@@ -166,8 +167,7 @@ func (f *flow) resume(a *attachment, recv uint64) {
 		f.mu.Unlock()
 		f.wmu.Unlock()
 		str.Reset()
-		f.fail(errors.New("romeclient: resume offset outside the kept uplink"))
-		f.s.countFlow(false)
+		f.lose(errors.New("romeclient: resume offset outside the kept uplink"))
 		return
 	}
 	f.str, f.att = str, a
@@ -234,8 +234,12 @@ func (f *flow) Write(b []byte) (int, error) {
 			return len(b), nil
 		}
 		f.wmu.Unlock()
-		if !a.isDead() || !f.buf.Resumable() {
+		if !a.dying() {
 			f.fail(err)
+			return 0, err
+		}
+		if !f.buf.Resumable() {
+			f.lose(err)
 			return 0, err
 		}
 		f.waitStream(str, true)
@@ -310,9 +314,13 @@ func (f *flow) Read(b []byte) (int, error) {
 			return 0, io.EOF
 		}
 		if err != nil {
-			if a.isDead() && f.buf.Resumable() {
-				last = str // wait for the resume
-				continue
+			if a.dying() {
+				if f.buf.Resumable() {
+					last = str // wait for the resume
+					continue
+				}
+				f.lose(err)
+				return 0, err
 			}
 			f.fail(err)
 			return 0, err
@@ -393,12 +401,13 @@ func (f *flow) finishIfDone() {
 	f.s.removeFlow(f.id)
 }
 
-// fail resets the flow: its stream is reset and the device's connection with it.
-func (f *flow) fail(err error) {
+// fail resets the flow: its stream is reset and the device's connection with it. It reports whether this call
+// failed the flow (false when it had already failed or finished).
+func (f *flow) fail(err error) bool {
 	f.mu.Lock()
 	if f.failed != nil || f.finished {
 		f.mu.Unlock()
-		return
+		return false
 	}
 	f.failed = err
 	str := f.str
@@ -409,6 +418,37 @@ func (f *flow) fail(err error) {
 	}
 	f.buf.Release()
 	f.s.removeFlow(f.id)
+	return true
+}
+
+// connLostGrace bounds how long a stream error waits for its connection's verdict: a dying connection errors its
+// streams and closes concurrently, so the error can come first.
+const connLostGrace = 500 * time.Millisecond
+
+// dying reports whether a's connection is lost, waiting up to connLostGrace after a stream error: an error on a
+// live connection is the flow's own (a reset), one on a dying connection is the connection's (resume).
+func (a *attachment) dying() bool {
+	if a.isDead() {
+		return true
+	}
+	t := time.NewTimer(connLostGrace)
+	defer t.Stop()
+	select {
+	case <-a.dead:
+		return true
+	case <-a.c.Done():
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// lose fails a flow its lost connection took with it (not resumable) and counts it lost once, whichever path saw
+// the loss first: the stream's read or write error, the response, or the reattach.
+func (f *flow) lose(err error) {
+	if f.fail(err) {
+		f.s.countFlow(false)
+	}
 }
 
 // net.Conn's remaining methods: core/tunnel copies with Read/Write and ends with CloseWrite/Close; no deadlines.

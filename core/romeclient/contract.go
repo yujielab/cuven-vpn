@@ -61,6 +61,10 @@ type Config struct {
 	Network string
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+
+	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
+	// window growth asks it.
+	streamWindow func() uint64
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).

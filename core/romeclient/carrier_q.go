@@ -94,6 +94,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		MaxIncomingStreams:         -1,
 		CongestionControlBBR:       true,
 		IgnoreUnauthenticatedClose: true,
+		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	sock, err := net.ListenUDP("udp", nil)
