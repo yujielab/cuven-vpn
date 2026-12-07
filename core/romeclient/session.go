@@ -46,6 +46,9 @@ type Session struct {
 
 	nextFlow  atomic.Uint64
 	reconnect chan ReconnectReason
+	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
+	// maxSendBufferTotal.
+	resumeBytes atomic.Int64
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.

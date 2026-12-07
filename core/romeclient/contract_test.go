@@ -23,7 +23,7 @@ func TestContractStubsFailClosed(t *testing.T) {
 	if _, _, ok := NewTicketStore(rome.Link{}).Take(); ok {
 		t.Fatal("the stub store gave a ticket")
 	}
-	if b := newResumeBuffer(s); b.Resumable() {
+	if b := (&noResume{}); b.Resumable() { // the stub itself: S1 installs the real buffer (resume.go)
 		t.Fatal("the stub buffer is resumable")
 	}
 	_ = s.Close()
