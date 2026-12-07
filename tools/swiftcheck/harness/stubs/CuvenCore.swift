@@ -2,6 +2,10 @@ import Foundation
 open class MobileEngine {
     public init() {}
     open func startRome(_ link: String?, mtu: Int64, blockLAN: Bool, highSecurity: Bool) throws {}
+    open func setSolomonParams(_ endpoint: String?, privateKey: String?, peerPublicKey: String?, presharedKey: String?, transportKey: String?, mtu: Int64, blockLAN: Bool, highSecurity: Bool, https3: Bool, serverName: String?, certificatePin: String?, shaping: Int64) throws {}
+    open func setRomeLink(_ link: String?, highSecurity: Bool) throws {}
+    open func switchProtocol(_ to: String?) throws {}
+    open func protocolState() -> String { "" }
     open func startWireGuard(_ endpoint: String?, privateKey: String?, peerPublicKey: String?, presharedKey: String?, transportKey: String?, mtu: Int64, blockLAN: Bool, highSecurity: Bool, https3: Bool, serverName: String?, certificatePin: String?, shaping: Int64) throws {}
     open func writeBatch(_ batch: Data?) throws {}
     open func readBatch() throws -> Data { Data() }
