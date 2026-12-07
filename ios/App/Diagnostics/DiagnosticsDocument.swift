@@ -101,6 +101,8 @@ struct DiagnosticsFacts: Sendable {
     /// The extension's record of how the last start or session ended (LastStopRecord), with whether a
     /// tunnel runs now.
     var lastStop: LastStopRecord? = nil
+    /// The core's last recovered panic from the stats reply; shown only when present.
+    var corePanic: String? = nil
     var tunnelRunning = false
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
@@ -561,6 +563,10 @@ struct DiagnosticsDocument: Equatable, Sendable {
             "强制路由 \(onOff(connection.enforceRoutes))",
             "按需连接 \(onOff(connection.onDemand))",
         ].joined(separator: " · ") + (connection.deviceCommunication.map { " · 设备通信 \($0 ? "经隧道" : "可绕过")" } ?? "")))
+        if let panic = facts.corePanic {
+            rows.append(Row(key: "核心异常", value: panic, mark: .warn,
+                            footnote: "隧道核心捕获了一次内部错误并重新连接；复制诊断信息时一并附上"))
+        }
         if let record = facts.lastStop,
            let text = record.text(tunnelRunning: facts.tunnelRunning, time: Self.minuteText(record.date)) {
             rows.append(Row(key: "上次结束", value: text, mark: record.event == .starting ? .warn : nil))

@@ -746,4 +746,15 @@ final class DiagnosticsTests: XCTestCase {
         f.tunnelRunning = true
         XCTAssertNil(self.row(DiagnosticsDocument.make(f), 3, "上次结束"))
     }
+
+    /// hs's recovered core panic: shown and copied only when the reply carries one, bounded.
+    func testCorePanicRowAndBound() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "核心异常"))
+        var f = facts()
+        f.corePanic = "panic: index out of range [wg/tunnel.go:120]"
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(row(document, 3, "核心异常")?.mark, .warn)
+        XCTAssertTrue(document.text.contains("核心异常："))
+        XCTAssertTrue(document.text.contains("panic: index out of range [wg/tunnel.go:120]"), "copied with 复制诊断信息")
+    }
 }

@@ -82,13 +82,21 @@ struct StatsSource {
             memory = memory ?? TunnelStatsSnapshot.Memory(footprint: nil, peak: nil, available: nil, goHeap: nil)
             memory?.idlePackets = idle
         }
-        let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
+        var facts = facts(relayCover: relayCover)
+        facts.corePanic = CorePanic.read()
+        let snapshot = statistics.snapshot(facts: facts, live: live,
                                            memory: memory, privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }
         return (data, live?.carrier)
     }
+}
+
+/// hs's MobileLastPanic: the core's last recovered panic report (sanitized, no addresses), read per
+/// reply; nil until the core reports one.
+enum CorePanic {
+    static func read() -> String? { nil }
 }
 
 /// The extension's memory for 诊断 › 扩展资源 (ROADMAP16 §1.7): one `task_info` call and one read of

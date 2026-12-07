@@ -58,6 +58,7 @@ XCTMain([
         ("testKeyExchangeRowsWhileConnected", DiagnosticsTests.testKeyExchangeRowsWhileConnected),
         ("testDNSKeyExchangeRowOnlyForTheSystemsDoH", DiagnosticsTests.testDNSKeyExchangeRowOnlyForTheSystemsDoH),
         ("testLastStopRecord", DiagnosticsTests.testLastStopRecord),
+        ("testCorePanicRowAndBound", DiagnosticsTests.testCorePanicRowAndBound),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
@@ -444,6 +445,7 @@ XCTMain([
         ("testLiveProtection", TunnelStatsTests.testLiveProtection),
         ("testConfiguredProtection", TunnelStatsTests.testConfiguredProtection),
         ("testServerIPMarkIsSentOnlyWhileTrue", TunnelStatsTests.testServerIPMarkIsSentOnlyWhileTrue),
+        ("testCorePanicIsBoundedAndOmittedWhenEmpty", TunnelStatsTests.testCorePanicIsBoundedAndOmittedWhenEmpty),
     ]),
     testCase([
         ("testCuvenSolomonWithCoverFromTheServer", ProtectionStatusTests.testCuvenSolomonWithCoverFromTheServer),
