@@ -42,6 +42,9 @@ const (
 // negTrm is NEG bit 21, trm (cuventransport.NegTrm on edge's branch; this name goes once that reaches dev).
 const negTrm = cuventransport.NegBit(21)
 
+// tcpTermEnablesBBR3: Open with TCP-TERM turns on experimental BBRv3 (tests turn it off to exercise BBRv1).
+var tcpTermEnablesBBR3 = true
+
 // tcpTermLinger keeps a terminated flow's routing after its stream ends, so its last packets (FIN, ACK, a late
 // retransmission) still reach the netstack and are answered there; a fallback flow's routing lasts as long, so the
 // device's retransmitted SYN does not loop back into the netstack.
@@ -74,6 +77,11 @@ type tcpTerm struct {
 func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte, mtu int) *tcpTerm {
 	if !cfg.TCPTermination {
 		return nil
+	}
+	// The TCP-TERM experiment brings agile's experimental BBRv3 with it (lead, 2026-12-07): its loss-tolerant
+	// outer controller is BBRv3 wherever it installs (BBR3Installable), BBRv1 otherwise. Process-wide, as the switch.
+	if tcpTermEnablesBBR3 {
+		EnableExperimentalBBR3(true)
 	}
 	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{},
 		now: time.Now}

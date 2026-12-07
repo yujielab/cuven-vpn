@@ -126,9 +126,10 @@ func TestParseTCP(t *testing.T) {
 // openTermCCTunnel opens an HTTPS/3 tunnel with TCP-TERM on and mode, against a relay offering offer.
 func openTermCCTunnel(t *testing.T, offer cuventransport.NegSet, mode Mode) *Tunnel {
 	t.Helper()
-	saved := newBBR3
-	newBBR3 = nil // BBRv3 is not installable here: BBRv1 stands in, as in production until agile's adapter lands
-	t.Cleanup(func() { newBBR3 = saved })
+	saved, savedEnable := newBBR3, tcpTermEnablesBBR3
+	newBBR3, tcpTermEnablesBBR3 = nil, false // BBRv3 not installable here: the BBRv1 fallback
+	EnableExperimentalBBR3(false)            // process-wide: an earlier TCP-TERM test may have turned it on
+	t.Cleanup(func() { newBBR3, tcpTermEnablesBBR3 = saved, savedEnable })
 	env := newTestEnv(t, true, 0)
 	restartRelayOffering(t, env, offer)
 	cfg := env.cfg
@@ -242,5 +243,31 @@ func TestTCPTermDropReappliesRequested(t *testing.T) {
 	h3.cc.mu.Unlock()
 	if reapply || !bbr3 {
 		t.Fatalf("requested controller not reapplied: reapply %v, bbr3 %v", reapply, bbr3)
+	}
+}
+
+// The TCP-TERM experiment enables experimental BBRv3: with trm granted in 标准 the uplink is BBRv3 where it
+// installs.
+func TestTCPTermUsesBBR3WhenInstallable(t *testing.T) {
+	t.Cleanup(func() { EnableExperimentalBBR3(false) })
+	saved := newBBR3
+	newBBR3 = nil
+	t.Cleanup(func() { newBBR3 = saved })
+	env := newTestEnv(t, true, 0)
+	restartRelayOffering(t, env, cuventransport.NegSetOf(negTrm))
+	cfg := env.cfg
+	cfg.TCPTermination, cfg.Mode = true, ModeStandard
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	tunnel, err := Open(ctx, cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tunnel.Close() })
+	if !BBR3Installable() {
+		t.Fatal("TCP-TERM did not enable experimental BBRv3")
+	}
+	if st := waitUplinkCC(t, tunnel, TunnelCCBBR3, 5*time.Second); !st.TCPTermination {
+		t.Fatalf("%+v", st)
 	}
 }
