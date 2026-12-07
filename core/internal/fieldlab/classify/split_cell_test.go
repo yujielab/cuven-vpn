@@ -163,7 +163,7 @@ func TestSplitAnalyse(t *testing.T) {
 	method := methodNote("HTTPS/3", strings.Join(vs, ", ")) + fmt.Sprintf("; option C split pair: path MTU %d as a PMTU "+
 		"black hole on both relays (oversize dropped silently), Solomon at 平衡 with inner MSS %d (1280-byte packets), "+
 		"hs's split switches; %d blocks, a fresh process each; each Solomon arm checked to have split (or not) by the "+
-		"tunnel's SplitPiecesSent", splitPathMTU, splitMSS, len(files))
+		"tunnel's split piece counters (sent + received)", splitPathMTU, splitMSS, len(files))
 	browser := classes["chromium-h3"]
 	var rows []Row
 	add := func(pos, neg []*trace.Trace, notes string) {

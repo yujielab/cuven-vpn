@@ -18,5 +18,8 @@ func init() {
 	offerSplit = func(c *cuventransport.RelayConfig) {
 		c.Negotiation.Offer = c.Negotiation.Offer.With(cuventransport.NegSpl)
 	}
-	splitPieces = func(t *wg.Tunnel) uint64 { return uint64(t.Counters().SplitPiecesSent) }
+	splitPieces = func(t *wg.Tunnel) uint64 {
+		c := t.Counters()
+		return uint64(c.SplitPiecesSent + c.SplitPiecesReceived) // the bulk is downstream: the relay splits
+	}
 }
