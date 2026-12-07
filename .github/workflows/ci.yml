@@ -84,13 +84,13 @@ jobs:
       # traces, the guard, the bypass and careful-resume tests, and internal/handshake's driver test: no TLS driver,
       # client (patch 7) or server (16), ever gets 0-RTT keys, which patch 21's Offered0RTT relies on). Run its
       # Cuven-relevant packages here.
-      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21)
+      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21, 28)
         working-directory: core/third_party/quic-go
         env:
           GOFLAGS: -mod=mod
         run: |
           go test -race -count=1 ./congestion/... ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
-          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
+          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload|AckDecimation' .
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
           go vet -tags trackercore ./modules
