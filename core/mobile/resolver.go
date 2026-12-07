@@ -50,6 +50,8 @@ type Resolver struct {
 	budget *doh.Budget
 	// spread are the further DoH clients of 分散解析.
 	spread []*doh.Client
+	// race are 快速解析's further DoH clients asked in parallel with the profile's provider.
+	race []*doh.Client
 	// steering is C8's decision when the switch is on.
 	steering *resolver.Steering
 	// discovered is the DoH client RFC 9462 discovery verified; discovering is set once discovery started.
@@ -102,6 +104,17 @@ type resolverConfig struct {
 	Accept bool `json:"accept"`
 	// Discover asks a custom plain server for a designated DoH resolver (RFC 9462, verified; 标准, no "doh").
 	Discover bool `json:"discover"`
+	// Fast is 快速解析 (answer cache, serve-stale, prefetch, parallel race, A/AAAA siblings); on unless false.
+	Fast *bool `json:"fast"`
+	// Race lists further DoH presets raced against the profile's provider (标准 and 智能模式, not with spread).
+	// Absent: one more connection to the profile's own provider, so one stalled connection never holds a query.
+	Race []spreadPreset `json:"race"`
+	// RaceHedgeMs delays the race's further upstreams; FallbackHedgeMs starts 标准's plain fallback that long after
+	// DoH (0: only after DoH failed). Absent: 0 and 400.
+	RaceHedgeMs     *int `json:"raceHedgeMs"`
+	FallbackHedgeMs *int `json:"fallbackHedgeMs"`
+	// StaleSec is how long an expired answer is still served while refreshed (absent: 6 h; 0: never).
+	StaleSec *int `json:"staleSec"`
 }
 
 // resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
@@ -173,6 +186,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 	}
 	fail := func() (*Resolver, error) {
 		for _, c := range r.spread {
+			c.Close()
+		}
+		for _, c := range r.race {
 			c.Close()
 		}
 		r.stack.Close()
@@ -276,6 +292,50 @@ func NewResolver(configJSON string) (*Resolver, error) {
 			rc.Upstream = r.plain // core-plain: a custom server without verified DoH, 标准 only
 		default:
 			return fail()
+		}
+		if cfg.Fast == nil || *cfg.Fast {
+			rc.Fast = true
+			rc.FallbackHedge = 400 * time.Millisecond
+			if v := cfg.FallbackHedgeMs; v != nil {
+				rc.FallbackHedge = time.Duration(max(*v, 0)) * time.Millisecond
+			}
+			if v := cfg.RaceHedgeMs; v != nil {
+				rc.RaceHedge = time.Duration(max(*v, 0)) * time.Millisecond
+			}
+			if v := cfg.StaleSec; v != nil {
+				rc.StaleFor = time.Duration(*v) * time.Second
+				if *v <= 0 {
+					rc.StaleFor = -1
+				}
+			}
+			if r.doh != nil && len(cfg.Spread) == 0 {
+				presets := cfg.Race
+				if presets == nil {
+					presets = []spreadPreset{{DoH: cfg.DoH, Bootstrap: cfg.Bootstrap}}
+				} else if cfg.Mode == "high" || len(presets) > 3 {
+					return fail() // other providers would see 高安全模式's names
+				}
+				budget := r.budget.Child(dohBudget / 2)
+				for _, p := range presets {
+					var boot []netip.Addr
+					for _, s := range p.Bootstrap {
+						a, err := netip.ParseAddr(s)
+						if err != nil {
+							return fail()
+						}
+						boot = append(boot, a)
+					}
+					c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: budget})
+					if err != nil {
+						return fail()
+					}
+					r.race = append(r.race, c)
+					rc.Race = append(rc.Race, c)
+					if r.steering != nil {
+						r.steering.NeverRefuse(c.Endpoint().Host)
+					}
+				}
+			}
 		}
 		if r.res, err = resolver.New(rc); err != nil {
 			return fail()
@@ -469,6 +529,9 @@ func (r *Resolver) NetworkChanged() {
 	for _, c := range r.spread {
 		c.Reset()
 	}
+	for _, c := range r.race {
+		c.Reset()
+	}
 	if r.steering != nil {
 		r.steering.NetworkChanged()
 	}
@@ -544,6 +607,9 @@ func (r *Resolver) Close() {
 		c.Close()
 	}
 	for _, c := range r.spread {
+		c.Close()
+	}
+	for _, c := range r.race {
 		c.Close()
 	}
 	r.stack.Close()

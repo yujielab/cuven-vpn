@@ -77,6 +77,21 @@ type Config struct {
 	// Rebind is the 局域网重绑定防护 mode: the zero value counts private-only answers; RebindBlock (实验性, only
 	// where the device may reach its LAN) answers them with no data.
 	Rebind RebindMode
+
+	// Fast turns on 快速解析 (fast.go): the answer cache with serve-stale, prefetch, coalescing, the parallel race
+	// and A/AAAA sibling fetches. core/mobile turns it on by default.
+	Fast bool
+	// Race are further upstreams asked in parallel with Upstream when Fast (not with 分散解析); the first good
+	// answer wins. RaceHedge delays them (0: at once).
+	Race      []Upstream
+	RaceHedge time.Duration
+	// FallbackHedge, when positive and Fast, starts the plain Fallback that long after the encrypted upstreams
+	// instead of only after they all failed.
+	FallbackHedge time.Duration
+	// CacheEntries bounds the cache (0: 2048); StaleFor is how long past its TTL an answer is still served (0: 6 h;
+	// negative: never).
+	CacheEntries int
+	StaleFor     time.Duration
 }
 
 const (
@@ -106,6 +121,8 @@ type Resolver struct {
 	sem    chan struct{}
 	out    chan []byte
 	tcp    *terminator
+	// fc is 快速解析's state, nil when off.
+	fc *fastCache
 
 	// queued counts the bytes waiting in out.
 	queued atomic.Int64
@@ -177,6 +194,11 @@ func New(cfg Config) (*Resolver, error) {
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted, fallback: cfg.Fallback})
 	r.tcp = newTerminator(r)
+	if cfg.Fast {
+		r.fc = newFastCache(&cfg)
+		r.wg.Add(1)
+		go r.sweep()
+	}
 	if cfg.Filter != nil {
 		r.SetFilter(cfg.Filter)
 	}
@@ -351,6 +373,9 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 	if r.local(j, to) {
 		j.release()
 		return true
+	}
+	if r.fc != nil {
+		return r.fastResolve(j, limit, to)
 	}
 	select {
 	case r.sem <- struct{}{}:
@@ -647,6 +672,9 @@ func (r *Resolver) Close() {
 	}
 	r.cancel()
 	r.wg.Wait()
+	if r.fc != nil {
+		r.fc.flush()
+	}
 	r.tcp.close()
 	for {
 		select {
