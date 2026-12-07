@@ -421,9 +421,17 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 		payload, kind, wire, padded = dst[:n], cuventransport.Data, int(item.from.splitWire.Swap(0)), false
 	}
 	if kind == cuventransport.SeqData || kind == cuventransport.Repair { // DESIGN19 LOSSY-1 (fec.go)
+		if kind == cuventransport.Repair {
+			// The repair's bytes are FEC (the data report's tag), not data or padding; a message it recovers is
+			// booked as payload alone.
+			m.obf.bookFEC(cover.Downstream, wire)
+		}
 		n, ok := m.openFEC(item.from, kind, payload, dst)
 		if !ok {
 			return 0, false
+		}
+		if kind == cuventransport.Repair {
+			wire = n + envelopeOverhead
 		}
 		payload, kind, padded = dst[:n], cuventransport.Data, false
 	}
