@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/gctune"
 )
 
 // TestGCArm: every field of the read-out, off and on; on, the arm runs with the soft memory limit set.
@@ -18,6 +20,7 @@ func TestGCArm(t *testing.T) {
 	memoryLimitOnce = sync.Once{}
 	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
 	defer SetGCArm(0)
+	resetDefaultGCArm(t)
 	if got := GCArmStats(); got != "0 100 0 0 0" {
 		t.Fatalf("stats before the arm %q", got)
 	}
@@ -43,4 +46,23 @@ func TestGCArm(t *testing.T) {
 	if p := debug.SetGCPercent(100); p != 100 {
 		t.Fatalf("GOGC %d after the arm is off", p)
 	}
+}
+
+// resetDefaultGCArm isolates a test from the default GC arm (battery.go) that an earlier test's engine may still hold
+// (an engine left running when that test failed before its Stop), and restores the default afterwards.
+func resetDefaultGCArm(t *testing.T) {
+	t.Helper()
+	defaultArmMu.Lock()
+	holders := defaultArmHolders
+	defaultArmHolders = 0
+	defaultArmMu.Unlock()
+	if gctune.Current().Percent == defaultGCArmPercent {
+		gctune.Stop()
+	}
+	t.Cleanup(func() {
+		defaultArmMu.Lock()
+		defaultArmHolders += holders
+		defaultArmMu.Unlock()
+		gcArmChosen.Store(false)
+	})
 }

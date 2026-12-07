@@ -7,9 +7,10 @@ import (
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
-// TestCoalesceRefusedInHighSecurity: 高安全模式 never turns 握手合并 on, whatever the app saved or an arm adds
-// (R3: the first flight's shape is unmeasured); 智能模式 and the default mode do.
-func TestCoalesceRefusedInHighSecurity(t *testing.T) {
+// TestCoalesceInEveryMode: 握手合并 is on by default in every mode, 高安全 and 智能 included (DESIGN19 REL-1a, the
+// Solomon push), whether saved, armed or left to its default; a saved "no-coalesce" turns it off (a 对比测试 arm may
+// still turn it on for its B half).
+func TestCoalesceInEveryMode(t *testing.T) {
 	saved, reach := setCoalesce, experimentsReachExtension
 	experimentsReachExtension = true
 	var on bool
@@ -24,9 +25,12 @@ func TestCoalesceRefusedInHighSecurity(t *testing.T) {
 	}{
 		{experimentCoalesce, "", "cuven,https3", true},
 		{experimentCoalesce, "", "cuven,https3,smart", true},
-		{experimentCoalesce, "", "cuven,https3,high", false},
-		{experimentCoalesce, "", "cuven,https3,smart,high", false},
-		{"", experimentCoalesce, "cuven,https3,high", false},
+		{experimentCoalesce, "", "cuven,https3,high", true},
+		{experimentCoalesce, "", "cuven,https3,smart,high", true},
+		{"", experimentCoalesce, "cuven,https3,high", true},
+		{"", "", "cuven,https3,high", true},
+		{"no-" + experimentCoalesce, "", "cuven,https3", false},
+		{"", "", "hy2", false},
 	} {
 		on = !c.want
 		ExperimentalSet(c.saved, c.arm, c.conditions)
@@ -35,6 +39,44 @@ func TestCoalesceRefusedInHighSecurity(t *testing.T) {
 				experimentOn(experimentCoalesce), c.want)
 		}
 	}
+}
+
+// TestExperimentDefaultOn: an unsaved DefaultOn row is on wherever its requirements and exclusions allow (快速恢复连接
+// stays off in 高安全 and 智能); "no-<id>" turns it off; a row without DefaultOn stays off unless saved or armed.
+func TestExperimentDefaultOn(t *testing.T) {
+	reach := experimentsReachExtension
+	experimentsReachExtension = true
+	t.Cleanup(func() { experimentsReachExtension = reach; ExperimentalSet("", "", "") })
+	has := func(list, id string) bool {
+		for _, x := range strings.Split(list, ",") {
+			if x == id {
+				return true
+			}
+		}
+		return false
+	}
+	if on := ExperimentalSet("", "", "cuven,https3"); !has(on, experimentFastResume) || !has(on, experimentCoalesce) {
+		t.Errorf("标准 defaults: %q", on)
+	}
+	if on := ExperimentalSet("", "", "cuven,https3,high"); has(on, experimentFastResume) || !has(on, experimentCoalesce) {
+		t.Errorf("高安全 defaults: %q (fast-resume must stay off, coalesce on)", on)
+	}
+	if on := ExperimentalSet("", "", "cuven,https3,smart"); has(on, experimentFastResume) {
+		t.Errorf("智能 defaults: %q (fast-resume must stay off)", on)
+	}
+	if on := ExperimentalSet("no-"+experimentFastResume, "", "cuven,https3"); has(on, experimentFastResume) {
+		t.Errorf("no-fast-resume left it on: %q", on)
+	}
+	if on := ExperimentalSet("", "", "cuven,https3"); has(on, experimentIdleKeepers) {
+		t.Errorf("a row without DefaultOn is on by default: %q", on)
+	}
+}
+
+// withoutExperimentDefaults runs a test of the explicit choice and arm rules with every DefaultOn row left off.
+func withoutExperimentDefaults(t *testing.T) {
+	t.Helper()
+	experimentDefaults.Store(false)
+	t.Cleanup(func() { experimentDefaults.Store(true) })
 }
 
 // 握手合并 needs nothing from the relay (the client coalesces to every relay: wg's coalesceFirstContact is true), so the

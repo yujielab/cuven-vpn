@@ -15,8 +15,10 @@ import (
 // Only hellos that verified enter the cache, so its size follows the devices' connection rate, not a prober's. An
 // entry lives while its token could still verify: a token minted at minute m verifies until the end of minute
 // m + Skew, so tokenLifetime covers 2·Skew + 1 minutes after the earliest acceptance, plus a minute for clock
-// steps. Memory only; nothing is written anywhere. The relay has one cache, shared by the TCP port and the twin
-// address. Cost: a 2 MiB ring (65536 × 32 bytes) when Mirage or Twin is on, about 10 MiB of heap when full (measured).
+// steps. Memory only; nothing is written anywhere. The relay has one cache, shared by the TCP port, the twin
+// address, Mirage on the QUIC port and the QUIC port's DATAGRAM mark (-quic-datagram-mark; it keeps a cache of its
+// own when Mirage on the QUIC port has already checked the hello), so a token seen on one is a replay on the others;
+// QUIC adds one verified hello per marked connection, well within tokenCacheSize. Cost: a 2 MiB ring (65536 × 32 bytes) when Mirage or Twin is on, about 10 MiB of heap when full (measured).
 
 const (
 	tokenLifetime  = (2*mirage.Skew + 2) * time.Minute

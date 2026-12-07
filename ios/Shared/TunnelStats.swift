@@ -190,11 +190,11 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// nil for mode 0 (NewReno), unless TCP 加速 (TCP-TERM) pins the upload to BBRv1 ("bbr1"):
         /// otherwise nothing experimental to show.
         init?(mode: Int64, live: CoreStatsValues?) {
-            let pinned = live?.tunnelCCUpload == "bbr1"
+            let pinned = live?.tunnelCCUpload == "bbr1" || live?.tunnelCCUpload == "losstol"
             guard (1...3).contains(mode) || (mode == 0 && pinned) else { return nil }
             self.mode = mode
-            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3", "bbr1"]) }
-            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "trm", "none"]) }
+            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3", "bbr1", "losstol"]) }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "losstol", "trm", "none"]) }
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
             bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil

@@ -116,6 +116,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 			egress.allow = append([]netip.Prefix(nil), cfg.EgressAllow...)
 			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), egress, opts.Counters)
 			tcpTerm.dial = exitDialer(cfg.ExitAddresses)
+			tcpTerm.bound = len(cfg.ExitAddresses) > 0
 		} else {
 			negotiation.Offer &^= NegSetOf(NegTrm)
 		}

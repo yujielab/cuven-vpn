@@ -5,7 +5,10 @@ package mobile
 // parameter (decide's Engine.SetTunnelCC: 0 NewReno, 1 断路器, 2 BBRv3, 3 自动). The TCP carrier rides the kernel's
 // controller and raw UDP has none, so the picker needs HTTPS/3; 高安全模式 always keeps NewReno (E4).
 
-import "github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+import (
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
 
 const (
 	experimentTunnelCC        = "tunnel-cc"
@@ -35,7 +38,8 @@ var (
 	tunnelCCBBR3Armable    = (bbr3.GatePassed && tunnelCCBBR3Installs) || pushAutoCC
 	tunnelCCBreakerArmable = tunnelCCBreakerOffered
 	tunnelCCAutoArmable    = (ccLossyLong == tunnelCCBreaker && tunnelCCBreakerArmable) ||
-		(ccLossyLong == tunnelCCBBR3 && tunnelCCBBR3Armable) || ccLossyLong == tunnelCCBBR1
+		(ccLossyLong == tunnelCCBBR3 && tunnelCCBBR3Armable) || ccLossyLong == tunnelCCBBR1 ||
+		ccLossyLong == int64(wg.TunnelCCLossTol) // installs like BBRv1 (r17)
 )
 
 // The ⓘ's sentences for 断路器 and 自动 while they run NewReno (pinned by TestTunnelCCListedAndHonest). A gate that
@@ -55,7 +59,7 @@ func tunnelCCInfo() string {
 	if !tunnelCCBBR3Armable {
 		bbr = tunnelCCBBR3Gated
 	}
-	auto := "自动（默认）：按这个网络最近测得的丢包和延迟为每个连接选择：受到限速时用 NewReno；丢包多或线路本身的往返延迟在 80 毫秒以上时上传和下载都用 BBRv1；其他情况上传用 BBRv3，下载请服务器用 BBRv1。上传随时切换，下载从下次连接起生效；每个网络最多 10 分钟改变一次。"
+	auto := "自动（默认）：按这个网络最近测得的丢包和延迟为每个连接选择：受到限速时用 NewReno；丢包多或线路本身的往返延迟在 80 毫秒以上时上传用能容忍丢包的 BBRv1（按测得的随机丢包多发相应的数据，最多 25%），下载用 BBRv1；其他情况上传用 BBRv3，下载请服务器用 BBRv1。上传随时切换，下载从下次连接起生效；每个网络最多 10 分钟改变一次。"
 	if !tunnelCCAutoArmable {
 		auto = tunnelCCAutoAsNewReno
 	}
@@ -64,8 +68,9 @@ func tunnelCCInfo() string {
 }
 
 // tunnelCCBBR3Gated is BBRv3's ⓘ sentence while it has not passed its gate (pinned by TestTunnelCCListedAndHonest).
-// tunnelCCWithTCPTerm: a trm session uploads with BBRv1 and the relay moves its downlink (batch 15 review).
-const tunnelCCWithTCPTerm = "开启「TCP 加速」且服务器支持时，上传改用 BBRv1，下载由服务器改用能容忍丢包的算法，不按这里的选择。"
+// tunnelCCWithTCPTerm: a trm session uploads with the loss-tolerant controller (BBRv1 that makes up for measured
+// random loss, r17) and the relay moves its downlink the same way (batch 15 review).
+const tunnelCCWithTCPTerm = "开启「TCP 加速」且服务器支持时，上传和下载都改用能容忍丢包的 BBRv1（按测得的随机丢包多发相应的数据，最多 25%），不按这里的选择。"
 
 const tunnelCCBBR3Gated = "BBRv3：BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用。"
 

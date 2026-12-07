@@ -49,6 +49,11 @@ func TestPathSim(t *testing.T) {
 	if s, err := strconv.Atoi(os.Getenv("CUVEN_SIM_SEEDS")); err == nil && s > 0 {
 		seeds = s
 	}
+	// CUVEN_SIM_SEED_BASE starts the seeds there (default 0), so runs over disjoint seed ranges can go in parallel.
+	base := 0
+	if b, err := strconv.Atoi(os.Getenv("CUVEN_SIM_SEED_BASE")); err == nil && b > 0 {
+		base = b
+	}
 	file, err := os.Create(out)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +73,8 @@ func TestPathSim(t *testing.T) {
 			if os.Getenv("CUVEN_SIM_STACK") == "1" {
 				run, source = RunStack, "sim-stack"
 			}
-			for _, l := range run(t, cell, uint64(seed)+1) {
+			for _, l := range run(t, cell, uint64(base+seed)+1) {
+				l.Run = uint64(base+seed) + 1
 				if err := encoder.Encode(pathclass.RecordOf(source, l)); err != nil {
 					t.Fatal(err)
 				}

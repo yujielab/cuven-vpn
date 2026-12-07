@@ -49,12 +49,19 @@ clean and udpblock ≈ 3 h each):
 
 ```sh
 # host A, ≈ 12.5 h
-sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-a -paths loss10,clean,loss1
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-a -paths loss10,clean,loss1 \
+  -add-solomon "标准-trmBBRv1=obf:1,transport:0,relay:-trm-cc=bbr1,losstol:0"
 # host B, ≈ 12 h
-sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-b -paths rtt300,loss3,udpblock
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-b -paths rtt300,loss3,udpblock \
+  -add-solomon "标准-trmBBRv1=obf:1,transport:0,relay:-trm-cc=bbr1,losstol:0"
 # host C, ≈ 10.5 h, plus core/wg's paced cost cell (~12 min), which only this host runs
 sudo scripts/lab/matrix.sh /tmp/m-c -paths rtt150,policed,bloated
 ```
+
+**The guard row, 标准-trmBBRv1, runs on hosts A and B only**, which together cover loss1, loss3 and loss10. It is 标准
+with the relay's TCP-TERM downlink on BBRv1 (`-trm-cc=bbr1`) and the client's `wg.LossTolerantCC` off. It validates
+the loss-tolerant default at n=10 on the lossy paths. Hosts A and B run it on every path in their lists (clean on A; rtt300 and
+udpblock on B), which adds about 1 h each: A ≈ 13.5 h, B ≈ 13 h.
 
 Then copy the three OUT directories to one machine. Each one holds `settings.json`, `matrix-<path>.json` and
 `cost-cell.json` if present; the binaries are not needed. Merge them with no lab and no root:
@@ -63,7 +70,7 @@ Then copy the three OUT directories to one machine. Each one holds `settings.jso
 cd core && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -merge /tmp/m-a,/tmp/m-b,/tmp/m-c -out /tmp/matrix-final
 ```
 
-`-merge` refuses directories that ran with different settings or rows, or that contain the same path class twice.
+`-merge` refuses directories that ran with different measurement settings (rows may differ, as with the guard row), or that contain the same path class twice.
 It marks the table when the runs measured different commits, and lists any path class missing from all of them.
 The merged `MATRIX.md` lists path classes in the usual order, followed by the cost cell.
 
@@ -76,6 +83,7 @@ The merged `MATRIX.md` lists path classes in the usual order, followed by the co
 | Solomon 强混淆 | this checkout | obf 2 |
 | Solomon 优先TCP | this checkout | transport 1 |
 | Solomon 自动CC | this checkout | tunnel CC 3 (自动) |
+| Solomon 标准-trmBBRv1 (guard, hosts A and B) | this checkout | 标准 + relay `-trm-cc=bbr1` + client LossTolerantCC off |
 | hysteria2-brutal, hysteria2-bbr | hysteria app/v2.14.0 (commit c2b181e0) | Brutal states the line rate |
 | tuic-v5 | sing-box v1.14.7 | |
 | wireguard | wireguard-go v0.0.0-20261024220952-b3bc704ef0ee, wg from apt | the rival binary with its Linux offloads |
@@ -138,7 +146,7 @@ results.**
 ## Quick A/B (tracks choosing between two approaches)
 
 This runs n=3 on one path and takes a few minutes. Each Solomon row is
-`Label=obf:N,transport:N,cc:N,hs:0|1,fq:0|1,shaping:N,ref:0|1`. Add `relay:-flag=value` and `env:KEY=VALUE` as many
+`Label=obf:N,transport:N,cc:N,hs:0|1,fq:0|1,losstol:0|1,shaping:N,ref:0|1`. Add `relay:-flag=value` and `env:KEY=VALUE` as many
 times as needed to pass a track's switch.
 
 ```sh

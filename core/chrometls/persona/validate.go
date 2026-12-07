@@ -40,7 +40,7 @@ func Decode(data []byte) (*Spec, error) {
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
 		return nil, errorf("指纹参数格式错误")
 	}
-	if s.Grammar != GrammarVersion {
+	if s.Grammar != 1 && s.Grammar != GrammarVersion {
 		return nil, errorf("指纹参数语法版本 %d 不受支持", s.Grammar)
 	}
 	return &s, nil
@@ -237,8 +237,12 @@ var (
 // psk_dhe_ke only, ALPN h2 (TCP) and h3 (QUIC) only, windows at or above
 // Cuven's floors, and every size inside its range.
 func (s *Spec) Validate() error {
-	if s.Grammar != GrammarVersion {
+	if s.Grammar != 1 && s.Grammar != GrammarVersion {
 		return errorf("指纹参数语法版本 %d 不受支持", s.Grammar)
+	}
+	if s.Grammar == 1 && (s.Initial.FirstPacketNumberLength != 0 || s.Initial.Chaos != nil &&
+		(s.Initial.Chaos.Splits != (Range{}) || s.Initial.Chaos.Head != (Range{}))) {
+		return errorf("语法版本 1 没有 firstPacketNumberLength、chaos head 和 chaos splits，请写 grammar 2")
 	}
 	if !namePattern.MatchString(s.Name) {
 		return errorf("name 无效")
@@ -582,11 +586,19 @@ func (i *Initial) validate() error {
 		return errorf("pings 应在 0–8 之间")
 	case i.FirstPacketNumber < 0 || i.FirstPacketNumber > 16:
 		return errorf("firstPacketNumber 应在 0–16 之间")
+	case i.FirstPacketNumberLength < 0 || i.FirstPacketNumberLength > 4:
+		return errorf("firstPacketNumberLength 应在 0–4 之间")
 	}
 	if c := i.Chaos; c != nil {
 		in := func(r [2]int, lo, hi int) bool { return r[0] >= lo && r[1] >= r[0] && r[1] <= hi }
 		if !in(c.Packets, 1, 6) || !in(c.Pieces, 1, 16) || !in(c.Pings, 0, 16) || !in(c.Paddings, 0, 12) || !in(c.PaddingLength, 1, 300) {
 			return errorf("chaos 超出范围")
+		}
+		if c.Head != (Range{}) && (!in(c.Head, 1, 256) || c.Packets != (Range{2, 2}) || c.Pieces[0] < 2) {
+			return errorf("chaos head 只用于两个包的首包，应在 1–256 之间，每包至少 2 段")
+		}
+		if c.Splits != (Range{}) && (!in(c.Splits, 0, 16) || c.Head == (Range{})) {
+			return errorf("chaos splits 只用于 Chromium 的首包布局（需要 head），应在 0–16 之间")
 		}
 	}
 	return nil

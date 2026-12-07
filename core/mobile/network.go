@@ -161,6 +161,7 @@ type pathRisky interface {
 // change that may follow; it never swaps on the hint alone. It never blocks and returns false when no running engine
 // takes the hint (Hysteria 2 ignores it).
 func (e *Engine) PathAtRisk() bool {
+	quiet()
 	live := e.current()
 	if live == nil || !live.running() {
 		return false

@@ -619,7 +619,7 @@ test_install_self_signed() {
     expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
     "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
         fail "the relay does not offer split envelopes by default"
@@ -881,7 +881,7 @@ test_domain() {
     echo "relay.example.com 203.0.113.99" >"$STUB_STATE/hosts"
     expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM --single-device
     local unit=$root/etc/systemd/system/cuven-relay.service payload
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     expect_grep 'resolves to 203.0.113.99 but not to 203.0.113.10' "$env/err"
     expect_grep '^domain=relay.example.com$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/cuven/tls/key.pem ]] || fail "a self-signed key was created in domain mode"
@@ -900,7 +900,7 @@ test_domain() {
     expect_status 1 setsid -w bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --no-domain
     expect_grep 'certificate changes .*Pass --yes' "$env/err"
     expect_status 0 install_cuven --no-domain
-    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     expect_grep '^domain=$' "$root/etc/cuven/cuven.conf"
 }
 
@@ -910,7 +910,7 @@ test_domain() {
 test_wildcard() {
     new_env wildcard
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
-    local token=$root/etc/cuven/dns-token label payload
+    local token=$root/etc/cuven/dns-token label payload json
     printf 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab\n' >"$env/token"
     printf 'two tokens\n' >"$env/bad-token"
     for bad in "--dns-provider cloudflare" "--wildcard-domain example.com" \
@@ -930,7 +930,7 @@ test_wildcard() {
 
     expect_status 0 install_cuven --host 203.0.113.10 --single-device \
         --wildcard-domain Example.COM --dns-provider cloudflare --dns-token-file "$env/token"
-    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     expect_grep '^LoadCredential=dns-token:/etc/cuven/dns-token$' "$unit"
     expect_no_grep 'tls-cert' "$unit"
     expect_eq "$(cat "$token")" AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab "token"
@@ -958,6 +958,13 @@ test_wildcard() {
     expect_status 2 install_cuven --hop-ports 20000-20099
     expect_grep 'endpoint hopping needs a certificate file' "$env/err"
 
+    # Rome on a DNS-01 wildcard server (review item 13): the link names the label, with no pin (there is no cert.pem
+    # to pin, and the certificate renews).
+    expect_status 0 install_cuven --rome
+    json=$(decode_rome "$(cat "$STUB_STATE/qr-input")")
+    expect_eq "$(field "$json" sni)" "$label.example.com" "Rome link sni (DNS-01 wildcard)"
+    expect_eq "$(field "$json" pin)" "" "Rome link pin (DNS-01 wildcard)"
+
     # Your own wildcard certificate: same label, no token, hopping allowed.
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=example.com \
         -addext 'subjectAltName=DNS:*.example.com,DNS:example.com' -keyout "$env/wild.key" -out "$env/wild.pem" 2>/dev/null
@@ -975,6 +982,13 @@ test_wildcard() {
     expect_grep '^wildcard_mode=cert$' "$settings"
     cmp -s "$env/wild.pem" "$root/etc/cuven/tls/cert.pem" || fail "the certificate was not installed"
     expect_mode "$root/etc/cuven/tls/key.pem" 600
+    # With your own wildcard certificate a Rome link names the label too: a pin of the CA-issued leaf would break at
+    # its first renewal.
+    expect_status 0 ctl rome add cert-user --payload-only
+    json=$(decode_rome "$(cat "$env/out")")
+    expect_eq "$(field "$json" sni)" "$label.example.com" "Rome link sni (own wildcard certificate)"
+    expect_eq "$(field "$json" pin)" "" "Rome link pin (own wildcard certificate)"
+    expect_status 0 install_cuven --no-rome
 
     # --no-wildcard: back to a self-signed certificate and a pin.
     expect_status 0 install_cuven --no-wildcard --no-hop
@@ -1028,7 +1042,7 @@ exec "$relay" "\$@"
 WRAP
     chmod 755 "$env/relay-noterm"
     CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" \
-        --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 --single-device $(fresh_domain)
+        --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 --single-device --no-domain
     expect_grep 'no -tcp-termination; TCP termination stays off' "$env/err"
     expect_no_grep 'tcp-termination' "$unit"
     expect_grep '^tcp_termination=0$' "$settings"
@@ -1418,8 +1432,9 @@ test_tuning_without_bbr() {
     expect_no_grep 'congestion|qdisc' "$file"
     [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "the module file stayed without BBR"
     expect_grep "this kernel has no BBR, so the relay's TCP port uses cubic\.$" "$env/err"
-    # No tuning warning; the fingerprint advice (FP-3, and the summary's no-decoy warning) is the only one.
-    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名\|^warning: no decoy site:\|^warning: 没有伪装站点') == 0 ]] ||
+    # No tuning warning; the fingerprint advice (FP-3, and the summary's no-decoy warning) and the 0-RTT notice of a
+    # new install's default -early-data are the only ones.
+    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名\|^warning: no decoy site:\|^warning: 没有伪装站点\|^warning: 0-RTT 的连接请求没有前向保密。$\|^warning: the connect request sent in 0-RTT has no forward secrecy\.$') == 0 ]] ||
         fail "unexpected warning" "$(grep '^warning' "$env/err")"
 
     new_env tuning-container
@@ -1457,7 +1472,7 @@ test_quic_bbr() {
     # A relay build without -quic-cc still gets -bbr.
     old_relay
     expect_status 0 install_old --quic-bbr
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr -early-data$' "$unit"
     expect_grep 'QUIC congestion control: bbr1 \(experimental' "$env/err"
 }
 
@@ -1498,7 +1513,7 @@ test_quic_cc() {
     # An older relay build: bbr1 falls back to -bbr; the allow list only warns, and the summary reports what runs.
     old_relay
     expect_status 0 install_old --quic-cc bbr1 --tunnel-cc-allow breaker
-    expect_grep ' -bbr$' "$unit"
+    expect_grep ' -bbr -early-data$' "$unit"
     expect_no_grep 'tunnel-cc-allow breaker' "$unit"
     expect_grep 'no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update' "$env/err"
     expect_no_grep 'downlink controllers clients may ask for' "$env/err"
@@ -1935,6 +1950,276 @@ device_key() {
     awk -F '\t' -v n="$1" '$1 == n { print $2 }' "$root/etc/cuven/clients"
 }
 
+# decode_rome prints the JSON of a ROME1 link.
+decode_rome() {
+    local text=${1#ROME1:}
+    text=$(printf '%s' "$text" | tr '_-' '/+')
+    case $((${#text} % 4)) in
+    2) text+='==' ;;
+    3) text+='=' ;;
+    esac
+    printf '%s' "$text" | base64 -d
+}
+
+test_rome() {
+    new_env rome
+    local unit=$root/etc/systemd/system/cuven-relay.service users=$root/etc/cuven/rome-users link json line
+    # Without --rome nothing of Rome is set up.
+    expect_status 0 install_cuven --host 203.0.113.10
+    expect_no_grep ' -rome-' "$unit"
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$unit"
+    expect_grep '^rome=0$' "$root/etc/cuven/cuven.conf"
+    [[ ! -e $users ]] || fail "a Rome users file without --rome"
+    expect_status 1 ctl rome list
+    expect_grep 'Cuven Rome is off on this server' "$env/err"
+
+    # --rome adds the users file, the relay flags and a first user, whose link is shown once as a QR code.
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --rome
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    # Rome's egress check reads the host's addresses over netlink.
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK$' "$unit"
+    expect_grep '^rome=1$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^rome_0rtt=1$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^rome_turbo_mbps=0$' "$root/etc/cuven/cuven.conf"
+    expect_mode "$users" 640
+    expect_grep '^chown root:cuven-relay .*/etc/cuven/rome-users$' "$STUB_LOG"
+    expect_grep '^Rome user home$' "$env/err"
+    expect_grep '^Cuven Rome: on the same ports, 1 user\(s\), no turbo, 0-RTT logins accepted\.' "$env/err"
+    link=$(cat "$STUB_STATE/qr-input")
+    [[ $link == ROME1:* ]] || fail "the QR code holds $link"
+    expect_no_grep 'ROME1:' "$env/out"
+    expect_no_grep 'ROME1:' "$env/err"
+    json=$(decode_rome "$link")
+    expect_eq "$(field "$json" n)" home "link name"
+    expect_eq "$(field "$json" pin)" "$("$relay" -print-pin -tls-cert "$root/etc/cuven/tls/cert.pem")" "link pin"
+    grep -q '"h":\["203.0.113.10"\]' <<<"$json" || fail "link hosts: $json"
+    expect_eq "$(field "$json" p)" 443 "link port"
+    line=$(grep '# home$' "$users")
+    expect_eq "${line%% *}" "$(field "$json" u)" "key ID in the users file"
+    expect_no_secrets "$(field "$json" k)"
+    # The relay confirmed the users file.
+    grep -q " rome-users=$(sha256sum <"$users" | cut -d ' ' -f 1) " "$root/var/lib/cuven-relay/reload-status" ||
+        fail "the reload status does not hold the users file's digest"
+
+    expect_status 0 ctl rome add laptop --payload-only --rate 50 --turbo 100 --sessions 2
+    expect_eq "$(wc -l <"$env/out")" 1 "--payload-only output lines"
+    json=$(decode_rome "$(cat "$env/out")")
+    expect_eq "$(field "$json" n)" laptop "link name"
+    expect_grep ' sessions=2 rate=6250000 turbo=12500000 # laptop$' "$users"
+    expect_grep 'the server offers no turbo' "$env/err"
+    expect_grep 'private key of Rome user laptop' "$env/err"
+    expect_no_secrets "$(field "$json" k)"
+    expect_status 1 ctl rome add laptop
+    expect_grep 'already exists' "$env/err"
+    local bad
+    for bad in "" "bad/name" "x --rate 0" "x --rate 100001" "x --turbo x" "x --sessions 65" "x --sessions 0" \
+        "x --show-text --payload-only" "x y" "x --frobnicate" "x --rate"; do
+        # shellcheck disable=SC2086 # The arguments are split on purpose.
+        expect_status 2 ctl rome add $bad
+    done
+    expect_status 2 ctl rome
+    expect_status 2 ctl rome frobnicate
+    expect_status 2 ctl rome remove
+    expect_status 1 ctl rome remove nobody
+    expect_grep 'no Rome user named nobody' "$env/err"
+
+    expect_status 0 ctl rome list
+    expect_grep '^Rome users: 2 \(server turbo: none\)$' "$env/out"
+    expect_grep '^  home +active +sessions 4 +rate - +turbo - +key [A-Za-z0-9_-]{22}$' "$env/out"
+    expect_grep '^  laptop +active +sessions 2 +rate 50 Mbit/s +turbo 100 Mbit/s +key ' "$env/out"
+    expect_status 0 ctl rome disable laptop
+    expect_grep ' turbo=12500000 disabled # laptop$' "$users"
+    expect_status 0 ctl rome list
+    expect_grep '^  laptop +disabled ' "$env/out"
+    expect_status 0 ctl rome enable laptop
+    expect_grep ' turbo=12500000 # laptop$' "$users"
+    expect_status 0 ctl status
+    expect_grep '^Cuven Rome: on, 2 user\(s\), turbo off, 0-RTT on$' "$env/out"
+    expect_status 0 ctl rome remove laptop
+    expect_no_grep 'laptop' "$users"
+    expect_grep 'its sessions ended' "$env/err"
+
+    # Rome users keep the relay running without any code or client.
+    expect_status 0 ctl code revoke home --yes
+    expect_no_grep '^systemctl disable' "$STUB_LOG"
+    [[ -e $STUB_STATE/active/cuven-relay.service ]] || fail "the relay stopped while a Rome user is left"
+    # A Rome-only server turning Rome off has nothing left to serve: the relay
+    # stops rather than keep serving Rome with its old flags; --rome brings it back.
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-rome
+    expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --rome
+    expect_grep '^systemctl restart cuven-relay.service$' "$STUB_LOG"
+    expect_status 0 ctl code revoke home --yes # the reinstall's first code: Rome-only again
+    : >"$STUB_LOG"
+    expect_status 0 ctl rome remove home
+    expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
+    expect_grep 'no relay key, no code and no Rome user is left' "$env/err"
+
+    # A turbo cap and no 0-RTT; Rome without users gets a first user again.
+    expect_status 0 install_cuven --rome-turbo-mbps 200 --no-rome-0rtt
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-turbo-max-mbps 200$' "$unit"
+    expect_grep '^rome_turbo_mbps=200$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^Cuven Rome: on the same ports, 1 user\(s\), turbo up to 200 Mbit/s per user, no 0-RTT\.' "$env/err"
+    expect_eq "$(grep -cv '^#' "$users")" 1 "Rome users after the reinstall"
+    expect_status 0 ctl rome add fast --payload-only --turbo 300
+    expect_grep 'cap of 200 Mbit/s is lower than --turbo 300' "$env/err"
+    # An upgrade with users adds none.
+    expect_status 0 install_cuven
+    expect_eq "$(grep -cv '^#' "$users")" 2 "Rome users after the upgrade"
+
+    # --no-rome keeps the users for later.
+    expect_status 0 install_cuven --no-rome
+    expect_no_grep ' -rome-' "$unit"
+    expect_eq "$(grep -cv '^#' "$users")" 2 "Rome users kept"
+    expect_status 1 ctl rome add x
+    expect_grep 'Cuven Rome is off' "$env/err"
+    # The name goes into the link's n: control and bidi characters are refused (the name is ASCII letters, digits,
+    # '.', '_' and '-'), checked before Rome's state.
+    expect_status 2 ctl rome add $'bad\x01name'
+    expect_status 2 ctl rome add $'bad\u202ename'
+
+    for bad in "--rome --no-rome" "--rome-0rtt --no-rome-0rtt" "--rome-turbo-mbps 100001" "--rome-turbo-mbps x" \
+        "--rome-turbo-mbps" "--rome=1" "--no-rome=yes"; do
+        # shellcheck disable=SC2086 # The options are split on purpose.
+        expect_status 2 bash "$vps/cuven-install.sh" $bad
+        expect_grep '^error: ' "$env/err"
+    done
+
+    # A relay build without Rome: asked for, it is refused before the configuration changes.
+    new_env rome-old
+    cat >"$env/relay-old" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -rome-' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-old"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes --no-domain --host 203.0.113.10 --rome
+    expect_grep 'this relay build has no Cuven Rome' "$env/err"
+    [[ ! -e $root/etc/cuven/cuven.conf ]] || fail "the settings were written"
+    [[ ! -e $root/usr/local/bin/cuven-wg-relay ]] || fail "the refused relay build was installed"
+    # On an installed server the refusal leaves the installed relay as it was.
+    expect_status 0 install_cuven --host 203.0.113.10 --rome
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes --rome
+    cmp -s "$relay" "$root/usr/local/bin/cuven-wg-relay" || fail "a refused upgrade replaced the relay binary"
+
+    # Entry/exit split: Rome's flows leave from the exit address too, and a build
+    # that cannot do that is refused rather than leaving from the entry address.
+    new_env rome-exit
+    unit=$root/etc/systemd/system/cuven-relay.service
+    export STUB_EXTRA_ADDRESS4=203.0.113.20
+    expect_status 0 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20 --rome
+    expect_grep '^ExecStart=.* -exit-address 203\.0\.113\.20 .*-rome-exit4 203\.0\.113\.20( |$)' "$unit"
+    expect_no_grep '-rome-exit6' "$unit"
+    cat >"$env/relay-noexit" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -rome-exit' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-noexit"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noexit" --cuvenctl "$vps/cuvenctl" --yes
+    expect_grep 'cannot send Cuven Rome.s flows from the exit address' "$env/err"
+    cmp -s "$relay" "$root/usr/local/bin/cuven-wg-relay" || fail "a refused upgrade replaced the relay binary"
+    unset STUB_EXTRA_ADDRESS4
+}
+
+# test_mirage: PROBE-1's installer side. A new domain install gets Mirage
+# pass-through by default, with Caddy as the website origin; --no-mirage
+# removes the origin; a bare IP never gets it; a relay build without the flag
+# keeps the setting for later.
+test_mirage() {
+    new_env mirage
+    local unit=$root/etc/systemd/system/cuven-relay.service origin=$root/etc/systemd/system/cuven-origin.service
+    local settings=$root/etc/cuven/cuven.conf caddyfile=$root/etc/cuven-origin/Caddyfile
+    cat >"$env/relay-mirage" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 || true
+    printf '  -mirage-origin-cert string\n'
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-mirage"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$env/bin/caddy"
+    chmod 755 "$env/bin/caddy"
+    local install=(bash "$vps/cuven-install.sh" --binary "$env/relay-mirage" --cuvenctl "$vps/cuvenctl" --yes)
+
+    # A new install with a domain: on by default.
+    : >"$STUB_LOG"
+    expect_status 0 "${install[@]}" --host 203.0.113.10 --domain relay.example.com --single-device
+    expect_grep '^mirage=1$' "$settings"
+    # Compat by default (today's apps send no token): the origin runs, the relay only counts.
+    expect_grep '^ExecStart=.* -mirage-origin 127\.0\.0\.1:8443 -twin-origin-private( |$)' "$unit"
+    expect_no_grep ' -mirage strict' "$unit"
+    expect_grep '^mirage_strict=0$' "$settings"
+    expect_grep '^ExecStart=.*/caddy run --config /etc/cuven-origin/Caddyfile --adapter caddyfile$' "$origin"
+    expect_grep '^DynamicUser=yes$' "$origin"
+    expect_grep '^BindReadOnlyPaths=/etc/cuven-origin/empty:/srv/cuven-decoy$' "$origin"
+    expect_grep '^https://relay\.example\.com:8443 \{$' "$caddyfile"
+    expect_grep '^http://relay\.example\.com \{$' "$caddyfile"
+    expect_grep 'header >Alt-Svc "h3=\\":443\\"; ma=2592000"' "$caddyfile"
+    expect_grep '^systemctl restart cuven-origin\.service$' "$STUB_LOG"
+    expect_grep 'Mirage pass-through \(experimental\)' "$env/err"
+    # --mirage-strict splices, for apps that send the token; refused without --mirage.
+    expect_status 0 "${install[@]}" --mirage-strict
+    expect_grep '^ExecStart=.* -mirage-origin 127\.0\.0\.1:8443 -twin-origin-private -mirage strict( |$)' "$unit"
+    expect_grep '^mirage_strict=1$' "$settings"
+    expect_status 0 "${install[@]}" --no-mirage-strict
+    expect_no_grep ' -mirage strict' "$unit"
+
+    # An upgrade keeps it; a decoy URL is proxied by the origin.
+    expect_status 0 "${install[@]}" --decoy-url https://www.example.org
+    expect_grep '^mirage=1$' "$settings"
+    expect_grep 'reverse_proxy https://www\.example\.org \{' "$caddyfile"
+
+    # --no-mirage removes the origin and the relay's flags.
+    : >"$STUB_LOG"
+    expect_status 0 "${install[@]}" --no-mirage
+    expect_grep '^mirage=0$' "$settings"
+    [[ ! -e $origin ]] || fail "the origin unit was kept after --no-mirage"
+    [[ ! -e $caddyfile ]] || fail "the Caddyfile was kept after --no-mirage"
+    expect_no_grep '-mirage-origin' "$unit"
+    expect_grep '^systemctl disable --now cuven-origin\.service$' "$STUB_LOG"
+    # An upgrade does not turn it back on.
+    expect_status 0 "${install[@]}"
+    expect_grep '^mirage=0$' "$settings"
+
+    # A bare IP: never on its own, refused when asked for.
+    new_env mirage-ip
+    expect_status 1 install_cuven --host 203.0.113.10 --no-domain --single-device --mirage
+    expect_grep '\-\-mirage needs --domain' "$env/err"
+    expect_status 1 install_cuven --host 203.0.113.10 --no-domain --single-device --mirage-strict
+    expect_grep '\-\-mirage-strict needs --mirage' "$env/err"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^mirage=0$' "$root/etc/cuven/cuven.conf"
+
+    # A relay build without -mirage-origin-cert: kept for after an update, no origin yet.
+    new_env mirage-old
+    cat >"$env/relay-nomirage" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -mirage-origin-cert( |\$)' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-nomirage"
+    expect_status 0 bash "$vps/cuven-install.sh" --binary "$env/relay-nomirage" --cuvenctl "$vps/cuvenctl" --yes \
+        --host 203.0.113.10 --domain relay.example.com --single-device
+    expect_grep '^mirage=1$' "$root/etc/cuven/cuven.conf"
+    [[ ! -e $root/etc/systemd/system/cuven-origin.service ]] || fail "an origin without a relay that splices to it"
+    expect_grep 'takes effect with a relay build that has -mirage-origin-cert' "$env/err"
+}
+
 test_installer_first_code() {
     new_env first-code
     expect_status 0 install_cuven --host 203.0.113.10
@@ -2320,7 +2605,7 @@ tests=(
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
-    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
+    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome test_mirage
 )
 failed=()
 for test in "${tests[@]}"; do

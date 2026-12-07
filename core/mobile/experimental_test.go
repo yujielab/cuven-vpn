@@ -130,6 +130,7 @@ func TestExperimentalListShape(t *testing.T) {
 }
 
 func TestExperimentalSet(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	saved, reach := experiments, experimentsReachExtension
 	experimentsReachExtension = true
 	t.Cleanup(func() {
@@ -222,6 +223,7 @@ func ids(list []experiment) []string {
 // With every real seam wired, the real catalogue keeps its rules: nothing is listed before the extension is reached,
 // the persona needs HTTPS/3, the PQ switch is never an arm, and every switch is turned off again.
 func TestRealCatalogueWired(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	type seam struct {
 		at  *func(bool)
 		was func(bool)
@@ -452,6 +454,7 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 
 // 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
 func TestEarlySettingsExcludesFallback(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	if got := ExperimentalSet(experimentEarlySettings, "", "hy2"); got != experimentEarlySettings {
 		t.Fatalf("on = %q", got)
@@ -470,6 +473,7 @@ func TestEarlySettingsExcludesFallback(t *testing.T) {
 
 // 唤醒后立即重连 is for Cuven Solomon only (Hysteria 2 already redials on that rule) and may be an arm outside 高安全模式.
 func TestWakeRedialNeedsSolomon(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	if got := ExperimentalSet(experimentWakeRedial, "", "cuven,rawudp"); got != experimentWakeRedial {
 		t.Fatalf("on = %q", got)
@@ -487,6 +491,7 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 
 // 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
 func TestFastResumeConditions(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
 		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
 	}
@@ -571,12 +576,13 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 		}
 	}
 	// What each choice runs today: the relay never installs 断路器; BBRv3 runs experimentally under the push; 自动
-	// follows the lead's table (policer NewReno; lossy or long BBRv1 both ways; else BBRv3 up, BBRv1 down).
+	// follows the lead's table (policer NewReno; lossy or long: the loss-tolerant uploader up, BBRv1 down; else BBRv3 up,
+	// BBRv1 down).
 	want := []string{"断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
-		"受到限速时用 NewReno", "丢包多或线路本身的往返延迟在 80 毫秒以上时上传和下载都用 BBRv1",
+		"受到限速时用 NewReno", "丢包多或线路本身的往返延迟在 80 毫秒以上时上传用能容忍丢包的 BBRv1（按测得的随机丢包多发相应的数据，最多 25%），下载用 BBRv1",
 		"其他情况上传用 BBRv3，下载请服务器用 BBRv1", "下载从下次连接起生效", "监控页显示实际使用的算法",
 		"选择 NewReno 或断路器时下载方向保持服务器默认算法",
-		"开启「TCP 加速」且服务器支持时，上传改用 BBRv1，下载由服务器改用能容忍丢包的算法，不按这里的选择。"}
+		tunnelCCWithTCPTerm}
 	if pushAutoCC {
 		want = append(want, "BBRv3：上传用 BBRv3（尚未通过实验室门槛，按实验性启用）")
 	} else {
@@ -599,6 +605,7 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 // not install it) or one excluded in 高安全 or 智能; the choices that run (BBRv3 under the push, 自动) arm in 标准 only.
 // A saved choice is kept either way.
 func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	runs := map[string]bool{experimentTunnelCCBreaker: false, experimentTunnelCCBBR3: pushAutoCC, experimentTunnelCCAuto: true}
 	for id, armable := range runs {
@@ -645,6 +652,7 @@ func TestWakeRedialClaims(t *testing.T) {
 // TCP 加速's honest claims (DECISIONS #7): what the relay sees, that it needs -tcp-termination, the lab number as
 // lab only, and its exclusions; and the engine asks for it only with the switch on, on HTTPS/3, outside 高安全模式.
 func TestTCPTermClaims(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	var row experiment
 	for _, e := range experiments {
 		if e.ID == experimentTCPTerm {

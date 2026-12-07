@@ -29,7 +29,8 @@ import (
 //   - QUIC datagrams and H3_DATAGRAM (old clients need them);
 //   - QUIC's stream limits (16 and 8 against 100 and 100), HTTP/3's header limit (8 KiB against 16 KiB) and HTTP/2's
 //     stream limit (16 against 250): the reference's values would let unauthenticated peers pin several times today's
-//     goroutines and header buffers per connection (DESIGN14 P4b's bound), so they stay;
+//     goroutines and header buffers per connection (DESIGN14 P4b's bound), so they stay, except with Cuven Rome on
+//     (HTTPS3Options.Rome), which carries one stream per flow and takes the reference's stream limits;
 //   - the QUIC receive windows (64/128 KiB against 512/768 KiB), for the same bound;
 //   - HTTP/2's announced windows (8 MiB against 1 MiB): authorized carriers need 8 MiB and the standard library's
 //     server cannot announce one window and raise it after authorization (h2lite's server will, P5b);

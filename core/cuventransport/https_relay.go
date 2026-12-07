@@ -77,8 +77,11 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	if _, err := applyRelayDefaults(&cfg); err != nil {
 		return nil, err
 	}
-	if cfg.KeyRing.Len() == 0 && opts.Routes == nil {
+	if cfg.KeyRing.Len() == 0 && opts.Routes == nil && opts.Rome == nil {
 		return nil, errors.New("an HTTPS relay needs a relay key or an enrollment route")
+	}
+	if opts.Rome != nil {
+		opts.Rome.bbr = opts.BBRCongestionControl
 	}
 	if err := applyHTTPSDefaults(&opts, cfg); err != nil {
 		return nil, err
@@ -111,7 +114,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	}
 	var router *mirageRouter
 	var tokens *tokenCache
-	if opts.Mirage != MirageOff || opts.Twin != nil || opts.MirageQUIC != MirageOff {
+	if opts.Mirage != MirageOff || opts.Twin != nil || opts.DatagramMark || opts.MirageQUIC != MirageOff {
 		// One token cache for the relay: a hello captured on one address and replayed on the other is a replay.
 		tokens = newTokenCache()
 	}
@@ -119,6 +122,22 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		router = newMirageRouter(opts.Mirage, cfg.KeyRing, tokens)
 		router.report = opts.MirageReport
 		router.counters = opts.Counters
+	}
+	if opts.DatagramMark {
+		// The QUIC port's own router over the relay's one token cache: a hello replayed from TCP to QUIC is a replay.
+		markTokens := tokens
+		if opts.MirageQUIC != MirageOff {
+			// Mirage on the QUIC port (mirage_quic.go) has already checked this hello's token, against the shared
+			// cache, before quic-go sees it; a second check there would find it spent and take DATAGRAM from every
+			// genuine client. The mark gets a cache of its own, and Mirage's counters count the hello once. A
+			// replayed QUIC hello cannot finish the handshake, so it never reads the DATAGRAM offer either way.
+			markTokens = newTokenCache()
+		}
+		opts.datagramMark = newMirageRouter(MirageStrict, cfg.KeyRing, markTokens)
+		if opts.MirageQUIC == MirageOff {
+			opts.datagramMark.counters = opts.Counters
+		}
+		opts.datagramTickets = &markTickets{}
 	}
 	r := &httpsRelay{
 		mirage: router,
@@ -173,6 +192,11 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 	// Speed test answers stop when the relay does.
 	defer context.AfterFunc(ctx, r.hub.speed.close)()
 	defer r.hub.speed.close()
+	if r.opts.Rome != nil {
+		// Rome's sessions end when the relay does, those kept for a resume or holding finished flows included: the
+		// HTTP/3 and TCP servers wait for their connections' handlers, so a shutdown would wait out the grace.
+		defer context.AfterFunc(ctx, r.opts.Rome.closeSessions)()
+	}
 	results := make(chan error, 2)
 	servers := 1
 	packets := r.udp
@@ -206,7 +230,7 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 		}
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, origin)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, origin, r.opts.Rome)
 		}()
 	}
 	if r.opts.Twin != nil {

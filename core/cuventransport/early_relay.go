@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"net/http"
@@ -23,8 +24,9 @@ import (
 // (NewHTTPS3EarlyCodec), so the probe is acknowledged with the handshake.
 //
 // Replay defences, all in memory and lost with a restart, which also loses every ticket:
-//   - session ticket keys are random, held in memory only and rotated hourly (the previous one still decrypts);
-//   - a ticket carries early data only within earlyWindow of its issue, and only once (a single-use ID in it);
+//   - session ticket keys are random, held in memory only and rotated hourly (older ones decrypt for keyRetention);
+//   - a ticket carries early data only within the window of its issue (TLS createdAt, relay clock), and only once
+//     (its single-use ID is a hash of the sealed ticket; tickets carry no stamp, so their size is stock);
 //   - a nonce is admitted once (the freshness cache, shared by every connection, insert-if-absent under a mutex).
 //     A seen nonce, or a full cache, answers 425 and the client redoes the request in 1-RTT;
 //   - the early form is accepted only on a connection whose 0-RTT the relay accepted; any other failure is the
@@ -63,10 +65,11 @@ const (
 	DefaultEarlyWindow = 24 * time.Hour
 )
 
-// earlyStampPrefix marks the relay's own entry in a session ticket's Extra (quic-go keeps its own entry there).
-var earlyStampPrefix = []byte("cuven-early-1\x00")
-
-const earlyStampSize = 8 + 16 // issue time (nanoseconds since the process's earlyData was made, monotonic), ticket ID
+// Tickets carry no stamp of their own (tlab: a 44-byte stamp made 0-RTT relays' tickets 203 B against stock
+// quic-go's 164 B, a perfect classifier). The issue time is TLS's own createdAt, written with the relay's clock
+// (Config.Time = clock: start plus monotonic time, so a wall-clock step cannot make an old ticket look young), and
+// the single-use ID is a hash of the sealed ticket itself (each ticket seals a fresh resumption secret under a random
+// nonce, so no two are alike). Only this process's keys open a ticket, so every ticket that opens is its own.
 
 // earlyData is one relay process's 0-RTT state.
 type earlyData struct {
@@ -85,7 +88,17 @@ type earlyData struct {
 	nonces  *onceCache[[EarlyNonceSize]byte]
 	tickets *onceCache[[16]byte]
 	keys    [][32]byte
+	keyAt   []time.Time // when each key was made, newest first
 	rotated time.Time
+}
+
+// clock is the relay's wall clock for tickets and nonces: the process's start plus monotonic time.
+func (e *earlyData) clock() time.Time { return e.start.Add(e.now().Sub(e.start)) }
+
+// keyRetention is how long a ticket key still decrypts: long enough for every ticket young enough for early data
+// (window), and at least two rotations.
+func (e *earlyData) keyRetention() time.Duration {
+	return max(2*ticketKeyRotation, e.window+ticketKeyRotation)
 }
 
 func newEarlyData() *earlyData { return newEarlyDataWindow(0) }
@@ -114,17 +127,11 @@ func (e *earlyData) configure(cfg *tls.Config) error {
 	if err := e.rotate(cfg); err != nil {
 		return err
 	}
+	cfg.Time = e.clock
 	wrap := func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
 		if err := e.rotate(cfg); err != nil {
 			return nil, err
 		}
-		stamp := make([]byte, 0, len(earlyStampPrefix)+earlyStampSize)
-		stamp = binary.BigEndian.AppendUint64(append(stamp, earlyStampPrefix...), uint64(e.now().Sub(e.start)))
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			return nil, err
-		}
-		ss.Extra = append(ss.Extra, append(stamp, id[:]...))
 		return cfg.EncryptTicket(cs, ss)
 	}
 	// unwrap admits a ticket for early data only when the ClientHello offered early data (offersEarly): a plain
@@ -136,7 +143,7 @@ func (e *earlyData) configure(cfg *tls.Config) error {
 			if err != nil || ss == nil {
 				return ss, err
 			}
-			if ss.EarlyData && (!offersEarly || !e.admitTicket(ss)) {
+			if ss.EarlyData && (!offersEarly || !e.admitTicket(ss, identity)) {
 				ss.EarlyData = false // it still resumes, without 0-RTT
 			}
 			return ss, nil
@@ -158,6 +165,7 @@ func (e *earlyData) configure(cfg *tls.Config) error {
 		}
 		conf = conf.Clone()
 		conf.GetConfigForClient = nil
+		conf.Time = e.clock // createdAt, read back by admitTicket
 		conf.WrapSession = wrap
 		conf.UnwrapSession = unwrapFor(slices.Contains(hello.Extensions, extensionEarlyData))
 		return conf, nil
@@ -168,7 +176,9 @@ func (e *earlyData) configure(cfg *tls.Config) error {
 // extensionEarlyData is TLS's early_data extension (RFC 8446).
 const extensionEarlyData = 42
 
-// rotate makes a new ticket key every ticketKeyRotation, keeping the previous one for decryption.
+// rotate makes a new ticket key every ticketKeyRotation, keeping older ones for decryption for keyRetention, so a
+// ticket stays usable for its whole early-data window (a 24 h -early-window needs about 25 keys; 2 h of keys silently
+// cut it to 2 h). No key outlives keyRetention, even on an idle relay.
 func (e *earlyData) rotate(cfg *tls.Config) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -180,40 +190,40 @@ func (e *earlyData) rotate(cfg *tls.Config) error {
 	if _, err := rand.Read(key[:]); err != nil {
 		return err
 	}
-	keys := [][32]byte{key}
-	if len(e.keys) != 0 && now.Sub(e.rotated) < 2*ticketKeyRotation {
-		// The previous key still decrypts for one more interval; one older than that is dropped, so no ticket
-		// key outlives 2 x ticketKeyRotation even on an idle relay.
-		keys = append(keys, e.keys[0])
+	keys, at := [][32]byte{key}, []time.Time{now}
+	retention := e.keyRetention()
+	for i, k := range e.keys {
+		if age := now.Sub(e.keyAt[i]); age >= 0 && age < retention {
+			keys, at = append(keys, k), append(at, e.keyAt[i])
+		}
 	}
 	clear(e.keys)
-	e.keys, e.rotated = keys, now
+	e.keys, e.keyAt, e.rotated = keys, at, now
 	cfg.SetSessionTicketKeys(keys)
 	return nil
 }
 
-// admitTicket reports whether a ticket may carry early data: it has the relay's stamp, is at most earlyWindow old,
-// and was not admitted before. It is then remembered.
-func (e *earlyData) admitTicket(ss *tls.SessionState) bool {
-	var stamp []byte
-	for _, x := range ss.Extra {
-		if rest, ok := bytes.CutPrefix(x, earlyStampPrefix); ok && len(rest) == earlyStampSize {
-			stamp = rest
-		}
-	}
-	if stamp == nil {
+// admitTicket reports whether a ticket (its state ss and sealed identity) may carry early data: issued at most
+// window ago by the relay's clock (TLS's createdAt) and not admitted before. It is then remembered.
+func (e *earlyData) admitTicket(ss *tls.SessionState, identity []byte) bool {
+	b, err := ss.Bytes()
+	if err != nil || len(b) < 13 { // version (2), type (1), cipher suite (2), createdAt (8, Unix seconds)
 		return false
 	}
-	issuedAt := binary.BigEndian.Uint64(stamp)
-	now := e.now()
-	if issuedAt > uint64(1<<62) { // not a duration this process made
-		return false
-	}
-	if age := now.Sub(e.start) - time.Duration(issuedAt); age < 0 || age > e.window {
-		return false
-	}
+	issued := time.Unix(int64(binary.BigEndian.Uint64(b[5:13])), 0)
+	sum := sha256.Sum256(identity)
 	var id [16]byte
-	copy(id[:], stamp[8:])
+	copy(id[:], sum[:])
+	return e.admitTicketAt(issued, id)
+}
+
+// admitTicketAt is admitTicket for a ticket issued at issued (whole seconds) with single-use ID id.
+func (e *earlyData) admitTicketAt(issued time.Time, id [16]byte) bool {
+	now := e.now()
+	// createdAt is truncated to the second, so a ticket issued this second may look up to a second old, never younger.
+	if age := e.clock().Sub(issued); age < 0 || age > e.window {
+		return false
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch e.tickets.admitOrFull(id, now) {
@@ -235,7 +245,7 @@ func (e *earlyData) admitNonce(nonce [EarlyNonceSize]byte) bool {
 	now := e.now()
 	if e.stamped {
 		// The relay's clock as the process's start plus monotonic time: a wall-clock step cannot reopen a nonce.
-		wall := e.start.Add(now.Sub(e.start))
+		wall := e.clock()
 		sent := time.UnixMilli(int64(binary.BigEndian.Uint64(nonce[:8])))
 		if d := wall.Sub(sent); d > earlyNonceSkew || d < -earlyNonceSkew {
 			return false
@@ -431,9 +441,9 @@ func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stre
 
 // awaitHandshake holds a request that is not an early CONNECT-UDP until its connection's handshake has completed,
 // so no handler but the early session's acts on 0-RTT data that could be replayed. It reports false when the
-// connection or the request ended first. Without -early-data there is no 0-RTT and it returns at once.
+// connection or the request ended first. When the listener takes no 0-RTT (neither -early-data nor -rome-0rtt) it returns at once.
 func (h *https3Relay) awaitHandshake(r *http.Request) bool {
-	if h.early == nil {
+	if !h.allow0RTT {
 		return true
 	}
 	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
@@ -442,6 +452,12 @@ func (h *https3Relay) awaitHandshake(r *http.Request) bool {
 	}
 	select {
 	case <-slot.earlyConn.HandshakeComplete():
+		if r.TLS != nil && !r.TLS.HandshakeComplete {
+			// http3 copied the state when the request arrived in 0-RTT; the handlers see it as it is now, so the
+			// decoy proxy does not mark a request that waited for the handshake as early data (RFC 8470 §5.1).
+			state := slot.earlyConn.ConnectionState().TLS
+			r.TLS = &state
+		}
 		return true
 	case <-r.Context().Done():
 		return false
