@@ -13,8 +13,9 @@
 package persona
 
 // GrammarVersion is the newest grammar this core reads. Grammar 1 is the same
-// without initial.firstPacketNumberLength and initial.chaos.splits; this core
-// reads both, and refuses those fields in a grammar-1 spec. A core that reads
+// without initial.firstPacketNumberLength, initial.chaos.head and
+// initial.chaos.splits; this core reads all three, and refuses them in a
+// grammar-1 spec. A core that reads
 // only grammar 1 refuses a grammar-2 spec by its version.
 const GrammarVersion = 2
 
