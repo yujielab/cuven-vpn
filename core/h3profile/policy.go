@@ -2,18 +2,16 @@
 // Solomon passive-classification push; tlab's classcell is its design tool). The default bucket policy leaves two
 // tells a classifier keys on (privacy/classcell, 2026-12-07): full-size datagrams 50–90 B short of what an HTTP/3
 // server sends (1354–1390 B against 1441 B), and every small envelope (the inner TCP's acknowledgements) inflated
-// to a 128–256 B bucket where HTTP/3 acknowledgements are tens of bytes. The policy pads an envelope that is already
-// most of a datagram to the datagram's full size, sends small envelopes at their minimum, and leaves the rest to the
-// default buckets, so exact payload lengths stay hidden in the middle range.
+// to a 128–256 B bucket where HTTP/3 acknowledgements are tens of bytes. The full-size tell is r17-fullpad's (the
+// carrier's QUIC packets padded to the path's max: wg.SetFullPad, the relay's -fullpad), so nothing pads twice;
+// this policy sends small envelopes at their minimum and leaves the rest to the default buckets, so exact payload
+// lengths stay hidden in the middle range.
 package h3profile
 
 import "github.com/yujielab/cuven-vpn/core/cuventransport"
 
 // Thresholds of the profile, in wire bytes.
 const (
-	// FullFrom: an envelope at least this long is padded to the largest size the datagram allows (the full-size
-	// class of an HTTP/3 server's data packets).
-	FullFrom = 1100
 	// SmallUpTo: an envelope at most this long is sent at its minimum (acknowledgement-sized, as HTTP/3's own).
 	SmallUpTo = 160
 )
@@ -26,8 +24,6 @@ func (Policy) TargetSize(dir cuventransport.Direction, kind cuventransport.Kind,
 	switch {
 	case maxWire <= minWire:
 		return minWire
-	case minWire >= FullFrom:
-		return maxWire
 	case minWire <= SmallUpTo:
 		return minWire
 	}

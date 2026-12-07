@@ -9,7 +9,6 @@ import (
 func TestTargetSize(t *testing.T) {
 	var p Policy
 	for _, c := range []struct{ min, max, want int }{
-		{1200, 1452, 1452}, // near-full: padded to the datagram's size
 		{90, 1452, 90},     // acknowledgement-sized: unpadded
 		{1500, 1452, 1500}, // nothing to choose
 	} {
