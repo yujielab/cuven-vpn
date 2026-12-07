@@ -433,7 +433,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard upstream.contains(where: { !$0.contains(":") }) else { return nil }
         var generator = SystemRandomNumberGenerator()
         let resolver = ExemptionGate.randomResolverAddress(using: &generator)
-        let hosts = [session.current.profile.host]
+        // The server's names, which no rule may cover: Solomon's host (and TLS name) and Rome's SNI.
+        // Rome's entrances are IPs, which rules cannot name; the placeholder host is not a name.
+        let profile = session.current.profile
+        let hosts = Array(Set([profile.host, profile.serverName, profile.rome?.sni].compactMap { $0 })
+            .subtracting([VPNProfile.romeHost])).sorted()
         let config: [String: Any] = [
             "session": session.id.uuidString,
             "resolver": resolver,
@@ -593,9 +597,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 switch profile.transport {
                 case .rome:
                     guard let link = connection.romeLink else { throw TunnelFailure.configuration }
-                    try engine.startRome(link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
-                                         highSecurity: profile.strict)
-                    // The other protocol, registered for a switch (never in 智能模式: no Rome pairing).
+                    // The other protocol is registered before the start, so the engine tracks every flow
+                    // from the first one and a switch can leave them on this protocol.
                     if let solomon = connection.solomon {
                         try? engine.setSolomonParams(
                             profile.endpoint, privateKey: solomon.keys.privateKey, peerPublicKey: solomon.peerPublicKey,
@@ -605,8 +608,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                             certificatePin: profile.certificatePin ?? "", shaping: 0
                         )
                     }
+                    try engine.startRome(link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
+                                         highSecurity: profile.strict)
                 default:
                     guard let solomon = connection.solomon else { throw TunnelFailure.configuration }
+                    // Rome registered before the start (flow tracking from the first flow); never in
+                    // 智能模式, which has no Rome pairing.
+                    if let link = connection.romeLink, !profile.smartMode {
+                        try? engine.setRomeLink(link, highSecurity: profile.strict)
+                    }
                     try engine.startWireGuard(
                         endpoint,
                         privateKey: solomon.keys.privateKey,
@@ -621,9 +631,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         certificatePin: profile.certificatePin ?? "",
                         shaping: profile.experimentalShaping ? 1 : 0
                     )
-                    if let link = connection.romeLink, !profile.smartMode {
-                        try? engine.setRomeLink(link, highSecurity: profile.strict)
-                    }
                 }
                 connected = true
             } catch {

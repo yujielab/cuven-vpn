@@ -1669,7 +1669,10 @@ extension VPNController {
     /// The VPN servers' host names; no rule may cover them.
     var exemptionServerHosts: [String] {
         var hosts: [String] = []
-        for host in [savedProfile?.host, server?.host] + enrollments.values.map(\.profile.host) {
+        // Rome's SNI too (its entrances are IPs, which rules cannot name; the placeholder host is not a name).
+        let profiles = [savedProfile] + enrollments.values.map(\.profile)
+        let names = [server?.host, server?.rome?.sni] + profiles.flatMap { [$0?.host, $0?.rome?.sni] }
+        for host in names where host != VPNProfile.romeHost {
             if let host, !hosts.contains(host) { hosts.append(host) }
         }
         return hosts
