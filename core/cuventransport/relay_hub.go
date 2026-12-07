@@ -283,6 +283,10 @@ type hubSession struct {
 	// split numbers this session's Split envelopes (DESIGN19 option C), nil unless spl was granted on HTTPS/3;
 	// created with the session, as the client's reassembler is with its carrier session.
 	split *SplitSender
+	// splitGate and splitRTT decide per envelope whether it splits (SplitAdaptive: only while the room is
+	// transiently low); set with split.
+	splitGate SplitGate
+	splitRTT  func() time.Duration
 }
 
 var _ coverOutput = (*hubSession)(nil)
@@ -291,7 +295,7 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	room := s.conn.maxEnvelope()
-	if s.split != nil && kind == Data && len(data)+v3Overhead > room {
+	if s.split != nil && kind == Data && len(data)+v3Overhead > room && s.splitGate.Split(room, time.Now(), s.splitRTT()) {
 		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
 		first, second, ok, err := SealSplitPair(s.codec, ServerToClient, s.split, data, room)
 		if err != nil {
@@ -353,6 +357,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegSpl) {
 		session.split, splits = new(SplitSender), NewSplitReassembler()
 		splitRTT = func() time.Duration { return h3.conn.ConnectionStats().SmoothedRTT }
+		session.splitRTT = splitRTT
 	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
