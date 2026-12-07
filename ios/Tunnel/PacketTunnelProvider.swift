@@ -1059,7 +1059,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             excludeLocalNetworks: protocolConfiguration.excludeLocalNetworks,
             verdict: LocalNetworkGuard.currentVerdict()
         )
-        if session.localNetworkExposed != exposed { session.localNetworkExposed = exposed }
+        if session.localNetworkExposed != exposed {
+            session.localNetworkExposed = exposed
+            if exposed { notices.localNetworkExposed() }
+        }
         // Tells networks on one interface apart for the core's per-network carrier memory. Set before
         // this path reaches the core, which keeps only a salted digest; the address is never logged,
         // stored or shown. A path without a usable network keeps the last identity, so a short outage

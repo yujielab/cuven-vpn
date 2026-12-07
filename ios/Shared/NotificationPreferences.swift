@@ -31,6 +31,9 @@ enum StatusNotificationIDs {
 /// The kinds of status notice, each with its own switch in 通用 › 通知.
 enum StatusNoticeKind: String, CaseIterable, Sendable {
     case reconnecting, blocking, restored, unexpectedStop, alwaysOnPaused, startFailed, tcpFallback
+    /// TunnelCrack LocalNet: the user allows the local network and the current Wi-Fi's "LAN" is
+    /// routable, so local traffic may bypass until the app saves the configuration again.
+    case localNetwork
 }
 
 // MARK: - Preferences
@@ -380,11 +383,16 @@ enum StatusNoticeCopy {
                .passive, sound: false, relevance: 0.2)
     }
 
+    static func localNetwork() -> StatusNotice {
+        notice(.localNetwork, "局域网流量可能绕过 VPN", "当前 Wi-Fi 把公网地址当作局域网。打开 Cuven，局域网流量也会经过 VPN。",
+               .active, sound: false, relevance: 0.7, repeatKey: "localNetwork", interval: 3600)
+    }
+
     /// Every variant, for tests and reviews.
     static var all: [StatusNotice] {
         [reconnecting(afterConnect: true), reconnecting(afterConnect: false), blocking(),
          restored(afterConnect: true), restored(afterConnect: false), replaced(),
-         systemStop(alwaysOn: true), systemStop(alwaysOn: false), alwaysOnPaused(), tcpFallback()]
+         systemStop(alwaysOn: true), systemStop(alwaysOn: false), alwaysOnPaused(), tcpFallback(), localNetwork()]
             + StartFailureCategory.allCases.flatMap { [startFailed($0, alwaysOn: false), startFailed($0, alwaysOn: true)] }
     }
 

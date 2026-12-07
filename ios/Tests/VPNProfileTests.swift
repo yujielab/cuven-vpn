@@ -109,7 +109,8 @@ final class VPNProfileTests: XCTestCase {
     /// TunnelCrack LocalNet: the saved routing follows LocalNetworkGuard's verdict, local traffic
     /// through the tunnel on a routable LAN.
     func testRoutingFollowsTheVerdict() throws {
-        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
+        // The opt-in path: the user allowed the local network.
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, blockLAN: false)
         XCTAssertTrue(TunnelRoutingPolicy(profiles: [profile]).excludeLocalNetworks)
         let guarded = TunnelRoutingPolicy(profiles: [profile], localNetwork: .block)
         XCTAssertTrue(guarded.includeAllNetworks)
@@ -118,15 +119,39 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(TunnelRoutingPolicy(profiles: [profile], localNetwork: .unknown).excludeLocalNetworks)
     }
 
+    /// A profile saved under the old default that allowed the local network moves to the new one; a
+    /// profile saved under the new default keeps the user's choice; one that blocked keeps blocking.
+    func testLocalNetworkDefaultMigration() throws {
+        let old = try VPNProfile(host: "203.0.113.2", transport: .hy2, blockLAN: false, localNetworkDefault: 1)
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any] ?? [:]
+        json.removeValue(forKey: "localNetworkDefault")
+        let saved = try VPNProfile.decode(JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(saved.localNetworkDefault, 1, "a profile without the key was saved under the old default")
+        let migrated = try XCTUnwrap(try saved.migratingLocalNetworkDefault())
+        XCTAssertTrue(migrated.blockLAN)
+        XCTAssertEqual(migrated.localNetworkDefault, VPNProfile.currentLocalNetworkDefault)
+        XCTAssertFalse(TunnelRoutingPolicy(profiles: [migrated]).excludeLocalNetworks)
+        XCTAssertNil(try migrated.migratingLocalNetworkDefault())
+        let chosen = try VPNProfile(host: "203.0.113.2", transport: .hy2, blockLAN: false)
+        XCTAssertNil(try chosen.migratingLocalNetworkDefault(), "allowed under the new default: the user's choice")
+        XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(chosen)).localNetworkDefault, 2)
+        let blocking = try VPNProfile(host: "203.0.113.2", transport: .hy2, blockLAN: true, localNetworkDefault: 1)
+        XCTAssertNil(try blocking.migratingLocalNetworkDefault())
+    }
+
+    /// Intended default change (TunnelCrack LocalNet): new profiles block the local network, so
+    /// excludeLocalNetworks is off; LAN access is the user's opt-in.
     func testNewProfilesPreventBypassByDefault() throws {
-        let profile = try VPNProfile(host: "203.0.113.2")
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         XCTAssertTrue(profile.preventBypass)
+        XCTAssertTrue(profile.blockLAN)
+        XCTAssertEqual(profile.localNetworkDefault, VPNProfile.currentLocalNetworkDefault)
         XCTAssertFalse(profile.smartMode)
         XCTAssertFalse(profile.strict)
         let routing = TunnelRoutingPolicy(profiles: [profile])
         XCTAssertTrue(routing.includeAllNetworks)
         XCTAssertFalse(routing.enforceRoutes)
-        XCTAssertTrue(routing.excludeLocalNetworks)
+        XCTAssertFalse(routing.excludeLocalNetworks)
         XCTAssertFalse(routing.includeSystemServices)
         XCTAssertFalse(routing.includeDeviceCommunication)
         XCTAssertTrue(routing.satisfies(profile))
@@ -449,7 +474,7 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testRoutingPolicyUsesTheStricterOfBothProfiles() throws {
-        let open = try VPNProfile(host: "203.0.113.2", preventBypass: false)
+        let open = try VPNProfile(host: "203.0.113.2", blockLAN: false, preventBypass: false)
         let blocking = try VPNProfile(
             host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 51821,
             blockLAN: true, preventBypass: false
@@ -466,7 +491,7 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(combined.satisfies(open))
         XCTAssertTrue(combined.satisfies(blocking))
 
-        let bypass = try VPNProfile(host: "203.0.113.4")
+        let bypass = try VPNProfile(host: "203.0.113.4", blockLAN: false)
         let all = TunnelRoutingPolicy(profiles: [open, bypass, blocking])
         XCTAssertTrue(all.includeAllNetworks)
         XCTAssertFalse(all.enforceRoutes)
