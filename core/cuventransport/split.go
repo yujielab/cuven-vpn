@@ -12,8 +12,10 @@ import (
 //
 //	id u16 (big endian) | index u8 | count u8 | piece (at least 1 byte)
 //
-// id increments per direction and session and wraps; count is SplitCount; index is 0 or 1. Piece 0 holds the first
-// ceil(n/2) bytes of the message. The receiver delivers piece 0 ‖ piece 1 as one Data payload and drops an
+// id increments per direction and session and wraps; count is SplitCount; index is 0 or 1. Piece 0 holds as much of
+// the message as fits the room after sealing, piece 1 the remainder (lead, after hs's measurement: equal halves each
+// padded to the room cost 1.42 wire bytes per payload byte). Both pieces are padded by the size policy as usual; a
+// piece is never sent unpadded, which would show exact inner sizes. The receiver delivers piece 0 ‖ piece 1 as one Data payload and drops an
 // incomplete pair (no retransmission). Cover, PQInit/PQAck, DataReport, SeqData and Repair are never split.
 
 const (
@@ -27,14 +29,22 @@ const (
 
 var errSplit = errors.New("invalid Cuven Split payload")
 
-// SplitPieces returns the two pieces of message: the first ceil(n/2) bytes, then the rest. Both alias message. A
-// message of fewer than two bytes, or longer than SplitMaxMessage, cannot be split.
-func SplitPieces(message []byte) (first, second []byte, ok bool) {
-	if len(message) < SplitCount || len(message) > SplitMaxMessage {
+// SplitPiece returns the largest piece whose sealed Split envelope fits a datagram room of room bytes (the HTTPS/3
+// DATAGRAM payload room after the context prefix): room less the version 3 overhead and SplitHeader, at most
+// SplitMaxMessage/SplitCount. It is 0 or less when no piece fits.
+func SplitPiece(room int) int {
+	return min(room-v3Overhead-SplitHeader, SplitMaxMessage/SplitCount)
+}
+
+// SplitPieces returns the two pieces of message for pieces of at most maxPiece bytes (SplitPiece of the room): the
+// first maxPiece bytes, then the remainder. Both alias message. It refuses (ok false) a maxPiece below 1 or above
+// SplitMaxMessage/SplitCount, a message that fits one piece (send it as Data) and one that needs more than two.
+func SplitPieces(message []byte, maxPiece int) (first, second []byte, ok bool) {
+	if maxPiece < 1 || maxPiece > SplitMaxMessage/SplitCount || len(message) <= maxPiece ||
+		len(message) > SplitCount*maxPiece {
 		return nil, nil, false
 	}
-	half := (len(message) + 1) / 2
-	return message[:half], message[half:], true
+	return message[:maxPiece], message[maxPiece:], true
 }
 
 // AppendSplit appends a Split payload carrying piece index of the message numbered id.
