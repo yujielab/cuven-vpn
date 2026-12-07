@@ -13,8 +13,8 @@ const (
 	TunnelCCBreaker                 // 「断路器（实验性）」: NewReno with patch 15; asks for tcc
 	TunnelCCBBR3                    // 「BBRv3（实验性）」: asks for bb3
 	TunnelCCAuto                    // 「自动（实验性）」: Config.CCChooser picks one of the above per carrier connection
-	// TunnelCCBBR1 is only reported (UplinkCCStatus.InEffect), never asked for: BBRv1 (quic-go's
-	// internal/congestion/bbr), TCP-TERM's loss-tolerant outer controller until BBRv3 installs.
+	// TunnelCCBBR1 is BBRv1 (quic-go's internal/congestion/bbr): TCP-TERM's loss-tolerant outer controller, and
+	// (Solomon push) what 自动 picks on a lossy or long path: upload with BBRv1, download by asking the relay for bb1.
 	TunnelCCBBR1
 )
 
@@ -28,7 +28,7 @@ func resolveTunnelCC(cfg Config) TunnelCC {
 			cc = cfg.CCChooser()
 		}
 	}
-	if cc > TunnelCCBBR3 {
+	if cc > TunnelCCBBR3 && cc != TunnelCCBBR1 {
 		return TunnelCCNewReno
 	}
 	return cc
@@ -41,6 +41,8 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 		return cuventransport.NegSetOf(cuventransport.NegTCC)
 	case TunnelCCBBR3:
 		return cuventransport.NegSetOf(cuventransport.NegBB3)
+	case TunnelCCBBR1:
+		return cuventransport.NegSetOf(cuventransport.NegBB1)
 	}
 	return 0
 }
