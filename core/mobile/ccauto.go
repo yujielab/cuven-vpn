@@ -38,10 +38,11 @@ const (
 	tunnelCCNewReno int64 = 0 // the default
 	tunnelCCBreaker int64 = 1 // 断路器: NewReno with patch 15's datagram bypass and breaker
 	tunnelCCBBR3    int64 = 2 // BBRv3 (core/internal/cc/bbr3)
-	tunnelCCAuto    int64 = 3 // 自动: this file's rule
+	tunnelCCAuto    int64 = 3 // 自动: this file's rule (the default, Solomon push)
+	tunnelCCBBR1    int64 = 4 // BBRv1 both ways: upload on the carrier, download by asking the relay for bb1
 )
 
-var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 or 3")
+var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2, 3 or 4")
 
 // SetTunnelCC chooses 隧道拥塞控制 (实验性功能 slot 15, DESIGN17 E7) for the next start: 0 NewReno (the default), 1
 // 断路器, 2 BBRv3, 3 自动. It applies to the HTTPS/3 carrier only: upload through the connection's own controller,
@@ -49,7 +50,7 @@ var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 o
 // runs NewReno and asks for nothing. It returns an error for other values and once the engine has started.
 func (e *Engine) SetTunnelCC(mode int64) error {
 	quiet()
-	if mode < tunnelCCNewReno || mode > tunnelCCAuto {
+	if mode < tunnelCCNewReno || mode > tunnelCCBBR1 {
 		return errInvalidTunnelCC
 	}
 	e.mu.Lock()
@@ -74,7 +75,7 @@ func (e *Engine) tunnelCCMode() int64 {
 func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
 	mode := e.tunnelCCMode()
 	e.autoOn.Store(!highSecurity && mode == tunnelCCAuto)
-	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
+	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCBBR1 {
 		return wg.TunnelCCNewReno, nil
 	}
 	if mode != tunnelCCAuto {
@@ -112,9 +113,10 @@ type ccReporter interface {
 	CarrierLimits() wg.CarrierLimits
 }
 
-// ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
-// cells. Until wire's table (docs/roadmap/handoff/wire.md) sets it, it is 断路器, which needs no relay gate.
-var ccLossyLong = tunnelCCBreaker
+// ccLossyLong is L, the controller 自动 picks on a lossy or long path. Solomon push (lead 2026-12-07): BBRv1, the
+// loss-tolerant controller Hysteria 2 and TUIC ship and TCP-TERM already uses (BBRv3 lost to it at 3 % loss, shape
+// n=10); 断路器 is never installed by the relay yet (breakerAvailable). The relay grants bb1 for the download.
+var ccLossyLong = tunnelCCBBR1
 
 // The rule's thresholds (DESIGN17 E5).
 const (
@@ -140,6 +142,13 @@ type ccWindow struct {
 // lossyLong reports whether the window has loss ≥ 2 % with ≥ 10 lost packets in either direction and SRTT ≥ 80 ms.
 func (w ccWindow) lossyLong() bool {
 	return w.SRTT >= ccLongRTT && w.lossy()
+}
+
+// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (SRTT ≥
+// 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
+// path does not swing back to NewReno every switch interval.
+func (w ccWindow) lossTolerant() bool {
+	return w.lossy() || w.SRTT >= ccLongRTT
 }
 
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
@@ -175,9 +184,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	defer a.mu.Unlock()
 	n := a.network(network, now)
 	copy(n.recent[1:], n.recent[:ccLossyOf-1])
-	n.recent[0] = w.lossyLong()
+	n.recent[0] = w.lossTolerant()
 	n.count = min(n.count+1, ccLossyOf)
-	if w.Policed || w.lossy() {
+	if w.Policed || w.lossTolerant() {
 		n.clean = 0
 	} else {
 		n.clean++
@@ -459,6 +468,8 @@ func watchCC(live *session, reporter ccReporter) {
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegBB1):
+				snap.download = "bbr1"
 			case granted.Has(cuventransport.NegTrm):
 				// TCP 加速: the relay moved this session's downlink to a loss-tolerant controller (BBRv1, or BBRv3 with
 				// its -bbr3-experimental), not its default (batch 15 review).

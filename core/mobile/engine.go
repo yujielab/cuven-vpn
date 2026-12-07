@@ -293,7 +293,8 @@ type packetTunnel interface {
 // transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine {
 	quiet()
-	return &Engine{level: cover.Balanced}
+	// 自动 by default (Solomon push, lead 2026-12-07): BBRv1 both ways on a lossy or long path, NewReno elsewhere.
+	return &Engine{level: cover.Balanced, tunnelCC: tunnelCCAuto}
 }
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
