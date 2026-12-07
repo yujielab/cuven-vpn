@@ -65,8 +65,8 @@ README:
 | 监控 / 诊断 | new rows | 「Rome 通道、0-RTT、会话恢复、跨重连保留的连接、重连时重置的连接」 |
 | 连接前先确认目标 | ⓘ | 「Cuven Rome 的连接和例外网络的直连中…」 (core/mobile/experimental_dialfirst.go) |
 
-例外网络 and Rome (dns's review of H1): while a Rome profile runs, a rule naming the relay's own SNI is suspended in
+例外网络 and Rome (dns's review of H1): while a Rome profile runs, a rule covering the relay's own SNI (a parent domain too) is suspended in
 the core (Bypass.RuleCount drops by one) and returns when the profile changes. The app does not show the core's
 count: 例外规则 lists the saved rules, and nothing on the page reads RuleCount. So no copy changes there today. If a
 count of rules in effect is ever shown, it must be labelled 「生效中的规则」 beside the saved count.
-README, 例外网络 section, new sentence: 「使用 Cuven Rome 时，与该服务器名称相同的例外规则暂停生效（规则仍保留，更换配置后恢复），以免服务器自身的连接绕过 VPN。」
+README, 例外网络 section, new sentence: 「使用 Cuven Rome 时，覆盖该服务器名称的例外规则（包括其上级域名的规则，例如服务器名称为 relay.example.com 时的 example.com）暂停生效；规则仍保留，更换配置后恢复，以免服务器自身的连接绕过 VPN。」
