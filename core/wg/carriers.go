@@ -223,6 +223,8 @@ type carrierManager struct {
 	shadow throttleShadow
 	// throttleView is the throttle controller's latest windows (carriers_throttle.go, DESIGN17 E5).
 	throttleView atomic.Pointer[ThrottleView]
+	// pref is the mid-session carrier preference (carrier_switch.go, R17).
+	pref carrierPref
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -244,6 +246,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
 	}
+	m.pref.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
@@ -267,8 +270,17 @@ func (m *carrierManager) setCarriers(carriers []Carrier) {
 // Config.Carriers, except that 优先 TCP behaves as 自动 while the relay does
 // not offer TCP.
 func (m *carrierManager) preferredCarrier(now time.Time) Carrier {
-	if m.preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
+	preferred := m.preferredKind()
+	if preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
 		return CarrierHTTPS3
+	}
+	return preferred
+}
+
+// preferredKind is the carrier a SetCarrierPreference pinned (R17), else the first of Config.Carriers.
+func (m *carrierManager) preferredKind() Carrier {
+	if p := m.pref.pinnedCarrier(); p != CarrierNone && m.allowed[p] {
+		return p
 	}
 	return m.preferred
 }
@@ -734,6 +746,8 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	case swapReconnect, swapTrial:
 		m.reconnects.Add(1)
 		m.obf.carrierUp(true)
+	case swapPreference:
+		m.obf.carrierUp(true)
 	}
 	if reason != swapFirst && previous == CarrierHTTPS3 && kind == CarrierTCP {
 		m.fallbacks.Add(1)
@@ -813,6 +827,7 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	}
 	if old.Key() != h.Key() {
 		m.caches.memory.setImpaired(h.Key(), false)
+		m.recallChoice(h.Key())
 	}
 	if cancel := m.raceCancel.Load(); cancel != nil {
 		(*cancel)()
