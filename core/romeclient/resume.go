@@ -155,6 +155,12 @@ func streamWindowLimit(set rome.Settings) uint64 {
 // windowAllowed is the carriers' check before a stream's receive window grows to size: within the session's
 // limit, and not at all before the server's SETTINGS (the initial window stays). A carrier dialled outside a session
 // (no limit function) keeps the transport's own bound.
+//
+// The initial stream window (quic-go's 512 KiB) is deliberately not lowered to fit ¾ of RESUME_BUFFER before
+// SETTINGS arrive: the spec puts speed first. A window above ¾ RESUME_BUFFER costs only resumability, never data
+// (the server can then not keep every byte in flight, so such a flow is not resumed), and only on servers set below
+// about 683 KiB (-rome-resume-buffer-kb; default 8192, range 64 KiB–64 MiB). Lowering it for everyone would slow every
+// flow's start on the default servers to protect resumption on unusual ones (hs, 2026-12-07).
 func windowAllowed(cfg *Config, size uint64) bool {
 	if cfg.streamWindow == nil {
 		return true
