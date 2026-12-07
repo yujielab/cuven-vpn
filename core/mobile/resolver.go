@@ -351,6 +351,11 @@ func (r *Resolver) Attach(e *Engine) {
 	// Discovery starts only once the composer diverts the client stack's replies to the resolver: started before
 	// it, a fast answer to its one DDR query reached the device instead and discovery timed out (4 s) with no
 	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
+	// The DoH connection is dialed now, not on the first query: the first lookup after connecting skips the TCP and
+	// TLS handshakes through the tunnel (Solomon push).
+	if e != nil && r.doh != nil {
+		r.doh.Prewarm()
+	}
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
 		crash.Go("mobile/resolver:351 r.discover", func() { r.discover() })
 	}
@@ -468,6 +473,9 @@ func (r *Resolver) NetworkChanged() {
 	}
 	if c := r.discovered.Load(); c != nil {
 		c.Reset()
+		c.Prewarm()
+	} else if r.doh != nil {
+		r.doh.Prewarm() // the next query finds a connection on the new network
 	}
 	for _, c := range r.spread {
 		c.Reset()
