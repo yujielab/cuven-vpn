@@ -57,7 +57,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
 | 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (off by default), HTTPS/3 only | WP-LOSSY | landed |
 | 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only, never together with `fec` in version 1 | hs (carrier), wire (envelope) | landed |
-| 19–63 | — | — | — | free |
+| 19 | `ev4` | ENVELOPE-V4: the version 4 envelope (counter 4, AEAD(payload \| kind \| zeros), tag 16: a constant 21 B) under the per-request exporter-bound key, on HTTPS/3 and TCP; asked by the client, granted per carrier kind (relay `-envelope-v4=h3,tcp`); the early key of 快速恢复连接 stays v3 (`docs/roadmap/ENVELOPE-V4.md`) | wire | reserved |
+| 20–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -196,6 +197,11 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-HTTP3-WireGuard` | TLS exporter of the HTTP/3 carrier key | `cuventransport/connect_udp.go` | landed |
 | `EXPORTER-Cuven-H2-Authorization` | TLS exporter of the HTTP/2 carrier's authorization | `cuventransport/h2_carrier.go` | landed |
 | `EXPORTER-Cuven-H2-WireGuard` | TLS exporter of the HTTP/2 carrier key | `cuventransport/h2_carrier.go` | landed |
+| `EXPORTER-Cuven-H2-WireGuard-v4` | TLS exporter of a TCP carrier v4 key, with the request value r as context (ENVELOPE-V4 §4.1) | `cuventransport/envelope_v4.go` | landed |
+| `cuven/wireguard-envelope/v4` | HKDF info of a v4 request key (HTTPS/3 and TCP) | `cuventransport/envelope_v4.go` | landed |
+| `cuven/wireguard-envelope/v4/` | HKDF info prefix of the v4 per-direction keys (`client-to-server`, `server-to-client`) | `cuventransport/envelope_v4.go` | landed |
+| `cuven/v4/epoch` | HKDF info prefix of a v4 AES-GCM subkey, followed by the 64-bit epoch (counter >> 23) | `cuventransport/envelope_v4.go` | landed |
+| `cuven/h2-auth/v4` | HMAC domain of the TCP carrier v4 bearer (r ‖ HMAC) | `cuventransport/envelope_v4.go` | landed |
 | `EXPORTER-Cuven-Enroll-Authorization` | TLS exporter of enrollment authorization | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Hello` | TLS exporter of the enrollment hello | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |
