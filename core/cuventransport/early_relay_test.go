@@ -19,13 +19,17 @@ import (
 )
 
 // serveEarlyRelay runs an HTTPS/3 relay with -early-data on listener until the returned stop is called.
-func serveEarlyRelay(t *testing.T, listener *net.UDPConn, cert testCertificate, key []byte, upstream *net.UDPConn) (stop func()) {
+func serveEarlyRelay(t *testing.T, listener *net.UDPConn, cert testCertificate, key []byte, upstream *net.UDPConn,
+	counters ...*RelayCounters) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
+	opts := HTTPS3Options{EarlyData: true}
+	if len(counters) > 0 {
+		opts.Counters = counters[0]
+	}
 	go func() {
-		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)},
-			HTTPS3Options{EarlyData: true})
+		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)}, opts)
 	}()
 	var once sync.Once
 	stop = func() {
@@ -48,6 +52,27 @@ type flightRecorder struct {
 	mu             sync.Mutex
 	stopped        bool
 	captured       [][]byte
+	// held, when set, holds the client's reads (the relay's handshake answers) until it is closed or 2 s pass, so
+	// on loopback the handshake cannot complete before the early request is written (it would then go as 1-RTT).
+	held     chan struct{}
+	waitOnce sync.Once
+}
+
+// release lets the held reads through once the client's send loop has had time to send what was written.
+func (r *flightRecorder) release() {
+	time.AfterFunc(20*time.Millisecond, func() { close(r.held) })
+}
+
+func (r *flightRecorder) ReadFrom(b []byte) (int, net.Addr, error) {
+	if r.held != nil {
+		r.waitOnce.Do(func() {
+			select {
+			case <-r.held:
+			case <-time.After(2 * time.Second):
+			}
+		})
+	}
+	return r.PacketConn.ReadFrom(b)
 }
 
 func (r *flightRecorder) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -57,6 +82,38 @@ func (r *flightRecorder) WriteTo(b []byte, addr net.Addr) (int, error) {
 	}
 	r.mu.Unlock()
 	return r.PacketConn.WriteTo(b, addr)
+}
+
+// countZeroRTT counts the 0-RTT packets in a datagram, walking its coalesced long-header packets: quic-go may
+// coalesce the first 0-RTT packet into the datagram of the Initial, so the datagram's first byte alone misses it.
+func countZeroRTT(d []byte) int {
+	n := 0
+	for len(d) > 6 && d[0]&0x80 != 0 {
+		kind := (d[0] >> 4) & 0x3
+		if kind == 1 {
+			n++
+		}
+		b := d[5:]
+		for range 2 { // destination and source connection IDs
+			if len(b) < 1 || len(b) < 1+int(b[0]) {
+				return n
+			}
+			b = b[1+int(b[0]):]
+		}
+		if kind == 0 { // Initial: a token
+			tokenLen, k, err := quicvarint.Parse(b)
+			if err != nil || uint64(len(b)-k) < tokenLen {
+				return n
+			}
+			b = b[k+int(tokenLen):]
+		}
+		length, k, err := quicvarint.Parse(b)
+		if err != nil || uint64(len(b)-k) < length {
+			return n
+		}
+		d = b[k+int(length):]
+	}
+	return n
 }
 
 func (r *flightRecorder) flight() [][]byte {
@@ -95,6 +152,13 @@ func earlyRequest(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byt
 
 // earlyRequestProbe is earlyRequest, without the probe capsule when !probe.
 func earlyRequestProbe(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, probe bool, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
+	t.Helper()
+	return earlyRequestWritten(t, conn, h3, key, nonce, probe, nil, extra...)
+}
+
+// earlyRequestWritten is earlyRequestProbe, calling written (when set) once the request and capsules are written.
+func earlyRequestWritten(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, probe bool,
+	written func(), extra ...[]byte) (*http3.RequestStream, int, *Codec) {
 	t.Helper()
 	stream, err := h3.OpenRequestStream(t.Context())
 	if err != nil {
@@ -136,6 +200,9 @@ func earlyRequestProbe(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key 
 		if _, err := stream.Write(capsule); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if written != nil {
+		written()
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
@@ -218,7 +285,7 @@ func TestEarlyReplayCell(t *testing.T) {
 	sessions := earlySessions.Load()
 	clientSocket := localSocket(t)
 	clientAddr := clientSocket.LocalAddr().(*net.UDPAddr)
-	recorder := &flightRecorder{PacketConn: clientSocket}
+	recorder := &flightRecorder{PacketConn: clientSocket, held: make(chan struct{})}
 	conn, h3 := dialEarly(t, recorder, relayAddr, earlyClientTLS(cert, cache))
 	if !conn.ConnectionState().Offered0RTT {
 		t.Fatal("no 0-RTT keys")
@@ -228,13 +295,11 @@ func TestEarlyReplayCell(t *testing.T) {
 	// The flight carries a WireGuard initiation besides the probe, as coalescing (REL-1a) would put it there.
 	initiation := make([]byte, 148)
 	initiation[0] = 1
-	stream, status, codec := earlyRequest(t, conn, h3, key, nonce, initiation)
+	stream, status, codec := earlyRequestWritten(t, conn, h3, key, nonce, true, recorder.release, initiation)
 	flight := recorder.flight()
 	zeroRTT := 0
 	for _, d := range flight {
-		if d[0]&0x80 != 0 && (d[0]&0x30)>>4 == 1 {
-			zeroRTT++
-		}
+		zeroRTT += countZeroRTT(d)
 	}
 	if zeroRTT == 0 {
 		t.Fatal("the recorded first flight has no 0-RTT packet: the request, probe and initiation did not travel early")
@@ -309,7 +374,8 @@ func TestEarlyNonceOnce(t *testing.T) {
 	upstream := localSocket(t)
 	listener := localSocket(t)
 	relayAddr := listener.LocalAddr().(*net.UDPAddr)
-	serveEarlyRelay(t, listener, cert, key, upstream)
+	counters := &RelayCounters{}
+	serveEarlyRelay(t, listener, cert, key, upstream, counters)
 	cache := tls.NewLRUClientSessionCache(4)
 	f := &https3Fixture{cert: cert, addr: relayAddr}
 	{
@@ -343,6 +409,12 @@ func TestEarlyNonceOnce(t *testing.T) {
 		if want == http.StatusTooEarly {
 			if earlySessions.Load() != sessions || earlyTooEarly.Load() != tooEarly+1 {
 				t.Fatal("a repeated nonce started a session or was not counted")
+			}
+			// A repeated early flight on a fresh connection (what a captured flight's replay can do) is descriptive
+			// only: carrier_too_early, never carrier_refused, the A/B's decision metric (R2).
+			if counters.CarrierRefused.Load() != 0 || counters.CarrierTooEarly.Load() != 1 {
+				t.Fatalf("the 425: carrier_refused %d (want 0), carrier_too_early %d (want 1)",
+					counters.CarrierRefused.Load(), counters.CarrierTooEarly.Load())
 			}
 			// The 1-RTT redo on the same connection.
 			stream, codec := authorize(t, &h3Client{conn: conn, http: h3}, key)
@@ -608,7 +680,8 @@ func TestEarlyHoldsUntilHandshake(t *testing.T) {
 	upstream := localSocket(t)
 	listener := localSocket(t)
 	relayAddr := listener.LocalAddr().(*net.UDPAddr)
-	serveEarlyRelay(t, listener, cert, key, upstream)
+	counters := &RelayCounters{}
+	serveEarlyRelay(t, listener, cert, key, upstream, counters)
 	cache := tls.NewLRUClientSessionCache(4)
 	{
 		f := &https3Fixture{cert: cert, addr: relayAddr}
@@ -647,11 +720,23 @@ func TestEarlyHoldsUntilHandshake(t *testing.T) {
 	expectSilence(t, upstream, "the relay forwarded 0-RTT data before its handshake completed")
 	time.Sleep(200 * time.Millisecond)
 	expectSilence(t, upstream, "the relay forwarded 0-RTT data before its handshake completed")
+	sessions := counters.CarrierSessions.Load() // only the ticket-getting 1-RTT session so far
 	holder.release()
 	if got := readPacket(t, upstream); !bytes.Equal(got, initiation) {
 		t.Fatal("the held initiation was not forwarded after the handshake")
 	}
 	<-done
+	// carrier_sessions counts the early session only once its handshake completed.
+	if sessions != 1 {
+		t.Fatalf("carrier_sessions %d while the early handshake was held, want 1 (the 1-RTT session)", sessions)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for counters.CarrierSessions.Load() != 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := counters.CarrierSessions.Load(); got != 2 {
+		t.Fatalf("carrier_sessions %d after the handshake, want 2", got)
+	}
 }
 
 // A full single-use ticket set admits (counted) rather than turning 0-RTT off for everyone; the previous ticket key
@@ -817,4 +902,134 @@ func TestEarlyGateFirstEnvelopeData(t *testing.T) {
 		t.Fatal("the held Data envelope was not forwarded after the handshake")
 	}
 	<-done
+}
+
+// TestEarlyPromotionDoesNotEvict (R4): promotion for an early request (before the handshake has validated the
+// client's address) never evicts another connection; with no room it fails without closing anything, and is not
+// final: the promotion after the handshake may evict as usual.
+func TestEarlyPromotionDoesNotEvict(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(64+preAuthBudget, 1) // one per IP: four fill a /24
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted := make(map[*https3Slot]bool)
+	for i := 2; i <= 5; i++ {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: net.IPv4(10, 0, 0, byte(i)), Port: 1}, AddrVerified: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot := slotCtx.Value(https3SlotKey{}).(*https3Slot)
+		if !slot.serve(nil, time.Now().Add(-time.Minute), func() { evicted[slot] = true }, true) {
+			t.Fatal("served connection refused")
+		}
+	}
+	// An unvalidated connection from the same /24 (pending until promoted).
+	slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	if early.serve(nil, time.Now(), func() {}, false) {
+		t.Fatal("an early promotion found room in a full /24")
+	}
+	if len(evicted) != 0 || early.released {
+		t.Fatalf("an early promotion evicted %d connections (released itself: %v)", len(evicted), early.released)
+	}
+	if !early.serve(nil, time.Now(), func() {}, true) || len(evicted) != 1 {
+		t.Fatalf("the promotion after the handshake: evicted %d", len(evicted))
+	}
+}
+
+// TestEarlyDoesNotEvict (R4), end to end: an early request whose network has no room without evicting is answered
+// 425; the client's 1-RTT redo then succeeds (the promotion after the handshake evicts as usual).
+func TestEarlyDoesNotEvict(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	counters := &RelayCounters{}
+	go func() {
+		// One connection per IP, so four fill the loopback /24 (prefixConnectionFactor).
+		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)},
+			HTTPS3Options{EarlyData: true, MaxConnectionsPerIP: 1, Counters: counters})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	// A cold connection gets a ticket, then goes.
+	cache := tls.NewLRUClientSessionCache(4)
+	{
+		transport := &quic.Transport{Conn: localSocket(t)}
+		dialCtx, dialCancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(dialCtx, relayAddr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		dialCancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+		transport.Close()
+	}
+	time.Sleep(time.Second) // the relay releases the cold connection's slot
+
+	// Four validated, unauthorized connections from other addresses in the same /24, old enough to be evicted.
+	var visitors []*quic.Conn
+	for i := 2; i <= 5; i++ {
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, byte(i))})
+		if err != nil {
+			t.Skipf("no loopback address 127.0.0.%d: %v", i, err)
+		}
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		dialCtx, dialCancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(dialCtx, relayAddr, cert.client(http3.NextProtoH3), &quic.Config{EnableDatagrams: true})
+		dialCancel()
+		if err != nil {
+			t.Fatalf("visitor %d: %v", i, err)
+		}
+		visitors = append(visitors, conn)
+	}
+	time.Sleep(2 * preAuthEvictAfter)
+
+	// The client's reads are held until its request is written (as TestEarlyReplayCell's), so on loopback the
+	// handshake cannot complete, and its promotion run, before the early request (a 200 under load otherwise).
+	recorder := &flightRecorder{PacketConn: localSocket(t), held: make(chan struct{})}
+	conn, h3 := dialEarly(t, recorder, relayAddr, earlyClientTLS(cert, cache))
+	if !conn.ConnectionState().Offered0RTT {
+		t.Fatal("no 0-RTT keys")
+	}
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	if _, status, _ := earlyRequestWritten(t, conn, h3, key, nonce, true, recorder.release); status != http.StatusTooEarly {
+		t.Fatalf("an early request with no room got HTTP %d, want 425", status)
+	}
+	// The no-room 425 is descriptive, as the repeated nonce's (R2): carrier_too_early, not carrier_refused.
+	if counters.CarrierRefused.Load() != 0 || counters.CarrierTooEarly.Load() != 1 {
+		t.Fatalf("the no-room 425: carrier_refused %d (want 0), carrier_too_early %d (want 1)",
+			counters.CarrierRefused.Load(), counters.CarrierTooEarly.Load())
+	}
+	// The 1-RTT redo, after the handshake (whose promotion may evict: on loopback it follows within microseconds,
+	// so the early path's own non-eviction is pinned by TestEarlyPromotionDoesNotEvict).
+	<-conn.HandshakeComplete()
+	authorization, err := HTTPS3Authorization(key, conn.ConnectionState().TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := connectUDP(t, &h3Client{conn: conn, http: h3}, ConnectUDPPathForKey(key), authorization); status != http.StatusOK {
+		t.Fatalf("the 1-RTT redo got HTTP %d", status)
+	}
+	time.Sleep(100 * time.Millisecond)
+	evicted := 0
+	for _, v := range visitors {
+		if v.Context().Err() != nil {
+			evicted++
+		}
+	}
+	if evicted != 1 {
+		t.Fatalf("the 1-RTT redo evicted %d visitors, want 1", evicted)
+	}
 }

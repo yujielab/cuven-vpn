@@ -100,6 +100,10 @@ type connRunner interface {
 type closeError struct {
 	err       error
 	immediate bool
+	// Cuven: patch 23. quiet, with immediate: the connection IDs stay for the handshake timeout (at least 3 PTO) as a
+	// closed entry that answers nothing
+	// (as after a remote close), so the peer's next Initial for them starts no new connection.
+	quiet bool
 }
 
 type errSwitchVersion struct {
@@ -2373,6 +2377,25 @@ func (c *Conn) setCloseError(e *closeError) {
 	}
 }
 
+// Cuven: patch 23. closeForContext closes the connection because the context Transport.ConnContext returned was
+// cancelled: before the handshake completes it is destroyed silently (no CONNECTION_CLOSE: the peer sees the server
+// go quiet, as upstream's handshake timeout shows it, only sooner; its connection IDs stay for the handshake
+// timeout as a closed entry that answers nothing, so a retransmitted Initial or the rest of a split ClientHello
+// starts no new connection), after with CONNECTION_REFUSED. A cancel while the client's Finished is
+// being processed still destroys silently: the client may then think the handshake complete and only time out. A
+// connection already closing keeps its own error (setCloseError keeps the first).
+func (c *Conn) closeForContext(cause error) {
+	select {
+	case <-c.handshakeCompleteChan:
+		c.closeLocal(&qerr.TransportError{ErrorCode: qerr.ConnectionRefused})
+	default:
+		if cause == nil {
+			cause = context.Canceled
+		}
+		c.setCloseError(&closeError{err: cause, immediate: true, quiet: true})
+	}
+}
+
 // closeLocal closes the connection and send a CONNECTION_CLOSE containing the error
 func (c *Conn) closeLocal(e error) {
 	c.setCloseError(&closeError{err: e, immediate: false})
@@ -2495,6 +2518,10 @@ func (c *Conn) handleCloseError(closeErr *closeError) {
 	// If this is a remote close we're done here
 	if isRemoteClose {
 		c.connIDGenerator.ReplaceWithClosed(nil, 3*c.rttStats.PTO(true))
+		return
+	}
+	if closeErr.quiet { // Cuven: patch 23. For the handshake timeout: the peer retransmits its Initials as long.
+		c.connIDGenerator.ReplaceWithClosed(nil, max(3*c.rttStats.PTO(true), c.config.HandshakeIdleTimeout))
 		return
 	}
 	if closeErr.immediate {

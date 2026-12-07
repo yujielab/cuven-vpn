@@ -569,7 +569,17 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		}
 	}
 	if peer := dev.LookupPeer(keys.public); peer != nil {
-		keepalive := peer.SendKeepalive
+		// Look the peer up on each use rather than keeping peer.SendKeepalive:
+		// a held *device.Peer closes a cycle through wireguard-go's queue
+		// finalizers (finalizer fn -> device -> bind -> manager -> Peer ->
+		// queue), so a closed tunnel would never be freed. After device.Close
+		// the lookup finds nothing. shutdown also clears this.
+		public := keys.public
+		keepalive := func() {
+			if p := dev.LookupPeer(public); p != nil {
+				p.SendKeepalive()
+			}
+		}
 		m.peerKeepalive.Store(&keepalive)
 		if obf.ownsKeepalives() {
 			peer.SendKeepalive()

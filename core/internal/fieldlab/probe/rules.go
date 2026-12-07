@@ -126,6 +126,16 @@ func ByteBudget(budget int) Profile {
 		Basis: []string{BasisByteBudget}}
 }
 
+// GFWReassembling is the GFW profile with QUICReassemble: an upper bound, not a measured censor. It reads a QUIC
+// ClientHello spread over the first Initials (a post-quantum key share), which Zohaib et al. found the GFW does not.
+func GFWReassembling(prober Prober, quicSNI []string, seed uint64) Profile {
+	p := GFW(prober, quicSNI, seed)
+	p.Name, p.Rules.Name, p.Rules.QUICReassemble = "gfw-reassembling", "gfw-reassembling", true
+	p.Basis = append(p.Basis, "departure (labelled upper bound): QUIC ClientHellos are reassembled across the "+
+		"first 4 Initial datagrams; the GFW measured reads the first only")
+	return p
+}
+
 // QUICInitialBlock blocks QUIC Initials, all of them (names nil) or those naming a listed SNI.
 func QUICInitialBlock(names []string) Profile {
 	return Profile{Name: "quic-initial", Rules: Rules{Name: "quic-initial", QUICBlock: true, QUICBlockSNI: names},

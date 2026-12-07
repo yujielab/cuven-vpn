@@ -78,16 +78,20 @@ func (m *carrierManager) headStart() time.Duration {
 // starting with the one last used, until a carrier is authorized. A
 // rejection ends it at once. Host names are resolved again on reconnects. At most maxAttemptsPerMinute races start
 // in any minute that fail (attemptLimiter): a race past the cap waits; one that connects gives its slot back.
-func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, resolve bool) (ac *activeCarrier, err error) {
+func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
 	started, err := m.attempts.wait(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err == nil {
-			m.attempts.refund(started)
-		}
-	}()
+	ac, err := m.connectAnyOn(ctx, hint, resolve)
+	if err == nil {
+		m.attempts.refund(started)
+		ac.path = hint
+	}
+	return ac, err
+}
+
+func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
 	if resolve {
 		if endpoints, err := resolveEndpoints(ctx, m.endpointSpec); err == nil && len(endpoints) > 0 {
 			m.endpointsMu.Lock()
@@ -327,7 +331,11 @@ func (m *carrierManager) tryCarrier(ctx context.Context, kind Carrier, endpoint 
 	if err != nil {
 		return nil, err
 	}
-	return m.finish(ctx, pending, endpoint)
+	ac, err := m.finish(ctx, pending, endpoint)
+	if err == nil {
+		ac.path = hint
+	}
+	return ac, err
 }
 
 func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {

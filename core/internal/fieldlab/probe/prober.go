@@ -35,7 +35,8 @@ type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
 //     HTTP/1.1 request inside it gets an HTTP response.
 //   - HTTP: a replayed request gets an HTTP response.
 //   - QUIC: an HTTP/3 request with the flow's SNI gets a response (the replayed Initial's answer is recorded but not
-//     judged: stock QUIC servers ignore a repeat of a connection ID they hold).
+//     judged: measured, TestQUICReplayConditions, stock quic-go and the relay both stay silent while the client's
+//     connection is open, and answer alike once it has closed).
 //   - Other TCP: the server's reaction to the identical replay, to the byte-changed replay and to random bytes must
 //     be the same (a Shadowsocks-style server reacts to them differently, Alice et al.).
 //
@@ -70,9 +71,11 @@ func (p *ConformanceProber) Probe(ctx context.Context, server netip.AddrPort, fi
 		}
 		return false, "behaves as an HTTP server"
 	case QUIC:
-		// The replay is recorded, not decisive: a stock QUIC server (quic-go measured) stays silent on an Initial
-		// whose connection ID belongs to a connection it already holds, as the client's own connection is while a
-		// censor replays its flight, so judging on it would block every QUIC site.
+		// The replay is recorded, not decisive. Measured (TestQUICReplayConditions, each condition on fresh
+		// servers): while the client's connection is open, stock quic-go and the relay both stay silent on the
+		// replayed flight; after it closes (3 s) or on a server that never saw it, both answer the first datagram
+		// with an Initial ACK and the whole flight with a full handshake. Judging on silence would block every QUIC
+		// site whose client is still connected; the relay answers as stock quic-go in every condition.
 		r := p.react(ctx, "udp", addr, first.Raw, exempt)
 		if err := p.h3GET(ctx, addr, first.SNI, exempt); err != nil {
 			return true, "HTTP/3 with the flow's name: " + err.Error() + " (replayed Initial: " + r.String() + ")"
