@@ -814,8 +814,9 @@ parse_args() {
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
     fi
     if ((OPT_AUTO_DOMAIN)); then
-        [[ -z $OPT_DOMAIN$OPT_WILDCARD_DOMAIN ]] && ((OPT_NO_DOMAIN == 0)) ||
+        if [[ -n $OPT_DOMAIN$OPT_WILDCARD_DOMAIN ]] || ((OPT_NO_DOMAIN)); then
             usage_error "--auto-domain cannot be combined with --domain, --wildcard-domain or --no-domain"
+        fi
     fi
     check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"

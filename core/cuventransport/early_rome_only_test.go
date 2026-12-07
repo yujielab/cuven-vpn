@@ -91,11 +91,8 @@ func TestEarlyFormWithRome0RTTOnly(t *testing.T) {
 }
 
 // Fix-check IMPORTANT 1: on a Rome-0-RTT-only relay the 425 waits for the handshake, so a captured verified early
-// flight, replayed from another address, gets no answer and no carrier_too_early count; without the wait it got the
-// 425 in a short-header datagram before the handshake, a keyless replay oracle.
-// maxHalfRTTSettings bounds the short-header datagram carrying only the relay's 0.5-RTT SETTINGS.
-const maxHalfRTTSettings = 64
-
+// flight, replayed from another address, gets no 425 and no carrier_too_early count; without the wait it got the 425
+// before the handshake, a keyless replay oracle.
 func TestEarlyFormReplayRome0RTTOnly(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	cert := newTestCertificate(t)
@@ -123,20 +120,17 @@ func TestEarlyFormReplayRome0RTTOnly(t *testing.T) {
 	for range 3 {
 		replayFlight(t, other, relayAddr.(*net.UDPAddr), flight)
 	}
+	// The relay's answers to the replay are drained for a second. Their sizes say nothing: the relay pads its
+	// 0.5-RTT flight to a random size for every connection, a replay of an unverified early request included. The
+	// 425 is written only on the path that counts carrier_too_early, so the counter is the oracle's signal.
 	deadline := time.Now().Add(time.Second)
 	buf := make([]byte, 2048)
 	for {
 		if err := other.SetReadDeadline(deadline); err != nil {
 			t.Fatal(err)
 		}
-		n, _, err := other.ReadFromUDP(buf)
-		if err != nil {
+		if _, _, err := other.ReadFromUDP(buf); err != nil {
 			break
-		}
-		// Every connection, a replayed one too, gets the relay's HTTP/3 SETTINGS at 0.5-RTT (41 B here); the 425
-		// coalesced with them made 97 B.
-		if buf[0]&0x80 == 0 && n > maxHalfRTTSettings {
-			t.Fatalf("a replayed flight got a %d-byte short-header datagram: more than the 0.5-RTT SETTINGS", n)
 		}
 	}
 	if got := counters.CarrierTooEarly.Load(); got != 1 {
