@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -110,7 +111,12 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // implements coverLink.
 type carrierManager struct {
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
-	addressRace  bool
+	addressRace bool
+	// sequentialCarriers starts a carrier only after the one before it failed (Config.SequentialCarriers): no two
+	// legs toward the relay at once.
+	sequentialCarriers bool
+	// attempts caps the carrier races per minute (connectAny), whoever asks: a reconnect storm, an upgrade, a redial.
+	attempts     attemptLimiter
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
@@ -884,4 +890,61 @@ func jitter(d time.Duration) time.Duration {
 	_, _ = rand.Read(random[:])
 	f := 0.75 + 0.5*float64(binary.LittleEndian.Uint64(random[:])>>11)/float64(1<<53)
 	return time.Duration(float64(d) * f)
+}
+
+// maxAttemptsPerMinute caps the failed carrier races a tunnel starts in any minute (C1/C3/I11: no retry storms).
+// The reconnect backoff (0, 250 ms … 4 s, jittered) reaches six races in about 8 s; past that, and whatever resets
+// the backoff (a flapping network, an upgrade, a redial), the next race waits until the oldest failure of the minute
+// ages out. A race that connects gives its slot back: connections that die young are the storm guard's (recover).
+const maxAttemptsPerMinute = 6
+
+// attemptLimiter is a sliding one-minute window of race start times.
+type attemptLimiter struct {
+	mu     sync.Mutex
+	starts []time.Time
+}
+
+// reserve records a race starting at now, or reports how long to wait before one may start (and records nothing).
+func (l *attemptLimiter) reserve(now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keep := l.starts[:0]
+	for _, t := range l.starts {
+		if now.Sub(t) < time.Minute {
+			keep = append(keep, t)
+		}
+	}
+	l.starts = keep
+	if len(l.starts) >= maxAttemptsPerMinute {
+		return time.Minute - now.Sub(l.starts[0])
+	}
+	l.starts = append(l.starts, now)
+	return 0
+}
+
+// refund takes back the race that started at start (it connected).
+func (l *attemptLimiter) refund(start time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if i := slices.Index(l.starts, start); i >= 0 {
+		l.starts = slices.Delete(l.starts, i, i+1)
+	}
+}
+
+// wait blocks until a race may start and records it, returning its start (for refund), or returns ctx's error.
+func (l *attemptLimiter) wait(ctx context.Context) (time.Time, error) {
+	for {
+		now := time.Now()
+		d := l.reserve(now)
+		if d <= 0 {
+			return now, nil
+		}
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return time.Time{}, ctx.Err()
+		case <-t.C:
+		}
+	}
 }
