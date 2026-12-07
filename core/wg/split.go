@@ -72,7 +72,13 @@ func (m *carrierManager) openSplit(ac *activeCarrier, payload, dst []byte) (int,
 	var joined [cuventransport.SplitMaxMessage]byte
 	message, ok := ac.splitIn.Add(id, int(index), cuventransport.SplitCount, piece, time.Now(), srtt, joined[:0])
 	m.splitIncomplete.Add(int64(ac.splitIn.Incomplete() - before))
-	if !ok || len(message) > len(dst) {
+	if !ok {
+		return 0, false
+	}
+	if len(message) > len(dst) {
+		// Never with wireguard-go's buffers (larger than SplitMaxMessage); a message the caller cannot take is
+		// counted as lost like an incomplete one, not dropped silently (R3).
+		m.splitIncomplete.Add(1)
 		return 0, false
 	}
 	return copy(dst, message), true

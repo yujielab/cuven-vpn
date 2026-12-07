@@ -195,3 +195,47 @@ func TestSplitPaddingAccounting(t *testing.T) {
 		t.Fatal("pair bytes left pending")
 	}
 }
+
+// SplitIncomplete reaches the tunnel's counters: a pair whose second piece never comes counts once after expiry, and
+// a joined message larger than the caller's buffer counts too (R3).
+func TestSplitIncompleteCounted(t *testing.T) {
+	codec, err := cuventransport.NewCodecVersion(make32(4), cuventransport.Version3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTestManager()
+	from := &activeCarrier{conn: &fixedLimitCarrier{limit: 1000}, codec: codec, splitIn: cuventransport.NewSplitReassembler()}
+	ids := new(cuventransport.SplitSender)
+	pair := func() (first, second []byte) {
+		first, second, ok, err := cuventransport.SealSplitPair(codec, cuventransport.ServerToClient, ids, make([]byte, 1200), 1000)
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		return first, second
+	}
+	open := func(piece []byte, dst []byte) bool {
+		buf := new([cuventransport.MaxDatagramSize]byte)
+		_, ok := m.open(inboundItem{buf: buf, n: copy(buf[:], piece), from: from}, dst)
+		return ok
+	}
+	dst := make([]byte, cuventransport.SplitMaxMessage)
+	lost, _ := pair()
+	open(lost, dst)
+	time.Sleep(300 * time.Millisecond) // past the reassembler's expiry without an srtt (200 ms)
+	first, second := pair()
+	open(first, dst)
+	if !open(second, dst) {
+		t.Fatal("the next pair did not complete")
+	}
+	if got := m.splitIncomplete.Load(); got != 1 {
+		t.Fatalf("SplitIncomplete %d after one lost piece, want 1", got)
+	}
+	first, second = pair()
+	open(first, dst)
+	if open(second, dst[:100]) {
+		t.Fatal("a message larger than dst was delivered")
+	}
+	if got := m.splitIncomplete.Load(); got != 2 {
+		t.Fatalf("SplitIncomplete %d after a message too large for dst, want 2", got)
+	}
+}
