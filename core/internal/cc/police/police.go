@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/congestion"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 )
 
 var (
@@ -142,6 +144,11 @@ func Wrap(c congestion.Controller) congestion.Controller {
 		return c
 	}
 	if _, ok := c.(*SelfPacedGuard); ok {
+		return c
+	}
+	if _, ok := c.(*bbr3.QUIC); ok {
+		// Split with shield (DESIGN19 LOSSY-3): BBRv3 carries its own policer model (bbr3.PolicerModel) and bounds its
+		// queue itself (inflight_hi/lo), so it is never capped twice. The guard covers NewReno and BBRv1.
 		return c
 	}
 	wrappedCount.Add(1)
