@@ -635,7 +635,7 @@ func TestTCPTermClaims(t *testing.T) {
 	}
 	for _, want := range []string{
 		"服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。",
-		"需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。",
+		"需要服务器开启 -tcp-termination（一键部署的新服务器默认开启；旧版服务器不支持时自动保持关闭），否则和现在一样。",
 		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
 		"实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。",
 		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。", "通道重连或切换时，所有代连中的 TCP 连接都会被重置（经 WireGuard 的连接不受影响）。",
@@ -660,7 +660,8 @@ func TestTCPTermClaims(t *testing.T) {
 	saved, savedSmart := tcpTermination.Load(), experimentsSmart.Load()
 	t.Cleanup(func() { ExperimentalSet("", "", ""); tcpTermination.Store(saved); experimentsSmart.Store(savedSmart) })
 	// Never a 对比测试 arm: an arm id alone does not turn it on.
-	if on := ExperimentalSet("", experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
+	// (DefaultOn: the user's "no-tcp-term" stands, and an arm does not override it.)
+	if on := ExperimentalSet("no-"+experimentTCPTerm, experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
 		t.Errorf("an arm turned TCP 加速 on: %q", on)
 	}
 	// 智能模式: the switch stays off, and tcpTermConfig refuses even with the switch forced on.
