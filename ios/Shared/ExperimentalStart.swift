@@ -54,7 +54,7 @@ enum ExperimentalStart {
     }
 
     /// The condition keys of core/mobile/experimental.go that a configuration meets: "cuven"
-    /// (Cuven Solomon), "smart" (智能模式), the carrier ("https3" or "rawudp"), and "high"
+    /// (Cuven Solomon), "rome" (Cuven Rome), "smart" (智能模式), the carrier ("https3" or "rawudp"), and "high"
     /// (高安全模式, where the core accepts no 对比测试 arm). `https3` is the server code's HTTPS/3
     /// requirement; smart mode always uses that carrier.
     static func conditions(transport: VPNTransport?, smartMode: Bool, https3: Bool, highSecurity: Bool = false) -> [String] {
@@ -63,6 +63,7 @@ enum ExperimentalStart {
             keys.append("cuven")
             keys.append(smartMode || https3 ? "https3" : "rawudp")
         }
+        if transport == .rome { keys.append("rome") }
         if smartMode { keys.append("smart") }
         if highSecurity { keys.append("high") }
         return keys

@@ -213,6 +213,10 @@ struct MonitorConnectionSection: View {
                                          tlsGroup: snapshot?.keyExchange), id: \.title) { row in
                 KeyValueRow(row.title, value: row.value)
             }
+            ForEach(RomeSessionRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,
+                                         rome: snapshot?.rome), id: \.title) { row in
+                KeyValueRow(row.title, value: row.value, footnote: row.footnote)
+            }
             KeyValueRow("重连", value: snapshot.map { "\($0.reconnects)" } ?? "—",
                         footnote: snapshot?.connectedFor.map { "本次连接 \(TrafficFormat.duration($0))" },
                         numericValue: snapshot.map { Double($0.reconnects) })

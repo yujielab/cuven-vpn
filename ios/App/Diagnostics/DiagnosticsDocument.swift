@@ -96,6 +96,9 @@ struct DiagnosticsFacts: Sendable {
     /// 监控's key-exchange rows (TLS group, envelope, WireGuard) from the same reply; nil while not
     /// connected or without a reply.
     var keyExchange: [KeyExchangeRows.Row]? = nil
+    /// 监控's Cuven Rome rows (carrier, 0-RTT, resumption counters) from the same reply; empty for
+    /// other transports.
+    var rome: [RomeSessionRows.Row] = []
     /// How the system's DNS leaves the device, from the same reply.
     var dnsPath: TunnelDNSPath? = nil
     /// The extension's record of how the last start or session ended (LastStopRecord), with whether a
@@ -582,6 +585,9 @@ struct DiagnosticsDocument: Equatable, Sendable {
         }
         if let packets = facts.http3Packets {
             rows.append(Row(key: "HTTP/3 报文（本次连接）", value: DiagnosticsFacts.http3PacketsText(packets)))
+        }
+        for row in facts.rome {
+            rows.append(Row(key: row.title, value: row.value, footnote: row.footnote))
         }
         rows.append(Row(key: "路由", value: [
             "全部网络 \(onOff(connection.includeAllNetworks))",

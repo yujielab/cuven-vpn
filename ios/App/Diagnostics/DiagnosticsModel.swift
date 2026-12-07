@@ -150,6 +150,7 @@ final class DiagnosticsModel {
             keyExchange: snapshot.map {
                 KeyExchangeRows.rows(transport: $0.transport, carrier: $0.carrier, tlsGroup: $0.keyExchange)
             },
+            rome: snapshot.map { RomeSessionRows.rows(transport: $0.transport, carrier: $0.carrier, rome: $0.rome) } ?? [],
             dnsPath: snapshot?.protection.dnsPathValue,
             lastStop: vpn.credentialAccessGroup().flatMap { LastStopKeychain(accessGroup: $0).read() },
             corePanic: snapshot?.corePanic,

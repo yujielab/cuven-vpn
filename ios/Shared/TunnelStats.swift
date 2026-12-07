@@ -65,9 +65,11 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     var phase: String
     /// Seconds since the current phase began (wall clock).
     var phaseSeconds: Int64
-    /// A `VPNTransport` raw value: "cuvenWG" (an extension older than Hysteria 2's removal may say "hy2").
+    /// A `VPNTransport` raw value: "cuvenWG" or "rome" (an extension older than Hysteria 2's removal
+    /// may say "hy2").
     var transport: String
-    /// "https3" | "tcp" | "udp" | "hy2"; nil while no engine runs.
+    /// "https3" | "tcp" | "udp" | "hy2", or for Cuven Rome "rome-q" (HTTP/3) | "rome-t" (HTTP/2 over
+    /// TCP) | "rome" (between connections); nil while no engine runs.
     var carrier: String?
     /// Seconds since the current connection became ready.
     var connectedFor: Int64?
@@ -119,6 +121,36 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// repeatedly cut after a little data on this network. Present only while true; it clears after a
     /// sustained connection, at the latest after an hour.
     var serverIPLikelyBlocked: Bool? = nil
+    /// Cuven Rome's session (ROME-CLIENT §8): counters only, no addresses; nil for other transports
+    /// and from an extension that predates it.
+    var rome: Rome? = nil
+
+    struct Rome: Codable, Equatable, Sendable {
+        /// The current connection's session request went in 0-RTT and was accepted.
+        var early: Bool
+        /// Sessions resumed on a new connection.
+        var resumed: Int64
+        /// TCP connections carried across a reconnect, and those reset because they could not be.
+        var flowsResumed: Int64
+        var flowsLost: Int64
+
+        init?(live: CoreStatsValues?) {
+            guard let live, live.carrier == "rome" else { return nil }
+            early = live.romeEarly
+            resumed = max(0, live.romeResumed)
+            flowsResumed = max(0, live.romeFlowsResumed)
+            flowsLost = max(0, live.romeFlowsLost)
+        }
+
+        /// The snapshot's carrier for the core's "rome" and its `romeCarrier`.
+        static func carrier(_ romeCarrier: String) -> String {
+            switch romeCarrier {
+            case "q": "rome-q"
+            case "t": "rome-t"
+            default: "rome"
+            }
+        }
+    }
 
     /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
     static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
@@ -392,6 +424,11 @@ struct CoreStatsValues: Equatable, Sendable {
     var splitPiecesSent: Int64 = -1, splitPiecesReceived: Int64 = -1, splitIncomplete: Int64 = -1
     /// Stats.ServerIPLikelyBlocked (decide's IP-freeze rule); false when the core does not report it.
     var serverIPLikelyBlocked = false
+    /// Cuven Rome (carrier "rome"): the current connection "q" | "t" ("" between connections), whether
+    /// it used 0-RTT, and the session's resumption counters.
+    var romeCarrier = ""
+    var romeEarly = false
+    var romeResumed: Int64 = 0, romeFlowsResumed: Int64 = 0, romeFlowsLost: Int64 = 0
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -544,7 +581,9 @@ extension TunnelStatsSnapshot {
         memory: Memory? = nil, privacy: PrivacyReport? = nil
     ) -> TunnelStatsSnapshot {
         let totals = retired.adding(live)
-        let carrier = live.flatMap { $0.carrier.isEmpty ? nil : $0.carrier }
+        let carrier = live.flatMap { live in
+            live.carrier == "rome" ? Rome.carrier(live.romeCarrier) : (live.carrier.isEmpty ? nil : live.carrier)
+        }
         let keyExchange = live.flatMap { $0.keyExchange.isEmpty ? nil : $0.keyExchange }
         let postQuantum: String
         if keyExchange?.contains("MLKEM") == true {
@@ -610,7 +649,8 @@ extension TunnelStatsSnapshot {
             corePanic: facts.corePanic.flatMap { $0.isEmpty ? nil : String($0.prefix(maxCorePanic)) },
             corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),
-            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
+            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil,
+            rome: Rome(live: live)
         )
     }
 }

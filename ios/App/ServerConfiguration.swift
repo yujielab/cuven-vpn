@@ -12,19 +12,24 @@ struct ServerDetails: Equatable, Sendable {
     let wireGuard: WireGuardProfile?
     /// Cuven Solomon over the HTTPS/3 carrier. A CUVEN1 code always requires it.
     let https3: Bool
+    /// Cuven Rome: the link's secret-free summary. Its `host` is `VPNProfile.romeHost`.
+    var rome: RomeSummary? = nil
 
+    /// The address to show: host and port, or for Cuven Rome the number of entrances and the port
+    /// (the app never learns Rome's addresses).
     var endpoint: String {
-        host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+        if let rome { return "\(rome.entrances) 个入口 · 端口 \(port)" }
+        return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
     /// The name from the code, or the address when it had none.
     var title: String { name ?? endpoint }
 
-    /// 「Cuven Solomon · HTTPS/3」, 「Cuven Solomon · UDP（旧版）」 or 「Hysteria 2」.
+    /// 「Cuven Solomon · HTTPS/3」, 「Cuven Solomon · UDP（旧版）」, 「Cuven Rome」 or 「Hysteria 2」.
     var protocolTitle: String {
         switch transport {
         case .cuvenWG: https3 ? transport.title + " · HTTPS/3" : transport.title + " · UDP（旧版）"
-        case .hy2: transport.title
+        case .hy2, .rome: transport.title
         }
     }
 
@@ -33,7 +38,7 @@ struct ServerDetails: Equatable, Sendable {
     func matches(_ profile: VPNProfile) -> Bool {
         transport == profile.transport && host == profile.host && port == profile.port &&
             serverName == profile.serverName && certificatePin == profile.certificatePin &&
-            wireGuard == profile.wireGuard
+            wireGuard == profile.wireGuard && rome == profile.rome
     }
 
     /// A profile for this server with default switches. Cuven WG over HTTPS/3 comes from a Cuven
@@ -41,7 +46,7 @@ struct ServerDetails: Equatable, Sendable {
     /// with 始终开启 on.
     func defaultProfile() throws -> VPNProfile {
         try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
+            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             https3Camouflage: https3, smartMode: transport == .cuvenWG && https3,
             certificatePin: certificatePin, name: name, alwaysOn: true
         )
@@ -54,10 +59,12 @@ extension ServerDetails {
     /// The name from the code, or a placeholder.
     var displayName: String { name ?? "未命名服务器" }
 
-    /// SF Symbol of the protocol: 「lock.shield」 for Cuven Solomon, 「bolt.horizontal」 for HY2.
+    /// SF Symbol of the protocol: 「lock.shield」 for Cuven Solomon, 「building.columns」 for Cuven
+    /// Rome, 「bolt.horizontal」 for HY2.
     var iconName: String {
         switch transport {
         case .cuvenWG: "lock.shield"
+        case .rome: "building.columns"
         case .hy2: "bolt.horizontal"
         }
     }
@@ -65,12 +72,18 @@ extension ServerDetails {
     /// How the server is authenticated, for a chip: 「证书指纹」 when pinned, else the TLS
     /// server name or host.
     var certificateTitle: String {
-        certificatePin != nil ? "证书指纹" : (serverName ?? host)
+        if let rome { return rome.pinned ? "证书指纹" : rome.authenticationTitle }
+        return certificatePin != nil ? "证书指纹" : (serverName ?? host)
     }
 
     /// The pinned SHA-256 fingerprint in groups of 8 hex digits, or the domain the certificate
-    /// is checked against.
+    /// is checked against. For Cuven Rome the pin stays in the link: the server name, and whether
+    /// a pin is checked.
     var certificateDetail: String {
+        if let rome {
+            guard let sni = rome.sni else { return rome.authenticationTitle }
+            return rome.pinned ? sni + "（并校验证书指纹）" : sni
+        }
         guard let certificatePin else { return serverName ?? host }
         var groups: [String] = []
         var rest = Substring(certificatePin)
@@ -96,7 +109,7 @@ extension ServerDetails {
         self.init(
             transport: profile.transport, name: profile.name, host: profile.host, port: profile.port,
             serverName: profile.serverName, certificatePin: profile.certificatePin,
-            wireGuard: profile.wireGuard, https3: profile.https3Camouflage
+            wireGuard: profile.wireGuard, https3: profile.https3Camouflage, rome: profile.rome
         )
     }
 }
@@ -138,9 +151,24 @@ extension ScannedConfiguration {
         self.init(server: server, credential: credential)
     }
 
-    /// A code that is not `CUVEN1:`, already trimmed: Hysteria 2 links are named (no longer
-    /// supported); anything else is not a Cuven code. Cuven Rome's `ROME1:` joins here.
+    /// A Cuven Rome `ROME1:` link: the core's summary describes the server, and the whole link is
+    /// the credential. Any failure is `ProfileError.rome`, which never contains the link.
+    init(romeLink code: String, summarize: (String) throws -> String = RomeLink.coreSummary) throws {
+        let link = try RomeLink.decode(code, summarize: summarize)
+        let server = ServerDetails(
+            transport: .rome, name: link.name, host: VPNProfile.romeHost, port: link.port,
+            serverName: nil, certificatePin: nil, wireGuard: nil, https3: false, rome: link.summary
+        )
+        _ = try server.defaultProfile()
+        self.init(server: server, credential: code)
+    }
+
+    /// A code that is not `CUVEN1:`, already trimmed: a Cuven Rome `ROME1:` link; Hysteria 2 links
+    /// are named (no longer supported); anything else is not a Cuven code.
     fileprivate static func parseLink(_ code: String) throws -> ScannedConfiguration {
+        if code.utf8.starts(with: RomeLink.prefix.utf8) {
+            return try ScannedConfiguration(romeLink: code)
+        }
         let scheme = code.prefix(while: { $0 != ":" }).lowercased()
         if scheme == "hysteria2" || scheme == "hy2" {
             throw ProfileError.hysteriaRemoved
@@ -180,7 +208,7 @@ extension VPNProfile {
     func withSwitches(of settings: VPNProfile) throws -> VPNProfile {
         let sameProtocol = settings.transport == transport
         return try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
+            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: settings.customDNSServers, useCustomDNS: settings.useCustomDNS,
             autoConnect: settings.autoConnect,
             requirePostQuantum: sameProtocol ? settings.requirePostQuantum : requirePostQuantum,

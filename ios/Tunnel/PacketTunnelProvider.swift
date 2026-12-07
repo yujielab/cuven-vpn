@@ -321,9 +321,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.experimentsOn = experimentsOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
-        session.tickets = KeychainCredential.accessGroup(reference: credential).map(SessionTicketKeychain.init)
+        // Cuven Rome's resumption state is a separate item of the same kind (ROME-CLIENT §4).
+        session.tickets = KeychainCredential.accessGroup(reference: credential).map { group in
+            profile.transport == .rome ? SessionTicketKeychain.rome(accessGroup: group)
+                : SessionTicketKeychain(accessGroup: group)
+        }
         session.lastStop = lastStop
-        // 连接前先确认目标: the 例外网络 layer's direct relay.
+        // 连接前先确认目标: the 例外网络 layer's direct relay, and Cuven Rome's flows.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
@@ -430,7 +434,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func resolve(_ session: Session) {
         let profile = session.current.profile
         session.lookup &+= 1
-        if profile.strict {
+        // Cuven Rome's entrances are in the link, which only the core reads; it tries them itself.
+        if profile.strict || profile.transport == .rome {
             session.endpoints = [profile.endpoint]
             connect(session)
             return
@@ -499,6 +504,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
         let wakeRedial = session.wakeRedialEnabled
+        let dialFirst = session.dialFirst
         let tickets = session.tickets
         let shield = session.shield
         let path = session.path
@@ -509,6 +515,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let connected: Bool
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
+                if connection.profile.transport == .rome {
+                    // 传输方式: Rome's carrier order (HTTPS/3 only: Q only; 优先 TCP: T first).
+                    try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                    // 连接前先确认目标 (实验性): a flow is established only once its CONNECT is answered.
+                    engine.setDialFirst(dialFirst)
+                }
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
@@ -539,6 +551,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         serverName: connection.profile.serverName ?? connection.profile.host,
                         certificatePin: connection.profile.certificatePin ?? "",
                         shaping: connection.profile.experimentalShaping ? 1 : 0
+                    )
+                case .rome(let link):
+                    // Bound to the link by the core; ignored in 高安全模式.
+                    engine.setRomeTickets(tickets?.read())
+                    try engine.startRome(
+                        link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
+                        highSecurity: connection.profile.strict
                     )
                 }
                 connected = true
@@ -1196,6 +1215,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 private struct ConnectionProfile {
     enum Authentication {
         case wireGuard(WireGuardCredential, peerPublicKey: String)
+        /// The whole `ROME1:` link (seed and addresses), held in memory for the core only.
+        case rome(link: String)
     }
 
     let profile: VPNProfile
@@ -1213,12 +1234,22 @@ private struct ConnectionProfile {
             throw TunnelFailure.keychainAccess
         }
         self.profile = profile
-        // Hysteria 2 is no longer supported: such a profile never starts (the app removes it).
-        guard profile.transport == .cuvenWG, let wireGuard = profile.wireGuard,
-              let keys = try? WireGuardCredential.decode(secret) else {
+        switch profile.transport {
+        case .cuvenWG:
+            guard let wireGuard = profile.wireGuard, let keys = try? WireGuardCredential.decode(secret) else {
+                throw TunnelFailure.configuration
+            }
+            auth = .wireGuard(keys, peerPublicKey: wireGuard.peerPublicKey)
+        case .rome:
+            // The core decodes the link again at start and refuses a malformed one.
+            guard profile.rome != nil, secret.utf8.starts(with: "ROME1:".utf8) else {
+                throw TunnelFailure.configuration
+            }
+            auth = .rome(link: secret)
+        case .hy2:
+            // Hysteria 2 is no longer supported: such a profile never starts (the app removes it).
             throw TunnelFailure.configuration
         }
-        auth = .wireGuard(keys, peerPublicKey: wireGuard.peerPublicKey)
         // Built once per tunnel start, so placeholder addresses are new for every start.
         plan = try TunnelNetworkPlan(profile: profile)
     }
@@ -1288,10 +1319,14 @@ private final class Session {
     /// 诊断's 「上次结束」 record (nil without the credential's access group).
     var lastStop: LastStopKeychain?
 
-    /// Saves an engine's session tickets (Cuven Solomon).
+    /// Saves an engine's session tickets (Cuven Solomon) or resumption state (Cuven Rome).
     var ticketKeeper: ((MobileEngine) -> Void)? {
-        guard let tickets, current.profile.transport == .cuvenWG else { return nil }
-        return { tickets.save($0.sessionTickets()) }
+        guard let tickets else { return nil }
+        switch current.profile.transport {
+        case .cuvenWG: return { tickets.save($0.sessionTickets()) }
+        case .rome: return { tickets.save($0.romeTickets()) }
+        case .hy2: return nil
+        }
     }
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
     var dialFirst = false

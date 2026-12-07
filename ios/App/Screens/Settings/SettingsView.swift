@@ -71,6 +71,9 @@ struct SettingsView: View {
     private func changed(_ field: SettingsField) -> Bool { changes.contains(field) }
 
     /// Smart and high-security mode need a server address that is an IP.
+    /// A Cuven Rome draft: v1 has neither 智能模式 nor 高安全模式 for it (ROME-CLIENT §9).
+    private var isRome: Bool { vpn.server?.transport == .rome }
+
     private var hostIsIP: Bool {
         guard let server = vpn.server else { return true }
         return VPNProfile.isIP(server.host)
@@ -168,6 +171,7 @@ struct SettingsView: View {
         switch choice {
         case .cuvenHTTPS3, .cuvenTCP: "Cuven Solomon"
         case .cuvenLegacyUDP: "Cuven Solomon · UDP"
+        case .cuvenRome: "Cuven Rome"
         }
     }
 
@@ -179,10 +183,10 @@ struct SettingsView: View {
         return nil
     }
 
-    /// 传输方式: only Cuven Solomon over HTTPS/3 uses it; for the other protocols the control stays
-    /// visible, disabled, with the reason on its line.
+    /// 传输方式: Cuven Solomon over HTTPS/3 and a Cuven Rome link with both carriers use it; for the
+    /// other protocols the control stays visible, disabled, with the reason on its line.
     private var transportRow: some View {
-        let applies = vpn.server == nil || vpn.draftHTTPS3
+        let applies = vpn.server == nil || vpn.transportPreferenceApplies
         let detail = applies ? vpn.transportPreference.detail : TransportPreferenceCopy.onlyHTTPS3Reason
         return VStack(alignment: .leading, spacing: Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -380,7 +384,9 @@ struct SettingsView: View {
             info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
             isOn: $vpn.smartMode,
             lock: lock,
-            disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,
+            disabledReason: lock != .none ? nil
+                : (isRome && !vpn.smartMode) ? ProfileError.romeSmart.localizedDescription
+                : needsIP ? Self.needsIPReason : nil,
             changed: changed(.smartMode)
         )
     }
@@ -394,7 +400,9 @@ struct SettingsView: View {
                 + "服务器地址需为 IP。更新 Cuven Solomon 时 iOS 会停止隧道，隧道重新启动前网络会被阻断。",
             isOn: $vpn.highSecurity,
             lock: lock,
-            disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,
+            disabledReason: lock != .none ? nil
+                : (isRome && !vpn.highSecurity) ? ProfileError.romeHighSecurity.localizedDescription
+                : needsIP ? Self.needsIPReason : nil,
             changed: changed(.highSecurity)
         )
     }
