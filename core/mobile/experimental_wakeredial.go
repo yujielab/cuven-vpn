@@ -41,7 +41,9 @@ func init() {
 		Requires:   []string{experimentNeedsCuven},
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		order:      85,
-		engine:     &wakeRedialInExtension,
+		// REL-B, on by default in the Solomon push (lead 2026-12-07).
+		DefaultOn: true,
+		order:     85,
+		engine:    &wakeRedialInExtension,
 	})
 }

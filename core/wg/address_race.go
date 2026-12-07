@@ -5,6 +5,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
@@ -20,6 +21,12 @@ import (
 // a rejection included (a stale address now serving another site), the race runs again over the addresses left. The
 // order keeps the address last used first and then alternates the address families (RFC 8305 §4), so an IPv6 path
 // that silently drops does not delay IPv4.
+
+// addressRaceOff is the process's opt-out of the address race, on by default in the Solomon push (lead 2026-12-07).
+var addressRaceOff atomic.Bool
+
+// EnableAddressRaceByDefault turns the default-on staggered address race on (the default) or off.
+func EnableAddressRaceByDefault(on bool) { addressRaceOff.Store(!on) }
 
 // addressRaceDelay is RFC 8305's recommended "Connection Attempt Delay".
 const addressRaceDelay = 250 * time.Millisecond

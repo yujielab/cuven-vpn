@@ -473,13 +473,26 @@ func BulkCell(path Path, protocols []Protocol, up bool, set Settings) fieldlab.C
 // 60 000 / the run's median probe round trip in ms: application round trips per minute under load (not the IETF
 // draft's trimmed mean of handshake and in-flow probes).
 func RPMCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
-	c := newCell("working latency, "+path.Name, "application round trips per minute under a bulk download", "RPM", true, path, protocols, set)
-	floor := float64(path.Down.RateBps) / 1e6 / 10
+	return rpmCell(path, protocols, set, false)
+}
+
+// RPMUpCell is RPMCell under a bulk upload (FQ-TUNNEL U: the client's upstream queue is what it loads).
+func RPMUpCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
+	return rpmCell(path, protocols, set, true)
+}
+
+func rpmCell(path Path, protocols []Protocol, set Settings, up bool) fieldlab.Cell {
+	title, what, kind, rate := "working latency, ", "application round trips per minute under a bulk download", "rpm", path.Down.RateBps
+	if up {
+		title, what, kind, rate = "working latency (upload), ", "application round trips per minute under a bulk upload", "rpm-up", path.Up.RateBps
+	}
+	c := newCell(title+path.Name, what, "RPM", true, path, protocols, set)
+	floor := float64(rate) / 1e6 / 10
 	prepare(&c, preflight(path, protocols, set))
 	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
-			job := Job{Kind: "rpm", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			job := Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
 			r, err := measure(b, s, job)
 			switch {
 			case err != nil:
@@ -487,7 +500,7 @@ func RPMCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 			case len(r.RTTs) == 0:
 				return fmt.Errorf("no probe answered")
 			case floor > 0 && r.Mbit < floor:
-				return fmt.Errorf("download at %.1f Mbit/s did not load the line", r.Mbit)
+				return fmt.Errorf("bulk %s at %.1f Mbit/s did not load the line", kind, r.Mbit)
 			}
 			rtts := slices.Clone(r.RTTs)
 			slices.Sort(rtts)

@@ -20,6 +20,8 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 const (
@@ -147,6 +149,10 @@ type HTTPS3Options struct {
 	// pacing holds back the inner TCP's ramp-up. It changes nothing on the
 	// wire.
 	BBRCongestionControl bool
+	// NoFullPad turns off DESIGN19 R17's downstream full-size padding (fullpad.go): by default the relay pads each
+	// ack-eliciting 1-RTT packet within FullPadReach of the path's maximum up to it, as real H3 servers fill bulk
+	// packets. cuven-wg-relay -fullpad=false sets it.
+	NoFullPad bool
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
 	// Routes, if set, is offered every request that is not an authorized carrier request,
@@ -167,8 +173,8 @@ type HTTPS3Options struct {
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
 	// QUIC idle timeout of max(15 s, IdleTimeout).
 	NoServerPersona bool
-	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
-	// covered until the server CRYPTO tap (quic-go patch 10) lands.
+	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port has its
+	// own mode, MirageQUIC.
 	Mirage MirageMode
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
@@ -182,6 +188,13 @@ type HTTPS3Options struct {
 	// the decoy-only server, as without the option. Its Listener stays nil (the relay's TCP listener serves). nil:
 	// none. TCP only: the QUIC port is not covered.
 	MirageOrigin *TwinOptions
+	// MirageQUIC is PROBE-1's Mirage on the HTTPS/3 (QUIC) port (mirage_quic.go, 实验性): MirageCompat opens each
+	// new client's Initial packets and counts its token; MirageStrict also sends every client without a valid token,
+	// datagram for datagram, to MirageQUICOrigin's UDP port while that origin answers (and MirageOrigin, when set, is
+	// active). MirageOff: the socket is handed to quic-go untouched.
+	MirageQUIC MirageMode
+	// MirageQUICOrigin is the origin's UDP host:port for MirageQUIC strict.
+	MirageQUICOrigin string
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
 	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to relayCarrierWindow for an authorized
 	// carrier only (announce, then raise).
@@ -312,6 +325,20 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
+	}
+	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
+	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
+	var inner interface {
+		PacketSize(size, max int, ackOnly bool) int
+	}
+	if profile.RelayWire() {
+		inner = profile.NewWirePolicy(profile.Active(), false, 0)
+	}
+	switch {
+	case !opts.NoFullPad:
+		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
+	case inner != nil:
+		config.PacketSizePolicy = inner
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
@@ -1239,6 +1266,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 	}
+	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
+	h.hub.applyGuardDownlink(ctx, conn, granted, early)
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }

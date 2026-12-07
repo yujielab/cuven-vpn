@@ -8,7 +8,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
-	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 )
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
@@ -62,11 +62,12 @@ var TrmBBR3 func() bool
 // bbr3.NewQUIC) when TrmBBR3 says so, else BBRv1 (the fork's internal/congestion/bbr), and the counter of the
 // controller it is. Only trm sessions get it, and only when they were granted no downlink controller of their own
 // (tcc, bb3).
-func trmController() (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
+func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
 	if TrmBBR3 != nil && TrmBBR3() {
-		return bbr3.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
+		// BBRv3 owns its policer model (shield's bbr3.PolicerModel); police.Wrap leaves BBRv3 unwrapped anyway.
+		return ResumedBBR3(conn), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
 	}
-	return congestion.BBRv1(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
+	return police.Wrap(congestion.BBRv1()), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
 }
 
 // trmSwitch installs controller on conn (patch 19's Conn.SetCongestionControl); tests replace it.
@@ -98,7 +99,7 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	if !granted.bits.Has(NegTrm) || granted.bits&downlinkCC != 0 || conn == nil {
 		return false
 	}
-	controller, counter := trmController()
+	controller, counter := trmController(conn)
 	ok := func() (ok bool) {
 		defer func() {
 			if recover() != nil {
@@ -123,4 +124,34 @@ func switchDownlink(conn *quic.Conn, controller NegBit) (err error) {
 		}
 	}()
 	return DownlinkSwitch(conn, controller)
+}
+
+// GuardDefault, when set, makes the controller a session that was granted no downlink controller (no tcc, bb3 or
+// trm) sends with: the relay-wide controller under DESIGN19 LOSSY-3/4's policer- and bufferbloat-aware guard
+// (internal/cc/police). cuven-wg-relay sets it with -policer-pacing (default on). Nil: such sessions keep quic-go's
+// own relay-wide controller. Set it before the relay starts.
+var GuardDefault func() congestion.Controller
+
+// applyGuardDownlink installs GuardDefault on a session granted no downlink controller of its own; an early session's
+// once its handshake is confirmed (patch 19 refuses a change before). A failed switch or a panic leaves the
+// connection's controller as it was.
+func (h *relayHub) applyGuardDownlink(ctx context.Context, conn *quic.Conn, granted grant, early bool) {
+	if GuardDefault == nil || conn == nil || granted.bits&downlinkCC != 0 || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) {
+		return
+	}
+	install := func() {
+		defer func() { _ = recover() }()
+		_ = trmSwitch(conn, GuardDefault()) // counted in police.ReadStats().Wrapped
+	}
+	if !early {
+		install()
+		return
+	}
+	go func() {
+		select {
+		case <-conn.HandshakeComplete():
+			install()
+		case <-ctx.Done():
+		}
+	}()
 }
