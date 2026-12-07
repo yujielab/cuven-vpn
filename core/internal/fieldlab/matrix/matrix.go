@@ -108,6 +108,12 @@ func (o *Options) defaults() {
 	}
 }
 
+// InstallerRelayArgs are the relay flags a new install of scripts/vps/cuven-install.sh adds by default that change
+// what a session gets (03c51d21: TCP termination, 0-RTT early data and flow duplication on; the TCP decoy as the
+// unit runs it). Every Solomon row gets them unless it says installer:0, so the matrix measures what users run. The
+// relay-wide controller stays NewReno and no -tunnel-cc-allow is set, as in a default install.
+var InstallerRelayArgs = []string{"-tcp-decoy=true", "-tcp-termination", "-early-data", "-flow-duplication"}
+
 // ParseSolomon parses DefaultSolomon's format.
 func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 	var out []speed.Protocol
@@ -124,9 +130,13 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 			return nil, fmt.Errorf("solomon row %q: want Label=key:value,...", item)
 		}
 		m := &speed.SolomonMode{Label: label}
+		installer := true
 		for _, f := range strings.Split(kv, ",") {
 			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
 			switch k {
+			case "installer": // installer:0 leaves out InstallerRelayArgs (the bare relay)
+				installer = v != "0"
+				continue
 			case "relay": // one relay flag per key, -flag=value form
 				m.RelayArgs = append(m.RelayArgs, v)
 				continue
@@ -162,6 +172,9 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 			default:
 				return nil, fmt.Errorf("solomon row %q: unknown key %q", label, k)
 			}
+		}
+		if installer {
+			m.RelayArgs = append(slices.Clone(InstallerRelayArgs), m.RelayArgs...)
 		}
 		m.Note = "Solomon mode " + label
 		out = append(out, speed.Solomon{Carrier: "mode", Relay: relay, Mode: m})
