@@ -353,7 +353,7 @@ func (s *Session) run(a *attachment) {
 			// the server expects (it closes it itself about 1 s after the GOAWAY).
 			old.kill()
 		}
-		if reason == ReconnectGoAway && a.retryAfter > 0 && !s.sleep(a.retryAfter) {
+		if wait := time.Duration(a.retryAfter.Load()); reason == ReconnectGoAway && wait > 0 && !s.sleepUnlessPathChange(wait) {
 			old.kill()
 			return
 		}
@@ -470,13 +470,21 @@ func randomFraction() float64 {
 	return float64(n.Int64()) / (1 << 30)
 }
 
-func (s *Session) sleep(d time.Duration) bool {
+// maxRetryAfter caps GOAWAY 4's retry_after.
+const maxRetryAfter = 5 * time.Minute
+
+// sleepUnlessPathChange waits d, or less when a path change comes (the new path is not the server's maintenance
+// window's business; its bypass stays for takePathBypass). False when the session ended.
+func (s *Session) sleepUnlessPathChange(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
 	select {
 	case <-s.ctx.Done():
 		return false
-	case <-time.After(d):
-		return true
+	case <-t.C:
+	case <-s.pathChanged:
 	}
+	return true
 }
 
 // readCapsules reads the server's capsules until the session stream ends.
@@ -544,7 +552,8 @@ func (s *Session) readCapsules(a *attachment) {
 				// A resumed session replaced this connection's: this one is the old one.
 				return
 			case rome.GoAwayMaintenance:
-				a.retryAfter = time.Duration(retry) * time.Millisecond
+				// Capped: a server's (or a forger's) retry_after must not park the client for days.
+				a.retryAfter.Store(int64(min(time.Duration(retry)*time.Millisecond, maxRetryAfter)))
 				s.requestReconnect(ReconnectGoAway)
 			default:
 				s.requestReconnect(ReconnectGoAway)
@@ -800,9 +809,9 @@ type attachment struct {
 	resumed    bool
 	early      bool
 	gen        uint64
-	retryAfter time.Duration
-	wmu        sync.Mutex  // session stream writes
-	ctrlq      chan []byte // control capsules for writeControl (post)
+	retryAfter atomic.Int64 // GOAWAY 4's retry_after (ns): written by readCapsules, read by run
+	wmu        sync.Mutex   // session stream writes
+	ctrlq      chan []byte  // control capsules for writeControl (post)
 	dead       chan struct{}
 	once       sync.Once
 	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
@@ -894,7 +903,8 @@ func (a *attachment) MaxDatagramPayload() int { return a.ctrl.MaxDatagramPayload
 func (a *attachment) NextFlowID() uint64 {
 	id := a.s.nextFlow.Add(1)
 	if id > rome.MaxFlowID {
-		a.s.end(errFlowIDsSpent)
+		// Off the caller's goroutine: callers hold their own locks (the UDP mux's), which ending the session takes.
+		go a.s.end(errFlowIDsSpent)
 		return 0
 	}
 	return id
