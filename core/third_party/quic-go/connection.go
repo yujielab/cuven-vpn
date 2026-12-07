@@ -2374,9 +2374,11 @@ func (c *Conn) setCloseError(e *closeError) {
 }
 
 // Cuven: patch 23. closeForContext closes the connection because the context Transport.ConnContext returned was
-// cancelled: before the handshake completes it is destroyed silently (no CONNECTION_CLOSE, so the peer sees no more
-// than a lost Initial would show it), after with CONNECTION_REFUSED. A connection already closing keeps its own
-// error (setCloseError keeps the first).
+// cancelled: before the handshake completes it is destroyed silently (no CONNECTION_CLOSE: the peer sees the server
+// go quiet, as upstream's handshake timeout shows it, only sooner; its connection IDs are dropped, so a retransmitted
+// first Initial starts a new connection), after with CONNECTION_REFUSED. A cancel while the client's Finished is
+// being processed still destroys silently: the client may then think the handshake complete and only time out. A
+// connection already closing keeps its own error (setCloseError keeps the first).
 func (c *Conn) closeForContext(cause error) {
 	select {
 	case <-c.handshakeCompleteChan:
