@@ -1070,7 +1070,7 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if t.mgr != nil && t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go); bare WireGuard has no manager
 		return nil
 	}
-	if t.ackHold != nil { // 确认包整形 (Config.NoACKShape): the holder before flow-start padding
+	if t.ackHold != nil { // 确认包整形 (Config.NoACKShape), before flowStart's padding
 		return t.ackHold.Write(packet)
 	}
 	return t.tun.inject(t.flowStart.pad(packet, t.tun.mtu)) // flowstart.go

@@ -534,7 +534,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			// Solomon push (push_defaults.go): loss repair and flow-start duplication in 标准.
 			LossRepair:      lossRepair,
 			FlowDuplication: flowDup,
-			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless opted out.
+			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
 			NoACKShape: !ackShapeOn(highSecurity),
 		}, int(mtu))
 		return stack, nil, err
