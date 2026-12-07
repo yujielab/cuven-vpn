@@ -97,6 +97,10 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
     /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
     var wakes: Wakes? = nil
+    /// The 实验性功能 ids ExperimentalSet turned on for this session (saved and 对比测试's arm), so
+    /// 对比测试 counts a connection only while the feature under test ran; nil from an extension that
+    /// predates it. Feature ids only, never kept by the app.
+    var experiments: [String]? = nil
     /// How the tunnel's HTTPS/3 carriers sent their envelopes: cumulative over every HTTPS/3 carrier
     /// this tunnel session has had (the counts survive reconnects and a fallback to TCP and back).
     /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
@@ -506,6 +510,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var tunnelCC: Int64 = 0
     /// Solomon wakes and their redials (`TunnelStatsSnapshot.wakes`).
     var wakes: TunnelStatsSnapshot.Wakes? = nil
+    /// The 实验性功能 ids on for the session (`TunnelStatsSnapshot.experiments`).
+    var experiments: [String]? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -577,6 +583,7 @@ extension TunnelStatsSnapshot {
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
             privacy: privacy,
             wakes: facts.wakes,
+            experiments: facts.experiments,
             http3Packets: HTTP3Packets(carrier: carrier, live: live)
         )
     }
