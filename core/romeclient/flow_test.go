@@ -83,8 +83,13 @@ func TestFlowDialFirstRefused(t *testing.T) {
 	str := <-c.opened
 	str.response <- &http.Response{StatusCode: http.StatusForbidden,
 		Header: http.Header{"Proxy-Status": {rome.ProxyStatus(rome.ErrProhibited)}}}
+	start := time.Now()
 	if err := <-errs; err == nil {
 		t.Fatal("a refused flow opened")
+	}
+	// R3: a refusal on a live connection resets at once, without connLostGrace's wait.
+	if d := time.Since(start); d > connLostGrace/5 {
+		t.Fatalf("the refusal took %v", d)
 	}
 	if n := s.Stats().ActiveFlows; n != 0 {
 		t.Fatalf("%d flows left", n)
