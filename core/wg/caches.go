@@ -2,6 +2,7 @@ package wg
 
 import (
 	"crypto/tls"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -74,6 +75,102 @@ type carrierMemory struct {
 	// impairedAt is when each quicImpaired network was marked, so a session
 	// counts only its own findings (NetworkOutcome).
 	impairedAt map[string]time.Time
+	// freezes are the IP-freeze rule's findings (freezeKey: network and relay
+	// address): recent freezes and whether the address is likely blocked.
+	freezes map[string]*freezeLog
+}
+
+// The IP-freeze rule (owner plan §5 direction 2): a relay IP that passes a connection's first ~16–20 KB and then
+// drops everything is frozen. A freeze is a confirmed stall that ends a carrier connection younger than freezeWithin
+// after it received between freezeMinBytes and freezeMaxBytes from the relay; only authorized carriers count, so a
+// plain UDP block (no handshake) is never one.
+const (
+	freezeWithin   = 10 * time.Second
+	freezeMinBytes = 12 << 10
+	freezeMaxBytes = 28 << 10
+	// freezeWindow is how long a freeze counts; freezeBlockedAfter freezes in it, or freezes on two carrier kinds,
+	// mark the address likely blocked for blockedFor (or until a sustained connection to it clears the mark).
+	freezeWindow       = 10 * time.Minute
+	freezeBlockedAfter = 3
+	blockedFor         = time.Hour
+	// sustained is a connection that clears the mark: this old and this much received.
+	sustainedAge   = 10 * time.Second
+	sustainedBytes = 64 << 10
+)
+
+type freezeEvent struct {
+	at   time.Time
+	kind Carrier
+}
+
+type freezeLog struct {
+	events       []freezeEvent
+	blockedUntil time.Time
+}
+
+func freezeKey(network string, addr netip.Addr) string { return network + "|" + addr.String() }
+
+// noteFreeze records a freeze of kind on addr from network at now and reports whether the address is now likely
+// blocked.
+func (m *carrierMemory) noteFreeze(network string, addr netip.Addr, kind Carrier, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.freezes == nil {
+		m.freezes = map[string]*freezeLog{}
+	}
+	key := freezeKey(network, addr)
+	log := m.freezes[key]
+	if log == nil {
+		log = &freezeLog{}
+		m.freezes[key] = log
+	}
+	keep := log.events[:0]
+	kinds := map[Carrier]bool{kind: true}
+	for _, e := range log.events {
+		if now.Sub(e.at) < freezeWindow {
+			keep = append(keep, e)
+			kinds[e.kind] = true
+		}
+	}
+	log.events = append(keep, freezeEvent{at: now, kind: kind})
+	if len(log.events) >= freezeBlockedAfter || len(kinds) >= 2 {
+		log.blockedUntil = now.Add(blockedFor)
+	}
+	return now.Before(log.blockedUntil)
+}
+
+// frozen reports whether addr froze recently on network (a freeze within freezeWindow, or the mark).
+func (m *carrierMemory) frozen(network string, addr netip.Addr, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	log := m.freezes[freezeKey(network, addr)]
+	if log == nil {
+		return false
+	}
+	if now.Before(log.blockedUntil) {
+		return true
+	}
+	for _, e := range log.events {
+		if now.Sub(e.at) < freezeWindow {
+			return true
+		}
+	}
+	return false
+}
+
+// blocked reports whether addr is marked likely blocked on network.
+func (m *carrierMemory) blocked(network string, addr netip.Addr, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	log := m.freezes[freezeKey(network, addr)]
+	return log != nil && now.Before(log.blockedUntil)
+}
+
+// clearFreezes forgets addr's freezes and mark on network: a sustained connection to it worked.
+func (m *carrierMemory) clearFreezes(network string, addr netip.Addr) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.freezes, freezeKey(network, addr))
 }
 
 // maxPresumption bounds a start presumption (DESIGN12 U4: 2 minutes).
