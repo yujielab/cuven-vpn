@@ -801,7 +801,7 @@ Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的
 | `-rome-resume-grace 时长` | 连接断开后会话保留多久等待客户端恢复，默认 `30s`，0 表示不恢复，最多 `2m` |
 | `-rome-resume-buffer-kb N` | 每个 TCP 流为恢复保留的未确认下行数据，64–65536 KiB，默认 8192（8 MiB） |
 | `-rome-resume-session-kb N` | 一个会话所有流合计的恢复缓冲，不小于 `-rome-resume-buffer-kb`，最多 1048576 KiB；默认 0，取 32768（32 MiB）与 `-rome-resume-buffer-kb` 中较大者 |
-| `-rome-resume-total-mb N` | 全部会话合计的恢复缓冲，16–65536 MiB；默认 0，取 256 与一个会话的上限中较大者。缓冲按保存的数据计，内存分配会另多出一些 |
+| `-rome-resume-total-mb N` | 全部会话合计的恢复缓冲，16–65536 MiB；默认 0，取主机内存的八分之一（设置了 GOMEMLIMIT 时取其四分之一），在 16 与 256 之间，且不小于一个会话的上限。缓冲按保存的数据计，内存分配会另多出一些 |
 | `-rome-exit4 地址`、`-rome-exit6 地址` | Rome 流向外连接使用的源地址（入口与出口分离），须是本机地址；默认由系统选择 |
 | `-rome-allow-smtp` | 允许 Rome 的 TCP 流连接 25 端口（默认拒绝） |
 | `-rome-max-sessions N` | 所有用户合计的会话上限，1–1000000，默认 4096 |

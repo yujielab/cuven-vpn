@@ -7,9 +7,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,7 +39,7 @@ type RomeOptions struct {
 	// ResumeBuffer is the bytes per flow and direction kept for resumption; 0 selects romeDefaultResumeBuffer.
 	ResumeBuffer int
 	// ResumeSessionBuffer bounds the resume buffers of one session's flows together, ResumeTotalBuffer those of all
-	// sessions; 0 selects romeDefaultSessionBuffer and romeDefaultTotalBuffer. A flow that would go over a bound while
+	// sessions; 0 selects romeDefaultSessionBuffer and, for the total, an eighth of the host's memory (romeTotalBufferFor). A flow that would go over a bound while
 	// its connection lives stops being resumable and keeps its speed; a detached flow stops reading its destination.
 	ResumeSessionBuffer, ResumeTotalBuffer int
 	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbrq" (BBRv1 whose PROBE_RTT keeps
@@ -74,6 +77,7 @@ const (
 	romeDefaultResumeBuffer  = 8 << 20
 	romeDefaultSessionBuffer = 32 << 20
 	romeDefaultTotalBuffer   = 256 << 20
+	romeMinTotalBuffer       = 16 << 20
 	// romeFinishLinger is how long a finished flow keeps its buffer for a last ROME_FLOW_ACK that does not come, while
 	// its connection lives: longer than the QUIC idle timeout, so that a connection that stopped working meanwhile is
 	// detected (and the flow detached, kept for a resume) before the buffer goes.
@@ -117,7 +121,8 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 		opts.ResumeSessionBuffer = romeDefaultSessionBuffer
 	}
 	if opts.ResumeTotalBuffer <= 0 {
-		opts.ResumeTotalBuffer = romeDefaultTotalBuffer
+		opts.ResumeTotalBuffer = romeTotalBufferFor(debug.SetMemoryLimit(-1), hostMemory(os.ReadFile),
+			opts.ResumeSessionBuffer)
 	}
 	if opts.ResumeSessionBuffer < opts.ResumeBuffer || opts.ResumeTotalBuffer < opts.ResumeSessionBuffer {
 		return nil, errors.New("Rome resume buffers must grow from flow to session to server")
@@ -643,4 +648,19 @@ func (s *RomeServer) closeSessions() {
 	for _, sess := range sessions {
 		sess.close()
 	}
+}
+
+// romeTotalBufferFor is the default resume budget of all sessions for a GOMEMLIMIT (math.MaxInt64: unset) and a host
+// memory (0: unknown), as the carrier window budget is sized (hostmem.go): a quarter of GOMEMLIMIT when one is set,
+// else an eighth of the host's memory, at most romeDefaultTotalBuffer and at least romeMinTotalBuffer, and never below
+// one session's bound (session), which the budget must hold.
+func romeTotalBufferFor(goMemLimit int64, host uint64, session int) int {
+	budget := uint64(romeDefaultTotalBuffer)
+	switch {
+	case goMemLimit > 0 && goMemLimit != math.MaxInt64:
+		budget = min(budget, uint64(goMemLimit)/4)
+	case host > 0:
+		budget = min(budget, host/8)
+	}
+	return max(int(max(budget, romeMinTotalBuffer)), session)
 }
