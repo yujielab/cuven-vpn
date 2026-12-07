@@ -78,6 +78,11 @@ func ReadPcap(path string) ([]Packet, error) {
 				continue
 			}
 			ip = frame[16:]
+		case 12, 101, 228: // raw IP (a TUN device), as DLT_RAW on Linux, LINKTYPE_RAW and LINKTYPE_IPV4
+			if len(frame) < 1 || frame[0]>>4 != 4 {
+				continue
+			}
+			ip = frame
 		default:
 			continue
 		}
