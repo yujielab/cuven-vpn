@@ -133,3 +133,58 @@ func TestPSKIdentitiesMalformed(t *testing.T) {
 		}
 	}
 }
+
+// tlab's fingerprint pass: the mark adds as little as can be to a ticket. A marked connection's ticket is the stock
+// one (the same server offering DATAGRAM, no mark) plus the 1-byte stamp and crypto/tls's 3-byte length.
+func TestDatagramMarkTicketOverhead(t *testing.T) {
+	cert := newTestCertificate(t)
+	size := func(stamp bool) int64 {
+		t.Helper()
+		server := cert.server.Clone()
+		server.NextProtos = []string{"test"}
+		listenTLS := server.Clone()
+		conf := &quic.Config{EnableDatagrams: true}
+		if stamp {
+			tickets := &markTickets{}
+			tickets.bind(listenTLS, server)
+			conf.ServerHelloTap = func(_ *quic.ClientInfo, _ []byte) (quic.ServerHelloDecision, error) {
+				return quic.ServerHelloDecision{TLSConfig: tickets.config(true)}, nil
+			}
+		}
+		ln, err := quic.ListenAddr("127.0.0.1:0", listenTLS, conf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				c, err := ln.Accept(context.Background())
+				if err != nil {
+					return
+				}
+				go func() { <-c.Context().Done() }()
+			}
+		}()
+		cache := &notifyingCache{ClientSessionCache: tls.NewLRUClientSessionCache(4), put: make(chan struct{}, 1)}
+		client := cert.client("test")
+		client.ClientSessionCache = cache
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		c, err := quic.DialAddr(ctx, ln.Addr().String(), client, &quic.Config{EnableDatagrams: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseWithError(0, "")
+		select {
+		case <-cache.put:
+		case <-ctx.Done():
+			t.Fatal("no session ticket")
+		}
+		return cache.size.Load()
+	}
+	stock, marked := size(false), size(true)
+	if marked-stock != int64(len(datagramMarkStamp))+3 {
+		t.Fatalf("marked ticket %d B, stock %d B: the mark costs %d B, want %d", marked, stock, marked-stock,
+			len(datagramMarkStamp)+3)
+	}
+}

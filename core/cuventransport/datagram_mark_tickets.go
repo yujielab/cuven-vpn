@@ -13,11 +13,13 @@ import (
 // (a valid Mirage token, or a resumption of such a ticket). A client resuming with it, through stock crypto/tls 0-RTT,
 // carries no token, so the tap counts a PSK that opens to a stamped ticket as marked (DESIGN19, option (c) with
 // r17-policer and hs). Every other ticket carries a random filler instead, so stamped and unstamped tickets are the
-// same size; both are inside the ticket's encryption, where only the relay's ticket keys reach. The filler is longer
-// by datagramTicketParamSize: quic-go stores the connection's transport parameters in its own ticket entry, and
-// max_datagram_frame_size is among them only where DATAGRAM was offered (TestDatagramMarkTicketResumes checks the
-// sizes match).
-var datagramMarkStamp = []byte("cuven-dgmark-1")
+// same size. The ticket is AEAD-sealed under the relay's keys, so one byte is enough: only the relay can make or read
+// it, and the ticket grows by 4 bytes (the byte and crypto/tls's 3-byte length), keeping a marked relay's tickets
+// within a few bytes of a stock quic-go server's with DATAGRAM (tlab's fingerprint pass; 14 bytes cost +17). The
+// filler is longer by datagramTicketParamSize: quic-go stores the connection's transport parameters in its own ticket
+// entry, and max_datagram_frame_size is among them only where DATAGRAM was offered (TestDatagramMarkTicketResumes
+// checks the sizes match). Its length differs from the stamp's, so no filler reads as the stamp.
+var datagramMarkStamp = []byte{0xd6}
 
 // datagramTicketParamSize is max_datagram_frame_size's encoding in quic-go's ticket entry: ID 0x20 (1 byte), length
 // (1 byte), value 16383 (2 bytes).
