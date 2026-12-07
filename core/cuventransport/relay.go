@@ -35,10 +35,17 @@ var (
 	// of jitter plus a round trip) to arrive on it.
 	cookiePeerTTL      = 7 * time.Second
 	relaySweepInterval = time.Second
+	// answeredWindow is the least time a session stays answered after
+	// WireGuard last answered it: longer than the longest normal gap between
+	// answers to an idle client, which sends keepalives (never answered) and
+	// gets a handshake response only at rekeys (REJECT_AFTER_TIME 180 s plus
+	// handshake retries).
+	answeredWindow = 240 * time.Second
 )
 
 // sessionHandshakeLimit bounds the in-session WireGuard handshake messages
-// (types 1 to 3) whose nonces a session adds to the shared freshness cache.
+// (types 1 to 3) whose nonces a session adds to the shared freshness cache;
+// above it they are forwarded unrecorded.
 var sessionHandshakeLimit = sourceLimit{rate: 1, burst: 8}
 
 // RelayConfig configures a relay listener. Key and Keys are merged; a raw UDP
@@ -54,7 +61,8 @@ type RelayConfig struct {
 	// MaxPeers alone, so devices behind one carrier-grade NAT address all
 	// connect (PROBE-D). On raw UDP a session counts as confirmed while
 	// WireGuard has answered it with a handshake response or transport data
-	// within IdleTimeout; cookie replies do not count. Zero selects 16.
+	// within max(IdleTimeout, 240 s), longer than an idle client's rekey
+	// cycle; cookie replies do not count. Zero selects 16.
 	MaxPeersPerIP int
 	IdleTimeout   time.Duration
 	// Version selects the envelope version. Zero selects version 3. Versions
@@ -67,12 +75,14 @@ type RelayConfig struct {
 	FlowDupCopies *atomic.Uint64
 	// MaxSessionsPerKey bounds concurrent carrier sessions per relay key; a
 	// new session closes the key's oldest. Zero means unlimited. On raw UDP a
-	// session WireGuard has not confirmed never ends a confirmed one (except an
-	// injected copy that arrives before its original, the same capability as
-	// hijacking WireGuard's roaming): at the cap it ends the key's oldest
-	// unconfirmed session, or waits in the key's single over-cap slot (at most
-	// MaxPeers/8 such slots) and, once WireGuard confirms it, ends the key's
-	// session that WireGuard answered least recently. Residual: a feed of the
+	// session never ends one WireGuard still answers: at the cap a newcomer
+	// ends the key's oldest unanswered session, or waits in the key's single
+	// over-cap slot (at most MaxPeers/8 such slots) and, once WireGuard
+	// answers it, takes the place of a key session WireGuard no longer
+	// answers (the old socket of a device that moved) or of one that idled
+	// out. So even a replay WireGuard genuinely answers (an envelope lost
+	// after the observer's tap, or an injected copy that wins the race) ends
+	// no answered session. Residual: a feed of the
 	// key's own captured envelopes can keep taking the slot from an idle
 	// rebinding client; the displaced socket closes, so WireGuard's answer to
 	// it is lost and the client waits for its next keepalive (25 s).
@@ -533,13 +543,17 @@ func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *rel
 	if binary.LittleEndian.Uint32(payload[:4]) != 4 {
 		// A handshake message's envelope must not start a session from another
 		// address: replaysSession covers transport data only. A session sends
-		// a few per two minutes; more are dropped. The add is best effort: a
-		// full cache (a flood from other sources) must not stop a rekey.
-		if r.fresh.contains(now, nonce) || peer.handshakes.fill(now, sessionHandshakeLimit) < 1 {
+		// a few per two minutes. Above that rate the message is still
+		// forwarded, only not recorded, so spoofed old envelopes from the
+		// session's address cannot drain the allowance and stop a rekey; the
+		// add is best effort for the same reason (a full cache).
+		if r.fresh.contains(now, nonce) {
 			return
 		}
-		peer.handshakes.tokens--
-		r.fresh.add(now, nonce)
+		if peer.handshakes.fill(now, sessionHandshakeLimit) >= 1 {
+			peer.handshakes.tokens--
+			r.fresh.add(now, nonce)
+		}
 	}
 	r.settleOverKey(now, remote, peer)
 	r.forward(now, peer, payload)
@@ -750,22 +764,26 @@ const (
 )
 
 // keyPlan decides the per-key step for a new session of the relay key static,
-// and returns the key's pending over-cap session (zero if none) that keyOver
-// replaces. A session WireGuard has not confirmed never ends a confirmed one:
-// an envelope replayed from another address by an observer without the key
-// would otherwise end the victim's session (lead review of PROBE-D). The key
-// ends a confirmed session only once an over-cap newcomer confirms
-// (settleOverKey), which a replay arriving after its original never does.
+// and returns the over-cap session that keyOver displaces (zero if none).
 //
-// Each key has one over-cap slot, and a newer newcomer of the key takes it from
-// the older, so a replay feed can only displace its own key's pending newcomer:
-// the real client takes the slot back on its next packet. MaxPeers/8 (at least
-// 1) bounds the slots of all keys.
+// A session WireGuard has not answered never ends one it has answered: an
+// envelope replayed from another address by an observer without the key would
+// otherwise end the victim's session (lead review of PROBE-D). keyEvict takes
+// only the key's unanswered sessions. At the cap with every session answered,
+// the newcomer waits over the cap in the key's single over-cap slot, and
+// settles only once one of the key's sessions is no longer answered (the
+// abandoned socket of a device that moved) or the key drops back to its cap.
+//
+// A never-answered newcomer is displaced by a newer one of the same key, so a
+// replay feed can only displace its own key's pending newcomer; an answered
+// one holds the slot (keyRefuse) until it settles or stops being answered.
+// MaxPeers/8 (at least 1) bounds the slots of all keys; when they are all
+// taken, a never-answered newcomer of another key is displaced.
 func (r *udpRelay) keyPlan(now time.Time, static *Codec) (keyAction, netip.AddrPort) {
 	if r.cfg.MaxSessionsPerKey == 0 {
 		return keyFree, netip.AddrPort{}
 	}
-	n, unconfirmed := 0, false
+	n, unanswered := 0, false
 	var pending netip.AddrPort
 	var pendingPeer *relayPeer
 	for remote, peer := range r.peers {
@@ -777,33 +795,40 @@ func (r *udpRelay) keyPlan(now time.Time, static *Codec) (keyAction, netip.AddrP
 			pending, pendingPeer = remote, peer
 			continue
 		}
-		unconfirmed = unconfirmed || !r.live(now, peer)
+		unanswered = unanswered || !r.answered(now, peer)
 	}
 	switch {
 	case n < r.cfg.MaxSessionsPerKey:
 		return keyFree, netip.AddrPort{}
-	case unconfirmed:
+	case unanswered:
 		return keyEvict, netip.AddrPort{}
-	case pendingPeer != nil && !r.live(now, pendingPeer):
+	case pendingPeer != nil && !pendingPeer.confirmed.Load():
 		return keyOver, pending
 	case pendingPeer != nil:
-		// Confirmed but not settled yet: it settles on its next packet or at
-		// the sweep, within relaySweepInterval.
 		return keyRefuse, netip.AddrPort{}
 	case r.overKey < max(1, r.cfg.MaxPeers/8):
 		return keyOver, netip.AddrPort{}
-	default:
+	}
+	var other netip.AddrPort
+	var found *relayPeer
+	for remote, peer := range r.peers {
+		if peer.overKey && !peer.confirmed.Load() && (found == nil || peer.created.Before(found.created)) {
+			other, found = remote, peer
+		}
+	}
+	if found == nil {
 		return keyRefuse, netip.AddrPort{}
 	}
+	return keyOver, other
 }
 
-// oldestOfKey returns the oldest session of static that is not live and not
+// oldestOfKey returns the oldest session of static that is not answered and not
 // over the cap; the zero address if none.
 func (r *udpRelay) oldestOfKey(now time.Time, static *Codec) netip.AddrPort {
 	var oldest netip.AddrPort
 	var found *relayPeer
 	for remote, peer := range r.peers {
-		if peer.static != static || peer.overKey || r.live(now, peer) {
+		if peer.static != static || peer.overKey || r.answered(now, peer) {
 			continue
 		}
 		if found == nil || peer.created.Before(found.created) {
@@ -813,37 +838,56 @@ func (r *udpRelay) oldestOfKey(now time.Time, static *Codec) netip.AddrPort {
 	return oldest
 }
 
-// settleOverKey ends one of the key's other live sessions once a session
-// admitted over MaxSessionsPerKey has itself been confirmed by WireGuard: the
-// one WireGuard answered least recently. When a device rebinds, WireGuard roams
-// to the new address and stops answering the old one, so the abandoned
-// session goes, not another device's active one (R1).
+// settleOverKey settles an over-cap session once WireGuard has answered it: if
+// the key's other sessions are now below its cap it just takes its place;
+// otherwise it ends the key's session WireGuard answered least recently, but
+// only one that is no longer answered (after a real move WireGuard answers the
+// new address only, and the old socket lapses or idles out; after a replay the
+// victim keeps being answered and is never ended). Until then it waits, so
+// every settled admission leaves the relay within MaxPeers. An over-cap session
+// that was answered and no longer is gives up its slot.
 func (r *udpRelay) settleOverKey(now time.Time, remote netip.AddrPort, peer *relayPeer) {
-	if !peer.overKey || !r.live(now, peer) {
+	if !peer.overKey {
 		return
 	}
-	peer.overKey = false
-	r.overKey--
+	if !r.answered(now, peer) {
+		if peer.confirmed.Load() {
+			r.remove(remote)
+		}
+		return
+	}
+	others := 0
 	var stale netip.AddrPort
 	var last int64
 	for other, p := range r.peers {
-		if p.static != peer.static || p == peer || !r.live(now, p) {
+		if p.static != peer.static || p == peer {
+			continue
+		}
+		others++
+		if r.answered(now, p) {
 			continue
 		}
 		if t := p.lastConfirmed.Load(); !stale.IsValid() || t < last {
 			stale, last = other, t
 		}
 	}
-	r.remove(stale)
+	if others >= r.cfg.MaxSessionsPerKey {
+		if !stale.IsValid() {
+			return
+		}
+		r.remove(stale)
+	}
+	peer.overKey = false
+	r.overKey--
 }
 
-// live reports whether WireGuard has answered peer with a handshake response or
-// transport data within IdleTimeout. Only a live session is exempt from
-// MaxPeersPerIP and safe from eviction by newcomers: a session kept open with
-// junk the upstream never answers stops counting as confirmed.
-func (r *udpRelay) live(now time.Time, peer *relayPeer) bool {
+// answered reports whether WireGuard has answered peer with a handshake
+// response or transport data within max(IdleTimeout, answeredWindow). Only an
+// answered session is exempt from MaxPeersPerIP and safe from eviction by
+// newcomers; a session kept open with junk the upstream never answers lapses.
+func (r *udpRelay) answered(now time.Time, peer *relayPeer) bool {
 	last := peer.lastConfirmed.Load()
-	return last != 0 && now.UnixNano()-last < int64(r.cfg.IdleTimeout)
+	return last != 0 && now.UnixNano()-last < int64(max(r.cfg.IdleTimeout, answeredWindow))
 }
 
 // admit creates a session for remote, evicting the oldest unconfirmed session
@@ -903,7 +947,7 @@ func (r *udpRelay) unconfirmedAtLimit(now time.Time, bucket netip.Addr) bool {
 	}
 	unconfirmed := 0
 	for _, peer := range r.peers {
-		if peer.bucket == bucket && !r.live(now, peer) {
+		if peer.bucket == bucket && !r.answered(now, peer) {
 			unconfirmed++
 		}
 	}
@@ -927,7 +971,7 @@ func (r *udpRelay) findUnconfirmed(now time.Time, bucket netip.Addr, sameIP bool
 	var oldest [2]netip.AddrPort // [0] no answer, [1] cookie seen
 	var found [2]*relayPeer
 	for remote, peer := range r.peers {
-		if r.live(now, peer) || (sameIP && peer.bucket != bucket) {
+		if r.answered(now, peer) || (sameIP && peer.bucket != bucket) {
 			continue
 		}
 		i := 0
@@ -1001,12 +1045,12 @@ type relayPeer struct {
 	// handshakes bounds the handshake nonces the session adds to the shared
 	// freshness cache.
 	handshakes tokenBucket
-	// overKey marks a session admitted over MaxSessionsPerKey; it ends the
-	// key's oldest confirmed session once it is confirmed itself.
+	// overKey marks a session admitted over MaxSessionsPerKey, waiting in its
+	// key's over-cap slot until it settles (udpRelay.settleOverKey).
 	overKey bool
 	// confirmed: WireGuard has answered with a handshake response or transport
 	// data at least once. lastConfirmed is when it last did (Unix ns); only a
-	// recent answer makes the session live (udpRelay.live).
+	// recent answer counts (udpRelay.answered).
 	confirmed     atomic.Bool
 	lastConfirmed atomic.Int64
 	// cookieSeen: WireGuard answered with a cookie reply.
