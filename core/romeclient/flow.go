@@ -334,7 +334,7 @@ func (f *flow) Read(b []byte) (int, error) {
 			if !stale {
 				f.recv += uint64(n)
 				if f.recv-f.ackedOut >= ackEvery {
-					due, f.ackedOut = f.recv, f.recv
+					due = f.recv // acknowledged once queued (fix-check B): a full queue leaves it due
 				}
 			}
 			f.mu.Unlock()
@@ -342,8 +342,8 @@ func (f *flow) Read(b []byte) (int, error) {
 				last = str
 				continue
 			}
-			if due > 0 {
-				a.post(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: due}}))
+			if due > 0 && a.post(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: due}})) {
+				f.ackQueued(due)
 			}
 			return n, nil
 		}
@@ -415,15 +415,21 @@ func (f *flow) active() bool {
 	return f.failed == nil && !f.finished
 }
 
-// ackDue returns the downlink count to acknowledge when it grew (the session's 250 ms acknowledgement).
+// ackDue returns the downlink count to acknowledge when it grew (the session's 250 ms acknowledgement); ackQueued
+// records it once its capsule is queued.
 func (f *flow) ackDue() (uint64, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.recv <= f.ackedOut || f.failed != nil {
 		return 0, false
 	}
-	f.ackedOut = f.recv
 	return f.recv, true
+}
+
+func (f *flow) ackQueued(n uint64) {
+	f.mu.Lock()
+	f.ackedOut = max(f.ackedOut, n)
+	f.mu.Unlock()
 }
 
 // finishIfDone forgets a flow whose both directions ended, after its last ROME_FLOW_ACK (spec §6.5).
@@ -541,15 +547,20 @@ func (s *Session) countFlow(resumed bool) {
 func (s *Session) sendAcks(a *attachment) {
 	s.mu.Lock()
 	var acks []rome.FlowAck
+	var flows []*flow
 	for id, h := range s.flows {
 		if f, ok := h.(*flow); ok {
 			if n, due := f.ackDue(); due {
 				acks = append(acks, rome.FlowAck{FlowID: id, Received: n})
+				flows = append(flows, f)
 			}
 		}
 	}
 	s.mu.Unlock()
-	if len(acks) > 0 {
-		a.post(rome.AppendFlowAcks(nil, acks)) // never blocks supervise (review B)
+	// Never blocks supervise (review B); a full queue leaves the acks due for the next round (fix-check B).
+	if len(acks) > 0 && a.post(rome.AppendFlowAcks(nil, acks)) {
+		for i, f := range flows {
+			f.ackQueued(acks[i].Received)
+		}
 	}
 }

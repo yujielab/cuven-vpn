@@ -251,11 +251,21 @@ func (noUDP) datagram(uint64, []byte) {}
 func (noUDP) capsule(uint64, []byte)  {}
 func (noUDP) close()                  {}
 
+// Capsule is one capsule for the session stream.
+type Capsule struct {
+	Type  uint64
+	Value []byte
+}
+
 // Attachment is the session's current connection as the UDP mux and the flows see it.
 type Attachment interface {
 	Kind() CarrierKind
-	// SendCapsule writes one capsule on the session stream (serialized with every other writer).
+	// SendCapsule queues one capsule for the session stream's writer, in order with every other capsule; it waits
+	// while the queue is full (the stream stalled), and fails once the attachment died.
 	SendCapsule(typ uint64, value []byte) error
+	// PostCapsules queues capsules as SendCapsule does but never waits (the session's run goroutine, review B):
+	// false when the queue is full or the attachment died, and none was queued.
+	PostCapsules(cs []Capsule) bool
 	// SendDatagram sends an HTTP Datagram on the session stream (carrier Q), ErrNoDatagrams on T.
 	SendDatagram(payload []byte) error
 	MaxDatagramPayload() int

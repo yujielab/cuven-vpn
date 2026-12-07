@@ -38,6 +38,12 @@ func (a *fakeAttachment) SendCapsule(typ uint64, value []byte) error {
 	a.capsules = append(a.capsules, sent{typ, append([]byte(nil), value...)})
 	return nil
 }
+func (a *fakeAttachment) PostCapsules(cs []Capsule) bool {
+	for _, c := range cs {
+		_ = a.SendCapsule(c.Type, c.Value)
+	}
+	return true
+}
 func (a *fakeAttachment) SendDatagram(p []byte) error {
 	if a.kind != CarrierQ {
 		return ErrNoDatagrams

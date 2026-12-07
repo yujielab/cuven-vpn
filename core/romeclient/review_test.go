@@ -542,3 +542,55 @@ func TestInstallDuringEndRefused(t *testing.T) {
 		t.Fatal("the attachment installed in end's window was leaked")
 	}
 }
+
+// Fix-check B: re-attaching with a resumable UDP flow queues its ROME_UDP_OPEN: run does not wait on a stalled
+// session stream.
+func TestUDPReattachDoesNotBlockOnStream(t *testing.T) {
+	m := newUDPFlows(time.Now)
+	m.attach(&fakeAttachment{kind: CarrierT})
+	u, err := m.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Send([]byte("x"), "198.51.100.7:53"); err != nil {
+		t.Fatal(err)
+	}
+	m.detach()
+	link, _ := testLink(t)
+	s := New(Config{Link: link})
+	t.Cleanup(func() { _ = s.Close() })
+	ctrl := newFakeStream(nil) // nobody reads its uplink: a write blocks
+	a := &attachment{s: s, c: newFakeCarrier(), ctrl: ctrl, resumed: true, dead: make(chan struct{}),
+		ctrlq: make(chan []byte, ctrlQueue)}
+	done := make(chan struct{})
+	go func() { m.attach(a); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		a.kill()
+		_ = ctrl.upR.Close()
+		t.Fatal("re-attaching a UDP flow waited on the stalled session stream")
+	}
+	if len(a.ctrlq) != 1 {
+		t.Fatalf("%d capsule batches queued, want the reopen", len(a.ctrlq))
+	}
+}
+
+// Fix-check B: a FLOW_ACK the full control queue refused stays due and goes out on the next round.
+func TestDroppedFlowAckResent(t *testing.T) {
+	s, f, a, _ := reviewFlow(t)
+	f.mu.Lock()
+	f.recv = 1000
+	f.mu.Unlock()
+	for len(a.ctrlq) < cap(a.ctrlq) {
+		a.ctrlq <- nil
+	}
+	s.sendAcks(a) // refused: the queue is full
+	for len(a.ctrlq) > 0 {
+		<-a.ctrlq
+	}
+	s.sendAcks(a)
+	if len(a.ctrlq) != 1 {
+		t.Fatal("the FLOW_ACK the full queue refused was never sent again")
+	}
+}

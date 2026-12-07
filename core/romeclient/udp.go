@@ -132,13 +132,17 @@ func (m *udpFlows) attach(a Attachment) {
 		}
 	}
 	m.pending = nil
-	m.mu.Unlock()
+	// Queued, not written, under m.mu (review B: run must not wait on a stalled stream; a Send after this goes
+	// behind them on the stream).
+	var cs []Capsule
 	for _, id := range closes {
-		_ = a.SendCapsule(rome.CapsuleUDPClose, quicvarint.Append(nil, id))
+		cs = append(cs, Capsule{rome.CapsuleUDPClose, quicvarint.Append(nil, id)})
 	}
 	for _, f := range reopen {
-		_ = a.SendCapsule(rome.CapsuleUDPOpen, udpOpenValue(f.id, rome.UDPResumable|rome.UDPResume, f.authority))
+		cs = append(cs, Capsule{rome.CapsuleUDPOpen, udpOpenValue(f.id, rome.UDPResumable|rome.UDPResume, f.authority)})
 	}
+	a.PostCapsules(cs) // a new attachment's queue is empty; one that died already is re-attached anyway
+	m.mu.Unlock()
 }
 
 func (m *udpFlows) detach() {
