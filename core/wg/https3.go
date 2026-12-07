@@ -29,8 +29,6 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
-
-	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 // datagramLimitLifetime is how long a learned QUIC datagram limit is kept
@@ -240,9 +238,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// acts on datagrams sent with SendDatagramBypass, which the writer uses
 	// only when setDatagramBypass is on and the relay granted tcc.
 	quicConfig.DatagramCCBypass = true
-	if WireShaping() { // DESIGN14 P5a, experimental: see wireshape.go
-		quicConfig.PacketSizePolicy = profile.NewWirePolicy(profile.Active(), true, 0)
-	}
+	// DESIGN14 P5a wire shaping (experimental, wireshape.go) under DESIGN19 R17's full-size padding (fullpad.go).
+	quicConfig.PacketSizePolicy = carrierPacketPolicy()
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
 	// to a stock QUIC handshake; the TCP carrier remains.

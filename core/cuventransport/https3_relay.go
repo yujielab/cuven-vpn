@@ -149,6 +149,10 @@ type HTTPS3Options struct {
 	// pacing holds back the inner TCP's ramp-up. It changes nothing on the
 	// wire.
 	BBRCongestionControl bool
+	// NoFullPad turns off DESIGN19 R17's downstream full-size padding (fullpad.go): by default the relay pads each
+	// ack-eliciting 1-RTT packet within FullPadReach of the path's maximum up to it, as real H3 servers fill bulk
+	// packets. cuven-wg-relay -fullpad=false sets it.
+	NoFullPad bool
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
 	// Routes, if set, is offered every request that is not an authorized carrier request,
@@ -315,8 +319,19 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 	}
-	if profile.RelayWire() { // 2026-12 Solomon push: downstream packet sizes from the flow profile
-		config.PacketSizePolicy = profile.NewWirePolicy(profile.Active(), false, 0)
+	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
+	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
+	var inner interface {
+		PacketSize(size, max int, ackOnly bool) int
+	}
+	if profile.RelayWire() {
+		inner = profile.NewWirePolicy(profile.Active(), false, 0)
+	}
+	switch {
+	case !opts.NoFullPad:
+		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
+	case inner != nil:
+		config.PacketSizePolicy = inner
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout

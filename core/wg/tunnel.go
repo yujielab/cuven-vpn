@@ -533,6 +533,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 	m.innerReceived = tun.written.Load
 	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
+	setFullPadMode(cfg.Mode) // DESIGN19 R17 (wg/fullpad.go)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
 	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
@@ -1113,7 +1114,10 @@ func (t *Tunnel) Close() error {
 // SetMode tells the tunnel the app's effective protection mode (TCP-TERM's gate): leaving ModeStandard stops
 // splitting new TCP connections at once and resets the terminated ones; carriers connected from then on ask for
 // trm only in ModeStandard.
-func (t *Tunnel) SetMode(m Mode) { t.mgr.trm.setMode(m) }
+func (t *Tunnel) SetMode(m Mode) {
+	setFullPadMode(m) // DESIGN19 R17 (wg/fullpad.go)
+	t.mgr.trm.setMode(m)
+}
 
 // NetworkChanged moves the carrier to the path iOS reported. It never
 // blocks. It returns false when the tunnel has closed or failed, or when the
