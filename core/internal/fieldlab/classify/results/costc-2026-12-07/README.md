@@ -3,6 +3,11 @@
 **我们的实验室测量** These are raw numbers from a lab run. They have not been reviewed, so don't copy them into a
 README.
 
+**Solomon build: before batch 6.** These figures do not include hs's c349ce5 window and backlog fixes. The Solomon
+code is what shape's ef9a7fd carries, and the newest dev commit it contains is ee4d4cad (2026-12-03). Not for the
+README. Shape's dry pass after batch 6 shows clean-1500 uploads at 17.0 Mbit/s for Solomon against 18.4–18.7 for
+WireGuard, where this build gave 11.4. So the gap to WireGuard measured here belongs to the build before the fix.
+
 - **Runner:** shape's `cuven-fieldlab` (`core/internal/fieldlab/cmd/cuven-fieldlab`) at claude/r16-shape@ef9a7fd,
   built from a clean tree. The scorecards record commit `ef9a7fd6b02a` and their own method text.
 - **Machine:** linux/amd64, 4 CPUs (Xeon @ 2.30GHz), kernel 6.18.44, go1.26.11. Nothing else ran alongside.
