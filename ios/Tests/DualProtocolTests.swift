@@ -61,7 +61,36 @@ final class DualProtocolTests: XCTestCase {
         XCTAssertEqual(rome.credential, Self.link)
     }
 
+    /// core/cuvenpayload's "r" on the enroll kind (wire 792abddc): the Go package's enroll golden code
+    /// with "r" added decodes with the link; a code without it is unchanged.
+    func testAnEnrollCodeCarriesTheRomeLinkToo() throws {
+        var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("core/cuvenpayload/testdata").path) {
+            guard root.pathComponents.count > 1 else { throw XCTSkip("testdata not found") }
+            root.deleteLastPathComponent()
+        }
+        let line = try String(contentsOf: root.appendingPathComponent("core/cuvenpayload/testdata/enroll-golden.txt"),
+                              encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case .multiDevice(let plain) = try CuvenPayload.decodeAny(line) else { return XCTFail("enroll kind") }
+        XCTAssertNil(plain.romeLink)
+        var base64 = String(line.dropFirst(CuvenPayload.prefix.count))
+            .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        let json = String(decoding: Data(base64Encoded: base64) ?? Data(), as: UTF8.self)
+        let code = CuvenPayload.prefix + Data((String(json.dropLast()) + ",\"r\":\"\(Self.link)\"}").utf8)
+            .base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        guard case .multiDevice(let dual) = try CuvenPayload.decodeAny(code) else { return XCTFail("enroll kind") }
+        XCTAssertEqual(dual.romeLink, Self.link)
+        XCTAssertLessThanOrEqual(code.utf8.count, CuvenPayload.maximumLength, "a typical 2-in-1 code fits 2048")
+    }
+
     func testABadRomeLinkInAnOtherwiseValidCodeIsRefused() {
+        for raw in [#""""#, #""rome1:eyJ4IjoxfQ""#, #""ROME1:eyJ4IjoxfQ ""#, #""ROME1:eyJ4IjoxfQ=""#, "1"] {
+            XCTAssertThrowsError(try CuvenPayload.decode(Self.code(r: raw)), raw) {
+                XCTAssertEqual($0 as? CuvenPayloadError, .field(.romeLink), raw)
+            }
+        }
         XCTAssertThrowsError(try CuvenPayload.decode(Self.code(r: #""not-rome""#))) {
             XCTAssertEqual($0 as? CuvenPayloadError, .field(.romeLink))
         }

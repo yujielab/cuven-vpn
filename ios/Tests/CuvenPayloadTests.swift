@@ -239,7 +239,7 @@ final class CuvenPayloadTests: XCTestCase {
         assertRejected(head + "+" + tail, .encoding)
         assertRejected(head + "/" + tail, .encoding)
         assertRejected(head + "\n" + tail, .encoding)
-        assertRejected(Self.golden + String(repeating: "A", count: CuvenPayload.maximumLengthWithRome), .tooLong)
+        assertRejected(Self.golden + String(repeating: "A", count: 2048), .tooLong)
         assertRejected(Self.payload(bytes: nonASCII), .encoding)
         assertRejected(Self.payload(bytes: byteOrderMark), .encoding)
         assertRejected(Self.payload(unclosed), .format)

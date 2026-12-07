@@ -30,7 +30,8 @@ struct CuvenPayload: Equatable, Sendable {
         case presharedKey = "psk"
         case relayKey = "rk"
         case tunnelAddresses = "a"
-        /// A 2-in-1 `wg` code: the same server's whole `ROME1:` link (provisional until wire's spec).
+        /// A 2-in-1 code of either kind: the same server's whole `ROME1:` link (core/cuvenpayload
+        /// RomeLink, validated by rome.ParseLink; the app checks it with the core's summary at import).
         case romeLink = "r"
 
         var title: String {
@@ -61,15 +62,13 @@ struct CuvenPayload: Equatable, Sendable {
         var fields: Set<Field> {
             switch self {
             case .wireGuard: Set(Field.allCases)
-            case .multiDevice: Set(Field.allCases).subtracting([.presharedKey, .relayKey, .tunnelAddresses, .romeLink])
+            case .multiDevice: Set(Field.allCases).subtracting([.presharedKey, .relayKey, .tunnelAddresses])
             }
         }
     }
 
     static let prefix = "CUVEN1:"
     static let maximumLength = 2048
-    /// A 2-in-1 code carries a ROME1: link (itself at most `RomeLink.maxBytes`) and may be longer.
-    static let maximumLengthWithRome = 4096
 
     let name: String?
     /// Numeric IPv4 or IPv6 address, without brackets or zone.
@@ -109,7 +108,7 @@ struct CuvenPayload: Equatable, Sendable {
     /// The steps both kinds share, up to the key set of the kind.
     private static func decodeFields(_ text: String) throws -> (PayloadFields, Kind) {
         let bytes = Array(text.utf8)
-        guard bytes.count <= maximumLengthWithRome else { throw CuvenPayloadError.tooLong }
+        guard bytes.count <= maximumLength else { throw CuvenPayloadError.tooLong }
         let prefixBytes = Array(prefix.utf8)
         guard bytes.starts(with: prefixBytes) else { throw CuvenPayloadError.notCuven }
         guard let json = decodeBase64URL(bytes[prefixBytes.count...]) else { throw CuvenPayloadError.encoding }
@@ -129,8 +128,6 @@ struct CuvenPayload: Equatable, Sendable {
             throw CuvenPayloadError.unsupportedKind
         }
         guard present.allSatisfy(kind.fields.contains) else { throw CuvenPayloadError.format }
-        // Only a 2-in-1 code may exceed the old bound.
-        guard bytes.count <= maximumLength || present.contains(.romeLink) else { throw CuvenPayloadError.tooLong }
         return (fields, kind)
     }
 
@@ -153,14 +150,7 @@ struct CuvenPayload: Equatable, Sendable {
         else { throw CuvenPayloadError.field(.tunnelAddresses) }
         tunnelAddresses = addresses
 
-        switch fields[.romeLink] {
-        case nil:
-            romeLink = nil
-        case .string(let link)? where link.utf8.starts(with: RomeLink.prefix.utf8) && link.utf8.count <= RomeLink.maxBytes:
-            romeLink = link
-        default:
-            throw CuvenPayloadError.field(.romeLink)
-        }
+        romeLink = try fields.romeLink()
     }
 
     /// Canonical standard base64 (with padding) of 32 bytes that are not all zero.
@@ -280,6 +270,8 @@ struct MultiDeviceCode: Equatable, Sendable {
     let certificatePin: String?
     let peerPublicKey: String   // canonical base64 of 32 bytes
     let codeSecret: Data        // 32 bytes, not all zero
+    /// The same server's Cuven Rome link (a 2-in-1 code), read at import; nil without one.
+    let romeLink: String?
 
     fileprivate init(fields: PayloadFields) throws {
         let server = try fields.server()
@@ -300,6 +292,7 @@ struct MultiDeviceCode: Equatable, Sendable {
         }
         peerPublicKey = try fields.key(.peerPublicKey)
         codeSecret = bytes
+        romeLink = try fields.romeLink()
     }
 }
 
@@ -359,6 +352,25 @@ private struct PayloadFields {
         guard let text = try string(field) else { return nil }
         guard CuvenPayload.isKey(text) else { throw CuvenPayloadError.field(field) }
         return text
+    }
+
+    /// The optional "r": a whole ROME1: link within its bound (the core validates it at import).
+    func romeLink() throws -> String? {
+        switch self[.romeLink] {
+        case nil:
+            return nil
+        case .string(let link)? where link.utf8.starts(with: RomeLink.prefix.utf8) && link.utf8.count <= RomeLink.maxBytes
+            && link.utf8.count > RomeLink.prefix.utf8.count
+            && link.utf8.dropFirst(RomeLink.prefix.utf8.count).allSatisfy(Self.isBase64URL):
+            return link
+        default:
+            throw CuvenPayloadError.field(.romeLink)
+        }
+    }
+
+    /// Unpadded base64url's alphabet: what follows "ROME1:" (the core checks the rest).
+    private static func isBase64URL(_ byte: UInt8) -> Bool {
+        (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
     }
 
     func key(_ field: CuvenPayload.Field) throws -> String {
