@@ -247,6 +247,31 @@ const tagSealed = 2
 
 var _ carrierConn = (*https3Carrier)(nil)
 
+// https3ClientQUICConfig is the carrier's QUIC configuration before the persona and careful resume adjust it.
+func https3ClientQUICConfig(opts https3Options) *quic.Config {
+	return &quic.Config{
+		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
+		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
+		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
+		InitialPacketSize:              quicInitialPacketSize,
+		EnableDatagrams:                true,
+		MaxIncomingStreams:             -1,
+		MaxIncomingUniStreams:          8,
+		InitialStreamReceiveWindow:     quicAdvertisedStreamWindow,
+		MaxStreamReceiveWindow:         quicMaxStreamWindow,
+		InitialConnectionReceiveWindow: quicAdvertisedConnectionWindow,
+		MaxConnectionReceiveWindow:     quicMaxConnectionWindow,
+		HandshakeIdleTimeout:           quicHandshakeIdle,
+		MaxIdleTimeout:                 opts.idleTimeout,
+		KeepAlivePeriod:                opts.keepAlive,
+		TokenStore:                     opts.tokenStore,
+		// quic-go patch 25: a forged Version Negotiation or Initial CONNECTION_CLOSE does not abort the dial.
+		IgnoreUnauthenticatedClose: true,
+		// quic-go patch 28 (SetQUICAckDecimation): acknowledge the relay's bulk downstream every 10 packets.
+		AckDecimation: quicAckDecimation.Load(),
+	}
+}
+
 // dialHTTPS3 runs phase 1: the QUIC handshake and the relay's SETTINGS.
 // Nothing is sent at the HTTP layer yet. With 快速恢复连接 (https3_early.go)
 // and 0-RTT keys it returns at once, before the handshake.
@@ -276,25 +301,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
-	quicConfig := &quic.Config{
-		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
-		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
-		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
-		InitialPacketSize:              quicInitialPacketSize,
-		EnableDatagrams:                true,
-		MaxIncomingStreams:             -1,
-		MaxIncomingUniStreams:          8,
-		InitialStreamReceiveWindow:     quicAdvertisedStreamWindow,
-		MaxStreamReceiveWindow:         quicMaxStreamWindow,
-		InitialConnectionReceiveWindow: quicAdvertisedConnectionWindow,
-		MaxConnectionReceiveWindow:     quicMaxConnectionWindow,
-		HandshakeIdleTimeout:           quicHandshakeIdle,
-		MaxIdleTimeout:                 opts.idleTimeout,
-		KeepAlivePeriod:                opts.keepAlive,
-		TokenStore:                     opts.tokenStore,
-		// quic-go patch 25: a forged Version Negotiation or Initial CONNECTION_CLOSE does not abort the dial.
-		IgnoreUnauthenticatedClose: true,
-	}
+	quicConfig := https3ClientQUICConfig(opts)
 	// D15-I14: quic-go patch 15 is armed on every HTTP/3 carrier; it only
 	// acts on datagrams sent with SendDatagramBypass, which the writer uses
 	// only when setDatagramBypass is on and the relay granted tcc.
