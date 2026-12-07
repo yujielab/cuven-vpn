@@ -27,4 +27,12 @@ fi
 mkdir -p "$OUT"
 (cd "$ROOT/core" && go build -tags 'fieldlab advlab' -o "$OUT/cuven-matrix" ./internal/fieldlab/cmd/cuven-matrix)
 cd "$ROOT/core" # Solomon's Version and the scorecards read the checkout's commit
-exec "$OUT/cuven-matrix" -bin "$BIN" -out "$OUT" "$@"
+# The paced per-role CPU-per-GB cell (core/wg TestPerfCostCell, r17-crypto), merged into MATRIX.md with -extra,
+# when this checkout has it. MATRIX_COST=0 skips it (it takes ~12 min at n=10; not in -smoke or -quick runs).
+extra=()
+case " $* " in *" -smoke "*|*" -quick "*) MATRIX_COST=${MATRIX_COST:-0} ;; esac
+if [ "${MATRIX_COST:-1}" != 0 ] && go test ./wg -list '^TestPerfCostCell$' 2>/dev/null | grep -q TestPerfCostCell; then
+	CUVEN_PERF=1 CUVEN_COST_SCORECARD="$OUT/cost-cell.json" go test ./wg -run '^TestPerfCostCell$' -count=1 -timeout 60m >"$OUT/cost-cell.log" 2>&1 \
+		&& extra=(-extra "$OUT/cost-cell.json") || echo "cost cell failed (see $OUT/cost-cell.log); the matrix runs without it" >&2
+fi
+exec "$OUT/cuven-matrix" -bin "$BIN" -out "$OUT" "${extra[@]}" "$@"

@@ -12,8 +12,8 @@ bridge's namespace names, and other load voids bulk runs.
 ```sh
 git fetch origin <final-sha> && git checkout <final-sha>   # the final Solomon build (the lead names the sha)
 sudo scripts/lab/matrix.sh /tmp/matrix-final 2>&1 | tee /tmp/matrix-final.log
-# with the paced per-role cost cell from core/wg (r17-crypto):
-sudo scripts/lab/matrix.sh /tmp/matrix-final -extra /path/to/cost-cell.json
+# matrix.sh first runs core/wg's paced per-role cost cell (TestPerfCostCell, ~12 min) when the checkout has it, and
+# merges it as OUT/cost-cell.json with -extra; MATRIX_COST=0 skips it. Another harness's scorecard: -extra FILE.json
 ```
 
 The defaults are the final configuration:
