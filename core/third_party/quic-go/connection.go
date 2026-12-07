@@ -141,6 +141,10 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
+	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
+	cuvenNoDatagrams atomic.Bool
+
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.
 	handshakeDestConnID protocol.ConnectionID
@@ -173,6 +177,8 @@ type Conn struct {
 	// loop; ccSetAt is when it last installed a controller (run loop only).
 	ccRequests chan ccRequest
 	ccSetAt    monotime.Time
+	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
+	resumeRequests chan resumeRequest
 
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.SentPacketHandler
@@ -381,6 +387,9 @@ var newConnection = func(
 	if hook := conf.ServerHelloTap; hook != nil {
 		tap = func(hello []byte) (handshake.ServerChoice, error) {
 			d, err := hook(info, hello)
+			if d.NoDatagrams { // Cuven: patch 32
+				s.cuvenNoDatagrams.Store(true)
+			}
 			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
 		}
 	}
@@ -601,7 +610,8 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.notifyReceivedPacket = make(chan struct{}, 1)
 	c.closeChan = make(chan struct{}, 1)
 	c.sendingScheduled = make(chan struct{}, 1)
-	c.ccRequests = make(chan ccRequest, 1) // Cuven: patch 19
+	c.ccRequests = make(chan ccRequest, 1)         // Cuven: patch 19
+	c.resumeRequests = make(chan resumeRequest, 1) // Cuven: LOSSY-5
 	c.handshakeCompleteChan = make(chan struct{})
 
 	now := monotime.Now()
@@ -755,6 +765,11 @@ runLoop:
 			req.result <- c.setCongestionControl(req.c, now)
 		default:
 		}
+		select { // Cuven: LOSSY-5
+		case req := <-c.resumeRequests:
+			c.sentPacketHandler.SetCarefulResume(req.cwnd, req.rtt)
+		default:
+		}
 
 		if c.perspective == protocol.PerspectiveClient {
 			pm := c.pathManagerOutgoing.Load()
@@ -833,7 +848,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 		c.connState.SupportsDatagrams.Remote = p.MaxDatagramFrameSize > 0
 		c.connState.SupportsStreamResetPartialDelivery.Remote = p.EnableResetStreamAt
 	}
-	c.connState.SupportsDatagrams.Local = c.config.EnableDatagrams
+	c.connState.SupportsDatagrams.Local = c.DatagramsEnabledLocally() // Cuven: patch 32
 	c.connState.SupportsStreamResetPartialDelivery.Local = c.config.EnableStreamResetPartialDelivery
 	c.connState.RequireStreamCreditRelease = c.config.RequireStreamCreditRelease
 	c.connState.GSO = c.conn.capabilities().GSO
@@ -1008,7 +1023,13 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	}
 
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
+	if f := c.config.ResumeOnMigration; f != nil {
+		if cwnd, rtt, ok := f(c.conn.LocalAddr(), tr.Conn.LocalAddr(), uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
+			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
+	}
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
@@ -1403,6 +1424,7 @@ func (c *Conn) handleShortHeaderPacket(
 	if !shouldSwitchPath || pn != c.largestRcvdAppData {
 		return true, nil
 	}
+	oldRemote := c.conn.RemoteAddr() // Cuven: LOSSY-5, before the switch
 	c.pathManager.SwitchToPath(p.remoteAddr)
 	c.connIDManager.SwitchToPath(path)
 	// After validating a new client address, the server should send a new token.
@@ -1413,7 +1435,13 @@ func (c *Conn) handleShortHeaderPacket(
 	}
 	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
+	if f := c.config.ResumeOnMigration; f != nil {
+		if cwnd, rtt, ok := f(oldRemote, p.remoteAddr, uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
+			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
+	}
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
@@ -3326,7 +3354,16 @@ func (c *Conn) recordStreamPriorityUpdated(id protocol.StreamID, urgency int8, i
 // If the payload is too large to be sent at the current time, a [DatagramTooLargeError] is returned.
 func (c *Conn) SendDatagram(p []byte) error { return c.sendDatagram(p, false) }
 
-func (c *Conn) sendDatagram(p []byte, bypass bool) error {
+func (c *Conn) sendDatagram(p []byte, bypass bool) error { return c.sendDatagramCopy(p, bypass, true) }
+
+// Cuven: patch 31. SendDatagramOwned is SendDatagram (SendDatagramBypass when bypass is set) that takes p instead of
+// copying it: after a nil error the caller must not touch p; on an error p is not kept. It saves one allocation and one copy
+// per datagram on the tunnel's hot path.
+func (c *Conn) SendDatagramOwned(p []byte, bypass bool) error {
+	return c.sendDatagramCopy(p, bypass && c.config.DatagramCCBypass, false)
+}
+
+func (c *Conn) sendDatagramCopy(p []byte, bypass, copyData bool) error {
 	params := c.peerParams.Load()
 	if params.MaxDatagramFrameSize <= 0 {
 		return errors.New("datagram support disabled")
@@ -3343,8 +3380,12 @@ func (c *Conn) sendDatagram(p []byte, bypass bool) error {
 	if protocol.ByteCount(len(p)) > maxDataLen || params.MaxDatagramFrameSize == 1 {
 		return &DatagramTooLargeError{MaxDatagramPayloadSize: int64(maxDataLen)}
 	}
-	f.Data = make([]byte, len(p))
-	copy(f.Data, p)
+	if copyData {
+		f.Data = make([]byte, len(p))
+		copy(f.Data, p)
+	} else {
+		f.Data = p // Cuven: patch 31
+	}
 	f.Bypass = bypass // Cuven: patch 15
 	return c.datagramQueue.Add(f)
 }
@@ -3353,6 +3394,14 @@ func (c *Conn) sendDatagram(p []byte, bypass bool) error {
 // window (patch 15, see Config.DatagramCCBypass). Without DatagramCCBypass it is SendDatagram.
 func (c *Conn) SendDatagramBypass(p []byte) error {
 	return c.sendDatagram(p, c.config.DatagramCCBypass)
+}
+
+// Cuven: patch 32. DatagramsEnabledLocally reports whether this endpoint offered DATAGRAM on this connection:
+// Config.EnableDatagrams, unless a server's ClientHello tap chose ServerChoice.NoDatagrams. It never blocks
+// (ConnectionState can wait for the handshake), so http3's server can read it at the 0.5-RTT accept: the tap has run
+// by then.
+func (c *Conn) DatagramsEnabledLocally() bool {
+	return c.config.EnableDatagrams && !c.cuvenNoDatagrams.Load()
 }
 
 // ReceiveDatagram gets a message received in a QUIC datagram, as specified in RFC 9221.
@@ -3575,6 +3624,38 @@ func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 		return err
 	case <-c.ctx.Done():
 		return context.Cause(c.ctx)
+	}
+}
+
+// Cuven: LOSSY-5.
+type resumeRequest struct {
+	cwnd protocol.ByteCount
+	rtt  time.Duration
+}
+
+// ArmCarefulResume arms careful resume (patch 12, draft-ietf-tsvwg-careful-resume) on this connection with a
+// previous connection's (or path's) congestion window in bytes and smoothed RTT: for a server, which learns who the
+// client is only after the handshake (LOSSY-5); for a client, after a path change it knows to be the same network.
+// The jump to half of cwnd happens only once the smoothed RTT is within a factor of two of rtt, while the
+// controller is still in slow start (STARTUP) without a loss, and a loss in the unvalidated flight retreats. Before
+// the handshake is confirmed it waits for it. It does not block; a newer request replaces one not yet taken, and a
+// controller that does not take careful resume (congestion.Resumer) ignores it.
+func (c *Conn) ArmCarefulResume(cwnd uint64, rtt time.Duration) {
+	if cwnd == 0 || rtt <= 0 {
+		return
+	}
+	req := resumeRequest{cwnd: protocol.ByteCount(cwnd), rtt: rtt}
+	for {
+		select {
+		case c.resumeRequests <- req:
+			c.scheduleSending()
+			return
+		default:
+		}
+		select {
+		case <-c.resumeRequests:
+		default:
+		}
 	}
 }
 

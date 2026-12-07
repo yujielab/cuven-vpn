@@ -143,6 +143,8 @@ type https3Pending struct {
 	// stockTLS: crypto/tls ran this handshake itself (no driver), so it carried no Mirage token; any mark came from
 	// the resumed ticket (PROBE-1, dropUnmarkedTicket).
 	stockTLS bool
+	// resume is careful resume's state (LOSSY-5, careful_resume.go); nil when off.
+	resume *carrierResume
 }
 
 // dropUnmarkedTicket forgets the relay's crypto/tls ticket after a driverless dial the relay treated as unmarked (no
@@ -192,6 +194,8 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// resume is careful resume's state (LOSSY-5, careful_resume.go); nil when off.
+	resume *carrierResume
 	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
 	// the tunnel wants it now (标准); nil without the grant.
 	trm func() bool
@@ -219,7 +223,27 @@ type https3Carrier struct {
 	// writeMu is held while the writer goroutine writes an envelope.
 	writeMu sync.Mutex
 	close   sync.Once
+	// sealed is H1 (hotpath.go) for this carrier: data envelopes come sealed with the CONNECT-UDP prefix's room
+	// in front and go to quic-go as they are. Set with the connection (the perf harness has none).
+	sealed bool
+	// qsid is the request stream's quarter stream ID, the CONNECT-UDP datagram prefix.
+	qsid uint64
+	// owned sends a sealed buffer: the connection's SendDatagramOwned (quic-go patch 31).
+	owned ownedDatagramSender
+	// deliver, once the manager sets it (H7), takes received datagram envelopes instead of incoming.
+	deliver atomic.Pointer[func([]byte) bool]
 }
+
+// setDeliver makes the carrier a directDeliverer (H7).
+func (s *https3Carrier) setDeliver(deliver func([]byte) bool) { s.deliver.Store(&deliver) }
+
+// ownedDatagramSender is quic-go patch 31's SendDatagramOwned.
+type ownedDatagramSender interface {
+	SendDatagramOwned(p []byte, bypass bool) error
+}
+
+// tagSealed marks a queued data item that is a whole sealed buffer (H1): the prefix's room, then the envelope.
+const tagSealed = 2
 
 var _ carrierConn = (*https3Carrier)(nil)
 
@@ -291,6 +315,12 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
 	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
 	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
+	// LOSSY-5 careful resume: start from the window last measured to this relay on this network.
+	var resume *carrierResume
+	if CarefulResume() {
+		resume = newCarrierResume(opts.endpoint, opts.hint.Key())
+		resume.configure(quicConfig)
+	}
 	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver and its session-storing extension,
 	// chrometls/quic_stock.go): with the persona off and no ticket from this relay in crypto/tls's cache, crypto/tls's
 	// own QUIC hello goes out through a driver that sets client_random to the Mirage token, and the relay's ticket from
@@ -339,7 +369,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	}
 	client := transport.NewClientConn(connection)
 	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port,
-		stockTLS: quicConfig.ClientTLSDriver == nil}
+		stockTLS: quicConfig.ClientTLSDriver == nil, resume: resume}
 	if remembered != nil && connection.ConnectionState().Offered0RTT {
 		// 快速恢复连接: the request goes out with the probe in phase 2, as
 		// 0-RTT data; nothing has been sent yet.
@@ -420,14 +450,14 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	defer stopCancellation()
-	if p.early && initiation != nil {
-		// Never in 0-RTT data (replayable at the TLS layer; planFor does not offer it), and never dropped: a
-		// caller that holds one gets a 1-RTT request instead.
+	if p.early && initiation != nil && !EarlyInitiation() {
+		// Without 0-RTT initiation the held initiation never rides 0-RTT data, and is never dropped: a caller
+		// that holds one gets a 1-RTT request instead.
 		p.early = false
 	}
 	if p.early {
 		p.early = false
-		carrier, codec, err := p.connectEarly(ctx, probe, stopCancellation)
+		carrier, codec, err := p.connectEarly(ctx, probe, initiation, stopCancellation)
 		if !errors.Is(err, errEarlyRetry) {
 			return carrier, codec, err
 		}
@@ -461,7 +491,7 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 
 // exchange sends the CONNECT-UDP request, the probe capsule and, when coalescing (DESIGN15 I2b), the WireGuard
 // initiation as one more capsule, reads the relay's answer and starts the carrier. In a 0-RTT exchange (early) a
-// 425 answer returns errEarlyRetry; a 0-RTT flight never carries the initiation (planFor).
+// 425 answer returns errEarlyRetry; a 0-RTT flight carries the initiation only with EarlyInitiation (planFor).
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
 	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
@@ -537,7 +567,9 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
-		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
+		srtt:   func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
+		resume: p.resume,
+		sealed: hotSealedDatagram.Load(), qsid: uint64(stream.StreamID() / 4), owned: connection,
 	}
 	// ENVELOPE-V4: with ev4 granted, everything after the request flight (sealed above under the v3 exporter-bound
 	// codec, which the relay accepts for at most those envelopes) uses the version 4 codec of this request.
@@ -571,6 +603,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		carrier.trm = p.opts.trm
 	}
 	carrier.applyAtConnect(p.opts.cc)
+	carrier.resume.sample(liveCtx.Done(), connection)
 	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
 	crash.Go("wg/https3:509 carrier.receiveCapsules", func() { carrier.receiveCapsules() })
 	crash.Go("wg/https3:510 carrier.writeLoop", func() { carrier.writeLoop() })
@@ -611,6 +644,12 @@ func (s *https3Carrier) receiveDatagrams() {
 			return
 		}
 		if envelope, ok := cuventransport.ParseConnectUDPDatagram(data); ok {
+			if deliver := s.deliver.Load(); deliver != nil {
+				if !(*deliver)(envelope) {
+					return
+				}
+				continue
+			}
 			s.enqueue(envelope)
 		}
 	}
@@ -618,7 +657,7 @@ func (s *https3Carrier) receiveDatagrams() {
 
 func (s *https3Carrier) receiveCapsules() {
 	defer s.Close()
-	parser := http3.NewCapsuleParser(s.stream)
+	parser := http3.NewCapsuleParser(cuventransport.CapsuleReader(s.stream))
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
 		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
@@ -663,6 +702,73 @@ type bypassEligibleWriter interface {
 
 func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.push(envelope, true) }
 
+// sealHeadroom and writeSealed make the carrier a sealedWriter (H1).
+func (s *https3Carrier) sealHeadroom() int {
+	if !s.sealed || s.owned == nil {
+		return -1
+	}
+	return s.writer.prefix
+}
+
+func (s *https3Carrier) writeSealed(buf []byte, headroom int, eligible bool, ftag sendq.Tag) error {
+	if s.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	if headroom != s.writer.prefix || len(buf) <= headroom || len(buf)-headroom > cuventransport.MaxDatagramSize {
+		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
+	}
+	tag := uint8(tagSealed)
+	if eligible {
+		tag |= 1
+	}
+	s.queue.PushDataTagBits(buf, tag, ftag) // Dropped when full (a flow start only past sendq.PrioLimit).
+	return nil
+}
+
+// holdWake and releaseWake make the carrier a batchWriter (H5).
+func (s *https3Carrier) holdWake() bool {
+	s.queue.Hold()
+	return true
+}
+
+func (s *https3Carrier) releaseWake() { s.queue.Release() }
+
+// sendSealed sends one sealed buffer (H1): the CONNECT-UDP prefix is written into its room and quic-go takes the
+// buffer (patch 31). A datagram too large for the path teaches the limiter the limit and goes as a capsule, as
+// SendConnectUDPPath sends it.
+func (s *https3Carrier) sendSealed(buf []byte, bypass bool) {
+	prefix := s.writer.prefix
+	quicvarint.Append(buf[:0], s.qsid)
+	buf[prefix-1] = 0 // context ID
+	err := s.owned.SendDatagramOwned(buf, bypass && s.bypassing())
+	tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
+	if !ok {
+		s.count(cuventransport.SentDatagram, err)
+		return
+	}
+	s.writer.learn(tooLarge)
+	// The capsule carries the context ID and the envelope: buf[prefix-1:], behind its own header.
+	data := buf[prefix-1:]
+	var header [16]byte
+	h := quicvarint.Append(header[:0], 0) // DATAGRAM capsule
+	h = quicvarint.Append(h, uint64(len(data)))
+	capsule := make([]byte, 0, len(h)+len(data))
+	capsule = append(append(capsule, h...), data...)
+	if err := s.writer.TryWriteAll(capsule); errors.Is(err, quic.ErrWouldBlock) {
+		s.count(cuventransport.DroppedCapsule, nil)
+	} else {
+		s.count(cuventransport.SentCapsule, err)
+	}
+}
+
+// writeTagged is writePacket with the envelope's inner-flow tag (flow_sched.go).
+func (s *https3Carrier) writeTagged(envelope []byte, eligible bool, tag sendq.Tag) error {
+	return s.pushTagged(envelope, eligible, tag)
+}
+
+// setFairQueue runs the send queue in fair mode (flow_sched.go): datagrams may be reordered.
+func (s *https3Carrier) setFairQueue(on bool) { s.queue.SetFair(on) }
+
 // full reports whether a data envelope would be dropped now (carrierManager skips sealing it, SkipSealWhenFull).
 func (s *https3Carrier) full() bool { return s.queue.DataFull() }
 
@@ -671,13 +777,17 @@ func (s *https3Carrier) full() bool { return s.queue.DataFull() }
 var SkipSealWhenFull = true
 
 func (s *https3Carrier) push(envelope []byte, eligible bool) error {
+	return s.pushTagged(envelope, eligible, sendq.Tag{})
+}
+
+func (s *https3Carrier) pushTagged(envelope []byte, eligible bool, tag sendq.Tag) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
 	}
-	s.queue.PushDataMarked(envelope, eligible) // Dropped when full.
+	s.queue.PushDataTagged(envelope, eligible, tag) // Dropped when full (a flow start only past sendq.PrioLimit).
 	return nil
 }
 
@@ -700,17 +810,22 @@ func (s *https3Carrier) writeCover(envelope []byte) bool {
 func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
 	var rttUpdated time.Time
+	var popped uint64
 	for {
-		envelope, cover, eligible, ok := s.queue.PopMarked(s.ctx.Done())
+		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
 			return
 		}
-		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
-			rttUpdated = now
+		eligible := tag&1 != 0
+		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
+		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = time.Now()
 			s.queue.SetRTT(s.srtt())
 		}
 		s.writeMu.Lock()
 		switch {
+		case tag&tagSealed != 0:
+			s.sendSealed(envelope, eligible)
 		case cover:
 			// One QUIC DATAGRAM and never the capsule fallback; an envelope
 			// that does not fit teaches the limiter the limit and is
@@ -804,7 +919,13 @@ func (s *https3Carrier) migrate(ctx context.Context, hint netpath.Hint) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
-	return s.qc.Migrate(ctx, hint)
+	// LOSSY-5: the migration resumes with what was remembered for the network it moves to (careful_resume.go).
+	prev := s.resume.setNetwork(hint.Key())
+	err := s.qc.Migrate(ctx, hint)
+	if err != nil && s.resume != nil {
+		s.resume.setNetwork(prev)
+	}
+	return err
 }
 
 func (s *https3Carrier) setWriteErrorHandler(f func()) { s.qc.OnWriteError(f) }
@@ -910,10 +1031,15 @@ func (w *datagramLimiter) send(data []byte, bypass bool) error {
 		err = w.stream.SendDatagram(data)
 	}
 	if tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
-		envelope := min(max(1, int(tooLarge.MaxDatagramPayloadSize)-w.prefix), cuventransport.MaxDatagramSize)
-		w.limit.Store(&learnedLimit{envelope: envelope, expires: time.Now().Add(datagramLimitLifetime)})
+		w.learn(tooLarge)
 	}
 	return err
+}
+
+// learn records the limit a refusal names.
+func (w *datagramLimiter) learn(tooLarge *quic.DatagramTooLargeError) {
+	envelope := min(max(1, int(tooLarge.MaxDatagramPayloadSize)-w.prefix), cuventransport.MaxDatagramSize)
+	w.limit.Store(&learnedLimit{envelope: envelope, expires: time.Now().Add(datagramLimitLifetime)})
 }
 
 // TryWriteAll queues a capsule unless the stream's flow control has no room
@@ -971,3 +1097,7 @@ func hasTicket(cache tls.ClientSessionCache, key string) bool {
 	cs, ok := cache.Get(key)
 	return ok && cs != nil
 }
+
+// readsOwned makes the carrier an ownedReader (H3): a datagram is quic-go's own copy of the frame, and a capsule
+// is cloned out of the parser's scratch.
+func (s *https3Carrier) readsOwned() bool { return true }

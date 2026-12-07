@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"bufio"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -298,6 +299,22 @@ func ParseConnectUDPDatagram(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return data[prefix:], true
+}
+
+// BufferedCapsules (Solomon push, CPU per GB; on by default): capsule streams are read through a bufio.Reader, so
+// the capsule parser's varints (read byte by byte otherwise) and payload cost one stream read per buffer fill
+// instead of about five per capsule. On net/http's HTTP/2 server each read is a channel round trip and a flow
+// control update (TestPerfRelayCost, TCP carrier).
+var BufferedCapsules = true
+
+const capsuleReadBuffer = 64 << 10
+
+// CapsuleReader returns r as the capsule parser should read it: buffered when BufferedCapsules is on.
+func CapsuleReader(r io.Reader) io.Reader {
+	if !BufferedCapsules {
+		return r
+	}
+	return bufio.NewReaderSize(r, capsuleReadBuffer)
 }
 
 // ReadConnectUDPCapsule reads the next context-zero DATAGRAM capsule into scratch.

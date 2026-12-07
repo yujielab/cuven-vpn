@@ -24,6 +24,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"golang.zx2c4.com/wireguard/device"
@@ -139,6 +140,10 @@ type Config struct {
 	TCPTermination bool
 	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
 	Mode Mode
+	// NoACKShape turns off 确认包整形 (DESIGN19 anti-classification, on by default; core/internal/ackthin Holder):
+	// a busy inner TCP flow's pure ACKs wait at most 2 ms and are merged, one sent per 2–3 segments acknowledged,
+	// so the upstream matches plain HTTP/3's ACK rate. The mobile engine sets it outside 标准 and on the opt-out.
+	NoACKShape bool
 	// SequentialCarriers (C1/C3) never runs two connection attempts toward the relay at once: the second carrier
 	// starts only after the first failed, and the relay's addresses are tried one after another (AddressRace is
 	// ignored). For networks where parallel attempts toward one destination trip detectors; off races as before.
@@ -151,6 +156,11 @@ type Config struct {
 	// The app must not set it in 高安全 or 智能. It sends nothing while the
 	// 混淆 level 2 delay line holds data (copies bypass the delay line).
 	FlowDuplication bool
+	// FlowFairQueue (DESIGN19 REL-4 part 1, flow_sched.go; the app's default is on) tags each uplink envelope with
+	// its inner flow: flow starts (SYN, QUIC Initial, DNS, a flow's first packets, WireGuard handshakes) are never
+	// dropped by the send queue's CoDel or a full queue, and on the HTTPS/3 carrier the queue is FQ-CoDel over the
+	// inner flows, flow starts first, so a new flow never waits behind a bulk upload. Off, the queue is one FIFO.
+	FlowFairQueue bool
 	// EnvelopeV4 (ENVELOPE-V4, 实验性, off by default) asks an HTTPS/3 relay for the version 4 envelope (NEG
 	// ev4): 21 B of overhead per packet instead of 47 B, under a per-request key. A client without hardware AES
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
@@ -324,8 +334,10 @@ var defaultHealth = healthConfig{
 type Tunnel struct {
 	device *device.Device
 	tun    *memoryTUN
-	dup    *flowDuplicator // LOSSY-E, nil when off
-	bind   *relayBind
+	// ackHold holds and merges the device's pure TCP ACKs (Config.NoACKShape); nil sends each at once.
+	ackHold *ackthin.Holder
+	dup     *flowDuplicator // LOSSY-E, nil when off
+	bind    *relayBind
 	// mgr owns the carriers and replaces them under the device.
 	mgr *carrierManager
 	obf *clientObfuscation
@@ -537,6 +549,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
 	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
+	devTUN = withFlowScheduling(cfg.FlowFairQueue, mtu, m, devTUN, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
@@ -675,6 +688,10 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 
 	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health, dup: dup}
+	if !cfg.NoACKShape {
+		t.ackHold = ackthin.NewHolder(0, 0, func(p []byte) error { return tun.inject(t.flowStart.pad(p, tun.mtu)) })
+		t.ackHold.SetSegment(tun.mtu - 40)
+	}
 	context.AfterFunc(lifetime, dup.stop)
 	m.fail = func(err error) {
 		t.failure.Store(&err)
@@ -1059,6 +1076,9 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if t.mgr != nil && t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go); bare WireGuard has no manager
 		return nil
 	}
+	if t.ackHold != nil { // 确认包整形 (Config.NoACKShape), before flowStart's padding
+		return t.ackHold.Write(packet)
+	}
 	return t.tun.inject(t.flowStart.pad(packet, t.tun.mtu)) // flowstart.go
 }
 
@@ -1104,6 +1124,9 @@ func (t *Tunnel) PacketsReceived() uint64 {
 }
 
 func (t *Tunnel) Close() error {
+	if t.ackHold != nil {
+		t.ackHold.Close()
+	}
 	t.mgr.trm.reset()
 	t.cancel()
 	t.device.Close()
@@ -1230,3 +1253,8 @@ func decodeKey(encoded string) ([32]byte, error) {
 	}
 	return key, nil
 }
+
+// ReleasePacket returns a packet ReadPacket or TryReadPacket returned once the caller is done with it, so its buffer
+// is reused (H4, hotpath.go). The caller must not read packet afterwards. Optional: a packet never released is
+// collected as before.
+func (t *Tunnel) ReleasePacket(packet []byte) { tunRelease(packet) }

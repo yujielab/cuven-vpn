@@ -39,13 +39,39 @@ final class TunnelMailbox: @unchecked Sendable {
                 guard let self else { return }
                 self.queue.async { self.check(.doorbell) }
             }
-            let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now() + .seconds(Mailbox.pollInterval), repeating: .seconds(Mailbox.pollInterval),
-                           leeway: .seconds(Mailbox.pollLeeway))
-            timer.setEventHandler { [weak self] in self?.check(.poll) }
-            timer.resume()
-            self.pollTimer = timer
+            if !(Self.pausesWhileAsleep && self.asleep) { self.startPolling() }
         }
+    }
+
+    /// 本地空闲休眠 (DESIGN19 COST-5a), on by default: while the device sleeps, the 5 s poll rests
+    /// (the app is not reading statistics then) and the doorbell alone stays; `wake` checks once at
+    /// once and resumes the poll. Local only: nothing is sent.
+    nonisolated(unsafe) static var pausesWhileAsleep = true
+    private var asleep = false
+
+    /// NEPacketTunnelProvider.sleep (true) and wake (false).
+    func setAsleep(_ value: Bool) {
+        queue.async {
+            self.asleep = value
+            guard Self.pausesWhileAsleep, self.store != nil else { return }
+            if value {
+                self.pollTimer?.cancel()
+                self.pollTimer = nil
+            } else if self.pollTimer == nil {
+                self.check(.poll)
+                self.startPolling()
+            }
+        }
+    }
+
+    private func startPolling() {
+        pollTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(Mailbox.pollInterval), repeating: .seconds(Mailbox.pollInterval),
+                       leeway: .seconds(Mailbox.pollLeeway))
+        timer.setEventHandler { [weak self] in self?.check(.poll) }
+        timer.resume()
+        pollTimer = timer
     }
 
     /// Stops watching and deletes both items, then calls `completion`.

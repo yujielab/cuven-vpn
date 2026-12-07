@@ -3,6 +3,7 @@ package wg
 import (
 	"errors"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
@@ -69,6 +70,8 @@ type uplinkCC struct {
 	mu          sync.Mutex
 	requested   TunnelCC
 	bbr3        bool   // a BBRv3 controller is installed
+	lossTol     bool   // a losstol controller is installed as the asked-for controller (not TCP-TERM's)
+	bbr1        bool   // a BBRv1 controller is installed (TunnelCCBBR1 asked for: 自动's loss-tolerant upload)
 	fallbacks   uint64 // the connection's CCFallbacks just before it was
 	unavailable bool
 	err         error
@@ -80,6 +83,20 @@ type uplinkCC struct {
 	reapply bool
 	// guarded: a patch 19 controller (wrapped by police.Wrap while it is on) replaced quic-go's own NewReno.
 	guarded bool
+	// lt is the loss-tolerant controller TCP-TERM installed (nil otherwise), fed by setAmbientLoss.
+	lt *losstol.Controller
+}
+
+// setAmbientLoss gives the carrier's loss-tolerant controller, if one is in place, the path's random loss as an
+// outside measure (LOSSY-1's FEC egress judged loss, a fraction); the controller pays back the larger of it and its
+// own floor. A no-op otherwise. Safe from any goroutine.
+func (s *https3Carrier) setAmbientLoss(p float64) {
+	s.cc.mu.Lock()
+	lt := s.cc.lt
+	s.cc.mu.Unlock()
+	if lt != nil {
+		lt.SetAmbientLoss(p)
+	}
 }
 
 // ErrUplinkCCPinned: the carrier sends with TCP-TERM's loss-tolerant controller while trm is in use in 标准; the
@@ -94,12 +111,26 @@ var labTCPTermBBR3 atomic.Bool
 // shipped BBRv1. Carrier connections installing the controller afterwards read it. Never set by the app.
 func LabTCPTermUplinkBBR3(on bool) { labTCPTermBBR3.Store(on) }
 
-// lossTolerant returns TCP-TERM's outer controller: BBRv1 (quic-go's internal/congestion/bbr). BBRv3 lost to it at
+// lossTolerantCC is LossTolerantCC's switch: off by default (shield's lossy A/B, n=1: BBRv1 ~90 % of line rate on
+// the trm path, the composed losstol arm ~30 % lower; lead 2026-12-07).
+var lossTolerantCC atomic.Bool
+
+// LossTolerantCC switches TCP-TERM's upload controller (标准, the trm carrier) between the loss-tolerant controller
+// (core/internal/cc/losstol, on) and BBRv1 (off: the default). The loss-tolerant controller paces at the delivery
+// rate, learns the path's random (queue-free) loss and pays it back up to a cap, and backs off only for loss above
+// it with a queue, a held excess (a policer) or ECN. Carrier connections installing the controller afterwards read
+// it. LabTCPTermUplinkBBR3 takes precedence.
+func LossTolerantCC(on bool) { lossTolerantCC.Store(on) }
+
+// lossTolerant returns TCP-TERM's outer controller: the loss-tolerant controller while LossTolerantCC is on, else BBRv1 (quic-go's internal/congestion/bbr). BBRv3 lost to it at
 // 3 % loss (shape, n=10: its 2 % loss threshold caps inflight by design) and has not passed its gate (agile), so the
 // trm carrier never uses it outside the lab knob, and TCP-TERM never touches the BBRv3 gate (batch 15 review).
 func lossTolerant() (congestion.Controller, TunnelCC) {
 	if labTCPTermBBR3.Load() {
 		return bbr3.NewQUIC(), TunnelCCBBR3
+	}
+	if lossTolerantCC.Load() {
+		return losstol.NewQUIC(), TunnelCCLossTol
 	}
 	return congestion.BBRv1(), TunnelCCBBR1
 }
@@ -119,7 +150,9 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		s.cc.err = err
 		return err
 	}
-	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.err, s.cc.guarded = kind, before, false, nil, true
+	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.bbr1, s.cc.lossTol, s.cc.err, s.cc.guarded = kind, before, false, false, false, nil, true
+	s.cc.lt, _ = ctrl.(*losstol.Controller)
+	s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	s.setDatagramBypass(false)
 	return nil
 }
@@ -147,7 +180,7 @@ func (s *https3Carrier) dropTCPTermCC() error {
 			s.cc.err = err
 			return err
 		}
-		s.cc.term, s.cc.reapply = TunnelCCNewReno, true
+		s.cc.term, s.cc.reapply, s.cc.lt = TunnelCCNewReno, true, nil
 	}
 	if !s.cc.reapply {
 		return nil
@@ -166,7 +199,7 @@ func (s *https3Carrier) dropTCPTermCC() error {
 // a controller change at most once per 10 s; a refused change leaves the controller and the bypass as they were and
 // is reported in UplinkCCStatus.Err.
 func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
-	if cc > TunnelCCBBR3 {
+	if cc == TunnelCCAuto || (cc > TunnelCCBBR1 && cc != TunnelCCLossTol) {
 		return errors.New("wg: applyUplinkCC needs a resolved controller")
 	}
 	s.cc.mu.Lock()
@@ -195,6 +228,8 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 	granted := cc != TunnelCCBreaker || s.features.Granted(cuventransport.NegTCC)
 	makeBBR3 := uplinkBBR3()
 	wantBBR3 := cc == TunnelCCBBR3 && makeBBR3 != nil
+	wantLT := cc == TunnelCCLossTol
+	wantBBR1 := cc == TunnelCCBBR1
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
 		before := s.conn.ConnectionStats().CCFallbacks // a fallback from here on, Start included, replaced it
@@ -202,10 +237,27 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.cc.fallbacks = before
-	case !wantBBR3 && s.cc.bbr3:
+		s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
+	case wantLT && !s.cc.lossTol:
+		before := s.conn.ConnectionStats().CCFallbacks
+		lt := losstol.New(losstol.Config{})
+		if err := setCongestionControl(s.conn, lt); err != nil {
+			return err
+		}
+		s.cc.fallbacks, s.cc.lt = before, lt
+		s.resume.rearm(s.conn)
+	case wantBBR1 && !s.cc.bbr1:
+		// BBRv1 (quic-go's own BBR, the controller TUIC and Hysteria ship): tolerant of random loss, where NewReno
+		// halves its window on every loss.
+		if err := setCongestionControl(s.conn, congestion.BBRv1()); err != nil {
+			return err
+		}
+		s.resume.rearm(s.conn)
+	case !wantBBR3 && !wantBBR1 && !wantLT && (s.cc.bbr3 || s.cc.bbr1 || s.cc.lossTol):
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
 		}
+		s.resume.rearm(s.conn)
 	case !wantBBR3 && !s.cc.guarded && police.Enabled():
 		// quic-go's own NewReno has no guard: patch 19's NewReno goes in under it. Only a handshake not yet confirmed
 		// is returned (applyAtConnect retries it); any other refusal leaves the unguarded NewReno sending.
@@ -213,12 +265,16 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		} else if err == nil {
 			s.cc.guarded = true
+			s.resume.rearm(s.conn)
 		}
 	}
 	if wantBBR3 || s.cc.bbr3 {
 		s.cc.guarded = true
 	}
-	s.cc.bbr3 = wantBBR3
+	if !wantLT {
+		s.cc.lt = nil
+	}
+	s.cc.bbr3, s.cc.bbr1, s.cc.lossTol = wantBBR3, wantBBR1, wantLT
 	s.setDatagramBypass(cc == TunnelCCBreaker && granted)
 	if !granted {
 		return ErrBreakerNotGranted
@@ -295,6 +351,10 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 		st.InEffect, st.TCPTermination = s.cc.term, true
 	case s.cc.bbr3 && fallbacks == s.cc.fallbacks: // a fallback since its install replaced it with NewReno
 		st.InEffect = TunnelCCBBR3
+	case s.cc.lossTol && fallbacks == s.cc.fallbacks:
+		st.InEffect = TunnelCCLossTol
+	case s.cc.bbr1:
+		st.InEffect = TunnelCCBBR1
 	case s.bypass.Load() && s.bypassing():
 		st.InEffect = TunnelCCBreaker
 	default:
@@ -309,8 +369,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 // with NewReno (a BBRv3 in place is replaced) and it returns ErrBreakerNotGranted. The next carrier connection follows
 // Config.TunnelCC and Config.CCChooser again.
 func (t *Tunnel) SetUplinkCC(cc TunnelCC) error {
-	if cc > TunnelCCBBR3 {
-		return errors.New("wg: SetUplinkCC takes NewReno, 断路器 or BBRv3")
+	if cc == TunnelCCAuto || (cc > TunnelCCBBR1 && cc != TunnelCCLossTol) {
+		return errors.New("wg: SetUplinkCC takes NewReno, 断路器, BBRv3, BBRv1 or the loss-tolerant controller")
 	}
 	if t.mgr == nil {
 		return ErrUplinkCCUnsupported

@@ -260,18 +260,53 @@ func (c *Codec) sealV4Size(direction Direction, kind Kind, payload []byte, size 
 	if err != nil {
 		return nil, err
 	}
-	// One allocation (CPU per GB): the plaintext is built where its ciphertext goes and sealed in place (an exact
-	// overlap, which AEAD.Seal allows), and the nonce rides past the envelope's end, so it does not escape on its
-	// own through the AEAD interface.
-	buf := make([]byte, size+v4NonceSize)
-	nonce := buf[size:]
-	binary.BigEndian.PutUint64(nonce[4:], n)
-	binary.BigEndian.PutUint32(buf, uint32(n))
-	plain := buf[v4CounterSize : size-a.Overhead()]
-	copy(plain, payload)
-	plain[len(payload)] = byte(kind) // the rest stays zero: padding
-	packet := a.Seal(buf[:v4CounterSize], nonce, plain, nil)
+	packet := make([]byte, size, size+v4NonceSize)
+	sealV4Into(a, n, kind, payload, packet)
 	return packet[:size:size], nil
+}
+
+// sealV4Into seals in place into packet, which is the whole envelope (len(packet) is its size): the plaintext is
+// written where the ciphertext goes and the AEAD encrypts over it, so no scratch plaintext is allocated (COST-1).
+// The bytes are those of the former copy-then-seal path. The nonce is built in packet's spare capacity when it has
+// v4NonceSize bytes (it would otherwise escape through the AEAD interface: one more allocation).
+func sealV4Into(a cipher.AEAD, n uint64, kind Kind, payload, packet []byte) {
+	binary.BigEndian.PutUint32(packet, uint32(n))
+	plain := packet[v4CounterSize : len(packet)-a.Overhead()]
+	copy(plain, payload)
+	plain[len(payload)] = byte(kind)
+	clear(plain[len(payload)+1:]) // padding is zero
+	var nonce []byte
+	if cap(packet)-len(packet) >= v4NonceSize {
+		nonce = packet[len(packet) : len(packet)+v4NonceSize]
+	} else {
+		nonce = make([]byte, v4NonceSize)
+	}
+	clear(nonce[:4])
+	binary.BigEndian.PutUint64(nonce[4:], n)
+	a.Seal(packet[:v4CounterSize], nonce, plain, nil)
+}
+
+// sealV4SizeInto is sealV4Size into out (len(out) is the size).
+func (c *Codec) sealV4SizeInto(direction Direction, kind Kind, payload, out []byte) error {
+	s := c.v4[direction]
+	n := s.next.Add(1) - 1
+	if n >= v4MaxCounter {
+		return errV4Exhausted
+	}
+	var a cipher.AEAD
+	var err error
+	if V4FastPath {
+		a, err = s.sealAEAD(n) // the lock-free epoch AEAD
+	} else {
+		s.mu.Lock()
+		a, err = s.aead(n)
+		s.mu.Unlock()
+	}
+	if err != nil {
+		return err
+	}
+	sealV4Into(a, n, kind, payload, out)
+	return nil
 }
 
 // V4FastPath selects the envelope v4 crypto fast path: a lock-free epoch AEAD for sealing with the next epoch

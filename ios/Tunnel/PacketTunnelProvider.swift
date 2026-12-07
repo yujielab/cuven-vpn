@@ -123,6 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Engine.Sleep only stores two atomics: called here, so the system's sleep never waits
             // behind a blocking start or connect on the worker queue.
             _ = self.session?.engine?.sleep()
+            self.mailbox.setAsleep(true)
             completionHandler()
             self.keepTickets(self.session)
         }
@@ -133,6 +134,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// replaces a carrier the relay has likely dropped: the core owns that redial, DESIGN19 REL-B);
     /// otherwise today's check runs.
     override func wake() {
+        mailbox.setAsleep(false)
         state.async {
             guard let session = self.session else { return }
             // A path change during sleep may not have reached the monitor's handler yet. One it
@@ -1090,9 +1092,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         )
         let firstInstalled = session.awaitingInstalledPath
         session.awaitingInstalledPath = false
+        // Physical interfaces only: a tunnel interface coming or going says nothing about the path.
+        let availableNames = Set(path.availableInterfaces.filter { interface in
+            switch interface.type {
+            case .wifi, .cellular, .wiredEthernet:
+                true
+            default:
+                false
+            }
+        }.map(\.name))
+        let previousNames = session.availableInterfaceNames
+        session.availableInterfaceNames = availableNames
         guard let previous else { return }
         let switchedInterface = previous.interface != nil && interface != nil && previous.interface != interface
         let availabilityChanged = previous.available != available
+        // DESIGN19 REL-2: the interface in use stays but the path degrades (requires a connection) or the set of
+        // interfaces changes (Wi-Fi Assist bringing up cellular, a second interface joining or leaving). The core
+        // pre-dials a replacement carrier so a stall or move that follows recovers in about one round trip; it
+        // never swaps on this hint alone.
+        if session.ready, let engine = session.engine, available, !switchedInterface,
+           path.status == .requiresConnection || (previousNames != nil && previousNames != availableNames) {
+            _ = engine.pathAtRisk()
+        }
         // The first update after the routes are installed reports only a new interface or a change
         // of availability: an engine's first report makes the core move its carrier, which flags
         // that differ from the start's (cost, address families) are not worth.
@@ -1454,6 +1475,8 @@ private final class Session {
     /// Failed reconnects since the last connection that stayed up for 30 seconds.
     var failedReconnects = 0
     var monitor: NWPathMonitor?
+    /// The interface names of the monitor's latest path (REL-2's path-risk hint); nil before the first update.
+    var availableInterfaceNames: Set<String>?
     /// The first connection has not started: it waits for the monitor's first path update.
     var awaitingPath = true
     var path: PhysicalPath? {

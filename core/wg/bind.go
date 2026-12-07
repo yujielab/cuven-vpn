@@ -15,10 +15,14 @@ import (
 type relayBind struct {
 	endpoint *conn.StdNetEndpoint
 	mgr      *carrierManager
+	batch    int // BatchSize, fixed when made (hotLargeBatch)
 	// opening, when set, keeps the WireGuard initiation sent while no
 	// carrier is up for the next request flight (DESIGN15-I2b, off unless
 	// its switch is on).
 	opening *openingScheduler
+	// tagger, when set, tags each message with its inner flow for the carrier's send queue (flow_sched.go,
+	// Config.FlowFairQueue).
+	tagger *flowTagger
 
 	mu     sync.Mutex
 	closed chan struct{} // nil while the bind is closed
@@ -27,7 +31,7 @@ type relayBind struct {
 var _ conn.Bind = (*relayBind)(nil)
 
 func newRelayBind(endpoint netip.AddrPort, mgr *carrierManager) *relayBind {
-	return &relayBind{endpoint: &conn.StdNetEndpoint{AddrPort: endpoint}, mgr: mgr}
+	return &relayBind{endpoint: &conn.StdNetEndpoint{AddrPort: endpoint}, mgr: mgr, batch: batchSize()}
 }
 
 // Open returns a receive function that reads the manager's envelopes until
@@ -64,7 +68,7 @@ func (b *relayBind) ParseEndpoint(value string) (conn.Endpoint, error) {
 	return b.endpoint, nil
 }
 
-func (b *relayBind) BatchSize() int { return packetBatchSize }
+func (b *relayBind) BatchSize() int { return b.batch }
 
 func (b *relayBind) SetMark(mark uint32) error {
 	if mark != 0 {
@@ -94,6 +98,6 @@ func (b *relayBind) Send(buffers [][]byte, endpoint conn.Endpoint) error {
 			b.opening.hold(msg)
 		}
 	}
-	b.mgr.sendWireGuard(buffers)
+	b.mgr.sendWireGuardTagged(buffers, b.tagger.tags(buffers))
 	return nil
 }

@@ -195,6 +195,8 @@ type bbrSender struct {
 
 	// The packet number of the most recently sent packet.
 	lastSentPacket protocol.PacketNumber
+	// Cuven: cr is careful resume's state (LOSSY-5, cuven_resume.go).
+	cr bbrResume
 	// Acknowledgement of any packet after |current_round_trip_end_| will cause
 	// the round trip counter to advance.
 	currentRoundTripEnd protocol.PacketNumber
@@ -472,6 +474,7 @@ func (b *bbrSender) OnPacketSentInFlight(
 
 	b.lastSentPacket = packetNumber
 	b.bytesInFlight = bytesInFlight
+	b.carefulResumeSent(packetNumber, bytes) // Cuven: LOSSY-5
 
 	if bytesInFlight == 0 {
 		b.exitingQuiescence = true
@@ -650,6 +653,7 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight protocol.ByteCount, eventT
 		b.numLossEventsInRound = 0
 		b.bytesLostInRound = 0
 	}
+	b.carefulResumeEvent(ackedPackets, lostPackets) // Cuven: LOSSY-5, after the model's own update
 }
 
 func (b *bbrSender) PacingRate() Bandwidth {
