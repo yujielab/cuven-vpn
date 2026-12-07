@@ -28,7 +28,10 @@ type idleState struct {
 	lastSent  atomic.Int64 // Unix nanoseconds of the latest inner packet this client sent (the storm guard's).
 	// wakes counts Wakes that ended a Sleep; wakeRedials the wake redials the supervisor performed (REL-B).
 	wakes, wakeRedials atomic.Int64
-	after              int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
+	// wakePending: a wake redial found no usable path, and the next usable network runs it. It belongs to that wake
+	// alone: Sleep and the next Wake clear it (review).
+	wakePending atomic.Bool
+	after       int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
 }
 
 func (s *idleState) init(now time.Time) {
@@ -81,6 +84,7 @@ func (s *idleState) noteSend(now time.Time, innerData bool) bool {
 func (t *Tunnel) Sleep() {
 	if t != nil && t.mgr != nil {
 		t.mgr.idle.sleptAt.Store(time.Now().UnixNano())
+		t.mgr.idle.wakePending.Store(false)
 		t.mgr.idle.asleep.Store(true)
 	}
 }
@@ -102,6 +106,7 @@ func (t *Tunnel) Wake(redial bool) bool {
 	if !m.idle.asleep.CompareAndSwap(true, false) {
 		return false
 	}
+	m.idle.wakePending.Store(false)
 	m.idle.wakes.Add(1)
 	m.idle.signal()
 	if !redial || !m.staleAfterSleep() {

@@ -39,8 +39,6 @@ type supervisor struct {
 	rot rotationState
 	// storm carries the reconnect backoff across recoveries while carriers die young (recover).
 	storm stormState
-	// wakePending: a wake redial found no usable path; the next usable network runs it (app's review).
-	wakePending bool
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -191,10 +189,10 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() {
 		return
 	}
-	if s.wakePending && !m.idle.asleep.Load() {
+	if m.idle.wakePending.Load() && !m.idle.asleep.Load() {
 		// The wake redial that found no network: redial now if the carrier is still the one from before the sleep;
 		// one installed or validated since is kept, and this network change is handled as usual.
-		s.wakePending = false
+		m.idle.wakePending.Store(false)
 		if m.staleAfterSleep() {
 			m.redialAfterSleep(ctx, s)
 			return
@@ -489,10 +487,10 @@ func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() {
 		// No network on wake: the redial waits for one (handleNetwork), rather than leave a stale carrier to be
 		// migrated (a UDP socket swap proves nothing) and found dead by the watchdog later.
-		s.wakePending = true
+		m.idle.wakePending.Store(true)
 		return
 	}
-	s.wakePending = false
+	m.idle.wakePending.Store(false)
 	if !m.staleAfterSleep() {
 		return
 	}

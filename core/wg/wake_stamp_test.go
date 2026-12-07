@@ -185,6 +185,20 @@ func TestWakeRedialWaitsForNetwork(t *testing.T) {
 	if _, r := client.WakeCounts(); r != 1 {
 		t.Fatalf("%d wake redials counted", r)
 	}
+	// The pending redial belongs to its wake alone: Sleep clears it (review).
+	sleepPast(client)
+	client.NetworkChanged(netpath.Hint{Available: false})
+	time.Sleep(100 * time.Millisecond)
+	client.Wake(true)
+	time.Sleep(100 * time.Millisecond)
+	if !m.idle.wakePending.Load() {
+		t.Fatal("no pending redial without a network")
+	}
+	client.Sleep()
+	if m.idle.wakePending.Load() {
+		t.Fatal("Sleep left the pending redial of the earlier wake")
+	}
+	client.Wake(false)
 }
 
 // TestWakeAnswers pins Tunnel.Wake's answer, which Engine.Wake returns to the extension (it skips its own post-wake
