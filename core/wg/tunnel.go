@@ -131,6 +131,10 @@ type Config struct {
 	// The app must not set it in 高安全 or 智能. It sends nothing while the
 	// 混淆 level 2 delay line holds data (copies bypass the delay line).
 	FlowDuplication bool
+	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
+	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
+	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
+	LossRepair bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
