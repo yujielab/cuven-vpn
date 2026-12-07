@@ -311,6 +311,16 @@ var earlyTicketCacheFull atomic.Int64
 
 // withdrawDownlinkCC removes a downlink controller grant (as applyDownlinkCC does when the switch fails): an early
 // session gets none in v1.
+// withdraw takes bits back from a grant before the response.
+func (h *relayHub) withdraw(granted grant, headers relayHeaders, bits NegSet) (grant, relayHeaders) {
+	if granted.bits&bits == 0 {
+		return granted, headers
+	}
+	granted.bits &^= bits
+	headers.x = relayExtrasHeader(h.negotiation, granted.bits)
+	return granted, headers
+}
+
 func (h *relayHub) withdrawDownlinkCC(granted grant, headers relayHeaders) (grant, relayHeaders) {
 	if granted.bits&downlinkCC == 0 {
 		return granted, headers
@@ -324,7 +334,7 @@ func (h *relayHub) withdrawDownlinkCC(granted grant, headers relayHeaders) (gran
 // QUIC handshake completes: at once when an envelope arrives after it (the codec's lazy upgrade), else from a
 // goroutine. A handshake that never completes leaves the session to the handshake timeout. It must be called before
 // the codec is shared.
-func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stream quic.StreamID, codec *Codec) {
+func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stream quic.StreamID, codec *Codec, v4 envelopeV4) {
 	key = bytes.Clone(key)
 	var once sync.Once
 	var session *Codec
@@ -335,7 +345,7 @@ func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stre
 			return nil
 		}
 		once.Do(func() {
-			s, err := NewHTTPS3CodecSession(key, TLSSessionFromQUIC(conn.ConnectionState()), stream)
+			s, err := v4.sessionCodec(key, TLSSessionFromQUIC(conn.ConnectionState()), stream)
 			clear(key)
 			if err != nil {
 				_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeInternalError), "")

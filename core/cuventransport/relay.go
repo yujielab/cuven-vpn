@@ -111,6 +111,9 @@ type Negotiation struct {
 	// Offer holds the positions the relay grants when a client asks for
 	// them. Position 0 must be clear.
 	Offer NegSet
+	// EnvelopeV4 lists the carrier kinds an offered ev4 is granted on (ENVELOPE-V4: HTTPS/3 and TCP ship
+	// separately).
+	EnvelopeV4 EnvelopeV4Kinds
 	// Extras returns the optional RelayXHeader items for one authorized
 	// session that was granted granted (never empty: Extras is not called
 	// for a session granted nothing). Its Present and Granted fields are

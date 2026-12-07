@@ -49,7 +49,7 @@ func (s *SplitSender) NextID() uint16 { return uint16(s.next.Add(1) - 1) }
 // when the message fits one piece, needs more than two, or a sealed piece would still exceed the room (R1); an id
 // taken for a pair that is not returned is skipped, which keeps the ids increasing.
 func SealSplitPair(c *Codec, direction Direction, ids *SplitSender, message []byte, room int) (first, second []byte, ok bool, err error) {
-	maxPiece := SplitPiece(room)
+	maxPiece := c.SplitPiece(room)
 	var a, b []byte
 	switch CurrentSplitShape() {
 	case SplitRoom, SplitAdaptive:

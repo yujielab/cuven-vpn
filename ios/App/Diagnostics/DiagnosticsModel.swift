@@ -149,7 +149,8 @@ final class DiagnosticsModel {
             serverIPLikelyBlocked: snapshot?.serverIPLikelyBlocked == true,
             keyExchange: snapshot.map {
                 KeyExchangeRows.rows(transport: $0.transport, carrier: $0.carrier, tlsGroup: $0.keyExchange)
-            }
+            },
+            dnsPath: snapshot?.protection.dnsPathValue
         )
         document = DiagnosticsDocument.make(facts)
     }

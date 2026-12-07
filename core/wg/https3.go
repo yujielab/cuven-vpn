@@ -473,6 +473,18 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
+	// ENVELOPE-V4: with ev4 granted, everything after the request flight (sealed above under the v3 exporter-bound
+	// codec, which the relay accepts for at most those envelopes) uses the version 4 codec of this request.
+	if !early {
+		v4, err := sessionCodecV4(p.opts.relayKey, connection.ConnectionState(), stream.StreamID(), carrier.features)
+		if err != nil {
+			cancel()
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+		}
+		if v4 != nil {
+			codec = v4.WithSizePolicy(p.opts.policy)
+		}
+	}
 	carrier.writer.room = connection.MaxDatagramPayload
 	carrier.writer.backlog = func() int {
 		stats := connection.ConnectionStats()

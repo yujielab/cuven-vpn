@@ -194,7 +194,7 @@ final class ProtectionStatusTests: XCTestCase {
         XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: true, deviceCommunication: true).detail,
                        "系统服务和 AirPlay、CarPlay 等设备通信也经隧道")
         XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: true, deviceCommunication: false).detail,
-                       "系统服务也经隧道；AirPlay、CarPlay 等设备通信仍绕过，重新保存配置后也经隧道")
+                       "系统服务也经隧道；AirPlay、CarPlay 等设备通信仍绕过，下次在 Cuven Solomon 中连接后也经隧道")
         XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: true, deviceCommunication: nil).detail,
                        "系统服务也经隧道", "an extension that does not report it: nothing claimed")
         XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: false, deviceCommunication: false).detail,

@@ -603,7 +603,6 @@ type steerer interface {
 	RefuseListed(name []byte) bool
 }
 
-// dohClient returns the DoH client in use: the configured one, or the one discovery verified.
 // DoHKeyExchange returns the TLS key exchange group of the DoH upstream's last connection, for example
 // "X25519MLKEM768" (诊断's per-layer key exchange, F7); "" when there is no DoH upstream or before its first
 // connection. Also in StatsJSON as doh.KeyExchange.
@@ -615,6 +614,7 @@ func (r *Resolver) DoHKeyExchange() string {
 	return ""
 }
 
+// dohClient returns the DoH client in use: the configured one, or the one discovery verified.
 func (r *Resolver) dohClient() *doh.Client {
 	if r.doh != nil {
 		return r.doh

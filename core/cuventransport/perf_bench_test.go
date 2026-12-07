@@ -41,12 +41,12 @@ func (s *perfSink) TryWriteAll([]byte) error  { return nil }
 // SendConnectUDP on the stream.
 type perfH3Conn struct{ sink *perfSink }
 
-func (c perfH3Conn) serve(context.Context, chan<- []byte) {}
-func (c perfH3Conn) send(envelope []byte) error           { return SendConnectUDP(c.sink, envelope) }
-func (c perfH3Conn) sendCover([]byte) bool                { return true }
-func (c perfH3Conn) maxEnvelope() int                     { return MaxDatagramSize }
-func (c perfH3Conn) busy() bool                           { return false }
-func (c perfH3Conn) close()                               {}
+func (c perfH3Conn) serve(context.Context, chan<- inbound) {}
+func (c perfH3Conn) send(envelope []byte) error            { return SendConnectUDP(c.sink, envelope) }
+func (c perfH3Conn) sendCover([]byte) bool                 { return true }
+func (c perfH3Conn) maxEnvelope() int                      { return MaxDatagramSize }
+func (c perfH3Conn) busy() bool                            { return false }
+func (c perfH3Conn) close()                                {}
 
 // BenchmarkPerfRelayDownstream is the relay's path for one WireGuard message
 // from the server to the client: hubSession.send (seal) and the CONNECT-UDP

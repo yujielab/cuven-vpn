@@ -1,4 +1,5 @@
 import Foundation
+import NetworkExtension
 
 /// The Network Extension routing flags of a saved configuration.
 struct TunnelRoutingPolicy: Equatable, Sendable {
@@ -32,11 +33,33 @@ struct TunnelRoutingPolicy: Equatable, Sendable {
         includeDeviceCommunication = includeSystemServices
     }
 
+    /// A saved configuration that routes the system services but still excludes device communication
+    /// (saved before F7, on iOS 17.4 or later): 连接 saves it again so the flag takes effect.
+    static func needsDeviceCommunicationSave(includesSystemServices: Bool, excludesDeviceCommunication: Bool?) -> Bool {
+        includesSystemServices && excludesDeviceCommunication == true
+    }
+
     /// Whether these flags give `profile` the routing it asks for.
     func satisfies(_ profile: VPNProfile) -> Bool {
         let routesLocalNetworks = includeAllNetworks && !excludeLocalNetworks
         if profile.strict && !(routesLocalNetworks && includeSystemServices) { return false }
         if profile.preventsBypass && !includeAllNetworks { return false }
         return !profile.blocksLAN || enforceRoutes || routesLocalNetworks
+    }
+}
+
+/// `NEVPNProtocol.excludeDeviceCommunication` exists from iOS 17.4; the app targets iOS 17.0.
+enum DeviceCommunication {
+    static var supported: Bool {
+        if #available(iOS 17.4, *) { return true }
+        return false
+    }
+
+    /// The configuration's flag inverted (device communication goes through the tunnel); nil before
+    /// iOS 17.4 or without a configuration.
+    static func included(in configuration: NEVPNProtocol?) -> Bool? {
+        guard let configuration else { return nil }
+        if #available(iOS 17.4, *) { return !configuration.excludeDeviceCommunication }
+        return nil
     }
 }

@@ -398,7 +398,7 @@ struct SettingsView: View {
             "智能模式",
             description: "全部流量经隧道，启用最严格的保护",
             badge: .recommended,
-            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
+            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
             isOn: $vpn.smartMode,
             lock: lock,
             disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,
@@ -411,7 +411,7 @@ struct SettingsView: View {
         return PanelToggleRow(
             "高安全模式",
             description: "全部流量经隧道，阻止局域网，DNS 加密",
-            info: "强制全部流量经隧道（包括系统服务和 AirPlay、CarPlay 等设备通信）、阻止局域网，DNS 使用隧道内 HTTPS。"
+            info: "强制全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）、阻止局域网，DNS 使用隧道内 HTTPS。"
                 + "服务器地址需为 IP。更新 Cuven Solomon 时 iOS 会停止隧道，隧道重新启动前网络会被阻断。",
             isOn: $vpn.highSecurity,
             lock: lock,

@@ -22,8 +22,11 @@ import (
 // so the TCP decoy must listen there.
 func checkACMEOptions(opts relayOptions) error {
 	if opts.acmeDomain == "" {
+		if opts.wildcard.domain != "" { // C17/I19: the same account flags, DNS-01 instead of TLS-ALPN-01
+			return checkACMEAccount(opts)
+		}
 		if opts.acmeCache != "" || opts.acmeEmail != "" || opts.acmeDirectorySet {
-			return errors.New("-acme-cache, -acme-email and -acme-directory require -acme-domain")
+			return errors.New("-acme-cache, -acme-email and -acme-directory require -acme-domain or -acme-wildcard")
 		}
 		return nil
 	}
@@ -42,6 +45,11 @@ func checkACMEOptions(opts relayOptions) error {
 	if _, port, err := net.SplitHostPort(opts.listen); err != nil || port != "443" {
 		return errors.New("-acme-domain requires -listen on port 443, where the CA sends the TLS-ALPN-01 challenge")
 	}
+	return checkACMEAccount(opts)
+}
+
+// checkACMEAccount validates -acme-directory and -acme-email.
+func checkACMEAccount(opts relayOptions) error {
 	directory, err := url.Parse(opts.acmeDirectory)
 	if err != nil || directory.Scheme != "https" || directory.Host == "" || directory.User != nil || directory.Fragment != "" {
 		return errors.New("-acme-directory must be an https URL")

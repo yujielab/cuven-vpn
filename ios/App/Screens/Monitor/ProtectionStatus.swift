@@ -53,6 +53,11 @@ struct ConfiguredProtection: Equatable, Sendable {
     /// The start installs the 例外网络 layer and with it the extension's plain resolver, in place of
     /// DNS over HTTPS (`ExemptionGate.installsResolver`, D13-TRUTH).
     var exemptionResolver: Bool
+    /// iOS 17.4 or later: device communication can go through the tunnel.
+    var deviceCommunicationSupported: Bool = {
+        if #available(iOS 17.4, *) { return true }
+        return false
+    }()
 
     init(alwaysOn: Bool, preventsBypass: Bool, strict: Bool, postQuantumRequired: Bool, exemptionResolver: Bool) {
         self.alwaysOn = alwaysOn
@@ -116,7 +121,9 @@ enum ProtectionStatus {
     static func configured(_ c: ConfiguredProtection, obfuscationTitle: String?) -> ProtectionSummary {
         var rows: [ProtectionRow] = []
         rows.append(killSwitch(alwaysOn: c.alwaysOn, reconnecting: false))
-        rows.append(bypass(on: c.preventsBypass, systemServices: c.strict, deviceCommunication: c.strict))
+        // 连接 saves an older strict configuration again with the flag (iOS 17.4 or later).
+        rows.append(bypass(on: c.preventsBypass, systemServices: c.strict,
+                           deviceCommunication: c.deviceCommunicationSupported ? c.strict : nil))
         rows.append(dns(path: c.dnsPath, https: c.strict))
         if c.postQuantumRequired {
             rows.append(ProtectionRow(kind: .postQuantum, title: "后量子", detail: "连接时要求后量子密钥交换",
@@ -162,7 +169,7 @@ enum ProtectionStatus {
         let detail: String
         switch (systemServices, deviceCommunication) {
         case (true, true): detail = "系统服务和 AirPlay、CarPlay 等设备通信也经隧道"
-        case (true, false): detail = "系统服务也经隧道；AirPlay、CarPlay 等设备通信仍绕过，重新保存配置后也经隧道"
+        case (true, false): detail = "系统服务也经隧道；AirPlay、CarPlay 等设备通信仍绕过，下次在 Cuven Solomon 中连接后也经隧道"
         case (true, nil): detail = "系统服务也经隧道"
         case (false, _): detail = "APNs、Wi-Fi 通话、AirPlay 等系统例外仍绕过"
         }

@@ -66,7 +66,8 @@ func (o *ccOptions) register(fs *flag.FlagSet) {
 	fs.StringVar(&o.allow, "tunnel-cc-allow", "breaker,bbr3",
 		"with -https3, experimental: downlink controllers a session may ask for: none, breaker, bbr3 or breaker,bbr3 (offered only where this relay can apply them)")
 	fs.BoolVar(&o.experimental, "bbr3-experimental", false,
-		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs)")
+		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs); "+
+			"with -tcp-termination it also moves every trm session's downlink from BBRv1 to BBRv3")
 }
 
 // parseAllow parses -tunnel-cc-allow.

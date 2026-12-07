@@ -52,6 +52,8 @@ type h2ConnKey struct{}
 
 // h2ConnState is the relay's view of one TLS connection on the TCP port.
 type h2ConnState struct {
+	// v4 holds the request values r this connection used for v4 (ENVELOPE-V4 §4.1).
+	v4   V4Requests
 	conn net.Conn // The *tls.Conn the server serves.
 	slot *tcpSlot // Its admission slot; nil outside serveTCP.
 	// claimed is set while, and after, the connection carries a carrier
@@ -78,8 +80,12 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	defer clear(key)
 	session := TLSSessionFromState(*r.TLS)
+	bearer := r.Header.Get("Authorization")
+	// ENVELOPE-V4: a client that asks ev4 sends the r-form bearer (r ‖ HMAC), which authorizes the request as the
+	// per-session bearer does; only it can derive a v4 key.
+	v4Bearer := verifyH2V4Bearer(key, session, bearer)
 	authorization, err := HTTPS2Authorization(key, session)
-	if err != nil || !hmac.Equal([]byte(authorization), []byte(r.Header.Get("Authorization"))) {
+	if !v4Bearer && (err != nil || !hmac.Equal([]byte(authorization), []byte(bearer))) {
 		return false
 	}
 	state, _ := r.Context().Value(h2ConnKey{}).(*h2ConnState)
@@ -109,6 +115,9 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	client, valid, granted, relayHeader := h.negotiateTCP(r.Header.Get(ClientHeader))
+	if !v4Bearer {
+		granted, relayHeader = h.withdraw(granted, relayHeader, NegSetOf(NegEV4, NegE4C))
+	}
 	defer h.claim(entry, client, valid, cancel)()
 	leave, ok := h.join(entry, cancel)
 	if !ok {
@@ -125,7 +134,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
 		return true
 	}
-	codec, err := NewHTTPS2Codec(key, session)
+	codec, err := h2SessionCodec(key, session, bearer, &state.v4, grantedV4(granted))
 	if err != nil {
 		h.counters.refused()
 		return true
@@ -167,7 +176,7 @@ type h2EnvelopeConn struct {
 	minRTT     atomic.Int64
 }
 
-func (c *h2EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
+func (c *h2EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	var writer sync.WaitGroup
 	writer.Go(func() {
 		defer c.close()
@@ -182,7 +191,7 @@ read:
 			break
 		}
 		select {
-		case incoming <- bytes.Clone(packet):
+		case incoming <- inbound{packet: bytes.Clone(packet), capsule: true}:
 		case <-ctx.Done():
 			break read
 		}
