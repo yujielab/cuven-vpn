@@ -60,6 +60,9 @@ type RelayConfig struct {
 	// destinations and blocklists see it while clients connect to the entry address. A destination of a family
 	// with none leaves from the default route's address.
 	ExitAddresses []netip.Addr
+	// EgressAllow exempts these prefixes from TCP-TERM's egress table (egress.go), for tests and the lab (a bulk
+	// server on loopback). cmd/cuven-wg-relay never sets it: a deployed relay's egress is always the forward rules.
+	EgressAllow []netip.Prefix
 	MaxPeers      int
 	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64
 	// that WireGuard has not confirmed; confirmed sessions are bounded by

@@ -18,6 +18,8 @@ import (
 // Everything else is allowed: the same reach the WireGuard path has, so termination adds no SSRF surface.
 type egressPolicy struct {
 	deny []netip.Prefix
+	// allow exempts prefixes from deny and from the own-address rule (RelayConfig.EgressAllow: tests and the lab).
+	allow []netip.Prefix
 	// own reports the host's own addresses, refreshed at most once a minute.
 	mu      sync.Mutex
 	own     map[netip.Addr]bool
@@ -48,7 +50,7 @@ var neverForwarded = []netip.Prefix{
 	netip.MustParsePrefix("ff00::/8"),
 }
 
-// newEgress builds a relay's egress policy; tests replace it.
+// newEgress builds a relay's egress policy.
 var newEgress = newEgressPolicy
 
 func newEgressPolicy() *egressPolicy {
@@ -61,6 +63,11 @@ func (p *egressPolicy) allowed(destination netip.AddrPort) bool {
 	addr := destination.Addr().Unmap()
 	if !addr.IsValid() || destination.Port() == 0 || addr.Zone() != "" {
 		return false
+	}
+	for _, prefix := range p.allow {
+		if prefix.Contains(addr) {
+			return true
+		}
 	}
 	for _, prefix := range p.deny {
 		if prefix.Contains(addr) {

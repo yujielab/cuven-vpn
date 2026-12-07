@@ -58,6 +58,12 @@ func TestEgressMatchesForwardRules(t *testing.T) {
 			t.Errorf("%s: allowed %v, want %v", address, got, want)
 		}
 	}
+	// EgressAllow (tests and the lab) lifts exactly its prefixes.
+	p.allow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	if !p.allowed(netip.MustParseAddrPort("127.0.0.1:8080")) || p.allowed(netip.MustParseAddrPort("[::1]:8080")) ||
+		p.allowed(netip.MustParseAddrPort("169.254.169.254:80")) {
+		t.Fatal("EgressAllow lifted the wrong destinations")
+	}
 }
 
 func equalPrefixes(a, b []netip.Prefix) bool {
@@ -75,19 +81,7 @@ func equalPrefixes(a, b []netip.Prefix) bool {
 // trmRelay starts a relay offering trm whose egress also allows loopback (the test's destinations).
 func trmRelay(t *testing.T, cfg RelayConfig) *https3Fixture {
 	t.Helper()
-	old := newEgress
-	newEgress = func() *egressPolicy {
-		p := newEgressPolicy()
-		var deny []netip.Prefix
-		for _, prefix := range p.deny {
-			if !prefix.Addr().IsLoopback() {
-				deny = append(deny, prefix)
-			}
-		}
-		p.deny, p.ownFunc = deny, func() []netip.Addr { return nil }
-		return p
-	}
-	t.Cleanup(func() { newEgress = old })
+	cfg.EgressAllow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	cfg.Negotiation.Offer = NegSetOf(NegTrm)
 	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: &RelayCounters{}})
 }
