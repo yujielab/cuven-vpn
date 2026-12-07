@@ -794,6 +794,7 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 
 	var conn *wrappedConn
 	var cancel context.CancelCauseFunc
+	var appCtx context.Context // Cuven: patch 23. The context ConnContext returned.
 	ctx, cancel1 := context.WithCancelCause(context.Background())
 	if s.connContext != nil {
 		var err error
@@ -807,6 +808,7 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 		if ctx == nil {
 			panic("quic: ConnContext returned nil")
 		}
+		appCtx = ctx // Cuven: patch 23.
 		// There's no guarantee that the application returns a context
 		// that's derived from the context we passed into ConnContext.
 		// We need to make sure that both contexts are cancelled.
@@ -873,6 +875,12 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 	}
 
 	s.handshakingCount.Go(func() { s.handleNewConn(conn) })
+	// Cuven: patch 23. Cancelling the context ConnContext returned closes the connection (closeForContext), so the
+	// application can end a connection it admitted before Accept ever returns it (a handshake that never completes).
+	// The context also ends when the connection closes by itself, which closeForContext then ignores.
+	if appCtx != nil {
+		context.AfterFunc(appCtx, func() { conn.closeForContext(context.Cause(appCtx)) })
+	}
 	go conn.run()
 	return nil
 }

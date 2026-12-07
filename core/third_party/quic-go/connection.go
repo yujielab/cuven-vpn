@@ -2373,6 +2373,22 @@ func (c *Conn) setCloseError(e *closeError) {
 	}
 }
 
+// Cuven: patch 23. closeForContext closes the connection because the context Transport.ConnContext returned was
+// cancelled: before the handshake completes it is destroyed silently (no CONNECTION_CLOSE, so the peer sees no more
+// than a lost Initial would show it), after with CONNECTION_REFUSED. A connection already closing keeps its own
+// error (setCloseError keeps the first).
+func (c *Conn) closeForContext(cause error) {
+	select {
+	case <-c.handshakeCompleteChan:
+		c.closeLocal(&qerr.TransportError{ErrorCode: qerr.ConnectionRefused})
+	default:
+		if cause == nil {
+			cause = context.Canceled
+		}
+		c.destroyImpl(cause)
+	}
+}
+
 // closeLocal closes the connection and send a CONNECTION_CLOSE containing the error
 func (c *Conn) closeLocal(e error) {
 	c.setCloseError(&closeError{err: e, immediate: false})
