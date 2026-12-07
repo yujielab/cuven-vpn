@@ -76,7 +76,7 @@ duplicate keys, unknown keys and wrong types.
 |---|---|---|---|
 | `v` | number | yes | `1` |
 | `t` | string | yes | `"rome"` |
-| `n` | string | yes | Display name, 1–64 characters |
+| `n` | string | yes | Display name: 1–64 Unicode code points, valid UTF-8; clients strip control and bidi characters for display |
 | `h` | array of strings | yes | 1–8 numeric entrance addresses (IPv4 or IPv6), tried in order |
 | `p` | number | yes | Port, normally 443, used for both carriers |
 | `sni` | string | no | Server name for TLS and `:authority`. Without it the client sends no SNI and uses the address literal |

@@ -2020,6 +2020,10 @@ test_rome() {
     expect_eq "$(grep -cv '^#' "$users")" 2 "Rome users kept"
     expect_status 1 ctl rome add x
     expect_grep 'Cuven Rome is off' "$env/err"
+    # The name goes into the link's n: control and bidi characters are refused (the name is ASCII letters, digits,
+    # '.', '_' and '-'), checked before Rome's state.
+    expect_status 2 ctl rome add $'bad\x01name'
+    expect_status 2 ctl rome add $'bad\u202ename'
 
     for bad in "--rome --no-rome" "--rome-0rtt --no-rome-0rtt" "--rome-turbo-mbps 100001" "--rome-turbo-mbps x" \
         "--rome-turbo-mbps" "--rome=1" "--no-rome=yes"; do
