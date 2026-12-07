@@ -303,10 +303,18 @@ final class VPNController: ObservableObject {
             // profile (a plain NEVPNProtocol). The one whose credential reference is the keychain
             // mirror's is adopted, with the mirror's values, so exactly one configuration is kept.
             var mirrorValues: [String: Any]?
-            if cuven.isEmpty, let mirror = ConfigurationMirrorKeychain.read(),
-               let stripped = managers.first(where: { $0.protocolConfiguration?.passwordReference == mirror.credential }) {
-                cuven = [stripped]
-                mirrorValues = mirror.values
+            if cuven.isEmpty {
+                let mirrors = ConfigurationMirrorKeychain.readAll()
+                for candidate in managers {
+                    let configured = candidate.protocolConfiguration
+                    guard configured?.passwordReference != nil, let mirror = mirrors.first(where: {
+                        $0.matches(serverAddress: configured?.serverAddress, passwordReference: configured?.passwordReference,
+                                   username: configured?.username)
+                    }) else { continue }
+                    cuven = [candidate]
+                    mirrorValues = mirror.values
+                    break
+                }
             }
             let chosen = ConfigurationChoice.preferred(cuven.map(Self.choiceCandidate))
             let existing = chosen.map { cuven[$0] }
@@ -1199,6 +1207,9 @@ final class VPNController: ObservableObject {
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
         configuration.serverAddress = primary.profile.endpoint
         configuration.passwordReference = primary.reference
+        // Ties the keychain mirror to this configuration (ConfigurationMirror.matches).
+        configuration.username = ConfigurationMirror.username(
+            profile: profileData, alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data)
         configuration.providerConfiguration = providerConfiguration
         configuration.includeAllNetworks = routing.includeAllNetworks
         configuration.enforceRoutes = routing.enforceRoutes

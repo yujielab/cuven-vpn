@@ -281,7 +281,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               let start = StartConfiguration.resolve(
                   provider: (configuration as? NETunnelProviderProtocol)?.providerConfiguration,
                   passwordReference: configuration.passwordReference,
-                  mirror: ConfigurationMirrorKeychain.read),
+                  serverAddress: configuration.serverAddress, username: configuration.username,
+                  mirrors: ConfigurationMirrorKeychain.readAll),
               let profileData = start.values[TunnelConfiguration.profileKey] as? Data else {
             throw TunnelFailure.configuration
         }

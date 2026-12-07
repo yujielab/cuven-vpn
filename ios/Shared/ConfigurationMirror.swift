@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A copy of what the tunnel needs from the saved configuration, for re-signed installs where iOS
@@ -42,6 +43,34 @@ struct ConfigurationMirror: Codable, Equatable, Sendable {
 
     var encoded: Data? { try? PropertyListEncoder().encode(self) }
 
+    /// The configuration's NEVPNProtocol.username: 「cuven:」 and the SHA-256 of the mirrored
+    /// profiles. It ties a mirror to the configuration this app saved, so a mirror another app with
+    /// the same keychain group planted is refused.
+    static let usernamePrefix = "cuven:"
+
+    static func username(profile: Data, alternateProfile: Data?) -> String {
+        var hash = SHA256()
+        hash.update(data: profile)
+        hash.update(data: Data([0]))
+        if let alternateProfile { hash.update(data: alternateProfile) }
+        return usernamePrefix + hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    var username: String { Self.username(profile: profile, alternateProfile: alternateProfile) }
+
+    /// The profile's server endpoint, as the configuration's serverAddress holds it.
+    var endpoint: String? { (try? VPNProfile.decode(profile))?.endpoint }
+
+    /// Whether this mirror belongs to the configuration iOS handed the extension: same server
+    /// endpoint, same credential reference when the configuration still has one, and the same
+    /// profile digest when the configuration carries this app's username.
+    func matches(serverAddress: String?, passwordReference: Data?, username configured: String?) -> Bool {
+        guard let serverAddress, endpoint == serverAddress else { return false }
+        if let passwordReference, passwordReference != credential { return false }
+        if let configured, configured.hasPrefix(Self.usernamePrefix), configured != username { return false }
+        return true
+    }
+
     static func decode(_ data: Data) -> ConfigurationMirror? {
         guard data.count <= maxBytes, let mirror = try? PropertyListDecoder().decode(Self.self, from: data),
               mirror.v == version else { return nil }
@@ -52,15 +81,19 @@ struct ConfigurationMirror: Codable, Equatable, Sendable {
 /// Where a start's configuration values come from.
 enum StartConfiguration {
     /// The values `begin()` reads and the credential reference: the configuration's own when it
-    /// carries the profile; otherwise the mirror (read only then); nil when neither has a profile.
-    static func resolve(provider: [String: Any]?, passwordReference: Data?,
-                        mirror: () -> ConfigurationMirror?)
+    /// carries the profile; otherwise a mirror (read only then) that `matches` the configuration;
+    /// nil when neither applies.
+    static func resolve(provider: [String: Any]?, passwordReference: Data?, serverAddress: String?,
+                        username: String?, mirrors: () -> [ConfigurationMirror])
         -> (values: [String: Any], credential: Data, fromMirror: Bool)? {
         if let provider, provider[TunnelConfiguration.profileKey] is Data,
            let credential = passwordReference ?? provider[TunnelConfiguration.credentialKey] as? Data {
             return (provider, credential, false)
         }
-        guard let mirror = mirror() else { return nil }
+        // Every mirror any reachable group holds; only one that belongs to this configuration.
+        guard let mirror = mirrors().first(where: {
+            $0.matches(serverAddress: serverAddress, passwordReference: passwordReference, username: username)
+        }) else { return nil }
         // The mirror's profile goes with the mirror's credential, never with another configuration's.
         return (mirror.values, mirror.credential, true)
     }

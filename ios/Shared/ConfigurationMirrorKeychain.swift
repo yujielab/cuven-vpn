@@ -26,19 +26,29 @@ enum ConfigurationMirrorKeychain {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    /// The mirror from any group this process can reach; nil when none or unreadable.
-    static func read() -> ConfigurationMirror? {
+    /// Every mirror in any group this process can reach (a wildcard group may hold another app's
+    /// too): the caller takes only one that matches its configuration.
+    static func readAll() -> [ConfigurationMirror] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnPersistentRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
         ]
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return ConfigurationMirror.decode(data)
+              let references = result as? [Data] else { return [] }
+        return references.prefix(16).compactMap { reference in
+            let one: [String: Any] = [
+                kSecValuePersistentRef as String: reference,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            var data: CFTypeRef?
+            guard SecItemCopyMatching(one as CFDictionary, &data) == errSecSuccess, let bytes = data as? Data else { return nil }
+            return ConfigurationMirror.decode(bytes)
+        }
     }
 
     /// 删除配置和密钥: the mirror in every group this process can reach.
