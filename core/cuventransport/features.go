@@ -78,7 +78,7 @@ const (
 	NegFEC   NegBit = 16 // DESIGN19 LOSSY-1 (reserved): loss repair on the HTTPS/3 DATAGRAM path, SeqData and Repair
 	NegDup   NegBit = 17 // DESIGN19 LOSSY-E: the relay duplicates flow-start messages toward this client
 	NegSpl   NegBit = 18 // DESIGN19 option C (reserved): Split envelopes when a Data envelope exceeds the DATAGRAM room
-	NegTrm   NegBit = 19 // TCP-TERM (DECISIONS #7): the relay terminates TCP on CONNECT streams, 标准模式 only
+	NegTrm   NegBit = 21 // TCP-TERM (DECISIONS #7): the relay terminates TCP on CONNECT streams, 标准模式 only
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
