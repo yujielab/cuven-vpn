@@ -96,6 +96,8 @@ struct DiagnosticsFacts: Sendable {
     /// 监控's key-exchange rows (TLS group, envelope, WireGuard) from the same reply; nil while not
     /// connected or without a reply.
     var keyExchange: [KeyExchangeRows.Row]? = nil
+    /// How the system's DNS leaves the device, from the same reply.
+    var dnsPath: TunnelDNSPath? = nil
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -530,6 +532,10 @@ struct DiagnosticsDocument: Equatable, Sendable {
         }
         for exchange in facts.keyExchange ?? [] {
             rows.append(Row(key: exchange.title, value: exchange.value))
+        }
+        // iOS's own DNS over HTTPS: its TLS key exchange is not visible to the app or the extension.
+        if facts.dnsPath == .osDoH {
+            rows.append(Row(key: "DNS 密钥交换", value: "由 iOS 决定（不可见）"))
         }
         if facts.serverIPLikelyBlocked {
             rows.append(Row(key: "服务器 IP", value: "可能已被封锁", mark: .warn,

@@ -698,4 +698,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNotNil(row(document, 3, "密钥交换 · 信封"))
         XCTAssertTrue(document.text.contains("密钥交换 · TLS：X25519MLKEM768（混合后量子）"))
     }
+
+    /// iOS's own DNS over HTTPS: the key exchange is named as not visible, and only on that path.
+    func testDNSKeyExchangeRowOnlyForTheSystemsDoH() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "DNS 密钥交换"))
+        var f = facts()
+        f.dnsPath = .osDoH
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换")?.value, "由 iOS 决定（不可见）")
+        f.dnsPath = .corePlain
+        XCTAssertNil(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换"))
+        f.dnsPath = .plain
+        XCTAssertNil(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换"))
+    }
 }
