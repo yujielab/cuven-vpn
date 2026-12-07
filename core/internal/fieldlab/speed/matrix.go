@@ -417,3 +417,33 @@ func procHWM(pid string) int64 {
 	}
 	return 0
 }
+
+// Judge re-applies the cell checks (void rates against the reference, the 100 Mbit/s host rule) to a cell assembled
+// from separate runs, e.g. the matrix's per-row checkpoints, after clearing any verdict of the parts.
+func Judge(c *fieldlab.Cell, path Path) {
+	if i := strings.Index(c.Note, NotComparable); i >= 0 {
+		c.Note = strings.TrimSpace(c.Note[:i])
+	}
+	c.Finish()
+	judge(c, path)
+}
+
+// RetryInPlace makes every cell retry a run the harness voided (or that failed outside the protocol) up to k times
+// at the same index and seed before moving on, so rows run in separate cells (the matrix's per-row checkpoints) keep
+// the same run indices and still pair with the reference. k = 0 restores the default (a void run is rerun at the
+// next index).
+func RetryInPlace(k int) {
+	if k <= 0 {
+		runCell = fieldlab.RunCell
+		return
+	}
+	runCell = func(c *fieldlab.Cell, n, maxRuns int, seed func(int) uint64, m fieldlab.Measure) {
+		fieldlab.RunCell(c, n, maxRuns, seed, func(row, i int, s uint64) fieldlab.Run {
+			run := m(row, i, s)
+			for try := 0; try < k && run.Harness != ""; try++ {
+				run = m(row, i, s)
+			}
+			return run
+		})
+	}
+}

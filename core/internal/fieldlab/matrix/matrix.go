@@ -209,6 +209,7 @@ func Run(o Options) error {
 		speed.PageLoads = o.PageLoads
 	}
 	o.Outage, o.PageLoads = speed.Outage, speed.PageLoads
+	speed.RetryInPlace(3) // rows run one at a time (checkpoints) keep their run indices aligned
 	rows, missing, err := Contenders(o)
 	if err != nil {
 		return err
@@ -266,43 +267,72 @@ func Run(o Options) error {
 			o.Log("%s: resuming after %s", mp.Key, strings.Join(done, ", "))
 		}
 		configs.ResetExecuted()
-		add := func(cs ...fieldlab.Cell) {
-			for _, c := range cs {
-				for _, r := range c.Rows {
-					o.Log("%s | %s: mean %.3f [%.3f, %.3f] n=%d %s", c.Name, r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N, r.NotRun)
-				}
-				sc.Cells = append(sc.Cells, c)
-			}
+		checkpoint := func() error {
+			cp := *sc
+			cp.Diagnostics = append(slices.Clone(sc.Diagnostics), partialMark+strings.Join(done, ","))
+			return cp.WriteJSON(partial)
 		}
 		for _, m := range o.Measures {
-			if slices.Contains(done, m) {
-				continue
-			}
-			start := time.Now()
+			var cells func(ps []speed.Protocol) []fieldlab.Cell
 			switch m {
 			case "down":
 				if !slices.Contains(o.Measures, "cost") { // cost carries the download goodput itself
-					add(speed.BulkCell(mp.Path, rows, false, set))
+					cells = func(ps []speed.Protocol) []fieldlab.Cell {
+						return []fieldlab.Cell{speed.BulkCell(mp.Path, ps, false, set)}
+					}
 				}
 			case "up":
-				add(speed.BulkCell(mp.Path, rows, true, set))
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return []fieldlab.Cell{speed.BulkCell(mp.Path, ps, true, set)}
+				}
 			case "connect":
-				add(speed.ConnectCells(mp.Path, rows, set)...)
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.ConnectCells(mp.Path, ps, set) }
 			case "reconnect":
-				add(speed.ReconnectCell(mp.Path, rows, set))
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return []fieldlab.Cell{speed.ReconnectCell(mp.Path, ps, set)}
+				}
 			case "page":
-				add(speed.PageDistCells(mp.Path, rows, set)...)
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.PageDistCells(mp.Path, ps, set) }
 			case "cost":
-				add(speed.CostCells(mp.Path, rows, set)...)
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.CostCells(mp.Path, ps, set) }
 			default:
 				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
 			}
-			o.Log("%s / %s done in %v", mp.Key, m, time.Since(start).Round(time.Second))
+			if cells == nil || slices.Contains(done, m) {
+				continue
+			}
+			// One row at a time, checkpointed after each: an interrupted run loses at most one row of one measure.
+			// Rows pair by run index and seed (common random numbers), so separately run rows compare as in one
+			// cell; the cell checks are re-applied once every row is in.
+			start := time.Now()
+			var names []string
+			for _, row := range rows {
+				key := m + "/" + row.Name()
+				if slices.Contains(done, key) {
+					continue
+				}
+				for _, c := range cells([]speed.Protocol{row}) {
+					for _, r := range c.Rows {
+						o.Log("%s | %s: mean %.3f [%.3f, %.3f] n=%d %s", c.Name, r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N, r.NotRun)
+					}
+					if err := joinCell(sc, c); err != nil {
+						return err
+					}
+				}
+				done = append(done, key)
+				if err := checkpoint(); err != nil {
+					return err
+				}
+			}
+			for i := range sc.Cells {
+				if strings.Contains(sc.Cells[i].Name, mp.Path.Name) && cellOf(m, sc.Cells[i].Name) {
+					speed.Judge(&sc.Cells[i], mp.Path)
+					names = append(names, sc.Cells[i].Name)
+				}
+			}
+			o.Log("%s / %s done in %v (%d cells)", mp.Key, m, time.Since(start).Round(time.Second), len(names))
 			done = append(done, m)
-			// The finished measures, marked in the last diagnostic (removed when the path completes).
-			cp := *sc
-			cp.Diagnostics = append(slices.Clone(sc.Diagnostics), partialMark+strings.Join(done, ","))
-			if err := cp.WriteJSON(partial); err != nil {
+			if err := checkpoint(); err != nil {
 				return err
 			}
 		}
@@ -355,6 +385,20 @@ type settings struct {
 	Measure, Outage       time.Duration
 	Solomon               string
 	Rivals                []string
+}
+
+// cellOf reports whether the cell named name belongs to measure m.
+func cellOf(m, name string) bool {
+	prefix := map[string][]string{
+		"down": {"bulk download"}, "up": {"bulk upload"}, "connect": {"connect, "}, "reconnect": {"reconnect "},
+		"page": {"page load "}, "cost": {"bulk download", "client CPU", "server CPU", "client peak", "server peak"},
+	}[m]
+	for _, p := range prefix {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // joinCell adds c to sc: a new cell is appended; a cell sc already has gains c's rows. A row that did not run on one
