@@ -443,6 +443,8 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 		{"", "dial-first", "cuven,https3", true},
 		{"", "dial-first", "cuven,https3,high", false},
 		{"dial-first", "", "", true},
+		{"dial-first", "", "rome", true},
+		{"", "dial-first", "rome", true},
 	} {
 		got := ExperimentalSet(c.saved, c.arm, c.conditions)
 		if strings.Contains(","+got+",", ",dial-first,") != c.on || experimentOn(experimentDialFirst) != c.on {
