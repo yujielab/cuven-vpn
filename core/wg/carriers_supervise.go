@@ -39,6 +39,8 @@ type supervisor struct {
 	rot rotationState
 	// storm carries the reconnect backoff across recoveries while carriers die young (recover).
 	storm stormState
+	// preDial is pre-dial on suspicion's spacing (predial.go).
+	preDial preDialState
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -154,12 +156,22 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac == nil || !m.pathUsable() {
 		return
 	}
+	spec := m.startPreDial(ctx, s, ac) // REL-2: TCP phase 1 beside the probe (predial.go)
 	if !m.confirmStall(ctx, ac) {
+		dropPreDial(spec)
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
 	if ac.conn.kind() == CarrierHTTPS3 {
-		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
+		mctx, cancel := ctx, context.CancelFunc(func() {})
+		if spec != nil {
+			// With a TCP leg ready, the migration gets a bounded try before the swap.
+			mctx, cancel = context.WithTimeout(ctx, max(minMigrateBudget, 3*ac.conn.stats().srtt))
+		}
+		err := m.migrate(mctx, ac, m.currentHint())
+		cancel()
+		if err == nil {
+			dropPreDial(spec)
 			m.migrations.Add(1)
 			// The throttle windows measured the stalled path.
 			m.pathChanged(s)
@@ -167,6 +179,9 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		}
 		if m.caches.memory.quicStalled(time.Now()) {
 			m.caches.memory.setImpaired(m.currentHint().Key(), true)
+		}
+		if spec != nil && m.usePreDial(ctx, s, spec) {
+			return
 		}
 	}
 	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
@@ -222,12 +237,26 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		m.caches.memory.activeVerdict(hint.Key(), now) == verdictTCPBetter:
 		m.pathChanged(s)
 	case kind == CarrierHTTPS3 || kind == CarrierUDP:
-		if err := m.migrate(ctx, ac, hint); err == nil {
+		// REL-2 on a path change: a TCP leg dials beside the migration, which then gets a bounded try (predial.go),
+		// so a new network that drops UDP is carried over TCP about one RTT after the migration gives up.
+		spec := m.startPreDial(ctx, s, ac)
+		mctx, cancel := ctx, context.CancelFunc(func() {})
+		if spec != nil {
+			mctx, cancel = context.WithTimeout(ctx, max(minMigrateBudget, 3*ac.conn.stats().srtt))
+		}
+		err := m.migrate(mctx, ac, hint)
+		cancel()
+		if err == nil {
+			dropPreDial(spec)
 			m.migrations.Add(1)
 			m.pathChanged(s)
 			if want := m.preferredCarrier(now); s.throttle.trial == nil && m.returnable(kind, want) {
 				m.upgradeTo(ctx, s, want, hint)
 			}
+			return
+		}
+		if spec != nil && m.usePreDial(ctx, s, spec) {
+			m.pathChanged(s)
 			return
 		}
 	}
