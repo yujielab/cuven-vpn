@@ -682,6 +682,9 @@ func (s *RomeServer) closeSessions() {
 	}
 }
 
+// ResumeTotalBuffer returns the bytes all sessions together may keep for resumption, as sized at start.
+func (s *RomeServer) ResumeTotalBuffer() int { return s.opts.ResumeTotalBuffer }
+
 // romeTotalBufferFor is the default resume budget of all sessions for a GOMEMLIMIT (math.MaxInt64: unset) and a host
 // memory (0: unknown), as the carrier window budget is sized (hostmem.go): a quarter of GOMEMLIMIT when one is set,
 // else an eighth of the host's memory, at most romeDefaultTotalBuffer and at least romeMinTotalBuffer, and never below

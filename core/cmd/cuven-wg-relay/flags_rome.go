@@ -76,13 +76,11 @@ func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
 	if o.sessionKB == 0 {
 		o.sessionKB = max(32768, o.resumeKB)
 	}
-	if o.totalMB == 0 {
-		o.totalMB = max(256, (o.sessionKB+1023)>>10)
-	}
 	if o.sessionKB < o.resumeKB || o.sessionKB > 1<<20 {
 		return nil, errors.New("-rome-resume-session-kb must be between -rome-resume-buffer-kb and 1048576")
 	}
-	if o.totalMB < 16 || o.totalMB > 65536 || o.totalMB<<10 < o.sessionKB {
+	// 0 stays 0: NewRomeServer sizes the total for the host (romeTotalBufferFor).
+	if o.totalMB != 0 && (o.totalMB < 16 || o.totalMB > 65536 || o.totalMB<<10 < o.sessionKB) {
 		return nil, errors.New("-rome-resume-total-mb must be between 16 and 65536 and hold -rome-resume-session-kb")
 	}
 	if o.quicSender != "bbrq" && o.quicSender != "bbr1" && o.quicSender != "newreno" {
