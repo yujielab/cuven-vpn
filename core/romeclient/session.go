@@ -403,16 +403,17 @@ func (s *Session) readDatagrams(a *attachment) {
 // Keepalive (spec §5.5): with no flow active a ROME_PADDING capsule of random length after a random 10–20 s of
 // silence; while a flow is active a ROME_PING every second, and the path counts as dead after 3 s without a PONG.
 const (
-	pingEvery = time.Second
+	tick      = 250 * time.Millisecond // flow acknowledgements (spec §6.5)
+	pingTicks = 4                      // a ROME_PING every second while flows are active
 	deadAfter = 3 * time.Second
 )
 
 // supervise watches a until it dies or a reconnect is requested, and returns why.
 func (s *Session) supervise(a *attachment) ReconnectReason {
-	ticker := time.NewTicker(pingEvery)
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
-	var pingID uint64
+	var pingID, ticks uint64
 	wasActive := false
 	for {
 		select {
@@ -427,6 +428,8 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 		case <-ticker.C:
 		}
 		now := s.cfg.Now()
+		s.sendAcks(a)
+		ticks++
 		if s.active() {
 			if !wasActive {
 				a.pong.Store(now.UnixNano()) // count from when the flow became active
@@ -435,8 +438,10 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			if now.Sub(time.Unix(0, a.pong.Load())) > deadAfter {
 				return ReconnectDeadPath
 			}
-			pingID++
-			_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+			if ticks%pingTicks == 0 {
+				pingID++
+				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+			}
 			continue
 		}
 		wasActive = false
@@ -488,11 +493,6 @@ func (s *Session) requestReconnect(r ReconnectReason) {
 
 // Reconnect moves the session to a new connection (spec §8.2): the engine's path change, wake and dead-path checks.
 func (s *Session) Reconnect(reason ReconnectReason) { s.requestReconnect(reason) }
-
-// OpenTCP opens a resumable TCP flow to address ("ip:port"; spec §6). R2.
-func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error) {
-	return nil, errors.New("romeclient: TCP flows not implemented yet (R2)")
-}
 
 // OpenUDP returns a UDP session for one local socket (D1).
 func (s *Session) OpenUDP() (tunnel.UDPSession, error) { return s.udp.open() }

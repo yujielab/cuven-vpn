@@ -36,8 +36,11 @@ func newFakeStream(req *http.Request) *fakeStream {
 func (s *fakeStream) Read(b []byte) (int, error)  { return s.downR.Read(b) }
 func (s *fakeStream) Write(b []byte) (int, error) { return s.upW.Write(b) }
 func (s *fakeStream) CloseWrite() error           { return s.upW.Close() }
-func (s *fakeStream) Reset()                      { s.upW.Close(); s.downW.Close() }
-func (s *fakeStream) SendDatagram([]byte) error   { return ErrNoDatagrams }
+func (s *fakeStream) Reset() {
+	s.upW.CloseWithError(errFlowFailed)
+	s.downW.CloseWithError(errFlowFailed)
+}
+func (s *fakeStream) SendDatagram([]byte) error { return ErrNoDatagrams }
 func (s *fakeStream) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
