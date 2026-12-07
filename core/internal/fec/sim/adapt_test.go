@@ -57,7 +57,15 @@ func TestAdaptivePassLines(t *testing.T) {
 	}
 }
 
-// TestSweepAdaptive prints the cell table of the recommended setting against no repair (SIM_SWEEP=adaptive).
+// arqOnly is the adaptive setting's bounded retransmission alone (the same NACK delay and deadline, no repairs): the
+// baseline that shows what the code itself adds.
+func arqOnly(p Params) Params {
+	p.NackDelay, p.Deadline = 10*time.Millisecond, 2*p.RTT+50*time.Millisecond
+	return p
+}
+
+// TestSweepAdaptive prints the cell table of the recommended setting against no repair and against ARQ alone
+// (SIM_SWEEP=adaptive).
 func TestSweepAdaptive(t *testing.T) {
 	if os.Getenv("SIM_SWEEP") != "adaptive" {
 		t.Skip("SIM_SWEEP=adaptive")
@@ -66,44 +74,91 @@ func TestSweepAdaptive(t *testing.T) {
 		name string
 		f    func() LossModel
 	}{{"0 %", uniform(0)}, {"1 %", uniform(0.01)}, {"3 %", uniform(0.03)}, {"10 %", uniform(0.10)}, {"GE 3 %", GE(0.03)}}
-	fmt.Println("| loss | RTT | inner | no repair Mbit/s | adaptive Mbit/s (95 % CI) | residual % | overhead % |")
-	fmt.Println("|---|---|---|---|---|---|---|")
+	fmt.Println("| loss | RTT | inner | no repair Mbit/s | ARQ only Mbit/s | adaptive Mbit/s (95 % CI) | residual % | overhead % |")
+	fmt.Println("|---|---|---|---|---|---|---|---|")
 	for _, l := range losses {
 		for _, rtt := range []time.Duration{80 * time.Millisecond, 200 * time.Millisecond} {
 			for _, cc := range []string{"reno", "cubic"} {
 				none := runCell(l.f, rtt, cc, 10, nil)
+				arq := runCell(l.f, rtt, cc, 10, arqOnly)
 				a := runCell(l.f, rtt, cc, 10, adaptive)
-				fmt.Printf("| %s | %v | %s | %.2f | %.2f ± %.2f | %.4f | %.1f |\n", l.name, rtt, cc, none.good, a.good, a.goodCI, 100*a.residual, 100*a.overhead)
+				fmt.Printf("| %s | %v | %s | %.2f | %.2f | %.2f ± %.2f | %.4f | %.1f |\n", l.name, rtt, cc, none.good, arq.good, a.good, a.goodCI, 100*a.residual, 100*a.overhead)
+			}
+		}
+	}
+	reorder := func(p Params) Params { p = adaptive(p); p.Reorder = 0.01; return p }
+	for _, rtt := range []time.Duration{80 * time.Millisecond, 200 * time.Millisecond} {
+		a := runCell(uniform(0), rtt, "cubic", 10, reorder)
+		fmt.Printf("| 0 %%, 1 %% adjacent swaps | %v | cubic | | | %.2f ± %.2f | %.4f | %.1f |\n", rtt, a.good, a.goodCI, 100*a.residual, 100*a.overhead)
+	}
+}
+
+// adapt: up at once only on evidence (the Wilson lower bound over the last 2048 judged seqs past the ceiling below
+// the target), down only after the dwell, to the lowest level the loss since the level was entered allows (the first
+// review's case: 7 % then 1.4 %, 0.9 %, 0.1 %).
+func TestAdaptSteps(t *testing.T) {
+	enc, _ := fec.NewEncoder(fec.Config{Window: 32, Step: 32, Repairs: 2})
+	s := &sim{p: Params{Levels: DefaultLevels}, enc: enc}
+	s.setLevel(0)
+	var lost, judged int
+	for i, tc := range []struct {
+		after time.Duration // since the previous report
+		lost  int           // of 2048 more judged seqs
+		level int
+	}{
+		{time.Second, 8, 0},      // 0.39 %, one loss past level 0's old up-threshold: no evidence, stays off
+		{time.Second, 20, 1},     // 1 %: lower bound past 0.3 %
+		{time.Second, 144, 3},    // 7 %: lower bound past 4 %: straight to level 3
+		{time.Second, 28, 3},     // 1.4 %: no step down inside the dwell
+		{2 * time.Second, 28, 2}, // after it: 1.4 % since level 3 was entered is over 70 % of 1.5 %: level 2
+		{time.Second, 18, 2},     // 0.9 %: dwell again
+		{2 * time.Second, 18, 1}, // 0.9 % since: under 70 % of 1.5 %
+		{3 * time.Second, 2, 0},  // 0.1 %: off
+		{0, 0, 0},                // an old or repeated report is ignored
+	} {
+		s.now += tc.after
+		if tc.after > 0 {
+			lost, judged = lost+tc.lost, judged+2048
+		}
+		s.adapt(lost, judged)
+		if s.level != tc.level {
+			t.Fatalf("step %d (%d of 2048): level %d, want %d", i, tc.lost, s.level, tc.level)
+		}
+	}
+	s.adapt(lost-50, judged-100)
+	if s.level != 0 || len(s.reports) == 0 || s.reports[len(s.reports)-1].judged != judged {
+		t.Fatal("an older report was taken")
+	}
+	if lo := wilsonLower(0, 100); lo != 0 {
+		t.Fatalf("wilsonLower(0, 100) = %v", lo)
+	}
+	if lo := wilsonLower(20, 2048); lo < 0.005 || lo > 0.006 {
+		t.Fatalf("wilsonLower(20, 2048) = %v", lo)
+	}
+}
+
+// The controller holds still under steady loss: R3's probe (20 Mbit/s, 80 ms, CUBIC, 60 s, 3 seeds) gave 58–80
+// switches a minute at 0.2–0.4 % with the per-seq EWMA. Now: at most a few, and no repair bytes at 0.2 %.
+func TestAdaptStable(t *testing.T) {
+	for _, loss := range []float64{0.002, 0.0035, 0.015, 0.04} {
+		for seed := range uint64(3) {
+			p := adaptive(base(uniform(loss), 80*time.Millisecond, "cubic", seed+1))
+			p.Duration = time.Minute
+			r := Run(p)
+			if r.Switches > 4 || loss == 0.002 && r.RepairBytes > 0 {
+				t.Errorf("%.2f %% seed %d: %d switches, %d repair bytes, levels %v", 100*loss, seed, r.Switches, r.RepairBytes, r.LevelTime)
 			}
 		}
 	}
 }
 
-// adapt steps down to the lowest level the hysteresis allows: never stuck at a costly level while the loss sits
-// between two lower levels' bands (the review's case: 7 % then 1.4 %, 1.1 %, 0.25 %).
-func TestAdaptStepsDown(t *testing.T) {
-	enc, _ := fec.NewEncoder(fec.Config{Window: 32, Step: 32, Repairs: 2})
-	s := &sim{p: Params{Levels: DefaultLevels}, enc: enc}
-	s.setLevel(0)
-	for _, tc := range []struct {
-		loss  float64
-		level int
-	}{
-		{0.07, 3},   // up at once from off: 7 % is past 1.25 × 0.3 %
-		{0.014, 2},  // 1.4 %: level 1's band, but over 70 % of its ceiling: the lowest allowed is 2
-		{0.011, 2},  // still over 70 % of 1.5 %
-		{0.009, 1},  // under 70 % of 1.5 %
-		{0.0025, 1}, // over 70 % of 0.3 %: stays at 1
-		{0.001, 0},  // off
-		{0.0034, 0}, // under 1.25 × 0.3 %: no step up
-		{0.005, 1},  // past it
-		{0.045, 3},  // straight to level 3 (4 %–8 %), past 1.25 × 1.5 %
-		{0.0035, 1}, // down two levels at once when the band allows it
-	} {
-		s.adapt(tc.loss)
-		if s.level != tc.level {
-			t.Fatalf("after %.2f %%: level %d, want %d", 100*tc.loss, s.level, tc.level)
-		}
+// Reordering is not loss: 1 % adjacent swaps on a lossless path keep the repairs off and send no retransmissions.
+func TestAdaptReorder(t *testing.T) {
+	p := adaptive(base(uniform(0), 80*time.Millisecond, "cubic", 1))
+	p.Reorder = 0.01
+	r := Run(p)
+	if r.Switches != 0 || r.RepairBytes != 0 || r.ARQBytes != 0 {
+		t.Fatalf("%d switches, %d repair bytes, %d ARQ bytes", r.Switches, r.RepairBytes, r.ARQBytes)
 	}
 }
 

@@ -17,8 +17,8 @@
 //     Deadline. A seq still missing Deadline after its gap was seen is residual loss.
 //
 // Optimistic, so the bridge cells must confirm: the time bound and the deadline use the true RTT (a tunnel has only
-// its measured min RTT); loss reports cost no bytes; the path never reorders; a loss at the very end of a run is
-// not counted.
+// its measured min RTT); loss reports cost no bytes; the path reorders only as Reorder says (adjacent swaps); a loss
+// at the very end of a run is not counted.
 package sim
 
 import (
@@ -56,6 +56,11 @@ type Params struct {
 	// FEC.Step/Repairs are ignored. Repairs start off.
 	Adaptive bool
 	Levels   []Level
+	// Reorder is the share of forward datagrams the path delays past the next one (adjacent swaps).
+	Reorder float64
+	// ReorderWindow: the egress counts a gap as path loss only when the seq is still missing this long after the
+	// gap was seen (0: NackDelay, or RTT/4 without ARQ).
+	ReorderWindow time.Duration
 }
 
 // Level is one step of the adaptive schedule: while the measured loss is under MaxLoss, Repairs follow every Step
@@ -74,8 +79,21 @@ var DefaultLevels = []Level{
 	{1, 8, 3},
 }
 
-// lossReportEvery is how often the egress reports its loss estimate (in the real tunnel: a TLV on the reverse path).
-const lossReportEvery = 50 * time.Millisecond
+// The loss controller (handoff §8; wire implements the same):
+//
+//   - the egress judges every tunnel seq once: received (a first copy, not a retransmission) or lost (still missing
+//     ReorderWindow after the gap was seen; a late arrival inside that window is not a loss), and counts both;
+//   - every lossReportEvery it reports the two running totals (lost, judged) on the reverse path;
+//   - the ingress keeps the reports covering the last lossWindow judged seqs and steps up at once, to the highest
+//     level whose lower neighbour's ceiling the loss over them is confidently past (the Wilson 99 % lower bound);
+//   - it steps down only after levelDwell at the current level, to the lowest level whose ceiling the loss since
+//     the level was entered is under 70 % of (a long average: a level is left only when the loss really fell).
+const (
+	lossReportEvery = 50 * time.Millisecond
+	lossWindow      = 2048
+	levelDwell      = 3 * time.Second
+	wilsonZ         = 2.576
+)
 
 // LossModel drops datagrams.
 type LossModel interface{ Drop(r *rand.Rand) bool }
@@ -128,8 +146,11 @@ type Result struct {
 	SourceBytes   int     // inner bytes sent (first tunnel sends)
 	InnerRTOs     int
 	InnerRecovers int
-	// LevelTime is the time spent at each adaptive level.
+	// LevelTime is the time spent at each adaptive level; Switches the level changes.
 	LevelTime []time.Duration
+	Switches  int
+	// Repairs is the repair packets sent; Recovered the sources the egress's decoder gave back.
+	Repairs, Recovered int
 }
 
 // ResidualRate is the share of inner packets the tunnel lost for good.
@@ -158,13 +179,13 @@ const (
 )
 
 type event struct {
-	at   time.Duration
-	kind eventKind
-	d    datagram
-	gen  int // timer generation (RTO)
-	ack  innerAck
-	seq  uint32  // NACK
-	loss float64 // a loss report
+	at           time.Duration
+	kind         eventKind
+	d            datagram
+	gen          int // timer generation (RTO)
+	ack          innerAck
+	seq          uint32 // NACK
+	lost, judged int    // a loss report
 }
 
 type events []event
@@ -211,15 +232,20 @@ type sim struct {
 	retxBuf      map[uint32]sentSource // by tunnel seq, for ARQ
 
 	// egress
-	gotTunnel  map[uint32]bool          // tunnel seqs delivered (arrived or recovered)
-	gapSince   map[uint32]time.Duration // missing tunnel seq → when the gap was seen
-	nacked     map[uint32]time.Duration
-	highest    uint32
-	haveHigh   bool
-	seqInner   map[uint32]int // tunnel seq → inner packet (the egress learns it from the decoded packet)
-	lossEst    float64        // the egress's EWMA of path loss per tunnel seq
-	level      int            // the ingress's current adaptive level
-	levelSince time.Duration
+	gotTunnel   map[uint32]bool          // tunnel seqs delivered (arrived or recovered)
+	gapSince    map[uint32]time.Duration // missing tunnel seq → when the gap was seen
+	nacked      map[uint32]time.Duration
+	highest     uint32
+	haveHigh    bool
+	seqInner    map[uint32]int  // tunnel seq → inner packet (the egress learns it from the decoded packet)
+	srcArrived  map[uint32]bool // seqs whose first copy arrived after the highest (reordered), until judged
+	pending     []pendingGap    // gaps waiting out the reorder window, oldest first
+	lostTotal   int             // the egress's running totals
+	judgedTotal int
+	reports     []lossReport // the ingress's reports covering the last lossWindow judged seqs, oldest first
+	levelMark   lossReport   // the totals when the level was entered
+	level       int          // the ingress's current adaptive level
+	levelSince  time.Duration
 
 	// inner receiver
 	rcvd     map[int]bool
@@ -245,6 +271,13 @@ type sim struct {
 	delivered int           // in-order inner bytes at the receiver
 }
 
+type lossReport struct{ lost, judged int }
+
+type pendingGap struct {
+	seq   uint32
+	since time.Duration
+}
+
 type sentSource struct {
 	inner int
 	at    time.Duration
@@ -254,7 +287,7 @@ type sentSource struct {
 func Run(p Params) Result {
 	s := &sim{p: p, r: rand.New(rand.NewPCG(p.Seed, 99)),
 		retxBuf: map[uint32]sentSource{}, gotTunnel: map[uint32]bool{}, gapSince: map[uint32]time.Duration{},
-		nacked: map[uint32]time.Duration{}, seqInner: map[uint32]int{}, rcvd: map[int]bool{},
+		nacked: map[uint32]time.Duration{}, srcArrived: map[uint32]bool{}, seqInner: map[uint32]int{}, rcvd: map[int]bool{},
 		sentAt: map[int]time.Duration{}, sacked: map[int]bool{}, retxd: map[int]bool{}, everRetx: map[int]bool{}, highSack: -1,
 		lastRcvd: [4]int{-1, -1, -1, -1}}
 	if p.NewLoss != nil {
@@ -275,6 +308,12 @@ func Run(p Params) Result {
 			heap.Push(&s.q, event{at: lossReportEvery, kind: evReportTick})
 		}
 	}
+	if s.p.ReorderWindow == 0 {
+		s.p.ReorderWindow = p.NackDelay
+		if s.p.ReorderWindow == 0 {
+			s.p.ReorderWindow = p.RTT / 4
+		}
+	}
 	s.cc = newCC(p.CC)
 	heap.Push(&s.q, event{at: p.Duration, kind: evStop})
 	s.pump()
@@ -288,6 +327,9 @@ func Run(p Params) Result {
 			s.res.GoodputBps = float64(s.delivered) * 8 / p.Duration.Seconds()
 			if s.res.LevelTime != nil {
 				s.res.LevelTime[s.level] += s.now - s.levelSince
+			}
+			if s.dec != nil {
+				s.res.Recovered = int(s.dec.Recovered)
 			}
 			for seq, since := range s.gapSince {
 				// Gaps younger than the deadline may still be repaired: not counted.
@@ -312,12 +354,13 @@ func Run(p Params) Result {
 			}
 		case evReportTick:
 			if !s.rev.Drop(s.r) {
-				s.schedule(s.p.RTT/2, event{kind: evReport, loss: s.lossEst})
+				s.schedule(s.p.RTT/2, event{kind: evReport, lost: s.lostTotal, judged: s.judgedTotal})
 			}
 			s.schedule(lossReportEvery, event{kind: evReportTick})
 		case evReport:
-			s.adapt(e.loss)
+			s.adapt(e.lost, e.judged)
 		case evNackScan:
+			s.judgeGaps()
 			if s.p.Deadline > 0 {
 				s.scanGaps()
 			}
@@ -374,7 +417,11 @@ func (s *sim) send(d datagram) {
 		}
 		return
 	}
-	s.schedule(s.p.RTT/2, event{kind: evArrive, d: d})
+	delay := s.p.RTT / 2
+	if s.p.Reorder > 0 && s.r.Float64() < s.p.Reorder {
+		delay += time.Duration(1.5 * InnerPacket * 8 / s.p.RateBps * float64(time.Second)) // past the next one
+	}
+	s.schedule(delay, event{kind: evArrive, d: d})
 }
 
 // innerSend hands one inner packet to the tunnel.
@@ -404,6 +451,7 @@ func (s *sim) repairs(n int) {
 		rp := append([]byte(nil), s.repair...)
 		if s.enqueue(datagram{repair: rp, bytes: len(rp)}) {
 			s.res.RepairBytes += len(rp)
+			s.res.Repairs++
 		}
 	}
 }
@@ -434,7 +482,7 @@ func (s *sim) arrive(d datagram) {
 	if !s.haveHigh || int32(d.seq-s.highest) > 0 {
 		if s.haveHigh {
 			for g := s.highest + 1; g != d.seq; g++ {
-				s.lossEst += (1 - s.lossEst) / lossEWMA // a gap: the path lost it (whether or not it is repaired)
+				s.pending = append(s.pending, pendingGap{g, s.now}) // judged once the reorder window passed
 				if !s.gotTunnel[g] {
 					if _, seen := s.gapSince[g]; !seen {
 						s.gapSince[g] = s.now
@@ -443,11 +491,35 @@ func (s *sim) arrive(d datagram) {
 			}
 		}
 		if !d.retx {
-			s.lossEst -= s.lossEst / lossEWMA
+			s.judge(false)
 		}
 		s.highest, s.haveHigh = d.seq, true
+	} else if !d.retx {
+		s.srcArrived[d.seq] = true // late: its gap's judgement will see it
 	}
 	s.deliverTunnel(d.seq)
+}
+
+// judge counts one judgement.
+func (s *sim) judge(lost bool) {
+	s.judgedTotal++
+	if lost {
+		s.lostTotal++
+	}
+}
+
+// judgeGaps judges the gaps whose reorder window has passed: lost unless the first copy arrived meanwhile.
+func (s *sim) judgeGaps() {
+	n := 0
+	for _, g := range s.pending {
+		if s.now-g.since < s.p.ReorderWindow {
+			break
+		}
+		s.judge(!s.srcArrived[g.seq])
+		delete(s.srcArrived, g.seq)
+		n++
+	}
+	s.pending = s.pending[n:]
 }
 
 func (s *sim) deliverTunnel(seq uint32) {
@@ -698,39 +770,55 @@ func (s *sim) onRTO() {
 	s.pump()
 }
 
-// lossEWMA is the egress's loss estimate's time constant, in tunnel seqs.
-const lossEWMA = 256
-
-// adapt picks the level for the reported loss, with hysteresis both ways so a level does not flap at its edge: up
-// only past 1.25 times the current level's ceiling, down only under 70 % of the lower level's.
-func (s *sim) adapt(loss float64) {
-	want := len(s.p.Levels) - 1
-	for i, l := range s.p.Levels {
-		if loss < l.MaxLoss {
-			want = i
+// adapt takes a loss report (the egress's running totals; reports can be lost or reordered, so an older one is
+// ignored) and picks the level.
+func (s *sim) adapt(lost, judged int) {
+	now := lossReport{lost, judged}
+	if n := len(s.reports); n > 0 && judged <= s.reports[n-1].judged {
+		return
+	}
+	s.reports = append(s.reports, now)
+	for len(s.reports) > 1 && judged-s.reports[1].judged >= lossWindow {
+		s.reports = s.reports[1:]
+	}
+	from := lossReport{}
+	if judged >= lossWindow {
+		from = s.reports[0]
+	}
+	if judged-from.judged == 0 {
+		return
+	}
+	levels := s.p.Levels
+	lo := wilsonLower(lost-from.lost, judged-from.judged)
+	want := s.level
+	for j := len(levels) - 1; j > s.level; j-- {
+		if lo >= levels[j-1].MaxLoss {
+			want = j
 			break
 		}
 	}
-	switch {
-	case want > s.level:
-		if loss < 1.25*s.p.Levels[s.level].MaxLoss {
-			return
-		}
-	case want < s.level:
-		// Down to the lowest level the hysteresis allows (a level j is allowed under 70 % of its ceiling), not
-		// all-or-nothing: a loss between two lower levels' bands must still leave a costly level.
-		next := s.level
-		for j := want; j < s.level; j++ {
-			if loss < 0.7*s.p.Levels[j].MaxLoss {
-				next = j
+	if since := judged - s.levelMark.judged; want == s.level && s.now-s.levelSince >= levelDwell && since > 0 {
+		p := float64(lost-s.levelMark.lost) / float64(since)
+		for j := range s.level {
+			if p < 0.7*levels[j].MaxLoss {
+				want = j
 				break
 			}
 		}
-		want = next
 	}
 	if want != s.level {
+		s.res.Switches++
 		s.setLevel(want)
+		s.levelMark = now
 	}
+}
+
+// wilsonLower is the Wilson score interval's lower bound (99 %) for k of n.
+func wilsonLower(k, n int) float64 {
+	p, z, fn := float64(k)/float64(n), wilsonZ, float64(n)
+	c := p + z*z/(2*fn)
+	d := z * math.Sqrt(p*(1-p)/fn+z*z/(4*fn*fn))
+	return max(0, (c-d)/(1+z*z/fn))
 }
 
 func (s *sim) setLevel(i int) {
