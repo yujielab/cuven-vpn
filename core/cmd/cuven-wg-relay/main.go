@@ -588,6 +588,8 @@ func run(ctx context.Context, opts relayOptions) error {
 	go reloader.serveHangups(ctx, hangups)
 	// DESIGN17 E4: a session granted a downlink controller gets it through patch 19 (downlink_cc.go).
 	cuventransport.DownlinkSwitch = downlinkSwitch
+	// TCP-TERM: trm sessions get BBRv3 under the same rule as a bb3 grant, else BBRv1 (cuventransport.TrmBBR3).
+	cuventransport.TrmBBR3 = trmBBR3
 	if https3.Counters, err = opts.operator.start(ctx); err != nil {
 		return err
 	}

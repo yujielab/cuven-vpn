@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -413,5 +414,27 @@ func TestApplyTrmDownlinkWhenConfirmed(t *testing.T) {
 	<-done
 	if calls.Load() != 1 {
 		t.Fatal("switched a session that ended before confirmation")
+	}
+}
+
+// TestTrmControllerFollowsBBR3: with TrmBBR3 (the relay's -bbr3-experimental, or the gate) a trm session gets BBRv3
+// and counts in carrier_cc_bbr3; without it BBRv1 in carrier_cc_bbr1. End to end, through patch 19.
+func TestTrmControllerFollowsBBR3(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		old := TrmBBR3
+		TrmBBR3 = func() bool { return on }
+		key := bytes.Repeat([]byte{7}, KeySize)
+		f, counters := trmRelayCounters(t, RelayConfig{Key: key})
+		if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, NegSetOf(NegTrm)); !granted {
+			t.Fatal("trm not granted")
+		}
+		bbr1, bbr3 := counters.CarrierCCBBR1.Load(), counters.CarrierCCBBR3.Load()
+		if on && (bbr3 != 1 || bbr1 != 0) || !on && (bbr1 != 1 || bbr3 != 0) {
+			t.Errorf("TrmBBR3 %v: carrier_cc_bbr1 %d, carrier_cc_bbr3 %d", on, bbr1, bbr3)
+		}
+		if c, _ := trmController(); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
+			t.Errorf("TrmBBR3 %v: controller %T", on, c)
+		}
+		TrmBBR3 = old
 	}
 }
