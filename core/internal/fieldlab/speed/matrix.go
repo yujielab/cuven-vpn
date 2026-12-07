@@ -61,11 +61,6 @@ func MatrixPaths() []MatrixPath {
 		{"policed", policed},
 		{"bloated", bloat},
 		{"udpblock", udp},
-		// Lossy and long (shield's UDP cells against Hysteria 2): the loss classes at 200 ms. Named explicitly with
-		// -paths; the final run's host split lists its own classes.
-		{"loss1x200", base("1 % loss: 20 Mbit/s 200 ms", 200*time.Millisecond, 0.01)},
-		{"loss3x200", base("3 % loss: 20 Mbit/s 200 ms", 200*time.Millisecond, 0.03)},
-		{"loss10x200", base("10 % loss: 20 Mbit/s 200 ms", 200*time.Millisecond, 0.10)},
 	}
 }
 

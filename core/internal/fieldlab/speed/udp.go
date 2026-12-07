@@ -361,7 +361,7 @@ func countLoad(c *int64) int64   { countMu.Lock(); defer countMu.Unlock(); retur
 func RealtimeCells(path Path, protocols []Protocol, set Settings) []fieldlab.Cell {
 	loss := newCell("real-time UDP loss, "+path.Name, "packets of a 2 Mbit/s constant-rate flow with no echo within 1 s (%)", "%", false, path, protocols, set)
 	jitter := newCell("real-time UDP jitter, "+path.Name, "the echoes' round trip, p95 − min (ms)", "ms", false, path, protocols, set)
-	notRun := preflight(path, protocols, set)
+	notRun := udpNotRun(protocols, preflight(path, protocols, set))
 	prepare(&loss, notRun)
 	prepare(&jitter, notRun)
 	extra := map[[2]int]fieldlab.Run{}
@@ -391,7 +391,7 @@ func RealtimeCells(path Path, protocols []Protocol, set Settings) []fieldlab.Cel
 // H3DownCell is the inner-QUIC download: an HTTP/3 bulk transfer from the origin through the row.
 func H3DownCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	c := newCell("inner QUIC (HTTP/3) download, "+path.Name, "goodput of an HTTP/3 bulk download through the row", "Mbit/s", true, path, protocols, set)
-	prepare(&c, preflight(path, protocols, set))
+	prepare(&c, udpNotRun(protocols, preflight(path, protocols, set)))
 	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
@@ -404,4 +404,32 @@ func H3DownCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	})
 	judge(&c, path)
 	return c
+}
+
+// UDPless is a row that cannot carry the app's UDP (a proxy reached through SOCKS5 CONNECT only): NoUDP says why.
+// The UDP cells report it as not run with that reason, never as a failure.
+type UDPless interface{ NoUDP() string }
+
+func udpNotRun(protocols []Protocol, notRun map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range notRun {
+		out[k] = v
+	}
+	for _, p := range protocols {
+		if u, ok := p.(UDPless); ok && u.NoUDP() != "" && out[p.Name()] == "" {
+			out[p.Name()] = u.NoUDP()
+		}
+	}
+	return out
+}
+
+// UDPPaths are the UDP cells' paths: 20 Mbit/s, random loss of 1, 3 and 10 % both ways, at 80 and 200 ms RTT.
+func UDPPaths() []Path {
+	var out []Path
+	for _, rtt := range []time.Duration{80 * time.Millisecond, 200 * time.Millisecond} {
+		for _, loss := range []float64{0.01, 0.03, 0.10} {
+			out = append(out, symmetric(fmt.Sprintf("%g %% loss, %v", 100*loss, rtt), rtt, 20*mbit, loss, nil))
+		}
+	}
+	return out
 }
