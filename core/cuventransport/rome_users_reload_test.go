@@ -189,3 +189,40 @@ func TestRomeNewSessionCurrentLimits(t *testing.T) {
 		t.Fatalf("session flows %d, want the reloaded 2", sess.user.flows)
 	}
 }
+
+// Fix-check 2, item 3: keySince strictly increases in whole seconds. With two key changes in one second, a ticket of
+// the intermediate key (dated keySince + 1 s by issueTicket) is refused once the key changes again, and the latest
+// key's own first ticket still logs in.
+func TestRomeKeySinceStrictlyIncreases(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line(""))
+	newKey := func() romeUserKey {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return romeUserKey{id: u.id, key: key}
+	}
+	reload := func(k romeUserKey) {
+		if err := os.WriteFile(f.server.opts.UsersFile, []byte(k.line("")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.server.ReloadUsers(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, c := newKey(), newKey()
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 10*time.Millisecond)))
+	reload(b)
+	_, _, _, ticketB, _ := openSessionQ(t, f.dialQ(t), b)
+	reload(c)
+	c1 := f.dialQ(t)
+	if _, rsp := c1.request(t, sessionRequest(ticketValue(t, c1, ticketB))); rsp.StatusCode == http.StatusOK {
+		t.Fatal("a ticket of a key replaced within the same second logged in")
+	}
+	_, _, _, ticketC, _ := openSessionQ(t, f.dialQ(t), c)
+	c2 := f.dialQ(t)
+	if _, rsp := c2.request(t, sessionRequest(ticketValue(t, c2, ticketC))); rsp.StatusCode != http.StatusOK {
+		t.Fatalf("the latest key's first ticket: %d", rsp.StatusCode)
+	}
+}

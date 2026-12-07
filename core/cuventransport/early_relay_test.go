@@ -401,7 +401,8 @@ func TestEarlyNonceOnce(t *testing.T) {
 		if !conn.ConnectionState().Offered0RTT {
 			t.Fatalf("connection %d: no 0-RTT keys", i)
 		}
-		_, status, _ := earlyRequest(t, conn, h3, key, nonce)
+		// No probe capsule on the 425 leg: the 425's STOP_SENDING can race its write (fix-check 2 flake).
+		_, status, _ := earlyRequestProbe(t, conn, h3, key, nonce, want == http.StatusOK)
 		if status != want || !conn.ConnectionState().Used0RTT {
 			t.Fatalf("connection %d: HTTP %d (want %d), used 0-RTT %v", i, status, want, conn.ConnectionState().Used0RTT)
 		}

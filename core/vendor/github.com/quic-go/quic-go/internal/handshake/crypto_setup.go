@@ -35,8 +35,11 @@ type cryptoSetup struct {
 	startErr error
 	// Cuven: patch 10, the server's ClientHello tap. Until it ran, conn is
 	// nil and startCtx holds StartHandshake's context.
-	tap                   func([]byte) (ServerChoice, error)
-	tapBuf                []byte
+	tap    func([]byte) (ServerChoice, error)
+	tapBuf []byte
+	// Cuven: patch 34. datagramsOnResume may restore datagramFrameSize when the tap chose NoDatagrams.
+	datagramsOnResume     func([][]byte) bool
+	datagramFrameSize     protocol.ByteCount
 	startCtx              context.Context
 	localAddr, remoteAddr net.Addr
 
@@ -326,9 +329,13 @@ func (h *cryptoSetup) startFromHello(hello []byte, encLevel protocol.EncryptionL
 		return &qerr.TransportError{ErrorCode: qerr.ConnectionRefused, ErrorMessage: "cuven: refused"}
 	}
 	if choice.NoDatagrams {
+		h.datagramFrameSize = h.ourParams.MaxDatagramFrameSize // Cuven: patch 34
+		h.datagramsOnResume = choice.DatagramsOnResume
 		h.ourParams.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
 	if choice.Driver != nil { // Cuven: patch 16 through the tap
+		// Patch 34: a driver gives no crypto/tls binder guarantee, so it never turns DATAGRAM back on.
+		h.datagramsOnResume = nil
 		h.driver = choice.Driver
 		h.conn = serverDriverConn{choice.Driver}
 		return h.start(h.startCtx)
@@ -437,6 +444,12 @@ func (h *cryptoSetup) handleEvent(ev tls.QUICEvent) (err error) {
 				ev.SessionState.EarlyData,
 			)
 		case protocol.PerspectiveServer:
+			// Cuven: patch 34, before the 0-RTT check below compares the ticket's parameters with ours.
+			if h.datagramsOnResume != nil && h.datagramFrameSize != protocol.InvalidByteCount &&
+				h.datagramsOnResume(ev.SessionState.Extra) {
+				h.ourParams.MaxDatagramFrameSize = h.datagramFrameSize
+			}
+			h.datagramsOnResume = nil
 			// for servers, this event occurs when receiving the client's session ticket
 			allowEarlyData = h.handleSessionTicket(
 				findSessionStateExtraData(ev.SessionState.Extra),

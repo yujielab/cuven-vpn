@@ -370,8 +370,9 @@ func (g *earlyGate) admit(ctx context.Context, envelope []byte) bool {
 }
 
 // earlySessions and earlyTooEarly count, process-wide, the early requests that started a session and those
-// answered 425 (a seen nonce or a full cache). The operator counters (PROBE-E, counters.go) count an early session in
-// carrier_sessions once its handshake completes, and a 425 in carrier_refused.
+// answered 425 (a seen nonce, a full cache, or no room). The operator counters (PROBE-E, counters.go) count an early
+// session in carrier_sessions once its handshake completes, and a 425 in carrier_too_early (never carrier_refused,
+// which a replayed flight could drive).
 var earlySessions, earlyTooEarly atomic.Int64
 
 // earlyTicketCacheFull counts tickets admitted for early data while the single-use ticket set was full.
@@ -439,8 +440,9 @@ func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stre
 	}()
 }
 
-// awaitHandshake holds a request that is not an early CONNECT-UDP until its connection's handshake has completed,
-// so no handler but the early session's acts on 0-RTT data that could be replayed. It reports false when the
+// awaitHandshake holds a request that is not an -early-data CONNECT-UDP until its connection's handshake has
+// completed, so no handler but that early session's acts on 0-RTT data that could be replayed; on a -rome-0rtt-only
+// relay it also holds the verified early form (serveConnectUDP). It reports false when the
 // connection or the request ended first. When the listener takes no 0-RTT (neither -early-data nor -rome-0rtt) it returns at once.
 func (h *https3Relay) awaitHandshake(r *http.Request) bool {
 	if !h.allow0RTT {

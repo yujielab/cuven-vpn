@@ -392,7 +392,17 @@ var newConnection = func(
 			if d.NoDatagrams { // Cuven: patch 32
 				s.cuvenNoDatagrams.Store(true)
 			}
-			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
+			choice := handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}
+			if onResume := d.DatagramsOnResume; onResume != nil && d.NoDatagrams && d.Driver == nil { // Cuven: patch 34
+				choice.DatagramsOnResume = func(extra [][]byte) bool {
+					if !onResume(extra) {
+						return false
+					}
+					s.cuvenNoDatagrams.Store(false)
+					return true
+				}
+			}
+			return choice, err
 		}
 	}
 	var newDriver func() (handshake.ServerTLSDriver, error)

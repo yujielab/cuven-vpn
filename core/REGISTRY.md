@@ -174,7 +174,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 30 | first Initial's packet number length (`Config.InitialPacketNumberLength`; Chromium 158 sends 1 byte) | lead | landed |
 | 31 | `Conn.SendDatagramOwned`, http3 datagrams without the second copy (COST-1) | r17-clientalloc (Hook) | landed |
 | 32 | per-connection DATAGRAM under the ClientHello tap's `ServerChoice.NoDatagrams` (`Conn.DatagramsEnabledLocally`, http3 SETTINGS_H3_DATAGRAM = 0; edge's DATAGRAM mark) | hs (Hook) | landed |
-| 33–99 | — | — | free |
+| 34 | the ClientHello tap's `DatagramsOnResume`: DATAGRAM decided on the session crypto/tls resumes, before its binder check aborts a bad one (edge's DATAGRAM mark; 33 is parked on claude/r16-hs) | edge | landed |
+| 35–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

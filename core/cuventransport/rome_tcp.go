@@ -26,18 +26,25 @@ func (s *RomeServer) serveTCPFlow(w http.ResponseWriter, r *http.Request, rc *ro
 		w.Header().Set("Proxy-Status", rome.ProxyStatus(errType))
 		w.WriteHeader(romeStatus(errType))
 	}
+	var f rome.FlowHeader
+	flowHeader := r.Header.Get(rome.HeaderFlow) != ""
+	if flowHeader {
+		var err error
+		if f, err = rome.ParseFlowHeader(r.Header.Get(rome.HeaderFlow)); err != nil {
+			fail(rome.ErrRequest)
+			return
+		}
+	}
 	a, err := rome.ParseAuthority(r.Host)
 	if err != nil {
+		if flowHeader && !f.Resume {
+			sess.useID(f.ID) // named, so used (§6.1)
+		}
 		fail(rome.ErrRequest)
 		return
 	}
 	var id uint64
-	if value := r.Header.Get(rome.HeaderFlow); value != "" {
-		f, err := rome.ParseFlowHeader(value)
-		if err != nil {
-			fail(rome.ErrRequest)
-			return
-		}
+	if flowHeader {
 		if s.opts.ResumeGrace > 0 {
 			s.serveResumableFlow(w, r, rc, f, a)
 			return

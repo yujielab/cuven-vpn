@@ -376,6 +376,11 @@ type ServerHelloDecision struct {
 	// Driver, if set, runs this connection's TLS instead of crypto/tls
 	// (patch 16); TLSConfig is then unused.
 	Driver ServerTLSDriver
+	// DatagramsOnResume (patch 34), with NoDatagrams: called with the Extra
+	// of the session crypto/tls resumes (the identity whose binder it then
+	// checks, aborting on a bad one), before the transport parameters are
+	// written; true offers datagrams after all, as if NoDatagrams were false.
+	DatagramsOnResume func(extra [][]byte) bool
 }
 
 // Cuven: InitialItem is one frame of a planned Initial packet (Config.InitialPlan, patch 9).

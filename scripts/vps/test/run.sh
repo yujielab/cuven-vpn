@@ -619,7 +619,7 @@ test_install_self_signed() {
     expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
     # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
     "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
         fail "the relay does not offer split envelopes by default"
@@ -881,7 +881,7 @@ test_domain() {
     echo "relay.example.com 203.0.113.99" >"$STUB_STATE/hosts"
     expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM --single-device
     local unit=$root/etc/systemd/system/cuven-relay.service payload
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
     expect_grep 'resolves to 203.0.113.99 but not to 203.0.113.10' "$env/err"
     expect_grep '^domain=relay.example.com$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/cuven/tls/key.pem ]] || fail "a self-signed key was created in domain mode"
@@ -900,7 +900,7 @@ test_domain() {
     expect_status 1 setsid -w bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --no-domain
     expect_grep 'certificate changes .*Pass --yes' "$env/err"
     expect_status 0 install_cuven --no-domain
-    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
+    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
     expect_grep '^domain=$' "$root/etc/cuven/cuven.conf"
 }
 
@@ -930,7 +930,7 @@ test_wildcard() {
 
     expect_status 0 install_cuven --host 203.0.113.10 --single-device \
         --wildcard-domain Example.COM --dns-provider cloudflare --dns-token-file "$env/token"
-    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
+    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed -early-data -flow-duplication$' "$unit"
     expect_grep '^LoadCredential=dns-token:/etc/cuven/dns-token$' "$unit"
     expect_no_grep 'tls-cert' "$unit"
     expect_eq "$(cat "$token")" AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab "token"
@@ -1472,7 +1472,7 @@ test_quic_bbr() {
     # A relay build without -quic-cc still gets -bbr.
     old_relay
     expect_status 0 install_old --quic-bbr
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr -early-data$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr -early-data -flow-duplication$' "$unit"
     expect_grep 'QUIC congestion control: bbr1 \(experimental' "$env/err"
 }
 
@@ -1513,7 +1513,7 @@ test_quic_cc() {
     # An older relay build: bbr1 falls back to -bbr; the allow list only warns, and the summary reports what runs.
     old_relay
     expect_status 0 install_old --quic-cc bbr1 --tunnel-cc-allow breaker
-    expect_grep ' -bbr -early-data$' "$unit"
+    expect_grep ' -bbr -early-data -flow-duplication$' "$unit"
     expect_no_grep 'tunnel-cc-allow breaker' "$unit"
     expect_grep 'no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update' "$env/err"
     expect_no_grep 'downlink controllers clients may ask for' "$env/err"
@@ -1587,16 +1587,22 @@ test_peer_privacy() {
     expect_grep '^peer_scrub=0$' "$settings"
     [[ ! -e $quiet ]] || fail "the helper's journal drop-in stays after --no-peer-scrub"
     expect_status 2 install_cuven --peer-scrub --no-peer-scrub
-    # --flow-duplication (LOSSY-E) passes -flow-duplication, is kept across upgrades, and --no-flow-duplication removes it.
-    expect_no_grep 'flow-duplication' "$unit"
+    # --flow-duplication (LOSSY-E, on by default for a new install) passes -flow-duplication and is kept across
+    # upgrades. --no-flow-duplication passes -flow-duplication=false, since the relay's own default is on.
+    expect_grep ' -flow-duplication( |$)' "$unit"
+    expect_grep '^flow_duplication=1$' "$settings"
     expect_status 0 install_cuven --flow-duplication
     expect_grep ' -flow-duplication( |$)' "$unit"
+    expect_no_grep 'flow-duplication=false' "$unit"
     expect_grep '^flow_duplication=1$' "$settings"
     expect_status 0 install_cuven
     expect_grep ' -flow-duplication( |$)' "$unit"
     expect_status 0 install_cuven --no-flow-duplication
-    expect_no_grep 'flow-duplication' "$unit"
+    expect_no_grep ' -flow-duplication( |$)' "$unit"
+    expect_grep ' -flow-duplication=false( |$)' "$unit"
     expect_grep '^flow_duplication=0$' "$settings"
+    expect_status 0 install_cuven # an existing install keeps its saved off
+    expect_grep ' -flow-duplication=false( |$)' "$unit"
     expect_status 2 install_cuven --flow-duplication --no-flow-duplication
     # A relay build without -peer-scrub: a warning, no drop-in and no summary line claiming the scrub.
     old_relay
