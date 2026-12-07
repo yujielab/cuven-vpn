@@ -20,7 +20,7 @@ func TestFlowDuplicationFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := opts.extensions.apply(true); err != nil || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW) != cuventransport.NegSetOf(cuventransport.NegDup) {
+	if n, err := opts.extensions.apply(true); err != nil || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW, cuventransport.NegSpl) != cuventransport.NegSetOf(cuventransport.NegDup) {
 		t.Fatalf("offer %v, %v", n.Offer, err)
 	}
 	if _, err := opts.extensions.apply(false); err == nil {
