@@ -78,10 +78,10 @@ func TestOneReference(t *testing.T) {
 
 func TestBlackHoleName(t *testing.T) {
 	for in, want := range map[string]string{
-		"cellular-like: 20 Mbit/s, path MTU 1400":                                                "cellular-like: 20 Mbit/s, path MTU 1400 (PMTU black hole, no ICMP)",
-		"clean: 20 Mbit/s, path MTU 1500":                                                        "clean: 20 Mbit/s, path MTU 1500",
-		"cellular-like, fragmenting: path MTU 1400, oversize packets sent as two IPv4 fragments": "cellular-like, fragmenting: path MTU 1400, oversize packets sent as two IPv4 fragments",
-		"cellular-like, PMTU black hole (no ICMP): path MTU 1400":                                "cellular-like, PMTU black hole (no ICMP): path MTU 1400",
+		"cellular-like: 20 Mbit/s, path MTU 1400":                                              "cellular-like: 20 Mbit/s, path MTU 1400 (PMTU black hole both ways, no ICMP)",
+		"clean: 20 Mbit/s, path MTU 1500":                                                      "clean: 20 Mbit/s, path MTU 1500",
+		"1400 B path, fragmenting: path MTU 1400, oversize packets sent as two IPv4 fragments": "1400 B path, fragmenting: path MTU 1400, oversize packets sent as two IPv4 fragments",
+		"cellular-like, PMTU black hole (no ICMP): path MTU 1400":                              "cellular-like, PMTU black hole (no ICMP): path MTU 1400",
 	} {
 		if got := blackHoleName(in); got != want {
 			t.Fatalf("%q -> %q", in, got)

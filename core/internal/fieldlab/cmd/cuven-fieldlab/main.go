@@ -137,7 +137,7 @@ func blackHoleName(path string) string {
 		return path
 	}
 	if n, _ := strconv.Atoi(m[1]); n < fieldlab.DefaultMTU {
-		return path + " (PMTU black hole, no ICMP)"
+		return path + " (PMTU black hole both ways, no ICMP)"
 	}
 	return path
 }
@@ -300,8 +300,8 @@ var paths = []struct {
 }{
 	{"clean", newPath("clean", 20, 80*time.Millisecond, 0, 1, 0)},
 	{"deep-queue", newPath("deep queue", 20, 80*time.Millisecond, 0, 3, 0)},
-	{"blackhole-1400", newPath("cellular-like, PMTU black hole (no ICMP)", 20, 80*time.Millisecond, 0, 1, 1400)},
-	{"fragment-1400", fragmenting(newPath("cellular-like, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
+	{"blackhole-1400", newPath("1400 B path, PMTU black hole both ways (no ICMP)", 20, 80*time.Millisecond, 0, 1, 1400)},
+	{"fragment-1400", fragmenting(newPath("1400 B path, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
 	{"loss-3", newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0)},
 }
 

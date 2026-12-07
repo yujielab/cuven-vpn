@@ -76,7 +76,7 @@ Path: deep queue: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 3 
 
 ### [BASELINE e8a27ca, before the fixes, not for the README] bulk download — goodput (Mbit/s)
 
-Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (PMTU black hole, no ICMP) (loopback UDP proxy, gVisor inner TCP)
+Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (PMTU black hole both ways, no ICMP) (loopback UDP proxy, gVisor inner TCP)
 
 | Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR) | Reference − this row, paired: clean pairs · all kept pairs | Verdict |
 |---|---|---|---|---|---|---|---|---|
@@ -114,7 +114,7 @@ Failed and flagged runs:
 
 ### [BASELINE e8a27ca, before the fixes, not for the README] bulk upload — goodput (Mbit/s)
 
-Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (PMTU black hole, no ICMP) (loopback UDP proxy, gVisor inner TCP)
+Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (PMTU black hole both ways, no ICMP) (loopback UDP proxy, gVisor inner TCP)
 
 | Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR) | Reference − this row, paired: clean pairs · all kept pairs | Verdict |
 |---|---|---|---|---|---|---|---|---|
