@@ -230,6 +230,11 @@ type bbrSender struct {
 	// The BBR profile used by the sender.
 	profile Profile
 
+	// Cuven: patch 23. probeRttGain, when above 0, makes PROBE_RTT hold this
+	// share of the estimated BDP instead of the minimum window, as QUICHE's
+	// BBRv1 does with probe_rtt_based_on_bdp (0.75).
+	probeRttGain float64
+
 	// The pacing gain applied during the STARTUP phase.
 	highGain float64
 
@@ -718,8 +723,16 @@ func (b *bbrSender) getTargetCongestionWindow(gain float64) protocol.ByteCount {
 
 // The target congestion window during PROBE_RTT.
 func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
+	if b.probeRttGain > 0 { // Cuven: patch 23
+		return max(b.getTargetCongestionWindow(b.probeRttGain), b.minCongestionWindow)
+	}
 	return b.minCongestionWindow
 }
+
+// SetProbeRTTGain makes PROBE_RTT hold gain times the estimated BDP instead of
+// the minimum window (Cuven: patch 23; QUICHE's probe_rtt_based_on_bdp uses
+// 0.75). 0 keeps the minimum window.
+func (b *bbrSender) SetProbeRTTGain(gain float64) { b.probeRttGain = gain }
 
 func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Duration) bool {
 	// Do not expire min_rtt if none was ever available.

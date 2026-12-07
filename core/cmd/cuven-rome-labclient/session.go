@@ -29,7 +29,9 @@ type options struct {
 	resume        bool // resumable flows and session resumption
 	pingEvery     time.Duration
 	deadAfter     time.Duration
-	bbr           bool          // the client's QUIC sender (uploads)
+	bbr           bool          // the client's QUIC sender (uploads) starts as BBRv1, not NewReno
+	sender        string        // and becomes this once the handshake is confirmed: bbrq installs BBRv1BDPProbe
+	turboUp       uint64        // with it, the uplink's turbo rate in bytes per second; 0: none
 	streamWindow  int           // carrier Q's largest stream receive window, bytes
 	persona       *persona.Spec // carrier Q's first flight as a browser's (ROME-v1 §4.4); nil: quic-go's own
 	turboRate     uint64        // bytes per second, 0: default mode
@@ -128,8 +130,13 @@ func (c *client) dial(ctx context.Context, early bool) (conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	dq := func() (conn, error) {
-		return dialQ(ctx, c.link, c.opts.addr, c.state, c.state.remembered(), early, c.opts.bbr, c.opts.streamWindow,
+		q, err := dialQ(ctx, c.link, c.opts.addr, c.state, c.state.remembered(), early, c.opts.bbr, c.opts.streamWindow,
 			c.opts.persona)
+		if err != nil {
+			return nil, err
+		}
+		installSender(q.c, c.opts.sender, c.opts.turboUp, c.ev)
+		return q, nil
 	}
 	dt := func() (conn, error) { return dialT(ctx, c.link, c.opts.addr, c.state) }
 	switch c.opts.carrier {

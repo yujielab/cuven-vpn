@@ -48,6 +48,10 @@ type QUICOptions struct {
 	// PinError is the error a pin mismatch fails the handshake with (wrapped
 	// as a TLS alert), so callers keep telling it apart; nil: chrometls's.
 	PinError error
+	// OwnSocket says the connection has a socket of its own (quic.Dial's
+	// single-use transport, not netpath's shared one), so the persona's client
+	// SCID may be empty, as Chromium's is: nothing needs it to demultiplex.
+	OwnSocket bool
 }
 
 var errQUICPersona = errors.New("chrometls: QUIC persona handshake failed")
@@ -507,7 +511,7 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	if err := p.Validate(); err != nil {
 		return nil, errQUICPersona
 	}
-	if p.Initial.SCIDLength != 8 {
+	if p.Initial.SCIDLength != 8 && !(o.OwnSocket && p.Initial.SCIDLength == 0) {
 		return nil, errSCID
 	}
 	// version_information names v1 as the chosen version: only a v1-only
@@ -636,14 +640,16 @@ func InitialPlanFor(c persona.Chaos, random func([]byte)) func(int, int) [][]qui
 	}
 }
 
+// planSlot is one Initial packet of a plan being drawn.
+type planSlot struct {
+	items  []quic.InitialItem
+	pieces int
+	free   int
+}
+
 func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][]quic.InitialItem {
 	packets := draw(c.Packets[0], c.Packets[1])
-	type slot struct {
-		items  []quic.InitialItem
-		pieces int
-		free   int
-	}
-	slots := make([]slot, packets)
+	slots := make([]planSlot, packets)
 	total := 0
 	for i := range slots {
 		s := &slots[i]
@@ -678,21 +684,35 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 		}
 		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialFill})
 	}
+	place := func(s *planSlot, off, length int) bool {
+		if s.free < length+header {
+			return false
+		}
+		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialCrypto, Offset: off, Length: length})
+		s.free -= length + header
+		return true
+	}
+	if c.Head != (persona.Range{}) && packets == 2 {
+		// Chromium's layout: the first packet carries the head and the tail, half the hello together; the second
+		// packet the middle half.
+		head := draw(c.Head[0], c.Head[1])
+		first := n/2 - draw(0, 4)
+		if head >= first || first >= n {
+			return nil
+		}
+		tail := first - head
+		ranges := [2][][2]int{{{0, head}, {n - tail, tail}}, {{head, n - tail - head}}}
+		for i := range slots {
+			for _, p := range cutRanges(ranges[i], max(slots[i].pieces, len(ranges[i])), draw) {
+				if !place(&slots[i], p[0], p[1]) {
+					return nil
+				}
+			}
+		}
+		return finishPlan(slots, draw)
+	}
 	// total-1 distinct cut points split the ClientHello into pieces.
-	cuts := map[int]bool{}
-	for k := 0; len(cuts) < total-1 && k < 64*total; k++ {
-		cuts[draw(1, n-1)] = true
-	}
-	bounds := []int{0}
-	for x := range cuts {
-		bounds = append(bounds, x)
-	}
-	bounds = append(bounds, n)
-	slices.Sort(bounds)
-	pieces := make([][2]int, 0, len(bounds)-1)
-	for i := 1; i < len(bounds); i++ {
-		pieces = append(pieces, [2]int{bounds[i-1], bounds[i] - bounds[i-1]})
-	}
+	pieces := cutRanges([][2]int{{0, n}}, total, draw)
 	// Shuffle the pieces, then place each in a random packet with room.
 	for i := len(pieces) - 1; i > 0; i-- {
 		j := draw(0, i)
@@ -702,10 +722,7 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 		start := draw(0, packets-1)
 		placed := false
 		for k := 0; k < packets; k++ {
-			s := &slots[(start+k)%packets]
-			if s.free >= p[1]+header {
-				s.items = append(s.items, quic.InitialItem{Kind: quic.InitialCrypto, Offset: p[0], Length: p[1]})
-				s.free -= p[1] + header
+			if place(&slots[(start+k)%packets], p[0], p[1]) {
 				placed = true
 				break
 			}
@@ -714,7 +731,53 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 			return nil
 		}
 	}
-	plan := make([][]quic.InitialItem, 0, packets)
+	return finishPlan(slots, draw)
+}
+
+// cutRanges cuts the ranges ([offset, length]) into k pieces in all, at distinct random points inside them; a range
+// is never merged with another, so there are at least len(ranges) pieces.
+func cutRanges(ranges [][2]int, k int, draw func(int, int) int) [][2]int {
+	size := 0
+	for _, r := range ranges {
+		size += r[1]
+	}
+	// Cut points in the ranges' concatenation, avoiding the boundaries between ranges (already cuts).
+	boundary := map[int]bool{}
+	acc := 0
+	for _, r := range ranges[:len(ranges)-1] {
+		acc += r[1]
+		boundary[acc] = true
+	}
+	cuts := map[int]bool{}
+	for t := 0; len(cuts) < k-len(ranges) && t < 64*k && size > 1; t++ {
+		if x := draw(1, size-1); !boundary[x] {
+			cuts[x] = true
+		}
+	}
+	var out [][2]int
+	acc = 0
+	for _, r := range ranges {
+		var at []int
+		for x := range cuts {
+			if x > acc && x < acc+r[1] {
+				at = append(at, x-acc)
+			}
+		}
+		slices.Sort(at)
+		prev := 0
+		for _, x := range at {
+			out = append(out, [2]int{r[0] + prev, x - prev})
+			prev = x
+		}
+		out = append(out, [2]int{r[0] + prev, r[1] - prev})
+		acc += r[1]
+	}
+	return out
+}
+
+// finishPlan shuffles each packet's items into the plan, or returns nil when a packet is over its room.
+func finishPlan(slots []planSlot, draw func(int, int) int) [][]quic.InitialItem {
+	plan := make([][]quic.InitialItem, 0, len(slots))
 	for _, s := range slots {
 		if s.free < 0 {
 			return nil

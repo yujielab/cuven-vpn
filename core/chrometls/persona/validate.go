@@ -588,6 +588,9 @@ func (i *Initial) validate() error {
 		if !in(c.Packets, 1, 6) || !in(c.Pieces, 1, 16) || !in(c.Pings, 0, 16) || !in(c.Paddings, 0, 12) || !in(c.PaddingLength, 1, 300) {
 			return errorf("chaos 超出范围")
 		}
+		if c.Head != (Range{}) && (!in(c.Head, 1, 256) || c.Packets != (Range{2, 2}) || c.Pieces[0] < 2) {
+			return errorf("chaos head 只用于两个包的首包，应在 1–256 之间，每包至少 2 段")
+		}
 	}
 	return nil
 }

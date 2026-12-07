@@ -218,6 +218,12 @@ type Chaos struct {
 	Pings         Range `json:"pings"`         // PINGs per packet
 	Paddings      Range `json:"paddings"`      // PADDING runs per packet, besides the fill
 	PaddingLength Range `json:"paddingLength"` // bytes per PADDING run
+	// Head, when set, lays a two-packet flight out as Chromium does: the
+	// first packet carries the hello's first Head bytes and its tail, half
+	// the hello together, the second packet the middle half; each packet's
+	// bytes are cut into its pieces in random order. Without it the pieces
+	// go to random packets.
+	Head Range `json:"head,omitempty"`
 }
 
 // H2 is the HTTP/2 first flight (DESIGN14 P5b, h2lite).

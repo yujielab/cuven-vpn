@@ -34,14 +34,26 @@ type ccState struct {
 
 // defaultCC returns the sender of Rome's connections in default mode (RomeOptions.QUICSender).
 func (s *RomeServer) defaultCC() congestion.Controller {
-	if s.opts.QUICSender == "newreno" {
+	switch s.opts.QUICSender {
+	case "newreno":
 		return congestion.NewReno()
+	case "bbr1":
+		return congestion.BBRv1()
 	}
-	return congestion.BBRv1()
+	return congestion.BBRv1BDPProbe()
 }
 
-// relayHasDefault reports whether a new connection already runs Rome's default sender: the relay's -quic-cc.
-func (s *RomeServer) relayHasDefault() bool { return (s.opts.QUICSender == "bbr1") == s.bbr }
+// relayHasDefault reports whether a new connection already runs Rome's default sender: the relay's -quic-cc, which
+// offers bbr1 and newreno only.
+func (s *RomeServer) relayHasDefault() bool {
+	switch s.opts.QUICSender {
+	case "bbr1":
+		return s.bbr
+	case "newreno":
+		return !s.bbr
+	}
+	return false
+}
 
 // applySender gives a newly admitted carrier Q connection Rome's default sender (Cuven Solomon's keep the relay's).
 // Turbo already running on this connection (requested in 0-RTT data, before admission) stays; turbo of an earlier
@@ -243,6 +255,13 @@ const (
 )
 
 var _ congestion.Controller = (*romeTurbo)(nil)
+
+// NewTurbo returns ROME-v1 §9.2's turbo controller at rate bytes per second for a client's own uplink. notify hears
+// the circuit breaker: a halved rate, or the end of turbo, after which the client puts its default sender back. It runs
+// on the connection's run loop and must not block.
+func NewTurbo(rate float64, notify func(rate float64, end bool)) congestion.Controller {
+	return newRomeTurbo(rate, notify)
+}
 
 func newRomeTurbo(rate float64, notify func(float64, bool)) *romeTurbo {
 	return &romeTurbo{rate: rate, ack: 1, ackClean: 1, datagram: 1200, notify: notify}

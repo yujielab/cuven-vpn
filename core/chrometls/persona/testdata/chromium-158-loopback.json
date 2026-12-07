@@ -277,7 +277,7 @@
    0,
    0
   ],
-  "chaos": {"packets": [2, 2], "pieces": [3, 12], "pings": [2, 10], "paddings": [1, 7], "paddingLength": [1, 162]}
+  "chaos": {"packets": [2, 2], "pieces": [3, 12], "pings": [2, 10], "paddings": [1, 7], "paddingLength": [1, 162], "head": [55, 86]}
  },
  "h2": {
   "settings": [

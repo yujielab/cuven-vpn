@@ -46,7 +46,8 @@ func main() {
 	resume := flag.Bool("resume", true, "resumable flows, and resume the session after a lost connection")
 	ping := flag.Duration("ping", time.Second, "while a flow is active, send a ROME_PING this often (idle: a padding keepalive every random 10 to 20 s)")
 	dead := flag.Duration("dead-after", 3*time.Second, "declare the connection lost after this long without a PONG (more than -ping)")
-	cc := flag.String("cc", "bbr", "the client's own QUIC sender, for uploads: bbr (the fork's BBRv1, as ROME-v1 §9.1 recommends and Rome's server uses) or newreno")
+	cc := flag.String("cc", "bbrq", "the client's own QUIC sender, for uploads: bbrq (BBRv1 with QUICHE's PROBE_RTT at 0.75 of the BDP, as Rome's server sends by default), bbr (the fork's BBRv1) or newreno")
+	turboUp := flag.Int("turbo-up-mbps", 0, "send uploads with the turbo controller (ROME-v1 §9.2, 极速模式) at this rate in Mbit/s, on carrier Q; 0: the -cc sender")
 	turbo := flag.Int("turbo-mbps", 0, "ask for turbo (极速模式) at this rate in Mbit/s; 0: default mode")
 	padding := flag.Uint64("padding", 0, "padding level to ask for: 0, 1 or 2")
 	statePath := flag.String("state", "", "file for tickets and remembered SETTINGS between runs (default: memory only)")
@@ -57,8 +58,8 @@ func main() {
 	var udp udpList
 	flag.Var(&udp, "udp", "UDP forwarder LOCAL=REMOTE, both host:port (repeatable)")
 	flag.Parse()
-	if *cc != "newreno" && *cc != "bbr" || *ping <= 0 || *dead <= *ping || *window < 64 || *window > 32768 {
-		log.Fatal("-cc must be newreno or bbr, -dead-after longer than -ping, and -stream-window-kb 64 to 32768")
+	if *cc != "newreno" && *cc != "bbr" && *cc != "bbrq" || *ping <= 0 || *dead <= *ping || *window < 64 || *window > 32768 || *turboUp < 0 {
+		log.Fatal("-cc must be bbrq, bbr or newreno, -dead-after longer than -ping, -stream-window-kb 64 to 32768 and -turbo-up-mbps at least 0")
 	}
 	var p *persona.Spec
 	if *personaFile != "" {
@@ -73,15 +74,15 @@ func main() {
 			log.Fatalf("-persona: %v", err)
 		}
 	}
-	if err := run(*linkFile, *server, *socks, *carrier, *fallback, *early, *resume, *ping, *dead, *cc == "bbr", *turbo,
-		*padding, *statePath, *eventsPath, udp, *pipeline, *window<<10, p); err != nil {
+	if err := run(*linkFile, *server, *socks, *carrier, *fallback, *early, *resume, *ping, *dead, *cc, *turbo,
+		*padding, *statePath, *eventsPath, udp, *pipeline, *window<<10, p, uint64(*turboUp)*125_000); err != nil {
 		log.Fatal(err)
 	}
 }
 
 func run(linkFile, server, socks, carrier string, fallback time.Duration, early, resume bool, ping, dead time.Duration,
-	bbr bool, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool, window int,
-	p *persona.Spec) error {
+	cc string, turbo int, padding uint64, statePath, eventsPath string, udp []string, pipeline bool, window int,
+	p *persona.Spec, turboUp uint64) error {
 	text, err := os.ReadFile(linkFile)
 	if err != nil {
 		return err
@@ -102,8 +103,8 @@ func run(linkFile, server, socks, carrier string, fallback time.Duration, early,
 		return errors.New("-padding must be 0, 1 or 2 and -turbo-mbps at least 0")
 	}
 	opts := options{addr: server, carrier: carrier, fallbackAfter: fallback, early: early, resume: resume,
-		pingEvery: ping, deadAfter: dead, bbr: bbr, streamWindow: window, persona: p, turboRate: uint64(turbo) * 125_000,
-		padding: padding, statePath: statePath}
+		pingEvery: ping, deadAfter: dead, bbr: cc != "newreno", sender: cc, turboUp: turboUp, streamWindow: window,
+		persona: p, turboRate: uint64(turbo) * 125_000, padding: padding, statePath: statePath}
 	c := newClient(opts, &link, loadState(statePath), openEvents(eventsPath))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

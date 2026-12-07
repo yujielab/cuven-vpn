@@ -35,8 +35,14 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 
 	// Packetization.
 	sizes, dcids, scids, firstPNs := map[int]int{}, map[int]int{}, map[int]int{}, map[int]int{}
-	var packets, pieces, pings, paddings, padLen, greaseLen []int
+	var packets, pieces, pings, paddings, padLen, greaseLen, heads []int
+	chromiumLayout := true // every flight: two packets, the first with the head and the tail, the second the middle
 	for _, f := range flights {
+		if head, ok := headTailLayout(f); ok {
+			heads = append(heads, head)
+		} else {
+			chromiumLayout = false
+		}
 		for _, n := range f.Datagrams {
 			sizes[n]++
 		}
@@ -108,6 +114,11 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		set("pings", &c.Pings, pings)
 		set("paddings", &c.Paddings, paddings)
 		set("paddingLength", &c.PaddingLength, padLen)
+		if chromiumLayout {
+			set("head", &c.Head, heads)
+		} else if c.Head != (persona.Range{}) {
+			note("chaos head: not every flight has the first packet's head and tail and the second's middle; kept %v", c.Head)
+		}
 	}
 	if len(greaseLen) > 0 {
 		old := out.Transport.GreaseLength
@@ -222,4 +233,37 @@ func span(v []int) persona.Range {
 
 func nonGrease(l []uint16) []uint16 {
 	return slices.DeleteFunc(slices.Clone(l), IsGrease)
+}
+
+// headTailLayout reports whether a flight is laid out as Chromium's are: two Initial packets, the first carrying the
+// ClientHello's head and tail, the second one middle range. It returns the head's length.
+func headTailLayout(f *Flight) (int, bool) {
+	if len(f.Frames) != 2 {
+		return 0, false
+	}
+	n := len(f.Raw)
+	spans := func(frames []Frame) [][2]int {
+		var rs [][2]int
+		for _, fr := range frames {
+			if fr.Kind == FrameCrypto {
+				rs = append(rs, [2]int{int(fr.Offset), int(fr.Offset + fr.Length)})
+			}
+		}
+		slices.SortFunc(rs, func(a, b [2]int) int { return a[0] - b[0] })
+		var merged [][2]int
+		for _, r := range rs {
+			if len(merged) > 0 && merged[len(merged)-1][1] >= r[0] {
+				merged[len(merged)-1][1] = max(merged[len(merged)-1][1], r[1])
+			} else {
+				merged = append(merged, r)
+			}
+		}
+		return merged
+	}
+	first, second := spans(f.Frames[0]), spans(f.Frames[1])
+	if len(first) != 2 || len(second) != 1 || first[0][0] != 0 || first[1][1] != n ||
+		second[0][0] != first[0][1] || second[0][1] != first[1][0] {
+		return 0, false
+	}
+	return first[0][1], true
 }

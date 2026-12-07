@@ -17,6 +17,12 @@ func NewReno() Controller { return &builtin{bbr: false} }
 // BBRv1 is the fork's BBRv1 (Config.CongestionControlBBR) as a Controller.
 func BBRv1() Controller { return &builtin{bbr: true} }
 
+// BBRv1BDPProbe is BBRv1 whose PROBE_RTT keeps 0.75 of the estimated BDP in
+// flight instead of 4 packets, as QUICHE's BBRv1 does with
+// probe_rtt_based_on_bdp (Cuven: patch 23). PROBE_RTT then costs a quarter of
+// the line for about 200 ms every 10 s instead of nearly all of it.
+func BBRv1BDPProbe() Controller { return &builtin{bbr: true, probeRttGain: 0.75} }
+
 // builtinSender is what the built-in senders implement beside icc.SendAlgorithm.
 type builtinSender interface {
 	icc.SendAlgorithm
@@ -25,9 +31,10 @@ type builtinSender interface {
 
 // builtin adapts one of the fork's own senders. Start makes a new one, so a path migration starts it afresh.
 type builtin struct {
-	bbr bool
-	s   builtinSender
-	ex  icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+	bbr          bool
+	probeRttGain float64 // BBRv1BDPProbe
+	s            builtinSender
+	ex           icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
 }
 
 type fixedClock monotime.Time
@@ -40,6 +47,7 @@ func (b *builtin) Start(st State) {
 	if b.bbr {
 		s := bbr.NewBbrSender(fixedClock(monotime.FromTime(st.Now)), size, bbr.ProfileStandard)
 		s.SetRTTStatsProvider(rtt)
+		s.SetProbeRTTGain(b.probeRttGain)
 		b.s, b.ex = s, s
 		return
 	}

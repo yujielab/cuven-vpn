@@ -38,8 +38,9 @@ type RomeOptions struct {
 	// sessions; 0 selects romeDefaultSessionBuffer and romeDefaultTotalBuffer. A flow that would go over a bound while
 	// its connection lives stops being resumable and keeps its speed; a detached flow stops reading its destination.
 	ResumeSessionBuffer, ResumeTotalBuffer int
-	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbr1" (the fork's BBRv1, ported from
-	// Hysteria 2, whose default it is) or "newreno"; "" selects bbr1. Cuven Solomon's connections keep the relay's
+	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbrq" (BBRv1 whose PROBE_RTT keeps
+	// 0.75 of the BDP in flight, as QUICHE's does; quic-go patch 23), "bbr1" (the fork's BBRv1 as ported from
+	// Hysteria 2, whose default it is) or "newreno"; "" selects bbrq. Cuven Solomon's connections keep the relay's
 	// -quic-cc.
 	QUICSender string
 	// finishLinger is how long a finished flow waits for its last ROME_FLOW_ACK while its connection lives; zero
@@ -122,10 +123,10 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	}
 	switch opts.QUICSender {
 	case "":
-		opts.QUICSender = "bbr1"
-	case "bbr1", "newreno":
+		opts.QUICSender = "bbrq"
+	case "bbrq", "bbr1", "newreno":
 	default:
-		return nil, errors.New("Rome QUIC sender must be bbr1 or newreno")
+		return nil, errors.New("Rome QUIC sender must be bbrq, bbr1 or newreno")
 	}
 	if opts.finishLinger <= 0 {
 		opts.finishLinger = romeFinishLinger

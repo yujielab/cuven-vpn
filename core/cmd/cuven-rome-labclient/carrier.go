@@ -16,11 +16,13 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -121,12 +123,59 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 	return &qConn{c: c, cc: tr.NewClientConn(c)}, nil
 }
 
+// installSender gives a carrier Q connection the client's own uplink sender once its handshake is confirmed: turbo
+// (ROME-v1 §9.2) at turboUp bytes per second, or BBRv1 with PROBE_RTT at 0.75 of the BDP for sender bbrq. It is the
+// connection's first installed controller, which spends none of the fork's interval (quic-go patch 19). When the
+// breaker ends turbo, the BDP-probe BBR takes over as soon as the fork allows.
+func installSender(c *quic.Conn, sender string, turboUp uint64, ev *events) {
+	var ctrl congestion.Controller
+	switch {
+	case turboUp > 0:
+		ctrl = cuventransport.NewTurbo(float64(turboUp), func(rate float64, end bool) {
+			ev.log("uplink_turbo_breaker", map[string]any{"rate": rate, "end": end})
+			if end {
+				go retrySender(c, congestion.BBRv1BDPProbe(), false)
+			}
+		})
+	case sender == "bbrq":
+		ctrl = congestion.BBRv1BDPProbe()
+	default:
+		return // the configured BBRv1 or NewReno stays
+	}
+	go retrySender(c, ctrl, true)
+}
+
+// retrySender installs ctrl as soon as the connection allows it: once the handshake is confirmed, and for a later
+// controller once the fork's interval has passed.
+func retrySender(c *quic.Conn, ctrl congestion.Controller, initial bool) {
+	for {
+		var err error
+		if initial {
+			err = c.SetInitialCongestionControl(ctrl)
+		} else {
+			err = c.SetCongestionControl(ctrl)
+		}
+		if !errors.Is(err, quic.ErrHandshakeNotConfirmed) && !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+			return
+		}
+		select {
+		case <-c.Context().Done():
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // dialPersona dials carrier Q with a browser's first flight (ROME-v1 §4.4): the persona's TLS ClientHello through
 // uTLS, its transport parameters and windows, and its Initial layout (chrometls, quic-go patches 7 to 9). The pin, or
 // the system roots, authenticate the server; the persona never offers 0-RTT. Its source connection IDs are 8 bytes,
 // so the connection gets a transport of its own.
 func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Config, base *quic.Config, p *persona.Spec) (*quic.Conn, error) {
-	config, err := chrometls.QUICPersonaConfig(base, chrometls.QUICOptions{Persona: p, Pin: l.Pin})
+	// A socket per connection: the client SCID is empty, as Chromium's (ROME-v1 §4.4); quic.Dial's single-use
+	// transport is the one that allows it.
+	own := p.Clone()
+	own.Initial.SCIDLength = 0
+	config, err := chrometls.QUICPersonaConfig(base, chrometls.QUICOptions{Persona: own, Pin: l.Pin, OwnSocket: true})
 	if err != nil {
 		return nil, err
 	}
@@ -134,19 +183,14 @@ func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Co
 	if err != nil {
 		return nil, err
 	}
-	tr := &quic.Transport{Conn: sock, ConnectionIDLength: p.Initial.SCIDLength}
-	release := func() {
-		_ = tr.Close()
-		_ = sock.Close() // a transport closes only a socket it created
-	}
-	c, err := tr.Dial(ctx, udp, tc, config)
+	c, err := quic.Dial(ctx, sock, udp, tc, config)
 	if err != nil {
-		release()
+		_ = sock.Close()
 		return nil, err
 	}
 	go func() {
 		<-c.Context().Done()
-		release()
+		_ = sock.Close() // quic.Dial's transport does not close a socket it was given
 	}()
 	return c, nil
 }

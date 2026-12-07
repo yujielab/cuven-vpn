@@ -37,8 +37,9 @@ type Rome struct {
 	Bin string
 	// Label is the row's name.
 	Label string
-	// RomeCC is the sender of Rome's connections in default mode, the downlink's: "" (-rome-quic-cc's default, bbr1:
-	// the fork's BBRv1, ported from Hysteria 2 v2.14.0), "bbr1" or "newreno". The relay's -quic-cc, Cuven Solomon's
+	// RomeCC is the sender of Rome's connections in default mode, the downlink's: "" (-rome-quic-cc's default, bbrq:
+	// the fork's BBRv1 with QUICHE's PROBE_RTT at 0.75 of the BDP), "bbr1" (BBRv1 as ported from Hysteria 2
+	// v2.14.0) or "newreno". The relay's -quic-cc, Cuven Solomon's
 	// sender, keeps its default (NewReno), as the one-click installer leaves it: Rome's connections change to their
 	// sender when they are admitted.
 	RomeCC string
@@ -48,6 +49,9 @@ type Rome struct {
 	// the path rate; the user's and the server's caps allow it.
 	Turbo      bool
 	TurboScale int
+	// TurboUp also sends the client's uploads with the turbo controller at TurboScale times the path's uplink rate
+	// (-turbo-up-mbps), as Hysteria 2's Brutal row states both rates.
+	TurboUp bool
 	// Carrier is the lab client's -carrier: "" or "q", "t", "auto".
 	Carrier string
 	// ZeroRTT keeps the client's state across RestartClient and logs in with the ticket in 0-RTT data.
@@ -79,7 +83,7 @@ func (r Rome) Name() string { return r.Label }
 
 func (r Rome) romeCC() string {
 	if r.RomeCC == "" {
-		return "bbr1"
+		return "bbrq"
 	}
 	return r.RomeCC
 }
@@ -91,8 +95,13 @@ func (r Rome) Config() string {
 		mode = fmt.Sprintf("turbo (极速模式): the client asks for %d× the path's downlink rate, as the Brutal row states the path rate; Rome's sender otherwise %s", max(r.TurboScale, 1), r.romeCC())
 	}
 	client := "NewReno"
-	if r.ClientBBR {
+	switch {
+	case r.TurboUp:
+		client = "turbo at the path's uplink rate"
+	case r.ClientBBR && r.RomeCC == "bbr1":
 		client = "BBRv1"
+	case r.ClientBBR:
+		client = "BBRv1 with PROBE_RTT at 0.75 of the BDP (bbrq)"
 	}
 	carrier := map[string]string{"": "Q (HTTP/3)", "q": "Q (HTTP/3)", "t": "T (HTTP/2 over TLS over TCP)", "auto": "Q, falling back to T"}[r.Carrier]
 	extra := ""
@@ -262,13 +271,19 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	if r.Persona != "" {
 		clientArgs = append(clientArgs, "-persona", r.Persona)
 	}
-	if r.ClientBBR {
-		clientArgs = append(clientArgs, "-cc", "bbr")
-	} else {
-		clientArgs = append(clientArgs, "-cc", "newreno") // the lab client's default is bbr
+	switch {
+	case r.ClientBBR && r.RomeCC == "bbr1":
+		clientArgs = append(clientArgs, "-cc", "bbr") // BBRv1 both ways, as Hysteria 2 has it
+	case r.ClientBBR:
+		clientArgs = append(clientArgs, "-cc", "bbrq")
+	default:
+		clientArgs = append(clientArgs, "-cc", "newreno") // the lab client's default is bbrq
 	}
 	if r.Turbo {
 		clientArgs = append(clientArgs, "-turbo-mbps", fmt.Sprint(turboMbps))
+	}
+	if r.TurboUp {
+		clientArgs = append(clientArgs, "-turbo-up-mbps", fmt.Sprint(max(r.TurboScale, 1)*b.Path.UpMbps()))
 	}
 	if r.ZeroRTT {
 		clientArgs = append(clientArgs, "-state", f.State, "-0rtt")
@@ -337,11 +352,12 @@ func Rows(bin, keep string) map[string]speed.Protocol {
 		return r
 	}
 	return map[string]speed.Protocol{
-		// The download rows. rome-bbr is Rome's default configuration (BBRv1); rome-newreno sets -rome-quic-cc
-		// newreno. Uploads are the client's sender: NewReno with rome-newreno, BBRv1 with the others.
+		// The download rows. rome-bbr is Rome's default configuration (bbrq: BBRv1 with PROBE_RTT at 0.75 of the
+		// BDP); rome-bbr1 and rome-newreno set -rome-quic-cc bbr1 and newreno. Uploads are the client's sender: NewReno with rome-newreno, BBRv1 with the others.
 		"rome-newreno": rome("rome-newreno", Rome{RomeCC: "newreno"}),
 		"rome-bbr":     rome("rome-bbr", Rome{ClientBBR: true}),
-		"rome-turbo":   rome("rome-turbo", Rome{Turbo: true, ClientBBR: true}),
+		"rome-bbr1":    rome("rome-bbr1", Rome{RomeCC: "bbr1", ClientBBR: true}), // BBRv1 as Hysteria 2 has it
+		"rome-turbo":   rome("rome-turbo", Rome{Turbo: true, TurboUp: true, ClientBBR: true}),
 		// Carrier T, and variants for the connect cells.
 		"rome-bbr-t":    rome("rome-bbr-t", Rome{ClientBBR: true, Carrier: "t"}),
 		"rome-bbr-0rtt": rome("rome-bbr-0rtt", Rome{ClientBBR: true, ZeroRTT: true}),

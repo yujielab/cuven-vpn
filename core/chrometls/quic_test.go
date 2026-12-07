@@ -424,6 +424,59 @@ func TestInitialPlanFor(t *testing.T) {
 	}
 }
 
+// TestInitialPlanChromiumLayout checks the layout Chromium's flights have (persona.Chaos.Head): the first packet
+// carries the ClientHello's head, of a length in the range, and its tail, half the hello together; the second packet
+// the middle; every byte once; pieces at least two per packet.
+func TestInitialPlanChromiumLayout(t *testing.T) {
+	c := persona.Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10}, Paddings: [2]int{1, 7},
+		PaddingLength: [2]int{1, 162}, Head: [2]int{55, 86}}
+	plan := InitialPlanFor(c, randomBytes)
+	for _, n := range []int{1695, 1729} {
+		for range 300 {
+			p := plan(n, 1180)
+			if p == nil || len(p) != 2 {
+				t.Fatalf("n %d: plan %v", n, p)
+			}
+			owner := make([]int, n)
+			for i := range owner {
+				owner[i] = -1
+			}
+			pieces := [2]int{}
+			for k, packet := range p {
+				for _, it := range packet {
+					if it.Kind != quic.InitialCrypto {
+						continue
+					}
+					pieces[k]++
+					for i := it.Offset; i < it.Offset+it.Length; i++ {
+						if owner[i] != -1 {
+							t.Fatalf("byte %d twice", i)
+						}
+						owner[i] = k
+					}
+				}
+			}
+			head := 0
+			for head < n && owner[head] == 0 {
+				head++
+			}
+			tail := n
+			for tail > 0 && owner[tail-1] == 0 {
+				tail--
+			}
+			first := head + n - tail
+			for i := head; i < tail; i++ {
+				if owner[i] != 1 {
+					t.Fatalf("n %d: byte %d of the middle in packet %d", n, i, owner[i])
+				}
+			}
+			if head < 55 || head > 86 || first < n/2-4 || first > n/2 || pieces[0] < 2 || pieces[1] < 1 {
+				t.Fatalf("n %d: head %d, first packet %d bytes, pieces %v", n, head, first, pieces)
+			}
+		}
+	}
+}
+
 func TestServerHelloGroup(t *testing.T) {
 	// A minimal ServerHello with key_share (X25519) after supported_versions.
 	body := append([]byte{3, 3}, make([]byte, 32)...)
