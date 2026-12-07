@@ -59,6 +59,7 @@ type uplinkCC struct {
 	mu          sync.Mutex
 	requested   TunnelCC
 	bbr3        bool   // a BBRv3 controller is installed
+	lossTol     bool   // a losstol controller is installed as the asked-for controller (not TCP-TERM's)
 	fallbacks   uint64 // the connection's CCFallbacks just before it was
 	unavailable bool
 	err         error
@@ -134,7 +135,7 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		s.cc.err = err
 		return err
 	}
-	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.err = kind, before, false, nil
+	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.lossTol, s.cc.err = kind, before, false, false, nil
 	s.cc.lt, _ = ctrl.(*losstol.Controller)
 	s.setDatagramBypass(false)
 	return nil
@@ -182,7 +183,7 @@ func (s *https3Carrier) dropTCPTermCC() error {
 // a controller change at most once per 10 s; a refused change leaves the controller and the bypass as they were and
 // is reported in UplinkCCStatus.Err.
 func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
-	if cc > TunnelCCBBR3 {
+	if cc > TunnelCCBBR3 && cc != TunnelCCLossTol {
 		return errors.New("wg: applyUplinkCC needs a resolved controller")
 	}
 	s.cc.mu.Lock()
@@ -211,6 +212,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 	granted := cc != TunnelCCBreaker || s.features.Granted(cuventransport.NegTCC)
 	makeBBR3 := uplinkBBR3()
 	wantBBR3 := cc == TunnelCCBBR3 && makeBBR3 != nil
+	wantLT := cc == TunnelCCLossTol
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
 		before := s.conn.ConnectionStats().CCFallbacks // a fallback from here on, Start included, replaced it
@@ -218,12 +220,22 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.cc.fallbacks = before
-	case !wantBBR3 && s.cc.bbr3:
+	case wantLT && !s.cc.lossTol:
+		before := s.conn.ConnectionStats().CCFallbacks
+		lt := losstol.New(losstol.Config{})
+		if err := setCongestionControl(s.conn, lt); err != nil {
+			return err
+		}
+		s.cc.fallbacks, s.cc.lt = before, lt
+	case !wantBBR3 && !wantLT && (s.cc.bbr3 || s.cc.lossTol):
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
 		}
 	}
-	s.cc.bbr3 = wantBBR3
+	if !wantLT {
+		s.cc.lt = nil
+	}
+	s.cc.bbr3, s.cc.lossTol = wantBBR3, wantLT
 	s.setDatagramBypass(cc == TunnelCCBreaker && granted)
 	if !granted {
 		return ErrBreakerNotGranted
@@ -300,6 +312,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 		st.InEffect, st.TCPTermination = s.cc.term, true
 	case s.cc.bbr3 && fallbacks == s.cc.fallbacks: // a fallback since its install replaced it with NewReno
 		st.InEffect = TunnelCCBBR3
+	case s.cc.lossTol && fallbacks == s.cc.fallbacks:
+		st.InEffect = TunnelCCLossTol
 	case s.bypass.Load() && s.bypassing():
 		st.InEffect = TunnelCCBreaker
 	default:
@@ -314,8 +328,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 // with NewReno (a BBRv3 in place is replaced) and it returns ErrBreakerNotGranted. The next carrier connection follows
 // Config.TunnelCC and Config.CCChooser again.
 func (t *Tunnel) SetUplinkCC(cc TunnelCC) error {
-	if cc > TunnelCCBBR3 {
-		return errors.New("wg: SetUplinkCC takes NewReno, 断路器 or BBRv3")
+	if cc > TunnelCCBBR3 && cc != TunnelCCLossTol {
+		return errors.New("wg: SetUplinkCC takes NewReno, 断路器, BBRv3 or the loss-tolerant controller")
 	}
 	if t.mgr == nil {
 		return ErrUplinkCCUnsupported

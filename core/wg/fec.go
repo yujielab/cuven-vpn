@@ -31,6 +31,10 @@ func (m *carrierManager) newCarrierFEC(ac *activeCarrier) {
 	}()
 }
 
+// AmbientLoss is cuventransport.FECLossObserver: the relay-measured loss of this side's sends goes to the carrier's
+// loss-tolerant controller, if one is in place (r17).
+func (p clientFECPort) AmbientLoss(f float64) { p.c.setAmbientLoss(f) }
+
 // clientFECPort is an HTTPS/3 carrier session as its FECSession sees it.
 type clientFECPort struct {
 	m  *carrierManager
@@ -106,6 +110,10 @@ type FECStats struct {
 	RepairsSent, RepairBytes, Retransmits, RetransmitBytes, Recovered, OverBudget, NackOutOfRing, NacksSent,
 	LocalDrops uint64
 	Level int // the current carrier's repair level (0: off)
+	// PathLoss is the current carrier's upload path loss before repair as the relay measured it (FECSession.LossRate);
+	// HasPathLoss is false without an fec session.
+	PathLoss    float64
+	HasPathLoss bool
 }
 
 // FEC returns the tunnel's LOSSY-1 counters.
@@ -116,6 +124,7 @@ func (t *Tunnel) FEC() FECStats {
 		NackOutOfRing: c.NackOutOfRing.Load(), NacksSent: c.NacksSent.Load(), LocalDrops: c.LocalDrops.Load()}
 	if ac := t.mgr.current.Load(); ac != nil && ac.fec != nil {
 		s.Level = ac.fec.Level()
+		s.PathLoss, s.HasPathLoss = ac.fec.LossRate(), true
 	}
 	return s
 }
