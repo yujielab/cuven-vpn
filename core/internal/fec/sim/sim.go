@@ -151,6 +151,8 @@ type Result struct {
 	Switches  int
 	// Repairs is the repair packets sent; Recovered the sources the egress's decoder gave back.
 	Repairs, Recovered int
+	// Delayed is the datagrams the reorder model held back; Late the sources that then arrived after a later seq.
+	Delayed, Late int
 }
 
 // ResidualRate is the share of inner packets the tunnel lost for good.
@@ -420,6 +422,7 @@ func (s *sim) send(d datagram) {
 	delay := s.p.RTT / 2
 	if s.p.Reorder > 0 && s.r.Float64() < s.p.Reorder {
 		delay += time.Duration(1.5 * InnerPacket * 8 / s.p.RateBps * float64(time.Second)) // past the next one
+		s.res.Delayed++
 	}
 	s.schedule(delay, event{kind: evArrive, d: d})
 }
@@ -495,7 +498,10 @@ func (s *sim) arrive(d datagram) {
 		}
 		s.highest, s.haveHigh = d.seq, true
 	} else if !d.retx {
-		s.srcArrived[d.seq] = true // late: its gap's judgement will see it
+		s.res.Late++
+		if len(s.pending) > 0 && int32(d.seq-s.pending[0].seq) >= 0 {
+			s.srcArrived[d.seq] = true // inside the reorder window: its gap's judgement sees it (and drops it)
+		}
 	}
 	s.deliverTunnel(d.seq)
 }

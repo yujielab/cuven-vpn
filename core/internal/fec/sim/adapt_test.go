@@ -157,8 +157,8 @@ func TestAdaptReorder(t *testing.T) {
 	p := adaptive(base(uniform(0), 80*time.Millisecond, "cubic", 1))
 	p.Reorder = 0.01
 	r := Run(p)
-	if r.Switches != 0 || r.RepairBytes != 0 || r.ARQBytes != 0 {
-		t.Fatalf("%d switches, %d repair bytes, %d ARQ bytes", r.Switches, r.RepairBytes, r.ARQBytes)
+	if r.Switches != 0 || r.RepairBytes != 0 || r.ARQBytes != 0 || r.Late < r.InnerSent/200 {
+		t.Fatalf("%d switches, %d repair bytes, %d ARQ bytes, %d of %d sources late", r.Switches, r.RepairBytes, r.ARQBytes, r.Late, r.InnerSent)
 	}
 }
 
