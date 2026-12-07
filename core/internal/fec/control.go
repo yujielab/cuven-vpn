@@ -45,6 +45,35 @@ var ConstrainedLevels = []Level{
 	{1, 8, 3},
 }
 
+// PushLevels (Solomon push, on): denser schedules for 1–10 % random and bursty loss. With the 32-source sliding
+// window, a burst stays covered by every repair sent while it is in the window. (32,2) gives a 4-packet burst (the
+// Gilbert-Elliott cell's mean) only 2 repairs; (16,2) gives about 4, and the higher levels more. Overhead is 12.5,
+// 25, 37.5 and 50 %, within the decoder's budget (0.5 repairs and kept rows per source at most). Repair starts at
+// 0.1 % as before, and each level hands over earlier.
+var PushLevels = true
+
+var pushDefaultLevels = []Level{
+	{0.001, 0, 0},
+	{0.01, 16, 2},
+	{0.03, 8, 2},
+	{0.06, 8, 3},
+	{1, 4, 2},
+}
+
+var pushConstrainedLevels = []Level{
+	{0.003, 0, 0},
+	{0.01, 16, 2},
+	{0.03, 8, 2},
+	{0.06, 8, 3},
+	{1, 4, 2},
+}
+
+func init() {
+	if PushLevels {
+		DefaultLevels, ConstrainedLevels = pushDefaultLevels, pushConstrainedLevels
+	}
+}
+
 const (
 	// UpWindow and DownWindow are the step-up's and the step-down's windows, in judged sequence numbers.
 	UpWindow   = 2048
