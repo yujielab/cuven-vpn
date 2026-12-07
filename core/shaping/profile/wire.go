@@ -6,13 +6,15 @@ import (
 )
 
 // DefaultBudget is the share of a direction's bytes the wire policy may add as padding: above it, packets go out at
-// their own size until the share falls back under it. Downstream is allowed more (5 %): tlab's classcell separates
-// Solomon by its full-size packets (1354–1390 B against HTTP/3's 1441 B), and lifting those to the profile's top
-// class costs about that much on bulk.
+// their own size until the share falls back under it.
 const (
 	DefaultBudget     = 0.03
-	DefaultDownBudget = 0.05
+	DefaultDownBudget = 0.03
 )
+
+// NearFull is how close to the packet maximum a packet counts as bulk: such packets keep their size here (bulk
+// throughput is never charged; the integration chains r17-fullpad's policy for them).
+const NearFull = 128
 
 // WirePolicy is a quic.PacketSizePolicy that draws each ack-eliciting 1-RTT packet's size from one direction of a
 // profile, conditioned on being at least the packet's own size (and at most max). ACK-only packets keep their natural
@@ -45,7 +47,7 @@ func NewWirePolicy(p *Profile, up bool, budget float64) *WirePolicy {
 
 // PacketSize implements quic.PacketSizePolicy.
 func (w *WirePolicy) PacketSize(size, max int, ackOnly bool) int {
-	if ackOnly || size >= max {
+	if ackOnly || size >= max-NearFull {
 		w.account(size, 0)
 		return size
 	}
