@@ -45,6 +45,10 @@ const maxCoalescingRelays = 16
 // cw.
 var coalesceFirstContact = true
 
+// CoalescesWithoutGrant reports whether 握手合并 coalesces to a relay not yet seen granting cw (coalesceFirstContact):
+// while it does, the 实验性功能 row needs nothing from the relay (core/mobile TestCoalesceNeedsNoRelayGrant).
+func CoalescesWithoutGrant() bool { return coalesceFirstContact }
+
 // coalesceTestFail, set only by tests, refuses a coalesced flight of a carrier kind as a relay that never reads the
 // request body does (busy, a stopped stream).
 var coalesceTestFail func(Carrier) bool
