@@ -218,6 +218,36 @@ type session struct {
 	synedit segmentEditor
 	// cancel ends the session's own context (a protocol switch's backend); nil when it is the run's.
 	cancel context.CancelFunc
+	// rctx is the context ReadBatch reads with while a protocol switch is possible: made once, replaced only after
+	// a wake cancelled it. blocked is set while ReadBatch waits on this session.
+	rctx    atomic.Pointer[readContext]
+	blocked atomic.Bool
+}
+
+type readContext struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// readContext returns the session's read context, a new one after a wake.
+func (s *session) readContext() *readContext {
+	if rc := s.rctx.Load(); rc != nil && rc.ctx.Err() == nil {
+		return rc
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	rc := &readContext{ctx, cancel}
+	s.rctx.Store(rc)
+	return rc
+}
+
+// wake interrupts ReadBatch while it waits on this session; nothing when it does not.
+func (s *session) wake() {
+	if !s.blocked.Load() {
+		return
+	}
+	if rc := s.rctx.Load(); rc != nil {
+		rc.cancel()
+	}
 }
 
 // segmentEditor fills the synedit slot (edge, core/internal/synedit): it may lower the MSS option of a TCP SYN in
@@ -507,11 +537,13 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 
 // backendSpec is one protocol's backend, ready to open: StartWireGuard's and StartRome's, and a switch's.
 type backendSpec struct {
-	carrier string
-	mtu     int64
-	policy  packetPolicy
-	shaper  shaperStatsSource
-	open    func(context.Context) (packetTunnel, io.Closer, error)
+	// blockLAN and highSecurity are the flags it runs with (a switch keeps the run's strictest).
+	blockLAN, highSecurity bool
+	carrier                string
+	mtu                    int64
+	policy                 packetPolicy
+	shaper                 shaperStatsSource
+	open                   func(context.Context) (packetTunnel, io.Closer, error)
 }
 
 // solomonSpec is StartWireGuard's backend for p.
@@ -548,7 +580,7 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
 	flowFair := flowFairQueue.Load()
 	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
-	return backendSpec{carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
 			PrivateKey:     privateKey,
@@ -1009,21 +1041,21 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 // errReadWoken is a read interrupted to look at a protocol switch (never returned by ReadBatch).
 var errReadWoken = errors.New("read woken")
 
-// readLive blocks for live's next packet. While a protocol switch is possible it can be woken (wakeReader): a new
-// session, or the old backend's packets, are then read instead.
+// readLive blocks for live's next packet. While a protocol switch is possible it can be woken (session.wake): a new
+// session, or the old backend's packets, are then read instead. It allocates nothing in steady state.
 func (e *Engine) readLive(live *session) ([]byte, error) {
 	if !e.protocols.tracking.Load() && e.drain.Load() == nil {
 		return live.tunnel.ReadPacket(live.ctx)
 	}
-	ctx, cancel := context.WithCancel(live.ctx)
-	defer cancel()
-	e.readWake.Store(&cancel)
-	defer e.readWake.CompareAndSwap(&cancel, nil)
+	rc := live.readContext()
+	live.blocked.Store(true)
 	if d := e.drain.Load(); d != nil && len(d.in) > 0 || e.current() != live {
+		live.blocked.Store(false)
 		return nil, errReadWoken // a wake before the store above
 	}
-	packet, err := live.tunnel.ReadPacket(ctx)
-	if err != nil && live.ctx.Err() == nil && (ctx.Err() != nil || e.current() != live) {
+	packet, err := live.tunnel.ReadPacket(rc.ctx)
+	live.blocked.Store(false)
+	if err != nil && live.ctx.Err() == nil && (rc.ctx.Err() != nil || e.current() != live) {
 		return nil, errReadWoken // woken, or the session was replaced and closed under the read
 	}
 	return packet, err

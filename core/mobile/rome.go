@@ -80,12 +80,17 @@ func (e *Engine) romeSpec(p romeParams) (backendSpec, error) {
 		DialFirst:  e.dialFirst.Load(),
 		Network:    currentHint().Key(),
 	}
-	if !p.highSecurity {
+	if p.highSecurity {
+		e.rome.mu.Lock()
+		clear(e.rome.pending) // 高安全模式 keeps no ticket, not even the keychain's import (R2)
+		e.rome.pending, e.rome.store, e.rome.link = nil, nil, ""
+		e.rome.mu.Unlock()
+	} else {
 		cfg.Tickets = e.romeTicketStore(l, p.link)
 	}
 	policy := packetPolicy{blockPlainDNS: p.highSecurity}
 	options := tunnel.Options{MTU: uint32(p.mtu), BlockLAN: p.blockLAN, DialFirst: cfg.DialFirst}
-	return backendSpec{carrier: carrierRome, mtu: p.mtu, policy: policy, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	return backendSpec{blockLAN: p.blockLAN, highSecurity: p.highSecurity, carrier: carrierRome, mtu: p.mtu, policy: policy, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		session, err := dialRomeSession(ctx, cfg)
 		if err != nil {
 			return nil, nil, err
@@ -159,6 +164,9 @@ func (c romeCloser) Close() error {
 // empty data clears it. Ignored in 高安全模式.
 func (e *Engine) SetRomeTickets(data []byte) {
 	quiet()
+	if e.protocols.highSecurity() {
+		return // 高安全模式: never held (R2)
+	}
 	e.rome.mu.Lock()
 	defer e.rome.mu.Unlock()
 	e.rome.pending = append([]byte(nil), data...)

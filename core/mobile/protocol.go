@@ -80,6 +80,8 @@ type protocolRegistry struct {
 	active    string // "" before a start
 	draining  string // the protocol whose flows drain, "" when none
 	lastError string
+	// runBlockLAN and runHighSecurity are the run's strictest flags so far: a switch never weakens them (R2).
+	runBlockLAN, runHighSecurity bool
 	// tracking is set while the other protocol is registered: the engine then notes flows for a switch.
 	tracking atomic.Bool
 	seen     flowTable
@@ -92,11 +94,20 @@ func (r *protocolRegistry) started(active string, s *solomonParams, ro *romePara
 	r.active = active
 	if s != nil {
 		r.solomon = s
+		r.runBlockLAN, r.runHighSecurity = r.runBlockLAN || s.blockLAN, r.runHighSecurity || s.highSecurity
 	}
 	if ro != nil {
 		r.rome = ro
+		r.runBlockLAN, r.runHighSecurity = r.runBlockLAN || ro.blockLAN, r.runHighSecurity || ro.highSecurity
 	}
 	r.tracking.Store(r.solomon != nil && r.rome != nil)
+}
+
+// highSecurity reports whether this run is in 高安全模式 (a start, or a registration, asked for it).
+func (r *protocolRegistry) highSecurity() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.runHighSecurity || r.rome != nil && r.rome.highSecurity
 }
 
 // SetSolomonParams registers Solomon for this run (StartWireGuard's parameters, same meaning), so SwitchProtocol can
@@ -161,6 +172,7 @@ func (e *Engine) switchTo(to string) error {
 	r := &e.protocols
 	r.mu.Lock()
 	active, solomon, ro := r.active, r.solomon, r.rome
+	blockLAN, highSecurity := r.runBlockLAN, r.runHighSecurity
 	r.mu.Unlock()
 	if to == active {
 		return nil
@@ -176,12 +188,15 @@ func (e *Engine) switchTo(to string) error {
 	var err error
 	switch {
 	case to == ProtocolSolomon && solomon != nil:
+		// The run's flags, ORed: stale registration flags from the app never weaken the mode (R2).
 		p := *solomon
 		p.mtu = int64(old.mtu)
+		p.blockLAN, p.highSecurity = p.blockLAN || blockLAN, p.highSecurity || highSecurity
 		spec, err = e.solomonSpec(p)
 	case to == ProtocolRome && ro != nil:
 		p := *ro
-		p.mtu, p.blockLAN = int64(old.mtu), old.policy.blockLAN || ro.blockLAN
+		p.mtu = int64(old.mtu)
+		p.blockLAN, p.highSecurity = p.blockLAN || blockLAN, p.highSecurity || highSecurity
 		spec, err = e.romeSpec(p)
 	default:
 		return errProtocolNotSet
@@ -245,8 +260,9 @@ func (e *Engine) switchTo(to string) error {
 	e.mu.Unlock()
 	r.mu.Lock()
 	r.draining, r.active = active, to
+	r.runBlockLAN, r.runHighSecurity = blockLAN || spec.blockLAN, highSecurity || spec.highSecurity
 	r.mu.Unlock()
-	e.wakeReader()
+	old.wake() // a ReadBatch waiting on the old session moves to the new one
 	e.watchSession(live, got.stack, spec.carrier)
 	crash.Go("mobile/protocol drain", func() { e.runDrain(d) })
 	return nil
@@ -338,10 +354,13 @@ func (k protoFlow) reverse() protoFlow {
 	return k
 }
 
-// flowTable notes recent device flows (UDP datagrams, TCP SYNs) while a switch is possible, bounded.
+// flowTable notes recent device flows (UDP datagrams, TCP SYNs) while a switch is possible. It is bounded: when
+// full, the oldest noted flow makes room (a ring of insertions, O(1)).
 type flowTable struct {
 	mu   sync.Mutex
 	seen map[protoFlow]int64 // last seen, unix seconds
+	ring [maxSeenFlows]protoFlow
+	head int // next ring slot
 }
 
 const maxSeenFlows = 4096
@@ -350,21 +369,17 @@ func (t *flowTable) note(k protoFlow, now int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.seen == nil {
-		t.seen = make(map[protoFlow]int64)
+		t.seen = make(map[protoFlow]int64, 64)
 	}
-	if last, ok := t.seen[k]; ok && last == now {
+	if _, ok := t.seen[k]; ok {
+		t.seen[k] = now
 		return
 	}
 	if len(t.seen) >= maxSeenFlows {
-		for key, last := range t.seen {
-			if now-last > int64(recentFlow/time.Second) {
-				delete(t.seen, key)
-			}
-		}
-		if len(t.seen) >= maxSeenFlows {
-			return
-		}
+		delete(t.seen, t.ring[t.head]) // the oldest insertion (its slot is reused below)
 	}
+	t.ring[t.head] = k
+	t.head = (t.head + 1) % maxSeenFlows
 	t.seen[k] = now
 }
 
@@ -378,7 +393,7 @@ func (t *flowTable) take(cutoff int64) map[protoFlow]int64 {
 			out[k] = last
 		}
 	}
-	t.seen = nil
+	t.seen, t.head = nil, 0
 	return out
 }
 
@@ -409,6 +424,11 @@ type drainState struct {
 	in    chan []byte   // the old backend's packets to the device, copied
 	done  chan struct{} // closed when the drain ended
 	once  sync.Once
+	// The drain's timing, fixed when it starts.
+	tcpIdle, udpIdle, tick, limit time.Duration
+	// pumpCtx ends the pump's reads when the drain ends (made once: R3 P0).
+	pumpCtx    context.Context
+	pumpCancel context.CancelFunc
 }
 
 type drainFlow struct {
@@ -419,9 +439,12 @@ type drainFlow struct {
 
 func newDrain(old *session, seen *flowTable, now time.Time) *drainState {
 	d := &drainState{old: old, start: now, flows: make(map[protoFlow]*drainFlow), fresh: make(map[protoFlow]struct{}),
-		in: make(chan []byte, 256), done: make(chan struct{})}
-	for k, last := range seen.take(now.Add(-recentFlow).Unix()) {
-		d.flows[k] = &drainFlow{last: time.Unix(last, 0).UnixNano(), udp: k.proto == 17}
+		in: make(chan []byte, 256), done: make(chan struct{}),
+		tcpIdle: drainTCPIdle, udpIdle: drainUDPIdle, tick: drainTick, limit: protocolDrain}
+	d.pumpCtx, d.pumpCancel = context.WithCancel(old.ctx)
+	for k := range seen.take(now.Add(-recentFlow).Unix()) {
+		// In progress at the switch: its idle window starts now (a TCP flow was noted at its SYN only).
+		d.flows[k] = &drainFlow{last: now.UnixNano(), udp: k.proto == 17}
 	}
 	return d
 }
@@ -438,6 +461,7 @@ func (d *drainState) owns(p []byte, now int64) bool {
 	switch {
 	case f != nil:
 	case k.proto == 17:
+		d.fresh[k] = struct{}{} // a new UDP flow: the new backend's
 		return false
 	case flags&(pfSYN|pfACK) == pfSYN:
 		d.fresh[k] = struct{}{} // a new connection: the new backend's
@@ -456,20 +480,31 @@ func (d *drainState) owns(p []byte, now int64) bool {
 	return true
 }
 
-// inbound notes a packet from the old backend to the device (its flow is alive, or closing).
-func (d *drainState) inbound(p []byte, now int64) {
+// inbound notes a packet from the old backend to the device and reports whether it may reach the device: not on a
+// flow the new backend owns (R2: the old relay never injects into the new backend's flows). A flow the old backend
+// carries that the drain did not know yet (a TCP connection older than recentFlow whose server sends first) becomes
+// one of its flows.
+func (d *drainState) inbound(p []byte, now int64) bool {
 	k, flags, ok := parseFlow(p)
 	if !ok {
-		return
+		return false
 	}
+	k = k.reverse()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if f := d.flows[k.reverse()]; f != nil {
-		f.last = now
-		if flags&(pfFIN|pfRST) != 0 {
-			f.closed = true
-		}
+	if _, fresh := d.fresh[k]; fresh {
+		return false
 	}
+	f := d.flows[k]
+	if f == nil {
+		f = &drainFlow{udp: k.proto == 17}
+		d.flows[k] = f
+	}
+	f.last = now
+	if flags&(pfFIN|pfRST) != 0 {
+		f.closed = true
+	}
+	return true
 }
 
 // idle reports whether every old flow ended (closed for 2 s, or idle past its limit), forgetting the ended ones.
@@ -477,12 +512,12 @@ func (d *drainState) idle(now int64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for k, f := range d.flows {
-		limit := drainTCPIdle
+		limit := d.tcpIdle
 		switch {
 		case f.closed:
 			limit = 2 * time.Second
 		case f.udp:
-			limit = drainUDPIdle
+			limit = d.udpIdle
 		}
 		if now-f.last > int64(limit) {
 			delete(d.flows, k)
@@ -508,9 +543,9 @@ func (d *drainState) routeOutbound(packets [][]byte, oldOut, newOut [][]byte) ([
 // it.
 func (e *Engine) runDrain(d *drainState) {
 	crash.Go("mobile/protocol drain pump", func() { e.pumpDrain(d) })
-	tick := time.NewTicker(drainTick)
+	tick := time.NewTicker(d.tick)
 	defer tick.Stop()
-	limit := time.NewTimer(protocolDrain)
+	limit := time.NewTimer(d.limit)
 	defer limit.Stop()
 	for {
 		select {
@@ -528,19 +563,26 @@ func (e *Engine) runDrain(d *drainState) {
 	}
 }
 
-// pumpDrain reads the old backend's packets for ReadBatch (copied: the backend's buffers go back to it at once).
+// pumpDrain reads the old backend's packets for ReadBatch (copied: the backend's buffers go back to it at once),
+// keeping only its own flows'. A blocked ReadBatch is woken only when the queue turns non-empty.
 func (e *Engine) pumpDrain(d *drainState) {
 	old := d.old
 	for {
-		p, err := old.tunnel.ReadPacket(d.ctx())
+		p, err := old.tunnel.ReadPacket(d.pumpCtx)
 		if err != nil {
 			return
 		}
-		c := append([]byte(nil), p...)
+		owned := d.inbound(p, time.Now().UnixNano())
+		var c []byte
+		if owned {
+			c = append([]byte(nil), p...)
+		}
 		if r, ok := old.tunnel.(packetReleaser); ok {
 			r.ReleasePacket(p)
 		}
-		d.inbound(c, time.Now().UnixNano())
+		if !owned {
+			continue
+		}
 		select {
 		case d.in <- c:
 			e.wakeReader()
@@ -548,19 +590,6 @@ func (e *Engine) pumpDrain(d *drainState) {
 			return
 		}
 	}
-}
-
-// ctx ends when the drain does (the old session's own context may be the engine's).
-func (d *drainState) ctx() context.Context {
-	ctx, cancel := context.WithCancel(d.old.ctx)
-	go func() {
-		select {
-		case <-d.done:
-		case <-ctx.Done():
-		}
-		cancel()
-	}()
-	return ctx
 }
 
 // endDrain ends the running drain, if any.
@@ -577,6 +606,7 @@ func (e *Engine) endDrainOf(d *drainState) {
 		e.drain.CompareAndSwap(d, nil)
 		e.mu.Unlock()
 		close(d.done)
+		d.pumpCancel()
 		d.old.close()
 		r := &e.protocols
 		r.mu.Lock()
@@ -585,9 +615,10 @@ func (e *Engine) endDrainOf(d *drainState) {
 	})
 }
 
-// wakeReader interrupts a ReadBatch blocked on the current session, so it looks at the drain and a new session.
+// wakeReader interrupts a ReadBatch blocked on the current session, so it looks at the drain and a new session. It
+// costs nothing unless a read is blocked.
 func (e *Engine) wakeReader() {
-	if wake := e.readWake.Load(); wake != nil {
-		(*wake)()
+	if live := e.current(); live != nil {
+		live.wake()
 	}
 }
