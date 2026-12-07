@@ -1,4 +1,4 @@
-package mobilerome
+package mobile
 
 import (
 	"bytes"
@@ -12,9 +12,9 @@ import (
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
-// TestLinkSummary: the summary has exactly the documented fields, and none of the link's secrets, key ID,
+// TestRomeLinkSummary: the summary has exactly the documented fields, and none of the link's secrets, key ID,
 // pin value or addresses.
-func TestLinkSummary(t *testing.T) {
+func TestRomeLinkSummary(t *testing.T) {
 	l := rome.Link{Name: "home", Hosts: []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")},
 		Port: 443, SNI: "cdn.example.com", Pin: bytes.Repeat([]byte{0xab}, 32), Carriers: rome.CarrierTCP}
 	for i := range l.Seed {
@@ -25,7 +25,7 @@ func TestLinkSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := LinkSummary(text)
+	out, err := RomeLinkSummary(text)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestLinkSummary(t *testing.T) {
 	if text, err = l.Encode(); err != nil {
 		t.Fatal(err)
 	}
-	out, err = LinkSummary(text)
+	out, err = RomeLinkSummary(text)
 	if err != nil || !strings.Contains(out, `"carriers":"qt"`) || !strings.Contains(out, `"sni":""`) ||
 		!strings.Contains(out, `"pinned":true`) {
 		t.Fatalf("summary %s, %v", out, err)
@@ -63,7 +63,7 @@ func TestLinkSummary(t *testing.T) {
 	// Errors are one fixed message: ParseLink's can quote a key name from the link.
 	unknownKey := rome.LinkPrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"secret-looking-key":1}`))
 	for _, bad := range []string{"", "ROME1:", "ROME1:!!!", "hy2://x", text + "x", unknownKey} {
-		if _, err := LinkSummary(bad); err == nil || err.Error() != "not a valid ROME1: link" {
+		if _, err := RomeLinkSummary(bad); err == nil || err.Error() != "not a valid ROME1: link" {
 			t.Fatalf("%q: %v", bad, err)
 		}
 	}
