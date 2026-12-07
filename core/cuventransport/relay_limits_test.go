@@ -509,7 +509,7 @@ func TestRelayMaxSessionsPerKey(t *testing.T) {
 		t.Fatal("an answered newcomer ended a session WireGuard still answers")
 	}
 	lapse(t, r, socketAddr(devices[0]), abandoned)
-	sendData(t, r, upstream, third, codecs[0], now.Add(3*time.Millisecond), 99, 2)
+	r.sweep(now.Add(3 * time.Millisecond))
 	if r.peers[socketAddr(devices[0])] != nil {
 		t.Fatal("the key's oldest session survived a third")
 	}
@@ -699,10 +699,12 @@ func TestRelaySettleEndsLeastRecentlyAnswered(t *testing.T) {
 	if r.peers[socketAddr(a)] == nil || r.peers[socketAddr(b)] == nil || !r.peers[socketAddr(rebound)].overKey {
 		t.Fatal("a session WireGuard still answers was ended")
 	}
-	lapse(t, r, socketAddr(b), abandoned+time.Minute) // two unanswered: the least recently answered goes
-	lapse(t, r, socketAddr(a), abandoned)
-	sendData(t, r, upstream, rebound, codec, now.Add(4*time.Millisecond), 3, 2)
-	if r.peers[socketAddr(b)] != nil || r.peers[socketAddr(a)] == nil || r.overKey != 0 {
+	// Both unanswered; a was created after b but answered less recently, so a
+	// goes: the rule is least recently answered, not oldest created.
+	lapse(t, r, socketAddr(a), abandoned+time.Minute)
+	lapse(t, r, socketAddr(b), abandoned)
+	r.sweep(now.Add(4 * time.Millisecond))
+	if r.peers[socketAddr(a)] != nil || r.peers[socketAddr(b)] == nil || r.overKey != 0 {
 		t.Fatalf("a=%v b=%v: not the least recently answered session ended", r.peers[socketAddr(a)] != nil,
 			r.peers[socketAddr(b)] != nil)
 	}
@@ -780,35 +782,28 @@ func TestRelayKeyEvictSparesPending(t *testing.T) {
 	}
 }
 
-// TestRelayUnsettledPendingRefuses (R1): while the key's over-cap newcomer is
-// answered but not settled yet, a further newcomer of the key is refused; once
-// WireGuard stops answering the old session and the sweep settles the newcomer,
-// the next newcomer waits over the cap again.
-func TestRelayUnsettledPendingRefuses(t *testing.T) {
-	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 1})
+// TestRelayTwoRebindsBothAdmitted (lead round 3, MAJOR 1): two devices of a
+// shared key at its cap rebind at once (a router reboot, a CGNAT remap). The
+// first newcomer is answered and waits over the cap; the second is admitted at
+// once too (an answered over-cap session does not hold the key's slot), and
+// both settle once WireGuard stops answering the old sockets.
+func TestRelayTwoRebindsBothAdmitted(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 2})
 	codec := testVersionCodec(t, 7, Version3)
 	now := time.Now()
-	a, pending, refused, after := localSocket(t), localSocket(t), localSocket(t), localSocket(t)
+	a, b, newA, newB := localSocket(t), localSocket(t), localSocket(t), localSocket(t)
 	confirmDevice(t, r, upstream, a, codec, now, 1, wireGuardData(9))
-	confirmDevice(t, r, upstream, pending, codec, now.Add(time.Millisecond), 2, wireGuardData(9)) // answered, unsettled
-	r.deliver(now.Add(2*time.Millisecond), socketAddr(refused), encode(t, codec, Data, transportData(3, 0)))
-	expectSilence(t, upstream, "a newcomer was admitted while the key's pending one was unsettled")
-	if r.peers[socketAddr(refused)] != nil {
-		t.Fatal("a session was created for the refused newcomer")
-	}
-	r.sweep(now.Add(3 * time.Millisecond))
-	if r.peers[socketAddr(a)] == nil || r.overKey != 1 {
-		t.Fatal("the sweep settled the newcomer while WireGuard still answers the old session")
+	confirmDevice(t, r, upstream, b, codec, now, 2, wireGuardData(9))
+	confirmDevice(t, r, upstream, newA, codec, now.Add(time.Millisecond), 3, wireGuardData(9))
+	confirmDevice(t, r, upstream, newB, codec, now.Add(2*time.Millisecond), 4, wireGuardData(9))
+	if p := r.peers[socketAddr(newB)]; p == nil || !p.overKey || r.overKey != 2 {
+		t.Fatal("the second rebinding device was not admitted at once")
 	}
 	lapse(t, r, socketAddr(a), abandoned)
+	lapse(t, r, socketAddr(b), abandoned)
 	r.sweep(now.Add(3 * time.Millisecond))
-	if r.peers[socketAddr(a)] != nil || r.overKey != 0 {
-		t.Fatal("the sweep did not settle the pending newcomer")
-	}
-	r.deliver(now.Add(4*time.Millisecond), socketAddr(after), encode(t, codec, Data, transportData(4, 0)))
-	read(t, upstream)
-	if p := r.peers[socketAddr(after)]; p == nil || !p.overKey {
-		t.Fatal("after the sweep the next newcomer did not wait over the cap")
+	if r.peers[socketAddr(a)] != nil || r.peers[socketAddr(b)] != nil || r.overKey != 0 || len(r.peers) != 2 {
+		t.Fatalf("after the old sockets lapsed: %d sessions, %d over the cap", len(r.peers), r.overKey)
 	}
 }
 
@@ -1137,5 +1132,78 @@ func TestRelayRefusedInitiationRetry(t *testing.T) {
 	}
 	if r.peers[socketAddr(client)] == nil {
 		t.Fatal("the honest retry got no session")
+	}
+}
+
+// TestRelaySettleInvariantSequence (lead round 3, MAJOR 2): the reviewer's
+// sequence. MaxPeers 16, cap 1, the relay full. Key 1 has a never-answered
+// over-cap newcomer C'; key 0 rebinds (A' over the cap, answered); A's old
+// socket idles out; a newcomer B of a key under its cap arrives with the relay
+// at 16 settled sessions plus over-cap ones. B must not evict C' as a normal
+// session, and A' settling must not leave more than MaxPeers settled sessions.
+func TestRelaySettleInvariantSequence(t *testing.T) {
+	const peers = 16
+	keys := make([][]byte, peers+1)
+	codecs := make([]*Codec, peers+1)
+	for i := range keys {
+		keys[i] = bytes.Repeat([]byte{byte(i + 1)}, KeySize)
+		codecs[i] = testVersionCodec(t, byte(i+1), Version3)
+	}
+	r, upstream := newTestRelay(t, RelayConfig{Keys: keys[:peers+1], MaxPeers: peers, MaxSessionsPerKey: 1})
+	now := time.Now()
+	devices := make([]*net.UDPConn, peers)
+	for i := range devices {
+		devices[i] = localSocket(t)
+		confirmDevice(t, r, upstream, devices[i], codecs[i], now, uint32(10+i), wireGuardData(9))
+	}
+	settledWithin := func(step string) {
+		t.Helper()
+		if len(r.peers)-r.overKey > peers {
+			t.Fatalf("%s: %d settled sessions, MaxPeers %d", step, len(r.peers)-r.overKey, peers)
+		}
+	}
+	cPrime := localSocket(t) // key 1, never answered
+	r.deliver(now.Add(time.Millisecond), socketAddr(cPrime), encode(t, codecs[1], Data, transportData(50, 0)))
+	read(t, upstream)
+	aPrime := localSocket(t) // key 0 rebinds, answered
+	confirmDevice(t, r, upstream, aPrime, codecs[0], now.Add(2*time.Millisecond), 60, wireGuardData(9))
+	r.remove(socketAddr(devices[0])) // A's old socket idles out
+	settledWithin("after A idled out")
+	bNew := localSocket(t) // key 16: under its cap
+	r.deliver(now.Add(3*time.Millisecond), socketAddr(bNew), encode(t, codecs[peers], Data, transportData(70, 0)))
+	drain(upstream)
+	settledWithin("after B arrived")
+	if r.peers[socketAddr(cPrime)] == nil && r.peers[socketAddr(bNew)] != nil && !r.peers[socketAddr(bNew)].overKey {
+		t.Fatal("B evicted the over-cap C' as a normal session and was admitted as a settled one")
+	}
+	r.sweep(now.Add(4 * time.Millisecond))
+	settledWithin("after A' settled")
+}
+
+// TestRelayCeilingSparesAnsweredOverCap (lead round 3, minor 6): with the
+// over-cap ceiling reached by an answered over-cap session, a never-answered
+// newcomer of another key cannot displace it.
+func TestRelayCeilingSparesAnsweredOverCap(t *testing.T) {
+	keyA, keyB := bytes.Repeat([]byte{1}, KeySize), bytes.Repeat([]byte{2}, KeySize)
+	r, upstream := newTestRelay(t, RelayConfig{Keys: [][]byte{keyA, keyB}, MaxPeers: 8, MaxSessionsPerKey: 1})
+	codecA, codecB := testVersionCodec(t, 1, Version3), testVersionCodec(t, 2, Version3)
+	now := time.Now()
+	a, b, overA, newB := localSocket(t), localSocket(t), localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, a, codecA, now, 1, wireGuardData(9))
+	confirmDevice(t, r, upstream, b, codecB, now, 2, wireGuardData(9))
+	confirmDevice(t, r, upstream, overA, codecA, now.Add(time.Millisecond), 3, wireGuardData(9)) // answered, ceiling 1
+	r.deliver(now.Add(2*time.Millisecond), socketAddr(newB), encode(t, codecB, Data, transportData(4, 0)))
+	expectSilence(t, upstream, "a newcomer was admitted over a full ceiling of answered sessions")
+	if r.peers[socketAddr(overA)] == nil || r.peers[socketAddr(newB)] != nil {
+		t.Fatal("a never-answered newcomer displaced another key's answered over-cap session")
+	}
+}
+
+// TestAnsweredWindowCoversServerRekey (lead round 3, minor 6): a server-initiated
+// rekey answers an idle client only every ~165-190 s, so the window must be at
+// least 200 s.
+func TestAnsweredWindowCoversServerRekey(t *testing.T) {
+	if answeredWindow < 200*time.Second {
+		t.Fatalf("answeredWindow %v is shorter than a server rekey cycle", answeredWindow)
 	}
 }
