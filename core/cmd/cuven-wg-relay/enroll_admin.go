@@ -10,9 +10,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuvenenroll/store"
+	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
 // adminLockWait bounds the wait for the lock when no -lock-fd is given, as
@@ -43,8 +45,8 @@ const adminOps = "recover, code-add, code-show, code-open, code-close, code-revo
 
 // serverFlags are the flags that describe the server in a code's payload.
 type serverFlags struct {
-	host, serverName, pin string
-	port                  int
+	host, serverName, pin, romeLinkFile string
+	port                                int
 }
 
 func (f *serverFlags) register(flags *flag.FlagSet) {
@@ -52,10 +54,29 @@ func (f *serverFlags) register(flags *flag.FlagSet) {
 	flags.IntVar(&f.port, "port", 443, "the relay's port")
 	flags.StringVar(&f.serverName, "sni", "", "the certificate's DNS name")
 	flags.StringVar(&f.pin, "pin", "", "the certificate's SHA-256 pin")
+	flags.StringVar(&f.romeLinkFile, "rome-link-file", "",
+		"a file holding the ROME1: link of the code's Rome user, embedded in the code as \"r\" (2-in-1)")
 }
 
-func (f *serverFlags) server() store.Server {
-	return store.Server{Host: f.host, Port: f.port, ServerName: f.serverName, Pin: f.pin}
+// server returns the server description; with -rome-link-file it reads the
+// link (one line, at most rome.MaxLinkLength bytes). The payload encoder
+// validates the link.
+func (f *serverFlags) server() (store.Server, error) {
+	s := store.Server{Host: f.host, Port: f.port, ServerName: f.serverName, Pin: f.pin}
+	if f.romeLinkFile == "" {
+		return s, nil
+	}
+	data, err := os.ReadFile(f.romeLinkFile)
+	if err != nil {
+		return s, errors.New("cannot read the -rome-link-file")
+	}
+	defer clear(data)
+	text, _ := strings.CutSuffix(string(data), "\n")
+	if len(text) > rome.MaxLinkLength || !strings.HasPrefix(text, rome.LinkPrefix) || strings.ContainsAny(text, "\r\n") {
+		return s, errors.New("the -rome-link-file does not hold one ROME1: link")
+	}
+	s.RomeLink = text
+	return s, nil
 }
 
 // enrollAdmin parses and runs one operation. User messages go to stderr.
@@ -140,11 +161,14 @@ func enrollAdmin(ctx context.Context, env adminEnv, args []string, stdout, stder
 	case "code-add", "code-show":
 		var payload string
 		var info store.CodeInfo
-		var err error
+		described, err := server.server()
+		if err != nil {
+			return err
+		}
 		if op == "code-add" {
-			payload, info, err = s.CodeAdd(ctx, name, server.server(), limit, expires)
+			payload, info, err = s.CodeAdd(ctx, name, described, limit, expires)
 		} else {
-			payload, info, err = s.CodeShow(ctx, name, server.server())
+			payload, info, err = s.CodeShow(ctx, name, described)
 		}
 		if err != nil {
 			return err

@@ -225,6 +225,9 @@ type ccNetwork struct {
 	seen     time.Time
 	// bbr3Until is when BBRv3 may be chosen here again after it fell back to NewReno on this network.
 	bbr3Until time.Time
+	// provisional: choice is still the unseen network's start pick (ccUnseenLossTolerant); leaving it is a
+	// classification, not a switch, so it does not start ccSwitchInterval.
+	provisional bool
 }
 
 // ccAuto is 自动 for one engine. Safe for concurrent use.
@@ -270,7 +273,12 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	if !toPolicer && !n.switched.IsZero() && now.Sub(n.switched) < ccSwitchInterval {
 		return n.choice, false
 	}
-	n.choice, n.switched = want, now
+	n.choice = want
+	if n.provisional {
+		n.provisional = false // classified: like a new network before, its first real switch is not held back
+	} else {
+		n.switched = now
+	}
 	a.switches++
 	return want, true
 }
@@ -283,7 +291,7 @@ func (a *ccAuto) police(network string, now time.Time) {
 	n := a.network(network, now)
 	n.clean = 0
 	if n.choice != tunnelCCNewReno {
-		n.choice, n.switched = tunnelCCNewReno, now
+		n.choice, n.switched, n.provisional = tunnelCCNewReno, now, false
 		a.switches++
 	}
 }
@@ -317,7 +325,7 @@ func (a *ccAuto) bbr3FellBack(network string, now time.Time) {
 	n := a.network(network, now)
 	n.bbr3Until = now.Add(ccBBR3Avoid)
 	if n.choice == tunnelCCBBR3 {
-		n.choice, n.switched = tunnelCCBreaker, now
+		n.choice, n.switched, n.provisional = tunnelCCBreaker, now, false
 		a.switches++
 	}
 }
@@ -329,7 +337,24 @@ func (a *ccAuto) choice(network string) int64 {
 	if n, ok := a.networks[network]; ok {
 		return n.choice
 	}
-	return ccClean // a network 自动 has no window of yet starts on the clean pick, as network() creates it
+	return ccStart() // a network 自动 has no window of yet starts on the start pick, as network() creates it
+}
+
+// ccUnseenLossTolerant is shield's switch (UDP cells): a network 自动 has no window of yet starts on the lossy
+// uploader (ccLossyLong) and moves to the clean pick once ccCleanWindows clean windows say so (about a minute),
+// instead of starting on the clean pick and needing two lossy 10 s windows (20 s or more) to leave it. BBRv3, the clean
+// pick, collapses under 10 % random loss: a real-time UDP flow lost 40-80 % for the whole first 20 s of a session.
+// On by default: shield's UDP cells, n=3, 80 ms, with fec: 2 Mbit/s real-time round-trip loss 0.00 against 76 % at
+// 10 % loss (HTTP/3 download 10.7 against 7.0 Mbit/s), unchanged at 0 %, behind a 1 s FIFO and at 3 % (loss, jitter
+// and download within the run spread).
+var ccUnseenLossTolerant = true
+
+// ccStart is the controller a network 自动 has not seen starts on.
+func ccStart() int64 {
+	if ccUnseenLossTolerant {
+		return ccLossyLong
+	}
+	return ccClean
 }
 
 // switchCount returns how many times 自动 changed its choice.
@@ -367,7 +392,7 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 			}
 			delete(a.networks, oldest)
 		}
-		n = &ccNetwork{choice: ccClean}
+		n = &ccNetwork{choice: ccStart(), provisional: ccUnseenLossTolerant}
 		a.networks[key] = n
 	}
 	n.seen = now
