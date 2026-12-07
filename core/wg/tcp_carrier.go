@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -613,4 +614,77 @@ func (c *countingConn) Write(p []byte) (int, error) {
 		c.written.Add(uint64(n))
 	}
 	return n, err
+}
+
+// sideSession, sideAuthorization and sideRoundTrip make the carrier a sideRequester (DESIGN19 PRIV-1): one more
+// HTTP/2 stream on the carrier's TLS connection, beside the carrier's stream, on either HTTP/2 layer.
+func (c *tcpCarrier) sideSession() cuventransport.TLSSession { return chrometls.Session(c.tls) }
+
+func (c *tcpCarrier) sideAuthorization(relayKey []byte) (string, error) {
+	return cuventransport.HTTPS2Authorization(relayKey, c.sideSession())
+}
+
+func (c *tcpCarrier) sideRoundTrip(ctx context.Context, path, authorization string, body []byte, limit int) (int, []byte, error) {
+	c.mu.Lock()
+	client := c.client
+	c.mu.Unlock()
+	switch client := client.(type) {
+	case *h2lite.ClientConn:
+		stream, err := client.NewStream(ctx, h2lite.Request{
+			Method: http.MethodPost, Scheme: "https", Authority: c.opts.authority, Path: path,
+			Header: []h2lite.HeaderField{
+				{Name: "authorization", Value: authorization},
+				{Name: "content-type", Value: "application/octet-stream"},
+				{Name: "content-length", Value: strconv.Itoa(len(body))},
+			},
+		})
+		if err != nil {
+			return 0, nil, err
+		}
+		defer stream.Close()
+		stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+		defer stop()
+		if _, err := stream.Write(body); err != nil {
+			return 0, nil, err
+		}
+		if err := stream.CloseWrite(); err != nil {
+			return 0, nil, err
+		}
+		response, err := stream.Response(ctx)
+		if err != nil {
+			return 0, nil, err
+		}
+		answer, err := io.ReadAll(io.LimitReader(stream, int64(limit)+1))
+		if err != nil {
+			return 0, nil, err
+		}
+		return response.Status, answer, nil
+	case interface {
+		RoundTrip(*http.Request) (*http.Response, error)
+	}:
+		request := (&http.Request{
+			Method: http.MethodPost,
+			URL:    &url.URL{Scheme: "https", Host: c.opts.authority, Path: path},
+			Host:   c.opts.authority,
+			Header: http.Header{
+				"Authorization": {authorization},
+				"Content-Type":  {"application/octet-stream"},
+				"User-Agent":    {""},
+			},
+			Body:          io.NopCloser(bytes.NewReader(body)),
+			ContentLength: int64(len(body)),
+		}).WithContext(ctx)
+		response, err := client.RoundTrip(request)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
+		if err != nil {
+			return 0, nil, err
+		}
+		return response.StatusCode, answer, nil
+	default:
+		return 0, nil, net.ErrClosed
+	}
 }

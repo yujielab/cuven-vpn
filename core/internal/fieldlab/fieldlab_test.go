@@ -387,3 +387,51 @@ func TestUDPProxy(t *testing.T) {
 	}
 	_ = netip.Addr{}
 }
+
+// TestUDPProxyMTU: datagrams whose IPv4 packet exceeds the path MTU are
+// dropped and counted; the largest size is recorded.
+func TestUDPProxyMTU(t *testing.T) {
+	echo, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echo.WriteToUDP(buf[:n], from)
+		}
+	}()
+	p, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	c, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(p.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	buf := make([]byte, 4096)
+	for _, size := range []int{1400 - 28, 1400 - 27} {
+		if _, err := c.Write(make([]byte, size)); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		n, err := c.Read(buf)
+		if fits := size+28 <= 1400; fits != (err == nil && n == size) {
+			t.Fatalf("size %d: fits %v, read %d %v", size, fits, n, err)
+		}
+	}
+	up, down := p.MTUStats()
+	if up.Oversize != 1 || up.MaxSize != 1401 || down.Oversize != 0 || down.MaxSize != 1400 {
+		t.Fatalf("up %+v down %+v", up, down)
+	}
+	if (Path{}).mtu() != DefaultMTU {
+		t.Fatal("default MTU")
+	}
+}

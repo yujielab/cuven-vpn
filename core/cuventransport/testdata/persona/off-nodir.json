@@ -1,55 +1,65 @@
 {
   "h1/CONNECT": {
-    "body_length": 0,
+    "body_length": 19,
     "close": true,
     "headers": [
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
-      "date"
+      "content-length: 19",
+      "content-type: text/plain; charset=utf-8",
+      "date",
+      "x-content-type-options: nosniff"
     ],
     "proto": "HTTP/1.1",
     "status": "404 Not Found"
   },
   "h1/GET /": {
-    "body_length": 0,
+    "body_length": 19,
     "close": false,
     "headers": [
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
-      "date"
+      "content-length: 19",
+      "content-type: text/plain; charset=utf-8",
+      "date",
+      "x-content-type-options: nosniff"
     ],
     "proto": "HTTP/1.1",
     "status": "404 Not Found"
   },
   "h1/GET /index.html/": {
-    "body_length": 0,
+    "body_length": 19,
     "close": false,
     "headers": [
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
-      "date"
+      "content-length: 19",
+      "content-type: text/plain; charset=utf-8",
+      "date",
+      "x-content-type-options: nosniff"
     ],
     "proto": "HTTP/1.1",
     "status": "404 Not Found"
   },
   "h1/GET /missing": {
-    "body_length": 0,
+    "body_length": 19,
     "close": false,
     "headers": [
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
-      "date"
+      "content-length: 19",
+      "content-type: text/plain; charset=utf-8",
+      "date",
+      "x-content-type-options: nosniff"
     ],
     "proto": "HTTP/1.1",
     "status": "404 Not Found"
   },
   "h1/HTTP/1.0": {
-    "body_length": 0,
+    "body_length": 19,
     "close": true,
     "headers": [
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
-      "date"
+      "content-length: 19",
+      "content-type: text/plain; charset=utf-8",
+      "date",
+      "x-content-type-options: nosniff"
     ],
     "proto": "HTTP/1.0",
     "status": "404 Not Found"
@@ -76,12 +86,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -89,12 +102,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -102,12 +118,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -115,12 +134,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -128,12 +150,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -141,12 +166,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -166,12 +194,15 @@
     "frames": [
       "SETTINGS MAX_FRAME_SIZE=1048576,MAX_CONCURRENT_STREAMS=16,MAX_HEADER_LIST_SIZE=16704,HEADER_TABLE_SIZE=4096,INITIAL_WINDOW_SIZE=8388608",
       "WINDOW_UPDATE stream=0 increment=8323073",
-      "HEADERS"
+      "HEADERS",
+      "DATA end=true"
     ],
     "headers": [
       ":status: 404",
       "alt-svc: h3=\":PORT\"; ma=86400",
-      "content-length: 0",
+      "content-type: text/plain; charset=utf-8",
+      "x-content-type-options: nosniff",
+      "content-length: 19",
       "date"
     ]
   },
@@ -181,27 +212,33 @@
     "curve": "X25519MLKEM768",
     "datagrams": true,
     "h3/GET /": {
-      "body_length": 0,
+      "body_length": 19,
       "headers": [
         ":status: 404",
-        "content-length: 0",
-        "date"
+        "content-length: 19",
+        "content-type: text/plain; charset=utf-8",
+        "date",
+        "x-content-type-options: nosniff"
       ]
     },
     "h3/GET /cuven-probe-missing": {
-      "body_length": 0,
+      "body_length": 19,
       "headers": [
         ":status: 404",
-        "content-length: 0",
-        "date"
+        "content-length: 19",
+        "content-type: text/plain; charset=utf-8",
+        "date",
+        "x-content-type-options: nosniff"
       ]
     },
     "h3/GET /sub": {
-      "body_length": 0,
+      "body_length": 19,
       "headers": [
         ":status: 404",
-        "content-length: 0",
-        "date"
+        "content-length: 19",
+        "content-type: text/plain; charset=utf-8",
+        "date",
+        "x-content-type-options: nosniff"
       ]
     },
     "h3_control": "type=0 frame=0x4",

@@ -114,6 +114,18 @@ func scriptedOrigin(t *testing.T, cert testCertificate, handle func(net.Conn)) s
 	return ln.Addr().String()
 }
 
+// countSpliced is an origin handler that counts the connections spliced to it: those that bring a byte. Every
+// connection is dialled early (origin_dial.go), so the origin also sees the relay's own, which close without one.
+func countSpliced(n *atomic.Int32) func(net.Conn) {
+	return func(c net.Conn) {
+		if b, _ := c.Read(make([]byte, 1)); b > 0 {
+			n.Add(1)
+		}
+		io.Copy(io.Discard, c)
+		c.Close()
+	}
+}
+
 func countSplices() int {
 	buf := make([]byte, 1<<20)
 	buf = buf[:runtime.Stack(buf, true)]
@@ -188,7 +200,7 @@ func TestTwinSplicesLeaveTheAdmission(t *testing.T) {
 func TestTwinRoutesACMEToTheRelay(t *testing.T) {
 	cert := newTestCertificate(t)
 	var spliced atomic.Int32
-	origin := scriptedOrigin(t, cert, func(c net.Conn) { spliced.Add(1); io.Copy(io.Discard, c); c.Close() })
+	origin := scriptedOrigin(t, cert, countSpliced(&spliced))
 	var pending atomic.Bool
 	relayTLS := &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if slices.Equal(hello.SupportedProtos, []string{acmeTLSProtocol}) {

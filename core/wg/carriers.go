@@ -102,6 +102,8 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
+	addressRace  bool
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts

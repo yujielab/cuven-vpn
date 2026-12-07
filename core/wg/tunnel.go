@@ -116,6 +116,13 @@ type Config struct {
 	// HTTPS/3 asks the relay for it as the session's downlink controller
 	// (NEG tcc or bb3), and the client's own sender uses it for upload.
 	TunnelCC TunnelCC
+	// AddressRace (DESIGN19 REL-A, 实验性) races the relay's addresses RFC 8305
+	// style, 250 ms apart and families interleaved, instead of one after
+	// another. Client only; nothing changes on the wire. It helps the HTTPS
+	// carriers, whose phase 1 is a handshake; with the raw UDP carrier phase
+	// 1 only opens a socket, so the first address always wins it and the
+	// race behaves as the sequential order.
+	AddressRace bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -127,6 +134,14 @@ type Config struct {
 	// fails, Open returns ErrPostQuantumUnavailable and nothing is sent
 	// inside the tunnel. It requires HTTPS3.
 	PQPresharedKeyRotation bool
+	// PQInCarrierOnly, with PQPresharedKeyRotation, keeps the rotation on
+	// the carrier connection (DESIGN19 PRIV-1: the relay grants pqi and the
+	// carrier's TLS key exchange is X25519MLKEM768; request and answer are
+	// padded). Without it a rotation the carrier cannot carry uses the
+	// separate connection (pqr), which an observer can tell apart; with it
+	// such a rotation fails closed (ErrPostQuantumUnavailable). The app should
+	// set it in 智能 and 高安全 (handoff/wire.md); nothing sets it yet.
+	PQInCarrierOnly bool
 }
 
 // carriers validates Carriers and applies its default.
@@ -381,6 +396,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
 	m.relayID = relayFingerprint(relayKey)
+	m.addressRace = cfg.AddressRace
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
 		m.resolveOnReconnect = true

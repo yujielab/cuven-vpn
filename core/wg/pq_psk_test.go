@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,36 +79,116 @@ type pqEnv struct {
 	cfg    Config
 	server *testServer
 	helper *pqServerHelper
+	// routes records the rotation requests the relay saw; accepts counts the relay's TCP connections.
+	routes  *pqRouteRecorder
+	accepts *atomic.Int32
+	quic    *itestForwarder
 }
 
+// pqRouteRecorder records the body length and protocol of each request to the rotation route.
+type pqRouteRecorder struct {
+	inner cuventransport.RouteHandler
+	mu    sync.Mutex
+	seen  []string // "<protocol> <content length>"
+}
+
+func (p *pqRouteRecorder) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
+	served := p.inner.ServeRoute(w, r)
+	if served {
+		p.mu.Lock()
+		p.seen = append(p.seen, fmt.Sprintf("%s %d", r.TLS.NegotiatedProtocol, r.ContentLength))
+		p.mu.Unlock()
+	}
+	return served
+}
+
+func (p *pqRouteRecorder) requests() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.seen)
+}
+
+// countingListener counts accepted connections.
+type countingListener struct {
+	net.Listener
+	accepts *atomic.Int32
+}
+
+func (l countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepts.Add(1)
+	}
+	return conn, err
+}
+
+// startPQEnv offers pqr (the separate connection only) when offer is set.
 func startPQEnv(t *testing.T, offer bool) *pqEnv {
+	t.Helper()
+	if offer {
+		return startPQEnvWith(t, cuventransport.NegSetOf(cuventransport.NegPQR))
+	}
+	return startPQEnvWith(t, cuventransport.NegSet(0))
+}
+
+// startPQEnvWith offers the NEG bits offer, with the rotation route when offer is not empty.
+func startPQEnvWith(t *testing.T, offer cuventransport.NegSet) *pqEnv {
+	t.Helper()
+	return startPQEnvDelayed(t, offer, 0)
+}
+
+// startPQEnvDelayed is startPQEnvWith with TCP to the relay delayed tcpDelay each way (pqDelayTCP).
+func startPQEnvDelayed(t *testing.T, offer cuventransport.NegSet, tcpDelay time.Duration) *pqEnv {
+	t.Helper()
+	return startPQEnvCurves(t, offer, tcpDelay, nil)
+}
+
+// startPQEnvCurves is startPQEnvDelayed with the relay's TLS (TCP and QUIC) limited to curves when not nil.
+func startPQEnvCurves(t *testing.T, offer cuventransport.NegSet, tcpDelay time.Duration, curves []tls.CurveID) *pqEnv {
 	t.Helper()
 	clientKey, serverKey := newWireGuardKey(t), newWireGuardKey(t)
 	psk, relayKey := randomSharedKey(t), randomSharedKey(t)
 	env := &pqEnv{server: startWireGuardServer(t, serverKey, clientKey.PublicKey(), psk)}
 	env.helper = &pqServerHelper{server: env.server, serverKey: serverKey, client: clientKey.PublicKey(), static: psk}
 	serverTLS, roots, _ := newTLSConfig(t, testServerName)
+	if curves != nil {
+		serverTLS.CurvePreferences = curves
+	}
 	relayUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	front, listener := itestListenPair(t)
+	front, tcpListener := itestListenPair(t)
+	env.accepts = new(atomic.Int32)
+	listener := countingListener{Listener: tcpListener, accepts: env.accepts}
 	endpoint := listener.Addr().(*net.TCPAddr).AddrPort()
-	itestForward(t, front, relayUDP.LocalAddr().(*net.UDPAddr).AddrPort())
+	env.quic = itestForward(t, front, relayUDP.LocalAddr().(*net.UDPAddr).AddrPort())
+	var relayListener net.Listener = listener
+	if tcpDelay > 0 {
+		inner, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pqDelayTCP(t, listener, inner.Addr().String(), tcpDelay)
+		relayListener = inner
+	}
 	ring, err := cuventransport.NewKeyRing([][]byte{relayKey})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var opts cuventransport.HTTPS3Options
+	// The server persona sets its own curves; a test that limits them runs without it.
+	opts.NoServerPersona = curves != nil
 	relay := cuventransport.RelayConfig{KeyRing: ring, Upstream: env.server.addr, MaxPeersPerIP: 64}
-	if offer {
-		relay.Negotiation.Offer = cuventransport.NegSetOf(cuventransport.NegPQR)
-		opts.Routes = cuventransport.NewPQRoutes(ring, env.helper, nil)
+	if offer != 0 {
+		relay.Negotiation.Offer = offer
+		env.routes = &pqRouteRecorder{inner: cuventransport.NewPQRoutes(ring, env.helper, nil)}
+		opts.Routes = env.routes
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- cuventransport.ServeHTTPSRelay(ctx, relayUDP, listener, serverTLS, serverTLS, relay, opts)
+		done <- cuventransport.ServeHTTPSRelay(ctx, relayUDP, relayListener, serverTLS, serverTLS, relay, opts)
 	}()
 	t.Cleanup(func() {
 		cancel()

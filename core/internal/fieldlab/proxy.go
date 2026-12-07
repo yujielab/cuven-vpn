@@ -16,6 +16,28 @@ import (
 type Path struct {
 	Name     string
 	Up, Down emulate.Config
+	// MTU is the path MTU in bytes of IPv4 packet; 0 means DefaultMTU.
+	// Bigger packets are dropped without ICMP (a black hole) and counted.
+	MTU int
+}
+
+// DefaultMTU is the path MTU when Path.MTU is zero.
+const DefaultMTU = 1500
+
+// udpIPv4Overhead is the IPv4 and UDP header bytes around a datagram.
+const udpIPv4Overhead = 28
+
+func (p Path) mtu() int {
+	if p.MTU > 0 {
+		return p.MTU
+	}
+	return DefaultMTU
+}
+
+// MTUStats are what a proxy's path MTU did in one direction.
+type MTUStats struct {
+	Oversize uint64 // datagrams dropped for exceeding the MTU
+	MaxSize  int    // the largest IPv4 packet seen, delivered or not
 }
 
 // UDPProxy relays UDP between clients and one server address through a
@@ -27,10 +49,13 @@ type UDPProxy struct {
 	target *net.UDPAddr
 	up     *emulate.Link
 	down   *emulate.Link
+	mtu    int
 
 	mu       sync.Mutex
 	backends map[netip.AddrPort]*net.UDPConn
 	closed   bool
+	upMTU    MTUStats
+	downMTU  MTUStats
 	upQ      *delayQueue
 	downQ    *delayQueue
 }
@@ -49,6 +74,7 @@ func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, erro
 		up:       emulate.NewLink(path.Up, seed),
 		down:     emulate.NewLink(path.Down, seed^0x5bd1e995),
 		backends: map[netip.AddrPort]*net.UDPConn{},
+		mtu:      path.mtu(),
 		upQ:      newDelayQueue(),
 		downQ:    newDelayQueue(),
 	}
@@ -58,6 +84,26 @@ func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, erro
 
 // Addr is where clients send.
 func (p *UDPProxy) Addr() netip.AddrPort { return p.front.LocalAddr().(*net.UDPAddr).AddrPort() }
+
+// MTUStats returns the path MTU's counters for each direction.
+func (p *UDPProxy) MTUStats() (up, down MTUStats) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.upMTU, p.downMTU
+}
+
+// fits applies the path MTU to an n-byte datagram in one direction.
+func (p *UDPProxy) fits(n int, st *MTUStats) bool {
+	size := n + udpIPv4Overhead
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st.MaxSize = max(st.MaxSize, size)
+	if size > p.mtu {
+		st.Oversize++
+		return false
+	}
+	return true
+}
 
 // MaxLateness is the most any packet was delivered after its scheduled time.
 func (p *UDPProxy) MaxLateness() time.Duration { return max(p.upQ.lateness(), p.downQ.lateness()) }
@@ -81,6 +127,9 @@ func (p *UDPProxy) readFront() {
 		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
 		back, err := p.backend(from)
 		if err != nil {
+			continue
+		}
+		if !p.fits(n, &p.upMTU) {
 			continue
 		}
 		data := append([]byte(nil), buf[:n]...)
@@ -114,6 +163,9 @@ func (p *UDPProxy) backend(client netip.AddrPort) (*net.UDPConn, error) {
 			n, err := b.Read(buf)
 			if err != nil {
 				return
+			}
+			if !p.fits(n, &p.downMTU) {
+				continue
 			}
 			data := append([]byte(nil), buf[:n]...)
 			at, reason := p.down.Process(time.Now(), p.packet(data, client))

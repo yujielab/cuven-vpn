@@ -38,6 +38,9 @@ final class ComparisonRecorder {
     private(set) var run: ComparisonRun?
     /// The saved configuration changed since the run began; no connection is counted any more.
     private(set) var paused = false
+    /// This launch removed a stored run whose feature can no longer be compared (for example a choice
+    /// that runs today's behaviour until its gate opens). In memory only: the page says so once.
+    private(set) var droppedRun = false
     /// A digest of the configuration the run belongs to (memory only); nil until a configuration
     /// is seen after a relaunch.
     @ObservationIgnored private var configuration: String?
@@ -80,7 +83,11 @@ final class ComparisonRecorder {
 
     private func restore(_ catalogue: [ExperimentalFeature]) {
         guard let store, let data = store.load() else { return }
-        guard let record = ComparisonRecord.decode(data),
+        let record = ComparisonRecord.decode(data)
+        if let record, !ExperimentalCatalog.candidates(catalogue).contains(where: { $0.id == record.feature }) {
+            droppedRun = true
+        }
+        guard let record,
               let feature = ExperimentalCatalog.candidates(catalogue).first(where: {
                   $0.id == record.feature && $0.comparable && !$0.failsClosed && !$0.profile
               }),

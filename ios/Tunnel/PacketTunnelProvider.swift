@@ -54,6 +54,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 对比测试's arm B, only on starts the app makes.
         let experimentsOption = ExperimentalStart.armOption(options)
         state.async {
+            // A new configuration (after 「删除配置和密钥」): clear this container's copies first, before
+            // the notifier or the start reads them (ExtensionErasure).
+            ExtensionErasure.apply(generation: (self.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
             self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
                 try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
@@ -375,16 +379,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func applyExemptions(_ settings: ExemptionSettings) -> Data {
         let stored = exemptionCache.load()
         let newest = ExemptionSettings.newest(stored, settings)
-        if newest == settings, newest != stored {
-            exemptionCache.save(settings)
-            if let session, let bypass = session.exemptions?.bypass {
-                try? bypass.setRules(settings.encodedString)
-                if session.routesInstalled && !session.ready {
-                    markBlocking(session)
-                }
+        guard newest == settings else { return ExemptionMessage.reply(revision: newest.revision) }
+        // Cached even when the layer refuses the rules, so the next start retries them.
+        if newest != stored { exemptionCache.save(settings) }
+        guard let session, let bypass = session.exemptions?.bypass else {
+            return ExemptionMessage.reply(revision: newest.revision)
+        }
+        // Applied when new, and again on a resend while the layer is behind (a refused earlier try
+        // already cached them).
+        if newest != stored || UInt64(max(0, bypass.revision())) < settings.revision {
+            _ = try? bypass.setRules(settings.encodedString)
+            if session.routesInstalled && !session.ready {
+                markBlocking(session)
             }
         }
-        return ExemptionMessage.reply(revision: newest.revision)
+        // The revision actually in effect, so the app resends while it is behind.
+        return ExemptionMessage.reply(revision: UInt64(max(0, bypass.revision())))
     }
 
     /// While the tunnel blocks traffic (reconnecting, fail-closed), exempt names keep working only if
@@ -553,7 +563,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                           routesInstalled: session.routesInstalled) {
                 case .wait:
                     // The settings installed while it dialed finish it (preinstallSettings); if they
-                    // do not answer in time, it installs its own as today.
+                    // do not answer in time, it installs its own as today. The early
+                    // setTunnelNetworkSettings may still answer after that: its answer is ignored
+                    // (earlySettings is no longer .pending) and the system applies the same settings
+                    // again. "No second install beside a pending early one" holds only within the wait.
                     session.awaitingSettings = engine
                     self.state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session, weak engine] in
                         guard let self, let session, let engine, self.session === session, session.engine === engine,
@@ -787,13 +800,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         readFromBypass(session, bypass: bypass)
     }
 
+    /// Hands the 例外网络 layer's DNS answers and direct flows to the device. Like the shield's reader,
+    /// it stops only when the layer is closed or the session changed; a batch with a packet that does
+    /// not decode loses only that packet (ShieldReading).
     private func readFromBypass(_ session: Session, bypass: MobileBypass) {
         worker.async {
-            let batch: Data? = try? bypass.readBatch()
+            let read = Result<Data, any Error> { try bypass.readBatch() }
             self.state.async {
-                guard self.session === session, session.exemptions?.bypass === bypass, let batch,
-                      let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) else { return }
-                _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                let current = self.session === session && session.exemptions?.bypass === bypass
+                switch ShieldReading.step(read, current: current, mtu: TunnelConfiguration.mtu,
+                                          maxPackets: PacketBatch.maxPackets) {
+                case .stop:
+                    return
+                case .skip:
+                    break
+                case .deliver(let packets, let protocols):
+                    _ = self.packetFlow.writePackets(packets, withProtocols: protocols)
+                }
                 self.readFromBypass(session, bypass: bypass)
             }
         }
@@ -1155,6 +1178,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case .awaitEarly:
             session.failClosedAwaitingSettings = true
             // An answer that never comes must not stall the start: install as today after the wait.
+            // The early setTunnelNetworkSettings may still answer after that: its answer is ignored
+            // (earlySettings is no longer .pending) and the system applies the same settings again.
             state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session] in
                 guard let self, let session, self.session === session, session.failClosedAwaitingSettings else { return }
                 session.failClosedAwaitingSettings = false

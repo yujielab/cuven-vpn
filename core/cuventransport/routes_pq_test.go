@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -38,6 +39,7 @@ func TestPQRoutes(t *testing.T) {
 	helper := &pqTestHelper{}
 	f := tcpStartRelay(t, RelayConfig{KeyRing: ring}, HTTPS3Options{Routes: NewPQRoutes(ring, helper, nil)})
 	revert := append([]byte{pqpsk.OpRevert}, make([]byte, pqpsk.RevertSize-1)...)
+	var lastAnswer int
 	send := func(path string, authorized bool, body []byte) int {
 		client := f.dialTCP(t)
 		header := http.Header{}
@@ -55,6 +57,8 @@ func TestPQRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		answer, _ := io.ReadAll(response.Body)
+		lastAnswer = len(answer)
 		response.Body.Close()
 		return response.StatusCode
 	}
@@ -76,11 +80,36 @@ func TestPQRoutes(t *testing.T) {
 	if helper.calls.Load() != 1 {
 		t.Fatalf("%d helper calls", helper.calls.Load())
 	}
+	// PRIV-1: a padded request (on the carrier connection) reaches the helper unpadded and gets a padded answer;
+	// an unpadded one keeps its plain answer; padding that is not zero is refused.
+	rotate := append([]byte{pqpsk.OpRotate}, make([]byte, pqpsk.RotateSize-1)...)
+	if code := send(path, true, pqpsk.PadRequest(rotate)); code != http.StatusOK || lastAnswer != pqpsk.PaddedSize {
+		t.Fatalf("padded rotation: HTTP %d, %d bytes", code, lastAnswer)
+	}
+	if code := send(path, true, pqpsk.PadRequest(revert)); code != http.StatusOK || lastAnswer != pqpsk.PaddedSize {
+		t.Fatalf("padded revert: HTTP %d, %d bytes", code, lastAnswer)
+	}
+	if code := send(path, true, rotate); code != http.StatusOK || lastAnswer != pqpsk.CTSize {
+		t.Fatalf("unpadded rotation: HTTP %d, %d bytes", code, lastAnswer)
+	}
+	bad := pqpsk.PadRequest(revert)
+	bad[pqpsk.PaddedSize-1] = 1
+	if code := send(path, true, bad); code != http.StatusBadRequest || lastAnswer != pqpsk.PaddedSize {
+		t.Fatalf("non-zero padding: HTTP %d with %d bytes", code, lastAnswer)
+	}
+	// The three valid requests reached the helper; the one with non-zero padding did not.
+	if helper.calls.Load() != 4 {
+		t.Fatalf("%d helper calls, want 4", helper.calls.Load())
+	}
 	for err, want := range map[error]int{pqpsk.Refusal("rate"): http.StatusTooManyRequests,
 		pqpsk.Refusal("proof"): http.StatusForbidden, pqpsk.ErrUnavailable: http.StatusServiceUnavailable} {
 		helper.err = err
-		if code := send(path, true, revert); code != want {
-			t.Fatalf("%v: HTTP %d, want %d", err, code, want)
+		if code := send(path, true, revert); code != want || lastAnswer != 0 {
+			t.Fatalf("%v: HTTP %d with %d bytes, want %d and none", err, code, lastAnswer, want)
+		}
+		// PRIV-1: a refusal of a padded request is padded too, so it is not a size distinguisher.
+		if code := send(path, true, pqpsk.PadRequest(revert)); code != want || lastAnswer != pqpsk.PaddedSize {
+			t.Fatalf("%v, padded: HTTP %d with %d bytes, want %d and %d", err, code, lastAnswer, want, pqpsk.PaddedSize)
 		}
 	}
 }

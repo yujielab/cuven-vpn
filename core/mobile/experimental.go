@@ -37,7 +37,8 @@ type experiment struct {
 	// nothing from the relay.
 	RelayBit int `json:"relayBit"`
 	// FailsClosed marks a feature that blocks traffic rather than fall back when it cannot work. Such a feature never
-	// takes part in 对比测试: an A/B arm must never be stricter or weaker than what the user chose.
+	// takes part in 对比测试: an A/B arm must never be weaker than what the user chose, nor block traffic beyond
+	// holding it while a connection is being made (提前安装隧道设置's arm B does that, and 对比测试 says so).
 	FailsClosed bool `json:"failsClosed"`
 	// Comparable marks a feature 对比测试 may alternate against today's behaviour.
 	Comparable bool `json:"comparable"`
@@ -97,6 +98,10 @@ type experimentChoice struct {
 	// ID is "" for the first choice (today's behaviour), otherwise "<feature id>-<choice>".
 	ID    string `json:"id"`
 	Title string `json:"title"`
+	// Armable says 对比测试 may take the choice as arm B: false while the choice runs today's behaviour
+	// anyway (a gate not passed), so a run could only measure "no difference". The app leaves such a choice
+	// out of the candidates and ExperimentalSet refuses it as an arm; the user may still choose it.
+	Armable bool `json:"armable"`
 }
 
 // experimentNoRelayBit marks a feature the relay does not take part in.
@@ -181,7 +186,8 @@ func ExperimentalList() string {
 //     so an id can never turn on something this build does not have;
 //   - a feature whose requirements the configuration does not meet stays off;
 //   - an arm id is accepted only for a feature marked Comparable and never for a FailsClosed one, and never in
-//     高安全模式, so an A/B arm cannot make a connection stricter or weaker than the user chose.
+//     高安全模式, so an A/B arm never makes a connection weaker than the user chose; it may hold traffic while the
+//     connection is being made (提前安装隧道设置), never block it beyond that.
 //
 // A picker turns on at most one of its choices: the saved one when exactly one is saved, otherwise (today's
 // behaviour saved) the arm's under the arm rule; its exclusions (高安全模式 for 隧道拥塞控制) keep it on today's
@@ -210,7 +216,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			// The saved choice, when exactly one is saved; otherwise the arm's, only from today's behaviour.
 			choice := experimentChoiceOf(e, fromSaved)
 			if choice == "" && experimentChoiceCount(e, fromSaved) == 0 && armable {
-				choice = experimentChoiceOf(e, fromArm)
+				if arm := experimentChoiceOf(e, fromArm); experimentChoiceArmable(e, arm) {
+					choice = arm
+				}
 			}
 			if choice != "" && experimentMeets(e, met) {
 				active[choice] = true
@@ -283,6 +291,16 @@ func experimentChoiceOf(e experiment, ids map[string]bool) string {
 		}
 	}
 	return ""
+}
+
+// experimentChoiceArmable reports whether choice id of picker e may be an arm.
+func experimentChoiceArmable(e experiment, id string) bool {
+	for _, c := range e.Choices {
+		if c.ID == id {
+			return id != "" && c.Armable
+		}
+	}
+	return false
 }
 
 // experimentOn reports whether the extension turned the feature on for this connection. Code that wires an EXP

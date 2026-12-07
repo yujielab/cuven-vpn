@@ -29,7 +29,7 @@ const (
 )
 
 // tcpHTTP2Config returns the HTTP/2 settings of the relay's TCP port. With
-// the carrier, every connection grants TCPCarrierWindow per stream and per
+// the carrier, every connection grants relayCarrierWindow per stream and per
 // connection, so a carrier's uploads are not capped at the Go default of
 // 1 MiB per round trip. A connection holds at most that much unread, and an
 // unauthenticated one far less: the carrier's handler reads continuously,
@@ -40,8 +40,8 @@ const (
 func tcpHTTP2Config(carrier bool) *http.HTTP2Config {
 	config := &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams}
 	if carrier {
-		config.MaxReceiveBufferPerConnection = TCPCarrierWindow
-		config.MaxReceiveBufferPerStream = TCPCarrierWindow
+		config.MaxReceiveBufferPerConnection = relayCarrierWindow
+		config.MaxReceiveBufferPerStream = relayCarrierWindow
 	}
 	return config
 }
@@ -88,11 +88,13 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if !state.claimed.CompareAndSwap(false, true) {
 		w.WriteHeader(http.StatusConflict)
+		h.counters.refused()
 		return true
 	}
 	if !h.acquire() {
 		state.claimed.Store(false)
 		w.WriteHeader(http.StatusServiceUnavailable)
+		h.counters.refused()
 		return true
 	}
 	defer h.release()
@@ -101,6 +103,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	defer state.conn.Close()
 	if state.slot != nil && !state.slot.authorize() {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		h.counters.refused()
 		return true
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -110,12 +113,13 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	leave, ok := h.join(entry, cancel)
 	if !ok {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		h.counters.refused()
 		return true
 	}
 	defer leave()
 	// Announce, then raise (h2lite's server): the carrier's windows grow only now that it is authorized.
 	if raiser, ok := w.(interface{ RaiseReceiveWindow(stream, conn uint32) }); ok {
-		raiser.RaiseReceiveWindow(TCPCarrierWindow, TCPCarrierWindow)
+		raiser.RaiseReceiveWindow(relayCarrierWindow, relayCarrierWindow)
 	}
 	controller := http.NewResponseController(w)
 	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
@@ -123,6 +127,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	}
 	codec, err := NewHTTPS2Codec(key, session)
 	if err != nil {
+		h.counters.refused()
 		return true
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
@@ -136,6 +141,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 		w: w, controller: controller, body: r.Body, conn: state.conn,
 		tcp: tcpConnOf(state.conn), queue: sendq.New(h2DataQueue, h2CoverQueue), done: make(chan struct{}),
 	}
+	h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	h.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }
