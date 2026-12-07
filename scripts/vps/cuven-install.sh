@@ -51,6 +51,9 @@ export PATH LC_ALL=C
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
     ROME_USERS=$CONF_DIR/rome-users
+    ROME_LINKS=$CONF_DIR/rome-links
+    ROME_SWEEP_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-rome-sweep.service
+    ROME_SWEEP_TIMER_FILE=$ROOT/etc/systemd/system/cuven-rome-sweep.timer
     ORIGIN_DIR=$ROOT/etc/cuven-origin
     ORIGIN_UNIT_FILE=$ROOT/etc/systemd/system/cuven-origin.service
     REVOKED=$CONF_DIR/revoked
@@ -73,6 +76,7 @@ export PATH LC_ALL=C
     RELAY_UNIT=cuven-relay.service
     WG_UNIT=wg-quick@wg-cuven.service
     ENROLL_UNIT=cuven-enroll.socket
+    ROME_SWEEP_TIMER=cuven-rome-sweep.timer
     NET4=10.66.66
     NET6=fd66:66:
     # The relay accepts 256 keys over HTTPS; hosts 2-254 give 253 clients
@@ -255,7 +259,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -270,7 +274,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -316,6 +320,7 @@ load_settings() {
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
+        rome_offered) S_ROME_OFFERED=$value ;;
         mirage) S_MIRAGE=$value ;;
         mirage_strict) S_MIRAGE_STRICT=$value ;;
         rome_0rtt) S_ROME_0RTT=$value ;;
@@ -648,11 +653,15 @@ Options:
                     (cuven-wg-relay -server-persona=false); only if a client
                     misbehaves with the persona
   --server-persona  back to the persona (the default)
-  --rome            also serve Cuven Rome, a proxy protocol for Cuven's Rome
+  --rome            serve Cuven Rome, a proxy protocol for Cuven's Rome
                     client, on the same ports with the same certificate and
-                    decoy. When Rome has no user yet, the run adds one named
-                    home and prints its link; add more with cuvenctl rome add
-  --no-rome         stop serving Cuven Rome (its users are kept)
+                    decoy (the default for a new install; an existing install
+                    without it is asked once, and --yes accepts). Every code
+                    gets its own Rome user and a 2-in-1 QR code that sets up
+                    both; apps older than it reject that code. When Rome has
+                    no user yet, the run adds one named home and prints its
+                    link; add more with cuvenctl rome add
+  --no-rome         do not serve Cuven Rome (its users are kept)
   --rome-turbo-mbps N
                     the highest 极速模式 (turbo, a fixed-rate sender)
                     downlink a Rome user may be granted, 0 to 100000 Mbit/s;
@@ -706,6 +715,12 @@ PQ_PSK_GATE=1
 # installation keeps what it has. A relay build without the flag drops the
 # default with a warning instead of refusing the install. 0 restores opt-in.
 TCP_TERM_NEW_DEFAULT=${CUVEN_TCP_TERM_NEW_DEFAULT:-1}
+# ROME_NEW_DEFAULT (one-click Solomon + Rome): 1 serves Cuven Rome on a new
+# installation unless --no-rome is given, and every code gets its own Rome
+# user (the 2-in-1 QR code). An existing installation without Rome is offered
+# it once (ROME_OFFERED); --yes accepts. A relay build without Rome drops the
+# default with a warning. 0 restores opt-in (--rome).
+ROME_NEW_DEFAULT=${CUVEN_ROME_NEW_DEFAULT:-1}
 TCP_TERM_DEFAULTED=0
 # BBR3_GATE is 1 once the relay's BBRv3 passes its gate (agile flips
 # bbr3.GatePassed and patch 19 installs it); until then a relay refuses to start
@@ -1156,9 +1171,15 @@ resolve_options() {
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
-    ROME=$S_ROME ROME_0RTT=$S_ROME_0RTT ROME_TURBO=${OPT_ROME_TURBO:-$S_ROME_TURBO}
+    ROME=$S_ROME ROME_0RTT=$S_ROME_0RTT ROME_TURBO=${OPT_ROME_TURBO:-$S_ROME_TURBO} ROME_OFFERED=$S_ROME_OFFERED
+    ((HAVE_PREVIOUS || !ROME_NEW_DEFAULT)) || ROME=1
     ((OPT_ROME == 0)) || ROME=1
     ((OPT_NO_ROME == 0)) || ROME=0
+    if ((ROME || OPT_NO_ROME || (!HAVE_PREVIOUS && ROME_NEW_DEFAULT))); then
+        ROME_OFFERED=1
+    elif ((ROME_NEW_DEFAULT && !ROME_OFFERED)); then
+        offer_rome
+    fi
     ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
     ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     # PROBE-1, Mirage 直通: on by default for a new install with a domain (its QR codes carry device tokens; there are
@@ -1560,7 +1581,7 @@ write_settings() {
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
-        printf 'rome=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_0RTT" "$ROME_TURBO"
+        printf 'rome=%s\nrome_offered=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_OFFERED" "$ROME_0RTT" "$ROME_TURBO"
         printf 'mirage=%s\nmirage_strict=%s\n' "$MIRAGE" "$MIRAGE_STRICT"
         printf 'default_site=%s\n' "$DEFAULT_SITE"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
@@ -2501,11 +2522,75 @@ start_relay() {
     wait_for_relay "$PORT" || die "$RELAY_UNIT is not listening on UDP $PORT; see: journalctl -u $RELAY_UNIT"
 }
 
+# offer_rome asks, once, whether an existing installation without Rome should
+# serve it too; --yes accepts. Without a terminal nothing is asked or stored.
+offer_rome() {
+    local question="Also serve Cuven Rome on the same ports, so that each code's QR code sets up both Solomon and Rome (2-in-1)?" answer
+    if ((ASSUME_YES)); then
+        log "$question Yes (--yes; --no-rome declines)."
+        ROME=1 ROME_OFFERED=1
+        return 0
+    fi
+    if ! { printf '%s [y/N] ' "$question" >/dev/tty; } 2>/dev/null; then
+        log "Cuven Rome is off; cuven-install.sh --rome turns it on (2-in-1 codes)."
+        return 0
+    fi
+    read -r answer </dev/tty || answer=''
+    ROME_OFFERED=1
+    if [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+        ROME=1
+    else
+        log "Cuven Rome stays off; cuven-install.sh --rome turns it on later. You will not be asked again."
+    fi
+}
+
+# setup_rome_sweep writes cuven-rome-sweep.timer, which runs cuvenctl rome
+# sweep hourly (the Rome users of revoked or expired codes), with Rome on, and
+# removes it with Rome off.
+setup_rome_sweep() {
+    if ((ROME == 0)); then
+        if [[ -e $ROME_SWEEP_TIMER_FILE ]]; then
+            systemctl disable --now "$ROME_SWEEP_TIMER" >/dev/null 2>&1 || true
+            rm -f -- "$ROME_SWEEP_TIMER_FILE" "$ROME_SWEEP_SERVICE_FILE"
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
+    write_file "$ROME_SWEEP_SERVICE_FILE" 0644 root:root <<'EOF_UNIT' || die "could not write $ROME_SWEEP_SERVICE_FILE"
+[Unit]
+Description=Cuven Rome: suspend the Rome users of expired codes, remove those of revoked ones
+After=cuven-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cuvenctl rome sweep
+EOF_UNIT
+    write_file "$ROME_SWEEP_TIMER_FILE" 0644 root:root <<'EOF_UNIT' || die "could not write $ROME_SWEEP_TIMER_FILE"
+[Unit]
+Description=Cuven Rome: hourly sweep of the Rome users of codes
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF_UNIT
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now "$ROME_SWEEP_TIMER" >/dev/null 2>&1 || warn "could not start $ROME_SWEEP_TIMER"
+}
+
 # add_first_rome_user adds a Rome user named home and prints its link when
-# Rome is on and has no user yet.
+# Rome is on and has no user yet, unless codes exist that get their own.
 add_first_rome_user() {
     ((ROME)) || return 0
     (($(count_rome_users) == 0)) || return 0
+    # 2-in-1: with codes, each code gets its own Rome user instead (cuvenctl code show adds it).
+    if ((ROME_NEW_DEFAULT && $(count_codes) > 0)); then
+        log "Each code gets its own Rome user: cuvenctl code show NAME prints its 2-in-1 QR code, which sets up both Solomon and Rome."
+        return 0
+    fi
     "$CTL_BIN" rome add home || die "could not add the Rome user home"
 }
 
@@ -2576,6 +2661,7 @@ main() {
     restore_psks
     start_relay
     start_origin
+    setup_rome_sweep
     add_first_code
     add_first_rome_user
 
@@ -2624,6 +2710,9 @@ main() {
         ((ROME_TURBO == 0)) || turbo="turbo up to $ROME_TURBO Mbit/s per user"
         ((ROME_0RTT)) || early="no 0-RTT"
         log "Cuven Rome: on the same ports, $(count_rome_users) user(s), $turbo, $early. Users: cuvenctl rome add NAME | rome list | rome remove NAME; --no-rome turns it off."
+        log "2-in-1 codes: each code (cuvenctl code add NAME) gets its own Rome user, and its QR code sets up both Solomon and Rome; code revoke removes the user, and once the code's window ends the user is suspended (code open resumes it). --solomon-only and --rome-only show one of them."
+        warn "Cuven 应用的旧版本会拒绝 2-in-1 二维码（未知字段 \"r\"）：请先更新应用，或用 cuvenctl code show NAME --solomon-only 显示只含 Solomon 的二维码。"
+        warn "Cuven apps older than the 2-in-1 code reject its QR code (unknown key \"r\"): update the app first, or show a Solomon-only code with: cuvenctl code show NAME --solomon-only"
     fi
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."

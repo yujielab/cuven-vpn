@@ -34,6 +34,8 @@ export STUB_REAL_WG
 # The tests below pin the opt-in rules and the unit's other flags with TCP
 # termination's new-install default off; test_tcp_term_default turns it on.
 export CUVEN_TCP_TERM_NEW_DEFAULT=0
+# Likewise with Rome's new-install default off; test_rome_2in1 turns it on.
+export CUVEN_ROME_NEW_DEFAULT=0
 base_path=$PATH
 stub_commands=(systemctl ss wg ip iptables ip6tables getent useradd userdel groupdel ufw firewall-cmd curl
     qrencode chown sysctl modprobe timedatectl apt-get dnf wg-quick)
@@ -1967,6 +1969,153 @@ decode_rome() {
     printf '%s' "$text" | base64 -d
 }
 
+# expect_2in1 checks that the QR input holds a 2-in-1 code named $1 whose "r"
+# is the stored link of that code's own Rome user, and that the QR code fits.
+expect_2in1() {
+    local payload json link users=$root/etc/cuven/rome-users
+    payload=$(cat "$STUB_STATE/qr-input")
+    [[ $payload == CUVEN1:* ]] || fail "the QR code holds $payload"
+    # QR fits: the payload decoder's limit, inside a version-40 L code's 2953 bytes.
+    ((${#payload} <= 2048)) || fail "the 2-in-1 code has ${#payload} bytes"
+    json=$(decode "$payload")
+    expect_eq "$(field "$json" t)" enroll "code kind"
+    expect_eq "$(field "$json" n)" "$1" "code name"
+    link=$(field "$json" r)
+    [[ $link == ROME1:* ]] || fail "the code has no Rome link: $json"
+    expect_eq "$link" "$(cat "$root/etc/cuven/rome-links/$1")" "stored link of $1"
+    expect_eq "$(field "$(decode_rome "$link")" n)" "$1" "Rome user name"
+    expect_eq "$(grep -c "# $1\$" "$users")" 1 "Rome users named $1"
+    expect_eq "$(grep "# $1\$" "$users" | cut -d ' ' -f 1)" "$(field "$(decode_rome "$link")" u)" "key ID of $1"
+    expect_mode "$root/etc/cuven/rome-links/$1" 600
+}
+
+test_rome_2in1() {
+    new_env rome-2in1
+    export CUVEN_ROME_NEW_DEFAULT=1
+    local unit=$root/etc/systemd/system/cuven-relay.service users=$root/etc/cuven/rome-users conf=$root/etc/cuven/cuven.conf
+    # A fresh install serves both, and its first code is 2-in-1 with its own Rome user (no extra user home).
+    expect_status 0 install_cuven --host 203.0.113.10 --name family
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    expect_grep '^rome=1$' "$conf"
+    expect_grep '^rome_offered=1$' "$conf"
+    expect_2in1 family
+    expect_eq "$(grep -cv '^#' "$users")" 1 "Rome users after a fresh install"
+    expect_mode "$root/etc/cuven/rome-links" 700
+    expect_grep 'OnCalendar=hourly' "$root/etc/systemd/system/cuven-rome-sweep.timer"
+    expect_grep '^ExecStart=/usr/local/sbin/cuvenctl rome sweep$' "$root/etc/systemd/system/cuven-rome-sweep.service"
+    expect_grep 'enable --now cuven-rome-sweep.timer' "$STUB_LOG"
+    expect_grep 'sets up both Cuven Solomon and Cuven Rome' "$env/err"
+    expect_grep 'older than the 2-in-1 code reject its QR code \(unknown key "r"\)' "$env/err"
+    expect_no_grep 'ROME1:|CUVEN1:' "$env/out"
+    expect_no_grep 'ROME1:|CUVEN1:' "$env/err"
+    # The relay confirmed the users file.
+    grep -q " rome-users=$(sha256sum <"$users" | cut -d ' ' -f 1) " "$root/var/lib/cuven-relay/reload-status" ||
+        fail "the reload status does not hold the users file's digest"
+
+    # code show prints the same 2-in-1 code; --solomon-only and --rome-only one half.
+    cp "$STUB_STATE/qr-input" "$env/first"
+    expect_status 0 ctl code show family
+    cmp -s "$env/first" "$STUB_STATE/qr-input" || fail "code show printed another 2-in-1 code"
+    expect_status 0 ctl code show family --solomon-only --payload-only
+    expect_no_grep '"r":' <(decode "$(cat "$env/out")")
+    expect_eq "$(field "$(decode "$(cat "$env/out")")" n)" family "Solomon-only code"
+    expect_status 0 ctl code show family --rome-only --payload-only
+    expect_eq "$(cat "$env/out")" "$(cat "$root/etc/cuven/rome-links/family")" "--rome-only"
+    expect_status 2 ctl code show family --rome-only --solomon-only
+
+    # code add: 2-in-1 by default; --solomon-only adds no Rome user.
+    expect_status 0 ctl code add office --max 2
+    expect_2in1 office
+    expect_status 0 ctl code add guest --solomon-only --payload-only
+    expect_no_grep '"r":' <(decode "$(cat "$env/out")")
+    [[ ! -e $root/etc/cuven/rome-links/guest ]] || fail "--solomon-only stored a link"
+    expect_no_grep '# guest$' "$users"
+    # A later code show gives guest its Rome user.
+    expect_status 0 ctl code show guest
+    expect_2in1 guest
+
+    # Revoking a code removes its Rome user and link; the others stay.
+    expect_status 0 ctl code revoke office --yes
+    expect_no_grep '# office$' "$users"
+    [[ ! -e $root/etc/cuven/rome-links/office ]] || fail "code revoke kept the link"
+    expect_grep 'Removed Rome user office' "$env/err"
+    expect_grep '# family$' "$users"
+    grep -q " rome-users=$(sha256sum <"$users" | cut -d ' ' -f 1) " "$root/var/lib/cuven-relay/reload-status" ||
+        fail "the relay did not take up the removal"
+
+    # Past its window, rome sweep suspends the code's Rome user; code open resumes it.
+    sed -i -E 's/^(guest\t[a-z]+\t[0-9]+\t[0-9]+\t)[^\t]+/\12020-01-01T00:00:00Z/' "$root/etc/cuven/codes"
+    expect_status 0 ctl rome sweep
+    expect_grep '^[^#].* disabled # guest$' "$users"
+    expect_no_grep 'disabled # family$' "$users"
+    expect_status 0 ctl rome sweep
+    expect_eq "$(cat "$env/err")" "" "a second sweep"
+    # A code past its window that has no Rome user gets none.
+    expect_status 0 ctl code add late --expires 1h --payload-only --solomon-only
+    sed -i -E 's/^(late\t[a-z]+\t[0-9]+\t[0-9]+\t)[^\t]+/\12020-01-01T00:00:00Z/' "$root/etc/cuven/codes"
+    expect_status 0 ctl code show late --payload-only
+    expect_grep 'past its window' "$env/err"
+    expect_no_grep '# late$' "$users"
+    expect_status 0 ctl code open guest --expires 1d
+    expect_no_grep 'disabled # guest$' "$users"
+    expect_grep 'can connect again' "$env/err"
+
+    # --no-rome on a fresh install serves Solomon only.
+    new_env rome-2in1-off
+    export CUVEN_ROME_NEW_DEFAULT=1
+    expect_status 0 install_cuven --host 203.0.113.10 --no-rome
+    expect_no_grep ' -rome-' "$root/etc/systemd/system/cuven-relay.service"
+    expect_grep '^rome=0$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '"r":' <(decode "$(cat "$STUB_STATE/qr-input")")
+    [[ ! -e $root/etc/systemd/system/cuven-rome-sweep.timer ]] || fail "a sweep timer without Rome"
+    # Uninstall removes the links and the timer.
+    new_env rome-2in1-uninstall
+    export CUVEN_ROME_NEW_DEFAULT=1
+    expect_status 0 install_cuven --host 203.0.113.10
+    expect_status 0 ctl uninstall --yes
+    [[ ! -e $root/etc/cuven && ! -e $root/etc/systemd/system/cuven-rome-sweep.timer ]] || fail "uninstall left Rome's links or timer"
+}
+
+test_rome_upgrade_offer() {
+    new_env rome-offer
+    local conf=$root/etc/cuven/cuven.conf users=$root/etc/cuven/rome-users
+    # An install from before the default, without Rome.
+    CUVEN_ROME_NEW_DEFAULT=0 expect_status 0 install_cuven --host 203.0.113.10
+    expect_grep '^rome=0$' "$conf"
+    # The upgrade offers Rome once; --yes (install_cuven passes it) accepts.
+    export CUVEN_ROME_NEW_DEFAULT=1
+    expect_status 0 install_cuven
+    expect_grep 'Also serve Cuven Rome .* Yes \(--yes' "$env/err"
+    expect_grep '^rome=1$' "$conf"
+    expect_grep '^rome_offered=1$' "$conf"
+    expect_grep ' -rome-users /etc/cuven/rome-users' "$root/etc/systemd/system/cuven-relay.service"
+    expect_grep 'cuvenctl code show NAME prints its 2-in-1 QR code' "$env/err"
+    [[ ! -s $users ]] || expect_no_grep '^[^#]' "$users"
+    # The existing code gets its Rome user when it is next shown.
+    expect_status 0 ctl code show home
+    expect_2in1 home
+    # --no-rome turns it off, and a later run does not ask again.
+    expect_status 0 install_cuven --no-rome
+    expect_grep '^rome=0$' "$conf"
+    [[ ! -e $root/etc/systemd/system/cuven-rome-sweep.timer ]] || fail "--no-rome kept the sweep timer"
+    expect_status 0 install_cuven
+    expect_grep '^rome=0$' "$conf"
+    expect_no_grep 'Also serve Cuven Rome' "$env/err"
+    # With Rome off, code show prints a Solomon-only code and says why.
+    expect_status 0 ctl code show home --payload-only
+    expect_no_grep '"r":' <(decode "$(cat "$env/out")")
+    # Revoking it still removes its (now unused) Rome user.
+    expect_status 0 ctl code revoke home --yes
+    expect_no_grep '# home$' "$users"
+    [[ ! -e $root/etc/cuven/rome-links/home ]] || fail "code revoke kept the link with Rome off"
+    # Without a terminal and without --yes nothing is asked or stored.
+    new_env rome-offer-notty
+    CUVEN_ROME_NEW_DEFAULT=0 expect_status 0 install_cuven --host 203.0.113.10
+    CUVEN_ROME_NEW_DEFAULT=1 expect_status 0 setsid bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl"
+    expect_grep '^rome=0$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^rome_offered=0$' "$root/etc/cuven/cuven.conf"
+}
+
 test_rome() {
     new_env rome
     local unit=$root/etc/systemd/system/cuven-relay.service users=$root/etc/cuven/rome-users link json line
@@ -2612,6 +2761,7 @@ tests=(
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome test_mirage
+    test_rome_2in1 test_rome_upgrade_offer
 )
 failed=()
 for test in "${tests[@]}"; do

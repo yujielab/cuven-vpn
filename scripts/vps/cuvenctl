@@ -41,6 +41,9 @@ export PATH LC_ALL=C
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
     ROME_USERS=$CONF_DIR/rome-users
+    ROME_LINKS=$CONF_DIR/rome-links
+    ROME_SWEEP_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-rome-sweep.service
+    ROME_SWEEP_TIMER_FILE=$ROOT/etc/systemd/system/cuven-rome-sweep.timer
     ORIGIN_DIR=$ROOT/etc/cuven-origin
     ORIGIN_UNIT_FILE=$ROOT/etc/systemd/system/cuven-origin.service
     REVOKED=$CONF_DIR/revoked
@@ -63,6 +66,7 @@ export PATH LC_ALL=C
     RELAY_UNIT=cuven-relay.service
     WG_UNIT=wg-quick@wg-cuven.service
     ENROLL_UNIT=cuven-enroll.socket
+    ROME_SWEEP_TIMER=cuven-rome-sweep.timer
     NET4=10.66.66
     NET6=fd66:66:
     # The relay accepts 256 keys over HTTPS; hosts 2-254 give 253 clients
@@ -245,7 +249,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -260,7 +264,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -306,6 +310,7 @@ load_settings() {
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
+        rome_offered) S_ROME_OFFERED=$value ;;
         mirage) S_MIRAGE=$value ;;
         mirage_strict) S_MIRAGE_STRICT=$value ;;
         rome_0rtt) S_ROME_0RTT=$value ;;
@@ -483,16 +488,23 @@ Manages a Cuven Solomon server installed by cuven-install.sh. Run it as root.
 
 Multi-device codes (every device that scans one registers its own keys):
   code add NAME [--max N] [--expires DUR|never] [--show-text | --payload-only]
+           [--solomon-only | --rome-only]
                     add a code for up to N devices (1 to 253, default 5) that
                     new devices can join for DUR (1h to 8760h or 1d to 365d,
-                    default 7d) and print its QR code
-  code show NAME [--show-text | --payload-only]
-                    show the QR code of a code again
+                    default 7d) and print its QR code. With Cuven Rome on, the
+                    code gets its own Rome user (named NAME) and the QR code
+                    sets up both (2-in-1; apps older than it reject it);
+                    --solomon-only adds no Rome user and prints a Solomon-only
+                    code, --rome-only prints the Rome link alone
+  code show NAME [--show-text | --payload-only] [--solomon-only | --rome-only]
+                    show the QR code of a code again (2-in-1 by default with
+                    Rome on; a code without a Rome user gets one)
   code open NAME [--max N] [--expires DUR|never]
                     reopen a code, extend its window or raise its limit
   code close NAME   stop new devices from joining; its devices keep working
   code revoke NAME [--devices] [--yes]
-                    delete a code (final); --devices also revokes its devices
+                    delete a code (final) and its Rome user; --devices also
+                    revokes its devices
   code list         list the codes
   device revoke NAME [--reuse-slot] [--close-code]
                     remove a device of a code: its peer, relay key and
@@ -521,6 +533,9 @@ Cuven Rome users (on a server installed with --rome):
   rome disable NAME suspend a user (its sessions end); rome enable NAME
                     lets it connect again with the same link
   rome list         list the users
+  rome sweep        remove the Rome users of deleted codes and suspend those
+                    of codes past their window (cuven-rome-sweep.timer runs
+                    it hourly; code open lets a suspended one connect again)
 
   list              list the codes, the clients and the devices
   status [--peers]  show the services, the server settings and the counts;
@@ -993,6 +1008,17 @@ cmd_rome() {
         enable) log "Rome user $name can connect again with its link." ;;
         esac
         ;;
+    sweep)
+        (($# == 0)) || usage_error "rome sweep takes no arguments"
+        require_root rome sweep
+        require_installed
+        lock
+        if rome_sweep && ((S_ROME)); then
+            local reload=0
+            reload_relay || reload=$?
+            ((reload == 0)) || die "$ROME_USERS was updated, but the relay did not take it up: $(reload_message "$reload")"
+        fi
+        ;;
     list)
         (($# == 0)) || usage_error "rome list takes no arguments"
         require_root rome list
@@ -1001,7 +1027,7 @@ cmd_rome() {
         lock
         rome_list
         ;;
-    *) usage_error "rome takes add, remove, disable, enable or list" ;;
+    *) usage_error "rome takes add, remove, disable, enable, list or sweep" ;;
     esac
 }
 
@@ -1098,32 +1124,13 @@ cmd_rome_add() {
     lock
 
     ! rome_find "$name" || die "a Rome user named $name already exists (cuvenctl rome remove $name removes it)"
-    local link_arguments=(-payload-name "$name" -payload-host "$S_HOST" -payload-port "$S_PORT") pin
-    # A name (a domain, or the wildcard mode's label under its domain) is checked against the CA, so the link
-    # survives certificate renewals; only a bare IP's self-signed certificate is pinned (as add-client does).
-    if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
-        link_arguments+=(-payload-sni "$(server_name)")
-    else
-        pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
-        link_arguments+=(-payload-pin "$pin")
-    fi
-
-    # The private key exists only in the link: in a variable, never in a file or a command line.
-    make_secret_dir
-    local payload line options=''
-    payload=$("$RELAY_BIN" -rome-new-user -rome-user-out "$SECRETS/rome-user" "${link_arguments[@]}") ||
-        die "could not create the Rome user"
-    [[ $payload == ROME1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected link"
-    line=$(<"$SECRETS/rome-user")
-    [[ $line =~ ^[A-Za-z0-9_-]{22}\ [A-Za-z0-9_-]{43}$ ]] || die "cuven-wg-relay wrote an unexpected users line"
+    local payload options=''
     [[ -z $sessions ]] || options+=" sessions=$sessions"
     [[ -z $rate ]] || options+=" rate=$((rate * 125000))"
     [[ -z $turbo ]] || options+=" turbo=$((turbo * 125000))"
-    {
-        awk 1 "$ROME_USERS"
-        printf '%s%s # %s\n' "$line" "$options" "$name"
-    } | write_file "$ROME_USERS" 0640 "root:$RELAY_USER" || die "could not update $ROME_USERS"
-    cleanup
+    rome_create "$name" "$options"
+    payload=$ROME_LINK
+    ROME_LINK=''
 
     local reload=0
     reload_relay || reload=$?
@@ -1150,13 +1157,166 @@ cmd_rome_add() {
     fi
 }
 
+# rome_create adds the Rome user $1 with the users-file options $2 (each
+# with a leading space) and sets ROME_LINK to its link. The caller holds the
+# lock, has checked that the name is free and reloads the relay.
+rome_create() {
+    local name=$1 options=$2 pin line
+    local link_arguments=(-payload-name "$name" -payload-host "$S_HOST" -payload-port "$S_PORT")
+    # A name (a domain, or the wildcard mode's label under its domain) is checked against the CA, so the link
+    # survives certificate renewals; only a bare IP's self-signed certificate is pinned (as add-client does).
+    if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
+        link_arguments+=(-payload-sni "$(server_name)")
+    else
+        pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
+        link_arguments+=(-payload-pin "$pin")
+    fi
+
+    # The private key exists only in the link: in a variable, never in a command line.
+    make_secret_dir
+    ROME_LINK=$("$RELAY_BIN" -rome-new-user -rome-user-out "$SECRETS/rome-user" "${link_arguments[@]}") ||
+        die "could not create the Rome user"
+    [[ $ROME_LINK == ROME1:* && $ROME_LINK != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected link"
+    line=$(<"$SECRETS/rome-user")
+    [[ $line =~ ^[A-Za-z0-9_-]{22}\ [A-Za-z0-9_-]{43}$ ]] || die "cuven-wg-relay wrote an unexpected users line"
+    {
+        awk 1 "$ROME_USERS"
+        printf '%s%s # %s\n' "$line" "$options" "$name"
+    } | write_file "$ROME_USERS" 0640 "root:$RELAY_USER" || die "could not update $ROME_USERS"
+    cleanup
+}
+
+# rome_disabled succeeds when the Rome user $1 exists and is suspended.
+rome_disabled() {
+    awk -v name="$1" '{
+            i = index($0, "#")
+            if (i > 1) {
+                comment = substr($0, i + 1)
+                gsub(/^[ \t]+|[ \t\r]+$/, "", comment)
+                if (comment == name && (" " substr($0, 1, i - 1) " ") ~ /[ \t]disabled[ \t]/)
+                    found = 1
+            }
+        } END { exit !found }' "$ROME_USERS"
+}
+
+# ---- 2-in-1 codes ------------------------------------------------------------
+# Every code gets its own Rome user, named after the code, whose link is kept
+# in $ROME_LINKS/NAME (root only, as the code's secret in $CODES) and embedded
+# in the code as "r". Revoking the code removes the user; once the code's
+# new-device window has ended, rome sweep (cuven-rome-sweep.timer) suspends it
+# and code open lets it connect again.
+
+# code_link prints the link file of code $1.
+code_link() { printf '%s/%s\n' "$ROME_LINKS" "$1"; }
+
+# code_expired succeeds when the new-device window of code $1 has ended.
+code_expired() {
+    local until now
+    until=$(code_field "$1" 5) || return 1
+    [[ $until != - ]] || return 1
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    [[ ! $until > $now ]]
+}
+
+# code_rome_ensure makes sure code $1 has its Rome user and link, under the
+# lock; it sets CODE_ROME_ADDED to 1 when it added the user. It fails, with a
+# warning, when the code cannot have one (Rome off, the code's window has
+# ended, or a Rome user of that name exists that was not made for the code).
+code_rome_ensure() {
+    local name=$1 link
+    link=$(code_link "$name")
+    if [[ -f $link ]]; then
+        [[ -f $ROME_USERS ]] && rome_find "$name" && return 0
+        remove_secret_file "$link" # its user was removed with rome remove
+    fi
+    if ((S_ROME == 0)) || [[ ! -f $ROME_USERS ]]; then
+        warn "Cuven Rome is off on this server, so code $name imports Solomon only (cuven-install.sh --rome turns Rome on)"
+        return 1
+    fi
+    if rome_find "$name"; then
+        warn "the Rome user $name was not made for code $name (its link is not kept), so code $name imports Solomon only"
+        return 1
+    fi
+    if code_expired "$name"; then
+        warn "code $name is past its window, so it gets no Rome user (cuvenctl code open $name reopens it)"
+        return 1
+    fi
+    rome_create "$name" ''
+    { mkdir -p "$ROME_LINKS" && chmod 0700 "$ROME_LINKS"; } || die "could not create $ROME_LINKS"
+    printf '%s\n' "$ROME_LINK" | write_file "$link" 0600 root:root || die "could not store the Rome link of code $name"
+    ROME_LINK=''
+    CODE_ROME_ADDED=1
+}
+
+# code_rome_remove removes the Rome user and link of code $1, under the lock;
+# it fails when the code had none.
+code_rome_remove() {
+    local link
+    link=$(code_link "$1")
+    [[ -f $link ]] || return 1
+    if [[ -f $ROME_USERS ]] && rome_find "$1"; then
+        rome_edit "$1" remove || die "could not update $ROME_USERS"
+    fi
+    remove_secret_file "$link"
+}
+
+# rome_sweep removes the Rome users of codes that no longer exist and
+# suspends those of codes past their window, under the lock; it prints what
+# it did and fails when it changed nothing.
+rome_sweep() {
+    local link name changed=1
+    [[ -d $ROME_LINKS && -f $ROME_USERS ]] || return 1
+    for link in "$ROME_LINKS"/*; do
+        [[ -f $link ]] || continue
+        name=${link##*/}
+        if ! code_field "$name" 2 >/dev/null; then
+            code_rome_remove "$name"
+            log "Removed the Rome user of code $name, which no longer exists."
+            changed=0
+        elif code_expired "$name" && rome_find "$name" && ! rome_disabled "$name"; then
+            rome_edit "$name" disable || die "could not update $ROME_USERS"
+            log "Suspended the Rome user of code $name: the code is past its window (cuvenctl code open $name lets it connect again)."
+            changed=0
+        fi
+    done
+    return "$changed"
+}
+
+# show_code prints the payload of code $1 in MODE (both, solomon or rome):
+# the 2-in-1 code, the Solomon-only code or the code's Rome link. $2 is the
+# Solomon-only payload, $3 the server arguments as one line each.
+show_code() {
+    local name=$1 payload=$2 server=$3 arguments=() link
+    link=$(code_link "$name")
+    if [[ $MODE == solomon || ! -f $link ]] || ((S_ROME == 0)); then
+        [[ $MODE != rome ]] || die "code $name has no Rome user"
+        show_payload "$payload" "$SHOW_TEXT" "$PAYLOAD_ONLY"
+        return 0
+    fi
+    if [[ $MODE == rome ]]; then
+        ((PAYLOAD_ONLY)) || log "The Rome link of code $name (Rome user $name). It holds the user's private key."
+        show_payload "$(<"$link")" "$SHOW_TEXT" "$PAYLOAD_ONLY"
+        return 0
+    fi
+    mapfile -t arguments <<<"$server"
+    payload=$(admin code-show "${arguments[@]}" -rome-link-file "$link" "$name" 2>/dev/null) ||
+        die "could not create the 2-in-1 code of $name"
+    [[ $payload == CUVEN1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected payload"
+    if ((!PAYLOAD_ONLY)); then
+        log "This QR code sets up both Cuven Solomon and Cuven Rome (Rome user $name)."
+        log "Cuven apps older than the 2-in-1 code reject it (unknown key \"r\"): update the app, or show a Solomon-only"
+        log "code with: cuvenctl code show $name --solomon-only (--rome-only shows the Rome link alone)"
+    fi
+    show_payload "$payload" "$SHOW_TEXT" "$PAYLOAD_ONLY"
+}
+
 # parse_code_options reads the arguments of a code or device command into
 # NAME, MAX, EXPIRES, SHOW_TEXT, PAYLOAD_ONLY, DEVICES, REUSE_SLOT,
 # CLOSE_CODE and ASSUME_YES; $2 lists the options the command takes.
 parse_code_options() {
     local command=$1 allowed=$2 option value has_value
     shift 2
-    NAME='' MAX='' EXPIRES='' SHOW_TEXT=0 PAYLOAD_ONLY=0 DEVICES=0 REUSE_SLOT=0 CLOSE_CODE=0
+    NAME='' MAX='' EXPIRES='' SHOW_TEXT=0 PAYLOAD_ONLY=0 DEVICES=0 REUSE_SLOT=0 CLOSE_CODE=0 MODE=both
     while (($# > 0)); do
         option=$1 value='' has_value=0
         if [[ $option == --*=* ]]; then
@@ -1184,6 +1344,14 @@ parse_code_options() {
         --yes) ASSUME_YES=1 ;;
         --reuse-slot) REUSE_SLOT=1 ;;
         --close-code) CLOSE_CODE=1 ;;
+        --solomon-only)
+            [[ $MODE != rome ]] || usage_error "--solomon-only and --rome-only cannot be combined"
+            MODE=solomon
+            ;;
+        --rome-only)
+            [[ $MODE != solomon ]] || usage_error "--solomon-only and --rome-only cannot be combined"
+            MODE=rome
+            ;;
         *)
             [[ -z $NAME ]] || usage_error "$command takes one NAME"
             NAME=$option
@@ -1202,12 +1370,13 @@ cmd_code() {
     (($# == 0)) || shift
     case $subcommand in
     add | show)
-        local options='--show-text --payload-only'
+        local options='--show-text --payload-only --solomon-only --rome-only'
         [[ $subcommand == show ]] || options+=' --max --expires'
         parse_code_options "code $subcommand" "$options" "$@"
         valid_code_name "$NAME" || usage_error "a code NAME must be 1 to 24 characters from A-Z a-z 0-9 _ -"
         require_root code "$subcommand" "$NAME"
         require_installed
+        [[ $MODE != rome ]] || require_rome
         lock
         local server payload arguments=()
         server=$(server_arguments) || exit 1
@@ -1217,14 +1386,19 @@ cmd_code() {
         fi
         payload=$(admin "code-$subcommand" "${arguments[@]}" "$NAME") || exit 1
         [[ $payload == CUVEN1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected payload"
+        # 2-in-1 (the default with Rome on): the code's own Rome user, added now if it has none.
+        CODE_ROME_ADDED=0
+        if [[ $MODE != solomon ]] && ((S_ROME)); then
+            code_rome_ensure "$NAME" || [[ $MODE != rome ]] || die "code $NAME has no Rome user"
+        fi
         local reload=0
-        if [[ $subcommand == add ]]; then
+        if [[ $subcommand == add ]] || ((CODE_ROME_ADDED)); then
             reload_relay || reload=$?
         fi
         if ((PAYLOAD_ONLY)); then
             log "The payload holds the secret of code $NAME; anyone who has it can add devices while the code is open."
         fi
-        show_payload "$payload" "$SHOW_TEXT" "$PAYLOAD_ONLY"
+        show_code "$NAME" "$payload" "$server"
         payload=''
         if ((reload)); then
             die "$(reload_message "$reload")"
@@ -1239,6 +1413,13 @@ cmd_code() {
         [[ -z $MAX ]] || arguments+=(-max "$MAX")
         [[ -z $EXPIRES ]] || arguments+=(-expires "$EXPIRES")
         admin code-open "${arguments[@]}" "$NAME" || exit 1
+        if [[ -f $(code_link "$NAME") && -f $ROME_USERS ]] && rome_disabled "$NAME" && ! code_expired "$NAME"; then
+            rome_edit "$NAME" enable || die "could not update $ROME_USERS"
+            local reload=0
+            reload_relay || reload=$?
+            ((reload == 0)) || die "$(reload_message "$reload")"
+            log "The Rome user of code $NAME can connect again."
+        fi
         ;;
     close)
         parse_code_options "code close" '' "$@"
@@ -1266,6 +1447,8 @@ cmd_code() {
         local arguments=()
         ((DEVICES == 0)) || arguments+=(-devices)
         admin code-revoke "${arguments[@]}" "$NAME" || exit 1
+        local rome_removed=0
+        ! code_rome_remove "$NAME" || rome_removed=1
         local reload=0
         reload_relay || reload=$?
         if ((reload)); then
@@ -1276,6 +1459,7 @@ cmd_code() {
         else
             log "Revoked code $NAME: its QR code no longer works."
         fi
+        ((rome_removed == 0)) || log "Removed Rome user $NAME, the code's own: its link no longer connects."
         ;;
     list)
         (($# == 0)) || usage_error "code list takes no arguments"
@@ -1738,10 +1922,14 @@ cmd_uninstall() {
         ;;
     esac
     rm -f -- "$UNIT_FILE"
+    if [[ -e $ROME_SWEEP_TIMER_FILE ]]; then
+        systemctl disable --now "$ROME_SWEEP_TIMER" >/dev/null 2>&1 || true
+        rm -f -- "$ROME_SWEEP_TIMER_FILE" "$ROME_SWEEP_SERVICE_FILE"
+    fi
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed "$RELAY_UNIT" "$WG_UNIT" >/dev/null 2>&1 || true
 
-    for file in "$WG_CONF" "$RELAY_KEYS" "$TLS_KEY" "$DNS_TOKEN" "$CLIENTS"; do
+    for file in "$WG_CONF" "$RELAY_KEYS" "$TLS_KEY" "$DNS_TOKEN" "$CLIENTS" "$ROME_LINKS"/*; do
         remove_secret_file "$file"
     done
     if [[ -d $STATE_DIR ]]; then
