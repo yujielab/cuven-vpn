@@ -267,6 +267,23 @@ func TestFlag(t *testing.T) {
 	if got := Summarize([]float64{1, 2, 3, 4}); got.Median != 2.5 || got.Q1 != 1.75 || got.Q3 != 3.25 {
 		t.Fatalf("quantiles %+v", got)
 	}
+	if got := Summarize([]float64{10, 10, 10, 10, 10, 10, 10, 10, 2, 3}); got.Median != 10 || math.Abs(got.SlowShare()-0.2) > 1e-9 ||
+		math.Abs(got.P10-2.9) > 1e-9 || got.P90 != 10 {
+		t.Fatalf("slow share %v p10 %v p90 %v", got.SlowShare(), got.P10, got.P90)
+	}
+	// R2's mutants: distinct values pin p10/p90; a value exactly at 0.7 x
+	// median is not slow; the rendered row shows (q1 - q3; p10 - p90).
+	if got := Summarize([]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}); math.Abs(got.P10-1.9) > 1e-9 || math.Abs(got.P90-9.1) > 1e-9 {
+		t.Fatalf("p10 %v p90 %v", got.P10, got.P90)
+	}
+	if at := Summarize([]float64{7, 10, 10, 10, 10, 10, 10, 10, 10, 10}); at.Median != 10 || 7 != SlowFraction*at.Median || at.SlowShare() != 0 {
+		t.Fatalf("a run at exactly 70 %% of the median counted slow: %v", at.SlowShare())
+	}
+	ten := row(true, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{ten}}}}).Markdown()
+	if !strings.Contains(md, "5.50 (3.25 – 7.75; 1.90 – 9.10); 30 % < 70 % of median") {
+		t.Fatalf("rendered row:\n%s", md)
+	}
 }
 
 // TestUpload: the server measures an upload and returns its Transfer.
@@ -298,7 +315,7 @@ func TestMarkdownLabels(t *testing.T) {
 	cell.Finish()
 	sc := Scorecard{Label: Label, Commit: "abc", Machine: m, Cells: []Cell{cell, cell}}
 	md := sc.Markdown()
-	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR)"} {
+	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR; p10 – p90); slow runs"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, md)
 		}
@@ -432,6 +449,9 @@ func TestUDPProxyMTU(t *testing.T) {
 	up, down := p.MTUStats()
 	if up.Oversize != 1 || up.MaxSize != 1401 || down.Oversize != 0 || down.MaxSize != 1400 {
 		t.Fatalf("up %+v down %+v", up, down)
+	}
+	if _, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400, ClientLink: true}, 1); err == nil {
+		t.Fatal("the UDP proxy accepted a ClientLink path")
 	}
 	if (Path{}).mtu() != DefaultMTU {
 		t.Fatal("default MTU")

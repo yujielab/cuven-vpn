@@ -3,6 +3,7 @@
 package fieldlab
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -25,6 +26,12 @@ type Path struct {
 	// (and its loss) on its own, the datagram delivered only if both
 	// arrive. A packet that needs more than two fragments is dropped.
 	Fragment bool
+	// ClientLink: the client's own link has the MTU, so its kernel knows it
+	// (MSS clamped, local fragmentation or EMSGSIZE); downstream packets above
+	// it are dropped without ICMP. This is the access-1400 model; it excludes
+	// Fragment. Only a path layer with a client-side link (dns's bridge) can
+	// apply it: NewUDPProxy refuses it.
+	ClientLink bool
 }
 
 // DefaultMTU is the path MTU when Path.MTU is zero.
@@ -73,6 +80,9 @@ type UDPProxy struct {
 
 // NewUDPProxy listens on a free loopback port and relays to target.
 func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, error) {
+	if path.ClientLink {
+		return nil, errors.New("fieldlab: the UDP proxy has no client-side link; a ClientLink path needs the bridge")
+	}
 	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return nil, err

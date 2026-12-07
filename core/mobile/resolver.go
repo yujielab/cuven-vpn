@@ -330,9 +330,6 @@ func (r *Resolver) Attach(e *Engine) {
 	if old != nil && old != e {
 		r.retire(old)
 	}
-	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
-		go r.discover()
-	}
 	if e != nil {
 		composerOf(e).resolver.Store(r)
 		if r.res != nil {
@@ -346,6 +343,12 @@ func (r *Resolver) Attach(e *Engine) {
 			}
 			e.mu.Unlock()
 		}
+	}
+	// Discovery starts only once the composer diverts the client stack's replies to the resolver: started before
+	// it, a fast answer to its one DDR query reached the device instead and discovery timed out (4 s) with no
+	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
+	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
+		go r.discover()
 	}
 }
 
