@@ -21,8 +21,16 @@ func init() {
 			on := fs.Bool("early-data", true,
 				"with -https3, experimental (实验性, 快速恢复连接): accept 0-RTT resumption, with single-use nonces and tickets kept in memory only")
 			return func(_ *cuventransport.Negotiation, https bool) error {
+				explicit := false
+				fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "early-data" })
 				if *on && !https {
-					return errors.New("-early-data needs -https3")
+					// On by default: without -https3 there is no 0-RTT to accept, so only an explicit
+					// -early-data is an error.
+					if explicit {
+						return errors.New("-early-data needs -https3")
+					}
+					relayEarlyData = false
+					return nil
 				}
 				relayEarlyData = *on
 				return nil
