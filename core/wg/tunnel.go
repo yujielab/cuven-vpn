@@ -1042,7 +1042,7 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if !validIPPacket(packet) || len(packet) > t.tun.mtu {
 		return tunnel.ErrInvalidPacket
 	}
-	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
+	if t.mgr != nil && t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go); bare WireGuard has no manager
 		return nil
 	}
 	return t.tun.inject(packet)

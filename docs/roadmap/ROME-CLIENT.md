@@ -119,6 +119,11 @@ Triggers for a resume:
 - a dead session: no `ROME_PONG` for about 3 s while flows are active (spec §5.5);
 - `ROME_GOAWAY` reason 4 after its `retry_after_ms`.
 
+Liveness on carrier T (R3): a PONG can wait behind a bloated upload queue on TCP, so the 3 s rule could fire
+under heavy upload. Every capsule received on the session stream counts as liveness, including the server's
+FLOW_ACKs, which keep coming during an upload. Re-attaching backs off from 0.5 s, doubling to 30 s with jitter, so a
+fast-failing path does not turn into a handshake burst. A path change restarts the backoff.
+
 QUIC connection migration stays on for the cases it covers. Rome's resumption is the layer above it.
 
 ## 6. Carriers: HTTP/3 first, HTTP/2 fallback
