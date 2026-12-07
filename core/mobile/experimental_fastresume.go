@@ -43,8 +43,7 @@ const (
 // setFastResume is the switch, process-wide and in memory only, read at each HTTPS/3 dial (hs's wg.SetFastResume).
 var setFastResume func(on bool)
 
-// The switch starts on (the row is DefaultOn); ExperimentalSet then applies the saved choice.
-func init() { setFastResume = wg.SetFastResume; wg.SetFastResume(true) }
+func init() { setFastResume = wg.SetFastResume }
 
 func init() {
 	registerExperiment(experiment{
@@ -52,7 +51,7 @@ func init() {
 		Title:  "快速恢复连接",
 		Detail: "再次连接同一服务器时，在握手完成前就发送连接请求",
 		Info: fastResumeWhen + fastResumeFirst + "被重放的请求不会转发任何数据。" + fastResumeRejected +
-			"默认开启；服务器默认接受（-early-data=false 时和现在一样）。" + fastResumeSlowHandshake +
+			"需要服务器开启 -early-data（实验性，默认关闭），否则和现在一样。" + fastResumeSlowHandshake +
 			"开启 QUIC 握手伪装时不生效。" + fastResumeForwardSecrecy + fastResumeRestart + fastResumeMeasured + "下次连接时生效。",
 		Memory:     fastResumeMemory,
 		Section:    experimentSectionConnection,
@@ -61,9 +60,7 @@ func init() {
 		Locked:     "高安全模式和智能模式下不可用",
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		// On by default in 标准 (Solomon push, owner-approved); "-fast-resume" saved turns it off.
-		DefaultOn: true,
-		order:     90,
-		apply:     &setFastResume,
+		order:      90,
+		apply:      &setFastResume,
 	})
 }

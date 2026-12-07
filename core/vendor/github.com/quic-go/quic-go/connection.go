@@ -3326,17 +3326,7 @@ func (c *Conn) recordStreamPriorityUpdated(id protocol.StreamID, urgency int8, i
 // If the payload is too large to be sent at the current time, a [DatagramTooLargeError] is returned.
 func (c *Conn) SendDatagram(p []byte) error { return c.sendDatagram(p, false) }
 
-func (c *Conn) sendDatagram(p []byte, bypass bool) error { return c.sendDatagramMaybeOwned(p, bypass, false) }
-
-// Cuven: patch 31. CuvenSendDatagramOwned is SendDatagram (or SendDatagramBypass, with bypass) for a slice the caller
-// hands over: the frame keeps p itself instead of a copy, so the caller must not touch p afterwards. http3 builds a
-// fresh slice per datagram (the quarter stream ID before the payload) and uses it, saving an allocation and a copy
-// per datagram on the HTTPS/3 carrier.
-func (c *Conn) CuvenSendDatagramOwned(p []byte, bypass bool) error {
-	return c.sendDatagramMaybeOwned(p, bypass && c.config.DatagramCCBypass, true)
-}
-
-func (c *Conn) sendDatagramMaybeOwned(p []byte, bypass, owned bool) error {
+func (c *Conn) sendDatagram(p []byte, bypass bool) error {
 	params := c.peerParams.Load()
 	if params.MaxDatagramFrameSize <= 0 {
 		return errors.New("datagram support disabled")
@@ -3353,12 +3343,8 @@ func (c *Conn) sendDatagramMaybeOwned(p []byte, bypass, owned bool) error {
 	if protocol.ByteCount(len(p)) > maxDataLen || params.MaxDatagramFrameSize == 1 {
 		return &DatagramTooLargeError{MaxDatagramPayloadSize: int64(maxDataLen)}
 	}
-	if owned { // Cuven: patch 31
-		f.Data = p
-	} else {
-		f.Data = make([]byte, len(p))
-		copy(f.Data, p)
-	}
+	f.Data = make([]byte, len(p))
+	copy(f.Data, p)
 	f.Bypass = bypass // Cuven: patch 15
 	return c.datagramQueue.Add(f)
 }

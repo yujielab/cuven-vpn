@@ -53,9 +53,6 @@ type experiment struct {
 	// each other choice has an id of its own ("<feature id>-<choice>"), which the configuration saves and
 	// 对比测试's arm adds like a switch's id. At most one choice of a picker is on.
 	Choices []experimentChoice `json:"choices"`
-	// DefaultOn marks a switch that is on unless the saved configuration turns it off: the app saves "-<id>" for
-	// off, and an id absent from the saved list means on (Solomon push: TCP 加速 in 标准, owner-approved).
-	DefaultOn bool `json:"defaultOn"`
 
 	// order places the row on the page (ascending).
 	order int
@@ -230,7 +227,7 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			}
 			continue
 		}
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable) || (e.DefaultOn && !fromSaved["-"+e.ID])
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable)
 		enabled := wanted && experimentMeets(e, met)
 		if e.apply != nil {
 			(*e.apply)(enabled)
