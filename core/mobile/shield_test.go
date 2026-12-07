@@ -344,7 +344,15 @@ func TestShieldWithArmedSteering(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink.mu.Lock()
-	outbound := append([][]byte(nil), sink.outbound...)
+	var outbound [][]byte
+	for _, p := range sink.outbound {
+		// The resolver's DoH prewarm (its SYN to the bootstrap address 192.0.2.1) is the core's own flow, not one of
+		// the device's.
+		if len(p) >= 20 && p[0]>>4 == 4 && string(p[16:20]) == string([]byte{192, 0, 2, 1}) {
+			continue
+		}
+		outbound = append(outbound, p)
+	}
 	sink.mu.Unlock()
 	if len(outbound) != len(names) {
 		t.Fatalf("%d packets reached the tunnel", len(outbound))
