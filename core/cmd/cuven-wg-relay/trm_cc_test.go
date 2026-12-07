@@ -7,12 +7,15 @@ import (
 )
 
 // TestTrmBBR3FollowsExperimental: with -trm-cc bbr3, trm sessions get BBRv3 exactly when a bb3 grant could
-// (-bbr3-experimental before the gate), BBRv1 otherwise; with the default -trm-cc bbr1, never.
+// (-bbr3-experimental before the gate), BBRv1 otherwise; with -trm-cc losstol (the default) or bbr1, never.
 func TestTrmBBR3FollowsExperimental(t *testing.T) {
-	t.Cleanup(func() { bbr3.EnableExperimental(false); trmCC = "bbr1" })
+	t.Cleanup(func() { bbr3.EnableExperimental(false); trmCC = "losstol" })
 	bbr3.EnableExperimental(true)
-	if trmBBR3() {
-		t.Fatal("-trm-cc bbr1 (the default) gave trm sessions BBRv3")
+	for _, v := range []string{"losstol", "bbr1"} {
+		trmCC = v
+		if trmBBR3() {
+			t.Fatalf("-trm-cc %s gave trm sessions BBRv3", v)
+		}
 	}
 	trmCC = "bbr3"
 	bbr3.EnableExperimental(false)

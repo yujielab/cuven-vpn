@@ -161,7 +161,7 @@ func TestTCPTermLossTolerantUplink(t *testing.T) {
 	trm := cuventransport.NegSetOf(cuventransport.NegTrm)
 	t.Run("granted in 标准", func(t *testing.T) {
 		tunnel := openTermCCTunnel(t, trm, ModeStandard)
-		st := waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
+		st := waitUplinkCC(t, tunnel, TunnelCCLossTol, 5*time.Second)
 		if !st.TCPTermination {
 			t.Fatalf("%+v", st)
 		}
@@ -214,7 +214,7 @@ func TestTCPTermLeaveStandardBeforeConfirmation(t *testing.T) {
 // retried until the requested controller is in.
 func TestTCPTermDropReappliesRequested(t *testing.T) {
 	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
-	waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
+	waitUplinkCC(t, tunnel, TunnelCCLossTol, 5*time.Second)
 	h3 := tunnel.mgr.current.Load().conn.(*https3Carrier)
 	newBBR3 = func() congestion.Controller { return congestion.BBRv1() } // restored by openTermCCTunnel's cleanup
 	h3.cc.mu.Lock()
@@ -251,7 +251,7 @@ func TestTCPTermUplinkBBR1NeverTheGate(t *testing.T) {
 		t.Skip("BBRv3 installable before the test (gate passed in this build)")
 	}
 	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
-	if st := waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second); !st.TCPTermination {
+	if st := waitUplinkCC(t, tunnel, TunnelCCLossTol, 5*time.Second); !st.TCPTermination {
 		t.Fatalf("%+v", st)
 	}
 	if BBR3Installable() {
@@ -259,15 +259,15 @@ func TestTCPTermUplinkBBR1NeverTheGate(t *testing.T) {
 	}
 	saved := newBBR3
 	newBBR3 = bbr3.NewQUIC // the gate open: the trm carrier still gets the loss-tolerant controller
-	t.Cleanup(func() { newBBR3 = saved; LabTCPTermUplinkBBR3(false); LossTolerantCC(false) })
-	if _, cc := lossTolerant(); cc != TunnelCCBBR1 {
-		t.Fatalf("gate open: %v, want BBRv1", cc)
-	}
-	LossTolerantCC(true)
+	t.Cleanup(func() { newBBR3 = saved; LabTCPTermUplinkBBR3(false); LossTolerantCC(true) })
 	if _, cc := lossTolerant(); cc != TunnelCCLossTol {
-		t.Fatalf("LossTolerantCC on: %v, want the loss-tolerant controller", cc)
+		t.Fatalf("gate open: %v, want the loss-tolerant controller", cc)
 	}
 	LossTolerantCC(false)
+	if _, cc := lossTolerant(); cc != TunnelCCBBR1 {
+		t.Fatalf("LossTolerantCC off: %v, want BBRv1", cc)
+	}
+	LossTolerantCC(true)
 	newBBR3 = nil
 	LabTCPTermUplinkBBR3(true)
 	if _, cc := lossTolerant(); cc != TunnelCCBBR3 || BBR3Installable() {
