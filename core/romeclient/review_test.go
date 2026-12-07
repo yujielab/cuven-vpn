@@ -474,9 +474,9 @@ type heardQ struct {
 
 func (q heardQ) Heard() <-chan struct{} { return q.heard }
 
-// Fix-check D: an early Q that the server never answers (a UDP black hole) does not win the race: T still starts
-// after its head start and wins. An early Q the server answers within the head start wins, and T never dials.
-func TestRaceEarlyQWaitsForServer(t *testing.T) {
+// Fix-check D, option (b): an early Q wins the race at once, answered or not (its login goes in 0-RTT), and T
+// never dials; the session falls back to T for a silent one (TestEarlyBlackHoleFallsBackToT).
+func TestRaceEarlyQWinsAtOnce(t *testing.T) {
 	for _, answered := range []bool{false, true} {
 		saved, savedMemory := dialers, carrierMemory
 		carrierMemory = &netpath.CarrierMemory{}
@@ -508,15 +508,11 @@ func TestRaceEarlyQWaitsForServer(t *testing.T) {
 		if err != nil {
 			t.Fatalf("answered %v: %v", answered, err)
 		}
-		want := CarrierT
-		if answered {
-			want = CarrierQ
-		}
 		mu.Lock()
 		td := tDialed
 		mu.Unlock()
-		if c.Kind() != want || answered == td {
-			t.Fatalf("answered %v: winner %v (want %v), T dialed %v", answered, c.Kind(), want, td)
+		if c.Kind() != CarrierQ || td {
+			t.Fatalf("answered %v: winner %v (want q), T dialed %v", answered, c.Kind(), td)
 		}
 		_ = c.Close()
 	}
@@ -675,5 +671,65 @@ func TestGoAwayRetryAfterCapped(t *testing.T) {
 		if got := retryAfterDelay(c.ms); got != c.want {
 			t.Errorf("retryAfterDelay(%d) = %v, want %v", c.ms, got, c.want)
 		}
+	}
+}
+
+// Fix-check D, option (b): Start over a UDP black hole. The early Q wins and sends its 0-RTT login, the server never
+// answers it within T's head start: the ticket goes back to the store, the Q connection is closed, and Start
+// succeeds on carrier T.
+func TestEarlyBlackHoleFallsBackToT(t *testing.T) {
+	link, _ := testLink(t)
+	q := heardQ{earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}, make(chan struct{})}
+	tc := newFakeCarrier()
+	var mu sync.Mutex
+	var orders [][]CarrierKind
+	saved := dialRace
+	dialRace = func(_ context.Context, cfg *Config, _ tls.ClientSessionCache, early *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		orders = append(orders, cfg.Order)
+		if len(orders) == 1 {
+			return q, nil
+		}
+		return tc, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	early := <-q.opened // the 0-RTT login, never answered
+	if a, err := rome.ParseAuthorization(early.req.Header.Get("Authorization")); err != nil || !a.Early() {
+		t.Fatalf("the early Q's login was not sent in 0-RTT: %+v, %v", a, err)
+	}
+	var ctrl *fakeStream
+	select {
+	case ctrl = <-tc.opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no fallback to carrier T")
+	}
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.Carrier != CarrierT {
+		t.Fatalf("carrier %v, want t", st.Carrier)
+	}
+	select {
+	case <-q.Done():
+	default:
+		t.Fatal("the silent Q connection was left open")
+	}
+	store.mu.Lock()
+	put := store.put
+	store.mu.Unlock()
+	if len(put) != 1 || string(put[0].Ticket) != "t" {
+		t.Fatalf("tickets put back %v, want the unanswered one", put)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(orders) != 2 || len(orders[1]) != 1 || orders[1][0] != CarrierT {
+		t.Fatalf("dial orders %v, want the fallback on T alone", orders)
 	}
 }

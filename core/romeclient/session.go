@@ -121,17 +121,34 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
 	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
 		early = nil
 	}
-	a, err := s.attachWith(ctx, ticket, early, wantNew)
+	onlyT := false
+	a, err := s.attachWith(ctx, ticket, early, wantNew, false)
+	if errors.Is(err, errUnheard) {
+		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
+		onlyT = true
+		ticket, _, _ = s.tickets.Take()
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, true)
+	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
-		a, err = s.attachWith(ctx, nil, nil, wantNew)
+		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT)
 	}
 	return a, err
 }
 
-func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew bool) (*attachment, error) {
+// errUnheard is an early carrier Q whose server sent nothing within T's head start.
+var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
+
+func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
+	onlyT bool) (*attachment, error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	c, err := dialRace(dctx, &s.cfg, s.tickets.TLSCache(), early)
+	cfg := &s.cfg
+	if onlyT {
+		t := s.cfg
+		t.Order = []CarrierKind{CarrierT}
+		cfg = &t
+	}
+	c, err := dialRace(dctx, cfg, s.tickets.TLSCache(), early)
 	if err != nil {
 		if ticket != nil {
 			s.tickets.Put(*ticket) // never seen by the server: usable again (spec §5.2)
@@ -186,9 +203,32 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	a.ctrl = ctrl
 	crash.Go("romeclient.writeControl", a.writeControl)
 	a.pong.Store(s.cfg.Now().UnixNano())
-	rsp, err := ctrl.Response(dctx)
+	rctx, rcancel := context.WithCancel(dctx)
+	defer rcancel()
+	var unheard atomic.Bool
+	if h, ok := c.(heardCarrier); ok && sentEarly {
+		// The early login went out at once; a server silent past T's head start (a UDP black hole) gives way to T
+		// (fix-check D). Its ticket goes back: the server never answered, and it enforces single use itself.
+		go func() {
+			t := time.NewTimer(headStart(s.cfg.Network))
+			defer t.Stop()
+			select {
+			case <-h.Heard():
+			case <-rctx.Done():
+			case <-t.C:
+				unheard.Store(true)
+				_ = c.Close()
+				rcancel()
+			}
+		}()
+	}
+	rsp, err := ctrl.Response(rctx)
 	if err != nil {
 		_ = c.Close()
+		if unheard.Load() {
+			s.tickets.Put(*ticket)
+			return nil, errUnheard
+		}
 		if sentEarly && errors.Is(err, quic.Err0RTTRejected) {
 			s.tickets.Put(*ticket) // rejected by TLS, never seen by Rome: usable again (spec §5.2)
 		}
