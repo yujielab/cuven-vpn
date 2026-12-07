@@ -68,8 +68,8 @@ copy of the app under another bundle id neither sees nor deletes it.
 | (done after merge 64500c83, lead: BBRv3 gated) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
 | `git revert b361279a` (re-cut e3540cdd on today's SessionStatistics.swift: the extension reads MobileStats.splitPiecesSent/splitPiecesReceived/splitIncomplete after capsuleDrops; 诊断's 拆分 parts show. The older 298e600f/969b532a pair is net zero: do not revert 969b532a) | hs's option C commit with SplitPiecesSent/SplitPiecesReceived/SplitIncomplete in netpath.Counters, and my stats.go hook for mobile.Stats |
 | `git revert 3b85e641` (唤醒后立即重连's ⓘ: 「唤醒时没有可用网络，则在网络恢复后立即更换通道。」) | agile's pending-wake-redial fix (TestWakeRedialWaitsForNetwork) on dev |
-| `git revert fca89c3a` (wake(): no probe when Engine.Wake reports the core asked for a redial) | the lead's decision (option c) AND agile's Engine.Wake returning "redial asked" on dev; NEVER before: with the old return value it skips every Cuven Solomon probe |
-| restore `RelayBit: 2` (NEG cw) in `core/mobile/experimental_coalesce.go` and invert `TestCoalesceNeedsNoRelayGrant` (握手合并's ⓘ then says 「需要服务器支持，服务器未开启时保持现状」, which becomes true) | agile making `-coalesced-handshake` a real switch (the client respects a relay that does not grant cw): in the SAME batch |
+| `git revert 96b0dc8a` (75b87a55, wake(): no probe when engine.wakeRedialAsked() is true; supersedes 41ccbc4e/fca89c3a, net zero) | agile's Engine.WakeRedialAsked (3218b513) on dev |
+| `git revert 002df8ca` (dbdeb78f, 握手合并's ⓘ: 「服务器在协商中表示不接受时（运营者关闭 -coalesced-handshake），之后连接该服务器不再合并；第一次连接仍会合并…」; RelayBit stays none while wg.CoalescesWithoutGrant() is true, which TestCoalesceNeedsNoRelayGrant enforces) | agile's 988fe81d on dev; the lead updates README:440 in the same batch |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
