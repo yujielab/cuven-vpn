@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -33,8 +34,11 @@ type turboRun struct {
 	delay    float64 // mean queueing delay, seconds
 }
 
-func (s turboSim) run(seconds int) turboRun {
-	const step = 5 * time.Millisecond
+func (s turboSim) run(seconds int) turboRun { return s.runWith(seconds, 5*time.Millisecond, 0, 1) }
+
+// runWith is run with its time step, and RTT jitter: each feedback sample arrives up to jitter late (uniform).
+func (s turboSim) runWith(seconds int, step, jitter time.Duration, seed uint64) turboRun {
+	rng := rand.New(rand.NewPCG(seed, seed))
 	turbo := newRomeTurbo(s.rate, func(float64, bool) {})
 	rtt := &simRTT{srtt: s.base, min: s.base, latest: s.base}
 	now := time.Unix(1_800_000_000, 0)
@@ -62,7 +66,11 @@ func (s turboSim) run(seconds int) turboRun {
 			overflow, queue = queue-s.queueMax, s.queueMax
 		}
 		delay := time.Duration(queue / s.line * float64(time.Second))
-		pending = append(pending, feedback{at: now.Add(s.base + delay), acked: out, lost: sent - arriving + overflow, sample: s.base + delay})
+		j := time.Duration(0)
+		if jitter > 0 {
+			j = time.Duration(rng.Int64N(int64(jitter)))
+		}
+		pending = append(pending, feedback{at: now.Add(s.base + delay + j), acked: out, lost: sent - arriving + overflow, sample: s.base + delay + j})
 		for len(pending) > 0 && !pending[0].at.After(now) {
 			f := pending[0]
 			pending = pending[1:]
@@ -146,5 +154,35 @@ func TestRomeTurboRounds(t *testing.T) {
 	turbo.OnAckEvent(congestion.AckEvent{Time: now, Acked: []congestion.AckedPacket{{Bytes: 12000}}}) // no RTT sample
 	if turbo.roundStart != now || turbo.cleanAcked != 0 || turbo.cleanLost != 0 || turbo.cap != 0 {
 		t.Fatalf("a round without an RTT sample: start %v, clean %d/%d, cap %v", turbo.roundStart.Sub(start), turbo.cleanAcked, turbo.cleanLost, turbo.cap)
+	}
+}
+
+// TestRomeTurboShortPath (§9.2): on a short path turbo keeps the line full and the queue short, with RTT noise, and
+// the base RTT does not drift upwards over minutes. The field lab measured the guard before this one 0.65 % under
+// Brutal at 100 Mbit/s and 20 ms: its drain emptied the queue and left the line short; this one stops the drain
+// just short of empty and renews the base RTT with a forced drain.
+func TestRomeTurboShortPath(t *testing.T) {
+	const line = 12_500_000.0 // 100 Mbit/s
+	for _, tc := range []struct {
+		base, jitter time.Duration
+		minDelivery  float64
+		maxQueue     float64 // seconds
+	}{
+		{20 * time.Millisecond, 0, 0.999, 0.010},
+		{20 * time.Millisecond, 3 * time.Millisecond, 0.998, 0.010},
+		{20 * time.Millisecond, 6 * time.Millisecond, 0.997, 0.010},
+		{80 * time.Millisecond, 3 * time.Millisecond, 0.995, 0.015},
+		{200 * time.Millisecond, 3 * time.Millisecond, 0.995, 0.030},
+	} {
+		var delivery, queue float64
+		for seed := range uint64(3) {
+			r := turboSim{rate: 1.04 * line, line: line, base: tc.base, queueMax: line * tc.base.Seconds()}.runWith(180, 500*time.Microsecond, tc.jitter, seed+1)
+			delivery += r.delivery / line / 3
+			queue += r.delay / 3
+		}
+		t.Logf("base %v, jitter %v: delivery %.4f of the line, queue %.1f ms", tc.base, tc.jitter, delivery, 1000*queue)
+		if delivery < tc.minDelivery || queue > tc.maxQueue {
+			t.Errorf("base %v, jitter %v: delivery %.4f (want ≥ %.3f), queue %.1f ms (want ≤ %.0f)", tc.base, tc.jitter, delivery, tc.minDelivery, 1000*queue, 1000*tc.maxQueue)
+		}
 	}
 }
