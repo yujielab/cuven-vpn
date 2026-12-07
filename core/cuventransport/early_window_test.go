@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"crypto/tls"
 	"encoding/binary"
 	"testing"
 	"time"
@@ -31,5 +32,31 @@ func TestEarlyWindowStampedNonces(t *testing.T) {
 	}
 	if e.window != DefaultEarlyWindow || newEarlyData().stamped {
 		t.Fatal("windows")
+	}
+}
+
+// With a 24 h window, ticket keys decrypt for the whole window (plus a rotation), not only two hours.
+func TestEarlyWindowKeyRetention(t *testing.T) {
+	e := newEarlyDataWindow(DefaultEarlyWindow)
+	mono := e.start
+	e.now = func() time.Time { return mono }
+	cfg := &tls.Config{}
+	if err := e.rotate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	first := e.keys[0]
+	for range 24 {
+		mono = mono.Add(ticketKeyRotation + time.Second)
+		_ = e.rotate(cfg)
+	}
+	if e.keys[len(e.keys)-1] != first {
+		t.Fatal("a key younger than the window plus a rotation was dropped")
+	}
+	mono = mono.Add(2 * ticketKeyRotation)
+	_ = e.rotate(cfg)
+	for _, k := range e.keys {
+		if k == first {
+			t.Fatal("a key older than the window plus a rotation was kept")
+		}
 	}
 }
