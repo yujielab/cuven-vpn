@@ -21,9 +21,10 @@ const (
 	// 1 s, so a srtt spike cannot keep the pending set alive for long (wire's amendment 4).
 	splitMinExpiry = 200 * time.Millisecond
 	splitMaxExpiry = time.Second
-	// maxSplitTotal is the largest reassembled payload: the largest WireGuard message the tunnel produces fits two
-	// envelope payloads (wire's amendment 3).
-	maxSplitTotal = 2 * cuventransport.MaxPayloadSize
+	// splitRecent is how many completed ids are remembered: a late piece of a completed message is dropped
+	// instead of opening an entry that would expire as incomplete (R3). A legitimate reuse of an id needs the u16
+	// to wrap, 65,536 messages later.
+	splitRecent = 8
 )
 
 // splitPieces returns the two pieces payload is split into: piece 0 is the larger half.
@@ -42,8 +43,12 @@ func splitExpiry(srtt time.Duration) time.Duration {
 type splitReassembler struct {
 	mu      sync.Mutex
 	pending map[uint16]*splitEntry
-	// incomplete counts pairs given up (expired or evicted); the carrier manager adds it to SplitsIncomplete.
+	// incomplete counts pairs given up (expired, evicted, or replaced after an id wrap); the carrier manager adds
+	// it to SplitsIncomplete.
 	incomplete uint64
+	// recent holds the last splitRecent completed ids (a ring; next is the slot to overwrite).
+	recent        [splitRecent]uint16
+	nrecent, next int
 }
 
 type splitEntry struct {
@@ -58,8 +63,10 @@ func newSplitReassembler() *splitReassembler {
 }
 
 // add takes one piece (id, index of count) received at now. When it completes its pair it appends the payload
-// (piece 0 ‖ piece 1) to dst and returns it with true. A piece already held, a malformed piece or a pair over
-// maxSplitTotal is dropped.
+// (piece 0 ‖ piece 1) to dst and returns it with true. A piece already held, a piece of a recently completed id or
+// a malformed piece is dropped. The codec's replay window already drops an identical envelope (a network duplicate),
+// so the recent ids only matter for a sender reusing an id; without them a late piece would open an entry that
+// over-counts incomplete.
 func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now time.Time, srtt time.Duration, dst []byte) ([]byte, bool) {
 	if count != 2 || index < 0 || index >= count || len(piece) == 0 || len(piece) > cuventransport.MaxPayloadSize {
 		return dst, false
@@ -67,6 +74,9 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.expireLocked(now)
+	if r.recentLocked(id) {
+		return dst, false
+	}
 	e, ok := r.pending[id]
 	if !ok {
 		if len(r.pending) >= maxSplitPending {
@@ -86,17 +96,15 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
 		r.pending[id] = e
 	}
-	if other := e.pieces[1-index]; e.have[1-index] && len(other)+len(piece) > maxSplitTotal {
-		delete(r.pending, id)
-		r.incomplete++
-		return dst, false
-	}
 	e.pieces[index] = append([]byte(nil), piece...)
 	e.have[index] = true
 	if !e.have[0] || !e.have[1] {
 		return dst, false
 	}
 	delete(r.pending, id)
+	r.recent[r.next] = id
+	r.next = (r.next + 1) % splitRecent
+	r.nrecent = min(r.nrecent+1, splitRecent)
 	dst = append(dst, e.pieces[0]...)
 	return append(dst, e.pieces[1]...), true
 }
@@ -110,6 +118,15 @@ func splitPair(index int, piece, other []byte) bool {
 	}
 	d := len(first) - len(second)
 	return d == 0 || d == 1
+}
+
+func (r *splitReassembler) recentLocked(id uint16) bool {
+	for _, done := range r.recent[:r.nrecent] {
+		if done == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *splitReassembler) expireLocked(now time.Time) {

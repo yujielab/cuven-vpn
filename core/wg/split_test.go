@@ -112,15 +112,44 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatal("the fresh message after the replacement")
 		}
 	})
-	t.Run("a pair at the cap is accepted", func(t *testing.T) {
+	// R3's case exactly: stale p0 (700 B), new p1 (40 B), new p0 (41 B) → the new 81 B message, incomplete 1.
+	t.Run("R3: stale p0, new p1, new p0", func(t *testing.T) {
 		r := newSplitReassembler()
-		big := make([]byte, cuventransport.MaxPayloadSize)
-		r.add(5, 0, 2, big, now, 0, nil)
-		if _, ok := r.add(5, 1, 2, append(big, 1)[:cuventransport.MaxPayloadSize], now, 0, nil); !ok {
-			t.Fatal("a pair at the cap refused")
+		r.add(7, 0, 2, bytes.Repeat([]byte{0xee}, 700), now, time.Second, nil)
+		msg := make([]byte, 81)
+		for i := range msg {
+			msg[i] = byte(i)
 		}
-		if maxSplitTotal != 2*cuventransport.MaxPayloadSize {
-			t.Fatal("cap changed")
+		p0, p1 := msg[:41], msg[41:]
+		if _, ok := r.add(7, 1, 2, p1, now, time.Second, nil); ok {
+			t.Fatal("p1 joined the stale p0")
+		}
+		got, ok := r.add(7, 0, 2, p0, now, time.Second, nil)
+		if !ok || !bytes.Equal(got, msg) {
+			t.Fatalf("got %v %x, want the new 81-byte message", ok, got)
+		}
+		if r.incompleteCount() != 1 {
+			t.Fatalf("incomplete %d, want 1", r.incompleteCount())
+		}
+	})
+	t.Run("a late piece of a completed id opens nothing", func(t *testing.T) {
+		r := newSplitReassembler()
+		r.add(8, 0, 2, a, now, 0, nil)
+		r.add(8, 1, 2, b, now, 0, nil)
+		if _, ok := r.add(8, 1, 2, b, now, 0, nil); ok || len(r.pending) != 0 {
+			t.Fatal("a late piece of a completed id opened an entry")
+		}
+		r.add(8, 0, 2, a, now.Add(2*time.Second), 0, nil)
+		if r.incompleteCount() != 0 {
+			t.Fatalf("incomplete %d after late pieces, want 0", r.incompleteCount())
+		}
+		for id := uint16(100); id < 100+splitRecent; id++ { // 8 newer completions push id 8 out of the ring
+			r.add(id, 0, 2, a, now, 0, nil)
+			r.add(id, 1, 2, b, now, 0, nil)
+		}
+		r.add(8, 0, 2, a, now, 0, nil)
+		if got, ok := r.add(8, 1, 2, b, now, 0, nil); !ok || !bytes.Equal(got, payload) {
+			t.Fatal("id 8 reused after it left the ring")
 		}
 	})
 }
