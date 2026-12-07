@@ -333,19 +333,44 @@ func (m *carrierManager) handlePreference(ctx context.Context, s *supervisor) {
 	r.finish(nil)
 }
 
-// SetCarrierPreference moves the tunnel to a carrier of kind, make-before-break, and remembers the choice for the
-// current network. It returns at once; the switch runs on the supervisor. CarrierKindAuto clears the preference.
-func (t *Tunnel) SetCarrierPreference(kind CarrierKind) error {
-	if t.mgr == nil {
+// kindOf is the CarrierKind of a Carrier preference (CarrierNone: auto).
+func kindOf(c Carrier) (CarrierKind, bool) {
+	switch c {
+	case CarrierNone:
+		return CarrierKindAuto, true
+	case CarrierHTTPS3:
+		return CarrierKindQUIC, true
+	case CarrierTCP:
+		return CarrierKindH2, true
+	}
+	return CarrierKindAuto, false
+}
+
+// SetCarrierPreference makes kind the preferred carrier on every path until changed and moves the tunnel to it at
+// once, make-before-break, remembering the choice for the current network. CarrierNone returns to the profile's own
+// preference. It returns at once; the switch runs on the supervisor, and a failed switch leaves the current carrier
+// installed (the upgrade backoff retries). A kind the profile does not allow is refused (ErrCarrierNotAllowed).
+// The 智能 engine (core/mobile/smart.go) calls it.
+func (t *Tunnel) SetCarrierPreference(kind Carrier) error {
+	k, ok := kindOf(kind)
+	if !ok {
+		return ErrCarrierNotAllowed
+	}
+	return t.SetCarrierKind(k)
+}
+
+// SetCarrierKind is SetCarrierPreference by CarrierKind.
+func (t *Tunnel) SetCarrierKind(kind CarrierKind) error {
+	if t == nil || t.mgr == nil {
 		return errNoCarrier
 	}
 	return t.mgr.requestPreference(kind, true, nil)
 }
 
-// SetCarrierPreferenceWait is SetCarrierPreference that waits for the switch to finish or ctx to end. It returns
-// the new carrier's connect error, or ErrCarrierSwitchSuperseded when a newer request replaced this one.
+// SetCarrierPreferenceWait is SetCarrierKind that waits for the switch to finish or ctx to end. It returns the new
+// carrier's connect error, or ErrCarrierSwitchSuperseded when a newer request replaced this one.
 func (t *Tunnel) SetCarrierPreferenceWait(ctx context.Context, kind CarrierKind) error {
-	if t.mgr == nil {
+	if t == nil || t.mgr == nil {
 		return errNoCarrier
 	}
 	done := make(chan error, 1)
@@ -362,18 +387,18 @@ func (t *Tunnel) SetCarrierPreferenceWait(ctx context.Context, kind CarrierKind)
 	}
 }
 
-// CarrierPreference returns the current preference (CarrierKindAuto when none).
-func (t *Tunnel) CarrierPreference() CarrierKind {
-	if t.mgr == nil {
-		return CarrierKindAuto
+// CarrierPreference returns the preferred carrier SetCarrierPreference set, CarrierNone when none.
+func (t *Tunnel) CarrierPreference() Carrier {
+	if t == nil || t.mgr == nil {
+		return CarrierNone
 	}
-	switch t.mgr.pref.pinnedCarrier() {
-	case CarrierHTTPS3:
-		return CarrierKindQUIC
-	case CarrierTCP:
-		return CarrierKindH2
-	}
-	return CarrierKindAuto
+	return t.mgr.pref.pinnedCarrier()
+}
+
+// CarrierKindPreference is CarrierPreference as a CarrierKind.
+func (t *Tunnel) CarrierKindPreference() CarrierKind {
+	k, _ := kindOf(t.CarrierPreference())
+	return k
 }
 
 // CarrierSwitches returns the preference switches carried out and those whose new carrier failed.

@@ -4,8 +4,8 @@ import "github.com/yujielab/cuven-vpn/core/wg"
 
 // carrierSwitcher is implemented by *wg.Tunnel (R17, mid-session make-before-break carrier switch).
 type carrierSwitcher interface {
-	SetCarrierPreference(kind wg.CarrierKind) error
-	CarrierPreference() wg.CarrierKind
+	SetCarrierKind(kind wg.CarrierKind) error
+	CarrierKindPreference() wg.CarrierKind
 }
 
 var _ carrierSwitcher = (*wg.Tunnel)(nil)
@@ -20,13 +20,13 @@ func (e *Engine) SetCarrierPreference(kind string) bool {
 		return false
 	}
 	s := e.switcher()
-	return s != nil && s.SetCarrierPreference(k) == nil
+	return s != nil && s.SetCarrierKind(k) == nil
 }
 
 // CarrierPreference returns the running Solomon tunnel's carrier preference ("auto", "quic" or "h2"), "" when none runs.
 func (e *Engine) CarrierPreference() string {
 	if s := e.switcher(); s != nil {
-		return s.CarrierPreference().String()
+		return s.CarrierKindPreference().String()
 	}
 	return ""
 }
