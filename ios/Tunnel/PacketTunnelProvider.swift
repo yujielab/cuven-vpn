@@ -40,6 +40,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var packetReadPending = false
     /// 诊断's 「上次结束」 record of the current start; used on the state queue only.
     private var lastStop: LastStopKeychain?
+    /// The configuration values and credential reference this start read (`StartConfiguration`),
+    /// and how a mirror was bound ("v2", "v1"; nil without one); state queue only.
+    private var startValues: [String: Any]?
+    private var startCredential: Data?
+    private var mirrorBinding: String?
     /// Status notifications; used on the state queue only.
     private lazy var notices = StatusNotifier(queue: state)
     /// The newest 例外网络 settings the app delivered, for the next start (the app's copy in the saved
@@ -202,14 +207,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// 监控's statistics through the keychain when iOS refuses the app's messages (SPEC8-mailbox).
     private let mailbox = TunnelMailbox(build: PacketTunnelProvider.build)
 
-    /// Starts the mailbox with K from the configuration this start read (no KVO), in the access
-    /// group of the primary credential. An older configuration without K has no mailbox until the
-    /// app saves it again and the tunnel restarts.
+    /// Starts the mailbox with K from the configuration values this start read (no KVO; on a
+    /// re-signed install the keychain mirror's, bound by its version 2 username), in the access group
+    /// of the primary credential. An older configuration without K has no mailbox until the app
+    /// saves it again and the tunnel restarts. The mirror is never read again during the session.
     private func startMailbox() {
-        let configuration = protocolConfiguration as? NETunnelProviderProtocol
-        let values = configuration?.providerConfiguration
-        mailbox.start(key: Mailbox.key(in: values),
-                      credential: configuration?.passwordReference ?? values?[TunnelConfiguration.credentialKey] as? Data)
+        mailbox.start(key: Mailbox.key(in: startValues), credential: startCredential)
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
@@ -288,6 +291,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         let values = start.values
         let credential = start.credential
+        startValues = values
+        startCredential = credential
+        mirrorBinding = start.fromMirror ? (start.mirrorVersion >= 2 ? "v2" : "v1") : nil
+        // On a re-signed install iOS strips the notification preferences with the rest: the mirror's.
+        if start.fromMirror { notices.loadPreferences(values: values) }
         // 诊断's 「上次结束」: 「启动中」 until the start ends, so a start iOS ends silently stays so.
         lastStop = KeychainCredential.accessGroup(reference: credential).map { LastStopKeychain(accessGroup: $0) }
         lastStop?.fromMirror = start.fromMirror
@@ -352,6 +360,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             exemptionCache.save(exemptions)
         }
         session.attachBypass(Self.makeBypass(for: session, settings: exemptions))
+        // What 监控 and 诊断 compare with the app's revisions (revisions only).
+        session.running = TunnelStatsSnapshot.Running(
+            notifications: (values[TunnelConfiguration.notificationsKey] as? Data)
+                .flatMap(NotificationPreferences.decode)?.revision,
+            exemptions: exemptions.revision,
+            trackers: (values[TunnelConfiguration.trackersKey] as? Data).flatMap(TrackerSettings.decode)?.revision,
+            mirror: mirrorBinding
+        )
         // 追踪器拦截: one shield for the session, attached to every engine and to the 例外网络 layer.
         session.shieldWanted = profile.trackerBlocking
         if profile.trackerBlocking {
@@ -1587,6 +1603,8 @@ private final class Session {
     var shieldReading = false
     /// 追踪器拦截 is on for this session (the report shows a fault when no shield could start).
     var shieldWanted = false
+    /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
+    var running: TunnelStatsSnapshot.Running?
 
     /// Ends the shield's part of the session; the caller detaches and closes it.
     func takeShield() -> MobileShield? {
@@ -1651,7 +1669,8 @@ private final class Session {
             tunnelCC: tunnelCC,
             experiments: experimentsOn,
             shield: shield,
-            shieldWanted: shieldWanted
+            shieldWanted: shieldWanted,
+            running: running
         )
     }
 
