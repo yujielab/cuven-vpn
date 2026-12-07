@@ -177,7 +177,7 @@ func TestHoldConnection(t *testing.T) {
 	}
 	serve := func(slot *https3Slot, age time.Duration) {
 		t.Helper()
-		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 	}
