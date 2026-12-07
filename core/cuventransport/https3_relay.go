@@ -828,7 +828,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec, grantedV4(granted))
 		}
 	} else {
-		codec, err = grantedV4(granted).sessionCodec(key, TLSSessionFromState(*r.TLS), stream.StreamID())
+		codec, err = grantedV4(granted).sessionCodecWithFlight(key, TLSSessionFromState(*r.TLS), stream.StreamID())
 	}
 	if err != nil {
 		h.hub.counters.refused()
@@ -872,7 +872,7 @@ type h3EnvelopeConn struct {
 	closed           sync.Once
 }
 
-func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
+func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var writer sync.WaitGroup
@@ -893,7 +893,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 			}
 			c.received()
 			select {
-			case incoming <- bytes.Clone(packet):
+			case incoming <- inbound{packet: bytes.Clone(packet), capsule: true}:
 			case <-ctx.Done():
 				return
 			}
@@ -911,7 +911,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 		c.received()
 		if ok {
 			select {
-			case incoming <- envelope:
+			case incoming <- inbound{packet: envelope}:
 			default:
 			}
 		}

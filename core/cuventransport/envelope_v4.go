@@ -437,3 +437,65 @@ func (v envelopeV4) sessionCodec(key []byte, s TLSSession, stream quic.StreamID)
 	}
 	return NewHTTPS3CodecSession(key, s, stream)
 }
+
+// inbound is one envelope a carrier received, and whether it came as a capsule on the request stream (never v3 under
+// a v4 grant unless it did; ENVELOPE-V4 §4.4).
+type inbound struct {
+	packet  []byte
+	capsule bool
+}
+
+// v4FlightEnvelopes is how many request-flight envelopes (the probe and, with 握手合并, the initiation) a v4 session
+// accepts under the v3 exporter-bound key.
+const v4FlightEnvelopes = 2
+
+// v4Flight is the single, bounded exception to "the exporter-bound key opens v4 only" (ENVELOPE-V4 §4.4): the
+// client seals its request flight before it reads the response that grants ev4, so up to v4FlightEnvelopes capsules
+// that arrive before any v4 envelope has opened may open under the v3 exporter-bound key of the same request. The
+// v3 and v4 keys are distinct derivations, so no key or nonce is shared.
+type v4Flight struct {
+	mu     sync.Mutex
+	v3     *Codec
+	left   int
+	closed bool
+}
+
+// openInbound opens one received envelope: a capsule through the flight allowance when the codec has one, a
+// datagram (or a capsule without an allowance) as OpenTo.
+func (c *Codec) openInbound(direction Direction, dst []byte, in inbound) (Kind, []byte, error) {
+	if !in.capsule || c.flight == nil || direction != ClientToServer {
+		return c.OpenTo(direction, dst, in.packet)
+	}
+	f := c.flight
+	f.mu.Lock()
+	if !f.closed && f.left > 0 {
+		if kind, payload, err := f.v3.OpenTo(direction, dst, in.packet); err == nil {
+			f.left--
+			f.mu.Unlock()
+			return kind, payload, nil
+		}
+	}
+	f.mu.Unlock()
+	kind, payload, err := c.OpenTo(direction, dst, in.packet)
+	if err == nil {
+		f.mu.Lock()
+		f.closed = true // after the first v4 envelope, no more v3
+		f.mu.Unlock()
+	}
+	return kind, payload, err
+}
+
+// sessionCodecWithFlight is sessionCodec for a fresh (1-RTT) HTTP/3 session: a version 4 codec also gets the request
+// flight's allowance under the v3 exporter-bound key of the same request.
+func (v envelopeV4) sessionCodecWithFlight(key []byte, s TLSSession, stream quic.StreamID) (*Codec, error) {
+	c, err := v.sessionCodec(key, s, stream)
+	if err != nil || !v.on {
+		return c, err
+	}
+	v3, err := NewHTTPS3CodecSession(key, s, stream)
+	if err != nil {
+		return nil, err
+	}
+	c.flight = &v4Flight{v3: v3, left: v4FlightEnvelopes}
+	return c, nil
+}

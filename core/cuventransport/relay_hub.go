@@ -262,7 +262,7 @@ type envelopeConn interface {
 	// serve runs the carrier's readers and writers until ctx ends or the
 	// carrier fails, offering every envelope from the client to incoming.
 	// It returns only when all of them have stopped.
-	serve(ctx context.Context, incoming chan<- []byte)
+	serve(ctx context.Context, incoming chan<- inbound)
 	// send writes one envelope; QUIC may fall back to a capsule. It drops
 	// the envelope under backpressure. An error ends the session.
 	send(envelope []byte) error
@@ -379,7 +379,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		workers.Wait()
 	}()
 
-	incoming := make(chan []byte, relayIncomingQueue)
+	incoming := make(chan inbound, relayIncomingQueue)
 	workers.Go(func() {
 		defer cancel()
 		conn.serve(ctx, incoming)
@@ -396,8 +396,8 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		select {
 		case <-ctx.Done():
 			return
-		case packet := <-incoming:
-			kind, payload, err := codec.OpenTo(ClientToServer, cleartext[:0], packet)
+		case in := <-incoming:
+			kind, payload, err := codec.openInbound(ClientToServer, cleartext[:0], in)
 			if err != nil {
 				continue
 			}

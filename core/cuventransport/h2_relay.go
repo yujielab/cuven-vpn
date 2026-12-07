@@ -167,7 +167,7 @@ type h2EnvelopeConn struct {
 	minRTT     atomic.Int64
 }
 
-func (c *h2EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
+func (c *h2EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	var writer sync.WaitGroup
 	writer.Go(func() {
 		defer c.close()
@@ -182,7 +182,7 @@ read:
 			break
 		}
 		select {
-		case incoming <- bytes.Clone(packet):
+		case incoming <- inbound{packet: bytes.Clone(packet), capsule: true}:
 		case <-ctx.Done():
 			break read
 		}

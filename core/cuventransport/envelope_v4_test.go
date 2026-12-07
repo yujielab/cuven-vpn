@@ -338,3 +338,72 @@ func TestV4RequestsConcurrent(t *testing.T) {
 		}
 	}
 }
+
+// flightPair returns the client's v3 exporter-bound codec and the relay's v4 codec with the request-flight allowance,
+// for one request.
+func flightPair(t *testing.T) (client3, client4, relay *Codec) {
+	t.Helper()
+	key := bytes.Repeat([]byte{7}, KeySize)
+	session := v4Session("s", "h3")
+	client3, _ = NewHTTPS3CodecSession(key, session, 4)
+	client4, _ = NewHTTPS3CodecV4Session(key, session, 4, false)
+	relay, err := envelopeV4{on: true}.sessionCodecWithFlight(key, session, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client3, client4, relay
+}
+
+// TestV4RequestFlight (lead, ENVELOPE-V4 §4.4): the relay accepts at most two request-flight envelopes under the v3
+// exporter-bound key, only as capsules and only before the first v4 envelope; everything else opens as v4 only.
+func TestV4RequestFlight(t *testing.T) {
+	seal := func(c *Codec, kind Kind, payload []byte) []byte {
+		t.Helper()
+		p, err := c.Seal(ClientToServer, kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	open := func(c *Codec, p []byte, capsule bool) error {
+		_, _, err := c.openInbound(ClientToServer, nil, inbound{packet: p, capsule: capsule})
+		return err
+	}
+	t.Run("two accepted, third refused", func(t *testing.T) {
+		client3, _, relay := flightPair(t)
+		for i := range 2 {
+			if err := open(relay, seal(client3, Data, []byte{byte(i + 1)}), true); err != nil {
+				t.Fatalf("flight envelope %d: %v", i, err)
+			}
+		}
+		if open(relay, seal(client3, Data, []byte{3}), true) == nil {
+			t.Fatal("a third v3 envelope was accepted")
+		}
+	})
+	t.Run("v3 after the first v4 refused", func(t *testing.T) {
+		client3, client4, relay := flightPair(t)
+		if err := open(relay, seal(client4, Data, []byte{1}), true); err != nil {
+			t.Fatal(err)
+		}
+		if open(relay, seal(client3, Data, []byte{2}), true) == nil {
+			t.Fatal("a v3 envelope after the response was accepted")
+		}
+	})
+	t.Run("v3 datagram refused", func(t *testing.T) {
+		client3, _, relay := flightPair(t)
+		if open(relay, seal(client3, Data, []byte{1}), false) == nil {
+			t.Fatal("a v3 datagram was accepted")
+		}
+	})
+	t.Run("old relay unaffected", func(t *testing.T) {
+		key := bytes.Repeat([]byte{7}, KeySize)
+		session := v4Session("s", "h3")
+		client3, _ := NewHTTPS3CodecSession(key, session, 4)
+		relay, _ := envelopeV4{}.sessionCodecWithFlight(key, session, 4) // no grant: v3, no allowance
+		for i := range 5 {
+			if err := open(relay, seal(client3, Data, []byte{byte(i + 1)}), i%2 == 0); err != nil {
+				t.Fatalf("v3 envelope %d: %v", i, err)
+			}
+		}
+	})
+}

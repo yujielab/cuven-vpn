@@ -234,6 +234,17 @@ code.
 - No downgrade is therefore possible, by key, not by arrival order. A reordered early datagram opens under the early
   key while that key is open (as in v3), and none can be opened as v3 under the exporter-bound key (R1).
 - The grant is bound to the authenticated request, so an on-path party cannot force v3 without breaking QUIC or TLS.
+- **The single, bounded exception (lead, option A).** The client seals its request flight (the probe and, with
+  握手合并, the initiation) before it reads the response that grants ev4. So the relay accepts at most 2 envelopes
+  under the v3 exporter-bound key of the same request, only as capsules on the request stream, and only before the
+  first v4 envelope has opened.
+  - A third v3 envelope, any v3 envelope after the first v4 one, and any v3 datagram are refused.
+  - The v3 and v4 keys are distinct derivations, so no key or nonce is shared.
+  - "Before the response" is enforced by stream order: the client writes v4 only after it reads the response, so
+    any v3 capsule after the first v4 one comes after the response.
+  - A relay that did not grant ev4 has no allowance and opens v3 as always.
+  - Tests: `TestV4RequestFlight` (two accepted, the third refused, v3 after v4 refused, a v3 datagram refused, an old
+    relay unaffected).
 
 ### 4.5 Relay key lookup
 

@@ -119,6 +119,9 @@ type Codec struct {
 	// v4 is the version 4 state per direction (envelope_v4.go): pointers, so every copy of the codec shares one
 	// counter and one window.
 	v4 [2]*v4State
+	// flight is a version 4 codec's bounded allowance for the client's request flight under the v3 exporter-bound
+	// key (ENVELOPE-V4 §4.4); nil elsewhere.
+	flight *v4Flight
 }
 
 // NewCodec returns a version 3 codec.
