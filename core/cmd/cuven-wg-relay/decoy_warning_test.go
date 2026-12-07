@@ -15,8 +15,9 @@ import (
 // installer documentation quote it, so a change must be deliberate.
 func TestDecoyWarningText(t *testing.T) {
 	const want = "warning: no decoy site is configured (-decoy-url or -decoy-dir): every request that is not an " +
-		"authorized Cuven carrier gets an empty 404 from a server that announces HTTP/3, which an active prober can " +
-		"tell apart from an ordinary website; proxy a site you control with -decoy-url or serve one with -decoy-dir"
+		"authorized Cuven carrier gets the stock Go server's 404 (http.NotFound) from a server that announces HTTP/3 " +
+		"and has no site, which an active prober can tell apart from an ordinary website; proxy a site you control " +
+		"with -decoy-url or serve one with -decoy-dir"
 	if noDecoyWarning != want {
 		t.Fatalf("warning changed:\n%s\nwant\n%s", noDecoyWarning, want)
 	}

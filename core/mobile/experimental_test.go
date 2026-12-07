@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/wg"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -334,7 +335,8 @@ func TestExperimentalSetPicker(t *testing.T) {
 	wired, unwired := true, false
 	var fitOn bool
 	fit := func(on bool) { fitOn = on }
-	choices := []experimentChoice{{Title: "默认"}, {ID: "cc-x", Title: "X"}, {ID: "cc-y", Title: "Y"}}
+	choices := []experimentChoice{{Title: "默认"}, {ID: "cc-x", Title: "X", Armable: true}, {ID: "cc-y", Title: "Y", Armable: true},
+		{ID: "cc-z", Title: "Z (gated)"}}
 	experiments = []experiment{
 		{ID: "cc", RelayBit: experimentNoRelayBit, Comparable: true, Requires: []string{experimentNeedsHTTPS3},
 			Excludes: []string{experimentHighSecurity}, Locked: "locked", Choices: choices, engine: &wired},
@@ -350,6 +352,8 @@ func TestExperimentalSetPicker(t *testing.T) {
 		{"the picker's own id turns nothing on", "cc", "", "https3", ""},
 		{"two saved choices conflict: today's behaviour", "cc-x,cc-y", "", "https3", ""},
 		{"arm choice from today's behaviour", "", "cc-y", "https3", "cc-y"},
+		{"a choice not armable is refused as an arm", "", "cc-z", "https3", ""},
+		{"but may be saved", "cc-z", "", "https3", "cc-z"},
 		{"the saved choice wins over the arm", "cc-x", "cc-y", "https3", "cc-x"},
 		{"two arm choices conflict", "", "cc-x,cc-y", "https3", ""},
 		{"no arm in 高安全模式", "", "cc-y", "https3,high", ""},
@@ -402,7 +406,7 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 			}
 		}
 		if !strings.Contains(e.Info, "HTTP/3") || !strings.Contains(e.Info, "尚未经过实地测试") ||
-			!strings.Contains(e.Info, "服务器启用") {
+			!strings.Contains(e.Info, "服务器支持") {
 			t.Error("the ⓘ says it is HTTP/3 only, untested in the field, and download needs the server")
 		}
 		if len(e.Excludes) != 1 || e.Excludes[0] != experimentHighSecurity {
@@ -457,6 +461,10 @@ func TestEarlySettingsExcludesFallback(t *testing.T) {
 	if got := ExperimentalSet("", experimentEarlySettings, "cuven,https3,fallback"); got != "" {
 		t.Fatalf("arm with fallback on = %q", got)
 	}
+	// A smart pair has a second profile too (the app sends "smart", not "fallback", for it).
+	if got := ExperimentalSet(experimentEarlySettings, "", "cuven,https3,smart"); got != "" {
+		t.Fatalf("smart on = %q", got)
+	}
 }
 
 // 唤醒后立即重连 is for Cuven Solomon only (Hysteria 2 already redials on that rule) and may be an arm outside 高安全模式.
@@ -473,5 +481,143 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 	}
 	if got := ExperimentalSet("", experimentWakeRedial, "cuven,https3,high"); got != "" {
 		t.Fatalf("arm in 高安全模式 on = %q", got)
+	}
+}
+
+// 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
+func TestFastResumeConditions(t *testing.T) {
+	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
+	}
+	// The seam is hs's switch itself, not a stand-in.
+	setFastResume(true)
+	if !wg.FastResume() {
+		t.Fatal("the switch does not reach wg.FastResume")
+	}
+	setFastResume(false)
+	if wg.FastResume() {
+		t.Fatal("the switch does not turn wg.FastResume off")
+	}
+	var got []bool
+	saved := setFastResume
+	setFastResume = func(on bool) { got = append(got, on) }
+	t.Cleanup(func() { setFastResume = saved; ExperimentalSet("", "", "") })
+	if !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("not listed with its seam set")
+	}
+	for _, c := range []struct {
+		conditions string
+		on         bool
+	}{
+		{"cuven,https3", true},
+		{"cuven,rawudp", false},
+		{"hy2", false},
+		{"cuven,https3,high", false},
+		{"cuven,https3,smart", false},
+	} {
+		on := ExperimentalSet(experimentFastResume, "", c.conditions) == experimentFastResume
+		if on != c.on || got[len(got)-1] != c.on {
+			t.Errorf("%s: on = %v, switch = %v", c.conditions, on, got[len(got)-1])
+		}
+	}
+	setFastResume = nil
+	if strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("listed without its seam")
+	}
+}
+
+// 快速恢复连接's claims: where the tickets live (the extension process, not the app; not cleared on disconnect) and
+// what goes without forward secrecy.
+func TestFastResumeClaims(t *testing.T) {
+	var row experiment
+	for _, e := range experiments {
+		if e.ID == experimentFastResume {
+			row = e
+		}
+	}
+	if row.Memory != "恢复凭据只在内存里，不写入存储；隧道扩展进程结束时清除（断开连接不会立即清除）。" {
+		t.Errorf("memory = %q", row.Memory)
+	}
+	for _, want := range []string{"隧道扩展重新启动后的第一次连接仍是普通连接。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
+		"开启 QUIC 握手伪装时不生效", "-early-data", "效果尚未测量", "不到 10 分钟", "被重放的请求不会转发任何数据。",
+		"开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。",
+		"省不了这次往返", "如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。"} {
+		if !strings.Contains(row.Info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"应用重新启动", "断开或退出即清除", "更快", "被重放的请求不会建立会话", "这个网络之后也会先用 TCP", "这次省不了往返"} {
+		if strings.Contains(row.Info+row.Memory, wrong) {
+			t.Errorf("claims %q", wrong)
+		}
+	}
+}
+
+// 隧道拥塞控制 is listed with all four choices, and BBRv3's ⓘ says it runs NewReno until it passes its gate (no
+// sentence about behaviour users do not get).
+func TestTunnelCCListedAndHonest(t *testing.T) {
+	list := ExperimentalList()
+	for _, id := range []string{`"id":"tunnel-cc"`, `"tunnel-cc-breaker"`, `"tunnel-cc-bbr3"`, `"tunnel-cc-auto"`} {
+		if !strings.Contains(list, id) {
+			t.Errorf("not listed: %s", id)
+		}
+	}
+	var info string
+	for _, e := range experiments {
+		if e.ID == experimentTunnelCC {
+			info = e.Info
+		}
+	}
+	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
+		"自动：在丢包多、延迟高的网络上改用断路器；它目前按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
+		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
+		if !strings.Contains(info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"在干净的线路上可能更慢", "丢包时可能更稳定", "改用自研 BBRv3"} {
+		if strings.Contains(info, wrong) {
+			t.Errorf("info claims %q", wrong)
+		}
+	}
+}
+
+// While BBRv3 and 断路器 are gated, every 隧道拥塞控制 choice runs NewReno: none may be a 对比测试 arm (a run would
+// report "no difference" as a result), though the user may still choose one, and the catalogue says so per choice.
+func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	for _, id := range []string{experimentTunnelCCBreaker, experimentTunnelCCBBR3, experimentTunnelCCAuto} {
+		if got := ExperimentalSet("", id, "cuven,https3"); got != "" {
+			t.Errorf("arm %s accepted: %q", id, got)
+		}
+		if got := ExperimentalSet(id, "", "cuven,https3"); got != id {
+			t.Errorf("saved %s refused: %q", id, got)
+		}
+	}
+	list := ExperimentalList()
+	if strings.Contains(list, `"armable":true`) {
+		t.Errorf("a gated choice is listed armable: %s", list)
+	}
+}
+
+// 唤醒后立即重连's claims follow the core that owns the redial (wg/idle.go): the carrier's idle timeout, only the carrier
+// replaced (no new WireGuard handshake), a fresh carrier kept; none of the app-side redial's old claims.
+func TestWakeRedialClaims(t *testing.T) {
+	var info string
+	for _, e := range experiments {
+		if e.ID == experimentWakeRedial {
+			info = e.Info
+		}
+	}
+	for _, want := range []string{wakeRedialWhen, wakeRedialKeeps, wakeRedialCost, "HTTP/3 通道 30 秒", "按服务器的默认设置 60 秒计",
+		"换通道本身不会多一次 WireGuard 握手", "唤醒时没有可用网络，则在网络恢复后立即更换通道。", "效果尚未在设备上测量"} {
+		if !strings.Contains(info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"超过 30 秒没有收到服务器的任何数据", "含 WireGuard 握手", "完整重连", "Hysteria 2 现在也按同样的规则重连", "不重新握手", "没有可用网络时不会尝试", "网络恢复后按现在的方式恢复连接"} {
+		if strings.Contains(info, wrong) {
+			t.Errorf("info still claims %q", wrong)
+		}
 	}
 }

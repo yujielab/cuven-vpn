@@ -167,6 +167,18 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertNil(old.wakes)
     }
 
+    /// COST-5a's UI sampling: 监控 polls only while live, active and visible; any one off stops it.
+    func testMonitorPollsOnlyWhileLiveActiveAndVisible() {
+        for live in [false, true] {
+            for active in [false, true] {
+                for visible in [false, true] {
+                    XCTAssertEqual(MonitorPollKey(live: live, active: active, visible: visible).polls,
+                                   live && active && visible, "live \(live) active \(active) visible \(visible)")
+                }
+            }
+        }
+    }
+
     func testMakeWithLiveEngine() {
         var retired = CoreTotals()
         retired.add(CoreStatsValues(payloadBytesSent: 100, payloadBytesReceived: 200))

@@ -79,11 +79,18 @@ const (
 // one of two fragments of PQInitFragmentSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
 // exchange on raw UDP (pq_raw.go), version 3 only, split so that each fits one envelope. DataReport is still
 // reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
-// after the prs bit (NegPrs) is negotiated.
+// after the prs bit (NegPrs) is negotiated. SeqData and Repair are reserved for DESIGN19 LOSSY-1 (NegFEC, HTTPS/3
+// only), refused until it lands: SeqData is a Data envelope with a 32-bit sequence number ahead of the packet, and
+// Repair carries one repair symbol of core/internal/fec. Split is reserved for DESIGN19 throughput option C (NegSpl,
+// HTTPS/3 only), refused until it lands: one of two pieces of a WireGuard message too large for the DATAGRAM room
+// (split.go).
 const (
 	PQInit     Kind = 5
 	PQAck      Kind = 6
 	DataReport Kind = 7
+	SeqData    Kind = 8
+	Repair     Kind = 9
+	Split      Kind = 10
 )
 
 var (
@@ -285,13 +292,16 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 		return direction == ClientToServer && size == PQInitFragmentSize
 	case PQAck:
 		return direction == ServerToClient && size == PQAckSize
+	case Split:
+		// Both directions, version 3 only; a Split payload's header and one non-empty piece (split.go).
+		return size > SplitHeader && size <= SplitHeader+SplitMaxMessage/SplitCount
 	default:
 		return false
 	}
 }
 
 // v3Only reports whether kind exists only in version 3 envelopes.
-func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck }
+func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck || kind == Split }
 
 // REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
 

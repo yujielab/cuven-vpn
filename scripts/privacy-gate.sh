@@ -98,6 +98,7 @@ INFO_COMMON = {
     'CFBundleIdentifier', 'CFBundleInfoDictionaryVersion', 'CFBundleName', 'CFBundlePackageType',
     'CFBundleShortVersionString', 'CFBundleSupportedPlatforms', 'CFBundleVersion', 'LSRequiresIPhoneOS',
     'MinimumOSVersion', 'UIDeviceFamily', 'UIRequiredDeviceCapabilities',
+    'CuvenCommit',  # the commit the build is made from (诊断 shows it); its value is checked below
 }
 INFO_KEYS = {
     'app': INFO_COMMON | {
@@ -109,6 +110,7 @@ INFO_KEYS = {
     'extension': INFO_COMMON | {'NSExtension'},
 }
 INFO_BUILD_KEY = re.compile(r'^DT[A-Za-z]+$')  # build metadata Xcode adds (DTSDKName, DTXcode, ...)
+COMMIT = re.compile(r'^([0-9a-f]{40}|unknown)$')  # CuvenCommit: a full commit, or a local build's "unknown"
 
 MANIFEST_KEYS = {'NSPrivacyTracking', 'NSPrivacyTrackingDomains', 'NSPrivacyCollectedDataTypes',
                  'NSPrivacyAccessedAPITypes'}
@@ -314,8 +316,11 @@ def check_bundle(kind, bundle):
         return
     info = load_plist(info_path)
     extra = sorted(k for k in info if k not in INFO_KEYS[kind] and not INFO_BUILD_KEY.match(k))
+    commit = info.get('CuvenCommit')
     if extra:
         fail('info-plist', '%s declares keys outside the allowlist: %s' % (label, ', '.join(extra)))
+    elif commit is not None and not (isinstance(commit, str) and COMMIT.match(commit)):
+        fail('info-plist', '%s: CuvenCommit is neither a 40-digit commit nor "unknown"' % label)
     elif kind == 'extension' and (info.get('NSExtension') or {}).get('NSExtensionPointIdentifier') != \
             'com.apple.networkextension.packet-tunnel':
         fail('info-plist', '%s is not a packet tunnel provider' % label)

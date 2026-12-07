@@ -46,5 +46,9 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 // resolved at each connection so 自动 follows its chooser without reconnecting on its own (E5).
 func quicFeatures(cfg Config, base cuventransport.ClientFeatures) cuventransport.ClientFeatures {
 	base.Bits = (base.Bits | downlinkCCBits(resolveTunnelCC(cfg))) &^ 1
+	if cuventransport.CurrentSplitShape() != cuventransport.SplitOff {
+		// DESIGN19 option C: Split envelopes instead of capsules for envelopes over the DATAGRAM room.
+		base.Bits = base.Bits.With(cuventransport.NegSpl)
+	}
 	return base
 }

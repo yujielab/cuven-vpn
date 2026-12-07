@@ -9,9 +9,8 @@ struct SessionStatistics {
     private(set) var clock = SessionClock(startedAt: Date())
     private(set) var reconnects: Int64 = 0
     var transportSwitches: Int64 = 0
-    /// Wakes while the session ran Cuven Solomon with a usable path, and those that redialled.
+    /// Wakes while the session ran Cuven Solomon with a usable path (the redials are the core's to count).
     var solomonWakes: Int64 = 0
-    var wakeRedials: Int64 = 0
 
     /// Adds the counters of an engine the session no longer uses.
     mutating func retire(_ stats: MobileStats?) {
@@ -65,7 +64,15 @@ extension CoreStatsValues {
             tunnelCCUpload: stats.tunnelCCUpload,
             tunnelCCDownload: stats.tunnelCCDownload,
             tunnelCCAutoSwitches: stats.tunnelCCAutoSwitches,
-            tunnelCCFallbacks: stats.tunnelCCFallbacks
+            tunnelCCFallbacks: stats.tunnelCCFallbacks,
+            tunnelCCBBR3Unavailable: stats.tunnelCCBBR3Unavailable,
+            tunnelCCRequested: stats.tunnelCCRequested,
+            datagramsSent: stats.datagramsSent,
+            capsulesSent: stats.capsulesSent,
+            capsuleDrops: stats.capsuleDrops,
+            splitPiecesSent: stats.splitPiecesSent,
+            splitPiecesReceived: stats.splitPiecesReceived,
+            splitIncomplete: stats.splitIncomplete
         )
     }
 }

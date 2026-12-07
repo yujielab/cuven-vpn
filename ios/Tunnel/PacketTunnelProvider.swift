@@ -54,6 +54,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 对比测试's arm B, only on starts the app makes.
         let experimentsOption = ExperimentalStart.armOption(options)
         state.async {
+            // A new configuration (after 「删除配置和密钥」): clear this container's copies first, before
+            // the notifier or the start reads them (ExtensionErasure).
+            ExtensionErasure.apply(generation: (self.protocolConfiguration as? NETunnelProviderProtocol)?
+                .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
             self.notices.loadPreferences(from: self.protocolConfiguration)
             do {
                 try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
@@ -101,45 +105,57 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// The engine counts as idle while the device sleeps (DESIGN19 COST-5a): its local timers rest
+    /// until `wake` or the next inner packet. Nothing changes on the wire.
     override func sleep(completionHandler: @escaping () -> Void) {
-        completionHandler()
+        state.async {
+            // Engine.Sleep only stores two atomics: called here, so the system's sleep never waits
+            // behind a blocking start or connect on the worker queue.
+            _ = self.session?.engine?.sleep()
+            completionHandler()
+        }
     }
 
     /// The device may have changed networks, or the server may have dropped the connection,
-    /// while it slept. Reconnect at once instead of waiting for the core to notice.
+    /// while it slept. The engine is told first (it ends its idle sleep and, with 唤醒后立即重连 on,
+    /// replaces a carrier the relay has likely dropped: the core owns that redial, DESIGN19 REL-B);
+    /// otherwise today's check runs.
     override func wake() {
         state.async {
-            guard let session = self.session, session.routesInstalled else { return }
+            guard let session = self.session else { return }
             // A path change during sleep may not have reached the monitor's handler yet. One it
             // already handled leaves the path unchanged here.
-            if let path = session.monitor?.currentPath {
+            if session.routesInstalled, let path = session.monitor?.currentPath {
                 self.pathChanged(path, session: session)
             }
-            guard session.ready, let engine = session.engine else { return }
+            guard session.routesInstalled, session.ready, let engine = session.engine else {
+                // Not connected yet (waiting for settings, a fail-closed start): still end the
+                // engine's idle sleep, or it would stay asleep until its next inner packet.
+                if let engine = session.engine { self.worker.async { _ = engine.wake() } }
+                return
+            }
             let solomon = session.current.profile.transport == .cuvenWG
             let pathAvailable = session.path?.available != false
-            let immediate = WakeCheck.applies(enabled: session.wakeRedialEnabled, solomon: solomon,
-                                              pathAvailable: pathAvailable)
             self.worker.async {
-                // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only
-                // an engine that cannot verify itself (Hysteria 2) is judged by its idle time.
-                // 唤醒后立即重连 reads the idle time first and skips the probe for a long-idle
-                // connection (WakeCheck).
-                let early = immediate ? engine.idleSeconds() : 0
-                let skip = WakeCheck.redialsWithoutProbe(enabled: immediate, idle: early)
-                let verifies = skip ? false : engine.checkConnection()
-                let idle = skip ? early : engine.idleSeconds()
+                // First, so the core ends its idle sleep and (唤醒后立即重连) replaces a carrier older than
+                // a sleep that outlasted its idle timeout. Engine.Wake reports whether the core asked for
+                // that redial (agile): then it covers the wake (a redial, a carrier found fresh on its
+                // re-check, or a redial waiting for a usable network) and no probe is sent, so the
+                // probe cannot pre-empt it and 对比测试's WakeRedials stays exact. When it did not ask
+                // (switch off, a short sleep, a fresh carrier, Hysteria 2), today's check runs.
+                let redialAsked = engine.wake()
+                // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only an
+                // engine that cannot verify itself (Hysteria 2) is judged by its idle time.
+                let verifies = redialAsked ? true : engine.checkConnection()
+                let idle = engine.idleSeconds()
                 let carrier = engine.stats()?.carrier
                 self.state.async {
                     guard self.session === session, session.engine === engine, session.ready else { return }
-                    let redial = skip || WakeCheck.redials(idle: idle, verifies: verifies)
-                    // 对比测试 compares only the wakes the switch may act on, in both arms.
-                    if solomon && pathAvailable {
-                        session.statistics.solomonWakes += 1
-                        if redial { session.statistics.wakeRedials += 1 }
-                    }
-                    if redial {
-                        self.connectionFailed(session, reason: .wake, immediate: skip)
+                    // 对比测试 compares only the wakes the switch may act on, in both arms; the
+                    // redials are the core's to count.
+                    if solomon && pathAvailable { session.statistics.solomonWakes += 1 }
+                    if WakeCheck.redials(idle: idle, verifies: verifies) {
+                        self.connectionFailed(session, reason: .wake)
                         return
                     }
                     self.sendCarrier(carrier, session: session)
@@ -375,16 +391,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func applyExemptions(_ settings: ExemptionSettings) -> Data {
         let stored = exemptionCache.load()
         let newest = ExemptionSettings.newest(stored, settings)
-        if newest == settings, newest != stored {
-            exemptionCache.save(settings)
-            if let session, let bypass = session.exemptions?.bypass {
-                try? bypass.setRules(settings.encodedString)
-                if session.routesInstalled && !session.ready {
-                    markBlocking(session)
-                }
+        guard newest == settings else { return ExemptionMessage.reply(revision: newest.revision) }
+        // Cached even when the layer refuses the rules, so the next start retries them.
+        if newest != stored { exemptionCache.save(settings) }
+        guard let session, let bypass = session.exemptions?.bypass else {
+            return ExemptionMessage.reply(revision: newest.revision)
+        }
+        // Applied when new, and again on a resend while the layer is behind (a refused earlier try
+        // already cached them).
+        if newest != stored || UInt64(max(0, bypass.revision())) < settings.revision {
+            _ = try? bypass.setRules(settings.encodedString)
+            if session.routesInstalled && !session.ready {
+                markBlocking(session)
             }
         }
-        return ExemptionMessage.reply(revision: newest.revision)
+        // The revision actually in effect, so the app resends while it is behind.
+        return ExemptionMessage.reply(revision: UInt64(max(0, bypass.revision())))
     }
 
     /// While the tunnel blocks traffic (reconnecting, fail-closed), exempt names keep working only if
@@ -480,6 +502,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
         let dialFirst = session.dialFirst
+        let wakeRedial = session.wakeRedialEnabled
         let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
@@ -495,6 +518,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     // 隧道拥塞控制 (实验性): the engine applies it only over HTTPS/3. Not a reason to fail
                     // the connection: an engine that refuses keeps NewReno.
                     try? engine.setTunnelCC(tunnelCC)
+                    // 唤醒后立即重连 (实验性, DESIGN19 REL-B): the core owns the wake redial.
+                    engine.setWakeRedial(wakeRedial)
                 }
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
@@ -553,7 +578,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                           routesInstalled: session.routesInstalled) {
                 case .wait:
                     // The settings installed while it dialed finish it (preinstallSettings); if they
-                    // do not answer in time, it installs its own as today.
+                    // do not answer in time, it installs its own as today. The early
+                    // setTunnelNetworkSettings may still answer after that: its answer is ignored
+                    // (earlySettings is no longer .pending) and the system applies the same settings
+                    // again. "No second install beside a pending early one" holds only within the wait.
                     session.awaitingSettings = engine
                     self.state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session, weak engine] in
                         guard let self, let session, let engine, self.session === session, session.engine === engine,
@@ -787,13 +815,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         readFromBypass(session, bypass: bypass)
     }
 
+    /// Hands the 例外网络 layer's DNS answers and direct flows to the device. Like the shield's reader,
+    /// it stops only when the layer is closed or the session changed; a batch with a packet that does
+    /// not decode loses only that packet (ShieldReading).
     private func readFromBypass(_ session: Session, bypass: MobileBypass) {
         worker.async {
-            let batch: Data? = try? bypass.readBatch()
+            let read = Result<Data, any Error> { try bypass.readBatch() }
             self.state.async {
-                guard self.session === session, session.exemptions?.bypass === bypass, let batch,
-                      let decoded = PacketBatch.decode(batch, mtu: TunnelConfiguration.mtu) else { return }
-                _ = self.packetFlow.writePackets(decoded.packets, withProtocols: decoded.protocols)
+                let current = self.session === session && session.exemptions?.bypass === bypass
+                switch ShieldReading.step(read, current: current, mtu: TunnelConfiguration.mtu,
+                                          maxPackets: PacketBatch.maxPackets) {
+                case .stop:
+                    return
+                case .skip:
+                    break
+                case .deliver(let packets, let protocols):
+                    _ = self.packetFlow.writePackets(packets, withProtocols: protocols)
+                }
                 self.readFromBypass(session, bypass: bypass)
             }
         }
@@ -875,8 +913,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    /// `immediate`: a redial on wake without a probe (唤醒后立即重连), retried without the backoff delay.
-    private func connectionFailed(_ session: Session, reason: FailureReason, immediate: Bool = false) {
+    private func connectionFailed(_ session: Session, reason: FailureReason) {
         let wasReady = session.ready
         let transport = session.current.profile.transport
         let engine = session.takeEngine()
@@ -912,7 +949,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             session.failedReconnects += 1
         }
         session.connectedAt = nil
-        scheduleReconnect(session, immediate: immediate)
+        scheduleReconnect(session)
     }
 
     /// Every address of the current profile failed, and none of them has connected. They may be
@@ -1067,9 +1104,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         notices.send(.carrier(event))
     }
 
-    private func scheduleReconnect(_ session: Session, immediate: Bool = false) {
+    private func scheduleReconnect(_ session: Session) {
         guard session.path?.available != false, session.pendingRetry == nil else { return }
-        let delay = WakeCheck.retryDelay(attempts: session.reconnectAttempts, immediate: immediate)
+        let delay = WakeCheck.retryDelay(attempts: session.reconnectAttempts)
         let retry = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, self.session === session else { return }
             session.pendingRetry = nil
@@ -1155,6 +1192,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case .awaitEarly:
             session.failClosedAwaitingSettings = true
             // An answer that never comes must not stall the start: install as today after the wait.
+            // The early setTunnelNetworkSettings may still answer after that: its answer is ignored
+            // (earlySettings is no longer .pending) and the system applies the same settings again.
             state.asyncAfter(deadline: .now() + StartPipeline.settingsWait) { [weak self, weak session] in
                 guard let self, let session, self.session === session, session.failClosedAwaitingSettings else { return }
                 session.failClosedAwaitingSettings = false

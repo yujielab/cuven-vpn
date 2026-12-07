@@ -43,10 +43,13 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     /// Relay-segment speed test results in Mbit/s (the newest `sampleLimit`).
     var relayMbps: [Double] = []
     /// 唤醒后立即重连's runs only (nil otherwise, and absent from the record): wakes while the
-    /// connection ran Cuven Solomon with a usable path, and how many redialled, as far as the
-    /// statistics were read.
+    /// connection ran Cuven Solomon with a usable path, and the core's wake redials (nil until the core
+    /// counts them), as far as the statistics were read.
     var solomonWakes: Int64?
     var wakeRedials: Int64?
+    /// Some connection of this arm counted wakes but no redials (an extension or core from before the
+    /// redial counter, e.g. a run spanning that update): its redial total is partial, never shown.
+    var wakeRedialsPartial: Bool?
     /// On how many days a connection of this arm came up.
     var dayCount = 0
     /// An opaque token of the latest of those days (an HMAC of the day under a key kept on this
@@ -97,6 +100,9 @@ struct ComparisonRun: Equatable, Sendable {
     /// The other choices of the feature's picker (隧道拥塞控制), which a saved configuration must not
     /// turn on for arm A to be today's behaviour; empty for a switch.
     let alternatives: [String]
+    /// What arm B does beyond the feature's own ⓘ, shown with the run and in the report: 提前安装隧道设置
+    /// holds traffic while a connection is being made.
+    var armNote: String? { featureID == "early-settings" ? "B 组：此组在连接建立前会暂停网络" : nil }
     /// The run counts wakes and their redials (唤醒后立即重连, DESIGN19 REL-B).
     var countsWakes: Bool { featureID == Self.wakeRedial }
     static let wakeRedial = "wake-redial"
@@ -120,9 +126,13 @@ struct ComparisonRun: Equatable, Sendable {
         var connectedAt: Date?
         /// The highest switch count the statistics showed for this connection.
         var switches: Int64 = 0
-        /// The highest Solomon wake and redial counts the statistics showed for this connection.
+        /// The highest Solomon wake count, and core wake redial count (nil until counted), the statistics
+        /// showed for this connection.
         var wakes: Int64 = 0
-        var wakeRedials: Int64 = 0
+        /// nil until the core counts wake redials.
+        var wakeRedials: Int64?
+        /// A statistics reading with the wake counts arrived for this connection.
+        var sawWakes = false
         /// The day token of when it came up, until it counts (`carrierOnly`).
         var day: String?
         /// Its period, day and handshake were counted.
@@ -155,7 +165,17 @@ struct ComparisonRun: Equatable, Sendable {
     /// keeps no time: the current arm counts as begun now, so it changes 10 minutes later at the
     /// earliest, and no connection is being tracked.
     init?(record: ComparisonRecord, feature: ExperimentalFeature, now: Date) {
-        guard record.v == ComparisonRecord.version, record.feature == feature.id else { return nil }
+        guard ComparisonRecord.readable.contains(record.v), record.feature == feature.id else { return nil }
+        var record = record
+        if record.v < 3 {
+            // The app-side redial counts go; an arm that already counted Solomon wakes can never get a
+            // complete core redial total for the run.
+            record.a.wakeRedials = nil
+            record.b.wakeRedials = nil
+            if (record.a.solomonWakes ?? 0) > 0 { record.a.wakeRedialsPartial = true }
+            if (record.b.solomonWakes ?? 0) > 0 { record.b.wakeRedialsPartial = true }
+            record.v = ComparisonRecord.version
+        }
         featureID = feature.id
         featureTitle = feature.title
         alternatives = feature.alternatives
@@ -252,10 +272,11 @@ struct ComparisonRun: Equatable, Sendable {
     }
 
     /// A statistics snapshot of the tracked connection: its Solomon wakes and their redials so far.
-    mutating func observe(wakes: Int64, redials: Int64) {
+    mutating func observe(wakes: Int64, redials: Int64?) {
         guard countsWakes, var current = pending, current.connectedAt != nil else { return }
         current.wakes = max(current.wakes, wakes)
-        current.wakeRedials = max(current.wakeRedials, redials)
+        current.sawWakes = true
+        if let redials { current.wakeRedials = max(current.wakeRedials ?? 0, redials) }
         pending = current
     }
 
@@ -314,7 +335,11 @@ struct ComparisonRun: Equatable, Sendable {
         if countsWakes {
             var tally = tallies[current.arm, default: ComparisonTally()]
             tally.solomonWakes = (tally.solomonWakes ?? 0) + current.wakes
-            tally.wakeRedials = (tally.wakeRedials ?? 0) + current.wakeRedials
+            if let redials = current.wakeRedials {
+                tally.wakeRedials = (tally.wakeRedials ?? 0) + redials
+            } else if current.sawWakes {
+                tally.wakeRedialsPartial = true
+            }
             tallies[current.arm] = tally
         }
         if !requestedByApp { tallies[current.arm, default: ComparisonTally()].drops += 1 }
@@ -365,10 +390,12 @@ struct ComparisonRun: Equatable, Sendable {
             Row(title: "天数", a: "\(a.dayCount)", b: "\(b.dayCount)"),
         ]
         if countsWakes {
-            rows += [
-                Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"),
-                Row(title: "唤醒后重连", a: "\(a.wakeRedials ?? 0)", b: "\(b.wakeRedials ?? 0)"),
-            ]
+            rows.append(Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"))
+            // Only with complete counts in both arms: one arm's (or a partial) number against
+            // another would mislead.
+            if let ra = a.wakeRedials, let rb = b.wakeRedials, a.wakeRedialsPartial != true, b.wakeRedialsPartial != true {
+                rows.append(Row(title: "唤醒后重连", a: "\(ra)", b: "\(rb)"))
+            }
         }
         return rows
     }
@@ -384,6 +411,7 @@ struct ComparisonRun: Equatable, Sendable {
         if carrierOnly == "https3" {
             lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
         }
+        if let armNote { lines.append(armNote) }
         if countsWakes {
             lines.append("唤醒只计入连接在 Cuven Solomon 上且有可用网络时的唤醒（智能模式切到 Hysteria 2 时不计）；只统计读到的部分")
         }
@@ -422,7 +450,11 @@ struct ComparisonRun: Equatable, Sendable {
 /// The id is its only text; there is no name, address, key, time or traffic content.
 struct ComparisonRecord: Codable, Equatable, Sendable {
     /// 2: the latest day is a keyed token, never a day number (records of version 1 are dropped).
-    static let version = 2
+    static let version = 3
+    /// Records of version 2 are still read: their wake redial counts were the extension's own (before
+    /// the core owned the redial, DESIGN19 REL-B) and are dropped, so a run that spans the update never
+    /// compares them with the core's.
+    static let readable: Set<Int> = [2, 3]
 
     var v = Self.version
     var feature: String

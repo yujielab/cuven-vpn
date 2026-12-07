@@ -41,6 +41,17 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
         /// "" for today's behaviour, otherwise "<feature id>-<choice>", saved like a switch's id.
         let id: String
         let title: String
+        /// The core's `armable`: false while the choice runs today's behaviour anyway (a gate not
+        /// passed), so 对比测试 does not offer it; absent (an older core) counts as armable.
+        let armable: Bool?
+
+        init(id: String, title: String, armable: Bool? = nil) {
+            self.id = id
+            self.title = title
+            self.armable = armable
+        }
+
+        var isArmable: Bool { armable ?? true }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -214,14 +225,15 @@ enum ExperimentalCatalog {
         return result
     }
 
-    /// What 对比测试 can compare: each switch, and each choice of a picker other than today's
+    /// What 对比测试 can compare: each switch, and each armable choice of a picker other than today's
     /// behaviour as a feature of its own (「隧道拥塞控制：BBRv3（实验性）」), whose arm B adds that
     /// choice's id.
     static func candidates(_ features: [ExperimentalFeature]) -> [ExperimentalFeature] {
         features.flatMap { feature -> [ExperimentalFeature] in
             guard let choices = feature.choices else { return [feature] }
             let ids = feature.choiceIDs
-            return choices.filter { !$0.id.isEmpty }.map { choice in
+            // A choice that runs today's behaviour anyway would only measure "no difference".
+            return choices.filter { !$0.id.isEmpty && $0.isArmable }.map { choice in
                 ExperimentalFeature(
                     id: choice.id, title: "\(feature.title)：\(choice.title)", detail: feature.detail, info: feature.info,
                     memory: feature.memory, section: feature.section, requires: feature.requires,
