@@ -179,12 +179,12 @@ func TestRelayHeaderFrozen(t *testing.T) {
 	}
 }
 
-// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 19 to 63 unassigned.
+// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 20 to 63 unassigned.
 func TestNegBitNames(t *testing.T) {
 	seen := map[string]NegBit{}
 	for b := NegBit(0); b <= MaxNegBit; b++ {
 		name := b.String()
-		if (b == 0 || b > NegSpl) != (name == "") {
+		if (b == 0 || b > NegEV4) != (name == "") {
 			t.Fatalf("bit %d has name %q", b, name)
 		}
 		if name == "" {
@@ -195,7 +195,7 @@ func TestNegBitNames(t *testing.T) {
 		}
 		seen[name] = b
 	}
-	if len(seen) != 18 || NegBit(MaxNegBit+1).String() != "" {
+	if len(seen) != 19 || NegBit(MaxNegBit+1).String() != "" {
 		t.Fatalf("assigned bits: %v", seen)
 	}
 }

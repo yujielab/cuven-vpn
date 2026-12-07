@@ -116,6 +116,9 @@ type Codec struct {
 	// upgrade is set on an early HTTPS/3 codec (REL-1b, NewHTTPS3EarlyCodec): once the TLS handshake completes it
 	// seals with the exporter-bound codec (connect_udp.go, Upgrade). Shared by the codec's copies.
 	upgrade *codecUpgrade
+	// v4 is the version 4 state per direction (envelope_v4.go): pointers, so every copy of the codec shares one
+	// counter and one window.
+	v4 [2]*v4State
 }
 
 // NewCodec returns a version 3 codec.
@@ -196,10 +199,12 @@ func (c *Codec) SealLimit(direction Direction, kind Kind, payload []byte, maxWir
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
-	if !validPayload(direction, kind, len(payload)) || (v3Only(kind) && c.version != Version3) {
+	if !validPayload(direction, kind, len(payload)) || (v3Only(kind) && c.version < Version3) {
 		return nil, errFrame
 	}
 	switch c.version {
+	case Version4:
+		return c.sealV4(direction, kind, payload, maxWire)
 	case Version3:
 		return c.sealV3(direction, kind, payload, maxWire)
 	case Version2:
@@ -236,6 +241,8 @@ func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []
 		return 0, nil, errDirection
 	}
 	switch c.version {
+	case Version4:
+		return c.openV4(direction, dst, packet)
 	case Version3:
 		return c.openV3(direction, dst, packet)
 	case Version2:
