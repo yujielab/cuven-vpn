@@ -134,7 +134,7 @@ func TestPerfCoalescingConnectTime(t *testing.T) {
 		cfg.Carriers = []Carrier{carrier}
 		for _, on := range []bool{false, true} {
 			EnableCoalescing(on)
-			processGrants = &grantMemory{granted: map[string]struct{}{}}
+			processGrants = newGrantMemory()
 			var times []time.Duration
 			for i := range runs + 1 {
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

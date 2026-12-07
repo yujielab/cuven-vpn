@@ -202,11 +202,23 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.tally(.a).solomonWakes, 4)
         XCTAssertEqual(run.tally(.a).wakeRedials, 2)
         XCTAssertNil(run.tally(.b).solomonWakes)
-        XCTAssertEqual(run.rows.suffix(2), [.init(title: "唤醒（Solomon）", a: "4", b: "0"),
-                                            .init(title: "唤醒后重连", a: "2", b: "0")])
+        XCTAssertEqual(run.rows.last, .init(title: "唤醒（Solomon）", a: "4", b: "0"))
+        XCTAssertFalse(run.rows.contains { $0.title == "唤醒后重连" }, "arm B has no redial count: no row")
         XCTAssertTrue(run.report(appVersion: "1").contains("唤醒只计入连接在 Cuven Solomon 上"))
         let restored = try XCTUnwrap(ComparisonRecord.decode(try XCTUnwrap(run.record.encoded)))
         XCTAssertEqual(restored.a.solomonWakes, 4)
+
+        // Until the core counts redials (nil), the redial row is not shown: one arm's app-side count
+        // would mislead.
+        var unknown = ComparisonRun(feature: Self.feature("wake-redial", requires: ["cuven"]))
+        _ = unknown.start(at: t0)
+        unknown.connected(at: t0 + 1, day: "d1")
+        unknown.observe(wakes: 2, redials: nil)
+        unknown.end(at: t0 + 30, requestedByApp: true)
+        XCTAssertEqual(unknown.tally(.a).solomonWakes, 2)
+        XCTAssertNil(unknown.tally(.a).wakeRedials)
+        XCTAssertFalse(unknown.rows.contains { $0.title == "唤醒后重连" })
+        XCTAssertTrue(unknown.rows.contains { $0.title == "唤醒（Solomon）" })
 
         var other = ComparisonRun(feature: Self.feature("f"))
         _ = other.start(at: t0)
@@ -225,6 +237,63 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.armNote, "B 组：此组在连接建立前会暂停网络")
         XCTAssertTrue(run.report(appVersion: "1").contains("此组在连接建立前会暂停网络"))
         XCTAssertNil(ComparisonRun(feature: Self.feature("f")).armNote)
+    }
+
+    /// The redial row needs complete counts in both arms: a connection that counted wakes but no
+    /// redials (a run spanning the update that brings the core counter) makes its arm partial.
+    func testRedialRowNeedsCompleteCountsInBothArms() throws {
+        var run = ComparisonRun(feature: Self.feature("wake-redial", requires: ["cuven"]))
+        func connection(at time: Date, redials: Int64?) {
+            _ = run.start(at: time)
+            run.connected(at: time + 1, day: "d1")
+            run.observe(wakes: 2, redials: redials)
+            run.end(at: time + 30, requestedByApp: true)
+        }
+        // Arm A: one connection before the counter (nil), one after.
+        connection(at: t0, redials: nil)
+        connection(at: t0 + 60, redials: 1)
+        XCTAssertEqual(run.tally(.a).wakeRedialsPartial, true)
+        XCTAssertEqual(run.tally(.a).wakeRedials, 1)
+        XCTAssertFalse(run.rows.contains { $0.title == "唤醒后重连" }, "a partial arm shows no row")
+
+        var tallyA = ComparisonTally(), tallyB = ComparisonTally()
+        tallyA.solomonWakes = 4; tallyA.wakeRedials = 1
+        tallyB.solomonWakes = 5; tallyB.wakeRedials = 3
+        let complete = try XCTUnwrap(ComparisonRun(
+            record: ComparisonRecord(feature: "wake-redial", armB: false, armCounted: true, a: tallyA, b: tallyB),
+            feature: Self.feature("wake-redial", requires: ["cuven"]), now: t0))
+        XCTAssertEqual(complete.rows.last, .init(title: "唤醒后重连", a: "1", b: "3"), "both complete: shown")
+    }
+
+    /// A record from before the core owned the wake redial (version 2) restores without its app-side
+    /// redial counts; its wakes and other counts stay.
+    func testAnOlderRecordDropsItsAppSideRedials() throws {
+        var tally = ComparisonTally()
+        tally.connections = 3
+        tally.solomonWakes = 5
+        tally.wakeRedials = 2
+        var record = ComparisonRecord(feature: "wake-redial", armB: false, armCounted: true, a: tally, b: tally)
+        record.v = 2
+        let run = try XCTUnwrap(ComparisonRun(record: record, feature: Self.feature("wake-redial", requires: ["cuven"]),
+                                              now: t0))
+        XCTAssertNil(run.tally(.a).wakeRedials)
+        XCTAssertNil(run.tally(.b).wakeRedials)
+        XCTAssertEqual(run.tally(.a).solomonWakes, 5)
+        XCTAssertEqual(run.tally(.a).connections, 3)
+        XCTAssertEqual(run.record.v, 3)
+        XCTAssertFalse(run.rows.contains { $0.title == "唤醒后重连" })
+        XCTAssertEqual(run.tally(.a).wakeRedialsPartial, true, "wakes counted under v2: the redial total can never be complete")
+        var noWakes = record
+        noWakes.v = 2
+        noWakes.a.solomonWakes = 0
+        noWakes.b.solomonWakes = nil
+        let clean = try XCTUnwrap(ComparisonRun(record: noWakes, feature: Self.feature("wake-redial", requires: ["cuven"]),
+                                                now: t0))
+        XCTAssertNil(clean.tally(.a).wakeRedialsPartial, "no wakes yet: nothing partial")
+        XCTAssertNil(clean.tally(.b).wakeRedialsPartial)
+        record.v = 1
+        XCTAssertNil(ComparisonRun(record: record, feature: Self.feature("wake-redial", requires: ["cuven"]), now: t0),
+                     "version 1 stays unreadable")
     }
 
     func testAnUnendedConnectionIsClosedByTheNextStart() {

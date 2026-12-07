@@ -63,6 +63,12 @@ type carrierDialers struct {
 type activeCarrier struct {
 	conn  carrierConn
 	codec *cuventransport.Codec
+	// splitOut and splitIn are this carrier session's Split envelope sender and reassembler (DESIGN19 option C),
+	// created together when the session's spl grant allows it (newCarrierSplit), nil otherwise.
+	splitOut *cuventransport.SplitSender
+	splitIn  *cuventransport.SplitReassembler
+	// splitWire holds the wire bytes of Split pieces received since the last completed message.
+	splitWire atomic.Int64
 	// retired holds the counters already added to the manager's retired
 	// totals when the carrier was replaced.
 	retired carrierTotals
@@ -142,9 +148,12 @@ type carrierManager struct {
 	reconnects      atomic.Int64
 	migrations      atomic.Int64
 	fallbacks       atomic.Int64
-	coverLevel      atomic.Uint32
-	curve           atomic.Uint32
-	lastSRTT        atomic.Int64
+	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
+	// reassemblers gave up on, across carrier swaps (netpath.Counters).
+	splitSent, splitReceived, splitIncomplete atomic.Int64
+	coverLevel                                atomic.Uint32
+	curve                                     atomic.Uint32
+	lastSRTT                                  atomic.Int64
 	// changedAt is when a carrier was last installed or the path under the
 	// current one last changed (Unix nanoseconds); the throttle controller
 	// waits health.switchDwell after it.
@@ -384,13 +393,27 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 		udp.envelopes.Add(1)
 	}
 	m.lastAct.Store(time.Now().UnixNano())
+	padded := true
+	if kind == cuventransport.Split { // DESIGN19 option C (split.go): a completed pair is one Data message
+		// Each piece's padding is exact on arrival; the 混淆 layer gets the wire bytes of every piece since the last
+		// completed message (a lost partner's piece included), so over time it sees all the bytes received.
+		m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
+		item.from.splitWire.Add(int64(wire))
+		n, ok := m.openSplit(item.from, payload, dst)
+		if !ok {
+			return 0, false
+		}
+		payload, kind, wire, padded = dst[:n], cuventransport.Data, int(item.from.splitWire.Swap(0)), false
+	}
 	switch kind {
 	case cuventransport.Data:
 		if isWireGuardTransportData(payload) {
 			m.idle.noteInner(time.Now())
 		}
 		m.obf.receivedData(wire, payload)
-		m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
+		if padded {
+			m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
+		}
 		return len(payload), true
 	case cuventransport.Cover:
 		m.obf.receivedCover(wire)
@@ -424,30 +447,47 @@ func (m *carrierManager) probesPending() bool {
 // send seals payload with ac's codec and writes it. It returns the envelope
 // length.
 func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, payload []byte) (int, error) {
+	wire, _, err := m.sendFramed(ac, kind, payload)
+	return wire, err
+}
+
+// sendFramed is send that also returns the framing in wire: envelopeOverhead for one envelope, splitFraming for a
+// Split pair. wire - len(payload) - framing is the padding.
+func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind, payload []byte) (wire, framing int, err error) {
 	if ac == nil {
-		return 0, errNoCarrier
+		return 0, 0, errNoCarrier
 	}
 	limit := ac.conn.maxEnvelope()
-	if len(payload)+envelopeOverhead > limit {
-		// The envelope takes the fallback path whatever its padding, so
-		// pad it as usual rather than reveal its exact length there.
-		limit = cuventransport.MaxDatagramSize
-	}
-	envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
+	// DESIGN19 option C (split.go): a Data message too large for the datagram room goes as two Split envelopes;
+	// either way the bookkeeping below runs (the idle tracker, the watchdog, the throttle window).
+	wire, split, err := m.sendSplit(ac, kind, payload, limit)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	// Only inner WireGuard data may use the HTTP/3 carrier's datagram
-	// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
-	// envelope whose WireGuard message is transport data with content (type
-	// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
-	// probes, cover, capsules and stream frames stay under the window.
-	write := ac.conn.writePacket
-	if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
-		write = w.writeBypassEligible
-	}
-	if err := write(envelope); err != nil {
-		return 0, err
+	framing = splitFraming
+	if !split {
+		if len(payload)+envelopeOverhead > limit {
+			// The envelope takes the fallback path whatever its padding, so
+			// pad it as usual rather than reveal its exact length there.
+			limit = cuventransport.MaxDatagramSize
+		}
+		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
+		if err != nil {
+			return 0, 0, err
+		}
+		// Only inner WireGuard data may use the HTTP/3 carrier's datagram
+		// congestion-control bypass (D15-I14, the rule agreed with agile): a Data
+		// envelope whose WireGuard message is transport data with content (type
+		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
+		// probes, cover, capsules, split pieces and stream frames stay under the window.
+		write := ac.conn.writePacket
+		if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
+			write = w.writeBypassEligible
+		}
+		if err := write(envelope); err != nil {
+			return 0, 0, err
+		}
+		wire, framing = len(envelope), envelopeOverhead
 	}
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
@@ -460,7 +500,7 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
-	return len(envelope), nil
+	return wire, framing, nil
 }
 
 // isWireGuardTransportData reports a WireGuard transport message with content
@@ -489,11 +529,11 @@ func (m *carrierManager) sendWireGuard(buffers [][]byte) {
 // sendData implements coverLink: it seals payload with the carrier current
 // at the call and drops it without one.
 func (m *carrierManager) sendData(payload []byte) {
-	wire, err := m.send(m.current.Load(), cuventransport.Data, payload)
+	wire, framing, err := m.sendFramed(m.current.Load(), cuventransport.Data, payload)
 	if err != nil {
 		return
 	}
-	m.paddingSent.Add(int64(wire - len(payload) - envelopeOverhead))
+	m.paddingSent.Add(int64(wire - len(payload) - framing))
 	m.obf.sentData(wire, payload)
 }
 
@@ -532,6 +572,9 @@ func (m *carrierManager) carrier() Carrier {
 	}
 	return CarrierNone
 }
+
+// innerIdle implements coverLink: COST-5a's local idle.
+func (m *carrierManager) innerIdle() bool { return m.idle.idle(time.Now()) }
 
 func (m *carrierManager) relayCoverLevel() cover.Level {
 	if m.current.Load() == nil {
@@ -783,6 +826,13 @@ func (m *carrierManager) shutdown() {
 		if ac := m.current.Swap(nil); ac != nil {
 			m.retire(ac, 0)
 		}
+		// Drop Peer.SendKeepalive: it holds the *device.Peer, whose queues
+		// carry wireguard-go finalizers bound to the device. The device
+		// reaches this manager through its bind, so keeping the Peer here
+		// makes each finalizer's object reachable from its own fn: the
+		// finalizers never run and the device, this manager and the Tunnel
+		// are never freed (TestTunnelCollectedAfterClose).
+		m.peerKeepalive.Store(nil)
 	})
 }
 

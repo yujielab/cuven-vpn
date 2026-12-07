@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +53,13 @@ type coverFakeLink struct {
 	covers     []coverSent
 	data       [][]byte
 	keepalives []time.Time
+	idle       bool
+}
+
+func (l *coverFakeLink) innerIdle() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.idle
 }
 
 func (l *coverFakeLink) sendCover(body []byte, dataLen int) (int, bool) {
@@ -508,5 +516,196 @@ func TestClientCongestionSkipsCover(t *testing.T) {
 	}
 	if scheduled == 0 || o.schedule.Len() != 0 {
 		t.Fatalf("%d scheduled, %d left", scheduled, o.schedule.Len())
+	}
+}
+
+// TestIdleKeepers (the idle-keeper experiment, R4's review): with the switch on, a locally idle tunnel's keepers
+// widen over a randomized ramp, after which the WireGuard keepalive is the single keeper. R4's probe: over many seeds
+// and an idle hour, every WireGuard keepalive gap stays within the idle maximum (the relay evicts a session after a
+// minute without WireGuard frames), the QUIC keeper's cover stops after the ramp, and the hour costs about 160
+// keepalives. Off, nothing changes. The first inner packet returns today's ranges at once.
+func TestIdleKeepers(t *testing.T) {
+	if cover.IdleKeeperMax+4*time.Second > defaultHealth.quicIdle {
+		t.Fatalf("idle keeper max %v too close to the QUIC idle timeout %v", cover.IdleKeeperMax, defaultHealth.quicIdle)
+	}
+	idleHour := func(on bool, seed uint64) (o *clientObfuscation, link *coverFakeLink, start time.Time) {
+		EnableIdleKeepers(on)
+		t.Cleanup(func() { EnableIdleKeepers(false) })
+		o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, seed)
+		link.mu.Lock()
+		link.idle = true
+		link.mu.Unlock()
+		start = clock.Now()
+		coverDrive(o, clock, start.Add(time.Hour))
+		return o, link, start
+	}
+	var rampEnds []time.Duration
+	totalOn, totalOff := 0, 0
+	for seed := uint64(1); seed <= 20; seed++ {
+		o, link, start := idleHour(true, seed)
+		link.mu.Lock()
+		keepalives := append([]time.Time(nil), link.keepalives...)
+		covers := append([]coverSent(nil), link.covers...)
+		link.mu.Unlock()
+		prev := start
+		for _, at := range keepalives {
+			if gap := at.Sub(prev); gap > cover.IdleKeeperMax+time.Millisecond {
+				t.Fatalf("seed %d: a WireGuard keepalive gap of %v (relay idle timeout 60 s)", seed, gap)
+			}
+			prev = at
+		}
+		if end := start.Add(time.Hour).Sub(prev); end > cover.IdleKeeperMax+time.Millisecond {
+			t.Fatalf("seed %d: %v without a keepalive at the end", seed, end)
+		}
+		o.mu.Lock()
+		ramp, quicOff := o.ramp, o.quicOff
+		o.mu.Unlock()
+		if !quicOff || ramp < o.rampMin || ramp > o.rampMax {
+			t.Fatalf("seed %d: ramp %v, QUIC keeper off %v", seed, ramp, quicOff)
+		}
+		rampEnds = append(rampEnds, ramp)
+		for _, c := range covers {
+			if c.at.After(start.Add(ramp + time.Second)) {
+				t.Fatalf("seed %d: a QUIC keeper cover %v into the idle hour, after the %v ramp", seed, c.at.Sub(start), ramp)
+			}
+		}
+		totalOn += len(keepalives) + len(covers)
+		_, offLink, _ := idleHour(false, seed)
+		offLink.mu.Lock()
+		totalOff += len(offLink.keepalives) + len(offLink.covers)
+		offLink.mu.Unlock()
+	}
+	t.Logf("keeper sends per idle hour: off %d, on %d (mean of 20 seeds)", totalOff/20, totalOn/20)
+	if perHour := totalOn / 20; perHour > 200 || perHour < 120 {
+		t.Fatalf("%d keeper sends per idle hour with the switch on, want about 160", perHour)
+	}
+	// The onset is no fixed timer: the ramps differ across seeds.
+	slices.Sort(rampEnds)
+	if rampEnds[len(rampEnds)-1]-rampEnds[0] < 30*time.Second {
+		t.Fatalf("ramps %v..%v: too alike", rampEnds[0], rampEnds[len(rampEnds)-1])
+	}
+
+	// The return: inner data mid-hour ends the ramp and redraws today's ranges at once.
+	EnableIdleKeepers(true)
+	o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 8)
+	link.mu.Lock()
+	link.idle = true
+	link.mu.Unlock()
+	coverDrive(o, clock, clock.Now().Add(5*time.Minute))
+	if !o.stretched.Load() {
+		t.Fatal("not stretched after 5 idle minutes")
+	}
+	link.mu.Lock()
+	link.idle = false
+	link.covers, link.keepalives = nil, nil
+	link.mu.Unlock()
+	o.sentData(200, coverTransportMessage(1, 200))
+	select {
+	case <-o.wake:
+	default:
+		t.Fatal("inner data did not wake the loop")
+	}
+	o.mu.Lock()
+	if o.stretched.Load() || o.quicOff || o.quicDelay > cover.QUICKeeperMax || o.wgDelay > cover.WGKeepaliveMax {
+		t.Fatalf("after inner data: stretched %v, QUIC off %v, delays %v / %v", o.stretched.Load(), o.quicOff, o.quicDelay, o.wgDelay)
+	}
+	o.mu.Unlock()
+	data := clock.Now()
+	coverDrive(o, clock, data.Add(cover.QUICKeeperMax+time.Second))
+	link.mu.Lock()
+	n := len(link.covers)
+	link.mu.Unlock()
+	if n == 0 {
+		t.Fatalf("no QUIC keeper within %v of inner data", cover.QUICKeeperMax)
+	}
+}
+
+// TestAlignedKeeper (option a): the health monitor gets a channel only while the idle keepers are past their ramp,
+// and it is signalled when the single keeper sends; with the switch off, or before the ramp ends, it is nil.
+func TestAlignedKeeper(t *testing.T) {
+	var none *clientObfuscation
+	if none.alignedKeeper() != nil {
+		t.Fatal("a nil obfuscation aligned")
+	}
+	for _, on := range []bool{false, true} {
+		EnableIdleKeepers(on)
+		o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 11)
+		o.rampMin, o.rampMax = time.Second, 2*time.Second
+		if o.alignedKeeper() != nil {
+			t.Fatalf("switch %v: aligned before idle", on)
+		}
+		link.mu.Lock()
+		link.idle = true
+		link.mu.Unlock()
+		coverDrive(o, clock, clock.Now().Add(time.Minute))
+		fired := o.alignedKeeper()
+		if !on {
+			if fired != nil {
+				t.Fatal("aligned with the switch off")
+			}
+			continue
+		}
+		if fired == nil {
+			t.Fatal("not aligned a minute into idle with a 2 s ramp")
+		}
+		link.mu.Lock()
+		n := len(link.keepalives)
+		link.mu.Unlock()
+		coverDrive(o, clock, clock.Now().Add(cover.IdleKeeperMax+time.Millisecond))
+		link.mu.Lock()
+		sent := len(link.keepalives) > n
+		link.mu.Unlock()
+		select {
+		case <-fired:
+			if !sent {
+				t.Fatal("signalled without a keepalive")
+			}
+		default:
+			t.Fatal("the keeper's keepalive did not signal the monitor")
+		}
+		// Inner data ends the alignment and releases a probe already waiting (review: it waited up to 27 s).
+		waiting := o.alignedKeeper()
+		link.mu.Lock()
+		link.idle = false
+		link.mu.Unlock()
+		o.sentData(200, coverTransportMessage(1, 200))
+		select {
+		case <-waiting:
+		default:
+			t.Fatal("inner data did not release the waiting probe")
+		}
+		if o.alignedKeeper() != nil {
+			t.Fatal("still aligned after inner data")
+		}
+	}
+	EnableIdleKeepers(false)
+}
+
+// TestRekeyKeepsIdleRamp (R4): WireGuard handshake messages (wireguard-go's ~120 s rekey) do not end the idle ramp;
+// only inner transport data with content does.
+func TestRekeyKeepsIdleRamp(t *testing.T) {
+	EnableIdleKeepers(true)
+	defer EnableIdleKeepers(false)
+	o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 12)
+	o.rampMin, o.rampMax = time.Second, 2*time.Second
+	link.mu.Lock()
+	link.idle = true
+	link.mu.Unlock()
+	coverDrive(o, clock, clock.Now().Add(time.Minute))
+	if !o.stretched.Load() || o.ramps.Load() != 1 {
+		t.Fatalf("stretched %v after %d ramps", o.stretched.Load(), o.ramps.Load())
+	}
+	initiation := make([]byte, wgInitiationSize)
+	initiation[0] = 1
+	response := make([]byte, 92)
+	response[0] = 2
+	o.sentData(len(initiation)+coverOverhead, initiation)
+	o.receivedData(len(response)+coverOverhead, response)
+	if !o.stretched.Load() {
+		t.Fatal("a rekey ended the idle ramp")
+	}
+	o.receivedData(200, coverTransportMessage(1, 200))
+	if o.stretched.Load() {
+		t.Fatal("inner transport data did not end the ramp")
 	}
 }
