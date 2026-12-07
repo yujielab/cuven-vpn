@@ -573,3 +573,27 @@ func romeContext(parent context.Context, sess *romeSession) (context.Context, co
 	}()
 	return ctx, cancel
 }
+
+// CutConnections closes the carrier connection of every live Rome session, as a lost path would end it, without
+// ending the sessions: with ResumeGrace they wait for the client's resume (§8.2). For tests and the lab (a client's
+// resume and reconnect paths); it reports how many connections it closed.
+func (s *RomeServer) CutConnections() int {
+	s.mu.Lock()
+	sessions := make([]*romeSession, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.mu.Unlock()
+	var conns []*romeConn
+	for _, sess := range sessions {
+		sess.mu.Lock()
+		if sess.conn != nil && !sess.detached {
+			conns = append(conns, sess.conn)
+		}
+		sess.mu.Unlock()
+	}
+	for _, c := range conns {
+		c.close()
+	}
+	return len(conns)
+}
