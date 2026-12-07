@@ -22,6 +22,7 @@ import (
 func TestLimitsHysteria(t *testing.T) {
 	binDir := bin(t)
 	type rateRun struct {
+		Client          configs.Protocol // BBR (states no bandwidth) or Brutal (states the path's)
 		LimitMbit, Mbit float64
 		Err             string `json:",omitempty"`
 	}
@@ -41,7 +42,7 @@ func TestLimitsHysteria(t *testing.T) {
 	}
 	save := func() { writeJSON(t, "limits-hysteria.json", res) }
 	const statsPort, secret = 9201, "limits-secret"
-	session := func(seed uint64, tag string, adjust func(*configs.Lab), f func(b *speed.Bridge, r *row, dir string)) {
+	session := func(seed uint64, tag string, proto configs.Protocol, adjust func(*configs.Lab), f func(b *speed.Bridge, r *row, dir string)) {
 		b, _ := newBridge(t, clean20, seed)
 		defer b.Close()
 		stopOrigin, err := speed.StartOrigin(b, "cubic")
@@ -51,7 +52,7 @@ func TestLimitsHysteria(t *testing.T) {
 		defer stopOrigin()
 		dir := filepath.Join(outDir(t), "work", "limits-hysteria-"+tag)
 		os.RemoveAll(dir)
-		r, err := startRow(b, speedrows.Rival{Protocol: configs.Hysteria2BBR, Bin: binDir, Lab: adjust}, dir)
+		r, err := startRow(b, speedrows.Rival{Protocol: proto, Bin: binDir, Lab: adjust}, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,30 +61,40 @@ func TestLimitsHysteria(t *testing.T) {
 	}
 	runs := envInt("COST_RUNS", 3)
 
-	// bandwidth up: the server's limit on each client's download, against a 20 s download's goodput on 20 Mbit/s.
-	for _, mbit := range []int{10, 5, 1} {
-		for run := range runs {
-			session(uint64(7000+run), fmt.Sprintf("rate-%d-%d", mbit, run), func(l *configs.Lab) { l.HysteriaServerUpMbps = mbit },
-				func(b *speed.Bridge, r *row, _ string) {
-					rr := rateRun{LimitMbit: float64(mbit)}
-					defer func() { res.Rate = append(res.Rate, rr); save(); t.Logf("%+v", rr) }()
-					if err := speed.CheckVia(b, r.Session); err != nil {
-						rr.Err = err.Error()
-						return
-					}
-					o, err := speed.Run(b, r.Session, speed.Job{Kind: "down", Warm: 5 * time.Second, Measure: 20 * time.Second, Deadline: 90 * time.Second, Sender: "cubic"})
-					if err != nil {
-						rr.Err = err.Error()
-						return
-					}
-					rr.Mbit = o.Mbit
-				})
+	// bandwidth up: the server's limit on each client's download, against a 20 s download's goodput on 20 Mbit/s,
+	// for a client that states no bandwidth (BBR) and one that states the path's (Brutal).
+	for _, proto := range []configs.Protocol{configs.Hysteria2BBR, configs.Hysteria2Brutal} {
+		if only := os.Getenv("LIMITS_CLIENT"); only != "" && only != string(proto) {
+			continue
 		}
+		for _, mbit := range []int{10, 5, 1} {
+			for run := range runs {
+				session(uint64(7000+run), fmt.Sprintf("rate-%s-%d-%d", proto, mbit, run), proto, func(l *configs.Lab) { l.HysteriaServerUpMbps = mbit },
+					func(b *speed.Bridge, r *row, _ string) {
+						rr := rateRun{Client: proto, LimitMbit: float64(mbit)}
+						defer func() { res.Rate = append(res.Rate, rr); save(); t.Logf("%+v", rr) }()
+						if err := speed.CheckVia(b, r.Session); err != nil {
+							rr.Err = err.Error()
+							return
+						}
+						o, err := speed.Run(b, r.Session, speed.Job{Kind: "down", Warm: 5 * time.Second, Measure: 20 * time.Second, Deadline: 90 * time.Second, Sender: "cubic"})
+						if err != nil {
+							rr.Err = err.Error()
+							return
+						}
+						rr.Mbit = o.Mbit
+					})
+			}
+		}
+	}
+	if os.Getenv("LIMITS_RATE_ONLY") != "" {
+		save()
+		return
 	}
 
 	// kick: how long a running download goes on after the traffic statistics API's /kick for its user.
 	for run := range runs {
-		session(uint64(7100+run), fmt.Sprintf("kick-%d", run),
+		session(uint64(7100+run), fmt.Sprintf("kick-%d", run), configs.Hysteria2BBR,
 			func(l *configs.Lab) {
 				l.HysteriaUsers, l.HysteriaStatsPort, l.HysteriaStatsSecret = 1, statsPort, secret
 			},
@@ -122,7 +133,7 @@ func TestLimitsHysteria(t *testing.T) {
 	}
 
 	// sessions: three more clients with the first one's credentials, each on its own SOCKS port.
-	session(7200, "sessions", func(l *configs.Lab) { l.HysteriaUsers = 1 }, func(b *speed.Bridge, r *row, dir string) {
+	session(7200, "sessions", configs.Hysteria2BBR, func(l *configs.Lab) { l.HysteriaUsers = 1 }, func(b *speed.Bridge, r *row, dir string) {
 		sr := sessionRun{}
 		defer func() { res.Sessions = append(res.Sessions, sr); save(); t.Logf("%+v", sr) }()
 		if err := speed.CheckVia(b, r.Session); err != nil {
