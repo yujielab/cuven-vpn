@@ -111,7 +111,8 @@ Proposed client caps, to be measured with `扩展资源` before they are fixed:
   keeps sending and stops being resumable.
   - **Resumable again** once the server has acknowledged every byte not kept. A sustained upload whose bandwidth-delay
     product exceeds 256 KiB therefore stays non-resumable until it pauses for about a round trip. This is by design
-    (spec §6.5 lets a client keep less), not a bug.
+    (spec §6.5 lets a client keep less), not a bug. There is no early "re-keep" past the cap: with a bandwidth-delay
+    product above 256 KiB, the bytes in flight alone exceed the cap, so the flow would overflow again at once (R3).
   - **Receive window:** with no `RESUME_BUFFER` in the server's SETTINGS (nothing is resumable), every flow gets the
     full 2 MiB window.
 - **Receive window per resumable flow:** at most three quarters of the server's `RESUME_BUFFER` (spec §6.5), and at
