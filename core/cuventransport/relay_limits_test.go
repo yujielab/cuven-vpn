@@ -722,3 +722,62 @@ func TestRelayOverCapSlotPerKey(t *testing.T) {
 		t.Fatalf("key A's real client did not win its slot: %d over-cap", r.overKey)
 	}
 }
+
+// TestRelayKeyEvictSparesPending (R1): keyEvict ends the key's unconfirmed
+// session, never its pending over-cap newcomer, which still settles when
+// WireGuard answers it. Reachable when the key's older sessions idle out while
+// the newcomer waits, so a later session is admitted under the cap.
+func TestRelayKeyEvictSparesPending(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 2})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	a, b, pending, later, last := localSocket(t), localSocket(t), localSocket(t), localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, a, codec, now, 1, wireGuardData(9))
+	confirmDevice(t, r, upstream, b, codec, now.Add(time.Millisecond), 2, wireGuardData(9))
+	r.deliver(now.Add(2*time.Millisecond), socketAddr(pending), encode(t, codec, Data, transportData(3, 0)))
+	_, pendingUp := read(t, upstream)
+	if p := r.peers[socketAddr(pending)]; p == nil || !p.overKey {
+		t.Fatal("the third session did not wait over the cap")
+	}
+	r.remove(socketAddr(a)) // a and b idle out
+	r.remove(socketAddr(b))
+	r.deliver(now.Add(3*time.Millisecond), socketAddr(later), encode(t, codec, Data, transportData(4, 0)))
+	read(t, upstream) // under the cap, unconfirmed
+	r.deliver(now.Add(4*time.Millisecond), socketAddr(last), encode(t, codec, Data, transportData(5, 0)))
+	read(t, upstream)
+	if r.peers[socketAddr(pending)] == nil || r.peers[socketAddr(later)] != nil {
+		t.Fatal("keyEvict ended the pending newcomer instead of the unconfirmed session")
+	}
+	write(t, upstream, pendingUp, wireGuardData(9))
+	read(t, pending)
+	sendData(t, r, upstream, pending, codec, now.Add(5*time.Millisecond), 3, 1)
+	if p := r.peers[socketAddr(pending)]; p == nil || p.overKey || r.overKey != 0 {
+		t.Fatalf("the pending newcomer did not settle: %d over-cap", r.overKey)
+	}
+}
+
+// TestRelayUnsettledPendingRefuses (R1): while the key's over-cap newcomer is
+// confirmed but not settled yet, a further newcomer of the key is refused; after
+// the sweep settles it, the next newcomer waits over the cap again.
+func TestRelayUnsettledPendingRefuses(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 1})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	a, pending, refused, after := localSocket(t), localSocket(t), localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, a, codec, now, 1, wireGuardData(9))
+	confirmDevice(t, r, upstream, pending, codec, now.Add(time.Millisecond), 2, wireGuardData(9)) // answered, unsettled
+	r.deliver(now.Add(2*time.Millisecond), socketAddr(refused), encode(t, codec, Data, transportData(3, 0)))
+	expectSilence(t, upstream, "a newcomer was admitted while the key's pending one was unsettled")
+	if r.peers[socketAddr(refused)] != nil {
+		t.Fatal("a session was created for the refused newcomer")
+	}
+	r.sweep(now.Add(3 * time.Millisecond))
+	if r.peers[socketAddr(a)] != nil || r.overKey != 0 {
+		t.Fatal("the sweep did not settle the pending newcomer")
+	}
+	r.deliver(now.Add(4*time.Millisecond), socketAddr(after), encode(t, codec, Data, transportData(4, 0)))
+	read(t, upstream)
+	if p := r.peers[socketAddr(after)]; p == nil || !p.overKey {
+		t.Fatal("after the sweep the next newcomer did not wait over the cap")
+	}
+}

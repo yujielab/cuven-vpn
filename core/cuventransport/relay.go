@@ -72,7 +72,10 @@ type RelayConfig struct {
 	// hijacking WireGuard's roaming): at the cap it ends the key's oldest
 	// unconfirmed session, or waits in the key's single over-cap slot (at most
 	// MaxPeers/8 such slots) and, once WireGuard confirms it, ends the key's
-	// session that WireGuard answered least recently.
+	// session that WireGuard answered least recently. Residual: a feed of the
+	// key's own captured envelopes can keep taking the slot from an idle
+	// rebinding client; the displaced socket closes, so WireGuard's answer to
+	// it is lost and the client waits for its next keepalive (25 s).
 	MaxSessionsPerKey int
 	// Negotiation is what an HTTPS relay offers through WP-NEG. The zero
 	// value offers nothing: the relay then answers a negotiating client with
