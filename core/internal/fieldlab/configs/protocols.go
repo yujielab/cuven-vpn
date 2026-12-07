@@ -176,7 +176,7 @@ tls:
   ca: %s
 %ssocks5:
   listen: %s
-`, lab.serverAddr(), password, lab.ServerName, ca, bandwidth, lab.socks()))
+`, lab.dialAddr(), password, lab.ServerName, ca, bandwidth, lab.socks()))
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func renderTUIC(lab Lab) (*Setup, error) {
 		return nil, err
 	}
 	client, err := singBoxConfig(lab, "tuic-client.json", socksInbound(lab),
-		map[string]any{"type": "tuic", "server": lab.ServerIP, "server_port": lab.ServerPort, "uuid": id, "password": password,
+		map[string]any{"type": "tuic", "server": lab.ServerIP, "server_port": lab.dialPort(), "uuid": id, "password": password,
 			"congestion_control": "bbr", "udp_relay_mode": "native", "tls": tlsClient})
 	if err != nil {
 		return nil, err

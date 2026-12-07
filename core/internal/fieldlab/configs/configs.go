@@ -71,6 +71,9 @@ type Lab struct {
 	// FullDevice renders the client in its documented full-device mode (all routes and DNS into the tunnel) for the
 	// leak and fail-closed rows; Render returns ErrNoFullDevice for a client that has none in the lab build.
 	FullDevice bool
+	// DialPort, when set, is the port the Hysteria 2 and TUIC clients dial instead of ServerPort (fieldlab's UDP
+	// proxy in front of the server, on loopback).
+	DialPort int
 	// NoIPv6 leaves IPv6 out of the full-device modes, for a kernel without IPv6 (a departure stated in Notes).
 	NoIPv6 bool
 	// LeakResolver is the DNS server the client namespace's system resolver and the full-device clients use: a lab
@@ -182,6 +185,16 @@ func render(p Protocol, lab Lab) (*Setup, error) {
 func (l Lab) path(name string) string { return filepath.Join(l.Dir, name) }
 
 func (l Lab) serverAddr() string { return net.JoinHostPort(l.ServerIP, fmt.Sprint(l.ServerPort)) }
+
+// dialPort is the port clients dial: DialPort when set (a path emulator in front of the server), else ServerPort.
+func (l Lab) dialPort() int {
+	if l.DialPort != 0 {
+		return l.DialPort
+	}
+	return l.ServerPort
+}
+
+func (l Lab) dialAddr() string { return net.JoinHostPort(l.ServerIP, fmt.Sprint(l.dialPort())) }
 
 func (l Lab) socks() string { return net.JoinHostPort("127.0.0.1", fmt.Sprint(l.SOCKSPort)) }
 
