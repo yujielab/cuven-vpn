@@ -21,7 +21,7 @@ final class SecurityMatrixTests: XCTestCase {
     }
 
     private static func hysteria(postQuantum: Bool = false, high: Bool = false, pin: String? = nil) throws -> VPNProfile {
-        try VPNProfile(host: "203.0.113.8", requirePostQuantum: postQuantum, highSecurity: high, certificatePin: pin)
+        try VPNProfile(host: "203.0.113.8", transport: .hy2, requirePostQuantum: postQuantum, highSecurity: high, certificatePin: pin)
     }
 
     /// The core's list: four modules, then the eight fixed components (core/modules definitions.go).

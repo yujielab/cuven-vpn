@@ -71,6 +71,11 @@ path and every finished measure of the path it was on (`matrix-<path>.partial.js
 in progress. OUT survives only as long as the container does. If the container itself is gone, hand in what was
 committed and rerun the missing paths with `-paths`.
 
+**Sessions whose background jobs are capped (2 h):** don't relaunch a job that was cut. Run the matrix as fresh
+jobs that each end on their own: add `-stop-after 75m` to the same command. The run then stops cleanly at the first
+row boundary after 75 min (exit 3, checkpointed), and the next job, the same command, continues. A row takes at most
+about 30–40 min (page loads at 10 % loss), so 75 min keeps each job well under 2 h.
+
 Then fetch the three result directories onto one machine. Each one holds `settings.json`, `matrix-<path>.json` and
 `cost-cell.json` if present; the binaries are not needed. Merge them with no lab and no root:
 

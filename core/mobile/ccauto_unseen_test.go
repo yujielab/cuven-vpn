@@ -9,17 +9,14 @@ import (
 // uploader, keeps it on a lossy path without spending its switch, and moves to the clean pick after ccCleanWindows
 // clean, short windows. Off, an unseen network starts on the clean pick as before.
 func TestCCAutoUnseenStartsLossTolerant(t *testing.T) {
-	savedOn, savedClean, savedLossy := ccUnseenLossTolerant, ccClean, ccLossyLong
-	t.Cleanup(func() { ccUnseenLossTolerant, ccClean, ccLossyLong = savedOn, savedClean, savedLossy })
-	ccClean, ccLossyLong = tunnelCCBBR3, tunnelCCBBR1
-
-	ccUnseenLossTolerant = false
+	setCCPicks(t, tunnelCCBBR3, tunnelCCBBR1)
+	setCCUnseen(t, false)
 	var off ccAuto
 	if got := off.choice("n"); got != tunnelCCBBR3 {
 		t.Fatalf("off: unseen network starts on %d, want the clean pick", got)
 	}
 
-	ccUnseenLossTolerant = true
+	ccUnseenLossTolerantV.Store(true)
 	var a ccAuto
 	at := time.Unix(1_800_000_000, 0)
 	if got := a.choice("n"); got != tunnelCCBBR1 {
@@ -60,7 +57,5 @@ func TestCCAutoUnseenStartsLossTolerant(t *testing.T) {
 // ccUnseenLossTolerant; TestCCAutoUnseenStartsLossTolerant covers the start pick itself.
 func cleanStart(t *testing.T) {
 	t.Helper()
-	saved := ccUnseenLossTolerant
-	ccUnseenLossTolerant = false
-	t.Cleanup(func() { ccUnseenLossTolerant = saved })
+	setCCUnseen(t, false)
 }

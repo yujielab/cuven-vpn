@@ -9,15 +9,14 @@ import (
 // ccFECRandom off leaves them to the lossy-long rule.
 func TestAutoFECRandomLossIsLossy(t *testing.T) {
 	now := time.Unix(1000, 0)
-	saved := ccLossyLong
+	restoreCCPicks(t)
 	if !SetLossyUploader("losstol") {
 		t.Fatal("losstol is not registered")
 	}
-	t.Cleanup(func() { ccLossyLong = saved })
 	var a ccAuto
 	a.observe("n", ccWindow{FECLoss: 0.03}, now)
-	if got, _ := a.observe("n", ccWindow{FECLoss: 0.03}, now); got != ccLossyLong {
-		t.Fatalf("random loss: %d, want the lossy uploader %d", got, ccLossyLong)
+	if got, _ := a.observe("n", ccWindow{FECLoss: 0.03}, now); got != ccLossyLong() {
+		t.Fatalf("random loss: %d, want the lossy uploader %d", got, ccLossyLong())
 	}
 	ccFECRandom = false
 	t.Cleanup(func() { ccFECRandom = true })

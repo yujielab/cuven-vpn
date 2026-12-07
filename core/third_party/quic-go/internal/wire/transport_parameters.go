@@ -92,8 +92,12 @@ type TransportParameters struct {
 	ActiveConnectionIDLimit uint64
 
 	MaxDatagramFrameSize protocol.ByteCount // RFC 9221
-	EnableResetStreamAt  bool               // https://datatracker.ietf.org/doc/draft-ietf-quic-reliable-stream-reset/09/
-	MinAckDelay          *time.Duration
+	// DatagramPad (Cuven: patch 35), when MaxDatagramFrameSize is absent and this is not 0 or InvalidByteCount, sends a
+	// reserved parameter exactly as long as max_datagram_frame_size with this value would be, so the parameters'
+	// length does not tell a connection without DATAGRAM (patch 32's NoDatagrams) from one with it.
+	DatagramPad         protocol.ByteCount
+	EnableResetStreamAt bool // https://datatracker.ietf.org/doc/draft-ietf-quic-reliable-stream-reset/09/
+	MinAckDelay         *time.Duration
 }
 
 // Unmarshal the transport parameters
@@ -363,7 +367,8 @@ func (p *TransportParameters) Marshal(pers protocol.Perspective) []byte {
 	// add a greased value
 	random := make([]byte, 18)
 	rand.Read(random)
-	b = quicvarint.Append(b, 27+31*uint64(random[0]))
+	greaseID := 27 + 31*uint64(random[0])
+	b = quicvarint.Append(b, greaseID)
 	length := random[1] % 16
 	b = quicvarint.Append(b, uint64(length))
 	b = append(b, random[2:2+length]...)
@@ -452,6 +457,8 @@ func (p *TransportParameters) Marshal(pers protocol.Perspective) []byte {
 	// QUIC datagrams
 	if p.MaxDatagramFrameSize != protocol.InvalidByteCount {
 		b = p.marshalVarintParam(b, maxDatagramFrameSizeParameterID, uint64(p.MaxDatagramFrameSize))
+	} else if p.DatagramPad != 0 && p.DatagramPad != protocol.InvalidByteCount { // Cuven: patch 35
+		b = appendDatagramPad(b, p.DatagramPad, random[17], greaseID)
 	}
 	// QUIC Stream Resets with Partial Delivery
 	if p.EnableResetStreamAt {
@@ -596,4 +603,26 @@ func (p *TransportParameters) String() string {
 	}
 	logString += "}"
 	return fmt.Sprintf(logString, logParams...)
+}
+
+// appendDatagramPad (Cuven: patch 35) appends a reserved transport parameter (31·N+27, RFC 9000 §18.1) whose encoding
+// is exactly as long as max_datagram_frame_size = size. Its identifier takes two bytes when the parameter is long
+// enough (as a greased one usually does), its value is random. Its identifier is never greaseID, the grease already
+// sent: a peer refuses a duplicate parameter (1 handshake in 256 failed).
+func appendDatagramPad(b []byte, size protocol.ByteCount, r byte, greaseID uint64) []byte {
+	valueLen := quicvarint.Len(uint64(size))
+	total := quicvarint.Len(uint64(maxDatagramFrameSizeParameterID)) + quicvarint.Len(uint64(valueLen)) + valueLen
+	id := uint64(27) // one byte
+	if total >= 3 {
+		id = 27 + 31*(2+uint64(r)) // two bytes: 89 to 7994
+	}
+	if id == greaseID {
+		id += 31 // the same length: 58 in one byte, 8025 at most in two
+	}
+	padLen := total - quicvarint.Len(id) - 1 // a one-byte length: padLen is below 64
+	b = quicvarint.Append(b, id)
+	b = quicvarint.Append(b, uint64(padLen))
+	pad := make([]byte, padLen)
+	rand.Read(pad)
+	return append(b, pad...)
 }

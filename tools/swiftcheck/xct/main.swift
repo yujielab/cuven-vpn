@@ -60,6 +60,7 @@ XCTMain([
         ("testLastStopRecord", DiagnosticsTests.testLastStopRecord),
         ("testCorePanicRowAndBound", DiagnosticsTests.testCorePanicRowAndBound),
         ("testReSignedConnectedTellsTheTruth", DiagnosticsTests.testReSignedConnectedTellsTheTruth),
+        ("testLocalNetworkExposureRow", DiagnosticsTests.testLocalNetworkExposureRow),
         ("testSharedApplicationIdentifierIsNamed", DiagnosticsTests.testSharedApplicationIdentifierIsNamed),
         ("testStartConfigurationFallsBackToTheMirrorOnly", DiagnosticsTests.testStartConfigurationFallsBackToTheMirrorOnly),
         ("testMirrorUseIsShown", DiagnosticsTests.testMirrorUseIsShown),
@@ -340,7 +341,6 @@ XCTMain([
         ("testDayNumbersAreConsecutiveAcrossDaylightSaving", ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving),
         ("testStartOptionIDs", ExperimentalTests.testStartOptionIDs),
         ("testCoreArgumentsAndConditions", ExperimentalTests.testCoreArgumentsAndConditions),
-        ("testDialFirstNeedsHysteria2", ExperimentalTests.testDialFirstNeedsHysteria2),
         ("testAppProcessArgumentsFollowTheExtensionsPath", ExperimentalTests.testAppProcessArgumentsFollowTheExtensionsPath),
         ("testArmOptionOnlyOnAppStarts", ExperimentalTests.testArmOptionOnlyOnAppStarts),
         ("testCarrierRequirements", ExperimentalTests.testCarrierRequirements),
@@ -454,7 +454,6 @@ XCTMain([
     testCase([
         ("testCuvenSolomonWithCoverFromTheServer", ProtectionStatusTests.testCuvenSolomonWithCoverFromTheServer),
         ("testCuvenSolomonWithAnOlderServerWarns", ProtectionStatusTests.testCuvenSolomonWithAnOlderServerWarns),
-        ("testHysteria2OnlyRandomizesKeepalives", ProtectionStatusTests.testHysteria2OnlyRandomizesKeepalives),
         ("testOffAndUnknownLevels", ProtectionStatusTests.testOffAndUnknownLevels),
         ("testConfiguredRowShowsTheSavedLevel", ProtectionStatusTests.testConfiguredRowShowsTheSavedLevel),
         ("testLiveDNSRowFollowsTheInstalledPath", ProtectionStatusTests.testLiveDNSRowFollowsTheInstalledPath),
@@ -538,11 +537,32 @@ XCTMain([
         ("testEveryStartAttemptIsBounded", StartPipelineTests.testEveryStartAttemptIsBounded),
     ]),
     testCase([
+        ("testHysteriaLinksAreRefusedWithTheNotice", HysteriaRemovalTests.testHysteriaLinksAreRefusedWithTheNotice),
+        ("testTheDefaultTransportIsCuvenSolomon", HysteriaRemovalTests.testTheDefaultTransportIsCuvenSolomon),
+        ("testOnlyAnHysteriaPrimaryIsRemoved", HysteriaRemovalTests.testOnlyAnHysteriaPrimaryIsRemoved),
+        ("testNoHysteriaConditionReachesTheCore", HysteriaRemovalTests.testNoHysteriaConditionReachesTheCore),
+    ]),
+    testCase([
+        ("testALinkBecomesARomeServerWithTheLinkAsCredential", RomeLinkTests.testALinkBecomesARomeServerWithTheLinkAsCredential),
+        ("testPinOnlyLinks", RomeLinkTests.testPinOnlyLinks),
+        ("testEveryFailureIsTheFixedMessage", RomeLinkTests.testEveryFailureIsTheFixedMessage),
+        ("testRomeHasHighSecurityButNotSmartMode", RomeLinkTests.testRomeHasHighSecurityButNotSmartMode),
+        ("testConditionsNameRome", RomeLinkTests.testConditionsNameRome),
+    ]),
+    testCase([
+        ("testTheSnapshotCarriesRomeCountersOnly", RomeSessionRowsTests.testTheSnapshotCarriesRomeCountersOnly),
+        ("testRows", RomeSessionRowsTests.testRows),
+    ]),
+    testCase([
         ("testAGenuineVersion2MirrorIsUsedWithKAndExemptions", ConfigurationMirrorBindingTests.testAGenuineVersion2MirrorIsUsedWithKAndExemptions),
         ("testAPlantedCopyThatDiffersInAnyFieldIsRefused", ConfigurationMirrorBindingTests.testAPlantedCopyThatDiffersInAnyFieldIsRefused),
         ("testAVersion1ConfigurationKeepsItsOldBehaviour", ConfigurationMirrorBindingTests.testAVersion1ConfigurationKeepsItsOldBehaviour),
         ("testTheWorstCaseFitsTheBound", ConfigurationMirrorBindingTests.testTheWorstCaseFitsTheBound),
         ("testTheMailboxWorksWithKFromTheMirror", ConfigurationMirrorBindingTests.testTheMailboxWorksWithKFromTheMirror),
+    ]),
+    testCase([
+        ("testOnlyNonRoutablePrefixesAreAllowed", LocalNetworkGuardTests.testOnlyNonRoutablePrefixesAreAllowed),
+        ("testVerdict", LocalNetworkGuardTests.testVerdict),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

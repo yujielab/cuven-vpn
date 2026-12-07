@@ -30,6 +30,9 @@ struct CuvenPayload: Equatable, Sendable {
         case presharedKey = "psk"
         case relayKey = "rk"
         case tunnelAddresses = "a"
+        /// A 2-in-1 code of either kind: the same server's whole `ROME1:` link (core/cuvenpayload
+        /// RomeLink, validated by rome.ParseLink; the app checks it with the core's summary at import).
+        case romeLink = "r"
 
         var title: String {
             switch self {
@@ -45,6 +48,7 @@ struct CuvenPayload: Equatable, Sendable {
             case .presharedKey: "预共享密钥"
             case .relayKey: "封装密钥"
             case .tunnelAddresses: "隧道地址"
+            case .romeLink: "Cuven Rome 链接"
             }
         }
     }
@@ -80,6 +84,9 @@ struct CuvenPayload: Equatable, Sendable {
     let presharedKey: String?
     let relayKey: String
     let tunnelAddresses: [String]
+    /// The same server's Cuven Rome link (a 2-in-1 code); nil for a Solomon-only code. The core
+    /// checks it again (`RomeLink`); here only its form and size.
+    let romeLink: String?
 
     /// Decodes a `wg` code. Any other kind, a multi-device code included, throws `.unsupportedKind`.
     static func decode(_ text: String) throws -> CuvenPayload {
@@ -142,6 +149,8 @@ struct CuvenPayload: Equatable, Sendable {
               (try? WireGuardProfile(tunnelAddresses: addresses, peerPublicKey: peerPublicKey).validated()) != nil
         else { throw CuvenPayloadError.field(.tunnelAddresses) }
         tunnelAddresses = addresses
+
+        romeLink = try fields.romeLink()
     }
 
     /// Canonical standard base64 (with padding) of 32 bytes that are not all zero.
@@ -261,6 +270,8 @@ struct MultiDeviceCode: Equatable, Sendable {
     let certificatePin: String?
     let peerPublicKey: String   // canonical base64 of 32 bytes
     let codeSecret: Data        // 32 bytes, not all zero
+    /// The same server's Cuven Rome link (a 2-in-1 code), read at import; nil without one.
+    let romeLink: String?
 
     fileprivate init(fields: PayloadFields) throws {
         let server = try fields.server()
@@ -281,6 +292,7 @@ struct MultiDeviceCode: Equatable, Sendable {
         }
         peerPublicKey = try fields.key(.peerPublicKey)
         codeSecret = bytes
+        romeLink = try fields.romeLink()
     }
 }
 
@@ -340,6 +352,25 @@ private struct PayloadFields {
         guard let text = try string(field) else { return nil }
         guard CuvenPayload.isKey(text) else { throw CuvenPayloadError.field(field) }
         return text
+    }
+
+    /// The optional "r": a whole ROME1: link within its bound (the core validates it at import).
+    func romeLink() throws -> String? {
+        switch self[.romeLink] {
+        case nil:
+            return nil
+        case .string(let link)? where link.utf8.starts(with: RomeLink.prefix.utf8) && link.utf8.count <= RomeLink.maxBytes
+            && link.utf8.count > RomeLink.prefix.utf8.count
+            && link.utf8.dropFirst(RomeLink.prefix.utf8.count).allSatisfy(Self.isBase64URL):
+            return link
+        default:
+            throw CuvenPayloadError.field(.romeLink)
+        }
+    }
+
+    /// Unpadded base64url's alphabet: what follows "ROME1:" (the core checks the rest).
+    private static func isBase64URL(_ byte: UInt8) -> Bool {
+        (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
     }
 
     func key(_ field: CuvenPayload.Field) throws -> String {

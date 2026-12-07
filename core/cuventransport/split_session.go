@@ -49,6 +49,12 @@ func (s *SplitSender) NextID() uint16 { return uint16(s.next.Add(1) - 1) }
 // when the message fits one piece, needs more than two, or a sealed piece would still exceed the room (R1); an id
 // taken for a pair that is not returned is skipped, which keeps the ids increasing.
 func SealSplitPair(c *Codec, direction Direction, ids *SplitSender, message []byte, room int) (first, second []byte, ok bool, err error) {
+	return SealSplitPairHeadroom(c, direction, ids, message, room, 0)
+}
+
+// SealSplitPairHeadroom is SealSplitPair with headroom bytes of room in front of each envelope (a sealed writer's
+// framing, as SealLimitHeadroom); the envelopes after the room are SealSplitPair's.
+func SealSplitPairHeadroom(c *Codec, direction Direction, ids *SplitSender, message []byte, room, headroom int) (first, second []byte, ok bool, err error) {
 	maxPiece := c.SplitPiece(room)
 	var a, b []byte
 	switch CurrentSplitShape() {
@@ -64,16 +70,45 @@ func SealSplitPair(c *Codec, direction Direction, ids *SplitSender, message []by
 		return nil, nil, false, nil
 	}
 	id := ids.NextID()
-	if first, err = c.SealLimit(direction, Split, AppendSplit(nil, id, 0, a), room); err != nil {
+	// The pieces' payloads are built in scratch (hot path: no allocation per piece); the codec copies them.
+	var scratch *[splitScratchSize]byte
+	if SplitScratch {
+		scratch = splitScratches.Get().(*[splitScratchSize]byte)
+		defer splitScratches.Put(scratch)
+	}
+	piece := func(index uint8, p []byte) []byte {
+		if scratch == nil || SplitHeader+len(p) > len(scratch) {
+			return AppendSplit(nil, id, index, p)
+		}
+		return AppendSplit(scratch[:0], id, index, p)
+	}
+	if first, err = sealSplit(c, direction, piece(0, a), room, headroom); err != nil {
 		return nil, nil, false, err
 	}
-	if second, err = c.SealLimit(direction, Split, AppendSplit(nil, id, 1, b), room); err != nil {
+	if second, err = sealSplit(c, direction, piece(1, b), room, headroom); err != nil {
 		return nil, nil, false, err
 	}
-	if len(first) > room || len(second) > room {
+	if len(first)-headroom > room || len(second)-headroom > room {
 		return nil, nil, false, nil
 	}
 	return first, second, true, nil
+}
+
+const splitScratchSize = SplitHeader + SplitMaxMessage/SplitCount + 1
+
+// splitScratches hold Split piece payloads while they are sealed (the codec copies them).
+var splitScratches = sync.Pool{New: func() any { return new([splitScratchSize]byte) }}
+
+// SplitScratch (hot path, on by default) builds a Split piece's payload in a scratch array instead of a fresh slice.
+// The envelopes are the same either way.
+var SplitScratch = true
+
+// sealSplit seals one Split payload, with headroom bytes of room in front when headroom > 0 (SealLimitHeadroom).
+func sealSplit(c *Codec, direction Direction, payload []byte, room, headroom int) ([]byte, error) {
+	if headroom > 0 {
+		return c.SealLimitHeadroom(headroom, direction, Split, payload, room)
+	}
+	return c.SealLimit(direction, Split, payload, room)
 }
 
 // Split envelopes (DESIGN19 throughput option C, kind 10 `Split`, NEG bit `spl`; envelope by wire, REGISTRY §1/§2):

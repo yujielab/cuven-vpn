@@ -656,7 +656,7 @@ Options:
   --rome            serve Cuven Rome, a proxy protocol for Cuven's Rome
                     client, on the same ports with the same certificate and
                     decoy (the default for a new install; an existing install
-                    without it is asked once, and --yes accepts). Every code
+                    without it is asked once on a terminal, never with --yes). Every code
                     gets its own Rome user and a 2-in-1 QR code that sets up
                     both; apps older than it reject that code. When Rome has
                     no user yet, the run adds one named home and prints its
@@ -2535,16 +2535,13 @@ start_relay() {
 }
 
 # offer_rome asks, once, whether an existing installation without Rome should
-# serve it too; --yes accepts. Without a terminal nothing is asked or stored.
+# serve it too. With --yes (cuvenctl upgrade passes it) or without a terminal
+# nothing is asked or stored: Rome needs --rome or an interactive yes, since
+# its 2-in-1 codes are rejected by older apps.
 offer_rome() {
     local question="Also serve Cuven Rome on the same ports, so that each code's QR code sets up both Solomon and Rome (2-in-1)?" answer
-    if ((ASSUME_YES)); then
-        log "$question Yes (--yes; --no-rome declines)."
-        ROME=1 ROME_OFFERED=1
-        return 0
-    fi
-    if ! { printf '%s [y/N] ' "$question" >/dev/tty; } 2>/dev/null; then
-        log "Cuven Rome is off; cuven-install.sh --rome turns it on (2-in-1 codes)."
+    if ((ASSUME_YES)) || ! { printf '%s [y/N] ' "$question" >/dev/tty; } 2>/dev/null; then
+        log "Cuven Rome is available: re-run with --rome (or cuvenctl upgrade DIR VERSION --rome) to serve it."
         return 0
     fi
     read -r answer </dev/tty || answer=''
@@ -2557,7 +2554,7 @@ offer_rome() {
 }
 
 # setup_rome_sweep writes cuven-rome-sweep.timer, which runs cuvenctl rome
-# sweep hourly (the Rome users of revoked or expired codes), with Rome on, and
+# sweep every 5 minutes (the Rome users of revoked or expired codes), with Rome on, and
 # removes it with Rome off.
 setup_rome_sweep() {
     if ((ROME == 0)); then
@@ -2579,11 +2576,11 @@ ExecStart=/usr/local/sbin/cuvenctl rome sweep
 EOF_UNIT
     write_file "$ROME_SWEEP_TIMER_FILE" 0644 root:root <<'EOF_UNIT' || die "could not write $ROME_SWEEP_TIMER_FILE"
 [Unit]
-Description=Cuven Rome: hourly sweep of the Rome users of codes
+Description=Cuven Rome: sweep the Rome users of codes every 5 minutes
 
 [Timer]
-OnCalendar=hourly
-RandomizedDelaySec=300
+OnCalendar=*:0/5
+RandomizedDelaySec=30
 Persistent=true
 
 [Install]

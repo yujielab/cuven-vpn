@@ -72,7 +72,7 @@ struct ConfiguredProtection: Equatable, Sendable {
         self.init(alwaysOn: profile.alwaysOn,
                   preventsBypass: profile.preventsBypass,
                   strict: profile.strict,
-                  postQuantumRequired: profile.transport == .hy2 && profile.requirePostQuantum,
+                  postQuantumRequired: false,
                   exemptionResolver: ExemptionGate.installsResolver(enabled: exemptionsEnabled, profile: profile))
     }
 
@@ -223,11 +223,6 @@ enum ProtectionStatus {
         if value == .off {
             return ProtectionRow(kind: .obfuscation, title: title, detail: "固定保活间隔，未加入掩护流量",
                                  pill: value.title, level: .off)
-        }
-        if transport == VPNTransport.hy2.rawValue {
-            // Not a fault the user can fix: cover traffic does not apply to Hysteria 2.
-            return ProtectionRow(kind: .obfuscation, title: title, detail: "Hysteria 2：仅随机保活", pill: "仅保活",
-                                 level: .unavailable)
         }
         guard let relayCover else {
             return ProtectionRow(kind: .obfuscation, title: title, detail: "连接后显示服务器是否加入下行掩护流量",

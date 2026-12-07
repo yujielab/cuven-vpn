@@ -31,15 +31,6 @@ extension VPNController {
         return nil
     }
 
-    /// Why an alternate server cannot be scanned now, or nil when `canScanAlternate`.
-    var alternateScanBlockReason: String? {
-        if canScanAlternate { return nil }
-        if let reason = editBlockReason { return reason }
-        if hasNewCredential { return "先保存新扫描的主服务器。" }
-        if configuredProfile == nil { return "先扫描并保存主服务器。" }
-        return nil
-    }
-
     /// Why the configuration cannot be deleted now, or nil when `canDelete`.
     var deleteBlockReason: String? {
         if canDelete { return nil }

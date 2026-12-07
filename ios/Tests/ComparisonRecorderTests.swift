@@ -20,7 +20,7 @@ final class ComparisonRecorderTests: XCTestCase {
     }
 
     private func profile(obfuscation: ObfuscationLevel = .balanced, experiments: [String] = []) throws -> VPNProfile {
-        try VPNProfile(host: "203.0.113.1", obfuscationLevel: obfuscation, experiments: experiments)
+        try VPNProfile(host: "203.0.113.1", transport: .hy2, obfuscationLevel: obfuscation, experiments: experiments)
     }
 
     func testNothingIsCountedWithoutARun() throws {
@@ -105,7 +105,7 @@ final class ComparisonRecorderTests: XCTestCase {
             recorder.begin(feature, saved: try profile())
             XCTAssertNil(recorder.run, json)
         }
-        recorder.begin(Self.feature, saved: try VPNProfile(host: "203.0.113.1", highSecurity: true))
+        recorder.begin(Self.feature, saved: try VPNProfile(host: "203.0.113.1", transport: .hy2, highSecurity: true))
         XCTAssertNil(recorder.run, "no 对比测试 in 高安全模式")
     }
 

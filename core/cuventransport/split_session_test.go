@@ -556,3 +556,47 @@ func TestSplitGate(t *testing.T) {
 		}
 	}
 }
+
+// SealSplitPairHeadroom: past the room in front, each piece is a Split envelope within the room, and the pair
+// reassembles the message, with and without the piece scratch.
+func TestSealSplitPairHeadroom(t *testing.T) {
+	codec, err := NewCodecVersion(bytes.Repeat([]byte{9}, KeySize), Version3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(v bool) { SplitScratch = v }(SplitScratch)
+	message := make([]byte, 1312)
+	for i := range message {
+		message[i] = byte(i * 7)
+	}
+	for _, scratch := range []bool{false, true} {
+		SplitScratch = scratch
+		for _, headroom := range []int{0, 3, 9} {
+			var ids SplitSender
+			room := 1243
+			first, second, ok, err := SealSplitPairHeadroom(codec, ClientToServer, &ids, message, room, headroom)
+			if err != nil || !ok {
+				t.Fatalf("headroom %d: ok %v, %v", headroom, ok, err)
+			}
+			if len(first)-headroom > room || len(second)-headroom > room { // padding is the policy's, not fixed
+				t.Fatalf("headroom %d: pieces %d+%d over the room", headroom, len(first), len(second))
+			}
+			r := NewSplitReassembler()
+			var got []byte
+			for i, sealed := range [2][]byte{first, second} {
+				kind, payload, err := codec.Open(ClientToServer, sealed[headroom:])
+				if err != nil || kind != Split {
+					t.Fatalf("headroom %d piece %d: %v %v", headroom, i, kind, err)
+				}
+				id, index, piece, err := ParseSplit(payload)
+				if err != nil || int(index) != i {
+					t.Fatalf("headroom %d piece %d: index %d, %v", headroom, i, index, err)
+				}
+				got, _ = r.Add(id, int(index), SplitCount, piece, time.Now(), 0, nil)
+			}
+			if !bytes.Equal(got, message) {
+				t.Fatalf("scratch %v headroom %d: reassembled %d bytes", scratch, headroom, len(got))
+			}
+		}
+	}
+}

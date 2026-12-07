@@ -22,6 +22,13 @@ import (
 // lands: TunnelCCBBR3 then uploads with NewReno and UplinkCCStatus.BBR3Unavailable says so.
 var newBBR3 func() congestion.Controller
 
+// newUplinkBBR1 and newUplinkLossTol make 自动's loss-tolerant upload controllers (TunnelCCBBR1, TunnelCCLossTol);
+// tests replace them.
+var (
+	newUplinkBBR1    = congestion.BBRv1
+	newUplinkLossTol = losstol.NewQUIC
+)
+
 // setCongestionControl is quic-go patch 19's Conn.SetCongestionControl; tests refuse it as a client that has not
 // yet confirmed its handshake does.
 // Every controller it installs is wrapped in the policer- and bufferbloat-aware guard (police.Wrap; DESIGN19 LOSSY-3/4)
@@ -241,7 +248,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 		s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	case wantLT && !s.cc.lossTol:
 		before := s.conn.ConnectionStats().CCFallbacks
-		ctrl := losstol.NewQUIC()
+		ctrl := newUplinkLossTol()
 		if err := setCongestionControl(s.conn, ctrl); err != nil {
 			return err
 		}
@@ -251,9 +258,11 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 	case wantBBR1 && !s.cc.bbr1:
 		// BBRv1 (quic-go's own BBR, the controller TUIC and Hysteria ship): tolerant of random loss, where NewReno
 		// halves its window on every loss.
-		if err := setCongestionControl(s.conn, congestion.BBRv1()); err != nil {
+		before := s.conn.ConnectionStats().CCFallbacks // a fallback from here on replaced it (uplinkCCStatus)
+		if err := setCongestionControl(s.conn, newUplinkBBR1()); err != nil {
 			return err
 		}
+		s.cc.fallbacks = before
 		s.resume.rearm(s.conn)
 	case !wantBBR3 && !wantBBR1 && !wantLT && (s.cc.bbr3 || s.cc.bbr1 || s.cc.lossTol):
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
@@ -355,7 +364,7 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 		st.InEffect = TunnelCCBBR3
 	case s.cc.lossTol && fallbacks == s.cc.fallbacks:
 		st.InEffect = TunnelCCLossTol
-	case s.cc.bbr1:
+	case s.cc.bbr1 && fallbacks == s.cc.fallbacks: // as BBRv3: a fallback since its install replaced it with NewReno
 		st.InEffect = TunnelCCBBR1
 	case s.bypass.Load() && s.bypassing():
 		st.InEffect = TunnelCCBreaker

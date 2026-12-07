@@ -498,6 +498,17 @@ test_release_signature() {
     grep -qF forged-ran "$release/cuven-install.sh" || fail "the swap stub did not run"
     [[ ! -e $env/forged-ran ]] || fail "a file swapped after verification ran"
     [[ -z $(find "$root/run" -maxdepth 1 -name 'cuvenctl.*' 2>/dev/null) ]] || fail "upgrade left its private copy"
+    # cuvenctl upgrade runs the installer with --yes: a server without Rome gets it only with --rome.
+    cp "$installer" "$release/cuven-install.sh"
+    tsign "$release" v9.8.7 6
+    CUVEN_ROME_NEW_DEFAULT=1 expect_status 0 ctl upgrade "$release" v9.8.7
+    expect_grep '^rome=0$' "$settings"
+    expect_grep '^rome_offered=0$' "$settings"
+    expect_grep 'Cuven Rome is available: re-run with --rome' "$env/err"
+    expect_status 2 ctl upgrade "$release" v9.8.7 --frobnicate
+    CUVEN_ROME_NEW_DEFAULT=1 expect_status 0 ctl upgrade "$release" v9.8.7 --rome
+    expect_grep '^rome=1$' "$settings"
+    expect_grep ' -rome-users /etc/cuven/rome-users$' "$root/etc/systemd/system/cuven-relay.service"
     # The reverse: DIR holds a forged installer when it is copied and the genuine one afterwards (a cp that
     # restores it). The check must judge the copy, which is what runs: refused, and the forged script never runs.
     printf '\ntouch "%s/forged-ran"\n' "$env" >>"$release/cuven-install.sh"
@@ -2003,7 +2014,7 @@ test_rome_2in1() {
     expect_2in1 family
     expect_eq "$(grep -cv '^#' "$users")" 1 "Rome users after a fresh install"
     expect_mode "$root/etc/cuven/rome-links" 700
-    expect_grep 'OnCalendar=hourly' "$root/etc/systemd/system/cuven-rome-sweep.timer"
+    expect_grep '^OnCalendar=\*:0/5$' "$root/etc/systemd/system/cuven-rome-sweep.timer"
     expect_grep '^ExecStart=/usr/local/sbin/cuvenctl rome sweep$' "$root/etc/systemd/system/cuven-rome-sweep.service"
     expect_grep 'enable --now cuven-rome-sweep.timer' "$STUB_LOG"
     expect_grep 'sets up both Cuven Solomon and Cuven Rome' "$env/err"
@@ -2107,10 +2118,15 @@ test_rome_upgrade_offer() {
     # An install from before the default, without Rome.
     CUVEN_ROME_NEW_DEFAULT=0 expect_status 0 install_cuven --host 203.0.113.10
     expect_grep '^rome=0$' "$conf"
-    # The upgrade offers Rome once; --yes (install_cuven passes it) accepts.
+    # With --yes (install_cuven passes it, as cuvenctl upgrade does) Rome is not turned on, and not marked asked.
     export CUVEN_ROME_NEW_DEFAULT=1
     expect_status 0 install_cuven
-    expect_grep 'Also serve Cuven Rome .* Yes \(--yes' "$env/err"
+    expect_grep 'Cuven Rome is available: re-run with --rome' "$env/err"
+    expect_grep '^rome=0$' "$conf"
+    expect_grep '^rome_offered=0$' "$conf"
+    expect_no_grep ' -rome-' "$root/etc/systemd/system/cuven-relay.service"
+    # --rome turns it on.
+    expect_status 0 install_cuven --rome
     expect_grep '^rome=1$' "$conf"
     expect_grep '^rome_offered=1$' "$conf"
     expect_grep ' -rome-users /etc/cuven/rome-users$' "$root/etc/systemd/system/cuven-relay.service"

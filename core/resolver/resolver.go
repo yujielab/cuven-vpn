@@ -85,6 +85,9 @@ type Config struct {
 	// first good answer wins. RaceHedge delays them (0: at once).
 	Race      []Upstream
 	RaceHedge time.Duration
+	// ColdPlain (标准 only, off by default): while no encrypted upstream has a warm connection (Warmer), a client's
+	// query also goes to the plain Fallback inside the tunnel, and the first good answer wins (fast.go).
+	ColdPlain bool
 	// Siblings turns on the A/AAAA sibling fetch (fast.go; with the cache only). core/mobile turns it on.
 	Siblings bool
 }
@@ -204,7 +207,7 @@ func New(cfg Config) (*Resolver, error) {
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted, fallback: cfg.Fallback})
 	r.tcp = newTerminator(r)
-	if len(cfg.Race) > 0 && len(cfg.Spread) <= 1 {
+	if (len(cfg.Race) > 0 || cfg.ColdPlain) && len(cfg.Spread) <= 1 {
 		r.racer = &raceUpstream{r: r}
 	}
 	if !cfg.DisableCache {
@@ -504,7 +507,7 @@ func (r *Resolver) local(j *job, to replier) bool {
 
 // exchange asks the upstream (then the fallback) and answers the client, waiting on its own goroutine.
 func (r *Resolver) exchange(j *job, limit int, to replier) {
-	ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
+	ctx, cancel := context.WithTimeout(context.WithValue(r.ctx, clientQueryKey{}, true), exchangeTimeout)
 	defer cancel()
 	j.query = prepareQuery(j.query[:0], j.msg, &j.m)
 	start := time.Now()
