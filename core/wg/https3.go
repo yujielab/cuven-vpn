@@ -215,6 +215,10 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
 	quicConfig := &quic.Config{
+		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
+		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
+		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
+		InitialPacketSize:              1200,
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
