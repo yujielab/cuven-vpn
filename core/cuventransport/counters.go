@@ -42,6 +42,15 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"mirage_replays":   c.MirageReplays.Load(),
 		"twin_splices":     c.TwinSplices.Load(),
 		"twin_refused":     c.TwinRefused.Load(),
+		// LOSSY-1 (fec_session.go), process-wide like FlowDupCopies: the operator A/B of -fec.
+		"fec_repairs_sent":     FECRelayCounters.RepairsSent.Load(),
+		"fec_repair_bytes":     FECRelayCounters.RepairBytes.Load(),
+		"fec_retransmits":      FECRelayCounters.Retransmits.Load(),
+		"fec_recovered":        FECRelayCounters.Recovered.Load(),
+		"fec_over_budget":      FECRelayCounters.OverBudget.Load(),
+		"fec_nack_out_of_ring": FECRelayCounters.NackOutOfRing.Load(),
+		"fec_local_drops":      FECRelayCounters.LocalDrops.Load(),
+		"fec_capped":           FECRelayCounters.Capped.Load(),
 	}
 }
 

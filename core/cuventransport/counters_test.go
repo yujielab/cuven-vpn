@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -70,6 +71,11 @@ func TestRelayCounters(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		got := counters.Snapshot()
+		for k := range got {
+			if strings.HasPrefix(k, "fec_") { // process-wide (FECRelayCounters), not this relay's
+				delete(got, k)
+			}
+		}
 		equal := len(got) == len(want)
 		for k, v := range want {
 			equal = equal && got[k] == v
