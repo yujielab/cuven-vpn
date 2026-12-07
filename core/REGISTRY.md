@@ -155,7 +155,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | landed |
 | 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
-| 22–99 | — | — | free |
+| 22 | receive-window raise and unsent bytes (`ReceiveStream.RaiseReceiveWindow`, `SendStream.UnsentBytes`; hs throughput spec A) | X2 | landed |
+| 23–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -325,7 +326,7 @@ against its allotment. Memory in MiB only.
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on); the TCP carrier's download window, the largest buffer a relay can fill, is 4 MiB (`TCPCarrierWindow`, 8 MiB before; 2, 4 and 8 MiB measured equal in goodput, handoff edge.md), so R4's worst case during a QUIC/TCP overlap (≈ 11.5 MiB at 8 MiB) falls by 4 MiB |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on); the TCP carrier's download window, the largest buffer a relay can fill, is 4 MiB (`TCPCarrierWindow`, 8 MiB before; 2, 4 and 8 MiB measured equal in goodput, handoff edge.md), so R4's worst case during a QUIC/TCP overlap (≈ 11.5 MiB at 8 MiB) falls by 4 MiB; the HTTPS/3 carrier's receive windows, raised after the 200 (hs A, patch 22: 2 MiB stream / 2.5 MiB connection, auto-tuned to at most 4 / 5 MiB), add up to 5 MiB per carrier, 10 MiB with two overlapping (was 2 MiB), so +8 MiB: ≈ 15.5 MiB in theory for the overlap. In practice what can be held is about the relay's congestion window (0.2–0.4 MiB at 20 Mbit/s, 80 ms) plus the capsule backlog bound (handoff hs.md, HTTPS/3 throughput); not measured on a device |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 
@@ -360,7 +361,10 @@ caps, capped at 3 % of the bytes sent plus 16 KiB in each direction; counted by 
 `cuventransport.FlowDupCopies` (relay). Copies go 8–15 ms after their originals and the burst-tail gap is 4–8 ms, both
 drawn uniformly per copy or burst, and each copy gets its own envelope padding. The remaining tell: a second datagram
 of about the original's size within 8–15 ms after handshakes, flow starts, burst ends and (relay) the first data after
-50 ms of downstream silence. LOSSY-E stays off and 实验性 until a classifier cell shows it is no worse.
+50 ms of downstream silence. The client sends no copy while its 混淆 level 2 delay line holds data, since a copy sealed
+outside the delay line could leave before its delayed original (the relay's delay line takes a message before the
+duplicator sees it, so the relay copies only what it sends undelayed). LOSSY-E stays off and 实验性 until a classifier
+cell shows it is no worse.
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 

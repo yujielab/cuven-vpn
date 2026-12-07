@@ -43,6 +43,10 @@ open class MobileStats {
     open var tunnelCCFallbacks: Int64 = -1
     open var tunnelCCBBR3Unavailable: Bool = false
     open var tunnelCCRequested: String = ""
+    open var datagramsSent: Int64 = -1
+    open var capsulesSent: Int64 = -1
+    open var capsuleDrops: Int64 = -1
+    open var idlePacketsSent: Int64 = -1
     open var splitPiecesSent: Int64 = -1
     open var splitPiecesReceived: Int64 = -1
     open var splitIncomplete: Int64 = -1

@@ -43,7 +43,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|fetch|serve|client ...")
+		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|render|fetch|serve|client ...")
 		os.Exit(2)
 	}
 	var err error
@@ -56,6 +56,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "client":
 		err = client(os.Args[2:])
+	case "render":
+		err = render(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -63,6 +65,58 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cuven-fieldlab:", err)
 		os.Exit(1)
 	}
+}
+
+// render re-renders scorecards from their JSON with this build's verdict
+// rules: each cell's comparisons are recomputed from the same runs, the
+// cells are merged into one scorecard (the first one's provenance; each
+// file's commit must match), and note is added to the method.
+func render(args []string) error {
+	fs := flag.NewFlagSet("render", flag.ContinueOnError)
+	out := fs.String("out", "", "Markdown output (default stdout)")
+	note := fs.String("note", "", "a note appended to the method")
+	title := fs.String("title", "", "a heading above the scorecard")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var sc *fieldlab.Scorecard
+	for _, path := range fs.Args() {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var one fieldlab.Scorecard
+		if err := json.Unmarshal(b, &one); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		cells := one.Cells
+		if sc == nil {
+			sc = &one
+			sc.Cells = nil
+		} else if one.Commit != sc.Commit {
+			return fmt.Errorf("%s: commit %s, the first file's is %s", path, one.Commit, sc.Commit)
+		}
+		sc.Diagnostics = append(sc.Diagnostics, one.Diagnostics...)
+		for _, c := range cells {
+			c.Finish()
+			sc.Cells = append(sc.Cells, c)
+		}
+	}
+	if sc == nil {
+		return errors.New("render needs scorecard JSON files")
+	}
+	if *note != "" {
+		sc.Method += " " + *note
+	}
+	md := sc.Markdown()
+	if *title != "" {
+		md = "## " + *title + "\n\n" + md
+	}
+	if *out == "" {
+		fmt.Print(md)
+		return nil
+	}
+	return os.WriteFile(*out, []byte(md), 0o644)
 }
 
 func fetch() error {
@@ -244,6 +298,7 @@ type rowSpec struct {
 	clientArgs                            []string
 	relay, reference                      bool
 	mtu                                   int
+	clamp                                 int // inner TCP MTU at both ends; 0: the tunnel's
 	notRun                                string
 }
 
@@ -323,8 +378,12 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		k, v, _ := strings.Cut(kv, "=")
 		n, err := strconv.Atoi(v)
 		switch {
-		case k == "mtu" && err == nil && n >= 576 && n <= 9000:
+		case k == "mtu" && err == nil && base == "solomon" && n >= 1280 && n <= 1360: // wg.Open's range
 			r.mtu = n
+		case k == "mtu" && err == nil && base == "wireguard" && n >= 576 && n <= 9000:
+			r.mtu = n
+		case k == "clamp" && err == nil && n >= 576:
+			r.clamp = n
 		case k == "cover" && base == "solomon" && err == nil && n >= 0 && n <= 2:
 			cover = n
 		case k == "carrier" && base == "solomon" && v == "https3":
@@ -337,6 +396,13 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			return rowSpec{}, fmt.Errorf("row %q: bad parameter %q", tok, kv)
 		}
 	}
+	if r.clamp >= r.mtu {
+		return rowSpec{}, fmt.Errorf("row %q: clamp=%d must be below the tunnel MTU %d", tok, r.clamp, r.mtu)
+	}
+	clamp := ""
+	if r.clamp > 0 {
+		clamp = fmt.Sprintf(", inner TCP MTU %d (MSS clamp)", r.clamp)
+	}
 	if base == "solomon" {
 		level := []string{"关闭", "平衡", "强"}[cover]
 		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
@@ -347,6 +413,8 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
 		r.config = fmt.Sprintf("wireguard-go device, default settings, MTU %d", r.mtu)
 	}
+	r.mode += clamp
+	r.config += clamp
 	return r, nil
 }
 
@@ -643,6 +711,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
+	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
 	if err := s.Save(setup); err != nil {
 		return none, stats, err

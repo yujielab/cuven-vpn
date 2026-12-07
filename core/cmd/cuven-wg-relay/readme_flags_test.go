@@ -13,9 +13,7 @@ import (
 
 // readmeFlagsPending lists relay flags and installer options that README does not document yet, each with the
 // change that documents it. The list may only shrink.
-var readmeFlagsPending = map[string]string{
-	"-early-data": "hs's REL-1b follow-ups, documented together with app's 快速恢复连接 row",
-}
+var readmeFlagsPending = map[string]string{}
 
 // TestREADMEDocumentsEveryFlag: every relay flag in -h and every option in the installer's usage is named in
 // README, so an operator can read what each one does. A new flag or option needs its README text in the same change.

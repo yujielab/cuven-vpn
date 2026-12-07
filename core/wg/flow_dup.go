@@ -79,6 +79,7 @@ type flowDuplicator struct {
 	timer     *time.Timer // the tail timer, reset by every send
 	epoch     uint64      // bumped by every send, so a stale tail timer does nothing
 	tailEpoch uint64
+	sentDups  int64 // message bytes of the copies actually handed to the carrier (tests: equals dups once settled)
 
 	copies    atomic.Uint64
 	wireBytes atomic.Int64 // the copies' envelope bytes (REGISTRY §11.3's DUP tag)
@@ -212,8 +213,15 @@ func (d *flowDuplicator) tailDue() {
 // scheduled.
 func (d *flowDuplicator) sendCopy(message []byte) {
 	if !d.enable() {
+		// Never left: give its bytes back to the budget.
+		d.mu.Lock()
+		d.dups -= int64(len(message))
+		d.mu.Unlock()
 		return
 	}
+	d.mu.Lock()
+	d.sentDups += int64(len(message))
+	d.mu.Unlock()
 	d.copies.Add(1)
 	d.wireBytes.Add(int64(d.send(message)))
 }
@@ -279,6 +287,7 @@ func (d *flowDuplicator) stop() {
 		d.timer.Stop()
 	}
 	d.tail = nil
+	d.head, d.count = 0, 0 // nothing queued outlives the device
 }
 
 // dupTUN is the tunnel's TUN as wireguard-go reads it with LOSSY-E on: every packet read is classified.
@@ -317,7 +326,7 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 	}
 	dup := newFlowDuplicator(mtu, func() bool {
 		ac := m.current.Load()
-		return on && ac != nil && ac.conn.kind() == CarrierHTTPS3
+		return on && ac != nil && ac.conn.kind() == CarrierHTTPS3 && handshakeComplete(ac.conn) && !delayLineActive(m.obf)
 	}, func(message []byte) int {
 		// Sealed directly, as cover is: the 混淆 layer neither holds a copy nor counts it as payload; its bytes are
 		// the DUP tag of REGISTRY §11.3 (FlowDuplicateBytes).
@@ -328,6 +337,21 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 		return wire
 	})
 	return dupTUN{memoryTUN: t, dup: dup}, dupBind{relayBind: b, dup: dup}, dup
+}
+
+// handshakeComplete reports whether an HTTPS/3 carrier's QUIC handshake has completed. Before it (快速恢复连接's
+// 0-RTT) no copy is sent: a copy must never travel as 0-RTT data. A WireGuard initiation that 握手合并 holds while no
+// carrier is up is never copied either: enable() is false without a carrier when the bind sees it.
+func handshakeComplete(c carrierConn) bool {
+	h3, ok := c.(*https3Carrier)
+	return ok && h3.conn.ConnectionState().TLS.HandshakeComplete
+}
+
+// delayLineActive reports whether the 混淆 level 2 delay line is holding data now (holdData's condition). Copies are
+// off then: they are sealed outside the delay line, so a copy could leave before its delayed original at an
+// un-jittered time and show what the delay line hides (R1).
+func delayLineActive(o *clientObfuscation) bool {
+	return o != nil && o.delay != nil && o.running.Load() && o.params().MaxJitter > 0
 }
 
 // FlowDuplicates returns how many copies LOSSY-E has sent (0 with the switch off).

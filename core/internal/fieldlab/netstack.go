@@ -133,9 +133,11 @@ type stackTUN struct {
 	once   sync.Once
 }
 
-func newStackTUN(addr netip.Addr, mtu int) (*stackTUN, error) {
+// newStackTUN's device reports mtu to wireguard-go; its stack's link has
+// stackMTU (an MSS clamp when smaller).
+func newStackTUN(addr netip.Addr, mtu, stackMTU int) (*stackTUN, error) {
 	t := &stackTUN{mtu: mtu, out: make(chan []byte, 1024), events: make(chan tun.Event, 1), done: make(chan struct{})}
-	st, err := NewStack(addr, mtu, func(p []byte) error {
+	st, err := NewStack(addr, stackMTU, func(p []byte) error {
 		select {
 		case t.out <- p:
 		case <-t.done:

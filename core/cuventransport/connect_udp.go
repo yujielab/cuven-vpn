@@ -235,10 +235,34 @@ func exportHTTPS3Key(s TLSSession, label string, context []byte) ([]byte, error)
 
 // SendConnectUDP sends a context-zero HTTP Datagram. If path MTU is too small,
 // it uses a DATAGRAM capsule on the same request stream. Calls on one stream
-// must be serialized so writes to the capsule stream cannot interleave.
+// must be serialized so writes to the capsule stream cannot interleave. A
+// capsule the stream's flow control has no room for is dropped (best-effort
+// UDP semantics) and SendConnectUDP returns nil; SendConnectUDPPath reports it.
 func SendConnectUDP(stream DatagramWriter, envelope []byte) error {
+	_, err := SendConnectUDPPath(stream, envelope)
+	return err
+}
+
+// SendPath is the way SendConnectUDPPath sent an envelope.
+type SendPath uint8
+
+const (
+	// SentDatagram: one QUIC DATAGRAM (or an error from it).
+	SentDatagram SendPath = iota
+	// SentCapsule: a DATAGRAM capsule on the request stream, because the
+	// envelope did not fit the datagram room.
+	SentCapsule
+	// DroppedCapsule: the envelope needed a capsule and the stream's flow
+	// control (the peer's receive window) had no room for it, so it was
+	// dropped; the error is nil.
+	DroppedCapsule
+)
+
+// SendConnectUDPPath is SendConnectUDP, reporting how the envelope went, so
+// callers can count capsules and capsules dropped under flow control.
+func SendConnectUDPPath(stream DatagramWriter, envelope []byte) (SendPath, error) {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
-		return errFrame
+		return SentDatagram, errFrame
 	}
 	const capsuleHeaderSize = 3 // One-byte type and at most two bytes for length.
 	var datagram [capsuleHeaderSize + 1 + MaxDatagramSize]byte
@@ -246,15 +270,16 @@ func SendConnectUDP(stream DatagramWriter, envelope []byte) error {
 	err := stream.SendDatagram(data)
 	var tooLarge *quic.DatagramTooLargeError
 	if !errors.As(err, &tooLarge) {
-		return err
+		return SentDatagram, err
 	}
 	capsule := quicvarint.Append(datagram[:0], uint64(datagramCapsule))
 	capsule = quicvarint.Append(capsule, uint64(len(data)))
 	capsule = append(capsule, data...)
-	if err := stream.TryWriteAll(capsule); !errors.Is(err, quic.ErrWouldBlock) {
-		return err
+	err = stream.TryWriteAll(capsule)
+	if errors.Is(err, quic.ErrWouldBlock) {
+		return DroppedCapsule, nil // Preserve best-effort UDP semantics under flow-control pressure.
 	}
-	return nil // Preserve best-effort UDP semantics under flow-control pressure.
+	return SentCapsule, err
 }
 
 func ParseConnectUDPDatagram(data []byte) ([]byte, bool) {

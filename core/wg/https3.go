@@ -38,6 +38,31 @@ const datagramLimitLifetime = 30 * time.Second
 // quicHandshakeIdle bounds a QUIC handshake that receives nothing.
 const quicHandshakeIdle = 3 * time.Second
 
+// The client's QUIC receive windows. They bound the relay's downstream
+// DATAGRAM capsules, which the relay sends for envelopes that do not fit the
+// datagram room (during path MTU discovery, and always on a path below
+// 1426/1446 bytes) and drops when the window is full: at 64 KiB a slow-start
+// burst of capsules lost 14–33 segments per run (hs throughput spec A).
+//
+// The transport parameters keep advertising quicAdvertisedStreamWindow and
+// quicAdvertisedConnectionWindow (or the QUIC persona's values), so nothing a
+// prober sees changes. The authorized CONNECT-UDP stream is then granted
+// quicStreamWindow and quicConnectionWindow at once (quic-go patch 22),
+// enough for the relay's in-flight capsule data up to a 2 MiB
+// bandwidth-delay product (200 Mbit/s at 80 ms); quic-go grows them, up to the
+// maximums, as the carrier reads faster than one window per RTT. The carrier
+// reads capsules as they arrive and drops when its queue is full, so only data
+// held behind a lost packet stays buffered: about the relay's congestion
+// window, at most the connection maximum (REGISTRY §11).
+const (
+	quicAdvertisedStreamWindow     = 64 << 10
+	quicAdvertisedConnectionWindow = 256 << 10
+	quicStreamWindow               = 2 << 20
+	quicMaxStreamWindow            = 4 << 20
+	quicConnectionWindow           = quicStreamWindow + 512<<10
+	quicMaxConnectionWindow        = quicMaxStreamWindow + 1<<20
+)
+
 // quicDataQueue and quicCoverQueue bound the envelopes waiting for the
 // HTTPS/3 carrier's writer, as tcpDataQueue and tcpCoverQueue do for TCP.
 // quicReceiveQueue holds received envelopes; a full queue drops.
@@ -68,6 +93,9 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
+	// network without an RTT sample for the relay. Nil: minHeadStart.
+	headStart  func() time.Duration
 	endpoint   netip.AddrPort
 	authority  string
 	serverName string
@@ -127,6 +155,12 @@ type https3Carrier struct {
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
 	// (CoDel); set with the connection (the perf harness has none).
 	srtt func() time.Duration
+	// capsules counts envelopes sent as DATAGRAM capsules, and capsuleDrops
+	// those dropped because the relay's receive window had no room.
+	capsules, capsuleDrops atomic.Uint64
+	// datagrams counts data envelopes handed to quic-go as DATAGRAMs (or
+	// refused by it for another reason than size).
+	datagrams atomic.Uint64
 
 	// client and authority carry side requests on this connection (sideRequester, DESIGN19 PRIV-1).
 	client    *http3.ClientConn
@@ -176,10 +210,10 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
-		InitialStreamReceiveWindow:     64 << 10,
-		MaxStreamReceiveWindow:         256 << 10,
-		InitialConnectionReceiveWindow: 256 << 10,
-		MaxConnectionReceiveWindow:     1 << 20,
+		InitialStreamReceiveWindow:     quicAdvertisedStreamWindow,
+		MaxStreamReceiveWindow:         quicMaxStreamWindow,
+		InitialConnectionReceiveWindow: quicAdvertisedConnectionWindow,
+		MaxConnectionReceiveWindow:     quicMaxConnectionWindow,
 		HandshakeIdleTimeout:           quicHandshakeIdle,
 		MaxIdleTimeout:                 opts.idleTimeout,
 		KeepAlivePeriod:                opts.keepAlive,
@@ -205,8 +239,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
 	// never gives 0-RTT keys anyway.
 	var remembered *http3.Settings
-	if FastResume() && quicConfig.ClientTLSDriver == nil {
-		remembered, _ = opts.persona.early.get(earlyKey(opts, serverName))
+	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
+		remembered = opts.persona.early.get(earlyKey(opts, serverName))
 	}
 	dial := netpath.DialQUIC
 	if remembered != nil {
@@ -257,7 +291,7 @@ func (p *https3Pending) awaitSettings(ctx context.Context) error {
 			return errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 		}
 		if FastResume() {
-			p.opts.persona.early.put(earlyKey(p.opts, p.serverName), settings, connection.ConnectionStats().SmoothedRTT)
+			p.opts.persona.early.put(earlyKey(p.opts, p.serverName), p.opts.hint.Key(), settings, connection.ConnectionStats().SmoothedRTT)
 		}
 	}
 	return nil
@@ -423,6 +457,18 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
+	carrier.writer.room = connection.MaxDatagramPayload
+	carrier.writer.backlog = func() int {
+		stats := connection.ConnectionStats()
+		return capsuleBacklog(stats.CongestionWindow, stats.SmoothedRTT)
+	}
+	// Only now, authorized, the stream and connection get their capsule
+	// windows (quic-go patch 22): MAX_STREAM_DATA and MAX_DATA leave at once.
+	// Not before the 200, which would show a decoy the raise (lead decision
+	// 2). The relay is held to the advertised window for about one RTT after
+	// its 200; its first downstream data answers the client's first envelopes,
+	// which leave with or after the raise.
+	stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).
@@ -566,12 +612,23 @@ func (s *https3Carrier) writeLoop() {
 			// carrying a WireGuard transport message with content (type 4,
 			// more than 32 bytes). Keepalives, handshakes, probes, cover,
 			// capsules and stream frames stay under the congestion window.
-			_ = cuventransport.SendConnectUDP(bypassWriter{s.writer}, envelope)
+			s.count(cuventransport.SendConnectUDPPath(bypassWriter{s.writer}, envelope))
 		default:
-			_ = cuventransport.SendConnectUDP(s.writer, envelope)
+			s.count(cuventransport.SendConnectUDPPath(s.writer, envelope))
 		}
 		s.writeMu.Unlock()
 		s.queue.Written()
+	}
+}
+
+func (s *https3Carrier) count(path cuventransport.SendPath, _ error) {
+	switch path {
+	case cuventransport.SentDatagram:
+		s.datagrams.Add(1)
+	case cuventransport.SentCapsule:
+		s.capsules.Add(1)
+	case cuventransport.DroppedCapsule:
+		s.capsuleDrops.Add(1)
 	}
 }
 
@@ -624,6 +681,7 @@ func (s *https3Carrier) stats() carrierStats {
 		bytesSent: stats.BytesSent, bytesReceived: stats.BytesReceived,
 		queued:      s.queue.Waiting(),
 		keyExchange: s.conn.ConnectionState().TLS.CurveID,
+		capsules:    s.capsules.Load(), capsuleDrops: s.capsuleDrops.Load(), datagrams: s.datagrams.Load(),
 	}
 }
 
@@ -668,15 +726,45 @@ func verifyCertificatePin(pin []byte) func(tls.ConnectionState) error {
 	}
 }
 
-// datagramLimiter learns the largest envelope the QUIC connection accepts as
-// a datagram, so padding does not push envelopes onto the capsule fallback.
+// datagramLimiter knows the largest envelope the QUIC connection accepts as a
+// datagram now, so padding does not push envelopes onto the capsule fallback.
 // Writes are serialized by the caller; maxEnvelope may run concurrently.
 type datagramLimiter struct {
 	stream cuventransport.DatagramWriter
 	// prefix is the quarter stream ID and context ID that precede each
 	// envelope in a QUIC DATAGRAM frame.
 	prefix int
-	limit  atomic.Pointer[learnedLimit]
+	// room is the connection's current datagram payload limit (quic-go patch
+	// 20's MaxDatagramPayload, 0 when the relay accepts no datagrams), so
+	// sizing starts from the limit before any refusal (hs throughput spec B).
+	// Without it (tests) the limit is learned from refusals.
+	room func() int
+	// backlog bounds the capsule data waiting unsent in the stream (see
+	// capsuleBacklog); nil (tests) does not bound it.
+	backlog func() int
+	limit   atomic.Pointer[learnedLimit]
+}
+
+// The capsule backlog bound (hs throughput spec A, lead decision 3): a larger
+// window must remove only the slow-start burst drops, not trade drops for a
+// standing queue. A capsule that would leave more than max(64 KiB, 50 ms at
+// the connection's rate) unsent in the request stream is dropped and counted,
+// as a full window drops it. Lost stream data waiting for retransmission counts
+// as unsent, so right after a loss burst new capsules are dropped until the
+// retransmissions leave.
+const (
+	minCapsuleBacklog   = 64 << 10
+	capsuleBacklogDelay = 50 * time.Millisecond
+)
+
+// capsuleBacklog is the bound for a connection whose congestion window is cwnd
+// bytes at smoothed RTT srtt: its rate (cwnd per srtt) for
+// capsuleBacklogDelay, at least minCapsuleBacklog.
+func capsuleBacklog(cwnd uint64, srtt time.Duration) int {
+	if srtt <= 0 {
+		return minCapsuleBacklog
+	}
+	return max(minCapsuleBacklog, int(min(float64(cwnd)*float64(capsuleBacklogDelay)/float64(srtt), 1<<30)))
 }
 
 type learnedLimit struct {
@@ -689,6 +777,11 @@ func newDatagramLimiter(stream cuventransport.DatagramWriter, id quic.StreamID) 
 }
 
 func (w *datagramLimiter) maxEnvelope(now time.Time) int {
+	if w.room != nil {
+		if room := w.room(); room > 0 {
+			return min(max(1, room-w.prefix), cuventransport.MaxDatagramSize)
+		}
+	}
 	if limit := w.limit.Load(); limit != nil && now.Before(limit.expires) {
 		return limit.envelope
 	}
@@ -713,7 +806,15 @@ func (w *datagramLimiter) send(data []byte, bypass bool) error {
 	return err
 }
 
+// TryWriteAll queues a capsule unless the stream's flow control has no room
+// or the unsent backlog would pass its bound; either way it returns
+// quic.ErrWouldBlock, which SendConnectUDPPath reports as a dropped capsule.
 func (w *datagramLimiter) TryWriteAll(data []byte) error {
+	if w.backlog != nil {
+		if s, ok := w.stream.(interface{ UnsentBytes() int }); ok && s.UnsentBytes()+len(data) > w.backlog() {
+			return quic.ErrWouldBlock
+		}
+	}
 	return w.stream.TryWriteAll(data)
 }
 
