@@ -39,6 +39,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -329,6 +330,7 @@ var paths = []struct {
 	{"blackhole-1400", newPath("1400 B path, PMTU black hole both ways (no ICMP)", 20, 80*time.Millisecond, 0, 1, 1400)},
 	{"fragment-1400", fragmenting(newPath("1400 B path, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
 	{"loss-3", newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0)},
+	{"loss-1", newPath("1 % loss", 20, 80*time.Millisecond, 0.01, 1, 0)},
 }
 
 func fragmenting(p fieldlab.Path) fieldlab.Path {
@@ -357,7 +359,8 @@ type rowSpec struct {
 	clientArgs                            []string
 	relay, reference                      bool
 	mtu                                   int
-	clamp                                 int // inner TCP MTU at both ends; 0: the tunnel's
+	clamp                                 int  // inner TCP MTU at both ends; 0: the tunnel's
+	split                                 bool // the relay offers Split envelopes (-split-envelopes)
 	notRun                                string
 }
 
@@ -454,6 +457,8 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			carrier = v
 		case k == "carrier" && base == "solomon" && v == "tcp":
 			return rowSpec{}, fmt.Errorf("row %q: the TCP carrier needs a TCP path; the UDP proxy shapes only UDP (it waits for the bridge)", tok)
+		case k == "split" && base == "solomon" && (v == "0" || v == "1"):
+			r.split = v == "1"
 		case k == "ref" && v == "1":
 			r.reference = true
 		default:
@@ -470,6 +475,11 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	if base == "solomon" {
 		level := []string{"关闭", "平衡", "强"}[cover]
 		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
+		if r.split {
+			r.mode += ", split envelopes on (relay -split-envelopes)"
+		} else if strings.Contains(params, "split=0") {
+			r.mode += ", split envelopes off"
+		}
 		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
 			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
 		r.clientArgs = []string{"-proto", "solomon", "-carrier", carrier, "-obfuscation", strconv.Itoa(cover)}
@@ -594,7 +604,7 @@ func run(args []string) error {
 	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
 	loss := fs.Float64("loss", 0, "custom path: random loss each way")
 	queueBDP := fs.Float64("queue-bdp", 1, "custom path: drop-tail queue in bandwidth-delay products")
-	pathFilter := fs.String("paths", "", "comma-separated default path keys (clean, deep-queue, blackhole-1400, fragment-1400, loss-3); default all")
+	pathFilter := fs.String("paths", "", "comma-separated default path keys (clean, deep-queue, blackhole-1400, fragment-1400, loss-3, loss-1); default all")
 	fragment := fs.Bool("fragment", false, "custom path: deliver packets over the MTU as two IPv4 fragments instead of dropping them")
 	mtu := fs.Int("mtu", fieldlab.DefaultMTU, "custom path: path MTU (IPv4 packet bytes; bigger packets are dropped without ICMP)")
 	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
@@ -616,7 +626,7 @@ func run(args []string) error {
 				return p.key == key
 			})
 			if i < 0 {
-				return fmt.Errorf("-paths: no default path %q (keys: clean, deep-queue, blackhole-1400, fragment-1400, loss-3)", key)
+				return fmt.Errorf("-paths: no default path %q (keys: clean, deep-queue, blackhole-1400, fragment-1400, loss-3, loss-1)", key)
 			}
 			cellPaths = append(cellPaths, paths[i].path)
 		}
@@ -798,6 +808,14 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		stats.UpMTU, stats.DownMTU = proxy.MTUStats()
 		// The helpers have exited (the server's stop runs first), so their
 		// counter files are complete.
+		var carrier netpath.Counters
+		if fieldlab.ReadJSON(dir, fieldlab.ClientCarrierFile, &carrier) {
+			stats.ClientCarrier = &carrier
+		}
+		var relay map[string]uint64
+		if fieldlab.ReadJSON(dir, fieldlab.RelayCountersFile, &relay) {
+			stats.RelayCounters = relay
+		}
 		stats.ServerTCP = fieldlab.ReadTCPStats(dir, fieldlab.ServerTCPFile)
 		stats.ClientTCP = fieldlab.ReadTCPStats(dir, fieldlab.ClientTCPFile)
 		sender, link, mtu := stats.ServerTCP, stats.Down, stats.DownMTU
@@ -812,6 +830,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
+	s.SplitEnvelopes = r.split
 	s.ResultDir = dir
 	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")

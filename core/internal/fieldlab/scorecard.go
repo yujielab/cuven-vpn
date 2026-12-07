@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // Label goes on every figure fieldlab produces (DESIGN18 §0).
@@ -185,6 +186,11 @@ type RunStats struct {
 	// beyond the path's drops were lost inside the tunnel ("in-tunnel loss").
 	SenderRetransmits uint64 `json:"senderRetransmits"`
 	SenderPathDrops   uint64 `json:"senderPathDrops"`
+	// ClientCarrier is the Solomon client's carrier counters (capsules,
+	// datagrams, Split pieces) and RelayCounters the relay's operator
+	// counters; absent for rows without them.
+	ClientCarrier *netpath.Counters `json:"clientCarrier,omitempty"`
+	RelayCounters map[string]uint64 `json:"relayCounters,omitempty"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
 	// packet seen in each direction.
 	UpMTU   MTUStats `json:"upMTU"`

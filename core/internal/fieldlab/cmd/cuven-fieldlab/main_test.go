@@ -40,7 +40,13 @@ func TestRowFor(t *testing.T) {
 	if r, err := rowFor(b, "wireguard:mtu=1420,clamp=1300"); err != nil || r.clamp != 1300 {
 		t.Fatalf("wireguard clamp: %+v %v", r, err)
 	}
-	for _, bad := range []string{"solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
+	if r, err := rowFor(b, "solomon:split=1"); err != nil || !r.split || !strings.Contains(r.mode, "split envelopes on (relay -split-envelopes)") {
+		t.Fatalf("split: %+v %v", r, err)
+	}
+	if r, err := rowFor(b, "solomon:split=0,ref=1"); err != nil || r.split || !strings.Contains(r.mode, "split envelopes off") {
+		t.Fatalf("split off: %+v %v", r, err)
+	}
+	for _, bad := range []string{"wireguard:split=1", "solomon:split=2", "solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
 		"solomon:clamp=1280", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1", "solomon:mtu=1300,mtu=1340"} {
 		if _, err := rowFor(b, bad); err == nil {
 			t.Fatalf("%q accepted", bad)

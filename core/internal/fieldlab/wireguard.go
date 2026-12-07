@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -75,6 +76,9 @@ type WGSetup struct {
 	// ResultDir is where the server writes each upload's result out of band
 	// (the run's scratch directory; "" for none).
 	ResultDir string
+	// SplitEnvelopes makes the relay offer Split envelopes (NEG spl, the
+	// relay's -split-envelopes; DESIGN19 option C); the client asks by default.
+	SplitEnvelopes bool
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -211,9 +215,14 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	cfg := cuventransport.RelayConfig{
 		Key: key, Upstream: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.WGPort), MaxPeersPerIP: 64,
 	}
+	if s.SplitEnvelopes {
+		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegSpl)
+	}
+	var counters cuventransport.RelayCounters
+	defer func() { writeJSON(s.ResultDir, RelayCountersFile, counters.Snapshot()) }()
 	errc := make(chan error, 1)
 	go func() {
-		errc <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, tlsConfig, tlsConfig, cfg, cuventransport.HTTPS3Options{})
+		errc <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, tlsConfig, tlsConfig, cfg, cuventransport.HTTPS3Options{Counters: &counters})
 	}()
 	ready()
 	select {
@@ -290,7 +299,42 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 			st.Inject(p)
 		}
 	}()
-	return st, func() { cancel(); st.Close(); tunnel.Close() }, nil
+	return st, func() {
+		// The carrier's counters (capsules, datagrams, Split pieces), out of band.
+		writeJSON(s.ResultDir, ClientCarrierFile, tunnel.Counters())
+		cancel()
+		st.Close()
+		tunnel.Close()
+	}, nil
+}
+
+// ClientCarrierFile and RelayCountersFile are where the Solomon client
+// writes its carrier counters (netpath.Counters) and the relay its operator
+// counters, in the run's result directory.
+const (
+	ClientCarrierFile = "client-carrier.json"
+	RelayCountersFile = "relay-counters.json"
+)
+
+// writeJSON writes v to dir/name atomically ("" dir: nothing).
+func writeJSON(dir, name string, v any) {
+	if dir == "" {
+		return
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, name+".part")
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, filepath.Join(dir, name))
+	}
+}
+
+// ReadJSON reads dir/name into v; false when absent or malformed.
+func ReadJSON(dir, name string, v any) bool {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	return err == nil && json.Unmarshal(b, v) == nil
 }
 
 func coverLevel(l int) cover.Level { return cover.Level(l) }
