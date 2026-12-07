@@ -46,7 +46,7 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 // resolved at each connection so 自动 follows its chooser without reconnecting on its own (E5).
 func quicFeatures(cfg Config, base cuventransport.ClientFeatures) cuventransport.ClientFeatures {
 	base.Bits = (base.Bits | downlinkCCBits(resolveTunnelCC(cfg))) &^ 1
-	if cfg.LossRepair {
+	if cfg.LossRepair || lossRepair.Load() {
 		// DESIGN19 LOSSY-1 (fec.go); the relay grants spl and fec never together, fec first.
 		base.Bits = base.Bits.With(cuventransport.NegFEC)
 	}
