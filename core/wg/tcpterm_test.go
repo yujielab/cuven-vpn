@@ -17,6 +17,7 @@ import (
 // R1 item 4: trm is asked for only when TCPTermination is on and the effective mode is 标准; 智能, 高安全 and an
 // unset mode never ask, and leaving 标准 stops asking (and splitting) at once.
 func TestTCPTermModeGate(t *testing.T) {
+	t.Cleanup(func() { EnableExperimentalBBR3(false) }) // newTCPTerm turns the process-wide switch on
 	for _, c := range []struct {
 		on   bool
 		mode Mode
@@ -29,7 +30,7 @@ func TestTCPTermModeGate(t *testing.T) {
 		{false, ModeStandard, false},
 	} {
 		term := newTCPTerm(Config{TCPTermination: c.on, Mode: c.mode}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
-		got := term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm)
+		got := term.features(cuventransport.ClientFeatures{}).Bits.Has(cuventransport.NegTrm)
 		if got != c.want {
 			t.Errorf("TCPTermination %v, mode %d: asks trm %v, want %v", c.on, c.mode, got, c.want)
 		}
@@ -37,7 +38,7 @@ func TestTCPTermModeGate(t *testing.T) {
 	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
 	for _, m := range []Mode{ModeSmart, ModeHighSecurity, ModeUnset} {
 		term.setMode(m)
-		if term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm) || term.route(tcpPacket4(0x02)) {
+		if term.features(cuventransport.ClientFeatures{}).Bits.Has(cuventransport.NegTrm) || term.route(tcpPacket4(0x02)) {
 			t.Fatalf("mode %d: still asking for trm or splitting", m)
 		}
 		term.setMode(ModeStandard)
@@ -49,7 +50,7 @@ func TestTCPTermNilSafe(t *testing.T) {
 	var term *tcpTerm
 	term.reset()
 	term.setMode(ModeStandard)
-	if term.wanted() || term.route(tcpPacket4(0x02)) || term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm) {
+	if term.wanted() || term.route(tcpPacket4(0x02)) || term.features(cuventransport.ClientFeatures{}).Bits.Has(cuventransport.NegTrm) {
 		t.Fatal("a nil tcpTerm acted")
 	}
 }
@@ -58,6 +59,7 @@ func TestTCPTermNilSafe(t *testing.T) {
 // sweep at a later SYN (2 min + 1 s on) leaves it, and its next segment still goes to the netstack. Once the stream
 // ends, the linger starts and a later sweep forgets it.
 func TestTCPTermLongLivedFlow(t *testing.T) {
+	t.Cleanup(func() { EnableExperimentalBBR3(false) }) // newTCPTerm turns the process-wide switch on
 	clock := time.Now()
 	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
 	term.now = func() time.Time { return clock }
@@ -126,9 +128,10 @@ func TestParseTCP(t *testing.T) {
 // openTermCCTunnel opens an HTTPS/3 tunnel with TCP-TERM on and mode, against a relay offering offer.
 func openTermCCTunnel(t *testing.T, offer cuventransport.NegSet, mode Mode) *Tunnel {
 	t.Helper()
-	saved := newBBR3
-	newBBR3 = nil // BBRv3 is not installable here: BBRv1 stands in, as in production until agile's adapter lands
-	t.Cleanup(func() { newBBR3 = saved })
+	saved, savedEnable := newBBR3, tcpTermEnablesBBR3
+	newBBR3, tcpTermEnablesBBR3 = nil, false // BBRv3 not installable here: the BBRv1 fallback
+	EnableExperimentalBBR3(false)            // process-wide: an earlier TCP-TERM test may have turned it on
+	t.Cleanup(func() { newBBR3, tcpTermEnablesBBR3 = saved, savedEnable })
 	env := newTestEnv(t, true, 0)
 	restartRelayOffering(t, env, offer)
 	cfg := env.cfg
@@ -160,7 +163,7 @@ func waitUplinkCC(t *testing.T, tunnel *Tunnel, want TunnelCC, within time.Durat
 // until BBRv3 installs), Stats say so, and SetUplinkCC is refused; in 智能, or without the relay's grant, it stays
 // NewReno; leaving 标准 returns to NewReno (past patch 19's 10 s rule).
 func TestTCPTermLossTolerantUplink(t *testing.T) {
-	trm := cuventransport.NegSetOf(negTrm)
+	trm := cuventransport.NegSetOf(cuventransport.NegTrm)
 	t.Run("granted in 标准", func(t *testing.T) {
 		tunnel := openTermCCTunnel(t, trm, ModeStandard)
 		st := waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
@@ -203,7 +206,7 @@ func TestTCPTermLeaveStandardBeforeConfirmation(t *testing.T) {
 		return c.SetCongestionControl(ctrl)
 	}
 	t.Cleanup(func() { setCongestionControl = saved })
-	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(negTrm), ModeStandard)
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
 	tunnel.SetMode(ModeSmart)
 	confirmed.Store(true)
 	time.Sleep(300 * time.Millisecond) // well past the 20 ms retries
@@ -215,7 +218,7 @@ func TestTCPTermLeaveStandardBeforeConfirmation(t *testing.T) {
 // R1 minor: leaving 标准 reapplies the requested controller even when patch 19 first refuses it: the drop is
 // retried until the requested controller is in.
 func TestTCPTermDropReappliesRequested(t *testing.T) {
-	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(negTrm), ModeStandard)
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
 	waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
 	h3 := tunnel.mgr.current.Load().conn.(*https3Carrier)
 	newBBR3 = func() congestion.Controller { return congestion.BBRv1() } // restored by openTermCCTunnel's cleanup
@@ -242,5 +245,31 @@ func TestTCPTermDropReappliesRequested(t *testing.T) {
 	h3.cc.mu.Unlock()
 	if reapply || !bbr3 {
 		t.Fatalf("requested controller not reapplied: reapply %v, bbr3 %v", reapply, bbr3)
+	}
+}
+
+// The TCP-TERM experiment enables experimental BBRv3: with trm granted in 标准 the uplink is BBRv3 where it
+// installs.
+func TestTCPTermUsesBBR3WhenInstallable(t *testing.T) {
+	t.Cleanup(func() { EnableExperimentalBBR3(false) })
+	saved := newBBR3
+	newBBR3 = nil
+	t.Cleanup(func() { newBBR3 = saved })
+	env := newTestEnv(t, true, 0)
+	restartRelayOffering(t, env, cuventransport.NegSetOf(cuventransport.NegTrm))
+	cfg := env.cfg
+	cfg.TCPTermination, cfg.Mode = true, ModeStandard
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	tunnel, err := Open(ctx, cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tunnel.Close() })
+	if !BBR3Installable() {
+		t.Fatal("TCP-TERM did not enable experimental BBRv3")
+	}
+	if st := waitUplinkCC(t, tunnel, TunnelCCBBR3, 5*time.Second); !st.TCPTermination {
+		t.Fatalf("%+v", st)
 	}
 }

@@ -62,8 +62,10 @@ type carrierDialers struct {
 
 // activeCarrier is an authorized carrier and its codec.
 type activeCarrier struct {
-	conn  carrierConn
-	codec *cuventransport.Codec
+	// desynced is set once its version 4 codec desynced and it was closed (counted once).
+	desynced atomic.Bool
+	conn     carrierConn
+	codec    *cuventransport.Codec
 	// splitOut and splitIn are this carrier session's Split envelope sender and reassembler (DESIGN19 option C),
 	// created together when the session's spl grant allows it (newCarrierSplit), nil otherwise.
 	splitOut *cuventransport.SplitSender
@@ -160,8 +162,10 @@ type carrierManager struct {
 	lastAct         atomic.Int64
 	paddingSent     atomic.Int64
 	paddingReceived atomic.Int64
-	reconnects      atomic.Int64
-	migrations      atomic.Int64
+	// v4Desyncs counts carriers closed because a version 4 codec desynced (ENVELOPE-V4 §4.3).
+	v4Desyncs  atomic.Uint64
+	reconnects atomic.Int64
+	migrations atomic.Int64
 	// rescues counts first carriers replaced before the first handshake (rescueStartup).
 	rescues atomic.Int64
 	// pathDebounced counts network changes handleNetwork dropped because the path ended where the carrier is (A1).
@@ -405,6 +409,11 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.buf[:item.n])
 	envelopeBuffers.Put(item.buf)
 	if err != nil {
+		if item.from.codec.Desynced(cuventransport.ServerToClient) && item.from.desynced.CompareAndSwap(false, true) {
+			// ENVELOPE-V4 §4.3: close this request once; the manager reconnects (with its backoff) on a fresh key.
+			m.v4Desyncs.Add(1)
+			_ = item.from.conn.Close()
+		}
 		return 0, false
 	}
 	m.envelopes.Add(1)
@@ -416,7 +425,7 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	if kind == cuventransport.Split { // DESIGN19 option C (split.go): a completed pair is one Data message
 		// Each piece's padding is exact on arrival; the 混淆 layer gets the wire bytes of every piece since the last
 		// completed message (a lost partner's piece included), so over time it sees all the bytes received.
-		m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
+		m.paddingReceived.Add(int64(wire - len(payload) - item.from.codec.Overhead()))
 		item.from.splitWire.Add(int64(wire))
 		n, ok := m.openSplit(item.from, payload, dst)
 		if !ok {
@@ -429,9 +438,9 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 		if isWireGuardTransportData(payload) {
 			m.idle.noteInner(time.Now())
 		}
-		m.obf.receivedData(wire, payload)
+		m.obf.receivedData(ledgerWire(item.from, wire, padded), payload)
 		if padded {
-			m.paddingReceived.Add(int64(wire - len(payload) - envelopeOverhead))
+			m.paddingReceived.Add(int64(wire - len(payload) - item.from.codec.Overhead()))
 		}
 		return len(payload), true
 	case cuventransport.Cover:
@@ -483,9 +492,9 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 	if err != nil {
 		return 0, 0, err
 	}
-	framing = splitFraming
+	framing = splitFraming(ac)
 	if !split {
-		if len(payload)+envelopeOverhead > limit {
+		if len(payload)+ac.codec.Overhead() > limit {
 			// The envelope takes the fallback path whatever its padding, so
 			// pad it as usual rather than reveal its exact length there.
 			limit = cuventransport.MaxDatagramSize
@@ -506,7 +515,7 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		if err := write(envelope); err != nil {
 			return 0, 0, err
 		}
-		wire, framing = len(envelope), envelopeOverhead
+		wire, framing = len(envelope), ac.codec.Overhead()
 	}
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
@@ -553,7 +562,7 @@ func (m *carrierManager) sendData(payload []byte) {
 		return
 	}
 	m.paddingSent.Add(int64(wire - len(payload) - framing))
-	m.obf.sentData(wire, payload)
+	m.obf.sentData(wire-framing+coverOverhead, payload) // the ledger books wire - len - coverOverhead as padding
 }
 
 func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
@@ -573,7 +582,7 @@ func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
 
 func (m *carrierManager) maxDataLen() int {
 	if ac := m.current.Load(); ac != nil {
-		return max(ac.conn.maxEnvelope()-envelopeOverhead, 0)
+		return max(ac.conn.maxEnvelope()-ac.codec.Overhead(), 0)
 	}
 	return 0
 }

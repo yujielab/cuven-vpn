@@ -12,8 +12,10 @@ import (
 // of a DATAGRAM capsule on the reliable request stream, so a loss stays a plain loss (no head-of-line delay, no flow
 // control). Piece 0 fills the room, piece 1 holds the remainder; both are padded by policy.
 
-// splitFraming is the framing in a Split pair's wire bytes: two envelopes, each with a Split header.
-const splitFraming = cuventransport.SplitCount * (envelopeOverhead + cuventransport.SplitHeader)
+// splitFraming is the framing in a Split pair's wire bytes: two envelopes of ac's codec, each with a Split header.
+func splitFraming(ac *activeCarrier) int {
+	return cuventransport.SplitCount * (ac.codec.Overhead() + cuventransport.SplitHeader)
+}
 
 // SetSplitShape sets how split envelopes are shaped for carriers connected from now on, process-wide
 // (cuventransport.SetSplitShape): SplitRoom by default, SplitOff to never ask for spl (the capsule path),
@@ -37,7 +39,7 @@ func newCarrierSplit(ac *activeCarrier) {
 // sendSplit sends payload as two Split envelopes on ac when it is a Data message too large for room and ac splits.
 // sent reports whether it did (else the caller seals one Data envelope as before); n is the bytes written.
 func (m *carrierManager) sendSplit(ac *activeCarrier, kind cuventransport.Kind, payload []byte, room int) (n int, sent bool, err error) {
-	if ac.splitOut == nil || kind != cuventransport.Data || len(payload)+envelopeOverhead <= room {
+	if ac.splitOut == nil || kind != cuventransport.Data || len(payload)+ac.codec.Overhead() <= room {
 		return 0, false, nil
 	}
 	var srtt time.Duration

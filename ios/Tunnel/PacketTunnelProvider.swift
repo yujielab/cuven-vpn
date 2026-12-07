@@ -289,7 +289,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             includeAllNetworks: configuration.includeAllNetworks,
             enforceRoutes: configuration.enforceRoutes,
             excludeLocalNetworks: configuration.excludeLocalNetworks,
-            includeSystemServices: !configuration.excludeAPNs && !configuration.excludeCellularServices
+            includeSystemServices: !configuration.excludeAPNs && !configuration.excludeCellularServices,
+            includeDeviceCommunication: DeviceCommunication.included(in: configuration) ?? false
         )
         guard routing.satisfies(profile) else { throw TunnelFailure.strictRouting }
         var primary = try ConnectionProfile(profile: profile, reference: credential)

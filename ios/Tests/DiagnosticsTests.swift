@@ -675,4 +675,39 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(shown?.mark, .warn)
         XCTAssertEqual(shown?.value, "可能已被封锁")
     }
+
+    /// 路由 names device communication once the configuration is read.
+    func testRoutingRowNamesDeviceCommunication() {
+        var f = facts()
+        f.connection.deviceCommunication = true
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "路由")?.value,
+                       "全部网络 开 · 强制路由 关 · 按需连接 开 · 设备通信 经隧道")
+        f.connection.deviceCommunication = false
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "路由")?.value,
+                       "全部网络 开 · 强制路由 关 · 按需连接 开 · 设备通信 可绕过")
+    }
+
+    /// F7: 诊断 carries 监控's key-exchange rows while connected, none otherwise.
+    func testKeyExchangeRowsWhileConnected() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "密钥交换 · TLS"))
+        var f = facts()
+        f.keyExchange = KeyExchangeRows.rows(transport: "cuvenWG", carrier: "https3", tlsGroup: "X25519MLKEM768")
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(row(document, 3, "密钥交换 · TLS")?.value, "X25519MLKEM768（混合后量子）")
+        XCTAssertEqual(row(document, 3, "密钥交换 · WireGuard")?.value, "X25519（Noise IK）")
+        XCTAssertNotNil(row(document, 3, "密钥交换 · 信封"))
+        XCTAssertTrue(document.text.contains("密钥交换 · TLS：X25519MLKEM768（混合后量子）"))
+    }
+
+    /// iOS's own DNS over HTTPS: the key exchange is named as not visible, and only on that path.
+    func testDNSKeyExchangeRowOnlyForTheSystemsDoH() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "DNS 密钥交换"))
+        var f = facts()
+        f.dnsPath = .osDoH
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换")?.value, "由 iOS 决定（不可见）")
+        f.dnsPath = .corePlain
+        XCTAssertNil(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换"))
+        f.dnsPath = .plain
+        XCTAssertNil(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换"))
+    }
 }

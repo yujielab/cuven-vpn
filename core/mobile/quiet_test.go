@@ -149,6 +149,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Resolver.AttachExemptions":   func() { sharedResolver.AttachExemptions(nil) },
 		"Resolver.NetworkChanged":     func() { sharedResolver.NetworkChanged() },
 		"Resolver.StatsJSON":          func() { sharedResolver.StatsJSON() },
+		"Resolver.DoHKeyExchange":     func() { sharedResolver.DoHKeyExchange() },
 		"Resolver.ReadBatch": func() {
 			r := newResolver()
 			r.Close()

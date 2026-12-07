@@ -187,4 +187,17 @@ final class ProtectionStatusTests: XCTestCase {
             }
         }
     }
+
+    /// F7: 高安全模式 and 智能模式 route device communication (AirPlay, CarPlay) through the tunnel
+    /// with the system services; a configuration saved before says so instead of claiming it.
+    func testDeviceCommunicationFollowsTheSystemServices() {
+        XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: true, deviceCommunication: true).detail,
+                       "系统服务和 AirPlay、CarPlay 等设备通信也经隧道")
+        XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: true, deviceCommunication: false).detail,
+                       "系统服务也经隧道；AirPlay、CarPlay 等设备通信仍绕过，下次在 Cuven Solomon 中连接后也经隧道")
+        XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: true, deviceCommunication: nil).detail,
+                       "系统服务也经隧道", "an extension that does not report it: nothing claimed")
+        XCTAssertEqual(ProtectionStatus.bypass(on: true, systemServices: false, deviceCommunication: false).detail,
+                       "APNs、Wi-Fi 通话、AirPlay 等系统例外仍绕过")
+    }
 }

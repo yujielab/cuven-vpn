@@ -53,6 +53,8 @@ struct StatsSource {
             alwaysOn: alwaysOn,
             includeAllNetworks: routing.includeAllNetworks,
             systemServices: routing.includeSystemServices,
+            // Unknown (nil) before iOS 17.4, where the flag does not exist.
+            deviceCommunication: DeviceCommunication.supported ? routing.includeDeviceCommunication : nil,
             blockLAN: blockLAN,
             strictInbound: strict && transport == .cuvenWG,
             dnsPath: dnsPath,

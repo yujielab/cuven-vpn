@@ -26,6 +26,8 @@ open class NEVPNProtocol {
     open var excludeLocalNetworks = false
     open var excludeAPNs = true
     open var excludeCellularServices = true
+    @available(iOS 17.4, *)
+    open var excludeDeviceCommunication = true
 }
 open class NETunnelProviderProtocol: NEVPNProtocol {
     open var providerBundleIdentifier: String?

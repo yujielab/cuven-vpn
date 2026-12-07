@@ -163,6 +163,10 @@ func TestExchange(t *testing.T) {
 		if peer.ToDevice.Load() != 0 {
 			t.Errorf("%s: %d packets of the server reached the device", addr, peer.ToDevice.Load())
 		}
+		// F7: the group the connection negotiated (the client prefers the post-quantum hybrid).
+		if kx := c.Stats().KeyExchange; kx != "X25519MLKEM768" || c.KeyExchange() != kx {
+			t.Errorf("%s: key exchange %q", addr, kx)
+		}
 	}
 }
 
