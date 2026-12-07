@@ -24,13 +24,13 @@ var newBBR3 func() congestion.Controller
 // setCongestionControl is quic-go patch 19's Conn.SetCongestionControl; tests refuse it as a client that has not
 // yet confirmed its handshake does.
 // Every controller it installs is wrapped in the policer- and bufferbloat-aware guard (police.Wrap; DESIGN19 LOSSY-3/4)
-// while police.Enabled (SetPolicerPacing, on by default).
+// while police.Enabled (SetPolicerPacing, off by default).
 var setCongestionControl = func(c *quic.Conn, ctrl congestion.Controller) error {
 	return c.SetCongestionControl(police.Wrap(ctrl))
 }
 
 // SetPolicerPacing is the process-wide switch of the policer- and bufferbloat-aware pacing guard around the upload
-// controller (DESIGN19 LOSSY-3/4; default on). Carrier connections made afterwards read it. With it on, a carrier
+// controller (DESIGN19 LOSSY-3/4; default off, parked: see police.SetEnabled). Carrier connections made afterwards read it. With it on, a carrier
 // that would send with quic-go's own NewReno installs patch 19's NewReno under the guard at connect, which takes patch
 // 19's one change per 10 s.
 func SetPolicerPacing(on bool) { police.SetEnabled(on) }
