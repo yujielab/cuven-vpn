@@ -200,3 +200,33 @@ func TestCarrierTRefuses(t *testing.T) {
 		}
 	}
 }
+
+// A stream outlives the context it was opened with (agile's regression test for 539c116a): x/net/http2 resets a
+// stream when its request's context ends, so before the fix the write or the read got RST_STREAM CANCEL.
+func TestCarrierTStreamOutlivesOpenContext(t *testing.T) {
+	s := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519MLKEM768})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, err := dialCarrier(ctx, s.config(false), CarrierT, s.addr, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	openCtx, openCancel := context.WithCancel(ctx)
+	str, err := c.Open(openCtx, connectRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rsp, err := str.Response(ctx); err != nil || rsp.StatusCode != http.StatusOK {
+		t.Fatalf("response %v, %v", rsp, err)
+	}
+	openCancel()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := str.Write([]byte("after")); err != nil {
+		t.Fatalf("write after the open's context ended: %v", err)
+	}
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(str, got); err != nil || string(got) != "after" {
+		t.Fatalf("echo after the open's context ended: %q, %v", got, err)
+	}
+}
