@@ -821,5 +821,25 @@ final class DiagnosticsTests: XCTestCase {
         var single = mirror
         single.alternateCredential = nil
         XCTAssertNil(single.values[TunnelConfiguration.alternateProfileKey], "an alternate only with its credential")
+
+        // Erased with the configuration: 删除配置和密钥 and a launch that finds no configuration.
+        var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("ios/App").path) {
+            guard root.pathComponents.count > 1 else { throw XCTSkip("sources not found") }
+            root.deleteLastPathComponent()
+        }
+        let source = try String(contentsOf: root.appendingPathComponent("ios/App/VPNController.swift"), encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "ConfigurationMirrorKeychain.removeAll()").count - 1, 2)
+    }
+
+    /// 诊断 says when the tunnel's last start read the keychain mirror.
+    func testMirrorUseIsShown() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "配置来源"))
+        var record = LastStopRecord(event: .connected, at: Date(timeIntervalSince1970: 0))
+        record.fromMirror = true
+        var f = facts()
+        f.lastStop = record
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "配置来源")?.value, "隧道从钥匙串读取了配置（重签名兼容）")
+        XCTAssertNotNil(row(DiagnosticsDocument.make(f), 3, "上次结束"), "the ending still shows")
     }
 }

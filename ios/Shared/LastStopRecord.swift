@@ -17,6 +17,8 @@ struct LastStopRecord: Codable, Equatable, Sendable {
     var code: Int
     /// Minutes since 1970.
     var minute: Int64
+    /// This start read its configuration from the keychain mirror (ConfigurationMirror); nil when not.
+    var fromMirror: Bool?
 
     init(event: Event, code: Int = 0, at date: Date) {
         self.event = event

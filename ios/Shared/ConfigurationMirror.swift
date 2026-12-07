@@ -6,8 +6,10 @@ import Foundation
 /// writes it on every save into the credential's access group; the extension reads it only when the
 /// configuration iOS hands it carries no profile. It holds the server profiles (address, port,
 /// certificate pin and switches), the credential references (persistent references, not the
-/// secrets) and the automatic-fallback flag. Never the configuration's generation, the mailbox key
-/// or 例外规则: those features stay off when the mirror is used. 删除配置和密钥 removes it.
+/// secrets), the automatic-fallback flag, and the notification and tracker settings (service ids and
+/// names the user allowed). Never the configuration's generation, the mailbox key or 例外规则: the
+/// statistics mailbox and 例外网络 stay off when the mirror is used. 删除配置和密钥 removes it, and so
+/// does a launch that finds no configuration (one deleted in iOS Settings).
 struct ConfigurationMirror: Codable, Equatable, Sendable {
     static let version = 1
     /// Larger than any real mirror (two profiles of a few hundred bytes).
@@ -19,6 +21,8 @@ struct ConfigurationMirror: Codable, Equatable, Sendable {
     var alternateProfile: Data?
     var alternateCredential: Data?
     var automaticFallback: Bool
+    var notifications: Data?
+    var trackers: Data?
 
     /// The providerConfiguration keys the extension reads, from the mirror.
     var values: [String: Any] {
@@ -27,6 +31,8 @@ struct ConfigurationMirror: Codable, Equatable, Sendable {
             TunnelConfiguration.credentialKey: credential,
             TunnelConfiguration.automaticFallbackKey: automaticFallback,
         ]
+        if let notifications { values[TunnelConfiguration.notificationsKey] = notifications }
+        if let trackers { values[TunnelConfiguration.trackersKey] = trackers }
         if let alternateProfile, let alternateCredential {
             values[TunnelConfiguration.alternateProfileKey] = alternateProfile
             values[TunnelConfiguration.alternateCredentialKey] = alternateCredential
