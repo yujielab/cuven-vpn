@@ -376,8 +376,9 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 		return nil, err
 	}
 	if coalesces {
-		// A relay that sends no negotiation header (an older build) grants nothing.
-		m.opening.grant(relay, conn.relayFeatures().Granted(cuventransport.NegCW))
+		// Granted, or left out by the operator's -coalesced-handshake off; a relay without the negotiation header (an
+		// older build) records nothing and keeps first-contact coalescing.
+		m.opening.noteFeatures(relay, conn.relayFeatures())
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
 	go m.pump(ac)
