@@ -18,7 +18,7 @@ const (
 	TunnelCCBBR1
 	// TunnelCCLossTol is the loss-tolerant controller (core/internal/cc/losstol): TCP-TERM's outer controller in 标准
 	// while LossTolerantCC is on (the default), and 自动's lossy-long uploader with SetLossyUploader("losstol") (r17).
-	// Asked for, upload only: no NEG bit for downlink, as TunnelCCBBR1.
+	// Asked for, it uploads with losstol and asks the relay for BBRv3 downlink (bb3; no losstol NEG bit yet).
 	TunnelCCLossTol
 )
 
@@ -43,7 +43,7 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 	switch cc {
 	case TunnelCCBreaker:
 		return cuventransport.NegSetOf(cuventransport.NegTCC)
-	case TunnelCCBBR3:
+	case TunnelCCBBR3, TunnelCCLossTol:
 		return cuventransport.NegSetOf(cuventransport.NegBB3)
 	}
 	return 0
