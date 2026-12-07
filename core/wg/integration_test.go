@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -461,6 +462,7 @@ type itestForwarder struct {
 	blocked atomic.Bool
 	delay   atomic.Int64 // time.Duration in each direction; 0 forwards at once.
 	mtu     atomic.Int64 // drops UDP payloads larger than this in each direction; 0 drops none.
+	loss    atomic.Int64 // drops this many datagrams per million at random, in each direction (LOSSY-1's test)
 	delayed chan itestDelayed
 	done    chan struct{}
 	mu      sync.Mutex
@@ -493,6 +495,9 @@ func itestForward(t *testing.T, front *net.UDPConn, relay netip.AddrPort) *itest
 
 // send writes packet now, or after the delay; a full delay queue drops it.
 func (f *itestForwarder) send(packet []byte, write func([]byte)) {
+	if loss := f.loss.Load(); loss > 0 && mrand.Int64N(1_000_000) < loss {
+		return
+	}
 	delay := time.Duration(f.delay.Load())
 	if delay <= 0 {
 		write(packet)

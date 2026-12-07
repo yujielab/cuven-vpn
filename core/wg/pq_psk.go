@@ -51,11 +51,11 @@ func pqBits(cfg Config) cuventransport.NegSet {
 		bits = bits.With(cuventransport.NegPQR).With(cuventransport.NegPQI)
 	}
 	// LOSSY-E (flow_dup.go): the relay's copies toward this client only when its own switch is on.
-	if cfg.HTTPS3 && cfg.FlowDuplication {
+	if cfg.HTTPS3 && flowDuplication(cfg) {
 		bits = bits.With(cuventransport.NegDup)
 	}
 	// ENVELOPE-V4 (envelope_v4.go): the AEAD choice goes with the ask and comes back with the grant.
-	if cfg.HTTPS3 && cfg.EnvelopeV4 {
+	if cfg.HTTPS3 && (cfg.EnvelopeV4 || envelopeV4Default.Load()) {
 		bits = bits.With(cuventransport.NegEV4)
 		if !hasHardwareAES() {
 			bits = bits.With(cuventransport.NegE4C)

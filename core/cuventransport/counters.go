@@ -60,6 +60,9 @@ type RelayCounters struct {
 	// TwinSplices counts connections spliced to the origin on shape T's twin address; TwinRefused those closed
 	// because the splice bounds were reached.
 	TwinSplices, TwinRefused atomic.Uint64
+	// MirageQUICSplices counts QUIC clients spliced to the origin's UDP port (PROBE-1, mirage_quic.go);
+	// MirageQUICRefused those dropped because the splice bounds were reached.
+	MirageQUICSplices, MirageQUICRefused atomic.Uint64
 	// CarrierDownlinkBreaker and CarrierDownlinkBBR3 count HTTPS/3 sessions whose granted downlink controller (NEG
 	// tcc, bb3) the relay installed; CarrierDownlinkWithdrawn those whose grant it withdrew because the switch failed
 	// (the session keeps the relay-wide sender), so a withdrawn grant cannot hide in a lab's result.
@@ -92,9 +95,20 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"mirage_replays":                c.MirageReplays.Load(),
 		"twin_splices":                  c.TwinSplices.Load(),
 		"twin_refused":                  c.TwinRefused.Load(),
+		"mirage_quic_splices":           c.MirageQUICSplices.Load(),
+		"mirage_quic_refused":           c.MirageQUICRefused.Load(),
 		"carrier_downlink_breaker":      c.CarrierDownlinkBreaker.Load(),
 		"carrier_downlink_bbr3":         c.CarrierDownlinkBBR3.Load(),
 		"carrier_downlink_withdrawn":    c.CarrierDownlinkWithdrawn.Load(),
+		// LOSSY-1 (fec_session.go), process-wide like FlowDupCopies: the operator A/B of -fec.
+		"fec_repairs_sent":     FECRelayCounters.RepairsSent.Load(),
+		"fec_repair_bytes":     FECRelayCounters.RepairBytes.Load(),
+		"fec_retransmits":      FECRelayCounters.Retransmits.Load(),
+		"fec_recovered":        FECRelayCounters.Recovered.Load(),
+		"fec_over_budget":      FECRelayCounters.OverBudget.Load(),
+		"fec_nack_out_of_ring": FECRelayCounters.NackOutOfRing.Load(),
+		"fec_local_drops":      FECRelayCounters.LocalDrops.Load(),
+		"fec_capped":           FECRelayCounters.Capped.Load(),
 	}
 }
 

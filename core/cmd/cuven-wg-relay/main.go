@@ -536,6 +536,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		EarlyData:          relayEarlyData, // -early-data (flags_early.go, REL-1b)
 		EarlyInitiation:    relayEarlyInitiation,
 		EarlyWindow:        relayEarlyWindow,
+		NoFullPad:          !relayFullPad, // -fullpad (flags_fullpad.go, DESIGN19 R17)
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
 		FirstFlightPadding: opts.persona.firstFlightPadding,
@@ -631,6 +632,9 @@ func run(ctx context.Context, opts relayOptions) error {
 		if err := https3.MirageOrigin.CheckMirageOrigin(tcp.Addr()); err != nil {
 			return err
 		}
+	}
+	if https3.MirageQUIC, https3.MirageQUICOrigin, err = opts.mirage.quicMode(); err != nil {
+		return err
 	}
 	notifyReady()
 	return cuventransport.ServeHTTPSRelay(ctx, conn, tcp, quicTLS, tcpTLS, config, https3)

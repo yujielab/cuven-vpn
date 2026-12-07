@@ -55,7 +55,8 @@ type Params struct {
 	// Adaptive sizes the repairs to the loss the egress measures and reports (Levels); FEC.Window must be set and
 	// FEC.Step/Repairs are ignored. Repairs start off.
 	Adaptive bool
-	Levels   []Level
+	// Constrained runs the controller on ConstrainedLevels (Low Data Mode).
+	Constrained bool
 	// LossEnd: the path stops dropping at this time (0: never), a lossy spell then a clean one.
 	LossEnd time.Duration
 	// Reorder is the share of forward datagrams the path delays past the next one (adjacent swaps).
@@ -65,32 +66,14 @@ type Params struct {
 	ReorderWindow time.Duration
 }
 
-// Level is one step of the adaptive schedule: while the measured loss is under MaxLoss, Repairs follow every Step
-// sources (Step 0: off).
-type Level struct {
-	MaxLoss       float64
-	Step, Repairs int
-}
+// Level is one step of the adaptive schedule (fec.Level).
+type Level = fec.Level
 
-// DefaultLevels sizes the overhead to the loss: off below 0.1 %, then 6.25, 12.5, 25 and 37.5 % (the lead's
-// decision: at 0.2 % loss, repairs lift inner CUBIC at 80 ms from 5.0 to 13.0 Mbit/s for 8 % overhead).
-var DefaultLevels = []Level{
-	{0.001, 0, 0},
-	{0.015, 32, 2},
-	{0.04, 16, 2},
-	{0.08, 8, 2},
-	{1, 8, 3},
-}
-
-// ConstrainedLevels are DefaultLevels with the off band up to 0.3 %: Low Data Mode (NWPath.isConstrained), where
-// the user asked for fewer bytes.
-var ConstrainedLevels = []Level{
-	{0.003, 0, 0},
-	{0.015, 32, 2},
-	{0.04, 16, 2},
-	{0.08, 8, 2},
-	{1, 8, 3},
-}
+// DefaultLevels and ConstrainedLevels are the codec's (fec.DefaultLevels, fec.ConstrainedLevels).
+var (
+	DefaultLevels     = fec.DefaultLevels
+	ConstrainedLevels = fec.ConstrainedLevels
+)
 
 // The loss controller (handoff §8; wire implements the same):
 //
@@ -105,10 +88,6 @@ var ConstrainedLevels = []Level{
 //     sliding window, so a long lossy spell does not hold the level long after it ended).
 const (
 	lossReportEvery = 50 * time.Millisecond
-	lossWindow      = 2048
-	downWindow      = 16384 // the step-down's window, in judged seqs
-	levelDwell      = 3 * time.Second
-	wilsonZ         = 2.576
 )
 
 // LossModel drops datagrams.
@@ -211,7 +190,7 @@ type event struct {
 	gen          int // timer generation (RTO)
 	ack          innerAck
 	seq          uint32 // NACK
-	lost, judged int    // a loss report
+	lost, judged uint32 // a loss report
 }
 
 type events []event
@@ -258,20 +237,16 @@ type sim struct {
 	retxBuf      map[uint32]sentSource // by tunnel seq, for ARQ
 
 	// egress
-	gotTunnel   map[uint32]bool          // tunnel seqs delivered (arrived or recovered)
-	gapSince    map[uint32]time.Duration // missing tunnel seq → when the gap was seen
-	nacked      map[uint32]time.Duration
-	highest     uint32
-	haveHigh    bool
-	seqInner    map[uint32]int  // tunnel seq → inner packet (the egress learns it from the decoded packet)
-	srcArrived  map[uint32]bool // seqs whose first copy arrived after the highest (reordered), until judged
-	pending     []pendingGap    // gaps waiting out the reorder window, oldest first
-	lostTotal   int             // the egress's running totals
-	judgedTotal int
-	reports     []lossReport // the ingress's reports covering the last downWindow judged seqs, oldest first
-	levelMark   lossReport   // the totals when the level was entered
-	level       int          // the ingress's current adaptive level
-	levelSince  time.Duration
+	gotTunnel  map[uint32]bool          // tunnel seqs delivered (arrived or recovered)
+	gapSince   map[uint32]time.Duration // missing tunnel seq → when the gap was seen
+	nacked     map[uint32]time.Duration
+	highest    uint32
+	haveHigh   bool
+	seqInner   map[uint32]int  // tunnel seq → inner packet (the egress learns it from the decoded packet)
+	judge      *fec.LossJudge  // the egress's loss rule
+	ctl        *fec.Controller // the ingress's controller
+	level      int             // the ingress's current adaptive level
+	levelSince time.Duration
 
 	// inner receiver
 	rcvd     map[int]bool
@@ -297,13 +272,6 @@ type sim struct {
 	delivered int           // in-order inner bytes at the receiver
 }
 
-type lossReport struct{ lost, judged int }
-
-type pendingGap struct {
-	seq   uint32
-	since time.Duration
-}
-
 type sentSource struct {
 	inner int
 	at    time.Duration
@@ -313,7 +281,7 @@ type sentSource struct {
 func Run(p Params) Result {
 	s := &sim{p: p, r: rand.New(rand.NewPCG(p.Seed, 99)),
 		retxBuf: map[uint32]sentSource{}, gotTunnel: map[uint32]bool{}, gapSince: map[uint32]time.Duration{},
-		nacked: map[uint32]time.Duration{}, srcArrived: map[uint32]bool{}, seqInner: map[uint32]int{}, rcvd: map[int]bool{},
+		nacked: map[uint32]time.Duration{}, seqInner: map[uint32]int{}, rcvd: map[int]bool{},
 		sentAt: map[int]time.Duration{}, sacked: map[int]bool{}, retxd: map[int]bool{}, everRetx: map[int]bool{}, highSack: -1,
 		lastRcvd: [4]int{-1, -1, -1, -1}}
 	if p.NewLoss != nil {
@@ -333,6 +301,7 @@ func Run(p Params) Result {
 		s.dec, _ = fec.NewDecoder(cfg)
 		s.repair = make([]byte, 0, fec.MaxRepair)
 		if p.Adaptive {
+			s.ctl = fec.NewController(p.Constrained, 0)
 			s.setLevel(0)
 			heap.Push(&s.q, event{at: lossReportEvery, kind: evReportTick})
 		}
@@ -343,6 +312,7 @@ func Run(p Params) Result {
 			s.p.ReorderWindow = p.RTT / 4
 		}
 	}
+	s.judge = fec.NewLossJudge(s.p.ReorderWindow)
 	s.cc = newCC(p.CC)
 	heap.Push(&s.q, event{at: p.Duration, kind: evStop})
 	s.pump()
@@ -383,13 +353,18 @@ func Run(p Params) Result {
 			}
 		case evReportTick:
 			if !s.rev.Drop(s.r) {
-				s.schedule(s.p.RTT/2, event{kind: evReport, lost: s.lostTotal, judged: s.judgedTotal})
+				lost, judged := s.judge.Totals()
+				s.schedule(s.p.RTT/2, event{kind: evReport, lost: lost, judged: judged})
 			}
 			s.schedule(lossReportEvery, event{kind: evReportTick})
 		case evReport:
-			s.adapt(e.lost, e.judged)
+			if s.ctl != nil && s.ctl.Report(e.lost, e.judged, s.now) {
+				s.res.Switches++
+				lv, _ := s.ctl.Level()
+				s.setLevel(lv)
+			}
 		case evNackScan:
-			s.judgeGaps()
+			s.judge.Judge(s.now)
 			if s.p.Deadline > 0 {
 				s.scanGaps()
 			}
@@ -512,7 +487,6 @@ func (s *sim) arrive(d datagram) {
 	if !s.haveHigh || int32(d.seq-s.highest) > 0 {
 		if s.haveHigh {
 			for g := s.highest + 1; g != d.seq; g++ {
-				s.pending = append(s.pending, pendingGap{g, s.now}) // judged once the reorder window passed
 				if !s.gotTunnel[g] {
 					if _, seen := s.gapSince[g]; !seen {
 						s.gapSince[g] = s.now
@@ -520,39 +494,12 @@ func (s *sim) arrive(d datagram) {
 				}
 			}
 		}
-		if !d.retx {
-			s.judge(false)
-		}
 		s.highest, s.haveHigh = d.seq, true
 	} else if !d.retx {
 		s.res.Late++
-		if len(s.pending) > 0 && int32(d.seq-s.pending[0].seq) >= 0 {
-			s.srcArrived[d.seq] = true // inside the reorder window: its gap's judgement sees it (and drops it)
-		}
 	}
+	s.judge.Arrive(d.seq, !d.retx, s.now)
 	s.deliverTunnel(d.seq)
-}
-
-// judge counts one judgement.
-func (s *sim) judge(lost bool) {
-	s.judgedTotal++
-	if lost {
-		s.lostTotal++
-	}
-}
-
-// judgeGaps judges the gaps whose reorder window has passed: lost unless the first copy arrived meanwhile.
-func (s *sim) judgeGaps() {
-	n := 0
-	for _, g := range s.pending {
-		if s.now-g.since < s.p.ReorderWindow {
-			break
-		}
-		s.judge(!s.srcArrived[g.seq])
-		delete(s.srcArrived, g.seq)
-		n++
-	}
-	s.pending = s.pending[n:]
 }
 
 func (s *sim) deliverTunnel(seq uint32) {
@@ -803,82 +750,13 @@ func (s *sim) onRTO() {
 	s.pump()
 }
 
-// adapt takes a loss report (the egress's running totals; reports can be lost or reordered, so an older one is
-// ignored) and picks the level.
-func (s *sim) adapt(lost, judged int) {
-	now := lossReport{lost, judged}
-	if n := len(s.reports); n > 0 && judged <= s.reports[n-1].judged {
-		return
-	}
-	s.reports = append(s.reports, now)
-	for len(s.reports) > 1 && judged-s.reports[1].judged >= downWindow {
-		s.reports = s.reports[1:]
-	}
-	// back returns the newest report at least n judged seqs before this one (the zero report while there is none).
-	back := func(n int) lossReport {
-		for i := len(s.reports) - 1; i >= 0; i-- {
-			if judged-s.reports[i].judged >= n {
-				return s.reports[i]
-			}
-		}
-		return lossReport{}
-	}
-	from := back(lossWindow)
-	if judged-from.judged == 0 {
-		return
-	}
-	levels := s.p.Levels
-	lo := wilsonLower(lost-from.lost, judged-from.judged)
-	want := s.level
-	for j := len(levels) - 1; j > s.level; j-- {
-		if lo >= levels[j-1].MaxLoss {
-			want = j
-			break
-		}
-	}
-	if want == s.level && s.now-s.levelSince >= levelDwell && judged > s.levelMark.judged {
-		base := back(downWindow) // the most recent downWindow seqs, or since the level was entered if fewer
-		if base.judged < s.levelMark.judged {
-			base = s.levelMark
-		}
-		hi := wilsonUpper(lost-base.lost, judged-base.judged)
-		for j := range s.level {
-			if hi < 0.7*levels[j].MaxLoss {
-				want = j
-				break
-			}
-		}
-	}
-	if want != s.level {
-		s.res.Switches++
-		s.setLevel(want)
-		s.levelMark = now
-	}
-}
-
-// wilsonUpper is the Wilson score interval's upper bound (99 %) for k of n.
-func wilsonUpper(k, n int) float64 {
-	p, z, fn := float64(k)/float64(n), wilsonZ, float64(n)
-	c := p + z*z/(2*fn)
-	d := z * math.Sqrt(p*(1-p)/fn+z*z/(4*fn*fn))
-	return min(1, (c+d)/(1+z*z/fn))
-}
-
-// wilsonLower is the Wilson score interval's lower bound (99 %) for k of n.
-func wilsonLower(k, n int) float64 {
-	p, z, fn := float64(k)/float64(n), wilsonZ, float64(n)
-	c := p + z*z/(2*fn)
-	d := z * math.Sqrt(p*(1-p)/fn+z*z/(4*fn*fn))
-	return max(0, (c-d)/(1+z*z/fn))
-}
-
 func (s *sim) setLevel(i int) {
 	if s.res.LevelTime == nil {
-		s.res.LevelTime = make([]time.Duration, len(s.p.Levels))
+		s.res.LevelTime = make([]time.Duration, len(s.ctl.Levels()))
 	} else {
 		s.res.LevelTime[s.level] += s.now - s.levelSince
 	}
-	l := s.p.Levels[i]
+	l := s.ctl.Levels()[i]
 	if !s.enc.SetSchedule(l.Step, l.Repairs) {
 		panic(fmt.Sprintf("sim: level %d (%+v) is not a schedule the window carries", i, l))
 	}

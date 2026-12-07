@@ -12,7 +12,15 @@ import (
 
 func base(loss func() LossModel, rtt time.Duration, cc string, seed uint64) Params {
 	return Params{RateBps: 20e6, RTT: rtt, QueueBytes: int(20e6 / 8 * rtt.Seconds()), NewLoss: loss, CC: cc,
-		Duration: 30 * time.Second, Seed: seed}
+		Duration: raced(30*time.Second, 10*time.Second), Seed: seed}
+}
+
+// raced returns full, or short under the race detector (CI runs this package in full without it too).
+func raced[T any](full, short T) T {
+	if raceEnabled {
+		return short
+	}
+	return full
 }
 
 func uniform(p float64) func() LossModel { return func() LossModel { return Uniform(p) } }
@@ -46,8 +54,9 @@ func tQuantile(df int) float64 {
 // The model reproduces the measured collapse: at 3 % loss, 80 ms and 20 Mbit/s, a bare datagram tunnel carrying
 // inner CUBIC gets under 1.5 Mbit/s (tlab's bridge: 0.59–0.69); a clean path fills most of the link.
 func TestBaselineMatchesBridge(t *testing.T) {
-	lossy := Run(base(uniform(0.03), 80*time.Millisecond, "cubic", 1))
-	clean := Run(base(uniform(0), 80*time.Millisecond, "cubic", 1))
+	full := func(p Params) Params { p.Duration = 30 * time.Second; return p } // calibrated on 30 s, even under -race
+	lossy := Run(full(base(uniform(0.03), 80*time.Millisecond, "cubic", 1)))
+	clean := Run(full(base(uniform(0), 80*time.Millisecond, "cubic", 1)))
 	t.Logf("3 %%: %.2f Mbit/s; clean: %.2f Mbit/s", lossy.GoodputBps/1e6, clean.GoodputBps/1e6)
 	if lossy.GoodputBps > 1.5e6 || clean.GoodputBps < 15e6 {
 		t.Fatalf("lossy %.2f, clean %.2f Mbit/s", lossy.GoodputBps/1e6, clean.GoodputBps/1e6)

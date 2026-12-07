@@ -9,8 +9,10 @@ import (
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
-// applyClientTCPTerm asks for TCP-TERM, which only 标准 allows.
-func applyClientTCPTerm(cfg *wg.Config) error {
+// applyClientTCPTerm asks for TCP-TERM, which only 标准 allows; bbr3 puts
+// its upload on BBRv3 (lab; production uploads with BBRv1).
+func applyClientTCPTerm(cfg *wg.Config, bbr3 bool) error {
+	wg.LabTCPTermUplinkBBR3(bbr3)
 	cfg.TCPTermination, cfg.Mode = true, wg.ModeStandard
 	return nil
 }
