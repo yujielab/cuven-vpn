@@ -170,11 +170,21 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	dest, err := t.dial(dialCtx, destination.String())
 	dialCancel()
 	if err != nil {
+		if tcpTermDiag {
+			diagDialFailed(destination, err)
+		}
 		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPDialFailed })
 		refuseConnect(w, http.StatusBadGateway)
 		return
 	}
 	defer dest.Close()
+	if dialedSelf(dest) && !t.egress.exempt(destination.Addr()) {
+		// An own address that appeared between the egress policy's refreshes (docker0, a new IP, DHCP): the kernel
+		// answered from the destination address itself (R1).
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusForbidden)
+		return
+	}
 	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
@@ -186,6 +196,19 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	// window budget, still bounds what all streams hold together.
 	raiseConnectWindow(w)
 	splice(ctx, cancel, st, stream, dest, t.now)
+}
+
+// dialedSelf reports whether conn's local and remote IPs are the same: the destination was one of the host's own
+// addresses.
+func dialedSelf(conn net.Conn) bool {
+	local, lok := conn.LocalAddr().(*net.TCPAddr)
+	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
+	if !lok || !rok {
+		return false
+	}
+	l, _ := netip.AddrFromSlice(local.IP)
+	r, _ := netip.AddrFromSlice(remote.IP)
+	return l.Unmap() == r.Unmap()
 }
 
 // refuseConnect answers a CONNECT stream with status and ends it: HTTP/3 sends a CONNECT's response headers only
@@ -203,8 +226,15 @@ func splice(ctx context.Context, cancel context.CancelCauseFunc, st *termStream,
 	now func() time.Time) {
 	var wg sync.WaitGroup
 	abort := func(err error) { cancel(err) }
+	var up, down *diagDir
+	if tcpTermDiag {
+		up, down = &diagDir{}, &diagDir{}
+		diagDone := make(chan struct{})
+		defer close(diagDone)
+		go diagSplice(up, down, diagDone)
+	}
 	wg.Go(func() { // device → destination
-		if err := copyActive(dest, stream, st, now); err != nil {
+		if err := copyActive(dest, stream, st, now, up); err != nil {
 			abort(err)
 			return
 		}
@@ -213,7 +243,7 @@ func splice(ctx context.Context, cancel context.CancelCauseFunc, st *termStream,
 		}
 	})
 	wg.Go(func() { // destination → device
-		if err := copyActive(stream, dest, st, now); err != nil {
+		if err := copyActive(stream, dest, st, now, down); err != nil {
 			abort(err)
 			return
 		}
@@ -245,14 +275,30 @@ func splice(ctx context.Context, cancel context.CancelCauseFunc, st *termStream,
 }
 
 // copyActive copies src to dst with a pooled buffer, marking the stream active on every read; io.EOF is a clean end.
-func copyActive(dst io.Writer, src io.Reader, st *termStream, now func() time.Time) error {
+// d, when not nil, measures the direction (CUVEN_TRM_DIAG).
+func copyActive(dst io.Writer, src io.Reader, st *termStream, now func() time.Time, d *diagDir) error {
 	buffer := tcpTermBuffers.Get().(*[]byte)
 	defer tcpTermBuffers.Put(buffer)
 	for {
+		var start time.Time
+		if d != nil {
+			start = time.Now()
+		}
 		n, err := src.Read(*buffer)
+		if d != nil {
+			d.readWait.Add(int64(time.Since(start)))
+		}
 		if n > 0 {
 			st.last.Store(now().UnixNano())
-			if _, werr := dst.Write((*buffer)[:n]); werr != nil {
+			if d != nil {
+				start = time.Now()
+			}
+			_, werr := dst.Write((*buffer)[:n])
+			if d != nil {
+				d.writeWait.Add(int64(time.Since(start)))
+				d.bytes.Add(int64(n))
+			}
+			if werr != nil {
 				return werr
 			}
 		}

@@ -216,6 +216,10 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
 	quicConfig := &quic.Config{
+		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
+		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
+		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
+		InitialPacketSize:              quicInitialPacketSize,
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -247,6 +251,9 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
 	}
+	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
+	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
+	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
 	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
 	// never gives 0-RTT keys anyway.
 	var remembered *http3.Settings
@@ -533,6 +540,10 @@ func newConnectUDPRequest(opts https3Options, serverName, port, authorization st
 		},
 	}
 }
+
+// quicInitialPacketSize is the client's QUIC Initial size: QUIC's minimum, so the handshake crosses a 1280-byte path
+// MTU (IPv6's minimum; a 464XLAT path to an IPv4 relay).
+const quicInitialPacketSize = 1200
 
 func (s *https3Carrier) receiveDatagrams() {
 	defer s.Close()

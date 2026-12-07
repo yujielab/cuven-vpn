@@ -411,6 +411,7 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 		// older build) records nothing and keeps first-contact coalescing.
 		m.opening.noteFeatures(relay, conn.relayFeatures())
 	}
+	noteEV4(relay, conn.relayFeatures()) // a relay granting ev4 is ENVELOPE-V4-aware: TCP may then ask it (envelope_v4.go)
 	ac := &activeCarrier{conn: conn, codec: codec}
 	newCarrierSplit(ac) // DESIGN19 option C (split.go)
 	crash.Go("wg/carriers_race:413 m.pump", func() { m.pump(ac) })

@@ -494,7 +494,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				policy:       cfg.SizePolicy,
 				hint:         hint,
 				sessionCache: caches.utls,
-				client:       features,
+				// ev4 only toward a relay known to know it (envelope_v4.go tcpFeatures).
+				client: tcpFeatures(features, m.relayID+"|"+endpoint.String()),
 			})
 			if err != nil {
 				return nil, err
