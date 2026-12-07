@@ -67,7 +67,8 @@ func serveOriginUDP() error {
 		return err
 	}
 	srv := &http3.Server{
-		TLSConfig: http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}),
+		TLSConfig:  http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}),
+		QUICConfig: labQUIC(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			for {
@@ -295,6 +296,10 @@ func realtime(ctx context.Context, job Job) (Result, error) {
 		Loss: float64(lost) / float64(n)}, nil
 }
 
+// labQUIC starts both inner-QUIC ends at 1200-byte packets, as browsers do, so the first flight fits every
+// tunnel's inner MTU (quic-go's 1280 default does not fit a 1280-byte L3 tunnel once IP+UDP headers are added).
+func labQUIC() *quic.Config { return &quic.Config{InitialPacketSize: 1200} }
+
 // h3Download fetches the origin's HTTP/3 bulk stream for job.Warm + job.Measure and reports the measure window's
 // goodput.
 func h3Download(ctx context.Context, job Job) (Result, error) {
@@ -306,6 +311,7 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 	tr := &quic.Transport{Conn: pc}
 	defer tr.Close()
 	h3 := &http3.Transport{
+		QUICConfig:      labQUIC(),
 		TLSClientConfig: &tls.Config{ServerName: "origin.lab", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, //nolint:gosec // lab origin
 		Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
 			return tr.DialEarly(ctx, target, tlsCfg, cfg)
