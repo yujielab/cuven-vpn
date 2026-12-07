@@ -387,6 +387,11 @@ func (s *romeSession) controlStream() *romeControl {
 func (s *romeSession) acquireFlow(id uint64) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.acquireFlowLocked(id)
+}
+
+// acquireFlowLocked is acquireFlow with s.mu held.
+func (s *romeSession) acquireFlowLocked(id uint64) string {
 	if id != 0 && s.ids.has(id) {
 		return rome.ErrRequest
 	}
@@ -673,11 +678,9 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 		_ = s.sendControl(rome.AppendUDPStatus(nil, rome.UDPStatus{FlowID: o.FlowID, Status: uint64(code),
 			Error: romeUDPError(errType)}))
 	}
-	s.mu.Lock()
-	early := s.takeEarlyLocked(o.FlowID)
-	s.mu.Unlock()
 	if o.Flags&rome.UDPResume != 0 {
 		s.mu.Lock()
+		s.takeEarlyLocked(o.FlowID) // a resumed flow's datagrams before it: dropped (UDP is lossy)
 		f := s.udp[o.FlowID]
 		s.mu.Unlock()
 		if f == nil {
@@ -693,21 +696,25 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 		status(http.StatusBadRequest, rome.ErrRequest)
 		return
 	}
-	if errType := s.acquireFlow(o.FlowID); errType != "" {
+	// The ID is reserved, the datagrams held for it taken and the flow registered under one lock: a datagram that
+	// arrives in between would otherwise be dropped as an ended flow's (its ID is used) or held where nothing takes
+	// it again (hs's E1: the first echo lost in about 1 run in 7).
+	f := &romeUDP{id: o.FlowID, dns: a.Port == 53}
+	f.touch()
+	s.mu.Lock()
+	if errType := s.acquireFlowLocked(o.FlowID); errType != "" {
+		s.mu.Unlock()
 		status(romeStatus(errType), errType)
 		return
 	}
-	f := &romeUDP{id: o.FlowID, dns: a.Port == 53}
-	for _, p := range early {
+	if s.closed() {
+		s.flows--
+		s.mu.Unlock()
+		return
+	}
+	for _, p := range s.takeEarlyLocked(o.FlowID) {
 		f.pending = append(f.pending, p)
 		f.pendingBytes += len(p)
-	}
-	f.touch()
-	s.mu.Lock()
-	if s.closed() {
-		s.mu.Unlock()
-		s.releaseFlow()
-		return
 	}
 	s.udp[o.FlowID] = f
 	s.mu.Unlock()
