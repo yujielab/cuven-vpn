@@ -168,8 +168,12 @@ struct ComparisonRun: Equatable, Sendable {
         guard ComparisonRecord.readable.contains(record.v), record.feature == feature.id else { return nil }
         var record = record
         if record.v < 3 {
+            // The app-side redial counts go; an arm that already counted Solomon wakes can never get a
+            // complete core redial total for the run.
             record.a.wakeRedials = nil
             record.b.wakeRedials = nil
+            if (record.a.solomonWakes ?? 0) > 0 { record.a.wakeRedialsPartial = true }
+            if (record.b.solomonWakes ?? 0) > 0 { record.b.wakeRedialsPartial = true }
             record.v = ComparisonRecord.version
         }
         featureID = feature.id

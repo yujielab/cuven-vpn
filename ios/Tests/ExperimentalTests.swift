@@ -282,6 +282,15 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.tally(.a).connections, 3)
         XCTAssertEqual(run.record.v, 3)
         XCTAssertFalse(run.rows.contains { $0.title == "唤醒后重连" })
+        XCTAssertEqual(run.tally(.a).wakeRedialsPartial, true, "wakes counted under v2: the redial total can never be complete")
+        var noWakes = record
+        noWakes.v = 2
+        noWakes.a.solomonWakes = 0
+        noWakes.b.solomonWakes = nil
+        let clean = try XCTUnwrap(ComparisonRun(record: noWakes, feature: Self.feature("wake-redial", requires: ["cuven"]),
+                                                now: t0))
+        XCTAssertNil(clean.tally(.a).wakeRedialsPartial, "no wakes yet: nothing partial")
+        XCTAssertNil(clean.tally(.b).wakeRedialsPartial)
         record.v = 1
         XCTAssertNil(ComparisonRun(record: record, feature: Self.feature("wake-redial", requires: ["cuven"]), now: t0),
                      "version 1 stays unreadable")
