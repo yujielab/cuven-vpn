@@ -146,3 +146,33 @@ Reading it (deterministic per seed; this table reproduces):
 - Optimistic in the model, so the bridge must confirm: the time bound and the deadline use the true RTT; loss
   reports cost nothing (the real 20 reports a second are a TLV on the reverse path); a loss at the very end of a
   run is not counted; overhead's denominator includes inner retransmissions.
+
+## Wiring (shield took it over from wire; branch claude/r16-shield-lossy1)
+
+- **Negotiation:** NEG bit 16 `fec`, HTTPS/3 only (the relay drops it on other carriers); spl is never granted beside it.
+  Client: `wg.Config.LossRepair`, or `wg.EnableLossRepair(on)` from the 实验性 row 隧道丢包修复
+  (`mobile/experimental_lossrepair.go`: Requires Cuven + HTTPS/3, Excludes 高安全 and 智能, RelayBit 16). Relay:
+  `-fec` (off by default), `-fec-max-sessions` (0: `-max-peers`/4).
+- **Envelopes:** kinds 8 SeqData and 9 Repair, version 3 only. SeqData TLV type 2 is `lost u32 | judged u32 | flags u8`
+  (bit 0: Low Data Mode).
+- **One object per side of a carrier session:** `cuventransport.FECSession`, used by the client (`wg/fec.go`) and the
+  relay hub (`relay_hub.go`). Every Data message goes as SeqData. A message too large for SeqData at the current room
+  goes as plain Data, unnumbered and unprotected.
+- **Allocation:** the encoder and a 256-source ARQ ring exist only while the level is not off and are freed after
+  60 s at off. The decoder is created on the first Repair (`Begin` past the newest seq) and freed after 60 s
+  without one. The relay caps the sessions holding either (`FECRelayCounters.Capped`).
+- **Local drops:** a send our own queue refuses reuses its seq, so there is no gap and it is never repaired. Our
+  CoDel drops after sealing are not seen (the queue has no drop callback), so the peer counts them as path loss. This
+  residual is rare (edge's simulation: 1–7 CoDel drops per 30 s run).
+- **Forced repairs:** the min RTT/8 burst is bounded by a credit of 2 × the level's Repairs/Step per source. At a low
+  packet rate every source got a burst of two (100–200 % overhead), and on a lossy path QUIC's own congestion
+  control then lost more than repair recovered: `TestHTTPS3LossRepair` at 3 % went from 126 of 600 lost (33 without
+  fec) to 0 of 600 with the bound.
+- **Counters:** `mobile.Stats.FEC*` (client), the relay's operator endpoint `fec_*`, and data-report tag
+  `cover.SourceFEC` (repair and retransmission bytes, outside the 混淆 caps). A retransmission received downstream is
+  booked as data, not FEC.
+- **Tests:**
+  - `internal/fec`: TestControllerSteps, TestControllerSlidingAndConstrained, TestLossJudge, TestEncoderDrop;
+    `fec/sim` runs the same Controller and LossJudge.
+  - `cuventransport`: TestFECSessionRecovers, TestFECSessionCleanAndLocalDrops, TestFECSessionLimiter.
+  - `wg`: TestHTTPS3LossRepair, end to end against the in-process relay at 3 % datagram loss.
