@@ -29,12 +29,12 @@ const tunnelCCBBR3Installs = false
 
 // What 对比测试 may arm: a choice only while it can run something other than NewReno (DESIGN17 E3: the picker stays
 // listed, but an arm that runs today's behaviour would report "no difference" as a result). 自动 runs something
-// else only through its lossy-long pick, ccLossyLong.
+// else through its lossy-long pick (ccLossyLong; BBRv1 always installs) and its download controller (NEG bb1).
 var (
 	tunnelCCBBR3Armable    = bbr3.GatePassed && tunnelCCBBR3Installs
 	tunnelCCBreakerArmable = tunnelCCBreakerOffered
 	tunnelCCAutoArmable    = (ccLossyLong == tunnelCCBreaker && tunnelCCBreakerArmable) ||
-		(ccLossyLong == tunnelCCBBR3 && tunnelCCBBR3Armable)
+		(ccLossyLong == tunnelCCBBR3 && tunnelCCBBR3Armable) || ccLossyLong == tunnelCCBBR1
 )
 
 // The ⓘ's sentences for 断路器 and 自动 while they run NewReno (pinned by TestTunnelCCListedAndHonest). A gate that
@@ -54,12 +54,12 @@ func tunnelCCInfo() string {
 	if !tunnelCCBBR3Armable {
 		bbr = tunnelCCBBR3Gated
 	}
-	auto := "自动：按这个网络最近测得的丢包和延迟为每个连接选择；受到限速时立即改用 NewReno，其他情况下每个网络最多 10 分钟改变一次。"
+	auto := "自动（默认）：按这个网络最近测得的丢包和延迟为每个连接选择：受到限速时用 NewReno；丢包多或延迟高（往返 80 毫秒以上）时上传和下载都用 BBRv1；其他情况上传用 BBRv3，下载请服务器用 BBRv1。上传随时切换，下载从下次连接起生效；每个网络最多 10 分钟改变一次。"
 	if !tunnelCCAutoArmable {
 		auto = tunnelCCAutoAsNewReno
 	}
 	return "只用于 HTTP/3 通道：TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制。\n" + breaker + "\n" + bbr + "\n" + auto + "\n" +
-		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法。" + tunnelCCWithTCPTerm + "都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
+		"选择 NewReno、断路器或 BBRv3 时下载方向保持服务器默认算法；自动请服务器在下载方向用 BBRv1，服务器不支持时保持默认。" + tunnelCCWithTCPTerm + "都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
 }
 
 // tunnelCCBBR3Gated is BBRv3's ⓘ sentence while it has not passed its gate (pinned by TestTunnelCCListedAndHonest).

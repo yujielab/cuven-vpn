@@ -64,8 +64,8 @@ type ccOptions struct {
 func (o *ccOptions) register(fs *flag.FlagSet) {
 	fs.StringVar(&o.quicCC, "quic-cc", "newreno",
 		"with -https3, experimental: the relay-wide QUIC sender for sessions that ask for none: newreno, bbr1 (as -bbr) or bbr3")
-	fs.StringVar(&o.allow, "tunnel-cc-allow", "breaker,bbr3",
-		"with -https3, experimental: downlink controllers a session may ask for: none, breaker, bbr3 or breaker,bbr3 (offered only where this relay can apply them)")
+	fs.StringVar(&o.allow, "tunnel-cc-allow", "breaker,bbr3,bbr1",
+		"with -https3: downlink controllers a session may ask for, comma-separated: breaker, bbr3, bbr1 (BBRv1, asked on lossy or long paths), or none (offered only where this relay can apply them)")
 	fs.BoolVar(&o.experimental, "bbr3-experimental", true, // Solomon push: BBRv3 offered by default
 
 		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs); "+
@@ -78,8 +78,14 @@ func (o *ccOptions) register(fs *flag.FlagSet) {
 
 // parseAllow parses -tunnel-cc-allow.
 func parseAllow(v string) (breaker, bbr bool, err error) {
+	breaker, bbr, _, err = parseAllowAll(v)
+	return breaker, bbr, err
+}
+
+// parseAllowAll is parseAllow with bbr1 (Solomon push).
+func parseAllowAll(v string) (breaker, bbr, bbr1 bool, err error) {
 	if v == "none" {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	parts := strings.Split(v, ",")
 	for _, p := range parts {
@@ -88,14 +94,16 @@ func parseAllow(v string) (breaker, bbr bool, err error) {
 			breaker = true
 		case "bbr3":
 			bbr = true
+		case "bbr1":
+			bbr1 = true
 		default:
-			return false, false, fmt.Errorf("-tunnel-cc-allow: %q is not none, breaker, bbr3 or breaker,bbr3", v)
+			return false, false, false, fmt.Errorf("-tunnel-cc-allow: %q is not none or a list of breaker, bbr3, bbr1", v)
 		}
 	}
 	if len(parts) != len(slices.Compact(slices.Sorted(slices.Values(parts)))) {
-		return false, false, fmt.Errorf("-tunnel-cc-allow: %q repeats a controller", v)
+		return false, false, false, fmt.Errorf("-tunnel-cc-allow: %q repeats a controller", v)
 	}
-	return breaker, bbr, nil
+	return breaker, bbr, bbr1, nil
 }
 
 // offer is the downlink positions the relay offers for the allowed controllers: each only where it can be applied.
@@ -111,7 +119,7 @@ func offer(breaker, bbr bool) cuventransport.NegSet {
 }
 
 func (o *ccOptions) apply(fs *flag.FlagSet, n *cuventransport.Negotiation, https bool) error {
-	breaker, bbr, err := parseAllow(o.allow)
+	breaker, bbr, bbr1, err := parseAllowAll(o.allow)
 	if err != nil {
 		return err
 	}
@@ -158,6 +166,9 @@ func (o *ccOptions) apply(fs *flag.FlagSet, n *cuventransport.Negotiation, https
 	}
 	if https {
 		n.Offer |= offer(breaker, bbr)
+		if bbr1 {
+			n.Offer = n.Offer.With(cuventransport.NegBB1) // always installable (installDownlink)
+		}
 	}
 	return nil
 }
