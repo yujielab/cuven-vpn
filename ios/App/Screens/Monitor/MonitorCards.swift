@@ -207,11 +207,19 @@ struct MonitorConnectionSection: View {
             MonitorUptimeRow(connectedDate: vpn.connectedDate)
             KeyValueRow("协议", value: transportTitle(snapshot))
             MonitorChannelRow(chip: CarrierLabel.chip(snapshot?.carrier) ?? "—", session: snapshot?.session ?? "")
+            if let draining = snapshot?.protocolSwitch?.drainingTransport {
+                // After a switch: flows in progress finish on the old protocol, new ones use the new one.
+                KeyValueRow("进行中的连接", value: "在 \(draining.title) 上完成中")
+            }
             KeyValueRow("延迟", value: TrafficFormat.milliseconds(snapshot?.rttMs),
                         footnote: minimumRTT(snapshot), numericValue: rtt(snapshot))
             ForEach(KeyExchangeRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,
                                          tlsGroup: snapshot?.keyExchange), id: \.title) { row in
                 KeyValueRow(row.title, value: row.value)
+            }
+            ForEach(RomeSessionRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,
+                                         rome: snapshot?.rome), id: \.title) { row in
+                KeyValueRow(row.title, value: row.value, footnote: row.footnote)
             }
             KeyValueRow("重连", value: snapshot.map { "\($0.reconnects)" } ?? "—",
                         footnote: snapshot?.connectedFor.map { "本次连接 \(TrafficFormat.duration($0))" },

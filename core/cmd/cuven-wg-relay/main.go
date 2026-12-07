@@ -501,6 +501,7 @@ func run(ctx context.Context, opts relayOptions) error {
 	config := cuventransport.RelayConfig{
 		Upstream: upstream, MaxPeers: maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
 		IdleTimeout: opts.idle, Version: cuventransport.Version(version), MaxSessionsPerKey: opts.maxSessionsPerKey,
+		EgressAllow: labEgressAllow(), // nil outside the field lab's build (lab_egress.go)
 	}
 	if config.Negotiation, err = opts.extensions.apply(opts.https3); err != nil {
 		conn.Close()

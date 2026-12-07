@@ -120,6 +120,15 @@ type Stats struct {
 	// TunnelCCRequested is the upload controller asked for, 自动 resolved ("newreno", "breaker", "bbr3"; "" as
 	// TunnelCCUpload).
 	TunnelCCRequested string
+
+	// Cuven Rome (zero, "" and -1 on Solomon): RomeCarrier is the session's carrier, "q" (HTTP/3) or "t" (HTTP/2);
+	// RomeEarly is set when this session logged in with 0-RTT; RomeResumed counts its re-attaches that resumed the
+	// session, RomeFlowsResumed the flows that survived them and RomeFlowsLost those that did not (-1 when unknown).
+	RomeCarrier      string
+	RomeEarly        bool
+	RomeResumed      int64
+	RomeFlowsResumed int64
+	RomeFlowsLost    int64
 }
 
 // Stats returns a snapshot of the engine's counters. It never returns nil
@@ -165,6 +174,7 @@ func (e *Engine) Stats() *Stats {
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
 	stats.TunnelCCRequested = wire.ccRequested
+	e.fillRome(stats, wire.carrier)
 	stats.TunnelCCAutoSwitches = -1
 	if e.autoOn.Load() {
 		stats.TunnelCCAutoSwitches = e.auto.switchCount()

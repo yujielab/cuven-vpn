@@ -19,11 +19,13 @@ type fecLink struct {
 	delay time.Duration
 	peer  *FECSession
 	got   func(msg []byte)
-	full  atomic.Bool // the local queue refuses everything
-	seal  atomic.Bool // sealing fails (a SealLimit error)
-	sent  atomic.Int64
-	once  sync.Once
-	q     chan fecItem // in order, like a path
+	// record, when set, sees each payload that crosses the path (after the loss).
+	record func(kind Kind, payload []byte)
+	full   atomic.Bool // the local queue refuses everything
+	seal   atomic.Bool // sealing fails (a SealLimit error)
+	sent   atomic.Int64
+	once   sync.Once
+	q      chan fecItem // in order, like a path
 }
 
 type fecItem struct {
@@ -45,6 +47,9 @@ func (l *fecLink) SendFEC(kind Kind, payload []byte) error {
 	l.mu.Unlock()
 	if drop {
 		return nil
+	}
+	if l.record != nil {
+		l.record(kind, payload)
 	}
 	l.once.Do(func() {
 		l.q = make(chan fecItem, 1<<16)

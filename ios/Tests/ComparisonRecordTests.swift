@@ -27,7 +27,7 @@ final class ComparisonRecordTests: XCTestCase {
     }
 
     private func profile(obfuscation: ObfuscationLevel = .balanced, alwaysOn: Bool = false) throws -> VPNProfile {
-        try VPNProfile(host: "203.0.113.1", alwaysOn: alwaysOn, obfuscationLevel: obfuscation)
+        try VPNProfile(host: "203.0.113.1", transport: .hy2, alwaysOn: alwaysOn, obfuscationLevel: obfuscation)
     }
 
     /// Runs a few connections and returns the store.

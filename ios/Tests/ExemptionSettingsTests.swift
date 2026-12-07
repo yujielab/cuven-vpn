@@ -81,10 +81,10 @@ final class ExemptionSettingsTests: XCTestCase {
     }
 
     func testGateKeepsHighSecurityOut() throws {
-        let normal = try VPNProfile(host: "203.0.113.7")
-        let high = try VPNProfile(host: "203.0.113.7", highSecurity: true)
-        let smart = try VPNProfile(host: "203.0.113.7", smartMode: true)
-        let smartAndHigh = try VPNProfile(host: "203.0.113.7", highSecurity: true, smartMode: true)
+        let normal = try VPNProfile(host: "203.0.113.7", transport: .hy2)
+        let high = try VPNProfile(host: "203.0.113.7", transport: .hy2, highSecurity: true)
+        let smart = try VPNProfile(host: "203.0.113.7", transport: .hy2, smartMode: true)
+        let smartAndHigh = try VPNProfile(host: "203.0.113.7", transport: .hy2, highSecurity: true, smartMode: true)
         XCTAssertTrue(ExemptionGate.allows(normal))
         XCTAssertFalse(ExemptionGate.allows(high))
         XCTAssertTrue(ExemptionGate.allows(smart))
@@ -95,8 +95,8 @@ final class ExemptionSettingsTests: XCTestCase {
     }
 
     func testLeavingHighSecurityIsDetected() throws {
-        let normal = try VPNProfile(host: "203.0.113.7")
-        let high = try VPNProfile(host: "203.0.113.7", highSecurity: true)
+        let normal = try VPNProfile(host: "203.0.113.7", transport: .hy2)
+        let high = try VPNProfile(host: "203.0.113.7", transport: .hy2, highSecurity: true)
         XCTAssertTrue(ExemptionGate.leavesHighSecurity(old: high, new: normal))
         XCTAssertFalse(ExemptionGate.leavesHighSecurity(old: normal, new: normal))
         XCTAssertFalse(ExemptionGate.leavesHighSecurity(old: normal, new: high))

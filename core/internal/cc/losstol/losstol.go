@@ -81,7 +81,11 @@ const (
 	bwWindow     = 10 // rounds
 	minRTTWindow = 10 * time.Second
 	initialRing  = 64
-	maxRing      = 1 << 16
+	// maxRing bounds the tracked packets: 16,384 × 48 B = 768 KiB per connection, room for about 785 Mbit/s in
+	// flight at 200 ms (R3 final audit: it was 65,536 entries of 120 B, 7.5 MiB). A packet sent while the ring is
+	// full is left untracked: its acknowledgement or loss still counts in delivered and the loss model (by the bytes
+	// the event reports), it only gives no delivery-rate sample.
+	maxRing = 1 << 14
 	// probeEvery: one cycle in probeEvery sends its down phase uncompensated (the loss probe).
 	probeEvery = 4
 	// floorAlpha is the EWMA weight of one queue-free round in the floor.
@@ -102,16 +106,21 @@ const (
 	modeCruise
 )
 
+// pkt is one tracked packet, 48 bytes: times are nanoseconds since the controller's epoch (Start's Now).
 type pkt struct {
 	pn            int64 // -1: empty
-	bytes         int
-	sent          time.Time
+	sent          int64
+	deliveredTime int64
+	firstSent     int64
 	delivered     int64
-	deliveredTime time.Time
-	firstSent     time.Time
-	appLimited    bool
-	probe         bool // sent during an uncompensated loss-probe phase
+	bytes         int32
+	flags         uint8
 }
+
+const (
+	pktAppLimited uint8 = 1 << iota
+	pktProbe            // sent during an uncompensated loss-probe phase
+)
 
 type bwEntry struct {
 	round int64
@@ -125,6 +134,11 @@ type Controller struct {
 	rtt congestion.RTT
 
 	ring []pkt
+	// epoch is Start's Now: pkt times count from it. firstPN is the first packet number sent since Start (-1: none
+	// yet); a later packet missing from the ring was left untracked (counted in untracked), not sent before Start.
+	epoch     time.Time
+	firstPN   int64
+	untracked uint64
 
 	delivered       int64
 	deliveredTime   time.Time
@@ -224,14 +238,24 @@ func (c *Controller) Start(s congestion.State) {
 	c.initialCwnd = max(10*c.mss, c.inflight+c.mss)
 	c.deliveredTime, c.firstSentTime = s.Now, s.Now
 	c.lastBackoffRound = -1
+	c.epoch, c.firstPN = s.Now, -1
 }
 
-func (c *Controller) store(p pkt) {
+func (c *Controller) ns(t time.Time) int64       { return t.Sub(c.epoch).Nanoseconds() }
+func (c *Controller) at(ns int64) time.Time      { return c.epoch.Add(time.Duration(ns)) }
+func (c *Controller) wasUntracked(pn int64) bool { return c.firstPN >= 0 && pn >= c.firstPN }
+
+// store tracks p, growing the ring up to maxRing; it reports false when the ring is full where p would go (p is then
+// not tracked: a live packet is never overwritten).
+func (c *Controller) store(p pkt) bool {
 	for {
 		i := p.pn & int64(len(c.ring)-1)
-		if o := c.ring[i]; o.pn < 0 || o.pn == p.pn || len(c.ring) >= maxRing {
+		if o := c.ring[i]; o.pn < 0 || o.pn == p.pn {
 			c.ring[i] = p
-			return
+			return true
+		}
+		if len(c.ring) >= maxRing {
+			return false
 		}
 		old := c.ring
 		c.ring = make([]pkt, 2*len(old))
@@ -267,11 +291,22 @@ func (c *Controller) OnPacketSent(p congestion.SentPacket) {
 		c.firstSentTime, c.deliveredTime = p.Time, p.Time
 	}
 	c.inflight = max(p.PriorInFlight, 0) + p.Bytes
-	c.store(pkt{
-		pn: p.PacketNumber, bytes: p.Bytes, sent: p.Time,
-		delivered: c.delivered, deliveredTime: c.deliveredTime, firstSent: c.firstSentTime,
-		appLimited: c.appLimitedUntil > c.delivered, probe: c.probing,
-	})
+	if c.firstPN < 0 && p.PacketNumber >= 0 {
+		c.firstPN = p.PacketNumber
+	}
+	var flags uint8
+	if c.appLimitedUntil > c.delivered {
+		flags |= pktAppLimited
+	}
+	if c.probing {
+		flags |= pktProbe
+	}
+	if !c.store(pkt{
+		pn: p.PacketNumber, bytes: int32(p.Bytes), sent: c.ns(p.Time),
+		delivered: c.delivered, deliveredTime: c.ns(c.deliveredTime), firstSent: c.ns(c.firstSentTime), flags: flags,
+	}) {
+		c.untracked++
+	}
 }
 
 func (c *Controller) OnRTTUpdated() {
@@ -326,44 +361,54 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 	for _, a := range e.Acked {
 		p, ok := c.take(a.PacketNumber)
 		if !ok {
+			if c.wasUntracked(a.PacketNumber) { // sent while the ring was full: counted, but no rate sample
+				resolved += a.Bytes
+				ackedBytes += a.Bytes
+				c.delivered += int64(a.Bytes)
+				c.deliveredTime = e.Time
+				c.roundAcked += a.Bytes
+				c.roundPkts++
+			}
 			continue
 		}
-		resolved += p.bytes
-		ackedBytes += p.bytes
-		c.delivered += int64(p.bytes)
+		bytes := int(p.bytes)
+		resolved += bytes
+		ackedBytes += bytes
+		c.delivered += int64(bytes)
 		c.deliveredTime = e.Time
-		c.firstSentTime = p.sent
-		c.roundAcked += p.bytes
+		c.firstSentTime = c.at(p.sent)
+		c.roundAcked += bytes
 		c.roundPkts++
-		if p.probe {
+		if p.flags&pktProbe != 0 {
 			c.probeAcked++
 		}
 		if p.delivered >= c.nextRoundDelivered {
 			roundEnded = true
 		}
 		if p.delivered > sampleFrom {
-			sendElapsed := p.sent.Sub(p.firstSent)
-			ackElapsed := e.Time.Sub(p.deliveredTime)
+			sendElapsed := time.Duration(p.sent - p.firstSent)
+			ackElapsed := e.Time.Sub(c.at(p.deliveredTime))
 			interval := max(sendElapsed, ackElapsed)
 			if interval > 0 && (c.minRTT == 0 || interval >= c.minRTT/2) {
 				sampleFrom = p.delivered
 				sample = float64(c.delivered-p.delivered) / interval.Seconds()
-				sampleAppLt = p.appLimited
+				sampleAppLt = p.flags&pktAppLimited != 0
 			}
 		}
 	}
 	for _, l := range e.Lost {
 		p, ok := c.take(l.PacketNumber)
-		if !ok {
+		probe := ok && p.flags&pktProbe != 0
+		if !ok && !c.wasUntracked(l.PacketNumber) {
 			continue
 		}
-		resolved += p.bytes
+		resolved += l.Bytes
 		if l.NoCongestion {
 			continue
 		}
-		c.roundLost += p.bytes
+		c.roundLost += l.Bytes
 		c.roundPkts++
-		if p.probe {
+		if probe {
 			c.probeLost++
 		}
 	}

@@ -19,7 +19,7 @@ func TestStatsBeforeStart(t *testing.T) {
 	if stats == nil {
 		t.Fatal("Stats() returned nil before Start")
 	}
-	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1, TunnelCCAutoSwitches: -1}
+	want := Stats{SmoothedRTTMillis: -1, MinRTTMillis: -1, TunnelCCAutoSwitches: -1, RomeFlowsLost: -1}
 	if *stats != want {
 		t.Fatalf("Stats() before Start = %+v, want %+v", *stats, want)
 	}
@@ -161,6 +161,7 @@ func TestStatsWireSource(t *testing.T) {
 				false, false, test.https3, "relay.example", "", 0); err != nil {
 				t.Fatal(err)
 			}
+			test.want.RomeFlowsLost = -1 // not on Rome: unknown
 			if got := *engine.Stats(); got != test.want {
 				t.Fatalf("Stats() = %+v, want %+v", got, test.want)
 			}

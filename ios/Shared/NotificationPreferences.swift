@@ -384,7 +384,7 @@ enum StatusNoticeCopy {
     }
 
     static func localNetwork() -> StatusNotice {
-        notice(.localNetwork, "局域网流量可能绕过 VPN", "当前 Wi-Fi 把公网地址当作局域网。打开 Cuven，局域网流量也会经过 VPN。",
+        notice(.localNetwork, "局域网流量可能未受保护", "当前 Wi-Fi 把公网地址当作局域网。打开应用后，局域网流量也会受到保护。",
                .active, sound: false, relevance: 0.7, repeatKey: "localNetwork", interval: 3600)
     }
 

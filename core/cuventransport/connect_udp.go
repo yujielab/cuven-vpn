@@ -279,8 +279,8 @@ func SendConnectUDPPath(stream DatagramWriter, envelope []byte) (SendPath, error
 	defer connectUDPBuffers.Put(datagram)
 	data := datagram[capsuleHeaderSize : capsuleHeaderSize+1+copy(datagram[capsuleHeaderSize+1:], envelope)]
 	err := stream.SendDatagram(data)
-	var tooLarge *quic.DatagramTooLargeError
-	if !errors.As(err, &tooLarge) {
+	// errors.AsType: errors.As's target would move to the heap on every datagram.
+	if _, tooLarge := errors.AsType[*quic.DatagramTooLargeError](err); !tooLarge {
 		return SentDatagram, err
 	}
 	capsule := quicvarint.Append(datagram[:0], uint64(datagramCapsule))

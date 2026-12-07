@@ -115,6 +115,9 @@ type solomonConfig struct {
 	// LossTolerantCC, when set, is wg.LossTolerantCC for the client (TCP-TERM's upload controller); nil keeps the
 	// build's default.
 	LossTolerantCC *bool `json:",omitempty"`
+	// Experiments, when set, is the 实验性功能 call the app makes at each start: mobile.ExperimentalSet(saved, "",
+	// conditions), which turns on the rows' DefaultOn features (TCP 加速 among them) unless saved says "no-<id>".
+	Experiments *solomonExperiments `json:",omitempty"`
 	// StatsDir, when set (FIELDLAB_SPEED_STATS in the harness's environment), receives the client engine's Stats
 	// every second as <StatsLabel>-<pid>.json: the controllers in effect (TunnelCCDownload "none" where the relay
 	// withdrew the grant, e.g. an early session) and LOSSY-1's counters, for the run's record.
@@ -139,6 +142,8 @@ func dumpStats(e *mobile.Engine, dir, label string) {
 	}
 }
 
+type solomonExperiments struct{ Saved, Conditions string }
+
 func serveSolomon(spec string) error {
 	var c solomonConfig
 	if err := json.Unmarshal([]byte(spec), &c); err != nil {
@@ -162,6 +167,9 @@ func serveSolomon(spec string) error {
 	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
+	}
+	if x := c.Experiments; x != nil {
+		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
 	}
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
@@ -462,6 +470,11 @@ type SolomonMode struct {
 	// LossTolerantCC, when set, is the client's wg.LossTolerantCC (TCP-TERM's upload controller); nil: the build's
 	// default.
 	LossTolerantCC *bool
+	// AppExperiments makes the client call mobile.ExperimentalSet as the app does at each start (its DefaultOn
+	// features on; TCP 加速 needs the relay's -tcp-termination too), with ExperimentsSaved as the saved list (e.g.
+	// "no-tcp-term"). Off: the engine runs without the app's 实验性功能 call, as every row did before.
+	AppExperiments   bool
+	ExperimentsSaved string
 	// Reference marks the matrix's reference row.
 	Reference bool
 	// Note is quoted in Config (what the mode stands for).
@@ -562,6 +575,14 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	if len(extraEnv) > 0 {
 		relay.Env = append(CleanEnv(), extraEnv...)
 	}
+	if s.Mode != nil && s.Mode.AppExperiments {
+		// The origin listens in the relay's own namespace, which TCP-TERM's egress table refuses (lab build only).
+		if relay.Env == nil {
+			relay.Env = CleanEnv()
+		}
+		relay.Env = append(relay.Env, "CUVEN_LAB_EGRESS_ALLOW="+netip.PrefixFrom(InnerServer, InnerServer.BitLen()).String()+","+
+			netip.PrefixFrom(ServerAddr, ServerAddr.BitLen()).String())
+	}
 	stopRelay, err := startAfter(relay, time.Second)
 	if err != nil {
 		stopWG()
@@ -578,6 +599,13 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		conf.Obfuscation, conf.Transport, conf.TunnelCC = m.Obfuscation, m.Transport, m.TunnelCC
 		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue
 		conf.LossTolerantCC = m.LossTolerantCC
+		if m.AppExperiments {
+			cond := "cuven,https3"
+			if m.HighSecurity {
+				cond += ",high"
+			}
+			conf.Experiments = &solomonExperiments{Saved: m.ExperimentsSaved, Conditions: cond}
+		}
 	}
 	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) {
@@ -589,8 +617,13 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		cleanup()
 		return Session{}, err
 	}
-	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
-		RestartClient: client0.restart, Via: InnerClient}, nil
+	sess := Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
+		RestartClient: client0.restart, Via: InnerClient}
+	if s.Mode != nil && s.Mode.AppExperiments {
+		// TCP 加速: the relay dials the origin itself, from an address of the server namespace.
+		sess.ViaAlso = []netip.Addr{InnerServer, ServerAddr}
+	}
+	return sess, nil
 }
 
 // startAfter starts cmd and returns once it has run for settle without exiting (for tools that print no "ready").
@@ -623,7 +656,8 @@ func BuildRelay(dir string) (string, error) {
 	}
 	root := filepath.Dir(strings.TrimSpace(string(gomod)))
 	out := filepath.Join(dir, "cuven-wg-relay")
-	build := exec.Command("go", "build", "-o", out, "./cmd/cuven-wg-relay")
+	// -tags fieldlab adds only the lab's TCP-TERM egress exemption (lab_egress_fieldlab.go, CUVEN_LAB_EGRESS_ALLOW).
+	build := exec.Command("go", "build", "-tags", "fieldlab", "-o", out, "./cmd/cuven-wg-relay")
 	build.Dir = root
 	if msg, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build relay: %v: %s", err, msg)

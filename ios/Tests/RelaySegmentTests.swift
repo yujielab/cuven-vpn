@@ -51,7 +51,7 @@ final class RelaySegmentTests: XCTestCase {
                      "the raw UDP relay has no HTTPS port")
         XCTAssertNotNil(RelaySpeedTarget.make(profile: try Self.cuven(https3: false, smart: true), connected: true,
                                               activeTransport: nil), "smart mode always uses the HTTPS relay")
-        XCTAssertNil(RelaySpeedTarget.make(profile: try VPNProfile(host: "203.0.113.8"), connected: true, activeTransport: .hy2))
+        XCTAssertNil(RelaySpeedTarget.make(profile: try VPNProfile(host: "203.0.113.8", transport: .hy2), connected: true, activeTransport: .hy2))
         XCTAssertEqual(RelaySpeedTarget.make(profile: try Self.cuven(preference: .preferTCP), connected: true,
                                              activeTransport: nil)?.carrier, .tcp)
         XCTAssertNil(RelaySpeedTarget.make(profile: profile, connected: true, activeTransport: nil, transportUnknown: true),

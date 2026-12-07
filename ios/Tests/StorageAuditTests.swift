@@ -17,7 +17,7 @@ final class StorageAuditTests: XCTestCase {
             (NotificationPreferencesStore.storageKey, .both),
             (TerminalNoticeGate.storageKey, .tunnel),
             (AlertBudgetStore.storageKey, .tunnel),
-            (AdaptiveTransportSelector.storageKey, .tunnel),
+            (LegacyTransportOutcomes.storageKey, .tunnel),
         ]
         for (name, site) in defaults {
             XCTAssertEqual(StorageManifest.defaultsKey(named: name)?.site, site, name)

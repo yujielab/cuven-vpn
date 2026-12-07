@@ -12,6 +12,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -44,6 +45,8 @@ func main() {
 	flag.StringVar(&o.Relay, "relay", "", "prebuilt cuven-wg-relay (empty: build from this checkout)")
 	flag.StringVar(&extra, "extra", "", "comma-separated scorecard JSON files from other harnesses (e.g. core/wg's cost cell) to add to MATRIX.md")
 	flag.StringVar(&merge, "merge", "", "comma-separated OUT directories of runs split by -paths: combine them into -out/MATRIX.md and exit (no lab, no root)")
+	flag.BoolVar(&matrix.Supersede, "supersede", false, "with -merge: a row that ran in two directories is taken from the later one (a Solomon re-run on a fixed build)")
+	flag.DurationVar(&o.StopAfter, "stop-after", 0, "end cleanly at the first row boundary after this long (exit 3, checkpointed; rerun to continue), for sessions whose jobs are capped")
 	flag.Parse()
 	split := func(s string) []string {
 		var out []string
@@ -86,7 +89,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cuven-matrix: needs root (network namespaces and TUN devices)")
 		os.Exit(2)
 	}
-	if err := matrix.Run(o); err != nil {
+	if err := matrix.Run(o); errors.Is(err, matrix.ErrStopped) {
+		fmt.Fprintln(os.Stderr, "cuven-matrix:", err)
+		os.Exit(3)
+	} else if err != nil {
 		fmt.Fprintln(os.Stderr, "cuven-matrix:", err)
 		os.Exit(1)
 	}

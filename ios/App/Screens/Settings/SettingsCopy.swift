@@ -45,7 +45,6 @@ enum DNSCopy {
 /// 设置 › 隐私与流量 › 混淆强度 (SPEC4 §8.2): the draft's level; the floating bar saves it like any
 /// other switch.
 enum ObfuscationCopy {
-    static let hysteria2Note = "Hysteria 2 只随机化保活时间。"
 
     /// Each level in full, for ⓘ.
     static func detail(_ level: ObfuscationLevel) -> String {
@@ -59,14 +58,11 @@ enum ObfuscationCopy {
     /// The ⓘ text: what obfuscation does and does not hide, then each level.
     static var explanation: String {
         let levels = ObfuscationLevel.allCases.map { "\($0.title)：\(detail($0))" }.joined(separator: "\n")
-        return "流量混淆使流量分析更难判断访问的内容和连接时机，但不能隐藏服务器地址、连接时长和总流量。下行混淆需要已升级的 Cuven Solomon 服务器。\(hysteria2Note)\n\n\(levels)"
+        return "流量混淆使流量分析更难判断访问的内容和连接时机，但不能隐藏服务器地址、连接时长和总流量。下行混淆需要已升级的 Cuven Solomon 服务器。\n\n\(levels)"
     }
 
     /// The step slider's hint line: the cost of a level in one line.
     static func hint(_ level: ObfuscationLevel, transport: VPNTransport) -> String {
-        if transport == .hy2 {
-            return level == .off ? "固定保活间隔" : hysteria2Note
-        }
         switch level {
         case .off: return "固定保活间隔，不加入掩护流量，流量最少"
         case .balanced: return "约多用 10%–15% 流量，延迟几乎不变"
