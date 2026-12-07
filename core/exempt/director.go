@@ -3,6 +3,7 @@ package exempt
 import (
 	"context"
 	"errors"
+	"io"
 	"net/netip"
 	"slices"
 	"sync"
@@ -222,16 +223,25 @@ type serverSet struct {
 }
 
 // SetServers adds the running relay's servers to Config.ServerHosts: no rule may cover hosts (the rules in effect are
-// checked again), and no direct flow goes to addrs. It replaces the previous call's servers.
+// checked again), and no direct flow goes to addrs. It replaces the previous call's servers. The director outlives
+// engines, so it may come mid-session: live direct flows to addrs are closed (one from the previous connection to a
+// name that now resolves to an entrance), and a flow dialed meanwhile checks again once tracked. It takes no lock of
+// its callers' (closing a flow only reaches the pool and the flow's own socket).
 func (d *Director) SetServers(hosts []string, addrs []netip.Addr) {
 	set := &serverSet{hosts: append([]string(nil), hosts...)}
 	for _, a := range addrs {
 		set.addrs = append(set.addrs, a.Unmap())
 	}
 	d.rulesMu.Lock()
-	defer d.rulesMu.Unlock()
 	d.servers.Store(set)
 	d.applyRules(d.given, d.revision.Load())
+	d.rulesMu.Unlock()
+	if len(set.addrs) > 0 {
+		d.pool.CloseFlows(func(conn io.Closer) bool {
+			r, ok := conn.(interface{ realAddr() netip.Addr })
+			return ok && d.isServer(r.realAddr())
+		})
+	}
 }
 
 // serverHosts is Config.ServerHosts plus SetServers' hosts.

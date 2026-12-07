@@ -248,6 +248,28 @@ func (p *Pool) Revoke(keep func(name string) bool) int {
 	return revoked
 }
 
+// CloseFlows closes the live direct flows match selects, whatever their mapping; the mappings stay. match runs
+// without the pool's lock (a flow's own lock is taken before the pool's when it tracks itself), and a closed flow
+// untracks itself. It returns how many it closed.
+func (p *Pool) CloseFlows(match func(conn io.Closer) bool) int {
+	p.mu.Lock()
+	var conns []io.Closer
+	for _, m := range p.byName {
+		for conn := range m.conns {
+			conns = append(conns, conn)
+		}
+	}
+	p.mu.Unlock()
+	closed := 0
+	for _, conn := range conns {
+		if match(conn) {
+			_ = conn.Close()
+			closed++
+		}
+	}
+	return closed
+}
+
 // Len counts the live mappings.
 func (p *Pool) Len() int {
 	p.mu.Lock()

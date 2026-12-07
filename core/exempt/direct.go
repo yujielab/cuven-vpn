@@ -93,10 +93,17 @@ func (d *Director) openTCP(ctx context.Context, address string) (net.Conn, error
 		d.noteDial(true)
 		d.directFlows.Add(1)
 		guarded := newGuardConn(conn, d.match, func() { d.guardResets.Add(1) })
-		tracked := &trackedConn{guardConn: guarded, pool: d.pool, addr: pool}
+		tracked := &trackedConn{guardConn: guarded, pool: d.pool, addr: pool, real: addr}
 		if !d.pool.Track(pool, tracked) {
 			_ = guarded.Close()
 			return nil, errUnmapped
+		}
+		if d.isServer(addr) {
+			// SetServers made addr an entrance after candidates: checked once tracked, so either its sweep closes
+			// this flow or this check sees the new set.
+			_ = tracked.Close()
+			lastErr = errNoRoute
+			continue
 		}
 		return tracked, nil
 	}
@@ -109,8 +116,11 @@ type trackedConn struct {
 	*guardConn
 	pool *Pool
 	addr netip.Addr
+	real netip.Addr // the address dialed, for SetServers' sweep
 	once sync.Once
 }
+
+func (c *trackedConn) realAddr() netip.Addr { return c.real }
 
 func (c *trackedConn) Close() error {
 	c.once.Do(func() { c.pool.Untrack(c.addr, c) })
@@ -133,6 +143,7 @@ type directUDP struct {
 	mu      sync.Mutex
 	conn    *net.UDPConn
 	pool    netip.AddrPort
+	real    netip.Addr // the address dialed, for SetServers' sweep
 	packets chan udpDatagram
 	done    chan struct{}
 	closed  bool
@@ -165,9 +176,15 @@ func (u *directUDP) Send(payload []byte, address string) error {
 			u.d.noteDial(false)
 			return err
 		}
+		u.real = addrs[0]
 		if !u.d.pool.Track(pool, u) {
 			_ = conn.Close()
 			return errUnmapped
+		}
+		if u.d.isServer(addrs[0]) { // as in openTCP: checked once tracked
+			u.d.pool.Untrack(pool, u)
+			_ = conn.Close()
+			return errNoRoute
 		}
 		u.d.noteDial(true)
 		u.d.directFlows.Add(1)
@@ -207,6 +224,12 @@ func (u *directUDP) Receive(ctx context.Context) ([]byte, string, error) {
 	case <-ctx.Done():
 		return nil, "", ctx.Err()
 	}
+}
+
+func (u *directUDP) realAddr() netip.Addr {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.real
 }
 
 func (u *directUDP) Close() error {

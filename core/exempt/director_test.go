@@ -3,6 +3,7 @@ package exempt
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -489,5 +490,90 @@ func TestSetServersGuardsTheRelay(t *testing.T) {
 	d.SetServers(nil, nil) // the next engine has other servers: the given rules apply again
 	if !d.match("www.exempt-test.com") || d.Revision() != 8 {
 		t.Fatal("the rules did not come back once the relay's name was gone")
+	}
+}
+
+// The director outlives engines: a direct flow open to an address that SetServers then makes an entrance is reset,
+// TCP and UDP, and the next flow to it does not go direct (dns, lead).
+func TestSetServersResetsDirectFlowsToEntrances(t *testing.T) {
+	previous := neverDirect
+	neverDirect = func(netip.Addr) bool { return false }
+	defer func() { neverDirect = previous }()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+	echo, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echo.WriteToUDP(buf[:n], from)
+		}
+	}()
+	d, _ := newTestDirector(t, publicAnswer)
+	entrance := netip.MustParseAddr("127.0.0.1")
+	pool, _ := d.pool.Assign("exempt-test.com", []netip.Addr{entrance}, time.Minute)
+	tcpTarget := netip.AddrPortFrom(pool, uint16(listener.Addr().(*net.TCPAddr).Port)).String()
+	udpTarget := netip.AddrPortFrom(pool, uint16(echo.LocalAddr().(*net.UDPAddr).Port)).String()
+
+	conn, err := d.openTCP(context.Background(), tcpTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: exempt-test.com\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := d.openUDP()
+	defer u.Close()
+	if err := u.Send([]byte("ping"), udpTarget); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, _, err := u.Receive(ctx); err != nil {
+		t.Fatalf("UDP echo before SetServers: %v", err)
+	}
+
+	d.SetServers(nil, []netip.Addr{entrance})
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 4096)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Fatal("the direct TCP flow to the new entrance stayed open")
+			}
+			break
+		}
+	}
+	if _, _, err := u.Receive(ctx); !errors.Is(err, errClosed) {
+		t.Fatalf("the direct UDP flow to the new entrance was not closed: %v", err)
+	}
+	if c, err := d.openTCP(context.Background(), tcpTarget); err == nil {
+		c.Close()
+		t.Fatal("a new TCP flow went direct to the entrance")
+	}
+	u2, _ := d.openUDP()
+	defer u2.Close()
+	if err := u2.Send([]byte("ping"), udpTarget); err == nil {
+		t.Fatal("a new UDP flow went direct to the entrance")
 	}
 }
