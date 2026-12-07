@@ -464,3 +464,36 @@ func TestNegotiateEV4ByKind(t *testing.T) {
 		}
 	}
 }
+
+// TestV4TCPFlightAllowance (R3): the TCP carrier's v4 codec opens the request flight (the coalesced initiation)
+// under the v3 per-session key as a capsule.
+func TestV4TCPFlightAllowance(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	session := v4Session("s", h2Protocol)
+	bearer, _ := HTTPS2AuthorizationV4(key, session)
+	relay, err := h2SessionCodec(key, session, bearer, &V4Requests{}, envelopeV4{on: true})
+	if err != nil || relay.version != Version4 {
+		t.Fatalf("relay codec %v", err)
+	}
+	client3, _ := NewHTTPS2Codec(key, session)
+	p, _ := client3.Seal(ClientToServer, Data, []byte("initiation"))
+	if _, got, err := relay.openInbound(ClientToServer, nil, inbound{packet: p, capsule: true}); err != nil ||
+		string(got) != "initiation" {
+		t.Fatalf("the request flight did not open: %v", err)
+	}
+}
+
+// TestTCPCarrierEV4Withdrawn (R3): a TCP carrier request that asks ev4 and e4c with the per-session bearer is
+// authorized with neither granted, and the session works on version 3.
+func TestTCPCarrierEV4Withdrawn(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := tcpStartRelay(t, RelayConfig{Key: key, Negotiation: Negotiation{Offer: NegSetOf(NegEV4, NegE4C),
+		EnvelopeV4: EnvelopeV4Kinds{TCP: true}}}, HTTPS3Options{})
+	client := ClientFeatures{SessionID: [SessionIDSize]byte{3}, Bits: NegSetOf(NegEV4, NegE4C)}
+	stream := f.dialTCP(t).open(t, key, client.Header())
+	features := ParseRelayHeaders(stream.response.Header, client)
+	if features.Granted(NegEV4) || features.Granted(NegE4C) {
+		t.Fatalf("granted ev4/e4c to a per-session bearer: %q", stream.response.Header.Get(RelayXHeader))
+	}
+	stream.exchangeProbe(t)
+}

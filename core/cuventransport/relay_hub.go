@@ -399,6 +399,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		case in := <-incoming:
 			kind, payload, err := codec.openInbound(ClientToServer, cleartext[:0], in)
 			if err != nil {
+				if codec.Desynced(ClientToServer) {
+					return // ENVELOPE-V4 §4.3: the client reopens with a fresh key and counter
+				}
 				continue
 			}
 			switch kind {

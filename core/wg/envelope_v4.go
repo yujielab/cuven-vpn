@@ -63,3 +63,12 @@ func (c *tcpCarrier) envelopeV4(codec *cuventransport.Codec) (*cuventransport.Co
 	}
 	return v4.WithSizePolicy(c.opts.policy), nil
 }
+
+// EnvelopeV4Desyncs returns how many carriers this tunnel closed because their version 4 envelopes stopped opening
+// (ENVELOPE-V4 §4.3), each followed by a reconnect on a fresh key.
+func (t *Tunnel) EnvelopeV4Desyncs() uint64 {
+	if t == nil || t.mgr == nil {
+		return 0
+	}
+	return t.mgr.v4Desyncs.Load()
+}

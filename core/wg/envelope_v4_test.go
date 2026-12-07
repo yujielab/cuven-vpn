@@ -82,16 +82,25 @@ func TestEnvelopeV4OverTCP(t *testing.T) {
 	for _, h2lite := range []bool{false, true} {
 		t.Run(map[bool]string{false: "x/net", true: "h2lite"}[h2lite], func(t *testing.T) {
 			tcpCarrierH2lite.Store(h2lite)
-			t.Cleanup(func() { tcpCarrierH2lite.Store(false) })
+			EnableCoalescing(true) // the initiation rides the request flight, under the v3 per-session key
+			saved := processGrants
+			processGrants = &grantMemory{granted: map[string]bool{}}
+			t.Cleanup(func() { tcpCarrierH2lite.Store(false); EnableCoalescing(false); processGrants = saved })
 			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{CarrierTCP}
 			cfg.EnvelopeV4 = true
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			before := coalescedFlights.Load()
+			start := time.Now()
 			client := itestOpen(t, ctx, cfg, itestHealth())
 			defer client.Close()
 			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1200)
+			// The coalesced initiation opened under the flight allowance: no wait for WireGuard's 5 s retry (R3).
+			if coalescedFlights.Load() == before || time.Since(start) > 3*time.Second {
+				t.Fatalf("coalesced %d, took %v", coalescedFlights.Load()-before, time.Since(start))
+			}
 			if !client.RelayGranted().Has(cuventransport.NegEV4) {
 				t.Fatalf("granted %v", client.RelayGranted())
 			}
@@ -100,4 +109,43 @@ func TestEnvelopeV4OverTCP(t *testing.T) {
 			}
 		})
 	}
+}
+
+// closeCountingCarrier is a fixedLimitCarrier that records Close.
+type closeCountingCarrier struct {
+	fixedLimitCarrier
+	closes int
+}
+
+func (c *closeCountingCarrier) Close() error { c.closes++; return nil }
+
+// TestEnvelopeV4DesyncClosesCarrier (ENVELOPE-V4 §4.3): after V4DesyncFailures envelopes in a row fail to open on a
+// version 4 carrier, the client closes it (the manager reconnects on a fresh key) and counts it.
+func TestEnvelopeV4DesyncClosesCarrier(t *testing.T) {
+	m := newTestManager()
+	codec, err := cuventransport.NewHTTPS3CodecV4Session(bytesOf(7, cuventransport.KeySize),
+		cuventransport.TLSSession{HandshakeComplete: true, Version: 0x0304, NegotiatedProtocol: "h3",
+			ExportKeyingMaterial: func(string, []byte, int) ([]byte, error) { return bytesOf(1, 32), nil }}, 4, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carrier := &closeCountingCarrier{fixedLimitCarrier: fixedLimitCarrier{limit: 1452}}
+	from := &activeCarrier{conn: carrier, codec: codec}
+	dst := make([]byte, cuventransport.MaxDatagramSize)
+	for range cuventransport.V4DesyncFailures {
+		buf := new([cuventransport.MaxDatagramSize]byte)
+		n := copy(buf[:], bytesOf(0x55, 100))
+		m.open(inboundItem{buf: buf, n: n, from: from}, dst)
+	}
+	if carrier.closes == 0 || m.v4Desyncs.Load() == 0 {
+		t.Fatalf("closes %d, desyncs %d", carrier.closes, m.v4Desyncs.Load())
+	}
+}
+
+func bytesOf(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
 }
