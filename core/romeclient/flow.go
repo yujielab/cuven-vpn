@@ -143,10 +143,14 @@ func (f *flow) reattach(a *attachment, resumed bool) {
 
 // staleResume reports whether a resume on a can no longer install itself: a newer reattach started, or a died (R3).
 // Its errors then leave the flow to the newer (or next) resume instead of failing it.
+// staleResume reports whether a failed resume belongs to the past: a newer resume owns the flow, or a's connection
+// is dying. A Response error can come just before a.dead closes, so a current resume waits for the connection's
+// verdict (dying, ≤ connLostGrace) before the flow is lost: the next reattach may still resume it (R3 NIT).
 func (f *flow) staleResume(a *attachment, gen uint64) bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.resumeGen != gen || a.isDead()
+	stale := f.resumeGen != gen
+	f.mu.Unlock()
+	return stale || a.dying()
 }
 
 func (f *flow) resume(a *attachment, recv uint64, gen uint64) {

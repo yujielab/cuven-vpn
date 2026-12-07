@@ -400,6 +400,76 @@ func TestSessionReattachBacksOff(t *testing.T) {
 	}
 }
 
+// R3 MAJOR: the backoff covers the whole cycle. A path that lets every login through and kills the connection 10 ms
+// later never turns into a login per RTT: five such cycles take at least the backoff's first four waits. A path
+// change skips the wait once; a flurry of them (rate-limited) does not.
+func TestSessionBacksOffAttachmentsThatDieAtOnce(t *testing.T) {
+	saved := retryBase
+	retryBase = 20 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	var mu sync.Mutex
+	var dials []time.Time
+	savedRace := dialRace
+	carriers := make(chan *fakeCarrier, 16)
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		c := newFakeCarrier()
+		mu.Lock()
+		dials = append(dials, time.Now())
+		mu.Unlock()
+		carriers <- c
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = savedRace })
+	s := New(Config{Link: link})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	cycle := func() (closed time.Time) {
+		t.Helper()
+		select {
+		case c := <-carriers:
+			ctrl := <-c.opened
+			answer(ctrl, http.StatusOK)
+			go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+			time.Sleep(10 * time.Millisecond)
+			closed = time.Now()
+			_ = c.Close()
+		case <-time.After(5 * time.Second):
+			t.Fatal("no re-attach")
+		}
+		return closed
+	}
+	dialsAt := func(i int) time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return dials[i]
+	}
+	for range 6 {
+		cycle()
+	}
+	if waited, min := dialsAt(5).Sub(dialsAt(0)), time.Duration(0.75*float64(20+40+80+160)*float64(time.Millisecond)); waited < min {
+		t.Fatalf("five cycles took %v, want at least %v (backoff)", waited, min)
+	}
+	// A path change skips the wait once and starts the backoff over.
+	cycle() // the 7th attachment, re-attached after ≥ 240 ms
+	time.Sleep(5 * time.Millisecond)
+	s.Reconnect(ReconnectPathChange) // ends that wait at once
+	cycle()
+	if gap := dialsAt(7).Sub(dialsAt(6)); gap > 200*time.Millisecond {
+		t.Fatalf("a path change left the backoff waiting %v", gap)
+	}
+	// The backoff grows again; a second path change within pathResetEvery neither skips nor resets it.
+	for range 4 {
+		cycle()
+	}
+	closed := cycle() // the 13th dies; its backoff is ≥ 0.75 × 640 ms
+	s.Reconnect(ReconnectPathChange)
+	cycle()
+	if gap := dialsAt(13).Sub(closed); gap < time.Duration(0.75*320*float64(time.Millisecond)) {
+		t.Fatalf("a second path change within %v cut the backoff to %v", pathResetEvery, gap)
+	}
+}
+
 // R3 (b): a UDP-only session is watched like a TCP one: the server stops answering → a reconnect within ~3–4 s.
 func TestSessionUDPOnlyDeadPath(t *testing.T) {
 	link, _ := testLink(t)

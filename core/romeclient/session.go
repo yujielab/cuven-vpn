@@ -49,6 +49,8 @@ type Session struct {
 	check       chan struct{}
 	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
 	retry       time.Duration // the next re-attach delay; 0: retryBase
+	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
+	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
 	resumeBytes atomic.Int64
@@ -256,8 +258,8 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 
 // install makes a the current attachment and moves the flows to it.
 func (s *Session) install(a *attachment) {
+	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
-	s.retry = 0
 	s.att = a
 	s.gen++
 	a.gen = s.gen
@@ -308,11 +310,20 @@ func (s *Session) run(a *attachment) {
 		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
 		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
 		old := a
-		if reason == ReconnectGoAway && a.retryAfter > 0 {
-			if !s.sleep(a.retryAfter) {
-				old.kill()
-				return
-			}
+		// The backoff covers the whole cycle, not only failed attaches (R3 MAJOR): an attachment that dies before
+		// it proved the path (a middlebox killing the flow after the 200, a GOAWAY on every login, DPI tearing down
+		// after N bytes) is followed by a wait, so a path that lets the login through and then kills it never turns
+		// into a login per RTT. A proven attachment starts the backoff over; a path change skips it (rate-limited).
+		if reason == ReconnectGoAway && a.retryAfter > 0 && !s.sleep(a.retryAfter) {
+			old.kill()
+			return
+		}
+		bypass := s.takePathBypass()
+		if a.proven(s.cfg.Now()) {
+			s.resetBackoff()
+		} else if !bypass && !s.backoff() {
+			old.kill()
+			return
 		}
 		for {
 			next, err := s.attach(s.ctx, false)
@@ -335,16 +346,20 @@ func (s *Session) run(a *attachment) {
 	}
 }
 
-// Re-attach backoff (R3): a fast-failing path (RST, ICMP, a quick refusal) must not turn into a burst of handshakes,
-// which DESIGN20 §4 warns several censors key on: 0.5 s doubling to 30 s, each ×U[0.75, 1.25]. A successful install
-// and a Reconnect for a path change start it over; a path change also ends the current wait at once.
+// Re-attach backoff (R3): a fast-failing path (RST, ICMP, a quick refusal, or a login that succeeds and then dies)
+// must not turn into a burst of handshakes, which DESIGN20 §4 warns several censors key on: 0.5 s doubling to 30 s,
+// each ×U[0.75, 1.25]. Only an attachment that proved the path starts it over (provenAfter, healthyAfter); so does a
+// Reconnect for a path change, at most once per pathResetEvery, which also ends the current wait at once.
 var (
-	retryBase = 500 * time.Millisecond
-	retryMax  = 30 * time.Second
+	retryBase      = 500 * time.Millisecond
+	retryMax       = 30 * time.Second
+	healthyAfter   = 30 * time.Second // an attachment that lived this long proved the path
+	provenAfter    = 3 * time.Second  // or one that carried a PONG or FLOW_ACK this long after its install
+	pathResetEvery = 10 * time.Second
 )
 
-// backoff waits the next re-attach delay; false when the session ended.
-func (s *Session) backoff() bool {
+// nextBackoff returns the next re-attach delay and doubles the one after it.
+func (s *Session) nextBackoff() time.Duration {
 	s.mu.Lock()
 	d := s.retry
 	if d == 0 {
@@ -352,7 +367,27 @@ func (s *Session) backoff() bool {
 	}
 	s.retry = min(2*d, retryMax)
 	s.mu.Unlock()
-	d = time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
+	return time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
+}
+
+// takePathBypass reports (once) whether a path change asked for the next re-attach to skip the backoff.
+func (s *Session) takePathBypass() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.pathBypass
+	s.pathBypass = false
+	if b {
+		select { // its wake-up is used up too
+		case <-s.pathChanged:
+		default:
+		}
+	}
+	return b
+}
+
+// backoff waits the next re-attach delay; false when the session ended.
+func (s *Session) backoff() bool {
+	d := s.nextBackoff()
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -361,6 +396,7 @@ func (s *Session) backoff() bool {
 	case <-timer.C:
 		return true
 	case <-s.pathChanged:
+		s.takePathBypass() // this path change is used up: the next death waits again
 		return true
 	}
 }
@@ -369,6 +405,19 @@ func (s *Session) resetBackoff() {
 	s.mu.Lock()
 	s.retry = 0
 	s.mu.Unlock()
+}
+
+// pathChange starts the backoff over for a path change, at most once per pathResetEvery (an engine reporting a
+// flurry of changes gets the backoff after the first); false when rate-limited.
+func (s *Session) pathChange() bool {
+	now := s.cfg.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.pathReset.IsZero() && now.Sub(s.pathReset) < pathResetEvery {
+		return false
+	}
+	s.pathReset, s.retry, s.pathBypass = now, 0, true
+	return true
 }
 
 func randomFraction() float64 {
@@ -420,11 +469,13 @@ func (s *Session) readCapsules(a *attachment) {
 			s.tickets.Put(t)
 		case rome.CapsulePong:
 			a.pong.Store(s.cfg.Now().UnixNano())
+			a.noteCarried(s.cfg.Now())
 		case rome.CapsuleFlowAck:
 			acks, err := rome.ParseFlowAcks(value)
 			if err != nil {
 				return
 			}
+			a.noteCarried(s.cfg.Now())
 			s.mu.Lock()
 			for _, ack := range acks {
 				if f := s.flows[ack.FlowID]; f != nil {
@@ -607,8 +658,7 @@ func (s *Session) Check() {
 
 // Reconnect moves the session to a new connection (spec §8.2): the engine's path change, wake and dead-path checks.
 func (s *Session) Reconnect(reason ReconnectReason) {
-	if reason == ReconnectPathChange {
-		s.resetBackoff()
+	if reason == ReconnectPathChange && s.pathChange() {
 		select {
 		case s.pathChanged <- struct{}{}:
 		default:
@@ -690,6 +740,21 @@ type attachment struct {
 	dead       chan struct{}
 	once       sync.Once
 	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	installed  atomic.Int64 // unix nanoseconds of the install; 0 before
+	carried    atomic.Bool  // a PONG or FLOW_ACK arrived provenAfter or more after the install
+}
+
+// noteCarried records a PONG or FLOW_ACK: past provenAfter after the install it proves the path.
+func (a *attachment) noteCarried(now time.Time) {
+	if inst := a.installed.Load(); inst != 0 && now.Sub(time.Unix(0, inst)) >= provenAfter {
+		a.carried.Store(true)
+	}
+}
+
+// proven reports whether a proved its path: it lived healthyAfter, or carried a PONG or FLOW_ACK past provenAfter.
+func (a *attachment) proven(now time.Time) bool {
+	inst := a.installed.Load()
+	return inst != 0 && (a.carried.Load() || now.Sub(time.Unix(0, inst)) >= healthyAfter)
 }
 
 func (a *attachment) kill() {
