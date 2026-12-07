@@ -1,0 +1,378 @@
+package wg
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
+	"github.com/yujielab/cuven-vpn/core/netpath"
+)
+
+// Fast recovery (DESIGN19 REL-2 + PROBE-4): pre-dial on suspicion, make-before-break swap.
+//
+// When the stall watchdog suspects the path, the supervisor starts a speculative carrier (QUIC handshake and
+// SETTINGS, or TCP and TLS: phase 1 only) beside the confirming probe. A speculative leg never sends the request:
+// nothing reaches the relay's session table until the supervisor hands the winner to phase 2, so exactly one leg
+// ever sends CONNECT and a losing leg never creates or takes over a relay session. If the probe answers, the leg is
+// closed. If the probe fails, the pre-dialed leg goes straight to phase 2 and is installed while the old carrier
+// still lives (install retires it after the overlap): recovery about one round trip after the probe's verdict,
+// instead of a full race.
+//
+// On a path change the TCP leg is pre-dialed beside the QUIC migration, so a migration that fails on a network that
+// blocks UDP continues on TCP at once. A network the carrier memory already knows as UDP-impaired skips the
+// migration and goes TCP-first.
+//
+// Bounds (DESIGN19 §3 row 5): at most one speculative TCP connection per 60 s per network, actively closed when
+// unused; the TCP leg races only when the interface changed or the current carrier is not a QUIC carrier that worked
+// on this network. Nothing is persisted.
+
+var (
+	// predialOn: pre-dial on suspicion and on a path change (switch "predial").
+	predialOn atomic.Bool
+	// predialSkipMigrate: a confirmed QUIC stall with a ready pre-dialed leg swaps to it instead of first trying a
+	// QUIC migration on the stalled connection (switch "predial-swap-first").
+	predialSkipMigrate atomic.Bool
+	// tcpFirstOnBlockedUDP: a path change onto a network known to block or impair UDP goes to TCP without trying the
+	// QUIC migration first (switch "tcp-first-blocked-udp").
+	tcpFirstOnBlockedUDP atomic.Bool
+)
+
+func init() {
+	predialOn.Store(true)
+	predialSkipMigrate.Store(true)
+	tcpFirstOnBlockedUDP.Store(true)
+}
+
+// EnablePredial turns pre-dial on suspicion and on path changes on or off (default on).
+func EnablePredial(on bool) { predialOn.Store(on) }
+
+// EnablePredialSwapFirst makes a confirmed QUIC stall swap to a ready pre-dialed carrier before trying a migration
+// (default on).
+func EnablePredialSwapFirst(on bool) { predialSkipMigrate.Store(on) }
+
+// EnableTCPFirstOnBlockedUDP makes a path change onto a network known to impair UDP go to TCP at once (default on).
+func EnableTCPFirstOnBlockedUDP(on bool) { tcpFirstOnBlockedUDP.Store(on) }
+
+const (
+	// speculativeTCPEvery is the per-network floor between speculative TCP connections.
+	speculativeTCPEvery = 60 * time.Second
+	// maxSpeculativeNetworks bounds the limiter's memory.
+	maxSpeculativeNetworks = 32
+)
+
+// PredialStats counts the mechanism's outcomes, process-wide.
+type PredialStats struct {
+	Started   uint64 // pre-dials started
+	Swapped   uint64 // pre-dialed legs that went to phase 2 and were installed
+	Discarded uint64 // pre-dialed legs closed unused (the probe answered, a migration worked, the path moved)
+	TCPFirst  uint64 // path changes sent TCP-first because the network is known to impair UDP
+}
+
+var predialCounters struct{ started, swapped, discarded, tcpFirst atomic.Uint64 }
+
+// ReadPredialStats returns the counters.
+func ReadPredialStats() PredialStats {
+	return PredialStats{
+		Started:   predialCounters.started.Load(),
+		Swapped:   predialCounters.swapped.Load(),
+		Discarded: predialCounters.discarded.Load(),
+		TCPFirst:  predialCounters.tcpFirst.Load(),
+	}
+}
+
+// speculativeLimiter holds one speculative TCP connection per network per speculativeTCPEvery.
+type speculativeLimiter struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+var specTCP speculativeLimiter
+
+func (l *speculativeLimiter) allow(network string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if at, ok := l.last[network]; ok && now.Sub(at) < speculativeTCPEvery && now.Sub(at) >= 0 {
+		return false
+	}
+	if l.last == nil {
+		l.last = map[string]time.Time{}
+	}
+	if len(l.last) >= maxSpeculativeNetworks {
+		for k, at := range l.last {
+			if now.Sub(at) >= speculativeTCPEvery {
+				delete(l.last, k)
+			}
+		}
+		if len(l.last) >= maxSpeculativeNetworks {
+			return false
+		}
+	}
+	l.last[network] = now
+	return true
+}
+
+// predial is one speculative phase 1 in flight. The supervisor owns it.
+type predial struct {
+	endpoint netip.AddrPort
+	hint     netpath.Hint
+	cancel   context.CancelFunc
+	done     chan struct{}
+	// w and err are set before done closes.
+	w     *phaseOneWinner
+	err   error
+	taken atomic.Bool
+}
+
+var errNoPredial = errors.New("no pre-dialed carrier")
+
+// startPredial starts a speculative phase 1 on hint, or returns nil when the switch is off, the tunnel uses the
+// plain UDP carrier, or no leg is allowed. onlyTCP pre-dials the TCP leg alone (beside a QUIC migration).
+// interfaceChanged lifts the "QUIC worked here" rule that otherwise keeps the TCP leg out.
+func (m *carrierManager) startPredial(ctx context.Context, hint netpath.Hint, onlyTCP, interfaceChanged bool) *predial {
+	if !predialOn.Load() || m.allowed[CarrierUDP] || m.isClosed() {
+		return nil
+	}
+	endpoint, ok := m.predialEndpoint(hint)
+	if !ok {
+		return nil
+	}
+	now := time.Now()
+	network := hint.Key()
+	memory := &m.caches.memory
+	quicAllowed := m.allowed[CarrierHTTPS3]
+	tcpAllowed := m.allowed[CarrierTCP] && !memory.tcpUnsupported(now)
+	impaired := quicAllowed && memory.impaired(network)
+	tcpPreferred := m.preferredCarrier(now) == CarrierTCP
+
+	quicLeg := quicAllowed && !onlyTCP && !impaired && !tcpPreferred
+	tcpWanted := tcpAllowed && (onlyTCP || impaired || tcpPreferred || !quicLeg || interfaceChanged)
+	if !tcpWanted && tcpAllowed && quicLeg {
+		// The TCP leg races QUIC only when no QUIC success is remembered here: the current carrier is not a QUIC
+		// carrier on this network.
+		cur := m.current.Load()
+		tcpWanted = cur == nil || cur.conn.kind() != CarrierHTTPS3 || cur.path.Key() != network
+	}
+	tcpLeg := tcpWanted && specTCP.allow(network, now)
+	if !quicLeg && !tcpLeg {
+		return nil
+	}
+	pctx, cancel := context.WithCancel(ctx)
+	p := &predial{endpoint: endpoint, hint: hint, cancel: cancel, done: make(chan struct{})}
+	predialCounters.started.Add(1)
+	crash.Go("wg/carriers_predial m.runPredial", func() {
+		defer close(p.done)
+		p.w, p.err = m.runPredial(pctx, endpoint, hint, quicLeg, tcpLeg, quicAllowed, tcpAllowed)
+		if p.err == nil && pctx.Err() != nil {
+			// Cancelled after it won: nobody will take it.
+			p.w.pending.abandon()
+			p.w, p.err = nil, pctx.Err()
+		}
+	})
+	return p
+}
+
+// predialEndpoint is the address the race would try first on hint.
+func (m *carrierManager) predialEndpoint(hint netpath.Hint) (netip.AddrPort, bool) {
+	m.endpointsMu.Lock()
+	candidates := make([]netip.AddrPort, 0, len(m.endpoints)+1)
+	if m.endpointSupported(m.endpoint, hint) {
+		candidates = append(candidates, m.endpoint)
+	}
+	for _, endpoint := range m.endpoints {
+		if endpoint != m.endpoint && m.endpointSupported(endpoint, hint) {
+			candidates = append(candidates, endpoint)
+		}
+	}
+	m.endpointsMu.Unlock()
+	if len(candidates) == 0 {
+		return netip.AddrPort{}, false
+	}
+	return m.freezeOrder(hint.Key(), candidates)[0], true
+}
+
+// runPredial dials the chosen legs at once (no head start: the pre-dial already runs beside the probe), keeps the
+// first that finishes phase 1 (QUIC within quicPreference of TCP wins) and closes the rest.
+func (m *carrierManager) runPredial(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint, quicLeg, tcpLeg, quicAllowed, tcpAllowed bool) (*phaseOneWinner, error) {
+	legs := make(chan legResult, 2)
+	outstanding := 0
+	start := func(kind Carrier) {
+		outstanding++
+		crash.Go("wg/carriers_predial leg", func() {
+			dialCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
+			defer cancel()
+			pending, err := m.dialPhaseOne(dialCtx, kind, endpoint, hint)
+			legs <- legResult{kind: kind, pending: pending, err: err}
+		})
+	}
+	if quicLeg {
+		start(CarrierHTTPS3)
+	}
+	if tcpLeg {
+		start(CarrierTCP)
+	}
+	defer func() {
+		if outstanding == 0 {
+			return
+		}
+		crash.Go("wg/carriers_predial drain", func() {
+			for range outstanding {
+				if leg := <-legs; leg.pending != nil {
+					leg.pending.abandon()
+				}
+			}
+		})
+	}()
+	var failures raceErrors
+	var winner *legResult
+	for winner == nil && outstanding > 0 {
+		leg := <-legs
+		outstanding--
+		if leg.err != nil {
+			failures.set(leg.kind, leg.err)
+			continue
+		}
+		winner = &leg
+	}
+	if winner != nil && winner.kind == CarrierTCP && quicLeg && failures.quic == nil && outstanding > 0 {
+		wait := time.NewTimer(quicPreference)
+		select {
+		case leg := <-legs:
+			outstanding--
+			if leg.err == nil {
+				winner.pending.abandon()
+				winner = &leg
+			} else {
+				failures.set(leg.kind, leg.err)
+			}
+		case <-wait.C:
+		}
+		wait.Stop()
+	}
+	if winner == nil {
+		return nil, failures.result()
+	}
+	return &phaseOneWinner{
+		pending:     winner.pending,
+		kind:        winner.kind,
+		network:     hint.Key(),
+		failures:    failures,
+		quicLost:    winner.kind == CarrierTCP && quicLeg && failures.quic == nil,
+		quicAllowed: quicAllowed,
+		tcpAllowed:  tcpAllowed,
+	}, nil
+}
+
+// ready reports whether the pre-dial finished with a winner.
+func (p *predial) ready() bool {
+	if p == nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return p.err == nil && p.w != nil && !p.taken.Load()
+	default:
+		return false
+	}
+}
+
+// discard cancels the pre-dial and closes a winner nobody took.
+func (p *predial) discard() {
+	if p == nil {
+		return
+	}
+	p.cancel()
+	crash.Go("wg/carriers_predial discard", func() {
+		<-p.done
+		if p.err == nil && p.w != nil && p.taken.CompareAndSwap(false, true) {
+			p.w.pending.abandon()
+			predialCounters.discarded.Add(1)
+		}
+	})
+}
+
+// take waits up to wait for the pre-dial and hands its winner over, or returns errNoPredial.
+func (p *predial) take(ctx context.Context, wait time.Duration) (*phaseOneWinner, error) {
+	if p == nil {
+		return nil, errNoPredial
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+		p.discard()
+		return nil, ctx.Err()
+	case <-timer.C:
+		p.discard()
+		return nil, errNoPredial
+	}
+	if p.err != nil || p.w == nil || !p.taken.CompareAndSwap(false, true) {
+		p.discard()
+		return nil, errNoPredial
+	}
+	return p.w, nil
+}
+
+// connectPredialed finishes a pre-dialed leg (phase 2: the only request any leg sends) on hint. It falls back with
+// errNoPredial when the pre-dial is not for this network or produced nothing in time; the caller then races as
+// usual. migrationFailed marks a TCP winner as having beaten QUIC on this network, so learn records the network as
+// UDP-impaired and the next path change onto it goes TCP-first.
+func (m *carrierManager) connectPredialed(ctx context.Context, p *predial, hint netpath.Hint, migrationFailed bool) (*activeCarrier, error) {
+	if p == nil {
+		return nil, errNoPredial
+	}
+	if p.hint.Key() != hint.Key() || !p.hint.SameInterface(hint) {
+		p.discard()
+		return nil, errNoPredial
+	}
+	w, err := p.take(ctx, m.headStart())
+	if err != nil {
+		return nil, err
+	}
+	if migrationFailed && w.kind == CarrierTCP {
+		w.quicLost = true
+	}
+	started, err := m.attempts.wait(ctx)
+	if err != nil {
+		w.pending.abandon()
+		return nil, err
+	}
+	ac, err := m.connectPhaseTwo(ctx, p.endpoint, hint, w)
+	if err != nil {
+		return nil, err
+	}
+	m.attempts.refund(started)
+	ac.path = hint
+	m.endpointsMu.Lock()
+	m.endpoint = p.endpoint
+	m.endpointsMu.Unlock()
+	predialCounters.swapped.Add(1)
+	return ac, nil
+}
+
+// connectRecover is recover's race: a pre-dialed leg first when there is one, then the usual race.
+func (m *carrierManager) connectRecover(ctx context.Context, s *supervisor, hint netpath.Hint) (*activeCarrier, error) {
+	if p := s.pre; p != nil {
+		s.pre = nil
+		migrationFailed := s.preMigrationFailed
+		s.preMigrationFailed = false
+		ac, err := m.connectPredialed(ctx, p, hint, migrationFailed)
+		if err == nil || errors.Is(err, ErrRelayRejected) || ctx.Err() != nil {
+			return ac, err
+		}
+	}
+	return m.connectAny(ctx, hint, m.resolveOnReconnect)
+}
+
+// dropPredial discards the supervisor's pre-dial, if any.
+func (s *supervisor) dropPredial() {
+	if s.pre != nil {
+		s.pre.discard()
+		s.pre = nil
+	}
+	s.preMigrationFailed = false
+}
