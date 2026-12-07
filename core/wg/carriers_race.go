@@ -182,7 +182,7 @@ func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.Add
 	memory := &m.caches.memory
 	quicAllowed := m.allowed[CarrierHTTPS3]
 	tcpAllowed := m.allowed[CarrierTCP] && !memory.tcpUnsupported(now)
-	tcpFirst := tcpAllowed && (m.preferredCarrier(now) == CarrierTCP || quicAllowed && memory.impaired(network))
+	tcpFirst := tcpAllowed && (m.preferred == CarrierTCP || quicAllowed && memory.impaired(network))
 
 	legs := make(chan legResult, 2)
 	raceCtx, cancelRace := context.WithCancel(ctx)
