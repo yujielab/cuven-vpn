@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
@@ -60,8 +61,11 @@ func (e *Engine) StartRome(link string, mtu int64, blockLAN, highSecurity bool) 
 		Link:         l,
 		Order:        romeOrder(e.transportPreference()),
 		HighSecurity: highSecurity,
-		DialFirst:    e.dialFirst.Load(),
-		Network:      currentHint().Key(),
+		// 0-RTT only in 标准模式 without the QUIC persona (the owner's ruling, as Solomon's 快速恢复连接; R1).
+		AllowEarly: !highSecurity && !experimentsSmart.Load() && !chrometls.QUICPersonaOn(),
+		Persona:    chrometls.QUICPersonaOn(),
+		DialFirst:  e.dialFirst.Load(),
+		Network:    currentHint().Key(),
 	}
 	e.rome.mu.Lock()
 	pending := e.rome.pending

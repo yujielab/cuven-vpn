@@ -106,7 +106,7 @@ func (s *Session) Start(ctx context.Context) error {
 // the login retried once with the key on a new connection.
 func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
 	ticket, early, _ := s.tickets.Take()
-	if s.cfg.HighSecurity {
+	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
 		early = nil
 	}
 	a, err := s.attachWith(ctx, ticket, early, wantNew)
@@ -157,6 +157,8 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		return nil, err
 	}
 	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{})}
+	// The session request goes out only now, after dialRace returned the connection: never on a connection that
+	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
 	ctrl, err := c.Open(dctx, s.sessionRequest(c, a.auth, wantNew))
 	if err != nil {
 		_ = c.Close()
@@ -175,6 +177,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	if rsp.StatusCode != http.StatusOK {
 		_ = c.Close()
 		return nil, fmt.Errorf("%w: HTTP %d %s", ErrRefused, rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
+	}
+	if sentEarly {
+		// A 0-RTT attachment is used for nothing more until its handshake is verified (X25519MLKEM768). A failure
+		// closes it and the ticket stays spent: the server has seen it (R1, fail closed).
+		if err := waitHandshake(dctx, c); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
 	}
 	a.resumed = rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.early = sentEarly && c.Early()

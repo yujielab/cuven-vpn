@@ -258,3 +258,92 @@ func TestSessionCheckReconnectsWithoutPong(t *testing.T) {
 		t.Fatal("no reconnect after an unanswered check")
 	}
 }
+
+// earlyCarrier is a fakeCarrier whose handshake is still running (a 0-RTT flight) and may end without the PQ group.
+type earlyCarrier struct {
+	*fakeCarrier
+	verified chan struct{}
+}
+
+func (c *earlyCarrier) HandshakeComplete() <-chan struct{} { return c.verified }
+
+// earlyTickets hands out one ticket with 0-RTT allowed.
+type earlyTickets struct{ recordingTickets }
+
+func (e *earlyTickets) Take() (*rome.TicketCapsule, *EarlyState, bool) {
+	t, _, ok := e.recordingTickets.Take()
+	if !ok {
+		return nil, nil, false
+	}
+	return t, &EarlyState{}, true
+}
+
+// R1: a 0-RTT (resumed) connection whose handshake ends without X25519MLKEM768 is closed by the carrier and never
+// used: attach fails after the server's answer, and the ticket is not put back (the server saw it).
+func TestSessionEarlyFailsClosedWithoutPQ(t *testing.T) {
+	link, _ := testLink(t)
+	c := &earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}
+	saved := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) { return c, nil }
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	a, _ := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization"))
+	if a.Type != rome.AuthTicket || !a.Early() {
+		t.Fatalf("not an early ticket login: %+v", a)
+	}
+	answer(ctrl, http.StatusOK)
+	_ = c.Close() // the handshake completed with a classical group: the carrier closes the connection
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Fatal("a connection without the PQ group was used")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("attach did not fail")
+	}
+	if store.puts() != 0 {
+		t.Fatal("the spent ticket was put back")
+	}
+}
+
+// R1: without AllowEarly (高安全, 智能, persona) a ticket is used only after the handshake, never in 0-RTT.
+func TestSessionNoEarlyWithoutAllowEarly(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	var gotEarly *EarlyState
+	saved := dialRace
+	dialRace = func(_ context.Context, _ *Config, _ tls.ClientSessionCache, early *EarlyState) (Carrier, error) {
+		gotEarly = early
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	if gotEarly != nil {
+		t.Fatal("dialed for 0-RTT without AllowEarly")
+	}
+	if a, _ := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization")); a.Type != rome.AuthTicket || a.Early() {
+		t.Fatalf("want a 1-RTT ticket login, got %+v", a)
+	}
+	answer(ctrl, http.StatusOK)
+}
+
+// requirePQ accepts only X25519MLKEM768 (spec §4.3).
+func TestRequirePQ(t *testing.T) {
+	if requirePQ(tls.ConnectionState{CurveID: tls.X25519MLKEM768}) != nil {
+		t.Fatal("PQ refused")
+	}
+	for _, c := range []tls.CurveID{0, tls.X25519, tls.CurveP256} {
+		if requirePQ(tls.ConnectionState{CurveID: c}) == nil {
+			t.Fatalf("group %v accepted", c)
+		}
+	}
+}
