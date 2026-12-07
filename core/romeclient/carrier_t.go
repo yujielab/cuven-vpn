@@ -180,16 +180,23 @@ func (t *tCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	select {
 	case <-t.done:
 		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	default:
 	}
 	pr, pw := io.Pipe()
-	req = req.WithContext(ctx)
+	// x/net/http2 resets the stream when the request's context ends, for the stream's whole life. As on carrier Q,
+	// ctx bounds only the open (Response(ctx) bounds the wait for the answer): the session stream outlives the
+	// attach's dial context, and a flow's stream its OpenTCP. Reset and the carrier's Close end it.
+	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	req = req.WithContext(rctx)
 	req.Body = pr
 	req.ContentLength = -1
-	s := &tStream{w: pw, body: newLazyBody(), rsp: make(chan response, 1)}
+	s := &tStream{w: pw, body: newLazyBody(), rsp: make(chan response, 1), cancel: cancel}
 	go func() {
 		rsp, err := t.cc.RoundTrip(req)
 		if err != nil {
+			cancel()
 			_ = pr.CloseWithError(err)
 			s.body.fail(err)
 		} else {
@@ -202,12 +209,13 @@ func (t *tCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 
 // tStream is a request stream on carrier T.
 type tStream struct {
-	w     *io.PipeWriter
-	body  *lazyBody
-	rsp   chan response
-	once  sync.Once
-	got   response
-	reset sync.Once
+	w      *io.PipeWriter
+	body   *lazyBody
+	rsp    chan response
+	once   sync.Once
+	got    response
+	reset  sync.Once
+	cancel context.CancelFunc // ends the request's context once the stream is reset
 }
 
 func (s *tStream) Read(b []byte) (int, error)  { return s.body.Read(b) }
@@ -233,6 +241,7 @@ func (s *tStream) Reset() {
 	s.reset.Do(func() {
 		_ = s.w.CloseWithError(errStreamReset)
 		s.body.abort()
+		s.cancel()
 	})
 }
 
