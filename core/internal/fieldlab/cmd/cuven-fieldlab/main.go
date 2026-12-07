@@ -125,6 +125,20 @@ func render(args []string) error {
 	return os.WriteFile(*out, []byte(md), 0o644)
 }
 
+// uploadFallback replaces an upload whose in-band result the tunnel did not
+// deliver with the server's out-of-band copy from dir (flagged later by the
+// usual rules), or, when there is none either, with "no data" at 0.
+func uploadFallback(t fieldlab.Transfer, dir string) fieldlab.Transfer {
+	if !strings.HasPrefix(t.Failure, "no upload result") {
+		return t
+	}
+	if oob, ok := fieldlab.ReadUploadResult(dir); ok {
+		oob.Source = "out-of-band"
+		return oob
+	}
+	return fieldlab.Transfer{Failure: "no data: no upload result in band or out of band (" + t.Failure + ")"}
+}
+
 // mtuInName matches the path MTU a path's name states.
 var mtuInName = regexp.MustCompile(`path MTU (\d+)`)
 
@@ -271,6 +285,12 @@ func client(args []string) (err error) {
 	t, err := measure(conn, *warmup, *span)
 	if errors.Is(err, fieldlab.ErrNoData) {
 		return flagged("no data", err)
+	}
+	if errors.Is(err, fieldlab.ErrNoUploadResult) {
+		return flagged("no upload result", err) // the runner reads the out-of-band copy
+	}
+	if *direction == "up" {
+		t.Source = "in-band"
 	}
 	if err != nil {
 		return flagged("connection failed", err)
@@ -670,7 +690,8 @@ func run(args []string) error {
 			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
 			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
 			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
-			"from the kernel TCP that proxy rows would use). "+clientOffloads,
+			"from the kernel TCP that proxy rows would use). "+clientOffloads+" Upload results are read out of band (the "+
+			"server's file) when the tunnel did not deliver them; each run's JSON says which (resultSource).",
 			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
 	sc.Diagnostics = diagnostics
 	for pi, path := range cellPaths {
@@ -713,6 +734,7 @@ func run(args []string) error {
 						t.Bytes, dir, along, against)
 				default:
 					run.Value, run.LongestGap, run.Intervals = t.Mbps, t.LongestGap, t.Intervals
+					run.ResultSource = t.Source
 					run.Flag = fieldlab.Flag(t, pathMbps, clean)
 				}
 				fmt.Fprintf(os.Stderr, "%s [%s] / %s / %s / run %d: %.2f Mbit/s %s%s\n", r.protocol, r.key, path.Name, dir, i,
@@ -774,6 +796,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
+	s.ResultDir = dir
 	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
 	if err := s.Save(setup); err != nil {
@@ -851,5 +874,5 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	if err := json.Unmarshal(out, &t); err != nil {
 		return none, stats, fmt.Errorf("client output %q: %w", out, err)
 	}
-	return t, stats, nil
+	return uploadFallback(t, dir), stats, nil
 }

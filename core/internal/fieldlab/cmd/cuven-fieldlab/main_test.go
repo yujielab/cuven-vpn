@@ -3,6 +3,10 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"slices"
 	"strings"
 	"testing"
@@ -86,5 +90,27 @@ func TestBlackHoleName(t *testing.T) {
 		if got := blackHoleName(in); got != want {
 			t.Fatalf("%q -> %q", in, got)
 		}
+	}
+}
+
+// TestUploadFallback: a missing in-band upload result is replaced by the
+// server's out-of-band copy, marked as such; with neither it is "no data".
+func TestUploadFallback(t *testing.T) {
+	dir := t.TempDir()
+	missing := fieldlab.Transfer{Failure: "no upload result: fieldlab: no upload result: i/o timeout"}
+	if got := uploadFallback(missing, dir); !strings.HasPrefix(got.Failure, "no data: no upload result in band or out of band") || got.Bytes != 0 {
+		t.Fatalf("neither: %+v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fieldlab.UploadResultFile), []byte(`{"bytes":1000,"seconds":10,"mbps":0.0008,"longestGapNs":2000000000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := uploadFallback(missing, dir)
+	if got.Source != "out-of-band" || got.Bytes != 1000 || got.Failure != "" ||
+		!strings.HasPrefix(fieldlab.Flag(got, 20, false), "stall") {
+		t.Fatalf("out of band: %+v", got)
+	}
+	inBand := fieldlab.Transfer{Bytes: 5, Source: "in-band"}
+	if got := uploadFallback(inBand, dir); got.Source != "in-band" || got.Bytes != 5 {
+		t.Fatalf("in band replaced: %+v", got)
 	}
 }

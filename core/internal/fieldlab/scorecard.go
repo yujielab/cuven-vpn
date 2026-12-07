@@ -63,6 +63,25 @@ func (s Summary) SlowShare() float64 {
 // SlowFraction is the share of the median below which a run counts as slow.
 const SlowFraction = 0.7
 
+// FastMbps is the goodput at or above which a run counts as fast: the fast
+// mode of a bimodal row, which the slow share misses when most runs are slow
+// (lead, 2026-12-07; the 20 Mbit/s paths).
+const FastMbps = 15
+
+// FastShare is the fraction of a summary's values at or above FastMbps.
+func (s Summary) FastShare() float64 {
+	if s.N == 0 {
+		return 0
+	}
+	fast := 0
+	for _, v := range s.Values {
+		if v >= FastMbps {
+			fast++
+		}
+	}
+	return float64(fast) / float64(s.N)
+}
+
 // t975 holds the 0.975 quantile of Student's t for 1..30 degrees of freedom.
 var t975 = [...]float64{12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
 	2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042}
@@ -136,6 +155,9 @@ type Run struct {
 	LongestGap time.Duration `json:"longestGapNs"`
 	// Intervals are the bytes per Interval of the span.
 	Intervals []int64 `json:"intervals,omitempty"`
+	// ResultSource is where an upload's result came from ("in-band" or
+	// "out-of-band", Transfer.Source); empty for a download.
+	ResultSource string `json:"resultSource,omitempty"`
 	// Stats are the run's counters, read without perturbing it.
 	Stats *RunStats `json:"stats,omitempty"`
 }
@@ -620,7 +642,7 @@ func (s *Scorecard) Markdown() string {
 		if c.Note != "" {
 			fmt.Fprintf(&b, " — %s", c.Note)
 		}
-		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR; p10 – p90); slow runs | " +
+		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR; p10 – p90); slow, fast runs | " +
 			"Reference − this row, paired: clean pairs · all kept pairs | Verdict |\n|---|---|---|---|---|---|---|---|---|\n")
 		rows := append([]Row(nil), c.Rows...)
 		sort.SliceStable(rows, func(i, j int) bool {
@@ -682,9 +704,10 @@ func (s *Scorecard) Markdown() string {
 			if r.Summary.N == 0 {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | — | — | — | — | n/a (no kept runs) |\n", r.Protocol, mode, r.Version, counts)
 			} else {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median | %s | %s |\n",
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median, %.0f %% ≥ %d Mbit/s | %s | %s |\n",
 					r.Protocol, mode, r.Version, counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1,
-					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction, paired, verdict)
+					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction,
+					100*r.Summary.FastShare(), FastMbps, paired, verdict)
 			}
 			for _, run := range r.Runs {
 				switch {

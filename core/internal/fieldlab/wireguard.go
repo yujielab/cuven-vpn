@@ -72,6 +72,9 @@ type WGSetup struct {
 	Endpoint string
 	// InnerMTU is the tunnel MTU at both ends (SolomonMTU when zero).
 	InnerMTU int
+	// ResultDir is where the server writes each upload's result out of band
+	// (the run's scratch directory; "" for none).
+	ResultDir string
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -177,7 +180,7 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if err != nil {
 		return err
 	}
-	go ServeBulk(l)
+	go ServeBulkTo(l, s.ResultDir)
 	if d, err := time.ParseDuration(os.Getenv("CUVEN_FIELDLAB_CWND")); err == nil && d > 0 {
 		go t.stack.TraceTCP(ctx, d, os.Stderr)
 	}
