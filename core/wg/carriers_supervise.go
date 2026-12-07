@@ -83,9 +83,6 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
-		if m.pref.gap != nil {
-			m.pref.gap.Stop()
-		}
 	}()
 	for {
 		ac := m.current.Load()
@@ -114,8 +111,6 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
 			m.networkSwitched(s)
-		case <-m.pref.ch:
-			m.handlePreference(ctx, s)
 		case <-m.redialCh:
 			m.redialAfterSleep(ctx, s)
 		case <-m.throttle:

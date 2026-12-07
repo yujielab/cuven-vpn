@@ -34,8 +34,6 @@ type SessionCaches struct {
 	persona personaCaches
 	cover   *cover.State
 	memory  carrierMemory
-	// choices is the per-network carrier memory of mid-session switches (carrier_switch.go, R17).
-	choices carrierChoices
 }
 
 // NewSessionCaches returns empty caches for one profile.
