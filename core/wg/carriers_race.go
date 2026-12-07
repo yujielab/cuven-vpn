@@ -76,8 +76,18 @@ func (m *carrierManager) headStart() time.Duration {
 
 // connectAny runs the race against each relay address the path can reach,
 // starting with the one last used, until a carrier is authorized. A
-// rejection ends it at once. Host names are resolved again on reconnects.
-func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
+// rejection ends it at once. Host names are resolved again on reconnects. At most maxAttemptsPerMinute races start
+// in any minute that fail (attemptLimiter): a race past the cap waits; one that connects gives its slot back.
+func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, resolve bool) (ac *activeCarrier, err error) {
+	started, err := m.attempts.wait(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err == nil {
+			m.attempts.refund(started)
+		}
+	}()
 	if resolve {
 		if endpoints, err := resolveEndpoints(ctx, m.endpointSpec); err == nil && len(endpoints) > 0 {
 			m.endpointsMu.Lock()
@@ -201,7 +211,8 @@ func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.Add
 	switch {
 	case quicAllowed && !tcpFirst:
 		start(CarrierHTTPS3)
-		if tcpAllowed {
+		// Sequential carriers: TCP starts only when QUIC has failed, never beside it.
+		if tcpAllowed && !m.sequentialCarriers {
 			tcpTimer = time.NewTimer(m.headStart())
 			defer tcpTimer.Stop()
 			tcpStart = tcpTimer.C
