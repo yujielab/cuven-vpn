@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -258,15 +259,34 @@ const (
 	DroppedCapsule
 )
 
+// Solomon fast path (HTTPS/3 carrier): the framing buffer escaped to the heap on every send (it is handed to an
+// interface), 1.4 KB per packet. quic-go copies a datagram into its frame and a capsule into the stream's send
+// buffer before SendDatagram or TryWriteAll returns, so the buffer can go back to a pool.
+const (
+	capsuleHeaderSize = 3 // One-byte type and at most two bytes for length.
+	sendBufferSize    = capsuleHeaderSize + 1 + MaxDatagramSize
+)
+
+// PooledSendBuffers reuses SendConnectUDPPath's framing buffers (on by default; false allocates one per send).
+var PooledSendBuffers = true
+
+var sendBuffers = sync.Pool{New: func() any { return new([sendBufferSize]byte) }}
+
 // SendConnectUDPPath is SendConnectUDP, reporting how the envelope went, so
 // callers can count capsules and capsules dropped under flow control.
 func SendConnectUDPPath(stream DatagramWriter, envelope []byte) (SendPath, error) {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return SentDatagram, errFrame
 	}
-	const capsuleHeaderSize = 3 // One-byte type and at most two bytes for length.
-	var datagram [capsuleHeaderSize + 1 + MaxDatagramSize]byte
+	var datagram *[sendBufferSize]byte
+	if PooledSendBuffers {
+		datagram = sendBuffers.Get().(*[sendBufferSize]byte)
+		defer sendBuffers.Put(datagram)
+	} else {
+		datagram = new([sendBufferSize]byte)
+	}
 	data := datagram[capsuleHeaderSize : capsuleHeaderSize+1+copy(datagram[capsuleHeaderSize+1:], envelope)]
+	data[0] = 0 // context ID 0 (a pooled buffer is not zeroed)
 	err := stream.SendDatagram(data)
 	var tooLarge *quic.DatagramTooLargeError
 	if !errors.As(err, &tooLarge) {
