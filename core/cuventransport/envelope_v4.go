@@ -78,6 +78,8 @@ type v4State struct {
 	seen     bool
 	window   [v4Window / 64]uint64
 	failures int // consecutive failed opens
+	// openNonce is openV4's nonce buffer (bytes 0–3 stay zero).
+	openNonce [v4NonceSize]byte
 }
 
 type v4Epoch struct {
@@ -258,16 +260,18 @@ func (c *Codec) sealV4Size(direction Direction, kind Kind, payload []byte, size 
 	if err != nil {
 		return nil, err
 	}
-	packet := make([]byte, v4CounterSize, size)
-	binary.BigEndian.PutUint32(packet, uint32(n))
-	plain := make([]byte, size-v4CounterSize-a.Overhead())
+	// One allocation (CPU per GB): the plaintext is built where its ciphertext goes and sealed in place (an exact
+	// overlap, which AEAD.Seal allows), and the nonce rides past the envelope's end, so it does not escape on its
+	// own through the AEAD interface.
+	buf := make([]byte, size+v4NonceSize)
+	nonce := buf[size:]
+	binary.BigEndian.PutUint64(nonce[4:], n)
+	binary.BigEndian.PutUint32(buf, uint32(n))
+	plain := buf[v4CounterSize : size-a.Overhead()]
 	copy(plain, payload)
 	plain[len(payload)] = byte(kind) // the rest stays zero: padding
-	var nonce [v4NonceSize]byte
-	binary.BigEndian.PutUint64(nonce[4:], n)
-	packet = a.Seal(packet, nonce[:], plain, nil)
-	clear(plain)
-	return packet, nil
+	packet := a.Seal(buf[:v4CounterSize], nonce, plain, nil)
+	return packet[:size:size], nil
 }
 
 // V4FastPath selects the envelope v4 crypto fast path: a lock-free epoch AEAD for sealing with the next epoch
@@ -385,9 +389,9 @@ func (c *Codec) openV4(direction Direction, dst, packet []byte) (Kind, []byte, e
 	if err != nil {
 		return 0, nil, err
 	}
-	var nonce [v4NonceSize]byte
+	nonce := s.openNonce[:] // under s.mu; a stack array would escape through the AEAD interface
 	binary.BigEndian.PutUint64(nonce[4:], n)
-	out, err := a.Open(dst, nonce[:], packet[v4CounterSize:], nil)
+	out, err := a.Open(dst, nonce, packet[v4CounterSize:], nil)
 	if err != nil {
 		s.failures++
 		return 0, nil, errFrame

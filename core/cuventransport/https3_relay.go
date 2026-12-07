@@ -1334,6 +1334,10 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	return nil
 }
 
+// full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
+// under overload, Solomon push). A drop it reports is counted as a queue overflow.
+func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
+
 // sendCover queues envelope behind any data; it reports false when the cover
 // queue is full. The connection keeps envelope.
 func (c *h3EnvelopeConn) sendCover(envelope []byte) bool {
