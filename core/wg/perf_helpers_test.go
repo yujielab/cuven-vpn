@@ -774,6 +774,9 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		Carriers:      p.carrierList(),
 		Obfuscation:   p.level,
 	}
+	if v := os.Getenv("CUVEN_PERF_H2LITE"); v != "" {
+		tcpCarrierH2lite.Store(v == "1")
+	}
 	if n, err := strconv.Atoi(os.Getenv("CUVEN_PERF_BATCH")); err == nil {
 		SetPacketBatchSize(n)
 	}
