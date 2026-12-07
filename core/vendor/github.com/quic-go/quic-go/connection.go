@@ -1018,8 +1018,10 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
-	if f := c.config.ResumeOnMigration; f != nil && f(c.conn.LocalAddr(), tr.Conn.LocalAddr()) {
-		c.sentPacketHandler.SetCarefulResume(resumeCwnd, resumeRTT)
+	if f := c.config.ResumeOnMigration; f != nil {
+		if cwnd, rtt, ok := f(c.conn.LocalAddr(), tr.Conn.LocalAddr(), uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
+			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
 	}
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
@@ -1415,6 +1417,7 @@ func (c *Conn) handleShortHeaderPacket(
 	if !shouldSwitchPath || pn != c.largestRcvdAppData {
 		return true, nil
 	}
+	oldRemote := c.conn.RemoteAddr() // Cuven: LOSSY-5, before the switch
 	c.pathManager.SwitchToPath(p.remoteAddr)
 	c.connIDManager.SwitchToPath(path)
 	// After validating a new client address, the server should send a new token.
@@ -1427,8 +1430,10 @@ func (c *Conn) handleShortHeaderPacket(
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
-	if f := c.config.ResumeOnMigration; f != nil && f(c.conn.RemoteAddr(), p.remoteAddr) {
-		c.sentPacketHandler.SetCarefulResume(resumeCwnd, resumeRTT)
+	if f := c.config.ResumeOnMigration; f != nil {
+		if cwnd, rtt, ok := f(oldRemote, p.remoteAddr, uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
+			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
 	}
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
