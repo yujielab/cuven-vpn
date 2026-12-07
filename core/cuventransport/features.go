@@ -77,6 +77,7 @@ const (
 	NegPQI   NegBit = 15 // DESIGN19 PRIV-1: the PQ rotation rides the carrier connection, padded
 	NegFEC   NegBit = 16 // DESIGN19 LOSSY-1 (reserved): loss repair on the HTTPS/3 DATAGRAM path, SeqData and Repair
 	NegDup   NegBit = 17 // DESIGN19 LOSSY-E: the relay duplicates flow-start messages toward this client
+	NegSpl   NegBit = 18 // DESIGN19 option C (reserved): Split envelopes when a Data envelope exceeds the DATAGRAM room
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -85,7 +86,7 @@ const (
 var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
-	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup",
+	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.

@@ -24,12 +24,14 @@ func init() {
 			"提前发送的只是本来就要发送的握手包，不改变加密。实验室在 100 ms 往返延迟下测得：HTTP/3 连接约从 318 ms 降到 218 ms，" +
 			"TCP 连接约从 418 ms 降到 308 ms；尚未经过实地测试。" +
 			"连接开始时多一个约 200 字节的数据块，流量特征的变化尚未测量，所以高安全模式下不使用。下次连接时生效。",
-		Memory:     "只在内存中保留：已确认支持的服务器（最多 16 个），以及等待发送的一个握手包（最多 4 秒）。",
-		Section:    experimentSectionConnection,
-		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
-		Excludes:   []string{experimentHighSecurity},
-		Locked:     "高安全模式下不可用：连接开始时的流量特征变化尚未测量。",
-		RelayBit:   2, // NEG cw (core/REGISTRY.md)
+		Memory:   "只在内存中保留：已确认支持的服务器（最多 16 个），以及等待发送的一个握手包（最多 4 秒）。",
+		Section:  experimentSectionConnection,
+		Requires: []string{experimentNeedsCuven, experimentNeedsHTTPS3},
+		Excludes: []string{experimentHighSecurity},
+		Locked:   "高安全模式下不可用：连接开始时的流量特征变化尚未测量。",
+		// No relay bit: the client coalesces to every relay (wg/opening.go coalesceFirstContact), so the app must not
+		// add 「需要服务器支持」. A relay's cw grant (NEG bit 2) only tells the client it accepts it.
+		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
 		order:      45,
 		apply:      &setCoalesce,
