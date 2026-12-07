@@ -141,6 +141,10 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
+	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
+	cuvenNoDatagrams atomic.Bool
+
 	// Destination connection ID used during the handshake.
 	// Used to check source connection ID on incoming packets.
 	handshakeDestConnID protocol.ConnectionID
@@ -383,6 +387,9 @@ var newConnection = func(
 	if hook := conf.ServerHelloTap; hook != nil {
 		tap = func(hello []byte) (handshake.ServerChoice, error) {
 			d, err := hook(info, hello)
+			if d.NoDatagrams { // Cuven: patch 32
+				s.cuvenNoDatagrams.Store(true)
+			}
 			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
 		}
 	}
@@ -841,7 +848,7 @@ func (c *Conn) ConnectionState() ConnectionState {
 		c.connState.SupportsDatagrams.Remote = p.MaxDatagramFrameSize > 0
 		c.connState.SupportsStreamResetPartialDelivery.Remote = p.EnableResetStreamAt
 	}
-	c.connState.SupportsDatagrams.Local = c.config.EnableDatagrams
+	c.connState.SupportsDatagrams.Local = c.DatagramsEnabledLocally() // Cuven: patch 32
 	c.connState.SupportsStreamResetPartialDelivery.Local = c.config.EnableStreamResetPartialDelivery
 	c.connState.RequireStreamCreditRelease = c.config.RequireStreamCreditRelease
 	c.connState.GSO = c.conn.capabilities().GSO
@@ -3387,6 +3394,14 @@ func (c *Conn) sendDatagramCopy(p []byte, bypass, copyData bool) error {
 // window (patch 15, see Config.DatagramCCBypass). Without DatagramCCBypass it is SendDatagram.
 func (c *Conn) SendDatagramBypass(p []byte) error {
 	return c.sendDatagram(p, c.config.DatagramCCBypass)
+}
+
+// Cuven: patch 32. DatagramsEnabledLocally reports whether this endpoint offered DATAGRAM on this connection:
+// Config.EnableDatagrams, unless a server's ClientHello tap chose ServerChoice.NoDatagrams. It never blocks
+// (ConnectionState can wait for the handshake), so http3's server can read it at the 0.5-RTT accept: the tap has run
+// by then.
+func (c *Conn) DatagramsEnabledLocally() bool {
+	return c.config.EnableDatagrams && !c.cuvenNoDatagrams.Load()
 }
 
 // ReceiveDatagram gets a message received in a QUIC datagram, as specified in RFC 9221.
