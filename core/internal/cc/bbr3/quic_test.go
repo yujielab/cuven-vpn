@@ -369,3 +369,34 @@ func TestQUICAdapterNeverForgetsReported(t *testing.T) {
 func (q *QUIC) has(pn int64) bool {
 	return pn >= 0 && len(q.ring) > 0 && q.ring[pn&int64(len(q.ring)-1)].pn == pn
 }
+
+// TestQUICAdapterInstalledWithBytesInFlight: a controller installed mid-connection, with bytes in flight it never
+// saw sent, still takes bandwidth samples while the sender never goes idle; before the fix no sample was valid
+// (every packet carried delivered time 0), so Startup's pacing stayed at its initial rate for good (shape's TCP-TERM
+// upload capped at 2.77 · 10 packets / RTT ≈ 412 KB/s at 82 ms).
+func TestQUICAdapterInstalledWithBytesInFlight(t *testing.T) {
+	const rtt = 80 * time.Millisecond
+	q := NewQUIC().(*QUIC)
+	q.Start(congestion.State{Now: epoch0, RTT: &fakeRTT{smoothed: rtt, latest: rtt, min: rtt}, MaxDatagramSize: mss,
+		BytesInFlight: 20 * mss})
+	initial := q.c.PacingRate()
+	inflight := 20 * mss // the pre-install packets, never acknowledged here: the sender is never idle
+	var pn int64
+	for ms := range 2000 {
+		now := epoch0.Add(time.Duration(ms) * time.Millisecond)
+		if acked := pn - 80; ms >= 80 && acked >= 0 { // one packet per ms, each acknowledged one RTT later
+			q.OnRTTUpdated()
+			q.OnAckEvent(congestion.AckEvent{Time: now, PriorInFlight: inflight,
+				Acked: []congestion.AckedPacket{{PacketNumber: acked, Bytes: mss}}})
+			inflight -= mss
+		}
+		q.OnPacketSent(congestion.SentPacket{Time: now, PacketNumber: pn, Bytes: mss, PriorInFlight: inflight,
+			AckEliciting: true})
+		inflight += mss
+		pn++
+	}
+	if q.c.maxBw.get() == 0 || q.c.PacingRate() <= initial {
+		t.Fatalf("no bandwidth sample after 2 s: max bw %.0f B/s, pacing %.0f B/s (initial %.0f)", q.c.maxBw.get(),
+			q.c.PacingRate(), initial)
+	}
+}
