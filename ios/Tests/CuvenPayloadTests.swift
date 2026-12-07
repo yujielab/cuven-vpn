@@ -172,11 +172,11 @@ final class CuvenPayloadTests: XCTestCase {
             return XCTFail("enroll")
         }
         XCTAssertEqual(code.name, "home")
-        guard case .configuration(let hy2) = try ScannedCode.parse("hy2://secret@203.0.113.2:8443/?sni=edge.example.com") else {
-            return XCTFail("hy2")
+        // Hysteria 2 is no longer supported: its links are refused with the removal notice.
+        XCTAssertThrowsError(try ScannedCode.parse("hy2://secret@203.0.113.2:8443/?sni=edge.example.com")) { error in
+            XCTAssertEqual(error as? ProfileError, .hysteriaRemoved)
+            XCTAssertFalse(error.localizedDescription.contains("secret"))
         }
-        XCTAssertEqual(hy2.server.transport, .hy2)
-        XCTAssertEqual(hy2.credential, "secret")
         XCTAssertThrowsError(try ScannedCode.parse("https://example.com")) { error in
             XCTAssertEqual(error as? CuvenPayloadError, .notCuven)
         }
@@ -414,13 +414,13 @@ final class CuvenPayloadTests: XCTestCase {
     }
 
     func testScannedHY2LinksAndOtherCodes() throws {
-        let scanned = try ScannedConfiguration.parse("hysteria2://secret@203.0.113.2:8443/?sni=edge.example.com")
-        XCTAssertEqual(scanned.server.transport, .hy2)
-        XCTAssertFalse(scanned.server.https3)
-        XCTAssertNil(scanned.server.name)
-        XCTAssertEqual(scanned.server.title, "203.0.113.2:8443")
-        XCTAssertEqual(scanned.credential, "secret")
-        XCTAssertFalse(try scanned.server.defaultProfile().smartMode)
+        // Hysteria 2 links (either scheme, any case) are refused with the removal notice, never imported.
+        for link in ["hysteria2://secret@203.0.113.2:8443/?sni=edge.example.com", "HY2://secret@203.0.113.2:443"] {
+            XCTAssertThrowsError(try ScannedConfiguration.parse(link), link) { error in
+                XCTAssertEqual(error as? ProfileError, .hysteriaRemoved)
+                XCTAssertEqual(error.localizedDescription, ProfileError.hysteriaRemovedText)
+            }
+        }
 
         for text in ["", "https://example.com", "WIFI:S:home;T:WPA;P:secret;;", "CUVEN1"] {
             XCTAssertThrowsError(try ScannedConfiguration.parse(text), text) { error in

@@ -217,14 +217,26 @@ final class VPNProfileTests: XCTestCase {
     }
 
     func testScannedProfilesStartAlwaysOnAndAlternatesFollowThePrimary() throws {
-        let scanned = try ScannedConfiguration.parse("hy2://secret@203.0.113.2:443/?sni=edge.example.com")
-        let fresh = try scanned.server.defaultProfile()
-        XCTAssertTrue(fresh.alwaysOn)
-        XCTAssertTrue(fresh.preventsBypass)
+        // Hysteria 2 links are no longer imported; Cuven Solomon and Cuven Rome codes start always-on.
+        let solomon = try ScannedConfiguration.parse(CuvenPayloadTests.golden).server.defaultProfile()
+        let rome = try ScannedConfiguration(romeLink: "ROME1:eyJub3QiOiJhLXJlYWwtbGluayJ9") { _ in
+            #"{"name":"","hosts":1,"port":443,"sni":"relay.example.com","pinned":false,"carriers":"qt"}"#
+        }.server.defaultProfile()
+        for fresh in [solomon, rome] {
+            XCTAssertTrue(fresh.alwaysOn)
+            XCTAssertTrue(fresh.preventsBypass)
+        }
 
+        // Another server's profile takes the primary's switches (always-on included) and keeps its own server.
         let primary = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443)
-        XCTAssertFalse(try fresh.withSwitches(of: primary).alwaysOn)
-        XCTAssertTrue(try fresh.withSwitches(of: primary.withAlwaysOn(true)).alwaysOn)
+        let following = try rome.withSwitches(of: primary)
+        XCTAssertFalse(following.alwaysOn)
+        XCTAssertEqual(following.transport, .rome)
+        XCTAssertEqual(following.rome, rome.rome)
+        XCTAssertTrue(try rome.withSwitches(of: primary.withAlwaysOn(true)).alwaysOn)
+        XCTAssertThrowsError(try ScannedConfiguration.parse("hy2://secret@203.0.113.2:443/?sni=edge.example.com")) {
+            XCTAssertEqual($0 as? ProfileError, .hysteriaRemoved)
+        }
     }
 
     // MARK: Obfuscation level (SPEC4 §8.1)
