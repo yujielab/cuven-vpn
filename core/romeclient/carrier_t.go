@@ -27,7 +27,9 @@ import (
 //
 // Receive windows: x/net/http2 sets a stream's window once, from the connection's settings, and has no per-stream
 // update. Every stream gets maxReceiveWindow (the cap ROME-CLIENT §5 puts on RaiseReceiveWindow), so
-// RaiseReceiveWindow has nothing left to grow on T. The connection window is the same.
+// RaiseReceiveWindow has nothing left to grow on T. The connection window is the same. Carrier Q grows its window
+// only within windowAllowed (≤ min(¾ RESUME_BUFFER, 2 MiB), S1); T's fixed 2 MiB can exceed ¾ RESUME_BUFFER on a
+// server configured below about 2.7 MiB, which costs only resumability, not correctness (speed first, spec §6.5).
 
 const (
 	tcpDialTimeout = 10 * time.Second
