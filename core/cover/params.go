@@ -23,6 +23,12 @@ const (
 	// packet, after which the HY2 keeper sends a cover datagram.
 	HY2KeeperMin = 3 * time.Second
 	HY2KeeperMax = 9 * time.Second
+	// IdleKeeperMin and IdleKeeperMax bound both keepers' silence while the tunnel is locally idle (no inner packet
+	// for 30 s, or asleep) under the 实验性 idle-keeper switch (DESIGN19 COST-5a follow-up): about 160 radio wake-ups
+	// an hour instead of about 400. The maximum stays 4 s under the 30 s QUIC idle timeout, so a lost keeper's PTO
+	// probe still lands in time.
+	IdleKeeperMin = 18 * time.Second
+	IdleKeeperMax = 26 * time.Second
 
 	// ConnectEpisodeInterval is the shortest time between two connect
 	// episodes of one profile.
