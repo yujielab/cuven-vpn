@@ -37,6 +37,7 @@ var stockTPProbe = []byte{0x04, 0x01, 0x00}
 func StockQUICHello(conf *tls.Config) ([]byte, error) {
 	c := conf.Clone()
 	c.ClientSessionCache = nil
+	c.MinVersion = tls.VersionTLS13 // as quic-go sets it for crypto/tls (setupConfigForClient), not for a driver
 	q := tls.QUICClient(&tls.QUICConfig{TLSConfig: c})
 	defer q.Close()
 	q.SetTransportParameters(stockTPProbe)
