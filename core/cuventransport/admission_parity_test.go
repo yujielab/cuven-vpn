@@ -183,3 +183,140 @@ func TestManyAddressFlood(t *testing.T) {
 	cancel()
 	waitAdmissionEmpty(t, a)
 }
+
+// TestUnfinishedHandshakes (the lead's PROBE-D review, MAJOR): token-validated Initials that never finish their
+// handshake (AddrVerified slots that are never served) count as unfinished handshakes, not as served connections:
+// (a) they never evict a served connection of their address; (b) they never keep the address's unvalidated
+// handshakes out, and once accepted and stalled for preAuthEvictAfter a validated newcomer of the address closes one;
+// (c) filling the whole room with them does not lock other addresses out once they can be closed; (d) a validated
+// Initial (what a replayed early flight is) evicts nothing while the room is not full.
+func TestUnfinishedHandshakes(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(64+preAuthBudget, 16) // room 40, share 9
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted, aborted := map[*https3Slot]bool{}, map[*https3Slot]bool{}
+	admit := func(ip net.IP, verified bool) *https3Slot {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: verified})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	serve := func(slot *https3Slot, age time.Duration) bool {
+		return slot != nil && slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true)
+	}
+	// accepted marks a slot as HTTP/3 accepts it at 0.5-RTT (admission.serve gives it an abort), started age ago.
+	accepted := func(slot *https3Slot, age time.Duration) {
+		a.mu.Lock()
+		slot.abort = func() { aborted[slot] = true }
+		slot.started = time.Now().Add(-age)
+		a.mu.Unlock()
+	}
+	victim := net.IPv4(192, 0, 2, 1)
+
+	// (a) V's served neighbour, then a share of token Initials from V that never finish.
+	neighbour := admit(victim, false)
+	if !serve(neighbour, time.Minute) {
+		t.Fatal("V's connection refused")
+	}
+	var phantoms []*https3Slot
+	for range a.perIP {
+		phantom := admit(victim, true)
+		if phantom == nil {
+			t.Fatal("a token Initial within the share refused")
+		}
+		phantoms = append(phantoms, phantom)
+	}
+	if admit(victim, true) != nil || evicted[neighbour] {
+		t.Fatal("(a) a token Initial over the share was admitted or evicted V's served connection")
+	}
+	// (b) V's unvalidated handshakes are counted apart: a new device without a token gets in and is served.
+	device := admit(victim, false)
+	if device == nil || !serve(device, 0) || evicted[neighbour] {
+		t.Fatal("(b) phantom token Initials kept V's device out, or its service evicted V's other connection")
+	}
+	// Once accepted and stalled, a validated newcomer of V closes the oldest phantom.
+	accepted(phantoms[0], 2*time.Second)
+	accepted(phantoms[1], 3*time.Second)
+	if admit(victim, true) == nil || !aborted[phantoms[1]] || aborted[phantoms[0]] {
+		t.Fatal("(b) a validated newcomer did not close V's oldest stalled handshake")
+	}
+	// A live (young) accepted handshake is never closed.
+	accepted(phantoms[0], 0)
+	accepted(phantoms[2], 0)
+	for _, p := range phantoms[3:] {
+		accepted(p, 0)
+	}
+	if admit(victim, true) != nil || aborted[phantoms[0]] || aborted[phantoms[2]] {
+		t.Fatal("(d) a validated Initial closed a live handshake")
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+
+	// (c) Six addresses fill the whole room with unfinished token handshakes; another address's carrier gets in once
+	// they are accepted and stalled.
+	a = newHTTPS3Admission(64+preAuthBudget, 16)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	var room []*https3Slot
+	for i := 0; ; i++ {
+		slot := admit(net.IPv4(203, 0, byte(i/a.perIP), byte(1+i%a.perIP)), true) // spread over /24s and addresses
+		if slot == nil {
+			break
+		}
+		room = append(room, slot)
+	}
+	carrier := net.IPv4(198, 51, 100, 7)
+	if len(room) < a.preAuthCap || admit(carrier, true) != nil {
+		t.Fatalf("(c) %d unfinished handshakes, room %d; a carrier was admitted into a full room with nothing to close",
+			len(room), a.preAuthCap)
+	}
+	for _, slot := range room {
+		accepted(slot, 2*time.Second)
+	}
+	if c := admit(carrier, true); c == nil || !serve(c, 0) || !c.authorize() {
+		t.Fatal("(c) the room's stalled handshakes kept a carrier out")
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+
+	// Spoofed Initials (unvalidated) filling V's share never keep V's validated handshake out.
+	a = newHTTPS3Admission(64+preAuthBudget, 16)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	for range a.perIP {
+		if admit(victim, false) == nil {
+			t.Fatal("a spoofed Initial within the share refused")
+		}
+	}
+	if admit(victim, true) == nil {
+		t.Fatal("spoofed Initials kept V's validated handshake out")
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+
+	// (d) With room left, a validated Initial (an early flight carries one) evicts no served connection, even at the
+	// address's share of served ones.
+	a = newHTTPS3Admission(64+preAuthBudget, 16)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	var served []*https3Slot
+	for range a.perIP {
+		slot := admit(victim, false)
+		if !serve(slot, time.Minute) {
+			t.Fatal("served connection refused")
+		}
+		served = append(served, slot)
+	}
+	if admit(victim, true) == nil {
+		t.Fatal("(d) a validated Initial refused")
+	}
+	for _, s := range served {
+		if evicted[s] {
+			t.Fatal("(d) a validated Initial evicted a served connection at admission")
+		}
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+}

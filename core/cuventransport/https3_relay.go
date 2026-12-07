@@ -330,11 +330,14 @@ type https3Admission struct {
 	mu         sync.Mutex
 	total      int
 	authorized int                // Connections that carry a session; total−authorized are unauthorized.
-	pending    map[netip.Addr]int // Per IP bucket.
-	validated  map[netip.Addr]int // Validated and unauthorized, per IP bucket (authorized ones are not limited per IP).
-	preAuth    map[netip.Addr]int // Validated and unauthorized, per wide prefix.
-	holds      holdCounts         // HoldConnection.
-	slots      map[*https3Slot]struct{}
+	pending    map[netip.Addr]int // Unfinished handshakes whose address is not validated (spoofable), per IP bucket.
+	// verifiedPending counts unfinished handshakes whose first Initial's address was validated (Retry or a token),
+	// per IP bucket: replayable tokens make them no more than that (connContext).
+	verifiedPending map[netip.Addr]int
+	validated       map[netip.Addr]int // Validated and unauthorized, per IP bucket (authorized ones are not limited per IP).
+	preAuth         map[netip.Addr]int // Validated and unauthorized, per wide prefix.
+	holds           holdCounts         // HoldConnection.
+	slots           map[*https3Slot]struct{}
 	// windowBudget bounds what carrier and speed test connections' receive windows grow past
 	// https3ConnectionWindow, together;
 	// windowRaised is what they hold of it (https3Slot.growWindow).
@@ -371,16 +374,17 @@ func newHTTPS3Admission(budget, perIP int) *https3Admission {
 		share = min(perIP, share)
 	}
 	return &https3Admission{
-		budget:       budget,
-		perIP:        share,
-		perPrefix:    min(budget, prefixConnectionFactor*share),
-		preAuthCap:   preAuthCap,
-		pending:      make(map[netip.Addr]int),
-		validated:    make(map[netip.Addr]int),
-		preAuth:      make(map[netip.Addr]int),
-		holds:        newHoldCounts(),
-		slots:        make(map[*https3Slot]struct{}),
-		windowBudget: carrierWindowBudget(),
+		budget:          budget,
+		perIP:           share,
+		perPrefix:       min(budget, prefixConnectionFactor*share),
+		preAuthCap:      preAuthCap,
+		pending:         make(map[netip.Addr]int),
+		verifiedPending: make(map[netip.Addr]int),
+		validated:       make(map[netip.Addr]int),
+		preAuth:         make(map[netip.Addr]int),
+		holds:           newHoldCounts(),
+		slots:           make(map[*https3Slot]struct{}),
+		windowBudget:    carrierWindowBudget(),
 	}
 }
 
@@ -400,7 +404,14 @@ type https3Slot struct {
 	conn       *quic.Conn // Set once HTTP/3 serves the connection.
 	served     time.Time
 	evict      func() // Closes conn without waiting; set with it.
-	held       connHold
+	// started is when the connection's first Initial arrived; abort closes it without waiting, set once HTTP/3 has
+	// accepted it (admission.serve, at 0.5-RTT): an unfinished handshake can then be closed (closeStalledLocked).
+	started time.Time
+	abort   func()
+	// verified is set when the first Initial's address was validated (Retry or a token): until served, the slot
+	// counts in verifiedPending, else in pending.
+	verified bool
+	held     connHold
 	// promote runs once: it waits for the handshake, then records that HTTP/3
 	// serves the connection (admission.promote). Set before HTTP/3 serves it.
 	promote func() bool
@@ -551,29 +562,66 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	prefix := widePrefix(bucket)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if info.AddrVerified {
-		if !a.makeRoomLocked(time.Now(), bucket, prefix, true, true) {
+	// Every new connection is an unfinished handshake until HTTP/3 serves it (admission.serve, then promote), whether
+	// its Initial carried a valid token or not: a token proves the address once, not this handshake, and is
+	// replayable for its lifetime (the lead's PROBE-D review). An unfinished handshake counts in pending, in the total
+	// and among the unauthorized, never in validated or preAuth, and it displaces no served connection: its place is
+	// made when the handshake completes (serve's makeRoomLocked). One address's handshakes in flight are bounded by
+	// its share (beyond it requireRetry asks for Retry). When the room is full, a newcomer whose address is validated
+	// (Retry or a token) may close an unfinished handshake that has stalled for preAuthEvictAfter, of its own address
+	// over the share or of any at the global limit (closeStalledLocked); an unvalidated one, whose address may be
+	// spoofed, closes nothing.
+	now := time.Now()
+	verified := info.AddrVerified
+	anySlot := func(*https3Slot) bool { return true }
+	if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap {
+		// The room is full: a validated newcomer closes a stalled handshake, or else takes the place of a served
+		// unauthorized connection (evictLocked: one of its own address's, or another's served for
+		// preAuthEvictAfter), so connections that reconnect quickly cannot keep others out.
+		if !verified || !(a.closeStalledLocked(now, anySlot) || a.evictLocked(now, bucket, anySlot)) {
 			return nil, errHTTPS3Busy
 		}
-		a.validated[bucket]++
-		a.preAuth[prefix]++
+	}
+	// Unvalidated handshakes (spoofable) and validated ones are bounded per address separately, so Initials spoofed
+	// with an address never keep its validated handshakes out.
+	if verified {
+		if a.verifiedPending[bucket] >= a.perIP &&
+			!a.closeStalledLocked(now, func(s *https3Slot) bool { return s.bucket == bucket }) {
+			return nil, errHTTPS3Busy
+		}
+		a.verifiedPending[bucket]++
 	} else {
-		// The address may be spoofed, so the connection displaces no
-		// other. Retry is required from half the pre-auth room on, so
-		// unvalidated handshakes cannot accumulate under load.
-		// One address's handshakes in flight are bounded by its share (beyond it requireRetry asks for Retry, so
-		// this refusal is a backstop); its validated connections are not counted: at validation the newcomer
-		// takes the place of its oldest.
-		if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap || a.pending[bucket] >= a.perIP {
+		if a.pending[bucket] >= a.perIP {
 			return nil, errHTTPS3Busy
 		}
 		a.pending[bucket]++
 	}
 	a.total++
-	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, validated: info.AddrVerified}
+	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, started: now, verified: verified}
 	a.slots[slot] = struct{}{}
 	context.AfterFunc(ctx, slot.release)
 	return context.WithValue(ctx, https3SlotKey{}, slot), nil
+}
+
+// closeStalledLocked closes the oldest unfinished handshake for which match holds that HTTP/3 has accepted (so it can
+// be closed) and that started at least preAuthEvictAfter ago, and reports whether there was one. A live handshake
+// completes well within that, so only a stalled one goes, never a served connection.
+func (a *https3Admission) closeStalledLocked(now time.Time, match func(*https3Slot) bool) bool {
+	var oldest *https3Slot
+	for s := range a.slots {
+		if s.validated || s.abort == nil || now.Sub(s.started) < preAuthEvictAfter || !match(s) {
+			continue
+		}
+		if oldest == nil || s.started.Before(oldest.started) {
+			oldest = s
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	oldest.releaseLocked()
+	oldest.abort()
+	return true
 }
 
 // makeRoomLocked reports whether one more validated, unauthorized connection
@@ -603,6 +651,13 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 	if !mayEvict {
 		return false
 	}
+	return a.evictLocked(now, bucket, inTheWay)
+}
+
+// evictLocked evicts the served unauthorized connection that is in the way (inTheWay) and may go: not held, served
+// for preAuthEvictAfter unless it is bucket's own (PROBE-D); the oldest one with no request in progress, or else the
+// oldest. It reports whether there was one.
+func (a *https3Admission) evictLocked(now time.Time, bucket netip.Addr, inTheWay func(*https3Slot) bool) bool {
 	var oldest, oldestIdle *https3Slot
 	for s := range a.slots {
 		// An address's own connections may be evicted at any age (PROBE-D); another address's only after
@@ -642,6 +697,9 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
 		return
 	}
+	a.mu.Lock()
+	slot.abort = func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
+	a.mu.Unlock()
 	// Promotion happens once. An early attempt (REL-1b, before the handshake has validated the address) never
 	// evicts another connection (R4), and when it finds no room it is not final: the client redoes its request in
 	// 1-RTT, and the promotion after the handshake may evict as usual.
@@ -725,13 +783,22 @@ func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func(), mayEvic
 		if !a.makeRoomLocked(now, s.bucket, s.prefix, false, mayEvict) {
 			return false
 		}
-		decrement(a.pending, s.bucket)
+		s.unpendLocked()
 		a.validated[s.bucket]++
 		a.preAuth[s.prefix]++
 		s.validated = true
 	}
 	s.conn, s.served, s.evict = conn, now, evict
 	return true
+}
+
+// unpendLocked takes an unfinished handshake out of its per-address count.
+func (s *https3Slot) unpendLocked() {
+	if s.verified {
+		decrement(s.admission.verifiedPending, s.bucket)
+	} else {
+		decrement(s.admission.pending, s.bucket)
+	}
 }
 
 // connection returns the served connection, or nil.
@@ -818,7 +885,7 @@ func (s *https3Slot) releaseLocked() {
 	delete(a.slots, s)
 	a.total--
 	if !s.validated {
-		decrement(a.pending, s.bucket)
+		s.unpendLocked()
 		return
 	}
 	if s.authorized {

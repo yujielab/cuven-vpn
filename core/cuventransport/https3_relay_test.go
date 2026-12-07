@@ -705,11 +705,15 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	first, second := admit(ip, true), admit(ip, true)
 	serve(first, old+time.Second)
 	serve(second, old)
+	// The newcomer is an unfinished handshake until served; its place is made then (the lead's PROBE-D review).
 	third := admit(ip, true)
-	if third == nil || !evicted[first] || evicted[second] {
-		t.Fatal("per-IP limit did not evict the oldest unauthorized connection")
+	if third == nil || evicted[first] || evicted[second] {
+		t.Fatal("an unfinished handshake evicted a served connection, or was refused")
 	}
 	serve(third, young)
+	if !evicted[first] || evicted[second] {
+		t.Fatal("per-IP limit did not evict the oldest unauthorized connection")
+	}
 	if !second.authorize() || !third.authorize() || first.authorize() {
 		t.Fatal("authorization accounting is wrong")
 	}
@@ -734,16 +738,22 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 			network = append(network, slot)
 		}
 	}
-	if admit(net.IPv4(192, 0, 2, 6), true) != nil {
-		t.Fatal("network limit not enforced while no connection could be evicted")
+	// The network limit applies when a handshake completes (an unfinished one counts per address only).
+	tryServe := func(slot *https3Slot) bool {
+		return slot != nil && slot.serve(nil, time.Now(), func() { evicted[slot] = true }, true)
 	}
-	if admit(net.IPv4(198, 51, 100, 1), true) == nil {
+	if blocked := admit(net.IPv4(192, 0, 2, 6), true); tryServe(blocked) {
+		t.Fatal("network limit not enforced while no connection could be evicted")
+	} else if blocked != nil {
+		blocked.release()
+	}
+	if other := admit(net.IPv4(198, 51, 100, 1), true); !tryServe(other) {
 		t.Fatal("network limit blocked another network")
 	}
 	a.mu.Lock()
 	network[3].served = time.Now().Add(-old)
 	a.mu.Unlock()
-	if admit(net.IPv4(192, 0, 2, 6), true) == nil || !evicted[network[3]] {
+	if !tryServe(admit(net.IPv4(192, 0, 2, 6), true)) || !evicted[network[3]] {
 		t.Fatal("network limit did not evict the oldest unauthorized connection")
 	}
 

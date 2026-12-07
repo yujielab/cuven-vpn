@@ -384,6 +384,16 @@ from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every 
   victim address out, while Retry costs the real client one round trip and an off-path spoofer never receives the
   token (TestHTTPS3AdmissionAccounting).
 - An early (0-RTT) request's promotion never evicts (R4): with no room it gets 425 and redoes in 1-RTT.
+- Unfinished handshakes (the lead's review, MAJOR): a token proves an address once and is replayable for its
+  lifetime (quic-go skips Retry for a valid token, and checks only address, version and age), so a token-validated
+  Initial is an unfinished handshake until HTTP/3 serves it, like any other: counted per address (validated ones
+  apart from unvalidated ones, so spoofed Initials never keep an address's validated handshakes out), in the total
+  and among the unauthorized, never among the served connections, and it evicts no served connection at
+  admission (except, as before, at the global room limit: a validated newcomer takes the place of a served
+  unauthorized connection served for 1 s, or of its own address's). Its place among the served is made when its
+  handshake completes. Once HTTP/3 has accepted it (0.5-RTT), an unfinished handshake stalled for 1 s can be closed
+  by a validated newcomer: of its own address over the share, of any address at the room limit; a live handshake
+  never is (TestUnfinishedHandshakes, (a)–(d)).
 - TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
   address's own oldest idle connection is closed. Shape T's twin address keeps the 1 s guard for an address's own
   connections too (newTwinAdmission): they leave the admission when spliced, and a newcomer evicting one still on its
@@ -420,7 +430,12 @@ unauthorized room and the budget hold under 2000 addresses; carriers still admit
   network limit, 4 × share, as before); one IPv6 subscriber spread over several /64s of its /48 can reach the global
   Retry threshold;
 - a burst of parallel handshakes from one address over a real RTT: Retry-validated connections that are not served
-  yet cannot be evicted, so a burst larger than the share can meet a refusal (loopback showed none).
+  yet count in the address's share, so a burst larger than the share can meet a refusal (loopback showed none);
+- an unfinished handshake that HTTP/3 never accepts (a ClientHello split over Initials, only the first sent) cannot be
+  closed: quic-go gives no handle before the 0.5-RTT accept, and does not watch ConnContext's context. With a valid
+  token, one per address share per 5 s (the handshake idle timeout) locks that address's validated handshakes out,
+  and room/share addresses (6 at defaults) lock out new handshakes relay-wide, while refreshed. Asked of hs: a fork
+  patch closing the connection when ConnContext's context is cancelled, after which these become closable too.
 
 ## Open items
 
