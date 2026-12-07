@@ -1,0 +1,221 @@
+//go:build fieldlab && advlab && linux
+
+package romelab
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/privacy"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/romecore"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
+)
+
+func envInt(name string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+// reconnectRun is one run of the reconnect cell.
+type reconnectRun struct {
+	Row, Trigger            string
+	Index                   int
+	Seed                    uint64
+	Mbit                    float64 // the download's goodput over its window (the cut inside it)
+	StallMs                 int64   // the longest gap in inner TCP data to the client around the cut
+	FlowsResumed, FlowsLost float64 // the engine's counters after the run (Stats JSON)
+	RomeResumed             float64
+	Err                     string `json:",omitempty"`
+	StatsBefore, StatsAfter map[string]any
+}
+
+// stall is the longest gap between inner TCP data segments from the origin in [from, to).
+func stall(pcap string, from, to time.Time) (time.Duration, error) {
+	packets, err := privacy.ReadPcap(pcap)
+	if err != nil {
+		return 0, err
+	}
+	var last time.Time
+	var longest time.Duration
+	for _, p := range packets {
+		if p.UDP || len(p.Payload) == 0 || p.Src.Addr() != romecore.InnerServer || p.Time.Before(from) || !p.Time.Before(to) {
+			continue
+		}
+		if !last.IsZero() {
+			longest = max(longest, p.Time.Sub(last))
+		}
+		last = p.Time
+	}
+	if last.IsZero() {
+		return to.Sub(from), nil // nothing delivered: the whole window
+	}
+	return max(longest, to.Sub(last)), nil
+}
+
+func number(m map[string]any, key string) float64 {
+	if v, ok := m[key].(float64); ok {
+		return v
+	}
+	return 0
+}
+
+// TestReconnect is the reconnect cell: a 20 s download on the clean 20 Mbit/s 80 ms path, and at 8 s a trigger:
+// "pathchange" (Engine.NetworkChanged, as iOS reports a path change: the session re-attaches and resumes) or
+// "blackout" (the bridge drops everything both ways for ROMELAB_BLACKOUT_MS, default 3000, then the path returns).
+// Per run: goodput, the longest stall of inner data to the client (capture on the client's TUN) and the engine's
+// FlowsResumed / FlowsLost / RomeResumed. Rows romecore and romecore-t; n = CUVEN_FIELDLAB_RUNS (default 10).
+func TestReconnect(t *testing.T) {
+	bin := requireLab(t)
+	n := envInt("CUVEN_FIELDLAB_RUNS", 10)
+	blackout := time.Duration(envInt("ROMELAB_BLACKOUT_MS", 3000)) * time.Millisecond
+	triggers := strings.Split(os.Getenv("ROMELAB_TRIGGERS"), ",")
+	if triggers[0] == "" {
+		triggers = []string{"pathchange", "blackout"}
+	}
+	rowNames := []string{"romecore", "romecore-t"}
+	if v := os.Getenv("ROMELAB_ROWS"); v != "" {
+		rowNames = strings.Split(v, ",")
+	}
+	var path speed.Path
+	for _, p := range speed.BulkPaths() {
+		if p.Name == "clean 20 Mbit/s 80 ms" {
+			path = p
+		}
+	}
+	var results []reconnectRun
+	for _, trigger := range triggers {
+		for _, name := range rowNames {
+			for i := range n {
+				r := reconnectOnce(t, bin, name, trigger, path, i, blackout)
+				t.Logf("%s %s run %d: %.2f Mbit/s, stall %d ms, resumed %v lost %v rome-resumed %v %s", name, trigger, i,
+					r.Mbit, r.StallMs, r.FlowsResumed, r.FlowsLost, r.RomeResumed, r.Err)
+				results = append(results, r)
+			}
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Reconnect cell (%s, %s, commit %s): a 20 s download, the trigger at 8 s. Medians (range) over n=%d.\n\n", path.Name, time.Now().Format("2006-01-02"), Commit(), n)
+	b.WriteString("| row | trigger | goodput Mbit/s | longest stall ms | FlowsResumed | FlowsLost | failed |\n|---|---|---|---|---|---|---|\n")
+	for _, trigger := range triggers {
+		for _, name := range rowNames {
+			var mb, st, fr, fl []float64
+			failed := 0
+			for _, r := range results {
+				if r.Row != name || r.Trigger != trigger {
+					continue
+				}
+				if r.Err != "" {
+					failed++
+					continue
+				}
+				mb, st, fr, fl = append(mb, r.Mbit), append(st, float64(r.StallMs)), append(fr, r.FlowsResumed), append(fl, r.FlowsLost)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %d |\n", name, trigger, med(mb, 2), med(st, 0), med(fr, 0), med(fl, 0), failed)
+		}
+	}
+	t.Log("\n" + b.String())
+	if out := os.Getenv("ROMELAB_OUT"); out != "" {
+		os.MkdirAll(out, 0o755)
+		os.WriteFile(filepath.Join(out, "reconnect.md"), []byte(b.String()), 0o644)
+		data, _ := json.MarshalIndent(results, "", "  ")
+		os.WriteFile(filepath.Join(out, "reconnect.json"), append(data, '\n'), 0o644)
+	}
+}
+
+func med(v []float64, digits int) string {
+	if len(v) == 0 {
+		return "—"
+	}
+	s := slices.Clone(v)
+	slices.Sort(s)
+	m := s[len(s)/2]
+	if len(s)%2 == 0 {
+		m = (s[len(s)/2-1] + s[len(s)/2]) / 2
+	}
+	return fmt.Sprintf("%.*f (%.*f–%.*f)", digits, m, digits, s[0], digits, s[len(s)-1])
+}
+
+func reconnectOnce(t *testing.T, bin, name, trigger string, path speed.Path, i int, blackout time.Duration) reconnectRun {
+	seed := uint64(0x7ec0_0000 + i)
+	r := reconnectRun{Row: name, Trigger: trigger, Index: i, Seed: seed}
+	fail := func(err error) reconnectRun { r.Err = err.Error(); return r }
+	b, err := speed.StartBridge(fmt.Sprintf("rc%d", i%100), path, seed)
+	if err != nil {
+		return fail(err)
+	}
+	defer b.Close()
+	stopOrigin, err := speed.StartOrigin(b, "cubic")
+	if err != nil {
+		return fail(err)
+	}
+	defer stopOrigin()
+	row := Rows(bin, os.Getenv("ROMELAB_KEEP"))[name].(Rome)
+	var run *romecore.Running
+	row.ProductStarted = func(x *romecore.Running) { run = x }
+	s, err := row.Start(b)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Stop()
+	if run == nil {
+		return fail(fmt.Errorf("row %s is not a product-client row", name))
+	}
+	r.StatsBefore, _ = run.Stats()
+	dir := t.TempDir()
+	if k := os.Getenv("ROMELAB_KEEP"); k != "" {
+		dir = filepath.Join(k, fmt.Sprintf("reconnect-%s-%s-%d", name, trigger, i))
+		os.MkdirAll(dir, 0o755)
+	}
+	pcap := filepath.Join(dir, "tun.pcap")
+	capture := b.Command(b.ClientNS, "tcpdump", "-i", "flrome0", "--immediate-mode", "-U", "-s", "0", "-w", pcap, "tcp", "and", "src", "host", romecore.InnerServer.String())
+	if err := capture.Start(); err != nil {
+		return fail(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	start := time.Now()
+	cut := start.Add(8 * time.Second)
+	done, triggered := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(triggered)
+		select {
+		case <-done: // the download ended before the cut: no trigger
+			return
+		case <-time.After(time.Until(cut)):
+		}
+		switch trigger {
+		case "pathchange":
+			run.PathChange()
+		case "blackout":
+			b.SetFilter(func([]byte, bool, time.Time) (bool, bool) { return true, false })
+			time.Sleep(blackout)
+			b.SetFilter(nil)
+		}
+	}()
+	res, err := speed.Run(b, s, speed.Job{Kind: "down", Warm: 2 * time.Second, Measure: 18 * time.Second, Deadline: 90 * time.Second, Sender: "cubic"})
+	close(done)
+	<-triggered
+	time.Sleep(time.Second) // stats are written every second
+	capture.Process.Signal(os.Interrupt)
+	capture.Wait()
+	r.StatsAfter, _ = run.Stats()
+	r.FlowsResumed, r.FlowsLost, r.RomeResumed = number(r.StatsAfter, "RomeFlowsResumed"), number(r.StatsAfter, "RomeFlowsLost"), number(r.StatsAfter, "RomeResumed")
+	r.Mbit = res.Mbit
+	if err != nil {
+		r.Err = err.Error()
+	}
+	st, serr := stall(pcap, cut.Add(-time.Second), start.Add(20*time.Second))
+	if serr != nil && r.Err == "" {
+		r.Err = serr.Error()
+	}
+	r.StallMs = st.Milliseconds()
+	return r
+}

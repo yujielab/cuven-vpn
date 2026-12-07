@@ -1,0 +1,93 @@
+c2951390 Merge commit '0514fcd6' into HEAD
+3ef31045 Merge commit 'b18239d0' into HEAD
+b18239d0 ROME-CLIENT §6: bbrq's controller is quic-go patch 29 after the renumbering (lead's E0 review nit)
+diff --git a/core/internal/fieldlab/privacy/analyze.go b/core/internal/fieldlab/privacy/analyze.go
+index e54a8550..5eef18d8 100644
+--- a/core/internal/fieldlab/privacy/analyze.go
++++ b/core/internal/fieldlab/privacy/analyze.go
+@@ -78,6 +78,11 @@ func ReadPcap(path string) ([]Packet, error) {
+ 				continue
+ 			}
+ 			ip = frame[16:]
++		case 12, 101, 228: // raw IP (a TUN device), as DLT_RAW on Linux, LINKTYPE_RAW and LINKTYPE_IPV4
++			if len(frame) < 1 || frame[0]>>4 != 4 {
++				continue
++			}
++			ip = frame
+ 		default:
+ 			continue
+ 		}
+diff --git a/core/internal/fieldlab/romelab/rows.go b/core/internal/fieldlab/romelab/rows.go
+index 825e9d49..5ba003c6 100644
+--- a/core/internal/fieldlab/romelab/rows.go
++++ b/core/internal/fieldlab/romelab/rows.go
+@@ -19,6 +19,7 @@ import (
+ 
+ 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
+ 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs/speedrows"
++	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/romecore"
+ 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
+ )
+ 
+@@ -70,6 +71,11 @@ type Rome struct {
+ 	LogDir string
+ 	// Started, when set, is called with the running session's files: for cells that need the logs or the events.
+ 	Started func(Files)
++	// Product runs the product client (core/romeclient through mobile.StartRome, shape's romecore role on a kernel
++	// TUN, as the extension does) in place of the lab client; ProductStarted, when set, gets the running client
++	// (its Stats, PathChange and CheckConnection) for the reconnect cell.
++	Product        *romecore.Client
++	ProductStarted func(*romecore.Running)
+ }
+ 
+ // Files are a running Rome row's files.
+@@ -263,6 +269,35 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
+ 		return fail(fmt.Errorf("relay not ready: %s", out))
+ 	}
+ 	f.RelayPID = server.cmd.Process.Pid
++	if r.Product != nil {
++		if err := romecore.SetupServer(b); err != nil {
++			server.stop()
++			return fail(err)
++		}
++		pc := *r.Product
++		pc.Bin, pc.Link, pc.Dir = r.Bin, f.Link, dir
++		run, err := pc.Start(b)
++		if err != nil {
++			server.stop()
++			return fail(err)
++		}
++		if r.Started != nil {
++			r.Started(f)
++		}
++		if r.ProductStarted != nil {
++			r.ProductStarted(run)
++		}
++		s := run.Session()
++		stopClient := s.Stop
++		s.Stop = func() {
++			stopClient()
++			server.stop()
++			if r.LogDir == "" {
++				os.RemoveAll(dir)
++			}
++		}
++		return s, nil
++	}
+ 	clientArgs := []string{"-link", f.Link, "-server", fmt.Sprintf("%s:%d", speed.ServerAddr, RelayPort),
+ 		"-socks", fmt.Sprintf("127.0.0.1:%d", SOCKSPort), "-events", f.Events}
+ 	if r.Carrier != "" {
+@@ -363,6 +398,10 @@ func Rows(bin, keep string) map[string]speed.Protocol {
+ 		"rome-bbr-0rtt": rome("rome-bbr-0rtt", Rome{ClientBBR: true, ZeroRTT: true}),
+ 		// Hysteria 2 as tlab configured it from its documentation: BBR without a stated bandwidth, Brutal with the
+ 		// path's rate.
++		// The product client (romeclient via mobile.StartRome, shape's romecore role): carrier Q first (自动) and
++		// carrier T first (prefer TCP), the relay at its default sender.
++		"romecore":         rome("romecore", Rome{Product: &romecore.Client{}}),
++		"romecore-t":       rome("romecore-t", Rome{Product: &romecore.Client{Transport: 1}}),
+ 		"hysteria2-bbr":    speedrows.Rival{Protocol: configs.Hysteria2BBR, Bin: bin, LogDir: keep},
+ 		"hysteria2-brutal": speedrows.Rival{Protocol: configs.Hysteria2Brutal, Bin: bin, LogDir: keep},
+ 	}
+ M core/internal/fieldlab/privacy/analyze.go
+ M core/internal/fieldlab/romelab/rows.go
+?? core/internal/fieldlab/romelab/reconnect_test.go
