@@ -45,12 +45,13 @@ var ConstrainedLevels = []Level{
 	{1, 8, 3},
 }
 
-// PushLevels (Solomon push, on): denser schedules for 1–10 % random and bursty loss. With the 32-source sliding
+// PushLevels (Solomon push, OFF after a quick A/B: at 3 % loss, n=1, 0.57/0.61 against 0.59/0.65 Mbit/s with about
+// twice the repairs and no more recovered): denser schedules for 1–10 % random and bursty loss. With the 32-source sliding
 // window, a burst stays covered by every repair sent while it is in the window. (32,2) gives a 4-packet burst (the
 // Gilbert-Elliott cell's mean) only 2 repairs; (16,2) gives about 4, and the higher levels more. Overhead is 12.5,
 // 25, 37.5 and 50 %, within the decoder's budget (0.5 repairs and kept rows per source at most). Repair starts at
 // 0.1 % as before, and each level hands over earlier.
-var PushLevels = true
+var PushLevels = false
 
 var pushDefaultLevels = []Level{
 	{0.001, 0, 0},
