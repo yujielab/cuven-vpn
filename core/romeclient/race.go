@@ -283,6 +283,24 @@ func remember(cfg *Config, c Carrier, quicBlocked bool) {
 
 // rememberIn is remember into mem (settleQUIC keeps the memory it started with).
 func rememberIn(mem *netpath.CarrierMemory, cfg *Config, c Carrier, quicBlocked bool) {
+	if h, ok := c.(interface{ Handshaking() bool }); ok && !quicBlocked && c.Kind() == CarrierQ && h.Handshaking() {
+		// A 0-RTT carrier Q returns once it has early keys, before the server answered (review D): QUIC is judged
+		// by its handshake, within quicGrace, not by the early return. A handshake that never completes marks QUIC
+		// blocked, so the next attach starts with carrier T instead of paying for another early ticket.
+		go func() {
+			grace := time.NewTimer(quicGrace)
+			defer grace.Stop()
+			select {
+			case <-c.HandshakeComplete():
+				rememberIn(mem, cfg, c, false)
+			case <-c.Done():
+				mem.SetQUICBlocked(cfg.Network, true, cfg.now())
+			case <-grace.C:
+				mem.SetQUICBlocked(cfg.Network, true, cfg.now())
+			}
+		}()
+		return
+	}
 	now := cfg.now()
 	switch {
 	case quicBlocked:
