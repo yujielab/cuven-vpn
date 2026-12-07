@@ -86,6 +86,8 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"GCArmStats":                func() { _ = GCArmStats() },
 		"LastPanic":                 func() { _ = LastPanic() },
 		"SetGCArm":                  func() { SetGCArm(0) },
+		"SetIdleQuiet":              func() { SetIdleQuiet(true) },
+		"SetSleepTrim":              func() { SetSleepTrim(true) },
 		"ReadMemory":                func() { ReadMemory() },
 		"SetNetworkIdentity":        func() { SetNetworkIdentity("") },
 		"CarrierPriorApply":         func() { CarrierPriorApply("") },
