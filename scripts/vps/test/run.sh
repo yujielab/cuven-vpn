@@ -95,7 +95,8 @@ expect_eq() {
 # fresh_domain prints --no-domain for a first installation whose arguments
 # choose no domain: with --yes the installer needs --domain or --no-domain.
 fresh_domain() {
-    [[ ! -e $root/etc/cuven/cuven.conf && " $* " != *" --domain "* && " $* " != *" --no-domain "* ]] || return 0
+    [[ ! -e $root/etc/cuven/cuven.conf && " $* " != *" --domain "* && " $* " != *" --no-domain "* &&
+        " $* " != *" --wildcard-domain "* ]] || return 0
     printf '%s\n' --no-domain
 }
 
@@ -898,6 +899,96 @@ test_domain() {
     expect_status 0 install_cuven --no-domain
     expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
     expect_grep '^domain=$' "$root/etc/cuven/cuven.conf"
+}
+
+# test_wildcard: --wildcard-domain (C17/I19, opt-in) with DNS-01 (token root
+# 0600, systemd credential, deleted by --no-wildcard and uninstall) and with
+# your own certificate; one random label per relay in the QR codes.
+test_wildcard() {
+    new_env wildcard
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    local token=$root/etc/cuven/dns-token label payload
+    printf 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab\n' >"$env/token"
+    printf 'two tokens\n' >"$env/bad-token"
+    for bad in "--dns-provider cloudflare" "--wildcard-domain example.com" \
+        "--wildcard-domain example.com --dns-provider route53 --dns-token-file $env/token" \
+        "--wildcard-domain example.com --dns-provider cloudflare --dns-token-file $env/bad-token" \
+        "--wildcard-domain example.com --dns-provider cloudflare --dns-token-file $env/none" \
+        "--wildcard-domain example.com --domain relay.example.com --dns-provider cloudflare --dns-token-file $env/token" \
+        "--wildcard-domain example.com --no-wildcard --dns-provider cloudflare --dns-token-file $env/token" \
+        "--wildcard-domain example.com --dns-token-file $env/token --wildcard-cert $env/token --wildcard-key $env/token"; do
+        # shellcheck disable=SC2086 # The options are split on purpose.
+        expect_status 2 install_cuven $bad
+        expect_grep '^error: ' "$env/err"
+    done
+    expect_status 2 install_cuven --wildcard-domain example.com --dns-provider cloudflare
+    expect_grep 'needs --dns-token-file' "$env/err"
+    [[ ! -e $root/etc/cuven ]] || fail "argument errors changed files"
+
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device \
+        --wildcard-domain Example.COM --dns-provider cloudflare --dns-token-file "$env/token"
+    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare$' "$unit"
+    expect_grep '^LoadCredential=dns-token:/etc/cuven/dns-token$' "$unit"
+    expect_no_grep 'tls-cert' "$unit"
+    expect_eq "$(cat "$token")" AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab "token"
+    expect_mode "$token" 600
+    local file
+    for file in "$env/out" "$env/err" "$settings" "$unit"; do
+        expect_no_grep 'AbCdEfGh' "$file"
+    done
+    expect_grep 'DNS:Edit on example.com only' "$env/err"
+    expect_grep '^wildcard_domain=example.com$' "$settings"
+    expect_grep '^wildcard_mode=dns$' "$settings"
+    label=$(sed -n 's/^wildcard_label=//p' "$settings")
+    [[ $label =~ ^[a-z][a-z0-9]{7,11}$ ]] || fail "bad label '$label'"
+    payload=$(cat "$STUB_STATE/qr-input")
+    check_payload "$payload" iphone 10.66.66.2
+    expect_eq "$(field "$PAYLOAD_JSON" sni)" "$label.example.com" "payload sni"
+    expect_eq "$(field "$PAYLOAD_JSON" pin)" "" "payload pin"
+    expect_status 0 ctl status
+    expect_grep "wildcard for \*\.example\.com \(DNS-01 through Cloudflare; QR codes carry the name $label\.example\.com\)" "$env/out"
+
+    # A rerun keeps the token and the label; DNS-01 refuses hopping.
+    expect_status 0 install_cuven
+    expect_grep "^wildcard_label=$label$" "$settings"
+    [[ -s $token ]] || fail "a rerun deleted the token"
+    expect_status 2 install_cuven --hop-ports 20000-20099
+    expect_grep 'endpoint hopping needs a certificate file' "$env/err"
+
+    # Your own wildcard certificate: same label, no token, hopping allowed.
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=example.com \
+        -addext 'subjectAltName=DNS:*.example.com,DNS:example.com' -keyout "$env/wild.key" -out "$env/wild.pem" 2>/dev/null
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=other.test \
+        -addext 'subjectAltName=DNS:*.other.test' -keyout "$env/other.key" -out "$env/other.pem" 2>/dev/null
+    expect_status 1 install_cuven --wildcard-domain example.com --wildcard-cert "$env/other.pem" --wildcard-key "$env/other.key"
+    expect_grep 'does not cover \*.example.com' "$env/err"
+    expect_status 0 install_cuven --wildcard-domain example.com --wildcard-cert "$env/wild.pem" --wildcard-key "$env/wild.key" \
+        --hop-ports 20000-20099
+    [[ ! -e $token ]] || fail "the token was kept without DNS-01"
+    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem( |$)' "$unit"
+    expect_grep ' -hop-ports 20000-20099( |$)' "$unit"
+    expect_no_grep 'LoadCredential|acme-wildcard' "$unit"
+    expect_grep "^wildcard_label=$label$" "$settings"
+    expect_grep '^wildcard_mode=cert$' "$settings"
+    cmp -s "$env/wild.pem" "$root/etc/cuven/tls/cert.pem" || fail "the certificate was not installed"
+    expect_mode "$root/etc/cuven/tls/key.pem" 600
+
+    # --no-wildcard: back to a self-signed certificate and a pin.
+    expect_status 0 install_cuven --no-wildcard --no-hop
+    expect_grep '^wildcard_domain=$' "$settings"
+    cmp -s "$env/wild.pem" "$root/etc/cuven/tls/cert.pem" && fail "your certificate was kept as the self-signed one"
+    expect_status 0 ctl status
+    expect_grep 'certificate: self-signed, pin' "$env/out"
+
+    # --no-wildcard and uninstall delete the token.
+    expect_status 0 install_cuven --wildcard-domain example.com --dns-provider cloudflare --dns-token-file "$env/token"
+    expect_no_grep "^wildcard_label=$label$" "$settings"
+    [[ -s $token ]] || fail "no token"
+    expect_status 0 install_cuven --no-wildcard
+    [[ ! -e $token ]] || fail "--no-wildcard kept the token"
+    expect_status 0 install_cuven --wildcard-domain example.com --dns-provider cloudflare --dns-token-file "$env/token"
+    expect_status 0 ctl uninstall --yes
+    [[ ! -e $token ]] || fail "uninstall kept the token"
 }
 
 test_address_detection() {
@@ -2104,7 +2195,7 @@ test_installer_lock() {
 tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
-    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
+    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
