@@ -1,13 +1,14 @@
 package wg
 
 import (
+	"bytes"
 	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // Handshake initiation resend (reconnect speed). WireGuard retransmits an unanswered handshake initiation only after
@@ -41,6 +42,8 @@ const (
 	initiationMaxAge = 4500 * time.Millisecond
 	// initiationTimedResends is how many timer resends one initiation gets.
 	initiationTimedResends = 2
+	// initiationSpacing keeps initiations clear of wireguard-go's 20 ms initiation flood limit (HandshakeInitationRate).
+	initiationSpacing = 40 * time.Millisecond
 )
 
 // isWireGuardResponse reports a WireGuard handshake response.
@@ -60,8 +63,12 @@ type initiationGuard struct {
 	// same carrier and path at once.
 	sentOn   *activeCarrier
 	sentPath netpath.Hint
-	timed  int
-	timer  *time.Timer
+	// lastSend is when the latest initiation or copy went out (or is booked to): wireguard-go drops an initiation
+	// consumed within 20 ms of the previous one from the peer, so a copy just before WireGuard's own fresh
+	// initiation would leave the fresh one unanswered for 5 s. Every send keeps initiationSpacing after the last.
+	lastSend time.Time
+	timed    int
+	timer    *time.Timer
 	// Resent counts copies sent, for tests and stats.
 	resent atomic.Uint64
 }
@@ -70,17 +77,45 @@ type initiationGuard struct {
 // timer.
 func (m *carrierManager) sendInitiation(msg []byte, tag sendq.Tag) {
 	ac := m.current.Load()
-	if initiationResend.Load() {
-		g := &m.initGuard
-		g.mu.Lock()
-		g.msg = append(g.msg[:0], msg...)
-		g.sentAt = time.Now()
-		g.timed = 0
-		g.sentOn, g.sentPath = ac, carrierPath(ac)
-		m.armInitiationLocked(m.initiationWait())
-		g.mu.Unlock()
+	if !initiationResend.Load() {
+		m.sendDataOn(ac, msg, tag)
+		return
 	}
-	m.sendDataOn(ac, msg, tag)
+	g := &m.initGuard
+	now := time.Now()
+	g.mu.Lock()
+	g.msg = append(g.msg[:0], msg...)
+	g.sentAt = now
+	g.timed = 0
+	g.sentOn, g.sentPath = ac, carrierPath(ac)
+	m.armInitiationLocked(m.initiationWait())
+	wait := g.spaceLocked(now)
+	g.mu.Unlock()
+	if wait == 0 {
+		m.sendDataOn(ac, msg, tag)
+		return
+	}
+	// A copy went out moments ago: WireGuard's fresh initiation waits until it is clear of the flood limit.
+	held := append([]byte(nil), msg...)
+	time.AfterFunc(wait, func() {
+		if m.isClosed() {
+			return
+		}
+		ac := m.current.Load()
+		g.mu.Lock()
+		if bytes.Equal(g.msg, held) {
+			g.sentOn, g.sentPath = ac, carrierPath(ac)
+		}
+		g.mu.Unlock()
+		m.sendDataOn(ac, held, tag)
+	})
+}
+
+// spaceLocked books the next send initiationSpacing after the previous one and returns how long it must wait.
+func (g *initiationGuard) spaceLocked(now time.Time) time.Duration {
+	wait := max(g.lastSend.Add(initiationSpacing).Sub(now), 0)
+	g.lastSend = now.Add(wait)
+	return wait
 }
 
 func carrierPath(ac *activeCarrier) netpath.Hint {
@@ -104,11 +139,15 @@ func (m *carrierManager) armInitiationLocked(d time.Duration) {
 	}
 }
 
-// noteResponse ends the guard's interest in the current initiation.
-func (m *carrierManager) noteResponse() {
+// noteResponse ends the guard's interest in the pending initiation when response answers it (its receiver index is
+// the initiation's sender index); an answer to an older initiation leaves the newer one watched.
+func (m *carrierManager) noteResponse(response []byte) {
 	g := &m.initGuard
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if len(g.msg) < 8 || !bytes.Equal(response[8:12], g.msg[4:8]) {
+		return
+	}
 	g.msg = g.msg[:0]
 	if g.timer != nil {
 		g.timer.Stop()
@@ -171,19 +210,34 @@ func (m *carrierManager) carrierMoved() {
 	}
 }
 
-// resendInitiation sends a copy on the current carrier and records it as the latest copy's carrier and path.
+// resendInitiation sends a copy on the current carrier, initiationSpacing clear of the previous send, while msg is
+// still the pending initiation, and records the copy's carrier and path.
 func (m *carrierManager) resendInitiation(msg []byte) {
-	ac := m.current.Load()
-	if ac == nil {
-		return
-	}
 	g := &m.initGuard
 	g.mu.Lock()
-	g.sentOn, g.sentPath = ac, carrierPath(ac)
+	wait := g.spaceLocked(time.Now())
 	g.mu.Unlock()
-	if _, err := m.sendCopy(ac, msg); err == nil {
-		g.resent.Add(1)
+	send := func() {
+		ac := m.current.Load()
+		if ac == nil || m.isClosed() {
+			return
+		}
+		g.mu.Lock()
+		if !bytes.Equal(g.msg, msg) || time.Since(g.sentAt) >= initiationMaxAge {
+			g.mu.Unlock()
+			return
+		}
+		g.sentOn, g.sentPath = ac, carrierPath(ac)
+		g.mu.Unlock()
+		if _, err := m.sendCopy(ac, msg); err == nil {
+			g.resent.Add(1)
+		}
 	}
+	if wait == 0 {
+		send()
+		return
+	}
+	time.AfterFunc(wait, send)
 }
 
 // stopInitiationGuard stops the timer (manager shutdown).

@@ -3,6 +3,8 @@ package wg
 import (
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
 // A network change that cuts the old path while WireGuard's keys need a handshake (the initiation goes out on the
@@ -45,8 +47,9 @@ func TestInitiationResendQuietOnCleanPath(t *testing.T) {
 
 // With the switch off the tunnel behaves as before: the guard sends nothing.
 func TestInitiationResendOff(t *testing.T) {
+	was := initiationResend.Load()
 	EnableInitiationResend(false)
-	t.Cleanup(func() { EnableInitiationResend(true) })
+	t.Cleanup(func() { EnableInitiationResend(was) })
 	env := newTestEnv(t, true, 0)
 	client := failoverOpen(t, t.Context(), env.cfg)
 	assertPacketRoundTrip(t, t.Context(), client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
@@ -64,5 +67,26 @@ func TestIsWireGuardResponse(t *testing.T) {
 	msg[0] = 1
 	if isWireGuardResponse(msg) {
 		t.Fatal("an initiation type read as a response")
+	}
+}
+
+// Only the response to the pending initiation ends the watch: an answer to an older copy does not.
+func TestInitiationGuardMatchesResponse(t *testing.T) {
+	m := &carrierManager{closing: make(chan struct{})}
+	t.Cleanup(m.stopInitiationGuard)
+	initiation := make([]byte, wgInitiationSize)
+	initiation[0], initiation[4] = 1, 0xaa
+	m.sendInitiation(initiation, sendq.Tag{})
+	stale := make([]byte, wgResponseSize)
+	stale[0], stale[8] = 2, 0xbb
+	m.noteResponse(stale)
+	if len(m.initGuard.msg) == 0 {
+		t.Fatal("a response to another initiation ended the watch")
+	}
+	match := make([]byte, wgResponseSize)
+	match[0], match[8] = 2, 0xaa
+	m.noteResponse(match)
+	if len(m.initGuard.msg) != 0 {
+		t.Fatal("the matching response did not end the watch")
 	}
 }

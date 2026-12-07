@@ -34,8 +34,9 @@ import (
 func TestReconnectSpeedLab(t *testing.T) {
 	perfRequire(t)
 	if v := os.Getenv("CUVEN_INIT_RESEND"); v != "" {
+		was := initiationResend.Load()
 		EnableInitiationResend(v == "1")
-		t.Cleanup(func() { EnableInitiationResend(true) })
+		t.Cleanup(func() { EnableInitiationResend(was) })
 	}
 	n := 20
 	if os.Getenv(perfRunsEnv) != "" {
