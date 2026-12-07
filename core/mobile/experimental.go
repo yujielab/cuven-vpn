@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Experimental features: the catalogue behind 设置 › 通用 › 实验性功能 (ROADMAP16 decision 30, owner decision D-05)
@@ -68,6 +69,10 @@ type experiment struct {
 	// listed only once *apply is set, so the page never shows a switch that does nothing. Profile features have none.
 	apply *func(on bool)
 }
+
+// experimentDefaults applies the rows' DefaultOn (true except in tests of the explicit choice and arm rules, which
+// turn it off with withoutExperimentDefaults).
+var experimentDefaults = func() *atomic.Bool { b := new(atomic.Bool); b.Store(true); return b }()
 
 // Sections of the page, in order.
 const (
@@ -231,7 +236,8 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			}
 			continue
 		}
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable) || (e.DefaultOn && !fromSaved["no-"+e.ID])
+		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable) ||
+			(e.DefaultOn && experimentDefaults.Load() && !fromSaved["no-"+e.ID])
 		enabled := wanted && experimentMeets(e, met)
 		if e.apply != nil {
 			(*e.apply)(enabled)

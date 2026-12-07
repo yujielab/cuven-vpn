@@ -130,6 +130,7 @@ func TestExperimentalListShape(t *testing.T) {
 }
 
 func TestExperimentalSet(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	saved, reach := experiments, experimentsReachExtension
 	experimentsReachExtension = true
 	t.Cleanup(func() {
@@ -222,6 +223,7 @@ func ids(list []experiment) []string {
 // With every real seam wired, the real catalogue keeps its rules: nothing is listed before the extension is reached,
 // the persona needs HTTPS/3, the PQ switch is never an arm, and every switch is turned off again.
 func TestRealCatalogueWired(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	type seam struct {
 		at  *func(bool)
 		was func(bool)
@@ -452,6 +454,7 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 
 // 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
 func TestEarlySettingsExcludesFallback(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	if got := ExperimentalSet(experimentEarlySettings, "", "hy2"); got != experimentEarlySettings {
 		t.Fatalf("on = %q", got)
@@ -470,6 +473,7 @@ func TestEarlySettingsExcludesFallback(t *testing.T) {
 
 // 唤醒后立即重连 is for Cuven Solomon only (Hysteria 2 already redials on that rule) and may be an arm outside 高安全模式.
 func TestWakeRedialNeedsSolomon(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	if got := ExperimentalSet(experimentWakeRedial, "", "cuven,rawudp"); got != experimentWakeRedial {
 		t.Fatalf("on = %q", got)
@@ -487,6 +491,7 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 
 // 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
 func TestFastResumeConditions(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
 		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
 	}
@@ -587,6 +592,7 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 // While BBRv3 and 断路器 are gated, every 隧道拥塞控制 choice runs NewReno: none may be a 对比测试 arm (a run would
 // report "no difference" as a result), though the user may still choose one, and the catalogue says so per choice.
 func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	for _, id := range []string{experimentTunnelCCBreaker, experimentTunnelCCBBR3, experimentTunnelCCAuto} {
 		if got := ExperimentalSet("", id, "cuven,https3"); got != "" {
@@ -627,6 +633,7 @@ func TestWakeRedialClaims(t *testing.T) {
 // TCP 加速's honest claims (DECISIONS #7): what the relay sees, that it needs -tcp-termination, the lab number as
 // lab only, and its exclusions; and the engine asks for it only with the switch on, on HTTPS/3, outside 高安全模式.
 func TestTCPTermClaims(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	var row experiment
 	for _, e := range experiments {
 		if e.ID == experimentTCPTerm {
