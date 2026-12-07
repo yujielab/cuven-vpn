@@ -279,6 +279,7 @@ func (d *flowDuplicator) stop() {
 		d.timer.Stop()
 	}
 	d.tail = nil
+	d.head, d.count = 0, 0 // nothing queued outlives the device
 }
 
 // dupTUN is the tunnel's TUN as wireguard-go reads it with LOSSY-E on: every packet read is classified.
@@ -317,7 +318,7 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 	}
 	dup := newFlowDuplicator(mtu, func() bool {
 		ac := m.current.Load()
-		return on && ac != nil && ac.conn.kind() == CarrierHTTPS3
+		return on && ac != nil && ac.conn.kind() == CarrierHTTPS3 && !delayLineActive(m.obf)
 	}, func(message []byte) int {
 		// Sealed directly, as cover is: the 混淆 layer neither holds a copy nor counts it as payload; its bytes are
 		// the DUP tag of REGISTRY §11.3 (FlowDuplicateBytes).
@@ -328,6 +329,13 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 		return wire
 	})
 	return dupTUN{memoryTUN: t, dup: dup}, dupBind{relayBind: b, dup: dup}, dup
+}
+
+// delayLineActive reports whether the 混淆 level 2 delay line is holding data now (holdData's condition). Copies are
+// off then: they are sealed outside the delay line, so a copy could leave before its delayed original at an
+// un-jittered time and show what the delay line hides (R1).
+func delayLineActive(o *clientObfuscation) bool {
+	return o != nil && o.delay != nil && o.running.Load() && o.params().MaxJitter > 0
 }
 
 // FlowDuplicates returns how many copies LOSSY-E has sent (0 with the switch off).

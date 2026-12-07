@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
@@ -345,5 +346,35 @@ func TestFlowDuplicationOffIsInert(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if n := client.FlowDuplicates(); n != 0 {
 		t.Fatalf("%d copies with the switch off", n)
+	}
+}
+
+// TestFlowDuplicationOffUnderDelayLine (R1): with the 混淆 level 2 delay line holding data, no copy is sent (a copy
+// sealed outside it could leave before its delayed original); at level 1 the same traffic is copied.
+func TestFlowDuplicationOffUnderDelayLine(t *testing.T) {
+	for _, level := range []cover.Level{cover.Balanced, cover.Strong} {
+		env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+		cfg := env.cfg
+		cfg.Carriers = []Carrier{CarrierHTTPS3}
+		cfg.FlowDuplication = true
+		cfg.Obfuscation = level
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		if got := delayLineActive(client.mgr.obf); got != (level == cover.Strong) {
+			t.Fatalf("level %d: delay line active %v", level, got)
+		}
+		before := client.FlowDuplicates()
+		for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0)} {
+			if err := client.WritePacket(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		copies := client.FlowDuplicates() - before
+		if level == cover.Strong && copies != 0 || level == cover.Balanced && copies == 0 {
+			t.Fatalf("level %d: %d copies", level, copies)
+		}
+		cancel()
 	}
 }
