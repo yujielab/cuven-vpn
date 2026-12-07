@@ -490,8 +490,10 @@ The default is your own domain: --domain NAME, a name that resolves to this
 server, gets a publicly trusted (Let's Encrypt) certificate, so the relay shows
 a name and a real certificate; add --decoy-dir PATH or --decoy-url URL so probes
 see an ordinary website. A first installation asks for the domain on the
-terminal; with --yes or without a terminal it needs --domain NAME or
---no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
+terminal and, without one, offers a free name for this server's IPv4 address
+(--auto-domain: A-B-C-D.sslip.io, a real server name with a Let's Encrypt
+certificate, no DNS work). With --yes or without a terminal it needs
+--domain NAME, --auto-domain or --no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
 easier to identify (clients send no server name, the certificate is
 self-signed, and without a decoy probes get the relay's plain 404).
 
@@ -500,6 +502,10 @@ Options:
                     already resolve to this server; the QR code carries the
                     name. Without it the relay uses a self-signed
                     certificate and the QR code carries its pin.
+  --auto-domain     a free name for the server's IPv4 address under sslip.io
+                    (A-B-C-D.sslip.io) with a Let's Encrypt certificate:
+                    clients send a real server name without your own domain.
+                    Needs port 443 and an IPv4 address; otherwise the bare IP
   --no-domain       fallback: use the bare IP with a self-signed certificate
                     (easier to identify); also switches an installation that
                     uses --domain back to it
@@ -621,7 +627,7 @@ Manage codes and clients afterwards with cuvenctl (cuvenctl help).
 EOF
 }
 
-OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
+OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
@@ -688,10 +694,11 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
+            --auto-domain) OPT_AUTO_DOMAIN=1 ;;
             --single-device) OPT_SINGLE=1 ;;
             --quic-bbr) OPT_QUIC_BBR=1 ;;
             --no-quic-bbr) OPT_NO_QUIC_BBR=1 ;;
@@ -726,6 +733,10 @@ parse_args() {
     if [[ -n $OPT_DOMAIN ]]; then
         ((OPT_NO_DOMAIN == 0)) || usage_error "--domain and --no-domain cannot be combined"
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
+    fi
+    if ((OPT_AUTO_DOMAIN)); then
+        [[ -z $OPT_DOMAIN$OPT_WILDCARD_DOMAIN ]] && ((OPT_NO_DOMAIN == 0)) ||
+            usage_error "--auto-domain cannot be combined with --domain, --wildcard-domain or --no-domain"
     fi
     check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
@@ -875,15 +886,18 @@ new_wildcard_label() {
 # a bare IP the fallback the operator picks knowingly. It asks on the terminal;
 # with --yes or without a terminal it refuses.
 choose_domain() {
-    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for the bare IP: "
+    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for other choices: "
     if [[ ${ASSUME_YES:-0} == 1 ]] || ! { printf '%s' "$prompt" >/dev/tty; } 2>/dev/null; then
-        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
+        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate), --auto-domain (a free A-B-C-D.sslip.io name for the address) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
     fi
     while :; do
-        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME or --no-domain"
+        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME, --auto-domain or --no-domain"
         answer=${answer,,}
         if [[ -z $answer ]]; then
-            if confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
+            if confirm "No domain of your own: use a free name for this server's IPv4 address (A-B-C-D.sslip.io) with a Let's Encrypt certificate instead? Clients then send a real server name (recommended over the bare IP)."; then
+                DOMAIN=$AUTO_DOMAIN
+                return
+            elif confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
                 DOMAIN=''
                 return
             fi
@@ -895,6 +909,22 @@ choose_domain() {
         fi
         printf '%s' "$prompt" >/dev/tty
     done
+}
+
+# AUTO_DOMAIN marks --auto-domain until the address is known.
+AUTO_DOMAIN='@auto'
+
+# resolve_auto_domain turns the --auto-domain marker into A-B-C-D.sslip.io for
+# HOST (DESIGN19 FP-3), or the bare IP when that cannot work (an IPv6 HOST).
+resolve_auto_domain() {
+    [[ $DOMAIN == "$AUTO_DOMAIN" ]] || return 0
+    if valid_ipv4 "$HOST" && public_ipv4 "$HOST"; then
+        DOMAIN="${HOST//./-}.sslip.io"
+        log "Using the free server name $DOMAIN (sslip.io answers it with $HOST); clients send it as the server name"
+    else
+        warn "--auto-domain needs a public IPv4 address; $HOST has none, so the bare IP is used"
+        DOMAIN=''
+    fi
 }
 
 # resolve_options merges the options with a previous installation's settings.
@@ -912,6 +942,8 @@ resolve_options() {
         DOMAIN=$OPT_DOMAIN
     elif ((OPT_NO_DOMAIN)); then
         DOMAIN=''
+    elif ((OPT_AUTO_DOMAIN)); then
+        DOMAIN=$AUTO_DOMAIN
     elif ((HAVE_PREVIOUS)) || [[ -n $OPT_WILDCARD_DOMAIN ]]; then
         DOMAIN=$PREV_DOMAIN # --wildcard-domain is a choice too; it clears DOMAIN below
     else
@@ -933,6 +965,11 @@ resolve_options() {
         WILDCARD_DOMAIN='' WILDCARD_LABEL='' WILDCARD_MODE=''
     fi
     PREV_SERVER_NAME=$(server_name)
+    if [[ $DOMAIN == "$AUTO_DOMAIN" && $PORT != 443 ]]; then
+        ((OPT_AUTO_DOMAIN == 0)) || die "--auto-domain needs port 443: the CA validates the name with TLS-ALPN-01 on TCP 443"
+        warn "port $PORT is not 443, so no free server name: the bare IP is used"
+        DOMAIN=''
+    fi
     if [[ -n $DOMAIN && $PORT != 443 ]]; then
         die "--domain needs port 443: the CA validates the domain with TLS-ALPN-01 on TCP 443"
     fi
@@ -2152,6 +2189,7 @@ main() {
     install_packages
     check_wireguard
     detect_addresses
+    resolve_auto_domain
     detect_firewall
     check_port_free
     warn_other_tunnels
@@ -2243,9 +2281,9 @@ fingerprint_advice() {
         decoy=1
     fi
     if [[ -z $DOMAIN$WILDCARD_DOMAIN ]]; then
-        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url。裸 IP 仍可完全正常使用。"
-        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url. A bare IP still works fully."
-        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url；没有域名时可用 --auto-domain（免费的 A-B-C-D.sslip.io 名称）。裸 IP 仍可完全正常使用。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url; without one, --auto-domain gives a free A-B-C-D.sslip.io name. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME (or --auto-domain) with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."
