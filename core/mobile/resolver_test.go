@@ -757,7 +757,7 @@ func (adoptingShield) Inbound([]byte) shield.Verdict { return shield.Forward }
 // (only the reset for the server does), and the server's packets for it never reach the device.
 func TestResolverAcceptPath(t *testing.T) {
 	rig := newResolverRig(t, "smart", false)
-	res, err := NewResolver(`{"stage":"serve","mode":"smart","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","accept":true}`)
+	res, err := NewResolver(`{"stage":"serve","mode":"smart","doh":"https://dns.test/dns-query","bootstrap":["192.0.2.1"],"r4":"198.19.255.53","local4":"10.7.0.2","accept":true,"noPrewarm":true}`)
 	if err != nil {
 		t.Fatal(err)
 	}
