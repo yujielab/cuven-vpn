@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -618,6 +619,52 @@ func TestWakeRedialClaims(t *testing.T) {
 	for _, wrong := range []string{"超过 30 秒没有收到服务器的任何数据", "含 WireGuard 握手", "完整重连", "Hysteria 2 现在也按同样的规则重连", "不重新握手", "没有可用网络时不会尝试", "网络恢复后按现在的方式恢复连接"} {
 		if strings.Contains(info, wrong) {
 			t.Errorf("info still claims %q", wrong)
+		}
+	}
+}
+
+// TCP 加速's honest claims (DECISIONS #7): what the relay sees, that it needs -tcp-termination, the lab number as
+// lab only, and its exclusions; and the engine asks for it only with the switch on, on HTTPS/3, outside 高安全模式.
+func TestTCPTermClaims(t *testing.T) {
+	var row experiment
+	for _, e := range experiments {
+		if e.ID == experimentTCPTerm {
+			row = e
+		}
+	}
+	for _, want := range []string{
+		"服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。",
+		"需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。",
+		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
+		"实验室 1 % 丢包、80 ms 下约 19 Mbit/s，未开启时约 1.2 Mbit/s（3 次），尚未经过实地测试。",
+		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。",
+	} {
+		if !strings.Contains(row.Info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"更快", "不会看到", "看不到", "无隐私代价"} {
+		if strings.Contains(row.Info+row.Detail+row.Memory, wrong) {
+			t.Errorf("claims %q", wrong)
+		}
+	}
+	if row.Memory != "不写入存储：代连中的 TCP 连接只在隧道扩展的内存中保留到连接结束；服务器也只在内存中处理它们。" {
+		t.Errorf("memory = %q", row.Memory)
+	}
+	if !slices.Contains(row.Excludes, experimentHighSecurity) || !slices.Contains(row.Excludes, experimentNeedsSmart) ||
+		!slices.Contains(row.Requires, experimentNeedsHTTPS3) || row.RelayBit != int(cuventransport.NegTrm) {
+		t.Errorf("row gates: requires %v, excludes %v, relay bit %d", row.Requires, row.Excludes, row.RelayBit)
+	}
+	saved := tcpTermination.Load()
+	t.Cleanup(func() { tcpTermination.Store(saved) })
+	for _, c := range []struct {
+		on, https3, high bool
+		want             bool
+	}{{false, true, false, false}, {true, true, false, true}, {true, false, false, false}, {true, true, true, false}} {
+		tcpTermination.Store(c.on)
+		got, mode := tcpTermConfig(c.https3, c.high)
+		if got != c.want || (got && mode != wg.ModeStandard) || (!got && mode != wg.ModeUnset) {
+			t.Errorf("switch %v https3 %v high %v: %v %v", c.on, c.https3, c.high, got, mode)
 		}
 	}
 }
