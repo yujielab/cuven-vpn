@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -371,4 +372,67 @@ func TestWakeRedialOnlyWhenAskedAndStale(t *testing.T) {
 		t.Fatalf("%d reconnects for one wake", n)
 	}
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+}
+
+// TestIdleKeepersHoldRelaySession (R4): with the idle-keeper switch on, an idle tunnel past the ramp keeps its
+// carrier through more than two relay session idle timeouts (the relay counts only WireGuard frames), with no
+// reconnect, and still carries traffic afterwards.
+func TestIdleKeepersHoldRelaySession(t *testing.T) {
+	if testing.Short() {
+		t.Skip("70 s")
+	}
+	savedIdle, savedMin, savedMax := innerIdleAfter, idleRampMin, idleRampMax
+	innerIdleAfter, idleRampMin, idleRampMax = 500*time.Millisecond, time.Second, 2*time.Second
+	t.Cleanup(func() { innerIdleAfter, idleRampMin, idleRampMax = savedIdle, savedMin, savedMax })
+	EnableIdleKeepers(true)
+	t.Cleanup(func() { EnableIdleKeepers(false) })
+	const relayIdle = 30 * time.Second
+	env := itestStart(t, cuventransport.RelayConfig{IdleTimeout: relayIdle}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cfg := env.cfg
+	cfg.Obfuscation = cover.Balanced
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	before, carrier := client.mgr.reconnects.Load(), client.mgr.current.Load()
+	time.Sleep(2*relayIdle + 5*time.Second)
+	if !client.obf.stretched.Load() {
+		t.Fatal("the keepers never stretched")
+	}
+	if n := client.mgr.reconnects.Load() - before; n != 0 || client.mgr.current.Load() != carrier {
+		t.Fatalf("%d reconnects (carrier replaced %v) while idle with stretched keepers", n, client.mgr.current.Load() != carrier)
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+}
+
+// TestIdleRampSurvivesRekeys (R4's probe): an idle tunnel with the idle-keeper switch on spans two WireGuard rekeys
+// (~120 s each) with a single idle ramp; before the fix each rekey ended it and a new one began.
+//
+// It takes 5 minutes, which would push the package past go test's default 10 min timeout under -race: it runs with
+// CUVEN_LONG=1, like R4's 60 s flaky-link cells (CUVEN_R4FLAKY).
+func TestIdleRampSurvivesRekeys(t *testing.T) {
+	if os.Getenv("CUVEN_LONG") == "" {
+		t.Skip("5 min: set CUVEN_LONG=1")
+	}
+	savedIdle, savedMin, savedMax := innerIdleAfter, idleRampMin, idleRampMax
+	innerIdleAfter, idleRampMin, idleRampMax = 500*time.Millisecond, time.Second, 2*time.Second
+	t.Cleanup(func() { innerIdleAfter, idleRampMin, idleRampMax = savedIdle, savedMin, savedMax })
+	EnableIdleKeepers(true)
+	t.Cleanup(func() { EnableIdleKeepers(false) })
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Minute)
+	defer cancel()
+	cfg := env.cfg
+	cfg.Obfuscation = cover.Balanced
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	before, _ := lastHandshake(client.device)
+	time.Sleep(5 * time.Minute)
+	after, _ := lastHandshake(client.device)
+	if after == before {
+		t.Fatal("no rekey in 5 idle minutes: the probe tests nothing")
+	}
+	if n := client.obf.ramps.Load(); n != 1 || !client.obf.stretched.Load() {
+		t.Fatalf("%d idle ramps (stretched %v) across rekeys in one idle period", n, client.obf.stretched.Load())
+	}
 }

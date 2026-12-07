@@ -867,6 +867,23 @@ func (t *Tunnel) monitor(ctx context.Context, watch *handshakeWatch) {
 			return
 		case <-timer.C:
 		}
+		// Idle keepers past their ramp (wg.EnableIdleKeepers, off by default): the probe waits for the single
+		// keeper's next keepalive, at most cover.IdleKeeperMax away, and goes out in the same radio wake instead of
+		// on a clock of its own. With the switch off alignedKeeper is nil and nothing changes.
+		if fired := t.obf.alignedKeeper(); fired != nil {
+			wait := time.NewTimer(cover.IdleKeeperMax + time.Second)
+			select {
+			case <-ctx.Done():
+				wait.Stop()
+				return
+			case <-t.tun.done:
+				wait.Stop()
+				return
+			case <-fired:
+			case <-wait.C:
+			}
+			wait.Stop()
+		}
 		fatal, err := t.check(ctx, watch)
 		if fatal {
 			if ctx.Err() == nil {
