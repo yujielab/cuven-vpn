@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -18,10 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
-	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/netpath"
+	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/shaping/channel"
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -133,7 +133,7 @@ func TestStopBeforeStart(t *testing.T) {
 	engine := NewEngine()
 	engine.Stop()
 	engine.Stop()
-	if err := engine.Start("127.0.0.1:443", "test", "localhost", "", 0, 1380, false, false, false); !errors.Is(err, errEngineUsed) {
+	if err := engine.StartRome(testRomeLink(t, "127.0.0.1:443"), 1380, false, false); !errors.Is(err, errEngineUsed) {
 		t.Fatalf("Start after Stop returned %v", err)
 	}
 	if _, err := engine.ReadBatch(); !errors.Is(err, errEngineInactive) {
@@ -158,7 +158,7 @@ func TestStopCancelsStartup(t *testing.T) {
 	defer engine.Stop()
 	started := make(chan error, 1)
 	go func() {
-		started <- engine.Start(socket.LocalAddr().String(), "test", "localhost", "", 0, 1380, false, false, false)
+		started <- engine.StartRome(testRomeLink(t, socket.LocalAddr().String()), 1380, false, false)
 	}()
 	var packet [2048]byte
 	if _, _, err := socket.ReadFrom(packet[:]); err != nil {
@@ -491,67 +491,6 @@ func TestStartWireGuardTransportPreference(t *testing.T) {
 				t.Fatalf("wg.Config HTTPS3 %v, carriers %v; want %v", got.HTTPS3, got.Carriers, test.want)
 			}
 		})
-	}
-}
-
-func TestStartIgnoresTransportPreference(t *testing.T) {
-	refused := errors.New("test dial refused")
-	dialed := 0
-	restore := dialHY2Session
-	dialHY2Session = func(context.Context, hy2.Config) (*hy2.Session, error) {
-		dialed++
-		return nil, refused
-	}
-	t.Cleanup(func() { dialHY2Session = restore })
-	for _, preference := range []int64{transportPreferTCP, transportHTTPS3Only} {
-		engine := NewEngine()
-		if err := engine.SetTransportPreference(preference); err != nil {
-			t.Fatal(err)
-		}
-		if err := engine.Start("192.0.2.1:443", "secret", "hy2.example", "", 0, 1380, false, false, false); !errors.Is(err, refused) {
-			t.Fatalf("Start with preference %d returned %v", preference, err)
-		}
-	}
-	if dialed != 2 {
-		t.Fatalf("dialed %d times, want 2", dialed)
-	}
-}
-
-func TestStartPassesCertificatePin(t *testing.T) {
-	digest := sha256.Sum256([]byte("hy2 certificate"))
-	var got []hy2.Config
-	refused := errors.New("test dial refused")
-	restore := dialHY2Session
-	dialHY2Session = func(_ context.Context, cfg hy2.Config) (*hy2.Session, error) {
-		got = append(got, cfg)
-		return nil, refused
-	}
-	t.Cleanup(func() { dialHY2Session = restore })
-
-	if err := NewEngine().Start("192.0.2.1:443", "secret", "hy2.example", "0"+hex.EncodeToString(digest[:]), 0, 1380, true, false, true); !errors.Is(err, errInvalidPin) {
-		t.Fatalf("invalid pin returned %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatal("dialed with an invalid pin")
-	}
-	for _, pin := range []string{"", hex.EncodeToString(digest[:]), hex.EncodeToString(digest[:])} {
-		if err := NewEngine().Start("192.0.2.1:443", "secret", "hy2.example", pin, 7, 1380, true, false, true); !errors.Is(err, refused) {
-			t.Fatalf("Start returned %v", err)
-		}
-	}
-	if len(got) != 3 || got[0].CertificatePin != nil || !bytes.Equal(got[1].CertificatePin, digest[:]) {
-		t.Fatalf("dialed with %+v", got)
-	}
-	cfg := got[1]
-	if cfg.Address != "192.0.2.1:443" || cfg.Auth != "secret" || cfg.ServerName != "hy2.example" ||
-		cfg.ReceiveBytesPerSecond != 7 || !cfg.RequirePostQuantum {
-		t.Fatalf("hy2.Config = %+v", cfg)
-	}
-	// A new engine asks for balanced obfuscation and passes the profile's
-	// caches, the same for both starts of one profile.
-	if cfg.Obfuscation != cover.Balanced || cfg.SessionCache == nil || cfg.TokenStore == nil ||
-		cfg.SessionCache != got[2].SessionCache || cfg.TokenStore != got[2].TokenStore || cfg.SessionCache == got[0].SessionCache {
-		t.Fatalf("hy2.Config obfuscation %v, caches %v %v", cfg.Obfuscation, cfg.SessionCache, cfg.TokenStore)
 	}
 }
 
@@ -968,4 +907,17 @@ func TestShaperKeepsBucketFloor(t *testing.T) {
 			t.Fatalf("direction %d: %d envelopes below the floor at limit %d", direction, below, limit)
 		}
 	}
+}
+
+// testRomeLink is a ROME1: link to addr (a test key; no server holds it).
+func testRomeLink(t *testing.T, addr string) string {
+	t.Helper()
+	ap := netip.MustParseAddrPort(addr)
+	l := rome.Link{Name: "test", Hosts: []netip.Addr{ap.Addr()}, Port: ap.Port(), SNI: "relay.test"}
+	l.Seed[0] = 1
+	text, err := l.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
 }

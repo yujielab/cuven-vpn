@@ -298,7 +298,24 @@ final class VPNController: ObservableObject {
         defer { busy = false }
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            let cuven = managers.filter(Self.isCuven)
+            var cuven = managers.filter(Self.isCuven)
+            // A re-signed install: iOS hands this app's configuration back without its provider and
+            // profile (a plain NEVPNProtocol). The one whose credential reference is the keychain
+            // mirror's is adopted, with the mirror's values, so exactly one configuration is kept.
+            var mirrorValues: [String: Any]?
+            if cuven.isEmpty {
+                let mirrors = ConfigurationMirrorKeychain.readAll()
+                for candidate in managers {
+                    let configured = candidate.protocolConfiguration
+                    guard configured?.passwordReference != nil, let mirror = mirrors.first(where: {
+                        $0.matches(serverAddress: configured?.serverAddress, passwordReference: configured?.passwordReference,
+                                   username: configured?.username)
+                    }) else { continue }
+                    cuven = [candidate]
+                    mirrorValues = mirror.values
+                    break
+                }
+            }
             let chosen = ConfigurationChoice.preferred(cuven.map(Self.choiceCandidate))
             let existing = chosen.map { cuven[$0] }
             manager = existing ?? NETunnelProviderManager()
@@ -320,6 +337,7 @@ final class VPNController: ObservableObject {
                 KeychainMailboxStore.removeAll()
                 SessionTicketKeychain.removeAll()
                 LastStopKeychain.removeAll()
+                ConfigurationMirrorKeychain.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -331,11 +349,13 @@ final class VPNController: ObservableObject {
                     // Tried again at the next launch.
                 }
             }
-            if let configuration = existing?.protocolConfiguration as? NETunnelProviderProtocol,
-               let values = configuration.providerConfiguration,
+            if let existing,
+               let values = (existing.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+                    .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues,
                let data = values[TunnelConfiguration.profileKey] as? Data,
                let profile = try? VPNProfile.decode(data) {
-                if let reference = Self.credentialReference(in: configuration) {
+                if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
+                    .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
                     enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
                 }
                 let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data
@@ -357,7 +377,7 @@ final class VPNController: ObservableObject {
                 automaticFallback = savedAutomaticFallback
                 apply(profile)
                 refreshCredential()
-                autoConnectPaused = profile.connectsOnDemand && existing?.isOnDemandEnabled == false
+                autoConnectPaused = profile.connectsOnDemand && existing.isOnDemandEnabled == false
                 providerNotificationsRevision = (values[TunnelConfiguration.notificationsKey] as? Data)
                     .flatMap(NotificationPreferences.decode)?.revision ?? 0
                 providerExemptionsRevision = (values[TunnelConfiguration.exemptionsKey] as? Data)
@@ -1041,6 +1061,7 @@ final class VPNController: ObservableObject {
         KeychainMailboxStore.removeAll()
         SessionTicketKeychain.removeAll()
         LastStopKeychain.removeAll()
+        ConfigurationMirrorKeychain.removeAll()
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
@@ -1186,6 +1207,9 @@ final class VPNController: ObservableObject {
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
         configuration.serverAddress = primary.profile.endpoint
         configuration.passwordReference = primary.reference
+        // Ties the keychain mirror to this configuration (ConfigurationMirror.matches).
+        configuration.username = ConfigurationMirror.username(
+            profile: profileData, alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data)
         configuration.providerConfiguration = providerConfiguration
         configuration.includeAllNetworks = routing.includeAllNetworks
         configuration.enforceRoutes = routing.enforceRoutes
@@ -1223,6 +1247,16 @@ final class VPNController: ObservableObject {
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
         if let writtenTrackers { providerTrackersRevision = writtenTrackers.revision }
+        // The keychain mirror a re-signed install's extension falls back to (ConfigurationMirror),
+        // in the credential's access group. Best effort: a failure leaves today's behaviour.
+        if let group = KeychainCredential.accessGroup(reference: primary.reference) {
+            ConfigurationMirrorKeychain.write(ConfigurationMirror(
+                profile: profileData, credential: primary.reference,
+                alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data,
+                alternateCredential: alternate?.reference, automaticFallback: fallback,
+                notifications: providerConfiguration[TunnelConfiguration.notificationsKey] as? Data,
+                trackers: providerConfiguration[TunnelConfiguration.trackersKey] as? Data), accessGroup: group)
+        }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)

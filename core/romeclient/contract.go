@@ -220,7 +220,8 @@ func NewTicketStore(link rome.Link) TicketStore { return newTicketStore(link) }
 type udpMux interface {
 	// open returns a tunnel.UDPSession whose Send(payload, "ip:port") opens one flow per destination.
 	open() (tunnel.UDPSession, error)
-	// attach starts using a new attachment: re-open resumable flows (flags bit 1), then send queued payloads.
+	// attach starts using a new attachment: re-open resumable flows (flags bit 1) when it resumed the session
+	// (Attachment.Resumed); payloads sent while detached were dropped (spec §7.3).
 	attach(a Attachment)
 	// detach stops sending: the connection is gone (payloads meanwhile are dropped, spec §7.3).
 	detach()
@@ -256,6 +257,8 @@ type Attachment interface {
 	MaxDatagramPayload() int
 	// NextFlowID returns a new flow ID of the session (TCP and UDP share one space, never reused).
 	NextFlowID() uint64
+	// Resumed reports whether this attachment resumed the session (its flows may be re-requested, spec §8.2).
+	Resumed() bool
 }
 
 // ---- Resume buffer seam (S1) ---------------------------------------------------------------------------------

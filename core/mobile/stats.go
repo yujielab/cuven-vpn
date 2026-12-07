@@ -95,8 +95,17 @@ type Stats struct {
 	// they broke an invariant, over this session's carrier connections (-1 when the tunnel does not report them, 0
 	// before Start). The cc fields are read about once a second, never on the Stats call itself.
 	TunnelCCUpload, TunnelCCDownload string
-	TunnelCCAutoSwitches             int64
-	TunnelCCFallbacks                int64
+	// Cuven Rome (ROME-CLIENT §8), "" / 0 for other transports. RomeCarrier is the session's current connection:
+	// "q" (HTTP/3) or "t" (HTTP/2 over TCP), "" while it reconnects. RomeEarly: that connection's session request
+	// went in 0-RTT and was accepted. RomeResumed counts sessions resumed on a new connection; RomeFlowsResumed the
+	// TCP connections carried across a reconnect, RomeFlowsLost those reset because they could not be. Counters
+	// only, no addresses.
+	RomeCarrier                   string
+	RomeEarly                     bool
+	RomeResumed, RomeFlowsResumed int64
+	RomeFlowsLost                 int64
+	TunnelCCAutoSwitches          int64
+	TunnelCCFallbacks             int64
 	// TunnelCCBBR3Unavailable: BBRv3 was chosen and NewReno uploads instead, since BBRv3 has not passed its gate.
 	TunnelCCBBR3Unavailable bool
 	// The HTTPS/3 carrier's envelopes sent as QUIC DATAGRAMs, as DATAGRAM capsules on the request stream, and dropped
@@ -154,6 +163,7 @@ func (e *Engine) Stats() *Stats {
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
 	stats.TunnelCCRequested = wire.ccRequested
+	e.fillRome(stats)
 	stats.TunnelCCAutoSwitches = -1
 	if e.autoOn.Load() {
 		stats.TunnelCCAutoSwitches = e.auto.switchCount()
@@ -195,7 +205,6 @@ func ReadMemory() *Memory {
 
 // Carrier names reported in Stats.Carrier.
 const (
-	carrierHY2    = "hy2"
 	carrierHTTPS3 = "https3"
 	carrierUDP    = "udp"
 )
