@@ -1,0 +1,87 @@
+{
+  "Rate": [
+    {
+      "Client": "hysteria2-bbr",
+      "LimitMbit": 10,
+      "Mbit": 18.678162092358868
+    },
+    {
+      "Client": "hysteria2-bbr",
+      "LimitMbit": 10,
+      "Mbit": 18.67241198767925
+    },
+    {
+      "Client": "hysteria2-bbr",
+      "LimitMbit": 5,
+      "Mbit": 18.64991230134529
+    },
+    {
+      "Client": "hysteria2-bbr",
+      "LimitMbit": 5,
+      "Mbit": 18.67166882210572
+    },
+    {
+      "Client": "hysteria2-bbr",
+      "LimitMbit": 1,
+      "Mbit": 18.6743298022801
+    },
+    {
+      "Client": "hysteria2-bbr",
+      "LimitMbit": 1,
+      "Mbit": 18.644482352130606
+    },
+    {
+      "Client": "hysteria2-brutal",
+      "LimitMbit": 10,
+      "Mbit": 9.813097736706471
+    },
+    {
+      "Client": "hysteria2-brutal",
+      "LimitMbit": 10,
+      "Mbit": 9.816373547430596
+    },
+    {
+      "Client": "hysteria2-brutal",
+      "LimitMbit": 5,
+      "Mbit": 4.908156825129587
+    },
+    {
+      "Client": "hysteria2-brutal",
+      "LimitMbit": 5,
+      "Mbit": 4.908765120817399
+    },
+    {
+      "Client": "hysteria2-brutal",
+      "LimitMbit": 1,
+      "Mbit": 0.9812263158565718
+    },
+    {
+      "Client": "hysteria2-brutal",
+      "LimitMbit": 1,
+      "Mbit": 0.9812384758968059
+    }
+  ],
+  "Kick": [
+    {
+      "DownloadEndsMs": 119.174622,
+      "DownloadErr": "got 18763925 of 1073741824 bytes",
+      "KickAnswer": "",
+      "NewFlow": "fails: socks5: reply 4"
+    },
+    {
+      "DownloadEndsMs": 102.643352,
+      "DownloadErr": "got 18702637 of 1073741824 bytes",
+      "KickAnswer": "",
+      "NewFlow": "fails: socks5: reply 4"
+    }
+  ],
+  "Sessions": [
+    {
+      "Clients": [
+        "client 2 with the same credentials: a request answered",
+        "client 3 with the same credentials: a request answered",
+        "client 4 with the same credentials: a request answered"
+      ]
+    }
+  ]
+}
