@@ -66,8 +66,14 @@ func TestSplitCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	labPath.mtu, labPath.mss, labPath.relay = splitPathMTU, splitMSS, offerSplit
-	defer func() { labPath.mtu, labPath.mss, labPath.relay, labPath.beforeClose = 0, 0, nil, nil }()
+	labPath = labPathSettings{mtu: splitPathMTU, mss: splitMSS, relay: offerSplit}
+	// CUVEN_FIELDLAB_BYTES sets the workload (default a 40 KB page): 1 MB is a video segment's worth, long runs of
+	// full-size packets from the browser too.
+	fmt.Sscan(os.Getenv("CUVEN_FIELDLAB_BYTES"), &labPath.bytes)
+	if err := os.WriteFile(filepath.Join(dir, "workload.txt"), []byte(fmt.Sprint(labPath.workload())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { labPath = labPathSettings{} }()
 	defer setSplitShape("room")
 	rng := rand.New(rand.NewPCG(CellSeed, 0x5917+uint64(block)))
 	versions := map[string]bool{}
@@ -164,6 +170,8 @@ func TestSplitAnalyse(t *testing.T) {
 		"black hole on both relays (oversize dropped silently), Solomon at 平衡 with inner MSS %d (1280-byte packets), "+
 		"hs's split switches; %d blocks, a fresh process each; each Solomon arm checked to have split (or not) by the "+
 		"tunnel's split piece counters (sent + received)", splitPathMTU, splitMSS, len(files))
+	workload, _ := os.ReadFile(filepath.Join(dir, "workload.txt"))
+	method += fmt.Sprintf("; workload %s bytes (page and inner transfer)", strings.TrimSpace(string(workload)))
 	browser := classes["chromium-h3"]
 	var rows []Row
 	add := func(pos, neg []*trace.Trace, notes string) {
@@ -179,6 +187,13 @@ func TestSplitAnalyse(t *testing.T) {
 	}
 	add(classes["solomon-h3-split-room"], classes["solomon-h3-split-equal"], "room against equal")
 	add(classes["solomon-h3-split-room"], classes["solomon-h3-split-off"], "room against no split (capsules)")
+	// The same comparisons on sizes only (timing removed), where the browser's full-size packets are the reference.
+	sizes := func(label string) []*trace.Trace { return StripTiming(classes[label]) }
+	add(sizes("solomon-h3-split-room"), sizes("solomon-h3-split-room-b"), "sizes only: interleaved null")
+	for _, a := range splitArms[:3] {
+		add(sizes(a.label), sizes("chromium-h3"), "sizes only: is-VPN: "+a.shape+" against the browser")
+	}
+	add(sizes("solomon-h3-split-room"), sizes("solomon-h3-split-equal"), "sizes only: room against equal")
 	for _, r := range rows {
 		t.Log(r)
 	}

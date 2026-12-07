@@ -62,7 +62,7 @@ func (p *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html")
 	// An empty icon link: Chromium then asks for no favicon, whose 404 would race the browser's close.
 	_, _ = w.Write([]byte(`<link rel="icon" href="data:,">` + "\n"))
-	_, _ = w.Write([]byte(strings.Repeat("<p>Solomon field lab baseline page.</p>\n", pageBytes/40)))
+	_, _ = w.Write([]byte(strings.Repeat("<p>Solomon field lab baseline page.</p>\n", labPath.workload()/40)))
 }
 
 // baseline is a loopback page server behind a field lab relay: HTTP/3 (quic-go) or HTTP/2 over TLS/TCP (net/http).
@@ -213,10 +213,21 @@ func nodePath() string {
 
 // labPath is the emulated path and workload of the cell that runs, for the captures it makes; the zero value is the
 // default (no path MTU, inner MSS 1200, the relay's default offer). Cells set it before capturing and reset it after.
-var labPath struct {
+var labPath labPathSettings
+
+type labPathSettings struct {
 	mtu   int                               // path MTU in IPv4 packet bytes on the UDP relays (0: none)
 	mss   int                               // inner TCP MSS (0: 1200)
+	bytes int                               // the page and the inner transfer (0: pageBytes)
 	relay func(*cuventransport.RelayConfig) // changes Solomon's relay configuration
 	// beforeClose sees the tunnel after the transfer, before it closes (a cell's check of its counters).
 	beforeClose func(*wg.Tunnel) error
+}
+
+// workload is the bytes the page and the inner transfer carry.
+func (p *labPathSettings) workload() int {
+	if p.bytes > 0 {
+		return p.bytes
+	}
+	return pageBytes
 }
