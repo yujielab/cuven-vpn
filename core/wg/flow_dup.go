@@ -64,10 +64,12 @@ type dupEntry struct {
 // flowDuplicator holds the classification queue, the budget and the tail timer. A nil one does nothing.
 type flowDuplicator struct {
 	mtu    int
-	enable func() bool                 // the switch is on and the carrier is HTTPS/3
-	send   func(message []byte) int    // sends one copy, sealed directly (outside the 混淆 layer); its wire bytes
-	after  func(time.Duration, func()) // time.AfterFunc, replaced in tests
-	now    func() time.Time
+	enable func() bool // the switch is on and the carrier is HTTPS/3
+	// send sends one copy, sealed directly (outside the 混淆 layer), on a carrier that passes enable's test itself
+	// (one load, so a carrier swap cannot redirect it). It returns the wire bytes and whether the copy left.
+	send  func(message []byte) (int, bool)
+	after func(time.Duration, func()) // time.AfterFunc, replaced in tests
+	now   func() time.Time
 
 	mu        sync.Mutex
 	queue     [dupQueue]dupEntry
@@ -85,7 +87,7 @@ type flowDuplicator struct {
 	wireBytes atomic.Int64 // the copies' envelope bytes (REGISTRY §11.3's DUP tag)
 }
 
-func newFlowDuplicator(mtu int, enable func() bool, send func([]byte) int) *flowDuplicator {
+func newFlowDuplicator(mtu int, enable func() bool, send func([]byte) (int, bool)) *flowDuplicator {
 	return &flowDuplicator{mtu: mtu, enable: enable, send: send, now: time.Now,
 		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
 }
@@ -210,20 +212,20 @@ func (d *flowDuplicator) tailDue() {
 }
 
 // sendCopy sends one copy unless the carrier has changed from HTTPS/3 (or the switch went off) since it was
-// scheduled.
+// scheduled. send checks and uses one carrier, so the copy goes on the carrier that was checked or not at all.
 func (d *flowDuplicator) sendCopy(message []byte) {
-	if !d.enable() {
-		// Never left: give its bytes back to the budget.
-		d.mu.Lock()
-		d.dups -= int64(len(message))
-		d.mu.Unlock()
-		return
-	}
+	wire, ok := d.send(message)
 	d.mu.Lock()
-	d.sentDups += int64(len(message))
+	if !ok {
+		d.dups -= int64(len(message)) // never left: give its bytes back to the budget
+	} else {
+		d.sentDups += int64(len(message))
+	}
 	d.mu.Unlock()
-	d.copies.Add(1)
-	d.wireBytes.Add(int64(d.send(message)))
+	if ok {
+		d.copies.Add(1)
+		d.wireBytes.Add(int64(wire))
+	}
 }
 
 // flowStartPacket reports whether an inner IP packet starts a flow: a TCP SYN without ACK, a QUIC Initial (long
@@ -324,23 +326,32 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 	if !on {
 		return t, b, nil
 	}
-	dup := newFlowDuplicator(mtu, func() bool {
-		ac := m.current.Load()
-		return on && ac != nil && ac.conn.kind() == CarrierHTTPS3 && handshakeComplete(ac.conn) && !delayLineActive(m.obf)
-	}, func(message []byte) int {
+	eligible := func(ac *activeCarrier) bool {
+		return ac != nil && ac.conn.kind() == CarrierHTTPS3 && handshakeComplete(ac.conn) && !delayLineActive(m.obf)
+	}
+	dup := newFlowDuplicator(mtu, func() bool { return eligible(m.current.Load()) }, func(message []byte) (int, bool) {
 		// Sealed directly, as cover is: the 混淆 layer neither holds a copy nor counts it as payload; its bytes are
 		// the DUP tag of REGISTRY §11.3 (FlowDuplicateBytes).
-		wire, err := m.send(m.current.Load(), cuventransport.Data, message)
-		if err != nil {
-			return 0
+		ac := m.current.Load()
+		if !eligible(ac) {
+			return 0, false
 		}
-		return wire
+		if hook := dupSendHook.Load(); hook != nil {
+			(*hook)(message, ac)
+		}
+		wire, err := m.send(ac, cuventransport.Data, message)
+		return wire, err == nil
 	})
 	return dupTUN{memoryTUN: t, dup: dup}, dupBind{relayBind: b, dup: dup}, dup
 }
 
+// dupSendHook, set only by tests, sees each copy and the carrier it is sent on.
+var dupSendHook atomic.Pointer[func(message []byte, ac *activeCarrier)]
+
 // handshakeComplete reports whether an HTTPS/3 carrier's QUIC handshake has completed. Before it (快速恢复连接's
-// 0-RTT) no copy is sent: a copy must never travel as 0-RTT data. A WireGuard initiation that 握手合并 holds while no
+// 0-RTT) no copy is sent: a copy must never travel as 0-RTT data. Defence in depth: today a carrier is installed
+// only after authorize and awaitProbe, and sendEarly refuses an answer before HandshakeComplete, so this condition
+// is redundant and no test can make it false through an installed carrier. A WireGuard initiation that 握手合并 holds while no
 // carrier is up is never copied either: enable() is false without a carrier when the bind sees it.
 func handshakeComplete(c carrierConn) bool {
 	h3, ok := c.(*https3Carrier)

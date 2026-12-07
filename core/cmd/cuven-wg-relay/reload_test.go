@@ -314,14 +314,12 @@ func TestRunWithEnrollmentKeys(t *testing.T) {
 		"codes without h3":     {[]string{"-listen", "127.0.0.1:0", "-key-file", codes, "-enroll-key-file", codes}, "-enroll-key-file requires -https3"},
 		"socket without codes": {append(base, "-key-file", codes, "-enroll-socket", "/run/x.sock"), "-enroll-socket requires -enroll-key-file"},
 		"relative socket":      {append(base, "-key-file", empty, "-enroll-key-file", codes, "-enroll-socket", "x.sock"), "absolute"},
-		"sessions without h3": {[]string{"-listen", "127.0.0.1:0", "-key-file", codes, "-max-sessions-per-key", "2"},
-			"-max-sessions-per-key requires -https3"},
-		"sessions too many": {append(base, "-key-file", codes, "-max-sessions-per-key", "1025"), "-max-sessions-per-key must be"},
-		"sessions negative": {append(base, "-key-file", codes, "-max-sessions-per-key", "-1"), "-max-sessions-per-key must be"},
-		"peers too many":    {append(base, "-key-file", codes, "-max-peers", "1025"), "-max-peers must be"},
-		"peers negative":    {append(base, "-key-file", codes, "-max-peers", "-1"), "-max-peers must be"},
-		"per-IP zero":       {append(base, "-key-file", codes, "-max-peers-per-ip", "0"), "-max-peers-per-ip must be"},
-		"per-IP too many":   {append(base, "-key-file", codes, "-max-peers-per-ip", "1025"), "-max-peers-per-ip must be"},
+		"sessions too many":    {append(base, "-key-file", codes, "-max-sessions-per-key", "1025"), "-max-sessions-per-key must be"},
+		"sessions negative":    {append(base, "-key-file", codes, "-max-sessions-per-key", "-1"), "-max-sessions-per-key must be"},
+		"peers too many":       {append(base, "-key-file", codes, "-max-peers", "1025"), "-max-peers must be"},
+		"peers negative":       {append(base, "-key-file", codes, "-max-peers", "-1"), "-max-peers must be"},
+		"per-IP zero":          {append(base, "-key-file", codes, "-max-peers-per-ip", "0"), "-max-peers-per-ip must be"},
+		"per-IP too many":      {append(base, "-key-file", codes, "-max-peers-per-ip", "1025"), "-max-peers-per-ip must be"},
 	} {
 		opts, err := parseFlags(test.args, io.Discard)
 		if err != nil {
@@ -355,6 +353,7 @@ func TestEnrollmentFlags(t *testing.T) {
 	cert, key := writeCertificate(t)
 	for _, args := range [][]string{
 		{"-listen", "127.0.0.1:0", "-max-peers", "0"},
+		{"-listen", "127.0.0.1:0", "-max-sessions-per-key", "2"}, // raw UDP applies it too (PROBE-D)
 		{"-listen", "127.0.0.1:0", "-https3", "-tls-cert", cert, "-tls-key", key, "-max-peers", "0"},
 		{"-listen", "127.0.0.1:0", "-https3", "-tls-cert", cert, "-tls-key", key, "-max-peers", "1024", "-max-sessions-per-key", "1024"},
 	} {
@@ -367,6 +366,31 @@ func TestEnrollmentFlags(t *testing.T) {
 		cancel()
 		if err != nil {
 			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+// TestRawSessionsPerKey (lead, PROBE-D minor c): the raw UDP default cap is 4
+// with more than one key and 0 with a single shared key; an explicit
+// -max-sessions-per-key always wins, 0 included.
+func TestRawSessionsPerKey(t *testing.T) {
+	for name, c := range map[string]struct {
+		args []string
+		keys int
+		want int
+	}{
+		"per-device keys":           {nil, 3, rawSessionsDefault},
+		"one shared key":            {nil, 1, 0},
+		"explicit 0 with many keys": {[]string{"-max-sessions-per-key", "0"}, 3, 0},
+		"explicit 2 with one key":   {[]string{"-max-sessions-per-key", "2"}, 1, 2},
+		"explicit 9 with many keys": {[]string{"-max-sessions-per-key", "9"}, 5, 9},
+	} {
+		opts, err := parseFlags(append([]string{"-listen", "127.0.0.1:0"}, c.args...), io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, how := rawSessionsPerKey(opts, c.keys); got != c.want || how == "" {
+			t.Fatalf("%s: %d (%s), want %d", name, got, how, c.want)
 		}
 	}
 }
