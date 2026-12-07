@@ -199,6 +199,11 @@ func client(args []string) (err error) {
 	if *direction != "down" && *direction != "up" {
 		return fmt.Errorf("unknown direction %q", *direction)
 	}
+	if *proto == "solomon" && os.Getenv(noGSOEnv) != "true" {
+		// iOS has no UDP GSO; the runner sets this, and a run without it
+		// would measure a Linux-only offload (lead, 2026-12-07).
+		return fmt.Errorf("%s=true is not set: Solomon's client would send with UDP GSO, which iOS lacks", noGSOEnv)
+	}
 	// The harness steps are done: from here a crash or exit is the row's.
 	fmt.Fprintln(os.Stderr, fieldlab.TunnelMarker)
 	// From here on a failure is the tunnel's, not the harness's: the run is
@@ -313,10 +318,14 @@ func fragmenting(p fieldlab.Path) fieldlab.Path {
 
 // clientOffloads names the Linux-only offloads the client helpers use that
 // iOS lacks (lead, 2026-12-07); every scorecard's method states it.
-const clientOffloads = "Client-side Linux offloads iOS lacks: the bare WireGuard client (wireguard-go's default bind) " +
-	"sends with UDP GSO and receives with UDP GRO; Solomon's client (quic-go) sends with UDP GSO. On this runner the " +
-	"client has no local link MTU (loopback), so these never meet EMSGSIZE; the path's MTU applies to the segmented " +
-	"datagrams."
+const clientOffloads = "Client-side offloads: Solomon's client (quic-go) sends without UDP GSO, as on iOS " +
+	"(QUIC_GO_DISABLE_GSO=true, which the client helper requires). The bare WireGuard client (wireguard-go's default " +
+	"bind) still sends with UDP GSO and receives with UDP GRO, Linux-only offloads iOS lacks; on this runner the " +
+	"client has no local link MTU (loopback), so they never meet EMSGSIZE, and the path's MTU applies to the " +
+	"segmented datagrams."
+
+// noGSOEnv turns off quic-go's UDP GSO (vendor quic-go internal/udp).
+const noGSOEnv = "QUIC_GO_DISABLE_GSO"
 
 // pathKind says how every path in this runner is made (R3: until the move to
 // dns's bridge, every figure carries it).
@@ -814,6 +823,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String(), "-warmup", warmup.String(),
 		"-direction", direction}, r.clientArgs...)
 	cmd := exec.Command(self, clientArgs...)
+	cmd.Env = append(os.Environ(), noGSOEnv+"=true") // every client: no quic-go GSO, as on iOS
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
