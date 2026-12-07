@@ -111,6 +111,13 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
 			m.networkSwitched(s)
+		case <-m.prefCh:
+			// 智能 chose another carrier kind: move to it now (make-before-break).
+			if cur := m.current.Load(); cur != nil && m.pathUsable() {
+				if want := m.preferredCarrier(time.Now()); cur.conn.kind() != want {
+					m.upgradeTo(ctx, s, want, m.currentHint())
+				}
+			}
 		case <-m.redialCh:
 			m.redialAfterSleep(ctx, s)
 		case <-m.throttle:
