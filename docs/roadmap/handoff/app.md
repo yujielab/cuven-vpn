@@ -67,6 +67,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
 | (done after merge 64500c83, lead: BBRv3 gated) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
 | `git revert b361279a` (re-cut e3540cdd on today's SessionStatistics.swift: the extension reads MobileStats.splitPiecesSent/splitPiecesReceived/splitIncomplete after capsuleDrops; 诊断's 拆分 parts show. The older 298e600f/969b532a pair is net zero: do not revert 969b532a) | hs's option C commit with SplitPiecesSent/SplitPiecesReceived/SplitIncomplete in netpath.Counters, and my stats.go hook for mobile.Stats |
+| `git revert 3b85e641` (唤醒后立即重连's ⓘ: 「唤醒时没有可用网络，则在网络恢复后立即更换通道。」) | agile's pending-wake-redial fix (TestWakeRedialWaitsForNetwork) on dev |
 | restore `RelayBit: 2` (NEG cw) in `core/mobile/experimental_coalesce.go` and invert `TestCoalesceNeedsNoRelayGrant` (握手合并's ⓘ then says 「需要服务器支持，服务器未开启时保持现状」, which becomes true) | agile making `-coalesced-handshake` a real switch (the client respects a relay that does not grant cw): in the SAME batch |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
