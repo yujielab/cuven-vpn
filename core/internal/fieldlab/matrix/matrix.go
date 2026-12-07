@@ -108,6 +108,9 @@ func (o *Options) defaults() {
 	}
 }
 
+// Every Solomon row also makes the app's 实验性功能 call (mobile.ExperimentalSet) as the app does at each start, so
+// its DefaultOn features run (TCP 加速 in 标准 over HTTPS/3); app:0 skips it, exp:<id> adds a saved id (no-tcp-term).
+//
 // InstallerRelayArgs are the relay flags a new install of scripts/vps/cuven-install.sh adds by default that change
 // what a session gets (03c51d21: TCP termination, 0-RTT early data and flow duplication on; the TCP decoy as the
 // unit runs it). Every Solomon row gets them unless it says installer:0, so the matrix measures what users run. The
@@ -130,12 +133,18 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 			return nil, fmt.Errorf("solomon row %q: want Label=key:value,...", item)
 		}
 		m := &speed.SolomonMode{Label: label}
-		installer := true
+		installer, appExp := true, true
 		for _, f := range strings.Split(kv, ",") {
 			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
 			switch k {
 			case "installer": // installer:0 leaves out InstallerRelayArgs (the bare relay)
 				installer = v != "0"
+				continue
+			case "app": // app:0 skips the app's ExperimentalSet call (its DefaultOn features stay off)
+				appExp = v != "0"
+				continue
+			case "exp": // a saved 实验性功能 id for ExperimentalSet, e.g. exp:no-tcp-term (repeatable)
+				m.ExperimentsSaved = strings.Trim(m.ExperimentsSaved+","+v, ",")
 				continue
 			case "relay": // one relay flag per key, -flag=value form
 				m.RelayArgs = append(m.RelayArgs, v)
@@ -176,6 +185,7 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 		if installer {
 			m.RelayArgs = append(slices.Clone(InstallerRelayArgs), m.RelayArgs...)
 		}
+		m.AppExperiments = appExp
 		m.Note = "Solomon mode " + label
 		out = append(out, speed.Solomon{Carrier: "mode", Relay: relay, Mode: m})
 	}

@@ -115,7 +115,12 @@ type solomonConfig struct {
 	// LossTolerantCC, when set, is wg.LossTolerantCC for the client (TCP-TERM's upload controller); nil keeps the
 	// build's default.
 	LossTolerantCC *bool `json:",omitempty"`
+	// Experiments, when set, is the 实验性功能 call the app makes at each start: mobile.ExperimentalSet(saved, "",
+	// conditions), which turns on the rows' DefaultOn features (TCP 加速 among them) unless saved says "no-<id>".
+	Experiments *solomonExperiments `json:",omitempty"`
 }
+
+type solomonExperiments struct{ Saved, Conditions string }
 
 func serveSolomon(spec string) error {
 	var c solomonConfig
@@ -132,6 +137,9 @@ func serveSolomon(spec string) error {
 	wg.EnableFairQueue(c.FairQueue)
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
+	}
+	if x := c.Experiments; x != nil {
+		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
 	}
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
@@ -429,6 +437,11 @@ type SolomonMode struct {
 	// LossTolerantCC, when set, is the client's wg.LossTolerantCC (TCP-TERM's upload controller); nil: the build's
 	// default.
 	LossTolerantCC *bool
+	// AppExperiments makes the client call mobile.ExperimentalSet as the app does at each start (its DefaultOn
+	// features on; TCP 加速 needs the relay's -tcp-termination too), with ExperimentsSaved as the saved list (e.g.
+	// "no-tcp-term"). Off: the engine runs without the app's 实验性功能 call, as every row did before.
+	AppExperiments   bool
+	ExperimentsSaved string
 	// Reference marks the matrix's reference row.
 	Reference bool
 	// Note is quoted in Config (what the mode stands for).
@@ -544,6 +557,13 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		conf.Obfuscation, conf.Transport, conf.TunnelCC = m.Obfuscation, m.Transport, m.TunnelCC
 		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue
 		conf.LossTolerantCC = m.LossTolerantCC
+		if m.AppExperiments {
+			cond := "cuven,https3"
+			if m.HighSecurity {
+				cond += ",high"
+			}
+			conf.Experiments = &solomonExperiments{Saved: m.ExperimentsSaved, Conditions: cond}
+		}
 	}
 	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) {
