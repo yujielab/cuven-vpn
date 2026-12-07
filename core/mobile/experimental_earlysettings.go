@@ -27,7 +27,9 @@ func init() {
 		Locked:     "开启自动切换或智能模式时不可用：备用服务器可能使用不同的路由和 DNS。",
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		order:      80,
-		engine:     &earlySettingsInExtension,
+		// REL-5, on by default in the Solomon push (lead 2026-12-07); its fallback and 智能 exclusions still hold.
+		DefaultOn: true,
+		order:     80,
+		engine:    &earlySettingsInExtension,
 	})
 }

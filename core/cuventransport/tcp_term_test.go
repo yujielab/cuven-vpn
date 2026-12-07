@@ -438,7 +438,7 @@ func TestTrmControllerFollowsBBR3(t *testing.T) {
 		if on && (bbr3 != 1 || bbr1 != 0) || !on && (bbr1 != 1 || bbr3 != 0) {
 			t.Errorf("TrmBBR3 %v: carrier_cc_bbr1 %d, carrier_cc_bbr3 %d", on, bbr1, bbr3)
 		}
-		if c, _ := trmController(); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
+		if c, _ := trmController(nil); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
 			t.Errorf("TrmBBR3 %v: controller %T", on, c)
 		}
 		TrmBBR3 = old

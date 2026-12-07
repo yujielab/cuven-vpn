@@ -595,10 +595,11 @@ Options:
                     the server's TCP. On by default for new installations;
                     an existing installation keeps its setting
   --no-tcp-termination  turn it off
-  --early-data      experimental: accept 0-RTT for 快速恢复连接 (one round trip
-                    less on reconnects within 10 minutes); the connect request
-                    sent in 0-RTT has no forward secrecy
-  --no-early-data   turn it off (the default)
+  --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
+                    reconnects within 10 minutes); the connect request sent in
+                    0-RTT has no forward secrecy. On by default for a new
+                    install; an existing install keeps its saved choice
+  --no-early-data   turn it off
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -1050,10 +1051,15 @@ resolve_options() {
     FLOW_DUP=$S_FLOW_DUP
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
-    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA
+    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
     TCP_TERM_DEFAULTED=0
     if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
         TCP_TERM=1 TCP_TERM_DEFAULTED=1
+    fi
+    # 快速恢复连接 (REL-1b): a new install accepts 0-RTT by default; an existing
+    # install keeps its saved choice. --no-early-data turns it off.
+    if ((HAVE_PREVIOUS == 0 && OPT_EARLY_DATA == 0 && OPT_NO_EARLY_DATA == 0)); then
+        EARLY_DATA=1 EARLY_DATA_DEFAULTED=1
     fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
@@ -1728,6 +1734,10 @@ check_relay_features() {
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
         return 1
     fi
+    if ((EARLY_DATA && EARLY_DATA_DEFAULTED)) && ! relay_has_flag early-data "$1"; then
+        warn "this relay build has no -early-data; 0-RTT stays off"
+        EARLY_DATA=0
+    fi
     if ((EARLY_DATA)) && ! relay_has_flag early-data "$1"; then
         log "error: this relay build has no -early-data; update it or pass --no-early-data"
         return 1
@@ -1879,7 +1889,13 @@ write_unit() {
             die "--tcp-termination needs -https3 and a loopback upstream"
         arguments+=" -tcp-termination"
     fi
-    ((EARLY_DATA == 0)) || arguments+=" -early-data"
+    # The relay's -early-data defaults on in newer builds, so "off" is passed
+    # explicitly to any build that has the flag.
+    if ((EARLY_DATA)); then
+        arguments+=" -early-data"
+    elif relay_has_flag early-data; then
+        arguments+=" -early-data=false"
+    fi
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
