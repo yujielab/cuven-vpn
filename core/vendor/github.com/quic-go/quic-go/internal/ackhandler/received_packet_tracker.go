@@ -176,11 +176,13 @@ func (h *appDataReceivedPacketTracker) decimating() bool {
 	return h.decimateRTT != nil && h.ackElicitingReceived >= ackDecimationAfter
 }
 
-// ackDelay is how long an ack-eliciting packet may wait for its ACK.
+// ackDelay is how long an ack-eliciting packet may wait for its ACK. While
+// decimating it is a quarter of the minimum RTT, between QUICHE's alarm
+// granularity (1 ms) and MaxAckDelay.
 func (h *appDataReceivedPacketTracker) ackDelay() time.Duration {
 	if h.decimating() {
 		if m := h.decimateRTT(); m > 0 {
-			return min(MaxAckDelay, m/4)
+			return max(min(MaxAckDelay, m/4), time.Millisecond)
 		}
 	}
 	return MaxAckDelay
@@ -243,7 +245,7 @@ func (h *appDataReceivedPacketTracker) shouldQueueACK(pn protocol.PacketNumber, 
 	}
 	if h.ackElicitingPacketsReceivedSinceLastAck >= threshold {
 		if h.logger.Debug() {
-			h.logger.Debugf("\tQueueing ACK because packet %d packets were received after the last ACK (using initial threshold: %d).", h.ackElicitingPacketsReceivedSinceLastAck, packetsBeforeAck)
+			h.logger.Debugf("\tQueueing ACK because %d packets were received after the last ACK (threshold: %d).", h.ackElicitingPacketsReceivedSinceLastAck, threshold)
 		}
 		return true
 	}
