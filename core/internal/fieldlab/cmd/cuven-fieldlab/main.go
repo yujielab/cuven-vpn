@@ -331,6 +331,20 @@ var paths = []struct {
 	{"fragment-1400", fragmenting(newPath("1400 B path, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
 	{"loss-3", newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0)},
 	{"loss-1", newPath("1 % loss", 20, 80*time.Millisecond, 0.01, 1, 0)},
+	// A9 security cells: the clean path with an attacker on it.
+	{"inject-garbage", injecting(newPath("clean + blind injection", 20, 80*time.Millisecond, 0, 1, 0), "garbage")},
+	{"inject-replay", injecting(newPath("clean + replay", 20, 80*time.Millisecond, 0, 1, 0), "replay")},
+}
+
+func injecting(p fieldlab.Path, kind string) fieldlab.Path {
+	p.Inject = kind
+	switch kind {
+	case "garbage":
+		p.Name += ", an attacker sends a random datagram to each endpoint every 10 ms from its peer's address and port"
+	case "replay":
+		p.Name += ", an attacker replays every datagram 10 ms later"
+	}
+	return p
 }
 
 func fragmenting(p fieldlab.Path) fieldlab.Path {
@@ -604,7 +618,7 @@ func run(args []string) error {
 	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
 	loss := fs.Float64("loss", 0, "custom path: random loss each way")
 	queueBDP := fs.Float64("queue-bdp", 1, "custom path: drop-tail queue in bandwidth-delay products")
-	pathFilter := fs.String("paths", "", "comma-separated default path keys (clean, deep-queue, blackhole-1400, fragment-1400, loss-3, loss-1); default all")
+	pathFilter := fs.String("paths", "", "comma-separated default path keys (clean, deep-queue, blackhole-1400, fragment-1400, loss-3, loss-1, inject-garbage, inject-replay); default all")
 	fragment := fs.Bool("fragment", false, "custom path: deliver packets over the MTU as two IPv4 fragments instead of dropping them")
 	mtu := fs.Int("mtu", fieldlab.DefaultMTU, "custom path: path MTU (IPv4 packet bytes; bigger packets are dropped without ICMP)")
 	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
@@ -626,7 +640,7 @@ func run(args []string) error {
 				return p.key == key
 			})
 			if i < 0 {
-				return fmt.Errorf("-paths: no default path %q (keys: clean, deep-queue, blackhole-1400, fragment-1400, loss-3, loss-1)", key)
+				return fmt.Errorf("-paths: no default path %q (keys: clean, deep-queue, blackhole-1400, fragment-1400, loss-3, loss-1, inject-garbage, inject-replay)", key)
 			}
 			cellPaths = append(cellPaths, paths[i].path)
 		}
@@ -806,6 +820,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		stats.Up, stats.Down = proxy.Stats()
 		stats.MaxLateness = proxy.MaxLateness()
 		stats.UpMTU, stats.DownMTU = proxy.MTUStats()
+		stats.Injected = proxy.Injected()
 		// The helpers have exited (the server's stop runs first), so their
 		// counter files are complete.
 		var carrier netpath.Counters

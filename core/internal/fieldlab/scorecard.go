@@ -189,6 +189,8 @@ type RunStats struct {
 	// ClientCarrier is the Solomon client's carrier counters (capsules,
 	// datagrams, Split pieces) and RelayCounters the relay's operator
 	// counters; absent for rows without them.
+	// Injected is what the path's attacker sent (Path.Inject).
+	Injected      uint64            `json:"injected,omitempty"`
 	ClientCarrier *netpath.Counters `json:"clientCarrier,omitempty"`
 	RelayCounters map[string]uint64 `json:"relayCounters,omitempty"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
