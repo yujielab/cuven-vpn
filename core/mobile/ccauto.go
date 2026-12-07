@@ -192,11 +192,20 @@ func (w ccWindow) lossyLong() bool {
 	return w.SRTT >= ccLongRTT && w.lossy()
 }
 
-// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (SRTT ≥
-// 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
+// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (base delay
+// ≥ 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
 // path does not swing back to NewReno every switch interval.
 func (w ccWindow) lossTolerant() bool {
-	return w.lossy() || w.SRTT >= ccLongRTT
+	return w.lossy() || w.long()
+}
+
+// long reports a long path: the base delay (MinRTT) at least 80 ms. A queue inflates SRTT but not MinRTT, so a
+// bloated short path stays clean and keeps the clean pick (BBRv3, for bufferbloat); without a MinRTT, SRTT decides.
+func (w ccWindow) long() bool {
+	if w.MinRTT > 0 {
+		return w.MinRTT >= ccLongRTT
+	}
+	return w.SRTT >= ccLongRTT
 }
 
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
@@ -320,7 +329,7 @@ func (a *ccAuto) choice(network string) int64 {
 	if n, ok := a.networks[network]; ok {
 		return n.choice
 	}
-	return tunnelCCNewReno
+	return ccClean // a network 自动 has no window of yet starts on the clean pick, as network() creates it
 }
 
 // switchCount returns how many times 自动 changed its choice.
