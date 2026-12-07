@@ -323,14 +323,17 @@ halved; with mode 0 turbo ended), 4 policy.
 client. A client keeps at most the two newest, drops a ticket once used, and drops all of them when the user's key
 changes.
 
-**Keepalive.** The server never sends on its own on an idle session except as §9 and §10.5 allow. A client SHOULD keep
-NAT bindings with `ROME_PING` capsules after a random 3–9 s of silence, padded to random lengths, rather than with
-fixed-interval QUIC PINGs; on carrier T it SHOULD use `ROME_PING` to detect a dead path. A receiver answers a
-`ROME_PING` with a `ROME_PONG` within 50 ms, padded to a random length. To notice a dead path quickly while flows are
-open, a client MAY ping every second and treat the path as dead after about 3 s without a `ROME_PONG` (the field lab
-measured a 4 s stall when the path was cut); when no flow is open it SHOULD return to the random 3–9 s, because each
-ping costs packets an observer can count (the field lab counted 120 upstream packets in an idle minute with a ping
-every second, 16–18 with one every 10 s, and 12–14 for Hysteria 2).
+**Keepalive.** The server never sends on its own on an idle session except as §9 and §10.5 allow.
+
+- **Idle.** With no flow active, a client keeps NAT bindings with a `ROME_PADDING` capsule of random length after a
+  random 10–20 s of silence, not with fixed-interval QUIC PINGs. The server answers only with the transport's
+  acknowledgement. In the field lab the lab client's idle minute was 9–12 packets up and 6–8 down, against Hysteria 2's
+  12–14 and 9–10. With a ROME_PING every second it was 120 and 61, because each ping draws a `ROME_PONG` and its
+  acknowledgement.
+- **Flows active.** While a flow is active, the client MAY send `ROME_PING` every second and treat the path as dead
+  after about 3 s without a `ROME_PONG`, counting from when the flow became active (the field lab measured a 4 s
+  stall when the path was cut). On carrier T it uses `ROME_PING` the same way.
+- A receiver answers a `ROME_PING` with a `ROME_PONG` within 50 ms, padded to a random length.
 
 ## 6. TCP flows
 

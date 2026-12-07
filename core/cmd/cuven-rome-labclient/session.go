@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -434,13 +435,45 @@ func (c *client) install(a *attachment) {
 	}
 }
 
-// supervise returns when a is dead: its session stream ended, or no PONG came for deadAfter.
+// Idle keepalive (ROME-v1 §5.5): with no flow active the client sends a ROME_PADDING capsule of random length after a
+// random keepaliveMin to keepaliveMax of quiet. The server answers only with the transport's acknowledgement, so an
+// idle minute costs a few packets each way; NAT bindings for UDP commonly last 30 s or more.
+const (
+	keepaliveMin = 10 * time.Second
+	keepaliveMax = 20 * time.Second
+	activeFor    = 2 * time.Second // a UDP forwarder counts as active this long after its last datagram
+)
+
+// active reports whether a flow needs a live path now: a TCP flow is open, or a UDP forwarder moved a datagram lately.
+func (c *client) active() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.flows) > 0 {
+		return true
+	}
+	now := time.Now().UnixNano()
+	for _, u := range c.udp {
+		if now-u.last.Load() < int64(activeFor) {
+			return true
+		}
+	}
+	return false
+}
+
+func nextKeepalive() time.Time {
+	return time.Now().Add(keepaliveMin + time.Duration(mathrand.Int64N(int64(keepaliveMax-keepaliveMin))))
+}
+
+// supervise returns when a is dead: its session stream ended, or, while a flow is active, no PONG came for deadAfter.
+// While flows are active it sends ROME_PING every pingEvery; while idle, the keepalive above.
 func (c *client) supervise(ctx context.Context, a *attachment) {
 	ping := time.NewTicker(c.opts.pingEvery)
 	defer ping.Stop()
 	ack := time.NewTicker(250 * time.Millisecond)
 	defer ack.Stop()
 	var id uint64
+	wasActive := false
+	keepAt := nextKeepalive()
 	for {
 		select {
 		case <-ctx.Done():
@@ -449,8 +482,21 @@ func (c *client) supervise(ctx context.Context, a *attachment) {
 		case <-a.dead:
 			return
 		case <-ping.C:
+			if !c.active() {
+				wasActive = false
+				if time.Now().After(keepAt) {
+					_ = a.send(rome.AppendCapsule(nil, rome.CapsulePadding, make([]byte, 16+mathrand.IntN(241))))
+					keepAt = nextKeepalive()
+				}
+				continue
+			}
+			if !wasActive { // the dead-path clock starts when activity does
+				wasActive = true
+				a.pong.Store(time.Now().UnixNano())
+			}
 			id++
 			_ = a.send(rome.AppendPing(nil, rome.CapsulePing, id, nil))
+			keepAt = nextKeepalive()
 			if time.Since(time.Unix(0, a.pong.Load())) > c.opts.deadAfter {
 				c.ev.log("silent", map[string]any{"after_ms": c.opts.deadAfter.Milliseconds()})
 				a.kill()

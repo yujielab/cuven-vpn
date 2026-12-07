@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,7 +44,7 @@ func main() {
 	fallback := flag.Duration("fallback-after", time.Second, "with -carrier auto, start carrier T this long after Q")
 	early := flag.Bool("0rtt", false, "log in with a stored ticket in QUIC 0-RTT data")
 	resume := flag.Bool("resume", true, "resumable flows, and resume the session after a lost connection")
-	ping := flag.Duration("ping", time.Second, "send a ROME_PING this often")
+	ping := flag.Duration("ping", time.Second, "while a flow is active, send a ROME_PING this often (idle: a padding keepalive every random 10 to 20 s)")
 	dead := flag.Duration("dead-after", 3*time.Second, "declare the connection lost after this long without a PONG (more than -ping)")
 	cc := flag.String("cc", "bbr", "the client's own QUIC sender, for uploads: bbr (the fork's BBRv1, as ROME-v1 §9.1 recommends and Rome's server uses) or newreno")
 	turbo := flag.Int("turbo-mbps", 0, "ask for turbo (极速模式) at this rate in Mbit/s; 0: default mode")
@@ -268,7 +269,8 @@ type udpForward struct {
 
 	mu     sync.Mutex
 	peer   *net.UDPAddr
-	opened uint64 // the attachment generation the flow was opened on
+	opened uint64       // the attachment generation the flow was opened on
+	last   atomic.Int64 // when a datagram last went either way (unix nanoseconds)
 }
 
 func (c *client) startUDP(spec string) error {
@@ -300,6 +302,7 @@ func (u *udpForward) serve() {
 		if err != nil {
 			return
 		}
+		u.last.Store(time.Now().UnixNano())
 		a, gen, err := u.c.current(0)
 		if err != nil {
 			return
@@ -331,6 +334,7 @@ func (c *client) udpDown(id uint64, payload []byte) {
 	if u == nil {
 		return
 	}
+	u.last.Store(time.Now().UnixNano())
 	u.mu.Lock()
 	peer := u.peer
 	u.mu.Unlock()

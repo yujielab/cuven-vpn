@@ -97,7 +97,8 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 	if err != nil {
 		return nil, err
 	}
-	config := &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 10 * time.Second, MaxIdleTimeout: 30 * time.Second,
+	// No transport keepalive: the client keeps the path alive itself (supervise), less often when idle.
+	config := &quic.Config{EnableDatagrams: true, MaxIdleTimeout: 30 * time.Second,
 		MaxStreamReceiveWindow: uint64(streamWindow), MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr}
 	tc := tlsConfig(l, http3.NextProtoH3, cache)
 	var c *quic.Conn
