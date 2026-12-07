@@ -39,8 +39,6 @@ const (
 	ModeHighSecurity             // 高安全
 )
 
-// negTrm is NEG bit 21, trm (cuventransport.NegTrm on edge's branch; this name goes once that reaches dev).
-const negTrm = cuventransport.NegBit(21)
 
 // tcpTermEnablesBBR3: Open with TCP-TERM turns on experimental BBRv3 (tests turn it off to exercise BBRv1).
 var tcpTermEnablesBBR3 = true
@@ -92,7 +90,7 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 // features adds trm to an HTTPS/3 carrier's client features while TCP-TERM is wanted.
 func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.ClientFeatures {
 	if t.wanted() {
-		f.Bits = f.Bits.With(negTrm)
+		f.Bits = f.Bits.With(cuventransport.NegTrm)
 	}
 	return f
 }
@@ -143,7 +141,7 @@ func (t *tcpTerm) granted() *https3Carrier {
 		return nil
 	}
 	c, ok := ac.conn.(*https3Carrier)
-	if !ok || !c.relayFeatures().Granted(negTrm) || !handshakeComplete(c) {
+	if !ok || !c.relayFeatures().Granted(cuventransport.NegTrm) || !handshakeComplete(c) {
 		return nil
 	}
 	return c

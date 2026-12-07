@@ -29,7 +29,7 @@ func TestTCPTermModeGate(t *testing.T) {
 		{false, ModeStandard, false},
 	} {
 		term := newTCPTerm(Config{TCPTermination: c.on, Mode: c.mode}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
-		got := term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm)
+		got := term.features(cuventransport.ClientFeatures{}).Bits.Has(cuventransport.NegTrm)
 		if got != c.want {
 			t.Errorf("TCPTermination %v, mode %d: asks trm %v, want %v", c.on, c.mode, got, c.want)
 		}
@@ -37,7 +37,7 @@ func TestTCPTermModeGate(t *testing.T) {
 	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
 	for _, m := range []Mode{ModeSmart, ModeHighSecurity, ModeUnset} {
 		term.setMode(m)
-		if term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm) || term.route(tcpPacket4(0x02)) {
+		if term.features(cuventransport.ClientFeatures{}).Bits.Has(cuventransport.NegTrm) || term.route(tcpPacket4(0x02)) {
 			t.Fatalf("mode %d: still asking for trm or splitting", m)
 		}
 		term.setMode(ModeStandard)
@@ -49,7 +49,7 @@ func TestTCPTermNilSafe(t *testing.T) {
 	var term *tcpTerm
 	term.reset()
 	term.setMode(ModeStandard)
-	if term.wanted() || term.route(tcpPacket4(0x02)) || term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm) {
+	if term.wanted() || term.route(tcpPacket4(0x02)) || term.features(cuventransport.ClientFeatures{}).Bits.Has(cuventransport.NegTrm) {
 		t.Fatal("a nil tcpTerm acted")
 	}
 }
@@ -161,7 +161,7 @@ func waitUplinkCC(t *testing.T, tunnel *Tunnel, want TunnelCC, within time.Durat
 // until BBRv3 installs), Stats say so, and SetUplinkCC is refused; in 智能, or without the relay's grant, it stays
 // NewReno; leaving 标准 returns to NewReno (past patch 19's 10 s rule).
 func TestTCPTermLossTolerantUplink(t *testing.T) {
-	trm := cuventransport.NegSetOf(negTrm)
+	trm := cuventransport.NegSetOf(cuventransport.NegTrm)
 	t.Run("granted in 标准", func(t *testing.T) {
 		tunnel := openTermCCTunnel(t, trm, ModeStandard)
 		st := waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
@@ -204,7 +204,7 @@ func TestTCPTermLeaveStandardBeforeConfirmation(t *testing.T) {
 		return c.SetCongestionControl(ctrl)
 	}
 	t.Cleanup(func() { setCongestionControl = saved })
-	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(negTrm), ModeStandard)
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
 	tunnel.SetMode(ModeSmart)
 	confirmed.Store(true)
 	time.Sleep(300 * time.Millisecond) // well past the 20 ms retries
@@ -216,7 +216,7 @@ func TestTCPTermLeaveStandardBeforeConfirmation(t *testing.T) {
 // R1 minor: leaving 标准 reapplies the requested controller even when patch 19 first refuses it: the drop is
 // retried until the requested controller is in.
 func TestTCPTermDropReappliesRequested(t *testing.T) {
-	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(negTrm), ModeStandard)
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
 	waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
 	h3 := tunnel.mgr.current.Load().conn.(*https3Carrier)
 	newBBR3 = func() congestion.Controller { return congestion.BBRv1() } // restored by openTermCCTunnel's cleanup
@@ -254,7 +254,7 @@ func TestTCPTermUsesBBR3WhenInstallable(t *testing.T) {
 	newBBR3 = nil
 	t.Cleanup(func() { newBBR3 = saved })
 	env := newTestEnv(t, true, 0)
-	restartRelayOffering(t, env, cuventransport.NegSetOf(negTrm))
+	restartRelayOffering(t, env, cuventransport.NegSetOf(cuventransport.NegTrm))
 	cfg := env.cfg
 	cfg.TCPTermination, cfg.Mode = true, ModeStandard
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
