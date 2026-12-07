@@ -292,8 +292,8 @@ type Flight struct {
 	HelloReadable bool   `json:"client_hello_readable"`
 	HelloPackets  int    `json:"client_hello_packets"`
 	SNI           string `json:"server_name"`
-	// NameInFirstPacket: the server name is in the first datagram's CRYPTO data contiguous from offset 0, as a reader
-	// of that one packet that does not reassemble out of order sees it (QUIC only).
+	// NameInFirstPacket: the server name is in the first datagram's CRYPTO data contiguous from offset 0, its frames
+	// placed by offset: what a reader of that one packet has before the first gap (QUIC only).
 	NameInFirstPacket bool     `json:"server_name_in_first_packet_in_order"`
 	ALPN              []string `json:"alpn"`
 	Groups            []string `json:"supported_groups"`

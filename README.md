@@ -795,7 +795,7 @@ Rome 流不能连接本机地址、私有和保留地址（回环、链路本地
 ### 已知限制
 
 - 载体 T（HTTP/2）上，目标服务器先关闭连接（FIN）时整个流随即结束，客户端还没发出的上行数据不再送达；载体 Q 支持半关闭。
-- 载体 Q 的 QUIC Initial 中有明文的 TLS 服务器名称，载体 T 的 ClientHello 中也有；客户端的 QUIC 和 TLS 指纹由客户端决定。规范 §4.4 要求客户端的首包与一个现行浏览器版本一致：ClientHello、密钥交换组、QUIC 传输参数和 Initial 布局（ClientHello 分在两个 Initial 包里，CRYPTO 片段乱序并夹有 PING 和 PADDING），服务器名称因此出现在随机位置，但重组两个包的观察者仍能读到。测试用客户端加 `-persona core/chrometls/persona/testdata/chromium-158-loopback.json` 时按 Chromium 158 的首包发送（仅载体 Q，不用 0-RTT）。规范 §13 列出了这一版本未处理的识别特征。
+- 载体 Q 的 QUIC Initial 中有明文的 TLS 服务器名称，载体 T 的 ClientHello 中也有；客户端的 QUIC 和 TLS 指纹由客户端决定。规范 §4.4 要求客户端的首包与一个现行浏览器版本一致：ClientHello、密钥交换组、QUIC 传输参数和 Initial 布局（ClientHello 分在两个 Initial 包里，CRYPTO 片段乱序并夹有 PING 和 PADDING），服务器名称因此出现在随机位置，但重组两个包的观察者仍能读到。测试用客户端加 `-persona core/chrometls/persona/testdata/chromium-158-loopback.json` 时，使用实验性的 Chromium 158 人格发送首包（仅载体 Q，不用 0-RTT）。这个人格的密钥交换组和密钥份额与浏览器相同，但传输参数和 Initial 分包方式仍能与真浏览器区分：仓库的评估为 AUC 1.00，见 core/testdata/personas/README.md。规范 §13 列出了这一版本未处理的识别特征。
 - 按用户的流量配额只在内存中计数，中继重启后清零。
 
 ## 仍可被观察的信息

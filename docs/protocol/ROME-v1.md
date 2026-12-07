@@ -138,12 +138,20 @@ and updated with that browser's releases:
 - **Carrier Q:**
   - the browser's transport parameters (set, values and order, its GREASE parameter included);
   - its connection ID lengths, first packet number and Initial datagram size;
-  - its first-flight layout. Chromium 158 spreads its ClientHello over two Initial packets of 1250 bytes, cut into 3
-    to 12 CRYPTO pieces per packet in random order, with 2 to 10 PING frames and 1 to 7 PADDING runs per packet. That
-    is what 60 captured first flights show (`core/chrometls/persona/testdata`).
+  - its first-flight layout. Chromium 158's, in all 60 captured first flights
+    (`core/testdata/personas/chromium-158-quic-flights.jsonl`):
+    - the ClientHello spans two Initial packets of 1250 bytes;
+    - the first packet carries the hello's first 55–86 bytes and its last 759–796 bytes, the second one contiguous
+      middle range;
+    - each packet cuts its ranges into CRYPTO pieces in random order, with PING frames and PADDING runs.
 
-  The server name then sits at a random place. A reader of one packet in offset order gets it in some flights, as with
-  Chromium itself: 2 of 3 lab flights. quic-go's own scrambling cuts the name deliberately, but no browser does that.
+  Where the server name falls follows the browser's extension order. The first packet holds it in 36 of 60 flights,
+  and in its bytes from offset 0 in 3 of 60.
+
+  The reference persona does not reproduce this yet. `chromium-158-loopback` in `core/chrometls` offers Chromium's
+  groups and key shares, but it places pieces in random packets. `core/testdata/personas/README.md` measures it fully
+  separable from Chromium on transport parameters and on Initial packetization (AUC 1.00, 60 flights a side) and
+  keeps it experimental. A client takes its first flight from the browser's own captures.
 - **Not to be used:**
   - a random-looking first packet (Salamander-style obfuscation), which no browser sends and which a censor can
     single out because it does not open as a QUIC Initial;
@@ -151,11 +159,15 @@ and updated with that browser's releases:
   - another site's name.
 
 The server accepts every CRYPTO order, fragmentation and interleaving RFC 9000 allows. The reference server's
-conformance test `TestRomeChromeFirstFlight` dials it with the Chromium 158 persona: the ClientHello is complete only
-with the second datagram, key login uses the TLS exporter of the stack that ran the handshake, and a session and a
-flow follow. Go clients can produce such a flight with `core/chrometls`: `QUICPersonaConfig` with a persona that
-`cuven-fpc` compiled from captures, and 8-byte source connection IDs until per-socket demultiplexing allows
-Chromium's empty one. The lab client does this with `-persona`, on carrier Q, without 0-RTT.
+conformance test `TestRomeChromeFirstFlight` dials it with that persona and shows only this: a two-packet,
+out-of-order first flight from a uTLS stack works. The ClientHello is complete only with the second datagram, key
+login uses the TLS exporter of the stack that ran the handshake, and a session and a flow follow. It does not show
+that the persona matches Chromium. The lab client sends that persona's first flight with `-persona`, on carrier Q,
+without 0-RTT.
+
+A browser's receive windows (Chromium: 6 MiB a stream) stay within §6.5's three quarters of `RESUME_BUFFER` only
+when the server keeps its default of 8 MiB or more. With a smaller buffer the client chooses between the browser's
+look and resumability.
 
 ## 5. The session
 

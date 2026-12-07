@@ -133,14 +133,18 @@ func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Co
 		return nil, err
 	}
 	tr := &quic.Transport{Conn: sock, ConnectionIDLength: p.Initial.SCIDLength}
+	release := func() {
+		_ = tr.Close()
+		_ = sock.Close() // a transport closes only a socket it created
+	}
 	c, err := tr.Dial(ctx, udp, tc, config)
 	if err != nil {
-		_ = tr.Close()
+		release()
 		return nil, err
 	}
 	go func() {
 		<-c.Context().Done()
-		_ = tr.Close()
+		release()
 	}()
 	return c, nil
 }

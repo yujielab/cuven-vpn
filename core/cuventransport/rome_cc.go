@@ -28,6 +28,7 @@ type ccState struct {
 	turbo       *romeTurbo
 	turboConn   *quic.Conn // the connection turbo runs on
 	installedAt time.Time  // when turbo was last installed: the fork's interval between sender changes runs from it
+	rate        uint64     // turbo's granted rate, bytes per second
 	retryAfter  time.Time  // no turbo before this, after the breaker ended it
 }
 
@@ -105,6 +106,13 @@ func (s *romeSession) changeCC(c rome.CC) rome.CC {
 		return rome.CC{Mode: rome.ModeDefault, Reason: rome.CCNoTurbo}
 	}
 	s.mu.Lock()
+	running, runningRate := s.cc.turbo != nil && s.cc.turboConn == quicConn, s.cc.rate
+	s.mu.Unlock()
+	if running {
+		// The fork refuses a new controller within its interval, and the running one stays: the answer says so.
+		return rome.CC{Mode: rome.ModeTurbo, Rate: runningRate, Reason: rome.CCPolicy}
+	}
+	s.mu.Lock()
 	retry := s.cc.retryAfter
 	s.mu.Unlock()
 	if time.Now().Before(retry) {
@@ -122,8 +130,12 @@ func (s *romeSession) changeCC(c rome.CC) rome.CC {
 	if err := quicConn.SetCongestionControl(t); err != nil {
 		return rome.CC{Mode: rome.ModeDefault, Reason: rome.CCPolicy}
 	}
+	if s.restoreTimer != nil { // a default sender still waiting for the interval is not wanted now
+		s.restoreTimer.Stop()
+		s.restoreTimer = nil
+	}
 	s.mu.Lock()
-	s.cc.turbo, s.cc.turboConn, s.cc.installedAt = t, quicConn, time.Now()
+	s.cc.turbo, s.cc.turboConn, s.cc.installedAt, s.cc.rate = t, quicConn, time.Now(), rate
 	s.mu.Unlock()
 	return rome.CC{Mode: rome.ModeTurbo, Rate: rate, Reason: reason}
 }
@@ -158,7 +170,12 @@ func (s *romeSession) turboBreaker(t *romeTurbo, rate float64, end bool) {
 
 // restoreDefault puts the default sender back on c after turbo; s.ccMu is held. Within the fork's interval since
 // turbo was installed the change is refused, so it is made when the interval ends, unless turbo came back meanwhile.
+// At most one such change waits (s.restoreTimer).
 func (s *romeSession) restoreDefault(c *quic.Conn) {
+	if s.restoreTimer != nil {
+		s.restoreTimer.Stop()
+		s.restoreTimer = nil
+	}
 	err := romeChangeSender(c, s.srv.defaultCC())
 	if !errors.Is(err, quic.ErrCongestionControlTooSoon) {
 		return
@@ -167,9 +184,14 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 	since := time.Since(s.cc.installedAt)
 	s.mu.Unlock()
 	wait := max(quic.CongestionControlInterval-since, 0) + romeIntervalMargin
-	time.AfterFunc(wait, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
 		s.ccMu.Lock()
 		defer s.ccMu.Unlock()
+		if s.restoreTimer != timer {
+			return // replaced or cancelled
+		}
+		s.restoreTimer = nil
 		s.mu.Lock()
 		turbo := s.cc.turbo != nil
 		s.mu.Unlock()
@@ -177,6 +199,7 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 			s.restoreDefault(c)
 		}
 	})
+	s.restoreTimer = timer
 }
 
 // romeTurbo is the turbo controller (§9.2). Its methods run on the connection's run loop.

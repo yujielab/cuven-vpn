@@ -126,6 +126,8 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 		fail(rome.ErrTerminated)
 		return
 	}
+	attached := sync.OnceFunc(f.attachDone) // once its attach is over; the handler lives as long as the attachment
+	defer attached()
 	st := &romeFlowStream{ended: make(chan struct{}), conn: rc}
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(32))
 	if !fresh {
@@ -152,7 +154,9 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 			giveUp()
 			return
 		}
-		if _, ok := f.attach(st, fh.Offset); !ok {
+		_, ok := f.attach(st, fh.Offset)
+		attached()
+		if !ok {
 			str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
 			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
 			return
@@ -179,7 +183,9 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 		giveUp()
 		return
 	}
-	if _, ok := f.attach(st, fh.Offset); !ok {
+	_, ok = f.attach(st, fh.Offset)
+	attached()
+	if !ok {
 		panic(http.ErrAbortHandler)
 	}
 	go f.uplink(st, r.Body)

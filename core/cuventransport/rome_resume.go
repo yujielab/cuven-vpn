@@ -43,6 +43,9 @@ type romeTCPFlow struct {
 	upEnd     bool   // The client's FIN reached the destination.
 	finished  bool   // The current stream carried the destination's end.
 	lingering bool   // Both directions ended; the slot and the destination were released (maybeDone).
+	attaching int    // Requests between resumePoint and the end of their attach (serveResumableFlow).
+	swept     bool   // The resumed session's sweep closed the flow: it no longer attaches.
+	upGen     int    // The attachment whose uplink bytes count: resumePoint fixes the reported offset for the next one.
 	done      bool
 	slotFreed bool // Guarded by sess.mu: the flow no longer counts against the session's flow limit.
 
@@ -53,6 +56,7 @@ type romeTCPFlow struct {
 
 	wmu  sync.Mutex // Serializes writes to the current stream and sent.
 	sent uint64     // Downlink bytes written to the current stream, as an offset.
+	umu  sync.Mutex // Serializes writes to the destination across attachments; before mu.
 }
 
 // romeFlowStream is one attachment of a flow: a client stream's two directions.
@@ -79,14 +83,24 @@ func newRomeTCPFlow(sess *romeSession, id uint64, target string, dest net.Conn) 
 }
 
 // resumePoint checks that the flow can resume from the client's downlink offset and returns the uplink offset to
-// report (rome-flow: o=).
+// report (rome-flow: o=). From here the uplink counts only on the next attachment: bytes an earlier stream yields
+// later, the client sends again (§6.5). The caller calls attachDone once its attach is over, whatever its outcome.
 func (f *romeTCPFlow) resumePoint(from uint64) (uint64, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.done || from > f.read || from < f.acked || (from < f.read && !f.resumable) {
+	if f.done || f.swept || from > f.read || from < f.acked || (from < f.read && !f.resumable) {
 		return 0, false
 	}
+	f.attaching++
+	f.upGen = f.gen + 1
 	return f.recv, true
+}
+
+// attachDone ends what resumePoint began.
+func (f *romeTCPFlow) attachDone() {
+	f.mu.Lock()
+	f.attaching--
+	f.mu.Unlock()
 }
 
 // attach makes st the flow's stream, resending from offset from (the client's received bytes), and returns the
@@ -95,7 +109,7 @@ func (f *romeTCPFlow) attach(st *romeFlowStream, from uint64) (uint64, bool) {
 	f.wmu.Lock()
 	f.mu.Lock()
 	// A client resuming from the last byte has every byte but not the destination's end, which the new stream carries.
-	if f.done || from > f.read || from < f.acked || (from < f.read && !f.resumable) {
+	if f.done || f.swept || from > f.read || from < f.acked || (from < f.read && !f.resumable) {
 		f.mu.Unlock()
 		f.wmu.Unlock()
 		return 0, false
@@ -257,28 +271,51 @@ func (f *romeTCPFlow) uplink(st *romeFlowStream, r io.Reader) {
 	bp := romeBuffers.Get().(*[]byte)
 	defer romeBuffers.Put(bp)
 	buf := *bp
+	// current reports whether st's bytes still count; the caller holds f.mu.
+	current := func() bool { return st.gen == f.upGen && !f.done }
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			if _, werr := f.dest.Write(buf[:n]); werr != nil {
+			// Counted as received when taken off the stream (§6.5), so a resume during a slow write to the destination
+			// reports them; f.umu keeps the destination's writes in order across attachments.
+			f.umu.Lock()
+			f.mu.Lock()
+			ok := current()
+			if ok {
+				f.recv += uint64(n)
+			}
+			due := f.recv-f.reported >= romeAckEvery
+			f.mu.Unlock()
+			if !ok {
+				f.umu.Unlock()
+				return // a resume took the offset before these bytes: the client sends them again
+			}
+			_, werr := f.dest.Write(buf[:n])
+			f.umu.Unlock()
+			if werr != nil {
 				f.abort()
 				return
 			}
-			f.mu.Lock()
-			f.recv += uint64(n)
-			due := f.recv-f.reported >= romeAckEvery
-			f.mu.Unlock()
 			if due {
 				f.sess.requestAck()
 			}
 		}
 		if err == io.EOF {
-			romeCloseWrite(f.dest)
+			f.umu.Lock()
 			f.mu.Lock()
-			f.upEnd = true
+			ok := current()
+			if ok {
+				f.upEnd = true
+			}
 			f.mu.Unlock()
-			f.sess.requestAck()
-			f.maybeDone()
+			if ok {
+				romeCloseWrite(f.dest)
+			}
+			f.umu.Unlock()
+			if ok {
+				f.sess.requestAck()
+				f.maybeDone()
+			}
 			return
 		}
 		if err != nil {

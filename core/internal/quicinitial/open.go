@@ -545,8 +545,9 @@ func (a *Assembly) state() Result {
 	return Done
 }
 
-// Prefix returns the CRYPTO data received so far that is contiguous from offset 0: what a reader that does not
-// reassemble out of order has. It points into the assembly and is valid until the next Open or Reset.
+// Prefix returns the CRYPTO data received so far that is contiguous from offset 0: what a reader of the datagrams
+// opened so far has, in offset order, before any gap. It points into the assembly and is valid until the next Open or
+// Reset.
 func (a *Assembly) Prefix() []byte { return a.buf[:a.prefix()] }
 
 // Hello returns the complete ClientHello handshake message (type, length and body, as tlshello.ParseHandshake reads

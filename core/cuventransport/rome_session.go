@@ -77,9 +77,11 @@ type romeSession struct {
 	udp         map[uint64]*romeUDP
 	tcp         map[uint64]*romeTCPFlow // Resumable TCP flows.
 	cc          ccState
-	ccMu        sync.Mutex  // serializes the connection's sender changes (applySender, requestCC, turboBreaker)
-	ccOutMu     sync.Mutex  // keeps CC messages in the order of their changes (requestCC, turboBreaker); before ccMu
-	budget      *romeBudget // resume buffers of the session's flows
+	ccMu        sync.Mutex // serializes the connection's sender changes (applySender, requestCC, turboBreaker)
+	ccOutMu     sync.Mutex // keeps CC messages in the order of their changes (requestCC, turboBreaker); before ccMu
+	// restoreTimer is the pending change back to the default sender after turbo (restoreDefault); guarded by ccMu.
+	restoreTimer *time.Timer
+	budget       *romeBudget // resume buffers of the session's flows
 }
 
 func newRomeSession(srv *RomeServer, user *romeUser, rc *romeConn) *romeSession {
@@ -229,7 +231,11 @@ func (s *romeSession) resume(rc *romeConn) bool {
 	if s.sweepTimer != nil {
 		s.sweepTimer.Stop()
 	}
-	s.sweepTimer = time.AfterFunc(max(rest, s.srv.opts.resumeMinWait), s.sweepUnresumed)
+	held := make([]*romeTCPFlow, 0, len(s.tcp)) // flows opened after this resume are not the client's to re-request
+	for _, f := range s.tcp {
+		held = append(held, f)
+	}
+	s.sweepTimer = time.AfterFunc(max(rest, s.srv.opts.resumeMinWait), func() { s.sweepUnresumed(held) })
 	s.mu.Unlock()
 	if old != rc {
 		// Not on this goroutine: the old connection may be dead without the server knowing (a path that just stopped),
@@ -260,27 +266,26 @@ const romeGoAwayWait = time.Second
 // romeResumeMinWait is the least time a resumed session waits for the client to re-request its flows.
 const romeResumeMinWait = 5 * time.Second
 
-// sweepUnresumed closes the resumable TCP flows that are not on the session's current connection, once the client
-// had the rest of the grace to re-request them (§8.2): a finished flow is forgotten, an open one reset. UDP flows end
-// by their idle timeout.
-func (s *romeSession) sweepUnresumed() {
+// sweepUnresumed closes the resumable TCP flows held at the resume that the client did not re-request within the rest
+// of the grace (§8.2): a finished flow is forgotten, an open one reset. A flow on the session's current connection, or
+// with a request attaching it, stays; once swept, a flow refuses to attach. UDP flows end by their idle timeout.
+func (s *romeSession) sweepUnresumed(held []*romeTCPFlow) {
 	s.mu.Lock()
 	conn, detached := s.conn, s.detached
-	var stale []*romeTCPFlow
-	for _, f := range s.tcp {
-		stale = append(stale, f)
-	}
 	s.mu.Unlock()
 	if detached || s.closed() {
 		return // lost again: the new grace decides
 	}
-	for _, f := range stale {
+	for _, f := range held {
 		f.mu.Lock()
-		here := f.out != nil && f.out.conn == conn
+		stale := !f.done && f.attaching == 0 && (f.out == nil || f.out.conn != conn)
+		if stale {
+			f.swept = true
+		}
 		finished := f.lingering
 		f.mu.Unlock()
 		switch {
-		case here:
+		case !stale:
 		case finished:
 			f.end(false)
 		default:
