@@ -19,7 +19,7 @@ const (
 	// with or without the redial.
 	wakeRedialKeeps = "只更换外层通道，WireGuard 会话保持不变，换通道本身不会多一次 WireGuard 握手；" +
 		"休眠后已经换过的通道、或已由服务器确认迁移的 HTTP/3 通道不会再换。"
-	wakeRedialCost  = "代价：休眠超过空闲超时后唤醒，几乎每次都会换一次通道，即使原来的通道其实还能用；频繁唤醒时会多一些耗电和流量。"
+	wakeRedialCost = "代价：休眠超过空闲超时后唤醒，几乎每次都会换一次通道，即使原来的通道其实还能用；频繁唤醒时会多一些耗电和流量。"
 )
 
 const experimentWakeRedial = "wake-redial"
