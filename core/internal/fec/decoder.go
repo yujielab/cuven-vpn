@@ -24,14 +24,22 @@ type Decoder struct {
 	src     [span][MaxSymbol]byte
 	rows    [MaxWindow]row
 	pivot   [span]int8 // the row whose pivot is this column, or -1
+	recov   [span]bool // a present source that was recovered, not received: checked when it arrives after all
+	// credit is the work budget left, in halves (Config.NoBudget): repairs and kept repairs.
+	creditRepairs, creditRows int
+	earnRepairs, earnRows     int // per new source
 	// expired: seqs before expireBefore are given up (not reported missing).
 	expired      bool
 	expireBefore uint32
 
 	// Recovered counts sources the repairs gave back; Expired gaps given up while a repair covered them; Refused
-	// repairs not used (malformed, too old, no room); Inconsistent repairs or recoveries that contradicted what was
-	// known (corruption or a hostile peer; 0 on an honest channel).
+	// repairs not used (malformed, too old, no room, over the work budget); Inconsistent repairs or recoveries that
+	// contradicted what was known, including a recovered source that then arrived different (corruption or a
+	// hostile peer; 0 on an honest channel).
 	Recovered, Expired, Refused, Inconsistent uint64
+	// Redundant counts well-formed repairs that covered no missing source (every loss was already repaired, or
+	// there was none): dropped unread.
+	Redundant uint64
 }
 
 type row struct {
@@ -47,7 +55,9 @@ func NewDecoder(cfg Config) (*Decoder, error) {
 	if err := cfg.valid(); err != nil {
 		return nil, err
 	}
-	d := &Decoder{cfg: cfg}
+	ratio := (2*cfg.Repairs + cfg.Step - 1) / cfg.Step // the schedule's repairs per source, in halves, rounded up
+	d := &Decoder{cfg: cfg, creditRepairs: 2 * BudgetSlackRepairs, creditRows: 2 * BudgetSlackRows,
+		earnRepairs: max(2*BudgetRepairs, ratio), earnRows: max(int(2*BudgetRows), ratio)}
 	for i := range d.pivot {
 		d.pivot[i] = -1
 	}
@@ -66,6 +76,15 @@ func (d *Decoder) colSeq(c int) uint32 {
 func (d *Decoder) start(seq uint32) {
 	if !d.started {
 		d.started, d.base, d.top = true, seq-MaxWindow, seq
+	}
+}
+
+// Begin starts the window at seq for a decoder created mid-stream (a relay allocates one only once repairs are on):
+// seqs before it were never recorded, so a repair covering any of them is refused instead of taken as covering
+// sources that are missing. No effect once the decoder has seen a seq.
+func (d *Decoder) Begin(seq uint32) {
+	if !d.started {
+		d.started, d.base, d.top = true, seq, seq
 	}
 }
 
@@ -123,7 +142,7 @@ func (d *Decoder) advance(to uint32) {
 }
 
 func (d *Decoder) clearCol(c int) {
-	d.present[c], d.covered[c], d.srcN[c] = false, false, 0
+	d.present[c], d.covered[c], d.srcN[c], d.recov[c] = false, false, 0, false
 }
 
 // eliminate removes column c from every kept repair: one repair needing it cancels it from the others and is
@@ -186,9 +205,17 @@ func (d *Decoder) Source(seq uint32, pkt []byte, deliver func(seq uint32, pkt []
 	}
 	c := col(seq)
 	if d.present[c] {
+		if d.recov[c] { // recovered, now arrived as well: a free corruption check
+			d.recov[c] = false
+			if n := d.srcN[c]; n != 2+len(pkt) || string(d.src[c][2:n]) != string(pkt) {
+				d.Inconsistent++
+			}
+		}
 		return
 	}
 	d.present[c] = true
+	d.creditRepairs = min(d.creditRepairs+d.earnRepairs, 2*BudgetSlackRepairs)
+	d.creditRows = min(d.creditRows+d.earnRows, 2*BudgetSlackRows)
 	if len(pkt) > MaxProtected {
 		// Never covered by an honest repair; a repair that claimed it cannot be reduced: drop it.
 		d.srcN[c] = 0
@@ -257,13 +284,29 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 		d.Refused++ // no room, or it covers sources the window has forgotten
 		return nil
 	}
+	keep := d.covers(h, last)
+	if !d.cfg.NoBudget {
+		if d.creditRepairs < 2 || keep && d.creditRows < 2 {
+			d.Refused++ // over the work budget
+			return nil
+		}
+		d.creditRepairs -= 2
+		if keep {
+			d.creditRows -= 2
+		}
+	}
+	if !keep {
+		// Every source it covers is here: it can recover nothing, so its symbol is not even read (checking that it
+		// cancels would cost as much as using it; a recovered source that arrives after all is checked instead).
+		d.Redundant++
+		return nil
+	}
 	d.start(h.first)
 	d.fit(last)
 	r := &d.rows[ri]
 	r.used, r.pivot, r.n = true, -1, h.symLen
 	copy(r.sym[:], sym)
 	clear(r.sym[h.symLen:])
-	unknown := false
 	for i := uint32(0); i <= last-h.first; i++ {
 		seq := h.first + i
 		c := col(seq)
@@ -282,23 +325,26 @@ func (d *Decoder) Repair(b []byte, deliver func(seq uint32, pkt []byte)) error {
 		} else {
 			r.coef[c] = k
 			d.covered[c] = true
-			unknown = true
 		}
 	}
-	if !unknown {
-		// Every source it covers is here: it must cancel to zero.
-		for _, v := range r.sym[:r.n] {
-			if v != 0 {
-				d.Inconsistent++
-				break
-			}
-		}
-		d.free(ri)
-		return nil
-	}
-	d.insert(ri)
+	d.insert(ri) // it covers a missing source (keep): the window moved only forward, past none of its seqs
 	d.solve(deliver)
 	return nil
+}
+
+// covers reports, without any work on symbols, whether the repair covers a source the decoder does not have (so it
+// would be kept).
+func (d *Decoder) covers(h repairHeader, last uint32) bool {
+	for i := uint32(0); i <= last-h.first; i++ {
+		seq := h.first + i
+		if h.mask&(1<<i) == 0 {
+			continue
+		}
+		if !d.started || seq-d.base >= span || !d.present[col(seq)] {
+			return true
+		}
+	}
+	return false
 }
 
 // insert reduces row i against the pivots and, if anything is left, makes it a pivot row on its oldest remaining
@@ -372,7 +418,7 @@ func (d *Decoder) solve(deliver func(seq uint32, pkt []byte)) {
 			}
 			seq := d.colSeq(c)
 			d.free(i)
-			d.present[c], d.srcN[c] = true, n+2
+			d.present[c], d.srcN[c], d.recov[c] = true, n+2, true
 			copy(d.src[c][:], r.sym[:n+2])
 			d.Recovered++
 			if deliver != nil {
