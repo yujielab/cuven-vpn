@@ -28,3 +28,28 @@ func Builtin() (*Spec, error) {
 
 // BuiltinJSON returns the built-in persona's encoding.
 func BuiltinJSON() []byte { return append([]byte(nil), builtinJSON...) }
+
+// builtinIOSJSON is the iPhone persona (DESIGN19 FP-3 / §2.3): the TCP hello
+// in Safari on iOS's extension and cipher order, no shuffle, without the
+// Chrome-only extensions (session_ticket, application_settings, ECH GREASE),
+// and Safari's HTTP/2 SETTINGS and pseudo-header order. Values outside the
+// grammar (legacy CBC and 3DES suites, secp521r1, SHA-1 signatures, TLS 1.0
+// and 1.1 in supported_versions) are left out, so it is closer to Safari, not
+// byte-identical; unverified against a capture (FP-0).
+//
+//go:embed builtin_iphone.json
+var builtinIOSJSON []byte
+
+var builtinIOS = sync.OnceValues(func() (*Spec, error) { return Parse(builtinIOSJSON) })
+
+// BuiltinIOS returns a copy of the built-in iPhone persona.
+func BuiltinIOS() (*Spec, error) {
+	s, err := builtinIOS()
+	if err != nil {
+		return nil, err
+	}
+	return s.Clone(), nil
+}
+
+// BuiltinIOSJSON returns the built-in iPhone persona's encoding.
+func BuiltinIOSJSON() []byte { return append([]byte(nil), builtinIOSJSON...) }
