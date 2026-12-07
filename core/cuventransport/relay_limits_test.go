@@ -62,7 +62,9 @@ func confirmSession(t *testing.T, r *udpRelay, upstream, client *net.UDPConn, co
 func probeAnswered(t *testing.T, r *udpRelay, now time.Time, socket *net.UDPConn, codec *Codec) bool {
 	t.Helper()
 	r.deliver(now, socketAddr(socket), encode(t, codec, Probe, bytes.Repeat([]byte{5}, TokenSize)))
-	if err := socket.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+	// 2 s, not 300 ms: under -race on a loaded CI runner the ProbeAck can take longer than 300 ms, which read as
+	// "not answered" (3a8188cb's Core tests). A longer wait makes the "must not answer" checks stricter, not looser.
+	if err := socket.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	var buf [MaxDatagramSize]byte
