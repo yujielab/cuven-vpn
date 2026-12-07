@@ -159,8 +159,6 @@ type Guard struct {
 	nextSend time.Time
 }
 
-var debugRounds = false
-
 // Wrap returns c guarded, or c itself when the switch is off or c is nil. The result keeps c's optional
 // interfaces (SelfPacing, BypassExcluding, AppLimitedAware).
 func Wrap(c congestion.Controller) congestion.Controller {
@@ -333,9 +331,6 @@ func (g *Guard) endRound(now time.Time) {
 	r.rate = g.roundPeak
 	if total > 0 && g.roundLost > 0 && float64(g.roundLost) >= policerMinLossRatio*float64(total) {
 		r.lossy = true
-	}
-	if debugRounds {
-		println("police round", int(r.rate*8/1e6*100), r.lossy, g.roundLost, total, r.minRTT/time.Millisecond, g.minRTT()/time.Millisecond, r.appLimit)
 	}
 	g.hist[g.histPos] = r
 	g.histPos = (g.histPos + 1) % histRounds
