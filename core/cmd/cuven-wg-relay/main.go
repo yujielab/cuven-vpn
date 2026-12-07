@@ -204,7 +204,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", defaultPeersPerIP,
 		"maximum concurrent sessions or HTTPS/3 connections per IPv4 address or IPv6 /64, 1 to 1024")
 	flags.IntVar(&opts.maxSessionsPerKey, "max-sessions-per-key", 0,
-		"with -https3, maximum concurrent sessions per relay key, 0 (unlimited) to 1024; a new session ends the key's oldest")
+		"maximum concurrent sessions per relay key, 0 (unlimited) to 1024; a new session ends the key's oldest")
 	flags.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")
 	flags.IntVar(&opts.version, "envelope-version", int(cuventransport.Version3),
 		"envelope version; 1 and 2 are deprecated and allowed only for raw UDP serving old clients")
@@ -380,9 +380,6 @@ func run(ctx context.Context, opts relayOptions) error {
 		if opts.enrollKeyFile != "" {
 			return errors.New("-enroll-key-file requires -https3")
 		}
-		if opts.maxSessionsPerKeySet {
-			return errors.New("-max-sessions-per-key requires -https3")
-		}
 		if opts.bbr {
 			return errors.New("-bbr requires -https3")
 		}
@@ -467,7 +464,7 @@ func run(ctx context.Context, opts relayOptions) error {
 
 	config := cuventransport.RelayConfig{
 		Upstream: upstream, MaxPeers: maxPeers, MaxPeersPerIP: opts.maxPeersPerIP,
-		IdleTimeout: opts.idle, Version: cuventransport.Version(version),
+		IdleTimeout: opts.idle, Version: cuventransport.Version(version), MaxSessionsPerKey: opts.maxSessionsPerKey,
 	}
 	if config.Negotiation, err = opts.extensions.apply(opts.https3); err != nil {
 		conn.Close()
@@ -490,7 +487,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		conn.Close()
 		return err
 	}
-	config.KeyRing, config.MaxSessionsPerKey = ring, opts.maxSessionsPerKey
+	config.KeyRing = ring
 	https3 := cuventransport.HTTPS3Options{
 		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,

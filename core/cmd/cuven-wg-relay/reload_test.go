@@ -314,14 +314,12 @@ func TestRunWithEnrollmentKeys(t *testing.T) {
 		"codes without h3":     {[]string{"-listen", "127.0.0.1:0", "-key-file", codes, "-enroll-key-file", codes}, "-enroll-key-file requires -https3"},
 		"socket without codes": {append(base, "-key-file", codes, "-enroll-socket", "/run/x.sock"), "-enroll-socket requires -enroll-key-file"},
 		"relative socket":      {append(base, "-key-file", empty, "-enroll-key-file", codes, "-enroll-socket", "x.sock"), "absolute"},
-		"sessions without h3": {[]string{"-listen", "127.0.0.1:0", "-key-file", codes, "-max-sessions-per-key", "2"},
-			"-max-sessions-per-key requires -https3"},
-		"sessions too many": {append(base, "-key-file", codes, "-max-sessions-per-key", "1025"), "-max-sessions-per-key must be"},
-		"sessions negative": {append(base, "-key-file", codes, "-max-sessions-per-key", "-1"), "-max-sessions-per-key must be"},
-		"peers too many":    {append(base, "-key-file", codes, "-max-peers", "1025"), "-max-peers must be"},
-		"peers negative":    {append(base, "-key-file", codes, "-max-peers", "-1"), "-max-peers must be"},
-		"per-IP zero":       {append(base, "-key-file", codes, "-max-peers-per-ip", "0"), "-max-peers-per-ip must be"},
-		"per-IP too many":   {append(base, "-key-file", codes, "-max-peers-per-ip", "1025"), "-max-peers-per-ip must be"},
+		"sessions too many":    {append(base, "-key-file", codes, "-max-sessions-per-key", "1025"), "-max-sessions-per-key must be"},
+		"sessions negative":    {append(base, "-key-file", codes, "-max-sessions-per-key", "-1"), "-max-sessions-per-key must be"},
+		"peers too many":       {append(base, "-key-file", codes, "-max-peers", "1025"), "-max-peers must be"},
+		"peers negative":       {append(base, "-key-file", codes, "-max-peers", "-1"), "-max-peers must be"},
+		"per-IP zero":          {append(base, "-key-file", codes, "-max-peers-per-ip", "0"), "-max-peers-per-ip must be"},
+		"per-IP too many":      {append(base, "-key-file", codes, "-max-peers-per-ip", "1025"), "-max-peers-per-ip must be"},
 	} {
 		opts, err := parseFlags(test.args, io.Discard)
 		if err != nil {
@@ -355,6 +353,7 @@ func TestEnrollmentFlags(t *testing.T) {
 	cert, key := writeCertificate(t)
 	for _, args := range [][]string{
 		{"-listen", "127.0.0.1:0", "-max-peers", "0"},
+		{"-listen", "127.0.0.1:0", "-max-sessions-per-key", "2"}, // raw UDP applies it too (PROBE-D)
 		{"-listen", "127.0.0.1:0", "-https3", "-tls-cert", cert, "-tls-key", key, "-max-peers", "0"},
 		{"-listen", "127.0.0.1:0", "-https3", "-tls-cert", cert, "-tls-key", key, "-max-peers", "1024", "-max-sessions-per-key", "1024"},
 	} {
