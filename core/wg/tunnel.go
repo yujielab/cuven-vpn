@@ -427,7 +427,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
 	m.relayID = relayFingerprint(relayKey)
-	m.addressRace = cfg.AddressRace && !cfg.SequentialCarriers
+	// The Solomon push: REL-A runs by default (addressRaceDefault); Config.AddressRace still turns it on alone.
+	m.addressRace = (cfg.AddressRace || !addressRaceOff.Load()) && !cfg.SequentialCarriers
 	m.sequentialCarriers = cfg.SequentialCarriers
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
