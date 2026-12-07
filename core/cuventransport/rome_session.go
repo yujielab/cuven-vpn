@@ -469,8 +469,7 @@ func (c *romeControl) sendUDP(id uint64, payload []byte) error {
 		}
 		err := c.datagram(b)
 		c.mu.Unlock()
-		var tooLarge *quic.DatagramTooLargeError
-		if err == nil || !errors.As(err, &tooLarge) {
+		if _, tooLarge := errors.AsType[*quic.DatagramTooLargeError](err); err == nil || !tooLarge {
 			return err
 		}
 	}
