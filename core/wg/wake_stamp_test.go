@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // wakeHealth shortens the HTTPS/3 idle timeout so a real sleep outlasts it in a test: no freshAt is written by hand.
@@ -152,5 +154,35 @@ func TestWakeCounts(t *testing.T) {
 	}
 	if w, r := client.WakeCounts(); w != 3 || r != 1 {
 		t.Fatalf("%d wakes, %d redials, want 3 and 1", w, r)
+	}
+}
+
+// TestWakeRedialWaitsForNetwork (app's review): a wake redial that finds no usable network is not dropped; the next
+// usable network runs it, rather than migrating the stale carrier.
+func TestWakeRedialWaitsForNetwork(t *testing.T) {
+	client, _, ctx := openWake(t, false) // raw UDP: a socket swap would prove nothing
+	m := client.mgr
+	sleepPast(client)
+	if !client.NetworkChanged(netpath.Hint{Available: false}) {
+		t.Fatal("NetworkChanged refused")
+	}
+	time.Sleep(100 * time.Millisecond)
+	before := m.reconnects.Load()
+	if !client.Wake(true) {
+		t.Fatal("Wake did not ask for the redial")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := m.reconnects.Load() - before; n != 0 {
+		t.Fatalf("%d reconnects without a usable network", n)
+	}
+	client.NetworkChanged(netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi, Flags: netpath.FlagIPv4})
+	for m.reconnects.Load() == before {
+		if ctx.Err() != nil {
+			t.Fatal("the network came back and the stale carrier was not redialled")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, r := client.WakeCounts(); r != 1 {
+		t.Fatalf("%d wake redials counted", r)
 	}
 }
