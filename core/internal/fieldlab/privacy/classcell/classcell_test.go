@@ -16,6 +16,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -57,6 +58,11 @@ const (
 func baseArm(arm string) (string, bool) { return strings.CutSuffix(arm, "-h3p") }
 
 // cleanPath is shape's clean gate path: 20 Mbit/s and 40 ms each way, a drop-tail queue of one BDP, MTU 1500.
+// nestedArm strips the "-nested" suffix: the arm opens a fresh inner TLS connection (Solomon) or a fresh QUIC
+// connection (plain HTTP/3) at every page load, as browsing to new hosts does, so a Solomon trace carries one
+// encapsulated TLS handshake per page (Xue et al., USENIX Security 2024).
+func nestedArm(arm string) (string, bool) { return strings.CutSuffix(arm, "-nested") }
+
 var cleanPath = fieldlab.Path{Name: "clean: 20 Mbit/s, 80ms RTT, drop-tail queue = 1 BDP, path MTU 1500",
 	Up:   emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, QueueBytes: 200_000},
 	Down: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, QueueBytes: 200_000}, MTU: fieldlab.DefaultMTU}
@@ -68,8 +74,16 @@ type fetcher func(ctx context.Context, d time.Duration) error
 // workload is the seeded browse+bulk sequence: 4 page loads of 3–6 parallel responses of 50–400 ms each with
 // 0.3–1.5 s of think time after each, then a 2 s bulk download.
 func workload(ctx context.Context, seed uint64, fetch fetcher) error {
+	return workloadPages(ctx, seed, fetch, nil)
+}
+
+// workloadPages is workload with newPage called before every page load and before the bulk download.
+func workloadPages(ctx context.Context, seed uint64, fetch fetcher, newPage func()) error {
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	for range 4 {
+		if newPage != nil {
+			newPage()
+		}
 		var wg sync.WaitGroup
 		errs := make(chan error, 8)
 		for range 3 + rng.IntN(4) {
@@ -85,6 +99,9 @@ func workload(ctx context.Context, seed uint64, fetch fetcher) error {
 			}
 		}
 		time.Sleep(time.Duration(300+rng.IntN(1201)) * time.Millisecond)
+	}
+	if newPage != nil {
+		newPage()
 	}
 	return fetch(ctx, 2*time.Second)
 }
@@ -182,7 +199,8 @@ func serveH2(l net.Listener, s *fieldlab.WGSetup) {
 
 // runSolomon runs one Solomon trace of arm and returns the proxy's front port (the observer's server port).
 func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
-	arm, profile := baseArm(fullArm)
+	noNest, nested := nestedArm(fullArm)
+	arm, profile := baseArm(noNest)
 	s, err := fieldlab.NewWGSetup()
 	if err != nil {
 		return "", 0, err
@@ -288,7 +306,11 @@ func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, re
 			}}
 		client := &http.Client{Transport: tr}
 		url := "https://" + appTarget.String() + "/stream?ms="
-		err = workload(sctx, seed, func(ctx context.Context, d time.Duration) error {
+		var newPage func()
+		if nested {
+			newPage = tr.CloseIdleConnections
+		}
+		err = workloadPages(sctx, seed, func(ctx context.Context, d time.Duration) error {
 			req, _ := http.NewRequestWithContext(ctx, "GET", url+strconv.Itoa(int(d/time.Millisecond)), nil)
 			resp, err := client.Do(req)
 			if err != nil {
@@ -297,7 +319,7 @@ func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, re
 			defer resp.Body.Close()
 			_, err = io.Copy(io.Discard, resp.Body)
 			return err
-		})
+		}, newPage)
 		tr.CloseIdleConnections()
 		closeClient()
 		return stop(), proxy.Addr().Port(), err
@@ -326,7 +348,7 @@ func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, re
 
 // runH3 runs one plain HTTP/3 trace: quic-go's http3 server on loopback behind the proxy, the same workload as
 // timed response streams (GET /stream?ms=D).
-func runH3(ctx context.Context, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+func runH3(ctx context.Context, nested bool, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
 	s, err := fieldlab.NewWGSetup() // only for its certificate
 	if err != nil {
 		return "", 0, err
@@ -357,7 +379,11 @@ func runH3(ctx context.Context, seed uint64, dir string, record func(port uint16
 	defer tr.Close()
 	client := &http.Client{Transport: tr}
 	url := "https://" + proxy.Addr().String() + "/stream?ms="
-	err = workload(ctx, seed, func(ctx context.Context, d time.Duration) error {
+	var newPage func()
+	if nested {
+		newPage = tr.CloseIdleConnections
+	}
+	err = workloadPages(ctx, seed, func(ctx context.Context, d time.Duration) error {
 		req, _ := http.NewRequestWithContext(ctx, "GET", url+strconv.Itoa(int(d/time.Millisecond)), nil)
 		resp, err := client.Do(req)
 		if err != nil {
@@ -366,7 +392,7 @@ func runH3(ctx context.Context, seed uint64, dir string, record func(port uint16
 		defer resp.Body.Close()
 		_, err = io.Copy(io.Discard, resp.Body)
 		return err
-	})
+	}, newPage)
 	return stop(), proxy.Addr().Port(), err
 }
 
@@ -403,8 +429,8 @@ func TestCaptureArm(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		var pcap string
 		var port uint16
-		if arm == ArmH3 {
-			pcap, port, err = runH3(ctx, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
+		if b, nested := nestedArm(arm); b == ArmH3 {
+			pcap, port, err = runH3(ctx, nested, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		} else {
 			pcap, port, err = runSolomon(ctx, arm, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		}
@@ -504,6 +530,117 @@ func TestClassify(t *testing.T) {
 	}
 	t.Log("\n" + b.String())
 	if err := os.WriteFile(filepath.Join(out, "classcell.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// nestedWindow is the detector's input: the first nestedK records after a burst start (a record after at least
+// nestedGap of silence, or the trace's first), each as its signed size (+ up, − down) and log1p of the gap before
+// it in milliseconds. Xue et al. (USENIX Security 2024) flag a proxy flow by windows shaped like an encapsulated TLS
+// handshake (an up record, a multi-record down answer one RTT later, an up record, then the request); a page load
+// through the tunnel on a fresh inner connection starts with one, a page load over plain HTTP/3 does not.
+const (
+	nestedK   = 12
+	nestedGap = 150 * time.Millisecond
+)
+
+func nestedWindows(t *trace.Trace) [][]float64 {
+	var out [][]float64
+	recs := t.Records
+	for i := range recs {
+		if i > 0 && recs[i].T-recs[i-1].T < nestedGap {
+			continue
+		}
+		if i+nestedK > len(recs) {
+			break
+		}
+		x := make([]float64, 0, 2*nestedK)
+		for j := i; j < i+nestedK; j++ {
+			size := float64(recs[j].Size)
+			if recs[j].Dir != trace.Up {
+				size = -size
+			}
+			gap := 0.0
+			if j > i {
+				gap = math.Log1p(float64(recs[j].T-recs[j-1].T) / float64(time.Millisecond))
+			}
+			x = append(x, size, gap)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// TestNested scores burst-start windows (nestedWindows) of each "-nested" Solomon arm against the plain HTTP/3
+// arm, nested and not, with the battery: per window (folds may split a trace's windows), and per trace (its
+// windows averaged into one vector, so folds never split a trace).
+func TestNested(t *testing.T) {
+	out := os.Getenv("CLASSCELL_OUT")
+	if out == "" {
+		t.Skip("set CLASSCELL_OUT")
+	}
+	const folds, boot, seed = 5, 500, 20261207
+	var b strings.Builder
+	b.WriteString("| comparison | windows (pos / neg) | window logistic AUC | window stumps AUC | traces (pos / neg) | trace-mean logistic AUC | trace-mean stumps AUC |\n|---|---|---|---|---|---|---|\n")
+	windows := func(trs []*trace.Trace) (w, mean [][]float64) {
+		for _, tr := range trs {
+			ws := nestedWindows(tr)
+			if len(ws) == 0 {
+				continue
+			}
+			w = append(w, ws...)
+			m := make([]float64, len(ws[0]))
+			for _, x := range ws {
+				for k := range x {
+					m[k] += x[k] / float64(len(ws))
+				}
+			}
+			mean = append(mean, m)
+		}
+		return
+	}
+	score := func(pos, neg [][]float64) []string {
+		var samples []classify.Sample
+		for _, x := range pos {
+			samples = append(samples, classify.Sample{X: x, Y: 1})
+		}
+		for _, x := range neg {
+			samples = append(samples, classify.Sample{X: x, Y: 0})
+		}
+		var cells []string
+		for _, model := range []string{"logistic", "stumps"} {
+			r, err := classify.CrossValidate(samples, classify.Battery[model], folds, boot, seed)
+			if err != nil {
+				cells = append(cells, "—: "+err.Error())
+				continue
+			}
+			cells = append(cells, fmt.Sprintf("%.3f [%.3f, %.3f]", r.AUC, r.Lo, r.Hi))
+		}
+		return cells
+	}
+	arms := map[string][]*trace.Trace{}
+	names := []string{ArmV3 + "-nested", ArmTrm + "-nested", ArmV3, ArmTrm, ArmH3 + "-nested", ArmH3}
+	for _, a := range names {
+		arms[a] = load(t, filepath.Join(out, a))
+	}
+	for _, pair := range [][2]string{
+		{ArmV3 + "-nested", ArmH3 + "-nested"}, {ArmTrm + "-nested", ArmH3 + "-nested"},
+		{ArmV3 + "-nested", ArmH3}, {ArmTrm + "-nested", ArmH3},
+		{ArmV3, ArmH3}, {ArmTrm, ArmH3}, // controls: one inner connection per trace
+	} {
+		if len(arms[pair[0]]) == 0 || len(arms[pair[1]]) == 0 {
+			continue
+		}
+		pw, pm := windows(arms[pair[0]])
+		nw, nm := windows(arms[pair[1]])
+		cells := []string{pair[0] + " vs " + pair[1], fmt.Sprintf("%d / %d", len(pw), len(nw))}
+		cells = append(cells, score(pw, nw)...)
+		cells = append(cells, fmt.Sprintf("%d / %d", len(pm), len(nm)))
+		cells = append(cells, score(pm, nm)...)
+		fmt.Fprintf(&b, "| %s |\n", strings.Join(cells, " | "))
+	}
+	t.Log("\n" + b.String())
+	if err := os.WriteFile(filepath.Join(out, "nested.md"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
