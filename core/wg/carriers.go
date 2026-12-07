@@ -144,6 +144,9 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 type carrierManager struct {
 	// flowFair runs the HTTPS/3 carrier's send queue in fair mode (flow_sched.go, Config.FlowFairQueue).
 	flowFair bool
+	// recentCopies remembers the latest received transport messages, so the relay's LOSSY-E copies are not taken
+	// for inner activity (flow_dup.go).
+	recentCopies dupSeen
 	// trm is TCP-TERM's state (tcpterm.go), nil when off.
 	trm *tcpTerm
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
@@ -538,7 +541,8 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	switch kind {
 	case cuventransport.Data:
-		if isWireGuardTransportData(payload) {
+		if isWireGuardTransportData(payload) && !m.recentCopies.repeat(payload) {
+			// The relay's LOSSY-E copy of a message already received is not inner activity (it would end Sleep).
 			m.idle.noteInner(time.Now())
 		}
 		m.obf.receivedData(ledgerWire(item.from, wire, padded), payload)
@@ -590,6 +594,18 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 
 // sendFramedTagged is sendFramed with the payload's inner-flow tag for the carrier's send queue (flow_sched.go).
 func (m *carrierManager) sendFramedTagged(ac *activeCarrier, kind cuventransport.Kind, payload []byte, tag sendq.Tag) (wire, framing int, err error) {
+	return m.sendFramedAs(ac, kind, payload, tag, false)
+}
+
+// sendCopy sends a LOSSY-E copy of a WireGuard message (flow_dup.go). A copy is not inner activity: it never ends the
+// local idle (Sleep) nor arms a throttle window, as its original already did.
+func (m *carrierManager) sendCopy(ac *activeCarrier, message []byte) (int, error) {
+	wire, _, err := m.sendFramedAs(ac, cuventransport.Data, message, sendq.Tag{}, true)
+	return wire, err
+}
+
+// sendFramedAs is sendFramedTagged; copied marks a LOSSY-E copy (sendCopy).
+func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kind, payload []byte, tag sendq.Tag, copied bool) (wire, framing int, err error) {
 	if ac == nil {
 		return 0, 0, errNoCarrier
 	}
@@ -628,7 +644,7 @@ func (m *carrierManager) sendFramedTagged(ac *activeCarrier, kind cuventransport
 				if err := sw.writeSealed(buf, headroom, eligible, tag); err != nil {
 					return 0, 0, err
 				}
-				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead())
+				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead(), copied)
 			}
 		}
 		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
@@ -652,11 +668,12 @@ func (m *carrierManager) sendFramedTagged(ac *activeCarrier, kind cuventransport
 		}
 		wire, framing = len(envelope), ac.codec.Overhead()
 	}
-	return m.sentFramed(kind, payload, wire, framing)
+	return m.sentFramed(kind, payload, wire, framing, copied)
 }
 
-// sentFramed is sendFramed's bookkeeping after a send: the idle tracker, the watchdog, the throttle window.
-func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int) (int, int, error) {
+// sentFramed is sendFramed's bookkeeping after a send: the idle tracker, the watchdog, the throttle window. A copy
+// (copied) is not inner activity.
+func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int, copied bool) (int, int, error) {
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
@@ -664,7 +681,7 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 		m.watchdog.NoteSend()
 	}
 	// Local idle (COST-5a): while no inner packet crosses, no throttle window is armed.
-	active := m.idle.noteSend(now, kind == cuventransport.Data && isWireGuardTransportData(payload))
+	active := m.idle.noteSend(now, !copied && kind == cuventransport.Data && isWireGuardTransportData(payload))
 	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
