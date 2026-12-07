@@ -150,11 +150,33 @@ type https3Pending struct {
 // would otherwise keep every later dial unmarked (the token driver runs only without a ticket). The next dial then
 // goes through the driver with the token. Call it after the connection is closed, so crypto/tls files no newer
 // ticket from it. Without the token (off, or no relay key) it does nothing.
-func (p *https3Pending) dropUnmarkedTicket() {
-	if !p.stockTLS || p.opts.sessionCache == nil || p.serverName == "" || mirageClientRandom(p.opts.relayKey) == nil {
+func (p *https3Pending) dropUnmarkedTicket() { dropUnmarkedTicket(p.opts, p.serverName, p.stockTLS) }
+
+func dropUnmarkedTicket(opts https3Options, serverName string, stockTLS bool) {
+	if !stockTLS || opts.sessionCache == nil || serverName == "" || mirageClientRandom(opts.relayKey) == nil {
 		return
 	}
-	p.opts.sessionCache.Put(p.serverName, nil)
+	opts.sessionCache.Put(serverName, nil)
+}
+
+// certificateFailure reports whether a handshake failed on the relay's certificate (the pin, or chain and name
+// verification): under -mirage-quic strict an unmarked hello is spliced to the decoy website, whose certificate
+// fails exactly so.
+func certificateFailure(err error) bool {
+	if errors.Is(err, errCertificatePin) {
+		return true
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[x509.CertificateInvalidError](err)
+	return ok
 }
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
@@ -300,6 +322,12 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	}
 	qc, err := dial(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {
+		if certificateFailure(err) {
+			// PROBE-1: a driverless (resumed or stale-ticket) hello the relay treated as unmarked and, in Mirage
+			// strict, spliced to its decoy: forget the ticket so the next dial carries the token, not the same
+			// failure forever.
+			dropUnmarkedTicket(opts, serverName, quicConfig.ClientTLSDriver == nil)
+		}
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
 	}
 	connection := qc.Conn
