@@ -87,12 +87,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.reasserting = false
             session.cancelMonitoring()
             session.finishStart(TunnelFailure.cancelled)
+            let keepTickets = session.ticketKeeper
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
             let shield = session.takeShield()
             ExemptionBoard.shared.end(session: session.id)
             finished.enter()
             self.worker.async {
+                if let engine { keepTickets?(engine) }
                 engine?.setShield(nil)
                 bypass?.setShield(nil)
                 engine?.stop()
@@ -113,6 +115,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // behind a blocking start or connect on the worker queue.
             _ = self.session?.engine?.sleep()
             completionHandler()
+            self.keepTickets(self.session)
         }
     }
 
@@ -316,6 +319,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 对比测试 counts a connection only while the feature under test was on (ComparisonRun).
         session.experimentsOn = experimentsOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
+        session.tickets = KeychainCredential.accessGroup(reference: credential).map(SessionTicketKeychain.init)
         // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
@@ -506,6 +511,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let tunnelCC = session.tunnelCC
         let dialFirst = session.dialFirst
         let wakeRedial = session.wakeRedialEnabled
+        let tickets = session.tickets
         let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
@@ -544,6 +550,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         highSecurity: connection.profile.strict
                     )
                 case .wireGuard(let keys, let peerPublicKey):
+                    // The core imports them only into the profile they came from, never in 高安全模式.
+                    engine.setSessionTickets(tickets?.read())
                     try engine.startWireGuard(
                         endpoint,
                         privateKey: keys.privateKey,
@@ -728,6 +736,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return settings
     }
 
+    /// Keeps the running Cuven Solomon engine's TLS session tickets for the next process (DECISIONS.md
+    /// #7), off the state queue. In 高安全模式 the core exports nothing and the item is removed.
+    private func keepTickets(_ session: Session?) {
+        guard let session, let keep = session.ticketKeeper, let engine = session.engine else { return }
+        worker.async { keep(engine) }
+    }
+
     private func activate(_ session: Session, engine: MobileEngine) {
         if !session.adaptive {
             // Normal fallback only applies until the first connection; release the unused
@@ -744,6 +759,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         schedulePacketRead()
         readFromCore(session, engine: engine)
         session.finishStart(nil)
+        // The relay's tickets follow the handshake: kept a few seconds after it, then at sleep and stop.
+        state.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
+            guard let self, self.session === session, session.engine === engine else { return }
+            self.keepTickets(session)
+        }
     }
 
     private func schedulePacketRead() {
@@ -1336,6 +1356,15 @@ private final class Session {
     var tunnelCC: Int64 = 0
     /// The ids ExperimentalSet turned on for this session (saved ones and 对比测试's arm).
     var experimentsOn: [String] = []
+    /// Where TLS session tickets are kept (nil without the credential's access group).
+    var tickets: SessionTicketKeychain?
+
+    /// Saves an engine's session tickets: only for a Cuven Solomon connection, so a Hysteria 2
+    /// engine (no export) never removes them.
+    var ticketKeeper: ((MobileEngine) -> Void)? {
+        guard let tickets, current.profile.transport == .cuvenWG else { return nil }
+        return { tickets.save($0.sessionTickets()) }
+    }
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
     var dialFirst = false
     /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
