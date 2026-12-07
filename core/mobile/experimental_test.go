@@ -437,10 +437,10 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 		saved, arm, conditions string
 		on                     bool
 	}{
-		{"dial-first", "", "hy2", true},
-		{"dial-first", "", "hy2,high", true},
-		{"", "dial-first", "hy2", true},
-		{"", "dial-first", "hy2,high", false},
+		{"dial-first", "", "rome", true},
+		{"dial-first", "", "rome,high", true},
+		{"", "dial-first", "rome", true},
+		{"", "dial-first", "rome,high", false},
 		{"dial-first", "", "cuven,https3", false},
 	} {
 		got := ExperimentalSet(c.saved, c.arm, c.conditions)
@@ -453,7 +453,7 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 // 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
 func TestEarlySettingsExcludesFallback(t *testing.T) {
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
-	if got := ExperimentalSet(experimentEarlySettings, "", "hy2"); got != experimentEarlySettings {
+	if got := ExperimentalSet(experimentEarlySettings, "", "rome"); got != experimentEarlySettings {
 		t.Fatalf("on = %q", got)
 	}
 	if got := ExperimentalSet(experimentEarlySettings, "", "hy2,fallback"); got != "" {
@@ -474,7 +474,7 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 	if got := ExperimentalSet(experimentWakeRedial, "", "cuven,rawudp"); got != experimentWakeRedial {
 		t.Fatalf("on = %q", got)
 	}
-	if got := ExperimentalSet(experimentWakeRedial, "", "hy2"); got != "" {
+	if got := ExperimentalSet(experimentWakeRedial, "", "rome"); got != "" {
 		t.Fatalf("hy2 on = %q", got)
 	}
 	if got := ExperimentalSet("", experimentWakeRedial, "cuven,https3"); got != experimentWakeRedial {
@@ -512,7 +512,7 @@ func TestFastResumeConditions(t *testing.T) {
 	}{
 		{"cuven,https3", true},
 		{"cuven,rawudp", false},
-		{"hy2", false},
+		{"rome", false},
 		{"cuven,https3,high", false},
 		{"cuven,https3,smart", false},
 	} {

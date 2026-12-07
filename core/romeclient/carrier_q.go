@@ -68,7 +68,11 @@ func requirePQ(cs tls.ConnectionState) error {
 func init() {
 	dialers[CarrierQ] = func(ctx context.Context, cfg *Config, _ CarrierKind, addr netip.AddrPort, cache tls.ClientSessionCache,
 		early *EarlyState) (Carrier, error) {
-		return dialQ(ctx, cfg, addr, cache, early)
+		q, err := dialQ(ctx, cfg, addr, cache, early)
+		if err != nil {
+			return nil, err // never a nil *qCarrier in a non-nil Carrier
+		}
+		return q, nil
 	}
 }
 
@@ -80,6 +84,10 @@ type qCarrier struct {
 	sock  *net.UDPConn
 	once  sync.Once
 	early bool
+	// verified closes when the handshake completed with X25519MLKEM768 (spec §4.3); a connection that completes
+	// with another group is closed instead, so verified never closes and Done does. HandshakeComplete returns it:
+	// nothing uses the connection's 1-RTT keys (the session's flows, its exporter) before it.
+	verified chan struct{}
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -94,6 +102,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		MaxIncomingStreams:         -1,
 		CongestionControlBBR:       true,
 		IgnoreUnauthenticatedClose: true,
+		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	sock, err := net.ListenUDP("udp", nil)
@@ -112,31 +121,39 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
+	verified := make(chan struct{})
 	if early == nil {
+		// Dial returns after the handshake: check the group before anything else.
 		if err := requirePQ(conn.ConnectionState().TLS); err != nil {
 			_ = conn.CloseWithError(0, "")
 			_ = sock.Close()
 			return nil, err
 		}
+		close(verified)
 	}
 	h3 := &http3.Transport{EnableDatagrams: true}
 	if early != nil {
 		h3.RememberedSettings = early.Settings
 	}
-	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil}
+	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
+		verified: verified}
 	go func() {
 		<-conn.Context().Done()
 		_ = tr.Close()
 		_ = sock.Close()
 	}()
 	if early != nil {
-		// The PQ check waits for the handshake; a 0-RTT flight without it reaches only the website.
+		// A 0-RTT (resumed) connection: the group is known only once the handshake completes. Until then only the
+		// 0-RTT flight goes out (the session request with type 2 early authorization, and its pipelined flows,
+		// spec §8.3); verified gates every later use, and a classical group closes the connection (fail closed, R1).
 		go func() {
 			select {
 			case <-conn.HandshakeComplete():
 				if requirePQ(conn.ConnectionState().TLS) != nil {
 					_ = conn.CloseWithError(0, "")
+					return
 				}
+				close(verified)
 			case <-conn.Context().Done():
 			}
 		}()
@@ -152,7 +169,7 @@ func (q *qCarrier) Exporter() rome.Exporter {
 	}
 }
 func (q *qCarrier) ServerName() string                 { return q.sni }
-func (q *qCarrier) HandshakeComplete() <-chan struct{} { return q.conn.HandshakeComplete() }
+func (q *qCarrier) HandshakeComplete() <-chan struct{} { return q.verified }
 func (q *qCarrier) Early() bool                        { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{}              { return q.conn.Context().Done() }
 func (q *qCarrier) Close() error                       { return q.conn.CloseWithError(0, "") }

@@ -46,6 +46,13 @@ type Session struct {
 
 	nextFlow  atomic.Uint64
 	reconnect chan ReconnectReason
+	check     chan struct{}
+	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
+	// maxSendBufferTotal.
+	resumeBytes atomic.Int64
+	// windowLimit is the largest receive window a stream may grow to (S1, resume.go): 0 until the server's
+	// SETTINGS give RESUME_BUFFER.
+	windowLimit atomic.Uint64
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -62,8 +69,9 @@ func New(cfg Config) *Session {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{cfg: cfg, key: cfg.Link.PrivateKey(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1)}
+		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
+	s.cfg.streamWindow = s.windowLimit.Load // S1: resume.go keeps it
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -98,7 +106,7 @@ func (s *Session) Start(ctx context.Context) error {
 // the login retried once with the key on a new connection.
 func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
 	ticket, early, _ := s.tickets.Take()
-	if s.cfg.HighSecurity {
+	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
 		early = nil
 	}
 	a, err := s.attachWith(ctx, ticket, early, wantNew)
@@ -149,6 +157,8 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		return nil, err
 	}
 	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{})}
+	// The session request goes out only now, after dialRace returned the connection: never on a connection that
+	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
 	ctrl, err := c.Open(dctx, s.sessionRequest(c, a.auth, wantNew))
 	if err != nil {
 		_ = c.Close()
@@ -167,6 +177,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	if rsp.StatusCode != http.StatusOK {
 		_ = c.Close()
 		return nil, fmt.Errorf("%w: HTTP %d %s", ErrRefused, rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
+	}
+	if sentEarly {
+		// A 0-RTT attachment is used for nothing more until its handshake is verified (X25519MLKEM768). A failure
+		// closes it and the ticket stays spent: the server has seen it (R1, fail closed).
+		if err := waitHandshake(dctx, c); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
 	}
 	a.resumed = rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.early = sentEarly && c.Early()
@@ -329,6 +347,7 @@ func (s *Session) readCapsules(a *attachment) {
 			s.mu.Lock()
 			s.settings = set
 			s.mu.Unlock()
+			s.windowLimit.Store(streamWindowLimit(set))
 			s.tickets.Remember(set, a.c.ServerH3Settings())
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)
@@ -415,6 +434,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
 	var pingID, ticks uint64
 	wasActive := false
+	var checkSince time.Time // a Check's PING is out: the path is dead without a PONG within deadAfter
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -425,9 +445,24 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			return ReconnectDeadPath
 		case r := <-s.reconnect:
 			return r
+		case <-s.check:
+			now := s.cfg.Now()
+			if checkSince.IsZero() {
+				checkSince = now
+				pingID++
+				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+			}
+			continue
 		case <-ticker.C:
 		}
 		now := s.cfg.Now()
+		if !checkSince.IsZero() {
+			if time.Unix(0, a.pong.Load()).After(checkSince) {
+				checkSince = time.Time{}
+			} else if now.Sub(checkSince) > deadAfter {
+				return ReconnectWake
+			}
+		}
 		s.sendAcks(a)
 		ticks++
 		if s.active() {
@@ -487,6 +522,15 @@ func randomPadding(max int) []byte {
 func (s *Session) requestReconnect(r ReconnectReason) {
 	select {
 	case s.reconnect <- r:
+	default:
+	}
+}
+
+// Check verifies the path on request (the engine's wake check): a ROME_PING now, and a reconnect when no PONG comes
+// within 3 s. It never blocks.
+func (s *Session) Check() {
+	select {
+	case s.check <- struct{}{}:
 	default:
 	}
 }
@@ -606,6 +650,19 @@ func (a *attachment) SendDatagram(payload []byte) error {
 
 func (a *attachment) MaxDatagramPayload() int { return a.ctrl.MaxDatagramPayload() }
 
-func (a *attachment) NextFlowID() uint64 { return a.s.nextFlow.Add(1) }
+// NextFlowID returns the session's next flow ID, or 0 once the IDs are spent: flow IDs are never reused and those
+// above rome.MaxFlowID are reserved (spec §6.1), so the session ends there and the engine starts a new one.
+func (a *attachment) NextFlowID() uint64 {
+	id := a.s.nextFlow.Add(1)
+	if id > rome.MaxFlowID {
+		a.s.end(errFlowIDsSpent)
+		return 0
+	}
+	return id
+}
+
+var errFlowIDsSpent = errors.New("romeclient: the session's flow IDs are spent")
+
+func (a *attachment) Resumed() bool { return a.resumed }
 
 var _ Attachment = (*attachment)(nil)

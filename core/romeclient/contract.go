@@ -51,6 +51,9 @@ type Config struct {
 	Order []CarrierKind
 	// HighSecurity (高安全模式): no tickets kept or exported, no 0-RTT (ROME-CLIENT §9).
 	HighSecurity bool
+	// AllowEarly permits 0-RTT. The engine sets it only in 标准模式 without the persona (the owner's 0-RTT ruling,
+	// as wg's 快速恢复连接); off, a ticket is still used, after the handshake (R1).
+	AllowEarly bool
 	// Persona dials carrier Q and T with the browser persona's first flight (Initial 1200 B, lead 2026-12-07).
 	Persona bool
 	// DialFirst completes the device's TCP handshake only after the flow's 200 (spec §6.2; 连接前先确认目标).
@@ -61,6 +64,10 @@ type Config struct {
 	Network string
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+
+	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
+	// window growth asks it.
+	streamWindow func() uint64
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
@@ -103,7 +110,8 @@ type Carrier interface {
 	Exporter() rome.Exporter
 	// ServerName is the SNI sent, lowercase, or "" (it is the A of spec §5.2).
 	ServerName() string
-	// HandshakeComplete is closed when the TLS handshake (1-RTT keys) completed.
+	// HandshakeComplete is closed when the TLS handshake (1-RTT keys) completed with X25519MLKEM768 (spec §4.3). A
+	// connection whose handshake completes with another group is closed instead (Done), never reported complete.
 	HandshakeComplete() <-chan struct{}
 	// Early reports whether the connection sent 0-RTT data the server accepted (valid after HandshakeComplete).
 	Early() bool
@@ -216,7 +224,8 @@ func NewTicketStore(link rome.Link) TicketStore { return newTicketStore(link) }
 type udpMux interface {
 	// open returns a tunnel.UDPSession whose Send(payload, "ip:port") opens one flow per destination.
 	open() (tunnel.UDPSession, error)
-	// attach starts using a new attachment: re-open resumable flows (flags bit 1), then send queued payloads.
+	// attach starts using a new attachment: re-open resumable flows (flags bit 1) when it resumed the session
+	// (Attachment.Resumed); payloads sent while detached were dropped (spec §7.3).
 	attach(a Attachment)
 	// detach stops sending: the connection is gone (payloads meanwhile are dropped, spec §7.3).
 	detach()
@@ -252,6 +261,8 @@ type Attachment interface {
 	MaxDatagramPayload() int
 	// NextFlowID returns a new flow ID of the session (TCP and UDP share one space, never reused).
 	NextFlowID() uint64
+	// Resumed reports whether this attachment resumed the session (its flows may be re-requested, spec §8.2).
+	Resumed() bool
 }
 
 // ---- Resume buffer seam (S1) ---------------------------------------------------------------------------------
