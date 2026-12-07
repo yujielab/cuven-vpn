@@ -27,8 +27,13 @@ func stockDriverQUIC() (*quic.Config, int) {
 
 // TestStockDriverOracle: the stock-shaped driver against stock quic-go (crypto/tls), per feature group and whole
 // flight. Gate (hs): AUC ≈ 0.5 everywhere (≤ 0.55).
+//
+// n = 1000 flights per side. At 200 the AUC's standard error is about 0.029, so two indistinguishable sides
+// cross 0.55 in about 5 % of runs per group (CI run 47868699132 failed "initial" at 0.588 with unchanged code;
+// 1000 per side gave 0.498-0.504 in every group). At 1000 it is about 0.013: a false alarm is about 1 in 20 000
+// per group, and a real AUC of 0.58 fails it in over 99 % of runs (about 85 % at 200).
 func TestStockDriverOracle(t *testing.T) {
-	n := 200
+	n := 1000
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_ORACLE_N")); err == nil && v >= 5 {
 		n = v
 	}
