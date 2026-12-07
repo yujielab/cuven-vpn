@@ -550,6 +550,84 @@ func TestCensorStateBounded(t *testing.T) {
 	}
 }
 
+// quicSplitFlight returns a quic-go client's Initial datagrams for sni with the default (post-quantum) key share,
+// whose ClientHello spans several datagrams.
+func quicSplitFlight(t testing.TB, sni string) [][]byte {
+	t.Helper()
+	sink, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go quic.DialAddr(ctx, sink.LocalAddr().String(), &tls.Config{ServerName: sni, InsecureSkipVerify: true, NextProtos: []string{"h3"}}, nil)
+	var flight [][]byte
+	buf := make([]byte, 2048)
+	for len(flight) < 4 {
+		sink.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		n, _, err := sink.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		flight = append(flight, bytes.Clone(buf[:n]))
+	}
+	if len(flight) < 2 || !classifyUDP(flight[0]).HelloSplit {
+		t.Fatalf("not a split hello: %d datagrams", len(flight))
+	}
+	return flight
+}
+
+// TestQUICReassemble: a QUIC block on a name sees a ClientHello split over Initials only when QUICReassemble is on;
+// the reassembling flows are released once judged.
+func TestQUICReassemble(t *testing.T) {
+	flight := quicSplitFlight(t, "blocked.test")
+	for _, reassemble := range []bool{false, true} {
+		rules := QUICInitialBlock([]string{"blocked.test"}).Rules
+		rules.QUICReassemble = reassemble
+		c := NewCensor(rules)
+		dropped := false
+		for _, d := range flight {
+			dropped = dropped || c.Packet(ipv4(protoUDP, clientEnd, serverEnd, 0, 0, d), true, time.Unix(0, 0)) != Pass
+		}
+		c.mu.Lock()
+		reassembling := c.reassembling
+		c.mu.Unlock()
+		c.Close()
+		if dropped != reassemble || reassembling != 0 {
+			t.Fatalf("reassembling %v: dropped %v, %d flows still reassembling", reassemble, dropped, reassembling)
+		}
+	}
+}
+
+// TestReassemblingBounded: at most maxReassembling flows are reassembled at once; a flow beyond that is judged on
+// its first datagram, and an evicted reassembling flow releases its place.
+func TestReassemblingBounded(t *testing.T) {
+	first := quicSplitFlight(t, "site.test")[0]
+	rules := QUICInitialBlock([]string{"site.test"}).Rules
+	rules.QUICReassemble = true
+	c := NewCensor(rules)
+	defer c.Close()
+	for i := range maxReassembling + 100 {
+		client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 204, byte(i >> 8), byte(i)}), 40000)
+		c.Packet(ipv4(protoUDP, client, serverEnd, 0, 0, first), true, time.Unix(0, 0))
+	}
+	c.mu.Lock()
+	if c.reassembling != maxReassembling {
+		t.Fatalf("%d flows reassembling, want the cap %d", c.reassembling, maxReassembling)
+	}
+	c.mu.Unlock()
+	for i := range maxFlows {
+		client := netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 205, byte(i >> 8), byte(i)}), 40000)
+		c.Packet(ipv4(protoTCP, client, serverEnd, tcpSYN, 1, nil), true, time.Unix(0, 0))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reassembling != 0 {
+		t.Fatalf("after every reassembling flow was evicted, %d still counted", c.reassembling)
+	}
+}
+
 // TestBlockSurvivesEviction (R3): a blocked flow pushed out of the flow table by a flood of new flows stays blocked;
 // once silent for blockedFlowMemory it is forgotten.
 func TestBlockSurvivesEviction(t *testing.T) {
@@ -572,6 +650,11 @@ func TestBlockSurvivesEviction(t *testing.T) {
 	now = now.Add(time.Minute)
 	if v := c.Packet(ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 1101, randomBytes(100, 2)), true, now); v == Pass {
 		t.Fatal("an evicted blocked flow passes after a flood")
+	}
+	// Past the memory counted from the eviction, but not from the last use: still blocked.
+	now = now.Add(blockedFlowMemory - 30*time.Second)
+	if v := c.Packet(ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 1151, randomBytes(100, 4)), true, now); v == Pass {
+		t.Fatal("use did not refresh the memory of an evicted blocked flow")
 	}
 	now = now.Add(blockedFlowMemory)
 	if v := c.Packet(ipv4(protoTCP, clientEnd, serverEnd, tcpACK, 1201, randomBytes(100, 3)), true, now); v != Pass {

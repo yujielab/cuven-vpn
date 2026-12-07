@@ -146,6 +146,9 @@ func TestQUICReplayConditions(t *testing.T) {
 					got[i] = replayFlight(t, target, flight, wait)
 				})
 				flights = len(flight)
+				if flights < 2 {
+					t.Fatalf("%s: a %d-datagram flight: the first datagram and the whole flight are the same", server.name, flights)
+				}
 			}
 			answers[condition][server.name] = got
 			fmt.Fprintf(&report, "%-26s %-14s flight %d datagrams | first datagram: %-28s | whole flight: %s\n",
@@ -153,9 +156,18 @@ func TestQUICReplayConditions(t *testing.T) {
 		}
 	}
 	t.Logf("replayed QUIC Initial flights (each on fresh servers):\n%s", report.String())
+	// What prober.go and edge.md state, per condition and part, for both servers.
+	expected := map[string][2]string{
+		"client open":              {"silent", "silent"},
+		"client closed, 3 s later": {"initial-ack", "handshake"},
+		"fresh server":             {"initial-ack", "handshake"},
+	}
 	for _, condition := range conditions {
 		relay, stock := answers[condition]["relay"], answers[condition]["stock quic-go"]
 		for i, part := range parts {
+			if want := expected[condition][i]; replyKind(stock[i]) != want {
+				t.Errorf("%s, %s: stock quic-go answers %q (%s), want %s", condition, part, stock[i], replyKind(stock[i]), want)
+			}
 			if replyKind(relay[i]) != replyKind(stock[i]) {
 				t.Errorf("%s, %s: the relay answers %q, stock quic-go %q", condition, part, relay[i], stock[i])
 			}
@@ -202,15 +214,24 @@ func connectAndRecord(t *testing.T, addr netip.AddrPort, condition string, start
 }
 
 // replyKind is what a prober compares between servers: silence, an Initial ACK only (the hello is not whole), or a
-// handshake. Not the exact packets: whether 0.5-RTT data leaves in its own datagram, and how many Initial and
+// handshake (a Handshake packet, or an answer as large as a datagram carrying the server's flight coalesced behind
+// its Initial). Not the exact packets: whether 0.5-RTT data leaves in its own datagram, and how many Initial and
 // Handshake retransmissions go out within the wait, vary from run to run on either server.
 func replyKind(answer string) string {
-	switch {
-	case answer == "silent":
+	if answer == "silent" {
 		return "silent"
-	case strings.Contains(answer, "Handshake"):
-		return "handshake"
-	case strings.HasPrefix(answer, "Initial") && !strings.Contains(answer, ", "):
+	}
+	small := true
+	for _, a := range strings.Split(answer, ", ") {
+		var kind string
+		var size int
+		fmt.Sscanf(a, "%s %d B", &kind, &size)
+		if kind == "Handshake" || size >= 1200 {
+			return "handshake"
+		}
+		small = small && kind == "Initial"
+	}
+	if small {
 		return "initial-ack"
 	}
 	return answer

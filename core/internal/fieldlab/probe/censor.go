@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/fet"
+	"github.com/yujielab/cuven-vpn/core/mirage"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
@@ -113,6 +114,8 @@ type Censor struct {
 	order   []flowKey // flows in insertion order: a ring of maxFlows, oldest at head
 	head    int
 	sweepAt int // the time-keyed maps are swept when their total reaches this
+	// reassembling counts the flows whose ClientHello QUICReassemble is reading.
+	reassembling int
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -134,8 +137,9 @@ type flow struct {
 	seqKnown    bool
 	serverBytes int
 	lastSeen    time.Time
-	fet         bool     // fet.Judge's verdict on the first data packet
-	datagrams   [][]byte // QUICReassemble: the flow's first datagrams so far
+	fet         bool          // fet.Judge's verdict on the first data packet
+	crypto      *cryptoStream // QUICReassemble: the ClientHello's CRYPTO data so far (at most 16 KiB of it)
+	datagrams   int           // QUICReassemble: datagrams read so far
 }
 
 type probeJob struct {
@@ -146,8 +150,10 @@ type probeJob struct {
 // Bounds of the censor's state.
 const (
 	maxFlows = 1 << 16
-	// maxReassembled bounds the datagrams QUICReassemble reads per flow.
-	maxReassembled = 4
+	// maxReassembled bounds the datagrams QUICReassemble reads per flow; maxReassembling the flows it reassembles
+	// at once.
+	maxReassembled  = 4
+	maxReassembling = 1024
 	// maxEvicted bounds the evicted blocked flows remembered; blockedFlowMemory is how long one is remembered (a lab
 	// parameter: a blocked flow that has been silent this long is taken to be gone).
 	maxEvicted        = 1 << 14
@@ -287,14 +293,10 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 		if len(s.payload) == 0 {
 			return Pass
 		}
-		if c.rules.QUICReassemble {
-			f.datagrams = append(f.datagrams, append([]byte(nil), s.payload...))
-			f.first = classifyUDPFlight(f.datagrams)
-			if f.first.HelloSplit && len(f.datagrams) < maxReassembled {
-				return Pass // the ClientHello continues: read on
-			}
-			f.datagrams = nil
-		} else {
+		if c.rules.QUICReassemble && c.reassemble(f, s.payload) {
+			return Pass // the ClientHello continues: read on
+		}
+		if !c.rules.QUICReassemble {
 			f.first = classifyUDP(append([]byte(nil), s.payload...))
 		}
 	}
@@ -410,6 +412,8 @@ func (c *Censor) track(key flowKey, now time.Time) {
 		old := c.order[c.head]
 		if f := c.flows[old]; f != nil && f.blocked {
 			c.rememberBlocked(old, now)
+		} else if f != nil && f.crypto != nil {
+			c.reassembling--
 		}
 		delete(c.flows, old)
 		c.order[c.head] = key
@@ -444,19 +448,40 @@ func (c *Censor) track(key flowKey, now time.Time) {
 // none has expired, an arbitrary one is forgotten (doc.go, Limits).
 func (c *Censor) rememberBlocked(key flowKey, now time.Time) {
 	if len(c.evicted) >= maxEvicted {
-		for k, until := range c.evicted {
-			if !now.Before(until) {
-				delete(c.evicted, k)
-			}
-		}
+		// One arbitrary entry goes (O(1)); expired ones go in track's amortised sweep.
 		for k := range c.evicted {
-			if len(c.evicted) < maxEvicted {
-				break
-			}
 			delete(c.evicted, k)
+			break
 		}
 	}
 	c.evicted[key] = now.Add(blockedFlowMemory)
+}
+
+// reassemble reads one more datagram of a UDP flow under QUICReassemble and sets f.first. It reports whether the
+// flow's ClientHello continues and more datagrams should be read: only the CRYPTO data of datagrams that decrypt as
+// client Initials is kept (at most 16 KiB per flow, at most maxReassembling flows at once; beyond that a flow is
+// judged on its first datagram, as the GFW model judges every flow).
+func (c *Censor) reassemble(f *flow, datagram []byte) bool {
+	f.datagrams++
+	if f.crypto == nil {
+		f.first = classifyUDP(append([]byte(nil), datagram...))
+		if !f.first.HelloSplit || c.reassembling >= maxReassembling {
+			return false
+		}
+		f.crypto = &cryptoStream{}
+		c.reassembling++
+	}
+	if plain, err := initialPlaintext(datagram); err == nil && f.crypto.add(plain) == nil {
+		if hello, err := f.crypto.hello(); err == nil {
+			f.first.SNI, f.first.ALPN, f.first.HelloSplit = mirage.ServerName(hello), mirage.ALPN(hello), false
+		}
+	}
+	if f.first.HelloSplit && f.datagrams < maxReassembled {
+		return true
+	}
+	f.crypto = nil
+	c.reassembling--
+	return false
 }
 
 func (c *Censor) action(s segment) Verdict {
