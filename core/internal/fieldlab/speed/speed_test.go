@@ -612,7 +612,8 @@ func TestMTUBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Solomon{Carrier: "https3", Relay: relay}
+	// CUVEN_FIELDLAB_RELAY_ARGS: extra relay flags, space-separated (e.g. -split-envelopes), named in the header.
+	p := Solomon{Carrier: "https3", Relay: relay, RelayArgs: strings.Fields(os.Getenv("CUVEN_FIELDLAB_RELAY_ARGS"))}
 	set := settings()[0]
 	n := 5
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_RUNS")); err == nil && v > 0 {
@@ -620,13 +621,13 @@ func TestMTUBaseline(t *testing.T) {
 	}
 	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
 	var md strings.Builder
-	fmt.Fprintf(&md, "# Solomon HTTPS/3 (平衡) on the 1400 B models, %s\n\nRAW. Commit %s; sender set %s; %s. "+
+	fmt.Fprintf(&md, "# Solomon HTTPS/3 (平衡) on the 1400 B models, %s\n\nRAW. Commit %s; extra relay flags: %q; sender set %s; %s. "+
 		"n kept runs per cell; goodput over %v after max(5 s, 20 RTT); slow: under 10 Mbit/s (half the line); dead: no "+
 		"run above 0.5 Mbit/s; wire/payload: IP bytes the bridge delivered in the data direction (and the reverse) over a "+
 		"second 10 s transfer with no warm-up, per payload byte the receiver counted.\n\n"+
 		"| path | direction | n | void | median Mbit/s | Q1–Q3 | p10–p90 | slow | dead | wire/payload data dir | reverse/payload |\n"+
 		"|---|---|---|---|---|---|---|---|---|---|---|\n",
-		time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(string(commit)), set.Sender, CPUSplit(), set.Measure)
+		time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(string(commit)), p.RelayArgs, set.Sender, CPUSplit(), set.Measure)
 	for _, path := range keep(MTUPaths()) {
 		for _, kind := range []string{"down", "up"} {
 			var good, data, reverse []float64

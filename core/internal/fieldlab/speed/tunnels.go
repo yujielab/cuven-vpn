@@ -385,6 +385,8 @@ type Solomon struct {
 	Carrier string
 	// Relay is the built cuven-wg-relay binary.
 	Relay string
+	// RelayArgs are extra relay flags (e.g. -split-envelopes), appended after the defaults and named in Config.
+	RelayArgs []string
 }
 
 func (s Solomon) Name() string {
@@ -392,8 +394,12 @@ func (s Solomon) Name() string {
 }
 func (s Solomon) Config() string {
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
+	extra := ""
+	if len(s.RelayArgs) > 0 {
+		extra = " " + strings.Join(s.RelayArgs, " ")
+	}
 	return "app defaults (标准, 流量混淆 平衡, MTU 1280), 传输方式 " + pref +
-		"; relay: cuven-wg-relay -https3 (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go"
+		"; relay: cuven-wg-relay -https3" + extra + " (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go"
 }
 
 // Version is the checkout the engine and the relay are built from.
@@ -444,8 +450,9 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		cleanup()
 		return Session{}, err
 	}
-	relay := b.Command(b.ServerNS, s.Relay, "-https3", "-listen", netip.AddrPortFrom(ServerAddr, 443).String(),
-		"-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys)
+	args := append([]string{"-https3", "-listen", netip.AddrPortFrom(ServerAddr, 443).String(),
+		"-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys}, s.RelayArgs...)
+	relay := b.Command(b.ServerNS, s.Relay, args...)
 	stopRelay, err := startAfter(relay, time.Second)
 	if err != nil {
 		stopWG()
