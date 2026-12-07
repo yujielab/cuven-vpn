@@ -93,6 +93,8 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// junk sends netpath.DialQUICJunk's random datagram before the first Initial (Config.InitialJunk).
+	junk bool
 	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
 	// network without an RTT sample for the relay. Nil: minHeadStart.
 	headStart  func() time.Duration
@@ -248,6 +250,12 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	dial := netpath.DialQUIC
 	if remembered != nil {
 		dial = netpath.DialQUICEarly
+	}
+	if opts.junk {
+		early := remembered != nil
+		dial = func(ctx context.Context, remote netip.AddrPort, hint netpath.Hint, t *tls.Config, c *quic.Config) (*netpath.QUICConn, error) {
+			return netpath.DialQUICJunk(ctx, remote, hint, t, c, early)
+		}
 	}
 	qc, err := dial(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {

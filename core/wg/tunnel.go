@@ -123,6 +123,11 @@ type Config struct {
 	// 1 only opens a socket, so the first address always wins it and the
 	// race behaves as the sequential order.
 	AddressRace bool
+	// InitialJunk (owner plan A7, 实验性, off by default) sends one small datagram of random bytes before the
+	// HTTPS/3 carrier's first QUIC Initial on each new socket (netpath.DialQUICJunk), so an on-path parser that keys
+	// on a flow's first packet does not see a QUIC Initial there. Browsers never do this, so it is a visible
+	// difference from the QUIC persona, which is why it stays off.
+	InitialJunk bool
 	// FlowDuplication (DESIGN19 LOSSY-E, 实验性, off by default) sends one
 	// spaced copy of the WireGuard messages that start flows (handshakes,
 	// inner TCP SYN, QUIC Initial, DNS) and of a burst's last message, on
@@ -445,6 +450,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				relayKey:     relayKey,
 				policy:       cfg.SizePolicy,
 				hint:         hint,
+				junk:         cfg.InitialJunk,
 				idleTimeout:  health.quicIdle,
 				keepAlive:    quicKeepAlive,
 				sessionCache: caches.quicTLS,
