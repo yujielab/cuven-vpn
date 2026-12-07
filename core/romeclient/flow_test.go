@@ -93,6 +93,9 @@ func TestFlowDialFirstRefused(t *testing.T) {
 
 // R2 with the stub resume buffer (S1 pending): a lost connection resets the flow and counts it lost.
 func TestFlowResetOnLossWithoutResumeBuffer(t *testing.T) {
+	saved := newResumeBuffer // S1 installs the real buffer: pin the stub here
+	newResumeBuffer = func(*Session) resumeBuffer { return &noResume{} }
+	t.Cleanup(func() { newResumeBuffer = saved })
 	link, _ := testLink(t)
 	c, next := newFakeCarrier(), newFakeCarrier()
 	withFakeDial(t, c, next)

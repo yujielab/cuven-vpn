@@ -3,6 +3,8 @@ package romeclient
 import (
 	"sync"
 	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
 // S1 (ROME-CLIENT §5): the resume buffer of one TCP flow's uplink. It keeps the bytes sent and not yet
@@ -141,4 +143,21 @@ func (k *keepBuffer) Release() {
 func (k *keepBuffer) dropLocked() {
 	k.budget.Add(-k.kept())
 	k.data, k.head = nil, 0
+}
+
+// streamWindowLimit is the receive window a resumable flow may grow to under the server's settings: three quarters
+// of its RESUME_BUFFER (spec §6.5: the server can then keep every byte in flight to us) and at most
+// maxReceiveWindow (ROME-CLIENT §5). 0 when the server announced no RESUME_BUFFER.
+func streamWindowLimit(set rome.Settings) uint64 {
+	return min(set[rome.SettingResumeBuffer]/4*3, maxReceiveWindow)
+}
+
+// windowAllowed is the carriers' check before a stream's receive window grows to size: within the session's
+// limit, and not at all before the server's SETTINGS (the initial window stays). A carrier dialled outside a session
+// (no limit function) keeps the transport's own bound.
+func windowAllowed(cfg *Config, size uint64) bool {
+	if cfg.streamWindow == nil {
+		return true
+	}
+	return size <= cfg.streamWindow()
 }
