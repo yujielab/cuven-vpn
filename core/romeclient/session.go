@@ -165,7 +165,7 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		_ = c.Close()
 		return nil, err
 	}
-	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{})}
+	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
 	// The session request goes out only now, after dialRace returned the connection: never on a connection that
 	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
 	ctrl, err := c.Open(dctx, s.sessionRequest(c, a.auth, wantNew))
@@ -174,6 +174,7 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		return nil, err
 	}
 	a.ctrl = ctrl
+	crash.Go("romeclient.writeControl", a.writeControl)
 	a.pong.Store(s.cfg.Now().UnixNano())
 	rsp, err := ctrl.Response(dctx)
 	if err != nil {
@@ -567,7 +568,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			if checkSince.IsZero() {
 				checkSince = now
 				pingID++
-				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
 			continue
 		case <-ticker.C:
@@ -592,13 +593,13 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			}
 			if ticks%pingTicks == 0 {
 				pingID++
-				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
 			continue
 		}
 		wasActive = false
 		if now.After(idleUntil) {
-			_ = a.sendRaw(rome.AppendCapsule(nil, rome.CapsulePadding, randomPadding(64)))
+			a.post(rome.AppendCapsule(nil, rome.CapsulePadding, randomPadding(64)))
 			idleUntil = now.Add(idleKeepalive())
 		}
 	}
@@ -756,7 +757,8 @@ type attachment struct {
 	early      bool
 	gen        uint64
 	retryAfter time.Duration
-	wmu        sync.Mutex // session stream writes
+	wmu        sync.Mutex  // session stream writes
+	ctrlq      chan []byte // control capsules for writeControl (post)
 	dead       chan struct{}
 	once       sync.Once
 	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
@@ -782,6 +784,35 @@ func (a *attachment) isDead() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// ctrlQueue bounds the control capsules supervise has queued for the session stream.
+const ctrlQueue = 64
+
+// post queues a control capsule (FLOW_ACK, PING, PADDING) for writeControl and never blocks (review B): a write
+// stuck on a full TCP buffer or a blackholed path must not hold supervise, which watches the dead-path rule,
+// Reconnect and Check. A full queue drops the capsule: acks are cumulative, and pings and padding can be lost.
+func (a *attachment) post(b []byte) {
+	select {
+	case a.ctrlq <- b:
+	default:
+	}
+}
+
+// writeControl writes the posted capsules until a dies (killing the connection ends a blocked write).
+func (a *attachment) writeControl() {
+	for {
+		select {
+		case <-a.dead:
+			return
+		case <-a.c.Done():
+			return
+		case b := <-a.ctrlq:
+			if a.sendRaw(b) != nil {
+				return
+			}
+		}
 	}
 }
 
