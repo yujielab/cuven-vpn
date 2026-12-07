@@ -478,6 +478,7 @@ func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() || !m.staleAfterSleep() {
 		return
 	}
+	m.idle.wakeRedials.Add(1)
 	if ac := m.current.Load(); ac != nil && m.current.CompareAndSwap(ac, nil) {
 		m.retire(ac, 0)
 	}
