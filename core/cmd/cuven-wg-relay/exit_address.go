@@ -2,15 +2,21 @@ package main
 
 import (
 	"fmt"
-	"net"
 	"net/netip"
 	"strings"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// parseExitAddresses parses -exit-address: comma-separated addresses of this host (own), at most one per family.
-func parseExitAddresses(value string, own map[netip.Addr]bool) ([]netip.Addr, error) {
+// parseExitAddresses parses -exit-address: comma-separated addresses of this host (own, read only when the flag is
+// set), at most one per family. A host whose addresses cannot be read refuses the flag (fail closed: AF_NETLINK).
+func parseExitAddresses(value string, own func() (map[netip.Addr]bool, error)) ([]netip.Addr, error) {
 	if value == "" {
 		return nil, nil
+	}
+	ownSet, err := own()
+	if err != nil {
+		return nil, fmt.Errorf("-exit-address: %w", err)
 	}
 	var out []netip.Addr
 	seen4, seen6 := false, false
@@ -20,7 +26,7 @@ func parseExitAddresses(value string, own map[netip.Addr]bool) ([]netip.Addr, er
 			return nil, fmt.Errorf("-exit-address: %q is not a global unicast address", field)
 		}
 		addr = addr.Unmap()
-		if !own[addr] {
+		if !ownSet[addr] {
 			return nil, fmt.Errorf("-exit-address: %s is not an address of this host", addr)
 		}
 		if seen := &seen6; addr.Is4() {
@@ -40,17 +46,16 @@ func parseExitAddresses(value string, own map[netip.Addr]bool) ([]netip.Addr, er
 	return out, nil
 }
 
-// hostAddressSet returns the host's interface addresses.
-func hostAddressSet() map[netip.Addr]bool {
-	own := map[netip.Addr]bool{}
-	addrs, err := net.InterfaceAddrs()
+// hostAddressSet returns the host's interface addresses (cuventransport.HostAddresses: an error, never an empty set,
+// when they cannot be read).
+func hostAddressSet() (map[netip.Addr]bool, error) {
+	addrs, err := cuventransport.HostAddresses()
 	if err != nil {
-		return own
+		return nil, err
 	}
+	own := map[netip.Addr]bool{}
 	for _, a := range addrs {
-		if prefix, err := netip.ParsePrefix(a.String()); err == nil {
-			own[prefix.Addr().Unmap()] = true
-		}
+		own[a] = true
 	}
-	return own
+	return own, nil
 }

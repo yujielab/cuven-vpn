@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -52,7 +53,7 @@ func TestEgressMatchesForwardRules(t *testing.T) {
 		t.Fatalf("cuvenctl's subnets %v, egress.go's %v", subnets, wireGuardSubnets)
 	}
 	p := newEgressPolicy()
-	p.ownFunc = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("203.0.113.10")} }
+	p.ownFunc = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil }
 	for address, want := range map[string]bool{
 		"93.184.216.34:443": true, "10.0.0.5:80": true, "192.168.1.1:443": true, "[2001:db8::1]:443": true,
 		"169.254.169.254:80": false, "10.66.66.7:22": false, "[fd66:66::2]:80": false, "127.0.0.1:22": false,
@@ -535,5 +536,52 @@ func TestTCPTermUploadNotWindowBound(t *testing.T) {
 		} else {
 			t.Logf("upload %d: %.0f Mbit/s", i, rate)
 		}
+	}
+}
+
+// TestEgressFailsClosed (batch 15 review): when the host's own addresses cannot be read (the installer's sandbox
+// without AF_NETLINK), every destination is refused, never allowed; once they can be read again, the table applies.
+func TestEgressFailsClosed(t *testing.T) {
+	p := newEgressPolicy()
+	failing := true
+	p.ownFunc = func() ([]netip.Addr, error) {
+		if failing {
+			return nil, errors.New("netlinkrib: address family not supported by protocol")
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+	}
+	for _, address := range []string{"93.184.216.34:443", "203.0.113.10:22", "[2001:db8::1]:443"} {
+		if p.allowed(netip.MustParseAddrPort(address)) {
+			t.Fatalf("%s allowed while the host's addresses cannot be read", address)
+		}
+	}
+	failing = false
+	p.mu.Lock()
+	p.ownAt = time.Time{} // the next check reads again
+	p.mu.Unlock()
+	if !p.allowed(netip.MustParseAddrPort("93.184.216.34:443")) || p.allowed(netip.MustParseAddrPort("203.0.113.10:22")) {
+		t.Fatal("after recovery the table does not apply")
+	}
+}
+
+// TestTCPTermRefusesToStartWithoutHostAddresses: a relay offering trm that cannot read its addresses does not start,
+// and says AF_NETLINK; HostAddresses fails the same way for -exit-address.
+func TestTCPTermRefusesToStartWithoutHostAddresses(t *testing.T) {
+	old := interfaceAddrs
+	t.Cleanup(func() { interfaceAddrs = old })
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, errors.New("address family not supported by protocol") }
+	if _, err := HostAddresses(); err == nil || !strings.Contains(err.Error(), "AF_NETLINK") {
+		t.Fatalf("HostAddresses: %v", err)
+	}
+	cert := newTestCertificate(t)
+	err := ServeHTTPS3Relay(t.Context(), localSocket(t), cert.server, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize),
+		Upstream: netip.MustParseAddrPort("127.0.0.1:51820"), Negotiation: Negotiation{Offer: NegSetOf(NegTrm)}},
+		HTTPS3Options{})
+	if err == nil || !strings.Contains(err.Error(), "AF_NETLINK") {
+		t.Fatalf("a relay offering trm started without its own addresses: %v", err)
+	}
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
+	if _, err := HostAddresses(); err == nil {
+		t.Fatal("no address at all was accepted")
 	}
 }
