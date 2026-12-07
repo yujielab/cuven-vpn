@@ -156,9 +156,21 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 		return nil, &tcpStageError{stage: "TCP connection", err: err}
 	}
 	counter := &countingConn{Conn: conn}
-	client, err := chrometls.Client(ctx, counter, chrometls.Options{
+	tlsOptions := chrometls.Options{
 		ServerName: serverName, RootCAs: o.roots, Pin: o.pin, SessionCache: o.sessionCache,
-	})
+		ClientRandom: mirageClientRandom(o.relayKey), // PROBE-1 (mirage_token.go)
+	}
+	client, err := chrometls.Client(ctx, counter, tlsOptions)
+	if err != nil && tlsOptions.ClientRandom != nil && errors.Is(err, chrometls.ErrClientRandom) {
+		// The hello could not carry the token (a persona uTLS cannot re-marshal): once more without it, as before.
+		conn.Close()
+		if conn, err = netpath.DialTCP(ctx, o.endpoint, o.hint); err != nil {
+			return nil, &tcpStageError{stage: "TCP connection", err: err}
+		}
+		counter = &countingConn{Conn: conn}
+		tlsOptions.ClientRandom = nil
+		client, err = chrometls.Client(ctx, counter, tlsOptions)
+	}
 	if err != nil {
 		return nil, &tcpStageError{stage: "TLS handshake", err: err}
 	}

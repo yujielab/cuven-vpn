@@ -54,6 +54,7 @@ type Queue struct {
 	coverLimit  int
 	writingData bool
 	wake        chan struct{}
+	dequeued    chan struct{} // signalled when a data item leaves (Dequeued)
 	now         func() time.Time
 
 	// CoDel parameters and state, written by the writer under mu.
@@ -72,7 +73,8 @@ type Queue struct {
 // New returns an empty queue.
 func New(dataLimit, coverLimit int) *Queue {
 	return &Queue{
-		dataLimit: dataLimit, coverLimit: coverLimit, wake: make(chan struct{}, 1), now: time.Now,
+		dataLimit: dataLimit, coverLimit: coverLimit, wake: make(chan struct{}, 1), dequeued: make(chan struct{}, 1),
+		now:    time.Now,
 		target: Target, interval: Interval,
 	}
 }
@@ -332,6 +334,10 @@ func (q *Queue) doDequeueLocked(now time.Time) (data item, okToDrop, got bool) {
 		q.data = nil
 	}
 	q.dataBytes -= len(head.data)
+	select {
+	case q.dequeued <- struct{}{}:
+	default:
+	}
 	sojourn := now.Sub(head.at)
 	// The last item in the queue is never dropped (RFC 8289 §5.3: at most one
 	// MTU in the queue).
@@ -388,6 +394,10 @@ func (q *Queue) DataQueued() int {
 	defer q.mu.Unlock()
 	return len(q.data)
 }
+
+// Dequeued is signalled whenever a data item leaves the queue (written or dropped): a producer that keeps the
+// queue shallow (the client's fair queue, internal/fq) waits on it for room.
+func (q *Queue) Dequeued() <-chan struct{} { return q.dequeued }
 
 // Drops returns the data items dropped so far because the queue was full and
 // because CoDel dropped them.

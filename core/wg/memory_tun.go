@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fq"
 )
 
 // packetBatchSize is how many packets wireguard-go moves per call between the tunnel, its crypto and the bind
@@ -39,6 +41,10 @@ type memoryTUN struct {
 	// written is when wireguard-go last delivered a packet (wall-clock Unix nanoseconds): one it authenticated and
 	// decrypted, which no relay can forge. The reconnect storm guard reads it (carriers_supervise.go).
 	written atomic.Int64
+	// fq, when set (FQ-TUNNEL U, fairqueue.go), replaces ingress: packets wait per inner flow and Read takes them
+	// only while gate reports room in the carrier's queue.
+	fq   *fq.Queue
+	gate func() (room bool, rtt time.Duration, wait <-chan struct{})
 }
 
 var _ tun.Device = (*memoryTUN)(nil)
@@ -74,6 +80,10 @@ func (t *memoryTUN) inject(packet []byte) error {
 		return net.ErrClosed
 	default:
 	}
+	if t.fq != nil {
+		t.fq.Push(packet)
+		return nil
+	}
 	// Avoid allocating when a blocked peer has filled the queue. Only the
 	// app's single packet-pump writer submits outgoing packets.
 	if len(t.ingress) == cap(t.ingress) {
@@ -90,6 +100,9 @@ func (t *memoryTUN) inject(packet []byte) error {
 }
 
 func (t *memoryTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error) {
+	if t.fq != nil {
+		return t.readFQ(buffers, sizes, offset)
+	}
 	var packet []byte
 	select {
 	case <-t.done:

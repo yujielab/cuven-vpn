@@ -258,15 +258,15 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// acts on datagrams sent with SendDatagramBypass, which the writer uses
 	// only when setDatagramBypass is on and the relay granted tcc.
 	quicConfig.DatagramCCBypass = true
-	if WireShaping() { // DESIGN14 P5a, experimental: see wireshape.go
-		quicConfig.PacketSizePolicy = cuventransport.NewWirePolicy()
-	}
+	// DESIGN14 P5a wire shaping (experimental, wireshape.go) under DESIGN19 R17's full-size padding (fullpad.go).
+	quicConfig.PacketSizePolicy = carrierPacketPolicy()
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
 	// to a stock QUIC handshake; the TCP carrier remains.
 	quicConfig, _, err := chrometls.ActiveQUICConfig(quicConfig, opts.pin, chrometls.QUICOptions{
 		RootCAs: opts.roots, PinError: errCertificatePin,
 		SessionCache: opts.persona.utls, StageBCache: opts.persona.stageB,
+		ClientRandom: mirageClientRandom(opts.relayKey), // PROBE-1 (mirage_token.go)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
@@ -427,7 +427,7 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
 	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	codec = codec.WithSizePolicy(p.opts.policy)
+	codec = codec.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
@@ -511,7 +511,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 		}
 		if v4 != nil {
-			codec = v4.WithSizePolicy(p.opts.policy)
+			codec = v4.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 		}
 	}
 	carrier.writer.room = connection.MaxDatagramPayload
