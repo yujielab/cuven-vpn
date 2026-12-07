@@ -37,6 +37,8 @@ struct StatsSource {
     var shield: MobileShield? = nil
     /// 追踪器拦截 is on for the session: without a shield the report says it is not working.
     var shieldWanted = false
+    /// The settings revisions the session started with.
+    var running: TunnelStatsSnapshot.Running? = nil
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -65,7 +67,8 @@ struct StatsSource {
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
             tunnelCC: tunnelCC,
             wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes),
-            experiments: experiments
+            experiments: experiments,
+            running: running
         )
     }
 
