@@ -82,14 +82,14 @@ type FECSession struct {
 
 	mu sync.Mutex
 	// sender
-	next       uint32
-	ctl        *fec.Controller
-	enc        *fec.Encoder
-	ring       []fecRingEntry // fecRingSize while allocated
-	offSince   time.Duration
-	pendSince  time.Duration // when the first source since the last burst was added
-	held       bool // holds a limiter slot
-	capped     bool // the limiter refused: repairs stay off
+	next      uint32
+	ctl       *fec.Controller
+	enc       *fec.Encoder
+	ring      []fecRingEntry // fecRingSize while allocated
+	offSince  time.Duration
+	pendSince time.Duration // when the first source since the last burst was added
+	held      bool          // holds a limiter slot
+	capped    bool          // the limiter refused: repairs stay off
 	// receiver
 	judge       *fec.LossJudge
 	dec         *fec.Decoder
@@ -470,3 +470,22 @@ func (s *FECSession) addNackLocked(seq uint32) {
 		s.nacks = append(s.nacks, SeqNack{First: seq, Mask: 1})
 	}
 }
+
+// FECRelayCounters are the relay's LOSSY-1 counters across its sessions (process-wide, like FlowDupCopies).
+var FECRelayCounters FECCounters
+
+// NewFECSlots returns a limiter of n concurrent holders.
+func NewFECSlots(n int) FECLimiter { return &fecSlots{ch: make(chan struct{}, max(1, n))} }
+
+type fecSlots struct{ ch chan struct{} }
+
+func (l *fecSlots) Acquire() bool {
+	select {
+	case l.ch <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *fecSlots) Release() { <-l.ch }
