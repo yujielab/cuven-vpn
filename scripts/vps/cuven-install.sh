@@ -40,6 +40,7 @@ export PATH LC_ALL=C
     SETTINGS=$CONF_DIR/cuven.conf
     DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
+    SITE_SEED=$CONF_DIR/site-seed
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
     TLS_CERT=$TLS_DIR/cert.pem
@@ -248,8 +249,11 @@ load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
     S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0
+    # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
+    S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
+    S_DEFAULT_SITE=0
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
         [[ -z $line || $line == '#'* ]] && continue
@@ -259,7 +263,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -298,6 +302,7 @@ load_settings() {
         flow_duplication) S_FLOW_DUP=$value ;;
         tcp_termination) S_TCP_TERM=$value ;;
         early_data) S_EARLY_DATA=$value ;;
+        default_site) S_DEFAULT_SITE=$value ;;
         wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
@@ -558,7 +563,13 @@ Options:
                     makes probes of the relay see an ordinary web server
   --decoy-url URL   instead reverse proxy those requests to this http or
                     https origin, for example a web server on this host
-  --no-decoy        go back to the relay's built-in default answer (a plain 404)
+  --no-decoy        go back to the relay's built-in default answer (a plain
+                    404); also turns off the generated default site unless
+                    --default-site is given too
+  --default-site    with no --decoy-dir or --decoy-url, serve a small website
+                    generated for this server, different on every install,
+                    with its own 404 page (default for new installs)
+  --no-default-site the relay's plain 404 instead
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
                     server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
@@ -633,7 +644,7 @@ OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -703,7 +714,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -727,6 +738,8 @@ parse_args() {
             --no-early-data) OPT_NO_EARLY_DATA=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
+            --default-site) OPT_DEFAULT_SITE=1 ;;
+            --no-default-site) OPT_NO_DEFAULT_SITE=1 ;;
             --no-wildcard) OPT_NO_WILDCARD=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
@@ -798,6 +811,7 @@ parse_args() {
     ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
     ((OPT_EARLY_DATA == 0 || OPT_NO_EARLY_DATA == 0)) || usage_error "--early-data and --no-early-data cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
+    ((OPT_DEFAULT_SITE == 0 || OPT_NO_DEFAULT_SITE == 0)) || usage_error "--default-site and --no-default-site cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
 
@@ -1008,7 +1022,7 @@ resolve_options() {
     RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1069,6 +1083,10 @@ resolve_options() {
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
         done
     fi
+    DEFAULT_SITE=$S_DEFAULT_SITE
+    ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
+    ((OPT_DEFAULT_SITE == 0)) || DEFAULT_SITE=1
+    ((OPT_NO_DEFAULT_SITE == 0)) || DEFAULT_SITE=0
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
@@ -1441,6 +1459,7 @@ write_settings() {
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
+        printf 'default_site=%s\n' "$DEFAULT_SITE"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1890,6 +1909,19 @@ write_unit() {
         arguments+=" -decoy-dir /etc/cuven/decoy"
     elif [[ -n $DECOY_URL ]]; then
         arguments+=" -decoy-url $DECOY_URL"
+    elif ((DEFAULT_SITE)); then
+        # DESIGN19 PROBE-2: a small site generated from this install's own seed (no two installs alike), with its
+        # own 404 page, instead of an empty site. The seed is made once and kept.
+        if relay_has_flag decoy-site-seed; then
+            if [[ ! -s $SITE_SEED ]]; then
+                od -An -tx1 -N32 /dev/urandom | tr -d ' \n' | write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
+                    die "could not create $SITE_SEED"
+            fi
+            arguments+=" -decoy-site-seed /etc/cuven/site-seed"
+            DEFAULT_SITE_IN_EFFECT=1
+        else
+            warn "this relay build has no -decoy-site-seed; the generated default site takes effect after an update"
+        fi
     fi
     # The escape hatch from the relay's server persona (X5 P4b), when the build has it.
     if ((NO_PERSONA)); then
@@ -2269,6 +2301,8 @@ main() {
     [[ -z $ALLOW_IN_EFFECT ]] || log "Per-session downlink controllers clients may ask for: $ALLOW_IN_EFFECT (experimental; --tunnel-cc-allow default returns to the relay's own)."
     if ((DECOY_DIR)); then
         log "Decoy: the static site in /etc/cuven/decoy."
+    elif ((DEFAULT_SITE_IN_EFFECT)); then
+        log "Decoy: a small website generated for this server (no two servers alike); --no-default-site returns to the plain 404, --decoy-dir or --decoy-url serve your own."
     elif [[ -n $DECOY_URL ]]; then
         log "Decoy: requests that are not from Cuven clients go to $DECOY_URL."
     fi
@@ -2296,7 +2330,7 @@ main() {
     fi
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
     # The relay logs the same at startup (noDecoyWarning); the summary is where an operator reads it.
-    if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then
+    if ((!DECOY_DIR && !DEFAULT_SITE_IN_EFFECT)) && [[ -z $DECOY_URL ]]; then
         warn "没有伪装站点：所有不是 Cuven 授权连接的请求都得到一个普通的 404，服务器还声明 HTTP/3（alt-svc）且不发送 Server 头，主动探测可以把它与普通网站区分开。推荐：--decoy-url（你控制的网站）或 --decoy-dir。"
         warn "no decoy site: every request that is not an authorized Cuven carrier gets a plain 404 from a server that announces HTTP/3 (alt-svc) and sends no Server header, which an active prober can tell apart from an ordinary website. Recommended: --decoy-url URL (a site you control) or --decoy-dir PATH."
     fi

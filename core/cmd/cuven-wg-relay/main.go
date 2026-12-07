@@ -525,8 +525,13 @@ func run(ctx context.Context, opts relayOptions) error {
 		return err
 	}
 	config.KeyRing = ring
+	decoySite, err := loadDecoySite(opts)
+	if err != nil {
+		conn.Close()
+		return err
+	}
 	https3 := cuventransport.HTTPS3Options{
-		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, MaxConnectionsPerIP: opts.maxPeersPerIP,
+		DecoyURL: opts.decoyURL, DecoyDir: opts.decoyDir, DecoySite: decoySite, ServerHeader: opts.persona.serverHeader, MaxConnectionsPerIP: opts.maxPeersPerIP,
 		DisableTCPCarrier: !opts.tcpCarrier, MaxCoverLevel: opts.coverMaxLevel,
 		CoverBytesPerSecond:  opts.coverMaxMbps * 1_000_000 / 8,
 		BBRCongestionControl: relayBBR(opts.bbr), // -quic-cc (flags_cc.go); -bbr is its alias.
@@ -649,7 +654,7 @@ const noDecoyWarning = "warning: no decoy site is configured (-decoy-url or -dec
 // decoyWarning returns noDecoyWarning for an HTTPS relay with neither
 // -decoy-url nor -decoy-dir, and "" otherwise. A raw UDP relay has no decoy.
 func decoyWarning(opts relayOptions) string {
-	if !opts.https3 || opts.decoyURL != "" || opts.decoyDir != "" {
+	if !opts.https3 || opts.decoyURL != "" || opts.decoyDir != "" || opts.persona.siteSeed != "" {
 		return ""
 	}
 	return noDecoyWarning
