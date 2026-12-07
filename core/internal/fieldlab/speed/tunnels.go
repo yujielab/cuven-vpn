@@ -567,6 +567,14 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	if len(extraEnv) > 0 {
 		relay.Env = append(CleanEnv(), extraEnv...)
 	}
+	if s.Mode != nil && s.Mode.AppExperiments {
+		// The origin listens in the relay's own namespace, which TCP-TERM's egress table refuses (lab build only).
+		if relay.Env == nil {
+			relay.Env = CleanEnv()
+		}
+		relay.Env = append(relay.Env, "CUVEN_LAB_EGRESS_ALLOW="+netip.PrefixFrom(InnerServer, InnerServer.BitLen()).String()+","+
+			netip.PrefixFrom(ServerAddr, ServerAddr.BitLen()).String())
+	}
 	stopRelay, err := startAfter(relay, time.Second)
 	if err != nil {
 		stopWG()
@@ -601,8 +609,13 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		cleanup()
 		return Session{}, err
 	}
-	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
-		RestartClient: client0.restart, Via: InnerClient}, nil
+	sess := Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
+		RestartClient: client0.restart, Via: InnerClient}
+	if s.Mode != nil && s.Mode.AppExperiments {
+		// TCP 加速: the relay dials the origin itself, from an address of the server namespace.
+		sess.ViaAlso = []netip.Addr{InnerServer, ServerAddr}
+	}
+	return sess, nil
 }
 
 // startAfter starts cmd and returns once it has run for settle without exiting (for tools that print no "ready").
@@ -635,7 +648,8 @@ func BuildRelay(dir string) (string, error) {
 	}
 	root := filepath.Dir(strings.TrimSpace(string(gomod)))
 	out := filepath.Join(dir, "cuven-wg-relay")
-	build := exec.Command("go", "build", "-o", out, "./cmd/cuven-wg-relay")
+	// -tags fieldlab adds only the lab's TCP-TERM egress exemption (lab_egress_fieldlab.go, CUVEN_LAB_EGRESS_ALLOW).
+	build := exec.Command("go", "build", "-tags", "fieldlab", "-o", out, "./cmd/cuven-wg-relay")
 	build.Dir = root
 	if msg, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build relay: %v: %s", err, msg)
