@@ -405,3 +405,96 @@ func TestRelayCGNATDevices(t *testing.T) {
 		}
 	}
 }
+
+// confirmDevice opens a session from client under codec with its own
+// WireGuard index and has the upstream answer with frame.
+func confirmDevice(t *testing.T, r *udpRelay, upstream, client *net.UDPConn, codec *Codec, now time.Time,
+	index uint32, frame []byte) {
+	t.Helper()
+	r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(index, 0)))
+	_, peer := read(t, upstream)
+	write(t, upstream, peer, frame)
+	read(t, client)
+}
+
+// cookieReply is a WireGuard cookie reply (type 3, 64 bytes).
+func cookieReply() []byte {
+	frame := bytes.Repeat([]byte{0x33}, 64)
+	copy(frame, []byte{3, 0, 0, 0})
+	return frame
+}
+
+// TestRelayCookieReplyDoesNotConfirm (R1): WireGuard answers any initiation
+// with a valid MAC1 with a cookie reply under load, so a cookie reply is
+// forwarded but leaves the session unconfirmed and counted per address.
+func TestRelayCookieReplyDoesNotConfirm(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeersPerIP: 1})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	first, second := localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, first, codec, now, 1, cookieReply())
+	if p := r.peers[socketAddr(first)]; p == nil || p.confirmed.Load() {
+		t.Fatal("a cookie reply confirmed the session")
+	}
+	// Still counted per address: at MaxPeersPerIP 1 the next session replaces it.
+	confirmDevice(t, r, upstream, second, codec, now.Add(time.Millisecond), 2, cookieReply())
+	if r.peers[socketAddr(first)] != nil || r.peers[socketAddr(second)] == nil {
+		t.Fatal("a cookie-answered session was exempt from the per-IP limit")
+	}
+	for i, frame := range [][]byte{wireGuardData(9), handshakeResponse()} {
+		client := localSocket(t)
+		now = now.Add(time.Millisecond)
+		confirmDevice(t, r, upstream, client, codec, now, uint32(10+i), frame)
+		if p := r.peers[socketAddr(client)]; p == nil || !p.confirmed.Load() {
+			t.Fatalf("type %d did not confirm", frame[0])
+		}
+	}
+}
+
+// handshakeResponse is a WireGuard handshake response (type 2, 92 bytes).
+func handshakeResponse() []byte {
+	frame := bytes.Repeat([]byte{0x22}, 92)
+	copy(frame, []byte{2, 0, 0, 0})
+	return frame
+}
+
+// TestRelayMaxSessionsPerKey (lead): the raw UDP relay applies
+// MaxSessionsPerKey as HTTPS does. 40 devices behind one address on 32 keys
+// (the raw relay's maximum) at 2 per key all keep their sessions; a third
+// session of one key ends that key's oldest and no other.
+func TestRelayMaxSessionsPerKey(t *testing.T) {
+	keys := make([][]byte, maxRelayKeys)
+	codecs := make([]*Codec, maxRelayKeys)
+	for i := range keys {
+		keys[i] = bytes.Repeat([]byte{byte(i + 1)}, KeySize)
+		codecs[i] = testVersionCodec(t, byte(i+1), Version3)
+	}
+	r, upstream := newTestRelay(t, RelayConfig{Keys: keys, MaxPeers: 128, MaxSessionsPerKey: 2})
+	now := time.Now()
+	var devices []*net.UDPConn
+	for i := range 40 {
+		now = now.Add(time.Millisecond)
+		client := localSocket(t)
+		confirmDevice(t, r, upstream, client, codecs[i%maxRelayKeys], now, uint32(10+i), wireGuardData(9))
+		devices = append(devices, client)
+	}
+	for i, client := range devices {
+		if p := r.peers[socketAddr(client)]; p == nil || !p.confirmed.Load() {
+			t.Fatalf("device %d lost its session", i)
+		}
+	}
+	// Key 0 holds devices 0 and 32; a third session ends device 0's.
+	third := localSocket(t)
+	confirmDevice(t, r, upstream, third, codecs[0], now.Add(time.Millisecond), 99, wireGuardData(9))
+	if r.peers[socketAddr(devices[0])] != nil {
+		t.Fatal("the key's oldest session survived a third")
+	}
+	if r.peers[socketAddr(devices[32])] == nil || r.peers[socketAddr(third)] == nil || len(r.peers) != 40 {
+		t.Fatalf("wrong sessions ended: %d left", len(r.peers))
+	}
+	for i := 1; i < 32; i++ {
+		if r.peers[socketAddr(devices[i])] == nil {
+			t.Fatalf("another key's device %d was ended", i)
+		}
+	}
+}
