@@ -116,7 +116,7 @@ func (r Rival) Config() string {
 	}
 	lab2 := "Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients)."
 	if r.Protocol == configs.WireGuard || r.Protocol == configs.AmneziaWG {
-		lab2 = "client UDP GSO/GRO on (Linux build); not iOS behaviour. The pinned binary is left unpatched (a patched build " +
+		lab2 = "rival binary with its own Linux offloads (not iOS-like), as shipped on Linux: client UDP GSO/GRO on. The pinned binary is left unpatched (a patched build " +
 			"would stop being the rival); dns's BareWireGuard (vendored wireguard-go with fieldlab.NoOffloadBind) is the " +
 			"iOS-like WireGuard row, and parity claims compare with it. At MTU 1420 on access-1400 the download fails " +
 			"in the path model (1480 B datagrams dropped, no ICMP); the upload also depends on the client's GSO."

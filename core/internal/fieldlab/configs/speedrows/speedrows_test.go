@@ -136,8 +136,9 @@ const method = "dns's speed cells (core/internal/fieldlab/speed: fresh bridge, o
 	"by run index and seed; clean-path preflight per row, a row that does not connect there is not run; void rules and " +
 	"the NOT COMPARABLE judgement as in speed_test.go) over tlab's rivals (core/internal/fieldlab/configs, each " +
 	"configured as its documentation recommends, cited per row) beside dns's rows, all on tlab's container. Rivals' " +
-	"clients run with QUIC_GO_DISABLE_GSO=true; the wireguard-go and amneziawg-go rivals are external binaries whose " +
-	"client UDP GSO/GRO cannot be switched off (stated in their rows). Row.Binary is the SHA-256 of the binary " +
+	"clients run with QUIC_GO_DISABLE_GSO=true. The wireguard-go and amneziawg-go rivals are the rival binary with its " +
+	"own Linux offloads (not iOS-like), as shipped on Linux, unpatched; the iOS-like WireGuard reference for parity is " +
+	"dns's WireGuard row (vendored wireguard-go with fieldlab.NewNoOffloadBind). Row.Binary is the SHA-256 of the binary " +
 	"carrying the row's traffic (the rival's client; the runner itself for dns's rows), Row.Harness that of this test " +
 	"binary; every executed rival binary is listed at the end."
 
