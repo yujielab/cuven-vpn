@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"context"
 	"io"
+	"math/bits"
 	"net"
 	"net/http"
 	"net/netip"
@@ -238,7 +239,7 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		granted.bits = client.Bits & h.negotiation.Offer &^ 1
 		// One downlink controller at most: a client asking for both gets neither, and only HTTPS/3 sessions
 		// have an outer controller to choose.
-		if !quic || client.Bits&downlinkCC == downlinkCC {
+		if !quic || bits.OnesCount64(uint64(client.Bits&downlinkCC)) > 1 { // more than one controller asked: none
 			granted.bits &^= downlinkCC
 		}
 		// ENVELOPE-V4: only on the carrier kinds the operator enabled; e4c (the AEAD choice) only with ev4, and it

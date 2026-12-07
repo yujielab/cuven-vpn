@@ -346,9 +346,12 @@ func splitPieces(payload []byte) (first, second []byte) {
 	return payload[:half], payload[half:]
 }
 
-// The relay grants spl only on HTTPS/3, and never beside fec (REGISTRY §1): a client asking for both gets fec. fec
+// The relay grants spl only on HTTPS/3, and beside fec only with FECWithSplit (on by default; off, a client asking for
+// both gets fec, the version 1 rule of REGISTRY §1). fec
 // is HTTPS/3 only and never beside ev4.
 func TestSplitGrant(t *testing.T) {
+	saved := FECWithSplit
+	t.Cleanup(func() { FECWithSplit = saved })
 	sid := [SessionIDSize]byte(bytes.Repeat([]byte{6}, SessionIDSize))
 	h := newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegSpl, NegFEC, NegEV4),
 		EnvelopeV4: EnvelopeV4Kinds{H3: true}}}, HTTPS3Options{}, true)
@@ -360,7 +363,9 @@ func TestSplitGrant(t *testing.T) {
 	}{
 		{"HTTPS/3", NegSetOf(NegSpl), true, NegSetOf(NegSpl)},
 		{"TCP", NegSetOf(NegSpl), false, 0},
-		{"with fec", NegSetOf(NegSpl, NegFEC), true, NegSetOf(NegFEC)},
+		// FECWithSplit (Solomon push, on) grants spl beside fec; off, fec alone (the version 1 rule).
+		{"with fec", NegSetOf(NegSpl, NegFEC), true, NegSetOf(NegSpl, NegFEC)},
+		{"with fec, FECWithSplit off", NegSetOf(NegSpl, NegFEC), true, NegSetOf(NegFEC)},
 		// LOSSY-1: fec only on HTTPS/3, never on the TCP carrier, and never beside ev4 (bit 19).
 		{"fec over TCP", NegSetOf(NegFEC), false, 0},
 		{"fec over HTTPS/3", NegSetOf(NegFEC), true, NegSetOf(NegFEC)},
@@ -372,6 +377,7 @@ func TestSplitGrant(t *testing.T) {
 		{"ev4 off on this carrier", NegSetOf(NegFEC, NegEV4), true, NegSetOf(NegFEC)},
 	} {
 		h := h
+		FECWithSplit = c.name != "with fec, FECWithSplit off"
 		if c.name == "ev4 off on this carrier" {
 			h = newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegSpl, NegFEC, NegEV4)}}, HTTPS3Options{}, true)
 		}
