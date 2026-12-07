@@ -1154,9 +1154,15 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	if h.early == nil && h.allow0RTT && IsHTTPS3EarlyAuthorization(bearer) {
 		// The listener takes 0-RTT for Rome (-rome-0rtt) but CONNECT-UDP has no early form (no -early-data): a
 		// client with 快速恢复连接 redoes a verified early request in 1-RTT on 425, as when the nonce was used.
-		// An early form that does not verify is a wrong key like any other.
+		// An early form that does not verify is a wrong key like any other. Without -early-data there is no
+		// single-use nonce or ticket check, so the 425 waits for the handshake, as Rome logins and the decoy do: a
+		// replayed flight never completes it and gets no answer and no count, so no replay can tell a verified
+		// early form from any other request.
 		if _, err := VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader)); err != nil {
 			return false
+		}
+		if !h.awaitHandshake(r) {
+			return true
 		}
 		earlyTooEarly.Add(1)
 		h.hub.counters.tooEarly()
