@@ -110,6 +110,10 @@ struct ConnectionCard: View {
     @ScaledMetric(relativeTo: .title3) private var avatarSize: CGFloat = PageMetrics.avatar
     @ScaledMetric(relativeTo: .title3) private var symbolSize: CGFloat = 20
     @State private var showsErrorDetail = false
+    /// The core's IP-freeze mark, read once a minute while the card shows a connected tunnel in the
+    /// foreground; not kept.
+    @State private var serverIPBlocked = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let hero = vpn.heroState(reassertingSince: nil, now: now)
@@ -130,6 +134,24 @@ struct ConnectionCard: View {
         .animation(PageMotion.adaptive(PageMotion.grow, reduceMotion), value: kind == .connected)
         .onChange(of: look.title) { _, title in
             announce(title)
+        }
+        .task(id: scenePhase == .active && vpn.status == .connected) {
+            await watchServerIP(active: scenePhase == .active && vpn.status == .connected)
+        }
+    }
+
+    /// Reads the mark now and every minute while `active`; clears it otherwise.
+    private func watchServerIP(active: Bool) async {
+        guard active else {
+            serverIPBlocked = false
+            return
+        }
+        while !Task.isCancelled {
+            let outcome = await vpn.providerRequest(TunnelStatsSnapshot.messageData, timeout: .seconds(2))
+            if case .snapshot(let snapshot) = StatsReply.classify(outcome) {
+                serverIPBlocked = snapshot.serverIPLikelyBlocked == true
+            }
+            try? await Task.sleep(for: .seconds(60))
         }
     }
 
@@ -278,6 +300,7 @@ struct ConnectionCard: View {
         // A change the connect control cannot save (it offers 断开连接 while the tunnel runs).
         let pendingSave = vpn.canSave && model.action != .connect
         return ConnectionStrips(paused: vpn.alwaysOnPaused, error: error, notice: vpn.notice,
+                                serverIPBlocked: kind == .connected && serverIPBlocked,
                                 pendingSave: pendingSave ? (vpn.hasUnsavedChanges ? "有未保存的更改" : "已暂停自动连接") : nil)
     }
 
@@ -295,6 +318,11 @@ struct ConnectionCard: View {
             if let error = strips.error {
                 PageStrip(text: error, tone: .critical, systemImage: "xmark.octagon")
                     .accessibilityAddTraits(.updatesFrequently)
+                    .transition(stripTransition)
+            }
+            if strips.serverIPBlocked {
+                PageStrip(text: TunnelStatsSnapshot.serverIPBlockedText, tone: .warning,
+                          systemImage: "exclamationmark.triangle")
                     .transition(stripTransition)
             }
             if let notice = strips.notice {
@@ -383,8 +411,10 @@ private struct ConnectionStrips: Equatable {
     let paused: Bool
     let error: String?
     let notice: String?
+    /// The core's IP-freeze mark, while connected.
+    let serverIPBlocked: Bool
     /// 「有未保存的更改」 with the save action, while the connect control offers 断开连接.
     let pendingSave: String?
 
-    var isEmpty: Bool { !paused && error == nil && notice == nil && pendingSave == nil }
+    var isEmpty: Bool { !paused && error == nil && notice == nil && pendingSave == nil && !serverIPBlocked }
 }

@@ -26,7 +26,7 @@ const (
 // SessionCaches keeps one profile's resumption state, carrier memory and
 // cover state for the life of the process, so reconnects and engine
 // restarts resume TLS, reuse QUIC address tokens and remember which carrier
-// works on which network. Nothing is persisted. It is safe for concurrent use.
+// works on which network. Only ExportTickets' bytes leave it (tickets.go). It is safe for concurrent use.
 type SessionCaches struct {
 	quicTLS tls.ClientSessionCache
 	tokens  quic.TokenStore
@@ -39,9 +39,9 @@ type SessionCaches struct {
 // NewSessionCaches returns empty caches for one profile.
 func NewSessionCaches() *SessionCaches {
 	return &SessionCaches{
-		quicTLS: tls.NewLRUClientSessionCache(sessionCacheSize),
+		quicTLS: newTLSTicketCache(tls.NewLRUClientSessionCache(sessionCacheSize)),
 		tokens:  quic.NewLRUTokenStore(sessionCacheSize, sessionCacheSize),
-		utls:    utls.NewLRUClientSessionCache(sessionCacheSize),
+		utls:    newUTLSTicketCache(utls.NewLRUClientSessionCache(sessionCacheSize)),
 		persona: newPersonaCaches(),
 		cover:   cover.NewState(),
 		memory:  carrierMemory{quicImpaired: map[string]bool{}, verdicts: map[string]*networkVerdict{}},
