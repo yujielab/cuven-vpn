@@ -210,6 +210,15 @@ type Config struct {
 	// called nothing on the wire changes; the caller decides per datagram,
 	// after negotiation.
 	DatagramCCBypass bool
+	// Cuven: patch 25. IgnoreUnauthenticatedClose makes a client ignore Version Negotiation packets and
+	// CONNECTION_CLOSE frames in Initial packets. Neither is authenticated (anyone on the path can derive the Initial
+	// keys from the client's first packet), so an on-path attacker could forge them to abort the handshake; the
+	// client waits for the handshake or its timeout instead. This raises the bar from one injected packet to a
+	// whole injected handshake: an injector that wins the race to the ServerHello still aborts the dial (a
+	// Handshake-level close under its keys, or a certificate failure). A genuine Initial-level refusal (a server's
+	// CONNECTION_REFUSED at accept, a full queue, a foreign server) now costs the handshake timeout instead of
+	// failing fast. Servers ignore it.
+	IgnoreUnauthenticatedClose bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.

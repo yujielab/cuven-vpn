@@ -149,6 +149,16 @@ func (m *streamsMap) OpenUniStreamSync(ctx context.Context) (*SendStream, error)
 	return mm.OpenStreamSync(ctx)
 }
 
+// Cuven: patch 27. RaiseMaxIncomingStreams raises the peer's concurrent bidirectional stream limit to n.
+func (m *streamsMap) RaiseMaxIncomingStreams(n uint64) {
+	m.mutex.Lock()
+	mm := m.incomingBidiStreams
+	m.mutex.Unlock()
+	if mm != nil {
+		mm.raiseMaxStreams(n)
+	}
+}
+
 func (m *streamsMap) AcceptStream(ctx context.Context) (*Stream, error) {
 	m.mutex.Lock()
 	reset := m.reset
