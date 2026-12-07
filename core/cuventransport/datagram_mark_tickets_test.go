@@ -1,14 +1,18 @@
 package cuventransport
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"net"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
 )
 
 // notifyingCache signals each ticket the client stores, and keeps the last one's length.
@@ -124,26 +128,22 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 	}
 }
 
-// tlab's fingerprint pass: the mark adds as little as can be to a ticket. A marked connection's ticket is the stock
-// one (the same server offering DATAGRAM, no mark) plus the 1-byte stamp and crypto/tls's 3-byte length.
-func TestDatagramMarkTicketOverhead(t *testing.T) {
+// tlab's fingerprint pass (n=50 per arm, AUC 1.0 on a 1-2 B gap): every ticket of a DatagramMark relay, marked,
+// unmarked or resumed from a marked one, with REL-1b's early data on or off and with or without Rome, is exactly the size
+// of a stock quic-go server's (default Config, DATAGRAM, the same 0-RTT setting) for the same session.
+func TestDatagramMarkTicketStockSize(t *testing.T) {
 	cert := newTestCertificate(t)
-	size := func(stamp bool) int64 {
+	users := t.TempDir() + "/users"
+	if err := os.WriteFile(users, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serve := func(tlsConf *tls.Config, conf *quic.Config) string {
 		t.Helper()
-		server := cert.server.Clone()
-		server.NextProtos = []string{"test"}
-		listenTLS := server.Clone()
-		conf := &quic.Config{EnableDatagrams: true}
-		if stamp {
-			tickets := &markTickets{}
-			tickets.bind(listenTLS, server)
-			conf.ServerHelloTap = datagramMarkTap(func([]byte) bool { return true }, tickets)
-		}
-		ln, err := quic.ListenAddr("127.0.0.1:0", listenTLS, conf)
+		ln, err := quic.ListenAddrEarly("127.0.0.1:0", tlsConf, conf)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer ln.Close()
+		t.Cleanup(func() { ln.Close() })
 		go func() {
 			for {
 				c, err := ln.Accept(context.Background())
@@ -153,12 +153,16 @@ func TestDatagramMarkTicketOverhead(t *testing.T) {
 				go func() { <-c.Context().Done() }()
 			}
 		}()
-		cache := &notifyingCache{ClientSessionCache: tls.NewLRUClientSessionCache(4), put: make(chan struct{}, 1)}
-		client := cert.client("test")
+		return ln.Addr().String()
+	}
+	// ticket dials addr and returns the ticket's size and whether DATAGRAM was offered.
+	ticket := func(addr string, cache *notifyingCache) (int64, bool) {
+		t.Helper()
+		client := cert.client(http3.NextProtoH3)
 		client.ClientSessionCache = cache
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		c, err := quic.DialAddr(ctx, ln.Addr().String(), client, &quic.Config{EnableDatagrams: true})
+		c, err := quic.DialAddr(ctx, addr, client, &quic.Config{EnableDatagrams: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,12 +172,98 @@ func TestDatagramMarkTicketOverhead(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("no session ticket")
 		}
-		return cache.size.Load()
+		return cache.size.Load(), c.ConnectionState().SupportsDatagrams.Remote
 	}
-	stock, marked := size(false), size(true)
-	if marked-stock != int64(len(datagramMarkStamp))+3 {
-		t.Fatalf("marked ticket %d B, stock %d B: the mark costs %d B, want %d", marked, stock, marked-stock,
-			len(datagramMarkStamp)+3)
+	newCache := func() *notifyingCache {
+		return &notifyingCache{ClientSessionCache: tls.NewLRUClientSessionCache(4), put: make(chan struct{}, 1)}
+	}
+	for _, early := range []bool{false, true} {
+		stockTLS := cert.server.Clone()
+		stockTLS.NextProtos = []string{http3.NextProtoH3}
+		stock, _ := ticket(serve(stockTLS, &quic.Config{EnableDatagrams: true, Allow0RTT: early}), newCache())
+		for _, rome := range []bool{false, true} {
+			opts := HTTPS3Options{EarlyData: early, DatagramMark: true}
+			if rome {
+				rs, err := NewRomeServer(RomeOptions{UsersFile: users, EarlyData: early})
+				if err != nil {
+					t.Fatal(err)
+				}
+				opts.Rome = rs
+			}
+			server := cert.server.Clone()
+			server.NextProtos = []string{http3.NextProtoH3}
+			if early {
+				if err := newEarlyData().configure(server); err != nil {
+					t.Fatal(err)
+				}
+			}
+			listenTLS := server.Clone()
+			tickets := &markTickets{}
+			tickets.bind(listenTLS, server)
+			var token atomic.Bool
+			token.Store(true)
+			conf := https3QUICConfig(RelayConfig{}, opts) // the relay's transport parameters
+			conf.Allow0RTT = early
+			conf.ServerHelloTap = datagramMarkTap(func([]byte) bool { return token.Swap(false) }, tickets)
+			addr := serve(listenTLS, conf)
+			marked, plain := newCache(), newCache()
+			for _, c := range []struct {
+				name     string
+				cache    *notifyingCache
+				datagram bool
+			}{{"marked", marked, true}, {"resumed marked", marked, true}, {"unmarked", plain, false}, {"resumed unmarked", plain, false}} {
+				size, datagram := ticket(addr, c.cache)
+				if datagram != c.datagram {
+					t.Fatalf("early %v, Rome %v, %s: DATAGRAM %v", early, rome, c.name, datagram)
+				}
+				if size != stock {
+					t.Errorf("early %v, Rome %v, %s: ticket %d B, stock quic-go's %d B", early, rome, c.name, size, stock)
+				}
+			}
+		}
+	}
+}
+
+// padTicketParams leaves every value readable: an unmarked relay ticket's quic-go entry (the relay's limits, no
+// max_datagram_frame_size), padded to stock's length, parses to the same parameters.
+func TestPadTicketParams(t *testing.T) {
+	entry := []byte(quicTicketPrefix + "\x00\x00\x00\x01")
+	entry = quicvarint.Append(entry, 6)
+	entry = quicvarint.Append(entry, 1)
+	header := len(entry)
+	for _, p := range [][2]uint64{
+		{0x04, 128 << 10}, {0x05, 64 << 10}, {0x06, 64 << 10}, {0x07, 64 << 10}, {0x08, 16}, {0x09, 8}, {0x0e, 4},
+	} {
+		entry = quicvarint.Append(entry, p[0])
+		entry = quicvarint.Append(entry, uint64(quicvarint.Len(p[1])))
+		entry = quicvarint.Append(entry, p[1])
+	}
+	entry = append(entry, 0x1d, 0) // reset_stream_at, empty
+	_, want, ok := parseTicketEntry(entry)
+	if !ok {
+		t.Fatal("entry did not parse")
+	}
+	padded := padTicketParams(entry)
+	if len(padded)-header != stockTicketParamsLen {
+		t.Fatalf("padded parameters %d B, want %d", len(padded)-header, stockTicketParamsLen)
+	}
+	_, got, ok := parseTicketEntry(padded)
+	if !ok || len(got) != len(want) {
+		t.Fatalf("padded entry: ok %v, %d parameters, want %d", ok, len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i].id, want[i].id) || got[i].value != want[i].value || !bytes.Equal(got[i].raw, want[i].raw) {
+			t.Fatalf("parameter %d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if ticketOffersDatagrams([][]byte{padded}) {
+		t.Fatal("no max_datagram_frame_size, yet it offers DATAGRAM")
+	}
+	if !ticketOffersDatagrams([][]byte{append(bytes.Clone(entry), 0x20, 2, 0x7f, 0xff)}) {
+		t.Fatal("max_datagram_frame_size, yet it does not offer DATAGRAM")
+	}
+	if !bytes.Equal(padTicketParams([]byte("other")), []byte("other")) {
+		t.Fatal("an entry not quic-go's changed")
 	}
 }
 
