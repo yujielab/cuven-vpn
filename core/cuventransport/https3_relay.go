@@ -527,12 +527,17 @@ func (a *https3Admission) unauthorizedLocked() int { return a.total - a.authoriz
 // unauthorized connections is used, which one address (its share, perIP, plus
 // as many handshakes in flight, under half the room) never reaches alone,
 // unless authorized carriers fill nearly all of the budget (then the room left
-// is small, and Retry is the load response it is meant to be). It is also required of an
-// address whose handshakes that have not validated their address yet fill its
-// share: a burst of parallel handshakes, or Initials spoofed with the
-// address, which must not keep its real handshakes out (they validate through
-// Retry and then take the place of the address's oldest). A prober that opens
-// its connections one after another never meets either. Authorized
+// is small, and Retry is the load response it is meant to be).
+//
+// The one sanctioned exception to "Retry on global load only" (PROBE-D, R4):
+// Retry is also required of an address whose handshakes that have not
+// validated their address yet fill its share (a burst of parallel
+// handshakes, or Initials spoofed with the address). Do not turn it into a
+// refusal or a silent drop: Initials spoofed with a victim's address would
+// then lock the victim out, while Retry costs the real client one round trip
+// and an off-path spoofer never receives the token; the real handshakes
+// validate through Retry and then take the place of the address's oldest. A
+// prober that opens its connections one after another never meets either. Authorized
 // connections are validated already and do not count.
 func (a *https3Admission) requireRetry(addr net.Addr) bool {
 	bucket := addrBucket(addr)

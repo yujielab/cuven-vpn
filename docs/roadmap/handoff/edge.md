@@ -378,9 +378,11 @@ from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every 
   the place of the address's own oldest idle unauthorized connection, at any age, closed with H3_NO_ERROR (as an
   idle close); another address's connections only after preAuthEvictAfter (1 s); authorized ones never.
 - Retry on global load only, at half the unauthorized room, which one address never reaches alone while carriers
-  leave room (TestShareAndBurstBelowRetry at every -max-peers); and for an
-  address whose in-flight unvalidated handshakes fill its share (a parallel burst, or Initials spoofed with the
-  address: refusing would let a spoofer keep the address's real handshakes out).
+  leave room (TestShareAndBurstBelowRetry at every -max-peers). **The one sanctioned exception** (R4): Retry is also
+  required of an address whose in-flight unvalidated handshakes fill its share (a parallel burst, or Initials
+  spoofed with the address). Do not turn it into a refusal or a silent drop: spoofed Initials would then lock the
+  victim address out, while Retry costs the real client one round trip and an off-path spoofer never receives the
+  token (TestHTTPS3AdmissionAccounting).
 - An early (0-RTT) request's promotion never evicts (R4): with no room it gets 425 and redoes in 1-RTT.
 - TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
   address's own oldest idle connection is closed. Shape T's twin address keeps the 1 s guard for an address's own
