@@ -128,7 +128,8 @@ type Config struct {
 	// inner TCP SYN, QUIC Initial, DNS) and of a burst's last message, on
 	// the HTTPS/3 carrier only, within 3 % of the bytes sent. The receiver's
 	// WireGuard replay window drops the copies; nothing on the wire is new.
-	// The app must not set it in 高安全 or 智能.
+	// The app must not set it in 高安全 or 智能. It sends nothing while the
+	// 混淆 level 2 delay line holds data (copies bypass the delay line).
 	FlowDuplication bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
