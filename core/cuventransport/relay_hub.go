@@ -302,6 +302,11 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			return s.conn.send(second)
 		}
 	}
+	if len(data)+v3Overhead > room {
+		// The envelope takes the fallback path whatever its padding, so pad it as usual rather than reveal its exact
+		// length there (as the client does).
+		room = MaxDatagramSize
+	}
 	packet, err := s.codec.SealLimit(ServerToClient, kind, data, room)
 	if err != nil {
 		return err
