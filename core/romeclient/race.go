@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/netpath"
@@ -49,10 +50,13 @@ func raceDial(ctx context.Context, cfg *Config, cache tls.ClientSessionCache, ea
 		return nil, errors.New("romeclient: no carrier allowed by both the link and the profile")
 	}
 	var lastErr error
+	tr := &raceTrace{start: time.Now()}
 	for i, host := range cfg.Link.Hosts {
 		budget := addressBudget(ctx, len(cfg.Link.Hosts)-i)
-		c, err := raceAddr(ctx, cfg, kinds, netip.AddrPortFrom(host, cfg.Link.Port), budget, cache, early)
+		c, err := raceAddr(ctx, cfg, kinds, netip.AddrPortFrom(host, cfg.Link.Port), budget, cache, early, tr)
 		if err == nil {
+			lastRace.Store(&RaceReport{Winner: c.Kind(), Up: time.Since(tr.start), TStarted: tr.tStarted,
+				TStart: tr.tStart, Entrance: i, QUICSkipped: tr.quicSkipped})
 			return c, nil
 		}
 		lastErr = err
@@ -112,12 +116,14 @@ type leg struct {
 
 // raceAddr races kinds (one or two) to one address within budget.
 func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.AddrPort, budget time.Duration,
-	cache tls.ClientSessionCache, early *EarlyState) (Carrier, error) {
+	cache tls.ClientSessionCache, early *EarlyState, tr *raceTrace) (Carrier, error) {
 	now := cfg.now()
 	if len(kinds) == 2 && kinds[0] == CarrierQ && carrierMemory.QUICBlocked(cfg.Network, now) {
 		// QUIC was blocked here: T alone, Q only if T fails.
 		bctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
+		tr.quicSkipped = true
+		tr.startedT()
 		c, err := dialOne(bctx, cfg, CarrierT, addr, cache, nil)
 		if err == nil || bctx.Err() != nil {
 			return c, err
@@ -144,6 +150,9 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 	legs := make(chan leg, len(kinds))
 	pending := 0
 	start := func(k CarrierKind) {
+		if k == CarrierT {
+			tr.startedT()
+		}
 		pending++
 		e := early
 		if k != CarrierQ {
@@ -305,3 +314,42 @@ func (c *Config) now() time.Time {
 
 // smoothedRTT is carrier Q's RTT estimate, for the next race's head start on this network.
 func (q *qCarrier) smoothedRTT() time.Duration { return q.conn.ConnectionStats().SmoothedRTT }
+
+// RaceReport is one dial race's outcome, for labs and 诊断 (shape's Q/T race cell): never an address.
+type RaceReport struct {
+	Winner      CarrierKind
+	Up          time.Duration // from the race's start to the winning connection
+	TStarted    bool          // carrier T was dialed at all
+	TStart      time.Duration // when T was first dialed, from the race's start
+	Entrance    int           // index of the entrance address that connected
+	QUICSkipped bool          // the network was remembered as blocking QUIC, so T went first
+}
+
+// lastRace is the process's latest successful race.
+var lastRace atomic.Pointer[RaceReport]
+
+// LastRace returns the latest successful dial race in this process, false before one.
+func LastRace() (RaceReport, bool) {
+	if r := lastRace.Load(); r != nil {
+		return *r, true
+	}
+	return RaceReport{}, false
+}
+
+// QUICBlockedOn reports whether network is remembered now as blocking QUIC. A race's mark can follow its report by
+// up to quicGrace (a Q still dialing when T won).
+func QUICBlockedOn(network string) bool { return carrierMemory.QUICBlocked(network, time.Now()) }
+
+// raceTrace collects one race's report; only the race's own goroutine touches it.
+type raceTrace struct {
+	start       time.Time
+	tStarted    bool
+	tStart      time.Duration
+	quicSkipped bool
+}
+
+func (t *raceTrace) startedT() {
+	if !t.tStarted {
+		t.tStarted, t.tStart = true, time.Since(t.start)
+	}
+}
