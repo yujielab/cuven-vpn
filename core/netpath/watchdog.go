@@ -39,6 +39,42 @@ type Watchdog struct {
 	laterAt   time.Time // when that send was noted
 	lastStall time.Time
 	now       func() time.Time // tests replace it
+
+	// onSuspect (SetSuspect) is told once per silent episode when the silence passes SuspectThreshold, well before
+	// a stall: the caller pre-dials a replacement (DESIGN19 REL-2). suspected marks the episode as told.
+	onSuspect func()
+	suspected bool
+	// fastStall lowers the stall floor from 1 s to fastStallFloor (SetFastStall).
+	fastStall atomic.Bool
+}
+
+const (
+	// minSuspectThreshold bounds the suspicion from below: under it, a delayed ACK or a scheduler hiccup.
+	minSuspectThreshold = 150 * time.Millisecond
+	// fastStallFloor is the stall floor with SetFastStall: the confirming probe guards the verdict.
+	fastStallFloor = 500 * time.Millisecond
+)
+
+// SetSuspect sets the early-suspicion callback; nil removes it. It must not block. Call it before the first send.
+func (w *Watchdog) SetSuspect(onSuspect func()) {
+	w.mu.Lock()
+	w.onSuspect = onSuspect
+	w.mu.Unlock()
+}
+
+// SetFastStall lowers the stall threshold's floor from 1 s to 500 ms.
+func (w *Watchdog) SetFastStall(on bool) { w.fastStall.Store(on) }
+
+// SuspectThreshold is how long a send may go without any received packet before the path is suspect:
+// clamp(max(1.5·SRTT, SRTT+2·RTTVAR+25 ms), 150 ms, Threshold), and 250 ms when the RTT is unknown. With QUIC the
+// peer acknowledges within SRTT plus its ACK delay, so this is about 1–1.5 RTT of ACK silence.
+func (w *Watchdog) SuspectThreshold() time.Duration {
+	srtt, rttvar := w.rtt()
+	stall := w.Threshold()
+	if srtt <= 0 {
+		return min(250*time.Millisecond, stall)
+	}
+	return min(max(srtt*3/2, srtt+2*rttvar+25*time.Millisecond, minSuspectThreshold), stall)
 }
 
 // NewWatchdog returns an idle watchdog. received counts packets from the
@@ -62,6 +98,7 @@ func (w *Watchdog) NoteSend() {
 		w.state.Store(watchArmed)
 		w.baseline = w.received()
 		w.since = w.now()
+		w.suspected = false
 		w.scheduleLocked()
 	case watchArmed:
 		// The first send after a tick: remember what had arrived by then,
@@ -74,6 +111,11 @@ func (w *Watchdog) NoteSend() {
 
 func (w *Watchdog) scheduleLocked() {
 	interval := max(w.Threshold()/4, minWatchdogTick)
+	if w.onSuspect != nil && !w.suspected {
+		if wait := w.SuspectThreshold() - w.now().Sub(w.since); wait < interval {
+			interval = max(wait, minWatchdogTick/2)
+		}
+	}
 	if w.timer == nil {
 		w.timer = time.AfterFunc(interval, w.tick)
 	} else {
@@ -100,6 +142,7 @@ func (w *Watchdog) tick() {
 		// Something arrived after the oldest send but not after the later
 		// one, which is outstanding now.
 		w.baseline, w.since = w.later, w.laterAt
+		w.suspected = false
 	}
 	w.state.Store(watchArmed)
 	if now.Sub(w.since) >= w.Threshold() {
@@ -111,8 +154,16 @@ func (w *Watchdog) tick() {
 		}
 		return
 	}
+	var suspect func()
+	if w.onSuspect != nil && !w.suspected && now.Sub(w.since) >= w.SuspectThreshold() {
+		w.suspected = true
+		suspect = w.onSuspect
+	}
 	w.scheduleLocked()
 	w.mu.Unlock()
+	if suspect != nil {
+		suspect()
+	}
 }
 
 // allowStallLocked rate-limits stall reports to one per threshold.
@@ -143,7 +194,18 @@ func (w *Watchdog) Kick() {
 // unknown.
 func (w *Watchdog) Threshold() time.Duration {
 	srtt, rttvar := w.rtt()
+	if w.fastStall.Load() {
+		return fastStallThreshold(srtt, rttvar)
+	}
 	return stallThreshold(srtt, rttvar)
+}
+
+// fastStallThreshold is stallThreshold with the 500 ms floor (SetFastStall), 1 s while the RTT is unknown.
+func fastStallThreshold(srtt, rttvar time.Duration) time.Duration {
+	if srtt <= 0 {
+		return minStallThreshold
+	}
+	return min(max(4*srtt, srtt+4*rttvar+25*time.Millisecond, fastStallFloor), maxStallThreshold)
 }
 
 func stallThreshold(srtt, rttvar time.Duration) time.Duration {
