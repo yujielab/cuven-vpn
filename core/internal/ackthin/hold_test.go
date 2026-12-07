@@ -22,9 +22,20 @@ func newHoldRig(maxMerge int) *holdRig {
 		r.sent = append(r.sent, binary.BigEndian.Uint32(p[len(p)-12:]))
 		return nil
 	})
-	r.h.now = func() time.Time { return r.clock }
+	r.h.now = func() time.Time {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.clock
+	}
 	r.h.SetSegment(1 << 20) // no byte target unless a test sets one
 	return r
+}
+
+// advance moves the fake clock; the holder's timer goroutine reads it concurrently.
+func (r *holdRig) advance(d time.Duration) {
+	r.mu.Lock()
+	r.clock = r.clock.Add(d)
+	r.mu.Unlock()
 }
 
 func (r *holdRig) send(p ...[]byte) { _, _ = r.h.Shape(p, nil) }
@@ -50,7 +61,7 @@ func TestHoldMergesBusyFlow(t *testing.T) {
 	r := newHoldRig(4)
 	defer r.h.Close()
 	r.send(build(pure(1000))) // quiet flow: leaves at once
-	r.clock = r.clock.Add(100 * time.Microsecond)
+	r.advance(100 * time.Microsecond)
 	r.send(build(pure(2000))) // held
 	r.send(build(pure(3000))) // replaces
 	r.send(build(pure(4000))) // replaces
@@ -71,7 +82,7 @@ func TestHoldExpires(t *testing.T) {
 	r := newHoldRig(8)
 	r.send(build(pure(1000)))
 	r.send(build(pure(2000)))
-	r.clock = r.clock.Add(3 * time.Millisecond)
+	r.advance(3 * time.Millisecond)
 	deadline := time.Now().Add(time.Second)
 	for len(r.got()) < 2 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
