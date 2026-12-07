@@ -280,3 +280,41 @@ not delivered at 10 % loss and 200 ms). The download in the same cell is 18.02.
   QUIC in the browser).
 - **The fec level A/B** (3 % loss, n = 1, packet tunnel): the old levels gave 0.59/0.65 Mbit/s, the denser levels
   0.57/0.61 with about twice the repairs. `fec.PushLevels` is off (8d7cc14a).
+
+### Decision run: trm + losstol (r17-losscc c8f0e273) against trm + BBRv1, n = 3, interleaved
+
+**Setup:**
+- **Build:** the same lab and path as above, on claude/r16-shield with c8f0e273 merged.
+- **Arms:** run in one runner invocation, interleaved per run index on the same seed. The arm is a per-row knob
+  (`lt=1`) carried in the setup file to both helpers.
+- **Cells:** the six lossy cells and 0 %/80 ms as the equality check.
+
+Per-run goodput in Mbit/s:
+
+| cell | dir | trm + BBRv1 | trm + losstol |
+|---|---|---|---|
+| 0 %, 80 ms | down | 18.61 18.61 18.63 18.63 | 18.61 **0²** 18.62 18.09 |
+| 0 %, 80 ms | up | 18.66 19.56 18.66 | 18.64 18.75 19.56 |
+| 1 %, 80 ms | down | 18.54 18.66 19.48 | 18.76 18.68 18.46 |
+| 1 %, 80 ms | up | 19.74 18.63 19.34 | 18.66 18.65 18.78 |
+| 3 %, 80 ms | down | 18.82 18.51 19.22 | 18.69 19.77 18.76 |
+| 3 %, 80 ms | up | 18.98 19.24 19.12 | 19.55 18.55 19.63 |
+| 10 %, 80 ms | down | 17.76 17.62 17.78 | 19.61 19.32 18.79 |
+| 10 %, 80 ms | up | 17.87 17.82 17.84 | 19.46 19.81 19.55 |
+| 1 %, 200 ms | down | 19.73 18.37 19.51 | 18.70 18.67 18.31 |
+| 1 %, 200 ms | up | 18.35 19.41 18.27 | 18.34 18.34 19.37 |
+| 3 %, 200 ms | down | 18.94 18.95 19.05 | 19.59 18.42 19.47 |
+| 3 %, 200 ms | up | 19.21 19.16 18.83 | 18.47 20.19 20.24 |
+| 10 %, 200 ms | down | 17.25 17.68 17.37 17.73 17.80 | 19.70 **0² 0²** 18.93 18.91 |
+| 10 %, 200 ms | up | 18.45 18.07 17.55 | 18.62 19.72 10.71 |
+
+² Flagged and kept at 0 by the runner: "tunnel did not come up: WireGuard peer handshake: context deadline exceeded".
+That is 3 of the losstol arm's runs (one at 0 % loss) and none of BBRv1's. The runner reruns a failed run, hence
+more than three runs in two rows.
+
+**Verdict, by the lead's rule: BBRv1 stays the trm default.** losstol must be ≥ BBRv1 in every cell and above it by
+more than the run-to-run spread in the lossy cells.
+- **Clear win only at 10 %/80 ms:** about +1.6 Mbit/s down and up, about 9 % above BBRv1, beyond the spread.
+- **Level elsewhere:** at 1 % and 3 % the arms are equal within the spread. At 1 %/200 ms losstol is slightly lower.
+- **Three handshake timeouts in the losstol arm,** including one at 0 % loss, against none for BBRv1. An upload run
+  also fell to 10.71 at 10 %/200 ms. Unexplained; for r17-losscc to look at before a rerun.
