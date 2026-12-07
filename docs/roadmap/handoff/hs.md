@@ -144,8 +144,9 @@ DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the clie
 - **A, scope (R3).** A fixes the **download** direction (the client's receive window). Uploads still lose capsules at
   the relay's 64 KiB window until edge's relay raise lands (claude/r16-edge); then `TestHTTPS3CapsuleBurst`'s upload
   half is tightened to 0 drops.
-- **A, backlog bound.** Lost stream data waiting for retransmission counts toward the unsent backlog, so right after
-  a loss burst new capsules are dropped until the retransmissions leave.
+- **A, backlog bound.** Only data never sent counts toward the unsent backlog (`UnsentBytes`, lead decision (i)).
+  Lost data waiting for retransmission does not: counted, it turned the outer loss of a PMTUD-phase slow start into a
+  burst of 600–950 capsule drops and the tunnel's TCP collapsed (blackhole-1400 upload stuck at about 3 Mbit/s).
 - **A, persona.** Because the window is granted after the handshake, it holds with the QUIC persona on too
   (`TestHTTPS3CapsuleBurst` runs both), with no fingerprint change.
 - **B, client.** `datagramLimiter.maxEnvelope` uses the connection's live limit (patch 20 `MaxDatagramPayload`) less
