@@ -1,0 +1,535 @@
+// Package losstol is a loss-tolerant outer congestion controller for the QUIC carrier (DESIGN19 LOSSY-2, track
+// r17): a delivery-rate paced controller that tells random (non-congestive) loss from congestion and does not back
+// off for the former.
+//
+// The model, per round trip:
+//   - Bandwidth is the windowed maximum of delivery-rate samples over the last 10 rounds (BBR's sampler).
+//   - Random loss is learned as the ambient loss floor: the loss fraction of rounds that saw no queue (mean RTT within
+//     a small margin of the minimum). Loss with no queue behind it is not the bottleneck's.
+//   - The sender paces at gain × bandwidth / (1 − floor), so a path that drops a fraction p of packets at random
+//     still delivers at the bottleneck rate (a sender that pays the floor back, as Brutal does, but only up to the
+//     measured floor and never above MaxLoss).
+//   - Loss above the floor plus a margin, together with a queue (RTT inflation), or held for three rounds (a
+//     policer), or an ECN CE mark, is congestion: the bandwidth model is multiplied by Beta (0.85) at most once per
+//     round. That bounded response keeps it reasonably fair against loss-based flows that share the bottleneck.
+//   - A loss probe: every fourth gain cycle the down phase (gain 0.75) is sent without the floor's compensation; if
+//     the loss of its packets is well under the floor, the floor was the sender's own overshoot (a policer or a full
+//     shallow buffer feeding back into the estimate) and is reset to what the probe saw. Random loss is unchanged by
+//     a lower rate; self-induced loss is not.
+//   - The floor also decays slowly, so it must keep being re-earned.
+//
+// An outside measure of the path's random loss (the FEC egress's judged loss, LOSSY-1) can be given with
+// SetAmbientLoss; the controller uses the larger of it and its own floor.
+//
+// Every method of the congestion.Controller runs on the connection's run loop (patch 19's contract);
+// SetAmbientLoss and AmbientLoss may be called from any goroutine.
+package losstol
+
+import (
+	"math"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go/congestion"
+)
+
+// Config tunes a controller; the zero value takes every default.
+type Config struct {
+	// MaxLoss caps the ambient loss the sender pays back (default 0.25: at most 1.33 × the delivered rate).
+	MaxLoss float64
+	// Margin is the absolute loss above the floor (scaled by 1.5) that counts as excess (default 0.01).
+	Margin float64
+	// Beta is the multiplicative decrease of the bandwidth model on congestion (default 0.85).
+	Beta float64
+	// DetectFloor: an ambient loss under it is treated as none (no compensation; default 0.005).
+	DetectFloor float64
+	// NoCompensation keeps the floor's measurement but never paces above the delivered rate (a lab arm).
+	NoCompensation bool
+}
+
+func (c Config) withDefaults() Config {
+	if c.MaxLoss <= 0 || c.MaxLoss > 0.5 {
+		c.MaxLoss = 0.25
+	}
+	if c.Margin <= 0 {
+		c.Margin = 0.01
+	}
+	if c.Beta <= 0 || c.Beta >= 1 {
+		c.Beta = 0.85
+	}
+	if c.DetectFloor <= 0 {
+		c.DetectFloor = 0.005
+	}
+	return c
+}
+
+const (
+	startupGain  = 2.885
+	drainGain    = 1 / 2.885
+	cwndGain     = 2.0
+	bwWindow     = 10 // rounds
+	minRTTWindow = 10 * time.Second
+	initialRing  = 64
+	maxRing      = 1 << 16
+	// probeEvery: one cycle in probeEvery sends its down phase uncompensated (the loss probe).
+	probeEvery = 4
+	// floorAlpha is the EWMA weight of one queue-free round in the floor.
+	floorAlpha = 0.125
+	// floorDecay is applied to the floor every round (about 0.5 after 70 rounds without fresh evidence).
+	floorDecay = 0.99
+	// minRoundPackets: rounds resolving fewer packets do not update the loss model.
+	minRoundPackets = 8
+)
+
+var cycleGains = [8]float64{1.25, 0.75, 1, 1, 1, 1, 1, 1}
+
+type mode uint8
+
+const (
+	modeStartup mode = iota
+	modeDrain
+	modeCruise
+)
+
+type pkt struct {
+	pn            int64 // -1: empty
+	bytes         int
+	sent          time.Time
+	delivered     int64
+	deliveredTime time.Time
+	firstSent     time.Time
+	appLimited    bool
+	probe         bool // sent during an uncompensated loss-probe phase
+}
+
+type bwEntry struct {
+	round int64
+	bw    float64 // bytes per second
+}
+
+// Controller is the loss-tolerant controller. Make it with New.
+type Controller struct {
+	cfg Config
+	mss int
+	rtt congestion.RTT
+
+	ring []pkt
+
+	delivered       int64
+	deliveredTime   time.Time
+	firstSentTime   time.Time
+	appLimitedUntil int64
+
+	round              int64
+	nextRoundDelivered int64
+	roundAcked         int
+	roundLost          int
+	roundPkts          int
+	roundRTTSum        time.Duration
+	roundRTTN          int
+	roundRTTMax        time.Duration
+	roundCE            bool
+	lastBackoffRound   int64
+	excessRounds       int
+	queueRounds        int
+
+	bw [bwWindow]bwEntry
+
+	minRTT      time.Duration
+	minRTTStamp time.Time
+
+	floor float64
+	hint  atomic.Uint64 // float64 bits
+
+	mode         mode
+	fullBW       float64
+	fullBWRounds int
+	cycle        int
+	cycleStart   time.Time
+	cycles       int
+	probing      bool // the current phase is the uncompensated loss probe
+	probeAcked   int
+	probeLost    int
+
+	inflight    int
+	initialCwnd int
+}
+
+var _ congestion.AppLimitedAware = (*Controller)(nil)
+
+// New returns a controller with cfg, started by the connection (Start).
+func New(cfg Config) *Controller { return &Controller{cfg: cfg.withDefaults()} }
+
+// NewQUIC returns a controller with the default configuration as a patch 19 congestion.Controller.
+func NewQUIC() congestion.Controller { return New(Config{}) }
+
+// SetAmbientLoss gives the controller an outside measure of the path's random loss (a fraction, 0 to 1), such as
+// the FEC egress's judged loss; 0 withdraws it. Safe from any goroutine.
+func (c *Controller) SetAmbientLoss(p float64) {
+	if !(p >= 0) {
+		p = 0
+	}
+	c.hint.Store(math.Float64bits(math.Min(p, 1)))
+}
+
+// AmbientLoss is the loss the sender currently pays back (0: none detected).
+func (c *Controller) AmbientLoss() float64 { return c.floorEff() }
+
+func (c *Controller) floorEff() float64 {
+	f := math.Max(c.floor, math.Float64frombits(c.hint.Load()))
+	if f < c.cfg.DetectFloor {
+		return 0
+	}
+	return math.Min(f, c.cfg.MaxLoss)
+}
+
+// Start (re)starts the controller on installation and after a path migration.
+func (c *Controller) Start(s congestion.State) {
+	hint := c.hint.Load()
+	cfg := c.cfg
+	*c = Controller{cfg: cfg, rtt: s.RTT, mss: max(s.MaxDatagramSize, 1200)}
+	c.hint.Store(hint)
+	c.ring = make([]pkt, initialRing)
+	for i := range c.ring {
+		c.ring[i].pn = -1
+	}
+	c.inflight = max(s.BytesInFlight, 0)
+	c.initialCwnd = max(10*c.mss, c.inflight+c.mss)
+	c.deliveredTime, c.firstSentTime = s.Now, s.Now
+	c.lastBackoffRound = -1
+}
+
+func (c *Controller) store(p pkt) {
+	for {
+		i := p.pn & int64(len(c.ring)-1)
+		if o := c.ring[i]; o.pn < 0 || o.pn == p.pn || len(c.ring) >= maxRing {
+			c.ring[i] = p
+			return
+		}
+		old := c.ring
+		c.ring = make([]pkt, 2*len(old))
+		for j := range c.ring {
+			c.ring[j].pn = -1
+		}
+		for _, o := range old {
+			if o.pn >= 0 {
+				c.ring[o.pn&int64(len(c.ring)-1)] = o
+			}
+		}
+	}
+}
+
+func (c *Controller) take(pn int64) (pkt, bool) {
+	if pn < 0 || len(c.ring) == 0 {
+		return pkt{}, false
+	}
+	i := pn & int64(len(c.ring)-1)
+	p := c.ring[i]
+	if p.pn != pn {
+		return pkt{}, false
+	}
+	c.ring[i].pn = -1
+	return p, true
+}
+
+func (c *Controller) OnPacketSent(p congestion.SentPacket) {
+	if !p.AckEliciting || c.ring == nil {
+		return
+	}
+	if p.PriorInFlight <= 0 {
+		c.firstSentTime, c.deliveredTime = p.Time, p.Time
+	}
+	c.inflight = max(p.PriorInFlight, 0) + p.Bytes
+	c.store(pkt{
+		pn: p.PacketNumber, bytes: p.Bytes, sent: p.Time,
+		delivered: c.delivered, deliveredTime: c.deliveredTime, firstSent: c.firstSentTime,
+		appLimited: c.appLimitedUntil > c.delivered, probe: c.probing,
+	})
+}
+
+func (c *Controller) OnRTTUpdated() {
+	if c.rtt == nil {
+		return
+	}
+	r := c.rtt.LatestRTT()
+	if r <= 0 {
+		return
+	}
+	c.roundRTTSum += r
+	c.roundRTTN++
+	c.roundRTTMax = max(c.roundRTTMax, r)
+}
+
+func (c *Controller) OnCongestionEvent(_ int64, ecn bool) {
+	if ecn {
+		c.roundCE = true
+	}
+}
+
+func (c *Controller) OnPacketAcked(int64, int) {}
+
+func (c *Controller) OnSpuriousLoss(int64) {}
+
+func (c *Controller) OnPTO(time.Time) {}
+
+func (c *Controller) SetMaxDatagramSize(size int) {
+	if size > 0 {
+		c.mss = size
+	}
+}
+
+func (c *Controller) OnAppLimited(inflight int) {
+	c.appLimitedUntil = max(c.delivered+int64(inflight), 1)
+}
+
+func (c *Controller) OnAckEvent(e congestion.AckEvent) {
+	if c.ring == nil {
+		return
+	}
+	var (
+		sample      float64
+		sampleFrom  int64 = -1
+		sampleAppLt bool
+		roundEnded  bool
+		resolved    int
+	)
+	for _, a := range e.Acked {
+		p, ok := c.take(a.PacketNumber)
+		if !ok {
+			continue
+		}
+		resolved += p.bytes
+		c.delivered += int64(p.bytes)
+		c.deliveredTime = e.Time
+		c.firstSentTime = p.sent
+		c.roundAcked += p.bytes
+		c.roundPkts++
+		if p.probe {
+			c.probeAcked++
+		}
+		if p.delivered >= c.nextRoundDelivered {
+			roundEnded = true
+		}
+		if p.delivered > sampleFrom {
+			sendElapsed := p.sent.Sub(p.firstSent)
+			ackElapsed := e.Time.Sub(p.deliveredTime)
+			interval := max(sendElapsed, ackElapsed)
+			if interval > 0 && (c.minRTT == 0 || interval >= c.minRTT/2) {
+				sampleFrom = p.delivered
+				sample = float64(c.delivered-p.delivered) / interval.Seconds()
+				sampleAppLt = p.appLimited
+			}
+		}
+	}
+	for _, l := range e.Lost {
+		p, ok := c.take(l.PacketNumber)
+		if !ok {
+			continue
+		}
+		resolved += p.bytes
+		if l.NoCongestion {
+			continue
+		}
+		c.roundLost += p.bytes
+		c.roundPkts++
+		if p.probe {
+			c.probeLost++
+		}
+	}
+	c.inflight = max(e.PriorInFlight-resolved, 0)
+	if c.appLimitedUntil > 0 && c.delivered > c.appLimitedUntil {
+		c.appLimitedUntil = 0
+	}
+	if c.rtt != nil {
+		if r := c.rtt.LatestRTT(); r > 0 && (c.minRTT == 0 || r <= c.minRTT || e.Time.Sub(c.minRTTStamp) > minRTTWindow) {
+			c.minRTT, c.minRTTStamp = r, e.Time
+		}
+	}
+	if sampleFrom >= 0 && sample > 0 && (!sampleAppLt || sample >= c.maxBW()) {
+		c.updateBW(sample)
+	}
+	if roundEnded {
+		c.nextRoundDelivered = c.delivered
+		c.endRound()
+		c.round++
+	}
+	c.advance(e.Time)
+}
+
+func (c *Controller) updateBW(s float64) {
+	e := &c.bw[c.round%bwWindow]
+	if e.round != c.round || e.bw == 0 {
+		*e = bwEntry{round: c.round, bw: s}
+		return
+	}
+	e.bw = math.Max(e.bw, s)
+}
+
+func (c *Controller) maxBW() float64 {
+	var m float64
+	for _, e := range c.bw {
+		if e.round > c.round-bwWindow && e.bw > m {
+			m = e.bw
+		}
+	}
+	return m
+}
+
+// endRound updates the loss model and responds to congestion, once per round trip.
+func (c *Controller) endRound() {
+	defer func() {
+		c.roundAcked, c.roundLost, c.roundPkts, c.roundRTTSum, c.roundRTTN, c.roundCE = 0, 0, 0, 0, 0, false
+		c.roundRTTMax = 0
+	}()
+	c.floor *= floorDecay
+	queued, clear := false, false
+	if c.roundRTTN > 0 && c.minRTT > 0 {
+		mean := c.roundRTTSum / time.Duration(c.roundRTTN)
+		queued = mean-c.minRTT > c.minRTT/4+2*time.Millisecond
+		// No sample of the round saw a queue: its loss cannot be a full buffer's.
+		clear = c.roundRTTMax-c.minRTT <= c.minRTT/8+2*time.Millisecond
+	}
+	if queued {
+		c.queueRounds++
+	} else {
+		c.queueRounds = 0
+	}
+	congested := c.roundCE
+	if c.roundPkts >= minRoundPackets && c.roundAcked+c.roundLost > 0 {
+		loss := float64(c.roundLost) / float64(c.roundAcked+c.roundLost)
+		f := c.floorEff()
+		excess := loss > 1.5*f+c.cfg.Margin
+		// A queue-free round's loss is the path's, not the bottleneck's. Startup and probe-up rounds are left
+		// out: their overshoot is ours.
+		if clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1 {
+			c.floor += floorAlpha * (math.Min(loss, c.cfg.MaxLoss) - c.floor)
+		}
+		if excess {
+			c.excessRounds++
+		} else {
+			c.excessRounds = 0
+		}
+		switch {
+		case excess && queued:
+			congested = true
+		case excess && c.mode == modeCruise && c.excessRounds >= 3:
+			congested = true // a policer: excess loss with no queue, held
+		}
+	}
+	if c.mode == modeCruise && c.queueRounds >= 3 {
+		congested = true // a standing queue of more than a quarter of the min RTT
+		c.queueRounds = 0
+	}
+	if congested && c.lastBackoffRound != c.round {
+		c.lastBackoffRound = c.round
+		for i := range c.bw {
+			c.bw[i].bw *= c.cfg.Beta
+		}
+		if c.mode == modeStartup {
+			c.mode = modeDrain
+		}
+		c.excessRounds = 0
+	}
+	if c.mode == modeStartup {
+		bw := c.maxBW()
+		if bw >= c.fullBW*1.25 {
+			c.fullBW, c.fullBWRounds = bw, 0
+		} else if c.fullBWRounds++; c.fullBWRounds >= 3 {
+			c.mode = modeDrain
+		}
+	}
+}
+
+// advance moves Drain to Cruise and the gain cycle along, and settles the loss probe.
+func (c *Controller) advance(now time.Time) {
+	if c.mode == modeDrain && c.inflight <= c.bdp(1) {
+		c.mode, c.cycle, c.cycleStart = modeCruise, 2, now
+	}
+	if c.mode != modeCruise || c.minRTT == 0 {
+		return
+	}
+	if now.Sub(c.cycleStart) < c.minRTT {
+		return
+	}
+	c.cycle = (c.cycle + 1) % len(cycleGains)
+	c.cycleStart = now
+	if c.cycle == 0 {
+		c.cycles++
+	}
+	c.probing = c.cycle == 1 && c.cycles%probeEvery == 0 && c.floorEff() > 0
+	c.settleProbe()
+}
+
+// settleProbe compares the uncompensated probes' loss with the floor once enough of their packets resolved.
+func (c *Controller) settleProbe() {
+	n := c.probeAcked + c.probeLost
+	f := c.floorEff()
+	if f == 0 {
+		c.probeAcked, c.probeLost = 0, 0
+		return
+	}
+	if n < 64 || float64(n) < 4/f {
+		return
+	}
+	pl := float64(c.probeLost) / float64(n)
+	if pl < f/2 {
+		c.floor = pl
+	}
+	c.probeAcked, c.probeLost = 0, 0
+}
+
+func (c *Controller) gain() float64 {
+	switch c.mode {
+	case modeStartup:
+		return startupGain
+	case modeDrain:
+		return drainGain
+	}
+	return cycleGains[c.cycle]
+}
+
+// compensation is the factor the floor is paid back with (1: none).
+func (c *Controller) compensation() float64 {
+	if c.cfg.NoCompensation || c.probing {
+		return 1
+	}
+	return 1 / (1 - c.floorEff())
+}
+
+func (c *Controller) bdp(gain float64) int {
+	bw := c.maxBW()
+	if bw == 0 || c.minRTT == 0 {
+		return c.initialCwnd
+	}
+	return int(gain * bw * c.minRTT.Seconds())
+}
+
+func (c *Controller) Window() int {
+	bw := c.maxBW()
+	if bw == 0 || c.minRTT == 0 {
+		return max(c.initialCwnd, 4*c.mss)
+	}
+	g := cwndGain
+	if c.mode == modeStartup {
+		g = startupGain
+	}
+	w := float64(c.bdp(g))*c.compensation() + float64(3*c.mss)
+	return max(int(math.Min(w, 1<<30)), 4*c.mss)
+}
+
+func (c *Controller) CanSend(inFlight int) bool { return inFlight < c.Window() }
+
+func (c *Controller) PacingRate() float64 {
+	bw := c.maxBW()
+	var rate float64
+	if bw == 0 {
+		srtt := 100 * time.Millisecond
+		if c.rtt != nil && c.rtt.SmoothedRTT() > 0 {
+			srtt = c.rtt.SmoothedRTT()
+		}
+		rate = startupGain * float64(c.initialCwnd) / srtt.Seconds()
+	} else {
+		rate = c.gain() * bw * c.compensation()
+	}
+	return math.Max(rate, float64(4*c.mss))
+}
