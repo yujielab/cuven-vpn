@@ -209,12 +209,10 @@ func TestRomeFinishedFlowFreesSlot(t *testing.T) {
 // Rome's connections get Rome's default sender at admission when the relay's -quic-cc differs: bbr1 by default.
 func TestRomeDefaultSender(t *testing.T) {
 	var installed atomic.Int32
-	saved := romeSetSender
-	romeSetSender = func(c *quic.Conn, ctrl congestion.Controller) error {
+	count := func(c *quic.Conn, ctrl congestion.Controller) error {
 		installed.Add(1)
-		return saved(c, ctrl)
+		return romeSetSender(c, ctrl)
 	}
-	t.Cleanup(func() { romeSetSender = saved })
 	for _, tc := range []struct {
 		sender string
 		want   int32
@@ -224,7 +222,7 @@ func TestRomeDefaultSender(t *testing.T) {
 	} {
 		installed.Store(0)
 		u := newRomeUserKey(t)
-		f := startRomeRelay(t, RomeOptions{AllowPrivate: true, QUICSender: tc.sender}, u.line(""))
+		f := startRomeRelay(t, RomeOptions{AllowPrivate: true, QUICSender: tc.sender, setSender: count}, u.line(""))
 		openSessionQ(t, f.dialQ(t), u)
 		if n := installed.Load(); n != tc.want {
 			t.Fatalf("sender %q: installed %d times, want %d", tc.sender, n, tc.want)
