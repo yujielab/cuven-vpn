@@ -1,0 +1,192 @@
+package wg
+
+import (
+	"sync"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
+)
+
+// Split envelopes (DESIGN19 throughput option C, kind 10 `Split`, NEG bit `spl`; envelope by wire, REGISTRY §1/§2):
+// a Data envelope that would not fit the current QUIC datagram room is sent as two Split envelopes, each one
+// DATAGRAM, instead of a DATAGRAM capsule on the reliable request stream. Loss then stays plain loss, as with
+// WireGuard over UDP: no head-of-line delay, no flow control. A lost half is a lost inner packet (no
+// retransmission), counted in SplitsIncomplete. Nothing is persisted.
+
+const (
+	// maxSplitPending bounds the pairs awaiting their other half per carrier session: at most 32 × 2 pieces of a
+	// datagram each, about 46 KiB.
+	maxSplitPending = 32
+	// splitMinExpiry and splitMaxExpiry bound how long a half waits for the other: max(2 × srtt, 200 ms), at most
+	// 1 s, so a srtt spike cannot keep the pending set alive for long (wire's amendment 4).
+	splitMinExpiry = 200 * time.Millisecond
+	splitMaxExpiry = time.Second
+	// splitRecent is how many completed ids are remembered: a late piece of a completed message is dropped
+	// instead of opening an entry that would expire as incomplete (R3). A legitimate reuse of an id needs the u16
+	// to wrap, 65,536 messages later.
+	splitRecent = 8
+	// splitWindow is how far (in split ids, RFC 1982 serial arithmetic on the u16) a pending half or a remembered
+	// completed id may fall behind the newest id seen before it is dropped. Reordering never spans 1024 split
+	// messages, while an id comes round again only after 65,536, so a stale half always dies before its id is
+	// reused, whatever the rate and the message lengths (R3: equal-length messages defeat the length rule alone).
+	splitWindow = 1024
+)
+
+// splitPieces returns the two pieces payload is split into: piece 0 is the larger half.
+func splitPieces(payload []byte) (first, second []byte) {
+	half := (len(payload) + 1) / 2
+	return payload[:half], payload[half:]
+}
+
+// splitExpiry is how long a half waits for the other at smoothed RTT srtt.
+func splitExpiry(srtt time.Duration) time.Duration {
+	return min(max(2*srtt, splitMinExpiry), splitMaxExpiry)
+}
+
+// splitReassembler joins the halves of Split envelopes of one carrier session, in memory only; safe for concurrent
+// use. It relies on the peer assigning split ids SEQUENTIALLY per carrier session (wire's SplitPieces contract: id
+// increments per direction and session): the serial-distance expiry and the recent-completed ring assume it (R3: no
+// loss across a wrap with sequential ids; random ids would let the ring drop about 8 in 65,536 new messages). The
+// sender in this package assigns them that way (wiring commit, with its test).
+type splitReassembler struct {
+	mu      sync.Mutex
+	pending map[uint16]*splitEntry
+	// incomplete counts pairs given up (expired, evicted, or replaced after an id wrap); the carrier manager adds
+	// it to SplitsIncomplete.
+	incomplete uint64
+	// recent holds the last splitRecent completed ids (a ring; next is the slot to overwrite).
+	recent        [splitRecent]uint16
+	nrecent, next int
+	// newest is the newest split id seen (serial arithmetic), once seen is set.
+	newest uint16
+	seen   bool
+}
+
+// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead).
+func splitBehind(newest, id uint16) int { return int(int16(newest - id)) }
+
+type splitEntry struct {
+	pieces  [2][]byte
+	have    [2]bool
+	expires time.Time
+	added   time.Time
+}
+
+func newSplitReassembler() *splitReassembler {
+	return &splitReassembler{pending: make(map[uint16]*splitEntry)}
+}
+
+// add takes one piece (id, index of count) received at now. When it completes its pair it appends the payload
+// (piece 0 ‖ piece 1) to dst and returns it with true. A piece already held, a piece of a recently completed id or
+// a malformed piece is dropped. The codec's replay window already drops an identical envelope (a network duplicate),
+// so the recent ids only matter for a sender reusing an id; without them a late piece would open an entry that
+// over-counts incomplete.
+func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now time.Time, srtt time.Duration, dst []byte) ([]byte, bool) {
+	if count != 2 || index < 0 || index >= count || len(piece) == 0 || len(piece) > cuventransport.MaxPayloadSize {
+		return dst, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.seen || splitBehind(r.newest, id) < 0 {
+		r.newest, r.seen = id, true
+	} else if splitBehind(r.newest, id) > splitWindow {
+		return dst, false // too late: its message, or the window, is long gone
+	}
+	r.expireLocked(now)
+	if r.recentLocked(id) {
+		return dst, false
+	}
+	e, ok := r.pending[id]
+	if !ok {
+		if len(r.pending) >= maxSplitPending {
+			r.evictOldestLocked()
+		}
+		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
+		r.pending[id] = e
+	}
+	if e.have[index] {
+		return dst, false // a duplicate piece; a replayed one never gets here (the codec's replay window)
+	}
+	if e.have[1-index] && !splitPair(index, piece, e.pieces[1-index]) {
+		// The u16 id wrapped within the expiry (R1: about 730 Mbit/s of split traffic): a stale half of an earlier
+		// message under the same id. Splitting gives piece 0 the same length as piece 1 or one more, so a pair that
+		// breaks that rule was never one message: the new piece replaces the stale entry instead of joining it.
+		r.incomplete++
+		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
+		r.pending[id] = e
+	}
+	e.pieces[index] = append([]byte(nil), piece...)
+	e.have[index] = true
+	if !e.have[0] || !e.have[1] {
+		return dst, false
+	}
+	delete(r.pending, id)
+	r.recent[r.next] = id
+	r.next = (r.next + 1) % splitRecent
+	r.nrecent = min(r.nrecent+1, splitRecent)
+	dst = append(dst, e.pieces[0]...)
+	return append(dst, e.pieces[1]...), true
+}
+
+// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 is
+// as long as piece 1 or one byte longer (SplitPieces).
+func splitPair(index int, piece, other []byte) bool {
+	first, second := piece, other
+	if index == 1 {
+		first, second = other, piece
+	}
+	d := len(first) - len(second)
+	return d == 0 || d == 1
+}
+
+func (r *splitReassembler) recentLocked(id uint16) bool {
+	for _, done := range r.recent[:r.nrecent] {
+		if done == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *splitReassembler) expireLocked(now time.Time) {
+	for id, e := range r.pending {
+		if !now.Before(e.expires) || splitBehind(r.newest, id) > splitWindow {
+			delete(r.pending, id)
+			r.incomplete++
+		}
+	}
+	// A remembered completed id leaves the ring by distance too, so it can never swallow a fresh piece after a wrap.
+	var kept [splitRecent]uint16
+	n := 0
+	for _, done := range r.recent[:r.nrecent] {
+		if splitBehind(r.newest, done) <= splitWindow {
+			kept[n] = done
+			n++
+		}
+	}
+	if n != r.nrecent {
+		r.recent, r.nrecent, r.next = kept, n, n%splitRecent
+	}
+}
+
+func (r *splitReassembler) evictOldestLocked() {
+	var oldest uint16
+	var at time.Time
+	first := true
+	for id, e := range r.pending {
+		if first || e.added.Before(at) {
+			oldest, at, first = id, e.added, false
+		}
+	}
+	if !first {
+		delete(r.pending, oldest)
+		r.incomplete++
+	}
+}
+
+// incompleteCount returns the pairs given up so far.
+func (r *splitReassembler) incompleteCount() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.incomplete
+}

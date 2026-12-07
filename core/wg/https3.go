@@ -749,9 +749,10 @@ type datagramLimiter struct {
 // window must remove only the slow-start burst drops, not trade drops for a
 // standing queue. A capsule that would leave more than max(64 KiB, 50 ms at
 // the connection's rate) unsent in the request stream is dropped and counted,
-// as a full window drops it. Lost stream data waiting for retransmission counts
-// as unsent, so right after a loss burst new capsules are dropped until the
-// retransmissions leave.
+// as a full window drops it. Only data never sent counts (UnsentBytes, lead
+// decision (i)): lost data waiting for retransmission does not, so a loss burst
+// does not become a drop burst (counted, it dropped 600–950 capsules after the
+// outer loss in a PMTUD-phase slow start and the tunnel's TCP collapsed).
 const (
 	minCapsuleBacklog   = 64 << 10
 	capsuleBacklogDelay = 50 * time.Millisecond
