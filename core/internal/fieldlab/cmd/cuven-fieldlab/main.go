@@ -376,6 +376,7 @@ type rowSpec struct {
 	clamp                                 int  // inner TCP MTU at both ends; 0: the tunnel's
 	split                                 bool // the relay offers Split envelopes (-split-envelopes)
 	fec                                   bool // the relay offers fec (-fec) and the client asks for it (LossRepair)
+	bbr3                                  bool // BBRv3 as the outer controller both ways (lab only, before its gate)
 	notRun                                string
 }
 
@@ -476,6 +477,8 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			r.split = v == "1"
 		case k == "fec" && base == "solomon" && (v == "0" || v == "1"):
 			r.fec = v == "1"
+		case k == "cc" && base == "solomon" && (v == "newreno" || v == "bbr3"):
+			r.bbr3 = v == "bbr3"
 		case k == "ref" && v == "1":
 			r.reference = true
 		default:
@@ -501,6 +504,9 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			r.mode += ", loss repair on (relay -fec, client LossRepair)"
 		} else if strings.Contains(params, "fec=0") {
 			r.mode += ", loss repair off"
+		}
+		if r.bbr3 {
+			r.mode += ", outer CC BBRv3 both ways (lab install, gate not passed)"
 		}
 		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
 			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
@@ -855,6 +861,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	s.InnerMTU = r.mtu
 	s.SplitEnvelopes = r.split
 	s.LossRepair = r.fec
+	s.BBR3 = r.bbr3
 	s.ResultDir = dir
 	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
