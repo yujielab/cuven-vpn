@@ -75,6 +75,8 @@ type activeCarrier struct {
 	splitGate cuventransport.SplitGate
 	// splitWire holds the wire bytes of Split pieces received since the last completed message.
 	splitWire atomic.Int64
+	// fec is the carrier session's LOSSY-1 state (fec.go), nil unless an HTTPS/3 relay granted fec.
+	fec *cuventransport.FECSession
 	// retired holds the counters already added to the manager's retired
 	// totals when the carrier was replaced.
 	retired carrierTotals
@@ -177,9 +179,12 @@ type carrierManager struct {
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64
-	coverLevel                                atomic.Uint32
-	curve                                     atomic.Uint32
-	lastSRTT                                  atomic.Int64
+	// fecCounters are LOSSY-1's across carriers; fecQueue holds recovered messages for receive (fec.go).
+	fecCounters cuventransport.FECCounters
+	fecQueue    chan []byte
+	coverLevel  atomic.Uint32
+	curve       atomic.Uint32
+	lastSRTT    atomic.Int64
 	// changedAt is when a carrier was last installed or the path under the
 	// current one last changed (Unix nanoseconds); the throttle controller
 	// waits health.switchDwell after it.
@@ -215,9 +220,11 @@ type carrierManager struct {
 	// redialCh: Tunnel.Wake after a sleep longer than the idle timeout (DESIGN19 REL-B).
 	redialCh chan struct{}
 	checkCh  chan struct{}
-	throttle chan struct{}
-	sendSeen atomic.Bool
-	watchdog *netpath.Watchdog
+	// suspectCh: the watchdog's early suspicion or an OS path-risk hint (carriers_predial.go).
+	suspectCh chan struct{}
+	throttle  chan struct{}
+	sendSeen  atomic.Bool
+	watchdog  *netpath.Watchdog
 	// peerKeepalive is Peer.SendKeepalive once the peer is configured.
 	peerKeepalive atomic.Pointer[func()]
 	fail          func(error)
@@ -242,6 +249,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
+		fecQueue:     make(chan []byte, fecRecovered),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -249,12 +257,14 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		switchCh:     make(chan struct{}, 1),
 		redialCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
+		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
 	}
 	m.pref.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
+	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)
 	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
 	if p := activeThrottle.Load(); p != nil {
 		m.shadow.classifier = p.Classifier
@@ -397,6 +407,15 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 			}
 			break
 		}
+		// LOSSY-1 (fec.go): messages a repair recovered beyond the one its envelope's open returned.
+		select {
+		case msg := <-m.fecQueue:
+			sizes[count] = copy(packets[count], msg)
+			endpoints[count] = endpoint
+			count++
+			continue
+		default:
+		}
 		var item inboundItem
 		if count == 0 {
 			select {
@@ -450,6 +469,21 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 			return 0, false
 		}
 		payload, kind, wire, padded = dst[:n], cuventransport.Data, int(item.from.splitWire.Swap(0)), false
+	}
+	if kind == cuventransport.SeqData || kind == cuventransport.Repair { // DESIGN19 LOSSY-1 (fec.go)
+		if kind == cuventransport.Repair {
+			// The repair's bytes are FEC (the data report's tag), not data or padding; a message it recovers is
+			// booked as payload alone.
+			m.obf.bookFEC(cover.Downstream, wire)
+		}
+		n, ok := m.openFEC(item.from, kind, payload, dst)
+		if !ok {
+			return 0, false
+		}
+		if kind == cuventransport.Repair {
+			wire = n + envelopeOverhead
+		}
+		payload, kind, padded = dst[:n], cuventransport.Data, false
 	}
 	switch kind {
 	case cuventransport.Data:
@@ -508,6 +542,12 @@ func (m *carrierManager) sendFramedTagged(ac *activeCarrier, kind cuventransport
 	if ac == nil {
 		return 0, 0, errNoCarrier
 	}
+	// Solomon push (CPU per GB): a Data envelope the carrier's full queue would drop is not sealed; nothing is sent.
+	if kind == cuventransport.Data && SkipSealWhenFull && !tag.Start { // a flow start is admitted past a full queue
+		if f, ok := ac.conn.(interface{ full() bool }); ok && f.full() {
+			return 0, 0, nil
+		}
+	}
 	limit := ac.conn.maxEnvelope()
 	// DESIGN19 option C (split.go): a Data message too large for the datagram room goes as two Split envelopes;
 	// either way the bookkeeping below runs (the idle tracker, the watchdog, the throttle window).
@@ -516,6 +556,10 @@ func (m *carrierManager) sendFramedTagged(ac *activeCarrier, kind cuventransport
 		return 0, 0, err
 	}
 	framing = splitFraming(ac)
+	if !split {
+		// DESIGN19 LOSSY-1 (fec.go): a Data message as SeqData on a carrier with fec.
+		wire, framing, split = sendFEC(ac, kind, payload)
+	}
 	if !split {
 		if len(payload)+ac.codec.Overhead() > limit {
 			// The envelope takes the fallback path whatever its padding, so
@@ -833,6 +877,9 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	old := m.currentHint()
 	known := m.hintKnown.Swap(true)
 	m.hint.Store(&h)
+	if ac := m.current.Load(); ac != nil && ac.fec != nil {
+		ac.fec.SetConstrained(h.Constrained()) // LOSSY-1: Low Data Mode goes in the next loss report (fec.go)
+	}
 	if !h.Available {
 		m.watchdog.Pause()
 		return true

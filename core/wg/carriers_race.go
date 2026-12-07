@@ -420,6 +420,7 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 	noteEV4(relay, conn.relayFeatures(), askedEV4(pending)) // ENVELOPE-V4 awareness, for the TCP carrier (envelope_v4.go)
 	ac := &activeCarrier{conn: conn, codec: codec}
 	newCarrierSplit(ac) // DESIGN19 option C (split.go)
+	m.newCarrierFEC(ac) // DESIGN19 LOSSY-1 (fec.go)
 	crash.Go("wg/carriers_race:413 m.pump", func() { m.pump(ac) })
 	probeCtx, cancel := context.WithTimeout(ctx, relayTimeout)
 	err = m.awaitProbe(probeCtx, ac, token, ack, sent)

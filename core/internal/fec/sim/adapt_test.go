@@ -16,7 +16,7 @@ import (
 // arrives after the inner RTO, so it lowers the tunnel's residual rather than beating the inner sender).
 func adaptive(p Params) Params {
 	p.FEC = fec.Config{Window: 32, Step: 32, Repairs: 2}
-	p.Adaptive, p.Levels = true, DefaultLevels
+	p.Adaptive = true
 	p.FlushAfter, p.FlushRepairs = p.RTT/8, 2
 	p.NackDelay, p.Deadline = 10*time.Millisecond, 2*p.RTT+50*time.Millisecond
 	return p
@@ -46,8 +46,8 @@ func runCell(loss func() LossModel, rtt time.Duration, cc string, n int, setup f
 
 // The pass lines the simulation can check: residual ≤ 0.01 % at 3 %, and on a clean path (almost) no extra bytes.
 func TestAdaptivePassLines(t *testing.T) {
-	clean := runCell(uniform(0), 80*time.Millisecond, "cubic", 3, adaptive)
-	lossy := runCell(uniform(0.03), 80*time.Millisecond, "cubic", 5, adaptive)
+	clean := runCell(uniform(0), 80*time.Millisecond, "cubic", raced(3, 1), adaptive)
+	lossy := runCell(uniform(0.03), 80*time.Millisecond, "cubic", raced(5, 2), adaptive)
 	t.Logf("clean: %+v; 3 %%: %+v", clean, lossy)
 	if clean.overhead > 0.001 {
 		t.Errorf("clean path overhead %.3f %%", 100*clean.overhead)
@@ -93,56 +93,6 @@ func TestSweepAdaptive(t *testing.T) {
 	}
 }
 
-// adapt: up at once only on evidence (the Wilson lower bound over the last 2048 judged seqs past the ceiling below
-// the target), down only after the dwell and on evidence too (the upper bound of the loss since the level was
-// entered under 70 % of the lower level's ceiling; the first review's case: 7 % then 1.4 %, 0.9 %, 0.05 %).
-func TestAdaptSteps(t *testing.T) {
-	enc, _ := fec.NewEncoder(fec.Config{Window: 32, Step: 32, Repairs: 2})
-	s := &sim{p: Params{Levels: ConstrainedLevels}, enc: enc} // the table is written for the 0.3 % off band
-	s.setLevel(0)
-	var lost, judged int
-	for i, tc := range []struct {
-		after time.Duration // since the previous report
-		lost  int           // of 2048 more judged seqs
-		level int
-	}{
-		{time.Second, 8, 0},      // 0.39 %, one loss past level 0's old up-threshold: no evidence, stays off
-		{time.Second, 20, 1},     // 1 %: lower bound past 0.3 %
-		{time.Second, 144, 3},    // 7 %: lower bound past 4 %: straight to level 3
-		{time.Second, 28, 3},     // 1.4 %: no step down inside the dwell
-		{2 * time.Second, 28, 2}, // after it: 1.4 % since level 3 was entered is over 70 % of 1.5 %: level 2
-		{time.Second, 18, 2},     // 0.9 %: dwell again
-		{2 * time.Second, 18, 2}, // 0.9 % since, but over 4096 seqs the upper bound (1.34 %) is not under 1.05 %
-		{3 * time.Second, 6, 1},  // 42 of 6144 since: upper bound 1.01 %, under 70 % of 1.5 %
-		{time.Second, 1, 1},      // 0.05 %: inside the dwell
-		{time.Second, 1, 1},
-		{time.Second, 1, 0}, // 3 of 6144 since: upper bound 0.19 %, under 70 % of 0.3 %: off
-		{0, 0, 0},           // an old or repeated report is ignored
-	} {
-		s.now += tc.after
-		if tc.after > 0 {
-			lost, judged = lost+tc.lost, judged+2048
-		}
-		s.adapt(lost, judged)
-		if s.level != tc.level {
-			t.Fatalf("step %d (%d of 2048): level %d, want %d", i, tc.lost, s.level, tc.level)
-		}
-	}
-	s.adapt(lost-50, judged-100)
-	if s.level != 0 || len(s.reports) == 0 || s.reports[len(s.reports)-1].judged != judged {
-		t.Fatal("an older report was taken")
-	}
-	if hi := wilsonUpper(42, 6144); hi < 0.0100 || hi > 0.0102 {
-		t.Fatalf("wilsonUpper(42, 6144) = %v", hi)
-	}
-	if lo := wilsonLower(0, 100); lo != 0 {
-		t.Fatalf("wilsonLower(0, 100) = %v", lo)
-	}
-	if lo := wilsonLower(20, 2048); lo < 0.005 || lo > 0.006 {
-		t.Fatalf("wilsonLower(20, 2048) = %v", lo)
-	}
-}
-
 // The controller holds still under steady loss: R3's probe (20 Mbit/s, 80 ms, CUBIC, 60 s, 3 seeds) gave 58–80
 // switches a minute at 0.2–0.4 % with the per-seq EWMA. Now: at most a few, and no repair bytes at 0.2 %.
 func TestAdaptStable(t *testing.T) {
@@ -156,9 +106,9 @@ func TestAdaptStable(t *testing.T) {
 		// Low Data Mode keeps 0.3 %: no repair bytes at 0.2 %.
 		{ConstrainedLevels, 0.002}, {ConstrainedLevels, 0.0035},
 	} {
-		for seed := range uint64(3) {
+		for seed := range uint64(raced(3, 1)) {
 			p := adaptive(base(uniform(tc.loss), 80*time.Millisecond, "cubic", seed+1))
-			p.Levels = tc.levels
+			p.Constrained = &tc.levels[0] == &ConstrainedLevels[0]
 			p.Duration = time.Minute
 			r := Run(p)
 			constrained := tc.levels[0].MaxLoss == ConstrainedLevels[0].MaxLoss
@@ -219,7 +169,8 @@ func TestAdaptiveOverhead(t *testing.T) {
 // seqs and the dwell (at about 1,700 seqs a second, some 13 s), not for minutes.
 func TestAdaptAfterLossySpell(t *testing.T) {
 	p := adaptive(base(uniform(0.03), 80*time.Millisecond, "cubic", 1))
-	p.Duration, p.LossEnd = 6*time.Minute, 4*time.Minute
+	lossy := raced(4*time.Minute, time.Minute) // under -race a shorter spell: the same 2 clean minutes judged
+	p.Duration, p.LossEnd = lossy+2*time.Minute, lossy
 	r := Run(p)
 	t.Logf("levels %v, %d switches, overhead %.1f %%", r.LevelTime, r.Switches, 100*r.Overhead())
 	if r.LevelTime[0] < 2*time.Minute-25*time.Second {

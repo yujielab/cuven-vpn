@@ -105,6 +105,7 @@ func (q *Queue) pushFairLocked(it item, key uint64) bool {
 		q.queued--
 		q.dataBytes -= len(head.data)
 		q.overflow.Add(1)
+		q.signalDequeued()
 	}
 	q.enqueueFairLocked(it, key)
 	return true
@@ -151,6 +152,14 @@ func (q *Queue) longestLocked() *flowQueue {
 	return best
 }
 
+// signalDequeued signals Dequeued.
+func (q *Queue) signalDequeued() {
+	select {
+	case q.dequeued <- struct{}{}:
+	default:
+	}
+}
+
 // dequeueFairLocked is RFC 8290's dequeue with the flow-start lane in front.
 func (q *Queue) dequeueFairLocked(now time.Time) (item, bool) {
 	if len(q.prio) > 0 {
@@ -162,6 +171,7 @@ func (q *Queue) dequeueFairLocked(now time.Time) (item, bool) {
 		}
 		q.queued--
 		q.dataBytes -= len(head.data)
+		q.signalDequeued()
 		return head, true
 	}
 	for {

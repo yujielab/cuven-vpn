@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime/pprof"
 	"testing"
 	"time"
@@ -41,6 +44,10 @@ func TestPerfRelayCost(t *testing.T) {
 				}
 				r := perfRunRaw(t, env, perfRaw{up: up, flood: true, size: 1280, warm: time.Second, measure: measure})
 				pprof.StopCPUProfile()
+				if dir := os.Getenv("CUVEN_PERF_PROFILE_DIR"); dir != "" { // for go tool pprof
+					name := fmt.Sprintf("%s-%s.pprof", path.name(), map[bool]string{true: "up", false: "down"}[up])
+					_ = os.WriteFile(filepath.Join(dir, name), profile.Bytes(), 0o600)
+				}
 				roles, err := profileRoleCPU(profile.Bytes())
 				if err != nil {
 					t.Fatal(err)

@@ -14,7 +14,7 @@ func seqTLVsEqual(a, b SeqTLVs) bool {
 
 func TestSeqData(t *testing.T) {
 	message := bytes.Repeat([]byte{7}, 100)
-	loss := uint16(275)
+	loss := SeqLoss{Lost: 0xfffffff0, Judged: 7, Constrained: true}
 	for _, tlvs := range []SeqTLVs{{}, {Nack: &SeqNack{First: 0xfffffff0, Mask: 0x80000001}}, {Loss: &loss},
 		{Nack: &SeqNack{First: 5, Mask: 3}, Loss: &loss}} {
 		payload := AppendSeqData(nil, 0xdeadbeef, tlvs, message)
@@ -32,13 +32,17 @@ func TestSeqData(t *testing.T) {
 	if seq, tlvs, msg, err := ParseSeqData(unknown); err != nil || seq != 2 || tlvs.Nack != nil || string(msg) != "x" {
 		t.Fatalf("unknown TLV: %d %+v %q %v", seq, tlvs, msg, err)
 	}
-	big := uint16(60000)
-	if _, tlvs, _, err := ParseSeqData(AppendSeqData(nil, 1, SeqTLVs{Loss: &big}, nil)); err != nil || *tlvs.Loss != SeqLossMax {
-		t.Fatalf("clamped loss: %+v %v", tlvs, err)
+	// Flag bits other than Low Data Mode are ignored on receipt.
+	flags := []byte{0, 0, 0, 1, 11, 2, 9, 0, 0, 0, 3, 0, 0, 0, 9, 0xfe}
+	if _, tlvs, _, err := ParseSeqData(flags); err != nil || *tlvs.Loss != (SeqLoss{Lost: 3, Judged: 9}) {
+		t.Fatalf("flags: %+v %v", tlvs, err)
 	}
 	for _, bad := range [][]byte{nil, {0, 0, 0, 1}, {0, 0, 0, 1, 3, 1}, {0, 0, 0, 1, 2, 1, 5},
 		{0, 0, 0, 1, 4, 1, 2, 0, 0}, {0, 0, 0, 1, 3, 2, 1, 0}, {0, 0, 0, 1, 4, 2, 2, 0x27, 0x11},
-		{0, 0, 0, 1, 8, 2, 2, 0, 1, 2, 2, 0, 1}} {
+		{0, 0, 0, 1, 8, 2, 2, 0, 1, 2, 2, 0, 1},
+		{0, 0, 0, 1, 10, 2, 8, 0, 0, 0, 1, 0, 0, 0, 2},                                       // a loss TLV of length 8
+		{0, 0, 0, 1, 12, 2, 10, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0},                                // and of length 10
+		{0, 0, 0, 1, 22, 2, 9, 0, 0, 0, 1, 0, 0, 0, 2, 0, 2, 9, 0, 0, 0, 1, 0, 0, 0, 2, 0}} { // a repeated loss TLV
 		if _, _, _, err := ParseSeqData(bad); err == nil {
 			t.Fatalf("accepted %x", bad)
 		}
@@ -46,7 +50,7 @@ func TestSeqData(t *testing.T) {
 }
 
 func FuzzSeqData(f *testing.F) {
-	loss := uint16(9)
+	loss := SeqLoss{Lost: 1, Judged: 9}
 	f.Add(AppendSeqData(nil, 9, SeqTLVs{Nack: &SeqNack{First: 1, Mask: 2}, Loss: &loss}, []byte("abc")))
 	f.Add([]byte{0, 0, 0, 1, 0})
 	f.Fuzz(func(t *testing.T, payload []byte) {

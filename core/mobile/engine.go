@@ -293,7 +293,7 @@ type packetTunnel interface {
 // transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine {
 	quiet()
-	return &Engine{level: cover.Balanced}
+	return &Engine{level: cover.Balanced, tunnelCC: pushTunnelCC()}
 }
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
@@ -493,6 +493,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	applyShaperCost(sizePolicy)
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
 	flowFair := flowFairQueue.Load()
+	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -516,6 +517,9 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			Mode:           termMode,
 			// Page-load latency (flowstart_switch.go): flow-start priority, on by default.
 			FlowFairQueue: flowFair,
+			// Solomon push (push_defaults.go): loss repair and flow-start duplication in 标准.
+			LossRepair:      lossRepair,
+			FlowDuplication: flowDup,
 		}, int(mtu))
 		return stack, nil, err
 	})

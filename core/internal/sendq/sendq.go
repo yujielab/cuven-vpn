@@ -56,6 +56,7 @@ type Queue struct {
 	coverLimit  int
 	writingData bool
 	wake        chan struct{}
+	dequeued    chan struct{} // signalled when a data item leaves (Dequeued)
 	now         func() time.Time
 
 	// CoDel parameters and state, written by the writer under mu.
@@ -80,7 +81,8 @@ type Queue struct {
 // New returns an empty queue.
 func New(dataLimit, coverLimit int) *Queue {
 	return &Queue{
-		dataLimit: dataLimit, coverLimit: coverLimit, wake: make(chan struct{}, 1), now: time.Now,
+		dataLimit: dataLimit, coverLimit: coverLimit, wake: make(chan struct{}, 1), dequeued: make(chan struct{}, 1),
+		now:    time.Now,
 		target: Target, interval: Interval,
 	}
 }
@@ -148,6 +150,19 @@ func (q *Queue) PushDataTagged(data []byte, mark bool, tag Tag) bool {
 	q.mu.Unlock()
 	q.signal()
 	return true
+}
+
+// DataFull reports whether PushData would drop now (the data queue is at its limit). A sender that does work per
+// item (sealing) checks it first and skips the work; the drop is counted as an overflow either way.
+func (q *Queue) DataFull() bool {
+	q.mu.Lock()
+	// Fair mode drops from the longest flow, not the newcomer, so a new item is never refused up front.
+	full := !q.fair && len(q.data) >= q.dataLimit
+	q.mu.Unlock()
+	if full {
+		q.overflow.Add(1)
+	}
+	return full
 }
 
 // PushCover queues a cover item. It reports false when the cover queue is full.
@@ -320,6 +335,10 @@ func (q *Queue) doDequeueLocked(c *codelState, queue *[]item, now time.Time) (da
 	if q.fair {
 		q.queued--
 	}
+	select {
+	case q.dequeued <- struct{}{}:
+	default:
+	}
 	sojourn := now.Sub(head.at)
 	// The last item in the queue is never dropped (RFC 8289 §5.3: at most one
 	// MTU in the queue).
@@ -384,6 +403,10 @@ func (q *Queue) dataLenLocked() int {
 	}
 	return len(q.data)
 }
+
+// Dequeued is signalled whenever a data item leaves the queue (written or dropped): a producer that keeps the
+// queue shallow (the client's fair queue, internal/fq) waits on it for room.
+func (q *Queue) Dequeued() <-chan struct{} { return q.dequeued }
 
 // Drops returns the data items dropped so far because the queue was full and
 // because CoDel dropped them.

@@ -27,6 +27,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/yujielab/cuven-vpn/core/mobile"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // Inner addresses: the tunnel's two ends. The origin listens on every address of the server namespace, so a
@@ -105,6 +106,7 @@ type solomonConfig struct {
 	Endpoint, ServerName, Pin       string
 	Private, PeerKey, PSK, RelayKey string // base64
 	Obfuscation, Transport          int64
+	FairQueue                       bool // FQ-TUNNEL U (wg.EnableFairQueue)
 }
 
 func serveSolomon(spec string) error {
@@ -119,6 +121,7 @@ func serveSolomon(spec string) error {
 	if err := address(c.TUN, c.MTU, c.Addr, c.Peer); err != nil {
 		return err
 	}
+	wg.EnableFairQueue(c.FairQueue)
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
@@ -387,10 +390,16 @@ type Solomon struct {
 	Relay string
 	// RelayArgs are extra relay flags (e.g. -split-envelopes), appended after the defaults and named in Config.
 	RelayArgs []string
+	// FairQueue turns on the client's upstream fair queue (实验性 公平排队, FQ-TUNNEL U).
+	FairQueue bool
 }
 
 func (s Solomon) Name() string {
-	return "Solomon " + map[string]string{"https3": "HTTPS/3", "tcp": "TCP carrier"}[s.Carrier]
+	name := "Solomon " + map[string]string{"https3": "HTTPS/3", "tcp": "TCP carrier"}[s.Carrier]
+	if s.FairQueue {
+		name += ", 公平排队"
+	}
+	return name
 }
 func (s Solomon) Config() string {
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
@@ -412,7 +421,7 @@ func (Solomon) Version() string {
 }
 
 // Reference marks Solomon HTTPS/3 as the cell's reference row.
-func (s Solomon) Reference() bool { return s.Carrier == "https3" }
+func (s Solomon) Reference() bool { return s.Carrier == "https3" && !s.FairQueue }
 
 func (s Solomon) Crossing(sender, nsDefault string) string {
 	if s.Carrier == "tcp" {
@@ -463,7 +472,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	spec, _ := json.Marshal(solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
-		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]})
+		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue})
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) }, true)
 	if _, err := client0.restart(nil); err != nil {
 		stopRelay()

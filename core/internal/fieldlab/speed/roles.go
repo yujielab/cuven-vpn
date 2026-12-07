@@ -268,8 +268,8 @@ func drive(spec string) error {
 		r, err = connectOnce(ctx, job)
 	case "down", "up":
 		r, err = bulk(ctx, job, job.Kind == "up", false)
-	case "rpm":
-		r, err = bulk(ctx, job, false, true)
+	case "rpm", "rpm-up":
+		r, err = bulk(ctx, job, job.Kind == "rpm-up", true)
 	case "who":
 		r, err = who(ctx, job)
 	default:
