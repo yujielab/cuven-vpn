@@ -8,8 +8,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,7 +38,8 @@ func (r *retryCounter) ReadFrom(b []byte) (int, net.Addr, error) {
 	return n, addr, err
 }
 
-// startDefaultShape runs the relay on loopback with the installer's defaults (MaxPeers and MaxPeersPerIP unset).
+// startDefaultShape runs the relay on loopback as the one-click installer runs it (-max-peers 512
+// -max-peers-per-ip 16, which cmd/cuven-wg-relay also passes as MaxConnectionsPerIP).
 func startDefaultShape(t *testing.T, cert tls.Certificate, opts cuventransport.HTTPS3Options) netip.AddrPort {
 	t.Helper()
 	var udp *net.UDPConn
@@ -61,8 +65,9 @@ func startDefaultShape(t *testing.T, cert tls.Certificate, opts cuventransport.H
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
+		opts.MaxConnectionsPerIP = 16
 		done <- cuventransport.ServeHTTPSRelay(ctx, udp, tcp, cfg, cfg, cuventransport.RelayConfig{
-			Key: key, Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort(),
+			Key: key, Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort(), MaxPeers: 512, MaxPeersPerIP: 16,
 		}, opts)
 	}()
 	t.Cleanup(func() { cancel(); <-done; upstream.Close() })
@@ -200,6 +205,52 @@ func openAndHoldTCPFrom(t *testing.T, from netip.Addr, addr netip.AddrPort, n in
 	return row
 }
 
+// openParallel opens n QUIC connections to addr from 127.0.0.1 at once, and records Retry and refusals.
+func openParallel(t *testing.T, addr netip.AddrPort, n int) admissionRow {
+	t.Helper()
+	type result struct {
+		retried bool
+		err     error
+		conn    *quic.Conn
+	}
+	results := make(chan result, n)
+	for range n {
+		go func() {
+			socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				results <- result{err: err}
+				return
+			}
+			counter := &retryCounter{PacketConn: socket}
+			transport := &quic.Transport{Conn: counter}
+			t.Cleanup(func() { transport.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(addr),
+				&tls.Config{ServerName: "site.test", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}},
+				&quic.Config{MaxIdleTimeout: time.Minute})
+			results <- result{counter.retries.Load() > 0, err, conn}
+		}()
+	}
+	var row admissionRow
+	for range n {
+		r := <-results
+		if r.retried {
+			row.retried++
+		}
+		if r.err != nil {
+			row.refused++
+			if row.refusal == "" {
+				row.refusal = r.err.Error()
+			}
+			continue
+		}
+		row.established++
+		defer r.conn.CloseWithError(0, "")
+	}
+	return row
+}
+
 // TestAdmissionParity (PROBE-D, measurement first) records what an unauthenticated prober sees when it opens and
 // holds many QUIC connections from one address: the relay with the installer's defaults (persona on and off)
 // against stock quic-go's HTTP/3 server. It logs the table; the parity work is judged against it.
@@ -218,10 +269,25 @@ func TestAdmissionParity(t *testing.T) {
 		}},
 		{"stock quic-go", func(t *testing.T) netip.AddrPort { return stockHTTP3(t, cert) }},
 	}
+	// QUIC (PROBE-D gate): one address opening 40 connections one after another meets no Retry and no refusal; past
+	// its share (16 at these settings), its own oldest connections are closed as idle ones are. A burst of
+	// parallel handshakes beyond the share meets Retry (the stated residual), not refusal.
+	const share = 16
 	var report strings.Builder
-	for _, s := range servers {
-		row := openAndHold(t, s.start(t), n, 2*time.Second)
-		fmt.Fprintf(&report, "QUIC %-20s %d connections from one address: %s\n", s.name, n, row)
+	for i, s := range servers {
+		addr := s.start(t)
+		row := openAndHold(t, addr, n, 2*time.Second)
+		burst := openParallel(t, addr, n)
+		fmt.Fprintf(&report, "QUIC %-20s %d connections from one address: %s; %d at once: %s\n", s.name, n, row, n, burst)
+		if row.retried != 0 || row.refused != 0 {
+			t.Errorf("QUIC %s: a single-address prober met Retry or refusal: %s", s.name, row)
+		}
+		if relay := i < 2; relay && row.aliveAtEnd != share {
+			t.Errorf("QUIC %s: one address keeps %d connections, want its share %d", s.name, row.aliveAtEnd, share)
+		}
+		if burst.refused != 0 {
+			t.Errorf("QUIC %s: a burst from one address was refused: %s", s.name, burst)
+		}
 	}
 	// TCP (PROBE-D gate): 80 connections from one address, while 8 from another address are held. A prober sees no
 	// refusal; past 64, its own oldest connections are closed as idle ones are; the other address's stay open.
@@ -258,4 +324,95 @@ func TestAdmissionParity(t *testing.T) {
 		}
 	}
 	t.Logf("admission, as a prober sees it:\n%s", report.String())
+}
+
+// TestHoldCell (PROBE-D, long: run with CUVEN_HOLD_CELL=75m) records how long the relay and stock quic-go keep an
+// unauthenticated QUIC connection: one idle (client keep-alives only) and one busy (a decoy request every 10 s), up
+// to the cell's duration. The relay closes an idle visitor at its HTTP idle timeout and a busy one at the pre-auth
+// maximum age (1 h ± 10 %); stock quic-go's HTTP/3 server closes neither. Skipped unless CUVEN_HOLD_CELL is set.
+func TestHoldCell(t *testing.T) {
+	limit, err := time.ParseDuration(os.Getenv("CUVEN_HOLD_CELL"))
+	if err != nil {
+		t.Skip("set CUVEN_HOLD_CELL (e.g. 75m) to run the hold cell")
+	}
+	cert := testServerCert(t)
+	servers := []struct {
+		name  string
+		start func(*testing.T) netip.AddrPort
+	}{
+		{"relay (persona)", func(t *testing.T) netip.AddrPort { return startDefaultShape(t, cert, cuventransport.HTTPS3Options{}) }},
+		{"stock quic-go", func(t *testing.T) netip.AddrPort { return stockHTTP3(t, cert) }},
+	}
+	type held struct {
+		name, kind string
+		closed     time.Duration // 0: open at the end
+		cause      string
+	}
+	results := make(chan held, 4)
+	for _, s := range servers {
+		addr := s.start(t)
+		for _, busy := range []bool{false, true} {
+			go func() {
+				kind := "idle"
+				if busy {
+					kind = "busy"
+				}
+				transport := &quic.Transport{Conn: localUDP(t)}
+				defer transport.Close()
+				start := time.Now()
+				conn, err := transport.Dial(t.Context(), net.UDPAddrFromAddrPort(addr),
+					&tls.Config{ServerName: "site.test", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}},
+					&quic.Config{MaxIdleTimeout: 2 * time.Minute, KeepAlivePeriod: 10 * time.Second})
+				if err != nil {
+					results <- held{s.name, kind, -1, err.Error()}
+					return
+				}
+				client := (&http3.Transport{}).NewClientConn(conn)
+				ticker := time.NewTicker(10 * time.Second)
+				defer ticker.Stop()
+				end := time.After(limit)
+				for {
+					select {
+					case <-conn.Context().Done():
+						results <- held{s.name, kind, time.Since(start), fmt.Sprint(context.Cause(conn.Context()))}
+						return
+					case <-end:
+						conn.CloseWithError(0, "")
+						results <- held{s.name, kind, 0, ""}
+						return
+					case <-ticker.C:
+						if busy {
+							request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://site.test/", nil)
+							if response, err := client.RoundTrip(request); err == nil {
+								io.Copy(io.Discard, response.Body)
+								response.Body.Close()
+							}
+						}
+					}
+				}
+			}()
+		}
+	}
+	var report strings.Builder
+	for range 4 {
+		r := <-results
+		closed := "open at the end"
+		if r.closed > 0 {
+			closed = fmt.Sprintf("closed after %v (%s)", r.closed.Round(time.Second), r.cause)
+		} else if r.closed < 0 {
+			closed = "did not connect: " + r.cause
+		}
+		fmt.Fprintf(&report, "%-16s %-4s %s\n", r.name, r.kind, closed)
+	}
+	t.Logf("unauthenticated QUIC connections held up to %v:\n%s", limit, report.String())
+}
+
+// localUDP is a UDP socket on 127.0.0.1.
+func localUDP(t *testing.T) *net.UDPConn {
+	t.Helper()
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return socket
 }

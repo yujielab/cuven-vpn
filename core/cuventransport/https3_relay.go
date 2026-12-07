@@ -108,12 +108,17 @@ type HTTPS3Options struct {
 	DecoyDir string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
-	// MaxConnectionsPerIP limits concurrent QUIC connections per IPv4
-	// address or IPv6 /64 once their address is validated. While fewer than
-	// a quarter of the budget is in use, as many more may be in a handshake
-	// that has not validated the address yet, for at most ten seconds.
-	// Zero selects RelayConfig.MaxPeersPerIP. Unauthorized connections are
-	// also limited to four times this value per IPv4 /24 or IPv6 /48.
+	// MaxConnectionsPerIP limits the unauthorized QUIC connections of one
+	// IPv4 address or IPv6 /64 (PROBE-D: authorized carriers are not limited
+	// per address, so devices behind one carrier-grade NAT address are bound
+	// only by the totals and the per-key session cap). It is at most a quarter
+	// of the unauthorized room (32 + min(64, MaxPeers/8)), below the global
+	// Retry threshold, so one address can neither trigger Retry nor reach the
+	// room shared by all; zero selects that quarter. Over it, a validated
+	// newcomer takes the place of the address's own oldest idle unauthorized
+	// connection; as many handshakes that have not validated their address
+	// yet may be in flight. Unauthorized connections are also limited to four
+	// times this value per IPv4 /24 or IPv6 /48.
 	MaxConnectionsPerIP int
 	// PreAuthMaxAge closes a connection that is still unauthorized this long (±10 %) after
 	// HTTP/3 starts serving it. Zero selects one hour. (Replaces PreAuthTimeout.)
@@ -185,9 +190,6 @@ func applyHTTPSDefaults(opts *HTTPS3Options, cfg RelayConfig) error {
 	if opts.IdleTimeout == 0 {
 		opts.IdleTimeout = defaultHTTPIdleTimeout
 	}
-	if opts.MaxConnectionsPerIP == 0 {
-		opts.MaxConnectionsPerIP = cfg.MaxPeersPerIP
-	}
 	if opts.CoverBytesPerSecond == 0 {
 		opts.CoverBytesPerSecond = defaultCoverBytesPerSecond
 	}
@@ -218,14 +220,15 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // and an unauthorized one at the latest after PreAuthMaxAge, so
 // unauthenticated clients cannot hold slots forever. When a validated
 // connection finds its per-IP, per-network, total or unauthorized limit
-// reached, it takes the slot of an unauthorized connection in the way that
-// HTTP/3 has served for at least a second and that no relay endpoint holds
-// (HoldConnection), the oldest one with no request in progress if there is
-// one, so clients that reconnect quickly cannot keep others out. QUIC Retry
-// validates client addresses once unauthorized connections fill a quarter of
-// their room or an address reaches its per-IP limit, so spoofed handshakes
-// cannot exhaust the budget or the per-IP limit of another address, and they
-// never displace another connection.
+// reached, it takes the slot of an unauthorized connection in the way that no
+// relay endpoint holds (HoldConnection) and that HTTP/3 has served for at
+// least a second, or of any age when it is the address's own (PROBE-D), the
+// oldest one with no request in progress if there is one, so clients that
+// reconnect quickly cannot keep others out. Only unauthorized connections are
+// limited per address. QUIC Retry validates client addresses once
+// unauthorized connections fill half their room (global load only; one
+// address's share is a quarter), so spoofed handshakes cannot exhaust the
+// budget, and they never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
 	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy}
@@ -327,7 +330,7 @@ type https3Admission struct {
 	total      int
 	authorized int                // Connections that carry a session; total−authorized are unauthorized.
 	pending    map[netip.Addr]int // Per IP bucket.
-	validated  map[netip.Addr]int // Per IP bucket.
+	validated  map[netip.Addr]int // Validated and unauthorized, per IP bucket (authorized ones are not limited per IP).
 	preAuth    map[netip.Addr]int // Validated and unauthorized, per wide prefix.
 	holds      holdCounts         // HoldConnection.
 	slots      map[*https3Slot]struct{}
@@ -365,13 +368,20 @@ func (a *https3Admission) reserveWindow(n uint64) bool {
 
 // newHTTPS3Admission returns the admission of a relay with budget = MaxPeers
 // + preAuthBudget connections.
+// perIP bounds one address's unauthorized connections, at most (and when zero
+// or less, exactly) a quarter of the unauthorized room (PROBE-D).
 func newHTTPS3Admission(budget, perIP int) *https3Admission {
 	maxPeers := max(0, budget-preAuthBudget)
+	preAuthCap := preAuthBudget + min(64, maxPeers/8)
+	share := max(1, preAuthCap/4)
+	if perIP > 0 {
+		share = min(perIP, share)
+	}
 	return &https3Admission{
 		budget:       budget,
-		perIP:        perIP,
-		perPrefix:    min(budget, prefixConnectionFactor*perIP),
-		preAuthCap:   preAuthBudget + min(64, maxPeers/8),
+		perIP:        share,
+		perPrefix:    min(budget, prefixConnectionFactor*share),
+		preAuthCap:   preAuthCap,
 		pending:      make(map[netip.Addr]int),
 		validated:    make(map[netip.Addr]int),
 		preAuth:      make(map[netip.Addr]int),
@@ -520,15 +530,20 @@ func raiseCarrierWindow(w http.ResponseWriter) {
 func (a *https3Admission) unauthorizedLocked() int { return a.total - a.authorized }
 
 // requireRetry is called for Initial packets without a valid token. Retry is
-// required once a quarter of the room left for unauthorized connections is
-// used, or the address reaches its per-IP limit. Authorized connections are
-// validated already and do not count.
+// required under global load (PROBE-D): once half the room left for
+// unauthorized connections is used, which one address's share (perIP, at most
+// a quarter of that room) never reaches alone. It is also required of an
+// address whose handshakes that have not validated their address yet fill its
+// share: a burst of parallel handshakes, or Initials spoofed with the
+// address, which must not keep its real handshakes out (they validate through
+// Retry and then take the place of the address's oldest). A prober that opens
+// its connections one after another never meets either. Authorized
+// connections are validated already and do not count.
 func (a *https3Admission) requireRetry(addr net.Addr) bool {
 	bucket := addrBucket(addr)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.unauthorizedLocked() >= max(1, min(a.preAuthCap, a.budget-a.authorized)/4) ||
-		a.pending[bucket]+a.validated[bucket] >= a.perIP
+	return a.unauthorizedLocked() >= max(1, min(a.preAuthCap, a.budget-a.authorized)/2) || a.pending[bucket] >= a.perIP
 }
 
 func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
@@ -544,9 +559,12 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 		a.preAuth[prefix]++
 	} else {
 		// The address may be spoofed, so the connection displaces no
-		// other. Retry is required from a quarter of the pre-auth room on,
-		// so unvalidated handshakes cannot accumulate under load.
-		if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap || a.pending[bucket]+a.validated[bucket] >= a.perIP {
+		// other. Retry is required from half the pre-auth room on, so
+		// unvalidated handshakes cannot accumulate under load.
+		// One address's handshakes in flight are bounded by its share (beyond it requireRetry asks for Retry, so
+		// this refusal is a backstop); its validated connections are not counted: at validation the newcomer
+		// takes the place of its oldest.
+		if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap || a.pending[bucket] >= a.perIP {
 			return nil, errHTTPS3Busy
 		}
 		a.pending[bucket]++
@@ -587,7 +605,10 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 	}
 	var oldest, oldestIdle *https3Slot
 	for s := range a.slots {
-		if s.evict == nil || s.authorized || s.held.heldLocked(now) || now.Sub(s.served) < preAuthEvictAfter || !inTheWay(s) {
+		// An address's own connections may be evicted at any age (PROBE-D); another address's only after
+		// preAuthEvictAfter, so churn cannot displace them.
+		young := now.Sub(s.served) < preAuthEvictAfter && s.bucket != bucket
+		if s.evict == nil || s.authorized || s.held.heldLocked(now) || young || !inTheWay(s) {
 			continue
 		}
 		if oldest == nil || s.served.Before(oldest.served) {
@@ -733,6 +754,7 @@ func (s *https3Slot) authorize() bool {
 		s.authorized = true
 		a.authorized++
 		decrement(a.preAuth, s.prefix)
+		decrement(a.validated, s.bucket) // authorized carriers are not limited per address (CGNAT)
 	}
 	return true
 }
@@ -763,10 +785,9 @@ func (s *https3Slot) hold(now time.Time, d time.Duration) (release func(), ok bo
 	return s.held.startLocked(&a.mu, &a.holds, s.bucket, now, d)
 }
 
-// migrate moves an authorized connection's per-IP count to the bucket of
-// addr, the client's address after a QUIC migration. Limits are not
-// enforced: the connection is already admitted. Unauthorized connections are
-// not moved.
+// migrate moves an authorized connection to the bucket of addr, the
+// client's address after a QUIC migration (authorized connections are not
+// counted per address). Unauthorized connections are not moved.
 func (s *https3Slot) migrate(addr net.Addr) {
 	bucket := addrBucket(addr)
 	a := s.admission
@@ -775,8 +796,6 @@ func (s *https3Slot) migrate(addr net.Addr) {
 	if s.released || !s.validated || !s.authorized || bucket == s.bucket {
 		return
 	}
-	decrement(a.validated, s.bucket)
-	a.validated[bucket]++
 	s.bucket, s.prefix = bucket, widePrefix(bucket)
 }
 
@@ -802,10 +821,10 @@ func (s *https3Slot) releaseLocked() {
 		decrement(a.pending, s.bucket)
 		return
 	}
-	decrement(a.validated, s.bucket)
 	if s.authorized {
 		a.authorized--
 	} else {
+		decrement(a.validated, s.bucket)
 		decrement(a.preAuth, s.prefix)
 	}
 }

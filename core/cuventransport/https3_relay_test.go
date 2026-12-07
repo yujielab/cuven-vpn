@@ -417,12 +417,15 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{
 		IdleTimeout: preAuth, MaxConnectionsPerIP: 1000, // Isolate the idle timeout from the per-IP limit.
 	})
-	// The room of unauthorized connections (C A8): 40 at MaxPeers 64.
+	// The room of unauthorized connections (C A8): 40 at MaxPeers 64. One address holds at most a quarter of it
+	// (PROBE-D), so the connections come from several.
 	budget := preAuthBudget + min(64, defaultMaxPeers/8)
+	share := budget / 4
+	address := func(i int) net.IP { return net.IPv4(127, 0, 0, byte(1+i/share)) }
 	var held []*quic.Conn
 	start := time.Now()
-	for range budget + 8 {
-		if conn, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
+	for i := range budget + 8 {
+		if conn, err := f.dial(t, address(i)); err == nil {
 			held = append(held, conn)
 		}
 	}
@@ -443,7 +446,7 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 		if len(held) != budget {
 			t.Fatalf("relay admitted %d connections, want %d", len(held), budget)
 		}
-		if _, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
+		if _, err := f.dial(t, address(budget+8)); err == nil {
 			t.Fatal("relay admitted a connection beyond its budget")
 		}
 	}
@@ -549,12 +552,16 @@ func TestHTTPS3AdmissionAccounting(t *testing.T) {
 	if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: victim, AddrVerified: true}); err != nil {
 		t.Fatal("spoofed handshakes used up the validated allowance of an address")
 	}
-	// A quarter of the budget is in use, so every new address needs Retry.
-	if a.total != 3 || !a.requireRetry(&net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 1}) {
-		t.Fatalf("total %d, Retry threshold not applied", a.total)
+	// Below half the budget, a new address needs no Retry (PROBE-D: global load only); at half, every one does.
+	newcomer := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 1}
+	if a.total != 3 || a.requireRetry(newcomer) {
+		t.Fatalf("total %d, Retry below half the budget", a.total)
 	}
 	if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: victim, AddrVerified: true}); err != nil {
 		t.Fatal(err)
+	}
+	if a.total != 4 || !a.requireRetry(newcomer) {
+		t.Fatalf("total %d, Retry threshold not applied at half the budget", a.total)
 	}
 	if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: victim, AddrVerified: true}); err == nil {
 		t.Fatal("validated connections exceeded the per-IP limit")
@@ -597,11 +604,12 @@ func TestHTTPS3PreAuthCap(t *testing.T) {
 	}
 	var unauthorized []*https3Slot
 	for i := range 96 {
-		if i == 23 && a.requireRetry(newcomer) {
-			t.Fatal("Retry required at 23 unauthorized connections")
+		// Retry at half the unauthorized room (PROBE-D: global load only).
+		if i == 47 && a.requireRetry(newcomer) {
+			t.Fatal("Retry required at 47 unauthorized connections")
 		}
-		if i == 24 && !a.requireRetry(newcomer) {
-			t.Fatal("no Retry at 24 unauthorized connections")
+		if i == 48 && !a.requireRetry(newcomer) {
+			t.Fatal("no Retry at 48 unauthorized connections")
 		}
 		slot := admit(net.IPv4(10, 1, byte(i>>8), byte(i)), true, time.Duration(200-i)*time.Second)
 		if slot == nil {
@@ -694,8 +702,12 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	if !second.authorize() || !third.authorize() || first.authorize() {
 		t.Fatal("authorization accounting is wrong")
 	}
-	if admit(ip, true) != nil {
-		t.Fatal("authorized connections were evicted")
+	// Authorized connections are not counted per address (CGNAT): a newcomer from the same address is admitted,
+	// and evicts neither.
+	if newcomer := admit(ip, true); newcomer == nil || evicted[second] || evicted[third] {
+		t.Fatal("authorized connections kept their address's newcomer out, or were evicted")
+	} else {
+		newcomer.release()
 	}
 
 	// Per network: eight unauthorized connections fill 192.0.2.0/24; the
@@ -824,19 +836,21 @@ func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
 	f := startHTTPS3Relay(t, RelayConfig{Key: key, MaxPeers: 1}, HTTPS3Options{
 		IdleTimeout: time.Minute, MaxConnectionsPerIP: 1000,
 	})
-	// The room of unauthorized connections (C A8): 32 at MaxPeers 1.
+	// The room of unauthorized connections (C A8): 32 at MaxPeers 1, from several addresses (one holds at most a
+	// quarter of it, PROBE-D).
 	budget := preAuthBudget + min(64, 1/8)
+	address := func(i int) net.IP { return net.IPv4(127, 0, 0, byte(1+i/(budget/4))) }
 	start := time.Now()
 	var held []*quic.Conn
-	for range budget {
-		conn, err := f.dial(t, net.IPv4(127, 0, 0, 1))
+	for i := range budget {
+		conn, err := f.dial(t, address(i))
 		if err != nil {
 			t.Fatal(err)
 		}
 		held = append(held, conn)
 	}
 	if time.Since(start) < evictAfter/2 {
-		if _, err := f.dial(t, net.IPv4(127, 0, 0, 1)); err == nil {
+		if _, err := f.dial(t, address(budget)); err == nil {
 			t.Fatal("a connection served for less than the eviction age was evicted")
 		}
 	}

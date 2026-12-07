@@ -359,6 +359,43 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
   chrometls TestHTTP2ClientWindow.
 - n = 3 per cell; this is a sizing check, not a scorecard row.
 
+## DESIGN19 PROBE-D — admission parity (cuventransport admission, fieldlab TestAdmissionParity)
+
+**Measured before** (59c121d5, loopback, one address opening and holding unauthenticated connections): the relay
+sent QUIC Retry from the 11th connection and CONNECTION_REFUSED from the 17th, and refused TCP TLS handshakes (EOF)
+from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every one.
+
+**Changed** (the lead's decisions 1–4 and the CGNAT decision):
+- QUIC: one address's unauthorized connections are bounded by its share, min(-max-peers-per-ip, a quarter of the
+  unauthorized room) — 16 at the installer's settings (-max-peers 512, room 96). Over it, a validated newcomer takes
+  the place of the address's own oldest idle unauthorized connection, at any age, closed with H3_NO_ERROR (as an
+  idle close); another address's connections only after preAuthEvictAfter (1 s); authorized ones never.
+- Retry on global load only, at half the unauthorized room, which one address's share never reaches; and for an
+  address whose in-flight unvalidated handshakes fill its share (a parallel burst, or Initials spoofed with the
+  address: refusing would let a spoofer keep the address's real handshakes out).
+- An early (0-RTT) request's promotion never evicts (R4): with no room it gets 425 and redoes in 1-RTT.
+- TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
+  address's own oldest idle connection is closed.
+- CGNAT: authorized carriers are not counted per address on QUIC or TCP; they are bounded by -max-peers, the budget
+  and -max-sessions-per-key. 70 devices with distinct keys behind one address all connect over both carriers at the
+  installer's settings (TestCGNATDevices). The raw UDP relay's per-IP session cap (relay.go, wire's) is unchanged:
+  proposed to wire.
+
+**Measured after** (TestAdmissionParity, gated): 40 QUIC connections opened one after another from one address meet
+no Retry and no refusal, 16 stay open (the oldest closed as idle); 40 at once: 8–12 meet Retry, none refused. 80 TCP
+connections: 80 handshakes, no refusal, 64 stay open; 8 held from another address meanwhile all stay open. Stock
+servers keep everything. DoS gates: TestSingleAddressBounds (one address never above its share, never evicts another
+address, never triggers Retry, never keeps a carrier out), TestManyAddressFlood (Retry at half the room; the
+unauthorized room and the budget hold under 2000 addresses; carriers still admitted).
+
+**Residual tells** (what a prober can still find):
+- one address keeps at most 16 unauthorized QUIC connections (the share) and 64 TCP connections; beyond that its
+  oldest are closed as idle ones are (QUIC H3_NO_ERROR; TCP without the GOAWAY Go's own idle close sends);
+- a burst of more than the share of parallel QUIC handshakes from one address meets Retry;
+- Retry under global load (half the unauthorized room);
+- an idle unauthenticated connection is closed at the HTTP idle timeout (60 s), a busy one at the pre-auth maximum
+  age (1 h ± 10 %): the long cell TestHoldCell (CUVEN_HOLD_CELL=75m) measures both against stock quic-go.
+
 ## Open items
 
 - **Who sets chrometls' ClientRandom in the client core.** Today no caller in core/wg sets it, so the client sends

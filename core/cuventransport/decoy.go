@@ -513,7 +513,7 @@ type tcpAdmission struct {
 	perPrefix int
 	mu        sync.Mutex
 	count     int
-	perBucket map[netip.Addr]int // All connections, per IP bucket.
+	perBucket map[netip.Addr]int // Unauthorized connections, per IP bucket (authorized ones are not limited per address: CGNAT).
 	preAuth   map[netip.Addr]int // Connections without an authorized stream, per wide prefix.
 	holds     holdCounts         // HoldConnection.
 	slots     map[*tcpSlot]struct{}
@@ -630,6 +630,7 @@ func (s *tcpSlot) authorize() bool {
 	if !s.authorized {
 		s.authorized = true
 		decrement(a.preAuth, s.prefix)
+		decrement(a.perBucket, s.bucket) // authorized carriers are not limited per address (CGNAT)
 	}
 	return true
 }
@@ -663,8 +664,8 @@ func (s *tcpSlot) releaseLocked() {
 	s.held.endLocked(&a.holds)
 	delete(a.slots, s)
 	a.count--
-	decrement(a.perBucket, s.bucket)
 	if !s.authorized {
+		decrement(a.perBucket, s.bucket)
 		decrement(a.preAuth, s.prefix)
 	}
 }
