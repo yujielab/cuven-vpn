@@ -30,8 +30,8 @@ type RelayCounters struct {
 	// device's early flight can drive it, so it is kept out of CarrierRefused (R2).
 	CarrierTooEarly atomic.Uint64
 	// CarrierWindowBudgetFull counts HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
-	// window growth past today's 512 KiB because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent;
-	// once per connection.
+	// window growth past today's 512 KiB because the relay's window budget (carrierWindowBudget, hostmem.go) was
+	// spent; once per connection.
 	CarrierWindowBudgetFull atomic.Uint64
 	// MirageValid, MirageMisses and MirageReplays count ClientHellos with a valid token, without one (or invalid),
 	// and with a token already seen (PROBE-A), on every port Mirage examines (the TCP port in compat or strict, the

@@ -1008,6 +1008,21 @@ func TestCarrierWindowBudgetFromHost(t *testing.T) {
 		{"cgroup v1 unlimited", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712"}, 992 << 20},
 		{"cgroup above physical", map[string]string{"/proc/meminfo": meminfo, "/sys/fs/cgroup/memory.max": "4294967296"}, 992 << 20},
 		{"unknown", nil, 0},
+		// Under systemd without a private cgroup namespace (R2): the unit's MemoryMax= is only in its own directory.
+		{"cgroup v2 unit", map[string]string{"/proc/meminfo": meminfo,
+			"/proc/self/cgroup": "0::/system.slice/cuven-relay.service\n",
+			"/sys/fs/cgroup/system.slice/cuven-relay.service/memory.max": "536870912\n",
+			"/sys/fs/cgroup/system.slice/memory.max":                     "max\n"}, 512 << 20},
+		{"cgroup v2 parent tighter", map[string]string{"/proc/meminfo": meminfo,
+			"/proc/self/cgroup": "0::/system.slice/cuven-relay.service\n",
+			"/sys/fs/cgroup/system.slice/cuven-relay.service/memory.max": "1073741824\n",
+			"/sys/fs/cgroup/system.slice/memory.max":                     "268435456\n"}, 256 << 20},
+		{"cgroup v1 unit", map[string]string{"/proc/meminfo": meminfo,
+			"/proc/self/cgroup": "12:pids:/system.slice/x.service\n4:memory:/system.slice/x.service\n1:name=systemd:/system.slice/x.service\n",
+			"/sys/fs/cgroup/memory/system.slice/x.service/memory.limit_in_bytes": "402653184\n",
+			"/sys/fs/cgroup/memory/memory.limit_in_bytes":                        "9223372036854771712\n"}, 384 << 20},
+		{"cgroup v2 unit unlimited", map[string]string{"/proc/meminfo": meminfo,
+			"/proc/self/cgroup": "0::/user.slice\n", "/sys/fs/cgroup/user.slice/memory.max": "max"}, 992 << 20},
 	} {
 		if got := hostMemory(files(c.files)); got != c.host {
 			t.Errorf("%s: host memory %d, want %d", c.name, got, c.host)
@@ -1040,8 +1055,11 @@ func FuzzHostMemory(f *testing.F) {
 		}
 		parseMemTotal(meminfo)
 		hostMemory(func(name string) ([]byte, error) {
-			if name == "/proc/meminfo" {
+			switch name {
+			case "/proc/meminfo":
 				return meminfo, nil
+			case "/proc/self/cgroup":
+				return append([]byte("0::"), cgroup...), nil // the fuzzed bytes as a cgroup path too
 			}
 			return cgroup, nil
 		})

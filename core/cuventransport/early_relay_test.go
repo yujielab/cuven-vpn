@@ -950,10 +950,11 @@ func TestEarlyDoesNotEvict(t *testing.T) {
 	relayAddr := listener.LocalAddr().(*net.UDPAddr)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
+	counters := &RelayCounters{}
 	go func() {
 		// One connection per IP, so four fill the loopback /24 (prefixConnectionFactor).
 		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)},
-			HTTPS3Options{EarlyData: true, MaxConnectionsPerIP: 1})
+			HTTPS3Options{EarlyData: true, MaxConnectionsPerIP: 1, Counters: counters})
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 
@@ -1002,6 +1003,11 @@ func TestEarlyDoesNotEvict(t *testing.T) {
 	rand.Read(nonce[:])
 	if _, status, _ := earlyRequest(t, conn, h3, key, nonce); status != http.StatusTooEarly {
 		t.Fatalf("an early request with no room got HTTP %d, want 425", status)
+	}
+	// The no-room 425 is descriptive, as the repeated nonce's (R2): carrier_too_early, not carrier_refused.
+	if counters.CarrierRefused.Load() != 0 || counters.CarrierTooEarly.Load() != 1 {
+		t.Fatalf("the no-room 425: carrier_refused %d (want 0), carrier_too_early %d (want 1)",
+			counters.CarrierRefused.Load(), counters.CarrierTooEarly.Load())
 	}
 	// The 1-RTT redo, after the handshake (whose promotion may evict: on loopback it follows within microseconds,
 	// so the early path's own non-eviction is pinned by TestEarlyPromotionDoesNotEvict).

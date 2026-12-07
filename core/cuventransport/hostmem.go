@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"math"
 	"os"
+	"path"
 	"runtime/debug"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // carrierWindowBudget returns the window budget of the relay's carrier connections (https3Slot.growWindow): a quarter
@@ -28,16 +31,13 @@ func windowBudgetFor(goMemLimit int64, host uint64) uint64 {
 	return budget
 }
 
-// hostMemory returns the memory the relay may use: the smaller of its cgroup's limit (v2 memory.max, else v1
-// memory.limit_in_bytes; "max" or a value of 2^62 or more is no limit) and physical memory (/proc/meminfo MemTotal);
-// 0 when neither is known (not Linux).
+// hostMemory returns the memory the relay may use: the smaller of its cgroup's limit and physical memory
+// (/proc/meminfo MemTotal); 0 when neither is known (not Linux). The cgroup is the process's own, from
+// /proc/self/cgroup (v2's "0::path", else v1's memory controller), and its limit is the smallest on the way from it up
+// to the hierarchy's root, since every ancestor's limit applies too: under systemd without a private cgroup
+// namespace a unit's MemoryMax= is only in its own directory (R2).
 func hostMemory(read func(string) ([]byte, error)) uint64 {
-	var limit uint64
-	if b, err := read("/sys/fs/cgroup/memory.max"); err == nil {
-		limit = parseCgroupLimit(b)
-	} else if b, err := read("/sys/fs/cgroup/memory/memory.limit_in_bytes"); err == nil {
-		limit = parseCgroupLimit(b)
-	}
+	limit := cgroupLimit(read)
 	var physical uint64
 	if b, err := read("/proc/meminfo"); err == nil {
 		physical = parseMemTotal(b)
@@ -49,6 +49,50 @@ func hostMemory(read func(string) ([]byte, error)) uint64 {
 		return limit
 	}
 	return min(limit, physical)
+}
+
+// cgroupLimit returns the smallest memory limit from the process's cgroup up to the root, or 0 for none.
+func cgroupLimit(read func(string) ([]byte, error)) uint64 {
+	v2, v1 := "/", ""
+	if b, err := read("/proc/self/cgroup"); err == nil {
+		for line := range strings.SplitSeq(string(b), "\n") {
+			parts := strings.SplitN(line, ":", 3)
+			if len(parts) != 3 {
+				continue
+			}
+			if parts[0] == "0" && parts[1] == "" {
+				v2 = parts[2]
+			} else if slices.Contains(strings.Split(parts[1], ","), "memory") {
+				v1 = parts[2]
+			}
+		}
+	}
+	if limit, found := walkCgroup(read, "/sys/fs/cgroup", v2, "memory.max"); found {
+		return limit
+	}
+	if v1 == "" {
+		v1 = "/"
+	}
+	limit, _ := walkCgroup(read, "/sys/fs/cgroup/memory", v1, "memory.limit_in_bytes")
+	return limit
+}
+
+// walkCgroup reads file in root+dir and each of its parents up to root, and returns the smallest limit (0: none) and
+// whether any of them could be read.
+func walkCgroup(read func(string) ([]byte, error), root, dir, file string) (limit uint64, found bool) {
+	dir = path.Clean("/" + dir)
+	for {
+		if b, err := read(path.Join(root, dir, file)); err == nil {
+			found = true
+			if v := parseCgroupLimit(b); v > 0 && (limit == 0 || v < limit) {
+				limit = v
+			}
+		}
+		if dir == "/" {
+			return limit, found
+		}
+		dir = path.Dir(dir)
+	}
 }
 
 // parseCgroupLimit reads a cgroup memory limit in bytes; 0 for "max", an unlimited v1 value or anything unreadable.
