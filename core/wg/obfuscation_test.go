@@ -619,3 +619,58 @@ func TestIdleKeepers(t *testing.T) {
 		t.Fatalf("no QUIC keeper within %v of inner data", cover.QUICKeeperMax)
 	}
 }
+
+// TestAlignedKeeper (option a): the health monitor gets a channel only while the idle keepers are past their ramp,
+// and it is signalled when the single keeper sends; with the switch off, or before the ramp ends, it is nil.
+func TestAlignedKeeper(t *testing.T) {
+	var none *clientObfuscation
+	if none.alignedKeeper() != nil {
+		t.Fatal("a nil obfuscation aligned")
+	}
+	for _, on := range []bool{false, true} {
+		EnableIdleKeepers(on)
+		o, link, clock := coverSetup(t, cover.Balanced, nil, CarrierHTTPS3, cover.Balanced, 11)
+		o.rampMin, o.rampMax = time.Second, 2*time.Second
+		if o.alignedKeeper() != nil {
+			t.Fatalf("switch %v: aligned before idle", on)
+		}
+		link.mu.Lock()
+		link.idle = true
+		link.mu.Unlock()
+		coverDrive(o, clock, clock.Now().Add(time.Minute))
+		fired := o.alignedKeeper()
+		if !on {
+			if fired != nil {
+				t.Fatal("aligned with the switch off")
+			}
+			continue
+		}
+		if fired == nil {
+			t.Fatal("not aligned a minute into idle with a 2 s ramp")
+		}
+		link.mu.Lock()
+		n := len(link.keepalives)
+		link.mu.Unlock()
+		coverDrive(o, clock, clock.Now().Add(cover.IdleKeeperMax+time.Millisecond))
+		link.mu.Lock()
+		sent := len(link.keepalives) > n
+		link.mu.Unlock()
+		select {
+		case <-fired:
+			if !sent {
+				t.Fatal("signalled without a keepalive")
+			}
+		default:
+			t.Fatal("the keeper's keepalive did not signal the monitor")
+		}
+		// Inner data ends the alignment.
+		link.mu.Lock()
+		link.idle = false
+		link.mu.Unlock()
+		o.sentData(200, coverTransportMessage(1, 200))
+		if o.alignedKeeper() != nil {
+			t.Fatal("still aligned after inner data")
+		}
+	}
+	EnableIdleKeepers(false)
+}

@@ -134,12 +134,16 @@ type clientObfuscation struct {
 	ramp             time.Duration
 	quicOff          bool
 	rampMin, rampMax time.Duration
-	wgAttempt        int64 // Tick of the keeper's last keepalive.
-	passiveFor       int64 // passiveFrom value passiveDelay was drawn for.
-	passiveDelay     time.Duration
-	quicDelay        time.Duration
-	quicAttempt      time.Time
-	delay            *cover.DelayLine // Level 2 only.
+	// aligned mirrors quicOff for the health monitor; keeperFired is signalled when the single keeper sends its
+	// keepalive, so the monitor's probe rides the same radio wake (alignedKeeper).
+	aligned      atomic.Bool
+	keeperFired  chan struct{}
+	wgAttempt    int64 // Tick of the keeper's last keepalive.
+	passiveFor   int64 // passiveFrom value passiveDelay was drawn for.
+	passiveDelay time.Duration
+	quicDelay    time.Duration
+	quicAttempt  time.Time
+	delay        *cover.DelayLine // Level 2 only.
 }
 
 // newClientObfuscation returns nil for cover.Off. state may be nil. cost
@@ -159,16 +163,17 @@ func newClientObfuscationWith(level cover.Level, state *cover.State, cost func()
 		state = cover.NewState()
 	}
 	o := &clientObfuscation{
-		level:   level,
-		state:   state,
-		cost:    cost,
-		link:    link,
-		clock:   clock,
-		epoch:   clock(),
-		wake:    make(chan struct{}, 1),
-		rng:     rng,
-		rampMin: idleRampMin,
-		rampMax: idleRampMax,
+		level:       level,
+		state:       state,
+		cost:        cost,
+		link:        link,
+		clock:       clock,
+		epoch:       clock(),
+		wake:        make(chan struct{}, 1),
+		rng:         rng,
+		rampMin:     idleRampMin,
+		rampMax:     idleRampMax,
+		keeperFired: make(chan struct{}, 1),
 	}
 	o.lastWG.Store(1)
 	o.lastReal.Store(1)
@@ -444,8 +449,23 @@ func (o *clientObfuscation) unstretch() {
 // resetRampLocked ends the idle-keeper ramp and redraws today's delays. o.mu is held.
 func (o *clientObfuscation) resetRampLocked() {
 	o.stretched.Store(false)
+	o.aligned.Store(false)
 	o.idleFrom, o.ramp, o.quicOff = 0, 0, false
 	o.wgDelay, o.quicDelay = cover.WGKeepalive(o.rng), cover.QUICKeeper(o.rng)
+}
+
+// alignedKeeper returns, while the idle keepers are past their ramp (the WireGuard keepalive is the single keeper),
+// a channel signalled when the keeper next sends; nil otherwise, and always with the switch off. The health monitor
+// waits for it so that its probe shares the keeper's radio wake (DESIGN19 COST-5a follow-up, option a).
+func (o *clientObfuscation) alignedKeeper() <-chan struct{} {
+	if o == nil || !o.aligned.Load() {
+		return nil
+	}
+	select { // a signal from before this wait is stale
+	case <-o.keeperFired:
+	default:
+	}
+	return o.keeperFired
 }
 
 // rampDraw draws a keeper silence for the idle-keeper ramp at fraction frac (0: today's range lo–hi, 1: the idle
@@ -493,6 +513,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 		frac = min(float64(t-o.idleFrom)/float64(o.ramp), 1)
 	}
 	o.quicOff = frac >= 1
+	o.aligned.Store(o.quicOff)
 	fireWG := time.Duration(t-max(o.lastWG.Load(), o.wgAttempt)) >= o.wgDelay
 	if fireWG {
 		o.wgAttempt = t
@@ -530,6 +551,12 @@ func (o *clientObfuscation) keepers(now time.Time) {
 
 	if fireWG || firePassive {
 		o.link.keepalive()
+		if o.aligned.Load() {
+			select {
+			case o.keeperFired <- struct{}{}:
+			default:
+			}
+		}
 	}
 	if quicDataLen > 0 {
 		// Keepers are exempt from the budget, the caps and congestion
