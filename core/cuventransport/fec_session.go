@@ -298,7 +298,11 @@ func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byt
 		retx := s.nackedSeqs[seq]
 		delete(s.nackedSeqs, seq)
 		s.judge.Arrive(seq, !retx, now)
-		s.lastArrival = now
+		if len(msg) > 0 {
+			// Only data keeps reports going: a report-only envelope counting as an arrival would make two idle
+			// sessions report to each other every 50 ms forever.
+			s.lastArrival = now
+		}
 		if s.dec != nil {
 			s.dec.Source(seq, msg, func(_ uint32, m []byte) { deliver(m) })
 		}
@@ -476,7 +480,9 @@ func (s *FECSession) tick() {
 		s.dec = nil
 	}
 	s.releaseLocked()
-	if active || s.judge.Pending() > 0 || s.enc != nil && s.enc.Pending() > 0 {
+	// Pending sources keep the 10 ms ticks only while a forced burst can still become due (credit grows only with
+	// new sources, which arm a tick themselves).
+	if active || s.judge.Pending() > 0 || s.enc != nil && s.enc.Pending() > 0 && s.forceCredit >= 1 {
 		s.armLocked(now)
 	} else if s.held {
 		// Quiet with codec memory held: one tick at fecIdle frees it (and the limiter slot) without waiting for

@@ -165,6 +165,9 @@ Reading it (deterministic per seed; this table reproduces):
   the first Repair (`Begin` past the newest seq) and freed after 60 s without one. When a session goes quiet holding
   either, one tick is scheduled at 60 s, so freeing and the limiter slot's release do not wait for traffic. The relay
   caps the sessions holding either (`FECRelayCounters.Capped`).
+- **Reports:** only data arrivals keep the 50 ms reports going. A report-only envelope counted as an arrival before R3's
+  follow-up, and two idle sessions then reported to each other about 19 times a second each, indefinitely.
+  Pending sources keep the 10 ms ticks only while a forced burst can still become due.
 - **Seal errors:** `FECPort.SendFEC` returns `ErrFECRefused` for a local queue refusal (a local drop, seq reused) and
   the seal error otherwise; then `Send` returns false and the caller sends plain Data.
 - **Local drops:** a send our own queue refuses reuses its seq, so there is no gap and it is never repaired. Our

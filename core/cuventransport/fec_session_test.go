@@ -227,8 +227,15 @@ func TestFECSessionIdleFrees(t *testing.T) {
 	if level, enc, slots := state(); level == 0 || !enc || slots != 1 {
 		t.Fatalf("after loss: level %d, encoder %v, slots %d", level, enc, slots)
 	}
+	// End on pending sources that no forced burst can cover (no credit): they must not keep the 10 ms ticks
+	// running, so freeing below can only come from the quiet tick at fecIdle.
+	a.mu.Lock()
+	a.forceCredit = 0
+	a.mu.Unlock()
+	a.Send(make([]byte, 500))
 	// Silence: no sources, and the peer's reports stop with them.
 	deadline := time.Now().Add(3 * time.Second)
+	quiet := ab.sent.Load() + ba.sent.Load()
 	for {
 		level, enc, slots := state()
 		b.mu.Lock()
@@ -244,6 +251,10 @@ func TestFECSessionIdleFrees(t *testing.T) {
 			t.Fatalf("quiet at level %d: encoder %v, slots %d", level, enc, slots)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	// Reports stop with the data: a few after it, not one every 50 ms on both sides.
+	if n := ab.sent.Load() + ba.sent.Load() - quiet; n > 10 {
+		t.Fatalf("%d envelopes exchanged while quiet", n)
 	}
 	a.Send(make([]byte, 500))
 	if _, enc, slots := state(); !enc || slots != 1 {
