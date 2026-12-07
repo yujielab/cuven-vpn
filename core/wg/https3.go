@@ -261,6 +261,16 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
 		remembered = opts.persona.early.get(earlyKey(opts, serverName))
 	}
+	// PROBE-1 on the stock carrier (quic-go patch 32, chrometls/quic_stock.go): with the persona off, crypto/tls's own
+	// QUIC hello goes out through a driver that sets client_random to the Mirage token. Not with 快速恢复连接, which
+	// needs crypto/tls's tickets (a driver never resumes nor offers 0-RTT).
+	if quicConfig.ClientTLSDriver == nil && remembered == nil && !FastResume() {
+		if random := mirageClientRandom(opts.relayKey); random != nil {
+			quicConfig.ClientTLSDriver = chrometls.StockQUICDriver(chrometls.QUICOptions{
+				RootCAs: opts.roots, Pin: opts.pin, PinError: errCertificatePin, ClientRandom: random,
+			})
+		}
+	}
 	dial := netpath.DialQUIC
 	if remembered != nil {
 		dial = netpath.DialQUICEarly
