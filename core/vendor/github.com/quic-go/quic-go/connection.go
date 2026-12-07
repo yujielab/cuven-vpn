@@ -3347,7 +3347,16 @@ func (c *Conn) recordStreamPriorityUpdated(id protocol.StreamID, urgency int8, i
 // If the payload is too large to be sent at the current time, a [DatagramTooLargeError] is returned.
 func (c *Conn) SendDatagram(p []byte) error { return c.sendDatagram(p, false) }
 
-func (c *Conn) sendDatagram(p []byte, bypass bool) error {
+func (c *Conn) sendDatagram(p []byte, bypass bool) error { return c.sendDatagramCopy(p, bypass, true) }
+
+// Cuven: patch 31. SendDatagramOwned is SendDatagram (SendDatagramBypass when bypass is set) that takes p instead of
+// copying it: after a nil error the caller must not touch p; on an error p is not kept. It saves one allocation and one copy
+// per datagram on the tunnel's hot path.
+func (c *Conn) SendDatagramOwned(p []byte, bypass bool) error {
+	return c.sendDatagramCopy(p, bypass && c.config.DatagramCCBypass, false)
+}
+
+func (c *Conn) sendDatagramCopy(p []byte, bypass, copyData bool) error {
 	params := c.peerParams.Load()
 	if params.MaxDatagramFrameSize <= 0 {
 		return errors.New("datagram support disabled")
@@ -3364,8 +3373,12 @@ func (c *Conn) sendDatagram(p []byte, bypass bool) error {
 	if protocol.ByteCount(len(p)) > maxDataLen || params.MaxDatagramFrameSize == 1 {
 		return &DatagramTooLargeError{MaxDatagramPayloadSize: int64(maxDataLen)}
 	}
-	f.Data = make([]byte, len(p))
-	copy(f.Data, p)
+	if copyData {
+		f.Data = make([]byte, len(p))
+		copy(f.Data, p)
+	} else {
+		f.Data = p // Cuven: patch 31
+	}
 	f.Bypass = bypass // Cuven: patch 15
 	return c.datagramQueue.Add(f)
 }

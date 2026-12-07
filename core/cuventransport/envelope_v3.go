@@ -40,10 +40,19 @@ var V3ZeroPadding = true
 // must lie in [len(payload)+v3Overhead, MaxDatagramSize].
 func (c *Codec) sealV3Size(direction Direction, kind Kind, payload []byte, size int) ([]byte, error) {
 	packet := make([]byte, size)
+	if err := c.sealV3SizeInto(direction, kind, payload, packet); err != nil {
+		return nil, err
+	}
+	return packet, nil
+}
+
+// sealV3SizeInto is sealV3Size into packet (len(packet) is the size), sealed in place.
+func (c *Codec) sealV3SizeInto(direction Direction, kind Kind, payload []byte, packet []byte) error {
+	size := len(packet)
 	nonce := packet[:v3NonceSize]
 	cleartext := packet[v3NonceSize : size-chacha20poly1305.Overhead]
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
+		return err
 	}
 	cleartext[0] = byte(kind)
 	binary.BigEndian.PutUint32(cleartext[1:5], uint32(c.clock().Unix()))
@@ -51,11 +60,13 @@ func (c *Codec) sealV3Size(direction Direction, kind Kind, payload []byte, size 
 	copy(cleartext[v3MetadataSize:], payload)
 	if !V3ZeroPadding {
 		if _, err := rand.Read(cleartext[v3MetadataSize+len(payload):]); err != nil {
-			return nil, err
+			return err
 		}
+	} else {
+		clear(cleartext[v3MetadataSize+len(payload):]) // packet may be a reused buffer (sealV3SizeInto)
 	}
 	c.keys[direction].Seal(cleartext[:0], nonce, cleartext, nil)
-	return packet, nil
+	return nil
 }
 
 func (c *Codec) openV3(direction Direction, dst []byte, packet []byte) (Kind, []byte, error) {

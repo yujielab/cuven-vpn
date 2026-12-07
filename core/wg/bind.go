@@ -15,6 +15,7 @@ import (
 type relayBind struct {
 	endpoint *conn.StdNetEndpoint
 	mgr      *carrierManager
+	batch    int // BatchSize, fixed when made (hotLargeBatch)
 	// opening, when set, keeps the WireGuard initiation sent while no
 	// carrier is up for the next request flight (DESIGN15-I2b, off unless
 	// its switch is on).
@@ -27,7 +28,7 @@ type relayBind struct {
 var _ conn.Bind = (*relayBind)(nil)
 
 func newRelayBind(endpoint netip.AddrPort, mgr *carrierManager) *relayBind {
-	return &relayBind{endpoint: &conn.StdNetEndpoint{AddrPort: endpoint}, mgr: mgr}
+	return &relayBind{endpoint: &conn.StdNetEndpoint{AddrPort: endpoint}, mgr: mgr, batch: batchSize()}
 }
 
 // Open returns a receive function that reads the manager's envelopes until
@@ -64,7 +65,7 @@ func (b *relayBind) ParseEndpoint(value string) (conn.Endpoint, error) {
 	return b.endpoint, nil
 }
 
-func (b *relayBind) BatchSize() int { return packetBatchSize }
+func (b *relayBind) BatchSize() int { return b.batch }
 
 func (b *relayBind) SetMark(mark uint32) error {
 	if mark != 0 {
