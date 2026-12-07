@@ -107,7 +107,15 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Shield.Close":        func() { newShield().Close() },
 		"Shield.ServicesJSON": func() { newShield().ServicesJSON() },
 		"TrackerServicesJSON": func() { TrackerServicesJSON() },
-		"Bypass.Close":        func() { newBypass().Close() },
+
+		"NewLeakCheck":               func() { _, _ = NewLeakCheck("not json") },
+		"LeakCheck.Control":          func() { (&LeakCheck{closed: true}).Control() },
+		"LeakCheck.Test":             func() { _, _ = (&LeakCheck{}).Test() },
+		"LeakCheck.StartTransition":  func() { _ = (&LeakCheck{}).StartTransition("x") },
+		"LeakCheck.FinishTransition": func() { _, _ = (&LeakCheck{}).FinishTransition() },
+		"LeakCheck.NetworkChanged":   func() { (&LeakCheck{}).NetworkChanged() },
+		"LeakCheck.Close":            func() { (&LeakCheck{}).Close() },
+		"Bypass.Close":               func() { newBypass().Close() },
 
 		"ExperimentalList": func() { ExperimentalList() },
 		"ExperimentalSet":  func() { ExperimentalSet("", "", "") },

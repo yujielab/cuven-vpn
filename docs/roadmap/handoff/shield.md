@@ -144,6 +144,109 @@ HTTPS/3: UDP, not applicable (the sensitivity note flags its QUIC Initials 12/12
 a browser's). Shadowsocks 2022 12/12 flagged; Trojan and VLESS+REALITY 0/12 (Ex5). `2026-12-03-rivals` is the
 earlier run, kept for history (Solomon pending there).
 
+## 7. 泄漏自检 (DESIGN19 PRIV-3): the core half, for **app**
+
+Go: `core/mobile/leakcheck.go` (in CuvenCore). Results are JSON for the screen only: never store, upload or send them
+over the 统计中转.
+
+**Run the check from the app process, not the extension.** The extension's own sockets are excluded from the tunnel,
+so a check there would test nothing.
+
+| Step | Call | Notes |
+|---|---|---|
+| prepare | `MobileNewLeakCheck(configJSON)` | contacts nothing; JSON below |
+| tunnel **off** | `check.control()` → JSON | the positive controls: a probe not answered here is 「无法判断」 in every verdict |
+| tunnel up | `check.test()` → JSON | one round, judged against the control |
+| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | a round every 0.2 s in between (`sampledEveryMs` is the **measured** largest gap between round starts, which grows when 16 rounds are in flight with a long `timeoutMs`; a pass states it, so it is never read as continuous watching), ≤ 2 min (capped: a pass reads 「无法判断」); the rounds in progress finish before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
+| the network changed | `check.networkChanged()` | from the physical path monitor: no pass until a new control |
+| done | `check.close()` | wipes the relay key and the readings |
+
+`configJSON`:
+
+```json
+{"interfaceIndex":4,"interfaceName":"en0","relay4":"203.0.113.5:443","relay6":"[2001:db8::5]:443",
+ "relayKey":"<base64>","sni":"","pin":"<64 hex>","resolver4":"192.168.1.1","resolver6":"2001:db8:1::1",
+ "gateway":"192.168.1.1","gatewayPort":53,"timeoutMs":3000,"tunnelAddrs":["10.66.66.2","fd66:66::2"],
+ "localNetworkAllowed":true}
+```
+
+- `interfaceIndex`: the **physical** interface's index (`if_nametoindex` of the Wi-Fi or cellular interface the
+  check is about). The core binds every probe socket to it (`IP_BOUND_IF` / `IPV6_BOUND_IF`); a socket that cannot
+  be bound fails, it never takes the default route.
+- `relay4`/`relay6`: the relay's **TCP carrier** address (the witness speaks HTTP/2 with the speed test's
+  authorization). The relay needs the speed test routes on.
+- `resolver4`/`resolver6`/`gateway`: the physical network's own DNS servers and router. No third-party server is
+  contacted. Omit a field to skip its probe. A link-local target (`fe80::…%en0`, 169.254/16) is reached on the link
+  under any routing: it is accepted but not probed, and reads 「按设置允许（局域网不经隧道）」. A config left with nothing
+  to run (only such targets and no relay) is refused: a check that tests nothing must not read clean.
+- **`localNetworkAllowed`: pass the profile's `excludeLocalNetworks`** (`!blockLAN`; true on new profiles, see
+  `TunnelRoutingPolicy.swift`). Then the router and its resolver are reached outside the tunnel **by design**: the
+  dns and lan probes whose target lies in one of the bound interface's **attached subnets** (read from the
+  interface when `control` runs, and kept for the whole check) are not run and read 「按设置允许（局域网不经隧道）」
+  (`local_allowed`), never a leak or a pass.
+  `excludeLocalNetworks` exempts only attached subnets, so any other resolver is still probed, private or not: an
+  ISP's handed out by DHCP, a carrier's 10.x resolver off a point-to-point cellular link.
+  **With the LAN excluded, the witness is the meaningful probe.**
+
+Reading JSON: `{"phase":"control|test|reconnect|network_change","results":[{"probe":"dns4","answered":true}],
+"verdicts":[{"probe":"dns4","name":"能否从物理网卡直连路由器的 DNS（IPv4）","outcome":"leak|no_leak_observed|undetermined|local_allowed","text":"发现泄漏|本次检查未发现泄漏|无法判断|按设置允许（局域网不经隧道）"}],
+"beforeUnlock":{...}}`, and for a transition `"sampledEveryMs":N` (measured). Show `name` and `text` as they are:
+the pass wording is 「本次检查未发现泄漏」 (in a transition 「本次检查未发现泄漏（每 N 毫秒采样一次，并非连续监测）」), never
+"no leaks". It is an evidence tool, not a published lead.
+
+Probes (`name` on screen): `witness4`/`witness6` 「中转能否收到隧道外发出的请求」 (the relay says whether the bound
+request arrived from outside the tunnel; a relay answer of "inside" on a physical address reads 无法判断: the relay
+says "inside" for any non-public source); `dns4`/`dns6` 「能否从物理网卡直连路由器的 DNS」 (any answer from the
+network's resolver on the bound socket; the query is resent every 75 ms until the probe's deadline. It is **not** a
+DNS-leak test: it says nothing about where the system resolver sends its queries); `lan` 「能否从物理网卡连上路由器」
+(the gateway accepts a TCP connection). Before-unlock cannot be tested by software: always 「依据文档」.
+
+**PRIV-3 review findings: all addressed** (the BLOCKER in 6430c40; the rest after LOSSY-1's codec, and the second
+review's in the PRIV-3 fix commit after bc70b312):
+- Errors: only a blocked path is silence: a timeout, an unreachable network or host, or a send the OS refuses
+  (EPERM, EACCES). Any other error, including a bind the system refused or an interface or address that is gone, is
+  `"error": true`, and an error in any round makes that probe 「无法判断」.
+- Transitions: a round starts every 0.2 s without waiting for the previous one (a silent probe takes its whole
+  timeout), and every round runs to completion on its own timeouts, so `finishTransition` never cuts a probe into
+  silence; no round starts after it, and a transition with no complete round reads 「无法判断」. The probes stay bound
+  to the interface the check was made for, so `network_change` can show a leak on the old network but never certify
+  the new one: its pass reads 「无法判断」. A transition that hit the 2-minute cap (`capped: true`) left the rest
+  unprobed: its pass reads 「无法判断」 too. `close` cancels the rounds in flight.
+- The interface: `control` records the bound interface's addresses (link-local ones left out: they are the same on
+  every network). A later round counts only while the interface is up **and running** (a Wi-Fi interface that lost
+  its association stays up) and keeps them, checked before, every 100 ms during, and after the round: the same IPv4
+  addresses and one of the IPv6 ones (temporary addresses rotate), or no IPv6 if the control's network had none. Otherwise (Wi-Fi
+  dropped or flapped, the device moved to another network) every probe not answered is `"error": true`, so
+  「无法判断」; a leak still reads 发现泄漏. A control run without an address, or across any change (a flap included), is
+  all errors, answered readings too. `control` is refused while a transition runs. Reading the interface uses Go's `net.InterfaceByIndex` and
+  its addresses: not yet run on a device (实验性); if it fails there, every verdict is 「无法判断」, never a pass.
+- **Call `check.networkChanged()`** from the path monitor on **every** `NWPath` update of the physical path whose
+  gateways, interface list or status differ from the last one (not only on a change of interface type, and not for
+  the tunnel's own interface): from then on no verdict is a pass until a `control` started after that call (one that
+  was already running when the network changed vouches for nothing). It covers what the address check cannot: the
+  same DHCP lease on another network (two iPhone hotspots both hand out 172.20.10.x).
+- Tunnel path: pass the tunnel's own addresses as `tunnelAddrs` (the extension's interface addresses). A probe whose
+  socket got one went into the tunnel: `"inside": true`, not a leak (the OS kept the bound socket's traffic in the
+  tunnel); a control that went inside is 「无法判断」.
+- Refusals: a refused TCP connection (LAN, witness) or an ICMP port unreachable to the DNS query (`"refused": true`)
+  can be forged by a local firewall or a tunnel netstack (a kill switch that rejects rather than drops): a refusal
+  fires the control, but under the tunnel it reads 「无法判断」, never a leak.
+- Witness: a TCP connection the relay accepted on a non-tunnel local address already got out, so it is a leak
+  whatever the HTTP exchange returns (a 503 from the speed quota, a failed handshake, a wrong key); only a tunnel
+  local address clears it. The relay's "inside" answer on a physical address reads 「无法判断」 (the relay says
+  "inside" for any non-public source). The control needs only that connection too.
+- Every probe needs at least one reading under the tunnel; a probe without one is 「无法判断」.
+- Targets: no port 0, no loopback, unspecified or multicast address, and an IPv6 link-local target needs its zone
+  (`fe80::1%en0`); IPv4 link-local (169.254/16) has none. Link-local targets are allowed, not probed (above).
+- `capped: true` when a transition's probing hit its 2-minute limit before `finishTransition` (absent otherwise).
+- The witness answer must carry this request's nonce: a replayed "inside" answer clears nothing.
+- The relay key is copied per run and wiped by `close`; `control` and `test` after `close` run nothing, and a `test`
+  whose round was in flight when `close` ran returns an error. The witness
+  stays behind the speed quota (`TestLeakWitnessQuota`): with rounds every 0.2 s, up to about 30 witness requests (15 rounds × 2,
+  at most 16 rounds in flight)
+  overlap during a transition and most get a 503 when they reach the relay, which changes nothing (an accepted
+  connection on a physical address is already a leak).
+
 ## 8. LOSSY-1 隧道丢包修复, for **wire**
 
 Moved to [shield-lossy1.md](shield-lossy1.md) (the codec, the controller and the simulated table), so the fec range
