@@ -470,6 +470,60 @@ func TestSessionBacksOffAttachmentsThatDieAtOnce(t *testing.T) {
 	}
 }
 
+// R3: traffic carried for a while proves nothing. A path that answers PONGs for 3.5 s and then kills the connection,
+// every time, never resets the backoff: five such cycles wait at least its first four delays on top of their
+// lifetimes. Only an attachment that lived healthyAfter (30 s) starts the backoff over.
+func TestSessionPongsDoNotResetBackoff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("five 3.5 s lifetimes")
+	}
+	const lifetime = 3500 * time.Millisecond
+	saved := retryBase
+	retryBase = 100 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	var mu sync.Mutex
+	var dials []time.Time
+	carriers := make(chan *fakeCarrier, 16)
+	savedRace := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		c := newFakeCarrier()
+		mu.Lock()
+		dials = append(dials, time.Now())
+		mu.Unlock()
+		carriers <- c
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = savedRace })
+	s := New(Config{Link: link})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	var lived time.Duration
+	for range 6 {
+		select {
+		case c := <-carriers:
+			ctrl := <-c.opened
+			answer(ctrl, http.StatusOK)
+			go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+			start := time.Now()
+			for id := uint64(1); time.Since(start) < lifetime; id++ { // PONGs all along, as for an active flow
+				_, _ = ctrl.downW.Write(rome.AppendPing(nil, rome.CapsulePong, id, nil))
+				time.Sleep(250 * time.Millisecond)
+			}
+			lived += time.Since(start)
+			_ = c.Close()
+		case <-time.After(10 * time.Second):
+			t.Fatal("no re-attach")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	waited := dials[5].Sub(dials[0]) - lived + lifetime // the sixth is still alive
+	if min := time.Duration(0.75 * float64(100+200+400+800) * float64(time.Millisecond)); waited < min {
+		t.Fatalf("five cycles waited %v besides their lifetimes, want at least %v (backoff)", waited, min)
+	}
+}
+
 // R3 (b): a UDP-only session is watched like a TCP one: the server stops answering → a reconnect within ~3–4 s.
 func TestSessionUDPOnlyDeadPath(t *testing.T) {
 	link, _ := testLink(t)
