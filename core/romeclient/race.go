@@ -178,58 +178,25 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 	}
 	var errs []error
 	qFailed := false
-	// An early (0-RTT) Q returns before the server answered (review D): it wins only once the server is heard, and
-	// T keeps racing meanwhile, so a UDP black hole costs a head start, not the dial (and the session's ticket).
-	var prov Carrier
-	var heard, provDone <-chan struct{}
-	dropProv := func() {
-		prov, heard, provDone = nil, nil, nil
-	}
-	for pending > 0 || second != nil || prov != nil {
+	// An early (0-RTT) Q wins at once, before the server answered: its login goes in 0-RTT. The session falls back
+	// to T when the server stays silent past T's head start (attachWith, fix-check D).
+	for pending > 0 || second != nil {
 		select {
 		case <-raceCtx.Done():
 			abandon(legs, pending)
-			if prov != nil {
-				_ = prov.Close()
-			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			return nil, errors.Join(append(errs, raceCtx.Err())...)
 		case <-second:
 			startSecond()
-		case <-heard:
-			if isDone(prov) {
-				continue // provDone takes it
-			}
-			c := prov
-			cancel()
-			abandon(legs, pending)
-			remember(cfg, c, false)
-			return c, nil
-		case <-provDone:
-			errs = append(errs, errors.New("romeclient: carrier Q closed before the server answered"))
-			qFailed = true
-			dropProv()
-			startSecond()
 		case l := <-legs:
 			pending--
 			if l.err != nil {
 				errs = append(errs, l.err)
 				qFailed = qFailed || l.kind == CarrierQ && !isCancel(l.err)
-				if prov == nil {
-					startSecond() // the first failed before its head start ran out
-				}
+				startSecond() // the first failed before its head start ran out
 				continue
-			}
-			if h, ok := l.c.(heardCarrier); ok && l.kind == CarrierQ && h.Handshaking() {
-				prov, heard, provDone = l.c, h.Heard(), l.c.Done()
-				continue
-			}
-			if prov != nil {
-				// T won while the early Q was unanswered: Q is judged by its handshake (settleEarly).
-				go settleEarly(cfg, carrierMemory, prov)
-				dropProv()
 			}
 			if l.kind == CarrierT && pending > 0 && contains(kinds, CarrierQ) {
 				// Q is still dialing: QUIC is judged by what it does within quicGrace (R3), not by losing.
@@ -251,15 +218,6 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 type heardCarrier interface {
 	Handshaking() bool
 	Heard() <-chan struct{}
-}
-
-func isDone(c Carrier) bool {
-	select {
-	case <-c.Done():
-		return true
-	default:
-		return false
-	}
 }
 
 // settleEarly judges an early Q that lost the race by its handshake, then closes it: done clears the network's
