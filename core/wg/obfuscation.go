@@ -454,7 +454,7 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	idle := idleKeepers.Load() && o.link.innerIdle()
 
 	o.mu.Lock()
-	fireWG := time.Duration(t-max(o.lastWG.Load(), o.wgAttempt)) >= o.wgDelay
+	fireWG := time.Duration(t-o.wgSilenceFrom(activity)) >= o.wgDelay
 	if fireWG {
 		o.wgAttempt = t
 		o.wgDelay = cover.WGKeepalive(o.rng)
@@ -578,7 +578,7 @@ func (o *clientObfuscation) deadline(profile cover.Profile, machines *cover.Runt
 	activity := o.link.lastActivity()
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	next := o.at(max(o.lastWG.Load(), o.wgAttempt)).Add(o.wgDelay)
+	next := o.at(o.wgSilenceFrom(activity)).Add(o.wgDelay)
 	earliest := func(t time.Time, ok bool) {
 		if ok && t.Before(next) {
 			next = t
@@ -591,6 +591,18 @@ func (o *clientObfuscation) deadline(profile cover.Profile, machines *cover.Runt
 	earliest(machines.Deadline(profile))
 	earliest(o.schedule.Next())
 	return next
+}
+
+// wgSilenceFrom is the tick the WireGuard keeper's silence counts from: the last WireGuard message or keepalive
+// attempt. While the keepers are stretched (the idle-keeper experiment) any envelope counts too, as for the QUIC
+// keeper, so the two keepers share one rhythm instead of alternating (measured: a 9 s median gap with separate
+// clocks). o.mu is held.
+func (o *clientObfuscation) wgSilenceFrom(activity time.Time) int64 {
+	from := max(o.lastWG.Load(), o.wgAttempt)
+	if o.stretched && !activity.IsZero() {
+		from = max(from, o.tick(activity))
+	}
+	return from
 }
 
 func laterOf(a, b time.Time) time.Time {
