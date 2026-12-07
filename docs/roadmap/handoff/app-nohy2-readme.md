@@ -46,7 +46,7 @@ The lead applies these lines when the Rome batch lands. They describe what the a
 (ROME-CLIENT §9).
 
 PrivacyView (the line above, after the Solomon ticket sentence):
-- 「Cuven Rome 的会话恢复数据（最多两张恢复票据、TLS 会话状态和服务器设置）同样在钥匙串中另存一份：只存于本机、不同步，以二维码中的密钥加密、只对应当前链接，高安全模式不保存（Cuven Rome 目前不能使用高安全模式），「删除配置和密钥」时删除。」
+- 「Cuven Rome 的会话恢复数据（最多两张恢复票据、TLS 会话状态和服务器设置）同样在钥匙串中另存一份：只存于本机、不同步，以二维码中的密钥加密、只对应当前链接，高安全模式不保存，「删除配置和密钥」时删除。」
 - After the 统计中转 list, Rome adds only counters: 「Cuven Rome 的当前通道、是否使用 0-RTT、会话恢复次数，以及重连时保留和重置的连接数」. No addresses.
 
 README:
@@ -57,7 +57,10 @@ README:
 | 772 | session tickets | add 「Cuven Rome 的恢复票据同样保存在本机钥匙串（以二维码中的密钥加密），扩展重启后可用于恢复会话。Cuven Rome 的 0-RTT 只在标准模式、服务器允许且持有票据时使用；0-RTT 发出的会话请求和每个连接最多 16 KiB 的首批数据不具备前向安全，且可能被重放。」 |
 | 本机保存 | new row | 「Cuven Rome 恢复票据（钥匙串，dev.cuven.vpn.rome-tickets）」: as StorageManifest's row |
 | 本机保存 | 连接凭据 | 「Cuven Solomon 的 WireGuard 私钥、预共享密钥和封装密钥，或 Cuven Rome 二维码的完整链接（含密钥和入口地址）」 |
-| 协议 | new paragraph | 「Cuven Rome：经 HTTP/3（QUIC）或 TCP 443 上的 HTTP/2 传输；网络切换或重连后恢复会话，已有的 TCP 连接尽量保留。应用只知道入口数量、端口和服务器名称，入口地址只在钥匙串的链接和隧道核心中。第一版不支持智能模式和高安全模式。尚未经过实地测试。」 |
+| 协议 | new paragraph | 「Cuven Rome：经 HTTP/3（QUIC）或 TCP 443 上的 HTTP/2 传输；网络切换或重连后恢复会话，已有的 TCP 连接尽量保留。应用只知道入口数量、端口和服务器名称，入口地址只在钥匙串的链接和隧道核心中（入口一律是 IP 地址，从不查询域名）。可以使用高安全模式；第一版不支持智能模式。尚未经过实地测试。」 |
+| 例外网络 | server set | 「Cuven Rome 的入口地址由隧道核心在解析链接后加入例外网络的服务器列表，应用本身不保存这些地址。」 (hs adds this inside StartRome) |
+| iOS 设置 › VPN | server address | 「Cuven Rome 配置在系统设置中显示的服务器地址是占位的 rome.invalid，真实入口不出现在系统设置中。」 |
+| 服务器名称 | Rome link name | 「Cuven Rome 二维码中的名称只保留 ASCII 字母、数字和 . _ -；其他名称不显示，服务器卡片显示「未命名服务器」。」 (v1; widening is a separate item once wire states ROME-v1's charset) |
 | 传输方式 | applies to | 「Cuven Solomon 的 HTTPS/3 配置，以及同时含 HTTP/3 和 TCP 的 Cuven Rome 链接使用它」 |
 | 监控 / 诊断 | new rows | 「Rome 通道、0-RTT、会话恢复、跨重连保留的连接、重连时重置的连接」 |
 | 连接前先确认目标 | ⓘ | 「Cuven Rome 的连接和例外网络的直连中…」 (core/mobile/experimental_dialfirst.go) |
