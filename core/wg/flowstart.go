@@ -12,7 +12,7 @@ import (
 // DESIGN19 REL-4 part 1: flow-start packets are exempt from the client send queue's drop law (CoDel) and overflow
 // drop. A lost SYN, DNS query or QUIC Initial costs its flow a retransmission timeout of about a second, where a lost
 // mid-flow segment costs a fast retransmit, so under a standing queue or a throttled carrier the first page waits on
-// exactly these packets. WireGuard encrypts the inner packet before the carrier sees it, so the memory TUN notes the
+// exactly these packets (flowStartPacket, shared with LOSSY-E's duplicator). WireGuard encrypts the inner packet before the carrier sees it, so the memory TUN notes the
 // WireGuard message length each flow-start packet will become, and the carrier matches envelopes against it. A
 // false match only spares a same-sized packet; KeepReserve bounds what the exemption can add to the queue.
 
@@ -57,7 +57,7 @@ func (f *flowStartTracker) wireLen(n int) int {
 
 // note records packet if it starts a flow.
 func (f *flowStartTracker) note(packet []byte) {
-	if f == nil || !flowStartKeep.Load() || !isFlowStart(packet) {
+	if f == nil || !flowStartKeep.Load() || !flowStartPacket(packet) {
 		return
 	}
 	now := time.Now().UnixNano()
@@ -116,43 +116,4 @@ func (m *carrierManager) keepEnvelope(payload []byte) bool {
 type keepWriter interface {
 	// writeKeep is writePacket for a flow-start envelope; eligible as in writeBypassEligible.
 	writeKeep(envelope []byte, eligible bool) error
-}
-
-// isFlowStart reports an inner IP packet that opens a flow: a TCP SYN, a UDP datagram to port 53, or a QUIC long
-// header packet (Initial or Handshake) to UDP 443.
-func isFlowStart(packet []byte) bool {
-	if len(packet) < 20 {
-		return false
-	}
-	var proto byte
-	var l4 []byte
-	switch packet[0] >> 4 {
-	case 4:
-		ihl := int(packet[0]&0x0f) * 4
-		if ihl < 20 || len(packet) < ihl || binary.BigEndian.Uint16(packet[6:8])&0x1fff != 0 {
-			return false // a later fragment carries no header
-		}
-		proto, l4 = packet[9], packet[ihl:]
-	case 6:
-		if len(packet) < 40 {
-			return false
-		}
-		proto, l4 = packet[6], packet[40:] // extension headers are not followed
-	default:
-		return false
-	}
-	switch proto {
-	case 6: // TCP
-		return len(l4) >= 14 && l4[13]&0x02 != 0
-	case 17: // UDP
-		if len(l4) < 9 {
-			return false
-		}
-		dst := binary.BigEndian.Uint16(l4[2:4])
-		if dst == 53 {
-			return true
-		}
-		return dst == 443 && l4[8]&0xc0 == 0xc0
-	}
-	return false
 }

@@ -6,12 +6,12 @@ func TestFlowStartMatch(t *testing.T) {
 	syn := make([]byte, 60)
 	syn[0], syn[9] = 0x45, 6
 	syn[20+13] = 0x02
-	if !isFlowStart(syn) {
+	if !flowStartPacket(syn) {
 		t.Fatal("SYN not a flow start")
 	}
 	ack := append([]byte(nil), syn...)
 	ack[20+13] = 0x10
-	if isFlowStart(ack) {
+	if flowStartPacket(ack) {
 		t.Fatal("ACK taken for a flow start")
 	}
 	f := newFlowStartTracker(1280)
