@@ -28,3 +28,25 @@ Read:
 - v3 and v4 carry the inner TCP's acknowledgement stream upstream: about 8× the upload of plain HTTP/3.
 - trm removes that stream, and its upload volume and dominant packet size (1441 B) match plain HTTP/3's. It is still fully separable on CUMUL, so the remaining tells are elsewhere: cover bursts and the 1366/1409 B size mix.
 - v4 and trm are each easily told apart from v3, so a v3-trained classifier would not carry over to them, but a retrained one has no trouble.
+
+## Which features carry it (single-feature AUC against plain HTTP/3, direction-free Mann-Whitney, medians arm / HTTP/3)
+
+**v3 and v4.** Six features each separate perfectly on their own (AUC 1.000):
+- the upload/download packet ratio, 0.76 vs 0.43;
+- the upload/download byte ratio, v3 0.118 and v4 0.094 vs 0.012;
+- the upload bytes, v3 899 KB and v4 731 KB vs 107 KB;
+- the median upload packet size, v3 218 B and v4 154 B vs 30 B;
+- the share of small (< 100 B) download packets, 0.199 vs 0.037;
+- the modal full-size download packet, v3 1390 B and v4 1354 B vs 1441 B.
+
+Download bytes give 0.99; the total packet count gives 0.84 for v3 and 0.91 for v4. Ranked by how much each feature carries:
+1. The inner TCP's acknowledgement stream, carried as padded datagrams. It shows in the upload ratio, the upload bytes and the upload size: about 1 upload packet per 1.3 download packets, each ~150–220 B, where HTTP/3 sends ~30 B QUIC ACKs.
+2. The envelope overhead, which shows in the full-size download packet (1354–1390 B instead of 1441 B).
+3. The small download packets, mostly the relay's 34 B packets (cover and acknowledgements).
+
+**trm.** With TCP-TERM the first two disappear: upload ratio AUC 0.56, upload bytes 0.62, packet ratio 0.77, the same 30 B upload median and the same 1441 B full-size packet. What is left:
+- the share of small download packets, AUC 1.000, at 0.022 vs 0.037: trm has fewer small download packets than HTTP/3, so here it differs from HTTP/3's own acknowledgement and stream-control traffic rather than by carrying cover;
+- download goodput, 0.94: trm moves more bytes in the same time;
+- the total packet count, 0.82.
+
+Cover bursts are not a leading feature in this browse+bulk workload at 平衡.
