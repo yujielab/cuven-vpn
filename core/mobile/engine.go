@@ -706,12 +706,16 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	memoryLimitOnce.Do(func() { debug.SetMemoryLimit(memoryLimit) })
 	e.holdDefaultGCArm() // COST-B by default (battery.go)
 
-	stack, transport, err := open(ctx)
+	// The session's own context, under the run's: a protocol switch closes this backend alone (protocol.go).
+	sctx, scancel := context.WithCancel(ctx)
+	stack, transport, err := open(sctx)
 	if err != nil {
+		scancel()
 		e.Stop()
 		return err
 	}
-	live := e.newSession(ctx, carrier, mtu, policy, shaper, stack, transport)
+	live := e.newSession(sctx, carrier, mtu, policy, shaper, stack, transport)
+	live.cancel = scancel
 
 	e.mu.Lock()
 	if e.state == engineStopped {
