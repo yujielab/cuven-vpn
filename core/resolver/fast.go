@@ -49,6 +49,14 @@ func (u *raceUpstream) Exchange(ctx context.Context, query, buf []byte) ([]byte,
 	ups := make([]Upstream, 0, 1+len(r.cfg.Race))
 	ups = append(ups, r.upstream().up)
 	ups = append(ups, r.cfg.Race...)
+	if r.cfg.ColdPlain && ctx.Value(clientQueryKey{}) != nil {
+		// 标准's plain fallback, inside the tunnel, joins a client's query while no encrypted connection is warm:
+		// it answers in one round trip where a cold DoH connection needs three (TCP, TLS, query).
+		if fb := r.upstream().fallback; fb != nil && !warm(ups) {
+			r.stats.coldPlain.Add(1)
+			ups = append(ups, fb)
+		}
+	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan raceResult, len(ups))
@@ -158,6 +166,20 @@ func (u *raceUpstream) Exchange(ctx context.Context, query, buf []byte) ([]byte,
 			return finish(nil, ctx.Err())
 		}
 	}
+}
+
+// clientQueryKey marks the context of a client's own query (not a refresh, a prefetch or a sibling fetch).
+type clientQueryKey struct{}
+
+// warm reports whether any of ups would answer without dialing. An upstream that cannot tell counts as warm.
+func warm(ups []Upstream) bool {
+	for _, up := range ups {
+		w, ok := up.(Warmer)
+		if !ok || w.Warm() {
+			return true
+		}
+	}
+	return false
 }
 
 // siblingType returns the other address family's question type, or 0.

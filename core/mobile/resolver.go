@@ -118,6 +118,12 @@ type resolverConfig struct {
 	RaceHedgeMs *int           `json:"raceHedgeMs"`
 	// NoSiblings turns off the A/AAAA sibling fetch (happy eyeballs; with the cache only).
 	NoSiblings bool `json:"noSiblings"`
+	// KeepConnections keeps the DoH connections across an engine swap (the old behaviour; a reconnect or a protocol
+	// switch then holds the first query for the exchange timeout).
+	KeepConnections bool `json:"keepConnections"`
+	// ColdPlain (标准 only, off by default): while the DoH connection is cold (after connect or a switch), a query
+	// also goes to the plain server inside the tunnel; the first good answer wins.
+	ColdPlain bool `json:"coldPlain"`
 }
 
 // resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
@@ -328,6 +334,12 @@ func NewResolver(configJSON string) (*Resolver, error) {
 			}
 		}
 		rc.Siblings = !cfg.NoSiblings
+		if cfg.ColdPlain {
+			if strict {
+				return fail() // strict modes never send plain DNS
+			}
+			rc.ColdPlain = true
+		}
 		if r.res, err = resolver.New(rc); err != nil {
 			return fail()
 		}
@@ -401,12 +413,77 @@ func (r *Resolver) Attach(e *Engine) {
 	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
 	// The DoH connection is dialed now, not on the first query: the first lookup after connecting skips the TCP and
 	// TLS handshakes through the tunnel (Solomon push).
-	if e != nil && r.doh != nil && !r.cfg.NoPrewarm {
-		r.doh.Prewarm()
+	if old != nil && old != e && !r.cfg.KeepConnections {
+		// A new engine is a new relay session (a reconnect or a protocol switch): connections dialed through the
+		// old one have no NAT state there and would hold the next query for the whole exchange timeout. Cached
+		// answers stay (serve-stale answers known names at once).
+		r.resetConnections()
+	}
+	if e != nil && !r.cfg.NoPrewarm {
+		r.prewarmOn(e)
 	}
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
 		crash.Go("mobile/resolver:351 r.discover", func() { r.discover() })
 	}
+}
+
+// resetConnections closes every DoH connection; the next query or prewarm dials again (with resumption).
+func (r *Resolver) resetConnections() {
+	if r.doh != nil {
+		r.doh.Reset()
+	}
+	if c := r.discovered.Load(); c != nil {
+		c.Reset()
+	}
+	for _, c := range r.race {
+		c.Reset()
+	}
+}
+
+// prewarmEvery and prewarmWaitMax pace prewarmOn's wait for an engine that is still handshaking.
+const (
+	prewarmEvery   = 5 * time.Millisecond
+	prewarmWaitMax = 60 * time.Second
+)
+
+// prewarmOn dials the DoH connections as soon as e runs: at once when it already does, else once its handshake
+// finished (a SYN sent into an engine that does not run yet is lost and costs a TCP retransmission timeout).
+func (r *Resolver) prewarmOn(e *Engine) {
+	warm := func() {
+		if c := r.dohClient(); c != nil {
+			c.Prewarm()
+		}
+		for _, c := range r.race {
+			c.Prewarm()
+		}
+	}
+	running := func() (yes, never bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.state == engineRunning, e.state == engineStopped
+	}
+	if yes, _ := running(); yes {
+		warm()
+		return
+	}
+	crash.Go("mobile/resolver r.prewarmOn", func() {
+		t := time.NewTicker(prewarmEvery)
+		defer t.Stop()
+		deadline := time.Now().Add(prewarmWaitMax)
+		for now := range t.C {
+			if r.closed.Load() || !r.attachedTo(e) || now.After(deadline) {
+				return
+			}
+			yes, never := running()
+			if never {
+				return
+			}
+			if yes {
+				warm()
+				return
+			}
+		}
+	})
 }
 
 // Detach takes the resolver off its engine's path. Packets to its addresses are then dropped by the engine's policy.

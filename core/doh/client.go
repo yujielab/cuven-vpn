@@ -135,7 +135,11 @@ type Client struct {
 	mu      sync.Mutex
 	session *Session
 	dialing chan struct{} // closed when the dial in progress ends; nil when none
-	closed  bool
+	// generation counts Resets; a dial started before the last Reset is cancelled and its connection discarded
+	// (it went through a path that no longer exists). dialCancel cancels the dial in progress.
+	generation uint64
+	dialCancel context.CancelFunc
+	closed     bool
 	// preferred is the index of the bootstrap address that last worked.
 	preferred int
 
@@ -332,12 +336,29 @@ func (c *Client) sessionFor(ctx context.Context) (*Session, error) {
 		done := make(chan struct{})
 		c.dialing = done
 		start := c.preferred
+		gen := c.generation
+		dctx, dcancel := context.WithCancel(ctx)
+		c.dialCancel = dcancel
 		c.mu.Unlock()
 
-		s, index, err := c.dial(ctx, start)
+		s, index, err := c.dial(dctx, start)
+		dcancel()
 		c.mu.Lock()
-		c.dialing = nil
+		if c.dialing == done {
+			c.dialing, c.dialCancel = nil, nil
+		}
 		close(done)
+		if gen != c.generation {
+			// Reset while dialing: the connection went through the old path. Dial again on the new one.
+			c.mu.Unlock()
+			if err == nil {
+				_ = s.Close()
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
 		if err == nil {
 			if c.closed {
 				c.mu.Unlock()
@@ -434,6 +455,13 @@ func (c *Client) Reset() {
 	c.mu.Lock()
 	s := c.session
 	c.session = nil
+	c.generation++
+	// A dial in progress goes through the old path too: cancel it, and let the next caller dial anew at once.
+	if c.dialCancel != nil {
+		c.dialCancel()
+		c.dialCancel = nil
+	}
+	c.dialing = nil
 	c.mu.Unlock()
 	if s != nil {
 		_ = s.Close()
