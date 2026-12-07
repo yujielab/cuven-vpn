@@ -4,6 +4,7 @@ package quiettest
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io"
@@ -19,9 +20,18 @@ import (
 	gvlog "gvisor.dev/gvisor/pkg/log"
 )
 
-// Entries parses the non-test Go files of the package in dir and returns its exported entries, "Func" or
-// "Type.Method" (methods of exported types only), sorted, and those whose body does not begin with quiet() or
-// quiet.Silence().
+// appBuild is the build gomobile makes for the app (scripts/build-core.sh: -target=ios,iossimulator, no -tags): the
+// files it matches are the package's real entries. A lab-only file (//go:build fieldlab) is never in CuvenCore, so
+// it is not an entry; darwin and ios files are, wherever the test runs.
+var appBuild = func() build.Context {
+	c := build.Default
+	c.GOOS, c.GOARCH, c.CgoEnabled, c.BuildTags = "ios", "arm64", true, nil
+	return c
+}()
+
+// Entries parses the non-test Go files of the package in dir that the app's build compiles (appBuild) and returns
+// its exported entries, "Func" or "Type.Method" (methods of exported types only), sorted, and those whose body does
+// not begin with quiet() or quiet.Silence().
 func Entries(t testing.TB, dir string) (all, unquiet []string) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -31,6 +41,11 @@ func Entries(t testing.TB, dir string) (all, unquiet []string) {
 	fset := token.NewFileSet()
 	for _, path := range files {
 		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		if ok, err := appBuild.MatchFile(filepath.Dir(path), filepath.Base(path)); err != nil {
+			t.Fatal(err)
+		} else if !ok {
 			continue
 		}
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
