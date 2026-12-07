@@ -14,17 +14,31 @@ import (
 func TestEnvelopeV4OverHTTPS3(t *testing.T) {
 	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegEV4, cuventransport.NegE4C),
 		EnvelopeV4: cuventransport.EnvelopeV4Kinds{H3: true}}
+	// ev4 is asked by default (SetEnvelopeV4Default); noDefault switches that off, so only Config.EnvelopeV4 asks.
 	for _, c := range []struct {
-		name   string
-		ask    bool
-		aes    bool
-		want   int
-		chacha bool
-	}{{"aes", true, true, 21, false}, {"chacha", true, false, 21, true}, {"off", false, true, 47, false}} {
+		name      string
+		ask       bool // Config.EnvelopeV4
+		noDefault bool // SetEnvelopeV4Default(false)
+		aes       bool
+		granted   bool
+		want      int
+		chacha    bool
+	}{
+		{"aes", true, false, true, true, 21, false},
+		{"chacha", true, false, false, true, 21, true},
+		{"default", false, false, true, true, 21, false},
+		{"off", false, true, true, false, 47, false},
+		{"opt-out, Config asks", true, true, true, true, 21, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			saved := hasHardwareAES
 			hasHardwareAES = func() bool { return c.aes }
 			t.Cleanup(func() { hasHardwareAES = saved })
+			if c.noDefault {
+				was := envelopeV4Default.Load()
+				SetEnvelopeV4Default(false)
+				t.Cleanup(func() { SetEnvelopeV4Default(was) })
+			}
 			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{CarrierHTTPS3}
@@ -35,7 +49,7 @@ func TestEnvelopeV4OverHTTPS3(t *testing.T) {
 			defer client.Close()
 			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1200)
 			granted := client.RelayGranted()
-			if granted.Has(cuventransport.NegEV4) != c.ask || granted.Has(cuventransport.NegE4C) != c.chacha {
+			if granted.Has(cuventransport.NegEV4) != c.granted || granted.Has(cuventransport.NegE4C) != c.chacha {
 				t.Fatalf("granted %v", granted)
 			}
 			if got := client.mgr.current.Load().codec.Overhead(); got != c.want {
