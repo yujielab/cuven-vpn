@@ -94,7 +94,10 @@ func (f *flow) activateAsync(str Stream, a *attachment) {
 func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 	rsp, err := str.Response(ctx)
 	if err == nil && rsp.StatusCode != http.StatusOK {
+		// A refusal on a live connection: the device's connection is reset at once (no connLostGrace wait).
 		err = fmt.Errorf("romeclient: flow refused: HTTP %d %s", rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
+		f.fail(err)
+		return err
 	}
 	if err != nil {
 		if a.dying() {

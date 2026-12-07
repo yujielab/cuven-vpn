@@ -147,9 +147,19 @@ func (k *keepBuffer) dropLocked() {
 
 // streamWindowLimit is the receive window a resumable flow may grow to under the server's settings: three quarters
 // of its RESUME_BUFFER (spec §6.5: the server can then keep every byte in flight to us) and at most
-// maxReceiveWindow (ROME-CLIENT §5). 0 when the server announced no RESUME_BUFFER.
+// maxReceiveWindow (ROME-CLIENT §5). A server that announces no RESUME_BUFFER (or 0) resumes nothing, so its flows
+// get the full maxReceiveWindow: a smaller window would cost speed and protect nothing.
 func streamWindowLimit(set rome.Settings) uint64 {
-	return min(set[rome.SettingResumeBuffer]/4*3, maxReceiveWindow)
+	rb := set[rome.SettingResumeBuffer]
+	if rb == 0 {
+		return maxReceiveWindow
+	}
+	return min(rb/4*3, maxReceiveWindow)
+}
+
+// streamWindow is Config.streamWindow: the session's limit, and whether the server's SETTINGS gave it yet.
+func (s *Session) streamWindow() (uint64, bool) {
+	return s.windowLimit.Load(), s.settingsSeen.Load()
 }
 
 // windowAllowed is the carriers' check before a stream's receive window grows to size: within the session's
@@ -165,5 +175,6 @@ func windowAllowed(cfg *Config, size uint64) bool {
 	if cfg.streamWindow == nil {
 		return true
 	}
-	return size <= cfg.streamWindow()
+	limit, known := cfg.streamWindow()
+	return known && size <= limit
 }
