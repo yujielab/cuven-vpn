@@ -545,7 +545,12 @@ voided runs: 4 for `bbrq` at 3 % loss, and 3, 3 and 4 at 10 %. These cells ran b
 | 10 % random loss | 17.34 [17.11, 17.56] | 17.29 [17.16, 17.42] | 17.26 [17.07, 17.44] |
 
 `bbrq` leads on the clean path. At 3 % loss its interval lies above BBRv1's and overlaps Hysteria 2's; at 10 % all three
-overlap. The lab claims no lead for a cell with a void run. NewReno kept 11 %, 7 % and 4 % of `bbr1`'s download rate
+overlap. The lab claims no lead for a cell with a void run.
+
+The final build (f7bbfa3: the gentle window sized from the expired minimum, and the fallback) measured, down and up:
+19.09 [19.07, 19.10] and 19.05 [19.04, 19.05] on the clean path, against Hysteria 2 BBR's 18.66 [18.64, 18.68] and
+18.60 [18.59, 18.60]; 18.68 and 18.61 at 3 % loss, against 18.45 and 18.54 (intervals overlapping); 17.36 and 17.39
+at 10 %, against 17.26 and 17.34 (a tie). NewReno kept 11 %, 7 % and 4 % of `bbr1`'s download rate
 at 1 %, 3 % and 10 % random loss. On carrier Q the controller is per connection.
 
 ### 9.2 Turbo mode (极速模式)
