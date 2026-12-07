@@ -195,28 +195,58 @@ client's (§10); until then, app text says what Rome does, not how fast it is.
   reconnect cell. The lab client's numbers are the reference.
 - **Device:** `扩展资源` with 20 flows downloading at once (memory caps), and a carrier switch while downloading.
 
-## 11. Effort and tasks
+## 11. Assignment (re-split, lead 2026-12-07)
 
-Estimate in engineer-days, assuming the server stays as on `claude/dazzling-cannon-a8slgc` and `core/rome`'s API holds:
-**hs about 12–15**, **edge about 3–4**, **app about 6–8**. The critical path is hs 1–6, then app 3–5.
+Lead's decisions:
+- Initial 1200 by default, persona included.
+- Host names in flow requests in v1.1.
+- No smart pairing in v1.
+- No turbo in v1.
+- Hysteria 2 leaves the client (DECISIONS #8): Rome replaces the HY2 `tunnel.Relay`, and `core/hy2` leaves the bind
+  list when Rome lands.
 
-| # | Track | Task | Days |
-|---|---|---|---|
-| 1 | hs | `core/romeclient` skeleton: lift carrier.go and session.go from the lab client; Q and T dial with the Solomon quic-go config (Initial 1200, patch 25), pin, PQ check; type 1 login; session capsules; keepalive; e2e against the relay | 3 |
-| 2 | hs | TCP flows: CONNECT, pipelining, optimistic data / DialFirst, `Proxy-Status` mapping; the `tunnel.Relay` adapter | 2 |
-| 3 | hs | UDP flows: per-destination mapping, `ROME_UDP_OPEN`/STATUS/CLOSE, datagrams with capsule fallback | 1.5 |
-| 4 | hs | Tickets: in-memory store, Export/Import, single use across restart, type 2 login, spent-ticket retry, 0-RTT gated by mode | 2 |
-| 5 | hs | Resumption: lift flow.go, memory caps, triggers (path change, wake, dead path, GOAWAY), Q↔T re-attach; e2e with byte-exact checks | 3 |
-| 6 | hs | `mobile` API (`StartRome`, tickets, `RomeLinkSummary`, Stats), mode rules, panic guard; gomobile build check | 1.5 |
-| 7 | edge | Relay-side checks for the core client: Initial 1200 and the persona path on both carriers; a test hook to cut a connection; `TestRome*` e2e harness reusable from `romeclient` | 2 |
-| 8 | edge | `romelab` rows with `romeclient` (n=10), reconnect cell | 1.5 |
-| 9 | app | QR/link: `ROME1:` scan, `RomeLinkSummary`, new profile type, keychain storage of the link | 2 |
-| 10 | app | PacketTunnelProvider: start path for `rome`, ticket keychain item (as `SessionTicketKeychain`), mode rules | 2–3 |
-| 11 | app | 监控 / 诊断 lines (carrier, resumed, flows resumed/lost, 0-RTT), README and PrivacyView texts (what the operator sees, 0-RTT's forward secrecy) | 2 |
-| 12 | hs | Device memory check with app (`扩展资源`), cap tuning; then the claims for README from task 8's numbers | 1 |
+The split rests on one contract, which hs publishes first (task R0, half a day): `romeclient`'s internal interfaces.
+Everyone else builds against them in parallel:
+- `Carrier`: dial, open a request stream, exporter, datagrams, close;
+- `TicketStore`;
+- `udpMux`;
+- `resumeBuffer`;
+- the session's exported surface: `OpenTCP`, `OpenUDP`, `Done`, `Reconnect(reason)`, `Stats`;
+- the mobile API of §8.
 
-Ordering: 1 → 2 → 3 and 4 in parallel → 5 → 6. Edge's task 7 runs alongside task 1. App can start tasks 9 and 11
-against task 6's API stubs once it is agreed.
+Branches are `claude/r16-<track>-rome`, each merging `claude/r16-hs-rome`. Nothing goes to dev until the lead takes
+the set after the freeze.
+
+| # | Task | Track | Days | Needs |
+|---|---|---|---|---|
+| R0 | Contract: package skeleton, interfaces above, stub mobile API, e2e harness against the Rome relay | hs | 0.5 | edge E0 (server on a branch hs can merge) |
+| E0 | Port the Rome server and `core/rome` onto dev's tree, on a branch (not dev) | edge | (ongoing) | — |
+| R1 | Session core: carrier Q dial with the Solomon quic-go config (Initial 1200, patch 25, pin, `X25519MLKEM768`), type 1 login, session capsules, keepalive, GOAWAY | hs | 2 | R0 |
+| R2 | TCP flows: CONNECT, pipelining, optimistic data and DialFirst, `Proxy-Status` mapping, the `tunnel.Relay` adapter | hs | 2 | R1 |
+| W1 | Link and tickets: `RomeLinkSummary`; TicketStore (≤2 tickets, TLS state, SETTINGS), Export/Import bound to the link digest, take-before-send, spent-ticket retry, type 2 login, 0-RTT gated by mode | wire | 2.5 | R0 (store), R1 (login hook) |
+| A1 | Carriers: carrier T (HTTP/2, TLS persona, ALPN h2/http1.1), Q→T race with Solomon's head start, blocked-QUIC memory (`netpath`), entrance addresses in order, persona Q at 1200 | agile | 2 | R0 |
+| D1 | UDP: per-destination flows, `ROME_UDP_OPEN`/STATUS/CLOSE, HTTP Datagrams with DATAGRAM-capsule fallback, resumable UDP | dns | 1.5 | R0 (udpMux), R1 for e2e |
+| S1 | Resumption: lift flow.go's buffers and offsets as `resumeBuffer` (unit-tested alone from R0), memory caps, triggers, re-attach on Q↔T; byte-exact e2e | shield | 3 (1.5 before R2, 1.5 after) | R0, then R2 |
+| H1 | mobile: `StartRome`, Set/RomeTickets, Stats fields, mode rules, panic guard, gomobile build; drop the HY2 relay from the engine once app is ready | hs | 1.5 | R2, W1, D1 (stubs from R0) |
+| E1 | Relay-side checks for the core client (Initial 1200 and persona on both carriers), a cut-connection test hook, `TestRome*` harness reusable by `romeclient` | edge | 2 | E0 |
+| T1 | romelab rows with `romeclient` (n=10: clean, 3 %, 10 %, reconnect cell) | shape/tlab | 1.5 | H1, S1, E1 |
+| P1 | App: `ROME1:` QR and the profile type, keychain link storage | app | 2 | R0 (API stub) |
+| P2 | App: PacketTunnelProvider start path for `rome`, ticket keychain item, mode rules, HY2 removal | app | 2–3 | H1 |
+| P3 | App: 监控 / 诊断 lines, README and PrivacyView texts | app | 2 | R0 (Stats names), T1 for claims |
+| S2 | Device memory check (`扩展资源`, 20 flows, carrier switch), cap tuning | shield + app | 1 | P2, S1 |
+
+**Critical path:**
+
+```
+E0 → R0 (0.5) → R1 (2) → R2 (2) → S1 second half (1.5) → H1 (1.5) → P2 (2–3) → S2 (1)
+```
+
+About 10.5–11.5 days from the server port, against about 25 days on one track. Everything else runs beside it:
+- W1, A1 and D1 run from R0;
+- S1's first half and P1/P3 run against stubs;
+- T1 follows H1.
+
+hs's own load is R0, R1, R2 and H1, plus review of W1, A1, D1 and S1: about 6 days of code and 2 of review.
 
 ## 12. Questions for the lead and the owner
 
@@ -225,5 +255,7 @@ against task 6's API stubs once it is agreed.
 2. **Host names in flow requests** (spec §6.1 SHOULD): v1 sends IPs. Do it in v1.1 through the extension's resolver?
 3. **Smart mode:** Rome as one side of a smart pair is out of v1. Confirm.
 4. **Turbo** in the app: out of v1 until there is an informed-choice screen. Confirm.
-5. **Freeze:** this is new work. It starts after the release, on `claude/r16-hs-rome` and its own branches, with no
-   dev pushes until the lead takes it.
+5. **Freeze:** this is new work. It is done on `claude/r16-hs-rome` and its own branches, with no dev pushes until
+   the lead takes it.
+
+Decided 2026-12-07 (lead): 1 → 1200 by default, persona included; 2 → v1.1; 3 → confirmed; 4 → confirmed.
