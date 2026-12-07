@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/wg"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -488,6 +489,15 @@ func TestFastResumeConditions(t *testing.T) {
 	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
 		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
 	}
+	// The seam is hs's switch itself, not a stand-in.
+	setFastResume(true)
+	if !wg.FastResume() {
+		t.Fatal("the switch does not reach wg.FastResume")
+	}
+	setFastResume(false)
+	if wg.FastResume() {
+		t.Fatal("the switch does not turn wg.FastResume off")
+	}
 	var got []bool
 	saved := setFastResume
 	setFastResume = func(on bool) { got = append(got, on) }
@@ -530,6 +540,7 @@ func TestFastResumeClaims(t *testing.T) {
 	}
 	for _, want := range []string{"隧道扩展重新启动后的第一次连接仍是普通连接。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
 		"开启 QUIC 握手伪装时不生效", "-early-data", "效果尚未测量", "不到 10 分钟", "被重放的请求不会转发任何数据。",
+		"开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。",
 		"省不了这次往返", "本次改用 TCP 通道，这个网络之后也会先用 TCP；在延迟高或刚换网络时可能比现在更慢。"} {
 		if !strings.Contains(row.Info, want) {
 			t.Errorf("info lacks %q", want)

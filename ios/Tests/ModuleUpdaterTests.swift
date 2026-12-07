@@ -465,22 +465,32 @@ final class ModuleUpdaterTests: XCTestCase {
     /// so the timer fires even when the cooperative pool is starved.
     @MainActor
     static func within(_ seconds: Double, _ step: String, _ operation: @escaping @MainActor () async -> Void) async throws {
-        final class Once {
+        @MainActor final class Once {
             var continuation: CheckedContinuation<Bool, Never>?
+            var work: Task<Void, Never>?
+            var timer: Task<Void, Never>?
+            /// Resumes the caller once; the side that lost is cancelled (the sleeper when the
+            /// operation finished, the operation on a timeout), so neither outlives the test.
             func finish(_ value: Bool) {
-                continuation?.resume(returning: value)
-                continuation = nil
+                guard let continuation else { return }
+                self.continuation = nil
+                continuation.resume(returning: value)
+                if value { timer?.cancel() } else { work?.cancel() }
             }
         }
         let once = Once()
         let finished = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             once.continuation = continuation
-            Task { @MainActor in
+            once.work = Task { @MainActor in
                 await operation()
                 once.finish(true)
             }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(seconds))
+            once.timer = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: .seconds(seconds))
+                } catch {
+                    return
+                }
                 once.finish(false)
             }
         }

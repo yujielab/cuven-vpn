@@ -21,6 +21,8 @@ const (
 	// The relay admits early data only on a ticket issued within the last 10 minutes (earlyWindow), and quic-go
 	// issues one ticket per connection, at its handshake.
 	fastResumeWhen = "距上次连接同一服务器开始不到 10 分钟时再次连接，在握手完成前就发送连接请求，节省一次往返。"
+	// The relay's SETTINGS are remembered only while the switch is on (rememberSettings checks FastResume()).
+	fastResumeFirst = "开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。"
 	// A seen nonce (425), a full nonce cache, a relay restart or an aged ticket: the request is redone in 1-RTT.
 	fastResumeRejected = "服务器不接受时（例如服务器重启过或超过 10 分钟），按普通方式重新发送请求，省不了这次往返。"
 	// connectEarly closes a connection whose handshake misses the race's head start (max(300 ms, 3 × the relay's last
@@ -39,7 +41,7 @@ func init() {
 		ID:     experimentFastResume,
 		Title:  "快速恢复连接",
 		Detail: "再次连接同一服务器时，在握手完成前就发送连接请求",
-		Info: fastResumeWhen + "被重放的请求不会转发任何数据。" + fastResumeRejected +
+		Info: fastResumeWhen + fastResumeFirst + "被重放的请求不会转发任何数据。" + fastResumeRejected +
 			"需要服务器开启 -early-data（实验性，默认关闭），否则和现在一样。" + fastResumeSlowHandshake +
 			"开启 QUIC 握手伪装时不生效。" + fastResumeForwardSecrecy + fastResumeRestart + "效果尚未测量。下次连接时生效。",
 		Memory:     fastResumeMemory,

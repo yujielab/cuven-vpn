@@ -145,11 +145,19 @@ final class ExemptionDeliveryTests: XCTestCase {
         XCTAssertFalse(ExtensionErasure.apply(generation: "B", defaults: defaults, readable: { true }))
         XCTAssertNotNil(defaults.object(forKey: TerminalNoticeGate.storageKey))
         XCTAssertNotNil(defaults.object(forKey: AlertBudgetStore.storageKey))
-        // At most 4 are remembered, the newest kept.
-        for generation in ["C", "D", "E"] {
+        // At most 4 are remembered, least recently started dropped first: A in daily use survives a fifth.
+        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["A", "B"])
+        for generation in ["C", "D"] {
             XCTAssertTrue(ExtensionErasure.apply(generation: generation, defaults: defaults, readable: { true }))
         }
-        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["B", "C", "D", "E"])
+        XCTAssertFalse(ExtensionErasure.apply(generation: "A", defaults: defaults, readable: { true }))
+        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["B", "C", "D", "A"], "a start moves A last")
+        XCTAssertTrue(ExtensionErasure.apply(generation: "E", defaults: defaults, readable: { true }))
+        XCTAssertEqual(ExtensionErasure.recorded(in: defaults), ["C", "D", "A", "E"], "B, the least recent, goes")
+        fill()
+        XCTAssertFalse(ExtensionErasure.apply(generation: "A", defaults: defaults, readable: { true }),
+                       "A, in daily use, does not clear again")
+        XCTAssertNotNil(defaults.object(forKey: AlertBudgetStore.storageKey))
 
         // Every tunnel-side preference is cleared, the floor, or the generation record.
         let tunnelKeys = StorageManifest.defaults.filter { $0.site != .app }.map(\.name)
