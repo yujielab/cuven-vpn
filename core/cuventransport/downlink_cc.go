@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
@@ -118,8 +119,36 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	}()
 	if ok {
 		h.counters.add(counter)
+		if lt, isLT := controller.(*losstol.Controller); isLT {
+			registerTrmLossTol(conn, lt)
+		}
 	}
 	return ok
+}
+
+// trmLossTol maps a trm session's connection to its loss-tolerant downlink controller, so the session's FEC egress
+// loss (LOSSY-1's FECLossObserver on the relay port) can be fed to it: trmAmbientLoss. An entry lives as long as
+// its connection.
+var trmLossTol sync.Map // *quic.Conn → *losstol.Controller
+
+func registerTrmLossTol(conn *quic.Conn, lt *losstol.Controller) {
+	trmLossTol.Store(conn, lt)
+	go func() {
+		<-conn.Context().Done()
+		trmLossTol.Delete(conn)
+	}()
+}
+
+// trmAmbientLoss gives conn's loss-tolerant downlink controller, if it has one, the path's random loss measured by
+// the peer's FEC egress (a fraction). Non-blocking; a no-op for any other session. At the merge with LOSSY-1:
+// func (p relayFECPort) AmbientLoss(f float64) { trmAmbientLoss(p.h3.conn, f) }.
+func trmAmbientLoss(conn *quic.Conn, f float64) {
+	if conn == nil {
+		return
+	}
+	if v, ok := trmLossTol.Load(conn); ok {
+		v.(*losstol.Controller).SetAmbientLoss(f)
+	}
 }
 
 // switchDownlink calls DownlinkSwitch with a panic counted as a failed switch: the session was already authorized
