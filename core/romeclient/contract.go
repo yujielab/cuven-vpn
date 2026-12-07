@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -144,10 +145,17 @@ type EarlyState struct {
 type DialFunc func(ctx context.Context, cfg *Config, kind CarrierKind, addr netip.AddrPort, tlsCache tls.ClientSessionCache,
 	early *EarlyState) (Carrier, error)
 
-// dialCarrier is R1's (Q) and A1's (T) seam: stubs until they land.
-var dialCarrier DialFunc = func(context.Context, *Config, CarrierKind, netip.AddrPort, tls.ClientSessionCache,
-	*EarlyState) (Carrier, error) {
-	return nil, errors.New("romeclient: carriers not implemented (R1, A1)")
+// dialers holds each carrier's dial: R1 registers carrier Q, A1 carrier T (each in its own file's init).
+var dialers = map[CarrierKind]DialFunc{}
+
+// dialCarrier dials kind with its registered dialer.
+func dialCarrier(ctx context.Context, cfg *Config, kind CarrierKind, addr netip.AddrPort, cache tls.ClientSessionCache,
+	early *EarlyState) (Carrier, error) {
+	d := dialers[kind]
+	if d == nil {
+		return nil, fmt.Errorf("romeclient: carrier %v not implemented", kind)
+	}
+	return d(ctx, cfg, kind, addr, cache, early)
 }
 
 // dialRace is A1's seam: the entrance addresses in order, each with carrier Q first and T after the head start (or
