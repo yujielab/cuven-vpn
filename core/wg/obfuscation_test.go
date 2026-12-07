@@ -663,11 +663,17 @@ func TestAlignedKeeper(t *testing.T) {
 		default:
 			t.Fatal("the keeper's keepalive did not signal the monitor")
 		}
-		// Inner data ends the alignment.
+		// Inner data ends the alignment and releases a probe already waiting (review: it waited up to 27 s).
+		waiting := o.alignedKeeper()
 		link.mu.Lock()
 		link.idle = false
 		link.mu.Unlock()
 		o.sentData(200, coverTransportMessage(1, 200))
+		select {
+		case <-waiting:
+		default:
+			t.Fatal("inner data did not release the waiting probe")
+		}
 		if o.alignedKeeper() != nil {
 			t.Fatal("still aligned after inner data")
 		}

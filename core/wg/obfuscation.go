@@ -450,6 +450,12 @@ func (o *clientObfuscation) unstretch() {
 	o.mu.Lock()
 	o.resetRampLocked()
 	o.mu.Unlock()
+	// A health probe waiting for the idle keeper (alignedKeeper) goes now: traffic is back, and a dead carrier must
+	// be found at once, not after the idle keeper's silence (review).
+	select {
+	case o.keeperFired <- struct{}{}:
+	default:
+	}
 	o.poke()
 }
 
