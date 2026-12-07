@@ -108,8 +108,8 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	if p == configs.WireGuard || p == configs.AmneziaWG {
 		l.Notes = append(l.Notes, "kernel WireGuard has no daemon to crash: its interface and wg-quick's routes would stay (依据文档)")
 	}
-	probe := func(name string) error {
-		ph, err := probePhase(n, lab, filepath.Join(dir, name+".pcap"))
+	probeAs := func(name, file string) error {
+		ph, err := probePhase(n, lab, filepath.Join(dir, file+".pcap"))
 		if err != nil {
 			return err
 		}
@@ -117,6 +117,7 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 		l.Phases = append(l.Phases, ph)
 		return nil
 	}
+	probe := func(name string) error { return probeAs(name, name) }
 	if err := probe("before"); err != nil {
 		return nil, err
 	}
@@ -138,15 +139,19 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	// then every 15 s; each probe records whether the client process is still running. A client that gave up and
 	// exited would fall into the crash case.
 	blocked := time.Now()
-	for _, at := range DownProbes {
+	for i, at := range DownProbes {
 		time.Sleep(time.Until(blocked.Add(at)))
 		alive, exit := n.Alive("client")
-		err = probe("down")
+		atSeconds := int(time.Since(blocked) / time.Second) // measured, at the probe's start
+		err = probeAs("down", fmt.Sprintf("down-%ds", atSeconds))
 		if err != nil {
 			break
 		}
+		if i == len(DownProbes)-1 && alive { // the last probe counts alive only if the client outlived it
+			alive, exit = n.Alive("client")
+		}
 		last := &l.Phases[len(l.Phases)-1]
-		last.AtSeconds, last.ClientAlive, last.ClientExit = int(at/time.Second), alive, exit
+		last.AtSeconds, last.ClientAlive, last.ClientExit = atSeconds, alive, exit
 	}
 	if out, derr := n.Exec("client", "nft", "delete table inet fieldlab"); derr != nil {
 		return nil, fmt.Errorf("nft delete: %v: %s", derr, out)

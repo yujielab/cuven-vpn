@@ -164,6 +164,9 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	// The connect episode is the first ConnectWindow after the session starts (with its two small requests); the
 	// idle window begins after it, so a client's start-up traffic (Solomon's front connect episode, say) is not
 	// counted as idle cover.
+	if o.Idle > 0 && connected.IsZero() {
+		return nil, fmt.Errorf("no second session started: the connect and idle windows have no start")
+	}
 	idleFrom := connected.Add(ConnectWindow)
 	if o.Idle > 0 {
 		time.Sleep(time.Until(idleFrom) + o.Idle)

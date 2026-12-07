@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 }
 
 // TestMeasureSolomon measures Cuven Solomon (HTTPS/3 and TCP carrier) exactly as TestMeasure measures the rivals,
-// at the default level (the relay has no other), and writes FIELDLAB_OUT/privacy-solomon-linux.json.
+// at the default level (the relay has no other; FIELDLAB_SOLOMON_ONLY picks one row), and writes FIELDLAB_OUT/privacy-solomon-linux.json.
 func TestMeasureSolomon(t *testing.T) {
 	out := os.Getenv("FIELDLAB_OUT")
 	if out == "" || os.Geteuid() != 0 {
@@ -54,6 +54,9 @@ func TestMeasureSolomon(t *testing.T) {
 		domain  bool
 	}{{"https3", false}, {"https3", true}, {"tcp", false}, {"tcp", true}} {
 		carrier := mode.carrier
+		if only := os.Getenv("FIELDLAB_SOLOMON_ONLY"); only != "" && only != string(SolomonProtocol(carrier, mode.domain)) {
+			continue
+		}
 		p := SolomonProtocol(carrier, mode.domain)
 		dir := filepath.Join(out, "runs", string(p)+"-default")
 		os.RemoveAll(dir)
