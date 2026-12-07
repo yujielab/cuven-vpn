@@ -73,7 +73,12 @@ extension CoreStatsValues {
             splitPiecesSent: stats.splitPiecesSent,
             splitPiecesReceived: stats.splitPiecesReceived,
             splitIncomplete: stats.splitIncomplete,
-            serverIPLikelyBlocked: stats.serverIPLikelyBlocked
+            serverIPLikelyBlocked: stats.serverIPLikelyBlocked,
+            romeCarrier: stats.romeCarrier,
+            romeEarly: stats.romeEarly,
+            romeResumed: stats.romeResumed,
+            romeFlowsResumed: stats.romeFlowsResumed,
+            romeFlowsLost: stats.romeFlowsLost
         )
     }
 }

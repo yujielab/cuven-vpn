@@ -23,7 +23,7 @@ func init() {
 		// The lossy-long pick is decide's switch (bbr1 by default): BBRv3 collapsed at 10 % loss (2.5 against BBRv1's
 		// 17.6 Mbit/s, shield's lossy A/B, 80 ms, n=1), so the push no longer overrides it. The clean pick stays
 		// BBRv3 for bufferbloat.
-		ccClean = tunnelCCBBR3
+		ccCleanV.Store(tunnelCCBBR3)
 		wg.EnableExperimentalBBR3(true)
 	}
 }

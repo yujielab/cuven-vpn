@@ -93,8 +93,8 @@ final class ExperimentalTests: XCTestCase {
                        "高安全模式 offers no 对比测试")
         XCTAssertEqual(ExperimentalCatalog.comparable([Self.feature("field", profile: true)], saved: saved, savedOn: []), [],
                        "a profile field is the same in both arms")
-        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: false, https3: false, highSecurity: true),
-                       ["hy2", "high"])
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: true, highSecurity: true),
+                       ["cuven", "https3", "high"])
     }
 
     func testOnCountSkipsUnknownAndUnavailableIDs() {
@@ -345,7 +345,7 @@ final class ExperimentalTests: XCTestCase {
 
         XCTAssertTrue(run.rows.contains(.init(title: "因回退或功能未生效未计入", a: "1", b: "3")))
         let report = run.report(appVersion: "1")
-        XCTAssertTrue(report.contains("回退到 Hysteria 2 的连接不计入"))
+        XCTAssertTrue(report.contains("只计入在 Cuven Solomon（WireGuard）上运行"))
         XCTAssertTrue(report.contains("因回退或功能未生效未计入\t1\t3"))
         XCTAssertFalse(report.contains("更新前记录的连接"))
         let restored = try XCTUnwrap(ComparisonRun(record: run.record, feature: feature, now: later + 200))
@@ -497,37 +497,22 @@ final class ExperimentalTests: XCTestCase {
     }
 
     func testCoreArgumentsAndConditions() throws {
-        let hy2 = try VPNProfile(host: "203.0.113.1", experiments: ["hop", "rot"])
+        let hy2 = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop", "rot"])
         let args = ExperimentalStart.coreArguments(profile: hy2, option: "x-1,bad id")
         XCTAssertEqual(args.saved, "hop,rot")
         XCTAssertEqual(args.arm, "x-1", "arm ids stay apart for the core's stricter rule")
-        XCTAssertEqual(args.conditions, "hy2")
+        XCTAssertEqual(args.conditions, "", "Hysteria 2 meets no condition: it is no longer supported")
         XCTAssertEqual(ExperimentalStart.coreArguments(profile: hy2, option: nil).arm, "")
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: true, https3: false),
                        ["cuven", "https3", "smart"], "smart mode always uses HTTPS/3")
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: true), ["cuven", "https3"])
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: false, https3: false), ["cuven", "rawudp"])
-        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: true, https3: false), ["hy2", "smart"])
-    }
-
-    /// 连接前先确认目标 (D17-A2b): Hysteria 2 only, 高安全模式 included; the extension reads it from the
-    /// core's result.
-    func testDialFirstNeedsHysteria2() {
-        let dialFirst = Self.feature("dial-first", requires: ["hy2"])
-        typealias C = ExperimentalCatalog.Configuration
-        XCTAssertNil(ExperimentalCatalog.unavailableReason(dialFirst, in: C(transport: .hy2, smartMode: false)))
-        XCTAssertNil(ExperimentalCatalog.unavailableReason(dialFirst, in: C(transport: .hy2, smartMode: false,
-                                                                             highSecurity: true)))
-        XCTAssertEqual(ExperimentalCatalog.unavailableReason(dialFirst, in: C(transport: .cuvenWG, smartMode: false)),
-                       "需要 Hysteria 2。")
-        XCTAssertTrue(ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: "ack-thinning, dial-first"))
-        XCTAssertFalse(ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: "dial-first-v2,ack-thinning"))
-        XCTAssertFalse(ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: ""))
+        XCTAssertEqual(ExperimentalStart.conditions(transport: .hy2, smartMode: true, https3: false), ["smart"])
     }
 
     func testAppProcessArgumentsFollowTheExtensionsPath() throws {
         XCTAssertTrue(ExperimentalStart.appArguments(nil, arm: "x") == ("", "", ""), "nothing without a configuration")
-        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["hop"])
+        let profile = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop"])
         let args = ExperimentalStart.appArguments(profile, arm: "ack-thinning,bad id")
         XCTAssertEqual(args.arm, "ack-thinning", "the arm is cleaned exactly as for the extension")
         XCTAssertEqual(args.saved, "hop")
@@ -558,7 +543,7 @@ final class ExperimentalTests: XCTestCase {
     }
 
     func testProfileKeepsAValidSortedList() throws {
-        let profile = try VPNProfile(host: "203.0.113.1", experiments: ["rot", "hop", "rot", "bad id", ""])
+        let profile = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["rot", "hop", "rot", "bad id", ""])
         XCTAssertEqual(profile.experiments, ["hop", "rot"])
         let decoded = try VPNProfile.decode(JSONEncoder().encode(profile))
         XCTAssertEqual(decoded.experiments, ["hop", "rot"])
@@ -568,12 +553,12 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(try alternate.withSwitches(of: profile).experiments, ["hop", "rot"],
                        "the alternate protocol inherits the list; the core drops what it cannot use")
         let many = (0..<50).map { "f\($0)" }
-        XCTAssertEqual(try VPNProfile(host: "203.0.113.1", experiments: many).experiments.count, VPNProfile.maxExperiments)
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: many).experiments.count, VPNProfile.maxExperiments)
     }
 
     func testOldProfilesLoadWithoutExperiments() throws {
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: JSONEncoder().encode(VPNProfile(host: "203.0.113.1", experiments: ["hop"]))
+            with: JSONEncoder().encode(VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop"]))
         ) as? [String: Any])
         fields.removeValue(forKey: "experiments")
         XCTAssertEqual(try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields)).experiments, [])
@@ -583,7 +568,7 @@ final class ExperimentalTests: XCTestCase {
     }
 
     func testSettingsChangesCountExperiments() throws {
-        let saved = try SettingsValues(profile: VPNProfile(host: "203.0.113.1", experiments: ["hop"]))
+        let saved = try SettingsValues(profile: VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["hop"]))
         var draft = saved
         draft.experiments = ["rot"]
         XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: saved, draftDiffers: true), [.experiments])

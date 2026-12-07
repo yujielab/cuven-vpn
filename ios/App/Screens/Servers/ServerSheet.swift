@@ -90,7 +90,7 @@ struct ServerSheet: View {
     }
 
     private var count: Int {
-        (vpn.server == nil ? 0 : 1) + (vpn.alternateServer == nil ? 0 : 1)
+        vpn.server == nil ? 0 : 1
     }
 
     // MARK: List
@@ -98,45 +98,9 @@ struct ServerSheet: View {
     private func serverList(primary: ServerDetails) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ServerSheetRow(server: primary, role: .primary, expanded: $expanded)
-            if let alternate = vpn.alternateServer {
-                PageDivider(leading: PageMetrics.cardPadding + PageMetrics.letterTile + Space.s)
-                ServerSheetRow(server: alternate, role: .alternate, expanded: $expanded)
-            } else if vpn.hasSavedConfiguration {
-                PageDivider(leading: PageMetrics.cardPadding + PageMetrics.letterTile + Space.s)
-                addAlternateRow
-            }
         }
         .pageCard(padding: nil)
         .animation(PageMotion.adaptive(PageMotion.expand, reduceMotion), value: expanded)
-    }
-
-    /// 添加备用服务器: scan another protocol's code; disabled with the reason under it.
-    private var addAlternateRow: some View {
-        let reason = vpn.canScanAlternate ? nil : vpn.alternateScanBlockReason
-        return Button {
-            router.scan(.alternate)
-        } label: {
-            HStack(alignment: .center, spacing: Space.s) {
-                ServerLetterTile(name: "", systemImage: "plus")
-                VStack(alignment: .leading, spacing: Space.hair) {
-                    Text("添加备用服务器")
-                        .font(.body)
-                        .foregroundStyle(PageColor.text)
-                    Text(reason ?? "所在网络阻断当前协议时，可以自动切换到另一种协议。")
-                        .font(.subheadline)
-                        .foregroundStyle(PageColor.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, PageMetrics.cardPadding)
-            .padding(.vertical, PageMetrics.rowPadding)
-            .frame(minHeight: 64)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!vpn.canScanAlternate)
-        .accessibilityHint(reason ?? "扫描另一种协议的二维码")
     }
 
     /// 扫描二维码 as a grey pill at the end of the list (it also stays in 主屏幕's toolbar).
@@ -163,7 +127,7 @@ struct ServerSheet: View {
 
     private var empty: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            Text("还没有服务器。支持 CUVEN1 二维码和 hysteria2:// 链接，也可以从照片或截图识别。在服务器上运行一键部署脚本后，终端会显示二维码。部署时默认使用你自己的域名（--domain，自动申请受信任的证书）；只有 IP 地址时可加 --no-domain，但服务器更容易被识别。")
+            Text("还没有服务器。支持 Cuven Solomon（CUVEN1）和 Cuven Rome（ROME1）二维码，也可以从照片或截图识别。在服务器上运行一键部署脚本后，终端会显示二维码。部署时默认使用你自己的域名（--domain，自动申请受信任的证书）；只有 IP 地址时可加 --no-domain，但服务器更容易被识别。")
                 .font(.subheadline)
                 .foregroundStyle(PageColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -345,9 +309,6 @@ private struct ServerSheetRow: View {
                 PageValueRow("隧道地址", value: redaction.value(addresses))
                     .localCopyMenu(addresses)
             }
-            if vpn.alternateServer != nil {
-                fallbackRow
-            }
             rescan
                 .padding(.top, Space.xs)
         }
@@ -356,32 +317,13 @@ private struct ServerSheetRow: View {
         .padding(.bottom, PageMetrics.cardPadding)
     }
 
-    /// 自动切换 is a property of the pair, chosen in 设置 › 协议.
-    private var fallbackRow: some View {
-        let on = vpn.automaticFallback && vpn.hasAlternateTransport
-        return VStack(alignment: .leading, spacing: 0) {
-            PageValueRow("自动切换", value: on ? "已开启" : "未开启")
-            Button {
-                router.showsServers = false
-                router.show(.protocolPicker)
-            } label: {
-                Text("在“协议”中更改")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PageColor.accentText)
-                    .frame(minHeight: Layout.minTapTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
     private var rescanEnabled: Bool {
-        role == .primary ? vpn.canEdit : vpn.canScanAlternate
+        vpn.canEdit
     }
 
     private var rescanReason: String? {
         guard !rescanEnabled else { return nil }
-        return role == .primary ? vpn.editBlockReason : vpn.alternateScanBlockReason
+        return vpn.editBlockReason
     }
 
     private var rescan: some View {

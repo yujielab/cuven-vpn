@@ -52,15 +52,15 @@ func TestCCAutoRule(t *testing.T) {
 	long, short := 150*time.Millisecond, 40*time.Millisecond
 	// A new network starts on ccClean. One lossy window is not enough; the second of three is (a short path: loss alone
 	// asks for the loss-tolerant pick).
-	if choice, changed := step("A", ccTestWindow(30, short, false)); changed || choice != ccClean {
+	if choice, changed := step("A", ccTestWindow(30, short, false)); changed || choice != ccClean() {
 		t.Fatalf("after one lossy window: %d %v", choice, changed)
 	}
-	if choice, changed := step("A", ccTestWindow(30, short, false)); !changed || choice != ccLossyLong {
+	if choice, changed := step("A", ccTestWindow(30, short, false)); !changed || choice != ccLossyLong() {
 		t.Fatalf("after two lossy windows: %d %v", choice, changed)
 	}
 	// Six clean windows would return to ccClean, but not within 10 minutes of the last change.
 	for range ccCleanWindows {
-		if choice, changed := step("A", ccTestWindow(0, short, false)); changed || choice != ccLossyLong {
+		if choice, changed := step("A", ccTestWindow(0, short, false)); changed || choice != ccLossyLong() {
 			t.Fatalf("a change within 10 minutes: %d %v", choice, changed)
 		}
 	}
@@ -68,16 +68,16 @@ func TestCCAutoRule(t *testing.T) {
 	// A window that is not clean restarts the count: six clean windows straddling a lossy one do not yet return.
 	step("A", ccTestWindow(30, short, false))
 	for range ccCleanWindows - 1 {
-		if choice, changed := step("A", ccTestWindow(0, short, false)); changed || choice != ccLossyLong {
+		if choice, changed := step("A", ccTestWindow(0, short, false)); changed || choice != ccLossyLong() {
 			t.Fatalf("clean windows straddling a lossy one returned: %d %v", choice, changed)
 		}
 	}
-	if choice, changed := step("A", ccTestWindow(0, short, false)); !changed || choice != ccClean {
+	if choice, changed := step("A", ccTestWindow(0, short, false)); !changed || choice != ccClean() {
 		t.Fatalf("clean after 10 minutes: %d %v", choice, changed)
 	}
 	// A long path (base delay ≥ 80 ms) picks L without any loss, and its loss-free windows are not clean.
 	step("G", ccTestWindow(0, long, false))
-	if choice, changed := step("G", ccTestWindow(0, long, false)); !changed || choice != ccLossyLong {
+	if choice, changed := step("G", ccTestWindow(0, long, false)); !changed || choice != ccLossyLong() {
 		t.Fatalf("a long path: %d %v", choice, changed)
 	}
 	// A standing queue on a short path inflates SRTT, not MinRTT: still clean, so the clean pick (BBRv3, for
@@ -87,14 +87,14 @@ func TestCCAutoRule(t *testing.T) {
 	for range 3 {
 		step("H", bloat)
 	}
-	if a.choice("H") != ccClean {
+	if a.choice("H") != ccClean() {
 		t.Fatalf("a bloated short path left the clean pick: %d", a.choice("H"))
 	}
 	// Light loss on a short path never picks L.
 	for range 10 {
 		step("B", ccTestWindow(15, short, false))
 	}
-	if a.choice("B") != ccClean {
+	if a.choice("B") != ccClean() {
 		t.Fatalf("light loss: %d", a.choice("B"))
 	}
 	// Ten lost packets at least: 2 % of a small window is not lossy.
@@ -102,13 +102,13 @@ func TestCCAutoRule(t *testing.T) {
 	for range 3 {
 		step("D", small)
 	}
-	if a.choice("D") != ccClean {
+	if a.choice("D") != ccClean() {
 		t.Fatal("nine lost packets counted as lossy")
 	}
 	// A policer: back to NewReno at once, even within 10 minutes of a change; L never runs while it is active.
 	step("E", ccTestWindow(30, short, false))
 	step("E", ccTestWindow(30, short, false))
-	if a.choice("E") != ccLossyLong {
+	if a.choice("E") != ccLossyLong() {
 		t.Fatal("E is not lossy")
 	}
 	if choice, changed := step("E", ccTestWindow(30, short, true)); !changed || choice != tunnelCCNewReno {
@@ -128,12 +128,12 @@ func TestCCAutoRule(t *testing.T) {
 		t.Fatalf("a policed window left the clean count at %d", n.clean)
 	}
 	// Networks are separate: E's policer left A alone.
-	if a.choice("A") != ccClean || a.choice("unseen") != ccClean {
+	if a.choice("A") != ccClean() || a.choice("unseen") != ccClean() {
 		t.Fatal("state leaked between networks")
 	}
 	// A: clean→L→clean; G: clean→L; E: clean→L→NewReno; F: clean→NewReno when ccClean is not NewReno.
 	want := int64(5)
-	if ccClean != tunnelCCNewReno {
+	if ccClean() != tunnelCCNewReno {
 		want++
 	}
 	if got := a.switchCount(); got != want {
@@ -210,7 +210,7 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 		choices := run(cell)
 		picked, wants := false, false
 		for i, c := range choices {
-			picked = picked || c == ccLossyLong
+			picked = picked || c == ccLossyLong()
 			wants = wants || cells[cell][i].lossTolerant() || cells[cell][i].random()
 		}
 		lossy, isLossy := want[cell]
@@ -363,7 +363,7 @@ func TestTunnelCCConfig(t *testing.T) {
 			t.Errorf("mode %d, 高安全 %v: TunnelCC %d, chooser %v", test.mode, test.high, got.TunnelCC, got.CCChooser != nil)
 		}
 		if test.wantChooser {
-			if c := got.CCChooser(); c != wg.TunnelCC(ccClean) { // a new network starts on the clean pick
+			if c := got.CCChooser(); c != wg.TunnelCC(ccClean()) { // a new network starts on the clean pick
 				t.Errorf("自动 before any window chose %d", c)
 			}
 			// 自动's rule on this network turns the chooser to L.
@@ -372,7 +372,7 @@ func TestTunnelCCConfig(t *testing.T) {
 				at = at.Add(10 * time.Second)
 				engine.auto.observe(ccNetworkKey(), ccTestWindow(30, 150*time.Millisecond, false), at)
 			}
-			if c := got.CCChooser(); c != wg.TunnelCC(ccLossyLong) {
+			if c := got.CCChooser(); c != wg.TunnelCC(ccLossyLong()) {
 				t.Errorf("自动 on a lossy, long path chose %d", c)
 			}
 		}
@@ -498,7 +498,7 @@ func TestAutoFeed(t *testing.T) {
 			continue
 		}
 		waitUntil(t, func() bool { return len(stack.uplinks()) == 1 })
-		if got := stack.uplinks(); got[0] != wg.TunnelCC(ccLossyLong) || cfg.CCChooser() != wg.TunnelCC(ccLossyLong) {
+		if got := stack.uplinks(); got[0] != wg.TunnelCC(ccLossyLong()) || cfg.CCChooser() != wg.TunnelCC(ccLossyLong()) {
 			t.Fatalf("after two lossy, long windows: uplink %v, chooser %d", got, cfg.CCChooser())
 		}
 		stack.trial(true)
@@ -517,7 +517,7 @@ func TestAutoFeed(t *testing.T) {
 		SetNetworkIdentity("other network")
 		NewEngine().NetworkChanged(true, "pdp_ip0", 2, 2, 4)
 		waitUntil(t, func() bool { return len(stack.uplinks()) == 4 })
-		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong) || got[3] != wg.TunnelCC(ccClean) {
+		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong()) || got[3] != wg.TunnelCC(ccClean()) {
 			t.Fatalf("across a network change: uplink %v", got)
 		}
 		// Windows measured on the old network, read after the change, count for the old network; a policer signal on
@@ -536,7 +536,7 @@ func TestAutoFeed(t *testing.T) {
 		for range 2 {
 			stack.close(wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond, Network: "previous"}, false)
 		}
-		waitUntil(t, func() bool { return engine.auto.choice("previous") == ccLossyLong })
+		waitUntil(t, func() bool { return engine.auto.choice("previous") == ccLossyLong() })
 		stack.close(wg.WindowView{DownLoss: 0.03, DownLost: 90, SRTT: 150 * time.Millisecond, Network: "previous"}, false)
 		stack.close(wg.WindowView{Network: "marker"}, false)
 		waitUntil(t, func() bool {
@@ -545,7 +545,7 @@ func TestAutoFeed(t *testing.T) {
 			_, ok := engine.auto.networks["marker"]
 			return ok
 		})
-		if engine.auto.choice("previous") != ccLossyLong {
+		if engine.auto.choice("previous") != ccLossyLong() {
 			t.Fatal("the current network's A/B was applied to the old network's window")
 		}
 		if engine.auto.choice(ccNetworkKey()) != tunnelCCNewReno || engine.auto.choice("") != old || engine.auto.switchCount() != before+1 {
@@ -629,9 +629,7 @@ func TestSyncUplink(t *testing.T) {
 // A network where BBRv3 fell back to NewReno avoids it for an hour: 断路器 takes its place, at once and for new
 // lossy, long stretches; the carrier's status is what tells (requested BBRv3, NewReno in effect, no error).
 func TestCCAutoBBR3FallBack(t *testing.T) {
-	restore := ccLossyLong
-	ccLossyLong = tunnelCCBBR3
-	t.Cleanup(func() { ccLossyLong = restore })
+	setCCPicks(t, ccClean(), tunnelCCBBR3)
 	engine := NewEngine()
 	at := time.Unix(1_800_000_000, 0)
 	lossy := func() (int64, bool) {
@@ -691,9 +689,10 @@ func TestCCAutoBBR3FallBack(t *testing.T) {
 func TestAutoFeedBBR3FallBack(t *testing.T) {
 	resetHint(t)
 	resetNetworkIdentity(t)
-	restoreL, restorePoll := ccLossyLong, ccPollInterval
-	ccLossyLong, ccPollInterval = tunnelCCBBR3, time.Millisecond
-	t.Cleanup(func() { ccLossyLong, ccPollInterval = restoreL, restorePoll })
+	setCCPicks(t, ccClean(), tunnelCCBBR3)
+	restorePoll := ccPollInterval
+	ccPollInterval = time.Millisecond
+	t.Cleanup(func() { ccPollInterval = restorePoll })
 	stack := &viewTunnel{}
 	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
 	engine := NewEngine()

@@ -455,14 +455,14 @@ struct ComparisonRun: Equatable, Sendable {
             lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
         }
         if solomonOnly {
-            lines.append("只计入在 Cuven Solomon（WireGuard）上运行、且 B 组开启了该功能的连接；回退到 Hysteria 2 的连接不计入")
+            lines.append("只计入在 Cuven Solomon（WireGuard）上运行、且 B 组开启了该功能的连接")
         }
         if tally(.a).fallbackUnchecked == true || tally(.b).fallbackUnchecked == true {
             lines.append("更新前记录的连接未区分是否回退到 Hysteria 2，可能包含未运行该功能的连接")
         }
         if let armNote { lines.append(armNote) }
         if countsWakes {
-            lines.append("唤醒只计入连接在 Cuven Solomon 上且有可用网络时的唤醒（智能模式切到 Hysteria 2 时不计）；只统计读到的部分")
+            lines.append("唤醒只计入连接在 Cuven Solomon 上且有可用网络时的唤醒；只统计读到的部分")
         }
         lines.append("项目\tA 现状\tB 开启")
         lines += rows.map { "\($0.title)\t\($0.a)\t\($0.b)" }

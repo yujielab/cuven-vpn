@@ -237,6 +237,8 @@ final class TunnelStatsModel {
     /// active-transport question (VPNController.queryActiveTransport).
     private func accept(_ s: TunnelStatsSnapshot, vpn: VPNController) {
         accept(s)
+        // A 2-in-1 server: which protocol carries new flows, which one's flows are finishing.
+        vpn.noteProtocolState(s.protocolSwitch)
         if s.phase == TunnelStatsSnapshot.Phase.connected.rawValue, let transport = s.transportValue {
             vpn.noteActiveTransport(transport)
         }
