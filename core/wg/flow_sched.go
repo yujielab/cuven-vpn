@@ -37,6 +37,7 @@ const (
 	schedTable = 4096
 	// schedHandshakeFlow is the flow key of WireGuard handshake messages.
 	schedHandshakeFlow = 1
+	wgTypeCookieReply  = 3
 )
 
 // schedEntry is one inner packet read by wireguard-go: its transport message length and its tag.
@@ -48,9 +49,10 @@ type schedEntry struct {
 
 // flowTagger tags the transport messages the bind sends with their inner flow. A nil one tags nothing.
 type flowTagger struct {
-	mtu  int
-	seed maphash.Seed
-	now  func() time.Time
+	mtu      int
+	extended bool // Config.FlowFairQueue: a flow's first schedEarly packets and priority flows also start flows
+	seed     maphash.Seed
+	now      func() time.Time
 
 	mu    sync.Mutex
 	queue [dupQueue]schedEntry
@@ -70,18 +72,14 @@ func (g *flowTagger) noteInner(packet []byte) {
 	if g == nil {
 		return
 	}
-	padded := (len(packet) + 15) &^ 15
-	if g.mtu > 0 && padded > g.mtu {
-		padded = g.mtu
-	}
 	flow, ok := g.flowKey(packet)
-	start := flowStartPacket(packet)
+	start := flowStartPacket(packet) // the one definition, shared with LOSSY-E's duplicator
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if _, p := g.prio[flow]; ok && p {
+	if _, p := g.prio[flow]; ok && p && g.extended {
 		start = true
 	}
-	if ok {
+	if ok && g.extended {
 		n := g.early[flow]
 		if n < schedEarly {
 			if len(g.early) >= schedTable {
@@ -91,7 +89,8 @@ func (g *flowTagger) noteInner(packet []byte) {
 			start = true
 		}
 	}
-	entry := schedEntry{wireLen: uint16(min(padded+wgTransportExtra, 0xffff)), tag: sendq.Tag{Flow: flow, Start: start},
+	start = start && flowStartKeep.Load()
+	entry := schedEntry{wireLen: uint16(min(g.wireLen(len(packet)), 0xffff)), tag: sendq.Tag{Flow: flow, Start: start},
 		at: g.now().UnixNano()}
 	if g.count == dupQueue {
 		g.head = (g.head + 1) % dupQueue
@@ -115,8 +114,8 @@ func (g *flowTagger) tags(messages [][]byte) []sendq.Tag {
 			continue
 		}
 		switch binary.LittleEndian.Uint32(msg[:4]) {
-		case wgTypeInitiation, wgTypeResponse:
-			out[i] = sendq.Tag{Flow: schedHandshakeFlow, Start: true}
+		case wgTypeInitiation, wgTypeResponse, wgTypeCookieReply:
+			out[i] = sendq.Tag{Flow: schedHandshakeFlow, Start: flowStartKeep.Load()}
 		case wgTypeTransport:
 			if len(msg) > wgTransportExtra {
 				out[i] = g.match(len(msg), now)
@@ -214,7 +213,7 @@ func (g *flowTagger) markPriority(packet []byte) {
 // (its DoH connections) and forwarded DNS. With Config.FlowFairQueue on, every packet of its flow rides the send
 // queue's flow-start lane; off, it is WritePacket.
 func (t *Tunnel) WritePriorityPacket(packet []byte) error {
-	t.mgr.tagger.markPriority(packet)
+	t.mgr.starts.markPriority(packet)
 	return t.WritePacket(packet)
 }
 
@@ -243,15 +242,15 @@ func (t schedTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error) {
 	return n, err
 }
 
-// withFlowScheduling wraps the TUN wireguard-go reads with a tagger and gives it to the bind when on.
-func withFlowScheduling(on bool, mtu int, m *carrierManager, device tun.Device, bind *relayBind) tun.Device {
-	if !on {
-		return device
-	}
+// withFlowScheduling wraps the TUN wireguard-go reads with the tagger and gives it to the bind. The tagger always
+// runs: it feeds REL-4 part 1's exemption (SetFlowStartProtection) on every carrier; fair (Config.FlowFairQueue)
+// adds the HTTPS/3 queue's fair mode and the extended flow starts (a flow's first packets, priority flows).
+func withFlowScheduling(fair bool, mtu int, m *carrierManager, device tun.Device, bind *relayBind) tun.Device {
 	g := newFlowTagger(mtu)
+	g.extended = fair
 	bind.tagger = g
-	m.tagger = g
-	m.flowFair = true
+	m.starts = g
+	m.flowFair = fair
 	return schedTUN{Device: device, tagger: g}
 }
 
