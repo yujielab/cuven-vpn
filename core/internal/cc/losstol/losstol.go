@@ -458,7 +458,7 @@ func (c *Controller) endRound() {
 		if clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1 {
 			c.floor += floorAlpha * (math.Min(loss, c.cfg.MaxLoss) - c.floor)
 		}
-		if excess {
+		if excess && clear {
 			c.excessRounds++
 		} else {
 			c.excessRounds = 0
@@ -468,8 +468,10 @@ func (c *Controller) endRound() {
 			congested = true
 		case loss > c.cfg.MaxLoss+c.cfg.Margin && queued:
 			congested = true // past what the sender may ever pay back
-		case excess && c.mode == modeCruise && c.excessRounds >= 3:
-			congested = true // a policer: excess loss with no queue, held
+		case excess && clear && c.mode == modeCruise && c.excessRounds >= 3:
+			// A policer: excess loss with no queue, held. A round with a queue is not one (a policer drops with
+			// none), and where a queue stands the floor cannot be learned, so random loss would look like excess.
+			congested = true
 		}
 	}
 	if c.cfg.QueueBackoff && c.mode == modeCruise && c.queueRounds >= 3 {
