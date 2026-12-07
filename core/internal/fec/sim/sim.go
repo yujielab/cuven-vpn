@@ -56,6 +56,8 @@ type Params struct {
 	// FEC.Step/Repairs are ignored. Repairs start off.
 	Adaptive bool
 	Levels   []Level
+	// LossEnd: the path stops dropping at this time (0: never), a lossy spell then a clean one.
+	LossEnd time.Duration
 	// Reorder is the share of forward datagrams the path delays past the next one (adjacent swaps).
 	Reorder float64
 	// ReorderWindow: the egress counts a gap as path loss only when the seq is still missing this long after the
@@ -97,12 +99,14 @@ var ConstrainedLevels = []Level{
 //   - every lossReportEvery it reports the two running totals (lost, judged) on the reverse path;
 //   - the ingress keeps the reports covering the last lossWindow judged seqs and steps up at once, to the highest
 //     level whose lower neighbour's ceiling the loss over them is confidently past (the Wilson 99 % lower bound);
-//   - it steps down only after levelDwell at the current level, to the lowest level whose ceiling the loss since
-//     the level was entered is confidently under 70 % of (the Wilson 99 % upper bound: evidence both ways, so a
-//     few seqs judged near a band's edge never flap the level).
+//   - it steps down only after levelDwell at the current level, to the lowest level whose ceiling the loss over the
+//     most recent min(seqs since the level was entered, downWindow) judged seqs is confidently under 70 % of (the
+//     Wilson 99 % upper bound: evidence both ways, so a few seqs judged near a band's edge never flap the level; a
+//     sliding window, so a long lossy spell does not hold the level long after it ended).
 const (
 	lossReportEvery = 50 * time.Millisecond
 	lossWindow      = 2048
+	downWindow      = 16384 // the step-down's window, in judged seqs
 	levelDwell      = 3 * time.Second
 	wilsonZ         = 2.576
 )
@@ -145,6 +149,14 @@ func GE(mean float64) func() LossModel {
 		return g
 	}
 }
+
+// endedLoss is a loss model that stops at Params.LossEnd.
+type endedLoss struct {
+	LossModel
+	s *sim
+}
+
+func (e endedLoss) Drop(r *rand.Rand) bool { return e.s.now < e.s.p.LossEnd && e.LossModel.Drop(r) }
 
 // Result is one run's reading.
 type Result struct {
@@ -256,7 +268,7 @@ type sim struct {
 	pending     []pendingGap    // gaps waiting out the reorder window, oldest first
 	lostTotal   int             // the egress's running totals
 	judgedTotal int
-	reports     []lossReport // the ingress's reports covering the last lossWindow judged seqs, oldest first
+	reports     []lossReport // the ingress's reports covering the last downWindow judged seqs, oldest first
 	levelMark   lossReport   // the totals when the level was entered
 	level       int          // the ingress's current adaptive level
 	levelSince  time.Duration
@@ -308,6 +320,9 @@ func Run(p Params) Result {
 		s.fwd, s.rev = p.NewLoss(), p.NewLoss()
 	} else {
 		s.fwd, s.rev = p.Loss, p.Loss
+	}
+	if p.LossEnd > 0 {
+		s.fwd, s.rev = endedLoss{s.fwd, s}, endedLoss{s.rev, s}
 	}
 	if p.FEC.Window > 0 {
 		cfg := p.FEC
@@ -796,13 +811,19 @@ func (s *sim) adapt(lost, judged int) {
 		return
 	}
 	s.reports = append(s.reports, now)
-	for len(s.reports) > 1 && judged-s.reports[1].judged >= lossWindow {
+	for len(s.reports) > 1 && judged-s.reports[1].judged >= downWindow {
 		s.reports = s.reports[1:]
 	}
-	from := lossReport{}
-	if judged >= lossWindow {
-		from = s.reports[0]
+	// back returns the newest report at least n judged seqs before this one (the zero report while there is none).
+	back := func(n int) lossReport {
+		for i := len(s.reports) - 1; i >= 0; i-- {
+			if judged-s.reports[i].judged >= n {
+				return s.reports[i]
+			}
+		}
+		return lossReport{}
 	}
+	from := back(lossWindow)
 	if judged-from.judged == 0 {
 		return
 	}
@@ -815,8 +836,12 @@ func (s *sim) adapt(lost, judged int) {
 			break
 		}
 	}
-	if since := judged - s.levelMark.judged; want == s.level && s.now-s.levelSince >= levelDwell && since > 0 {
-		hi := wilsonUpper(lost-s.levelMark.lost, since)
+	if want == s.level && s.now-s.levelSince >= levelDwell && judged > s.levelMark.judged {
+		base := back(downWindow) // the most recent downWindow seqs, or since the level was entered if fewer
+		if base.judged < s.levelMark.judged {
+			base = s.levelMark
+		}
+		hi := wilsonUpper(lost-base.lost, judged-base.judged)
 		for j := range s.level {
 			if hi < 0.7*levels[j].MaxLoss {
 				want = j

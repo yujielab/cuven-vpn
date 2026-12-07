@@ -213,3 +213,16 @@ func TestAdaptiveOverhead(t *testing.T) {
 		}
 	}
 }
+
+// R3's case: a long lossy spell must not hold the level after it ends. 3 % for 4 minutes, then a clean path: the
+// step-down window slides (the most recent 16,384 judged seqs), so repairs are off again within about that many
+// seqs and the dwell (at about 1,700 seqs a second, some 13 s), not for minutes.
+func TestAdaptAfterLossySpell(t *testing.T) {
+	p := adaptive(base(uniform(0.03), 80*time.Millisecond, "cubic", 1))
+	p.Duration, p.LossEnd = 6*time.Minute, 4*time.Minute
+	r := Run(p)
+	t.Logf("levels %v, %d switches, overhead %.1f %%", r.LevelTime, r.Switches, 100*r.Overhead())
+	if r.LevelTime[0] < 2*time.Minute-25*time.Second {
+		t.Fatalf("off for only %v of the clean 2 minutes", r.LevelTime[0])
+	}
+}
