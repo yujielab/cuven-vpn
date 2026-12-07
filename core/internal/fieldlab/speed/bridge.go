@@ -180,6 +180,9 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 			}
 			now := time.Now()
 			b.health.size(up, n)
+			if n >= 20 && buf[0]>>4 == 4 && binary.BigEndian.Uint16(buf[6:8])&0x3fff != 0 {
+				b.health.fragsIn[dir(up)].Add(1)
+			}
 			pieces := [][]byte{buf[:n]}
 			if n > pathMTU(b.Path) {
 				if !b.Path.Fragment {
@@ -348,7 +351,8 @@ var packetPool = sync.Pool{New: func() any { b := make([]byte, 0, bridgeMTU); re
 
 // packetOf is what the link sees of one IP packet. up orients the flow: the client namespace's end is the client.
 // fragment splits the IPv4 packet b, larger than mtu, into two fragments built in scratch (len(b) + 60 bytes or
-// more), as a router would (RFC 791), keeping b's own fragment offset and more-fragments bit. Both carry IP ID id
+// more): fragment-1400 is an in-path fragmenter that ignores DF (no PMTUD signal), where a real router would drop a
+// DF packet. Offsets follow RFC 791, keeping b's own fragment offset and more-fragments bit. Both carry IP ID id
 // (when b is not itself a fragment): Linux sends DF datagrams with ID 0, so reassembly at the receiver would mix
 // fragments of different datagrams; the model (Path.Fragment) delivers a datagram exactly when both fragments
 // arrive. It returns nil when b is not IPv4 or needs more than two fragments.
@@ -505,10 +509,11 @@ const spinMargin = 60 * time.Microsecond
 // minLagPackets is the run size from which the p99 bound applies: in a run of a few packets (a connect) the p99 is
 // the worst single packet, typically the first after idle, when the pacing thread wakes from a channel receive.
 // MaxLag bounds every run.
-// A run is also void when any packet is later than LagLimit (MaxLag, or a quarter of the path's round trip if that
-// is less: a 45 ms stall can double a 20 ms connect), or when it has more stalls (episodes of lag above LateLag) than
-// StallsAllowed: none in a run shorter than StallEvery (connect, page load), one per StallEvery plus one in a longer
-// one. A stall delays every packet queued behind it (≈ 80 at 100 Mbit/s), so stalls count as episodes.
+// A run is also void when any packet is later than MaxLag, or, in a job shorter than StallEvery (connect, page
+// load), later than LagLimit: a quarter of the path's round trip if that is less (a 45 ms stall can double a 20 ms
+// connect; R5: applied to bulk runs it voided most of them on a single 5 ms-late packet). It is also void with more
+// stalls (episodes of lag above LateLag) than StallsAllowed (a connect: none). A stall delays every packet queued
+// behind it (≈ 80 at 100 Mbit/s), so stalls count as episodes.
 const (
 	minLagPackets = 1000
 	MaxLag        = 50 * time.Millisecond
@@ -516,7 +521,8 @@ const (
 	StallEvery    = 10 * time.Second
 )
 
-// LagLimit is the largest delivery lag a run on p may have: MaxLag, or a quarter of p's round trip if less.
+// LagLimit is the largest delivery lag a job shorter than StallEvery on p may have: MaxLag, or a quarter of p's
+// round trip if less.
 func LagLimit(p Path) time.Duration {
 	if rtt := p.Up.Delay + p.Down.Delay; rtt > 0 {
 		return min(MaxLag, rtt/4)
@@ -524,9 +530,10 @@ func LagLimit(p Path) time.Duration {
 	return MaxLag
 }
 
-// StallsAllowed is how many stalls a run of span may have before it is void.
+// StallsAllowed is how many stalls a run of span may have before it is void: none under a second, then one plus
+// one per StallEvery (continuous: no cliff at StallEvery).
 func StallsAllowed(span time.Duration) int {
-	if span < StallEvery {
+	if span < time.Second {
 		return 0
 	}
 	return 1 + int(span/StallEvery)
@@ -546,13 +553,14 @@ type health struct {
 	oversize, filtered atomic.Uint64
 	// fragmented counts packets the bridge split into two fragments (Path.Fragment).
 	fragmented atomic.Uint64
-	// wire counts the IP bytes delivered in each direction (dir: 0 up, 1 down).
-	wire [2]atomic.Uint64
-	// late and overMax count lags above LateLag and the bridge's lag limit exactly (limit: 0 is MaxLag); maxLag is
-	// the largest lag seen, in ns.
-	limit         time.Duration
-	late, overMax atomic.Uint64
-	maxLag        atomic.Int64
+	// wire counts the IP bytes delivered in each direction (dir: 0 up, 1 down); fragsIn the IPv4 fragments that
+	// arrived already fragmented (by a sender's kernel).
+	wire, fragsIn [2]atomic.Uint64
+	// late, overShort and overMax count lags above LateLag, the path's short-job limit (limit: LagLimit; 0 is
+	// MaxLag) and MaxLag, exactly; maxLag is the largest lag seen, in ns.
+	limit                    time.Duration
+	late, overShort, overMax atomic.Uint64
+	maxLag                   atomic.Int64
 	// stalls counts episodes of lag above LateLag; inStall is whether each direction's last packet was in one.
 	stalls         atomic.Uint64
 	inStall        [2]atomic.Bool
@@ -582,6 +590,9 @@ func (h *health) lag(up bool, d time.Duration) {
 		h.inStall[dir(up)].Store(false)
 	}
 	if d > cmp.Or(h.limit, MaxLag) {
+		h.overShort.Add(1)
+	}
+	if d > MaxLag {
 		h.overMax.Add(1)
 	}
 	for v := h.maxLag.Load(); int64(d) > v && !h.maxLag.CompareAndSwap(v, int64(d)); v = h.maxLag.Load() {
@@ -595,12 +606,14 @@ type Health struct {
 	// Oversize counts packets above the path MTU, dropped; Filtered those the Filter dropped; Fragmented those split
 	// in two (Path.Fragment).
 	Oversize, Filtered, Fragmented uint64
-	// UpBytes and DownBytes are the IP bytes the bridge delivered in each direction.
-	UpBytes, DownBytes uint64
-	// Late and OverMax count packets delivered more than LateLag and Limit late (exact, beyond the histogram);
-	// Stalls the episodes of lag above LateLag.
-	Late, OverMax, Stalls uint64
-	// Limit is the largest lag a run may have: LagLimit of the bridge's path.
+	// UpBytes and DownBytes are the IP bytes the bridge delivered in each direction; UpFragments and
+	// DownFragments the IPv4 fragments that arrived from a sender already fragmented.
+	UpBytes, DownBytes, UpFragments, DownFragments uint64
+	// Late, OverShort and OverMax count packets delivered more than LateLag, Limit and MaxLag late (exact, beyond
+	// the histogram); Stalls the episodes of lag above LateLag.
+	Late, OverShort, OverMax, Stalls uint64
+	// Limit is the largest lag a short job (shorter than StallEvery: connect, page load) may have: LagLimit of the
+	// bridge's path. A longer job may have up to MaxLag.
 	Limit time.Duration
 	// At is when the snapshot was taken; after Since, Span is the time between the two snapshots.
 	At   time.Time
@@ -619,7 +632,8 @@ func (b *Bridge) Health() Health {
 	h.Overflow = b.health.overflow.Load()
 	h.Oversize, h.Filtered, h.Fragmented = b.health.oversize.Load(), b.health.filtered.Load(), b.health.fragmented.Load()
 	h.UpBytes, h.DownBytes = b.health.wire[dir(true)].Load(), b.health.wire[dir(false)].Load()
-	h.Late, h.OverMax, h.Stalls = b.health.late.Load(), b.health.overMax.Load(), b.health.stalls.Load()
+	h.UpFragments, h.DownFragments = b.health.fragsIn[dir(true)].Load(), b.health.fragsIn[dir(false)].Load()
+	h.Late, h.OverShort, h.OverMax, h.Stalls = b.health.late.Load(), b.health.overShort.Load(), b.health.overMax.Load(), b.health.stalls.Load()
 	h.At, h.Limit = time.Now(), cmp.Or(b.health.limit, MaxLag)
 	h.LargestLag = time.Duration(b.health.maxLag.Load())
 	h.MaxUp, h.MaxDown = int(b.health.maxUp.Load()), int(b.health.maxDown.Load())
@@ -633,8 +647,10 @@ func (b *Bridge) Health() Health {
 func (h Health) Since(before Health) Health {
 	d := Health{Overflow: h.Overflow - before.Overflow, Oversize: h.Oversize - before.Oversize,
 		Filtered: h.Filtered - before.Filtered, Fragmented: h.Fragmented - before.Fragmented,
-		UpBytes: h.UpBytes - before.UpBytes, DownBytes: h.DownBytes - before.DownBytes, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
-		Late: h.Late - before.Late, OverMax: h.OverMax - before.OverMax, Stalls: h.Stalls - before.Stalls,
+		UpBytes: h.UpBytes - before.UpBytes, DownBytes: h.DownBytes - before.DownBytes,
+		UpFragments: h.UpFragments - before.UpFragments, DownFragments: h.DownFragments - before.DownFragments, MaxUp: h.MaxUp, MaxDown: h.MaxDown,
+		Late: h.Late - before.Late, OverShort: h.OverShort - before.OverShort, OverMax: h.OverMax - before.OverMax,
+		Stalls:     h.Stalls - before.Stalls,
 		LargestLag: h.LargestLag, At: h.At, Span: h.At.Sub(before.At), Limit: h.Limit}
 	for i := range d.Buckets {
 		d.Buckets[i] = h.Buckets[i] - before.Buckets[i]
@@ -669,7 +685,10 @@ func (h Health) LagQuantile(q float64) time.Duration {
 }
 
 // Void reports why a run with this health measured the bridge rather than the path, or "".
-func (h Health) Void() string {
+func (h Health) Void() string { return h.VoidFor("") }
+
+// VoidFor is Void for a job of kind: a connect may have no stall at all, whatever its span.
+func (h Health) VoidFor(kind string) string {
 	if h.Overflow > 0 {
 		return fmt.Sprintf("bridge queue overflow (%d packets)", h.Overflow)
 	}
@@ -679,9 +698,17 @@ func (h Health) Void() string {
 		}
 	}
 	if h.OverMax > 0 {
-		return fmt.Sprintf("%d packets delivered more than %v late", h.OverMax, cmp.Or(h.Limit, MaxLag))
+		return fmt.Sprintf("%d packets delivered more than %v late", h.OverMax, MaxLag)
 	}
-	if allowed := StallsAllowed(h.Span); int(h.Stalls) > allowed {
+	if h.Span < StallEvery && h.OverShort > 0 {
+		return fmt.Sprintf("%d packets delivered more than %v late in a %v job (a quarter of the round trip)",
+			h.OverShort, cmp.Or(h.Limit, MaxLag), h.Span.Round(time.Millisecond))
+	}
+	allowed := StallsAllowed(h.Span)
+	if kind == "connect" {
+		allowed = 0
+	}
+	if int(h.Stalls) > allowed {
 		return fmt.Sprintf("%d bridge stalls (lag > %v) in %v, more than the %d allowed", h.Stalls, LateLag, h.Span.Round(time.Millisecond), allowed)
 	}
 	return ""

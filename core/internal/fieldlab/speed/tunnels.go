@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -55,7 +56,13 @@ func serveWG(spec string) error {
 	if err != nil {
 		return fmt.Errorf("create tun: %w", err)
 	}
-	wg := device.NewDevice(dev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	// The client sends and receives without UDP GSO/GRO, as on iOS (fieldlab.NoOffloadBind); the server keeps
+	// wireguard-go's default bind, as a Linux server would.
+	var bind conn.Bind = conn.NewDefaultBind()
+	if c.Endpoint != "" {
+		bind = fieldlab.NewNoOffloadBind()
+	}
+	wg := device.NewDevice(dev, bind, device.NewLogger(device.LogLevelSilent, ""))
 	ipc := fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n",
 		c.Private, c.Listen, c.PeerKey, c.PSK, c.Peer)
 	if c.Endpoint != "" {
@@ -225,6 +232,10 @@ func random32() []byte {
 func startRole(b *Bridge, ns, role, spec string, wait time.Duration) (stop func(), err error) {
 	cmd := b.Command(ns, self())
 	cmd.Env = append(CleanEnv(), roleEnv+"="+role, "FIELDLAB_SPEED_SPEC="+spec)
+	if role == "solomon" {
+		// The app's client sends without UDP GSO, as on iOS (quic-go uses no GRO).
+		cmd.Env = append(cmd.Env, "QUIC_GO_DISABLE_GSO=true")
+	}
 	return startReady(cmd, wait)
 }
 
@@ -337,7 +348,8 @@ func (w BareWireGuard) Config() string {
 	if w.mtu() != 1420 {
 		return fmt.Sprintf("as the WireGuard row, at MTU %d (Solomon's app MTU), as a control", w.mtu())
 	}
-	return "wireguard-go " + wireguardVersion() + ", MTU 1420 (wg-quick default), PSK, no keepalive; kernel TCP inside"
+	return "wireguard-go " + wireguardVersion() + ", MTU 1420 (wg-quick default), PSK, no keepalive; client without " +
+		"UDP GSO/GRO, as on iOS (fieldlab.NoOffloadBind); kernel TCP inside"
 }
 
 func (BareWireGuard) Version() string { return "wireguard-go " + wireguardVersion() }

@@ -5,6 +5,7 @@ package speed
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -163,11 +164,13 @@ const method = "Speed cells (dns, core/internal/fieldlab/speed). Every run is a 
 	"pair by run index and seed (common random numbers). The bridge is two network namespaces joined by TUNs with " +
 	"advlab/emulate applied to every packet in each direction, so TCP and UDP cross the same loss, delay, rate and " +
 	"queue. The access-1400 cells (\"" + AccessName + "\") give the client a 1400 B link its kernel knows and drop server " +
-	"packets above 1400 B without ICMP; they are not the blackhole-1400 or fragment-1400 models. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
-	"more than 1 + span/10 s stalls of lag > 5 ms) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
-	"the origin from the row's own address. The bridge runs on half the CPUs and every row's processes on the " +
-	"others (PathKind gives the split); void limits follow the path (no lag above a quarter of its round trip, no stall " +
-	"in a run under 10 s). A cell whose void rates differ by row (Fisher's exact p < 0.05, or more than 20 points " +
+	"packets above 1400 B without ICMP; they are not the blackhole-1400 or fragment-1400 models (fragment-1400: an in-path " +
+	"fragmenter that ignores DF, no PMTUD signal). A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
+	"too many stalls of lag > 5 ms) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
+	"the origin from the row's own address. No client-side GSO/GRO, as on iOS: wireguard-go clients use " +
+	"fieldlab.NoOffloadBind, the Solomon client runs with QUIC_GO_DISABLE_GSO=true (servers keep Linux defaults). The bridge runs on half the CPUs and every row's processes on the " +
+	"others (PathKind gives the split); in a job under 10 s (connect, page load) no lag may exceed a quarter of the round " +
+	"trip; a connect may have no stall, a longer job one plus one per 10 s). A cell whose void rates differ by row (Fisher's exact p < 0.05, or more than 20 points " +
 	"from the reference), whose reference kept no run, or that runs at 100 Mbit/s on a host under 8 CPUs, is not " +
 	"comparable on this host and not published. Before each cell every row runs once on a clean version of the path; " +
 	"a row that does not connect there is not run, with its error, never penalised. A protocol failure (a timeout, a refused connection) is kept at the " +
@@ -341,8 +344,8 @@ func TestBridgeHooks(t *testing.T) {
 		t.Fatalf("connect after removing the filter: %v", err)
 	}
 	// access-1400: the client's kernel clamps TCP to it, so direct TCP downloads with nothing dropped; wireguard-go at
-	// MTU 1420 uploads (its 1480-byte datagrams are fragmented by the client's kernel: no DF), but its downstream
-	// 1480-byte datagrams are dropped and counted (a black hole).
+	// MTU 1420 uploads (its 1480-byte datagrams are fragmented by the client's kernel), but its downstream 1480-byte
+	// datagrams are dropped and counted (a black hole).
 	path := access1400(Path{Name: "mtu", Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}})
 	b2, err := StartBridge("h1", path, 1)
 	if err != nil {
@@ -368,10 +371,15 @@ func TestBridgeHooks(t *testing.T) {
 	defer w.Stop()
 	before := b2.Health()
 	r, err := Run(b2, w, Job{Kind: "up", Warm: time.Second, Measure: 2 * time.Second, Deadline: 15 * time.Second})
-	if h := b2.Health().Since(before); err != nil || r.Mbit == 0 || h.Oversize != 0 {
-		t.Fatalf("wireguard-go at 1420, upload across access-1400: %.2f Mbit/s, %v, oversize %d", r.Mbit, err, h.Oversize)
+	// With the lab's client bind (no UDP GSO, as on iOS) the client's kernel fragments the 1480 B datagrams
+	// locally and they reach the bridge; with StdNetBind's GSO they were refused (EMSGSIZE) and the upload crawled
+	// at 0.46 Mbit/s.
+	if h := b2.Health().Since(before); err != nil || r.Mbit < 10 || h.Oversize != 0 || h.UpFragments == 0 || h.MaxUp > 1400 {
+		t.Fatalf("wireguard-go at 1420, upload across access-1400: %.2f Mbit/s, %v, oversize %d, fragments up %d, max up %d",
+			r.Mbit, err, h.Oversize, h.UpFragments, h.MaxUp)
+	} else {
+		t.Logf("wireguard-go at 1420, upload across access-1400: %.2f Mbit/s, %d fragments from the client's kernel, nothing dropped", r.Mbit, h.UpFragments)
 	}
-	t.Logf("wireguard-go at 1420, upload across access-1400: %.2f Mbit/s, nothing dropped", r.Mbit)
 	before = b2.Health()
 	_, _ = Run(b2, w, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 10 * time.Second})
 	if h := b2.Health().Since(before); h.Oversize == 0 {
@@ -388,6 +396,7 @@ func TestVoidRules(t *testing.T) {
 		}
 	}
 	long := 20 * time.Second // a bulk run's span; 0 is a short run (connect, page load)
+	rtt20 := LagLimit(Path{Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}})
 	for _, c := range []struct {
 		name  string
 		span  time.Duration
@@ -398,8 +407,14 @@ func TestVoidRules(t *testing.T) {
 		{"clean", long, 0, func(b *Bridge) { fill(100_000, 50*time.Microsecond, b) }, false},
 		{"one lag of 60 ms", long, 0, func(b *Bridge) { fill(100_000, 0, b); fill(1, 60*time.Millisecond, b) }, true},
 		{"one stall of 80 packets at 40 ms, long run", long, 0, func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, false},
-		{"one stall of 80 packets at 40 ms, 20 ms path", long, LagLimit(Path{Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}}),
-			func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, true},
+		{"one stall of 80 packets at 40 ms, 20 ms path, long run", long, rtt20,
+			func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, false},
+		{"one packet 6 ms late, 20 ms path, 5 s page load", 5 * time.Second, rtt20,
+			func(b *Bridge) { fill(10_000, 0, b); fill(1, 6*time.Millisecond, b) }, true},
+		{"one packet 6 ms late, 20 ms path, 20 s bulk", long, rtt20,
+			func(b *Bridge) { fill(100_000, 0, b); fill(1, 6*time.Millisecond, b) }, false},
+		{"one stall in 9.2 s (no cliff below StallEvery)", 9200 * time.Millisecond, 0,
+			func(b *Bridge) { fill(100_000, 0, b); fill(80, 6*time.Millisecond, b) }, false},
 		{"one stall of 6 ms, short run", 0, 0, func(b *Bridge) { fill(1000, 0, b); fill(10, 6*time.Millisecond, b) }, true},
 		{"three separate stalls in a long run", long, 0, func(b *Bridge) {
 			for range 3 {
@@ -427,6 +442,15 @@ func TestVoidRules(t *testing.T) {
 		if got := h.Void() != ""; got != c.void {
 			t.Errorf("%s: void %v (%q), want %v", c.name, got, h.Void(), c.void)
 		}
+	}
+	// A connect may have no stall, whatever its span.
+	b0 := &Bridge{}
+	before := b0.Health()
+	before.At = before.At.Add(-2 * time.Second)
+	fill(1000, 0, b0)
+	fill(5, 6*time.Millisecond, b0)
+	if h := b0.Health().Since(before); h.VoidFor("connect") == "" || h.VoidFor("page") != "" {
+		t.Errorf("connect with one stall in 2 s: %q; page: %q", h.VoidFor("connect"), h.VoidFor("page"))
 	}
 	if l := LagLimit(Path{Up: emulate.Config{Delay: 100 * time.Millisecond}, Down: emulate.Config{Delay: 100 * time.Millisecond}}); l != MaxLag {
 		t.Errorf("lag limit at 200 ms: %v, want %v", l, MaxLag)
@@ -674,5 +698,53 @@ func TestMTUBaseline(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err == nil {
 			_ = os.WriteFile(filepath.Join(dir, "mtu-baseline.md"), []byte(md.String()), 0o644)
 		}
+	}
+}
+
+// stubRow is a protocol a cell can be assembled with but never started (TestCellsJudge).
+type stubRow struct {
+	name string
+	ref  bool
+}
+
+func (s stubRow) Name() string                   { return s.name }
+func (s stubRow) Config() string                 { return "stub" }
+func (s stubRow) Reference() bool                { return s.ref }
+func (s stubRow) Start(*Bridge) (Session, error) { return Session{}, errors.New("stub") }
+
+// TestCellsJudge (R5's blocker): page, bulk and RPM cells come back with the NotComparable Note when the reference
+// row's runs are all void (a deferred judge ran after the cell was copied out, so the Note was lost).
+func TestCellsJudge(t *testing.T) {
+	savedPreflight, savedRun := preflight, runCell
+	defer func() { preflight, runCell = savedPreflight, savedRun }()
+	preflight = func(Path, []Protocol, Settings) map[string]string { return map[string]string{} }
+	runCell = func(c *fieldlab.Cell, n, maxRuns int, seed func(int) uint64, _ fieldlab.Measure) {
+		for k := range c.Rows {
+			for i := range n {
+				run := fieldlab.Run{Index: i, Seed: seed(i), Value: 1}
+				if c.Rows[k].Reference {
+					run = fieldlab.Run{Index: i, Seed: seed(i), Harness: "void: stub"}
+				}
+				c.Rows[k].Runs = append(c.Rows[k].Runs, run)
+			}
+		}
+		c.Finish()
+	}
+	rows := []Protocol{stubRow{"ref", true}, stubRow{"other", false}}
+	set := Settings{N: 10, MaxRuns: 10, Sender: "cubic", Measure: time.Second}
+	path := symmetric("clean 20 Mbit/s 80 ms", 80*time.Millisecond, 20*mbit, 0, nil)
+	for name, c := range map[string]fieldlab.Cell{
+		"page": PageCell(path, rows, set),
+		"bulk": BulkCell(path, rows, false, set),
+		"rpm":  RPMCell(path, rows, set),
+	} {
+		if !strings.Contains(c.Note, NotComparable) {
+			t.Errorf("%s cell: Note %q, want %q", name, c.Note, NotComparable)
+		}
+	}
+	// Connect: the cold cell (its launch, wire and warm cells take each run's outcome from the cold run's measure,
+	// which this stub never calls).
+	if c := ConnectCells(path, rows, set)[0]; !strings.Contains(c.Note, NotComparable) {
+		t.Errorf("%s: Note %q, want %q", c.Name, c.Note, NotComparable)
 	}
 }

@@ -197,7 +197,7 @@ func withSession(path Path, p Protocol, set Settings, seed uint64, f func(b *Bri
 func measure(b *Bridge, s Session, job Job) (Result, error) {
 	before := b.Health()
 	r, err := Run(b, s, job)
-	if why := b.Health().Since(before).Void(); why != "" {
+	if why := b.Health().Since(before).VoidFor(job.Kind); why != "" {
 		return r, harness(fmt.Errorf("void: %s", why))
 	}
 	return r, err
@@ -256,6 +256,13 @@ func Preflight(path Path, protocols []Protocol, set Settings) map[string]string 
 	}
 	return notRun
 }
+
+// preflight and runCell are Preflight and fieldlab.RunCell; tests replace them to check a cell's assembly without
+// a lab.
+var (
+	preflight = Preflight
+	runCell   = fieldlab.RunCell
+)
 
 // prepare marks c's rows that failed the preflight NotRun.
 func prepare(c *fieldlab.Cell, notRun map[string]string) {
@@ -347,9 +354,8 @@ func FisherExact(a, b, c, d int) float64 {
 func PageCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	c := newCell("page load, "+path.Name, "time to all bytes of a 50-host page (1–200 KB each)", "s", false, path, protocols, set)
 	const deadline = 120 * time.Second
-	prepare(&c, Preflight(path, protocols, set))
-	defer judge(&c, path)
-	fieldlab.RunCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
 			job := Job{Kind: "page", Seed: 1, Hosts: 50, Deadline: deadline, Sender: set.Sender}
@@ -362,6 +368,7 @@ func PageCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 		})
 		return result(v, err, deadline.Seconds())
 	})
+	judge(&c, path)
 	return c
 }
 
@@ -373,9 +380,9 @@ func ConnectCells(path Path, protocols []Protocol, set Settings) []fieldlab.Cell
 	cold := newCell("connect, cold, "+path.Name, "client launch to the first inner response byte", "ms", false, path, protocols, set)
 	type extra struct{ launch, wire, warm fieldlab.Run }
 	extras := map[[2]int]extra{}
-	notRun := Preflight(path, protocols, set)
+	notRun := preflight(path, protocols, set)
 	prepare(&cold, notRun)
-	fieldlab.RunCell(&cold, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+	runCell(&cold, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var c, l, w, wm float64
 		var warmErr error
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
@@ -446,9 +453,8 @@ func BulkCell(path Path, protocols []Protocol, up bool, set Settings) fieldlab.C
 	dir := map[bool]string{false: "download", true: "upload (counted at the receiver)"}[up]
 	c := newCell("bulk "+dir+", "+path.Name, fmt.Sprintf("goodput over %v after a warm-up of max(5 s, 20 RTT)", set.Measure), "Mbit/s", true, path, protocols, set)
 	kind := map[bool]string{false: "down", true: "up"}[up]
-	prepare(&c, Preflight(path, protocols, set))
-	defer judge(&c, path)
-	fieldlab.RunCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
 			job := Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
@@ -458,6 +464,7 @@ func BulkCell(path Path, protocols []Protocol, up bool, set Settings) fieldlab.C
 		})
 		return result(v, err, 0)
 	})
+	judge(&c, path)
 	return c
 }
 
@@ -468,9 +475,8 @@ func BulkCell(path Path, protocols []Protocol, up bool, set Settings) fieldlab.C
 func RPMCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	c := newCell("working latency, "+path.Name, "application round trips per minute under a bulk download", "RPM", true, path, protocols, set)
 	floor := float64(path.Down.RateBps) / 1e6 / 10
-	prepare(&c, Preflight(path, protocols, set))
-	defer judge(&c, path)
-	fieldlab.RunCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
 			job := Job{Kind: "rpm", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
@@ -490,6 +496,7 @@ func RPMCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 		})
 		return result(v, err, 0)
 	})
+	judge(&c, path) // before return: a deferred judge would run after c is copied out (R5)
 	return c
 }
 
