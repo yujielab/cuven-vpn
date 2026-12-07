@@ -1,251 +1,85 @@
 package wg
 
 import (
-	"sync"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// Split envelopes (DESIGN19 throughput option C, kind 10 `Split`, NEG bit `spl`; envelope by wire, REGISTRY §1/§2):
-// a Data envelope that would not fit the current QUIC datagram room is sent as two Split envelopes, each one
-// DATAGRAM, instead of a DATAGRAM capsule on the reliable request stream. Loss then stays plain loss, as with
-// WireGuard over UDP: no head-of-line delay, no flow control. A lost half is a lost inner packet (no
-// retransmission), counted in SplitsIncomplete. Nothing is persisted.
+// Split envelopes (DESIGN19 throughput option C; kind Split, NEG spl; the envelope is wire's, the reassembler and
+// sender cuventransport/split_session.go): on an HTTPS/3 carrier whose relay granted spl (and not fec), a Data
+// envelope too large for the current QUIC DATAGRAM room is sent as two Split envelopes, one DATAGRAM each, instead
+// of a DATAGRAM capsule on the reliable request stream, so a loss stays a plain loss (no head-of-line delay, no flow
+// control). Piece 0 fills the room, piece 1 holds the remainder; both are padded by policy.
 
-const (
-	// maxSplitPending bounds the pairs awaiting their other half per carrier session: at most 32 × 2 pieces of a
-	// datagram each, about 46 KiB.
-	maxSplitPending = 32
-	// splitMinExpiry and splitMaxExpiry bound how long a half waits for the other: max(2 × srtt, 200 ms), at most
-	// 1 s, so a srtt spike cannot keep the pending set alive for long (wire's amendment 4).
-	splitMinExpiry = 200 * time.Millisecond
-	splitMaxExpiry = time.Second
-	// splitRecent is how many completed ids are remembered: a late piece of a completed message is dropped
-	// instead of opening an entry that would expire as incomplete (R3). A legitimate reuse of an id needs the u16
-	// to wrap, 65,536 messages later.
-	splitRecent = 8
-	// splitWindow is how far (in split ids, RFC 1982 serial arithmetic on the u16) a pending half or a remembered
-	// completed id may fall behind the newest id seen before it is dropped. Reordering never spans 1024 split
-	// messages, while an id comes round again only after 65,536, so a stale half always dies before its id is
-	// reused, whatever the rate and the message lengths (R3: equal-length messages defeat the length rule alone).
-	splitWindow = 1024
-)
+// splitFraming is the framing in a Split pair's wire bytes: two envelopes, each with a Split header.
+const splitFraming = cuventransport.SplitCount * (envelopeOverhead + cuventransport.SplitHeader)
 
-// splitPieces returns the two pieces payload is split into: piece 0 is the larger half.
-func splitPieces(payload []byte) (first, second []byte) {
-	half := (len(payload) + 1) / 2
-	return payload[:half], payload[half:]
-}
+// SetSplitShape sets how split envelopes are shaped for carriers connected from now on, process-wide
+// (cuventransport.SetSplitShape): SplitRoom by default, SplitOff to never ask for spl (the capsule path),
+// SplitEqual for equal halves. A lab switch for decide's classifier arms; the app never sets it.
+func SetSplitShape(s cuventransport.SplitShape) { cuventransport.SetSplitShape(s) }
 
-// splitExpiry is how long a half waits for the other at smoothed RTT srtt.
-func splitExpiry(srtt time.Duration) time.Duration {
-	return min(max(2*srtt, splitMinExpiry), splitMaxExpiry)
-}
-
-// splitReassembler joins the halves of Split envelopes of one carrier session, in memory only; safe for concurrent
-// use. It relies on the peer assigning split ids SEQUENTIALLY per carrier session (wire's SplitPieces contract: id
-// increments per direction and session): the serial-distance expiry and the recent-completed ring assume it (R3: no
-// loss across a wrap with sequential ids; random ids would let the ring drop about 8 in 65,536 new messages). The
-// sender in this package assigns them that way (wiring commit, with its test).
-type splitReassembler struct {
-	mu      sync.Mutex
-	pending map[uint16]*splitEntry
-	// incomplete counts pairs given up (expired, evicted, or replaced after an id wrap); the carrier manager adds
-	// it to SplitsIncomplete.
-	incomplete uint64
-	// recent holds the last splitRecent completed ids (a ring; next is the slot to overwrite).
-	recent        [splitRecent]uint16
-	nrecent, next int
-	// newest is the newest split id seen (serial arithmetic), once seen is set.
-	newest uint16
-	seen   bool
-	// candidate is a far id the tracker may move to (hasCandidate); chainLast is the newest id of the consecutive
-	// pieces confirming it, confirmations how many there were, and backward whether it lies behind the newest id.
-	candidate, chainLast uint16
-	hasCandidate         bool
-	backward             bool
-	confirmations        int
-	// lastNear is when a piece within the window of the newest id last arrived: a move back also needs the current
-	// region silent for splitMaxExpiry (R3: an in-order burst of held-back old messages, from a radio's HARQ or a
-	// Wi-Fi block ack, confirms any fixed count, while a restarted sender falls silent in the old region).
-	lastNear time.Time
-}
-
-// splitConfirmAhead and splitConfirmBehind are how many consecutive pieces with strictly increasing ids near a far
-// candidate move the tracker there: one for a jump ahead (a restarted sender); more for a move back, which a correct
-// sender never causes (its counter lives with the reassembler, per carrier session) and which the two halves of
-// held-back old messages must not fake (R3).
-const (
-	splitConfirmAhead  = 1
-	splitConfirmBehind = 8
-)
-
-// splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead). A distance of exactly
-// 32768 reads as ahead (int16 of -32768): deterministic, and never reached by a sequential sender.
-func splitBehind(newest, id uint16) int { return int(int16(newest - id)) }
-
-type splitEntry struct {
-	pieces  [2][]byte
-	have    [2]bool
-	expires time.Time
-	added   time.Time
-}
-
-func newSplitReassembler() *splitReassembler {
-	return &splitReassembler{pending: make(map[uint16]*splitEntry)}
-}
-
-// add takes one piece (id, index of count) received at now. When it completes its pair it appends the payload
-// (piece 0 ‖ piece 1) to dst and returns it with true. A piece already held, a piece of a recently completed id or
-// a malformed piece is dropped. The codec's replay window already drops an identical envelope (a network duplicate),
-// so the recent ids only matter for a sender reusing an id; without them a late piece would open an entry that
-// over-counts incomplete.
-func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now time.Time, srtt time.Duration, dst []byte) ([]byte, bool) {
-	if count != 2 || index < 0 || index >= count || len(piece) == 0 || len(piece) > cuventransport.MaxPayloadSize {
-		return dst, false
+// newCarrierSplit gives ac its Split sender and reassembler, together, when its carrier is HTTPS/3 and the relay
+// granted spl without fec (the client refuses spl beside fec, REGISTRY §1). Both live and die with this carrier
+// session, so the sender's ids are sequential for the reassembler at the other end (R3).
+func newCarrierSplit(ac *activeCarrier) {
+	if _, h3 := ac.conn.(*https3Carrier); !h3 || cuventransport.CurrentSplitShape() == cuventransport.SplitOff {
+		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	switch d := splitBehind(r.newest, id); {
-	case !r.seen:
-		r.newest, r.seen, r.lastNear = id, true, now
-	case d > splitWindow || d < -splitWindow:
-		// Far from the newest id, either way: a piece the path held back past the window (a radio retransmission,
-		// ECMP), one stray piece, or the peer's sequence restarted (a lifetime mismatch). The piece costs only itself
-		// (counted incomplete) and nothing moves, unless the very next piece lands near it too: then the sequence
-		// really moved, and the tracker follows (pending halves given up). R3: resetting on a single late piece, and
-		// back on the next current one, was sustained loss under ordinary reordering.
-		r.incomplete++ // this piece costs itself, whatever follows
-		switch {
-		case r.hasCandidate && id == r.chainLast:
-			return dst, false // the other half of the same message: never a confirmation
-		case r.hasCandidate && splitBehind(id, r.chainLast) > 0 && splitBehind(id, r.candidate) <= splitWindow:
-			r.chainLast = id
-			r.confirmations++
-		default:
-			r.candidate, r.chainLast, r.hasCandidate, r.backward, r.confirmations = id, id, true, d > 0, 0
-			return dst, false
-		}
-		need := splitConfirmAhead
-		if r.backward {
-			need = splitConfirmBehind
-		}
-		if r.confirmations < need || r.backward && now.Sub(r.lastNear) < splitMaxExpiry {
-			return dst, false
-		}
-		r.incomplete-- // the confirming piece is kept: it starts the new region
-		r.incomplete += uint64(len(r.pending))
-		clear(r.pending)
-		r.nrecent, r.next = 0, 0
-		r.newest, r.hasCandidate, r.lastNear = id, false, now
-	case d < 0:
-		r.newest, r.hasCandidate, r.lastNear = id, false, now
-	default:
-		r.hasCandidate, r.lastNear = false, now
+	f := ac.conn.relayFeatures()
+	if !f.Granted(cuventransport.NegSpl) || f.Granted(cuventransport.NegFEC) {
+		return
 	}
-	r.expireLocked(now)
-	if r.recentLocked(id) {
-		return dst, false
+	ac.splitOut, ac.splitIn = new(cuventransport.SplitSender), cuventransport.NewSplitReassembler()
+}
+
+// sendSplit sends payload as two Split envelopes on ac when it is a Data message too large for room and ac splits.
+// sent reports whether it did (else the caller seals one Data envelope as before); n is the bytes written.
+func (m *carrierManager) sendSplit(ac *activeCarrier, kind cuventransport.Kind, payload []byte, room int) (n int, sent bool, err error) {
+	if ac.splitOut == nil || kind != cuventransport.Data || len(payload)+envelopeOverhead <= room {
+		return 0, false, nil
 	}
-	e, ok := r.pending[id]
+	first, second, ok, err := cuventransport.SealSplitPair(ac.codec, cuventransport.ClientToServer, ac.splitOut, payload, room)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	for _, piece := range [2][]byte{first, second} {
+		if err := ac.conn.writePacket(piece); err != nil {
+			return 0, true, err
+		}
+		m.splitSent.Add(1)
+	}
+	return len(first) + len(second), true, nil
+}
+
+// openSplit takes one Split payload received on ac. When it completes a message it writes the message to dst and
+// returns its length with true.
+func (m *carrierManager) openSplit(ac *activeCarrier, payload, dst []byte) (int, bool) {
+	if ac.splitIn == nil {
+		return 0, false
+	}
+	id, index, piece, err := cuventransport.ParseSplit(payload)
+	if err != nil {
+		return 0, false
+	}
+	m.splitReceived.Add(1)
+	var srtt time.Duration
+	if c, ok := ac.conn.(*https3Carrier); ok && c.srtt != nil {
+		srtt = c.srtt()
+	}
+	before := ac.splitIn.Incomplete()
+	var joined [cuventransport.SplitMaxMessage]byte
+	message, ok := ac.splitIn.Add(id, int(index), cuventransport.SplitCount, piece, time.Now(), srtt, joined[:0])
+	m.splitIncomplete.Add(int64(ac.splitIn.Incomplete() - before))
 	if !ok {
-		if len(r.pending) >= maxSplitPending {
-			r.evictOldestLocked()
-		}
-		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
-		r.pending[id] = e
+		return 0, false
 	}
-	if e.have[index] {
-		return dst, false // a duplicate piece; a replayed one never gets here (the codec's replay window)
+	if len(message) > len(dst) {
+		// Never with wireguard-go's buffers (larger than SplitMaxMessage); a message the caller cannot take is
+		// counted as lost like an incomplete one, not dropped silently (R3).
+		m.splitIncomplete.Add(1)
+		return 0, false
 	}
-	if e.have[1-index] && !splitPair(index, piece, e.pieces[1-index]) {
-		// A stale half of an earlier message under the same id (the id rules above make this rare; this is the second
-		// check). Piece 0 fills the datagram room and piece 1 holds the remainder (lead decision (b)), so piece 0 is
-		// never shorter than piece 1: a pair that breaks that was never one message, and the new piece replaces the
-		// stale entry instead of joining it.
-		r.incomplete++
-		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
-		r.pending[id] = e
-	}
-	e.pieces[index] = append([]byte(nil), piece...)
-	e.have[index] = true
-	if !e.have[0] || !e.have[1] {
-		return dst, false
-	}
-	delete(r.pending, id)
-	r.recent[r.next] = id
-	r.next = (r.next + 1) % splitRecent
-	r.nrecent = min(r.nrecent+1, splitRecent)
-	dst = append(dst, e.pieces[0]...)
-	return append(dst, e.pieces[1]...), true
-}
-
-// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 fills
-// the room and piece 1 is the remainder, so piece 0 is at least as long as piece 1.
-func splitPair(index int, piece, other []byte) bool {
-	first, second := piece, other
-	if index == 1 {
-		first, second = other, piece
-	}
-	return len(first) >= len(second)
-}
-
-func abs(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
-}
-
-func (r *splitReassembler) recentLocked(id uint16) bool {
-	for _, done := range r.recent[:r.nrecent] {
-		if done == id {
-			return true
-		}
-	}
-	return false
-}
-
-func (r *splitReassembler) expireLocked(now time.Time) {
-	for id, e := range r.pending {
-		if !now.Before(e.expires) || splitBehind(r.newest, id) > splitWindow {
-			delete(r.pending, id)
-			r.incomplete++
-		}
-	}
-	// A remembered completed id leaves the ring by distance too, so it can never swallow a fresh piece after a wrap.
-	var kept [splitRecent]uint16
-	n := 0
-	for _, done := range r.recent[:r.nrecent] {
-		if splitBehind(r.newest, done) <= splitWindow {
-			kept[n] = done
-			n++
-		}
-	}
-	if n != r.nrecent {
-		r.recent, r.nrecent, r.next = kept, n, n%splitRecent
-	}
-}
-
-func (r *splitReassembler) evictOldestLocked() {
-	var oldest uint16
-	var at time.Time
-	first := true
-	for id, e := range r.pending {
-		if first || e.added.Before(at) {
-			oldest, at, first = id, e.added, false
-		}
-	}
-	if !first {
-		delete(r.pending, oldest)
-		r.incomplete++
-	}
-}
-
-// incompleteCount returns the pairs given up so far.
-func (r *splitReassembler) incompleteCount() uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.incomplete
+	return copy(dst, message), true
 }
