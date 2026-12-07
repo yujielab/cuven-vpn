@@ -69,11 +69,14 @@ type dupHarness struct {
 func newDupHarness(enabled bool) *dupHarness {
 	h := &dupHarness{now: time.Unix(1_700_000_000, 0)}
 	h.enabled.Store(enabled)
-	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) int {
+	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) (int, bool) {
+		if !h.enabled.Load() {
+			return 0, false
+		}
 		h.mu.Lock()
 		h.copies = append(h.copies, m)
 		h.mu.Unlock()
-		return len(m) + 47
+		return len(m) + 47, true
 	})
 	h.d.after = func(_ time.Duration, f func()) { f() }
 	h.d.now = func() time.Time {
