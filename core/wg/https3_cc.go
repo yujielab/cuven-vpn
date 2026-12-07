@@ -225,7 +225,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 		s.cc.fallbacks = before
 	case wantLT && !s.cc.lossTol:
 		before := s.conn.ConnectionStats().CCFallbacks
-		lt := losstol.New(losstol.Config{})
+		lt := losstol.New(losstol.Default)
 		if err := setCongestionControl(s.conn, lt); err != nil {
 			return err
 		}
