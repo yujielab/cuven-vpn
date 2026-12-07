@@ -291,6 +291,7 @@ func StableBytes(a, b []byte) (same, prefix int) {
 // Exchange is one burst of packets between client and server (see ExchangeGap).
 type Exchange struct {
 	StartMs   int64 `json:"startMs"` // since the window began
+	EndMs     int64 `json:"endMs"`   // its last packet, since the window began
 	Packets   int   `json:"packets"`
 	Up        int   `json:"up"`   // client to server
 	Down      int   `json:"down"` // server to client
@@ -310,6 +311,7 @@ func Exchanges(packets []Packet, server netip.AddrPort, from, to time.Time) []Ex
 			out = append(out, Exchange{StartMs: p.Time.Sub(from).Milliseconds()})
 		}
 		e := &out[len(out)-1]
+		e.EndMs = p.Time.Sub(from).Milliseconds()
 		e.Packets++
 		if p.Dst == server {
 			e.Up++
