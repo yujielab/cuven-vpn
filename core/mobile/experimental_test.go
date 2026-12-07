@@ -418,8 +418,8 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 	t.Fatal("隧道拥塞控制 is not in the catalogue")
 }
 
-// 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, with no transport
-// requirement (it covers 例外网络's direct relay and Cuven Rome), in 高安全模式 too (it only makes connect() stricter).
+// 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, on for Hysteria 2 only,
+// in 高安全模式 too (it only makes connect() stricter), never for Cuven Solomon.
 func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	var listed []experimentJSON
@@ -437,12 +437,14 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 		saved, arm, conditions string
 		on                     bool
 	}{
-		{"dial-first", "", "rome", true},
-		{"dial-first", "", "rome,high", true},
-		{"", "dial-first", "rome", true},
-		{"", "dial-first", "rome,high", false},
+		// 例外网络's direct relay only (Hysteria 2 left the client): no transport requirement.
 		{"dial-first", "", "cuven,https3", true},
+		{"dial-first", "", "cuven,https3,high", true},
+		{"", "dial-first", "cuven,https3", true},
+		{"", "dial-first", "cuven,https3,high", false},
 		{"dial-first", "", "", true},
+		{"dial-first", "", "rome", true},
+		{"", "dial-first", "rome", true},
 	} {
 		got := ExperimentalSet(c.saved, c.arm, c.conditions)
 		if strings.Contains(","+got+",", ",dial-first,") != c.on || experimentOn(experimentDialFirst) != c.on {
@@ -454,7 +456,7 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 // 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
 func TestEarlySettingsExcludesFallback(t *testing.T) {
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
-	if got := ExperimentalSet(experimentEarlySettings, "", "rome"); got != experimentEarlySettings {
+	if got := ExperimentalSet(experimentEarlySettings, "", "hy2"); got != experimentEarlySettings {
 		t.Fatalf("on = %q", got)
 	}
 	if got := ExperimentalSet(experimentEarlySettings, "", "hy2,fallback"); got != "" {
@@ -475,7 +477,7 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 	if got := ExperimentalSet(experimentWakeRedial, "", "cuven,rawudp"); got != experimentWakeRedial {
 		t.Fatalf("on = %q", got)
 	}
-	if got := ExperimentalSet(experimentWakeRedial, "", "rome"); got != "" {
+	if got := ExperimentalSet(experimentWakeRedial, "", "hy2"); got != "" {
 		t.Fatalf("hy2 on = %q", got)
 	}
 	if got := ExperimentalSet("", experimentWakeRedial, "cuven,https3"); got != experimentWakeRedial {
@@ -513,7 +515,7 @@ func TestFastResumeConditions(t *testing.T) {
 	}{
 		{"cuven,https3", true},
 		{"cuven,rawudp", false},
-		{"rome", false},
+		{"hy2", false},
 		{"cuven,https3,high", false},
 		{"cuven,https3,smart", false},
 	} {
