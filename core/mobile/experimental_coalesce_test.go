@@ -1,6 +1,9 @@
 package mobile
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestCoalesceRefusedInHighSecurity: 高安全模式 never turns 握手合并 on, whatever the app saved or an arm adds
 // (R3: the first flight's shape is unmeasured); 智能模式 and the default mode do.
@@ -30,4 +33,20 @@ func TestCoalesceRefusedInHighSecurity(t *testing.T) {
 				experimentOn(experimentCoalesce), c.want)
 		}
 	}
+}
+
+// 握手合并 needs nothing from the relay (the client coalesces to every relay: wg's coalesceFirstContact is true), so the
+// row carries no relay bit and the app does not add 「需要服务器支持」 to its ⓘ. If coalesceFirstContact ever becomes
+// false, the row must name NEG bit 2 (cw) again and this test change with it.
+func TestCoalesceNeedsNoRelayGrant(t *testing.T) {
+	for _, e := range experiments {
+		if e.ID != experimentCoalesce {
+			continue
+		}
+		if e.RelayBit != experimentNoRelayBit || strings.Contains(e.Info, "需要服务器支持") {
+			t.Errorf("relayBit = %d, info claims server support", e.RelayBit)
+		}
+		return
+	}
+	t.Fatal("握手合并 not in the catalogue")
 }
