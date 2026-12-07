@@ -217,8 +217,8 @@ type carrierManager struct {
 	// suspectCh: the watchdog's early suspicion or an OS path-risk hint (carriers_predial.go).
 	suspectCh chan struct{}
 	throttle  chan struct{}
-	sendSeen atomic.Bool
-	watchdog *netpath.Watchdog
+	sendSeen  atomic.Bool
+	watchdog  *netpath.Watchdog
 	// peerKeepalive is Peer.SendKeepalive once the peer is configured.
 	peerKeepalive atomic.Pointer[func()]
 	fail          func(error)
