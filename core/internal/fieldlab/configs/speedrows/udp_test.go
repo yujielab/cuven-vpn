@@ -31,7 +31,7 @@ func TestUDPCells(t *testing.T) {
 	for _, v := range strings.Split(os.Getenv("CUVEN_FIELDLAB_UDP_ROWS"), ",") {
 		if v != "" {
 			protocols = append(protocols, speed.Solomon{Carrier: "https3", Relay: relay, Mode: &speed.SolomonMode{
-				Label: "HTTPS/3 " + v, Obfuscation: 1, Transport: 2, TunnelCC: 3, Env: envOf(v), RelayArgs: flagsOf(v)}})
+				Label: "HTTPS/3 " + v, Obfuscation: obfOf(v), Transport: 2, TunnelCC: 3, Env: envOf(v), RelayArgs: flagsOf(v)}})
 		}
 	}
 	// CUVEN_FIELDLAB_UDP_CC adds Solomon rows with SetTunnelCC(n) for each listed n (shield's A/B of the outer
@@ -105,4 +105,16 @@ func flagsOf(v string) (out []string) {
 		}
 	}
 	return out
+}
+
+// obfOf is a row's SetObfuscationLevel: OBF=n among its fields, else 1 (平衡, the default).
+func obfOf(v string) int64 {
+	for _, f := range strings.Fields(v) {
+		if n, ok := strings.CutPrefix(f, "OBF="); ok {
+			if o, err := strconv.ParseInt(n, 10, 64); err == nil {
+				return o
+			}
+		}
+	}
+	return 1
 }

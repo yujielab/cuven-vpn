@@ -125,6 +125,20 @@ type solomonConfig struct {
 	StatsLabel string `json:",omitempty"`
 }
 
+// relayCountersAddr is where a lab relay serves its operator counters (-operator-counters) in its namespace.
+const relayCountersAddr = "127.0.0.1:9471"
+
+// relayCounters saves the Solomon relay's operator counters (send-queue overflow and CoDel drops, capsule drops,
+// split and fec totals) as relay-<label>-<time>.txt in dir, just before the relay stops.
+func relayCounters(b *Bridge, dir, label string) {
+	out, err := b.Command(b.ServerNS, "curl", "-s", "-m", "2", "http://"+relayCountersAddr+"/").Output()
+	if err != nil || len(out) == 0 {
+		return
+	}
+	name := fmt.Sprintf("relay-%s-%d.txt", strings.NewReplacer("/", "_", " ", "_").Replace(label), time.Now().UnixNano())
+	_ = os.WriteFile(filepath.Join(dir, name), out, 0o644)
+}
+
 // dumpStats writes e's Stats to dir every second until the process ends.
 func dumpStats(e *mobile.Engine, dir, label string) {
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d.json", strings.NewReplacer("/", "_", " ", "_").Replace(label), os.Getpid()))
@@ -571,6 +585,10 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	if m := s.Mode; m != nil {
 		args, extraEnv = append(args, m.RelayArgs...), m.Env
 	}
+	statsDir := os.Getenv("FIELDLAB_SPEED_STATS")
+	if statsDir != "" {
+		args = append(args, "-operator-counters", relayCountersAddr) // read back at Stop (relayCounters)
+	}
 	relay := b.Command(b.ServerNS, s.Relay, args...)
 	if len(extraEnv) > 0 {
 		relay.Env = append(CleanEnv(), extraEnv...)
@@ -583,7 +601,11 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		relay.Env = append(relay.Env, "CUVEN_LAB_EGRESS_ALLOW="+netip.PrefixFrom(InnerServer, InnerServer.BitLen()).String()+","+
 			netip.PrefixFrom(ServerAddr, ServerAddr.BitLen()).String())
 	}
-	stopRelay, err := startAfter(relay, time.Second)
+	stopRelay0, err := startAfter(relay, time.Second)
+	stopRelay := stopRelay0
+	if err == nil && statsDir != "" {
+		stopRelay = func() { relayCounters(b, statsDir, s.Name()); stopRelay0() }
+	}
 	if err != nil {
 		stopWG()
 		cleanup()
