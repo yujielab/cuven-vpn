@@ -647,6 +647,10 @@ type perfPath struct {
 	// relayOptions, when set, adjusts the HTTPS relay's options (the
 	// controller lab's relay-side controller).
 	relayOptions func(*cuventransport.HTTPS3Options)
+	// configure, when set, adjusts the client's and the relay's
+	// configuration before they start (the controller lab's per-session
+	// controllers: the client's TunnelCC and the relay's NEG offer).
+	configure func(*Config, *cuventransport.RelayConfig)
 }
 
 // forward starts the impaired UDP path from front to relay.
@@ -771,6 +775,9 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		Obfuscation:   p.level,
 	}
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: env.server.addr, MaxPeersPerIP: 64}
+	if p.configure != nil {
+		p.configure(&cfg, &relayCfg)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	var endpoint netip.AddrPort

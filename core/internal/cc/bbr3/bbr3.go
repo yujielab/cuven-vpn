@@ -41,8 +41,16 @@ import (
 	"time"
 )
 
-// GatePassed is set in the commit whose lab run meets DESIGN17 A3b's gate on wire's E6 cells. Until then the relay
-// never grants BBRv3 (bb3), and a client's choice affects its upload only.
+// GatePassed is set in the commit whose lab run meets DESIGN17 A3b's gate on wire's E6 cells. Until then neither
+// side runs BBRv3 outside the lab: the relay never grants bb3, and the client uploads with NewReno
+// (wg/cc_bbr3.go).
+//
+// Last E6 run (patch 19's OnAppLimited, as now; one run, 6 s windows), Mbit/s down/up, NewReno in brackets: clean
+// 80 ms 26.3/30.2 (39.9/30.5) ✗ down; the lossy cells beat NewReno ✓; policer 4.7/5.1 (9.0/10.4) ✗; jitter up 4.8
+// (6.4) ✗; Jain down 0.998 ✓, up 0.912 (NewReno 0.988) ✗; FOCI down responsive (0.64) ✓, up unresponsive (0.74) ✗.
+// The run before, with an app-limited heuristic in the adapter: FOCI unresponsive both ways (0.78/0.87). Open: the
+// upload's loss response, the policer (BBRv3 responds through inflight_hi only), clean 80 ms down. GatePassed flips
+// only in a reviewed commit with the full table.
 const GatePassed = false
 
 // Draft revision this package implements, pinned for the differential test.
@@ -280,6 +288,13 @@ func (c *Controller) Window() int { return int(c.cwnd) }
 
 // PacingRate returns the pacing rate in bytes per second.
 func (c *Controller) PacingRate() float64 { return c.pacingRate }
+
+// SetMSS changes the sender's maximum datagram size (C.SMSS), bounded as Config.MSS is.
+func (c *Controller) SetMSS(size int) {
+	c.mss = float64(min(max(size, 1200), maxDatagram))
+	c.cwnd = fmax(c.cwnd, c.minPipeCwnd())
+	c.setSendQuantum()
+}
 
 // Mode returns the current state.
 func (c *Controller) Mode() Mode { return c.mode }

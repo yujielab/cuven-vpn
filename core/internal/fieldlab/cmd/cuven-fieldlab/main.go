@@ -14,6 +14,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,8 +29,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,7 +44,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|fetch|serve|client ...")
+		fmt.Fprintln(os.Stderr, "usage: cuven-fieldlab run|render|fetch|serve|client ...")
 		os.Exit(2)
 	}
 	var err error
@@ -54,6 +57,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "client":
 		err = client(os.Args[2:])
+	case "render":
+		err = render(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -61,6 +66,80 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cuven-fieldlab:", err)
 		os.Exit(1)
 	}
+}
+
+// render re-renders scorecards from their JSON with this build's verdict
+// rules: each cell's comparisons are recomputed from the same runs, the
+// cells are merged into one scorecard (the first one's provenance; each
+// file's commit must match), and note is added to the method.
+func render(args []string) error {
+	fs := flag.NewFlagSet("render", flag.ContinueOnError)
+	out := fs.String("out", "", "Markdown output (default stdout)")
+	note := fs.String("note", "", "a note appended to the method")
+	title := fs.String("title", "", "a heading above the scorecard")
+	label := fs.String("label", "", "a label stamped into every cell's heading (e.g. a baseline's)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var sc *fieldlab.Scorecard
+	for _, path := range fs.Args() {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var one fieldlab.Scorecard
+		if err := json.Unmarshal(b, &one); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		cells := one.Cells
+		if sc == nil {
+			sc = &one
+			sc.Cells = nil
+		} else if one.Commit != sc.Commit {
+			return fmt.Errorf("%s: commit %s, the first file's is %s", path, one.Commit, sc.Commit)
+		}
+		sc.Diagnostics = append(sc.Diagnostics, one.Diagnostics...)
+		for _, c := range cells {
+			c.Path = blackHoleName(c.Path)
+			if *label != "" {
+				c.Name = "[" + *label + "] " + c.Name
+			}
+			c.Finish()
+			sc.Cells = append(sc.Cells, c)
+		}
+	}
+	if sc == nil {
+		return errors.New("render needs scorecard JSON files")
+	}
+	if *note != "" {
+		sc.Method += " " + *note
+	}
+	md := sc.Markdown()
+	if *title != "" {
+		md = "## " + *title + "\n\n" + md
+	}
+	if *out == "" {
+		fmt.Print(md)
+		return nil
+	}
+	return os.WriteFile(*out, []byte(md), 0o644)
+}
+
+// mtuInName matches the path MTU a path's name states.
+var mtuInName = regexp.MustCompile(`path MTU (\d+)`)
+
+// blackHoleName names a path below a 1500-byte MTU that drops oversize
+// packets (no fragmenting) a PMTU black hole, for JSON written before paths
+// said so.
+func blackHoleName(path string) string {
+	m := mtuInName.FindStringSubmatch(path)
+	if m == nil || strings.Contains(path, "fragment") || strings.Contains(path, "black hole") {
+		return path
+	}
+	if n, _ := strconv.Atoi(m[1]); n < fieldlab.DefaultMTU {
+		return path + " (PMTU black hole both ways, no ICMP)"
+	}
+	return path
 }
 
 func fetch() error {
@@ -120,6 +199,13 @@ func client(args []string) (err error) {
 	if *direction != "down" && *direction != "up" {
 		return fmt.Errorf("unknown direction %q", *direction)
 	}
+	if *proto == "solomon" && os.Getenv(noGSOEnv) != "true" {
+		// iOS has no UDP GSO; the runner sets this, and a run without it
+		// would measure a Linux-only offload (lead, 2026-12-07).
+		return fmt.Errorf("%s=true is not set: Solomon's client would send with UDP GSO, which iOS lacks", noGSOEnv)
+	}
+	// The harness steps are done: from here a crash or exit is the row's.
+	fmt.Fprintln(os.Stderr, fieldlab.TunnelMarker)
 	// From here on a failure is the tunnel's, not the harness's: the run is
 	// reported (exit 0) as a flagged transfer of zero bytes. That includes a
 	// panic in the row's own client code on this goroutine.
@@ -205,18 +291,41 @@ func newPath(name string, mbps float64, rtt time.Duration, loss, bdps float64, m
 		name, mbps, rtt, 100*loss, bdps, mtu), Up: c, Down: c, MTU: mtu}
 }
 
-// paths are the first deliverable's paths (DESIGN18 §2.1): 20 Mbit/s each
+// paths are the default cells' paths by key (DESIGN18 §2.1): 20 Mbit/s each
 // way with 80 ms RTT, clean and with 3 % random loss each way, behind a
 // drop-tail queue of one bandwidth-delay product and a 1500-byte path MTU;
 // the clean path with a 3 BDP queue, since unpaced senders lose bursts at 1
 // BDP (R3); and the clean path with a 1400-byte MTU, as on many cellular
-// links, where the HTTPS/3 carrier cannot fit a full envelope in a datagram.
-var paths = []fieldlab.Path{
-	newPath("clean", 20, 80*time.Millisecond, 0, 1, 0),
-	newPath("deep queue", 20, 80*time.Millisecond, 0, 3, 0),
-	newPath("cellular-like", 20, 80*time.Millisecond, 0, 1, 1400),
-	newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0),
+// links, where the HTTPS/3 carrier cannot fit a full envelope in a datagram:
+// once as a strict PMTU black hole (no ICMP, no fragmentation: the worst
+// case) and once delivering oversize packets as two fragments (R4).
+var paths = []struct {
+	key  string
+	path fieldlab.Path
+}{
+	{"clean", newPath("clean", 20, 80*time.Millisecond, 0, 1, 0)},
+	{"deep-queue", newPath("deep queue", 20, 80*time.Millisecond, 0, 3, 0)},
+	{"blackhole-1400", newPath("1400 B path, PMTU black hole both ways (no ICMP)", 20, 80*time.Millisecond, 0, 1, 1400)},
+	{"fragment-1400", fragmenting(newPath("1400 B path, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
+	{"loss-3", newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0)},
 }
+
+func fragmenting(p fieldlab.Path) fieldlab.Path {
+	p.Fragment = true
+	p.Name += ", oversize packets sent as two IPv4 fragments"
+	return p
+}
+
+// clientOffloads names the Linux-only offloads the client helpers use that
+// iOS lacks (lead, 2026-12-07); every scorecard's method states it.
+const clientOffloads = "Client-side offloads: Solomon's client (quic-go) sends without UDP GSO, as on iOS " +
+	"(QUIC_GO_DISABLE_GSO=true, which the client helper requires). The bare WireGuard client (wireguard-go's default " +
+	"bind) still sends with UDP GSO and receives with UDP GRO, Linux-only offloads iOS lacks; on this runner the " +
+	"client has no local link MTU (loopback), so they never meet EMSGSIZE, and the path's MTU applies to the " +
+	"segmented datagrams."
+
+// noGSOEnv turns off quic-go's UDP GSO (vendor quic-go internal/udp).
+const noGSOEnv = "QUIC_GO_DISABLE_GSO"
 
 // pathKind says how every path in this runner is made (R3: until the move to
 // dns's bridge, every figure carries it).
@@ -228,6 +337,7 @@ type rowSpec struct {
 	clientArgs                            []string
 	relay, reference                      bool
 	mtu                                   int
+	clamp                                 int // inner TCP MTU at both ends; 0: the tunnel's
 	notRun                                string
 }
 
@@ -257,6 +367,116 @@ func rows(b build) []rowSpec {
 		{key: "hysteria-bbr", protocol: "Hysteria 2", mode: "BBR (no bandwidth)", version: hyVersion, notRun: hy,
 			config: "docs: omitting `bandwidth` on the client uses BBR"},
 	}
+}
+
+// rowTokens splits -rows on commas, re-joining a parametrised row's
+// parameters: "solomon:mtu=1340,cover=2,wireguard" is two rows.
+func rowTokens(list string) []string {
+	var out []string
+	for _, t := range strings.Split(list, ",") {
+		if n := len(out); n > 0 && strings.Contains(out[n-1], ":") && strings.Contains(t, "=") && !strings.Contains(t, ":") {
+			out[n-1] += "," + t
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// rowFor returns the row named by tok: a fixed key from rows, or a
+// parametrised "solomon:" or "wireguard:" row. Parameters: mtu=<inner MTU>
+// (both), cover=0|1|2 (Solomon's 关闭/平衡/强), carrier=https3 (Solomon; the
+// TCP carrier needs a TCP path, which the UDP proxy cannot give), ref=1 (make
+// it the reference row). The mode and config text come from the parameters.
+func rowFor(b build, tok string) (rowSpec, error) {
+	base, params, ok := strings.Cut(tok, ":")
+	all := rows(b)
+	for _, r := range all {
+		if r.key == base {
+			if !ok {
+				return r, nil
+			}
+			break
+		}
+	}
+	if !ok {
+		return rowSpec{}, fmt.Errorf("no row %q", tok)
+	}
+	var r rowSpec
+	switch base {
+	case "solomon":
+		r = all[0]
+	case "wireguard":
+		r = all[2]
+	default:
+		return rowSpec{}, fmt.Errorf("row %q: only solomon: and wireguard: take parameters", tok)
+	}
+	r.key, r.reference, r.note = tok, false, "parametrised row"
+	cover, carrier := 1, "https3"
+	seen := map[string]bool{}
+	for _, kv := range strings.Split(params, ",") {
+		k, v, _ := strings.Cut(kv, "=")
+		if seen[k] {
+			return rowSpec{}, fmt.Errorf("row %q: parameter %q given twice", tok, k)
+		}
+		seen[k] = true
+		n, err := strconv.Atoi(v)
+		switch {
+		case k == "mtu" && err == nil && base == "solomon" && n >= 1280 && n <= 1360: // wg.Open's range
+			r.mtu = n
+		case k == "mtu" && err == nil && base == "wireguard" && n >= 576 && n <= 9000:
+			r.mtu = n
+		case k == "clamp" && err == nil && n >= 576:
+			r.clamp = n
+		case k == "cover" && base == "solomon" && err == nil && n >= 0 && n <= 2:
+			cover = n
+		case k == "carrier" && base == "solomon" && v == "https3":
+			carrier = v
+		case k == "carrier" && base == "solomon" && v == "tcp":
+			return rowSpec{}, fmt.Errorf("row %q: the TCP carrier needs a TCP path; the UDP proxy shapes only UDP (it waits for the bridge)", tok)
+		case k == "ref" && v == "1":
+			r.reference = true
+		default:
+			return rowSpec{}, fmt.Errorf("row %q: bad parameter %q", tok, kv)
+		}
+	}
+	if r.clamp >= r.mtu {
+		return rowSpec{}, fmt.Errorf("row %q: clamp=%d must be below the tunnel MTU %d", tok, r.clamp, r.mtu)
+	}
+	clamp := ""
+	if r.clamp > 0 {
+		clamp = fmt.Sprintf(", inner TCP MTU %d (MSS clamp)", r.clamp)
+	}
+	if base == "solomon" {
+		level := []string{"关闭", "平衡", "强"}[cover]
+		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
+		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
+			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
+		r.clientArgs = []string{"-proto", "solomon", "-carrier", carrier, "-obfuscation", strconv.Itoa(cover)}
+	} else {
+		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
+		r.config = fmt.Sprintf("wireguard-go device, default settings, MTU %d", r.mtu)
+	}
+	r.mode += clamp
+	r.config += clamp
+	return r, nil
+}
+
+// oneReference refuses a selection with more than one reference row (a
+// parametrised ref=1 beside the plain solomon row, say): the cell compares
+// against one row, and a second would print "reference" uncompared.
+func oneReference(specs []rowSpec) error {
+	var refs []string
+	for _, r := range specs {
+		if r.reference {
+			refs = append(refs, r.key)
+		}
+	}
+	if len(refs) > 1 {
+		return fmt.Errorf("-rows selects %d reference rows (%s); keep one (ref=1 on a parametrised row needs the plain solomon row left out)",
+			len(refs), strings.Join(refs, ", "))
+	}
+	return nil
 }
 
 // build is what the running binary knows about itself, read once.
@@ -354,28 +574,38 @@ func run(args []string) error {
 	rtt := fs.Duration("rtt", 80*time.Millisecond, "custom path: round-trip delay")
 	loss := fs.Float64("loss", 0, "custom path: random loss each way")
 	queueBDP := fs.Float64("queue-bdp", 1, "custom path: drop-tail queue in bandwidth-delay products")
-	pathFilter := fs.String("paths", "", "comma-separated default path names (clean, deep queue, cellular-like, 3 % loss); default all")
+	pathFilter := fs.String("paths", "", "comma-separated default path keys (clean, deep-queue, blackhole-1400, fragment-1400, loss-3); default all")
+	fragment := fs.Bool("fragment", false, "custom path: deliver packets over the MTU as two IPv4 fragments instead of dropping them")
 	mtu := fs.Int("mtu", fieldlab.DefaultMTU, "custom path: path MTU (IPv4 packet bytes; bigger packets are dropped without ICMP)")
 	allowDirty := fs.Bool("allow-dirty", false, "allow a binary built from a modified tree (its rows are marked +dirty)")
 	diag := fs.Bool("diag", false, "allow CUVEN_FIELDLAB_* diagnostic variables (the scorecard is marked not for publication)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cellPaths := paths
+	var cellPaths []fieldlab.Path
+	for _, p := range paths {
+		cellPaths = append(cellPaths, p.path)
+	}
 	if *pathFilter != "" {
 		cellPaths = nil
-		for _, p := range paths {
-			name, _, _ := strings.Cut(p.Name, ":")
-			if slices.Contains(strings.Split(*pathFilter, ","), name) {
-				cellPaths = append(cellPaths, p)
+		for _, key := range strings.Split(*pathFilter, ",") {
+			i := slices.IndexFunc(paths, func(p struct {
+				key  string
+				path fieldlab.Path
+			}) bool {
+				return p.key == key
+			})
+			if i < 0 {
+				return fmt.Errorf("-paths: no default path %q (keys: clean, deep-queue, blackhole-1400, fragment-1400, loss-3)", key)
 			}
-		}
-		if len(cellPaths) == 0 {
-			return fmt.Errorf("no default path matches -paths %q", *pathFilter)
+			cellPaths = append(cellPaths, paths[i].path)
 		}
 	}
 	if *rate > 0 || *loss > 0 {
 		cellPaths = []fieldlab.Path{newPath("custom", *rate, *rtt, *loss, *queueBDP, *mtu)}
+		if *fragment {
+			cellPaths[0] = fragmenting(cellPaths[0])
+		}
 	}
 	if *cell != "bulk" || *outDir == "" {
 		return errors.New("run needs -cell bulk and -out")
@@ -411,10 +641,19 @@ func run(args []string) error {
 		return fmt.Errorf("diagnostic variables set (%s); they perturb runs: unset them or pass -diag", strings.Join(diagnostics, ", "))
 	}
 	var specs []rowSpec
-	for _, r := range rows(b) {
-		if *only == "" || slices.Contains(strings.Split(*only, ","), r.key) {
+	if *only == "" {
+		specs = rows(b)
+	} else {
+		for _, tok := range rowTokens(*only) {
+			r, err := rowFor(b, tok)
+			if err != nil {
+				return err
+			}
 			specs = append(specs, r)
 		}
+	}
+	if err := oneReference(specs); err != nil {
+		return err
 	}
 	if len(specs) == 0 {
 		return fmt.Errorf("no row matches -rows %q", *only)
@@ -432,7 +671,7 @@ func run(args []string) error {
 			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
 			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
 			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
-			"from the kernel TCP that proxy rows would use).",
+			"from the kernel TCP that proxy rows would use). "+clientOffloads,
 			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
 	sc.Diagnostics = diagnostics
 	for pi, path := range cellPaths {
@@ -470,8 +709,9 @@ func run(args []string) error {
 				switch {
 				case err != nil:
 					run.Harness = err.Error()
-				case t.Bytes > 0 && along < against:
-					run.Harness = fmt.Sprintf("direction check: the %s link carried %d bytes, the other %d", dir, along, against)
+				case t.Bytes > 0 && (along < uint64(t.Bytes) || along < against):
+					run.Harness = fmt.Sprintf("direction check: %d bytes measured; the %s link carried %d, the other %d",
+						t.Bytes, dir, along, against)
 				default:
 					run.Value, run.LongestGap, run.Intervals = t.Mbps, t.LongestGap, t.Intervals
 					run.Flag = fieldlab.Flag(t, pathMbps, clean)
@@ -535,6 +775,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
+	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
 	if err := s.Save(setup); err != nil {
 		return none, stats, err
@@ -582,8 +823,11 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String(), "-warmup", warmup.String(),
 		"-direction", direction}, r.clientArgs...)
 	cmd := exec.Command(self, clientArgs...)
+	cmd.Env = append(os.Environ(), noGSOEnv+"=true") // every client: no quic-go GSO, as on iOS
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {
-		cmd.Stderr = os.Stderr
+		cmd.Stderr = io.MultiWriter(&stderr, os.Stderr)
 	}
 	out, err := cmd.Output()
 	if ps := cmd.ProcessState; ps != nil {
@@ -591,10 +835,15 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	}
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return none, stats, fmt.Errorf("client: %s", strings.TrimSpace(string(ee.Stderr)))
+		if !errors.As(err, &ee) {
+			return none, stats, err
 		}
-		return none, stats, err
+		// A crash on any goroutine, or an exit after the tunnel started, is
+		// the row's: a flagged run at 0. Before that, the harness's.
+		if flag := fieldlab.ClientExitFlag(stderr.Bytes()); flag != "" {
+			return fieldlab.Transfer{Failure: flag}, stats, nil
+		}
+		return none, stats, fmt.Errorf("client: %s", strings.TrimSpace(stderr.String()))
 	}
 	if up, down := proxy.Stats(); os.Getenv("CUVEN_FIELDLAB_PATHSTATS") != "" {
 		fmt.Fprintf(os.Stderr, "path stats %s: up %+v down %+v\n", r.protocol, up, down)

@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/wg"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -485,6 +486,18 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 
 // 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
 func TestFastResumeConditions(t *testing.T) {
+	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
+		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
+	}
+	// The seam is hs's switch itself, not a stand-in.
+	setFastResume(true)
+	if !wg.FastResume() {
+		t.Fatal("the switch does not reach wg.FastResume")
+	}
+	setFastResume(false)
+	if wg.FastResume() {
+		t.Fatal("the switch does not turn wg.FastResume off")
+	}
 	var got []bool
 	saved := setFastResume
 	setFastResume = func(on bool) { got = append(got, on) }
@@ -526,12 +539,14 @@ func TestFastResumeClaims(t *testing.T) {
 		t.Errorf("memory = %q", row.Memory)
 	}
 	for _, want := range []string{"隧道扩展重新启动后的第一次连接仍是普通连接。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
-		"开启 QUIC 握手伪装时不生效", "-early-data", "效果尚未测量"} {
+		"开启 QUIC 握手伪装时不生效", "-early-data", "效果尚未测量", "不到 10 分钟", "被重放的请求不会转发任何数据。",
+		"开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。",
+		"省不了这次往返", "如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。"} {
 		if !strings.Contains(row.Info, want) {
 			t.Errorf("info lacks %q", want)
 		}
 	}
-	for _, wrong := range []string{"应用重新启动", "断开或退出即清除", "更快"} {
+	for _, wrong := range []string{"应用重新启动", "断开或退出即清除", "更快", "被重放的请求不会建立会话", "这个网络之后也会先用 TCP", "这次省不了往返"} {
 		if strings.Contains(row.Info+row.Memory, wrong) {
 			t.Errorf("claims %q", wrong)
 		}

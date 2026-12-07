@@ -98,3 +98,25 @@ Addendum 2026-12-06 (additive, lead OK; no frozen field changed, verdict rules u
 bytes, 0 = `DefaultMTU` 1500). UDPProxy drops bigger datagrams without ICMP. `RunStats` gains `UpMTU`/`DownMTU`
 `{Oversize, MaxSize}`. Default cells: clean, deep queue (3 BDP), cellular-like (MTU 1400) and 3 % loss, each named
 with its queue depth and MTU.
+
+Addendum 2026-12-06, second (frozen rule added by the lead's decision on R4's review):
+- A row flagged on ≥ 80 % of its kept runs in a cell (`DeadShare`, `Row.FailsOnPath`) is reported as
+  「此路径上无法工作」 / "fails on this path (k/N runs flagged: <first reason>)". It does not enter the paired analysis.
+- The comparison reads "other row fails on this path", "reference fails on this path" or "both fail on this path".
+  The table shows the working row's absolute goodput and 95 % interval instead of a difference.
+- No relative difference is printed against a zero base.
+- The MTU cells are two: "1400 B path, PMTU black hole both ways (no ICMP)" (`-paths blackhole-1400`) is a strict
+  worst case, oversize packets dropped both ways without ICMP. "1400 B path, fragmenting" (`-paths fragment-1400`,
+  `Path.Fragment`) delivers them as two IPv4 fragments: one extra 20-byte header, each fragment crossing the link and
+  its loss alone. `MTUStats` gains `Fragmented`.
+- Path keys for `-paths`: clean, deep-queue, blackhole-1400, fragment-1400, loss-3. An unknown key is an error.
+- The client prints `fieldlab.TunnelMarker` after its harness steps. A crash on any goroutine, or an exit after the
+  marker, is a flagged run at 0 ("client crashed: …"), not a harness failure.
+- 1400-byte models, one name each across labs (proposed to dns 2026-12-07; lead's rule: no cross-lab 1400 statement
+  until agreed): blackhole-1400 and fragment-1400 are shape's (UDP proxy); access-1400 "1400 B access link (client
+  kernel knows it; downstream > 1400 B dropped, no ICMP)" is dns's (bridge). A 1400 statement names its model. Agreed
+  with dns 2026-12-07. `Path.ClientLink` (additive) marks the access model; the UDP proxy refuses it, and on dns's
+  bridge MTU alone means the black hole both ways and MTU + Fragment the fragmenting model, as `Path` documents.
+
+Addendum 2026-12-07 (display, additive; verdict rules untouched): `Summary` gains `P10`/`P90`; every row shows its
+median with IQR and p10–p90, and its slow-run share (kept runs below 70 % of the row's median, `SlowShare`).

@@ -308,3 +308,28 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
   WireGuard: positive control after a session, then handshake time and counters zero at T+5 min + one period).
   Conntrack and the resolver are not judged yet (on the CI runner the client is 127.0.0.1); process memory is not
   claimed. Claim wording: "a test you can rerun on your own relay", never "no logs" for the host.
+
+## Selective duplication — DESIGN19 LOSSY-E
+
+- Go API: `wg.Config.FlowDuplication bool` (实验性, off by default); `Tunnel.FlowDuplicates()` counts the copies
+  sent. The app must not set it in 高安全 or 智能; it acts only while the carrier is HTTPS/3.
+- What is copied, once, 8–15 ms (drawn per copy) after the original: WireGuard handshake initiations and responses; the transport
+  message carrying an inner TCP SYN, a QUIC Initial (long header, ≥ 1200 B) or a DNS query (UDP or TCP to port
+  53); and a burst's last data message after 4–8 ms (drawn per burst) of silence (whose loss the inner sender only finds by its RTO).
+  Copies are capped at 3 % of the bytes sent plus 16 KiB at the start. The inner packets are classified as
+  wireguard-go reads them from the TUN and matched in order (and by padded length) to the messages the bind sends;
+  with the switch off neither the TUN nor the bind is wrapped.
+- No wire change, no NEG bit: the receiver's WireGuard drops the copies (replay window by counter for transport
+  messages, the timestamp for an initiation, no waiting handshake for a response). `TestFlowDuplicationOnce`
+  (real relay and WireGuard server over HTTPS/3): a SYN, a DNS query and a burst tail are each copied and each
+  reaches the server's inner stack exactly once.
+- Relay → client (NEG `dup`, bit 17): the client asks for it with the same switch; the relay grants it only with
+  its operator flag `-flow-duplication` (installer `--flow-duplication`, off by default), so a client that did not
+  ask never pays for copies. The relay holds no WireGuard keys and cannot see inner SYN-ACKs or DNS answers, so it
+  copies what it can tell: handshake messages, the first transport message after 50 ms without downstream data
+  (which carries the start of what the client asked for), and the burst tail; same spacing and budget
+  (`cuventransport/relay_dup.go`). `TestFlowDuplicationRelayDirection`: copies sent when asked, none when not, each
+  packet delivered once. The copies carry the DUP tag of REGISTRY §11.3 (counters only; the cover/budget report
+  itself is agile's).
+- Not yet: the §5 cell (page-load p95 at 1–3 % loss, 80 and 200 ms, on
+  dns's page cell in fieldlab once it merges; classifiers no worse). No claim before that.

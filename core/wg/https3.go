@@ -313,7 +313,19 @@ func (p *https3Pending) authorize(ctx context.Context) (carrierConn, *cuventrans
 // authorizeWithProbe is authorize, with a Probe envelope carrying token sent
 // as a capsule right behind the request headers (earlyProber).
 func (p *https3Pending) authorizeWithProbe(ctx context.Context, token []byte) (carrierConn, *cuventransport.Codec, error) {
-	carrier, codec, err := p.connect(ctx, token)
+	return p.authorizeCoalesced(ctx, token, nil)
+}
+
+// carrierKind implements coalescer.
+func (p *https3Pending) carrierKind() Carrier { return CarrierHTTPS3 }
+
+// zeroRTT implements coalescer: phase 2 sends the request as 0-RTT data (快速恢复连接).
+func (p *https3Pending) zeroRTT() bool { return p.early }
+
+// authorizeCoalesced is authorizeWithProbe with the held WireGuard initiation sealed as a Data envelope in one more
+// capsule behind the probe (DESIGN15 I2b, coalescer).
+func (p *https3Pending) authorizeCoalesced(ctx context.Context, token, initiation []byte) (carrierConn, *cuventransport.Codec, error) {
+	carrier, codec, err := p.connect(ctx, token, initiation)
 	if err != nil {
 		p.abandon()
 		return nil, nil, err
@@ -321,12 +333,17 @@ func (p *https3Pending) authorizeWithProbe(ctx context.Context, token []byte) (c
 	return carrier, codec, nil
 }
 
-func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carrier, *cuventransport.Codec, error) {
+func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
 	stopCancellation := context.AfterFunc(ctx, func() {
 		_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 	})
 	defer stopCancellation()
+	if p.early && initiation != nil {
+		// Never in 0-RTT data (replayable at the TLS layer; planFor does not offer it), and never dropped: a
+		// caller that holds one gets a 1-RTT request instead.
+		p.early = false
+	}
 	if p.early {
 		p.early = false
 		carrier, codec, err := p.connectEarly(ctx, probe, stopCancellation)
@@ -334,6 +351,14 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 			return carrier, codec, err
 		}
 		// Redo the request in 1-RTT on the same connection.
+	}
+	// The 1-RTT request needs the handshake's exporter (HTTPS3AuthorizationSession): a dial holding 0-RTT keys that
+	// comes here (a 425, or a caller with an initiation) waits for it. A no-op for a normal dial, whose phase 1
+	// already waited.
+	select {
+	case <-connection.HandshakeComplete():
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
 	}
 	stream, err := p.client.OpenRequestStream(ctx)
 	if err != nil {
@@ -350,20 +375,21 @@ func (p *https3Pending) connect(ctx context.Context, probe []byte) (*https3Carri
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
-	return p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, false, stopCancellation)
+	return p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, initiation, false, stopCancellation)
 }
 
-// exchange sends the CONNECT-UDP request and the probe capsule, reads the
-// relay's answer and starts the carrier. In a 0-RTT exchange (early) a 425
-// answer returns errEarlyRetry.
+// exchange sends the CONNECT-UDP request, the probe capsule and, when coalescing (DESIGN15 I2b), the WireGuard
+// initiation as one more capsule, reads the relay's answer and starts the carrier. In a 0-RTT exchange (early) a
+// 425 answer returns errEarlyRetry; a 0-RTT flight never carries the initiation (planFor).
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
-	request *http.Request, probe []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
 	codec = codec.WithSizePolicy(p.opts.policy)
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
 	stopped := false
+	var flight []byte
 	if probe != nil {
 		// A capsule, never a datagram: datagrams that arrive before the relay
 		// knows the stream are dropped (http3/conn.go), while the stream keeps
@@ -372,7 +398,18 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		if err != nil {
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 		}
-		if _, err := stream.Write(appendTCPCapsule(envelope)); err != nil {
+		flight = appendTCPCapsule(envelope)
+	}
+	if initiation != nil {
+		// DESIGN15 I2b: the WireGuard initiation in the same flight, one more capsule.
+		envelope, err := codec.SealLimit(cuventransport.ClientToServer, cuventransport.Data, initiation, cuventransport.MaxDatagramSize)
+		if err != nil {
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 coalesced handshake: %w", err)
+		}
+		flight = append(flight, appendTCPCapsule(envelope)...)
+	}
+	if flight != nil {
+		if _, err := stream.Write(flight); err != nil {
 			// A relay that answers before reading the capsule (busy, a
 			// conflict, or a wrong key that reached the decoy) may stop the
 			// stream's send side first: its response, read below, says which.

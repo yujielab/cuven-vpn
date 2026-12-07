@@ -46,6 +46,7 @@ XCTMain([
         ("testDeleteKeepsOnlyAnotherCopysCredentials", DiagnosticsTests.testDeleteKeepsOnlyAnotherCopysCredentials),
         ("testLaunchFinishesAFailedDelete", DiagnosticsTests.testLaunchFinishesAFailedDelete),
         ("testBareIPServerIsAWarning", DiagnosticsTests.testBareIPServerIsAWarning),
+        ("testHTTP3PacketsLine", DiagnosticsTests.testHTTP3PacketsLine),
         ("testRevisionRowsWithoutATunnel", DiagnosticsTests.testRevisionRowsWithoutATunnel),
         ("testLaunchCleanupKeepsAnotherCopysCredentials", DiagnosticsTests.testLaunchCleanupKeepsAnotherCopysCredentials),
         ("testRemovedDuplicatesLeaveNoOrphanedCredentials", DiagnosticsTests.testRemovedDuplicatesLeaveNoOrphanedCredentials),

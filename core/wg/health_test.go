@@ -267,8 +267,24 @@ func TestUDPKeepAliveWhileIdle(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			// Let the acknowledgment of a repeated startup probe arrive.
-			time.Sleep(200 * time.Millisecond)
+			// Let the acknowledgments of the startup probes arrive. Without keep-alive probes, wait until nothing has
+			// arrived for 500 ms (bounded): a fixed 200 ms was too short under load, and a late acknowledgment then
+			// counted as an envelope the client never asked for. With them, quiet gaps are about keepAlive/2, so the
+			// short wait stays (that case asserts a rhythm, which one early acknowledgment does not change).
+			if enabled {
+				time.Sleep(200 * time.Millisecond)
+			} else {
+				quiet, last := time.Now(), client.PacketsReceived()
+				for deadline := time.Now().Add(5 * time.Second); time.Since(quiet) < 500*time.Millisecond; {
+					if time.Now().After(deadline) {
+						t.Fatal("the tunnel never went quiet after its startup probes")
+					}
+					time.Sleep(20 * time.Millisecond)
+					if now := client.PacketsReceived(); now != last {
+						quiet, last = time.Now(), now
+					}
+				}
+			}
 
 			count, changed := client.PacketsReceived(), time.Now()
 			var longest time.Duration
