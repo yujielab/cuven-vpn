@@ -5,7 +5,7 @@ set -e
 D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TC=${CUVEN_SWIFT_TC:-$HOME/.cache/cuven-swift/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin}
 R=${CUVEN_IOS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../ios" && pwd)}
-TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests SpeedTestLogicTests SpeedTestStateTests SpeedTestModelTests SpeedTestUIGeometryTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests RelaySegmentTests ExperimentalTests ModuleTransferTests ComparisonRecorderTests ComparisonRecordTests ComparisonFileStoreTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests KeyExchangeRowsTests StartPipelineTests HysteriaRemovalTests"
+TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests SpeedTestLogicTests SpeedTestStateTests SpeedTestModelTests SpeedTestUIGeometryTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests RelaySegmentTests ExperimentalTests ModuleTransferTests ComparisonRecorderTests ComparisonRecordTests ComparisonFileStoreTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests KeyExchangeRowsTests StartPipelineTests HysteriaRemovalTests RomeLinkTests RomeSessionRowsTests"
 mkdir -p $D/tests $D/stubs
 rm -f $D/tests/*.swift
 for t in $TESTS; do grep -v '^@testable import Cuven' $R/Tests/$t.swift > $D/tests/$t.swift; done
@@ -40,7 +40,7 @@ $R/App/ConfigurationChoice.swift $R/App/Screens/Monitor/StatsReadOutcome.swift $
 $R/Shared/AppMessageRoute.swift $R/Shared/ExemptionSettings.swift $R/Shared/NotificationPreferences.swift
 $R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift $R/Shared/LastStopRecord.swift $R/Shared/ConfigurationMirror.swift $R/Shared/HysteriaMigration.swift
 $R/Shared/Mailbox.swift $R/Shared/MailboxCipher.swift $R/App/Screens/Monitor/StatsMailbox.swift
-$R/App/ServerConfiguration.swift $R/App/CuvenPayload.swift
+$R/App/ServerConfiguration.swift $R/App/RomeLink.swift $R/App/CuvenPayload.swift
 $R/App/Screens/Monitor/TrafficFormat.swift
 $R/App/SpeedTest/SpeedTestTypes.swift $R/App/SpeedTest/SpeedStats.swift $R/App/SpeedTest/ThroughputWindow.swift
 $R/App/SpeedTest/SizeLadder.swift $R/App/SpeedTest/ServerTiming.swift $R/App/SpeedTest/DNSProbePacket.swift
@@ -51,7 +51,7 @@ $R/App/Modules/ModuleModels.swift $R/App/Modules/ModuleSource.swift $R/App/Modul
 $R/App/Modules/ModuleUpdater.swift $R/App/Modules/ModulePresentation.swift $R/App/Shell/Destination.swift
 $R/App/DesignSystem/Panels/PanelLogic.swift $R/App/Screens/Settings/SettingsChanges.swift
 $R/App/Screens/Security/SecurityMatrix.swift $R/App/SpeedTest/RelaySegment.swift
-$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Experimental/ComparisonFileStore.swift $R/App/Screens/Monitor/LengthMeter.swift $R/App/Screens/Monitor/TunnelCCLine.swift $R/App/Screens/Monitor/KeyExchangeRows.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift $R/App/State/TrackerShieldDelivery.swift $R/Shared/PacketBatch.swift $R/Shared/ShieldReading.swift $R/Shared/StartPipeline.swift
+$R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Experimental/ComparisonFileStore.swift $R/App/Screens/Monitor/LengthMeter.swift $R/App/Screens/Monitor/TunnelCCLine.swift $R/App/Screens/Monitor/KeyExchangeRows.swift $R/App/Screens/Monitor/RomeSessionRows.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift $R/App/State/TrackerShieldDelivery.swift $R/Shared/PacketBatch.swift $R/Shared/ShieldReading.swift $R/Shared/StartPipeline.swift
 $R/App/Screens/Monitor/ProtectionStatus.swift $R/Shared/TunnelNetworkPlan.swift
 $R/App/State/LocalHardening.swift $R/App/State/StorageAudit.swift $R/Shared/StorageManifest.swift
 $R/Shared/LegacyTransportOutcomes.swift $R/App/Diagnostics/ExtensionResources.swift
