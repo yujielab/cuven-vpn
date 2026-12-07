@@ -312,6 +312,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
+		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
+		ResumeOnMigration: relayResumeOnMigration,
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
@@ -1227,17 +1229,28 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	} else {
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	}
+	var trmDone <-chan struct{} // LOSSY-5: an early session's TCP-TERM controller installed (or given up)
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
 		// refuses a change before), and this session's CONNECT streams, on this connection only, while it runs.
 		if early {
-			h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
+			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
 		} else {
 			h.hub.applyTrmDownlink(conn, granted)
 		}
 		trm := h.hub.tcpTerm.newSession(ctx, bearer)
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
+	}
+	// LOSSY-5: careful resume of the downlink, after any controller install above (patch 19 restarts it).
+	if resume := startRelayResume(ctx.Done(), conn, key); resume != nil && trmDone != nil {
+		go func() {
+			select {
+			case <-trmDone:
+				resume.arm()
+			case <-ctx.Done():
+			}
+		}()
 	}
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
