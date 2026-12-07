@@ -42,7 +42,7 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
         case .cuvenLegacyUDP:
             "早期版本保存的原始 UDP 配置。重新扫描二维码可改用 HTTPS/3。"
         case .cuvenRome:
-            "经 HTTP/3（QUIC）或 TCP 443 上的 HTTP/2 传输，网络切换后会恢复会话和已有的 TCP 连接。尚未经过实地测试。"
+            "经 HTTP/3（QUIC）或 TCP 443 上的 HTTP/2 传输；网络切换后会尽量恢复会话和已有的 TCP 连接，无法恢复的连接会重置。尚未经过实地测试。"
         }
     }
 

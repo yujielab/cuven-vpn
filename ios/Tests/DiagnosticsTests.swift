@@ -819,6 +819,22 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(DiagnosticsDocument.make(f).verdict, .sharedApplicationIdentifier)
     }
 
+    /// A 2-in-1 server: 诊断 says which protocol is in use and whether the other is ready, so a switch
+    /// that cannot happen is not offered as possible.
+    func testProtocolSwitchRow() {
+        var f = facts()
+        f.protocolSwitch = ProtocolSwitch.State(active: "solomon", draining: "", lastError: "", otherReady: false)
+        var row = DiagnosticsDocument.make(f).sections.flatMap(\.rows).first { $0.key == "协议切换" }
+        XCTAssertEqual(row?.value, "当前 Cuven Solomon · 另一协议暂不可用")
+        XCTAssertEqual(row?.mark, .warn)
+        f.protocolSwitch = ProtocolSwitch.State(active: "rome", draining: "solomon", lastError: "", otherReady: true)
+        row = DiagnosticsDocument.make(f).sections.flatMap(\.rows).first { $0.key == "协议切换" }
+        XCTAssertEqual(row?.value, "当前 Cuven Rome · Cuven Solomon 上的连接正在结束")
+        f.protocolSwitch = nil
+        XCTAssertNil(DiagnosticsDocument.make(f).sections.flatMap(\.rows).first { $0.key == "协议切换" })
+        XCTAssertTrue(ProtocolSwitch.explanation.contains("2 分钟"), "the drain bound (protocolDrain) is stated")
+    }
+
     /// TunnelCrack LocalNet: 诊断 names a routable "LAN" while local traffic bypasses.
     func testLocalNetworkExposureRow() {
         var f = facts()

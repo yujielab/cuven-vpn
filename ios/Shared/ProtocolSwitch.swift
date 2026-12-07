@@ -45,6 +45,9 @@ enum ProtocolSwitch {
         var draining: String
         var lastError: String
         var ok: Bool?
+        /// The extension's, not the engine's: false when the other protocol could not be registered
+        /// for this run (智能模式, or the engine refused its parameters), so no switch is possible.
+        var otherReady: Bool? = nil
 
         var activeTransport: VPNTransport? { ProtocolSwitch.transport(coreName: active) }
         var drainingTransport: VPNTransport? { ProtocolSwitch.transport(coreName: draining) }
@@ -65,9 +68,13 @@ enum ProtocolSwitch {
         var encoded: Data { (try? JSONEncoder().encode(self)) ?? Data("{}".utf8) }
     }
 
-    /// 「切换时不断开 VPN，进行中的连接在原协议上完成」: what a switch does, for the picker.
-    static let explanation = "切换时不断开 VPN，进行中的连接在原协议上完成。"
+    /// What a switch does, for the picker: the engine keeps the VPN up, sends new connections over the
+    /// new protocol at once, and lets connections in progress finish on the old one for at most
+    /// protocolDrain (120 s, core/mobile/protocol.go); longer ones are then closed and reconnect.
+    static let explanation = "切换时不断开 VPN：新连接立即使用新协议，进行中的连接在原协议上最多继续 2 分钟。"
     static let failedNotice = "切换未完成，仍在使用原协议。"
+    /// The other protocol could not be prepared for this connection, so the picker offers no switch.
+    static let unavailableReason = "本次连接无法切换到该协议，重新连接后再试。"
     /// Re-sign mode: provider messages are refused, so the choice applies at the next connection.
     static let reSignedNote = "重签名模式下，协议切换在重新连接后生效。"
 }

@@ -266,9 +266,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// The configuration is not re-read (re-sign mode reads the mirror only at start).
     private func switchProtocol(to transport: VPNTransport, reply: ((Data?) -> Void)?) {
         guard let session, session.ready, let engine = session.engine, let name = ProtocolSwitch.coreName(transport),
-              session.current.switchable, let next = session.current.switched(to: transport) ?? (
+              session.current.switchable, session.otherProtocolReady,
+              let next = session.current.switched(to: transport) ?? (
                   session.current.profile.transport == transport ? session.current : nil) else {
-            reply?(ProtocolSwitch.State(active: "", draining: "", lastError: "unavailable", ok: false).encoded)
+            reply?(ProtocolSwitch.State(active: "", draining: "", lastError: "unavailable", ok: false,
+                                        otherReady: false).encoded)
             return
         }
         worker.async {
@@ -543,6 +545,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         session.engine = engine
+        session.otherProtocolReady = false
         if StartPipeline.preinstalls(enabled: session.earlySettingsEnabled, routesInstalled: session.routesInstalled,
                                      hasAlternate: false, state: session.earlySettings) {
             preinstallSettings(session)
@@ -573,6 +576,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.enginePath = path
         worker.async {
             let connected: Bool
+            // Whether the other protocol of a 2-in-1 server was registered (never in 智能模式).
+            var otherReady = false
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
                 // Set for both protocols: the engine may switch between them during the session.
@@ -600,13 +605,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     // The other protocol is registered before the start, so the engine tracks every flow
                     // from the first one and a switch can leave them on this protocol.
                     if let solomon = connection.solomon {
-                        try? engine.setSolomonParams(
+                        otherReady = (try? engine.setSolomonParams(
                             profile.endpoint, privateKey: solomon.keys.privateKey, peerPublicKey: solomon.peerPublicKey,
                             presharedKey: solomon.keys.presharedKey ?? "", transportKey: solomon.keys.relayKey,
                             mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN, highSecurity: profile.strict,
                             https3: profile.https3Camouflage, serverName: profile.serverName ?? profile.host,
                             certificatePin: profile.certificatePin ?? "", shaping: 0
-                        )
+                        )) != nil
                     }
                     try engine.startRome(link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
                                          highSecurity: profile.strict)
@@ -615,7 +620,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     // Rome registered before the start (flow tracking from the first flow); never in
                     // 智能模式, which has no Rome pairing.
                     if let link = connection.romeLink, !profile.smartMode {
-                        try? engine.setRomeLink(link, highSecurity: profile.strict)
+                        otherReady = (try? engine.setRomeLink(link, highSecurity: profile.strict)) != nil
                     }
                     try engine.startWireGuard(
                         endpoint,
@@ -636,6 +641,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             } catch {
                 connected = false
             }
+            let registered = otherReady
             self.state.async {
                 guard self.session === session, session.engine === engine else { return }
                 session.clearAttemptDeadline()
@@ -643,6 +649,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.connectionFailed(session, reason: .attempt)
                     return
                 }
+                session.otherProtocolReady = connection.switchable && registered
                 // Reuse the address that worked, and alternate addresses if reconnect fails.
                 session.nextEndpoint -= 1
                 session.endpointsConnected = true
@@ -1610,6 +1617,10 @@ private final class Session {
     var localNetworkExposed = false {
         didSet { publishStats() }
     }
+    /// The running engine has the other protocol of a 2-in-1 server registered, so it can switch.
+    var otherProtocolReady = false {
+        didSet { publishStats() }
+    }
 
     /// Ends the shield's part of the session; the caller detaches and closes it.
     func takeShield() -> MobileShield? {
@@ -1677,7 +1688,8 @@ private final class Session {
             shieldWanted: shieldWanted,
             running: running,
             localNetworkExposed: localNetworkExposed,
-            switchable: current.switchable
+            switchable: current.switchable,
+            otherProtocolReady: otherProtocolReady
         )
     }
 

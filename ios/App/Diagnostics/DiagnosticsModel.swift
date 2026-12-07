@@ -168,7 +168,8 @@ final class DiagnosticsModel {
             mirrorKeyBound: vpn.adoptedMirror?.mailboxKey != nil,
             running: snapshot?.running,
             mailboxDelivered: mailboxDelivered,
-            localNetworkExposed: snapshot?.localNetworkExposed == true
+            localNetworkExposed: snapshot?.localNetworkExposed == true,
+            protocolSwitch: snapshot?.protocolSwitch
         )
         document = DiagnosticsDocument.make(facts)
     }

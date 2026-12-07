@@ -121,6 +121,8 @@ struct DiagnosticsFacts: Sendable {
     var mailboxDelivered = false
     /// TunnelCrack LocalNet: the running tunnel lets local traffic bypass on a routable "LAN".
     var localNetworkExposed = false
+    /// A 2-in-1 server's protocol state from the same reply; nil for one protocol or without a reply.
+    var protocolSwitch: ProtocolSwitch.State? = nil
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -633,6 +635,18 @@ struct DiagnosticsDocument: Equatable, Sendable {
         // iOS's own DNS over HTTPS: its TLS key exchange is not visible to the app or the extension.
         if facts.dnsPath == .osDoH {
             rows.append(Row(key: "DNS 密钥交换", value: "由 iOS 决定（不可见）"))
+        }
+        if let state = facts.protocolSwitch {
+            let active = state.activeTransport?.title ?? "—"
+            if state.otherReady == false {
+                rows.append(Row(key: "协议切换", value: "当前 \(active) · 另一协议暂不可用", mark: .warn,
+                                footnote: ProtocolSwitch.unavailableReason))
+            } else if let draining = state.drainingTransport {
+                rows.append(Row(key: "协议切换", value: "当前 \(active) · \(draining.title) 上的连接正在结束"))
+            } else {
+                rows.append(Row(key: "协议切换", value: "当前 \(active) · 可切换", mark: .pass,
+                                footnote: state.lastError.isEmpty ? nil : "上次切换未完成"))
+            }
         }
         if facts.localNetworkExposed {
             rows.append(Row(key: "局域网", value: "使用公网地址，局域网流量可能绕过 VPN", mark: .warn,

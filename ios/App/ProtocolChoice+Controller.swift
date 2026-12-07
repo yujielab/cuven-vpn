@@ -8,11 +8,16 @@ extension VPNController {
         })
         guard server?.hasBothProtocols == true, tunnelRunning else { return options }
         return options.map { option in
-            var option = option
-            option.activeNote = ProtocolChoice.activeNote(
+            // The running engine could not prepare the other protocol: offer no switch to it.
+            let blocked = protocolState?.otherReady == false && option.choice.transport != protocolState?.activeTransport
+            var row = blocked && option.reason == nil
+                ? ProtocolOption(choice: option.choice, title: option.title, detail: option.detail,
+                                 reason: ProtocolSwitch.unavailableReason)
+                : option
+            row.activeNote = ProtocolChoice.activeNote(
                 for: option.choice.transport, state: protocolState, switching: switchingProtocol ? transport : nil
             )
-            return option
+            return row
         }
     }
 
@@ -32,6 +37,7 @@ extension VPNController {
     /// another save or switch.
     var canSwitchProtocol: Bool {
         server?.hasBothProtocols == true && tunnelRunning && idle && !switchingProtocol
+            && protocolState?.otherReady != false && !smartMode
     }
 
     /// A picker choice on a 2-in-1 server: the draft's protocol, and while the tunnel runs a live
