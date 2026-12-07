@@ -213,12 +213,17 @@ func sameLink(then, now []netip.Addr) bool {
 	return false
 }
 
-// Control runs the positive controls (with the tunnel off) and returns them with the interface's addresses for
-// Config.LinkAddrs. Without an address at the start, or with the link changing at any point of the round (before,
-// during or after), every reading is an error, answered ones too: the control would vouch for a network it did not
-// probe.
-func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, []netip.Addr) {
+// Control runs the positive controls (with the tunnel off) and returns them with cfg as the rest of the check must
+// use it: LinkAddrs set to the interface's addresses, and Prefixes frozen to its attached subnets now, so the set of
+// probes (and the allowed ones) cannot change under the check when the subnets do. Without an address at the start,
+// or with the link changing at any point of the round (before, during or after), every reading is an error,
+// answered ones too: the control would vouch for a network it did not probe.
+func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, Config) {
 	cfg.LinkAddrs = nil
+	if cfg.Prefixes != nil {
+		frozen := cfg.Prefixes()
+		cfg.Prefixes = func() []netip.Prefix { return frozen }
+	}
 	if cfg.Link != nil {
 		cfg.LinkAddrs = cfg.Link()
 		if len(cfg.LinkAddrs) == 0 {
@@ -226,7 +231,7 @@ func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, []netip.Addr)
 			for _, p := range cfg.Probes() {
 				out = append(out, Result{Probe: p, Err: true})
 			}
-			return out, nil
+			return out, cfg
 		}
 	}
 	out, stale := round(ctx, d, cfg)
@@ -235,7 +240,7 @@ func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, []netip.Addr)
 			out[i] = Result{Probe: out[i].Probe, Err: true}
 		}
 	}
-	return out, cfg.LinkAddrs
+	return out, cfg
 }
 
 // Result is one probe's reading.
