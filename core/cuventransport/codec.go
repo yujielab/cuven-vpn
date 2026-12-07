@@ -79,9 +79,9 @@ const (
 // one of two fragments of PQInitFragmentSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
 // exchange on raw UDP (pq_raw.go), version 3 only, split so that each fits one envelope. DataReport is still
 // reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
-// after the prs bit (NegPrs) is negotiated. SeqData and Repair are reserved for DESIGN19 LOSSY-1 (NegFEC, HTTPS/3
-// only), refused until it lands: SeqData is a Data envelope with a 32-bit sequence number ahead of the packet, and
-// Repair carries one repair symbol of core/internal/fec. Split is reserved for DESIGN19 throughput option C (NegSpl,
+// after the prs bit (NegPrs) is negotiated. SeqData and Repair are DESIGN19 LOSSY-1's (NegFEC, HTTPS/3 only, version
+// 3 only): SeqData is a Data envelope with a 32-bit sequence number and TLVs ahead of the packet (seqdata.go), and
+// Repair carries one repair symbol of core/internal/fec with its header. Split is reserved for DESIGN19 throughput option C (NegSpl,
 // HTTPS/3 only), refused until it lands: one of two pieces of a WireGuard message too large for the DATAGRAM room
 // (split.go).
 const (
@@ -302,6 +302,12 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 		return direction == ClientToServer && size == PQInitFragmentSize
 	case PQAck:
 		return direction == ServerToClient && size == PQAckSize
+	case SeqData:
+		// Both directions, version 3 only; the header, TLVs, and the message (which may be empty: TLVs only).
+		return size >= SeqDataHeader && size <= MaxPayloadSize
+	case Repair:
+		// Both directions, version 3 only; a repair header and a symbol of at least its 2-byte length.
+		return size >= RepairMinSize && size <= MaxPayloadSize
 	case Split:
 		// Both directions, version 3 only; a Split payload's header and one non-empty piece (split.go).
 		return size > SplitHeader && size <= SplitHeader+SplitMaxMessage/SplitCount
@@ -315,7 +321,12 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 var testValidKind Kind
 
 // v3Only reports whether kind exists only in version 3 envelopes.
-func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck || kind == Split }
+func v3Only(kind Kind) bool {
+	return kind == Cover || kind == PQInit || kind == PQAck || kind == Split || kind == SeqData || kind == Repair
+}
+
+// RepairMinSize is the smallest Repair payload: core/internal/fec's 11-byte header and a 2-byte symbol length.
+const RepairMinSize = 13
 
 // REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
 

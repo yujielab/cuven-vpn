@@ -140,6 +140,8 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
 		test.want.DatagramsSent, test.want.CapsulesSent, test.want.CapsuleDrops = -1, -1, -1
 		test.want.SplitPiecesSent, test.want.SplitPiecesReceived, test.want.SplitIncomplete = -1, -1, -1
+		test.want.FECRepairsSent, test.want.FECRepairBytes, test.want.FECRetransmits = -1, -1, -1
+		test.want.FECRecovered, test.want.FECOverBudget, test.want.FECLevel = -1, -1, -1
 		// Nor does it have a throttle controller.
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
 		// Shaping 0 runs no provable shaper.

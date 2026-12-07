@@ -90,6 +90,24 @@ func TestReservedKindsAreRefused(t *testing.T) {
 		}
 		for _, kind := range []Kind{DataReport, SeqData, Repair, Split} {
 			for _, direction := range []Direction{ClientToServer, ServerToClient} {
+				if (kind == SeqData || kind == Repair) && version == Version3 {
+					// Landed (DESIGN19 LOSSY-1, shield): v3 kinds now, refused only by v1 and v2.
+					payload := AppendSeqData(nil, 7, SeqTLVs{}, []byte("payload"))
+					if kind == Repair {
+						payload = make([]byte, RepairMinSize)
+					}
+					packet, err := codec.Seal(direction, kind, payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, _, err := codec.Open(direction, packet); err != nil || got != kind {
+						t.Fatalf("kind %d round trip: %v, %v", kind, got, err)
+					}
+					if _, err := codec.Seal(direction, kind, payload[:min(len(payload), 4)]); err == nil && kind == SeqData {
+						t.Fatal("a SeqData shorter than its header sealed")
+					}
+					continue
+				}
 				if kind == Split && version == Version3 {
 					// Landed (DESIGN19 option C, hs): a v3 kind now, refused only by v1 and v2.
 					packet, err := codec.Seal(direction, kind, AppendSplit(nil, 1, 0, []byte("payload")))

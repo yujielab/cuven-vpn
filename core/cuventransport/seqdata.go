@@ -15,8 +15,10 @@ import (
 //
 //   - SeqTLVNack (type 1, length 8): firstSeq u32 and a u32 mask of the sequence numbers from it that the sender of
 //     the TLV still misses after repair (bit i is firstSeq+i), for the bounded retransmission;
-//   - SeqTLVLoss (type 2, length 2): the loss the sender of the TLV measures on what it receives, a u16 in basis
-//     points (0.01 %, at most 10000), reported every 50 ms so the other side sets its repair level.
+//   - SeqTLVLoss (type 2, length 9): the loss the sender of the TLV measures on what it receives, as its running
+//     totals: lost u32 | judged u32 (wrapping; internal/fec's LossJudge) | flags u8 (bit 0: the sender is in Low Data
+//     Mode; other bits are sent 0 and ignored), every 50 ms, so the other side sets its repair level
+//     (internal/fec's Controller).
 //
 // A SeqData envelope may carry no message (only TLVs).
 
@@ -27,9 +29,9 @@ const (
 	SeqTLVNack  = 1
 	SeqTLVLoss  = 2
 	seqNackSize = 2 + 8
-	seqLossSize = 2 + 2
-	// SeqLossMax is the largest loss report: 100 %.
-	SeqLossMax = 10000
+	seqLossSize = 2 + 9
+	// SeqLossConstrained is the loss report's Low Data Mode flag.
+	SeqLossConstrained = 1
 )
 
 var errSeqData = errors.New("invalid Cuven SeqData payload")
@@ -40,10 +42,16 @@ type SeqNack struct {
 	Mask  uint32
 }
 
+// SeqLoss is one loss report: the reporter's running totals and whether it is in Low Data Mode.
+type SeqLoss struct {
+	Lost, Judged uint32
+	Constrained  bool
+}
+
 // SeqTLVs are the TLVs of one SeqData payload; nil fields are absent.
 type SeqTLVs struct {
 	Nack *SeqNack
-	Loss *uint16 // basis points, at most SeqLossMax
+	Loss *SeqLoss
 }
 
 // AppendSeqData appends a SeqData payload: seq, the TLVs, then message.
@@ -63,8 +71,14 @@ func AppendSeqData(dst []byte, seq uint32, tlvs SeqTLVs, message []byte) []byte 
 		dst = binary.BigEndian.AppendUint32(dst, tlvs.Nack.Mask)
 	}
 	if tlvs.Loss != nil {
-		dst = append(dst, SeqTLVLoss, 2)
-		dst = binary.BigEndian.AppendUint16(dst, min(*tlvs.Loss, SeqLossMax))
+		dst = append(dst, SeqTLVLoss, 9)
+		dst = binary.BigEndian.AppendUint32(dst, tlvs.Loss.Lost)
+		dst = binary.BigEndian.AppendUint32(dst, tlvs.Loss.Judged)
+		flags := byte(0)
+		if tlvs.Loss.Constrained {
+			flags = SeqLossConstrained
+		}
+		dst = append(dst, flags)
 	}
 	return append(dst, message...)
 }
@@ -92,14 +106,11 @@ func ParseSeqData(payload []byte) (seq uint32, tlvs SeqTLVs, message []byte, err
 			}
 			tlvs.Nack = &SeqNack{First: binary.BigEndian.Uint32(value[:4]), Mask: binary.BigEndian.Uint32(value[4:])}
 		case SeqTLVLoss:
-			if len(value) != 2 || tlvs.Loss != nil {
+			if len(value) != 9 || tlvs.Loss != nil {
 				return 0, SeqTLVs{}, nil, errSeqData
 			}
-			loss := binary.BigEndian.Uint16(value)
-			if loss > SeqLossMax {
-				return 0, SeqTLVs{}, nil, errSeqData
-			}
-			tlvs.Loss = &loss
+			tlvs.Loss = &SeqLoss{Lost: binary.BigEndian.Uint32(value), Judged: binary.BigEndian.Uint32(value[4:]),
+				Constrained: value[8]&SeqLossConstrained != 0} // other flag bits ignored
 		}
 		area = area[2+int(area[1]):]
 	}
