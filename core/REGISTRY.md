@@ -326,7 +326,7 @@ against its allotment. Memory in MiB only.
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on); the TCP carrier's download window, the largest buffer a relay can fill, is 4 MiB (`TCPCarrierWindow`, 8 MiB before; 2, 4 and 8 MiB measured equal in goodput, handoff edge.md), so R4's worst case during a QUIC/TCP overlap (≈ 11.5 MiB at 8 MiB) falls by 4 MiB |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on); the TCP carrier's download window, the largest buffer a relay can fill, is 4 MiB (`TCPCarrierWindow`, 8 MiB before; 2, 4 and 8 MiB measured equal in goodput, handoff edge.md), so R4's worst case during a QUIC/TCP overlap (≈ 11.5 MiB at 8 MiB) falls by 4 MiB; the HTTPS/3 carrier's receive windows, raised after the 200 (hs A, patch 22: 2 MiB stream / 2.5 MiB connection, auto-tuned to at most 4 / 5 MiB), add up to 5 MiB per carrier, 10 MiB with two overlapping (was 2 MiB), so +8 MiB: ≈ 15.5 MiB in theory for the overlap. In practice what can be held is about the relay's congestion window (0.2–0.4 MiB at 20 Mbit/s, 80 ms) plus the capsule backlog bound (handoff hs.md, HTTPS/3 throughput); not measured on a device |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 
