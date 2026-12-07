@@ -45,11 +45,13 @@ var buildCommit = func() string {
 }()
 
 // rows are dns's rows from this checkout (speed_test.go's fieldRows: Solomon's two carriers, Solomon HTTPS/3 the
-// reference, WireGuard, direct) unless FIELDLAB_REFERENCE=0, and the rivals FIELDLAB_RIVALS names (default all
+// reference, WireGuard, direct) unless FIELDLAB_REFERENCE=0 (none) or wg (WireGuard only), and the rivals FIELDLAB_RIVALS names (default all
 // that have binaries; "hysteria2-brutal*2" is Brutal stating twice the line rate).
 func rows(t *testing.T, bin string) []speed.Protocol {
 	var out []speed.Protocol
-	if os.Getenv("FIELDLAB_REFERENCE") != "0" {
+	if os.Getenv("FIELDLAB_REFERENCE") == "wg" { // only dns's iOS-like WireGuard row (NoOffloadBind)
+		out = append(out, speed.BareWireGuard{})
+	} else if os.Getenv("FIELDLAB_REFERENCE") != "0" {
 		relay, err := speed.BuildRelay(t.TempDir())
 		if err != nil {
 			t.Fatal(err)

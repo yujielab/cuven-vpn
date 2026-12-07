@@ -1,0 +1,33 @@
+diff --git a/core/internal/fieldlab/configs/speedrows/speedrows_test.go b/core/internal/fieldlab/configs/speedrows/speedrows_test.go
+index e9b15b53..cee02951 100644
+--- a/core/internal/fieldlab/configs/speedrows/speedrows_test.go
++++ b/core/internal/fieldlab/configs/speedrows/speedrows_test.go
+@@ -45,11 +45,13 @@ var buildCommit = func() string {
+ }()
+ 
+ // rows are dns's rows from this checkout (speed_test.go's fieldRows: Solomon's two carriers, Solomon HTTPS/3 the
+-// reference, WireGuard, direct) unless FIELDLAB_REFERENCE=0, and the rivals FIELDLAB_RIVALS names (default all
++// reference, WireGuard, direct) unless FIELDLAB_REFERENCE=0 (none) or wg (WireGuard only), and the rivals FIELDLAB_RIVALS names (default all
+ // that have binaries; "hysteria2-brutal*2" is Brutal stating twice the line rate).
+ func rows(t *testing.T, bin string) []speed.Protocol {
+ 	var out []speed.Protocol
+-	if os.Getenv("FIELDLAB_REFERENCE") != "0" {
++	if os.Getenv("FIELDLAB_REFERENCE") == "wg" { // only dns's iOS-like WireGuard row (NoOffloadBind)
++		out = append(out, speed.BareWireGuard{})
++	} else if os.Getenv("FIELDLAB_REFERENCE") != "0" {
+ 		relay, err := speed.BuildRelay(t.TempDir())
+ 		if err != nil {
+ 			t.Fatal(err)
+diff --git a/core/internal/fieldlab/speed/cells.go b/core/internal/fieldlab/speed/cells.go
+index 4c049b80..cd7e8f7f 100644
+--- a/core/internal/fieldlab/speed/cells.go
++++ b/core/internal/fieldlab/speed/cells.go
+@@ -97,7 +97,7 @@ func RPMPaths() []Path {
+ }
+ 
+ // warmFor is the bulk warm-up: at least 20 round trips and 5 s.
+-func warmFor(p Path) time.Duration { return max(5*time.Second, 20*2*p.Up.Delay) }
++func warmFor(p Path) time.Duration { return max(5*time.Second, 20*2*p.Up.Delay) + time.Second } // local: skip 1 s after warm-up (lead: seconds 2–10)
+ 
+ // UpMbps and DownMbps are a path's bottleneck rates in Mbit/s (0: unlimited), for rows such as Hysteria 2 Brutal
+ // that are configured with the line's rate.
