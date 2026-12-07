@@ -382,6 +382,10 @@ func (o *clientObfuscation) carrierUp(reconnect bool) {
 	}
 	_ = reconnect // Both start a connect episode, within the profile's rate limit.
 	now := o.clock()
+	// Before any real data, the silence the first data ends starts at the latest carrier, not at the tunnel's
+	// creation: dialing and the handshake (which no longer count as real data) must not stack an after-idle episode
+	// on the connect one. (lastReal is 1, the epoch's tick, until real data.)
+	o.lastReal.CompareAndSwap(1, o.tick(now))
 	_, profile, machines := o.current()
 	o.mu.Lock()
 	o.startupUntil = now.Add(cover.StartupPeriod)

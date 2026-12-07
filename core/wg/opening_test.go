@@ -163,6 +163,7 @@ func TestRefusedRelayRecovers(t *testing.T) {
 			t.Fatalf("first contact %v: coalesced to a relay that turned cw off", first)
 		}
 		o.noteFeatures("r", granting)
+		o.hold(testInitiation(2)) // Fresh, so the check below does not depend on the refused plan leaving the first.
 		if o.refused("r") || !o.granted("r") {
 			t.Fatalf("first contact %v: granted, refused = %v, %v after the relay granted again", first, o.granted("r"), o.refused("r"))
 		}
