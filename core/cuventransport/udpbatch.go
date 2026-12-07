@@ -107,9 +107,9 @@ func (p ipv6PC) WriteBatch(ms []ipv4.Message, flags int) (int, error) {
 	return p.PacketConn.WriteBatch(ms, flags)
 }
 
-// batchReader reads datagrams one at a time from a socket that it fills a batch at a time. The returned payload
+// udpBatchReader reads datagrams one at a time from a socket that it fills a batch at a time. The returned payload
 // stays valid until the next call that has to read the socket again (pending reports false before it).
-type batchReader struct {
+type udpBatchReader struct {
 	conn  *net.UDPConn
 	b     *batchConn
 	msgs  []ipv4.Message
@@ -121,9 +121,9 @@ type batchReader struct {
 	plain []byte // the fallback's buffer
 }
 
-// newBatchReader reads conn with b (nil: one datagram per call) into buffers of bufSize bytes, batch of them.
-func newBatchReader(conn *net.UDPConn, b *batchConn, bufSize, batch int) *batchReader {
-	r := &batchReader{conn: conn, b: b}
+// newUDPBatchReader reads conn with b (nil: one datagram per call) into buffers of bufSize bytes, batch of them.
+func newUDPBatchReader(conn *net.UDPConn, b *batchConn, bufSize, batch int) *udpBatchReader {
+	r := &udpBatchReader{conn: conn, b: b}
 	if b == nil {
 		r.plain = make([]byte, bufSize)
 		return r
@@ -144,7 +144,7 @@ func newBatchReader(conn *net.UDPConn, b *batchConn, bufSize, batch int) *batchR
 }
 
 // pending reports whether next returns without reading the socket.
-func (r *batchReader) pending() bool {
+func (r *udpBatchReader) pending() bool {
 	if r.b == nil {
 		return false
 	}
@@ -155,7 +155,7 @@ func (r *batchReader) pending() bool {
 }
 
 // next returns the next datagram and its source (unmapped).
-func (r *batchReader) next() ([]byte, netip.AddrPort, error) {
+func (r *udpBatchReader) next() ([]byte, netip.AddrPort, error) {
 	if r.b == nil {
 		n, from, err := r.conn.ReadFromUDPAddrPort(r.plain)
 		if err != nil {
@@ -191,7 +191,7 @@ func (r *batchReader) next() ([]byte, netip.AddrPort, error) {
 	return r.bufs[r.i][:m.N], r.addr, nil
 }
 
-func (r *batchReader) segment() []byte {
+func (r *udpBatchReader) segment() []byte {
 	end := min(r.off+r.seg, r.msgs[r.i].N)
 	p := r.bufs[r.i][r.off:end]
 	r.off = end
@@ -400,24 +400,4 @@ func (h *hubUpstreamWriter) flush() error {
 		return nil
 	}
 	return h.w.flush()
-}
-
-// hubUpstreamReader returns a function that reads one datagram from upstream, a batch at a time when the session's
-// writer batches. The datagram stays valid until the next call.
-func hubUpstreamReader(upstream io.ReadWriteCloser, w *hubUpstreamWriter) func() ([]byte, error) {
-	if conn, ok := upstream.(*net.UDPConn); ok && w.b != nil {
-		r := newBatchReader(conn, w.b, MaxPayloadSize+1, RelaySocketBatch.size(true))
-		return func() ([]byte, error) {
-			p, _, err := r.next()
-			return p, err
-		}
-	}
-	var buf [MaxPayloadSize + 1]byte
-	return func() ([]byte, error) {
-		n, err := upstream.Read(buf[:])
-		if err != nil {
-			return nil, err
-		}
-		return buf[:n], nil
-	}
 }

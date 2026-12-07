@@ -444,7 +444,7 @@ func (r *udpRelay) close() {
 }
 
 func (r *udpRelay) serve() error {
-	reader := newBatchReader(r.listener, r.batch, MaxDatagramSize+1, RelaySocketBatch.size(false))
+	reader := newUDPBatchReader(r.listener, r.batch, MaxDatagramSize+1, RelaySocketBatch.size(false))
 	r.queueUpstream = true
 	var cleartext [MaxDatagramSize]byte
 	var nextSweep time.Time
@@ -1165,7 +1165,7 @@ func (p *relayPeer) reply(listener *net.UDPConn, batch *batchConn, remote netip.
 	// Reads from WireGuard a batch at a time and writes the envelopes to the client a batch at a time, flushed
 	// before every read that would block (RelaySocketBatch, udpbatch.go).
 	size := RelaySocketBatch.size(true)
-	reader := newBatchReader(p.conn, p.up, MaxPayloadSize+1, size)
+	reader := newUDPBatchReader(p.conn, p.up, MaxPayloadSize+1, size)
 	out := newBatchWriter(listener, batch, remote, size)
 	for {
 		if !reader.pending() {

@@ -501,25 +501,27 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 					return
 				}
 				upstream := peer
-				upw = newHubUpstreamWriter(upstream)
 				workers.Go(func() {
 					defer cancel()
-					read := hubUpstreamReader(upstream, upw)
+					var response [MaxPayloadSize + 1]byte
 					for {
-						response, err := read()
+						n, err := upstream.Read(response[:])
 						if err != nil {
 							return
 						}
-						if !isWireGuardFrame(response) || rc.downstream(response) {
+						if !isWireGuardFrame(response[:n]) || rc.downstream(response[:n]) {
 							continue
 						}
-						if session.send(Data, response) != nil {
+						if session.send(Data, response[:n]) != nil {
 							return
 						}
 						relayed.downstream()
-						dup.observe(response)
+						dup.observe(response[:n])
 					}
 				})
+			}
+			if upw == nil {
+				upw = newHubUpstreamWriter(peer)
 			}
 			if err := upw.write(payload); err != nil {
 				return

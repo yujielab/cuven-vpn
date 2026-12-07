@@ -28,7 +28,7 @@ func TestBatchWriterReaderRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader := newBatchReader(rx, newBatchConn(rx, true), MaxDatagramSize+1, 16)
+		reader := newUDPBatchReader(rx, newBatchConn(rx, true), MaxDatagramSize+1, 16)
 		to := rx.LocalAddr().(*net.UDPAddr).AddrPort()
 		writer := newBatchWriter(tx, newBatchConn(tx, false), to, 16)
 
