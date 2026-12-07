@@ -128,7 +128,11 @@ Triggers for a resume:
 Liveness on carrier T (R3): a PONG can wait behind a bloated upload queue on TCP, so the 3 s rule could fire
 under heavy upload. Every capsule received on the session stream counts as liveness, including the server's
 FLOW_ACKs, which keep coming during an upload. Re-attaching backs off from 0.5 s, doubling to 30 s with jitter, so a
-fast-failing path does not turn into a handshake burst. A path change restarts the backoff.
+fast-failing path does not turn into a handshake burst. The backoff covers the whole cycle (R3): an attachment that
+dies before it proved the path is followed by the next wait too, so a path that lets the login through and then kills
+the connection never turns into a login per RTT. Only an attachment that lived 30 s, or carried a PONG or FLOW_ACK 3 s
+or more after its install, starts the backoff over. A path change also restarts it and skips the next wait, at most
+once per 10 s.
 
 QUIC connection migration stays on for the cases it covers. Rome's resumption is the layer above it.
 
