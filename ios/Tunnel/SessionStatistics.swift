@@ -11,7 +11,6 @@ struct SessionStatistics {
     var transportSwitches: Int64 = 0
     /// Wakes while the session ran Cuven Solomon with a usable path, and those that redialled.
     var solomonWakes: Int64 = 0
-    var wakeRedials: Int64 = 0
 
     /// Adds the counters of an engine the session no longer uses.
     mutating func retire(_ stats: MobileStats?) {

@@ -128,7 +128,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
 
     struct Wakes: Codable, Equatable, Sendable {
         let solomon: Int64
-        let redials: Int64
+        /// The core's wake redials (唤醒后立即重连 is the core's, DESIGN19 REL-B); nil until the core
+        /// counts them, so 对比测试 never compares one arm's app-side count with the other's.
+        var redials: Int64? = nil
     }
 
     /// The running connection's tunnel congestion control.

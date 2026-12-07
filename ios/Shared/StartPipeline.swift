@@ -65,26 +65,23 @@ enum StartPipeline {
     }
 }
 
-/// What the extension does with a connection on wake (DESIGN19 REL-B). Today's rule: a connection with no
-/// idle reading, or one whose engine cannot probe (Hysteria 2) and that received nothing from the server
-/// for longer than `idleLimit`, is redialled; a Cuven Solomon connection sends a probe and the core
-/// recovers if it goes unanswered. 唤醒后立即重连 (core/mobile/experimental_wakeredial.go) reads the
-/// idle time first, and a connection idle for longer than `idleLimit` is redialled at once, without the
-/// probe and without the backoff delay. The routes stay installed and traffic stays blocked meanwhile.
+/// What the extension does with a connection on wake (DESIGN19 REL-B). It always tells the engine
+/// (`Engine.Wake`, ending its idle sleep). Today's rule: a connection with no idle reading, or one whose
+/// engine cannot probe (Hysteria 2) and that received nothing from the server for longer than
+/// `idleLimit`, is redialled; a Cuven Solomon connection sends a probe and the core recovers if it goes
+/// unanswered. With 唤醒后立即重连 on, the core owns the redial (Engine.SetWakeRedial: a carrier older
+/// than a sleep that outlasted its idle timeout is replaced at once, the engine kept), so the app sends
+/// no probe and reconnects only an engine that stopped.
 enum WakeCheck {
     /// The relay and QUIC idle timeouts have likely closed a connection that received nothing for longer.
     static let idleLimit: Int64 = 30
 
-    /// Whether the switch acts on this wake: only while the connection runs Cuven Solomon (a smart pair
-    /// or a fallback may have moved it to Hysteria 2, whose rule stays today's), and only with a usable
-    /// path (without one the core pauses the connection and resumes it in place, as today).
-    static func applies(enabled: Bool, solomon: Bool, pathAvailable: Bool) -> Bool {
-        enabled && solomon && pathAvailable
-    }
-
-    /// With the switch on, whether the idle time alone decides a redial, so no probe is sent.
-    static func redialsWithoutProbe(enabled: Bool, idle: Int64) -> Bool {
-        enabled && (idle < 0 || idle > idleLimit)
+    /// Whether the core owns this wake's redial (唤醒后立即重连 on, Engine.SetWakeRedial): only while the
+    /// connection runs Cuven Solomon (a smart pair or a fallback may have moved it to Hysteria 2, whose
+    /// rule stays today's). The app then sends no probe; a stopped engine (no idle reading) still
+    /// reconnects.
+    static func coreRedials(enabled: Bool, solomon: Bool) -> Bool {
+        enabled && solomon
     }
 
     /// Today's rule, after the probe (`verifies`: the engine probes and recovers by itself).
@@ -92,9 +89,9 @@ enum WakeCheck {
         idle < 0 || (!verifies && idle > idleLimit)
     }
 
-    /// Seconds before the next reconnect attempt: none for a redial on wake without a probe, otherwise
-    /// the backoff of `attempts` earlier attempts (1, 2, 4 … 30 s).
-    static func retryDelay(attempts: Int, immediate: Bool) -> Int {
-        immediate ? 0 : min(1 << attempts, 30)
+    /// Seconds before the next reconnect attempt: the backoff of `attempts` earlier attempts
+    /// (1, 2, 4 … 30 s).
+    static func retryDelay(attempts: Int) -> Int {
+        min(1 << attempts, 30)
     }
 }

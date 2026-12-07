@@ -64,34 +64,24 @@ final class StartPipelineTests: XCTestCase {
                        "no new condition without fallback")
     }
 
-    /// REL-B: with the switch off nothing changes: no redial without a probe, today's rule and backoff.
+    /// REL-B: with the switch off nothing changes: today's rule and backoff.
     func testWakeSwitchOffKeepsTodaysRule() {
-        for idle: Int64 in [-1, 0, 30, 31, 3600] {
-            XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: false, idle: idle))
-        }
+        XCTAssertFalse(WakeCheck.coreRedials(enabled: false, solomon: true))
         XCTAssertTrue(WakeCheck.redials(idle: -1, verifies: true))
         XCTAssertFalse(WakeCheck.redials(idle: 3600, verifies: true))
         XCTAssertTrue(WakeCheck.redials(idle: 31, verifies: false))
         XCTAssertFalse(WakeCheck.redials(idle: 30, verifies: false))
-        XCTAssertEqual((0...6).map { WakeCheck.retryDelay(attempts: $0, immediate: false) }, [1, 2, 4, 8, 16, 30, 30])
+        XCTAssertEqual((0...6).map { WakeCheck.retryDelay(attempts: $0) }, [1, 2, 4, 8, 16, 30, 30])
     }
 
-    /// REL-B: with the switch on a connection idle past the limit (or with no reading) redials at once,
-    /// one idle for at most the limit keeps the probe.
-    func testWakeSwitchOnRedialsLongIdleAtOnce() {
-        XCTAssertTrue(WakeCheck.redialsWithoutProbe(enabled: true, idle: 31))
-        XCTAssertTrue(WakeCheck.redialsWithoutProbe(enabled: true, idle: -1))
-        XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: true, idle: 30))
-        XCTAssertFalse(WakeCheck.redialsWithoutProbe(enabled: true, idle: 0))
-        XCTAssertEqual(WakeCheck.retryDelay(attempts: 4, immediate: true), 0)
-    }
-
-    /// REL-B: the switch acts only on Cuven Solomon (not after a smart pair or fallback moved the
-    /// connection to Hysteria 2) and only with a usable path.
-    func testWakeSwitchAppliesOnlyToSolomonWithAPath() {
-        XCTAssertTrue(WakeCheck.applies(enabled: true, solomon: true, pathAvailable: true))
-        XCTAssertFalse(WakeCheck.applies(enabled: true, solomon: false, pathAvailable: true))
-        XCTAssertFalse(WakeCheck.applies(enabled: true, solomon: true, pathAvailable: false))
-        XCTAssertFalse(WakeCheck.applies(enabled: false, solomon: true, pathAvailable: true))
+    /// REL-B: with the switch on the core owns the redial for Cuven Solomon (Engine.SetWakeRedial), so
+    /// the app counts the engine as verifying itself: only a stopped engine (no idle reading) makes it
+    /// reconnect, however long the connection was idle. Hysteria 2 keeps today's rule.
+    func testWakeSwitchOnLeavesTheRedialToTheCore() {
+        XCTAssertTrue(WakeCheck.coreRedials(enabled: true, solomon: true))
+        XCTAssertFalse(WakeCheck.coreRedials(enabled: true, solomon: false), "a smart pair on Hysteria 2: today's rule")
+        let verifies = WakeCheck.coreRedials(enabled: true, solomon: true)
+        XCTAssertFalse(WakeCheck.redials(idle: 3600, verifies: verifies), "no app reconnect: the core redials")
+        XCTAssertTrue(WakeCheck.redials(idle: -1, verifies: verifies), "a stopped engine still reconnects")
     }
 }

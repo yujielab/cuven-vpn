@@ -125,7 +125,8 @@ struct ComparisonRun: Equatable, Sendable {
         var switches: Int64 = 0
         /// The highest Solomon wake and redial counts the statistics showed for this connection.
         var wakes: Int64 = 0
-        var wakeRedials: Int64 = 0
+        /// nil until the core counts wake redials.
+        var wakeRedials: Int64?
         /// The day token of when it came up, until it counts (`carrierOnly`).
         var day: String?
         /// Its period, day and handshake were counted.
@@ -255,10 +256,10 @@ struct ComparisonRun: Equatable, Sendable {
     }
 
     /// A statistics snapshot of the tracked connection: its Solomon wakes and their redials so far.
-    mutating func observe(wakes: Int64, redials: Int64) {
+    mutating func observe(wakes: Int64, redials: Int64?) {
         guard countsWakes, var current = pending, current.connectedAt != nil else { return }
         current.wakes = max(current.wakes, wakes)
-        current.wakeRedials = max(current.wakeRedials, redials)
+        if let redials { current.wakeRedials = max(current.wakeRedials ?? 0, redials) }
         pending = current
     }
 
@@ -317,7 +318,7 @@ struct ComparisonRun: Equatable, Sendable {
         if countsWakes {
             var tally = tallies[current.arm, default: ComparisonTally()]
             tally.solomonWakes = (tally.solomonWakes ?? 0) + current.wakes
-            tally.wakeRedials = (tally.wakeRedials ?? 0) + current.wakeRedials
+            if let redials = current.wakeRedials { tally.wakeRedials = (tally.wakeRedials ?? 0) + redials }
             tallies[current.arm] = tally
         }
         if !requestedByApp { tallies[current.arm, default: ComparisonTally()].drops += 1 }
@@ -368,10 +369,12 @@ struct ComparisonRun: Equatable, Sendable {
             Row(title: "天数", a: "\(a.dayCount)", b: "\(b.dayCount)"),
         ]
         if countsWakes {
-            rows += [
-                Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"),
-                Row(title: "唤醒后重连", a: "\(a.wakeRedials ?? 0)", b: "\(b.wakeRedials ?? 0)"),
-            ]
+            rows.append(Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"))
+            // Only once the core counts redials: an app-side count of one arm only would mislead.
+            if a.wakeRedials != nil || b.wakeRedials != nil {
+                rows.append(Row(title: "唤醒后重连", a: a.wakeRedials.map { "\($0)" } ?? "—",
+                                b: b.wakeRedials.map { "\($0)" } ?? "—"))
+            }
         }
         return rows
     }

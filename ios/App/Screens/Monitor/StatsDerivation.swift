@@ -209,3 +209,14 @@ enum CarrierLabel {
         "本机到 \(transport.title) 服务器：\(flowCaption(carrier)) 加密。服务器到网站：由网站的 HTTPS 保护。"
     }
 }
+
+/// When 监控 polls the extension for statistics (DESIGN-UI §6.1, SPEC-UI §10.5; COST-5a's UI
+/// sampling): only while the tunnel is live (connected or reasserting), the scene is active and 监控
+/// is the visible section. 诊断 and 扩展资源 read once on open and on ↻, and never poll.
+struct MonitorPollKey: Equatable {
+    let live: Bool
+    let active: Bool
+    let visible: Bool
+
+    var polls: Bool { live && active && visible }
+}

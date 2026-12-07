@@ -162,14 +162,6 @@ enum MonitorMode: Equatable {
     }
 }
 
-private struct MonitorPollKey: Equatable {
-    let live: Bool
-    let active: Bool
-    let visible: Bool
-
-    var polls: Bool { live && active && visible }
-}
-
 /// The design-system metrics 监控 uses, under the names its views read.
 enum MonitorLayout {
     /// The gutter between the two card columns.

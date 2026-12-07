@@ -405,6 +405,7 @@ XCTMain([
         ("testCoreTotalsSaturate", TunnelStatsTests.testCoreTotalsSaturate),
         ("testMakeWithoutLiveEngine", TunnelStatsTests.testMakeWithoutLiveEngine),
         ("testWakesTravelInTheReplyAndAreOptional", TunnelStatsTests.testWakesTravelInTheReplyAndAreOptional),
+        ("testMonitorPollsOnlyWhileLiveActiveAndVisible", TunnelStatsTests.testMonitorPollsOnlyWhileLiveActiveAndVisible),
         ("testMakeWithLiveEngine", TunnelStatsTests.testMakeWithLiveEngine),
         ("testMakePostQuantumBranches", TunnelStatsTests.testMakePostQuantumBranches),
         ("testMakeProtectionMapping", TunnelStatsTests.testMakeProtectionMapping),
@@ -514,8 +515,7 @@ XCTMain([
         ("testFailClosedStartUsesOrAwaitsTheEarlyInstall", StartPipelineTests.testFailClosedStartUsesOrAwaitsTheEarlyInstall),
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
-        ("testWakeSwitchOnRedialsLongIdleAtOnce", StartPipelineTests.testWakeSwitchOnRedialsLongIdleAtOnce),
-        ("testWakeSwitchAppliesOnlyToSolomonWithAPath", StartPipelineTests.testWakeSwitchAppliesOnlyToSolomonWithAPath),
+        ("testWakeSwitchOnLeavesTheRedialToTheCore", StartPipelineTests.testWakeSwitchOnLeavesTheRedialToTheCore),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

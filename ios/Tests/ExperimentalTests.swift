@@ -203,10 +203,23 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertEqual(run.tally(.a).wakeRedials, 2)
         XCTAssertNil(run.tally(.b).solomonWakes)
         XCTAssertEqual(run.rows.suffix(2), [.init(title: "唤醒（Solomon）", a: "4", b: "0"),
-                                            .init(title: "唤醒后重连", a: "2", b: "0")])
+                                            .init(title: "唤醒后重连", a: "2", b: "—")],
+                       "arm B has no redial count: 「—」, not a made-up 0")
         XCTAssertTrue(run.report(appVersion: "1").contains("唤醒只计入连接在 Cuven Solomon 上"))
         let restored = try XCTUnwrap(ComparisonRecord.decode(try XCTUnwrap(run.record.encoded)))
         XCTAssertEqual(restored.a.solomonWakes, 4)
+
+        // Until the core counts redials (nil), the redial row is not shown: one arm's app-side count
+        // would mislead.
+        var unknown = ComparisonRun(feature: Self.feature("wake-redial", requires: ["cuven"]))
+        _ = unknown.start(at: t0)
+        unknown.connected(at: t0 + 1, day: "d1")
+        unknown.observe(wakes: 2, redials: nil)
+        unknown.end(at: t0 + 30, requestedByApp: true)
+        XCTAssertEqual(unknown.tally(.a).solomonWakes, 2)
+        XCTAssertNil(unknown.tally(.a).wakeRedials)
+        XCTAssertFalse(unknown.rows.contains { $0.title == "唤醒后重连" })
+        XCTAssertTrue(unknown.rows.contains { $0.title == "唤醒（Solomon）" })
 
         var other = ComparisonRun(feature: Self.feature("f"))
         _ = other.start(at: t0)
