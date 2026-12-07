@@ -107,7 +107,7 @@ type clientObfuscation struct {
 	lastWG       atomic.Int64 // A WireGuard message was sent or received.
 	passiveFrom  atomic.Int64 // First transport data received since the last send.
 	passiveArmed atomic.Bool  // The run loop has a passive deadline armed.
-	lastReal     atomic.Int64 // Real data (not a keepalive) in either direction.
+	lastReal     atomic.Int64 // Inner transport data with content, in either direction.
 
 	mu       sync.Mutex
 	rng      *rand.Rand
@@ -326,8 +326,8 @@ func (o *clientObfuscation) sentData(wire int, msg []byte) {
 	}
 	if isWireGuardTransport(msg) {
 		o.unstretch()
+		o.realData(now, t)
 	}
-	o.realData(now, t)
 	_, profile, machines := o.current()
 	o.mu.Lock()
 	o.sizes.Observe(now, len(msg))
@@ -360,8 +360,8 @@ func (o *clientObfuscation) receivedData(wire int, msg []byte) {
 	}
 	if isWireGuardTransport(msg) {
 		o.unstretch()
+		o.realData(now, t)
 	}
-	o.realData(now, t)
 }
 
 // receivedCover records an authenticated Cover envelope from the relay.
@@ -425,7 +425,11 @@ func (o *clientObfuscation) coverBytes() (sent, received uint64) {
 }
 
 // realData raises EvIdleEnd when real data follows a long enough silence:
-// the built-in FRONT machine starts an after-idle episode.
+// the built-in FRONT machine starts an after-idle episode. Real data is inner
+// transport data with content (isWireGuardTransport): handshakes and
+// keepalives neither end the silence nor raise the event, so wireguard-go's
+// ~120 s rekey does not start a cover episode locked to its own cadence
+// (decision (b)).
 func (o *clientObfuscation) realData(now time.Time, t int64) {
 	silence := time.Duration(t - o.lastReal.Swap(t))
 	if silence < cover.IdleEventFloor {
