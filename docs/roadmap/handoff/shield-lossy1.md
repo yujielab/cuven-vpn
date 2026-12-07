@@ -238,3 +238,45 @@ during PMTUD. The lab (path MTU 1500) saw no capsule drops.
 - A piece TLV outside SeqData is rejected.
 - A SeqData is never split without the TLV.
 - The grant table: spl+fec on HTTPS/3, neither on TCP, fec never with ev4.
+
+## Results: lossy A/B on the trm path (Solomon push, 2026-12-07)
+
+**Decision (lead):** TCP-TERM with BBRv1 at both ends: relay `-trm-cc bbr1`, client `LossTolerantCC` off. No fec or
+dup on the trm path.
+
+**Setup:**
+- **Tree:** a scratch merge of claude/r16-shield@8d7cc14a with claude/r17-losscc (b97d0d0f for the losstol rows).
+- **Runner:** shape's loopback fieldlab runner (`-tags 'fieldlab advlab tcpterm'`).
+- **Path:** 20 Mbit/s both ways, a drop-tail queue of 1 BDP, random loss each way.
+- **Measurement:** gVisor inner TCP, bulk goodput over seconds 2–10 of an 8 s span; n = 1 per cell (a quick A/B, not a
+  publishable cell).
+- **Scratch-only knobs:**
+  - `FIELDLAB_LT=1` sets `wg.LossTolerantCC(true)` and the relay's `TrmLossTolerant`.
+  - `FIELDLAB_TRMCC=bbr3` sets `wg.LabTCPTermUplinkBBR3` and the relay's `TrmBBR3`.
+  - `FIELDLAB_DUP=1` turns on NEG dup.
+- **Checks:** every arm's downlink controller was confirmed in the relay counters (`carrier_cc_bbr1`,
+  `cc_trm_losstol`).
+
+Goodput in Mbit/s, down / up:
+
+| arm | 1 %, 80 ms | 3 %, 80 ms | 10 %, 80 ms | 1 %, 200 ms | 3 %, 200 ms | 10 %, 200 ms |
+|---|---|---|---|---|---|---|
+| no trm (dev today) | 1.02 / 1.23 | 0.55 / 0.57 | 0.25 / 0.01 | 0.30 / 0.25 | 0.16 / 0.25 | 0.14 / 0.04 |
+| **trm + BBRv1** | **18.84 / 18.66** | **19.17 / 19.24** | **17.61 / 18.07** | **19.70 / 19.63** | **19.07 / 19.10** | **18.02 / –¹** |
+| trm + BBRv3 | 18.44 / 18.39 | 17.05 / 17.08 | 2.53 / 2.29 | 18.36 / 19.44 | 16.40 / 17.55 | 11.06 / 8.78 |
+| trm + losstol (b97d0d0f) | 14.13 / 13.93 | 14.69 / 14.36 | 12.80 / 7.60 | 13.46 / 12.06 | 12.85 / 12.22 | 11.07 / 9.98 |
+| trm + losstol (9c39ae8e) | 14.38 / 13.73 | 14.77 / 14.00 | 14.97 / 13.23 | 12.65 / 12.41 | 12.16 / 11.83 | 9.61 / 0.61 |
+| trm + losstol + fec + dup | 14.74 / 13.94 | 15.16 / 13.24 | 11.97 / 10.23 | 12.14 / 12.09 | 12.34 / 12.02 | 11.03 / 8.87 |
+
+¹ Harness, not a rate: the run is flagged "no upload result in band or out of band" (the server's result file was
+not delivered at 10 % loss and 200 ms). The download in the same cell is 18.02.
+
+- **trm is the whole win:** 90–98 % of the line rate up to 10 % loss and 200 ms, against 0.1–1.2 Mbit/s for the
+  packet tunnel, whose inner TCP sees every loss.
+- **BBRv3** collapses at 10 % loss: its 2 % loss threshold caps inflight.
+- **losstol at b97d0d0f** sat at 60–75 % of the link even at 1 % loss. r17-losscc traced this to steady-state
+  under-sending. Its fixes in 9c39ae8e did not move the lab: 12–15 Mbit/s, against BBRv1's 18–19.7.
+- **fec and dup** add nothing on the trm path: TCP rides streams, not SeqData. fec stays for the datagram path (UDP,
+  QUIC in the browser).
+- **The fec level A/B** (3 % loss, n = 1, packet tunnel): the old levels gave 0.59/0.65 Mbit/s, the denser levels
+  0.57/0.61 with about twice the repairs. `fec.PushLevels` is off (8d7cc14a).

@@ -259,7 +259,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.resume.rearm(s.conn)
-	case !wantBBR3 && !s.cc.guarded && police.Enabled():
+	case !wantBBR3 && !wantBBR1 && !wantLT && !s.cc.guarded && police.Enabled(): // never swaps an installed BBRv1/losstol back
 		// quic-go's own NewReno has no guard: patch 19's NewReno goes in under it. Only a handshake not yet confirmed
 		// is returned (applyAtConnect retries it); any other refusal leaves the unguarded NewReno sending.
 		if err := setCongestionControl(s.conn, congestion.NewReno()); errors.Is(err, quic.ErrHandshakeNotConfirmed) {
@@ -269,7 +269,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			s.resume.rearm(s.conn)
 		}
 	}
-	if wantBBR3 || s.cc.bbr3 {
+	if wantBBR3 || s.cc.bbr3 || wantBBR1 || s.cc.bbr1 || wantLT || s.cc.lossTol { // a patch 19 controller is in place
 		s.cc.guarded = true
 	}
 	if !wantLT {

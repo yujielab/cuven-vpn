@@ -38,7 +38,7 @@ const (
 	tunnelCCNewReno int64 = 0 // the default
 	tunnelCCBreaker int64 = 1 // 断路器: NewReno with patch 15's datagram bypass and breaker
 	tunnelCCBBR3    int64 = 2 // BBRv3 (core/internal/cc/bbr3)
-	tunnelCCAuto    int64 = 3 // 自动: this file's rule
+	tunnelCCAuto    int64 = 3 // 自动: this file's rule (the default, Solomon push)
 )
 
 var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 or 3")
@@ -192,6 +192,13 @@ func (w ccWindow) lossyLong() bool {
 	return w.SRTT >= ccLongRTT && w.lossy()
 }
 
+// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (SRTT ≥
+// 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
+// path does not swing back to NewReno every switch interval.
+func (w ccWindow) lossTolerant() bool {
+	return w.lossy() || w.SRTT >= ccLongRTT
+}
+
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
 func (w ccWindow) lossy() bool {
 	return (w.UpLost >= ccMinLost && w.UpLoss >= ccLossRatio) || (w.DownLost >= ccMinLost && w.DownLoss >= ccLossRatio)
@@ -225,9 +232,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	defer a.mu.Unlock()
 	n := a.network(network, now)
 	copy(n.recent[1:], n.recent[:ccLossyOf-1])
-	n.recent[0] = w.lossyLong() || w.random()
+	n.recent[0] = w.lossTolerant() || w.random()
 	n.count = min(n.count+1, ccLossyOf)
-	if w.Policed || w.lossy() || w.random() {
+	if w.Policed || w.lossTolerant() || w.random() {
 		n.clean = 0
 	} else {
 		n.clean++
@@ -526,6 +533,8 @@ func watchCC(live *session, reporter ccReporter) {
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegBB1):
+				snap.download = "bbr1"
 			case granted.Has(cuventransport.NegTrm):
 				// TCP 加速: the relay moved this session's downlink to a loss-tolerant controller (BBRv1, or BBRv3 with
 				// its -bbr3-experimental), not its default (batch 15 review).

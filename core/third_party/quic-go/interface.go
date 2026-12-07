@@ -342,6 +342,11 @@ type ClientInfo struct {
 // Cuven: ClientTLSDriver is a client TLS stack for patch 7 (Config.ClientTLSDriver).
 type ClientTLSDriver = handshake.TLSDriver
 
+// Cuven: ClientSessionStoringDriver is a ClientTLSDriver that may emit QUICStoreSession (patch 7's extension; see
+// handshake.SessionStoringDriver): its tickets land in crypto/tls's ClientSessionCache with quic-go's Extra, so a later
+// dial without the driver resumes, 0-RTT included.
+type ClientSessionStoringDriver = handshake.SessionStoringDriver
+
 // Cuven: ServerTLSDriver is a server TLS stack for patch 16
 // (Config.ServerTLSDriver, ServerHelloDecision.Driver).
 type ServerTLSDriver = handshake.ServerTLSDriver
