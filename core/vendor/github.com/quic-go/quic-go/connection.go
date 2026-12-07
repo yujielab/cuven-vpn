@@ -173,6 +173,8 @@ type Conn struct {
 	// loop; ccSetAt is when it last installed a controller (run loop only).
 	ccRequests chan ccRequest
 	ccSetAt    monotime.Time
+	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
+	resumeRequests chan resumeRequest
 
 	cryptoStreamManager   *cryptoStreamManager
 	sentPacketHandler     ackhandler.SentPacketHandler
@@ -601,7 +603,8 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.notifyReceivedPacket = make(chan struct{}, 1)
 	c.closeChan = make(chan struct{}, 1)
 	c.sendingScheduled = make(chan struct{}, 1)
-	c.ccRequests = make(chan ccRequest, 1) // Cuven: patch 19
+	c.ccRequests = make(chan ccRequest, 1)         // Cuven: patch 19
+	c.resumeRequests = make(chan resumeRequest, 1) // Cuven: LOSSY-5
 	c.handshakeCompleteChan = make(chan struct{})
 
 	now := monotime.Now()
@@ -753,6 +756,11 @@ runLoop:
 		select { // Cuven: patch 19
 		case req := <-c.ccRequests:
 			req.result <- c.setCongestionControl(req.c, now)
+		default:
+		}
+		select { // Cuven: LOSSY-5
+		case req := <-c.resumeRequests:
+			c.sentPacketHandler.SetCarefulResume(req.cwnd, req.rtt)
 		default:
 		}
 
@@ -1008,7 +1016,13 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	}
 
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(now, initialPacketSize)
+	if f := c.config.ResumeOnMigration; f != nil {
+		if cwnd, rtt, ok := f(c.conn.LocalAddr(), tr.Conn.LocalAddr(), uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
+			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
+	}
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
@@ -1403,6 +1417,7 @@ func (c *Conn) handleShortHeaderPacket(
 	if !shouldSwitchPath || pn != c.largestRcvdAppData {
 		return true, nil
 	}
+	oldRemote := c.conn.RemoteAddr() // Cuven: LOSSY-5, before the switch
 	c.pathManager.SwitchToPath(p.remoteAddr)
 	c.connIDManager.SwitchToPath(path)
 	// After validating a new client address, the server should send a new token.
@@ -1413,7 +1428,13 @@ func (c *Conn) handleShortHeaderPacket(
 	}
 	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
+	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
+	if f := c.config.ResumeOnMigration; f != nil {
+		if cwnd, rtt, ok := f(oldRemote, p.remoteAddr, uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
+			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+		}
+	}
 	c.bypass.migrated(c.connStats.BytesAcked.Load()) // Cuven: patch 15
 	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(initialPacketSize)))
 	c.mtuDiscoverer.Reset(initialPacketSize, c.maxMTU())
@@ -3575,6 +3596,38 @@ func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 		return err
 	case <-c.ctx.Done():
 		return context.Cause(c.ctx)
+	}
+}
+
+// Cuven: LOSSY-5.
+type resumeRequest struct {
+	cwnd protocol.ByteCount
+	rtt  time.Duration
+}
+
+// ArmCarefulResume arms careful resume (patch 12, draft-ietf-tsvwg-careful-resume) on this connection with a
+// previous connection's (or path's) congestion window in bytes and smoothed RTT: for a server, which learns who the
+// client is only after the handshake (LOSSY-5); for a client, after a path change it knows to be the same network.
+// The jump to half of cwnd happens only once the smoothed RTT is within a factor of two of rtt, while the
+// controller is still in slow start (STARTUP) without a loss, and a loss in the unvalidated flight retreats. Before
+// the handshake is confirmed it waits for it. It does not block; a newer request replaces one not yet taken, and a
+// controller that does not take careful resume (congestion.Resumer) ignores it.
+func (c *Conn) ArmCarefulResume(cwnd uint64, rtt time.Duration) {
+	if cwnd == 0 || rtt <= 0 {
+		return
+	}
+	req := resumeRequest{cwnd: protocol.ByteCount(cwnd), rtt: rtt}
+	for {
+		select {
+		case c.resumeRequests <- req:
+			c.scheduleSending()
+			return
+		default:
+		}
+		select {
+		case <-c.resumeRequests:
+		default:
+		}
 	}
 }
 

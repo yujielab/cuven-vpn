@@ -151,6 +151,7 @@ func (s *https3Carrier) applyTCPTermCC() error {
 	}
 	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.bbr1, s.cc.lossTol, s.cc.err, s.cc.guarded = kind, before, false, false, false, nil, true
 	s.cc.lt, _ = ctrl.(*losstol.Controller)
+	s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	s.setDatagramBypass(false)
 	return nil
 }
@@ -235,6 +236,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.cc.fallbacks = before
+		s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	case wantLT && !s.cc.lossTol:
 		before := s.conn.ConnectionStats().CCFallbacks
 		lt := losstol.New(losstol.Config{})
@@ -242,16 +244,19 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.cc.fallbacks, s.cc.lt = before, lt
+		s.resume.rearm(s.conn)
 	case wantBBR1 && !s.cc.bbr1:
 		// BBRv1 (quic-go's own BBR, the controller TUIC and Hysteria ship): tolerant of random loss, where NewReno
 		// halves its window on every loss.
 		if err := setCongestionControl(s.conn, congestion.BBRv1()); err != nil {
 			return err
 		}
+		s.resume.rearm(s.conn)
 	case !wantBBR3 && !wantBBR1 && !wantLT && (s.cc.bbr3 || s.cc.bbr1 || s.cc.lossTol):
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
 		}
+		s.resume.rearm(s.conn)
 	case !wantBBR3 && !s.cc.guarded && police.Enabled():
 		// quic-go's own NewReno has no guard: patch 19's NewReno goes in under it. Only a handshake not yet confirmed
 		// is returned (applyAtConnect retries it); any other refusal leaves the unguarded NewReno sending.
@@ -259,6 +264,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		} else if err == nil {
 			s.cc.guarded = true
+			s.resume.rearm(s.conn)
 		}
 	}
 	if wantBBR3 || s.cc.bbr3 {

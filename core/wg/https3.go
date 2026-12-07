@@ -140,6 +140,8 @@ type https3Pending struct {
 	// early: the connection has 0-RTT keys and phase 2 sends the request
 	// and the probe as 0-RTT data (快速恢复连接, https3_early.go).
 	early bool
+	// resume is careful resume's state (LOSSY-5, careful_resume.go); nil when off.
+	resume *carrierResume
 }
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
@@ -155,6 +157,8 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// resume is careful resume's state (LOSSY-5, careful_resume.go); nil when off.
+	resume *carrierResume
 	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
 	// the tunnel wants it now (标准); nil without the grant.
 	trm func() bool
@@ -254,6 +258,12 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
 	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
 	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
+	// LOSSY-5 careful resume: start from the window last measured to this relay on this network.
+	var resume *carrierResume
+	if CarefulResume() {
+		resume = newCarrierResume(opts.endpoint, opts.hint.Key())
+		resume.configure(quicConfig)
+	}
 	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
 	// never gives 0-RTT keys anyway.
 	var remembered *http3.Settings
@@ -282,7 +292,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		RememberedSettings:     remembered,
 	}
 	client := transport.NewClientConn(connection)
-	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port}
+	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port,
+		resume: resume}
 	if remembered != nil && connection.ConnectionState().Offered0RTT {
 		// 快速恢复连接: the request goes out with the probe in phase 2, as
 		// 0-RTT data; nothing has been sent yet.
@@ -479,7 +490,8 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		queue:    sendq.New(quicDataQueue, quicCoverQueue),
 		features: cuventransport.ParseRelayHeaders(response.Header, p.opts.client),
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
-		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
+		srtt:   func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
+		resume: p.resume,
 	}
 	// ENVELOPE-V4: with ev4 granted, everything after the request flight (sealed above under the v3 exporter-bound
 	// codec, which the relay accepts for at most those envelopes) uses the version 4 codec of this request.
@@ -513,6 +525,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		carrier.trm = p.opts.trm
 	}
 	carrier.applyAtConnect(p.opts.cc)
+	carrier.resume.sample(liveCtx.Done(), connection)
 	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
 	crash.Go("wg/https3:509 carrier.receiveCapsules", func() { carrier.receiveCapsules() })
 	crash.Go("wg/https3:510 carrier.writeLoop", func() { carrier.writeLoop() })
@@ -746,7 +759,13 @@ func (s *https3Carrier) migrate(ctx context.Context, hint netpath.Hint) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
-	return s.qc.Migrate(ctx, hint)
+	// LOSSY-5: the migration resumes with what was remembered for the network it moves to (careful_resume.go).
+	prev := s.resume.setNetwork(hint.Key())
+	err := s.qc.Migrate(ctx, hint)
+	if err != nil && s.resume != nil {
+		s.resume.setNetwork(prev)
+	}
+	return err
 }
 
 func (s *https3Carrier) setWriteErrorHandler(f func()) { s.qc.OnWriteError(f) }
