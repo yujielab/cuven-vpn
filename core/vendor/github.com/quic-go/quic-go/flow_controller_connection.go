@@ -174,6 +174,14 @@ func (c *connectionFlowController) EnsureMinimumWindowSize(inc protocol.ByteCoun
 	c.startNewAutoTuningEpoch(now)
 }
 
+// Cuven: patch 22. Raise grows the connection's window size (see
+// receiveFlowController.raise).
+func (c *connectionFlowController) Raise(size protocol.ByteCount, now monotime.Time) bool {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.raise(size, now)
+}
+
 // Reset rests the flow controller. This happens when 0-RTT is rejected.
 // All stream data is invalidated, it's as if we had never opened a stream and never sent any data.
 // At that point, we only have sent stream data, but we didn't have the keys to open 1-RTT keys yet.

@@ -436,6 +436,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			resolved := cfg
 			resolved.TunnelCC = resolveTunnelCC(cfg)
 			pending, err := dialHTTPS3(ctx, https3Options{
+				headStart:    m.headStart,
 				endpoint:     endpoint,
 				authority:    cfg.Endpoint,
 				serverName:   cfg.ServerName,
