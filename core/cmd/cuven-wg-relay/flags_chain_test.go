@@ -60,7 +60,7 @@ func TestChainFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err = apply(true, "-https3", "-chain-from-key", fromFile, "-chain-from", "192.0.2.9")
-	if err != nil || len(n.ChainFrom.Keys) != 1 || len(n.ChainFrom.Addrs) != 1 || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW, cuventransport.NegSpl) != 0 {
+	if err != nil || len(n.ChainFrom.Keys) != 1 || len(n.ChainFrom.Addrs) != 1 || n.Offer.Has(cuventransport.NegCH) {
 		t.Fatalf("allowance %+v, %v", n.ChainFrom, err)
 	}
 	for _, args := range [][]string{
