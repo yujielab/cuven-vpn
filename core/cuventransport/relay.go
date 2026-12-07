@@ -68,6 +68,9 @@ type Negotiation struct {
 	// Offer holds the positions the relay grants when a client asks for
 	// them. Position 0 must be clear.
 	Offer NegSet
+	// FECMaxSessions bounds the sessions holding LOSSY-1 codec memory at once (NegFEC; 0: MaxPeers/4, at least 1);
+	// a session over it keeps its repairs off (FECRelayCounters.Capped).
+	FECMaxSessions int
 	// Extras returns the optional RelayXHeader items for one authorized
 	// session that was granted granted (never empty: Extras is not called
 	// for a session granted nothing). Its Present and Granted fields are
