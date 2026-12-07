@@ -178,7 +178,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac.conn.kind() == CarrierHTTPS3 {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
 		if !(pre.ready() && predialSkipMigrate.Load()) {
-			mctx, cancel := m.migrationBudget(ctx, pre)
+			mctx, cancel := m.migrationBudget(ctx, pre, false)
 			err := m.migrate(mctx, ac, m.currentHint())
 			cancel()
 			if err == nil {
@@ -260,7 +260,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		if kind == CarrierHTTPS3 && !ac.path.SameInterface(hint) {
 			pre = m.startPredial(ctx, hint, true, true)
 		}
-		mctx, cancel := m.migrationBudget(ctx, pre)
+		mctx, cancel := m.migrationBudget(ctx, pre, true)
 		err := m.migrate(mctx, ac, hint)
 		cancel()
 		if err == nil {

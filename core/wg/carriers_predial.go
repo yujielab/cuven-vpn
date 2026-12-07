@@ -55,7 +55,8 @@ func init() {
 	predialSkipMigrate.Store(true)
 	tcpFirstOnBlockedUDP.Store(true)
 	suspectPredial.Store(true)
-	fastStall.Store(true)
+	// Off: a 500 ms floor may raise false stalls on jittery cellular paths; the measurement decides.
+	fastStall.Store(false)
 	boundedMigration.Store(true)
 }
 
@@ -63,7 +64,7 @@ func init() {
 // tunnel starts.
 func EnableSuspectPredial(on bool) { suspectPredial.Store(on) }
 
-// EnableFastStall lowers the stall floor from 1 s to 500 ms (default on). Read when a tunnel starts.
+// EnableFastStall lowers the stall floor from 1 s to 500 ms (default off). Read when a tunnel starts.
 func EnableFastStall(on bool) { fastStall.Store(on) }
 
 // EnableBoundedMigration bounds a QUIC migration to max(300 ms, 3·SRTT) while a pre-dialed leg waits (default on).
@@ -84,8 +85,12 @@ const (
 	speculativeTCPEvery = 60 * time.Second
 	// suspectPredialEvery is the floor between pre-dials started on suspicion (a stall always may start one).
 	suspectPredialEvery = 5 * time.Second
-	// minMigrationBudget is the floor of a migration's bound while a pre-dialed leg waits.
+	// minMigrationBudget is the floor of a stalled migration's bound while a pre-dialed leg waits.
 	minMigrationBudget = 300 * time.Millisecond
+	// minPathMigrationBudget is the floor on a path change: the new network's RTT is unknown (SRTT is the old
+	// one's) and the waiting leg is TCP, so a tighter bound would move healthy QUIC to TCP. Still well under QUIC's
+	// own ~3 s path validation timeout on a network that drops UDP.
+	minPathMigrationBudget = time.Second
 	// maxSpeculativeNetworks bounds the limiter's memory.
 	maxSpeculativeNetworks = 32
 )
@@ -455,11 +460,15 @@ func (m *carrierManager) predialForStall(ctx context.Context, s *supervisor) *pr
 
 // migrationBudget bounds a QUIC migration to max(300 ms, 3·SRTT) while a pre-dialed leg waits, so a path that
 // drops UDP moves to the leg about one round trip after detection instead of after QUIC's own timeout.
-func (m *carrierManager) migrationBudget(ctx context.Context, p *predial) (context.Context, context.CancelFunc) {
+func (m *carrierManager) migrationBudget(ctx context.Context, p *predial, pathChange bool) (context.Context, context.CancelFunc) {
 	if p == nil || !boundedMigration.Load() {
 		return ctx, func() {}
 	}
-	return context.WithTimeout(ctx, max(minMigrationBudget, 3*time.Duration(m.lastSRTT.Load())))
+	srtt := time.Duration(m.lastSRTT.Load())
+	if pathChange {
+		return context.WithTimeout(ctx, max(minPathMigrationBudget, 4*srtt))
+	}
+	return context.WithTimeout(ctx, max(minMigrationBudget, 3*srtt))
 }
 
 // PathAtRisk tells the tunnel the OS sees its path degrading before traffic stalls (iOS NWPathMonitor: the current
