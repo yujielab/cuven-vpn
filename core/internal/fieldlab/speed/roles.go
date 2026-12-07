@@ -93,6 +93,9 @@ func serveOrigin(sender string) error {
 		}
 		listeners = append(listeners, l)
 	}
+	if err := serveOriginUDP(); err != nil { // udp.go: the real-time echo and the HTTP/3 server
+		return err
+	}
 	fmt.Println("ready")
 	var wg sync.WaitGroup
 	for _, l := range listeners {
@@ -249,6 +252,8 @@ type Result struct {
 	Bytes   int64     `json:"bytes"`
 	Mbit    float64   `json:"mbit,omitempty"`
 	RTTs    []float64 `json:"rtts_ms,omitempty"`
+	// Loss is the real-time flow's share of packets with no echo (job "udp-rt", udp.go).
+	Loss float64 `json:"loss,omitempty"`
 	// Who is the requester's address as the origin saw it (job "who").
 	Who string `json:"who,omitempty"`
 	Err string `json:"err,omitempty"`
@@ -274,6 +279,10 @@ func drive(spec string) error {
 		r, err = bulk(ctx, job, job.Kind == "rpm-up", true)
 	case "who":
 		r, err = who(ctx, job)
+	case "udp-rt":
+		r, err = realtime(ctx, job)
+	case "h3-down":
+		r, err = h3Download(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}
