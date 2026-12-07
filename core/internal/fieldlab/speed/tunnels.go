@@ -107,6 +107,7 @@ type solomonConfig struct {
 	Private, PeerKey, PSK, RelayKey string // base64
 	Obfuscation, Transport          int64
 	FairQueue                       bool // FQ-TUNNEL U (wg.EnableFairQueue)
+	BBR3                            bool // upload with BBRv3 before its gate (wg.LabInstallBBR3; lab only)
 }
 
 func serveSolomon(spec string) error {
@@ -123,6 +124,12 @@ func serveSolomon(spec string) error {
 	}
 	wg.EnableFairQueue(c.FairQueue)
 	e := mobile.NewEngine()
+	if c.BBR3 {
+		wg.LabInstallBBR3()
+		if err := e.SetTunnelCC(2); err != nil { // 「BBRv3（实验性）」
+			return err
+		}
+	}
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
 	}
@@ -392,12 +399,18 @@ type Solomon struct {
 	RelayArgs []string
 	// FairQueue turns on the client's upstream fair queue (实验性 公平排队, FQ-TUNNEL U).
 	FairQueue bool
+	// BBR3 uploads with BBRv3 (lab install before its gate). The relay keeps NewReno for the download: it never
+	// grants bb3 before the gate.
+	BBR3 bool
 }
 
 func (s Solomon) Name() string {
 	name := "Solomon " + map[string]string{"https3": "HTTPS/3", "tcp": "TCP carrier"}[s.Carrier]
 	if s.FairQueue {
 		name += ", 公平排队"
+	}
+	if s.BBR3 {
+		name += ", BBRv3 upload"
 	}
 	return name
 }
@@ -472,7 +485,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	spec, _ := json.Marshal(solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
-		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue})
+		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue, BBR3: s.BBR3})
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) }, true)
 	if _, err := client0.restart(nil); err != nil {
 		stopRelay()

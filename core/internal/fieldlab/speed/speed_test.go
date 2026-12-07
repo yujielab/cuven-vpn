@@ -309,8 +309,9 @@ func TestFairQueueRPM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	protocols := []Protocol{Solomon{Carrier: "https3", Relay: relay}, Solomon{Carrier: "https3", Relay: relay, FairQueue: true},
-		BareWireGuard{MTU: 1280}}
+	bbr3 := os.Getenv("CUVEN_FIELDLAB_BBR3") == "1" // the client uploads with BBRv3 (lab install)
+	protocols := []Protocol{Solomon{Carrier: "https3", Relay: relay, BBR3: bbr3},
+		Solomon{Carrier: "https3", Relay: relay, FairQueue: true, BBR3: bbr3}, BareWireGuard{MTU: 1280}}
 	for _, set := range settings() {
 		sc := scorecard(t, set)
 		for _, path := range keep(RPMPaths()) {

@@ -80,3 +80,21 @@ upstream cell shows a large win, because downloads are where users feel it.
   from the existing padding and cover, so nothing new is visible.
 - **Battery:** DRR costs O(1) per packet.
 - **Interaction with LOSSY-1:** SeqData numbering happens after the FQ, at sealing, so they do not conflict.
+
+## Result: U parked (2026-12-07)
+
+RPM, n = 1 smoke, sender cubic, 10 s windows (`TestFairQueueRPM`), up / down (down is a control: U does not touch it):
+
+| outer controller, path | FQ off | FQ on | WireGuard-1280 |
+|---|---|---|---|
+| NewReno, clean 20 Mbit/s 80 ms | 432 / 439 | 440 / 440 | 440 / 440 |
+| NewReno, 1 s FIFO | 193 / 270 | 126 / 113 | 100 / 112 |
+| BBRv3 upload (lab install), clean | 432 / 439 | 480 / 433 | 439 / 439 |
+| BBRv3 upload (lab install), 1 s FIFO | 711 / 144 | 471 / 247 | 112 / 112 |
+
+- **No consistent win.** The standing queue is in the path buffer, not in the tunnel. Even with BBRv3 upload, the
+  tunnel's own queue never holds enough backlog for per-flow order to matter, and the controls move as much as the
+  arms.
+- **What helps working latency here is the outer controller:** BBRv3 upload on the 1 s FIFO path gave 711 RPM,
+  against 193 with NewReno and 112 for WireGuard. That belongs to the tunnel-CC track.
+- **U stays off and unreviewed. D3 is skipped.**
