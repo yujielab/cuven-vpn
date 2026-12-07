@@ -571,7 +571,7 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 	}
 	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
 		"自动：在丢包多、延迟高的网络上改用断路器；它目前按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
-		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
+		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法", "开启「TCP 加速」且服务器支持时，上传改用 BBRv1，下载由服务器改用能容忍丢包的算法，不按这里的选择。"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)
 		}
@@ -637,7 +637,7 @@ func TestTCPTermClaims(t *testing.T) {
 		"需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。",
 		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
 		"实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载约 19、上传约 18 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载约 19、上传约 15 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。",
-		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。",
+		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。", "通道重连或切换时，所有代连中的 TCP 连接都会被重置（经 WireGuard 的连接不受影响）。",
 	} {
 		if !strings.Contains(row.Info, want) {
 			t.Errorf("info lacks %q", want)
@@ -648,7 +648,7 @@ func TestTCPTermClaims(t *testing.T) {
 			t.Errorf("claims %q", wrong)
 		}
 	}
-	if row.Memory != "不写入存储：代连中的 TCP 连接只在隧道扩展的内存中保留到连接结束；服务器也只在内存中处理它们。" {
+	if row.Memory != "不写入存储：代连中的 TCP 连接（目标地址和端口）只在隧道扩展的内存中，连接结束后约 2 分钟删除；服务器也只在内存中处理它们。" {
 		t.Errorf("memory = %q", row.Memory)
 	}
 	if !slices.Contains(row.Excludes, experimentHighSecurity) || !slices.Contains(row.Excludes, experimentNeedsSmart) ||
