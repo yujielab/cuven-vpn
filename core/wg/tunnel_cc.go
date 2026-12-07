@@ -16,6 +16,9 @@ const (
 	// TunnelCCBBR1 is only reported (UplinkCCStatus.InEffect), never asked for: BBRv1 (quic-go's
 	// internal/congestion/bbr), TCP-TERM's loss-tolerant outer controller until BBRv3 installs.
 	TunnelCCBBR1
+	// TunnelCCLossTol is only reported, never asked for: the loss-tolerant controller (core/internal/cc/losstol),
+	// TCP-TERM's outer controller in 标准 while LossTolerantCC is on (the default).
+	TunnelCCLossTol
 )
 
 // resolveTunnelCC returns the controller to ask for now: cfg.TunnelCC, or for TunnelCCAuto what cfg.CCChooser

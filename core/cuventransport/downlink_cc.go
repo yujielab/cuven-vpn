@@ -9,6 +9,7 @@ import (
 	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 )
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
@@ -57,6 +58,11 @@ var errDownlinkSwitch = errors.New("downlink controller switch panicked")
 // (the gate passed, or the operator's -bbr3-experimental). Nil: BBRv1. Set it before the relay starts.
 var TrmBBR3 func() bool
 
+// TrmLossTolerant reports whether sessions granted trm (and not moved to BBRv3 by TrmBBR3) get the loss-tolerant
+// controller (core/internal/cc/losstol) rather than BBRv1: cuven-wg-relay sets it from -trm-cc (default losstol).
+// Nil: BBRv1. Set it before the relay starts.
+var TrmLossTolerant func() bool
+
 // trmController is the loss-tolerant downlink controller of a session granted trm (TCP-TERM, the lead's decision on
 // hs's smoke: with BBR both ends, 1-3 % loss stays near Hysteria 2's band where NewReno collapses): BBRv3 (agile's
 // bbr3.NewQUIC) when TrmBBR3 says so, else BBRv1 (the fork's internal/congestion/bbr), and the counter of the
@@ -65,6 +71,9 @@ var TrmBBR3 func() bool
 func trmController() (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
 	if TrmBBR3 != nil && TrmBBR3() {
 		return bbr3.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
+	}
+	if TrmLossTolerant != nil && TrmLossTolerant() {
+		return losstol.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
 	}
 	return congestion.BBRv1(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
 }

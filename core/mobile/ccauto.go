@@ -94,7 +94,7 @@ func ccNetworkKey() string {
 // ccNames are the Stats names of the controllers.
 // Index wg.TunnelCCBBR1 is reported only: TCP-TERM's loss-tolerant upload controller where BBRv3 does not install.
 var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3",
-	wg.TunnelCCBBR1: "bbr1"}
+	wg.TunnelCCBBR1: "bbr1", wg.TunnelCCLossTol: "losstol"}
 
 // ccName returns a controller's Stats name, "" for anything else.
 func ccName(mode int64) string {

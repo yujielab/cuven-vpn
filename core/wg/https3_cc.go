@@ -3,6 +3,7 @@ package wg
 import (
 	"errors"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,20 @@ type uplinkCC struct {
 	termFallbacks uint64
 	// reapply: TCP-TERM's controller was left but the requested controller is not applied yet (patch 19 refused it).
 	reapply bool
+	// lt is the loss-tolerant controller TCP-TERM installed (nil otherwise), fed by setAmbientLoss.
+	lt *losstol.Controller
+}
+
+// setAmbientLoss gives the carrier's loss-tolerant controller, if one is in place, the path's random loss as an
+// outside measure (LOSSY-1's FEC egress judged loss, a fraction); the controller pays back the larger of it and its
+// own floor. A no-op otherwise. Safe from any goroutine.
+func (s *https3Carrier) setAmbientLoss(p float64) {
+	s.cc.mu.Lock()
+	lt := s.cc.lt
+	s.cc.mu.Unlock()
+	if lt != nil {
+		lt.SetAmbientLoss(p)
+	}
 }
 
 // ErrUplinkCCPinned: the carrier sends with TCP-TERM's loss-tolerant controller while trm is in use in 标准; the
@@ -81,12 +96,25 @@ var labTCPTermBBR3 atomic.Bool
 // shipped BBRv1. Carrier connections installing the controller afterwards read it. Never set by the app.
 func LabTCPTermUplinkBBR3(on bool) { labTCPTermBBR3.Store(on) }
 
-// lossTolerant returns TCP-TERM's outer controller: BBRv1 (quic-go's internal/congestion/bbr). BBRv3 lost to it at
+// lossTolerantCC is LossTolerantCC's switch: on by default.
+var lossTolerantCC = func() *atomic.Bool { var b atomic.Bool; b.Store(true); return &b }()
+
+// LossTolerantCC switches TCP-TERM's upload controller (标准, the trm carrier) between the loss-tolerant controller
+// (core/internal/cc/losstol, on: the default) and BBRv1 (off). The loss-tolerant controller paces at the delivery
+// rate, learns the path's random (queue-free) loss and pays it back up to a cap, and backs off only for loss above
+// it with a queue, a held excess (a policer) or ECN. Carrier connections installing the controller afterwards read
+// it. LabTCPTermUplinkBBR3 takes precedence.
+func LossTolerantCC(on bool) { lossTolerantCC.Store(on) }
+
+// lossTolerant returns TCP-TERM's outer controller: the loss-tolerant controller while LossTolerantCC is on, else BBRv1 (quic-go's internal/congestion/bbr). BBRv3 lost to it at
 // 3 % loss (shape, n=10: its 2 % loss threshold caps inflight by design) and has not passed its gate (agile), so the
 // trm carrier never uses it outside the lab knob, and TCP-TERM never touches the BBRv3 gate (batch 15 review).
 func lossTolerant() (congestion.Controller, TunnelCC) {
 	if labTCPTermBBR3.Load() {
 		return bbr3.NewQUIC(), TunnelCCBBR3
+	}
+	if lossTolerantCC.Load() {
+		return losstol.NewQUIC(), TunnelCCLossTol
 	}
 	return congestion.BBRv1(), TunnelCCBBR1
 }
@@ -107,6 +135,7 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		return err
 	}
 	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.err = kind, before, false, nil
+	s.cc.lt, _ = ctrl.(*losstol.Controller)
 	s.setDatagramBypass(false)
 	return nil
 }
@@ -134,7 +163,7 @@ func (s *https3Carrier) dropTCPTermCC() error {
 			s.cc.err = err
 			return err
 		}
-		s.cc.term, s.cc.reapply = TunnelCCNewReno, true
+		s.cc.term, s.cc.reapply, s.cc.lt = TunnelCCNewReno, true, nil
 	}
 	if !s.cc.reapply {
 		return nil
