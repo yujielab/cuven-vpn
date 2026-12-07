@@ -118,10 +118,10 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 			s.Transport.Order = append(s.Transport.Order, 0x3128)
 			s.Transport.Opaque = []Opaque{{ID: 0x3128, Value: strings.Repeat("00", 65)}}
 		},
-		"grease length 17": func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
-		"DCID 4":           func(s *Spec) { s.Initial.DCIDLength = 4 },
-		"SCID 4":           func(s *Spec) { s.Initial.SCIDLength = 4 },
-		"first PN 5 bytes": func(s *Spec) { s.Grammar = 2; s.Initial.FirstPacketNumberLength = 5 },
+		"grease length 17":    func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
+		"DCID 4":              func(s *Spec) { s.Initial.DCIDLength = 4 },
+		"SCID 4":              func(s *Spec) { s.Initial.SCIDLength = 4 },
+		"first PN 5 bytes":    func(s *Spec) { s.Grammar = 2; s.Initial.FirstPacketNumberLength = 5 },
 		"first PN, grammar 1": func(s *Spec) { s.Initial.FirstPacketNumberLength = 1 },
 		"splits without head": func(s *Spec) {
 			s.Grammar = 2
