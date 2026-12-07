@@ -31,6 +31,8 @@ type QUIC struct {
 	// after the latest ACK event, readable from any goroutine (LastWindow).
 	resume int
 	last   atomic.Int64
+	// pol is LOSSY-3's policer model (policer.go): a pacing cap at a detected token bucket's rate.
+	pol policer
 }
 
 type slot struct {
@@ -154,7 +156,14 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	}
 	ev := AckEvent{Now: e.Time, ECNCE: q.ce}
 	inflight := e.PriorInFlight
+	ackedBytes, lostBytes := 0, 0
+	for _, l := range e.Lost {
+		if !l.NoCongestion {
+			lostBytes += l.Bytes
+		}
+	}
 	for _, a := range e.Acked {
+		ackedBytes += a.Bytes
 		inflight -= a.Bytes
 		if s, ok := q.take(a.PacketNumber); ok {
 			ev.Acked = append(ev.Acked, s)
@@ -179,6 +188,9 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	ev.InFlight = max(inflight, 0)
 	q.inflight = ev.InFlight
 	q.rttSampled, q.ce = false, 0
+	if q.rtt != nil {
+		q.pol.observe(e.Time, ackedBytes, lostBytes, q.rtt.MinRTT())
+	}
 	q.c.OnAck(&ev)
 	if q.c.Check() == nil {
 		q.last.Store(int64(q.c.Window()))
@@ -235,5 +247,5 @@ func (q *QUIC) PacingRate() float64 {
 	if q.c == nil {
 		return 0
 	}
-	return q.c.PacingRate()
+	return q.pol.cap(q.c.PacingRate())
 }
