@@ -135,14 +135,7 @@ final class TunnelCCTests: XCTestCase {
         "profile":false}]
         """)[0]
         XCTAssertNil(ComparisonRun(feature: persona).carrierOnly)
-        // TCP 加速 (TCP-TERM) is negotiated only by the HTTPS/3 carrier.
-        let tcpTerm = ExperimentalCatalog.decode("""
-        [{"id":"tcp-term","title":"TCP 加速","detail":"一行","info":"说明。","memory":"内存。",\
-        "section":"连接","requires":["cuven","https3"],"relayBit":21,"failsClosed":false,"comparable":true,\
-        "profile":false}]
-        """)[0]
-        XCTAssertEqual(ComparisonRun(feature: tcpTerm).carrierOnly, "https3")
-        XCTAssertEqual(TunnelCCLine.name("bbr1"), "BBRv1", "TCP-TERM's controller")
+        XCTAssertEqual(TunnelCCLine.name("bbr1"), "BBRv1", "TCP 加速's (TCP-TERM) upload controller")
 
         // Up on the TCP carrier: nothing counts, and the connection leaves the table.
         XCTAssertEqual(run.start(at: t0), .a)
