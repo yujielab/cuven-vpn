@@ -273,3 +273,24 @@ func TestAckedBufferReleasesArray(t *testing.T) {
 		t.Fatalf("a fully acknowledged buffer keeps a %d-byte array", c)
 	}
 }
+
+// Review L: a ticket taken and put back unsent keeps its absolute expiry; the Take→Put gap does not extend it.
+func TestTicketPutBackKeepsExpiry(t *testing.T) {
+	link, _ := testLink(t)
+	now := time.Unix(1_800_000_000, 0)
+	saved := ticketNow
+	ticketNow = func() time.Time { return now }
+	t.Cleanup(func() { ticketNow = saved })
+	store := NewTicketStore(link)
+	store.Put(rome.TicketCapsule{Ticket: []byte("ticket"), Lifetime: 100})
+	tk, _, ok := store.Take()
+	if !ok {
+		t.Fatal("no ticket")
+	}
+	now = now.Add(10 * time.Second) // a dial attempt
+	store.Put(*tk)                  // put back unsent
+	now = now.Add(95 * time.Second) // 105 s after it was stored with a 100 s lifetime
+	if _, _, ok := store.Take(); ok {
+		t.Fatal("a ticket put back unsent outlived its expiry")
+	}
+}
