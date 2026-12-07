@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -65,13 +66,18 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 		endpoint tcpip.Endpoint
 		remote   net.Conn
 	)
+	id := request.ID()
+	sourceAddr, _ := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+	source := netip.AddrPortFrom(sourceAddr.Unmap(), id.RemotePort)
 	if t.dialFirst {
 		// Dial first (D17-A2b, 实验性): the device's SYN is answered only once the open has succeeded, so a refused,
 		// unreachable or silent origin fails connect() with a reset before any handshake, as a closed port does.
 		// Hysteria 2 reports only success or failure, so every failure is a reset. The pending request holds its
-		// forwarder slot for the open (forwarderInFlight).
-		if remote = t.open(flow, address); remote == nil {
-			request.Complete(t.ctx.Err() == nil)
+		// forwarder slot for the open (forwarderInFlight). An open that fails with ErrFallback (TCP-TERM: the
+		// caller sends the SYN another way) is dropped without a reset.
+		var err error
+		if remote, err = t.open(flow, source, address); remote == nil {
+			request.Complete(t.ctx.Err() == nil && !errors.Is(err, ErrFallback))
 			return
 		}
 		defer remote.Close()
@@ -84,7 +90,7 @@ func (t *Tunnel) forwardTCP(request *tcp.ForwarderRequest) {
 			return
 		}
 		defer local.Close()
-		if remote = t.open(flow, address); remote == nil {
+		if remote, _ = t.open(flow, source, address); remote == nil {
 			endpoint.Abort()
 			return
 		}
@@ -225,13 +231,26 @@ func (t *Tunnel) accept(request *tcp.ForwarderRequest) (*gonet.TCPConn, tcpip.En
 	return gonet.NewTCPConn(&events, endpoint), endpoint
 }
 
-// open opens the relayed connection to address, bounded by tcpOpenTimeout and the flow; nil on failure.
-func (t *Tunnel) open(flow *flow, address netip.AddrPort) net.Conn {
-	ctx, cancel := context.WithTimeout(flow.ctx, tcpOpenTimeout)
+// open opens the relayed connection to address, bounded by tcpOpenTimeout and the flow; nil and the error on
+// failure. The open's context carries the device's source address (FlowSource).
+func (t *Tunnel) open(flow *flow, source, address netip.AddrPort) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.WithValue(flow.ctx, flowSourceKey{}, source), tcpOpenTimeout)
 	defer cancel()
 	remote, err := t.relay.openTCP(ctx, address.String())
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return remote
+	return remote, nil
+}
+
+// ErrFallback, returned (wrapped) by Relay.OpenTCP with DialFirst, drops the device's SYN without a reset: the
+// caller sends the connection another way (TCP-TERM: the SYN is re-injected into WireGuard).
+var ErrFallback = errors.New("tunnel: TCP open falls back")
+
+type flowSourceKey struct{}
+
+// FlowSource returns the device's source address of the TCP flow Relay.OpenTCP is opening.
+func FlowSource(ctx context.Context) (netip.AddrPort, bool) {
+	source, ok := ctx.Value(flowSourceKey{}).(netip.AddrPort)
+	return source, ok
 }
