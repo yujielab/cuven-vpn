@@ -90,6 +90,7 @@ type Director struct {
 	revision atomic.Int64
 	// rulesMu orders SetRules and SetServers; given keeps the rules as last given, so SetServers re-checks them.
 	rulesMu  sync.Mutex
+	pushMu   sync.Mutex // orders UpdateServers
 	given    []names.Rule
 	servers  atomic.Pointer[serverSet]
 	pool     *Pool
@@ -223,11 +224,25 @@ type serverSet struct {
 }
 
 // SetServers adds the running relay's servers to Config.ServerHosts: no rule may cover hosts (the rules in effect are
-// checked again), and no direct flow goes to addrs. It replaces the previous call's servers. The director outlives
-// engines, so it may come mid-session: live direct flows to addrs are closed (one from the previous connection to a
-// name that now resolves to an entrance), and a flow dialed meanwhile checks again once tracked. It takes no lock of
-// its callers' (closing a flow only reaches the pool and the flow's own socket).
+// checked again), and no new direct flow goes to addrs. It replaces the previous call's servers. The director
+// outlives engines, so it may come mid-session: live direct flows to addrs are closed promptly (one from the previous
+// connection to a name that now resolves to an entrance); a flow dialed meanwhile checks again once tracked, though
+// one that passed that check just before the change may send its first write before the sweep closes it. It takes no
+// lock of its callers' (closing a flow only reaches the pool and the flow's own socket).
 func (d *Director) SetServers(hosts []string, addrs []netip.Addr) {
+	d.UpdateServers(func() ([]string, []netip.Addr, bool) { return hosts, addrs, true })
+}
+
+// UpdateServers is SetServers with the servers read by read, under the director's own lock: callers that share the
+// director (one engine after another) are ordered here, and read can tell an engine that is no longer attached to
+// skip (false), so its late update never replaces the next engine's.
+func (d *Director) UpdateServers(read func() (hosts []string, addrs []netip.Addr, ok bool)) {
+	d.pushMu.Lock()
+	defer d.pushMu.Unlock()
+	hosts, addrs, ok := read()
+	if !ok {
+		return
+	}
 	set := &serverSet{hosts: append([]string(nil), hosts...)}
 	for _, a := range addrs {
 		set.addrs = append(set.addrs, a.Unmap())
