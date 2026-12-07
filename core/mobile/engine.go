@@ -513,6 +513,8 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
 			Mode:           termMode,
+			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless opted out.
+			NoACKShape: !ackShapeOn(highSecurity),
 		}, int(mtu))
 		return stack, nil, err
 	})
