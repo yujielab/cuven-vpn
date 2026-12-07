@@ -1638,8 +1638,7 @@ func (w *limitedDatagramWriter) maxEnvelope(now time.Time) int {
 
 func (w *limitedDatagramWriter) SendDatagram(data []byte) error {
 	err := w.stream.SendDatagram(data)
-	var tooLarge *quic.DatagramTooLargeError
-	if errors.As(err, &tooLarge) {
+	if tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok { // no heap target per datagram
 		w.limit.Store(&datagramLimit{envelope: max(1, int(tooLarge.MaxDatagramPayloadSize)-w.prefix), learned: time.Now()})
 	}
 	return err

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/yujielab/cuven-vpn/core/internal/fec"
 )
@@ -137,6 +138,11 @@ type FECSession struct {
 	closed      bool
 	scratch     []byte
 	repairBuf   []byte
+	// recvOut and recvPayload are ReceiveInto's scratch under mu: the messages one payload yields, in order, and
+	// the payload they may alias; collect is the prebuilt callback that fills recvOut (no closure per packet).
+	recvOut     [][]byte
+	recvPayload []byte
+	collect     func([]byte)
 }
 
 // NewFECSession returns the session's LOSSY-1 state; constrained is this side's Low Data Mode at the start.
@@ -148,6 +154,7 @@ func NewFECSession(port FECPort, limiter FECLimiter, counters *FECCounters, cons
 		judge: fec.NewLossJudge(fecReorder), nackedSeqs: map[uint32]bool{}}
 	s.constrained.Store(constrained)
 	s.ctl = fec.NewController(false, 0)
+	s.collect = s.collectLocked
 	return s
 }
 
@@ -292,6 +299,83 @@ func (s *FECSession) Receive(kind Kind, payload []byte, deliver func(msg []byte)
 		deliver(m)
 	}
 	return ok
+}
+
+// FECReceiveInto (hot path, on by default) makes ReceiveInto copy the message it delivers to dst without a per-packet
+// allocation; off, ReceiveInto is Receive with the copy into dst done by the caller's rule (the same messages, in the
+// same order, to the same places either way).
+var FECReceiveInto = true
+
+// ReceiveInto is Receive for a caller that wants the first message that fits dst written to dst: it returns that
+// message's length with true, and calls deliver, after the session's lock is released, with every other message it
+// yields (copies, in order). The messages and their order are Receive's. payload may lie in dst. ok is Receive's.
+func (s *FECSession) ReceiveInto(kind Kind, payload, dst []byte, deliver func(msg []byte)) (n int, got, ok bool) {
+	if !FECReceiveInto {
+		ok = s.Receive(kind, payload, func(msg []byte) {
+			if !got && len(msg) <= len(dst) {
+				n, got = copy(dst, msg), true
+				return
+			}
+			deliver(msg)
+		})
+		return n, got, ok
+	}
+	var rest [][]byte
+	s.mu.Lock()
+	s.recvOut, s.recvPayload = s.recvOut[:0], payload
+	ok = s.receiveLocked(kind, payload, s.collect)
+	target := -1
+	for i, m := range s.recvOut {
+		if len(m) <= len(dst) {
+			target = i
+			break
+		}
+	}
+	// A message aliasing payload (the SeqData's own, which may lie in dst) is copied out before dst is written,
+	// unless it is the one written to dst.
+	for i, m := range s.recvOut {
+		if i != target && s.aliasesPayload(m) {
+			s.recvOut[i] = append([]byte(nil), m...)
+		}
+	}
+	if target >= 0 {
+		n, got = copy(dst, s.recvOut[target]), true
+	}
+	if len(s.recvOut) > 1 || (len(s.recvOut) == 1 && !got) {
+		rest = make([][]byte, 0, len(s.recvOut))
+		for i, m := range s.recvOut {
+			if i != target {
+				rest = append(rest, m)
+			}
+		}
+	}
+	clear(s.recvOut)
+	s.recvOut, s.recvPayload = s.recvOut[:0], nil
+	s.mu.Unlock()
+	for _, m := range rest {
+		deliver(m)
+	}
+	return n, got, ok
+}
+
+// collectLocked is ReceiveInto's callback: a message within the payload is kept as is (it is copied out before the
+// lock is released), any other (recovered, in the decoder's buffers) is copied now.
+func (s *FECSession) collectLocked(msg []byte) {
+	if !s.aliasesPayload(msg) {
+		msg = append([]byte(nil), msg...)
+	}
+	s.recvOut = append(s.recvOut, msg)
+}
+
+// aliasesPayload reports whether msg lies within ReceiveInto's payload.
+func (s *FECSession) aliasesPayload(msg []byte) bool {
+	p := s.recvPayload
+	if len(msg) == 0 || len(p) == 0 {
+		return false
+	}
+	start := uintptr(unsafe.Pointer(unsafe.SliceData(p)))
+	at := uintptr(unsafe.Pointer(unsafe.SliceData(msg)))
+	return at >= start && at < start+uintptr(len(p))
 }
 
 func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byte)) bool {

@@ -1,9 +1,11 @@
 package wg
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
 // Split envelopes (DESIGN19 throughput option C; kind Split, NEG spl; the envelope is wire's, the reassembler and
@@ -11,6 +13,15 @@ import (
 // envelope too large for the current QUIC DATAGRAM room is sent as two Split envelopes, one DATAGRAM each, instead
 // of a DATAGRAM capsule on the reliable request stream, so a loss stays a plain loss (no head-of-line delay, no flow
 // control). Piece 0 fills the room, piece 1 holds the remainder; both are padded by policy.
+
+// splitSealed (hot path, on by default; SetSplitSealed) sends Split pieces through H1's sealed datagram path when
+// the carrier has it. Nothing changes on the wire.
+var splitSealed atomic.Bool
+
+func init() { splitSealed.Store(true) }
+
+// SetSplitSealed sets splitSealed (a lab switch: the app never sets it).
+func SetSplitSealed(on bool) { splitSealed.Store(on) }
 
 // splitFraming is the framing in a Split pair's wire bytes: two envelopes of ac's codec, each with a Split header.
 func splitFraming(ac *activeCarrier) int {
@@ -51,17 +62,30 @@ func (m *carrierManager) sendSplit(ac *activeCarrier, kind cuventransport.Kind, 
 	if !ac.splitGate.Split(room, time.Now(), srtt) { // SplitAdaptive: a lasting low room takes the capsule path
 		return 0, false, nil
 	}
-	first, second, ok, err := cuventransport.SealSplitPair(ac.codec, cuventransport.ClientToServer, ac.splitOut, payload, room)
+	// H1 for Split (hot path, splitSealed): sealed with the carrier's framing room and handed over without a copy,
+	// under the window as before (never the datagram bypass).
+	headroom := -1
+	sw, sealed := ac.conn.(sealedWriter)
+	if sealed && splitSealed.Load() {
+		headroom = sw.sealHeadroom()
+	}
+	first, second, ok, err := cuventransport.SealSplitPairHeadroom(ac.codec, cuventransport.ClientToServer, ac.splitOut,
+		payload, room, max(headroom, 0))
 	if err != nil || !ok {
 		return 0, false, err
 	}
 	for _, piece := range [2][]byte{first, second} {
-		if err := ac.conn.writePacket(piece); err != nil {
+		if headroom >= 0 {
+			err = sw.writeSealed(piece, headroom, false, sendq.Tag{})
+		} else {
+			err = ac.conn.writePacket(piece)
+		}
+		if err != nil {
 			return 0, true, err
 		}
 		m.splitSent.Add(1)
 	}
-	return len(first) + len(second), true, nil
+	return len(first) + len(second) - 2*max(headroom, 0), true, nil
 }
 
 // openSplit takes one Split payload received on ac. When it completes a message it writes the message to dst and
