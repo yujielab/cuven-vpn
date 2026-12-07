@@ -69,9 +69,12 @@ func SetAutoDownlinkCC(cc TunnelCC) { autoDownlink.Store(uint32(cc)) }
 
 // downlinkCC is the controller asked of the relay for this connection's download: 自动's download controller unless
 // 自动 is on NewReno (a policer), else the controller chosen.
-func downlinkCC(cfg Config) TunnelCC {
-	cc := resolveTunnelCC(cfg)
-	if cfg.TunnelCC == TunnelCCAuto && cc != TunnelCCNewReno {
+func downlinkCC(cfg Config) TunnelCC { return downlinkCCFor(cfg.TunnelCC, resolveTunnelCC(cfg)) }
+
+// downlinkCCFor is downlinkCC for a connection whose controller was already resolved: asked is the configured mode
+// (TunnelCCAuto for 自动), cc what it resolved to for this connection.
+func downlinkCCFor(asked, cc TunnelCC) TunnelCC {
+	if asked == TunnelCCAuto && cc != TunnelCCNewReno {
 		return TunnelCC(autoDownlink.Load())
 	}
 	return cc
@@ -79,8 +82,11 @@ func downlinkCC(cfg Config) TunnelCC {
 
 // quicFeatures are the client features of one HTTPS/3 carrier connection: base plus the downlink controller,
 // resolved at each connection so 自动 follows its chooser without reconnecting on its own (E5).
-func quicFeatures(cfg Config, base cuventransport.ClientFeatures) cuventransport.ClientFeatures {
-	base.Bits = (base.Bits | downlinkCCBits(downlinkCC(cfg))) &^ 1
+// cfg is the tunnel's configuration (TunnelCC as configured, 自动 included) and cc the connection's resolved
+// controller: given the resolved configuration instead, 自动's download controller was never asked for (its BBRv3
+// clean pick asked bb3, which collapses at 10 % loss: shield's UDP cells).
+func quicFeatures(cfg Config, cc TunnelCC, base cuventransport.ClientFeatures) cuventransport.ClientFeatures {
+	base.Bits = (base.Bits | downlinkCCBits(downlinkCCFor(cfg.TunnelCC, cc))) &^ 1
 	if cfg.LossRepair || lossRepair.Load() {
 		// DESIGN19 LOSSY-1 (fec.go); with cuventransport.FECWithSplit the relay grants spl beside it.
 		base.Bits = base.Bits.With(cuventransport.NegFEC)
