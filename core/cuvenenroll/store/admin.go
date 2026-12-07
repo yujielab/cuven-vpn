@@ -22,6 +22,9 @@ type Server struct {
 	Port       int
 	ServerName string
 	Pin        string
+	// RomeLink is the optional ROME1: link of the code's own Rome user,
+	// embedded as "r" so that one code imports both Solomon and Rome.
+	RomeLink string
 }
 
 // CodeInfo describes a code for cuvenctl's messages.
@@ -152,6 +155,7 @@ func (s *Store) payload(st *state, c *code, server Server) (string, error) {
 		Version: cuvenpayload.Version, Type: cuvenpayload.TypeEnroll, Name: c.name,
 		Host: server.Host, Port: server.Port, ServerName: server.ServerName, CertificatePin: server.Pin,
 		CodeSecret: base64.StdEncoding.EncodeToString(c.secret), PeerPublicKey: base64.StdEncoding.EncodeToString(public),
+		RomeLink: server.RomeLink,
 	})
 	if err != nil {
 		return "", fmt.Errorf("cannot create the payload: %v", err)

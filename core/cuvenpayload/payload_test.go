@@ -636,13 +636,15 @@ func TestEnrollGoldenVector(t *testing.T) {
 	if !bytes.Equal(data, compact) {
 		t.Fatalf("payload JSON differs from enroll-golden.json:\n got %s\nwant %s", data, compact)
 	}
+	// The golden vector is a code without Rome ("r" is optional and has its
+	// own tests in payload_rome_test.go): every other field is set.
 	value := reflect.ValueOf(want)
 	for i := range value.NumField() {
-		if value.Field(i).IsZero() {
+		if value.Type().Field(i).Name != "RomeLink" && value.Field(i).IsZero() {
 			t.Fatalf("enroll golden vector leaves %s empty", value.Type().Field(i).Name)
 		}
 	}
-	if fields := objectFields(t, compact); len(fields) != value.NumField() {
+	if fields := objectFields(t, compact); len(fields) != value.NumField()-1 {
 		t.Fatal("enroll-golden.json does not hold every key")
 	}
 }
