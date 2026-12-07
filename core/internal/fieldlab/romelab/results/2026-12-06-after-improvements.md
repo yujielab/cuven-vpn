@@ -125,6 +125,21 @@ run, `cost.test -test.run '^TestCPU$'` with `COST_RUNS=1`):
 Raw data: `after-improvements/cpu-alternating/` (one file per run) and `cpu-100mbit-bbr-sequential.json`, the
 sequential batch: 32.6 against 29.5 s/GB.
 
+Turbo against Brutal, measured the same way after both reviews' fixes (cd69c7b), five alternating pairs:
+
+| Pair | 1 | 2 | 3 | 4 | 5 | Mean [95 % CI] |
+|---|---|---|---|---|---|---|
+| rome-turbo, server s/GB | 35.16 | 34.28 | 37.32 | 35.32 | 34.52 | 35.32 [33.83, 36.81] |
+| hysteria2-brutal, server s/GB | 31.64 | 32.24 | 35.72 | 33.76 | 35.36 | 33.74 [31.49, 36.00] |
+
+- **Paired ratio:** 1.05 [0.99, 1.11], so turbo uses about 5 % more than Brutal, and the interval includes parity.
+- **Drift:** this batch ran high overall; Brutal measured 28.4 in package E's batch. Only the ratio compares across
+  batches.
+- **Wire bytes both ways per payload byte:** turbo 1.051–1.055, Brutal 1.165–1.168.
+- **Goodput:** turbo 95.7–95.9 Mbit/s, Brutal 96.0.
+
+Raw data: `after-improvements/cpu-alternating-turbo/`.
+
 ## Continuity, cell 4 (package C's cells, new defaults)
 
 | Cell | Row | Finished byte-exact | Longest stall, s | Total time, s |
@@ -168,5 +183,5 @@ sequential batch: 32.6 against 29.5 s/GB.
 - The turbo controller has not been tested against real wireless jitter. In the fluid model, 8 ms of RTT jitter on a
   20 ms path cost 0.9 % of the line rate. Brutal ignores delay and keeps its full rate there, at its 17 % waste and a
   full queue.
-- Server CPU per GB: turbo's 31.8 against Brutal's 28.4, and Package E's 20 % for BBR, were measured before e035ae1.
-  After it, BBR is about 8 % above Hysteria 2's (see the CPU section). Turbo was not run again.
+- Server CPU per GB, after e035ae1: BBR about 8 % above Hysteria 2's, turbo about 5 % above Brutal's (see the CPU
+  section). Package E's figures (31.8 against 28.4, and 20 % for BBR) were measured before it.
