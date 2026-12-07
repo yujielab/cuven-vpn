@@ -74,7 +74,7 @@ enum StorageManifest {
         DefaultsKey(name: "StatusNoticeAlerts", site: .tunnel, title: "提醒次数",
                     detail: "最近一小时内的提醒时间，最多 4 个", holds: .setting),
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
-                    detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
+                    detail: "早期版本智能模式记录的两种协议的成功和失败次数，不含地址或时间；此版本不再记录，扩展启动时删除", holds: .setting),
         DefaultsKey(name: "ConfigurationGeneration", site: .tunnel, title: "配置编号（扩展）",
                     detail: "扩展最近启动过的配置的随机编号（最多 4 个）；配置换新（如删除后重新添加）时，先清除扩展保存的例外规则、通知偏好、通知记录、提醒次数和传输方式记录", holds: .setting),
         DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",

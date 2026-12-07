@@ -153,16 +153,6 @@ struct SettingsView: View {
                 }
                 .disabled(!option.isEnabled || !vpn.canEdit)
             }
-            if showsAddAlternate {
-                Section {
-                    Button {
-                        router.scan(.alternate)
-                    } label: {
-                        Label("添加另一种协议", systemImage: "qrcode.viewfinder")
-                    }
-                    .disabled(!vpn.canScanAlternate)
-                }
-            }
             Section {
                 Button {
                     router.open(.protocolPicker)
@@ -176,10 +166,8 @@ struct SettingsView: View {
     /// The row's value: the choice without its 「（推荐）」.
     static func protocolValue(_ choice: ProtocolChoice) -> String {
         switch choice {
-        case .automatic: "自动"
         case .cuvenHTTPS3, .cuvenTCP: "Cuven Solomon"
         case .cuvenLegacyUDP: "Cuven Solomon · UDP"
-        case .hysteria2: "Hysteria 2"
         }
     }
 
@@ -188,14 +176,7 @@ struct SettingsView: View {
     static func protocolSubtitle(_ option: ProtocolOption) -> String? {
         if let reason = option.reason { return reason }
         if let note = option.activeNote { return note }
-        if option.detail.hasSuffix(ProtocolChoice.domainSmartModeNote) { return ProtocolChoice.domainSmartModeNote }
         return nil
-    }
-
-    /// Only one protocol is saved, so 自动 has nothing to switch to yet.
-    private var showsAddAlternate: Bool {
-        guard vpn.server != nil else { return false }
-        return Set(vpn.savedServers.map(\.transport)).count < 2
     }
 
     /// 传输方式: only Cuven Solomon over HTTPS/3 uses it; for the other protocols the control stays
@@ -324,7 +305,6 @@ struct SettingsView: View {
                     if included.expanded {
                         VStack(alignment: .leading, spacing: 0) {
                             includedRow("高安全模式", by: "由智能模式启用")
-                            postQuantumIncluded
                             includedRow("阻止局域网访问", by: "由智能模式启用")
                             includedRow("防止应用绕过 VPN", by: "由智能模式启用")
                         }
@@ -357,7 +337,6 @@ struct SettingsView: View {
     /// What smart mode enforces, in row order.
     static func smartIncludes(_ transport: VPNTransport) -> [String] {
         var titles = ["高安全模式"]
-        if transport == .hy2 { titles.append("后量子加密") }
         titles += ["阻止局域网访问", "防止应用绕过 VPN"]
         return titles
     }
@@ -398,7 +377,7 @@ struct SettingsView: View {
             "智能模式",
             description: "全部流量经隧道，启用最严格的保护",
             badge: .recommended,
-            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），HY2 要求后量子密钥交换，Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
+            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
             isOn: $vpn.smartMode,
             lock: lock,
             disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,
@@ -420,39 +399,18 @@ struct SettingsView: View {
         )
     }
 
-    private static let postQuantumInfo = "要求 TLS 1.3 的 X25519MLKEM768 混合密钥交换，服务器需要支持。仅适用于 Hysteria 2。"
 
     @ViewBuilder
     private var postQuantumRow: some View {
-        switch vpn.transport {
-        case .hy2:
-            PanelToggleRow(
-                "后量子加密",
-                description: "要求 X25519MLKEM768 混合密钥交换",
-                info: Self.postQuantumInfo,
-                isOn: $vpn.requirePostQuantum,
-                lock: lock,
-                changed: changed(.postQuantum)
-            )
-        case .cuvenWG:
-            postQuantumNotApplicable
-        }
-    }
-
-    /// Inside smart mode's 「已包含」: enforced for Hysteria 2. Cuven Solomon's line does not list it
-    /// (TLS 1.3 negotiates it), so its expansion does not show it either.
-    @ViewBuilder
-    private var postQuantumIncluded: some View {
-        if vpn.transport == .hy2 {
-            includedRow("后量子加密", by: "由智能模式启用")
-        }
+        // Cuven Solomon: TLS 1.3 negotiates it; there is nothing to require (Hysteria 2's switch is gone).
+        postQuantumNotApplicable
     }
 
     private var postQuantumNotApplicable: some View {
         PanelRow(PanelRowText(
             title: "后量子加密",
             description: "由 TLS 1.3 协商",
-            info: Self.postQuantumInfo + "Cuven Solomon 的密钥交换由 TLS 1.3 协商，实际结果见「诊断与安全」。"
+            info: "Cuven Solomon 的密钥交换由 TLS 1.3 协商，实际结果见「诊断与安全」。"
         )) {
             PanelValueText("不适用")
         }
@@ -580,7 +538,7 @@ struct SettingsView: View {
         let on = ExperimentalCatalog.onCount(
             ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
             in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode,
-                                                  https3: vpn.server?.https3 == true, fallback: vpn.automaticFallback)
+                                                  https3: vpn.server?.https3 == true, fallback: false)
         )
         return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
                             value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,

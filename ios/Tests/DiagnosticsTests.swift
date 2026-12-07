@@ -856,7 +856,8 @@ final class DiagnosticsTests: XCTestCase {
             root.deleteLastPathComponent()
         }
         let source = try String(contentsOf: root.appendingPathComponent("ios/App/VPNController.swift"), encoding: .utf8)
-        XCTAssertEqual(source.components(separatedBy: "ConfigurationMirrorKeychain.removeAll()").count - 1, 2)
+        XCTAssertEqual(source.components(separatedBy: "ConfigurationMirrorKeychain.removeAll()").count - 1, 3,
+                       "删除配置和密钥, a launch without configuration, and a removed Hysteria 2 configuration")
     }
 
     /// 诊断 says when the tunnel's last start read the keychain mirror.

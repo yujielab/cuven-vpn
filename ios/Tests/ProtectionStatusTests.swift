@@ -42,15 +42,6 @@ final class ProtectionStatusTests: XCTestCase {
         }
     }
 
-    func testHysteria2OnlyRandomizesKeepalives() throws {
-        for level in ["balanced", "strong"] {
-            let row = try XCTUnwrap(row(.hy2, level, relayCover: 0, carrier: "hy2"))
-            XCTAssertEqual(row.detail, "Hysteria 2：仅随机保活")
-            XCTAssertNotEqual(row.level, .on)
-            XCTAssertNotEqual(row.detail, "服务器未升级：仅上行混淆")
-        }
-    }
-
     func testOffAndUnknownLevels() throws {
         for transport in VPNTransport.allCases {
             let off = try XCTUnwrap(row(transport, "off", relayCover: 0))

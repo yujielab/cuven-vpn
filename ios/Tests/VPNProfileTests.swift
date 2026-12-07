@@ -4,20 +4,6 @@ import XCTest
 @testable import Cuven
 
 final class VPNProfileTests: XCTestCase {
-    func testHY2ImportPreservesPercentEncodedCredentialsAndIPv6() throws {
-        let result = try VPNProfile.importURI("hy2://alice:pa%40ss%3Aword@[2001:db8::1]:8443/?sni=edge.example.com")
-        XCTAssertEqual(result.profile.transport, .hy2)
-        XCTAssertEqual(result.profile.endpoint, "[2001:db8::1]:8443")
-        XCTAssertEqual(result.profile.serverName, "edge.example.com")
-        XCTAssertEqual(result.credential, "alice:pa@ss:word")
-    }
-
-    func testHY2ImportRejectsUnsupportedSecuritySettings() {
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://key@edge.example.com?insecure=1"))
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://key@edge.example.com?obfs=salamander"))
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://a%0Ab@edge.example.com"))
-    }
-
     func testHighSecurityRequiresAnIPButAllowsASeparateTLSName() throws {
         XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", highSecurity: true))
         let profile = try VPNProfile(
@@ -374,20 +360,6 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(https3)), https3)
     }
 
-    func testHY2ImportAcceptsCertificatePin() throws {
-        let pin = Array(repeating: "0F", count: 32).joined(separator: ":")
-        let result = try VPNProfile.importURI(
-            "hysteria2://secret@203.0.113.2:8443/?sni=edge.example.com&pinSHA256=\(pin)"
-        )
-        XCTAssertEqual(result.profile.certificatePin, String(repeating: "0f", count: 32))
-        XCTAssertEqual(result.profile.serverName, "edge.example.com")
-        XCTAssertEqual(result.credential, "secret")
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256=abcd"))
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256="))
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256=\(pin)&pinSHA256=\(pin)"))
-        XCTAssertThrowsError(try VPNProfile.importURI("hy2://secret@203.0.113.2/?pinSHA256=\(pin)&insecure=1"))
-    }
-
     func testProfilesSavedBeforeSmartModeLoad() throws {
         let profile = try VPNProfile(host: "203.0.113.2", certificatePin: String(repeating: "1", count: 64))
         let data = try JSONEncoder().encode(profile)
@@ -523,75 +495,6 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertNil(plan.ipv6)
         XCTAssertTrue(plan.interfaceIPv6.host.hasPrefix("fd"))
         XCTAssertEqual(plan.dnsServers, ["1.1.1.1"])
-    }
-
-    func testAdaptiveSelectorStoresDecayedCountsOnly() throws {
-        let suite = "dev.cuven.vpn.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let selector = AdaptiveTransportSelector(defaults: defaults)
-        selector.record(success: true, for: .hy2)
-        selector.record(success: true, for: .hy2)
-        selector.record(success: false, for: .cuvenWG)
-
-        let reloaded = AdaptiveTransportSelector(defaults: defaults)
-        let hy2 = reloaded.outcomes(for: .hy2)
-        XCTAssertEqual(hy2.successes, (0.9 + 1) * 0.9, accuracy: 1e-9)
-        XCTAssertEqual(hy2.failures, 0, accuracy: 1e-9)
-        let wg = reloaded.outcomes(for: .cuvenWG)
-        XCTAssertEqual(wg.successes, 0, accuracy: 1e-9)
-        XCTAssertEqual(wg.failures, 1, accuracy: 1e-9)
-
-        let stored = try XCTUnwrap(defaults.dictionary(forKey: AdaptiveTransportSelector.storageKey))
-        XCTAssertEqual(Set(stored.keys), Set(VPNTransport.allCases.map(\.rawValue)))
-        for value in stored.values {
-            XCTAssertEqual((value as? [Double])?.count, 2)
-        }
-
-        for _ in 0..<100 { selector.record(success: true, for: .hy2) }
-        XCTAssertLessThanOrEqual(selector.outcomes(for: .hy2).successes, AdaptiveTransportSelector.maximumCount)
-        XCTAssertLessThan(selector.outcomes(for: .cuvenWG).failures, 0.01)
-    }
-
-    func testAdaptiveSelectorPrefersTheTransportThatWorks() throws {
-        let suite = "dev.cuven.vpn.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let selector = AdaptiveTransportSelector(defaults: defaults)
-        var generator = SplitMix64(seed: 7)
-        XCTAssertNil(selector.choose(from: [], using: &generator))
-        XCTAssertEqual(selector.choose(from: [.hy2], using: &generator), .hy2)
-
-        for _ in 0..<20 {
-            selector.record(success: true, for: .cuvenWG)
-            selector.record(success: false, for: .hy2)
-        }
-        var wins = 0
-        for _ in 0..<200 {
-            if selector.choose(from: [.hy2, .cuvenWG], using: &generator) == .cuvenWG { wins += 1 }
-        }
-        XCTAssertGreaterThan(wins, 190)
-
-        // Without evidence both transports are explored.
-        let fresh = AdaptiveTransportSelector(defaults: try XCTUnwrap(UserDefaults(suiteName: suite + ".empty")))
-        defer { UserDefaults().removePersistentDomain(forName: suite + ".empty") }
-        var picks = Set<VPNTransport>()
-        for _ in 0..<50 {
-            if let pick = fresh.choose(from: [.hy2, .cuvenWG], using: &generator) { picks.insert(pick) }
-        }
-        XCTAssertEqual(picks.count, 2)
-    }
-
-    func testBetaSamplesStayInRangeAndMatchTheMean() {
-        var generator = SplitMix64(seed: 3)
-        var total = 0.0
-        let count = 4000
-        for _ in 0..<count {
-            let sample = AdaptiveTransportSelector.sampleBeta(alpha: 3, beta: 1, using: &generator)
-            XCTAssertTrue((0...1).contains(sample))
-            total += sample
-        }
-        XCTAssertEqual(total / Double(count), 0.75, accuracy: 0.02)
     }
 
     func testRemoveAllDeletesStoredCredentials() throws {

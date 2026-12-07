@@ -297,43 +297,6 @@ struct VPNProfile: Codable, Sendable, Equatable {
         return digits
     }
 
-    static func importURI(_ text: String) throws -> (profile: Self, credential: String) {
-        guard let components = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "hysteria2" || scheme == "hy2",
-              let host = components.host,
-              components.path.isEmpty || components.path == "/" else {
-            throw ProfileError.uri
-        }
-        var serverName: String?
-        var certificatePin: String?
-        var visited = Set<String>()
-        for item in components.queryItems ?? [] {
-            guard visited.insert(item.name).inserted else { throw ProfileError.uri }
-            switch item.name {
-            case "sni":
-                guard let value = item.value, !value.isEmpty else { throw ProfileError.serverName }
-                serverName = value
-            case "pinSHA256":
-                guard let value = item.value, let pin = try Self.normalizedCertificatePin(value) else {
-                    throw ProfileError.certificatePin
-                }
-                certificatePin = pin
-            case "insecure" where item.value == "0":
-                break
-            default:
-                throw ProfileError.unsupportedURI
-            }
-        }
-        guard let user = components.user else { throw ProfileError.credential }
-        let credential = components.password.map { user + ":" + $0 } ?? user
-        try validateCredential(credential)
-        let profile = try Self(
-            host: host, port: components.port ?? 443, serverName: serverName, certificatePin: certificatePin
-        )
-        return (profile, credential)
-    }
-
     static func validateCredential(_ credential: String) throws {
         let bytes = credential.utf8
         guard !bytes.isEmpty, bytes.count <= 1024,
@@ -552,11 +515,14 @@ enum AutoConnect: String, Codable, Sendable, CaseIterable, Identifiable {
 }
 
 enum ProfileError: LocalizedError {
+    /// The scan error for an HY2 link, and the one-time notice when an HY2 configuration is removed.
+    static let hysteriaRemovedText = "Hysteria 2 已不再支持，请扫描 Cuven Solomon 或 Cuven Rome 的二维码"
+
     case endpoint
     case serverName
     case dns
-    case uri
-    case unsupportedURI
+    /// A `hysteria2://` or `hy2://` link: Hysteria 2 is no longer supported.
+    case hysteriaRemoved
     case credential
     case wireGuard
     case numericSecurityEndpoint
@@ -569,8 +535,7 @@ enum ProfileError: LocalizedError {
         case .endpoint: "服务器地址或端口无效。"
         case .serverName: "TLS 服务器名称无效。"
         case .dns: "DNS 设置无效。"
-        case .uri: "HY2 链接无效。"
-        case .unsupportedURI: "此 HY2 链接含有 Cuven Solomon 不支持的参数，例如混淆、端口跳跃或跳过证书校验。"
+        case .hysteriaRemoved: Self.hysteriaRemovedText
         case .credential: "连接凭据无效。"
         case .numericSecurityEndpoint: "智能模式和高安全模式要求服务器地址是 IP。请关闭这两个模式，或改用含服务器 IP 的二维码。"
         case .encryptedDNS: "加密 DNS 设置无效。"

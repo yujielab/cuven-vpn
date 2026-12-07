@@ -32,14 +32,12 @@ enum KeyExchangeRows {
         }
     }
 
-    /// The rows for `transport` ("cuvenWG" | "hy2") on `carrier` ("https3" | "tcp" | "udp" | "hy2").
+    /// The rows for `transport` ("cuvenWG") on `carrier` ("https3" | "tcp" | "udp").
     /// `pqEnvelope`: this connection made 后量子前向安全's envelope exchange on raw UDP; `pskRotated`:
     /// its WireGuard preshared key was rotated with ML-KEM-768. Both false until pq-forward is wired.
     static func rows(transport: String?, carrier: String?, tlsGroup: String?,
                      pqEnvelope: Bool = false, pskRotated: Bool = false) -> [Row] {
         switch transport {
-        case "hy2":
-            return [Row(title: "密钥交换 · TLS", value: group(tlsGroup))]
         case "cuvenWG":
             let tls = carrier == "udp" ? "无（UDP 通道不用 TLS）" : group(tlsGroup)
             let wireGuard = pskRotated ? "X25519（Noise IK）+ 预共享密钥每次连接及每 2 小时以 ML-KEM-768 更换" : "X25519（Noise IK）"

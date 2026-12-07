@@ -62,8 +62,6 @@ enum ExperimentalStart {
         if transport == .cuvenWG {
             keys.append("cuven")
             keys.append(smartMode || https3 ? "https3" : "rawudp")
-        } else if transport == .hy2 {
-            keys.append("hy2")
         }
         if smartMode { keys.append("smart") }
         if highSecurity { keys.append("high") }

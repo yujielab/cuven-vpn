@@ -65,7 +65,7 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     var phase: String
     /// Seconds since the current phase began (wall clock).
     var phaseSeconds: Int64
-    /// A `VPNTransport` raw value: "cuvenWG" | "hy2".
+    /// A `VPNTransport` raw value: "cuvenWG" (an extension older than Hysteria 2's removal may say "hy2").
     var transport: String
     /// "https3" | "tcp" | "udp" | "hy2"; nil while no engine runs.
     var carrier: String?
@@ -547,9 +547,7 @@ extension TunnelStatsSnapshot {
         let carrier = live.flatMap { $0.carrier.isEmpty ? nil : $0.carrier }
         let keyExchange = live.flatMap { $0.keyExchange.isEmpty ? nil : $0.keyExchange }
         let postQuantum: String
-        if facts.transport == .hy2 && facts.requirePostQuantum {
-            postQuantum = "required"
-        } else if keyExchange?.contains("MLKEM") == true {
+        if keyExchange?.contains("MLKEM") == true {
             postQuantum = "negotiated"
         } else if carrier == "udp" {
             postQuantum = "notApplicable"

@@ -107,8 +107,9 @@ struct ScannedConfiguration {
     /// The HY2 credential, or the encoded `WireGuardCredential`.
     let credential: String
 
-    /// Accepts a `CUVEN1:` payload or a `hysteria2://` / `hy2://` link. Whitespace around the
-    /// text, which some QR generators add, is ignored. Errors never contain the text.
+    /// Accepts a `CUVEN1:` payload. A `hysteria2://` / `hy2://` link is refused with
+    /// `ProfileError.hysteriaRemoved`. Whitespace around the text, which some QR generators add,
+    /// is ignored. Errors never contain the text.
     static func parse(_ text: String) throws -> ScannedConfiguration {
         let code = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if code.utf8.starts(with: CuvenPayload.prefix.utf8) {
@@ -137,12 +138,12 @@ extension ScannedConfiguration {
         self.init(server: server, credential: credential)
     }
 
-    /// A `hysteria2://` or `hy2://` link, already trimmed.
+    /// A code that is not `CUVEN1:`, already trimmed: Hysteria 2 links are named (no longer
+    /// supported); anything else is not a Cuven code. Cuven Rome's `ROME1:` joins here.
     fileprivate static func parseLink(_ code: String) throws -> ScannedConfiguration {
         let scheme = code.prefix(while: { $0 != ":" }).lowercased()
         if scheme == "hysteria2" || scheme == "hy2" {
-            let result = try VPNProfile.importURI(code)
-            return ScannedConfiguration(server: ServerDetails(profile: result.profile), credential: result.credential)
+            throw ProfileError.hysteriaRemoved
         }
         throw CuvenPayloadError.notCuven
     }
@@ -150,13 +151,13 @@ extension ScannedConfiguration {
 
 /// What a scan produced.
 enum ScannedCode {
-    /// A `wg` code or an HY2 link, as `ScannedConfiguration.parse` reads it.
+    /// A `wg` code, as `ScannedConfiguration.parse` reads it.
     case configuration(ScannedConfiguration)
     /// A multi-device code: the device registers itself before anything can be saved.
     case multiDevice(MultiDeviceCode)
 
     /// Trims whitespace as `ScannedConfiguration.parse` does; `CUVEN1:` texts of either kind via
-    /// `CuvenPayload.decodeAny`, `hysteria2://` and `hy2://` via `VPNProfile.importURI`. Errors
+    /// `CuvenPayload.decodeAny`; an HY2 link is refused (`ProfileError.hysteriaRemoved`). Errors
     /// never contain the text.
     static func parse(_ text: String) throws -> ScannedCode {
         let code = text.trimmingCharacters(in: .whitespacesAndNewlines)

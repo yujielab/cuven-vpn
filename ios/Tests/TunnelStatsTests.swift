@@ -199,7 +199,6 @@ final class TunnelStatsTests: XCTestCase {
             return TunnelStatsSnapshot.make(facts: facts(transport: transport, requirePostQuantum: required),
                                             retired: CoreTotals(), live: live, uptimeMillis: 0).protection.postQuantum
         }
-        XCTAssertEqual(postQuantum(.hy2, required: true, carrier: "hy2", curve: "X25519"), "required")
         XCTAssertEqual(postQuantum(.cuvenWG, required: false, carrier: "https3", curve: "X25519MLKEM768"), "negotiated")
         XCTAssertEqual(postQuantum(.cuvenWG, required: false, carrier: "udp", curve: ""), "notApplicable")
         XCTAssertEqual(postQuantum(.cuvenWG, required: false, carrier: "https3", curve: "X25519"), "classical")
@@ -709,7 +708,8 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertEqual(summary.header, "未连接 · 下次连接时生效")
         XCTAssertFalse(summary.rows.contains { $0.kind == .obfuscation })
         XCTAssertEqual(summary.rows.first { $0.kind == .killSwitch }?.pill, "仅连接期间")
-        XCTAssertEqual(summary.rows.first { $0.kind == .postQuantum }?.pill, "已强制")
+        XCTAssertEqual(summary.rows.first { $0.kind == .postQuantum }?.pill, "连接后可见",
+                       "nothing to require: Hysteria 2's switch is gone")
         XCTAssertEqual(summary.rows.first { $0.kind == .ipv6 }?.pill, "可绕过")
 
         let alwaysOn = try VPNProfile(host: "203.0.113.2", alwaysOn: true)

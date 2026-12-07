@@ -339,7 +339,6 @@ XCTMain([
         ("testDayNumbersAreConsecutiveAcrossDaylightSaving", ExperimentalTests.testDayNumbersAreConsecutiveAcrossDaylightSaving),
         ("testStartOptionIDs", ExperimentalTests.testStartOptionIDs),
         ("testCoreArgumentsAndConditions", ExperimentalTests.testCoreArgumentsAndConditions),
-        ("testDialFirstNeedsHysteria2", ExperimentalTests.testDialFirstNeedsHysteria2),
         ("testAppProcessArgumentsFollowTheExtensionsPath", ExperimentalTests.testAppProcessArgumentsFollowTheExtensionsPath),
         ("testArmOptionOnlyOnAppStarts", ExperimentalTests.testArmOptionOnlyOnAppStarts),
         ("testCarrierRequirements", ExperimentalTests.testCarrierRequirements),
@@ -453,7 +452,6 @@ XCTMain([
     testCase([
         ("testCuvenSolomonWithCoverFromTheServer", ProtectionStatusTests.testCuvenSolomonWithCoverFromTheServer),
         ("testCuvenSolomonWithAnOlderServerWarns", ProtectionStatusTests.testCuvenSolomonWithAnOlderServerWarns),
-        ("testHysteria2OnlyRandomizesKeepalives", ProtectionStatusTests.testHysteria2OnlyRandomizesKeepalives),
         ("testOffAndUnknownLevels", ProtectionStatusTests.testOffAndUnknownLevels),
         ("testConfiguredRowShowsTheSavedLevel", ProtectionStatusTests.testConfiguredRowShowsTheSavedLevel),
         ("testLiveDNSRowFollowsTheInstalledPath", ProtectionStatusTests.testLiveDNSRowFollowsTheInstalledPath),
@@ -534,6 +532,11 @@ XCTMain([
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
         ("testEveryStartAttemptIsBounded", StartPipelineTests.testEveryStartAttemptIsBounded),
+    ]),
+    testCase([
+        ("testHysteriaLinksAreRefusedWithTheNotice", HysteriaRemovalTests.testHysteriaLinksAreRefusedWithTheNotice),
+        ("testOnlyAnHysteriaPrimaryIsRemoved", HysteriaRemovalTests.testOnlyAnHysteriaPrimaryIsRemoved),
+        ("testNoHysteriaConditionReachesTheCore", HysteriaRemovalTests.testNoHysteriaConditionReachesTheCore),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

@@ -138,7 +138,7 @@ struct MonitorSection: View {
             alwaysOn: alwaysOn,
             preventsBypass: vpn.preventBypass || vpn.strict || alwaysOn,
             strict: vpn.strict,
-            postQuantumRequired: vpn.transport == .hy2 && (vpn.requirePostQuantum || vpn.smartMode),
+            postQuantumRequired: false,
             exemptionResolver: vpn.draftInstallsExemptionResolver
         )
         return ProtectionStatus.configured(draft, obfuscationTitle: vpn.obfuscationLevel.title)
