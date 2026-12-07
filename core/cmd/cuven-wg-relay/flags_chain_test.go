@@ -27,8 +27,8 @@ func TestChainFlags(t *testing.T) {
 		return opts.extensions.apply(https)
 	}
 	n, err := apply(true, "-https3", "-chain-to", "192.0.2.7:443", "-chain-pin", pin, "-chain-key-file", keyFile)
-	// cw and spl are offered by default (flags_open.go, flags_split.go); this checks chain's own position.
-	if err != nil || n.Offer&^cuventransport.NegSetOf(cuventransport.NegCW, cuventransport.NegSpl) != cuventransport.NegSetOf(cuventransport.NegCH) || n.Upstream == nil {
+	// Other extensions offer their positions by default (cw, spl, ev4, bb1, ...); this checks chain's own.
+	if err != nil || !n.Offer.Has(cuventransport.NegCH) || n.Upstream == nil {
 		t.Fatalf("offer %v, upstream %v, %v", n.Offer, n.Upstream != nil, err)
 	}
 	if e := n.Extras(cuventransport.NegSetOf(cuventransport.NegCH)); e.Hops != 2 {
