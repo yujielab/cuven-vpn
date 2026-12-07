@@ -628,3 +628,21 @@ func TestInnerRTO(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// TestDelayQueueOrder: an item due later never holds back one due earlier
+// that was pushed after it (the replay injector's case).
+func TestDelayQueueOrder(t *testing.T) {
+	q := newDelayQueue()
+	defer q.close()
+	got := make(chan int, 2)
+	now := time.Now()
+	q.push(now.Add(80*time.Millisecond), func() { got <- 2 })
+	q.push(now.Add(10*time.Millisecond), func() { got <- 1 })
+	if first := <-got; first != 1 {
+		t.Fatalf("ran %d first", first)
+	}
+	if time.Since(now) > 60*time.Millisecond {
+		t.Fatal("the earlier item waited behind the later one")
+	}
+	<-got
+}
