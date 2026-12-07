@@ -427,7 +427,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
 	m.relayID = relayFingerprint(relayKey)
-	m.addressRace = cfg.AddressRace && !cfg.SequentialCarriers
+	// The Solomon push: REL-A runs by default (addressRaceDefault); Config.AddressRace still turns it on alone.
+	m.addressRace = (cfg.AddressRace || !addressRaceOff.Load()) && !cfg.SequentialCarriers
 	m.sequentialCarriers = cfg.SequentialCarriers
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
@@ -522,7 +523,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
-	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
+	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
@@ -1042,7 +1043,7 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if !validIPPacket(packet) || len(packet) > t.tun.mtu {
 		return tunnel.ErrInvalidPacket
 	}
-	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
+	if t.mgr != nil && t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go); bare WireGuard has no manager
 		return nil
 	}
 	return t.tun.inject(packet)
