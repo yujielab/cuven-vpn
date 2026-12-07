@@ -105,6 +105,11 @@ type solomonConfig struct {
 	Endpoint, ServerName, Pin       string
 	Private, PeerKey, PSK, RelayKey string // base64
 	Obfuscation, Transport          int64
+	// TunnelCC is Engine.SetTunnelCC's mode (0: not called, the engine's default).
+	TunnelCC int64 `json:",omitempty"`
+	// HighSecurity and Shaping are StartWireGuard's highSecurity and shaping arguments (both off by default).
+	HighSecurity bool  `json:",omitempty"`
+	Shaping      int64 `json:",omitempty"`
 }
 
 func serveSolomon(spec string) error {
@@ -126,11 +131,16 @@ func serveSolomon(spec string) error {
 	if err := e.SetTransportPreference(c.Transport); err != nil {
 		return err
 	}
+	if c.TunnelCC != 0 {
+		if err := e.SetTunnelCC(c.TunnelCC); err != nil {
+			return fmt.Errorf("harness configuration: tunnel CC: %w", err)
+		}
+	}
 	if err := c.validate(); err != nil {
 		return fmt.Errorf("harness configuration: %w", err)
 	}
-	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, false, true,
-		c.ServerName, c.Pin, 0); err != nil {
+	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, c.HighSecurity, true,
+		c.ServerName, c.Pin, c.Shaping); err != nil {
 		if engineValidation(err) {
 			return fmt.Errorf("harness configuration: start: %w", err)
 		}
@@ -387,12 +397,38 @@ type Solomon struct {
 	Relay string
 	// RelayArgs are extra relay flags (e.g. -split-envelopes), appended after the defaults and named in Config.
 	RelayArgs []string
+	// Mode, when set, replaces Carrier's fixed settings with one of the app's modes (the competitive matrix's
+	// "each default" rows); nil keeps the rows above exactly as they were.
+	Mode *SolomonMode
+}
+
+// SolomonMode is one app mode as the engine sees it.
+type SolomonMode struct {
+	// Label names the row ("Solomon <Label>").
+	Label string
+	// Obfuscation is SetObfuscationLevel (0 off, 1 平衡, 2 强); Transport SetTransportPreference (0 自动, 1 优先 TCP,
+	// 2 仅 HTTPS/3); TunnelCC SetTunnelCC (0: not called).
+	Obfuscation, Transport, TunnelCC int64
+	// HighSecurity and Shaping are StartWireGuard's arguments of those names (高安全模式; 流量整形).
+	HighSecurity bool
+	Shaping      int64
+	// Reference marks the matrix's reference row.
+	Reference bool
+	// Note is quoted in Config (what the mode stands for).
+	Note string
 }
 
 func (s Solomon) Name() string {
+	if s.Mode != nil {
+		return "Solomon " + s.Mode.Label
+	}
 	return "Solomon " + map[string]string{"https3": "HTTPS/3", "tcp": "TCP carrier"}[s.Carrier]
 }
 func (s Solomon) Config() string {
+	if m := s.Mode; m != nil {
+		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
+			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, strings.Join(s.RelayArgs, " "))
+	}
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
 	extra := ""
 	if len(s.RelayArgs) > 0 {
@@ -412,9 +448,17 @@ func (Solomon) Version() string {
 }
 
 // Reference marks Solomon HTTPS/3 as the cell's reference row.
-func (s Solomon) Reference() bool { return s.Carrier == "https3" }
+func (s Solomon) Reference() bool {
+	if s.Mode != nil {
+		return s.Mode.Reference
+	}
+	return s.Carrier == "https3"
+}
 
 func (s Solomon) Crossing(sender, nsDefault string) string {
+	if s.Mode != nil {
+		return "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's " + sender
+	}
 	if s.Carrier == "tcp" {
 		return "the outer TCP (upload: the client's namespace default " + nsDefault +
 			"; download: BBR, which the relay sets on its TCP sockets) over the inner TCP's " + sender
@@ -460,10 +504,15 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		return Session{}, err
 	}
 	b64 := base64.StdEncoding.EncodeToString
-	spec, _ := json.Marshal(solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
+	conf := solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
-		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]})
+		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]}
+	if m := s.Mode; m != nil {
+		conf.Obfuscation, conf.Transport, conf.TunnelCC = m.Obfuscation, m.Transport, m.TunnelCC
+		conf.HighSecurity, conf.Shaping = m.HighSecurity, m.Shaping
+	}
+	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) }, true)
 	if _, err := client0.restart(nil); err != nil {
 		stopRelay()
