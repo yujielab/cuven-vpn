@@ -120,3 +120,18 @@ func TestLossJudge(t *testing.T) {
 		t.Fatal("gaps left")
 	}
 }
+
+// Drop takes a source out of later repairs: they no longer cover it, so the decoder cannot recover it.
+func TestEncoderDrop(t *testing.T) {
+	enc, _ := NewEncoder(Config{Window: 32, Step: 32, Repairs: 2})
+	for seq := range uint32(4) {
+		enc.Add(seq, []byte{byte(seq), 1})
+	}
+	if !enc.Drop(2) || enc.Drop(2) || enc.Drop(40) {
+		t.Fatal("Drop")
+	}
+	h, _, err := parseHeader(enc.NextRepair(nil))
+	if err != nil || h.mask != 0b1011 {
+		t.Fatalf("mask %b, %v", h.mask, err)
+	}
+}
