@@ -46,8 +46,8 @@ func runCell(loss func() LossModel, rtt time.Duration, cc string, n int, setup f
 
 // The pass lines the simulation can check: residual ≤ 0.01 % at 3 %, and on a clean path (almost) no extra bytes.
 func TestAdaptivePassLines(t *testing.T) {
-	clean := runCell(uniform(0), 80*time.Millisecond, "cubic", 3, adaptive)
-	lossy := runCell(uniform(0.03), 80*time.Millisecond, "cubic", 5, adaptive)
+	clean := runCell(uniform(0), 80*time.Millisecond, "cubic", raced(3, 1), adaptive)
+	lossy := runCell(uniform(0.03), 80*time.Millisecond, "cubic", raced(5, 2), adaptive)
 	t.Logf("clean: %+v; 3 %%: %+v", clean, lossy)
 	if clean.overhead > 0.001 {
 		t.Errorf("clean path overhead %.3f %%", 100*clean.overhead)
@@ -106,7 +106,7 @@ func TestAdaptStable(t *testing.T) {
 		// Low Data Mode keeps 0.3 %: no repair bytes at 0.2 %.
 		{ConstrainedLevels, 0.002}, {ConstrainedLevels, 0.0035},
 	} {
-		for seed := range uint64(3) {
+		for seed := range uint64(raced(3, 1)) {
 			p := adaptive(base(uniform(tc.loss), 80*time.Millisecond, "cubic", seed+1))
 			p.Constrained = &tc.levels[0] == &ConstrainedLevels[0]
 			p.Duration = time.Minute
@@ -169,7 +169,8 @@ func TestAdaptiveOverhead(t *testing.T) {
 // seqs and the dwell (at about 1,700 seqs a second, some 13 s), not for minutes.
 func TestAdaptAfterLossySpell(t *testing.T) {
 	p := adaptive(base(uniform(0.03), 80*time.Millisecond, "cubic", 1))
-	p.Duration, p.LossEnd = 6*time.Minute, 4*time.Minute
+	lossy := raced(4*time.Minute, time.Minute) // under -race a shorter spell: the same 2 clean minutes judged
+	p.Duration, p.LossEnd = lossy+2*time.Minute, lossy
 	r := Run(p)
 	t.Logf("levels %v, %d switches, overhead %.1f %%", r.LevelTime, r.Switches, 100*r.Overhead())
 	if r.LevelTime[0] < 2*time.Minute-25*time.Second {
