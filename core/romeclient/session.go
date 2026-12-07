@@ -700,6 +700,9 @@ func (s *Session) Close() error {
 	return nil
 }
 
+// closeGrace bounds how long Close waits for the server to end the session stream.
+const closeGrace = 500 * time.Millisecond
+
 func (s *Session) end(err error) {
 	s.once.Do(func() {
 		s.mu.Lock()
@@ -719,7 +722,21 @@ func (s *Session) end(err error) {
 		s.cond.Broadcast()
 		s.udp.close()
 		if a != nil {
+			// A clean close ends the session on the server (spec §8.2): the session stream's FIN, then the
+			// server's. Killing the connection at once could reach the server first, which then keeps the session
+			// for its resume grace, counted against the user's sessions (a 429 on the next start). Close waits for
+			// the server's end of the stream (readCapsules then kills a), at most closeGrace; an end from
+			// readCapsules itself (GOAWAY) does not wait.
 			_ = a.ctrl.CloseWrite()
+			if err == nil {
+				t := time.NewTimer(closeGrace)
+				select {
+				case <-a.dead:
+				case <-a.c.Done():
+				case <-t.C:
+				}
+				t.Stop()
+			}
 			a.kill()
 		}
 		close(s.done)
