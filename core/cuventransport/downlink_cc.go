@@ -111,6 +111,35 @@ func (h *relayHub) applyTrmDownlinkWhenConfirmed(ctx context.Context, conn *quic
 	return finished
 }
 
+// applyDownlinkWhenConfirmed installs an early (0-RTT) session's granted downlink controller (want: its downlinkCC
+// bits) once its handshake is confirmed, unless ctx (the session) ends first: patch 19 refuses a switch before. A
+// failed switch falls back to what the session gets without the grant: TCP-TERM's controller when granted trm,
+// otherwise the guard (applyGuardDownlink). granted is the session's grant without want (Relay-X never named it).
+// done is closed when it has finished.
+func (h *relayHub) applyDownlinkWhenConfirmed(ctx context.Context, conn *quic.Conn, granted grant, want NegSet,
+	confirmed <-chan struct{}) (done <-chan struct{}) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-confirmed:
+		case <-ctx.Done():
+			return
+		}
+		withCC := granted
+		withCC.bits |= want
+		if after, _ := h.applyDownlinkCC(conn, withCC, relayHeaders{}); after.bits&downlinkCC != 0 {
+			return
+		}
+		if granted.bits.Has(NegTrm) && h.tcpTerm != nil {
+			h.applyTrmDownlink(conn, granted)
+			return
+		}
+		h.applyGuardDownlink(ctx, conn, granted, false)
+	}()
+	return finished
+}
+
 // applyTrmDownlink gives a session granted trm, and no downlink controller, trmController; it reports whether the
 // switch took. A failed switch (or a panic) leaves the connection's controller as it was: the session keeps trm on
 // the relay-wide controller. Counted per controller in effect (carrier_cc_bbr1, carrier_cc_bbr3).
