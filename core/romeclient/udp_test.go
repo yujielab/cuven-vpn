@@ -1,0 +1,378 @@
+package romeclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/rome"
+)
+
+// fakeAttachment records what the UDP mux sends.
+type fakeAttachment struct {
+	kind    CarrierKind
+	room    int
+	resumed bool
+	dgErr   error
+
+	mu        sync.Mutex
+	next      uint64
+	capsules  []sent
+	datagrams [][]byte
+}
+
+type sent struct {
+	typ   uint64
+	value []byte
+}
+
+func (a *fakeAttachment) Kind() CarrierKind { return a.kind }
+func (a *fakeAttachment) SendCapsule(typ uint64, value []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.capsules = append(a.capsules, sent{typ, append([]byte(nil), value...)})
+	return nil
+}
+func (a *fakeAttachment) SendDatagram(p []byte) error {
+	if a.kind != CarrierQ {
+		return ErrNoDatagrams
+	}
+	if a.dgErr != nil {
+		return a.dgErr
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.datagrams = append(a.datagrams, append([]byte(nil), p...))
+	return nil
+}
+func (a *fakeAttachment) MaxDatagramPayload() int { return a.room }
+func (a *fakeAttachment) NextFlowID() uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.next++
+	return a.next
+}
+func (a *fakeAttachment) Resumed() bool { return a.resumed }
+
+// take returns and clears what was sent.
+func (a *fakeAttachment) take() ([]sent, [][]byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c, d := a.capsules, a.datagrams
+	a.capsules, a.datagrams = nil, nil
+	return c, d
+}
+
+func mustOpen(t *testing.T, a sent) rome.UDPOpen {
+	t.Helper()
+	if a.typ != rome.CapsuleUDPOpen {
+		t.Fatalf("capsule type %#x, want ROME_UDP_OPEN", a.typ)
+	}
+	o, err := rome.ParseUDPOpen(a.value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func mustPayload(t *testing.T, b []byte) (uint64, string) {
+	t.Helper()
+	id, p, err := rome.ParseDatagramPayload(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, string(p)
+}
+
+// D1: the first payload to a destination opens a resumable flow and follows it at once (carrier T: in a DATAGRAM
+// capsule); later payloads reuse the flow; each destination has its own flow; replies come back from the destination
+// the netstack named, and payloads for unknown flows are dropped.
+func TestUDPOpenPerDestination(t *testing.T) {
+	m := newUDPFlows()
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, err := m.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Send([]byte("q1"), "192.0.2.53:53"); err != nil {
+		t.Fatal(err)
+	}
+	_ = u.Send([]byte("q2"), "192.0.2.53:53")
+	_ = u.Send([]byte("v6"), "[2001:db8::1]:443")
+	_ = u.Send([]byte("mapped"), "[::ffff:192.0.2.53]:53")
+	caps, dgs := a.take()
+	if len(dgs) != 0 || len(caps) != 6 {
+		t.Fatalf("%d capsules, %d datagrams", len(caps), len(dgs))
+	}
+	o := mustOpen(t, caps[0])
+	if o.Flags != rome.UDPResumable || o.Authority != "192.0.2.53:53" {
+		t.Fatalf("open %+v", o)
+	}
+	for i, want := range []string{"q1", "q2"} {
+		if caps[i+1].typ != rome.CapsuleDatagram {
+			t.Fatalf("capsule %d type %#x", i+1, caps[i+1].typ)
+		}
+		if id, p := mustPayload(t, caps[i+1].value); id != o.FlowID || p != want {
+			t.Fatalf("payload %d: flow %d %q", i, id, p)
+		}
+	}
+	o6 := mustOpen(t, caps[3])
+	if o6.Authority != "[2001:db8::1]:443" || o6.FlowID == o.FlowID {
+		t.Fatalf("v6 open %+v", o6)
+	}
+	if id, _ := mustPayload(t, caps[5].value); caps[4].typ != rome.CapsuleDatagram || id != o.FlowID {
+		t.Fatalf("an IPv4-mapped destination opened its own flow: %#x %d", caps[4].typ, id)
+	}
+
+	m.datagram(o.FlowID, []byte("answer"))
+	m.datagram(999, []byte("stray"))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	b, from, err := u.Receive(ctx)
+	if err != nil || string(b) != "answer" || from != "192.0.2.53:53" {
+		t.Fatalf("receive %q %q %v", b, from, err)
+	}
+	short, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	if b, _, err := u.Receive(short); err == nil {
+		t.Fatalf("a payload for an unknown flow arrived: %q", b)
+	}
+}
+
+// D1: on carrier Q a payload goes as an HTTP Datagram when it fits the room, otherwise (or when the datagram send
+// fails) as a DATAGRAM capsule.
+func TestUDPDatagramOrCapsule(t *testing.T) {
+	m := newUDPFlows()
+	a := &fakeAttachment{kind: CarrierQ, room: 100}
+	m.attach(a)
+	u, _ := m.open()
+	_ = u.Send(bytes.Repeat([]byte{1}, 90), "192.0.2.1:9")
+	_ = u.Send(bytes.Repeat([]byte{2}, 200), "192.0.2.1:9")
+	caps, dgs := a.take()
+	if len(caps) != 2 || caps[1].typ != rome.CapsuleDatagram || len(dgs) != 1 {
+		t.Fatalf("%d capsules, %d datagrams", len(caps), len(dgs))
+	}
+	if _, p := mustPayload(t, dgs[0]); len(p) != 90 {
+		t.Fatalf("datagram payload %d B", len(p))
+	}
+	if _, p := mustPayload(t, caps[1].value); len(p) != 200 {
+		t.Fatalf("capsule payload %d B", len(p))
+	}
+	a.dgErr = errors.New("too large now")
+	_ = u.Send([]byte("x"), "192.0.2.1:9")
+	if caps, dgs := a.take(); len(dgs) != 0 || len(caps) != 1 || caps[0].typ != rome.CapsuleDatagram {
+		t.Fatalf("failed datagram: %d capsules, %d datagrams", len(caps), len(dgs))
+	}
+}
+
+// D1: a failed ROME_UDP_STATUS or a ROME_UDP_CLOSE forgets the flow, so the next payload opens a new one; a 200
+// keeps it.
+func TestUDPStatusAndClose(t *testing.T) {
+	m := newUDPFlows()
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, _ := m.open()
+	_ = u.Send([]byte("a"), "192.0.2.1:9")
+	caps, _ := a.take()
+	first := mustOpen(t, caps[0]).FlowID
+
+	m.capsule(rome.CapsuleUDPStatus, statusValue(first, 200, rome.UDPErrNone))
+	_ = u.Send([]byte("b"), "192.0.2.1:9")
+	if caps, _ := a.take(); len(caps) != 1 || caps[0].typ != rome.CapsuleDatagram {
+		t.Fatalf("after 200: %d capsules", len(caps))
+	}
+	m.capsule(rome.CapsuleUDPStatus, statusValue(first, 403, rome.UDPErrProhibited))
+	_ = u.Send([]byte("c"), "192.0.2.1:9")
+	caps, _ = a.take()
+	second := mustOpen(t, caps[0]).FlowID
+	if second == first {
+		t.Fatal("a refused flow was reused")
+	}
+	m.capsule(rome.CapsuleUDPClose, closeValue(second))
+	m.datagram(second, []byte("late"))
+	_ = u.Send([]byte("d"), "192.0.2.1:9")
+	caps, _ = a.take()
+	if third := mustOpen(t, caps[0]).FlowID; third == second {
+		t.Fatal("a closed flow was reused")
+	}
+}
+
+// D1: while detached payloads are dropped; a resumed attachment re-opens every flow with flags bit 1, the same flow
+// ID and authority; a new session's attachment forgets them, and the next payload opens a new flow.
+func TestUDPResume(t *testing.T) {
+	m := newUDPFlows()
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, _ := m.open()
+	_ = u.Send([]byte("a"), "192.0.2.1:9")
+	caps, _ := a.take()
+	o := mustOpen(t, caps[0])
+
+	m.detach()
+	if err := u.Send([]byte("lost"), "192.0.2.1:9"); err != nil {
+		t.Fatal(err)
+	}
+	if caps, _ := a.take(); len(caps) != 0 {
+		t.Fatalf("%d capsules sent while detached", len(caps))
+	}
+
+	b := &fakeAttachment{kind: CarrierQ, room: 1200, resumed: true, next: 10}
+	m.attach(b)
+	caps, _ = b.take()
+	if len(caps) != 1 {
+		t.Fatalf("%d capsules on resume", len(caps))
+	}
+	r := mustOpen(t, caps[0])
+	if r.FlowID != o.FlowID || r.Authority != o.Authority || r.Flags != rome.UDPResumable|rome.UDPResume {
+		t.Fatalf("resume open %+v, first %+v", r, o)
+	}
+	_ = u.Send([]byte("b"), "192.0.2.1:9")
+	if caps, dgs := b.take(); len(caps) != 0 || len(dgs) != 1 {
+		t.Fatalf("after resume: %d capsules, %d datagrams", len(caps), len(dgs))
+	}
+	// The server no longer had it: 410 forgets it.
+	m.capsule(rome.CapsuleUDPStatus, statusValue(o.FlowID, 410, rome.UDPErrTerminated))
+	_ = u.Send([]byte("c"), "192.0.2.1:9")
+	caps, _ = b.take()
+	if n := mustOpen(t, caps[0]); n.FlowID == o.FlowID || n.Flags != rome.UDPResumable {
+		t.Fatalf("after 410: %+v", n)
+	}
+
+	m.detach()
+	fresh := &fakeAttachment{kind: CarrierT, next: 20}
+	m.attach(fresh)
+	if caps, _ := fresh.take(); len(caps) != 0 {
+		t.Fatalf("%d capsules on a new session", len(caps))
+	}
+	_ = u.Send([]byte("d"), "192.0.2.1:9")
+	caps, _ = fresh.take()
+	if n := mustOpen(t, caps[0]); n.FlowID != 21 || n.Flags != rome.UDPResumable {
+		t.Fatalf("new session open %+v", n)
+	}
+}
+
+// D1: closing a UDP session closes its flows on the server and ends Receive; the session's end ends every UDP
+// session and refuses new ones.
+func TestUDPClose(t *testing.T) {
+	m := newUDPFlows()
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, _ := m.open()
+	_ = u.Send([]byte("a"), "192.0.2.1:9")
+	_ = u.Send([]byte("b"), "192.0.2.2:9")
+	caps, _ := a.take()
+	ids := map[uint64]bool{mustOpen(t, caps[0]).FlowID: true, mustOpen(t, caps[2]).FlowID: true}
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
+	}
+	caps, _ = a.take()
+	if len(caps) != 2 {
+		t.Fatalf("%d capsules on close", len(caps))
+	}
+	for _, c := range caps {
+		id, err := rome.ParseUDPClose(c.value)
+		if c.typ != rome.CapsuleUDPClose || err != nil || !ids[id] {
+			t.Fatalf("close capsule %#x %d %v", c.typ, id, err)
+		}
+	}
+	if _, _, err := u.Receive(context.Background()); !errors.Is(err, errUDPClosed) {
+		t.Fatalf("receive after close: %v", err)
+	}
+	if err := u.Send([]byte("c"), "192.0.2.1:9"); !errors.Is(err, errUDPClosed) {
+		t.Fatalf("send after close: %v", err)
+	}
+	_ = u.Close()
+
+	v, _ := m.open()
+	got := make(chan error, 1)
+	go func() { _, _, err := v.Receive(context.Background()); got <- err }()
+	m.close()
+	if err := <-got; !errors.Is(err, errUDPClosed) {
+		t.Fatalf("receive after the session ended: %v", err)
+	}
+	if _, err := m.open(); !errors.Is(err, ErrSessionEnded) {
+		t.Fatalf("open after the session ended: %v", err)
+	}
+}
+
+// D1 through the session (fake carrier T): OpenUDP's payload goes out as ROME_UDP_OPEN then a DATAGRAM capsule on the
+// session stream, and a DATAGRAM capsule from the server comes back from the destination.
+func TestSessionUDP(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	withFakeDial(t, c)
+	s := New(Config{Link: link})
+	t.Cleanup(func() { _ = s.Close() })
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	up := make(chan sent, 16)
+	go func() {
+		r := rome.NewCapsuleReader(ctrl.upR)
+		for {
+			typ, value, err := r.Next()
+			if err != nil {
+				return
+			}
+			if typ == rome.CapsuleUDPOpen || typ == rome.CapsuleDatagram || typ == rome.CapsuleUDPClose {
+				up <- sent{typ, append([]byte(nil), value...)}
+			}
+		}
+	}()
+	u, err := s.OpenUDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Send([]byte("query"), "192.0.2.53:53"); err != nil {
+		t.Fatal(err)
+	}
+	next := func() sent {
+		select {
+		case c := <-up:
+			return c
+		case <-time.After(2 * time.Second):
+			t.Fatal("no capsule on the session stream")
+			return sent{}
+		}
+	}
+	o := mustOpen(t, next())
+	if d := next(); d.typ != rome.CapsuleDatagram {
+		t.Fatalf("capsule %#x after the open", d.typ)
+	} else if id, p := mustPayload(t, d.value); id != o.FlowID || p != "query" {
+		t.Fatalf("payload flow %d %q", id, p)
+	}
+	go func() {
+		_, _ = ctrl.downW.Write(rome.AppendCapsule(nil, rome.CapsuleDatagram,
+			rome.AppendDatagramPayload(nil, o.FlowID, []byte("reply"))))
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	b, from, err := u.Receive(ctx)
+	if err != nil || string(b) != "reply" || from != "192.0.2.53:53" {
+		t.Fatalf("receive %q %q %v", b, from, err)
+	}
+	_ = u.Close()
+	if c := next(); c.typ != rome.CapsuleUDPClose {
+		t.Fatalf("capsule %#x on close", c.typ)
+	}
+}
+
+func statusValue(id, status, code uint64) []byte {
+	b := rome.AppendUDPStatus(nil, rome.UDPStatus{FlowID: id, Status: status, Error: code})
+	_, v, _ := rome.NewCapsuleReader(bytes.NewReader(b)).Next()
+	return v
+}
+
+func closeValue(id uint64) []byte {
+	_, v, _ := rome.NewCapsuleReader(bytes.NewReader(rome.AppendUDPClose(nil, id))).Next()
+	return v
+}
