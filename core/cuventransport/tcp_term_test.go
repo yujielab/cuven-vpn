@@ -438,3 +438,29 @@ func TestTrmControllerFollowsBBR3(t *testing.T) {
 		TrmBBR3 = old
 	}
 }
+
+// TestTCPTermRaisesStreamWindow: every spliced CONNECT stream gets the carrier's raised receive window right after
+// its 200, so an upload never waits on auto-tuning (shape's stalled run); refused streams get none.
+func TestTCPTermRaisesStreamWindow(t *testing.T) {
+	old := raiseConnectWindow
+	t.Cleanup(func() { raiseConnectWindow = old })
+	var raised atomic.Int32
+	raiseConnectWindow = func(w http.ResponseWriter) { raised.Add(1); old(w) }
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	client := newH3Client(t, f.mustDial(t))
+	authorization, _ := trmSession(t, client, key, NegSetOf(NegTrm))
+	if _, status := connectTCP(t, client, echoServer(t), authorization); status != http.StatusOK {
+		t.Fatalf("CONNECT got %d", status)
+	}
+	if _, status := connectTCP(t, client, "169.254.169.254:80", authorization); status != http.StatusForbidden {
+		t.Fatalf("CONNECT to metadata got %d", status)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for raised.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := raised.Load(); n != 1 {
+		t.Fatalf("%d streams raised, want 1 (the spliced one)", n)
+	}
+}

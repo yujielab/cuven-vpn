@@ -180,6 +180,11 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	if http.NewResponseController(w).Flush() != nil {
 		return
 	}
+	// The upload never waits on auto-tuning: the stream's receive window is raised as the carrier stream's is
+	// (patch 22, carrierRaiseStream). Shape saw a rare upload held at the persona's starting window (3.3 Mbit/s at
+	// 80 ms, zero-window persists at the app). The connection's window, raised once for the carrier within the
+	// window budget, still bounds what all streams hold together.
+	raiseConnectWindow(w)
 	splice(ctx, cancel, st, stream, dest, t.now)
 }
 

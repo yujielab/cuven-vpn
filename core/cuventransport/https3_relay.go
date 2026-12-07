@@ -538,6 +538,9 @@ func (s *https3Slot) growWindow(delta uint64) bool {
 // carrierRaiseStream and carrierRaiseConnection, before the 200 (quic-go patch 22). quic-go asks
 // allowStreamWindowIncrease and allowWindowIncrease as auto-tuning does, so the window budget sees the raise, and a
 // refusal leaves that half at today's auto-tune.
+// raiseConnectWindow raises a TCP-TERM CONNECT stream's receive window (tcp_term.go); tests replace it.
+var raiseConnectWindow = raiseCarrierWindow
+
 func raiseCarrierWindow(w http.ResponseWriter) {
 	w.(http3.HTTPStreamer).HTTPStream().RaiseReceiveWindow(carrierRaiseStream, carrierRaiseConnection)
 }
