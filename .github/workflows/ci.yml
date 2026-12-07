@@ -479,11 +479,13 @@ jobs:
             openssl x509 -outform der | sha256sum | cut -d ' ' -f 1)
           echo "pin $pin, served $served"
           test "$served" = "$pin"
-          # Without a -decoy-url or -decoy-dir the decoy answers 404 and advertises HTTP/3.
+          # Without a -decoy-url or -decoy-dir a new install serves its generated default site (-decoy-site-seed,
+          # r17-probehyg): an HTML page, and HTTP/3 advertised.
           # The pin was checked above; curl only reads the response.
           headers=$(curl --silent --show-error --insecure --max-time 10 --dump-header - --output /dev/null https://127.0.0.1/)
           printf '%s\n' "$headers"
-          grep -q '^HTTP/[0-9.]* 404' <<<"$headers"
+          grep -q '^HTTP/[0-9.]* 200' <<<"$headers"
+          grep -qi '^content-type: text/html' <<<"$headers"
           grep -qi '^alt-svc: h3=":443"' <<<"$headers"
           sudo /usr/local/sbin/cuvenctl status
           sudo /usr/local/sbin/cuvenctl list
