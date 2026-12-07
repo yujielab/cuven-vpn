@@ -63,7 +63,7 @@ type RelayConfig struct {
 	// EgressAllow exempts these prefixes from TCP-TERM's egress table (egress.go), for tests and the lab (a bulk
 	// server on loopback). cmd/cuven-wg-relay never sets it: a deployed relay's egress is always the forward rules.
 	EgressAllow []netip.Prefix
-	MaxPeers      int
+	MaxPeers    int
 	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64
 	// that WireGuard has not confirmed; confirmed sessions are bounded by
 	// MaxPeers alone, so devices behind one carrier-grade NAT address all
