@@ -56,7 +56,7 @@ func TestDatagramPadKeepsLength(t *testing.T) {
 			}
 		}
 		// Deterministic: the pad alone, without quic-go's grease, is as long as the datagram parameter.
-		padded := appendDatagramPad(nil, size, 7)
+		padded := appendDatagramPad(nil, size, 7, 27)
 		plain := quicvarint.Append(quicvarint.Append(nil, uint64(maxDatagramFrameSizeParameterID)),
 			uint64(quicvarint.Len(uint64(size))))
 		plain = quicvarint.Append(plain, uint64(size))
@@ -81,5 +81,25 @@ func TestDatagramPadKeepsLength(t *testing.T) {
 	}
 	if parsed.MaxDatagramFrameSize != protocol.InvalidByteCount {
 		t.Fatal("the pad parsed as DATAGRAM support")
+	}
+}
+
+// Patch 35: the pad never repeats quic-go's grease identifier, which a peer refuses as a duplicate parameter.
+func TestDatagramPadAvoidsGrease(t *testing.T) {
+	for r := range 256 {
+		grease := 27 + 31*(2+uint64(r)) // the pad's own choice for r
+		for id := range paramSizes(t, appendDatagramPad(nil, 16383, byte(r), grease)) {
+			if id == grease || id%31 != 27 {
+				t.Fatalf("r %d: identifier %d (grease %d)", r, id, grease)
+			}
+		}
+	}
+	without := &TransportParameters{MaxDatagramFrameSize: protocol.InvalidByteCount, DatagramPad: 16383,
+		StatelessResetToken: &protocol.StatelessResetToken{}, ActiveConnectionIDLimit: 2}
+	for range 4096 { // about 16 collisions without the check
+		var parsed TransportParameters
+		if err := parsed.Unmarshal(without.Marshal(protocol.PerspectiveServer), protocol.PerspectiveServer); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
