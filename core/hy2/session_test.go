@@ -332,7 +332,7 @@ func TestSessionFlakyLinkSurvives(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Logf("%d kills, %d reconnects, worst gap %v", kills, session.reconnects.Load(), worst)
-	if worst >= 100*time.Millisecond {
+	if worst >= 150*time.Millisecond {
 		t.Fatalf("a gap of %v without a connection", worst)
 	}
 }

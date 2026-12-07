@@ -46,6 +46,18 @@ is off or 实验性 until its hook lands; nothing below changes today's behaviou
   WireGuard response (≤ 5 ms) could merge them into one flight. The round trip is already saved without it, and it
   would restructure edge's session read path, so it is not in this release.
 
+## Reconnect storm guard (R4's hostile-relay audit)
+
+- A recovery after a young carrier death (lived < max(1 s, 4 × SRTT), or no inner data: neither an inner packet the
+  client sent nor one wireguard-go authenticated) continues the previous backoff (250 ms … 4 s); anything else, or
+  10 s without a recovery, starts at the immediate first attempt. The outage budget counts only time without a
+  carrier within one recovery, so neither a storm nor a flaky link fails the tunnel. hy2 does the same (young: lived
+  < max(1 s, 4 × SRTT) or nothing proxied for the user).
+- Bounds (R4): with no traffic a storm gets one handshake per ~4 s; with the user's traffic flowing, a relay killing
+  each carrier after ~1.2 s gets about 0.8 handshakes/s, indistinguishable from a flaky link.
+- R4's note: a relay operator who also holds the WireGuard server's keys (the installer runs both on one host) can
+  make inner receipts real; the 1 s floor still bounds that to about one handshake per second.
+
 ## BBRv3 (D17 E3): gate status
 
 - `bbr3.GatePassed` is false. The relay never grants `bb3`, and the client installs BBRv3 for upload only once it

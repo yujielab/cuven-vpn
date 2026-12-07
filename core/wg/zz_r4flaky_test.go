@@ -9,7 +9,7 @@ import (
 
 // R4 probe: a bad cellular link where every carrier dies after `life` while carrying traffic. Does the tunnel
 // survive, and how long is it without a carrier? (A regression test: the tunnel must survive with every gap under
-// 100 ms.)
+// 150 ms; R4 measured 20–40 ms under -race with 4 CPU hogs, and the smallest backoff step is ≥ 187 ms.)
 func r4Flaky(t *testing.T, life, total time.Duration) {
 	env := newTestEnv(t, true, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), total+30*time.Second)
@@ -46,7 +46,7 @@ func r4Flaky(t *testing.T, life, total time.Duration) {
 	}
 	t.Logf("life %v: survived %v, %d kills, reconnects %d, gaps %v", life, total, kills, client.Counters().CarrierReconnects, gaps)
 	for _, g := range gaps {
-		if g >= 100*time.Millisecond {
+		if g >= 150*time.Millisecond {
 			t.Fatalf("life %v: a gap of %v without a carrier", life, g)
 		}
 	}

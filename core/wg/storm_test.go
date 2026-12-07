@@ -66,6 +66,10 @@ func TestReconnectStormEndsAfterTraffic(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	close(stop)
 	waitCarrier(t, ctx, m)
+	// The young rule's 4 × SRTT reads the carrier's real smoothed RTT (hs 51688b3).
+	if m.current.Load().conn.kind() != CarrierHTTPS3 || m.lastSRTT.Load() <= 0 {
+		t.Fatalf("lastSRTT %v on a %v carrier", time.Duration(m.lastSRTT.Load()), m.current.Load().conn.kind())
+	}
 	// The current carrier lived past the young threshold and carried inner data; its death reconnects at once.
 	m.installedAt.Add(-int64(2 * time.Second))
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
