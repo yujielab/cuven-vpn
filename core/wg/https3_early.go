@@ -85,7 +85,8 @@ func (m *earlyMemory) get(key string) *http3.Settings {
 
 // liveness returns the 0-RTT liveness bound on network: max(300 ms, 3 × the RTT last measured to the relay on that
 // network). ok is false without a sample for that network (a network not seen with this relay since the process
-// started): then there is no early bound, only the handshake's own timeout (lead decision on app's review).
+// started): the caller then uses the race's head start, as a dial without 0-RTT would (lead decision on R3's review:
+// with no bound, a new network with UDP blocked waited for QUIC's own timeout before TCP).
 func (m *earlyMemory) liveness(key, network string) (time.Duration, bool) {
 	if m == nil {
 		return 0, false
@@ -157,6 +158,17 @@ func (p *https3Pending) rememberSettings() {
 // errEarlyRetry: the 0-RTT request was not accepted (0-RTT rejected, or 425); redo it in 1-RTT.
 var errEarlyRetry = errors.New("Cuven HTTPS/3: redo the early request in 1-RTT")
 
+// noEarly marks a connect that must not dial with 0-RTT: the cold rerun after errEarlyLate, which so can never
+// recurse (R3).
+type noEarlyKey struct{}
+
+// withoutEarly returns ctx for a connect that dials without 0-RTT.
+func withoutEarly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noEarlyKey{}, true)
+}
+
+func earlyAllowed(ctx context.Context) bool { return ctx.Value(noEarlyKey{}) == nil }
+
 // errEarlyLate: the resumed handshake missed the liveness bound. The remembered SETTINGS and RTT are forgotten, so
 // the caller redials cold, with today's race (a 1-RTT QUIC dial, TCP after the head start): a slower network than
 // last time (a network change, a lost Initial) is not taken for impaired QUIC.
@@ -167,20 +179,25 @@ var errEarlyLate = errors.New("Cuven HTTPS/3: the resumed handshake missed its l
 // answered 425; any other error closes the connection.
 func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier. Only on a
-	// network with an RTT sample for this relay; elsewhere the handshake's own timeout applies.
+	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier: 3 × the RTT
+	// measured to this relay on this network, or, on a network without a sample, the race's own head start.
 	var late atomic.Bool
-	if bound, ok := p.opts.persona.early.liveness(earlyKey(p.opts, p.serverName), p.opts.hint.Key()); ok {
-		liveness := time.AfterFunc(bound, func() {
-			select {
-			case <-connection.HandshakeComplete():
-			default:
-				late.Store(true)
-				_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
-			}
-		})
-		defer liveness.Stop()
+	bound, ok := p.opts.persona.early.liveness(earlyKey(p.opts, p.serverName), p.opts.hint.Key())
+	if !ok {
+		bound = minHeadStart
+		if p.opts.headStart != nil {
+			bound = p.opts.headStart()
+		}
 	}
+	liveness := time.AfterFunc(bound, func() {
+		select {
+		case <-connection.HandshakeComplete():
+		default:
+			late.Store(true)
+			_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+		}
+	})
+	defer liveness.Stop()
 	carrier, codec, err := p.sendEarly(ctx, probe, stopCancellation)
 	if err != nil && late.Load() {
 		if memory := p.opts.persona.early; memory != nil {

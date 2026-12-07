@@ -93,6 +93,9 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
+	// network without an RTT sample for the relay. Nil: minHeadStart.
+	headStart  func() time.Duration
 	endpoint   netip.AddrPort
 	authority  string
 	serverName string
@@ -236,7 +239,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
 	// never gives 0-RTT keys anyway.
 	var remembered *http3.Settings
-	if FastResume() && quicConfig.ClientTLSDriver == nil {
+	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
 		remembered = opts.persona.early.get(earlyKey(opts, serverName))
 	}
 	dial := netpath.DialQUIC
@@ -709,7 +712,9 @@ type datagramLimiter struct {
 // window must remove only the slow-start burst drops, not trade drops for a
 // standing queue. A capsule that would leave more than max(64 KiB, 50 ms at
 // the connection's rate) unsent in the request stream is dropped and counted,
-// as a full window drops it.
+// as a full window drops it. Lost stream data waiting for retransmission counts
+// as unsent, so right after a loss burst new capsules are dropped until the
+// retransmissions leave.
 const (
 	minCapsuleBacklog   = 64 << 10
 	capsuleBacklogDelay = 50 * time.Millisecond
