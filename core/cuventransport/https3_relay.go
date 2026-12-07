@@ -147,6 +147,10 @@ type HTTPS3Options struct {
 	// pacing holds back the inner TCP's ramp-up. It changes nothing on the
 	// wire.
 	BBRCongestionControl bool
+	// NoFullPad turns off DESIGN19 R17's downstream full-size padding (fullpad.go): by default the relay pads each
+	// ack-eliciting 1-RTT packet within FullPadReach of the path's maximum up to it, as real H3 servers fill bulk
+	// packets. cuven-wg-relay -fullpad=false sets it.
+	NoFullPad bool
 	// CoverBytesPerSecond bounds all downstream cover together. Zero selects 4,000,000.
 	CoverBytesPerSecond int
 	// Routes, if set, is offered every request that is not an authorized carrier request,
@@ -315,6 +319,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
+	}
+	if !opts.NoFullPad { // DESIGN19 R17
+		config.PacketSizePolicy = NewFullPadPolicy(nil, nil)
 	}
 	if opts.SpeedTest {
 		// Windows may grow up to speedReceiveWindow, but only on a
