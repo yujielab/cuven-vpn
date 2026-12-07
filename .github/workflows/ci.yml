@@ -89,7 +89,7 @@ jobs:
         env:
           GOFLAGS: -mod=mod
         run: |
-          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
+          go test -race -count=1 ./congestion/... ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
           go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
