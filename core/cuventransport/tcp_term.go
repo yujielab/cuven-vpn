@@ -59,6 +59,21 @@ func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counter
 	}
 }
 
+// exitDialer dials destinations from the exit address of the destination's family, when one is set.
+func exitDialer(exits []netip.Addr) func(ctx context.Context, address string) (net.Conn, error) {
+	return func(ctx context.Context, address string) (net.Conn, error) {
+		dialer := net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second}
+		if destination, err := netip.ParseAddrPort(address); err == nil {
+			for _, exit := range exits {
+				if exit.Unmap().Is4() == destination.Addr().Unmap().Is4() {
+					dialer.LocalAddr = &net.TCPAddr{IP: exit.Unmap().AsSlice()}
+				}
+			}
+		}
+		return dialer.DialContext(ctx, "tcp", address)
+	}
+}
+
 // tcpTermSession is one carrier session's set of streams; the carrier session owns it and closes it when it ends.
 type tcpTermSession struct {
 	term          *tcpTermination

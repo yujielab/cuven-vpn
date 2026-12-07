@@ -303,3 +303,30 @@ func TestTCPTermSessionEndClosesStreams(t *testing.T) {
 		t.Fatal("the stream outlived its connection")
 	}
 }
+
+// TestTCPTermLeavesFromExitAddress: with an exit address of the destination's family, the relay's dial leaves from it
+// (installer --exit-address); a destination of the other family uses the default.
+func TestTCPTermLeavesFromExitAddress(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	seen := make(chan net.Addr, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			seen <- c.RemoteAddr()
+			c.Close()
+		}
+	}()
+	dial := exitDialer([]netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.2")})
+	c, err := dial(t.Context(), ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if from := (<-seen).(*net.TCPAddr).IP.String(); from != "127.0.0.2" {
+		t.Fatalf("the destination saw %s, want the exit address 127.0.0.2", from)
+	}
+}

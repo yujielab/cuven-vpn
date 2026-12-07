@@ -110,6 +110,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		if cfg.Upstream.Addr().IsLoopback() && negotiation.Upstream == nil {
 			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), newEgress(),
 				opts.Counters)
+			tcpTerm.dial = exitDialer(cfg.ExitAddresses)
 		} else {
 			negotiation.Offer &^= NegSetOf(NegTrm)
 		}
