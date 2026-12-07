@@ -89,9 +89,9 @@ func TestHTTPS3SplitEnvelopes(t *testing.T) {
 			}
 			n := client.Counters()
 			t.Logf("counters %+v", n)
-			// Upstream every full-size packet went as a pair, never a capsule. Downstream the relay splits too; its
-			// first envelopes may still take the capsule path until it learns the room (edge's sizing).
-			if n.CapsulesSent != 0 || n.SplitPiecesSent < 2*burst || n.SplitPiecesReceived < burst ||
+			// Every full-size packet went as a pair in both directions, never a capsule: the relay sizes from the
+			// live DATAGRAM room too.
+			if n.CapsulesSent != 0 || n.SplitPiecesSent < 2*burst || n.SplitPiecesReceived < 2*burst ||
 				n.SplitPiecesReceived%2 != 0 || n.SplitIncomplete != 0 {
 				t.Fatalf("split: %+v", n)
 			}
