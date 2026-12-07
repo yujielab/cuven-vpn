@@ -360,7 +360,8 @@ struct CoreStatsValues: Equatable, Sendable {
     var tunnelCCBBR3Unavailable = false
     var tunnelCCRequested = ""
     /// Envelopes the tunnel's HTTPS/3 carriers sent as QUIC DATAGRAMs, sent as DATAGRAM capsules on the
-    /// request stream, and dropped for want of the relay's receive window, cumulative for the tunnel
+    /// request stream, and dropped (the relay's receive window had no room, or the request stream's unsent
+    /// backlog would exceed about 50 ms of sending: hs's backlog bound), cumulative for the tunnel
     /// session; -1 when not counted.
     var datagramsSent: Int64 = -1, capsulesSent: Int64 = -1, capsuleDrops: Int64 = -1
     /// hs's split envelopes (option C): pieces sent (2 per split envelope) and authenticated pieces
