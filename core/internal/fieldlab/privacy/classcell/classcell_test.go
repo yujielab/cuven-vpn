@@ -32,6 +32,7 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/yujielab/cuven-vpn/core/h3profile"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/capture"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/classify"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
@@ -46,7 +47,14 @@ const (
 	ArmV4  = "solomon-v4"  // B: the version 4 envelope
 	ArmTrm = "solomon-trm" // C: version 3 with TCP-TERM granted
 	ArmH3  = "plain-h3"    // H: plain HTTP/3 browsing, the baseline class
+	// Profile arms: any arm name with the suffix "-h3p" runs that arm with core/h3profile's size policy both ways
+	// (the client's envelopes, and the relay's through NEG shp).
+	ArmTrmH3P = "solomon-trm-h3p"
+	ArmV3H3P  = "solomon-v3-h3p"
 )
+
+// baseArm strips the profile suffix.
+func baseArm(arm string) (string, bool) { return strings.CutSuffix(arm, "-h3p") }
 
 // cleanPath is shape's clean gate path: 20 Mbit/s and 40 ms each way, a drop-tail queue of one BDP, MTU 1500.
 var cleanPath = fieldlab.Path{Name: "clean: 20 Mbit/s, 80ms RTT, drop-tail queue = 1 BDP, path MTU 1500",
@@ -173,7 +181,8 @@ func serveH2(l net.Listener, s *fieldlab.WGSetup) {
 }
 
 // runSolomon runs one Solomon trace of arm and returns the proxy's front port (the observer's server port).
-func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+	arm, profile := baseArm(fullArm)
 	s, err := fieldlab.NewWGSetup()
 	if err != nil {
 		return "", 0, err
@@ -189,6 +198,11 @@ func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record
 	}
 	s.InnerMTU, s.ResultDir = 1280, dir
 	s.EnvelopeV4 = arm == ArmV4
+	opts := fieldlab.SolomonOptions{Carriers: []wg.Carrier{wg.CarrierHTTPS3}, Obfuscation: 1, TCPTermination: arm == ArmTrm}
+	if profile {
+		s.RelayShaper = h3profile.Shaper{}
+		opts.SizePolicy, opts.DownstreamShaping = h3profile.Policy{}, true
+	}
 	if arm == ArmTrm {
 		// As shape's runner: the relay's egress refuses loopback, so the bulk server is on a host address.
 		host, err := hostIPv4()
@@ -246,8 +260,7 @@ func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record
 	if err != nil {
 		return "", 0, err
 	}
-	st, closeClient, err := fieldlab.SolomonClient(sctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{wg.CarrierHTTPS3},
-		Obfuscation: 1, TCPTermination: arm == ArmTrm})
+	st, closeClient, err := fieldlab.SolomonClient(sctx, s, opts)
 	if err != nil {
 		stop()
 		return "", 0, fmt.Errorf("client: %w", err)
@@ -476,10 +489,10 @@ func TestClassify(t *testing.T) {
 	row("oracle: synthetic browse vs synthetic browse (same model)", browse[:200], browse[200:])
 	row("oracle: synthetic browse vs synthetic tunnel", browse[:200], classify.Synthesize(classify.SynthTunnel, 200, seed+1))
 	arms := map[string][]*trace.Trace{}
-	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmH3} {
+	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmH3, ArmTrmH3P, ArmV3H3P} {
 		arms[a] = load(t, filepath.Join(out, a))
 	}
-	for _, a := range []string{ArmV3, ArmV4, ArmTrm} {
+	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmTrmH3P, ArmV3H3P} {
 		if len(arms[a]) > 0 && len(arms[ArmH3]) > 0 {
 			row(a+" vs "+ArmH3, arms[a], arms[ArmH3])
 		}
