@@ -70,8 +70,19 @@ type Level struct {
 	Step, Repairs int
 }
 
-// DefaultLevels sizes the overhead to the loss: off below 0.3 %, then 6.25, 12.5, 25 and 37.5 %.
+// DefaultLevels sizes the overhead to the loss: off below 0.1 %, then 6.25, 12.5, 25 and 37.5 % (the lead's
+// decision: at 0.2 % loss, repairs lift inner CUBIC at 80 ms from 5.0 to 13.0 Mbit/s for 8 % overhead).
 var DefaultLevels = []Level{
+	{0.001, 0, 0},
+	{0.015, 32, 2},
+	{0.04, 16, 2},
+	{0.08, 8, 2},
+	{1, 8, 3},
+}
+
+// ConstrainedLevels are DefaultLevels with the off band up to 0.3 %: Low Data Mode (NWPath.isConstrained), where
+// the user asked for fewer bytes.
+var ConstrainedLevels = []Level{
 	{0.003, 0, 0},
 	{0.015, 32, 2},
 	{0.04, 16, 2},
@@ -87,7 +98,8 @@ var DefaultLevels = []Level{
 //   - the ingress keeps the reports covering the last lossWindow judged seqs and steps up at once, to the highest
 //     level whose lower neighbour's ceiling the loss over them is confidently past (the Wilson 99 % lower bound);
 //   - it steps down only after levelDwell at the current level, to the lowest level whose ceiling the loss since
-//     the level was entered is under 70 % of (a long average: a level is left only when the loss really fell).
+//     the level was entered is confidently under 70 % of (the Wilson 99 % upper bound: evidence both ways, so a
+//     few seqs judged near a band's edge never flap the level).
 const (
 	lossReportEvery = 50 * time.Millisecond
 	lossWindow      = 2048
@@ -804,9 +816,9 @@ func (s *sim) adapt(lost, judged int) {
 		}
 	}
 	if since := judged - s.levelMark.judged; want == s.level && s.now-s.levelSince >= levelDwell && since > 0 {
-		p := float64(lost-s.levelMark.lost) / float64(since)
+		hi := wilsonUpper(lost-s.levelMark.lost, since)
 		for j := range s.level {
-			if p < 0.7*levels[j].MaxLoss {
+			if hi < 0.7*levels[j].MaxLoss {
 				want = j
 				break
 			}
@@ -817,6 +829,14 @@ func (s *sim) adapt(lost, judged int) {
 		s.setLevel(want)
 		s.levelMark = now
 	}
+}
+
+// wilsonUpper is the Wilson score interval's upper bound (99 %) for k of n.
+func wilsonUpper(k, n int) float64 {
+	p, z, fn := float64(k)/float64(n), wilsonZ, float64(n)
+	c := p + z*z/(2*fn)
+	d := z * math.Sqrt(p*(1-p)/fn+z*z/(4*fn*fn))
+	return min(1, (c+d)/(1+z*z/fn))
 }
 
 // wilsonLower is the Wilson score interval's lower bound (99 %) for k of n.

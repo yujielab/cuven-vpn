@@ -15,7 +15,7 @@ func TestProbeSwitches(t *testing.T) {
 	}
 	fmt.Println("| loss % | switches/min (3 seeds) | overhead % | Mbit/s | time at levels 0–4 (s, seed 1) |")
 	fmt.Println("|---|---|---|---|---|")
-	for _, loss := range []float64{0.002, 0.003, 0.0035, 0.004, 0.01, 0.012, 0.015, 0.018, 0.03, 0.035, 0.04, 0.045, 0.08} {
+	for _, loss := range []float64{0.0002, 0.0005, 0.001, 0.0015, 0.002, 0.003, 0.0035, 0.004, 0.01, 0.012, 0.015, 0.018, 0.03, 0.035, 0.04, 0.045, 0.08} {
 		sw, ov, good := "", 0.0, 0.0
 		var lt []time.Duration
 		for seed := range uint64(3) {
