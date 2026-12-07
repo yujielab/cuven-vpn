@@ -20,6 +20,14 @@ type fecLink struct {
 	got   func(msg []byte)
 	full  atomic.Bool // the local queue refuses everything
 	sent  atomic.Int64
+	once  sync.Once
+	q     chan fecItem // in order, like a path
+}
+
+type fecItem struct {
+	at      time.Time
+	kind    Kind
+	payload []byte
 }
 
 func (l *fecLink) SendFEC(kind Kind, payload []byte) bool {
@@ -33,8 +41,16 @@ func (l *fecLink) SendFEC(kind Kind, payload []byte) bool {
 	if drop {
 		return true
 	}
-	p := append([]byte(nil), payload...)
-	time.AfterFunc(l.delay, func() { l.peer.Receive(kind, p, l.got) })
+	l.once.Do(func() {
+		l.q = make(chan fecItem, 1<<16)
+		go func() {
+			for it := range l.q {
+				time.Sleep(time.Until(it.at))
+				l.peer.Receive(it.kind, it.payload, l.got)
+			}
+		}()
+	})
+	l.q <- fecItem{time.Now().Add(l.delay), kind, append([]byte(nil), payload...)}
 	return true
 }
 
