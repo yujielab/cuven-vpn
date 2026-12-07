@@ -185,8 +185,9 @@ Reading it (deterministic per seed; this table reproduces):
     `fec/sim` runs the same Controller and LossJudge.
   - `cuventransport`: TestFECSessionRecovers, TestFECSessionCleanAndLocalDrops (with a seal error),
     TestFECSessionLimiter, TestFECSessionIdleFrees (fails without the quiet tick), TestSplitGrant (fec never on TCP,
-    never beside ev4), TestSeqData (loss TLV of length 8 or 10 rejected); `internal/fec`: TestControllerLostClamp.
-  - `wg`: TestHTTPS3LossRepair, end to end against the in-process relay at 3 % datagram loss.
+    granted beside ev4), TestSeqData (loss TLV of length 8 or 10 rejected); `internal/fec`: TestControllerLostClamp.
+  - `wg`: TestHTTPS3LossRepair, end to end against the in-process relay at 3 % datagram loss, and
+    TestHTTPS3LossRepairOverEnvelopeV4, the same over envelope v4.
 
 ## Lab (shape's runner, `core/internal/fieldlab/results/2026-12-lossy1-fec/`)
 
