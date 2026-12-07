@@ -667,6 +667,8 @@ Hysteria 2 模式下可在[实验性功能](#实验性功能)中开启「连接�
 
 `-flow-duplication`（实验性，需要 `-https3`，默认关闭，一键部署用 `--flow-duplication` 开启）只对在握手中请求副本的客户端生效，见一键部署的 `--flow-duplication`。不请求的客户端收不到任何副本。
 
+`-udp-batch`（默认开启）让裸 UDP 监听端口、每个会话到 WireGuard 的套接字和发往客户端的写入每次系统调用收发多个数据报（recvmmsg、sendmmsg），只在 Linux 上生效，其他系统每次一个。`-udp-gso`（默认开启）把发往同一地址、大小相同的一串数据报合成一次 UDP GSO 写入（Linux 4.18+，路由不支持时该套接字自动退回）；`-udp-gro`（默认开启）在裸 UDP 监听端口上用 UDP GRO 接收合并的数据报（Linux 5.0+）。`-udp-batch-size`（默认 32，1 到 256）是监听端口每批的数据报数，每个会话的 WireGuard 套接字用其四分之一（至少 4）。这几项不改变线上字节，只降低每 GB 的中继 CPU；关闭 `-udp-batch` 即回到每次一个数据报。
+
 `-early-data`（实验性，需要 `-https3`，默认关闭，一键部署用 `--early-data` 开启）让中继接受「快速恢复连接」的 QUIC 0-RTT（0-RTT 发送的连接请求没有前向保密）：每张会话票据只在签发后 10 分钟内可用，每个请求只接受一次（随机数在内存中记录，中继重启后全部失效），被重放的请求不会转发任何数据（0-RTT 被拒绝，或得到 425）；握手完成前只处理连接请求和一次探测，其余内容等握手完成后才处理。
 
 `-operator-counters 地址`（需要 `-https3`，默认关闭）在本机回环地址（如 `127.0.0.1:9471`，不接受其他地址）上以纯文本提供中继自启动以来的累计计数：伪装站点回应的请求、开始的载体会话、被拒绝的载体请求（同一连接的第二个流、繁忙、加入失败或编码错误）、双向都转发过 WireGuard 数据的会话，以及 Mirage 的有效令牌、无令牌或令牌无效、重放的次数、Origin Twin 转接和拒绝的连接数。每行一个 `名称 数值`，按名称排序（`carrier_refused`、`carrier_relayed`、`carrier_sessions`、`decoy_requests`、`mirage_misses`、`mirage_replays`、`mirage_valid`、`twin_refused`、`twin_splices`）。计数只在内存中，不含地址、密钥或时间，不写日志；它用于运营者自己对比中继功能开启前后的可用性。HTTP/3 载体连接的接收窗口超过 512 KiB 的部分共用一个预算：设置了 `GOMEMLIMIT` 时为它的四分之一，否则为本机内存（中继所在 cgroup 的上限，没有上限时为物理内存）的八分之一，最多 256 MiB（512 MiB 内存的 VPS 为 64 MiB）；预算用完时连接保持原有窗口（`carrier_window_budget_full` 计数）。早期数据（0-RTT）请求收到 425 的次数单独计入 `carrier_too_early`，不计入被拒绝的载体请求，因为截获设备首个数据包的人可以重放它。
