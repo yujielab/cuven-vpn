@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
@@ -115,5 +117,58 @@ func TestMorphPlan(t *testing.T) {
 	}
 	if p.Added() > base*tmpl.MaxExtra/100 {
 		t.Fatalf("added %d over a budget of %d", p.Added(), base*tmpl.MaxExtra/100)
+	}
+}
+
+// TestNoteFeatures: only a relay that sent its negotiation header teaches the grant memory; an older relay without
+// it (the compatibility matrix's) is never remembered as refusing, so first-contact coalescing to it goes on.
+func TestNoteFeatures(t *testing.T) {
+	o := newOpeningScheduler(true, nil)
+	o.noteFeatures("old", cuventransport.RelayFeatures{})               // no header
+	o.noteFeatures("old2", cuventransport.RelayFeatures{Present: true}) // a header from before WP-NEG
+	refusing := cuventransport.RelayFeatures{Present: true, X: cuventransport.RelayExtras{Present: true}}
+	o.noteFeatures("off", refusing)
+	granting := refusing
+	granting.X.Granted = cuventransport.NegSetOf(cuventransport.NegCW)
+	o.noteFeatures("on", granting)
+	for relay, want := range map[string][2]bool{"old": {false, false}, "old2": {false, false}, "off": {false, true}, "on": {true, false}} {
+		if got := [2]bool{o.granted(relay), o.refused(relay)}; got != want {
+			t.Errorf("%s: granted, refused = %v, want %v", relay, got, want)
+		}
+	}
+	o.hold(testInitiation(1))
+	if p := o.plan(CarrierHTTPS3, "off"); p.Initiation != nil {
+		t.Fatal("coalesced to a relay that left cw out")
+	}
+	if p := o.plan(CarrierHTTPS3, "old"); p.Initiation == nil {
+		t.Fatal("an old relay lost first-contact coalescing")
+	}
+}
+
+// TestRefusedRelayRecovers (R4): a relay recorded as refusing cw (its operator turned -coalesced-handshake off)
+// is coalesced to again once a later header grants it, in both first-contact and remembered-relays modes.
+func TestRefusedRelayRecovers(t *testing.T) {
+	saved := coalesceFirstContact
+	t.Cleanup(func() { coalesceFirstContact = saved })
+	refusing := cuventransport.RelayFeatures{Present: true, X: cuventransport.RelayExtras{Present: true}}
+	granting := refusing
+	granting.X.Granted = cuventransport.NegSetOf(cuventransport.NegCW)
+	for _, first := range []bool{true, false} {
+		coalesceFirstContact = first
+		o := newOpeningScheduler(true, nil)
+		o.noteFeatures("r", granting)
+		o.noteFeatures("r", refusing)
+		o.hold(testInitiation(1))
+		if p := o.plan(CarrierHTTPS3, "r"); p.Initiation != nil {
+			t.Fatalf("first contact %v: coalesced to a relay that turned cw off", first)
+		}
+		o.noteFeatures("r", granting)
+		o.hold(testInitiation(2)) // Fresh, so the check below does not depend on the refused plan leaving the first.
+		if o.refused("r") || !o.granted("r") {
+			t.Fatalf("first contact %v: granted, refused = %v, %v after the relay granted again", first, o.granted("r"), o.refused("r"))
+		}
+		if p := o.plan(CarrierHTTPS3, "r"); p.Initiation == nil {
+			t.Fatalf("first contact %v: a relay that turned cw back on is not coalesced to", first)
+		}
 	}
 }

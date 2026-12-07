@@ -233,7 +233,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(row(document, 3, "配置中的扩展")?.mark, .pass)
         XCTAssertEqual(row(document, 3, "路由")?.value, "全部网络 开 · 强制路由 关 · 按需连接 开")
         let text = document.text
-        XCTAssertTrue(text.hasPrefix("Cuven Solomon 诊断\n结论：签名不允许应用与隧道扩展通信"))
+        XCTAssertTrue(text.hasPrefix("Cuven Solomon 诊断\n应用版本：0.2.1 (85)\n结论：签名不允许应用与隧道扩展通信"))
         XCTAssertTrue(text.contains("（规则 2）"))
         // Nothing came through the mailbox, so the verdict says nothing about it.
         XCTAssertEqual(document.verdictLine, document.verdict.line)
@@ -497,6 +497,56 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(row(nil))
     }
 
+    /// hs's capsule counters: one 诊断 line with counts only, on HTTPS/3 with the counters known, in the
+    /// copy too; nothing on TCP or raw UDP, nor while uncounted. No mark.
+    func testHTTP3PacketsLine() throws {
+        var live = CoreStatsValues()
+        live.datagramsSent = 38_120
+        live.capsulesSent = 1_234
+        live.capsuleDrops = 5
+        let packets = try XCTUnwrap(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: live))
+        var base = facts()
+        base.http3Packets = packets
+        let document = DiagnosticsDocument.make(base)
+        let row = try XCTUnwrap(document.sections.flatMap(\.rows).first { $0.key == "HTTP/3 报文（本次连接）" })
+        XCTAssertEqual(row.value, "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5")
+        XCTAssertNil(row.mark, "no mark until there is device data")
+        XCTAssertTrue(document.text.contains("HTTP/3 报文（本次连接）：数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5"),
+                      "the counts are the tunnel session's, across reconnects")
+
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "tcp", live: live), "TCP carrier: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "udp", live: live), "raw UDP: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: nil, live: live), "reconnecting: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: CoreStatsValues()), "uncounted: no line")
+        XCTAssertNil(DiagnosticsDocument.make(facts()).sections.flatMap(\.rows).first { $0.key.hasPrefix("HTTP/3 报文") })
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(.init(carrier: "https3", live: {
+            var none = CoreStatsValues(); none.datagramsSent = 0; none.capsulesSent = 0; none.capsuleDrops = 0; return none
+        }())!), "数据报 0 · 数据流 0（0.0%）· 丢弃 0")
+        XCTAssertEqual(DiagnosticsFacts.grouped(1_234_567), "1,234,567")
+
+        // hs's split envelopes (option C): each part appears only when counted and above zero.
+        var split = live
+        split.splitPiecesSent = 0
+        split.splitPiecesReceived = 0
+        split.splitIncomplete = 0
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5", "zero: no split parts")
+        split.splitPiecesSent = 2_400
+        split.splitPiecesReceived = 1_802
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分 发出 2,400 / 收到 1,802")
+        split.splitIncomplete = 3
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分 发出 2,400 / 收到 1,802 · 拆分未拼合 3")
+        var onlyIncomplete = split
+        onlyIncomplete.splitPiecesSent = 0
+        onlyIncomplete.splitPiecesReceived = 0
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: onlyIncomplete))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分未拼合 3", "incomplete alone shows alone")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: live)?.splitSent,
+                     "a core before option C: not counted, no split part")
+    }
+
     func testRevisionRowsWithoutATunnel() {
         func revisionRows(_ revisions: DiagnosticsFacts.Revisions) -> [DiagnosticsDocument.Row] {
             var base = facts()
@@ -593,5 +643,36 @@ final class DiagnosticsTests: XCTestCase {
             XCTAssertEqual(AppVersionText.commit(odd), "未知", odd)
         }
         XCTAssertEqual(AppVersionText.make(nil), "— · 提交 未知")
+    }
+
+    /// A pasted report names its build on its first lines, and the extension's row carries its own
+    /// commit: an extension built from another commit is marked even with the same build number.
+    func testTheReportAndTheExtensionRowNameTheBuild() {
+        var f = facts()
+        f.appVersion = "0.2.1 (123) · 提交 1a2b3c4d5e6f"
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.text.split(separator: "\n").dropFirst().first, "应用版本：0.2.1 (123) · 提交 1a2b3c4d5e6f")
+
+        var app = signing()
+        app.build = "123"
+        app.commit = "1a2b3c4d5e6f7890abcdef1234567890abcdef12"
+        var appex = signing(identifier: "dev.cuven.vpn.tunnel", appID: "ABCDE12345.dev.cuven.vpn.tunnel")
+        appex.build = "123"
+        appex.commit = app.commit
+        let same = DiagnosticsDocument.make(facts(app: app, appex: appex))
+        XCTAssertEqual(row(same, 3, "扩展包版本")?.value, "123 · 提交 1a2b3c4d5e6f")
+        XCTAssertEqual(row(same, 3, "扩展包版本")?.mark, .pass)
+        appex.commit = "ffffffffffff7890abcdef1234567890abcdef12"
+        XCTAssertEqual(row(DiagnosticsDocument.make(facts(app: app, appex: appex)), 3, "扩展包版本")?.mark, .warn)
+    }
+
+    /// 「服务器 IP」 appears only while the core's IP-freeze mark holds.
+    func testServerIPRowOnlyWhileMarked() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "服务器 IP"))
+        var marked = facts()
+        marked.serverIPLikelyBlocked = true
+        let shown = row(DiagnosticsDocument.make(marked), 3, "服务器 IP")
+        XCTAssertEqual(shown?.mark, .warn)
+        XCTAssertEqual(shown?.value, "可能已被封锁")
     }
 }

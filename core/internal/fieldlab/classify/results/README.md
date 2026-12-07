@@ -19,3 +19,9 @@ as a record and are **not quotable**, for three reasons:
 
 These rows become quotable only once three controls exist: an interleaved null, a harness-null client out of
 process, and opening-only and sizes-only cells with an equalised workload.
+
+## Process isolation (all cells)
+
+A closed wg.Tunnel is not collected. That costs about 200–330 KB of heap per capture, and the lead is chasing the
+cause. Long in-process runs therefore drift with their own heap. Cells capture in blocks, each block a fresh process
+(TestNullCapture/TestNullAnalyse). We keep that design even after the fix.

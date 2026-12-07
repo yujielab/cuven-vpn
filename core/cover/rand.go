@@ -53,6 +53,9 @@ func WGPassive(r *rand.Rand) time.Duration { return Uniform(r, WGPassiveMin, WGP
 // QUICKeeper draws the QUIC keeper's silence.
 func QUICKeeper(r *rand.Rand) time.Duration { return Uniform(r, QUICKeeperMin, QUICKeeperMax) }
 
+// IdleKeeper draws a keeper's silence while the tunnel is locally idle (the idle-keeper switch).
+func IdleKeeper(r *rand.Rand) time.Duration { return Uniform(r, IdleKeeperMin, IdleKeeperMax) }
+
 // HY2Keeper draws the HY2 keeper's silence.
 func HY2Keeper(r *rand.Rand) time.Duration { return Uniform(r, HY2KeeperMin, HY2KeeperMax) }
 

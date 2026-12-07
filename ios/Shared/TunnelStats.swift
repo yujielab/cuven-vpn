@@ -97,10 +97,51 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
     /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
     var wakes: Wakes? = nil
+    /// The 实验性功能 ids ExperimentalSet turned on for this session (saved and 对比测试's arm), so
+    /// 对比测试 counts a connection only while the feature under test ran; nil from an extension that
+    /// predates it. Feature ids only, never kept by the app.
+    var experiments: [String]? = nil
+    /// How the tunnel's HTTPS/3 carriers sent their envelopes: cumulative over every HTTPS/3 carrier
+    /// this tunnel session has had (the counts survive reconnects and a fallback to TCP and back).
+    /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
+    /// and from an extension that predates it.
+    var http3Packets: HTTP3Packets? = nil
+    /// The core's IP-freeze mark (Stats.ServerIPLikelyBlocked): connections to the relay's address were
+    /// repeatedly cut after a little data on this network. Present only while true; it clears after a
+    /// sustained connection, at the latest after an hour.
+    var serverIPLikelyBlocked: Bool? = nil
+
+    /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
+    static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
+
+    struct HTTP3Packets: Codable, Equatable, Sendable {
+        let datagrams: Int64
+        let capsules: Int64
+        let drops: Int64
+        /// Split pieces sent and received, and pairs left incomplete; nil while not counted (a core
+        /// before option C).
+        var splitSent: Int64? = nil
+        var splitReceived: Int64? = nil
+        var splitIncomplete: Int64? = nil
+
+        /// From the engine's cumulative counters, only while on HTTPS/3 and only when all are counted.
+        init?(carrier: String?, live: CoreStatsValues?) {
+            guard carrier == "https3", let live, live.datagramsSent >= 0, live.capsulesSent >= 0,
+                  live.capsuleDrops >= 0 else { return nil }
+            datagrams = live.datagramsSent
+            capsules = live.capsulesSent
+            drops = live.capsuleDrops
+            splitSent = live.splitPiecesSent >= 0 ? live.splitPiecesSent : nil
+            splitReceived = live.splitPiecesReceived >= 0 ? live.splitPiecesReceived : nil
+            splitIncomplete = live.splitIncomplete >= 0 ? live.splitIncomplete : nil
+        }
+    }
 
     struct Wakes: Codable, Equatable, Sendable {
         let solomon: Int64
-        let redials: Int64
+        /// The core's wake redials (唤醒后立即重连 is the core's, DESIGN19 REL-B); nil until the core
+        /// counts them, so 对比测试 never compares one arm's app-side count with the other's.
+        var redials: Int64? = nil
     }
 
     /// The running connection's tunnel congestion control.
@@ -329,6 +370,17 @@ struct CoreStatsValues: Equatable, Sendable {
     var tunnelCCAutoSwitches: Int64 = -1, tunnelCCFallbacks: Int64 = -1
     var tunnelCCBBR3Unavailable = false
     var tunnelCCRequested = ""
+    /// Envelopes the tunnel's HTTPS/3 carriers sent as QUIC DATAGRAMs, sent as DATAGRAM capsules on the
+    /// request stream, and dropped (the relay's receive window had no room, or the request stream's unsent
+    /// backlog would exceed about 50 ms of sending: hs's backlog bound), cumulative for the tunnel
+    /// session; -1 when not counted.
+    var datagramsSent: Int64 = -1, capsulesSent: Int64 = -1, capsuleDrops: Int64 = -1
+    /// hs's split envelopes (option C): pieces sent (2 per split envelope) and authenticated pieces
+    /// received, and pairs the reassembler gave up on (receive side; each is one lost inner packet);
+    /// cumulative for the tunnel session, -1 when not counted. Split pieces are not in datagramsSent.
+    var splitPiecesSent: Int64 = -1, splitPiecesReceived: Int64 = -1, splitIncomplete: Int64 = -1
+    /// Stats.ServerIPLikelyBlocked (decide's IP-freeze rule); false when the core does not report it.
+    var serverIPLikelyBlocked = false
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -467,6 +519,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var tunnelCC: Int64 = 0
     /// Solomon wakes and their redials (`TunnelStatsSnapshot.wakes`).
     var wakes: TunnelStatsSnapshot.Wakes? = nil
+    /// The 实验性功能 ids on for the session (`TunnelStatsSnapshot.experiments`).
+    var experiments: [String]? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -537,7 +591,10 @@ extension TunnelStatsSnapshot {
             memory: memory,
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
             privacy: privacy,
-            wakes: facts.wakes
+            wakes: facts.wakes,
+            experiments: facts.experiments,
+            http3Packets: HTTP3Packets(carrier: carrier, live: live),
+            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
         )
     }
 }

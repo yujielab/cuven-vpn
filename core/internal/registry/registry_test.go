@@ -181,7 +181,7 @@ func TestRegistryUnique(t *testing.T) {
 		code := map[string]cuventransport.Kind{
 			"Data": cuventransport.Data, "Probe": cuventransport.Probe, "ProbeAck": cuventransport.ProbeAck,
 			"Cover": cuventransport.Cover, "PQInit": cuventransport.PQInit, "PQAck": cuventransport.PQAck,
-			"DataReport": cuventransport.DataReport, "SeqData": cuventransport.SeqData, "Repair": cuventransport.Repair,
+			"DataReport": cuventransport.DataReport, "SeqData": cuventransport.SeqData, "Repair": cuventransport.Repair, "Split": cuventransport.Split,
 		}
 		checkConstants(t, tables["kinds"], func(name string) (int, bool) {
 			k, ok := code[name]

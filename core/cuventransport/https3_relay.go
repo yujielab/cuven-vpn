@@ -65,14 +65,41 @@ const (
 	https3InitialConnectionWindow = 128 << 10
 	https3ConnectionWindow        = 512 << 10
 	https3StreamWindow            = 256 << 10
+	// carrierStreamWindow and carrierConnectionWindow are how far the receive windows of a connection that carries
+	// an authorized CONNECT-UDP session may grow (upstream capsules: an envelope too large for a DATAGRAM rides the
+	// stream, and a slow-start burst during PMTUD must not run out of credit). They match the client's own
+	// maximum windows (wg/https3.go, 4 MiB and 5 MiB). Every other connection keeps the bounds above, and the
+	// initial values in the transport parameters stay today's (the unauthenticated bound, TestServerPersona).
+	// What carrier (and speed test) connections grow past https3ConnectionWindow comes out of one window budget
+	// for the relay (carrierWindowBudget), so the worst case (every session's window full and unread) is the budget plus
+	// today's https3ConnectionWindow per connection, not 512 × 5 MiB = 2.5 GiB at -max-peers 512.
+	carrierStreamWindow = 4 << 20
+	// carrierRaiseStream and carrierRaiseConnection are the windows an authorized CONNECT-UDP stream and its
+	// connection are raised to at authorization, before the 200 (RaiseReceiveWindow, quic-go patch 22): MAX_STREAM_DATA
+	// and MAX_DATA go out at once, inside 1-RTT packets, so a capsule burst in the session's first RTTs has credit
+	// without a larger initial value in the transport parameters. Auto-tuning may then grow them to the carrier
+	// bounds.
+	carrierRaiseStream     = 2 << 20
+	carrierRaiseConnection = 5 << 19
+	// carrierWindowBudgetMax caps the window budget (carrierWindowBudget, hostmem.go).
+	carrierWindowBudgetMax  = 256 << 20
+	carrierConnectionWindow = 5 << 20
 )
 
 var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
+
+// errStalledHandshake is the cause an unfinished handshake closed as stalled is cancelled with.
+var errStalledHandshake = errors.New("cuventransport: a stalled handshake closed for a newcomer")
 
 // preAuthEvictAfter is how long HTTP/3 serves an unauthorized connection, or
 // the TCP port holds a connection without an authorized carrier stream,
 // before a newcomer may take its slot at a limit. Tests change it.
 var preAuthEvictAfter = time.Second
+
+// stalledHandshakeAfter is how long an unfinished handshake runs before a validated newcomer may close it
+// (closeStalledLocked): max(3 s, half the handshake idle timeout), since a live handshake on a satellite or
+// congested mobile path, with a Retry or a retransmitted first flight, can take 1.5–3 s (the lead's decision).
+var stalledHandshakeAfter = max(3*time.Second, https3HandshakeIdleTimeout/2)
 
 // HTTPS3Options configures the HTTPS relay (HTTP/3 and the TCP carrier) and
 // the decoy website it shows to every request that is not an authorized
@@ -88,12 +115,19 @@ type HTTPS3Options struct {
 	DecoyDir string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
-	// MaxConnectionsPerIP limits concurrent QUIC connections per IPv4
-	// address or IPv6 /64 once their address is validated. While fewer than
-	// a quarter of the budget is in use, as many more may be in a handshake
-	// that has not validated the address yet, for at most ten seconds.
-	// Zero selects RelayConfig.MaxPeersPerIP. Unauthorized connections are
-	// also limited to four times this value per IPv4 /24 or IPv6 /48.
+	// MaxConnectionsPerIP limits the unauthorized QUIC connections of one
+	// IPv4 address or IPv6 /64 (PROBE-D: authorized carriers are not limited
+	// per address, so devices behind one carrier-grade NAT address are bound
+	// only by the totals and the per-key session cap). It is at most just under
+	// a quarter of the unauthorized room (32 + min(64, MaxPeers/8)), so one
+	// address's connections and as many handshakes in flight stay below the
+	// global Retry threshold (half the room) while the relay has room for
+	// carriers, and never reach the room shared by all; zero selects that
+	// bound. Over it, a validated
+	// newcomer takes the place of the address's own oldest idle unauthorized
+	// connection; as many handshakes that have not validated their address
+	// yet may be in flight. Unauthorized connections are also limited to four
+	// times this value per IPv4 /24 or IPv6 /48.
 	MaxConnectionsPerIP int
 	// PreAuthMaxAge closes a connection that is still unauthorized this long (±10 %) after
 	// HTTP/3 starts serving it. Zero selects one hour. (Replaces PreAuthTimeout.)
@@ -165,9 +199,6 @@ func applyHTTPSDefaults(opts *HTTPS3Options, cfg RelayConfig) error {
 	if opts.IdleTimeout == 0 {
 		opts.IdleTimeout = defaultHTTPIdleTimeout
 	}
-	if opts.MaxConnectionsPerIP == 0 {
-		opts.MaxConnectionsPerIP = cfg.MaxPeersPerIP
-	}
 	if opts.CoverBytesPerSecond == 0 {
 		opts.CoverBytesPerSecond = defaultCoverBytesPerSecond
 	}
@@ -198,14 +229,15 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // and an unauthorized one at the latest after PreAuthMaxAge, so
 // unauthenticated clients cannot hold slots forever. When a validated
 // connection finds its per-IP, per-network, total or unauthorized limit
-// reached, it takes the slot of an unauthorized connection in the way that
-// HTTP/3 has served for at least a second and that no relay endpoint holds
-// (HoldConnection), the oldest one with no request in progress if there is
-// one, so clients that reconnect quickly cannot keep others out. QUIC Retry
-// validates client addresses once unauthorized connections fill a quarter of
-// their room or an address reaches its per-IP limit, so spoofed handshakes
-// cannot exhaust the budget or the per-IP limit of another address, and they
-// never displace another connection.
+// reached, it takes the slot of an unauthorized connection in the way that no
+// relay endpoint holds (HoldConnection) and that HTTP/3 has served for at
+// least a second, or of any age when it is the address's own (PROBE-D), the
+// oldest one with no request in progress if there is one, so clients that
+// reconnect quickly cannot keep others out. Only unauthorized connections are
+// limited per address. QUIC Retry validates client addresses once
+// unauthorized connections fill half their room (global load only; one
+// address's share is a quarter), so spoofed handshakes cannot exhaust the
+// budget, and they never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
 	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy}
@@ -268,9 +300,13 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		MaxIncomingStreams:             16,
 		MaxIncomingUniStreams:          8,
 		InitialStreamReceiveWindow:     64 * 1024,
-		MaxStreamReceiveWindow:         https3StreamWindow,
+		MaxStreamReceiveWindow:         carrierStreamWindow,
 		InitialConnectionReceiveWindow: https3InitialConnectionWindow,
-		MaxConnectionReceiveWindow:     https3ConnectionWindow,
+		MaxConnectionReceiveWindow:     carrierConnectionWindow,
+		// Windows grow past https3StreamWindow and https3ConnectionWindow only on a connection that carries an
+		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
+		AllowConnectionWindowIncrease: allowWindowIncrease,
+		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
@@ -282,10 +318,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// the stream and connection windows of a relay without the speed
 		// test (allowStreamWindowIncrease, allowWindowIncrease), so the
 		// option adds nothing an unauthenticated peer can measure.
-		config.MaxStreamReceiveWindow = speedReceiveWindow
-		config.MaxConnectionReceiveWindow = speedReceiveWindow
-		config.AllowConnectionWindowIncrease = allowWindowIncrease
-		config.AllowStreamWindowIncrease = allowStreamWindowIncrease
+		config.MaxStreamReceiveWindow = max(carrierStreamWindow, speedReceiveWindow)
+		config.MaxConnectionReceiveWindow = max(carrierConnectionWindow, speedReceiveWindow)
 	}
 	return config
 }
@@ -304,27 +338,65 @@ type https3Admission struct {
 	mu         sync.Mutex
 	total      int
 	authorized int                // Connections that carry a session; total−authorized are unauthorized.
-	pending    map[netip.Addr]int // Per IP bucket.
-	validated  map[netip.Addr]int // Per IP bucket.
-	preAuth    map[netip.Addr]int // Validated and unauthorized, per wide prefix.
-	holds      holdCounts         // HoldConnection.
-	slots      map[*https3Slot]struct{}
+	pending    map[netip.Addr]int // Unfinished handshakes whose address is not validated (spoofable), per IP bucket.
+	// verifiedPending counts unfinished handshakes whose first Initial's address was validated (Retry or a token),
+	// per IP bucket: replayable tokens make them no more than that (connContext).
+	verifiedPending map[netip.Addr]int
+	// overflow counts validated newcomers admitted beyond a full room whose handshakes have not completed; at most
+	// overflowCap (the per-address share), so the relay holds at most the budget plus that many connections.
+	overflow, overflowCap int
+	validated             map[netip.Addr]int // Validated and unauthorized, per IP bucket (authorized ones are not limited per IP).
+	preAuth               map[netip.Addr]int // Validated and unauthorized, per wide prefix.
+	holds                 holdCounts         // HoldConnection.
+	slots                 map[*https3Slot]struct{}
+	// windowBudget bounds what carrier and speed test connections' receive windows grow past
+	// https3ConnectionWindow, together;
+	// windowRaised is what they hold of it (https3Slot.growWindow).
+	windowBudget uint64
+	windowRaised atomic.Uint64
+	// counters, when set, counts carrier_window_budget_full.
+	counters *RelayCounters
+}
+
+// reserveWindow takes n bytes of the window budget, unless that exceeds it.
+func (a *https3Admission) reserveWindow(n uint64) bool {
+	for {
+		raised := a.windowRaised.Load()
+		if n > a.windowBudget-raised {
+			return false
+		}
+		if a.windowRaised.CompareAndSwap(raised, raised+n) {
+			return true
+		}
+	}
 }
 
 // newHTTPS3Admission returns the admission of a relay with budget = MaxPeers
 // + preAuthBudget connections.
+// perIP bounds one address's unauthorized connections, at most (and when zero
+// or less, exactly) (room/2 − 1)/2, just under a quarter of the unauthorized
+// room: one address's validated connections and as many handshakes in flight
+// stay below the Retry threshold of half the room (PROBE-D).
 func newHTTPS3Admission(budget, perIP int) *https3Admission {
 	maxPeers := max(0, budget-preAuthBudget)
+	preAuthCap := preAuthBudget + min(64, maxPeers/8)
+	share := max(1, (preAuthCap/2-1)/2)
+	if perIP > 0 {
+		share = min(perIP, share)
+	}
 	return &https3Admission{
-		budget:     budget,
-		perIP:      perIP,
-		perPrefix:  min(budget, prefixConnectionFactor*perIP),
-		preAuthCap: preAuthBudget + min(64, maxPeers/8),
-		pending:    make(map[netip.Addr]int),
-		validated:  make(map[netip.Addr]int),
-		preAuth:    make(map[netip.Addr]int),
-		holds:      newHoldCounts(),
-		slots:      make(map[*https3Slot]struct{}),
+		budget:          budget,
+		perIP:           share,
+		overflowCap:     share,
+		perPrefix:       min(budget, prefixConnectionFactor*share),
+		preAuthCap:      preAuthCap,
+		pending:         make(map[netip.Addr]int),
+		verifiedPending: make(map[netip.Addr]int),
+		validated:       make(map[netip.Addr]int),
+		preAuth:         make(map[netip.Addr]int),
+		holds:           newHoldCounts(),
+		slots:           make(map[*https3Slot]struct{}),
+		windowBudget:    carrierWindowBudget(),
 	}
 }
 
@@ -333,6 +405,8 @@ type https3SlotKey struct{}
 type https3Slot struct {
 	admission *https3Admission
 	claimed   atomic.Bool
+	// trm is the connection's carrier session's TCP-TERM streams while a session granted trm runs (tcp_term.go).
+	trm atomic.Pointer[tcpTermSession]
 	// active counts the requests HTTP/3 is handling on the connection.
 	active atomic.Int32
 	// Guarded by admission.mu.
@@ -344,7 +418,18 @@ type https3Slot struct {
 	conn       *quic.Conn // Set once HTTP/3 serves the connection.
 	served     time.Time
 	evict      func() // Closes conn without waiting; set with it.
-	held       connHold
+	// started is when the connection's first Initial arrived; abort closes it without waiting (quic-go patch 23:
+	// silently while its handshake is unfinished), set at admission (connContext), so an unfinished handshake can be
+	// closed (closeStalledLocked) whether or not HTTP/3 has accepted it.
+	started time.Time
+	abort   func()
+	// verified is set when the first Initial's address was validated (Retry or a token): until served, the slot
+	// counts in verifiedPending, else in pending.
+	verified bool
+	// overflow is set when the slot was admitted beyond a full room (connContext); it takes a served unauthorized
+	// connection's place when its handshake completes (serve), and until then counts in admission.overflow.
+	overflow bool
+	held     connHold
 	// promote runs once: it waits for the handshake, then records that HTTP/3
 	// serves the connection (admission.promote). Set before HTTP/3 serves it.
 	promote func() bool
@@ -361,6 +446,14 @@ type https3Slot struct {
 	// speedUpload is set once the connection carries an authorized speed
 	// test upload; its receive window may then grow to speedReceiveWindow.
 	speedUpload atomic.Bool
+	// carrier is set once the connection carries an authorized CONNECT-UDP session: its windows may then grow to
+	// carrierStreamWindow and carrierConnectionWindow.
+	carrier atomic.Bool
+	// raised is what the connection's window holds of the admission's window budget; budgetFull is set the first
+	// time the budget refused it a growth (carrier_window_budget_full).
+	raised     atomic.Uint64
+	budgetFull atomic.Bool
+	closed     atomic.Bool // Set by release, before it returns raised.
 }
 
 // allowWindowIncrease is quic-go's AllowConnectionWindowIncrease for the
@@ -377,47 +470,113 @@ func allowWindowIncrease(conn *quic.Conn, delta uint64) bool {
 // allowStreamWindowIncrease is quic-go's AllowStreamWindowIncrease (a Cuven
 // patch, third_party/quic-go/CUVEN.md) for the relay's connections: a
 // stream's receive window may grow to https3StreamWindow, as before the speed
-// test, and past it only on a connection that carries an authorized speed
-// test upload. It must not call into conn.
+// test, and past it only on a connection that carries an authorized session
+// (to carrierStreamWindow) or speed test upload (to speedReceiveWindow). It
+// must not call into conn.
 func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
 	if size <= https3StreamWindow {
 		return true
 	}
 	slot, _ := conn.Context().Value(https3SlotKey{}).(*https3Slot)
-	return slot != nil && slot.speedUpload.Load()
+	switch {
+	case slot == nil:
+		return false
+	case slot.speedUpload.Load():
+		return size <= speedReceiveWindow
+	case slot.carrier.Load():
+		return size <= carrierStreamWindow
+	}
+	return false
 }
 
 // growWindow records that the connection's receive window grows by delta,
-// unless that takes it past its limit.
+// unless that takes it past its limit. What a carrier or speed test upload
+// connection grows past https3ConnectionWindow comes out of the admission's
+// window budget: a growth the budget cannot cover is refused (and the
+// connection counted once in carrier_window_budget_full), and the connection
+// keeps what it has, at least today's auto-tune to https3ConnectionWindow,
+// which needs no budget. A later, smaller growth may still fit.
 func (s *https3Slot) growWindow(delta uint64) bool {
-	limit := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
+	base := uint64(https3ConnectionWindow - https3InitialConnectionWindow)
+	limit := base
+	if s.carrier.Load() {
+		limit = carrierConnectionWindow - https3InitialConnectionWindow
+	}
 	if s.speedUpload.Load() {
-		limit = speedReceiveWindow - https3InitialConnectionWindow
+		limit = max(limit, speedReceiveWindow-https3InitialConnectionWindow)
 	}
 	for {
 		grown := s.window.Load()
-		if delta > limit-grown {
+		if grown > limit || delta > limit-grown {
+			return false
+		}
+		var need uint64 // Bytes past base, from the budget.
+		if grown+delta > base {
+			need = grown + delta - max(grown, base)
+		}
+		if need > 0 && !s.admission.reserveWindow(need) {
+			if s.budgetFull.CompareAndSwap(false, true) {
+				s.admission.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierWindowBudgetFull })
+			}
 			return false
 		}
 		if s.window.CompareAndSwap(grown, grown+delta) {
+			s.raised.Add(need)
+			if s.closed.Load() { // release ran meanwhile: give it back here, once
+				s.admission.windowRaised.Add(-s.raised.Swap(0))
+			}
 			return true
+		}
+		if need > 0 {
+			s.admission.windowRaised.Add(-need)
 		}
 	}
 }
+
+// raiseCarrierWindow raises the receive windows of an authorized CONNECT-UDP stream and its connection to
+// carrierRaiseStream and carrierRaiseConnection, before the 200 (quic-go patch 22). quic-go asks
+// allowStreamWindowIncrease and allowWindowIncrease as auto-tuning does, so the window budget sees the raise, and a
+// refusal leaves that half at today's auto-tune.
+func raiseCarrierWindow(w http.ResponseWriter) {
+	w.(http3.HTTPStreamer).HTTPStream().RaiseReceiveWindow(carrierRaiseStream, carrierRaiseConnection)
+}
+
+// windowRaiser is patch 22's RaiseReceiveWindow (TestPatch22Wired).
+type windowRaiser interface {
+	RaiseReceiveWindow(stream, conn uint64)
+}
+
+// The request stream has patch 22's methods: a fork without them fails the build, not the bound silently.
+var (
+	_ windowRaiser = (*http3.Stream)(nil)
+	_ unsentStream = (*http3.Stream)(nil)
+)
 
 // unauthorizedLocked returns the number of connections without a session.
 func (a *https3Admission) unauthorizedLocked() int { return a.total - a.authorized }
 
 // requireRetry is called for Initial packets without a valid token. Retry is
-// required once a quarter of the room left for unauthorized connections is
-// used, or the address reaches its per-IP limit. Authorized connections are
-// validated already and do not count.
+// required under global load (PROBE-D): once half the room left for
+// unauthorized connections is used, which one address (its share, perIP, plus
+// as many handshakes in flight, under half the room) never reaches alone,
+// unless authorized carriers fill nearly all of the budget (then the room left
+// is small, and Retry is the load response it is meant to be).
+//
+// The one sanctioned exception to "Retry on global load only" (PROBE-D, R4):
+// Retry is also required of an address whose handshakes that have not
+// validated their address yet fill its share (a burst of parallel
+// handshakes, or Initials spoofed with the address). Do not turn it into a
+// refusal or a silent drop: Initials spoofed with a victim's address would
+// then lock the victim out, while Retry costs the real client one round trip
+// and an off-path spoofer never receives the token; the real handshakes
+// validate through Retry and then take the place of the address's oldest. A
+// prober that opens its connections one after another never meets either. Authorized
+// connections are validated already and do not count.
 func (a *https3Admission) requireRetry(addr net.Addr) bool {
 	bucket := addrBucket(addr)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.unauthorizedLocked() >= max(1, min(a.preAuthCap, a.budget-a.authorized)/4) ||
-		a.pending[bucket]+a.validated[bucket] >= a.perIP
+	return a.unauthorizedLocked() >= max(1, min(a.preAuthCap, a.budget-a.authorized)/2) || a.pending[bucket] >= a.perIP
 }
 
 func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
@@ -425,26 +584,132 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	prefix := widePrefix(bucket)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if info.AddrVerified {
-		if !a.makeRoomLocked(time.Now(), bucket, prefix, true) {
-			return nil, errHTTPS3Busy
-		}
-		a.validated[bucket]++
-		a.preAuth[prefix]++
+	// Every new connection is an unfinished handshake until HTTP/3 serves it (admission.serve, then promote), whether
+	// its Initial carried a valid token or not: a token proves the address once, not this handshake, and is
+	// replayable for its lifetime (the lead's PROBE-D review). An unfinished handshake counts per address (validated
+	// ones apart from unvalidated ones, so Initials spoofed with an address never keep its validated handshakes out),
+	// in the total and among the unauthorized, never in validated or preAuth, and admission evicts no served
+	// connection for it: its place among the served, and any eviction that takes, is made when the handshake
+	// completes (https3Slot.serve), so only a newcomer that finishes its handshake ever displaces anyone. A validated
+	// newcomer may close an unfinished handshake that has stalled (closeStalledLocked): of its own address over the
+	// share, of any address when the room is full. When the room is full and none has stalled, a validated newcomer
+	// is admitted into a small overflow (overflowCap, beyond the budget) and takes a served unauthorized connection's
+	// place when its handshake completes, so connections that reconnect quickly cannot keep others out. An
+	// unvalidated newcomer, whose address may be spoofed, closes nothing and never overflows. The per-address limit
+	// is checked first, so a refused newcomer has closed nothing.
+	now := time.Now()
+	verified := info.AddrVerified
+	own := func(s *https3Slot) bool { return s.bucket == bucket }
+	anySlot := func(*https3Slot) bool { return true }
+	// Decide first, close after: a refused newcomer has closed nothing.
+	overShare := verified && a.verifiedPending[bucket] >= a.perIP
+	if !verified && a.pending[bucket] >= a.perIP {
+		return nil, errHTTPS3Busy
+	}
+	full := a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap
+	if full && !verified {
+		return nil, errHTTPS3Busy // an unvalidated newcomer (spoofable) closes nothing and never overflows
+	}
+	if !verified || !(overShare || full) {
+		// Nothing to close (an unvalidated newcomer closes nothing): no scan of the slots under the mutex for an
+		// Initial whose address may be spoofed (R3).
+		return a.admitLocked(ctx, bucket, prefix, now, verified, false), nil
+	}
+	stalledOwn, stalledAny := a.countStalledLocked(now, own, 1), a.countStalledLocked(now, anySlot, 2)
+	// Closing the address's own stalled handshake (over its share) frees a place; the room is then full only if it
+	// still is, and needs a place no other stalled handshake gives: the overflow.
+	freed := btoi(overShare)
+	full = a.total-freed >= a.budget || a.unauthorizedLocked()-freed >= a.preAuthCap
+	overflow := full && stalledAny <= freed
+	switch {
+	case overShare && stalledOwn == 0:
+		return nil, errHTTPS3Busy
+	case overflow && a.overflow >= a.overflowCap:
+		return nil, errHTTPS3Busy
+	}
+	// A newcomer that closes a stalled overflow handshake takes its place in the overflow: closing it freed no
+	// place within the budget.
+	if overShare && a.closeStalledLocked(now, own) == closedOverflow {
+		overflow = true
+	}
+	if full && !overflow && a.closeStalledLocked(now, anySlot) == closedOverflow {
+		overflow = true
+	}
+	return a.admitLocked(ctx, bucket, prefix, now, verified, overflow), nil
+}
+
+// admitLocked adds the newcomer's slot as an unfinished handshake and returns its connection's context.
+func (a *https3Admission) admitLocked(ctx context.Context, bucket, prefix netip.Addr, now time.Time, verified, overflow bool) context.Context {
+	if overflow {
+		a.overflow++
+	}
+	if verified {
+		a.verifiedPending[bucket]++
 	} else {
-		// The address may be spoofed, so the connection displaces no
-		// other. Retry is required from a quarter of the pre-auth room on,
-		// so unvalidated handshakes cannot accumulate under load.
-		if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap || a.pending[bucket]+a.validated[bucket] >= a.perIP {
-			return nil, errHTTPS3Busy
-		}
 		a.pending[bucket]++
 	}
 	a.total++
-	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, validated: info.AddrVerified}
+	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, started: now, verified: verified, overflow: overflow}
 	a.slots[slot] = struct{}{}
 	context.AfterFunc(ctx, slot.release)
-	return context.WithValue(ctx, https3SlotKey{}, slot), nil
+	// quic-go patch 23: cancelling the returned context closes the connection, silently while its handshake is
+	// unfinished, so an unfinished handshake can be closed (closeStalledLocked) from its first Initial on, even one
+	// HTTP/3 never accepts (a ClientHello split over Initials, only the first sent).
+	connCtx, cancel := context.WithCancelCause(context.WithValue(ctx, https3SlotKey{}, slot))
+	slot.abort = func() { cancel(errStalledHandshake) }
+	return connCtx
+}
+
+// countStalledLocked counts, up to limit, the unfinished handshakes closeStalledLocked could close for match.
+func (a *https3Admission) countStalledLocked(now time.Time, match func(*https3Slot) bool, limit int) int {
+	n := 0
+	for s := range a.slots {
+		if n < limit && !s.validated && s.abort != nil && now.Sub(s.started) >= stalledHandshakeAfter && match(s) {
+			n++
+		}
+	}
+	return n
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// stalledClose is what closeStalledLocked closed.
+type stalledClose int
+
+const (
+	closedNone     stalledClose = iota
+	closedInBudget              // a handshake within the budget: a place freed
+	closedOverflow              // a handshake in the overflow: no place within the budget freed
+)
+
+// closeStalledLocked closes the oldest unfinished handshake for which match holds and that started at least
+// stalledHandshakeAfter ago, and reports what it closed: only a stalled handshake goes, never a served connection.
+// The age is counted from the first Initial, so it includes a Retry and any retransmitted first flight.
+func (a *https3Admission) closeStalledLocked(now time.Time, match func(*https3Slot) bool) stalledClose {
+	var oldest *https3Slot
+	for s := range a.slots {
+		if s.validated || s.abort == nil || now.Sub(s.started) < stalledHandshakeAfter || !match(s) {
+			continue
+		}
+		if oldest == nil || s.started.Before(oldest.started) {
+			oldest = s
+		}
+	}
+	if oldest == nil {
+		return closedNone
+	}
+	closed := closedInBudget
+	if oldest.overflow {
+		closed = closedOverflow
+	}
+	oldest.releaseLocked()
+	oldest.abort()
+	return closed
 }
 
 // makeRoomLocked reports whether one more validated, unauthorized connection
@@ -455,8 +720,9 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 // frees room in its network, in the total and among the unauthorized
 // connections, and one from the same network also frees room in the total
 // and among the unauthorized. countTotal is false when the connection is
-// already counted in the total and among the unauthorized.
-func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr, countTotal bool) bool {
+// already counted in the total and among the unauthorized. With !mayEvict
+// it only reports whether the connection fits without an eviction.
+func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr, countTotal, mayEvict bool) bool {
 	var inTheWay func(*https3Slot) bool
 	switch {
 	case a.validated[bucket] >= a.perIP:
@@ -470,9 +736,22 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 	default:
 		return true
 	}
+	if !mayEvict {
+		return false
+	}
+	return a.evictLocked(now, bucket, inTheWay)
+}
+
+// evictLocked evicts the served unauthorized connection that is in the way (inTheWay) and may go: not held, served
+// for preAuthEvictAfter unless it is bucket's own (PROBE-D); the oldest one with no request in progress, or else the
+// oldest. It reports whether there was one.
+func (a *https3Admission) evictLocked(now time.Time, bucket netip.Addr, inTheWay func(*https3Slot) bool) bool {
 	var oldest, oldestIdle *https3Slot
 	for s := range a.slots {
-		if s.evict == nil || s.authorized || s.held.heldLocked(now) || now.Sub(s.served) < preAuthEvictAfter || !inTheWay(s) {
+		// An address's own connections may be evicted at any age (PROBE-D); another address's only after
+		// preAuthEvictAfter, so churn cannot displace them.
+		young := now.Sub(s.served) < preAuthEvictAfter && s.bucket != bucket
+		if s.evict == nil || s.authorized || s.held.heldLocked(now) || young || !inTheWay(s) {
 			continue
 		}
 		if oldest == nil || s.served.Before(oldest.served) {
@@ -506,26 +785,43 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
 		return
 	}
-	run := sync.OnceValue(func() bool { return a.promote(conn, slot, maxAge) })
+	// Promotion happens once. An early attempt (REL-1b, before the handshake has validated the address) never
+	// evicts another connection (R4), and when it finds no room it is not final: the client redoes its request in
+	// 1-RTT, and the promotion after the handshake may evict as usual.
+	var mu sync.Mutex
+	var done, promoted bool
+	attempt := func(mayEvict bool) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			promoted = a.promote(conn, slot, maxAge, mayEvict)
+			done = promoted || mayEvict
+		}
+		return promoted
+	}
 	slot.promote = func() bool {
 		select {
 		case <-conn.HandshakeComplete():
 		case <-conn.Context().Done():
 			return false
 		}
-		return run()
+		return attempt(true)
 	}
-	slot.promoteEarly, slot.earlyConn = run, conn
+	slot.promoteEarly, slot.earlyConn = func() bool { return attempt(false) }, conn
 	go slot.promote()
 }
 
 // promote records that HTTP/3 serves conn, whose handshake has validated its
 // address, and arms the pre-auth maximum age, a backstop for connections kept
 // busy with decoy requests.
-func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time.Duration) bool {
-	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
-	if !slot.serve(conn, time.Now(), evict) {
-		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
+// With !mayEvict (an early request) it evicts no other connection, and when there is no room it leaves conn open.
+func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time.Duration, mayEvict bool) bool {
+	// An eviction closes as quic-go's HTTP/3 idle close does (the same code and reason phrase, PROBE-D).
+	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "idle timeout") }
+	if !slot.serve(conn, time.Now(), evict, mayEvict) {
+		if mayEvict {
+			_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
+		}
 		return false
 	}
 	age := time.Duration(float64(maxAge) * (0.9 + 0.2*rand.Float64()))
@@ -562,7 +858,7 @@ func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time
 
 // serve records that HTTP/3 serves the slot's connection, whose handshake
 // has validated its address. evict closes the connection without waiting.
-func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func()) bool {
+func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func(), mayEvict bool) bool {
 	a := s.admission
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -570,16 +866,42 @@ func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func()) bool {
 		return false
 	}
 	if !s.validated {
-		if !a.makeRoomLocked(now, s.bucket, s.prefix, false) {
+		if !a.makeRoomLocked(now, s.bucket, s.prefix, false, mayEvict) {
 			return false
 		}
-		decrement(a.pending, s.bucket)
+		// Admitted beyond a full room (the overflow; this slot counts in the total and among the unauthorized): now
+		// that its handshake is complete, the newcomer takes a served unauthorized connection's place, or closes a
+		// stalled handshake, if the room is still over (another may have left meanwhile). The relay thus holds at
+		// most the budget plus overflowCap connections.
+		// Only an overflow slot, and with the overflow left out: a handshake admitted within the budget has its
+		// place, and other overflow slots (perhaps never accepted) must not make it pay for theirs.
+		if s.overflow && (a.total-a.overflow >= a.budget || a.unauthorizedLocked()-a.overflow >= a.preAuthCap) {
+			// Another overflow handshake is no candidate: closing it frees no place within the budget.
+			other := func(o *https3Slot) bool { return o != s && !o.overflow }
+			if !mayEvict || !(a.evictLocked(now, s.bucket, other) || a.closeStalledLocked(now, other) != closedNone) {
+				return false
+			}
+		}
+		if s.overflow {
+			s.overflow = false
+			a.overflow--
+		}
+		s.unpendLocked()
 		a.validated[s.bucket]++
 		a.preAuth[s.prefix]++
 		s.validated = true
 	}
 	s.conn, s.served, s.evict = conn, now, evict
 	return true
+}
+
+// unpendLocked takes an unfinished handshake out of its per-address count.
+func (s *https3Slot) unpendLocked() {
+	if s.verified {
+		decrement(s.admission.verifiedPending, s.bucket)
+	} else {
+		decrement(s.admission.pending, s.bucket)
+	}
 }
 
 // connection returns the served connection, or nil.
@@ -602,6 +924,7 @@ func (s *https3Slot) authorize() bool {
 		s.authorized = true
 		a.authorized++
 		decrement(a.preAuth, s.prefix)
+		decrement(a.validated, s.bucket) // authorized carriers are not limited per address (CGNAT)
 	}
 	return true
 }
@@ -632,10 +955,9 @@ func (s *https3Slot) hold(now time.Time, d time.Duration) (release func(), ok bo
 	return s.held.startLocked(&a.mu, &a.holds, s.bucket, now, d)
 }
 
-// migrate moves an authorized connection's per-IP count to the bucket of
-// addr, the client's address after a QUIC migration. Limits are not
-// enforced: the connection is already admitted. Unauthorized connections are
-// not moved.
+// migrate moves an authorized connection to the bucket of addr, the
+// client's address after a QUIC migration (authorized connections are not
+// counted per address). Unauthorized connections are not moved.
 func (s *https3Slot) migrate(addr net.Addr) {
 	bucket := addrBucket(addr)
 	a := s.admission
@@ -644,8 +966,6 @@ func (s *https3Slot) migrate(addr net.Addr) {
 	if s.released || !s.validated || !s.authorized || bucket == s.bucket {
 		return
 	}
-	decrement(a.validated, s.bucket)
-	a.validated[bucket]++
 	s.bucket, s.prefix = bucket, widePrefix(bucket)
 }
 
@@ -662,16 +982,23 @@ func (s *https3Slot) releaseLocked() {
 	}
 	s.released = true
 	s.held.endLocked(&a.holds)
+	// The connection is closed or closing: its windows go with it.
+	s.closed.Store(true)
+	a.windowRaised.Add(-s.raised.Swap(0))
 	delete(a.slots, s)
 	a.total--
 	if !s.validated {
-		decrement(a.pending, s.bucket)
+		s.unpendLocked()
+		if s.overflow {
+			s.overflow = false
+			a.overflow--
+		}
 		return
 	}
-	decrement(a.validated, s.bucket)
 	if s.authorized {
 		a.authorized--
 	} else {
+		decrement(a.validated, s.bucket)
 		decrement(a.preAuth, s.prefix)
 	}
 }
@@ -705,6 +1032,9 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.awaitHandshake(r) {
 		return
 	}
+	if h.serveConnectTCP(w, r) {
+		return
+	}
 	if h.hub.speed.serve(w, r) {
 		return
 	}
@@ -718,6 +1048,24 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.decoy.ServeHTTP(w, r)
+}
+
+// serveConnectTCP handles a TCP-TERM CONNECT stream (tcp_term.go) and reports whether it did: only on a connection
+// whose carrier session was granted trm, with that session's authorization; anything else is the decoy's.
+func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bool {
+	if !isConnectTCP(r) {
+		return false
+	}
+	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+	if slot == nil {
+		return false
+	}
+	trm := slot.trm.Load()
+	if trm == nil || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(trm.authorization)) {
+		return false
+	}
+	trm.serveConnectTCP(w, r, w.(http3.HTTPStreamer).HTTPStream())
+	return true
 }
 
 // serveConnectUDP handles an authorized CONNECT-UDP request and reports
@@ -763,10 +1111,17 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			}
 			if !h.early.admitNonce(nonce) {
 				earlyTooEarly.Add(1)
+				h.hub.counters.tooEarly() // descriptive: a replayed early flight can drive it (R2), so not carrier_refused
 				http.Error(w, "too early", http.StatusTooEarly)
 				return true
 			}
-			slot.promoteEarly()
+			if !slot.promoteEarly() {
+				// No room without evicting another connection (R4): redo in 1-RTT, after the handshake.
+				earlyTooEarly.Add(1)
+				h.hub.counters.tooEarly()
+				http.Error(w, "too early", http.StatusTooEarly)
+				return true
+			}
 		case slot.promote != nil:
 			slot.promote()
 		}
@@ -792,13 +1147,20 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		h.hub.counters.refused()
 		return true
 	}
+	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
+	raiseCarrierWindow(w)
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
 		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
-		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4))},
+		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
+			payload: conn.MaxDatagramPayload, counters: h.hub.counters,
+			backlog: func() int {
+				stats := conn.ConnectionStats()
+				return CapsuleBacklog(stats.CongestionWindow, stats.SmoothedRTT)
+			}},
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -845,8 +1207,24 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	if early {
 		earlySessions.Add(1)
+		// carrier_sessions counts an early session once its handshake completes: a replayed first flight never
+		// completes one, so it is never counted as a session.
+		go func() {
+			select {
+			case <-conn.HandshakeComplete():
+				h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+			case <-ctx.Done():
+			}
+		}()
+	} else {
+		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	}
-	h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
+		// TCP-TERM: this session's CONNECT streams, on this connection only, while the session runs.
+		trm := h.hub.tcpTerm.newSession(ctx, bearer)
+		slot.trm.Store(trm)
+		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
+	}
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }
@@ -974,7 +1352,20 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	}
 }
 
-func (c *h3EnvelopeConn) maxEnvelope() int { return c.writer.maxEnvelope(time.Now()) }
+// maxEnvelope is the largest envelope that goes as one QUIC DATAGRAM now: the live room (patch 20) when the
+// connection reports one, else MaxDatagramSize, and never above what a refusal taught the writer. With the live room
+// a split session splits from the first full-size packet instead of sending capsules until the first refusal.
+func (c *h3EnvelopeConn) queueDrops() (overflow, codel uint64) { return c.queue.Drops() }
+
+func (c *h3EnvelopeConn) maxEnvelope() int {
+	room := c.writer.maxEnvelope(time.Now())
+	if c.conn != nil {
+		if live := c.conn.MaxDatagramPayload() - c.writer.prefix; live > 0 {
+			room = min(room, live)
+		}
+	}
+	return room
+}
 
 func (c *h3EnvelopeConn) busy() bool {
 	if c.queue.Waiting() {
@@ -1000,9 +1391,44 @@ func (c *h3EnvelopeConn) reject(code http3.ErrCode) {
 // Writes come from the connection's writer goroutine only; maxEnvelope may
 // run concurrently.
 type limitedDatagramWriter struct {
-	stream *http3.Stream
+	stream DatagramWriter
 	prefix int // Quarter stream ID and context ID bytes in each datagram.
 	limit  atomic.Pointer[datagramLimit]
+	// payload is the connection's largest DATAGRAM payload now (quic-go patch 20's Conn.MaxDatagramPayload, which
+	// follows PMTUD); nil: unknown. Before any DatagramTooLargeError the envelope limit follows it, so padding never
+	// pushes an early envelope past what fits and into a capsule.
+	payload func() int
+	// counters counts capsules dropped for want of stream credit (PROBE-E carrier_capsule_dropped); nil: none.
+	counters *RelayCounters
+	// backlog is the most stream data a capsule may leave unsent (CapsuleBacklog at the connection's rate); nil
+	// (tests) does not bound it.
+	backlog func() int
+}
+
+// The capsule backlog bound (hs throughput spec A, lead decision 3), the relay's downstream half: a larger window
+// must remove only the slow-start burst drops, not trade drops for a standing queue. A capsule that would leave more
+// than max(64 KiB, 50 ms at the connection's rate) unsent on the request stream is dropped and counted, as a full
+// window drops it. The client bounds its upstream capsules the same way (wg/https3.go).
+const (
+	minCapsuleBacklog   = 64 << 10
+	capsuleBacklogDelay = 50 * time.Millisecond
+)
+
+// CapsuleBacklog is the bound for a connection whose congestion window is cwnd bytes at smoothed RTT srtt: its rate
+// (cwnd per srtt) for capsuleBacklogDelay, at least minCapsuleBacklog.
+func CapsuleBacklog(cwnd uint64, srtt time.Duration) int {
+	if srtt <= 0 {
+		return minCapsuleBacklog
+	}
+	return max(minCapsuleBacklog, int(min(float64(cwnd)*float64(capsuleBacklogDelay)/float64(srtt), 1<<30)))
+}
+
+// unsentStream is quic-go patch 22's UnsentBytes: stream data written and never sent (the next frame and a blocked
+// write), not lost data queued for retransmission. Counting retransmissions collapsed transfers on a lossy path (a
+// slow-start loss burst became a burst of capsule drops; hs measured on blackhole-1400), so by the lead's decision
+// only new data counts, on the client and the relay alike.
+type unsentStream interface {
+	UnsentBytes() int
 }
 
 type datagramLimit struct {
@@ -1013,6 +1439,11 @@ type datagramLimit struct {
 func (w *limitedDatagramWriter) maxEnvelope(now time.Time) int {
 	limit := w.limit.Load()
 	if limit == nil || now.Sub(limit.learned) >= datagramLimitLifetime {
+		if w.payload != nil {
+			if p := w.payload(); p > w.prefix {
+				return min(MaxDatagramSize, p-w.prefix)
+			}
+		}
 		return MaxDatagramSize
 	}
 	return limit.envelope
@@ -1028,5 +1459,18 @@ func (w *limitedDatagramWriter) SendDatagram(data []byte) error {
 }
 
 func (w *limitedDatagramWriter) TryWriteAll(data []byte) error {
-	return w.stream.TryWriteAll(data)
+	var err error
+	if s, ok := w.stream.(unsentStream); ok && w.backlog != nil && s.UnsentBytes()+len(data) > w.backlog() {
+		err = quic.ErrWouldBlock // over the backlog bound: dropped as a full window drops it
+	} else {
+		err = w.stream.TryWriteAll(data)
+	}
+	if err == nil {
+		w.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsulesSent })
+	}
+	if errors.Is(err, quic.ErrWouldBlock) {
+		// SendConnectUDP drops the capsule (best-effort UDP): counted, for the operator and the throughput lab.
+		w.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsuleDropped })
+	}
+	return err
 }

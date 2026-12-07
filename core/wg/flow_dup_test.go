@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
@@ -68,11 +69,14 @@ type dupHarness struct {
 func newDupHarness(enabled bool) *dupHarness {
 	h := &dupHarness{now: time.Unix(1_700_000_000, 0)}
 	h.enabled.Store(enabled)
-	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) int {
+	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) (int, bool) {
+		if !h.enabled.Load() {
+			return 0, false
+		}
 		h.mu.Lock()
 		h.copies = append(h.copies, m)
 		h.mu.Unlock()
-		return len(m) + 47
+		return len(m) + 47, true
 	})
 	h.d.after = func(_ time.Duration, f func()) { f() }
 	h.d.now = func() time.Time {
@@ -314,6 +318,9 @@ func TestFlowDuplicatorCarrierChange(t *testing.T) {
 	if len(h.taken()) != 0 || h.d.copies.Load() != 0 {
 		t.Fatal("a copy went out after the carrier changed")
 	}
+	if h.d.dups != 0 {
+		t.Fatalf("a copy that never left kept %d bytes of the budget", h.d.dups)
+	}
 	dups := h.d.dups
 	h.d.tail = append(h.d.tail[:0], wgTransport(h.d, 300, 9)...)
 	h.d.tailEpoch = h.d.epoch
@@ -345,5 +352,233 @@ func TestFlowDuplicationOffIsInert(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if n := client.FlowDuplicates(); n != 0 {
 		t.Fatalf("%d copies with the switch off", n)
+	}
+}
+
+// TestFlowDuplicationOffUnderDelayLine (R1): with the 混淆 level 2 delay line holding data, no copy is sent (a copy
+// sealed outside it could leave before its delayed original); at level 1 the same traffic is copied.
+func TestFlowDuplicationOffUnderDelayLine(t *testing.T) {
+	for _, level := range []cover.Level{cover.Balanced, cover.Strong} {
+		env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{MaxCoverLevel: 2})
+		cfg := env.cfg
+		cfg.Carriers = []Carrier{CarrierHTTPS3}
+		cfg.FlowDuplication = true
+		cfg.Obfuscation = level
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		client := itestOpen(t, ctx, cfg, itestHealth())
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		if got := delayLineActive(client.mgr.obf); got != (level == cover.Strong) {
+			t.Fatalf("level %d: delay line active %v", level, got)
+		}
+		before := client.FlowDuplicates()
+		for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0)} {
+			if err := client.WritePacket(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+		copies := client.FlowDuplicates() - before
+		if level == cover.Strong && copies != 0 || level == cover.Balanced && copies == 0 {
+			t.Fatalf("level %d: %d copies", level, copies)
+		}
+		cancel()
+	}
+}
+
+// TestFlowDuplicationFastResume (lead): FlowDuplication with 快速恢复连接. The second tunnel resumes with 0-RTT; its
+// handshake completes, every packet arrives once, no copy is sent before the carrier's QUIC handshake completed (so
+// none travels as 0-RTT data), and the budget holds exactly the copies that left.
+func TestFlowDuplicationFastResume(t *testing.T) {
+	setFastResume(t, true)
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	caches := NewSessionCaches()
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.FlowDuplication = true
+	cfg.SessionCaches = caches
+	for round := range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		client, err := open(ctx, cfg, 1280, itestHealth())
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		ac := client.mgr.current.Load()
+		h3 := ac.conn.(*https3Carrier)
+		if round == 1 && !h3.conn.ConnectionState().Used0RTT {
+			client.Close()
+			cancel()
+			t.Skip("the resumption did not use 0-RTT here; nothing to check")
+		}
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0)} {
+			if err := client.WritePacket(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 2 {
+			select {
+			case <-env.server.tun.egress:
+			case <-ctx.Done():
+				t.Fatalf("round %d: packet %d did not arrive", round, i)
+			}
+		}
+		time.Sleep(3 * cuventransport.FlowDupSpacingMax)
+		select {
+		case <-env.server.tun.egress:
+			t.Fatalf("round %d: a copy reached the server's TUN", round)
+		default:
+		}
+		d := client.dup
+		d.mu.Lock()
+		charged, sent := d.dups, d.sentDups
+		d.mu.Unlock()
+		if charged != sent {
+			t.Fatalf("round %d: budget charged %d bytes, copies that left %d", round, charged, sent)
+		}
+		if !h3.conn.ConnectionState().TLS.HandshakeComplete || client.FlowDuplicates() == 0 {
+			t.Fatalf("round %d: handshake complete %v, %d copies", round, h3.conn.ConnectionState().TLS.HandshakeComplete,
+				client.FlowDuplicates())
+		}
+		client.Close()
+		cancel()
+		if !dupDrained(d, 2*time.Second) {
+			t.Fatalf("round %d: the duplicator's queue outlived Close", round)
+		}
+		time.Sleep(50 * time.Millisecond) // the ticket arrives after the handshake
+	}
+}
+
+// TestFlowDuplicationNotBeforeHandshake: enable() is false on an HTTPS/3 carrier whose QUIC handshake has not
+// completed, so no copy can travel as 0-RTT data.
+func TestFlowDuplicationNotBeforeHandshake(t *testing.T) {
+	if handshakeComplete(&failoverCarrier{}) {
+		t.Fatal("a carrier that is not HTTPS/3 counted as handshake-complete")
+	}
+}
+
+// dupDrained waits for stop (run by context.AfterFunc when the tunnel's lifetime ends) to clear the queue.
+func dupDrained(d *flowDuplicator, within time.Duration) bool {
+	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		d.mu.Lock()
+		empty := d.count == 0 && d.tail == nil
+		d.mu.Unlock()
+		if empty {
+			return true
+		}
+	}
+	return false
+}
+
+// TestFlowDuplicatorStopClearsQueue: entries staged before stop cannot match a message sent after it.
+func TestFlowDuplicatorStopClearsQueue(t *testing.T) {
+	h := newDupHarness(true)
+	d := h.d
+	syn := dupTestTCP(60, 0x02)
+	for range 3 {
+		d.noteInner(syn)
+	}
+	d.stop()
+	if d.count != 0 || d.tail != nil {
+		t.Fatalf("stop left %d queued entries", d.count)
+	}
+	d.outbound([][]byte{wgTransport(d, len(syn), 1)})
+	if len(h.taken()) != 0 {
+		t.Fatal("a copy went out for an entry staged before stop")
+	}
+}
+
+// TestFlowDuplicationCoalescing (lead): FlowDuplication with 握手合并 over HTTPS/3, and with 快速恢复连接. The first
+// tunnel carries its WireGuard initiation in the request flight; the second resumes with 0-RTT, whose flight carries
+// no initiation. In both the handshake completes and every packet arrives once; every copy leaves on a carrier whose
+// QUIC handshake has completed (so none is 0-RTT data, and none precedes the request flight that carried the
+// original), and the budget holds exactly the copies that left.
+func TestFlowDuplicationCoalescing(t *testing.T) {
+	setFastResume(t, true)
+	EnableCoalescing(true)
+	saved := processGrants
+	processGrants = newGrantMemory()
+	var mu sync.Mutex
+	var early, sent int
+	hook := func(_ []byte, ac *activeCarrier) {
+		h3, ok := ac.conn.(*https3Carrier)
+		mu.Lock()
+		defer mu.Unlock()
+		sent++
+		if !ok || !h3.conn.ConnectionState().TLS.HandshakeComplete {
+			early++
+		}
+	}
+	dupSendHook.Store(&hook)
+	t.Cleanup(func() { EnableCoalescing(false); processGrants = saved; dupSendHook.Store(nil) })
+	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegCW)}
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{EarlyData: true})
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.FlowDuplication = true
+	cfg.SessionCaches = NewSessionCaches()
+	for round := range 2 {
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		before := coalescedFlights.Load()
+		start := time.Now()
+		client, err := open(ctx, cfg, 1280, itestHealth())
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		took := time.Since(start)
+		h3 := client.mgr.current.Load().conn.(*https3Carrier)
+		resumed := h3.conn.ConnectionState().Used0RTT
+		coalesced := coalescedFlights.Load() - before
+		switch {
+		case round == 0 && coalesced == 0:
+			t.Fatal("the first tunnel did not coalesce its initiation")
+		case round == 1 && resumed && coalesced != 0:
+			t.Fatalf("%d coalesced flights in a 0-RTT opening", coalesced)
+		}
+		if took > 3*time.Second {
+			t.Fatalf("round %d: open took %v, the initiation waited for a retransmission", round, took)
+		}
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0)} {
+			if err := client.WritePacket(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 2 {
+			select {
+			case <-env.server.tun.egress:
+			case <-ctx.Done():
+				t.Fatalf("round %d: packet %d did not arrive", round, i)
+			}
+		}
+		time.Sleep(3 * cuventransport.FlowDupSpacingMax)
+		select {
+		case <-env.server.tun.egress:
+			t.Fatalf("round %d: a copy reached the server's TUN", round)
+		default:
+		}
+		d := client.dup
+		d.mu.Lock()
+		charged, left := d.dups, d.sentDups
+		d.mu.Unlock()
+		if charged != left || client.FlowDuplicates() == 0 {
+			t.Fatalf("round %d: budget charged %d bytes, copies that left %d, %d copies", round, charged, left,
+				client.FlowDuplicates())
+		}
+		client.Close()
+		cancel()
+		if !dupDrained(d, 2*time.Second) {
+			t.Fatalf("round %d: the duplicator's queue outlived Close", round)
+		}
+		if round == 0 {
+			time.Sleep(500 * time.Millisecond) // the session ticket
+		} else if !resumed {
+			t.Log("the second tunnel did not resume with 0-RTT; its half was checked as a 1-RTT opening")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sent == 0 || early != 0 {
+		t.Fatalf("%d copies, %d of them before the carrier's handshake completed", sent, early)
 	}
 }

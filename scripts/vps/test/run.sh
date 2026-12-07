@@ -590,6 +590,9 @@ test_install_self_signed() {
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
     expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
+    # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
+    "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
+        fail "the relay does not offer split envelopes by default"
     local setting
     for setting in User=cuven-relay NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes \
         CapabilityBoundingSet=CAP_NET_BIND_SERVICE AmbientCapabilities=CAP_NET_BIND_SERVICE \
@@ -840,7 +843,7 @@ test_ipv6() {
 
     : >"$STUB_LOG"
     expect_status 0 ctl firewall-up
-    expect_grep '^ip6tables -w -t nat -A CUVEN-POSTROUTING -s fd66:66::/64 -o eth0 -j MASQUERADE$' "$STUB_LOG"
+    expect_grep '^ip6tables -w -t nat -A CUVEN-POSTROUTING -s fd66:66::/64 -o eth0 -j MASQUERADE --random-fully$' "$STUB_LOG"
 }
 
 test_domain() {
@@ -903,6 +906,16 @@ test_packages() {
     expect_grep '^apt-get install -y -q --no-install-recommends .* wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl$' "$STUB_LOG"
 }
 
+# S32: other tunnel software on the host is named in a warning; the install goes on.
+test_other_tunnels() {
+    new_env other-tunnels
+    STUB_OTHER_TUNNEL=1 expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep 'other tunnel or proxy software listens on this server \(hysteria,openvpn\)' "$env/err"
+    new_env no-other-tunnels
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_no_grep 'other tunnel or proxy software' "$env/err"
+}
+
 test_port_in_use() {
     new_env port-busy
     STUB_PORT_BUSY=1 expect_status 1 install_cuven --host 203.0.113.10
@@ -937,7 +950,7 @@ test_firewall() {
         'iptables -w -A CUVEN-FORWARD -o wg-cuven -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
         'iptables -w -A CUVEN-FORWARD -o wg-cuven -j DROP' \
         'iptables -w -I FORWARD -j CUVEN-FORWARD' \
-        'iptables -w -t nat -A CUVEN-POSTROUTING -s 10.66.66.0/24 -o eth0 -j MASQUERADE' \
+        'iptables -w -t nat -A CUVEN-POSTROUTING -s 10.66.66.0/24 -o eth0 -j MASQUERADE --random-fully' \
         'iptables -w -t nat -I POSTROUTING -j CUVEN-POSTROUTING' \
         'ip6tables -w -A CUVEN-INPUT -p udp --dport 51820 ! -i lo -j DROP'; do
         grep -qxF -- "$rule" "$STUB_LOG" || fail "firewall-up did not run: $rule"
@@ -2042,7 +2055,7 @@ tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
     test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
-    test_packages test_port_in_use test_firewall test_ufw test_firewalld test_uninstall
+    test_packages test_port_in_use test_other_tunnels test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock

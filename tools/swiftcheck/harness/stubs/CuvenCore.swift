@@ -13,6 +13,11 @@ open class MobileEngine {
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}
     open func setDialFirst(_ on: Bool) {}
+    open func setWakeRedial(_ on: Bool) {}
+    open func sleep() -> Bool { false }
+    open func wake() -> Bool { false }
+    open func setSessionTickets(_ data: Data?) {}
+    open func sessionTickets() -> Data? { nil }
     open func setShield(_ s: MobileShield?) {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
@@ -35,6 +40,7 @@ open class MobileStats {
     open var coverBytesSent: Int64 = -1
     open var coverBytesReceived: Int64 = -1
     open var carrierReconnects: Int64 = -1
+    open var serverIPLikelyBlocked: Bool = false
     open var pathMigrations: Int64 = -1
     open var carrierFallbacks: Int64 = -1
     open var tunnelCCUpload: String = ""
@@ -43,6 +49,13 @@ open class MobileStats {
     open var tunnelCCFallbacks: Int64 = -1
     open var tunnelCCBBR3Unavailable: Bool = false
     open var tunnelCCRequested: String = ""
+    open var datagramsSent: Int64 = -1
+    open var capsulesSent: Int64 = -1
+    open var capsuleDrops: Int64 = -1
+    open var idlePacketsSent: Int64 = -1
+    open var splitPiecesSent: Int64 = -1
+    open var splitPiecesReceived: Int64 = -1
+    open var splitIncomplete: Int64 = -1
 }
 extension MobileEngine {
     public func stats() -> MobileStats? { MobileStats() }

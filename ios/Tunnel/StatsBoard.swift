@@ -31,6 +31,8 @@ struct StatsSource {
     let constrainedPath: Bool
     /// 隧道拥塞控制's engine mode for the session (0 NewReno).
     var tunnelCC: Int64 = 0
+    /// The 实验性功能 ids ExperimentalSet turned on for the session.
+    var experiments: [String] = []
     /// The session's shield (追踪器拦截); its `statsJSON` never blocks.
     var shield: MobileShield? = nil
     /// 追踪器拦截 is on for the session: without a shield the report says it is not working.
@@ -60,7 +62,8 @@ struct StatsSource {
             obfuscation: effectiveObfuscation.rawValue,
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
             tunnelCC: tunnelCC,
-            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes, redials: statistics.wakeRedials)
+            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes),
+            experiments: experiments
         )
     }
 
@@ -71,8 +74,14 @@ struct StatsSource {
         let relayCover = engine?.relayCoverLevel()
         let privacy = shield.map { PrivacyReport.decode(Data($0.statsJSON().utf8)) ?? .unavailable }
             ?? (shieldWanted ? .unavailable : nil)
+        var memory = ExtensionMemory.sample()
+        // COST-A: the running connection's outer packets sent while idle (agile's counter).
+        if let idle = live?.idlePacketsSent, idle >= 0 {
+            memory = memory ?? TunnelStatsSnapshot.Memory(footprint: nil, peak: nil, available: nil, goHeap: nil)
+            memory?.idlePackets = idle
+        }
         let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
-                                           memory: ExtensionMemory.sample(), privacy: privacy)
+                                           memory: memory, privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }

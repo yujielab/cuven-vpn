@@ -40,9 +40,9 @@ func (s *renoUndoState) Reset() {
 }
 
 type renoSender struct {
-	hybridSlowStart hybridSlowStart
-	rttStats        *utils.RTTStats
-	pacer           *pacer
+	hystart  hystartPP // Cuven: patch 26 (HyStart++, in place of hybridSlowStart)
+	rttStats *utils.RTTStats
+	pacer    *pacer
 
 	// Track the largest packet that has been sent.
 	largestSentPacketNumber protocol.PacketNumber
@@ -266,8 +266,8 @@ func (c *renoSender) OnPacketSent(
 		return
 	}
 	c.largestSentPacketNumber = packetNumber
-	c.hybridSlowStart.OnPacketSent(packetNumber)
-	if c.cr.phase == crUnvalidated { // Cuven: patch 12
+	c.hystart.OnPacketSent(packetNumber) // Cuven: patch 26
+	if c.cr.phase == crUnvalidated {     // Cuven: patch 12
 		c.carefulResumeSent(packetNumber, bytes)
 	}
 }
@@ -288,12 +288,10 @@ func (c *renoSender) GetCongestionWindow() protocol.ByteCount {
 	return c.congestionWindow
 }
 
+// Cuven: patch 26. HyStart++ takes the RTT sample; slow start ends after CSS (OnPacketAcked) or on loss.
 func (c *renoSender) MaybeExitSlowStart() {
-	if c.inSlowStart() &&
-		c.hybridSlowStart.ShouldExitSlowStart(c.rttStats.LatestRTT(), c.rttStats.MinRTT(), c.congestionWindow/c.maxDatagramSize) {
-		// exit slow start
-		c.slowStartThreshold = c.congestionWindow
-		c.maybeQlogStateChange(qlog.CongestionStateCongestionAvoidance)
+	if c.inSlowStart() {
+		c.hystart.OnRTTSample(c.rttStats.LatestRTT(), c.congestionWindow/c.maxDatagramSize)
 	}
 }
 
@@ -306,8 +304,9 @@ func (c *renoSender) OnPacketAcked(ackedPacketNumber protocol.PacketNumber, prio
 		return
 	}
 	c.maybeIncreaseCwnd(priorInFlight)
-	if c.inSlowStart() {
-		c.hybridSlowStart.OnPacketAcked(ackedPacketNumber)
+	if c.inSlowStart() && c.hystart.OnPacketAcked(ackedPacketNumber) { // Cuven: patch 26, CSS confirmed the rise
+		c.slowStartThreshold = c.congestionWindow
+		c.maybeQlogStateChange(qlog.CongestionStateCongestionAvoidance)
 	}
 }
 
@@ -339,6 +338,7 @@ func (c *renoSender) OnCongestionEvent(packetNumber protocol.PacketNumber) {
 		c.congestionWindow = minCwnd
 	}
 	c.slowStartThreshold = c.congestionWindow
+	c.hystart.reset() // Cuven: patch 26
 	c.largestSentAtLastCutback = c.largestSentPacketNumber
 	// reset packet count from congestion avoidance mode. We start
 	// counting again when we're out of recovery.
@@ -391,8 +391,8 @@ func (c *renoSender) maybeIncreaseCwnd(priorInFlight protocol.ByteCount) {
 		return
 	}
 	if c.inSlowStart() {
-		// TCP slow start, exponential growth, increase by one for each ACK.
-		c.congestionWindow += c.maxDatagramSize
+		// TCP slow start, exponential growth, increase by one for each ACK (a quarter in HyStart++'s CSS).
+		c.congestionWindow += c.hystart.growth(c.maxDatagramSize) // Cuven: patch 26
 		c.maybeQlogStateChange(qlog.CongestionStateSlowStart)
 		return
 	}

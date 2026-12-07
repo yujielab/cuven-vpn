@@ -26,6 +26,7 @@ const (
 	wgInitiation   = 148
 	wgResponse     = 92
 	wgKeepalive    = 32
+	wgCookieReply  = 64
 	wgRekey        = 120 * time.Second
 	wgKeepaliveGap = 25 * time.Second
 )

@@ -794,6 +794,8 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 
 	var conn *wrappedConn
 	var cancel context.CancelCauseFunc
+	var appCtx context.Context // Cuven: patch 23. The context ConnContext returned.
+	var stopAppCtx func() bool // Cuven: patch 23. Unregisters closeForContext once the connection ends.
 	ctx, cancel1 := context.WithCancelCause(context.Background())
 	if s.connContext != nil {
 		var err error
@@ -807,14 +809,22 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 		if ctx == nil {
 			panic("quic: ConnContext returned nil")
 		}
+		appCtx = ctx // Cuven: patch 23.
 		// There's no guarantee that the application returns a context
 		// that's derived from the context we passed into ConnContext.
 		// We need to make sure that both contexts are cancelled.
 		var cancel2 context.CancelCauseFunc
-		ctx, cancel2 = context.WithCancelCause(ctx)
+		// Cuven: patch 23. The connection keeps the values of the application's context but not its
+		// cancellation: closeForContext alone answers that, so that the handshake never sees it first (the TLS
+		// stack would answer a cancelled context with a close_notify alert, a CONNECTION_CLOSE the silent close
+		// must not send). The connection's own close still ends ctx through cancel.
+		ctx, cancel2 = context.WithCancelCause(context.WithoutCancel(ctx))
 		cancel = func(cause error) {
 			cancel1(cause)
 			cancel2(cause)
+			if stopAppCtx != nil {
+				stopAppCtx()
+			}
 		}
 	} else {
 		cancel = cancel1
@@ -872,7 +882,18 @@ func (s *baseServer) handleInitialImpl(p receivedPacket, hdr *wire.Header) error
 		delete(s.zeroRTTQueues, hdr.DestConnectionID)
 	}
 
-	s.handshakingCount.Go(func() { s.handleNewConn(conn) })
+	s.handshakingCount.Go(func() { s.handleNewConn(conn, appCtx) })
+	// Cuven: patch 23. Cancelling the context ConnContext returned closes the connection (closeForContext), so the
+	// application can end a connection it admitted before Accept ever returns it (a handshake that never completes).
+	// A context already cancelled closes it here, before run sends anything; later, the AfterFunc does. Once the
+	// connection ends by itself, cancel unregisters it (and closeForContext would ignore a late call).
+	if appCtx != nil {
+		if appCtx.Err() != nil {
+			conn.closeForContext(context.Cause(appCtx))
+		} else {
+			stopAppCtx = context.AfterFunc(appCtx, func() { conn.closeForContext(context.Cause(appCtx)) })
+		}
+	}
 	go conn.run()
 	return nil
 }
@@ -887,7 +908,9 @@ func (s *baseServer) refuseNewConn(p receivedPacket, hdr *wire.Header) {
 	}
 }
 
-func (s *baseServer) handleNewConn(conn *wrappedConn) {
+// Cuven: patch 23. appCtx is the context ConnContext returned (nil without one): a connection whose appCtx ended is
+// never queued for Accept (closeForContext is closing it).
+func (s *baseServer) handleNewConn(conn *wrappedConn, appCtx context.Context) {
 	if s.acceptEarlyConns {
 		// wait until the early connection is ready, the handshake fails, or the server is closed
 		select {
@@ -908,6 +931,9 @@ func (s *baseServer) handleNewConn(conn *wrappedConn) {
 			return
 		case <-conn.HandshakeComplete():
 		}
+	}
+	if appCtx != nil && appCtx.Err() != nil { // Cuven: patch 23
+		return
 	}
 
 	select {

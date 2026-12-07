@@ -167,6 +167,18 @@ final class TunnelStatsTests: XCTestCase {
         XCTAssertNil(old.wakes)
     }
 
+    /// COST-5a's UI sampling: 监控 polls only while live, active and visible; any one off stops it.
+    func testMonitorPollsOnlyWhileLiveActiveAndVisible() {
+        for live in [false, true] {
+            for active in [false, true] {
+                for visible in [false, true] {
+                    XCTAssertEqual(MonitorPollKey(live: live, active: active, visible: visible).polls,
+                                   live && active && visible, "live \(live) active \(active) visible \(visible)")
+                }
+            }
+        }
+    }
+
     func testMakeWithLiveEngine() {
         var retired = CoreTotals()
         retired.add(CoreStatsValues(payloadBytesSent: 100, payloadBytesReceived: 200))
@@ -705,5 +717,19 @@ final class TunnelStatsTests: XCTestCase {
             .rows.first { $0.kind == .ipv6 }
         XCTAssertEqual(ipv6?.pill, "连接后生效")
         XCTAssertEqual(ipv6?.level, .unavailable)
+    }
+
+    /// decide's IP-freeze mark travels only while true: absent from the reply otherwise.
+    func testServerIPMarkIsSentOnlyWhileTrue() throws {
+        var live = CoreStatsValues()
+        XCTAssertNil(TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: live, uptimeMillis: 1)
+            .serverIPLikelyBlocked)
+        XCTAssertNil(TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: nil, uptimeMillis: 1)
+            .serverIPLikelyBlocked)
+        live.serverIPLikelyBlocked = true
+        let marked = TunnelStatsSnapshot.make(facts: facts(), retired: CoreTotals(), live: live, uptimeMillis: 1)
+        XCTAssertEqual(marked.serverIPLikelyBlocked, true)
+        let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: JSONEncoder().encode(marked))
+        XCTAssertEqual(decoded.serverIPLikelyBlocked, true)
     }
 }

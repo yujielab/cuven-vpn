@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/fet"
+	"github.com/yujielab/cuven-vpn/core/mirage"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
@@ -53,6 +54,10 @@ type Rules struct {
 	// QUICBlock blocks QUIC flows whose Initial names an SNI on QUICBlockSNI (nil: every QUIC Initial read).
 	QUICBlock    bool
 	QUICBlockSNI []string
+	// QUICReassemble reads a QUIC ClientHello spread over the flow's first maxReassembled datagrams (a large
+	// post-quantum key share) before judging the flow; the datagrams before the last pass. An upper-bound variant:
+	// Zohaib et al. found the GFW reads the first datagram only (rules.go, GFWReassembling).
+	QUICReassemble bool
 	// FET blocks fully encrypted first flights (Wu et al.), each with probability FETRate (0: always), and then
 	// every flow from that client address to that server endpoint for FETResidual.
 	FET         bool
@@ -100,12 +105,17 @@ type Censor struct {
 	flows    map[flowKey]*flow
 	blocked  map[netip.AddrPort]time.Time // server endpoint → until
 	residual map[residualKey]time.Time    // FET residual blocks
-	exempt   map[netip.AddrPort]bool      // the prober's own endpoints
-	probed   map[netip.AddrPort]time.Time // last probe start per server endpoint
-	events   []Event
-	order    []flowKey // flows in insertion order: a ring of maxFlows, oldest at head
-	head     int
-	sweepAt  int // the time-keyed maps are swept when their total reaches this
+	// evicted holds the blocked flows the ring forgot, until their block would lapse (blockedFlowMemory), so a flood
+	// of new flows cannot unblock a flow by pushing it out of the table.
+	evicted map[flowKey]time.Time
+	exempt  map[netip.AddrPort]bool      // the prober's own endpoints
+	probed  map[netip.AddrPort]time.Time // last probe start per server endpoint
+	events  []Event
+	order   []flowKey // flows in insertion order: a ring of maxFlows, oldest at head
+	head    int
+	sweepAt int // the time-keyed maps are swept when their total reaches this
+	// reassembling counts the flows whose ClientHello QUICReassemble is reading.
+	reassembling int
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -127,7 +137,9 @@ type flow struct {
 	seqKnown    bool
 	serverBytes int
 	lastSeen    time.Time
-	fet         bool // fet.Judge's verdict on the first data packet
+	fet         bool          // fet.Judge's verdict on the first data packet
+	crypto      *cryptoStream // QUICReassemble: the ClientHello's CRYPTO data so far (at most 16 KiB of it)
+	datagrams   int           // QUICReassemble: datagrams read so far
 }
 
 type probeJob struct {
@@ -137,10 +149,18 @@ type probeJob struct {
 
 // Bounds of the censor's state.
 const (
-	maxFlows   = 1 << 16
-	maxEvents  = 1 << 12
-	flowIdle   = 2 * time.Minute
-	probeQueue = 256
+	maxFlows = 1 << 16
+	// maxReassembled bounds the datagrams QUICReassemble reads per flow; maxReassembling the flows it reassembles
+	// at once.
+	maxReassembled  = 4
+	maxReassembling = 1024
+	// maxEvicted bounds the evicted blocked flows remembered; blockedFlowMemory is how long one is remembered (a lab
+	// parameter: a blocked flow that has been silent this long is taken to be gone).
+	maxEvicted        = 1 << 14
+	blockedFlowMemory = 10 * time.Minute
+	maxEvents         = 1 << 12
+	flowIdle          = 2 * time.Minute
+	probeQueue        = 256
 )
 
 // NewCensor returns a running censor; Close stops its prober.
@@ -164,7 +184,8 @@ func NewCensor(rules Rules) *Censor {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Censor{rules: rules, now: now, rng: rand.New(rand.NewPCG(rules.Seed, 0x9e3779b97f4a7c15)),
 		flows: map[flowKey]*flow{}, blocked: map[netip.AddrPort]time.Time{}, residual: map[residualKey]time.Time{},
-		exempt: map[netip.AddrPort]bool{}, probed: map[netip.AddrPort]time.Time{},
+		evicted: map[flowKey]time.Time{},
+		exempt:  map[netip.AddrPort]bool{}, probed: map[netip.AddrPort]time.Time{},
 		ctx: ctx, cancel: cancel, jobs: make(chan probeJob, probeQueue)}
 	if rules.Prober != nil {
 		c.wg.Go(c.probeLoop)
@@ -206,6 +227,13 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 	}
 	if now.Before(c.blocked[key.server]) || now.Before(c.residual[residualKey{key.client.Addr(), key.server}]) {
 		return c.action(s)
+	}
+	if until, ok := c.evicted[key]; ok {
+		if now.Before(until) {
+			c.evicted[key] = now.Add(blockedFlowMemory) // still in use: still remembered
+			return c.action(s)
+		}
+		delete(c.evicted, key)
 	}
 	f := c.flows[key]
 	if f == nil {
@@ -265,7 +293,12 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 		if len(s.payload) == 0 {
 			return Pass
 		}
-		f.first = classifyUDP(append([]byte(nil), s.payload...))
+		if c.rules.QUICReassemble && c.reassemble(f, s.payload) {
+			return Pass // the ClientHello continues: read on
+		}
+		if !c.rules.QUICReassemble {
+			f.first = classifyUDP(append([]byte(nil), s.payload...))
+		}
 	}
 	f.decided = true
 	f.buf = nil
@@ -376,11 +409,17 @@ func (c *Censor) track(key flowKey, now time.Time) {
 	if len(c.order) < maxFlows {
 		c.order = append(c.order, key)
 	} else {
-		delete(c.flows, c.order[c.head])
+		old := c.order[c.head]
+		if f := c.flows[old]; f != nil && f.blocked {
+			c.rememberBlocked(old, now)
+		} else if f != nil && f.crypto != nil {
+			c.reassembling--
+		}
+		delete(c.flows, old)
 		c.order[c.head] = key
 		c.head = (c.head + 1) % maxFlows
 	}
-	if total := len(c.blocked) + len(c.residual) + len(c.probed); total >= max(c.sweepAt, 1024) {
+	if total := len(c.blocked) + len(c.residual) + len(c.probed) + len(c.evicted); total >= max(c.sweepAt, 1024) {
 		for k, until := range c.blocked {
 			if !now.Before(until) {
 				delete(c.blocked, k)
@@ -396,8 +435,53 @@ func (c *Censor) track(key flowKey, now time.Time) {
 				delete(c.probed, k)
 			}
 		}
-		c.sweepAt = 2 * (len(c.blocked) + len(c.residual) + len(c.probed))
+		for k, until := range c.evicted {
+			if !now.Before(until) {
+				delete(c.evicted, k)
+			}
+		}
+		c.sweepAt = 2 * (len(c.blocked) + len(c.residual) + len(c.probed) + len(c.evicted))
 	}
+}
+
+// rememberBlocked keeps a blocked flow the ring is about to forget. At maxEvicted, expired entries go first; if
+// none has expired, an arbitrary one is forgotten (doc.go, Limits).
+func (c *Censor) rememberBlocked(key flowKey, now time.Time) {
+	if len(c.evicted) >= maxEvicted {
+		// One arbitrary entry goes (O(1)); expired ones go in track's amortised sweep.
+		for k := range c.evicted {
+			delete(c.evicted, k)
+			break
+		}
+	}
+	c.evicted[key] = now.Add(blockedFlowMemory)
+}
+
+// reassemble reads one more datagram of a UDP flow under QUICReassemble and sets f.first. It reports whether the
+// flow's ClientHello continues and more datagrams should be read: only the CRYPTO data of datagrams that decrypt as
+// client Initials is kept (at most 16 KiB per flow, at most maxReassembling flows at once; beyond that a flow is
+// judged on its first datagram, as the GFW model judges every flow).
+func (c *Censor) reassemble(f *flow, datagram []byte) bool {
+	f.datagrams++
+	if f.crypto == nil {
+		f.first = classifyUDP(append([]byte(nil), datagram...))
+		if !f.first.HelloSplit || c.reassembling >= maxReassembling {
+			return false
+		}
+		f.crypto = &cryptoStream{}
+		c.reassembling++
+	}
+	if plain, err := initialPlaintext(datagram); err == nil && f.crypto.add(plain) == nil {
+		if hello, err := f.crypto.hello(); err == nil {
+			f.first.SNI, f.first.ALPN, f.first.HelloSplit = mirage.ServerName(hello), mirage.ALPN(hello), false
+		}
+	}
+	if f.first.HelloSplit && f.datagrams < maxReassembled {
+		return true
+	}
+	f.crypto = nil
+	c.reassembling--
+	return false
 }
 
 func (c *Censor) action(s segment) Verdict {

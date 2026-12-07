@@ -215,3 +215,70 @@ func TestTCPRelayDirections(t *testing.T) {
 		t.Fatalf("records %+v: want the ClientHello Up, then the server's flight Down", recs)
 	}
 }
+
+// With a path MTU the relay drops a datagram whose IPv4 packet would exceed it, in either direction, counts it and
+// does not record it; a datagram that fits passes.
+func TestRelayPathMTU(t *testing.T) {
+	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echo.WriteToUDP(buf[:n], from)
+			_, _ = echo.WriteToUDP(make([]byte, 1400), from) // too big for the path on the way down
+		}
+	}()
+	r, err := NewRelay(echo.LocalAddr().String(), time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.SetPathMTU(1400)
+	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(netipAddrPort(r.Addr())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = c.Write(make([]byte, 1373)) // 1401-byte packet: dropped on the way up
+	_, _ = c.Write(make([]byte, 1372)) // 1400: fits
+	buf := make([]byte, 2048)
+	_ = c.SetReadDeadline(time.Now().Add(time.Second))
+	n, err := c.Read(buf)
+	if err != nil || n != 1372 {
+		t.Fatalf("read %d, %v: want the 1372-byte echo", n, err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := r.Oversize(); got != 2 {
+		t.Errorf("%d oversize, want 2 (one each way)", got)
+	}
+	for _, rec := range r.Trace(trace.Meta{}).Records {
+		if rec.Size > 1372 {
+			t.Errorf("recorded a %d-byte datagram that did not cross the path", rec.Size)
+		}
+	}
+}
+
+// StripTiming keeps sizes, directions and order, zeroes every time and marks the label; the original is unchanged.
+func TestStripTiming(t *testing.T) {
+	in := synthetic("x", 1, 1000, rand.New(rand.NewPCG(3, 4)))
+	out := StripTiming(in)
+	if out[0].Meta.Label != "sizes:x" || len(out[0].Records) != len(in[0].Records) {
+		t.Fatalf("label %q, %d records", out[0].Meta.Label, len(out[0].Records))
+	}
+	for k, r := range out[0].Records {
+		o := in[0].Records[k]
+		if r.T != 0 || r.Size != o.Size || r.Dir != o.Dir {
+			t.Fatalf("record %d: %+v from %+v", k, r, o)
+		}
+	}
+	if in[0].Records[1].T == 0 || in[0].Meta.Label != "x" {
+		t.Fatal("the original changed")
+	}
+}

@@ -2,6 +2,7 @@ package wg
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -26,7 +27,15 @@ type idleState struct {
 	sleptAt   atomic.Int64 // Unix nanoseconds of the latest Sleep.
 	wake      atomic.Pointer[chan struct{}]
 	lastSent  atomic.Int64 // Unix nanoseconds of the latest inner packet this client sent (the storm guard's).
-	after     int64        // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
+	// wakes counts Wakes that ended a Sleep; wakeRedials the wake redials the supervisor performed (REL-B).
+	wakes, wakeRedials atomic.Int64
+	// wakePending: a wake redial found no usable path, and the next usable network runs it. It belongs to that wake
+	// alone: Sleep and the next Wake clear it (review).
+	wakePending atomic.Bool
+	// sleepMu orders Sleep and Wake, so a Wake never lands between Sleep's stores and leaves the tunnel asleep
+	// (R4). Inner packets only clear asleep and do not take it.
+	sleepMu sync.Mutex
+	after   int64 // innerIdleAfter in nanoseconds, set by init before the tunnel's goroutines start.
 }
 
 func (s *idleState) init(now time.Time) {
@@ -78,7 +87,10 @@ func (s *idleState) noteSend(now time.Time, innerData bool) bool {
 // packet or Wake ends it. Nothing is sent or stopped on the wire.
 func (t *Tunnel) Sleep() {
 	if t != nil && t.mgr != nil {
+		t.mgr.idle.sleepMu.Lock()
+		defer t.mgr.idle.sleepMu.Unlock()
 		t.mgr.idle.sleptAt.Store(time.Now().UnixNano())
+		t.mgr.idle.wakePending.Store(false)
 		t.mgr.idle.asleep.Store(true)
 	}
 }
@@ -97,9 +109,14 @@ func (t *Tunnel) Wake(redial bool) bool {
 		return false
 	}
 	m := t.mgr
+	m.idle.sleepMu.Lock()
 	if !m.idle.asleep.CompareAndSwap(true, false) {
+		m.idle.sleepMu.Unlock()
 		return false
 	}
+	m.idle.wakePending.Store(false)
+	m.idle.sleepMu.Unlock()
+	m.idle.wakes.Add(1)
 	m.idle.signal()
 	if !redial || !m.staleAfterSleep() {
 		return false
@@ -160,6 +177,28 @@ func (t *Tunnel) WaitInner(ctx context.Context) time.Time {
 // IdlePacketsSent is the outer envelopes the carriers sent while the tunnel was idle: keepalives, cover and probes,
 // what idleness costs on the wire. One envelope is one datagram on HTTPS/3 and raw UDP; on the TCP carrier envelopes
 // share segments.
+// WakeCounts reports the Wakes that ended a Sleep and the wake redials the supervisor performed (after its own
+// re-check: a wake whose carrier was fresh, or that had no usable path, is not counted), for 对比测试's arms
+// (DESIGN19 REL-B). Memory only; -1, -1 without a tunnel.
+func (t *Tunnel) WakeCounts() (wakes, redials int64) {
+	if t == nil || t.mgr == nil {
+		return -1, -1
+	}
+	return t.mgr.idle.wakes.Load(), t.mgr.idle.wakeRedials.Load()
+}
+
+// IdleRamps returns how many idle-keeper ramps began (wg.EnableIdleKeepers), 0 with the switch off or no cover,
+// -1 for a closed manager.
+func (t *Tunnel) IdleRamps() int64 {
+	if t == nil || t.mgr == nil {
+		return -1
+	}
+	if t.mgr.obf == nil {
+		return 0
+	}
+	return t.mgr.obf.ramps.Load()
+}
+
 func (t *Tunnel) IdlePacketsSent() int64 {
 	if t == nil || t.mgr == nil {
 		return -1

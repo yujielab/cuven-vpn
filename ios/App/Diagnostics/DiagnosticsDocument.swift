@@ -85,6 +85,36 @@ struct DiagnosticsFacts: Sendable {
     var mailbox = MailboxState(keyConfigured: false)
     /// How the saved profile names its server on a TLS carrier (DESIGN19 FP-3); nil without one.
     var serverName: ServerName? = nil
+    /// How the tunnel's HTTPS/3 carriers sent their envelopes over this tunnel session (cumulative
+    /// across reconnects), from one statistics reply; nil on another carrier, while the counters are
+    /// unknown, or with no reply.
+    var http3Packets: TunnelStatsSnapshot.HTTP3Packets? = nil
+    /// The core's IP-freeze mark from the same reply; shown only while true.
+    var serverIPLikelyBlocked = false
+
+    /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
+    /// sent either way. No mark: there is no agreed threshold yet.
+    static func http3PacketsText(_ packets: TunnelStatsSnapshot.HTTP3Packets) -> String {
+        let total = packets.datagrams + packets.capsules
+        let share = total > 0 ? (Double(packets.capsules) / Double(total) * 1000).rounded() / 10 : 0
+        var text = "数据报 \(grouped(packets.datagrams)) · 数据流 \(grouped(packets.capsules))（\(String(format: "%.1f", share))%）· 丢弃 \(grouped(packets.drops))"
+        // hs's split envelopes (option C): shown only once some were sent, received or left incomplete.
+        let sent = packets.splitSent ?? 0, received = packets.splitReceived ?? 0
+        if sent > 0 || received > 0 { text += " · 拆分 发出 \(grouped(sent)) / 收到 \(grouped(received))" }
+        if let incomplete = packets.splitIncomplete, incomplete > 0 { text += " · 拆分未拼合 \(grouped(incomplete))" }
+        return text
+    }
+
+    /// 1234567 → 「1,234,567」, whatever the locale.
+    static func grouped(_ value: Int64) -> String {
+        let digits = String(value.magnitude)
+        var out = ""
+        for (index, digit) in digits.enumerated() {
+            if index > 0, (digits.count - index) % 3 == 0 { out.append(",") }
+            out.append(digit)
+        }
+        return value < 0 ? "-" + out : out
+    }
 
     /// FP-3: a server reached by bare IP with a certificate pin and no TLS server name (SNI) is
     /// easier to identify than one behind a domain; the owner chose to recommend a domain relay and
@@ -167,6 +197,8 @@ struct DiagnosticsDocument: Equatable, Sendable {
     var sections: [Section]
     /// Added to the verdict line: under rule 2, once the mailbox delivered statistics.
     var verdictNote: String?
+    /// 「应用版本」 as the copied text's first line, so a pasted report names its build.
+    var appVersion: String = ""
 
     /// The verdict line as shown and copied.
     var verdictLine: String {
@@ -196,12 +228,14 @@ struct DiagnosticsDocument: Equatable, Sendable {
             }
         }
         let note = verdict.rule == 2 && facts.mailbox.tally.accepted > 0 ? mailboxNote : nil
-        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note)
+        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note, appVersion: facts.appVersion)
     }
 
     /// The text 「复制诊断信息」 copies: the same lines as the screen, masked the same way.
     var text: String {
-        var lines = ["Cuven Solomon 诊断", "结论：\(verdictLine)" + (verdict.rule.map { "（规则 \($0)）" } ?? "")]
+        var lines = ["Cuven Solomon 诊断"]
+        if !appVersion.isEmpty { lines.append("应用版本：\(appVersion)") }
+        lines.append("结论：\(verdictLine)" + (verdict.rule.map { "（规则 \($0)）" } ?? ""))
         for section in sections {
             lines.append("")
             lines.append("【\(section.title)】")
@@ -483,11 +517,18 @@ struct DiagnosticsDocument: Equatable, Sendable {
         switch facts.serverName {
         case .bareIP:
             rows.append(Row(key: "服务器名称", value: "仅 IP 地址（无 SNI）", mark: .warn,
-                            footnote: "直接用 IP 地址和证书指纹连接、不发送域名，这种连接更容易被识别。建议在服务器上改用域名中继（安装时加 --domain 和伪装站点），IP 地址方式仍可继续使用。"))
+                            footnote: "直接用 IP 地址和自签名证书指纹连接、不发送域名，这是备用方式，更容易被识别。默认应使用你自己的域名：在服务器上重新运行一键部署脚本并加 --domain 你的域名（以及伪装站点）。IP 地址方式仍可继续使用。"))
         case .domain:
             rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
         case .notApplicable, nil:
             break
+        }
+        if facts.serverIPLikelyBlocked {
+            rows.append(Row(key: "服务器 IP", value: "可能已被封锁", mark: .warn,
+                            footnote: "连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"))
+        }
+        if let packets = facts.http3Packets {
+            rows.append(Row(key: "HTTP/3 报文（本次连接）", value: DiagnosticsFacts.http3PacketsText(packets)))
         }
         rows.append(Row(key: "路由", value: [
             "全部网络 \(onOff(connection.includeAllNetworks))",
@@ -496,8 +537,9 @@ struct DiagnosticsDocument: Equatable, Sendable {
         ].joined(separator: " · ")))
         rows.append(Row(key: "应用版本", value: facts.appVersion))
         let appexBuild = facts.appex?.build
-        let sameBuild = appexBuild != nil && appexBuild == facts.app.build
-        rows.append(Row(key: "扩展包版本", value: appexBuild ?? "—", mark: appexBuild == nil ? nil : (sameBuild ? .pass : .warn),
+        let sameBuild = appexBuild != nil && appexBuild == facts.app.build && facts.appex?.commit == facts.app.commit
+        let appexText = appexBuild.map { "\($0) · 提交 \(AppVersionText.commit(facts.appex?.commit))" }
+        rows.append(Row(key: "扩展包版本", value: appexText ?? "—", mark: appexBuild == nil ? nil : (sameBuild ? .pass : .warn),
                         footnote: appexBuild != nil && !sameBuild ? "与应用不同" : nil))
         return rows
     }

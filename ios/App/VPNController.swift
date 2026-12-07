@@ -314,6 +314,7 @@ final class VPNController: ObservableObject {
                 let pendingWipe = UserDefaults.standard.bool(forKey: Self.pendingCredentialWipeKey)
                 // No tunnel of this app can be running, so no mailbox item is in use (SPEC8-mailbox).
                 KeychainMailboxStore.removeAll()
+                SessionTicketKeychain.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -1012,6 +1013,7 @@ final class VPNController: ObservableObject {
         // which this app cannot see, still refers to them.
         for reference in references { KeychainCredential.remove(reference: reference) }
         KeychainMailboxStore.removeAll()
+        SessionTicketKeychain.removeAll()
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()

@@ -3,9 +3,15 @@
 package fieldlab
 
 import (
+	"cmp"
+	"errors"
+	"maps"
+	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
@@ -25,6 +31,21 @@ type Path struct {
 	// (and its loss) on its own, the datagram delivered only if both
 	// arrive. A packet that needs more than two fragments is dropped.
 	Fragment bool
+	// ClientLink: the client's own link has the MTU, so its kernel knows it
+	// (MSS clamped, local fragmentation or EMSGSIZE); downstream packets above
+	// it are dropped without ICMP. This is the access-1400 model; it excludes
+	// Fragment. Only a path layer with a client-side link (dns's bridge) can
+	// apply it: NewUDPProxy refuses it.
+	ClientLink bool
+	// Inject is an attacker on the path (A9 security cells): "garbage" sends
+	// a random datagram (16-1400 bytes) to each endpoint every InjectEvery
+	// from the peer's own address and port (the strongest blind attacker,
+	// who knows the 4-tuple); "replay" sends each datagram a second time
+	// InjectEvery later (an on-path replayer). "" injects nothing.
+	Inject string
+	// InjectEvery is the garbage interval or the replay delay (10 ms when
+	// zero).
+	InjectEvery time.Duration
 }
 
 // DefaultMTU is the path MTU when Path.MTU is zero.
@@ -67,12 +88,18 @@ type UDPProxy struct {
 	closed   bool
 	upMTU    MTUStats
 	downMTU  MTUStats
+	inject   string
+	every    time.Duration
+	injected atomic.Uint64
 	upQ      *delayQueue
 	downQ    *delayQueue
 }
 
 // NewUDPProxy listens on a free loopback port and relays to target.
 func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, error) {
+	if path.ClientLink {
+		return nil, errors.New("fieldlab: the UDP proxy has no client-side link; a ClientLink path needs the bridge")
+	}
 	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return nil, err
@@ -87,10 +114,15 @@ func NewUDPProxy(target netip.AddrPort, path Path, seed uint64) (*UDPProxy, erro
 		backends: map[netip.AddrPort]*net.UDPConn{},
 		mtu:      path.mtu(),
 		frag:     path.Fragment,
+		inject:   path.Inject,
+		every:    cmp.Or(path.InjectEvery, 10*time.Millisecond),
 		upQ:      newDelayQueue(),
 		downQ:    newDelayQueue(),
 	}
 	go p.readFront()
+	if p.inject == "garbage" {
+		go p.garbage()
+	}
 	return p, nil
 }
 
@@ -145,6 +177,42 @@ func (p *UDPProxy) cross(link *emulate.Link, pieces []int, pkt emulate.Packet) (
 	return done, true
 }
 
+// Injected is the number of datagrams the path's attacker sent.
+func (p *UDPProxy) Injected() uint64 { return p.injected.Load() }
+
+// garbage sends random datagrams to every endpoint from its peer's address
+// until the proxy closes: to each client from the front socket (the address
+// the client sends to) and to the server from that client's backend socket.
+func (p *UDPProxy) garbage() {
+	r := rand.New(rand.NewPCG(1, 2))
+	t := time.NewTicker(p.every)
+	defer t.Stop()
+	buf := make([]byte, 1400)
+	for range t.C {
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return
+		}
+		backs := make(map[netip.AddrPort]*net.UDPConn, len(p.backends))
+		maps.Copy(backs, p.backends)
+		p.mu.Unlock()
+		for client, back := range backs {
+			for _, send := range []func([]byte){
+				func(b []byte) { _, _ = p.front.WriteToUDPAddrPort(b, client) },
+				func(b []byte) { _, _ = back.Write(b) },
+			} {
+				n := 16 + r.IntN(len(buf)-16)
+				for i := range buf[:n] {
+					buf[i] = byte(r.Uint32())
+				}
+				send(buf[:n])
+				p.injected.Add(1)
+			}
+		}
+	}
+}
+
 // MaxLateness is the most any packet was delivered after its scheduled time.
 func (p *UDPProxy) MaxLateness() time.Duration { return max(p.upQ.lateness(), p.downQ.lateness()) }
 
@@ -179,6 +247,9 @@ func (p *UDPProxy) readFront() {
 			continue
 		}
 		p.upQ.push(at, func() { _, _ = back.Write(data) })
+		if p.inject == "replay" {
+			p.upQ.push(at.Add(p.every), func() { _, _ = back.Write(data); p.injected.Add(1) })
+		}
 	}
 }
 
@@ -216,6 +287,9 @@ func (p *UDPProxy) backend(client netip.AddrPort) (*net.UDPConn, error) {
 			}
 			to := net.UDPAddrFromAddrPort(client)
 			p.downQ.push(at, func() { _, _ = p.front.WriteToUDP(data, to) })
+			if p.inject == "replay" {
+				p.downQ.push(at.Add(p.every), func() { _, _ = p.front.WriteToUDP(data, to); p.injected.Add(1) })
+			}
 		}
 	}()
 	return b, nil
@@ -234,8 +308,7 @@ func (p *UDPProxy) Close() {
 	p.downQ.close()
 }
 
-// delayQueue runs actions at their times, in order (a link's arrival times
-// never decrease, so a FIFO suffices).
+// delayQueue runs actions at their times, in time order.
 type delayQueue struct {
 	mu     sync.Mutex
 	items  []delayed
@@ -268,7 +341,14 @@ func (q *delayQueue) push(at time.Time, act func()) {
 		q.mu.Unlock()
 		return
 	}
-	q.items = append(q.items, delayed{at, act})
+	// Insert by time, scanning from the tail: a link's own arrivals never
+	// decrease, but an injected replay is due later than the originals that
+	// follow it, and must not hold them back.
+	i := len(q.items)
+	for i > 0 && q.items[i-1].at.After(at) {
+		i--
+	}
+	q.items = slices.Insert(q.items, i, delayed{at, act})
 	q.mu.Unlock()
 	select {
 	case q.wake <- struct{}{}:

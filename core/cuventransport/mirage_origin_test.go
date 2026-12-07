@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -157,26 +159,37 @@ func TestOriginDialEarly(t *testing.T) {
 func TestOriginDialDiscarded(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	cert := newTestCertificate(t)
-	closed := make(chan int, 4)
-	origin := scriptedOrigin(t, cert, func(c net.Conn) {
+	accepted, closed := make(chan struct{}, 4), make(chan int, 4)
+	origin := scriptedOrigin(t, cert, func(c net.Conn) { // every connection after the start check
+		accepted <- struct{}{}
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		n, _ := io.Copy(io.Discard, c)
 		closed <- int(n)
 		c.Close()
 	})
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key},
 		HTTPS3Options{Mirage: MirageStrict, MirageOrigin: mirageOriginOptions(cert, origin)})
-	device := mirageDial(t, f.tcp, f.cert, key)
-	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+	// The device's early dial connects before its hello is sent, so the discard surely meets a connected dial.
+	raw, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the origin never saw the device's early dial")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if status := mirageCarrier(t, mirageClient(t, raw, f.cert, key), key); status != http.StatusOK {
 		t.Fatalf("the device got HTTP %d", status)
 	}
-	// Either the early dial connected and was closed without a byte, or the token verified before it connected and
-	// the cancelled dial never reached the origin (a loaded machine): both are right.
 	select {
 	case n := <-closed:
 		if n != 0 {
 			t.Fatalf("the discarded origin connection carried %d bytes", n)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
+		t.Fatal("the device's early origin connection was not closed")
 	}
 }
 
@@ -196,12 +209,14 @@ func TestOriginDialProxyHeaderOnSplice(t *testing.T) {
 		n       int // bytes read in all (0: none, not even a header)
 	}
 	conns := make(chan seen, 8)
+	accepted := make(chan struct{}, 8)
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
+			accepted <- struct{}{}
 			go func() {
 				defer c.Close()
 				c.SetDeadline(time.Now().Add(3 * time.Second))
@@ -226,18 +241,29 @@ func TestOriginDialProxyHeaderOnSplice(t *testing.T) {
 	options := mirageOriginOptions(cert, ln.Addr().String())
 	options.ProxyProtocol = true
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, MirageOrigin: options})
+	<-accepted // the start check
 
-	device := mirageDial(t, f.tcp, f.cert, key)
-	if status := mirageCarrier(t, device, key); status != http.StatusOK {
+	// The device's early dial connects before its hello is sent, so the discard surely meets a connected dial.
+	raw, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the origin never saw the device's early dial")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if status := mirageCarrier(t, mirageClient(t, raw, f.cert, key), key); status != http.StatusOK {
 		t.Fatalf("the device got HTTP %d", status)
 	}
-	// The early dial was closed without a byte, or cancelled before it connected (a loaded machine).
 	select {
 	case s := <-conns:
 		if s.n != 0 {
 			t.Fatalf("the device's discarded origin connection carried %d bytes (command %#x)", s.n, s.command)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
+		t.Fatal("the device's early origin connection was not closed")
 	}
 
 	visitor, err := net.Dial("tcp4", f.tcp)
@@ -441,12 +467,7 @@ func TestSpliceClientReset(t *testing.T) {
 func TestMirageOriginDownAtStart(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	cert := newTestCertificate(t)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	down := ln.Addr().String()
-	ln.Close()
+	down := reservedClosedPort(t)
 	origin := mirageOriginOptions(cert, down)
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, MirageOrigin: origin})
 	if origin.active() {
@@ -463,6 +484,28 @@ func TestMirageOriginDownAtStart(t *testing.T) {
 	if err := bad.CheckMirageOrigin(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}); err == nil {
 		t.Fatal("a private origin was accepted")
 	}
+}
+
+// reservedClosedPort returns a loopback address that refuses connections and that no listener can take while the
+// test runs: the local port of an open client connection, whose listener is closed. A closed listener's port alone
+// could be handed by the OS to the next listener (the twin's: CI saw "the origin is the twin address itself").
+func reservedClosedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close(); server.Close() })
+	return client.LocalAddr().String()
 }
 
 // TestOriginDownAfterFailedDial: once an early dial fails, the route is down at once (decoy-only, no early dial), so
@@ -506,5 +549,92 @@ func TestOriginDownAfterFailedDial(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	if status := mirageCarrier(t, mirageClient(t, raw, f.cert, key), key); status != http.StatusOK {
 		t.Fatalf("a device with a hello 1.5 s late got HTTP %d", status)
+	}
+}
+
+// TestOriginDownWhenBlackholed: an origin that drops SYNs (its accept queue full) makes the early dial time out;
+// that counts as a failure, so the route goes down at once instead of making each visitor wait for the dial.
+func TestOriginDownWhenBlackholed(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	saved := twinDialTimeout
+	t.Cleanup(func() { twinDialTimeout = saved })
+	twinDialTimeout = 300 * time.Millisecond
+
+	// A listener with a backlog of 0 that accepts only the start check: then its queue fills and SYNs are dropped.
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Listen(fd, 0); err != nil {
+		t.Fatal(err)
+	}
+	file := os.NewFile(uintptr(fd), "blackhole")
+	ln, err := net.FileListener(file)
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept() // the start check
+		if err != nil {
+			return
+		}
+		tls.Server(c, cert.server.Clone()).Handshake()
+		c.Close()
+	}()
+	options := mirageOriginOptions(cert, ln.Addr().String())
+	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, MirageOrigin: options})
+	if !options.active() {
+		t.Fatal("not active after the start check")
+	}
+	for range 3 { // fill the accept queue
+		if c, err := net.DialTimeout("tcp4", ln.Addr().String(), 200*time.Millisecond); err == nil {
+			defer c.Close()
+		}
+	}
+	visitor, err := net.Dial("tcp4", f.tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer visitor.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for options.active() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if options.active() {
+		t.Fatal("a blackholed origin's timed-out dial did not take the route down")
+	}
+}
+
+// TestOriginRecoveryLogged: after a failed early dial took the route down, the next successful check says so in
+// the operator log, once.
+func TestOriginRecoveryLogged(t *testing.T) {
+	cert := newTestCertificate(t)
+	origin := startOrigin(t, cert)
+	options := mirageOriginOptions(cert, origin)
+	var logged []string
+	options.Warn = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	tcp, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer tcp.Close()
+	if err := options.CheckMirageOrigin(tcp.Addr()); err != nil || !options.active() {
+		t.Fatalf("start: %v", err)
+	}
+	logged = nil
+	options.down.Store(true) // an early dial failed
+	if err := options.Check(); err != nil || !options.active() {
+		t.Fatalf("recheck: %v", err)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "reachable again") {
+		t.Fatalf("logged %q", logged)
+	}
+	logged = nil
+	options.Check()
+	if len(logged) != 0 {
+		t.Fatalf("a steady check logged %q", logged)
 	}
 }

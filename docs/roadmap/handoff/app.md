@@ -66,8 +66,13 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
 | (done after merge 64500c83, lead: BBRv3 gated) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
-| `git revert 7c81a142` (restores `func init() { setFastResume = wg.SetFastResume }` in `experimental_fastresume.go`: lists 快速恢复连接, DESIGN19) | hs's `wg.SetFastResume` (claude/r16-hs dcb11cb) |
-| `git revert e1bb87d` (restores the extension's read of `Stats.IdlePacketsSent` into 扩展资源 「空闲时发出的包」, COST-A) | agile's counter (COST-5a): outer packets sent while no inner packet crossed for ≥ N s; int64, -1 unknown |
+| `git revert e8ca407f` (Stats.SplitPiecesSent/SplitPiecesReceived/SplitIncomplete: hooks 3b15ada2 stats.go + 740fc8ca stats_test.go, verified on hs af3ff1cd); release with b361279a below | hs's option C (af3ff1cd) on dev |
+| `git revert b361279a` (re-cut e3540cdd on today's SessionStatistics.swift: the extension reads MobileStats.splitPiecesSent/splitPiecesReceived/splitIncomplete after capsuleDrops; 诊断's 拆分 parts show. The older 298e600f/969b532a pair is net zero: do not revert 969b532a) | hs's option C commit with SplitPiecesSent/SplitPiecesReceived/SplitIncomplete in netpath.Counters, and my stats.go hook for mobile.Stats |
+| `git revert 3b85e641` (唤醒后立即重连's ⓘ: 「唤醒时没有可用网络，则在网络恢复后立即更换通道。」) | agile's pending-wake-redial fix (TestWakeRedialWaitsForNetwork) on dev |
+| `git revert fca89c3a` (41ccbc4e, wake(): `verifies = engine.wake() ? true : checkConnection()`; the getter pair 75b87a55/96b0dc8a is net zero, do not revert 96b0dc8a) | agile's 6e0ab16a (Engine.Wake returns "the core asked for a wake redial") on dev; NEVER before: with the old return value it skips every Cuven Solomon probe |
+| `git revert b53061a4` (cf2d7493, 握手合并's ⓘ 「…之后（隧道扩展重新启动前）连接该服务器不再合并；第一次连接仍会合并…」 and Memory 「已确认支持或不接受的服务器（最多 16 个）」; dbdeb78f/002df8ca is net zero, do not revert 002df8ca; RelayBit stays none while wg.CoalescesWithoutGrant() is true) | agile's 988fe81d on dev; the lead mirrors the sentence in README:440 |
+| `git revert d31f3cf6` (f3c10b9d: the tunnel saves and imports Cuven Solomon's TLS session tickets, DECISIONS.md #7; the Go hooks 986c8999..2a7f7f61 and the keychain item, manifest row and removal 2b4bf45e ship now and are inert without it) | the lead's README:123 and PrivacyView:20 text: replace 「，扩展进程结束时清除，不写入存储。」 with 「；其中 Cuven Solomon 的 TLS 会话票据另在钥匙串中保存一份（只存于本机、不同步，只对应当前服务器和密钥），供扩展重启后的首次连接恢复会话，高安全模式不保存，「删除配置和密钥」时删除；其余在扩展进程结束时清除，不写入存储。」 |
+| `git revert 5f87820a` (e6559d2a: SessionStatistics reads `stats.serverIPLikelyBlocked`; 59e8fbd2 (诊断 row, connection card strip, snapshot field) and the stub 49b89e0d ship now and stay inert) | decide's hook 81fe2a1d (core/mobile/stats.go Stats.ServerIPLikelyBlocked) on dev; NEVER before: the gomobile build lacks the property. The README:123 / PrivacyView:20 list of what a stats reply holds gains 「服务器 IP 是否可能被封锁的标记」 (lead's text) |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
@@ -203,9 +208,11 @@ REL-5 提前安装隧道设置 (`early-settings`):
   second profile.
 Device gate (not run): 20 cold starts per network type; the "during start" leak row.
 
-REL-B 唤醒后立即重连 (`wake-redial`): `wake()`'s early `idleSeconds()` read, the skipped `checkConnection()`, the
-0 s retry through `connectionFailed(.wake, immediate:)`, and the Solomon-wake counters in `SessionStatistics`.
+REL-B 唤醒后立即重连 (`wake-redial`, owned by the core since batch 6): `engine.setWakeRedial` at each Cuven Solomon
+engine start, `sleep()`'s `engine.sleep()` before its completion, `wake()`'s `engine.wake()` before today's probe (also
+before the session is ready), and the Solomon-wake counter in `SessionStatistics`. The core's `Stats.Wakes` and
+`Stats.WakeRedials` (agile, next batch) are to replace that counter and fill 对比测试's 「唤醒后重连」 row.
 Device gate (not run): wake-to-first-byte (Solomon only).
 
-COST-A 扩展资源: 「空闲时发出的包」 stays 「—」 while e1bb87d holds the extension's read of `Stats.IdlePacketsSent`
-(agile's counter); 「Go 垃圾回收」 and 「CPU 时间」 read on a device only.
+COST-A 扩展资源: 「空闲时发出的包」, 「Go 垃圾回收」 and 「CPU 时间」 read on a device only (the hold on
+`Stats.IdlePacketsSent` was released with agile's counter in batch 6).

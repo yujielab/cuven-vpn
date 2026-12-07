@@ -529,14 +529,19 @@ func TestControllerRefusedInstallNeverCounts(t *testing.T) {
 	}
 }
 
+// hystartTraceRounds is hystartTrace's length: enough rounds for HyStart++ (patch 26) to enter Conservative Slow
+// Start on the first RTT rise and end slow start after its 5 CSS rounds.
+const hystartTraceRounds = 12
+
 // hystartTrace: rounds of 40 packets sent at once, each acknowledged on its
-// own with no loss, the RTT rising 15 ms a round from 50 ms: hybrid slow
-// start ends slow start (cwnd ≥ 16 packets, ≥ 8 samples a round, the round's
-// minimum RTT past minRTT plus its threshold).
+// own with no loss, the RTT rising 15 ms a round from 50 ms: HyStart++ (patch
+// 26) enters CSS at the first rise (cwnd ≥ 16 packets, ≥ 8 samples a round,
+// the round's minimum RTT past the last round's plus its threshold) and ends
+// slow start after 5 CSS rounds.
 func hystartTrace() []ccOp {
 	var ops []ccOp
 	pn := protocol.PacketNumber(1)
-	for round := range 6 {
+	for round := range hystartTraceRounds {
 		ops = append(ops, ccOp{kind: 0, n: 40, ackElc: true})
 		rtt := 50*time.Millisecond + time.Duration(round)*15*time.Millisecond
 		for i := range 40 {
@@ -552,9 +557,11 @@ func hystartTrace() []ccOp {
 }
 
 // R3: the built-in NewReno maps OnRTTUpdated to MaybeExitSlowStart. On a
-// trace that leaves slow start through hybrid slow start (no loss), the
-// direct sender does leave it, and the one behind the Controller interface
-// matches it step by step.
+// trace that leaves slow start through delay (no loss), the direct sender does
+// leave it, and the one behind the Controller interface matches it step by
+// step. Since patch 26 (HyStart++, RFC 9406) an RTT rise first enters CSS
+// (growth a quarter of slow start's) and slow start ends only after 5 CSS
+// rounds.
 func TestControllerHybridSlowStart(t *testing.T) {
 	ops := hystartTrace()
 	t0 := monotime.Now()
@@ -568,15 +575,25 @@ func TestControllerHybridSlowStart(t *testing.T) {
 	}
 	slow := func(h *sentPacketHandler) bool { return h.congestion.(interface{ InSlowStart() bool }).InSlowStart() }
 	var want []protocol.ByteCount
-	left := false
-	replay(t, direct, t0, ops, func(_ int, _ monotime.Time) {
+	leftAt := -1
+	replay(t, direct, t0, ops, func(step int, _ monotime.Time) {
 		want = append(want, direct.h.congestion.GetCongestionWindow())
-		if !slow(direct.h) {
-			left = true
+		if leftAt < 0 && !slow(direct.h) {
+			leftAt = step
 		}
 	})
-	if !left || direct.h.connStats.PacketsLost.Load() != 0 {
-		t.Fatalf("the trace did not leave slow start by the RTT (left %v, %d lost)", left, direct.h.connStats.PacketsLost.Load())
+	if leftAt < 0 || direct.h.connStats.PacketsLost.Load() != 0 {
+		t.Fatalf("the trace did not leave slow start by the RTT (left at step %d, %d lost)", leftAt, direct.h.connStats.PacketsLost.Load())
+	}
+	// Each round is 41 ops (one send, 40 ACKs). The first rise is in round 1: slow start may end no earlier than
+	// 5 CSS rounds later, and a CSS round grows the window by under half what a slow-start round does.
+	const opsPerRound = 41
+	if round := leftAt / opsPerRound; round < 5 {
+		t.Fatalf("slow start ended in round %d, before HyStart++'s 5 CSS rounds", round)
+	}
+	growth := func(round int) protocol.ByteCount { return want[(round+1)*opsPerRound-1] - want[round*opsPerRound] }
+	if css, ss := growth(3), growth(0); css*2 >= ss {
+		t.Fatalf("CSS round grew %d bytes, slow start round %d: not conservative", css, ss)
 	}
 	replay(t, viaController, t0, ops, func(step int, _ monotime.Time) {
 		if got := viaController.h.congestion.GetCongestionWindow(); got != want[step] {

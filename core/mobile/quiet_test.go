@@ -120,6 +120,9 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"ExperimentalList": func() { ExperimentalList() },
 		"ExperimentalSet":  func() { ExperimentalSet("", "", "") },
 
+		"Engine.SetSessionTickets": func() { engine.SetSessionTickets(nil) },
+		"Engine.SessionTickets":    func() { engine.SessionTickets() },
+
 		"ModulesInit":               func() { _ = ModulesInit("") },
 		"ModulesList":               func() { ModulesList() },
 		"ModulesCheckIndex":         func() { _, _ = ModulesCheckIndex(nil, nil) },

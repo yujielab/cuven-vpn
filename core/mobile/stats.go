@@ -60,6 +60,15 @@ type Stats struct {
 	// the wire, keepalives and cover (DESIGN19 COST-5a, COST-A). -1 when the transport does not count them (HY2),
 	// 0 before Start. Memory only.
 	IdlePacketsSent int64
+	// Wakes counts the Engine.Wake calls that ended a Sleep; WakeRedials the wake redials the core performed
+	// (唤醒后立即重连: after a sleep longer than the carrier's idle timeout, with no carrier fresh since and a usable
+	// path), so 对比测试's arms count both the same way (DESIGN19 REL-B). -1 when the transport does not take part
+	// (HY2), 0 before Start. Memory only.
+	Wakes, WakeRedials int64
+	// IdleKeeperRamps counts the idle-keeper ramps begun (闲置时减少心跳, 实验性: the keepers' silences widen once
+	// the tunnel is idle). -1 when the transport does not take part (HY2), 0 before Start or with the switch off.
+	// Memory only.
+	IdleKeeperRamps int64
 	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
 	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
 	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
@@ -90,6 +99,16 @@ type Stats struct {
 	TunnelCCFallbacks                int64
 	// TunnelCCBBR3Unavailable: BBRv3 was chosen and NewReno uploads instead, since BBRv3 has not passed its gate.
 	TunnelCCBBR3Unavailable bool
+	// The HTTPS/3 carrier's envelopes sent as QUIC DATAGRAMs, as DATAGRAM capsules on the request stream, and dropped
+	// for want of the relay's receive window (netpath.Counters); -1 when not counted. Counts only (诊断's HTTP/3 报文).
+	DatagramsSent, CapsulesSent, CapsuleDrops int64
+	// ServerIPLikelyBlocked: the relay's address froze repeatedly on this network (the IP-freeze rule: connections
+	// cut after their first ~16–20 KB, on two carriers or three times in 10 minutes). Cleared by a sustained
+	// connection to it, else after an hour. For 诊断 and the connection card (app).
+	ServerIPLikelyBlocked bool
+	// Split envelope pieces sent and received (hs's option C, two pieces per split message; not in DatagramsSent), and
+	// pairs the receiver gave up on; cumulative for the tunnel session, -1 when not counted. Counts only (诊断).
+	SplitPiecesSent, SplitPiecesReceived, SplitIncomplete int64
 	// TunnelCCRequested is the upload controller asked for, 自动 resolved ("newreno", "breaker", "bbr3"; "" as
 	// TunnelCCUpload).
 	TunnelCCRequested string
@@ -124,8 +143,13 @@ func (e *Engine) Stats() *Stats {
 	stats.PaddingBytesSent, stats.PaddingBytesReceived = c.PaddingBytesSent, c.PaddingBytesReceived
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
+	stats.DatagramsSent, stats.CapsulesSent, stats.CapsuleDrops = c.DatagramsSent, c.CapsulesSent, c.CapsuleDrops
+	stats.SplitPiecesSent, stats.SplitPiecesReceived, stats.SplitIncomplete = c.SplitPiecesSent, c.SplitPiecesReceived, c.SplitIncomplete
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	stats.IdlePacketsSent = wire.idleSent
+	stats.ServerIPLikelyBlocked = wire.ipBlocked
+	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
+	stats.IdleKeeperRamps = wire.idleRamps
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
@@ -236,10 +260,22 @@ type wireTotals struct {
 	ccRequested          string
 	// idleSent is IdlePacketsSent (-1 unknown), from idleSource.
 	idleSent int64
+	// ipBlocked is the tunnel's IP-freeze mark (ServerIPLikelyBlocked).
+	ipBlocked bool
+	// wakes and wakeRedials are Wakes and WakeRedials (-1 unknown), from wakeSource.
+	wakes, wakeRedials int64
+	// idleRamps is IdleKeeperRamps (-1 unknown), from rampSource.
+	idleRamps int64
 }
 
 // idleSource is implemented by *wg.Tunnel: envelopes sent while idle (DESIGN19 COST-5a).
 type idleSource interface{ IdlePacketsSent() int64 }
+
+// wakeSource is implemented by *wg.Tunnel: REL-B's wake counts.
+type wakeSource interface{ WakeCounts() (wakes, redials int64) }
+
+// rampSource is implemented by *wg.Tunnel: idle-keeper ramps begun.
+type rampSource interface{ IdleRamps() int64 }
 
 // shaperStatsSource is implemented by *shaping.Provable.
 type shaperStatsSource interface{ Stats() shaping.ProvableStats }
@@ -286,6 +322,8 @@ type counterSource interface{ Counters() netpath.Counters }
 var uncounted = netpath.Counters{
 	PaddingBytesSent: -1, PaddingBytesReceived: -1, CoverBytesSent: -1, CoverBytesReceived: -1,
 	CarrierReconnects: -1, PathMigrations: -1, CarrierFallbacks: -1,
+	DatagramsSent: -1, CapsulesSent: -1, CapsuleDrops: -1,
+	SplitPiecesSent: -1, SplitPiecesReceived: -1, SplitIncomplete: -1,
 }
 
 // wireSnapshot reads the session's carrier counters. It never blocks.
@@ -300,6 +338,17 @@ func (s *session) wireSnapshot() wireTotals {
 	totals.idleSent = -1
 	if source, ok := s.tunnel.(idleSource); ok {
 		totals.idleSent = source.IdlePacketsSent()
+	}
+	if b, ok := s.tunnel.(interface{ ServerIPLikelyBlocked() bool }); ok {
+		totals.ipBlocked = b.ServerIPLikelyBlocked()
+	}
+	totals.wakes, totals.wakeRedials = -1, -1
+	if source, ok := s.tunnel.(wakeSource); ok {
+		totals.wakes, totals.wakeRedials = source.WakeCounts()
+	}
+	totals.idleRamps = -1
+	if source, ok := s.tunnel.(rampSource); ok {
+		totals.idleRamps = source.IdleRamps()
 	}
 	if snap := s.cc.Load(); snap != nil {
 		totals.ccUpload, totals.ccDownload, totals.ccFallbacks = snap.upload, snap.download, snap.fallbacks

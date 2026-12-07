@@ -41,7 +41,25 @@ type coverLink interface {
 	// keepalive makes wireguard-go send a keepalive now, or start a
 	// handshake when it has no current keypair (Peer.SendKeepalive).
 	keepalive()
+	// innerIdle reports whether the tunnel is locally idle (COST-5a: no inner
+	// packet for 30 s, or asleep).
+	innerIdle() bool
 }
+
+// idleKeepers is the 实验性 idle-keeper switch (EnableIdleKeepers), off by default.
+var idleKeepers atomic.Bool
+
+// idleRampMin and idleRampMax bound the randomized ramp over which the keepers widen after the idle boundary.
+// Variables for tests; each obfuscation copies them when it is made.
+var idleRampMin, idleRampMax = 30 * time.Second, 120 * time.Second
+
+// EnableIdleKeepers turns the idle-keeper experiment on or off for every tunnel. Once a tunnel is locally idle
+// (COST-5a), the keepers' silences widen over a randomized 30–120 s ramp (so the onset is no fixed timer, R4) from
+// today's ranges to cover.IdleKeeperMin–IdleKeeperMax; at the end of the ramp the WireGuard keepalive is the single
+// keeper (it refreshes the relay session, QUIC's idle timer and the NAT binding alike), and the QUIC keeper's cover
+// stops. The first inner packet returns both to today's ranges at once. The connect and idle-end episodes are
+// unchanged. Off by default: it changes the idle rhythm, so it needs the classifier cells before it can be listed.
+func EnableIdleKeepers(on bool) { idleKeepers.Store(on) }
 
 const (
 	// coverOverhead is the fixed length a version 3 envelope adds.
@@ -89,7 +107,7 @@ type clientObfuscation struct {
 	lastWG       atomic.Int64 // A WireGuard message was sent or received.
 	passiveFrom  atomic.Int64 // First transport data received since the last send.
 	passiveArmed atomic.Bool  // The run loop has a passive deadline armed.
-	lastReal     atomic.Int64 // Real data (not a keepalive) in either direction.
+	lastReal     atomic.Int64 // Inner transport data with content, in either direction.
 
 	mu       sync.Mutex
 	rng      *rand.Rand
@@ -107,8 +125,22 @@ type clientObfuscation struct {
 	bytes        cover.Bucket
 	startupUntil time.Time
 	wgDelay      time.Duration
-	wgAttempt    int64 // Tick of the keeper's last keepalive.
-	passiveFor   int64 // passiveFrom value passiveDelay was drawn for.
+	// stretched: the idle-keeper ramp has begun (idleKeepers); real data ends it. An atomic so that the receive
+	// path's check costs one load with the switch off.
+	stretched atomic.Bool
+	// idleFrom is the tick the ramp began, ramp its length, quicOff that it is complete (the WireGuard keepalive
+	// is the single keeper). rampMin and rampMax are idleRampMin and idleRampMax as made. o.mu holds them.
+	idleFrom         int64
+	ramp             time.Duration
+	quicOff          bool
+	rampMin, rampMax time.Duration
+	// aligned mirrors quicOff for the health monitor; keeperFired is signalled when the single keeper sends its
+	// keepalive, so the monitor's probe rides the same radio wake (alignedKeeper).
+	aligned      atomic.Bool
+	keeperFired  chan struct{}
+	ramps        atomic.Int64 // Idle ramps begun (tests).
+	wgAttempt    int64        // Tick of the keeper's last keepalive.
+	passiveFor   int64        // passiveFrom value passiveDelay was drawn for.
 	passiveDelay time.Duration
 	quicDelay    time.Duration
 	quicAttempt  time.Time
@@ -132,14 +164,17 @@ func newClientObfuscationWith(level cover.Level, state *cover.State, cost func()
 		state = cover.NewState()
 	}
 	o := &clientObfuscation{
-		level: level,
-		state: state,
-		cost:  cost,
-		link:  link,
-		clock: clock,
-		epoch: clock(),
-		wake:  make(chan struct{}, 1),
-		rng:   rng,
+		level:       level,
+		state:       state,
+		cost:        cost,
+		link:        link,
+		clock:       clock,
+		epoch:       clock(),
+		wake:        make(chan struct{}, 1),
+		rng:         rng,
+		rampMin:     idleRampMin,
+		rampMax:     idleRampMax,
+		keeperFired: make(chan struct{}, 1),
 	}
 	o.lastWG.Store(1)
 	o.lastReal.Store(1)
@@ -289,7 +324,10 @@ func (o *clientObfuscation) sentData(wire int, msg []byte) {
 	if isWireGuardKeepalive(msg) {
 		return
 	}
-	o.realData(now, t)
+	if isWireGuardTransport(msg) {
+		o.unstretch()
+		o.realData(now, t)
+	}
 	_, profile, machines := o.current()
 	o.mu.Lock()
 	o.sizes.Observe(now, len(msg))
@@ -320,7 +358,10 @@ func (o *clientObfuscation) receivedData(wire int, msg []byte) {
 	if isWireGuardTransport(msg) && o.passiveFrom.CompareAndSwap(0, t) && !o.passiveArmed.Load() {
 		o.poke()
 	}
-	o.realData(now, t)
+	if isWireGuardTransport(msg) {
+		o.unstretch()
+		o.realData(now, t)
+	}
 }
 
 // receivedCover records an authenticated Cover envelope from the relay.
@@ -341,6 +382,10 @@ func (o *clientObfuscation) carrierUp(reconnect bool) {
 	}
 	_ = reconnect // Both start a connect episode, within the profile's rate limit.
 	now := o.clock()
+	// Before any real data, the silence the first data ends starts at the latest carrier, not at the tunnel's
+	// creation: dialing and the handshake (which no longer count as real data) must not stack an after-idle episode
+	// on the connect one. (lastReal is 1, the epoch's tick, until real data.)
+	o.lastReal.CompareAndSwap(1, o.tick(now))
 	_, profile, machines := o.current()
 	o.mu.Lock()
 	o.startupUntil = now.Add(cover.StartupPeriod)
@@ -384,7 +429,11 @@ func (o *clientObfuscation) coverBytes() (sent, received uint64) {
 }
 
 // realData raises EvIdleEnd when real data follows a long enough silence:
-// the built-in FRONT machine starts an after-idle episode.
+// the built-in FRONT machine starts an after-idle episode. Real data is inner
+// transport data with content (isWireGuardTransport): handshakes and
+// keepalives neither end the silence nor raise the event, so wireguard-go's
+// ~120 s rekey does not start a cover episode locked to its own cadence
+// (decision (b)).
 func (o *clientObfuscation) realData(now time.Time, t int64) {
 	silence := time.Duration(t - o.lastReal.Swap(t))
 	if silence < cover.IdleEventFloor {
@@ -397,6 +446,54 @@ func (o *clientObfuscation) realData(now time.Time, t int64) {
 	if woke {
 		o.poke()
 	}
+}
+
+// unstretch returns keeper delays drawn from the idle range to today's ranges on the first inner packet (transport
+// data with content: never a handshake, so wireguard-go's ~120 s rekey does not end an idle ramp, R4), and wakes
+// the loop so the next deadline follows them.
+func (o *clientObfuscation) unstretch() {
+	if !o.stretched.Load() {
+		return
+	}
+	o.mu.Lock()
+	o.resetRampLocked()
+	o.mu.Unlock()
+	// A health probe waiting for the idle keeper (alignedKeeper) goes now: traffic is back, and a dead carrier must
+	// be found at once, not after the idle keeper's silence (review).
+	select {
+	case o.keeperFired <- struct{}{}:
+	default:
+	}
+	o.poke()
+}
+
+// resetRampLocked ends the idle-keeper ramp and redraws today's delays. o.mu is held.
+func (o *clientObfuscation) resetRampLocked() {
+	o.stretched.Store(false)
+	o.aligned.Store(false)
+	o.idleFrom, o.ramp, o.quicOff = 0, 0, false
+	o.wgDelay, o.quicDelay = cover.WGKeepalive(o.rng), cover.QUICKeeper(o.rng)
+}
+
+// alignedKeeper returns, while the idle keepers are past their ramp (the WireGuard keepalive is the single keeper),
+// a channel signalled when the keeper next sends; nil otherwise, and always with the switch off. The health monitor
+// waits for it so that its probe shares the keeper's radio wake (DESIGN19 COST-5a follow-up, option a).
+func (o *clientObfuscation) alignedKeeper() <-chan struct{} {
+	if o == nil || !o.aligned.Load() {
+		return nil
+	}
+	select { // a signal from before this wait is stale
+	case <-o.keeperFired:
+	default:
+	}
+	return o.keeperFired
+}
+
+// rampDraw draws a keeper silence for the idle-keeper ramp at fraction frac (0: today's range lo–hi, 1: the idle
+// range).
+func (o *clientObfuscation) rampDraw(lo, hi time.Duration, frac float64) time.Duration {
+	at := func(from, to time.Duration) time.Duration { return from + time.Duration(float64(to-from)*frac) }
+	return cover.Uniform(o.rng, at(lo, cover.IdleKeeperMin), at(hi, cover.IdleKeeperMax))
 }
 
 // earn folds the real bytes seen so far into the budget.
@@ -421,11 +518,31 @@ func (o *clientObfuscation) keepers(now time.Time) {
 	kind := o.link.carrier()
 	activity := o.link.lastActivity()
 
+	on := idleKeepers.Load()
+	idle := on && o.link.innerIdle()
+
 	o.mu.Lock()
+	switch {
+	case idle && o.idleFrom == 0:
+		o.idleFrom, o.ramp = t, cover.Uniform(o.rng, o.rampMin, o.rampMax)
+		o.stretched.Store(true)
+		o.ramps.Add(1)
+	case !on && o.stretched.Load():
+		o.resetRampLocked() // The switch was turned off.
+	}
+	frac := 0.0
+	if o.idleFrom != 0 && o.ramp > 0 {
+		frac = min(float64(t-o.idleFrom)/float64(o.ramp), 1)
+	}
+	o.quicOff = frac >= 1
+	o.aligned.Store(o.quicOff)
 	fireWG := time.Duration(t-max(o.lastWG.Load(), o.wgAttempt)) >= o.wgDelay
 	if fireWG {
 		o.wgAttempt = t
 		o.wgDelay = cover.WGKeepalive(o.rng)
+		if o.idleFrom != 0 {
+			o.wgDelay = o.rampDraw(cover.WGKeepaliveMin, cover.WGKeepaliveMax, frac)
+		}
 	}
 	// Clear the flag before reading passiveFrom, so a receive that sets it
 	// afterwards either is seen here or wakes the loop.
@@ -442,9 +559,12 @@ func (o *clientObfuscation) keepers(now time.Time) {
 		}
 	}
 	quicDataLen := 0
-	if now.Sub(laterOf(activity, o.quicAttempt)) >= o.quicDelay {
+	if !o.quicOff && now.Sub(laterOf(activity, o.quicAttempt)) >= o.quicDelay {
 		o.quicAttempt = now
 		o.quicDelay = cover.QUICKeeper(o.rng)
+		if o.idleFrom != 0 {
+			o.quicDelay = o.rampDraw(cover.QUICKeeperMin, cover.QUICKeeperMax, frac)
+		}
 		if kind == CarrierHTTPS3 {
 			quicDataLen = cover.SmallDataLen(o.rng)
 		}
@@ -453,6 +573,12 @@ func (o *clientObfuscation) keepers(now time.Time) {
 
 	if fireWG || firePassive {
 		o.link.keepalive()
+		if o.aligned.Load() {
+			select {
+			case o.keeperFired <- struct{}{}:
+			default:
+			}
+		}
 	}
 	if quicDataLen > 0 {
 		// Keepers are exempt from the budget, the caps and congestion
@@ -549,7 +675,10 @@ func (o *clientObfuscation) deadline(profile cover.Profile, machines *cover.Runt
 	if o.passiveArmed.Load() {
 		earliest(o.at(o.passiveFor).Add(o.passiveDelay), true)
 	}
-	earliest(laterOf(activity, o.quicAttempt).Add(o.quicDelay), true)
+	earliest(laterOf(activity, o.quicAttempt).Add(o.quicDelay), !o.quicOff)
+	if o.idleFrom != 0 && !o.quicOff {
+		earliest(o.at(o.idleFrom).Add(o.ramp), true) // the ramp's end switches the QUIC keeper off
+	}
 	earliest(machines.Deadline(profile))
 	earliest(o.schedule.Next())
 	return next

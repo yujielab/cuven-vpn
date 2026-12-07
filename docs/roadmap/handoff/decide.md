@@ -178,3 +178,12 @@ path report has taken up yet). The window feed uses the same key. Until they lan
 The policer signal (lead, binding): an A/B trial running on the network, a TCP-better verdict in force on it, or the
 promoted U3 classifier's policed class. A bare loss suspicion is not one. Wiring follows the agreed interface: wire's
 `wg.TunnelCC` and `Config.TunnelCC`/`CCChooser`, hs's `(*Tunnel).SetUplinkCC`; ccauto supplies the chooser.
+
+## Retry discipline (C1/C3/I11)
+
+- `wg.Config.SequentialCarriers` is an UNUSED SWITCH: off by default and set by nothing until a region policy
+  exists. When on, the second carrier starts only after the first failed, and AddressRace is ignored.
+- At most 6 failed carrier races start in any minute (attemptLimiter in connectAny). A race that connects gives its
+  slot back.
+- No fingerprint rotation on failures (a single process-wide persona). TCP goes first after QUIC was blocked on the
+  network (carrierMemory.impaired), so there is no second store.
