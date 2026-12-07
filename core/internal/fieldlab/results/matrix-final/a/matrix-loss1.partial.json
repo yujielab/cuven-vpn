@@ -3899,46 +3899,301 @@
               "seed": 1592590439,
               "value": 0.984847568,
               "longestGapNs": 0
+            },
+            {
+              "index": 200,
+              "seed": 1592590536,
+              "value": 1.000149677,
+              "longestGapNs": 0
+            },
+            {
+              "index": 201,
+              "seed": 1592590537,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 575µs over 2474 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 202,
+              "seed": 1592590538,
+              "value": 0.938217535,
+              "longestGapNs": 0
+            },
+            {
+              "index": 203,
+              "seed": 1592590539,
+              "value": 0.995633879,
+              "longestGapNs": 0
+            },
+            {
+              "index": 300,
+              "seed": 1592590636,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 575µs over 2600 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 301,
+              "seed": 1592590637,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 1.05ms over 2596 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 302,
+              "seed": 1592590638,
+              "value": 0.968703645,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 0.9851524693,
+            "sd": 0.027987499854972737,
+            "lo": 0.9651328089553808,
+            "hi": 1.0051721296446192,
+            "median": 0.9902407234999999,
+            "q1": 0.9713842857499999,
+            "q3": 1.002581126,
+            "p10": 0.9440055646000001,
+            "p90": 1.0144970421000001,
+            "values": [
+              0.944648679,
+              1.003391609,
+              0.979426208,
+              1.022947827,
+              1.013558066,
+              0.984847568,
+              1.000149677,
+              0.938217535,
+              0.995633879,
+              0.968703645
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 0.9851524693,
+            "sd": 0.027987499854972737,
+            "lo": 0.9651328089553808,
+            "hi": 1.0051721296446192,
+            "median": 0.9902407234999999,
+            "q1": 0.9713842857499999,
+            "q3": 1.002581126,
+            "p10": 0.9440055646000001,
+            "p90": 1.0144970421000001,
+            "values": [
+              0.944648679,
+              1.003391609,
+              0.979426208,
+              1.022947827,
+              1.013558066,
+              0.984847568,
+              1.000149677,
+              0.938217535,
+              0.995633879,
+              0.968703645
+            ]
+          }
+        },
+        {
+          "key": "wireguard",
+          "protocol": "wireguard",
+          "mode": "the inner TCP's cubic (WireGuard has no congestion control of its own)",
+          "version": "wireguard-go v0.0.0-20261024220952-b3bc704ef0ee (h1:hByBPN/P/BVzJ591rJfvNhdoL94vmBtRbnVw77QJL20=, built from source)",
+          "config": "WireGuard (wireguard-go, userspace; kernel module unavailable in the lab). https://www.wireguard.com/quickstart/ (wireguard-go v0.0.0-20261024220952-b3bc704ef0ee; wg(8) from wireguard-tools 1.0.20210914): wg setconf with a [Peer] per side; PersistentKeepalive = 25 for a peer behind NAT (quickstart, 'NAT and Firewall Traversal Persistence'). Lab: Kernel WireGuard is not available in the lab container (no module); this row is wireguard-go, the userspace implementation, which the kernel row will replace on a host that has the module. MTU 1420, wg-quick's default for an IPv4 underlay. rival binary with its own Linux offloads (not iOS-like), as shipped on Linux: client UDP GSO/GRO on. The pinned binary is left unpatched (a patched build would stop being the rival); dns's BareWireGuard (vendored wireguard-go with fieldlab.NoOffloadBind) is the iOS-like WireGuard row, and parity claims compare with it. At MTU 1420 on access-1400 the download fails in the path model (1480 B datagrams dropped, no ICMP); the upload also depends on the client's GSO.",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.306772056,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 2.307387948,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 2.198961162,
+              "longestGapNs": 0
+            },
+            {
+              "index": 100,
+              "seed": 1592590436,
+              "value": 2.2654221789999998,
+              "longestGapNs": 0
+            },
+            {
+              "index": 101,
+              "seed": 1592590437,
+              "value": 2.213807345,
+              "longestGapNs": 0
+            },
+            {
+              "index": 102,
+              "seed": 1592590438,
+              "value": 2.266081454,
+              "longestGapNs": 0
+            },
+            {
+              "index": 200,
+              "seed": 1592590536,
+              "value": 2.211711028,
+              "longestGapNs": 0
+            },
+            {
+              "index": 201,
+              "seed": 1592590537,
+              "value": 2.406049579,
+              "longestGapNs": 0
+            },
+            {
+              "index": 202,
+              "seed": 1592590538,
+              "value": 2.315345503,
+              "longestGapNs": 0
+            },
+            {
+              "index": 300,
+              "seed": 1592590636,
+              "value": 2.186307714,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 2.2677845968,
+            "sd": 0.06823904930793447,
+            "lo": 2.2189727130496246,
+            "hi": 2.316596480550375,
+            "median": 2.2657518165,
+            "q1": 2.2122351072499997,
+            "q3": 2.307233975,
+            "p10": 2.1976958171999996,
+            "p90": 2.3244159106,
+            "values": [
+              2.306772056,
+              2.307387948,
+              2.198961162,
+              2.2654221789999998,
+              2.213807345,
+              2.266081454,
+              2.211711028,
+              2.406049579,
+              2.315345503,
+              2.186307714
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 2.2677845968,
+            "sd": 0.06823904930793447,
+            "lo": 2.2189727130496246,
+            "hi": 2.316596480550375,
+            "median": 2.2657518165,
+            "q1": 2.2122351072499997,
+            "q3": 2.307233975,
+            "p10": 2.1976958171999996,
+            "p90": 2.3244159106,
+            "values": [
+              2.306772056,
+              2.307387948,
+              2.198961162,
+              2.2654221789999998,
+              2.213807345,
+              2.266081454,
+              2.211711028,
+              2.406049579,
+              2.315345503,
+              2.186307714
+            ]
+          }
+        },
+        {
+          "key": "vless-reality-vision",
+          "protocol": "vless-reality-vision",
+          "mode": "the proxy's own outer TCP: the namespaces' default reno (the driver's cubic ends at the SOCKS proxy)",
+          "version": "xray v1.260327.0 (h1:g4TzxMwyPrxslZh6uD+FiG3lXKTrnNO+b4ky2OhogHE=, built from source)",
+          "config": "VLESS + REALITY, Vision (Xray-core), fingerprint chrome, dest = the lab site. https://github.com/XTLS/Xray-examples/tree/167cded/VLESS-TCP-XTLS-Vision-REALITY (Xray-core v1.260327.0 (Xray 26.3.27); XTLS/Xray-examples 167cded): flow xtls-rprx-vision; dest 'A website that support TLS1.3 and h2'; client fingerprint chrome; shortIds include an empty one and a hex one. Lab: dest is the lab site (TLS 1.3 and h2, test certificate) in place of a real website; REALITY needs no certificate of its own. The examples set loglevel debug; the speed cells run at Xray's default (warning), the privacy rows at both. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 6.208620208,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 6.300364811,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 6.237280783,
+              "longestGapNs": 0
+            },
+            {
+              "index": 100,
+              "seed": 1592590436,
+              "value": 6.51423679,
+              "longestGapNs": 0
+            },
+            {
+              "index": 101,
+              "seed": 1592590437,
+              "value": 6.495830411,
+              "longestGapNs": 0
+            },
+            {
+              "index": 102,
+              "seed": 1592590438,
+              "value": 6.607257024,
+              "longestGapNs": 0
             }
           ],
           "summary": {
             "n": 6,
-            "mean": 0.9914699928333334,
-            "sd": 0.02829136491910488,
-            "lo": 0.9617751964287676,
-            "hi": 1.0211647892378992,
-            "median": 0.9941195884999999,
-            "q1": 0.980781548,
-            "q3": 1.01101645175,
-            "p10": 0.9620374435000001,
-            "p90": 1.0182529465,
+            "mean": 6.3939316711666665,
+            "sd": 0.1661318617390504,
+            "lo": 6.219558613353496,
+            "hi": 6.568304728979837,
+            "median": 6.398097611,
+            "q1": 6.25305179,
+            "q3": 6.5096351952500005,
+            "p10": 6.2229504955,
+            "p90": 6.560746907,
             "values": [
-              0.944648679,
-              1.003391609,
-              0.979426208,
-              1.022947827,
-              1.013558066,
-              0.984847568
+              6.208620208,
+              6.300364811,
+              6.237280783,
+              6.51423679,
+              6.495830411,
+              6.607257024
             ]
           },
           "cleanSummary": {
             "n": 6,
-            "mean": 0.9914699928333334,
-            "sd": 0.02829136491910488,
-            "lo": 0.9617751964287676,
-            "hi": 1.0211647892378992,
-            "median": 0.9941195884999999,
-            "q1": 0.980781548,
-            "q3": 1.01101645175,
-            "p10": 0.9620374435000001,
-            "p90": 1.0182529465,
+            "mean": 6.3939316711666665,
+            "sd": 0.1661318617390504,
+            "lo": 6.219558613353496,
+            "hi": 6.568304728979837,
+            "median": 6.398097611,
+            "q1": 6.25305179,
+            "q3": 6.5096351952500005,
+            "p10": 6.2229504955,
+            "p90": 6.560746907,
             "values": [
-              0.944648679,
-              1.003391609,
-              0.979426208,
-              1.022947827,
-              1.013558066,
-              0.984847568
+              6.208620208,
+              6.300364811,
+              6.237280783,
+              6.51423679,
+              6.495830411,
+              6.607257024
             ]
           }
         }
@@ -4249,46 +4504,301 @@
               "seed": 1592590439,
               "value": 1.179186692,
               "longestGapNs": 0
+            },
+            {
+              "index": 200,
+              "seed": 1592590536,
+              "value": 1.231685439,
+              "longestGapNs": 0
+            },
+            {
+              "index": 201,
+              "seed": 1592590537,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 575µs over 2474 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 202,
+              "seed": 1592590538,
+              "value": 1.403225557,
+              "longestGapNs": 0
+            },
+            {
+              "index": 203,
+              "seed": 1592590539,
+              "value": 1.190638481,
+              "longestGapNs": 0
+            },
+            {
+              "index": 300,
+              "seed": 1592590636,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 575µs over 2600 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 301,
+              "seed": 1592590637,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 1.05ms over 2596 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 302,
+              "seed": 1592590638,
+              "value": 1.416695264,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 1.2927997665,
+            "sd": 0.07979412139490726,
+            "lo": 1.2357224564115272,
+            "hi": 1.3498770765884727,
+            "median": 1.2896903415,
+            "q1": 1.24424137825,
+            "q3": 1.33173718475,
+            "p10": 1.1894933020999998,
+            "p90": 1.4045725277,
+            "values": [
+              1.296733359,
+              1.281909196,
+              1.30444016,
+              1.282647324,
+              1.340836193,
+              1.179186692,
+              1.231685439,
+              1.403225557,
+              1.190638481,
+              1.416695264
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 1.2927997665,
+            "sd": 0.07979412139490726,
+            "lo": 1.2357224564115272,
+            "hi": 1.3498770765884727,
+            "median": 1.2896903415,
+            "q1": 1.24424137825,
+            "q3": 1.33173718475,
+            "p10": 1.1894933020999998,
+            "p90": 1.4045725277,
+            "values": [
+              1.296733359,
+              1.281909196,
+              1.30444016,
+              1.282647324,
+              1.340836193,
+              1.179186692,
+              1.231685439,
+              1.403225557,
+              1.190638481,
+              1.416695264
+            ]
+          }
+        },
+        {
+          "key": "wireguard",
+          "protocol": "wireguard",
+          "mode": "the inner TCP's cubic (WireGuard has no congestion control of its own)",
+          "version": "wireguard-go v0.0.0-20261024220952-b3bc704ef0ee (h1:hByBPN/P/BVzJ591rJfvNhdoL94vmBtRbnVw77QJL20=, built from source)",
+          "config": "WireGuard (wireguard-go, userspace; kernel module unavailable in the lab). https://www.wireguard.com/quickstart/ (wireguard-go v0.0.0-20261024220952-b3bc704ef0ee; wg(8) from wireguard-tools 1.0.20210914): wg setconf with a [Peer] per side; PersistentKeepalive = 25 for a peer behind NAT (quickstart, 'NAT and Firewall Traversal Persistence'). Lab: Kernel WireGuard is not available in the lab container (no module); this row is wireguard-go, the userspace implementation, which the kernel row will replace on a host that has the module. MTU 1420, wg-quick's default for an IPv4 underlay. rival binary with its own Linux offloads (not iOS-like), as shipped on Linux: client UDP GSO/GRO on. The pinned binary is left unpatched (a patched build would stop being the rival); dns's BareWireGuard (vendored wireguard-go with fieldlab.NoOffloadBind) is the iOS-like WireGuard row, and parity claims compare with it. At MTU 1420 on access-1400 the download fails in the path model (1480 B datagrams dropped, no ICMP); the upload also depends on the client's GSO.",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 3.486364577,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 3.674239047,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 3.025040237,
+              "longestGapNs": 0
+            },
+            {
+              "index": 100,
+              "seed": 1592590436,
+              "value": 3.100746819,
+              "longestGapNs": 0
+            },
+            {
+              "index": 101,
+              "seed": 1592590437,
+              "value": 2.671414558,
+              "longestGapNs": 0
+            },
+            {
+              "index": 102,
+              "seed": 1592590438,
+              "value": 2.853433293,
+              "longestGapNs": 0
+            },
+            {
+              "index": 200,
+              "seed": 1592590536,
+              "value": 2.808008224,
+              "longestGapNs": 0
+            },
+            {
+              "index": 201,
+              "seed": 1592590537,
+              "value": 3.316131461,
+              "longestGapNs": 0
+            },
+            {
+              "index": 202,
+              "seed": 1592590538,
+              "value": 3.191291741,
+              "longestGapNs": 0
+            },
+            {
+              "index": 300,
+              "seed": 1592590636,
+              "value": 2.786779985,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 3.0913449942,
+            "sd": 0.327751953899712,
+            "lo": 2.8569016595556684,
+            "hi": 3.3257883288443315,
+            "median": 3.062893528,
+            "q1": 2.81936449125,
+            "q3": 3.284921531,
+            "p10": 2.7752434423,
+            "p90": 3.5051520239999996,
+            "values": [
+              3.486364577,
+              3.674239047,
+              3.025040237,
+              3.100746819,
+              2.671414558,
+              2.853433293,
+              2.808008224,
+              3.316131461,
+              3.191291741,
+              2.786779985
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 3.0913449942,
+            "sd": 0.327751953899712,
+            "lo": 2.8569016595556684,
+            "hi": 3.3257883288443315,
+            "median": 3.062893528,
+            "q1": 2.81936449125,
+            "q3": 3.284921531,
+            "p10": 2.7752434423,
+            "p90": 3.5051520239999996,
+            "values": [
+              3.486364577,
+              3.674239047,
+              3.025040237,
+              3.100746819,
+              2.671414558,
+              2.853433293,
+              2.808008224,
+              3.316131461,
+              3.191291741,
+              2.786779985
+            ]
+          }
+        },
+        {
+          "key": "vless-reality-vision",
+          "protocol": "vless-reality-vision",
+          "mode": "the proxy's own outer TCP: the namespaces' default reno (the driver's cubic ends at the SOCKS proxy)",
+          "version": "xray v1.260327.0 (h1:g4TzxMwyPrxslZh6uD+FiG3lXKTrnNO+b4ky2OhogHE=, built from source)",
+          "config": "VLESS + REALITY, Vision (Xray-core), fingerprint chrome, dest = the lab site. https://github.com/XTLS/Xray-examples/tree/167cded/VLESS-TCP-XTLS-Vision-REALITY (Xray-core v1.260327.0 (Xray 26.3.27); XTLS/Xray-examples 167cded): flow xtls-rprx-vision; dest 'A website that support TLS1.3 and h2'; client fingerprint chrome; shortIds include an empty one and a hex one. Lab: dest is the lab site (TLS 1.3 and h2, test certificate) in place of a real website; REALITY needs no certificate of its own. The examples set loglevel debug; the speed cells run at Xray's default (warning), the privacy rows at both. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 6.756408233,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 6.86428636,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 7.181602103,
+              "longestGapNs": 0
+            },
+            {
+              "index": 100,
+              "seed": 1592590436,
+              "value": 7.369312153,
+              "longestGapNs": 0
+            },
+            {
+              "index": 101,
+              "seed": 1592590437,
+              "value": 6.768172112,
+              "longestGapNs": 0
+            },
+            {
+              "index": 102,
+              "seed": 1592590438,
+              "value": 7.024045509,
+              "longestGapNs": 0
             }
           ],
           "summary": {
             "n": 6,
-            "mean": 1.2809588206666664,
-            "sd": 0.054308064786340905,
-            "lo": 1.2239567307509782,
-            "hi": 1.3379609105823547,
-            "median": 1.2896903415,
-            "q1": 1.282093728,
-            "q3": 1.30251345975,
-            "p10": 1.230547944,
-            "p90": 1.3226381765,
+            "mean": 6.993971078333332,
+            "sd": 0.2454506875030431,
+            "lo": 6.736344476944382,
+            "hi": 7.251597679722282,
+            "median": 6.9441659345,
+            "q1": 6.792200674,
+            "q3": 7.1422129545,
+            "p10": 6.7622901725,
+            "p90": 7.275457128,
             "values": [
-              1.296733359,
-              1.281909196,
-              1.30444016,
-              1.282647324,
-              1.340836193,
-              1.179186692
+              6.756408233,
+              6.86428636,
+              7.181602103,
+              7.369312153,
+              6.768172112,
+              7.024045509
             ]
           },
           "cleanSummary": {
             "n": 6,
-            "mean": 1.2809588206666664,
-            "sd": 0.054308064786340905,
-            "lo": 1.2239567307509782,
-            "hi": 1.3379609105823547,
-            "median": 1.2896903415,
-            "q1": 1.282093728,
-            "q3": 1.30251345975,
-            "p10": 1.230547944,
-            "p90": 1.3226381765,
+            "mean": 6.993971078333332,
+            "sd": 0.2454506875030431,
+            "lo": 6.736344476944382,
+            "hi": 7.251597679722282,
+            "median": 6.9441659345,
+            "q1": 6.792200674,
+            "q3": 7.1422129545,
+            "p10": 6.7622901725,
+            "p90": 7.275457128,
             "values": [
-              1.296733359,
-              1.281909196,
-              1.30444016,
-              1.282647324,
-              1.340836193,
-              1.179186692
+              6.756408233,
+              6.86428636,
+              7.181602103,
+              7.369312153,
+              6.768172112,
+              7.024045509
             ]
           }
         }
@@ -4298,6 +4808,6 @@
   "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so.",
   "diagnostics": [
     "rival not run: naive: speedrows: binary missing: naive",
-    "partial; measures done: up/hysteria2-brutal#0,up/hysteria2-brutal#1,up/hysteria2-brutal#2,up/hysteria2-brutal#3,up/hysteria2-brutal,up/hysteria2-bbr#0,up/hysteria2-bbr#1,up/hysteria2-bbr#2,up/hysteria2-bbr#3,up/hysteria2-bbr,up/tuic-v5#0,up/tuic-v5#1,up/tuic-v5#2,up/tuic-v5#3,up/tuic-v5,up/wireguard#0,up/wireguard#1,up/wireguard#2,up/wireguard#3,up/wireguard,up/vless-reality-vision#0,up/vless-reality-vision#1,up/vless-reality-vision#2,up/vless-reality-vision#3,up/vless-reality-vision,up,connect/hysteria2-brutal#0,connect/hysteria2-brutal#1,connect/hysteria2-brutal#2,connect/hysteria2-brutal#3,connect/hysteria2-brutal,connect/hysteria2-bbr#0,connect/hysteria2-bbr#1,connect/hysteria2-bbr#2,connect/hysteria2-bbr#3,connect/hysteria2-bbr,connect/tuic-v5#0,connect/tuic-v5#1,connect/tuic-v5#2,connect/tuic-v5#3,connect/tuic-v5,connect/wireguard#0,connect/wireguard#1,connect/wireguard#2,connect/wireguard#3,connect/wireguard,connect/vless-reality-vision#0,connect/vless-reality-vision#1,connect/vless-reality-vision#2,connect/vless-reality-vision#3,connect/vless-reality-vision,connect,reconnect/hysteria2-brutal#0,reconnect/hysteria2-brutal#1,reconnect/hysteria2-brutal#2,reconnect/hysteria2-brutal#3,reconnect/hysteria2-brutal,reconnect/hysteria2-bbr#0,reconnect/hysteria2-bbr#1,reconnect/hysteria2-bbr#2,reconnect/hysteria2-bbr#3,reconnect/hysteria2-bbr,reconnect/tuic-v5#0,reconnect/tuic-v5#1,reconnect/tuic-v5#2,reconnect/tuic-v5#3,reconnect/tuic-v5,reconnect/wireguard#0,reconnect/wireguard#1,reconnect/wireguard#2,reconnect/wireguard#3,reconnect/wireguard,reconnect/vless-reality-vision#0,reconnect/vless-reality-vision#1,reconnect/vless-reality-vision#2,reconnect/vless-reality-vision#3,reconnect/vless-reality-vision,reconnect,page/hysteria2-brutal#0,page/hysteria2-brutal#1,page/hysteria2-brutal#2,page/hysteria2-brutal#3,page/hysteria2-brutal,page/hysteria2-bbr#0,page/hysteria2-bbr#1,page/hysteria2-bbr#2,page/hysteria2-bbr#3,page/hysteria2-bbr,page/tuic-v5#0,page/tuic-v5#1"
+    "partial; measures done: up/hysteria2-brutal#0,up/hysteria2-brutal#1,up/hysteria2-brutal#2,up/hysteria2-brutal#3,up/hysteria2-brutal,up/hysteria2-bbr#0,up/hysteria2-bbr#1,up/hysteria2-bbr#2,up/hysteria2-bbr#3,up/hysteria2-bbr,up/tuic-v5#0,up/tuic-v5#1,up/tuic-v5#2,up/tuic-v5#3,up/tuic-v5,up/wireguard#0,up/wireguard#1,up/wireguard#2,up/wireguard#3,up/wireguard,up/vless-reality-vision#0,up/vless-reality-vision#1,up/vless-reality-vision#2,up/vless-reality-vision#3,up/vless-reality-vision,up,connect/hysteria2-brutal#0,connect/hysteria2-brutal#1,connect/hysteria2-brutal#2,connect/hysteria2-brutal#3,connect/hysteria2-brutal,connect/hysteria2-bbr#0,connect/hysteria2-bbr#1,connect/hysteria2-bbr#2,connect/hysteria2-bbr#3,connect/hysteria2-bbr,connect/tuic-v5#0,connect/tuic-v5#1,connect/tuic-v5#2,connect/tuic-v5#3,connect/tuic-v5,connect/wireguard#0,connect/wireguard#1,connect/wireguard#2,connect/wireguard#3,connect/wireguard,connect/vless-reality-vision#0,connect/vless-reality-vision#1,connect/vless-reality-vision#2,connect/vless-reality-vision#3,connect/vless-reality-vision,connect,reconnect/hysteria2-brutal#0,reconnect/hysteria2-brutal#1,reconnect/hysteria2-brutal#2,reconnect/hysteria2-brutal#3,reconnect/hysteria2-brutal,reconnect/hysteria2-bbr#0,reconnect/hysteria2-bbr#1,reconnect/hysteria2-bbr#2,reconnect/hysteria2-bbr#3,reconnect/hysteria2-bbr,reconnect/tuic-v5#0,reconnect/tuic-v5#1,reconnect/tuic-v5#2,reconnect/tuic-v5#3,reconnect/tuic-v5,reconnect/wireguard#0,reconnect/wireguard#1,reconnect/wireguard#2,reconnect/wireguard#3,reconnect/wireguard,reconnect/vless-reality-vision#0,reconnect/vless-reality-vision#1,reconnect/vless-reality-vision#2,reconnect/vless-reality-vision#3,reconnect/vless-reality-vision,reconnect,page/hysteria2-brutal#0,page/hysteria2-brutal#1,page/hysteria2-brutal#2,page/hysteria2-brutal#3,page/hysteria2-brutal,page/hysteria2-bbr#0,page/hysteria2-bbr#1,page/hysteria2-bbr#2,page/hysteria2-bbr#3,page/hysteria2-bbr,page/tuic-v5#0,page/tuic-v5#1,page/tuic-v5#2,page/tuic-v5#3,page/tuic-v5,page/wireguard#0,page/wireguard#1,page/wireguard#2,page/wireguard#3,page/wireguard,page/vless-reality-vision#0,page/vless-reality-vision#1"
   ]
 }
