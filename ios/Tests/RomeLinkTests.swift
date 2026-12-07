@@ -65,14 +65,14 @@ final class RomeLinkTests: XCTestCase {
         })
     }
 
-    func testRomeHasNeitherStrictMode() throws {
+    func testRomeHasHighSecurityButNotSmartMode() throws {
         let rome = RomeSummary(entrances: 1, sni: "a.example", pinned: false, carriers: "q")
         XCTAssertThrowsError(try VPNProfile(host: VPNProfile.romeHost, transport: .rome, rome: rome, smartMode: true)) {
             XCTAssertEqual($0 as? ProfileError, .romeSmart)
         }
-        XCTAssertThrowsError(try VPNProfile(host: VPNProfile.romeHost, transport: .rome, rome: rome, highSecurity: true)) {
-            XCTAssertEqual($0 as? ProfileError, .romeHighSecurity)
-        }
+        let strict = try VPNProfile(host: VPNProfile.romeHost, transport: .rome, rome: rome, highSecurity: true)
+        XCTAssertTrue(strict.strict, "the link's entrances are always IPs, so no lookup check applies")
+        XCTAssertNil(strict.certificatePin)
         XCTAssertThrowsError(try VPNProfile(host: "203.0.113.1", transport: .rome, rome: rome), "the app never holds Rome's addresses") {
             XCTAssertEqual($0 as? ProfileError, .rome)
         }

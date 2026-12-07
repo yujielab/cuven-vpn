@@ -148,13 +148,12 @@ struct VPNProfile: Codable, Sendable, Equatable {
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         if transport == .rome {
-            // The core holds Rome's addresses; the app never sees them (ROME-CLIENT §7). 智能模式 has
-            // no Rome pairing in v1, and 高安全模式 needs addresses known to be IPs, which the summary
-            // cannot show yet: both are refused rather than weakened.
+            // The core holds Rome's addresses; the app never sees them (ROME-CLIENT §7). They are always
+            // IP addresses (rome.ParseLink refuses a name in "h"), so 高安全模式 needs no lookup check.
+            // 智能模式 has no Rome pairing in v1: refused rather than weakened.
             guard let rome, host == Self.romeHost else { throw ProfileError.rome }
             _ = try rome.validated()
             if smartMode { throw ProfileError.romeSmart }
-            if highSecurity { throw ProfileError.romeHighSecurity }
         }
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isHost(host), (1...65535).contains(port) else {
@@ -583,7 +582,6 @@ enum ProfileError: LocalizedError {
     /// A ROME1: link the core refused, or a Rome profile without its summary. Never the link's text.
     case rome
     case romeSmart
-    case romeHighSecurity
     case numericSecurityEndpoint
     case encryptedDNS
     case certificatePin
@@ -602,7 +600,6 @@ enum ProfileError: LocalizedError {
         case .wireGuard: "Cuven Solomon 密钥或隧道地址无效。"
         case .rome: "Cuven Rome 二维码无效。"
         case .romeSmart: "Cuven Rome 暂不支持智能模式。"
-        case .romeHighSecurity: "Cuven Rome 暂不支持高安全模式。"
         case .name: "配置名称无效。"
         }
     }

@@ -71,7 +71,7 @@ struct SettingsView: View {
     private func changed(_ field: SettingsField) -> Bool { changes.contains(field) }
 
     /// Smart and high-security mode need a server address that is an IP.
-    /// A Cuven Rome draft: v1 has neither 智能模式 nor 高安全模式 for it (ROME-CLIENT §9).
+    /// A Cuven Rome draft: v1 has no 智能模式 for it (ROME-CLIENT §9).
     private var isRome: Bool { vpn.server?.transport == .rome }
 
     private var hostIsIP: Bool {
@@ -392,7 +392,8 @@ struct SettingsView: View {
     }
 
     private var highSecurityRow: some View {
-        let needsIP = !hostIsIP && !vpn.highSecurity
+        // Cuven Rome's entrances are always IP addresses (in the link, read by the core only).
+        let needsIP = !isRome && !hostIsIP && !vpn.highSecurity
         return PanelToggleRow(
             "高安全模式",
             description: "全部流量经隧道，阻止局域网，DNS 加密",
@@ -401,7 +402,6 @@ struct SettingsView: View {
             isOn: $vpn.highSecurity,
             lock: lock,
             disabledReason: lock != .none ? nil
-                : (isRome && !vpn.highSecurity) ? ProfileError.romeHighSecurity.localizedDescription
                 : needsIP ? Self.needsIPReason : nil,
             changed: changed(.highSecurity)
         )
