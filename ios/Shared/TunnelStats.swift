@@ -97,6 +97,24 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
     /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
     var wakes: Wakes? = nil
+    /// How the running HTTPS/3 carrier sent its envelopes (counts only); nil on another carrier, while
+    /// the core does not count them, and from an extension that predates it.
+    var http3Packets: HTTP3Packets? = nil
+
+    struct HTTP3Packets: Codable, Equatable, Sendable {
+        let datagrams: Int64
+        let capsules: Int64
+        let drops: Int64
+
+        /// From the running engine's counters, only on HTTPS/3 and only when all are counted.
+        init?(carrier: String?, live: CoreStatsValues?) {
+            guard carrier == "https3", let live, live.datagramsSent >= 0, live.capsulesSent >= 0,
+                  live.capsuleDrops >= 0 else { return nil }
+            datagrams = live.datagramsSent
+            capsules = live.capsulesSent
+            drops = live.capsuleDrops
+        }
+    }
 
     struct Wakes: Codable, Equatable, Sendable {
         let solomon: Int64
@@ -329,6 +347,9 @@ struct CoreStatsValues: Equatable, Sendable {
     var tunnelCCAutoSwitches: Int64 = -1, tunnelCCFallbacks: Int64 = -1
     var tunnelCCBBR3Unavailable = false
     var tunnelCCRequested = ""
+    /// The HTTPS/3 carrier's envelopes sent as QUIC DATAGRAMs, sent as DATAGRAM capsules on the request
+    /// stream, and dropped for want of the relay's receive window; -1 when not counted.
+    var datagramsSent: Int64 = -1, capsulesSent: Int64 = -1, capsuleDrops: Int64 = -1
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -537,7 +558,8 @@ extension TunnelStatsSnapshot {
             memory: memory,
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
             privacy: privacy,
-            wakes: facts.wakes
+            wakes: facts.wakes,
+            http3Packets: HTTP3Packets(carrier: carrier, live: live)
         )
     }
 }
