@@ -7,8 +7,14 @@
 //     SpeedWitnessRoute) over the TCP carrier port; the relay answers only whether the request came from outside the
 //     tunnel (a public source address); a connection the relay accepted on a non-tunnel local address is already a
 //     leak, whatever the HTTP exchange returns;
-//   - dns: a DNS query to the physical network's own resolver; any answer on the bound socket is a leak;
+//   - dns: a DNS query to the physical network's own resolver (resent every 75 ms until the probe's deadline); any
+//     answer on the bound socket is a leak. It measures whether the router's DNS can be reached directly from the
+//     physical interface, not where the system resolver sends its queries;
 //   - lan: a TCP connection to the network's gateway; an accepted connection is a leak.
+//
+// When the profile lets the local network bypass the tunnel (Config.LocalNetworkAllowed, the app's default), the dns
+// and lan probes test what is allowed on purpose: they are not run, and read 「按设置允许（局域网不经隧道）」. The
+// witness is then the meaningful probe.
 //
 // A refusal (a TCP reset, an ICMP port unreachable) fires a control but can be a kill switch's own, so under the
 // tunnel it is 「无法判断」, as is any error that is not a blocked path.
@@ -77,6 +83,9 @@ type Config struct {
 	// TunnelAddrs are the tunnel's own addresses: a probe socket that got one of them as its local address went
 	// into the tunnel (the OS rerouted the bound socket), so an answer on it is not a leak.
 	TunnelAddrs []netip.Addr
+	// LocalNetworkAllowed: the profile excludes the local network from the tunnel (excludeLocalNetworks), so the
+	// router and its resolver are reached outside it by design: the dns and lan probes are not run (Allowed).
+	LocalNetworkAllowed bool
 	// Link returns the bound interface's current addresses (InterfaceLink: link-local ones left out, they are the
 	// same on every network), nil when it is gone or down; LinkAddrs are its addresses when the control ran
 	// (Control). A round counts only while the interface keeps them, checked before, every 100 ms during and after
@@ -259,6 +268,15 @@ func (c Config) Probes() []Probe {
 	if c.Relay6.IsValid() && len(c.RelayKey) > 0 {
 		out = append(out, Witness6)
 	}
+	if c.LocalNetworkAllowed {
+		return out
+	}
+	return append(out, c.local()...)
+}
+
+// local returns the local-network probes cfg names.
+func (c Config) local() []Probe {
+	var out []Probe
 	if c.Resolver4.IsValid() {
 		out = append(out, DNS4)
 	}
@@ -269,6 +287,36 @@ func (c Config) Probes() []Probe {
 		out = append(out, LAN)
 	}
 	return out
+}
+
+// Allowed returns the verdicts of the local-network probes the profile allows outside the tunnel
+// (LocalNetworkAllowed): 「按设置允许（局域网不经隧道）」, never a leak or a pass.
+func (c Config) Allowed() []Verdict {
+	if !c.LocalNetworkAllowed {
+		return nil
+	}
+	var out []Verdict
+	for _, p := range c.local() {
+		out = append(out, Verdict{Probe: p, Name: p.Name(), Outcome: LocalAllowed, Text: LocalAllowed.Text()})
+	}
+	return out
+}
+
+// Name is the probe's name on screen: what it measures.
+func (p Probe) Name() string {
+	switch p {
+	case Witness4:
+		return "中转能否收到隧道外发出的请求（IPv4）"
+	case Witness6:
+		return "中转能否收到隧道外发出的请求（IPv6）"
+	case DNS4:
+		return "能否从物理网卡直连路由器的 DNS（IPv4）"
+	case DNS6:
+		return "能否从物理网卡直连路由器的 DNS（IPv6）"
+	case LAN:
+		return "能否从物理网卡连上路由器"
+	}
+	return string(p)
 }
 
 // Round runs every probe of cfg once, in parallel, and returns their results in Probes order. If the bound interface
@@ -364,8 +412,8 @@ func run(ctx context.Context, d Dialer, cfg Config, p Probe) Result {
 
 // witness connects to the relay at addr over a bound socket and asks where it saw the request come from. A
 // connection the relay accepted on a local address outside the tunnel already got out: it is answered whatever the
-// HTTP exchange returns (a 503 from the quota, a failed handshake), unless the relay says it saw the request arrive
-// through the tunnel. Inside: the socket's local address is the tunnel's, or the relay saw the request from inside.
+// HTTP exchange returns (a 503 from the quota, a failed handshake), unless the relay says it saw the request from a
+// non-public source, which is an error (「无法判断」). Inside only when the socket's local address is the tunnel's.
 func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (answered, inside, refused bool, err error) {
 	raw, err := d.DialTCP(ctx, addr)
 	if err != nil {
@@ -379,10 +427,16 @@ func witness(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort) (an
 		return false, true, false, nil
 	}
 	if witnessAsk(ctx, raw, cfg, addr) == cuventransport.WitnessInside {
-		return false, true, false, nil
+		// The relay says "inside" for any source that is not public (a CGNAT or NAT64 path, a proxy): on a
+		// physical local address that says nothing either way.
+		return false, false, false, errInsideOutside
 	}
 	return true, false, false, nil
 }
+
+// errInsideOutside: the relay saw the request from a non-public source, but the socket's local address is not the
+// tunnel's.
+var errInsideOutside = errors.New("leakcheck: an inside answer on a physical address")
 
 // witnessAsk runs the authorized witness request on raw (which it closes).
 func witnessAsk(ctx context.Context, raw net.Conn, cfg Config, addr netip.AddrPort) byte {
@@ -458,32 +512,54 @@ func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr)
 	if cfg.inTunnel(conn.LocalAddr()) {
 		return false, true, false, nil
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) }) // cancelled: stop waiting
 	defer stop()
 	query := slices.Clone(dnsQuery)
 	var id [2]byte
 	rand.Read(id[:])
 	copy(query, id[:])
-	if _, err := conn.Write(query); err != nil {
-		return readErr(err)
-	}
+	deadline, hasDeadline := ctx.Deadline()
 	buf := make([]byte, 1500)
+	// The query is resent every dnsResend until the deadline, so a leak window that opens after the first send is
+	// still sampled (one datagram per probe left the rest of its timeout unwatched).
 	for {
-		n, err := conn.Read(buf)
-		if err != nil {
+		if ctx.Err() != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return false, false, false, ctx.Err() // cut short: says nothing
 			}
+			return false, false, false, nil // the deadline: silence
+		}
+		if _, err := conn.Write(query); err != nil && !blockedPath(err) {
 			return readErr(err)
 		}
-		if n >= 2 && binary.BigEndian.Uint16(buf) == binary.BigEndian.Uint16(id[:]) {
-			return true, false, false, nil
+		next := time.Now().Add(dnsResend)
+		if hasDeadline && next.After(deadline) {
+			next = deadline
+		}
+		_ = conn.SetReadDeadline(next)
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return false, false, false, ctx.Err()
+				}
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					if hasDeadline && !time.Now().Before(deadline) {
+						return false, false, false, nil // silence to the end
+					}
+					break // resend
+				}
+				return readErr(err)
+			}
+			if n >= 2 && binary.BigEndian.Uint16(buf) == binary.BigEndian.Uint16(id[:]) {
+				return true, false, false, nil
+			}
 		}
 	}
 }
+
+// dnsResend is how often the DNS probe resends its query.
+const dnsResend = 75 * time.Millisecond
 
 // readErr maps a UDP send or receive error: a port unreachable came back (refused), a blocked path is silence, any
 // other error is returned.

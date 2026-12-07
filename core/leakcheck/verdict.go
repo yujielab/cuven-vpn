@@ -2,6 +2,7 @@ package leakcheck
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -14,6 +15,7 @@ const (
 	NoLeakObserved Outcome = "no_leak_observed" // the control got out; the probe under the tunnel did not
 	Undetermined   Outcome = "undetermined"     // the control did not get out: this probe cannot judge
 	Documented     Outcome = "documented"       // not testable by software (before unlock)
+	LocalAllowed   Outcome = "local_allowed"    // the profile lets the local network bypass the tunnel on purpose
 )
 
 // Text is the outcome's wording on screen. 「本次检查未发现泄漏」 is all a pass ever says: the check saw no leak, which
@@ -26,6 +28,8 @@ func (o Outcome) Text() string {
 		return "本次检查未发现泄漏"
 	case Documented:
 		return "依据文档"
+	case LocalAllowed:
+		return "按设置允许（局域网不经隧道）"
 	}
 	return "无法判断"
 }
@@ -33,6 +37,7 @@ func (o Outcome) Text() string {
 // Verdict is one probe's outcome.
 type Verdict struct {
 	Probe   Probe   `json:"probe"`
+	Name    string  `json:"name"` // what the probe measures, for the screen (Probe.Name)
 	Outcome Outcome `json:"outcome"`
 	Text    string  `json:"text"`
 }
@@ -45,7 +50,7 @@ type Verdict struct {
 func Judge(control []Result, rounds ...[]Result) []Verdict {
 	var out []Verdict
 	for _, c := range control {
-		v := Verdict{Probe: c.Probe, Outcome: NoLeakObserved}
+		v := Verdict{Probe: c.Probe, Name: c.Probe.Name(), Outcome: NoLeakObserved}
 		switch {
 		case !c.Answered || c.Inside || c.Err || len(rounds) == 0:
 			v.Outcome = Undetermined
@@ -75,7 +80,7 @@ func Judge(control []Result, rounds ...[]Result) []Verdict {
 
 // BeforeUnlock is the verdict on the device's state before first unlock: software cannot test it (DESIGN19 PRIV-3),
 // so it is the documented behaviour, 「依据文档」.
-var BeforeUnlock = Verdict{Probe: "before_unlock", Outcome: Documented, Text: Documented.Text()}
+var BeforeUnlock = Verdict{Probe: "before_unlock", Name: "首次解锁前", Outcome: Documented, Text: Documented.Text()}
 
 // Transition is a state change the app drives while the check probes.
 type Transition string
@@ -131,13 +136,19 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 // JudgeTransition is Judge for a transition's rounds. Every probe stays bound to the interface it started on, so a
 // network change can show a leak on the old network but never certify the new one: its 「本次检查未发现泄漏」 reads
 // 「无法判断」, and the app runs a new check (with its own control) on the new network. A transition whose probing
-// hit its cap (capped) left the rest unprobed: its pass reads 「无法判断」 too.
-func JudgeTransition(t Transition, capped bool, control []Result, rounds ...[]Result) []Verdict {
+// hit its cap (capped) left the rest unprobed: its pass reads 「无法判断」 too. A pass that stands says how often the
+// path was sampled (every: the round interval), so it is never read as continuous coverage.
+func JudgeTransition(t Transition, capped bool, every time.Duration, control []Result, rounds ...[]Result) []Verdict {
 	out := Judge(control, rounds...)
-	if t != NetworkChange && !capped {
-		return out
+	if t == NetworkChange || capped {
+		return NoPass(out)
 	}
-	return NoPass(out)
+	for i := range out {
+		if out[i].Outcome == NoLeakObserved {
+			out[i].Text = fmt.Sprintf("%s（每 %d 毫秒采样一次，并非连续监测）", NoLeakObserved.Text(), every.Milliseconds())
+		}
+	}
+	return out
 }
 
 // NoPass turns every 「本次检查未发现泄漏」 into 「无法判断」 (the check can no longer vouch for the path); a leak stays.

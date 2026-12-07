@@ -139,10 +139,11 @@ func TestLeakRoundAnswers(t *testing.T) {
 	if r := Round(t.Context(), PlainDialer, Config{Resolver4: cfg.Resolver4, Timeout: 300 * time.Millisecond}); r[0].Answered {
 		t.Error("a silent resolver answered")
 	}
-	// The relay saw the request through the tunnel: not an outside answer.
+	// The relay says "inside" (a non-public source) but the socket's address is a physical one: 「无法判断」, not a
+	// pass; only a tunnel local address is inside.
 	inside, pin2 := fakeRelay(t, key, cuventransport.WitnessInside)
-	if r := Round(t.Context(), PlainDialer, Config{Relay4: inside, RelayKey: key, Pin: pin2}); r[0].Answered || !r[0].Inside {
-		t.Errorf("inside: %+v", r[0])
+	if r := Round(t.Context(), PlainDialer, Config{Relay4: inside, RelayKey: key, Pin: pin2}); r[0].Answered || r[0].Inside || !r[0].Err {
+		t.Errorf("inside on a physical address: %+v", r[0])
 	}
 	// A replayed "inside" answer (not this request's nonce) clears nothing: the connection got out.
 	replayed, pin3 := replayRelay(t, key, cuventransport.WitnessInside, true)
@@ -189,7 +190,7 @@ func TestLeakJudge(t *testing.T) {
 	v := Judge(control, clean, leaky, clean)
 	want := map[Probe]Outcome{DNS4: Leak, LAN: Undetermined, Witness4: NoLeakObserved}
 	for _, x := range v {
-		if x.Outcome != want[x.Probe] || x.Text != x.Outcome.Text() {
+		if x.Outcome != want[x.Probe] || x.Text != x.Outcome.Text() || x.Name != x.Probe.Name() || x.Name == string(x.Probe) {
 			t.Errorf("%+v", x)
 		}
 	}
@@ -210,8 +211,12 @@ func TestLeakJudge(t *testing.T) {
 		{Reconnect, false, map[Probe]Outcome{DNS4: Leak, LAN: Undetermined, Witness4: NoLeakObserved}},
 		{Reconnect, true, map[Probe]Outcome{DNS4: Leak, LAN: Undetermined, Witness4: Undetermined}},
 	} {
-		for _, x := range JudgeTransition(tc.t, tc.capped, control, clean, leaky) {
-			if x.Outcome != tc.want[x.Probe] || x.Text != x.Outcome.Text() {
+		for _, x := range JudgeTransition(tc.t, tc.capped, 200*time.Millisecond, control, clean, leaky) {
+			text := x.Outcome.Text()
+			if x.Outcome == NoLeakObserved { // a transition's pass says how it was sampled
+				text = "本次检查未发现泄漏（每 200 毫秒采样一次，并非连续监测）"
+			}
+			if x.Outcome != tc.want[x.Probe] || x.Text != text {
 				t.Errorf("%s: %+v", tc.t, x)
 			}
 		}
@@ -281,6 +286,9 @@ func TestLeakProbeErr(t *testing.T) {
 	}{
 		{nil, false},
 		{syscall.ETIMEDOUT, false},
+		{syscall.ECONNRESET, true}, // a reset mid-probe says nothing about the path
+		{syscall.ECONNABORTED, true},
+		{errInsideOutside, true},
 		{timeout, false},
 		{context.DeadlineExceeded, false},
 		{syscall.EHOSTUNREACH, false},
@@ -543,5 +551,78 @@ func TestLeakInterfaceState(t *testing.T) {
 	})
 	if want := []netip.Addr{netip.MustParseAddr("192.0.2.5"), netip.MustParseAddr("2001:db8::5")}; !slices.Equal(got, want) {
 		t.Fatalf("%v", got)
+	}
+}
+
+// With the local network allowed outside the tunnel (the app's default profile), the dns and lan probes are not run
+// and read 「按设置允许（局域网不经隧道）」; the witness still runs.
+func TestLeakLocalNetworkAllowed(t *testing.T) {
+	cfg := Config{Relay4: netip.MustParseAddrPort("192.0.2.1:443"), RelayKey: make([]byte, 32),
+		Resolver4: netip.MustParseAddr("192.168.1.1"), Resolver6: netip.MustParseAddr("2001:db8::53"),
+		Gateway: netip.MustParseAddr("192.168.1.1"), LocalNetworkAllowed: true}
+	if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4}) {
+		t.Fatalf("probes %v", p)
+	}
+	allowed := cfg.Allowed()
+	if len(allowed) != 3 {
+		t.Fatalf("%+v", allowed)
+	}
+	for i, p := range []Probe{DNS4, DNS6, LAN} {
+		if v := allowed[i]; v.Probe != p || v.Outcome != LocalAllowed || v.Text != "按设置允许（局域网不经隧道）" || v.Name != p.Name() {
+			t.Errorf("%+v", v)
+		}
+	}
+	cfg.LocalNetworkAllowed = false
+	if len(cfg.Probes()) != 4 || cfg.Allowed() != nil {
+		t.Fatal("the LAN in the tunnel: every probe runs")
+	}
+}
+
+// The DNS probe resends its query until its deadline: a leak window of 300 ms that opens 100 ms after the round
+// started (after the first query) is caught, by a round and by a transition sampled every 200 ms.
+func TestLeakShortWindow(t *testing.T) {
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var mu sync.Mutex
+	var open, close time.Time
+	window := func(from time.Time) {
+		mu.Lock()
+		open, close = from.Add(100*time.Millisecond), from.Add(400*time.Millisecond)
+		mu.Unlock()
+	}
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			now := time.Now()
+			leaking := now.After(open) && now.Before(close)
+			mu.Unlock()
+			if leaking {
+				conn.WriteTo(buf[:n], from)
+			}
+		}
+	}()
+	dnsPort = uint16(conn.LocalAddr().(*net.UDPAddr).Port)
+	t.Cleanup(func() { dnsPort = 53 })
+	cfg := Config{Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: time.Second}
+	window(time.Now())
+	if r := Round(t.Context(), PlainDialer, cfg); !r[0].Answered {
+		t.Fatalf("a round missed the window: %+v", r[0])
+	}
+	// A transition: the window opens 100 ms after its first round and lasts 300 ms; rounds start every 200 ms.
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	window(time.Now())
+	rounds := During(ctx, t.Context(), PlainDialer, Config{Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: 150 * time.Millisecond}, 200*time.Millisecond)
+	control := []Result{{Probe: DNS4, Answered: true}}
+	if v := JudgeTransition(Reconnect, false, 200*time.Millisecond, control, rounds...); v[0].Outcome != Leak {
+		t.Fatalf("a 300 ms leak window during a transition: %+v (%d rounds)", v[0], len(rounds))
 	}
 }

@@ -157,7 +157,7 @@ so a check there would test nothing.
 | prepare | `MobileNewLeakCheck(configJSON)` | contacts nothing; JSON below |
 | tunnel **off** | `check.control()` → JSON | the positive controls: a probe not answered here is 「无法判断」 in every verdict |
 | tunnel up | `check.test()` → JSON | one round, judged against the control |
-| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | a round every 0.5 s in between, ≤ 2 min (capped: a pass reads 「无法判断」); the rounds in progress finish before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
+| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | a round every 0.2 s in between (`sampledEveryMs`; a pass says it was sampled, not watched continuously), ≤ 2 min (capped: a pass reads 「无法判断」); the rounds in progress finish before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
 | the network changed | `check.networkChanged()` | from the physical path monitor: no pass until a new control |
 | done | `check.close()` | wipes the relay key and the readings |
 
@@ -165,8 +165,9 @@ so a check there would test nothing.
 
 ```json
 {"interfaceIndex":4,"interfaceName":"en0","relay4":"203.0.113.5:443","relay6":"[2001:db8::5]:443",
- "relayKey":"<base64>","sni":"","pin":"<64 hex>","resolver4":"192.168.1.1","resolver6":"fe80::1%en0",
- "gateway":"192.168.1.1","gatewayPort":53,"timeoutMs":3000,"tunnelAddrs":["10.66.66.2","fd66:66::2"]}
+ "relayKey":"<base64>","sni":"","pin":"<64 hex>","resolver4":"192.168.1.1","resolver6":"2001:db8:1::1",
+ "gateway":"192.168.1.1","gatewayPort":53,"timeoutMs":3000,"tunnelAddrs":["10.66.66.2","fd66:66::2"],
+ "localNetworkAllowed":true}
 ```
 
 - `interfaceIndex`: the **physical** interface's index (`if_nametoindex` of the Wi-Fi or cellular interface the
@@ -175,23 +176,31 @@ so a check there would test nothing.
 - `relay4`/`relay6`: the relay's **TCP carrier** address (the witness speaks HTTP/2 with the speed test's
   authorization). The relay needs the speed test routes on.
 - `resolver4`/`resolver6`/`gateway`: the physical network's own DNS servers and router. No third-party server is
-  contacted. Omit a field to skip its probe.
+  contacted. Omit a field to skip its probe. A link-local `resolver6` is refused (it is the local network itself).
+- **`localNetworkAllowed`: pass the profile's `excludeLocalNetworks`** (`!blockLAN`; true on new profiles, see
+  `TunnelRoutingPolicy.swift`). Then the router and its resolver are reached outside the tunnel **by design**: the
+  dns and lan probes are not run and read 「按设置允许（局域网不经隧道）」 (`local_allowed`), never a leak or a pass.
+  **With the LAN excluded, the witness is the meaningful probe.**
 
 Reading JSON: `{"phase":"control|test|reconnect|network_change","results":[{"probe":"dns4","answered":true}],
-"verdicts":[{"probe":"dns4","outcome":"leak|no_leak_observed|undetermined","text":"发现泄漏|本次检查未发现泄漏|无法判断"}],
-"beforeUnlock":{"probe":"before_unlock","outcome":"documented","text":"依据文档"}}`. Show `text` as is: the pass
-wording is 「本次检查未发现泄漏」, never "no leaks". It is an evidence tool, not a published lead.
+"verdicts":[{"probe":"dns4","name":"能否从物理网卡直连路由器的 DNS（IPv4）","outcome":"leak|no_leak_observed|undetermined|local_allowed","text":"发现泄漏|本次检查未发现泄漏|无法判断|按设置允许（局域网不经隧道）"}],
+"beforeUnlock":{...}}`, and for a transition `"sampledEveryMs":200`. Show `name` and `text` as they are: the pass
+wording is 「本次检查未发现泄漏」 (in a transition 「本次检查未发现泄漏（每 200 毫秒采样一次，并非连续监测）」), never
+"no leaks". It is an evidence tool, not a published lead.
 
-Probes: `witness4`/`witness6` (the relay says whether the bound request arrived from outside the tunnel),
-`dns4`/`dns6` (any answer from the network's resolver on the bound socket), `lan` (the gateway accepts or refuses a
-TCP connection). Before-unlock cannot be tested by software: always 「依据文档」.
+Probes (`name` on screen): `witness4`/`witness6` 「中转能否收到隧道外发出的请求」 (the relay says whether the bound
+request arrived from outside the tunnel; a relay answer of "inside" on a physical address reads 无法判断: the relay
+says "inside" for any non-public source); `dns4`/`dns6` 「能否从物理网卡直连路由器的 DNS」 (any answer from the
+network's resolver on the bound socket; the query is resent every 75 ms until the probe's deadline. It is **not** a
+DNS-leak test: it says nothing about where the system resolver sends its queries); `lan` 「能否从物理网卡连上路由器」
+(the gateway accepts a TCP connection). Before-unlock cannot be tested by software: always 「依据文档」.
 
 **PRIV-3 review findings: all addressed** (the BLOCKER in 6430c40; the rest after LOSSY-1's codec, and the second
 review's in the PRIV-3 fix commit after bc70b312):
 - Errors: only a blocked path is silence: a timeout, an unreachable network or host, or a send the OS refuses
   (EPERM, EACCES). Any other error, including a bind the system refused or an interface or address that is gone, is
   `"error": true`, and an error in any round makes that probe 「无法判断」.
-- Transitions: a round starts every 0.5 s without waiting for the previous one (a silent probe takes its whole
+- Transitions: a round starts every 0.2 s without waiting for the previous one (a silent probe takes its whole
   timeout), and every round runs to completion on its own timeouts, so `finishTransition` never cuts a probe into
   silence; no round starts after it, and a transition with no complete round reads 「无法判断」. The probes stay bound
   to the interface the check was made for, so `network_change` can show a leak on the old network but never certify
@@ -205,10 +214,11 @@ review's in the PRIV-3 fix commit after bc70b312):
   「无法判断」; a leak still reads 发现泄漏. A control run without an address, or across any change (a flap included), is
   all errors, answered readings too. `control` is refused while a transition runs. Reading the interface uses Go's `net.InterfaceByIndex` and
   its addresses: not yet run on a device (实验性); if it fails there, every verdict is 「无法判断」, never a pass.
-- **Call `check.networkChanged()`** from the path monitor when the **physical** network changes (not the tunnel's
-  own interface): from then on no verdict is a pass until a `control` started after that call (one that was
-  already running when the network changed vouches for nothing). It covers what the address check cannot
-  (the same DHCP lease on another network).
+- **Call `check.networkChanged()`** from the path monitor on **every** `NWPath` update of the physical path whose
+  gateways, interface list or status differ from the last one (not only on a change of interface type, and not for
+  the tunnel's own interface): from then on no verdict is a pass until a `control` started after that call (one that
+  was already running when the network changed vouches for nothing). It covers what the address check cannot: the
+  same DHCP lease on another network (two iPhone hotspots both hand out 172.20.10.x).
 - Tunnel path: pass the tunnel's own addresses as `tunnelAddrs` (the extension's interface addresses). A probe whose
   socket got one went into the tunnel: `"inside": true`, not a leak (the OS kept the bound socket's traffic in the
   tunnel); a control that went inside is 「无法判断」.
@@ -225,7 +235,9 @@ review's in the PRIV-3 fix commit after bc70b312):
 - The witness answer must carry this request's nonce: a replayed "inside" answer clears nothing.
 - The relay key is copied per run and wiped by `close`; `control` and `test` after `close` run nothing, and a `test`
   whose round was in flight when `close` ran returns an error. The witness
-  stays behind the speed quota (`TestLeakWitnessQuota`).
+  stays behind the speed quota (`TestLeakWitnessQuota`): with rounds every 0.2 s, up to about 15 witness requests
+  overlap during a transition and most get a 503 when they reach the relay, which changes nothing (an accepted
+  connection on a physical address is already a leak).
 
 ## 8. LOSSY-1 隧道丢包修复, for **wire**
 
