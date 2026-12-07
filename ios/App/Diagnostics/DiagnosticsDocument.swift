@@ -98,6 +98,10 @@ struct DiagnosticsFacts: Sendable {
     var keyExchange: [KeyExchangeRows.Row]? = nil
     /// How the system's DNS leaves the device, from the same reply.
     var dnsPath: TunnelDNSPath? = nil
+    /// The extension's record of how the last start or session ended (LastStopRecord), with whether a
+    /// tunnel runs now.
+    var lastStop: LastStopRecord? = nil
+    var tunnelRunning = false
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -236,6 +240,14 @@ struct DiagnosticsDocument: Equatable, Sendable {
         }
         let note = verdict.rule == 2 && facts.mailbox.tally.accepted > 0 ? mailboxNote : nil
         return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note, appVersion: facts.appVersion)
+    }
+
+    /// 「12月7日 15:04」 in the device's time zone.
+    static func minuteText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: date)
     }
 
     /// The text 「复制诊断信息」 copies: the same lines as the screen, masked the same way.
@@ -549,6 +561,10 @@ struct DiagnosticsDocument: Equatable, Sendable {
             "强制路由 \(onOff(connection.enforceRoutes))",
             "按需连接 \(onOff(connection.onDemand))",
         ].joined(separator: " · ") + (connection.deviceCommunication.map { " · 设备通信 \($0 ? "经隧道" : "可绕过")" } ?? "")))
+        if let record = facts.lastStop,
+           let text = record.text(tunnelRunning: facts.tunnelRunning, time: Self.minuteText(record.date)) {
+            rows.append(Row(key: "上次结束", value: text, mark: record.event == .starting ? .warn : nil))
+        }
         rows.append(Row(key: "应用版本", value: facts.appVersion))
         let appexBuild = facts.appex?.build
         let sameBuild = appexBuild != nil && appexBuild == facts.app.build && facts.appex?.commit == facts.app.commit

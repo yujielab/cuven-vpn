@@ -490,6 +490,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	shaper, _ := sizePolicy.(shaperStatsSource)
 	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
 	applyShaperCost(sizePolicy)
+	termOn, termMode := tcpTermConfig(https3, highSecurity)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -507,6 +508,10 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			Obfuscation:    level,
 			TunnelCC:       tunnelCC,
 			CCChooser:      ccChooser,
+			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
+			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
+			TCPTermination: termOn,
+			Mode:           termMode,
 		}, int(mtu))
 		return stack, nil, err
 	})

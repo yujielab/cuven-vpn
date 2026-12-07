@@ -91,7 +91,9 @@ func ccNetworkKey() string {
 }
 
 // ccNames are the Stats names of the controllers.
-var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3"}
+// Index wg.TunnelCCBBR1 is reported only: TCP-TERM's loss-tolerant upload controller where BBRv3 does not install.
+var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3",
+	wg.TunnelCCBBR1: "bbr1"}
 
 // ccName returns a controller's Stats name, "" for anything else.
 func ccName(mode int64) string {
@@ -455,6 +457,10 @@ func watchCC(live *session, reporter ccReporter) {
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegTrm):
+				// TCP 加速: the relay moved this session's downlink to a loss-tolerant controller (BBRv1, or BBRv3 with
+				// its -bbr3-experimental), not its default (batch 15 review).
+				snap.download = "trm"
 			case granted.Has(cuventransport.NegTCC):
 				snap.download = "breaker"
 			default:

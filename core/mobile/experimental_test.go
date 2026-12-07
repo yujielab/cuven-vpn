@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -570,7 +571,7 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 	}
 	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
 		"自动：在丢包多、延迟高的网络上改用断路器；它目前按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
-		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
+		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法", "开启「TCP 加速」且服务器支持时，上传改用 BBRv1，下载由服务器改用能容忍丢包的算法，不按这里的选择。"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)
 		}
@@ -619,5 +620,75 @@ func TestWakeRedialClaims(t *testing.T) {
 		if strings.Contains(info, wrong) {
 			t.Errorf("info still claims %q", wrong)
 		}
+	}
+}
+
+// TCP 加速's honest claims (DECISIONS #7): what the relay sees, that it needs -tcp-termination, the lab number as
+// lab only, and its exclusions; and the engine asks for it only with the switch on, on HTTPS/3, outside 高安全模式.
+func TestTCPTermClaims(t *testing.T) {
+	var row experiment
+	for _, e := range experiments {
+		if e.ID == experimentTCPTerm {
+			row = e
+		}
+	}
+	for _, want := range []string{
+		"服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。",
+		"需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。",
+		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
+		"实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。",
+		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。", "通道重连或切换时，所有代连中的 TCP 连接都会被重置（经 WireGuard 的连接不受影响）。",
+	} {
+		if !strings.Contains(row.Info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"更快", "不会看到", "看不到", "无隐私代价"} {
+		if strings.Contains(row.Info+row.Detail+row.Memory, wrong) {
+			t.Errorf("claims %q", wrong)
+		}
+	}
+	if row.Memory != "不写入存储：代连中的 TCP 连接（目标地址和端口）只在隧道扩展的内存中，连接结束后约 2 分钟删除；服务器也只在内存中处理它们。" {
+		t.Errorf("memory = %q", row.Memory)
+	}
+	if !slices.Contains(row.Excludes, experimentHighSecurity) || !slices.Contains(row.Excludes, experimentNeedsSmart) ||
+		!slices.Contains(row.Requires, experimentNeedsHTTPS3) || row.RelayBit != int(cuventransport.NegTrm) ||
+		row.Comparable {
+		t.Errorf("row gates: requires %v, excludes %v, relay bit %d", row.Requires, row.Excludes, row.RelayBit)
+	}
+	saved, savedSmart := tcpTermination.Load(), experimentsSmart.Load()
+	t.Cleanup(func() { ExperimentalSet("", "", ""); tcpTermination.Store(saved); experimentsSmart.Store(savedSmart) })
+	// Never a 对比测试 arm: an arm id alone does not turn it on.
+	if on := ExperimentalSet("", experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
+		t.Errorf("an arm turned TCP 加速 on: %q", on)
+	}
+	// 智能模式: the switch stays off, and tcpTermConfig refuses even with the switch forced on.
+	ExperimentalSet(experimentTCPTerm, "", "cuven,https3,smart")
+	tcpTermination.Store(true)
+	if got, mode := tcpTermConfig(true, false); got || mode != wg.ModeUnset {
+		t.Errorf("智能模式: %v %v", got, mode)
+	}
+	if on := ExperimentalSet(experimentTCPTerm, "", "cuven,https3"); on != experimentTCPTerm || !tcpTermination.Load() {
+		t.Errorf("saved in 标准: %q, switch %v", on, tcpTermination.Load())
+	}
+	for _, c := range []struct {
+		on, https3, high bool
+		want             bool
+	}{{false, true, false, false}, {true, true, false, true}, {true, false, false, false}, {true, true, true, false}} {
+		tcpTermination.Store(c.on)
+		got, mode := tcpTermConfig(c.https3, c.high)
+		if got != c.want || (got && mode != wg.ModeStandard) || (!got && mode != wg.ModeUnset) {
+			t.Errorf("switch %v https3 %v high %v: %v %v", c.on, c.https3, c.high, got, mode)
+		}
+	}
+}
+
+// 监控 names TCP-TERM's BBRv1 upload controller ("bbr1"), which no 隧道拥塞控制 choice asks for.
+func TestCCNameReportsBBR1(t *testing.T) {
+	if got := ccName(int64(wg.TunnelCCBBR1)); got != "bbr1" {
+		t.Errorf("ccName(TunnelCCBBR1) = %q", got)
+	}
+	if got := ccName(tunnelCCAuto); got != "" {
+		t.Errorf("ccName(auto) = %q, want none (never in effect)", got)
 	}
 }

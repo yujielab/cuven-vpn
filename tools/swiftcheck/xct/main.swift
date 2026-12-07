@@ -57,6 +57,7 @@ XCTMain([
         ("testRoutingRowNamesDeviceCommunication", DiagnosticsTests.testRoutingRowNamesDeviceCommunication),
         ("testKeyExchangeRowsWhileConnected", DiagnosticsTests.testKeyExchangeRowsWhileConnected),
         ("testDNSKeyExchangeRowOnlyForTheSystemsDoH", DiagnosticsTests.testDNSKeyExchangeRowOnlyForTheSystemsDoH),
+        ("testLastStopRecord", DiagnosticsTests.testLastStopRecord),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
@@ -495,6 +496,7 @@ XCTMain([
         ("testAPickerRunCountsOnlyOnHTTP3", TunnelCCTests.testAPickerRunCountsOnlyOnHTTP3),
         ("testAnArmChangesOnlyAfterAnHTTP3Connection", TunnelCCTests.testAnArmChangesOnlyAfterAnHTTP3Connection),
         ("testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice", TunnelCCTests.testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice),
+        ("testTCPTermsBBRv1ReachesTheLine", TunnelCCTests.testTCPTermsBBRv1ReachesTheLine),
         ("testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest", asyncTest(TunnelCCTests.testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest)),
     ]),
     testCase([
@@ -526,6 +528,7 @@ XCTMain([
         ("testFailClosedStartUsesOrAwaitsTheEarlyInstall", StartPipelineTests.testFailClosedStartUsesOrAwaitsTheEarlyInstall),
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
+        ("testEveryStartAttemptIsBounded", StartPipelineTests.testEveryStartAttemptIsBounded),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

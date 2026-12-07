@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,6 @@ import (
 // R1 item 4: trm is asked for only when TCPTermination is on and the effective mode is 标准; 智能, 高安全 and an
 // unset mode never ask, and leaving 标准 stops asking (and splitting) at once.
 func TestTCPTermModeGate(t *testing.T) {
-	t.Cleanup(func() { EnableExperimentalBBR3(false) }) // newTCPTerm turns the process-wide switch on
 	for _, c := range []struct {
 		on   bool
 		mode Mode
@@ -59,7 +59,6 @@ func TestTCPTermNilSafe(t *testing.T) {
 // sweep at a later SYN (2 min + 1 s on) leaves it, and its next segment still goes to the netstack. Once the stream
 // ends, the linger starts and a later sweep forgets it.
 func TestTCPTermLongLivedFlow(t *testing.T) {
-	t.Cleanup(func() { EnableExperimentalBBR3(false) }) // newTCPTerm turns the process-wide switch on
 	clock := time.Now()
 	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
 	term.now = func() time.Time { return clock }
@@ -128,10 +127,6 @@ func TestParseTCP(t *testing.T) {
 // openTermCCTunnel opens an HTTPS/3 tunnel with TCP-TERM on and mode, against a relay offering offer.
 func openTermCCTunnel(t *testing.T, offer cuventransport.NegSet, mode Mode) *Tunnel {
 	t.Helper()
-	saved, savedEnable := newBBR3, tcpTermEnablesBBR3
-	newBBR3, tcpTermEnablesBBR3 = nil, false // BBRv3 not installable here: the BBRv1 fallback
-	EnableExperimentalBBR3(false)            // process-wide: an earlier TCP-TERM test may have turned it on
-	t.Cleanup(func() { newBBR3, tcpTermEnablesBBR3 = saved, savedEnable })
 	env := newTestEnv(t, true, 0)
 	restartRelayOffering(t, env, offer)
 	cfg := env.cfg
@@ -248,28 +243,61 @@ func TestTCPTermDropReappliesRequested(t *testing.T) {
 	}
 }
 
-// The TCP-TERM experiment enables experimental BBRv3: with trm granted in 标准 the uplink is BBRv3 where it
-// installs.
-func TestTCPTermUsesBBR3WhenInstallable(t *testing.T) {
-	t.Cleanup(func() { EnableExperimentalBBR3(false) })
-	saved := newBBR3
-	newBBR3 = nil
-	t.Cleanup(func() { newBBR3 = saved })
-	env := newTestEnv(t, true, 0)
-	restartRelayOffering(t, env, cuventransport.NegSetOf(cuventransport.NegTrm))
-	cfg := env.cfg
-	cfg.TCPTermination, cfg.Mode = true, ModeStandard
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	t.Cleanup(cancel)
-	tunnel, err := Open(ctx, cfg, 1280)
-	if err != nil {
-		t.Fatal(err)
+// Batch 15 review: TCP-TERM never touches the process-wide BBRv3 gate, and its uplink is BBRv1 even where BBRv3
+// installs (隧道拥塞控制 BBRv3 with the gate open); the lab knob alone gives the trm carrier BBRv3.
+func TestTCPTermUplinkBBR1NeverTheGate(t *testing.T) {
+	EnableExperimentalBBR3(false)
+	if BBR3Installable() {
+		t.Skip("BBRv3 installable before the test (gate passed in this build)")
 	}
-	t.Cleanup(func() { tunnel.Close() })
-	if !BBR3Installable() {
-		t.Fatal("TCP-TERM did not enable experimental BBRv3")
-	}
-	if st := waitUplinkCC(t, tunnel, TunnelCCBBR3, 5*time.Second); !st.TCPTermination {
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(cuventransport.NegTrm), ModeStandard)
+	if st := waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second); !st.TCPTermination {
 		t.Fatalf("%+v", st)
+	}
+	if BBR3Installable() {
+		t.Fatal("TCP-TERM opened the process-wide BBRv3 gate")
+	}
+	saved := newBBR3
+	newBBR3 = bbr3.NewQUIC // the gate open: the trm carrier still gets BBRv1
+	t.Cleanup(func() { newBBR3 = saved; LabTCPTermUplinkBBR3(false) })
+	if _, cc := lossTolerant(); cc != TunnelCCBBR1 {
+		t.Fatalf("gate open: %v, want BBRv1", cc)
+	}
+	newBBR3 = nil
+	LabTCPTermUplinkBBR3(true)
+	if _, cc := lossTolerant(); cc != TunnelCCBBR3 || BBR3Installable() {
+		t.Fatalf("lab knob: %v (gate %v), want BBRv3 without the gate", cc, BBR3Installable())
+	}
+}
+
+// Batch 15 review: a finished flow's routing (its destination) is deleted when its linger ends, by a timer, not
+// kept until a later SYN sweeps it; a flow whose stream is open is never deleted.
+func TestTCPTermFlowExpiresAtLingerEnd(t *testing.T) {
+	clock := time.Now()
+	term := newTCPTerm(Config{TCPTermination: true, Mode: ModeStandard}, &carrierManager{}, newMemoryTUN(1280), nil, 1280)
+	term.now = func() time.Time { return clock }
+	var timers []func()
+	term.after = func(_ time.Duration, f func()) *time.Timer { timers = append(timers, f); return nil }
+	t.Cleanup(term.reset)
+	key, _, _ := parseTCP(tcpPacket4(0x02))
+	term.flows[key] = &tcpTermFlow{until: clock.Add(tcpTermLinger)}
+	term.opened(key)
+	term.linger(key) // the stream ended
+	if len(timers) != 1 {
+		t.Fatalf("%d timers after the stream ended", len(timers))
+	}
+	clock = clock.Add(tcpTermLinger + time.Second)
+	timers[0]()
+	if _, ok := term.flows[key]; ok {
+		t.Fatal("the flow outlived its linger")
+	}
+	// An open stream's flow survives a stale timer.
+	term.flows[key] = &tcpTermFlow{until: clock}
+	term.linger(key)
+	term.opened(key)
+	clock = clock.Add(tcpTermLinger + time.Second)
+	timers[len(timers)-1]()
+	if _, ok := term.flows[key]; !ok {
+		t.Fatal("an open flow was deleted")
 	}
 }
