@@ -21,7 +21,10 @@ import (
 // headers): the owner's 5G (464XLAT) field bug.
 const pathMTU1280 = 1280 - 28
 
-// mtuProxy relays UDP between one client and the relay, dropping datagrams larger than limit in either direction.
+// mtuProxy relays UDP between one client and the relay, dropping datagrams larger than limit in either direction, as
+// the path does. dropped counts the long-header ones (the handshake's); a short-header one over the limit is a PMTUD
+// probe once the handshake is confirmed, which the path drops by design and which may come at any time, so it is not
+// counted (the fix-check flake, 2/20 under -race).
 func mtuProxy(t *testing.T, relay string, limit int) (addr string, dropped *atomic.Int64) {
 	t.Helper()
 	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -44,7 +47,9 @@ func mtuProxy(t *testing.T, relay string, limit int) (addr string, dropped *atom
 			}
 			client.Store(from)
 			if n > limit {
-				dropped.Add(1)
+				if buf[0]&0x80 != 0 {
+					dropped.Add(1)
+				}
 				continue
 			}
 			_, _ = back.Write(buf[:n])
@@ -58,7 +63,9 @@ func mtuProxy(t *testing.T, relay string, limit int) (addr string, dropped *atom
 				return
 			}
 			if n > limit {
-				dropped.Add(1)
+				if buf[0]&0x80 != 0 {
+					dropped.Add(1)
+				}
 				continue
 			}
 			if c := client.Load(); c != nil {
@@ -104,6 +111,6 @@ func TestRomeLoginCrossesMTU1280(t *testing.T) {
 		t.Fatalf("session across a 1280-byte MTU: %v %v", rsp, err)
 	}
 	if n := dropped.Load(); n != 0 {
-		t.Fatalf("%d datagrams over %d bytes were sent", n, pathMTU1280)
+		t.Fatalf("%d handshake datagrams over %d bytes were sent", n, pathMTU1280)
 	}
 }
