@@ -38,12 +38,18 @@ type clientFECPort struct {
 	c  *https3Carrier
 }
 
-func (p clientFECPort) SendFEC(kind cuventransport.Kind, payload []byte) bool {
-	if p.c.ctx.Err() != nil {
-		return false
+func (p clientFECPort) SendFEC(kind cuventransport.Kind, payload []byte) error {
+	if err := p.c.ctx.Err(); err != nil {
+		return err
 	}
 	envelope, err := p.ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, p.c.maxEnvelope())
-	return err == nil && p.c.queue.PushDataMarked(envelope, false)
+	if err != nil {
+		return err
+	}
+	if !p.c.queue.PushDataMarked(envelope, false) {
+		return cuventransport.ErrFECRefused
+	}
+	return nil
 }
 
 func (p clientFECPort) Room() int { return p.c.maxEnvelope() }

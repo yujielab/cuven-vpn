@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,20 +26,28 @@ import (
 // (FECLimiter). Nothing is stored or logged.
 
 const (
-	fecWindow       = 32
-	fecRingSize     = 256
-	fecReorder      = 10 * time.Millisecond // NACK delay and the loss judge's reorder window
-	fecReportEvery  = 50 * time.Millisecond
-	fecIdle         = 60 * time.Second // encoder and ring freed after this long at off; decoder after this long without repairs
-	fecQuietReports = time.Second      // no reports after this long without arrivals
-	fecMinForce     = 2 * time.Millisecond
+	fecWindow      = 32
+	fecRingSize    = 256
+	fecReorder     = 10 * time.Millisecond // NACK delay and the loss judge's reorder window
+	fecReportEvery = 50 * time.Millisecond
+	fecMinForce    = 2 * time.Millisecond
 )
+
+// fecIdle frees the encoder and ring after this long without a source (whatever the level; the next source at a
+// level above off allocates them again), and the decoder after this long without repairs. A var for tests.
+var fecIdle = 60 * time.Second
+
+// fecQuietReports: no reports after this long without arrivals. A var for tests.
+var fecQuietReports = time.Second
+
+// ErrFECRefused is FECPort.SendFEC's error when the local queue refused a sealed envelope (dropped locally).
+var ErrFECRefused = errors.New("cuventransport: fec envelope refused by the local queue")
 
 // FECPort is the carrier session as an FECSession sees it.
 type FECPort interface {
-	// SendFEC seals payload as kind (SeqData or Repair) and queues it; false when it was not queued (dropped
-	// locally).
-	SendFEC(kind Kind, payload []byte) bool
+	// SendFEC seals payload as kind (SeqData or Repair) and queues it. It returns ErrFECRefused when the local queue
+	// refused it, and another error when it could not be sealed (nothing was sent).
+	SendFEC(kind Kind, payload []byte) error
 	// Room is the largest envelope the path carries now.
 	Room() int
 	// RTT returns the smoothed and the minimum round trip time (0 when unknown).
@@ -107,6 +116,8 @@ type FECSession struct {
 	lastReport  time.Duration
 	timer       *time.Timer
 	armed       bool // a tick is scheduled
+	idleWait    bool // the scheduled tick is the quiet one, fecIdle away: a send brings it forward
+	lastSource  time.Duration
 	closed      bool
 	scratch     []byte
 	repairBuf   []byte
@@ -168,12 +179,14 @@ func (s *FECSession) Send(msg []byte) bool {
 	seq := s.next
 	s.next++
 	s.scratch = AppendSeqData(s.scratch[:0], seq, tlvs, msg)
-	if !s.port.SendFEC(SeqData, s.scratch) {
-		// Our own queue refused it: the seq is reused (nothing carrying it left), so the peer sees no gap and
-		// repairs never cover it.
+	if err := s.port.SendFEC(SeqData, s.scratch); err != nil {
+		// Nothing carrying the seq left: it is reused, so the peer sees no gap and repairs never cover it.
 		s.next--
-		s.counters.LocalDrops.Add(1)
 		s.restoreTLVsLocked(tlvs)
+		if !errors.Is(err, ErrFECRefused) {
+			return false // not sealed: the caller sends plain Data (and learns of the error there)
+		}
+		s.counters.LocalDrops.Add(1) // our own queue refused it
 		return true
 	}
 	s.sentLocked(seq, msg, now)
@@ -182,8 +195,14 @@ func (s *FECSession) Send(msg []byte) bool {
 
 // sentLocked feeds a queued source to the encoder and the ring and sends the repairs due.
 func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
+	s.lastSource = now
 	if s.enc == nil {
-		return
+		// Freed while quiet (fecIdle) at a level above off: allocate again, unless the limiter capped the session.
+		lv, l := s.ctl.Level()
+		if lv == 0 || s.capped || !s.allocSenderLocked() {
+			return
+		}
+		s.enc.SetSchedule(l.Step, l.Repairs)
 	}
 	if len(msg) == 0 {
 		s.enc.Skip(seq)
@@ -209,7 +228,7 @@ func (s *FECSession) repairsLocked(n int) {
 		if len(s.repairBuf) == 0 {
 			return
 		}
-		if s.port.SendFEC(Repair, s.repairBuf) {
+		if s.port.SendFEC(Repair, s.repairBuf) == nil {
 			s.port.NoteFEC(len(s.repairBuf) + v3Overhead)
 			s.counters.RepairsSent.Add(1)
 			s.counters.RepairBytes.Add(uint64(len(s.repairBuf)))
@@ -385,7 +404,7 @@ func (s *FECSession) nackLocked(n SeqNack, now time.Duration) {
 			continue
 		}
 		s.scratch = AppendSeqData(s.scratch[:0], seq, SeqTLVs{}, e.msg[:e.n])
-		if s.port.SendFEC(SeqData, s.scratch) {
+		if s.port.SendFEC(SeqData, s.scratch) == nil {
 			s.port.NoteFEC(len(s.scratch) + v3Overhead)
 			s.counters.Retransmits.Add(1)
 			s.counters.RetransmitByte.Add(uint64(e.n))
@@ -396,10 +415,10 @@ func (s *FECSession) nackLocked(n SeqNack, now time.Duration) {
 
 // armLocked schedules a tick in fecReorder unless one is scheduled (a busy stream must not keep postponing it).
 func (s *FECSession) armLocked(time.Duration) {
-	if s.closed || s.armed {
+	if s.closed || s.armed && !s.idleWait {
 		return
 	}
-	s.armed = true
+	s.armed, s.idleWait = true, false
 	if s.timer == nil {
 		s.timer = time.AfterFunc(fecReorder, s.tick)
 		return
@@ -440,7 +459,7 @@ func (s *FECSession) tick() {
 		seq := s.next
 		s.next++
 		s.scratch = AppendSeqData(s.scratch[:0], seq, tlvs, nil)
-		if s.port.SendFEC(SeqData, s.scratch) {
+		if s.port.SendFEC(SeqData, s.scratch) == nil {
 			if s.enc != nil {
 				s.enc.Skip(seq)
 			}
@@ -450,7 +469,7 @@ func (s *FECSession) tick() {
 			s.restoreTLVsLocked(tlvs)
 		}
 	}
-	if lv, _ := s.ctl.Level(); lv == 0 && s.enc != nil && now-s.offSince >= fecIdle {
+	if lv, _ := s.ctl.Level(); s.enc != nil && (now-s.lastSource >= fecIdle || lv == 0 && now-s.offSince >= fecIdle) {
 		s.freeSenderLocked()
 	}
 	if s.dec != nil && now-s.lastRepair >= fecIdle {
@@ -459,6 +478,11 @@ func (s *FECSession) tick() {
 	s.releaseLocked()
 	if active || s.judge.Pending() > 0 || s.enc != nil && s.enc.Pending() > 0 {
 		s.armLocked(now)
+	} else if s.held {
+		// Quiet with codec memory held: one tick at fecIdle frees it (and the limiter slot) without waiting for
+		// traffic; a send or arrival before then brings the tick forward.
+		s.armed, s.idleWait = true, true
+		s.timer.Reset(fecIdle)
 	}
 }
 

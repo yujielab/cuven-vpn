@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"encoding/binary"
+	"errors"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ type fecLink struct {
 	peer  *FECSession
 	got   func(msg []byte)
 	full  atomic.Bool // the local queue refuses everything
+	seal  atomic.Bool // sealing fails (a SealLimit error)
 	sent  atomic.Int64
 	once  sync.Once
 	q     chan fecItem // in order, like a path
@@ -30,16 +32,19 @@ type fecItem struct {
 	payload []byte
 }
 
-func (l *fecLink) SendFEC(kind Kind, payload []byte) bool {
+func (l *fecLink) SendFEC(kind Kind, payload []byte) error {
+	if l.seal.Load() {
+		return errFECTestSeal
+	}
 	if l.full.Load() {
-		return false
+		return ErrFECRefused
 	}
 	l.sent.Add(1)
 	l.mu.Lock()
 	drop := l.r.Float64() < l.loss
 	l.mu.Unlock()
 	if drop {
-		return true
+		return nil
 	}
 	l.once.Do(func() {
 		l.q = make(chan fecItem, 1<<16)
@@ -51,8 +56,10 @@ func (l *fecLink) SendFEC(kind Kind, payload []byte) bool {
 		}()
 	})
 	l.q <- fecItem{time.Now().Add(l.delay), kind, append([]byte(nil), payload...)}
-	return true
+	return nil
 }
+
+var errFECTestSeal = errors.New("seal failed")
 
 func (l *fecLink) NoteFEC(int)                       {}
 func (l *fecLink) Room() int                         { return MaxDatagramSize }
@@ -143,6 +150,20 @@ func TestFECSessionCleanAndLocalDrops(t *testing.T) {
 	if a.counters.LocalDrops.Load() < 100 || a.Level() != 0 {
 		t.Fatalf("local drops %d, level %d", a.counters.LocalDrops.Load(), a.Level())
 	}
+	// A seal error is not a local drop: Send reports false (the caller sends plain Data) and the seq is reused.
+	ab.seal.Store(true)
+	a.mu.Lock()
+	next, drops := a.next, a.counters.LocalDrops.Load()
+	a.mu.Unlock()
+	if a.Send(make([]byte, 100)) {
+		t.Fatal("a message whose envelope could not be sealed was taken")
+	}
+	ab.seal.Store(false)
+	a.mu.Lock()
+	if a.next != next || a.counters.LocalDrops.Load() != drops {
+		t.Fatalf("seal error: next %d → %d, local drops %d → %d", next, a.next, drops, a.counters.LocalDrops.Load())
+	}
+	a.mu.Unlock()
 	// A message too large for a SeqData envelope is left to the caller.
 	if a.Send(make([]byte, MaxPayloadSize)) {
 		t.Fatal("an oversized message was taken")
@@ -168,6 +189,65 @@ func TestFECSessionLimiter(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if a.counters.Capped.Load() == 0 || a.counters.RepairsSent.Load() != 0 || a.enc != nil {
 		t.Fatalf("capped %d, repairs %d", a.counters.Capped.Load(), a.counters.RepairsSent.Load())
+	}
+}
+
+// R3: a session that goes quiet at a level above off frees its encoder and ring and its limiter slot after
+// fecIdle, without later traffic, keeps its level, and allocates again on the next source.
+func TestFECSessionIdleFrees(t *testing.T) {
+	// Reports stop 50 ms after the last arrival, so the active ticks end long before fecIdle: freeing must come
+	// from the quiet tick scheduled at fecIdle.
+	saved, savedQuiet := fecIdle, fecQuietReports
+	fecIdle, fecQuietReports = 300*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { fecIdle, fecQuietReports = saved, savedQuiet })
+	lim := &fecTestLimiter{max: 1}
+	ab := &fecLink{r: rand.New(rand.NewPCG(1, 2)), loss: 0.05, delay: 5 * time.Millisecond}
+	ba := &fecLink{r: rand.New(rand.NewPCG(3, 4)), delay: 5 * time.Millisecond}
+	a := NewFECSession(ab, lim, nil, false)
+	b := NewFECSession(ba, nil, nil, false)
+	defer a.Close()
+	defer b.Close()
+	ab.peer, ba.peer, ab.got, ba.got = b, a, func([]byte) {}, func([]byte) {}
+	state := func() (level int, enc bool, slots int) {
+		a.mu.Lock()
+		level, _ = a.ctl.Level()
+		enc = a.enc != nil
+		a.mu.Unlock()
+		lim.mu.Lock()
+		defer lim.mu.Unlock()
+		return level, enc, lim.cur
+	}
+	for i := range 6000 {
+		a.Send(make([]byte, 500))
+		if i%60 == 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if level, enc, slots := state(); level == 0 || !enc || slots != 1 {
+		t.Fatalf("after loss: level %d, encoder %v, slots %d", level, enc, slots)
+	}
+	// Silence: no sources, and the peer's reports stop with them.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		level, enc, slots := state()
+		b.mu.Lock()
+		dec := b.dec != nil
+		b.mu.Unlock()
+		if !enc && slots == 0 && !dec {
+			if level == 0 {
+				t.Fatal("the level was reset while freeing")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("quiet at level %d: encoder %v, slots %d", level, enc, slots)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	a.Send(make([]byte, 500))
+	if _, enc, slots := state(); !enc || slots != 1 {
+		t.Fatalf("next source: encoder %v, slots %d", enc, slots)
 	}
 }
 

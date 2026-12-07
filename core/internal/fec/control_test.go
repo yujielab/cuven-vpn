@@ -59,6 +59,19 @@ func TestControllerSteps(t *testing.T) {
 
 // The step-down window slides: after a long lossy spell the level leaves within about DownWindow clean seqs and the
 // dwell. A Low Data Mode switch keeps the index and re-evaluates on the next report.
+// A report claiming more lost than judged counts at most the judged seqs as lost, and the level stays a level.
+func TestControllerLostClamp(t *testing.T) {
+	c := NewController(false, 0)
+	c.Report(5, 5, 0)
+	c.Report(5+1000, 5+10, time.Second)
+	if c.total.lost != 10 || c.total.judged != 10 {
+		t.Fatalf("totals %+v, want 10 lost of 10", c.total)
+	}
+	if lv, l := c.Level(); lv < 0 || lv >= len(c.Levels()) || l.Step < 0 {
+		t.Fatalf("level %d %+v", lv, l)
+	}
+}
+
 func TestControllerSlidingAndConstrained(t *testing.T) {
 	c := NewController(false, 0)
 	var lost, judged uint32

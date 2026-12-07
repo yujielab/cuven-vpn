@@ -216,8 +216,9 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || client.Bits&downlinkCC == downlinkCC {
 			granted.bits &^= downlinkCC
 		}
-		// DESIGN19 LOSSY-1: fec only on HTTPS/3 (the DATAGRAM path).
-		if !quic {
+		// DESIGN19 LOSSY-1: fec only on HTTPS/3 (the DATAGRAM path), and never beside ev4 until a test covers fec
+		// over envelope v4 (lead's decision on R3's merge note; REGISTRY row 16).
+		if !quic || granted.bits.Has(negEV4) {
 			granted.bits &^= NegSetOf(NegFEC)
 		}
 		// DESIGN19 option C: Split envelopes only on HTTPS/3 (the DATAGRAM room), and never with fec in v1 (fec
@@ -300,11 +301,17 @@ type relayFECPort struct {
 	h3 *h3EnvelopeConn
 }
 
-func (p relayFECPort) SendFEC(kind Kind, payload []byte) bool {
+func (p relayFECPort) SendFEC(kind Kind, payload []byte) error {
 	p.s.sendMu.Lock()
 	defer p.s.sendMu.Unlock()
 	packet, err := p.s.codec.SealLimit(ServerToClient, kind, payload, p.h3.maxEnvelope())
-	return err == nil && p.h3.queue.PushData(packet)
+	if err != nil {
+		return err
+	}
+	if !p.h3.queue.PushData(packet) {
+		return ErrFECRefused
+	}
+	return nil
 }
 
 func (p relayFECPort) Room() int { return p.h3.maxEnvelope() }
@@ -315,6 +322,10 @@ func (p relayFECPort) RTT() (time.Duration, time.Duration) {
 	stats := p.h3.conn.ConnectionStats()
 	return stats.SmoothedRTT, stats.MinRTT
 }
+
+// negEV4 is wire's envelope v4 position (REGISTRY rows 19–20, ENVELOPE-V4.md), named here until its row lands so
+// the relay never grants fec beside it.
+const negEV4 NegBit = 19
 
 // fecMaxSessions is the relay's bound on sessions with LOSSY-1 codec memory.
 func fecMaxSessions(cfg RelayConfig) int {

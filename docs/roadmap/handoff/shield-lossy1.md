@@ -149,7 +149,8 @@ Reading it (deterministic per seed; this table reproduces):
 
 ## Wiring (shield took it over from wire; branch claude/r16-shield-lossy1)
 
-- **Negotiation:** NEG bit 16 `fec`, HTTPS/3 only (the relay drops it on other carriers); spl is never granted beside it.
+- **Negotiation:** NEG bit 16 `fec`, HTTPS/3 only (the relay drops it on other carriers); spl is never granted beside it,
+  and fec is never granted beside wire's `ev4` (bit 19) until a test covers fec over envelope v4 (lead's decision).
   Client: `wg.Config.LossRepair`, or `wg.EnableLossRepair(on)` from the 实验性 row 隧道丢包修复
   (`mobile/experimental_lossrepair.go`: Requires Cuven + HTTPS/3, Excludes 高安全 and 智能, RelayBit 16). Relay:
   `-fec` (off by default), `-fec-max-sessions` (0: `-max-peers`/4).
@@ -158,9 +159,14 @@ Reading it (deterministic per seed; this table reproduces):
 - **One object per side of a carrier session:** `cuventransport.FECSession`, used by the client (`wg/fec.go`) and the
   relay hub (`relay_hub.go`). Every Data message goes as SeqData. A message too large for SeqData at the current room
   goes as plain Data, unnumbered and unprotected.
-- **Allocation:** the encoder and a 256-source ARQ ring exist only while the level is not off and are freed after
-  60 s at off. The decoder is created on the first Repair (`Begin` past the newest seq) and freed after 60 s
-  without one. The relay caps the sessions holding either (`FECRelayCounters.Capped`).
+- **Allocation:** the encoder and a 256-source ARQ ring exist only while the level is not off. They are freed after
+  60 s without a source, whatever the level (R3: a session quiet at a level above off kept them and its slot). The
+  level is kept, and the next source allocates them again unless the session is capped. The decoder is created on
+  the first Repair (`Begin` past the newest seq) and freed after 60 s without one. When a session goes quiet holding
+  either, one tick is scheduled at 60 s, so freeing and the limiter slot's release do not wait for traffic. The relay
+  caps the sessions holding either (`FECRelayCounters.Capped`).
+- **Seal errors:** `FECPort.SendFEC` returns `ErrFECRefused` for a local queue refusal (a local drop, seq reused) and
+  the seal error otherwise; then `Send` returns false and the caller sends plain Data.
 - **Local drops:** a send our own queue refuses reuses its seq, so there is no gap and it is never repaired. Our
   CoDel drops after sealing are not seen (the queue has no drop callback), so the peer counts them as path loss. This
   residual is rare (edge's simulation: 1–7 CoDel drops per 30 s run).
@@ -174,7 +180,9 @@ Reading it (deterministic per seed; this table reproduces):
 - **Tests:**
   - `internal/fec`: TestControllerSteps, TestControllerSlidingAndConstrained, TestLossJudge, TestEncoderDrop;
     `fec/sim` runs the same Controller and LossJudge.
-  - `cuventransport`: TestFECSessionRecovers, TestFECSessionCleanAndLocalDrops, TestFECSessionLimiter.
+  - `cuventransport`: TestFECSessionRecovers, TestFECSessionCleanAndLocalDrops (with a seal error),
+    TestFECSessionLimiter, TestFECSessionIdleFrees (fails without the quiet tick), TestSplitGrant (fec never on TCP,
+    never beside ev4), TestSeqData (loss TLV of length 8 or 10 rejected); `internal/fec`: TestControllerLostClamp.
   - `wg`: TestHTTPS3LossRepair, end to end against the in-process relay at 3 % datagram loss.
 
 ## Lab (shape's runner, `core/internal/fieldlab/results/2026-12-lossy1-fec/`)
@@ -188,3 +196,15 @@ Reading it (deterministic per seed; this table reproduces):
   QUIC controller backs off on random loss. 4× the forced-repair credit doubled the repairs and gained nothing.
 - So the simulation's several-fold gains need an outer controller that ignores random loss (tunnel-CC: tcc/bb3).
 - `-fec` stays off by default.
+
+BBRv3 as the outer controller, both ways (`cc=bbr3`, lab install before its gate; README in the results directory):
+
+- **1 % loss, n = 3:** fec=0 1.12 / 1.12; fec=1 1.75 / 1.79; repair overhead about 10–12 %.
+- **3 % loss, n = 1:** fec=0 0.51 / 0.51; fec=1 1.68 / 1.15.
+- **The outer controller was not the limit:** with fec off, BBRv3 is no faster than NewReno. That corrects the reading
+  above.
+- **What limits it:** the loss the inner TCP still sees. Repair recovers about half the drops; ARQ resends arrive an
+  RTT late.
+- **A time-sized level-1 window gave no clear gain:** one repair per min RTT / 8 (n = 1 smoke, not committed) reached
+  1 % 1.64 / 2.29 and 3 % 1.20 / 1.07 at about 19 % overhead.
+- **Parked:** LOSSY-1 stays experimental and off by default.
