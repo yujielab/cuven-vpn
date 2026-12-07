@@ -444,7 +444,15 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	var splitBuf [SplitMaxMessage]byte
 	activity := time.AfterFunc(https3RequestTimeout, cancel)
 	defer activity.Stop()
+	// upw queues the datagrams to WireGuard while more envelopes wait in incoming, and is flushed before the loop
+	// blocks (RelaySocketBatch, udpbatch.go); without batching it writes each at once.
+	var upw *hubUpstreamWriter
 	for {
+		if upw != nil && upw.queued() && len(incoming) == 0 {
+			if upw.flush() != nil {
+				return
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -493,26 +501,27 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 					return
 				}
 				upstream := peer
+				upw = newHubUpstreamWriter(upstream)
 				workers.Go(func() {
 					defer cancel()
-					var response [MaxPayloadSize + 1]byte
+					read := hubUpstreamReader(upstream, upw)
 					for {
-						n, err := upstream.Read(response[:])
+						response, err := read()
 						if err != nil {
 							return
 						}
-						if !isWireGuardFrame(response[:n]) || rc.downstream(response[:n]) {
+						if !isWireGuardFrame(response) || rc.downstream(response) {
 							continue
 						}
-						if session.send(Data, response[:n]) != nil {
+						if session.send(Data, response) != nil {
 							return
 						}
 						relayed.downstream()
-						dup.observe(response[:n])
+						dup.observe(response)
 					}
 				})
 			}
-			if _, err := peer.Write(payload); err != nil {
+			if err := upw.write(payload); err != nil {
 				return
 			}
 			relayed.upstream()
