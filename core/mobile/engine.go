@@ -296,8 +296,13 @@ type packetTunnel interface {
 // transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine {
 	quiet()
-	return &Engine{level: cover.Balanced}
+	// 自动 is the default congestion control (the Solomon push): it picks NewReno on clean paths and under a policer
+	// and its loss-tolerant controller on lossy, long ones; SetTunnelCC overrides it, 高安全模式 always runs NewReno.
+	return &Engine{level: cover.Balanced, tunnelCC: defaultTunnelCC}
 }
+
+// defaultTunnelCC is a new engine's congestion control (the switch: tunnelCCNewReno restores the old default).
+var defaultTunnelCC = tunnelCCAuto
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
 // StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
