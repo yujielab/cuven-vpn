@@ -746,4 +746,19 @@ final class DiagnosticsTests: XCTestCase {
         f.tunnelRunning = true
         XCTAssertNil(self.row(DiagnosticsDocument.make(f), 3, "上次结束"))
     }
+
+    /// hs's recovered core panic: 「上次结束」 shows where and when; the frames go only into the copy.
+    func testCorePanicRowAndBound() {
+        var f = facts()
+        f.corePanic = "wg.(*tunnel).readLoop: runtime error: index out of range\nwg.(*tunnel).readLoop\n\twg/tunnel.go:120"
+        f.corePanicMinute = 30_000_000
+        f.lastStop = LastStopRecord(event: .connected, at: Date(timeIntervalSince1970: 0))
+        let document = DiagnosticsDocument.make(f)
+        let shown = row(document, 3, "上次结束")
+        XCTAssertEqual(shown?.mark, .warn)
+        XCTAssertTrue(shown?.value.hasPrefix("内部错误（已自动重连）· wg.(*tunnel).readLoop · ") == true, shown?.value ?? "")
+        XCTAssertFalse(shown?.value.contains("tunnel.go:120") == true, "frames are not shown")
+        XCTAssertTrue(document.text.hasSuffix("【隧道核心内部错误】\n" + f.corePanic!), "frames go into the copy")
+        XCTAssertNil(DiagnosticsDocument.make(facts()).appendix)
+    }
 }
