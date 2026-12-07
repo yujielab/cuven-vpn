@@ -105,7 +105,9 @@ func (s *Session) Start(ctx context.Context) error {
 		s.end(err)
 		return err
 	}
-	s.install(a)
+	if !s.install(a) {
+		return ErrSessionEnded // closed while Start attached (review G); install closed the connection
+	}
 	crash.Go("romeclient.run", func() { s.run(a) })
 	return nil
 }
@@ -257,10 +259,22 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 	return r
 }
 
-// install makes a the current attachment and moves the flows to it.
-func (s *Session) install(a *attachment) {
+// install makes a the current attachment and moves the flows to it. It reports false, and closes a, when the
+// session ended meanwhile (review G: a Close during an attach must not leak the new connection).
+func (s *Session) install(a *attachment) bool {
 	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		a.kill()
+		return false
+	}
+	// A Reconnect queued while re-attaching was for the connection that is already gone: it must not tear down
+	// this one (review I).
+	select {
+	case <-s.reconnect:
+	default:
+	}
 	s.att = a
 	s.gen++
 	a.gen = s.gen
@@ -278,17 +292,29 @@ func (s *Session) install(a *attachment) {
 		f.reattach(a, a.resumed)
 	}
 	s.udp.attach(a)
+	return true
 }
 
 // current waits for an attachment newer than gen (0: any) and returns it.
-func (s *Session) current(after uint64) (*attachment, error) {
+func (s *Session) current(ctx context.Context, after uint64) (*attachment, error) {
+	// The caller's context ends the wait too (review K): a tunnel open timeout or eviction frees a flow waiting
+	// for an attachment while the session is detached.
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
+	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
 		s.cond.Wait()
 	}
 	if s.ctx.Err() != nil {
 		return nil, ErrSessionEnded
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return s.att, nil
 }
@@ -334,7 +360,10 @@ func (s *Session) run(a *attachment) {
 		for {
 			next, err := s.attach(s.ctx, false)
 			if err == nil {
-				s.install(next)
+				if !s.install(next) {
+					old.kill()
+					return
+				}
 				old.kill()
 				a = next
 				break

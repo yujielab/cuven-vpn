@@ -148,3 +148,85 @@ func TestResumeOnFailedFlowResetsStream(t *testing.T) {
 		t.Fatal("the resumed stream was not reset")
 	}
 }
+
+// Review G: Close while Start is attaching: Start returns an error, and the connection it made is closed.
+func TestCloseDuringStart(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	withFakeDial(t, c)
+	s := New(Config{Link: link})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	_ = s.Close()
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err == nil {
+		t.Fatal("Start returned nil after Close")
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the connection Start made after Close was leaked")
+	}
+}
+
+// Review I: a Reconnect queued while re-attaching does not tear down the attachment that re-attach installs.
+func TestQueuedReconnectSparesNextAttachment(t *testing.T) {
+	saved := retryBase
+	retryBase = 200 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	first, second, third := newFakeCarrier(), newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second, third)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	_ = first.Close() // dead path: run re-attaches after its backoff
+	time.Sleep(50 * time.Millisecond)
+	s.Reconnect(ReconnectWake) // queued during the backoff, for the connection that is already gone
+	ctrl2 := <-second.opened
+	answer(ctrl2, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, ctrl2.upR) }()
+	select {
+	case <-third.opened:
+		t.Fatal("the queued Reconnect tore down the new attachment")
+	case <-time.After(time.Second):
+	}
+}
+
+// Review K: OpenTCP while the session is detached honours its context.
+func TestOpenTCPDetachedHonoursContext(t *testing.T) {
+	link, _ := testLink(t)
+	first := newFakeCarrier()
+	withFakeDial(t, first) // no second carrier: re-attach keeps failing
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Close()
+	time.Sleep(100 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := s.OpenTCP(ctx, "198.51.100.9:443"); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("OpenTCP succeeded while detached")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OpenTCP ignored its context while the session was detached")
+	}
+}

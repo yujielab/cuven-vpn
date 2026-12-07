@@ -53,7 +53,7 @@ type flow struct {
 // OpenTCP returns after the 200 (and an error for any refusal, which the netstack turns into a reset), otherwise at
 // once, and the device's first bytes follow the request as optimistic data (spec §6.2).
 func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error) {
-	a, err := s.current(0)
+	a, err := s.current(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
