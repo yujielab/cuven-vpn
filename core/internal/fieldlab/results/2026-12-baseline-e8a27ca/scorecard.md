@@ -4,7 +4,7 @@
 
 Bulk transfer through the tunnel: a warm-up of max(3 s, 20 × RTT), then goodput over 10s counted from the first read after it, by when the bytes are read (upload: by the server, as it receives them). Rows run interleaved: at each run index every row that still needs runs goes once, in an order rotated by the index, on the same path seed. A run the harness fails (a helper does not start or exits, no data after the warm-up) is rerun and never compared. A run with a gap of 1s or more between reads inside the span, or on a clean path a goodput below 10 % of the path rate, is flagged and kept at its measured value. Rows run until the reference row (Solomon, app default) has 10 kept pairs with every other row, or 20 run indices (then the comparison is unstable). Each comparison is the paired difference over seeds, analysed over clean pairs and over all kept pairs; a lead or a loss needs both to show ≥ 10 pairs, a 95 % interval excluding zero, and ≥ 5 % relative difference. Mean with a Student-t 95 % interval, median and IQR. Server and client are separate processes on loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack from the kernel TCP that proxy rows would use). BASELINE before hs A+B, patch 22 and edge's relay raise: dev at e8a27ca, before the HTTPS/3 throughput fixes; not for the README. Measured on e8a27ca (four runs split by -paths, clean build); re-rendered with the verdict rules of the render tool's commit (the 2026-12-06 dead-row addendum applies). The 1400-byte cell is the PMTU black hole (no ICMP); the fragmenting cell and the client-crash rule came after this run. WireGuard's spread is "gVisor inner TCP, unpaced slow start": in its low runs (deep queue, MTU 1280, ~9.3 Mbit/s) the unpaced slow start overshoots (cwnd 652 at 1 s into a 3 BDP queue), the burst loss takes a retransmission too, one RTO sets ssthresh to 2, and CUBIC congestion avoidance climbs from 2 (cwnd 22, 54, 195 at 5, 8, 11 s) for the rest of the span (server inner TCP: Timeouts 1, SACKRecovery 2, Retransmits 31–36); its high runs leave slow start at cwnd 242–401 without an RTO. The trace is identical across seeds. Until rows with kernel inner TCP exist, read WireGuard's spread as this stack's.
 
-### bulk download — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk download — goodput (Mbit/s)
 
 Path: clean: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500 (loopback UDP proxy, gVisor inner TCP)
 
@@ -24,7 +24,7 @@ Failed and flagged runs:
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk upload — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk upload — goodput (Mbit/s)
 
 Path: clean: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500 (loopback UDP proxy, gVisor inner TCP)
 
@@ -44,7 +44,7 @@ Failed and flagged runs:
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk download — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk download — goodput (Mbit/s)
 
 Path: deep queue: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 3 BDP, path MTU 1500 (loopback UDP proxy, gVisor inner TCP)
 
@@ -59,7 +59,7 @@ Path: deep queue: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 3 
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk upload — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk upload — goodput (Mbit/s)
 
 Path: deep queue: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 3 BDP, path MTU 1500 (loopback UDP proxy, gVisor inner TCP)
 
@@ -74,9 +74,9 @@ Path: deep queue: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 3 
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk download — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk download — goodput (Mbit/s)
 
-Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (loopback UDP proxy, gVisor inner TCP)
+Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (PMTU black hole, no ICMP) (loopback UDP proxy, gVisor inner TCP)
 
 | Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR) | Reference − this row, paired: clean pairs · all kept pairs | Verdict |
 |---|---|---|---|---|---|---|---|---|
@@ -112,9 +112,9 @@ Failed and flagged runs:
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk upload — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk upload — goodput (Mbit/s)
 
-Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (loopback UDP proxy, gVisor inner TCP)
+Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1400 (PMTU black hole, no ICMP) (loopback UDP proxy, gVisor inner TCP)
 
 | Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR) | Reference − this row, paired: clean pairs · all kept pairs | Verdict |
 |---|---|---|---|---|---|---|---|---|
@@ -150,7 +150,7 @@ Failed and flagged runs:
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk download — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk download — goodput (Mbit/s)
 
 Path: 3 % loss: 20 Mbit/s, 80ms RTT, 3.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500 (loopback UDP proxy, gVisor inner TCP) — inner-TCP-limited
 
@@ -165,7 +165,7 @@ Path: 3 % loss: 20 Mbit/s, 80ms RTT, 3.0 % loss each way, drop-tail queue = 1 BD
 
 「我们的实验室测量」 · commit `e8a27ca9f2dc` · 2026-12-06 23:21 UTC · loopback UDP proxy, gVisor inner TCP · Intel(R) Xeon(R) Processor @ 2.10GHz, kernel 6.18.44-fc-v1252, 4 CPUs (GOMAXPROCS 4), go1.26.11, linux/amd64 · load 0.42 → 2.01
 
-### bulk upload — goodput (Mbit/s)
+### [BASELINE e8a27ca, before the fixes, not for the README] bulk upload — goodput (Mbit/s)
 
 Path: 3 % loss: 20 Mbit/s, 80ms RTT, 3.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500 (loopback UDP proxy, gVisor inner TCP) — inner-TCP-limited
 

@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -76,6 +77,7 @@ func render(args []string) error {
 	out := fs.String("out", "", "Markdown output (default stdout)")
 	note := fs.String("note", "", "a note appended to the method")
 	title := fs.String("title", "", "a heading above the scorecard")
+	label := fs.String("label", "", "a label stamped into every cell's heading (e.g. a baseline's)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -98,6 +100,10 @@ func render(args []string) error {
 		}
 		sc.Diagnostics = append(sc.Diagnostics, one.Diagnostics...)
 		for _, c := range cells {
+			c.Path = blackHoleName(c.Path)
+			if *label != "" {
+				c.Name = "[" + *label + "] " + c.Name
+			}
 			c.Finish()
 			sc.Cells = append(sc.Cells, c)
 		}
@@ -117,6 +123,23 @@ func render(args []string) error {
 		return nil
 	}
 	return os.WriteFile(*out, []byte(md), 0o644)
+}
+
+// mtuInName matches the path MTU a path's name states.
+var mtuInName = regexp.MustCompile(`path MTU (\d+)`)
+
+// blackHoleName names a path below a 1500-byte MTU that drops oversize
+// packets (no fragmenting) a PMTU black hole, for JSON written before paths
+// said so.
+func blackHoleName(path string) string {
+	m := mtuInName.FindStringSubmatch(path)
+	if m == nil || strings.Contains(path, "fragment") || strings.Contains(path, "black hole") {
+		return path
+	}
+	if n, _ := strconv.Atoi(m[1]); n < fieldlab.DefaultMTU {
+		return path + " (PMTU black hole, no ICMP)"
+	}
+	return path
 }
 
 func fetch() error {
@@ -374,8 +397,13 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	}
 	r.key, r.reference, r.note = tok, false, "parametrised row"
 	cover, carrier := 1, "https3"
+	seen := map[string]bool{}
 	for _, kv := range strings.Split(params, ",") {
 		k, v, _ := strings.Cut(kv, "=")
+		if seen[k] {
+			return rowSpec{}, fmt.Errorf("row %q: parameter %q given twice", tok, k)
+		}
+		seen[k] = true
 		n, err := strconv.Atoi(v)
 		switch {
 		case k == "mtu" && err == nil && base == "solomon" && n >= 1280 && n <= 1360: // wg.Open's range
@@ -416,6 +444,23 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	r.mode += clamp
 	r.config += clamp
 	return r, nil
+}
+
+// oneReference refuses a selection with more than one reference row (a
+// parametrised ref=1 beside the plain solomon row, say): the cell compares
+// against one row, and a second would print "reference" uncompared.
+func oneReference(specs []rowSpec) error {
+	var refs []string
+	for _, r := range specs {
+		if r.reference {
+			refs = append(refs, r.key)
+		}
+	}
+	if len(refs) > 1 {
+		return fmt.Errorf("-rows selects %d reference rows (%s); keep one (ref=1 on a parametrised row needs the plain solomon row left out)",
+			len(refs), strings.Join(refs, ", "))
+	}
+	return nil
 }
 
 // build is what the running binary knows about itself, read once.
@@ -590,6 +635,9 @@ func run(args []string) error {
 			}
 			specs = append(specs, r)
 		}
+	}
+	if err := oneReference(specs); err != nil {
+		return err
 	}
 	if len(specs) == 0 {
 		return fmt.Errorf("no row matches -rows %q", *only)

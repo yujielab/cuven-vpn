@@ -37,7 +37,7 @@ func TestRowFor(t *testing.T) {
 		t.Fatalf("wireguard clamp: %+v %v", r, err)
 	}
 	for _, bad := range []string{"solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
-		"solomon:clamp=1280", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1"} {
+		"solomon:clamp=1280", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1", "solomon:mtu=1300,mtu=1340"} {
 		if _, err := rowFor(b, bad); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
@@ -56,4 +56,35 @@ func FuzzRowFor(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestOneReference(t *testing.T) {
+	b := build{commit: "c", deps: map[string]string{}}
+	var specs []rowSpec
+	for _, tok := range rowTokens("solomon,solomon:mtu=1340,ref=1") {
+		r, err := rowFor(b, tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		specs = append(specs, r)
+	}
+	if err := oneReference(specs); err == nil {
+		t.Fatal("two reference rows accepted")
+	}
+	if err := oneReference(specs[1:]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBlackHoleName(t *testing.T) {
+	for in, want := range map[string]string{
+		"cellular-like: 20 Mbit/s, path MTU 1400":                                                "cellular-like: 20 Mbit/s, path MTU 1400 (PMTU black hole, no ICMP)",
+		"clean: 20 Mbit/s, path MTU 1500":                                                        "clean: 20 Mbit/s, path MTU 1500",
+		"cellular-like, fragmenting: path MTU 1400, oversize packets sent as two IPv4 fragments": "cellular-like, fragmenting: path MTU 1400, oversize packets sent as two IPv4 fragments",
+		"cellular-like, PMTU black hole (no ICMP): path MTU 1400":                                "cellular-like, PMTU black hole (no ICMP): path MTU 1400",
+	} {
+		if got := blackHoleName(in); got != want {
+			t.Fatalf("%q -> %q", in, got)
+		}
+	}
 }
