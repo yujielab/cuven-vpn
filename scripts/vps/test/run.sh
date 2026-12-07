@@ -616,7 +616,7 @@ test_install_self_signed() {
     expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed$' "$unit"
     # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
     "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
         fail "the relay does not offer split envelopes by default"
@@ -878,7 +878,7 @@ test_domain() {
     echo "relay.example.com 203.0.113.99" >"$STUB_STATE/hosts"
     expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM --single-device
     local unit=$root/etc/systemd/system/cuven-relay.service payload
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed$' "$unit"
     expect_grep 'resolves to 203.0.113.99 but not to 203.0.113.10' "$env/err"
     expect_grep '^domain=relay.example.com$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/cuven/tls/key.pem ]] || fail "a self-signed key was created in domain mode"
@@ -897,7 +897,7 @@ test_domain() {
     expect_status 1 setsid -w bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --no-domain
     expect_grep 'certificate changes .*Pass --yes' "$env/err"
     expect_status 0 install_cuven --no-domain
-    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
+    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed$' "$unit"
     expect_grep '^domain=$' "$root/etc/cuven/cuven.conf"
 }
 
