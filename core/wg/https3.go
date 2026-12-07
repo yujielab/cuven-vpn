@@ -140,8 +140,45 @@ type https3Pending struct {
 	// early: the connection has 0-RTT keys and phase 2 sends the request
 	// and the probe as 0-RTT data (快速恢复连接, https3_early.go).
 	early bool
+	// stockTLS: crypto/tls ran this handshake itself (no driver), so it carried no Mirage token; any mark came from
+	// the resumed ticket (PROBE-1, dropUnmarkedTicket).
+	stockTLS bool
 	// resume is careful resume's state (LOSSY-5, careful_resume.go); nil when off.
 	resume *carrierResume
+}
+
+// dropUnmarkedTicket forgets the relay's crypto/tls ticket after a driverless dial the relay treated as unmarked (no
+// HTTP/3 datagrams): an old, imported, rejected or no-longer-accepted ticket, or one issued on an unmarked dial,
+// would otherwise keep every later dial unmarked (the token driver runs only without a ticket). The next dial then
+// goes through the driver with the token. Call it after the connection is closed, so crypto/tls files no newer
+// ticket from it. Without the token (off, or no relay key) it does nothing.
+func (p *https3Pending) dropUnmarkedTicket() { dropUnmarkedTicket(p.opts, p.serverName, p.stockTLS) }
+
+func dropUnmarkedTicket(opts https3Options, serverName string, stockTLS bool) {
+	if !stockTLS || opts.sessionCache == nil || serverName == "" || mirageClientRandom(opts.relayKey) == nil {
+		return
+	}
+	opts.sessionCache.Put(serverName, nil)
+}
+
+// certificateFailure reports whether a handshake failed on the relay's certificate (the pin, or chain and name
+// verification): under -mirage-quic strict an unmarked hello is spliced to the decoy website, whose certificate
+// fails exactly so.
+func certificateFailure(err error) bool {
+	if errors.Is(err, errCertificatePin) {
+		return true
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return true
+	}
+	_, ok := errors.AsType[x509.CertificateInvalidError](err)
+	return ok
 }
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
@@ -284,23 +321,24 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		resume = newCarrierResume(opts.endpoint, opts.hint.Key())
 		resume.configure(quicConfig)
 	}
-	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
-	// never gives 0-RTT keys anyway.
-	var remembered *http3.Settings
-	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
-		remembered = opts.persona.early.get(earlyKey(opts, serverName))
-	}
-	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver, chrometls/quic_stock.go): with the persona off,
-	// crypto/tls's own QUIC hello goes out through a driver that sets client_random to the Mirage token. Not with
-	// 快速恢复连接 (on by default in 标准), which needs crypto/tls's tickets: a driver never resumes nor offers 0-RTT.
-	// With 快速恢复连接 off the stock path still keeps a ClientSessionCache (opts.sessionCache) and would resume with
-	// pre_shared_key; with the token it does a full 1-RTT handshake every time instead (no resumption).
-	if quicConfig.ClientTLSDriver == nil && remembered == nil && !FastResume() {
+	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver and its session-storing extension,
+	// chrometls/quic_stock.go): with the persona off and no ticket from this relay in crypto/tls's cache, crypto/tls's
+	// own QUIC hello goes out through a driver that sets client_random to the Mirage token, and the relay's ticket from
+	// that marked connection lands in the cache. Later dials run crypto/tls itself and resume from it (0-RTT with
+	// 快速恢复连接); the relay counts a resumed hello whose ticket it stamped on a marked connection as marked (edge).
+	// A driver dial never sends 0-RTT, so the first dial to a relay (and the one after dropUnmarkedTicket) is 1-RTT.
+	if quicConfig.ClientTLSDriver == nil && !hasTicket(opts.sessionCache, serverName) {
 		if random := mirageClientRandom(opts.relayKey); random != nil {
 			quicConfig.ClientTLSDriver = chrometls.StockQUICDriver(chrometls.QUICOptions{
 				RootCAs: opts.roots, Pin: opts.pin, PinError: errCertificatePin, ClientRandom: random,
 			})
 		}
+	}
+	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
+	// never gives 0-RTT keys anyway.
+	var remembered *http3.Settings
+	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
+		remembered = opts.persona.early.get(earlyKey(opts, serverName))
 	}
 	dial := netpath.DialQUIC
 	if remembered != nil {
@@ -314,6 +352,12 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	}
 	qc, err := dial(ctx, opts.endpoint, opts.hint, tlsConfig, quicConfig)
 	if err != nil {
+		if certificateFailure(err) {
+			// PROBE-1: a driverless (resumed or stale-ticket) hello the relay treated as unmarked and, in Mirage
+			// strict, spliced to its decoy: forget the ticket so the next dial carries the token, not the same
+			// failure forever.
+			dropUnmarkedTicket(opts, serverName, quicConfig.ClientTLSDriver == nil)
+		}
 		return nil, fmt.Errorf("Cuven HTTPS/3 TLS handshake: %w", err)
 	}
 	connection := qc.Conn
@@ -325,7 +369,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	}
 	client := transport.NewClientConn(connection)
 	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port,
-		resume: resume}
+		stockTLS: quicConfig.ClientTLSDriver == nil, resume: resume}
 	if remembered != nil && connection.ConnectionState().Offered0RTT {
 		// 快速恢复连接: the request goes out with the probe in phase 2, as
 		// 0-RTT data; nothing has been sent yet.
@@ -355,6 +399,7 @@ func (p *https3Pending) awaitSettings(ctx context.Context) error {
 			!connection.ConnectionState().SupportsDatagrams.Remote {
 			p.abandon()
 			p.opts.persona.early.forget(earlyKey(p.opts, p.serverName))
+			p.dropUnmarkedTicket()
 			return errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 		}
 		if FastResume() {
@@ -1042,6 +1087,15 @@ func (c *https3Carrier) sideRoundTrip(ctx context.Context, path, authorization s
 		return 0, nil, err
 	}
 	return response.StatusCode, answer, nil
+}
+
+// hasTicket reports whether cache holds a session for key (crypto/tls's cache key: the ServerName).
+func hasTicket(cache tls.ClientSessionCache, key string) bool {
+	if cache == nil || key == "" {
+		return false
+	}
+	cs, ok := cache.Get(key)
+	return ok && cs != nil
 }
 
 // readsOwned makes the carrier an ownedReader (H3): a datagram is quic-go's own copy of the frame, and a capsule
