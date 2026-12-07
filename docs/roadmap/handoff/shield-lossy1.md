@@ -1,0 +1,148 @@
+# Handoff (shield): LOSSY-1 隧道丢包修复, the codec and the simulation, for **wire**
+
+This was §8 of shield.md. It has its own file so the fec range merges on its own, without the loss cells
+(`fieldlab/loss`, which wait for dns's speed package).
+
+## Codec `core/internal/fec`
+
+Pure Go, fixed memory, no allocation per packet.
+- `Config{Window ≤ 32, Step, Repairs, MaxRepair ≤ 1405, NoBudget}`; repairs are
+  `firstSeq u32 | mask u32 | id u8 | symLen u16` then the symbol (11-byte header), the payload of envelope kind 9.
+- Encoder: `Add(seq, pkt)` (the SeqData payload **without** its 4-byte seq; over 1392 B goes unprotected),
+  `Skip(seq)`, `NextRepair(dst)`, `SetSchedule(step, repairs)` (0 = off), `SetMaxRepair(n)`, `Pending()`,
+  `ForceBurst(n)`.
+- Decoder: `Source`, `Repair` (deliver must not re-enter), `Missing` (only seqs a received repair covered),
+  `Expire(before)` (stops reporting, keeps data), `Begin(seq)` (a decoder created mid-stream), counters
+  Recovered, Expired, Refused, Inconsistent, OverBudget, Redundant.
+- **Work budget, on by default** (R3): every new source earns 3 repairs and half a kept repair (a schedule heavier
+  than that earns twice its own Repairs/Step), capped at 64 and 32; a repair without credit is refused from its mask
+  alone, before any work, and counted in **OverBudget**, not Refused: an honest channel under heavy reordering sees
+  a few (1 % adjacent swaps: none; 50 % swaps at 5 % loss: about 2 % of repairs, no recovery lost), so OverBudget
+  alone is not a hostile signal. A refused repair still marks what it covered, so `Missing` keeps reporting those
+  gaps to the ARQ. A repair covering no missing source is dropped unread (Redundant): verifying that it cancels cost
+  as much as using one. `TestBudgetHonest`: the heaviest schedules, a forced burst after every source, up to 10 %
+  loss, and reordering recover exactly what they recover without the budget.
+- Hostile peer (authenticated: repairs ride in the session's sealed envelopes), decoder CPU per packet offered on an
+  idle amd64 Xeon 2.3 GHz, with the budget: up to 5.4 µs (2.4 × the honest stream at 10 % loss, 2.3 µs; the worst is
+  a source every 2 seqs with one full kept repair after each), against up to 15 µs without it. Patterns: R3's (a
+  source every 1–16 seqs, 4 full repairs after each) and the reviewer's (1–2 full kept repairs per source).
+  `TestHostileBudget` asserts ≤ 3 × honest (a ratio, so CI speed does not matter);
+  `BenchmarkDecodeHostileBudget`; `BenchmarkDecodeHostile` is the budget-off worst case.
+- Corruption check: a recovered source that then arrives (ARQ, reordering) is compared; a mismatch counts
+  Inconsistent. A relay can stop decoding a session whose Refused or Inconsistent counters climb.
+- CPU (honest): encode about 290 MB/s, decode at 3 % loss about 200 MB/s (under 1 % of a core at 20 Mbit/s).
+  arm64 under qemu user emulation (relative only): encode about 37 MB/s, decode 43 MB/s.
+- **Memory: 138 KB per decoder and 45 KB per encoder**, so about 180 KB per session on the relay even with repairs
+  off. Allocate lazily, accepting that protection starts one window (32 sources) after repairs turn on: the ingress
+  creates (or `Reset`s) its encoder when its level leaves off; the egress creates its decoder on the session's first
+  repair and calls `Begin(newest seq received + 1)` before giving it any repair or source. Repairs covering seqs
+  before that are refused (Refused, harmless here) rather than taken as covering missing sources, which would
+  re-deliver a packet and report it to the ARQ. Alternatively keep the decoder while the session negotiated fec, or
+  pool decoders; free both after a long time at off.
+- The 8-bit repair id repeats coefficients only after 256 repairs over the same first seq, which the schedule never
+  reaches; a repeated repair is merely redundant (`TestRepairIDWrap`).
+
+## The controller (the simulation `core/internal/fec/sim`, `adaptive()`; `adapt` and `judgeGaps` are the reference)
+
+- Window 32. Levels (**the lead's decision**): loss < 0.1 % off; < 1.5 % `SetSchedule(32, 2)`; < 4 % `(16, 2)`;
+  < 8 % `(8, 2)`; else `(8, 3)` (`DefaultLevels`). **Low Data Mode** (`NWPath.isConstrained`): the same with off
+  below 0.3 % (`ConstrainedLevels`). The ingress starts **off**. A simulation result until the bridge cells measure
+  it.
+- **Egress, the loss rule (wire implements exactly this):** every tunnel seq is judged once. A first copy (not an
+  ARQ retransmission) arriving as the new highest seq is "received". Every seq skipped over is a gap, judged when
+  the reorder window (NackDelay, 10 ms; RTT/4 without ARQ) has passed: "lost" unless its first copy arrived
+  meanwhile (a late, reordered arrival). Repairs and retransmissions never undo a loss: it is the path's loss. The
+  egress must tell an ARQ retransmission from a first copy (a flag in the SeqData, or its own NACK record); if it
+  cannot, the rule still holds as long as the reorder window is shorter than NackDelay + RTT, which it is (a
+  retransmission cannot land inside it). Late arrivals are tracked only for seqs still inside the window (a bounded
+  set: the gaps of the last reorder window). The
+  egress keeps two running totals (lost, judged) and reports them every 50 ms on the reverse path.
+- **Ingress:** keeps the reports covering the last 2048 judged seqs (an older or repeated report is ignored).
+  - Up, at once: to the highest level j above the current one such that the Wilson 99 % lower bound of the loss over
+    those seqs is ≥ the ceiling of level j − 1. One loss more or less never moves it (R3: the per-seq EWMA's
+    hysteresis band was narrower than one loss).
+  - Down, only after 3 s at the current level and never in a report that stepped up, and on evidence too: to the
+    lowest level j such that the Wilson 99 % **upper** bound of the loss over the **most recent min(seqs since the
+    level was entered, 16,384) judged seqs** is under 70 % of level j's ceiling. (A point estimate flapped at the
+    0.1 % band, where 3 s holds only a few losses. The window slides, so a long lossy spell does not hold the level
+    after it ends: 3 % for 4 minutes then clean, off again after about 14 s; with the window fixed at the level's
+    start it stayed at level 2 for all 2 clean minutes. `TestAdaptAfterLossySpell`.) The ingress keeps the reports
+    covering the last 16,384 judged seqs (about 180 at 20 Mbit/s); the step-up's 2048 window is read from the same
+    ring.
+  - **Low Data Mode changes** (`NWPath.isConstrained` flips): swap the level table and keep the level index (the
+    tables have the same shapes); the next report re-evaluates; the dwell and the level's start are not reset. Wire
+    tests this in its controller.
+  - Until 2048 seqs have been judged, the window is everything judged so far.
+  - The totals are u32 on the wire: compare and subtract them wrapping (`int32(judged − last) > 0` is newer).
+  - By design the Wilson rule is a level late rather than oscillating: uniform loss of about 0.1 % stays off, about
+    1.5–2.2 % at level 1, and stepping down takes several seconds of clean evidence (from level 1 on a clean path:
+    about 9,500 judged seqs).
+- **Effective turn-on** (the up rule needs the Wilson 99 % lower bound over 2048 judged seqs past the off band's
+  ceiling: at least 6 losses in a window for 0.1 %, 13 for 0.3 %, so windows that happen to run high): about
+  0.12–0.15 % uniform loss by default and about 0.5–0.6 % in Low Data Mode. Near those values a run is on for part of
+  the minute and then stays on (at that loss the last 16,384 seqs hold too many losses to step down, which is right),
+  so the time at level 1 varies by seed: per seed,
+  60 s at 80 ms, CUBIC: 0.10 % on for 0, 26 and 20 s; 0.12 % 18, 60, 54 s; 0.15 % 56–60 s (10.5–11.2 % overhead,
+  16.6–17.4 Mbit/s); Low Data Mode 0.30 % 0 s (3.7–4.5 Mbit/s); 0.40 % 20–34 s; 0.60 % 51–60 s. One switch per run
+  at most. Simulation figures, not for the README.
+- R3's probe, now (20 Mbit/s, 80 ms, CUBIC, 60 s, 3 seeds; level changes per minute, then mean overhead and
+  goodput): 0.02 % 0 0 0 (0 %, 16.5); 0.05 % 0 0 0 (0 %, 10.8); 0.10 % 0 1 1 (4 %, 8.8); 0.15 % 1 1 1 (11 %, 17.0);
+  0.2–0.4 % 1 (11 %, 16.3–17.0); 1–1.2 % 1; 1.5–3.5 % 2; 4–4.5 % 2–3; 8 % 3–4. Was 6–80. `TestAdaptStable` (the
+  0.05–0.15 % band included; Low Data Mode: no repair bytes at 0.2 %), `TestAdaptReorder` (1 % adjacent swaps, no
+  loss: no repairs, no retransmissions), `TestAdaptSteps`; `SIM_SWEEP=switches` prints the probe.
+- Time bound: `ForceBurst(2)` once a source has waited min RTT/8 (inside Linux RACK's min RTT/4 reordering
+  window; one repair is too fragile).
+- ARQ: NACK a gap once, 10 ms after it is seen; retransmit while the source is younger than 2·RTT + 50 ms. Alone it
+  gains nothing (ARQ only column): the inner sender's own recovery wins the race. The gain below is the code's.
+
+## Simulated
+
+Inner TCP through the tunnel, 20 Mbit/s, n = 10, 30 s. The model without repair is about 2× more optimistic than
+tlab's bridge, so read the ratios, not the absolute figures.
+
+| loss | RTT | inner | no repair Mbit/s | ARQ only Mbit/s | adaptive Mbit/s (95 % CI) | residual % | overhead % |
+|---|---|---|---|---|---|---|---|
+| 0 % | 80ms | reno | 19.24 | 19.24 | 19.24 ± 0.00 | 0.0000 | 0.0 |
+| 0 % | 80ms | cubic | 19.24 | 19.24 | 19.24 ± 0.00 | 0.0000 | 0.0 |
+| 0 % | 200ms | reno | 13.08 | 13.08 | 13.08 ± 0.00 | 0.0000 | 0.0 |
+| 0 % | 200ms | cubic | 17.91 | 17.91 | 17.91 ± 0.00 | 0.0000 | 0.0 |
+| 1 % | 80ms | reno | 2.25 | 2.16 | 15.06 ± 0.80 | 0.0005 | 11.8 |
+| 1 % | 80ms | cubic | 2.05 | 2.01 | 15.19 ± 0.78 | 0.0005 | 11.7 |
+| 1 % | 200ms | reno | 2.40 | 1.75 | 5.82 ± 1.33 | 0.0025 | 9.7 |
+| 1 % | 200ms | cubic | 3.00 | 2.37 | 9.43 ± 1.43 | 0.0016 | 7.7 |
+| 3 % | 80ms | reno | 1.38 | 1.36 | 9.86 ± 1.52 | 0.0005 | 16.6 |
+| 3 % | 80ms | cubic | 1.19 | 1.19 | 10.57 ± 1.92 | 0.0003 | 17.2 |
+| 3 % | 200ms | reno | 1.19 | 0.82 | 4.52 ± 0.80 | 0.0014 | 16.4 |
+| 3 % | 200ms | cubic | 1.23 | 1.05 | 8.49 ± 2.11 | 0.0050 | 14.5 |
+| 10 % | 80ms | reno | 0.81 | 0.74 | 5.27 ± 1.58 | 0.0012 | 40.7 |
+| 10 % | 80ms | cubic | 0.97 | 0.68 | 3.11 ± 0.54 | 0.0024 | 45.0 |
+| 10 % | 200ms | reno | 0.40 | 0.38 | 1.26 ± 0.51 | 0.0165 | 44.3 |
+| 10 % | 200ms | cubic | 0.58 | 0.39 | 2.73 ± 2.25 | 0.0065 | 42.7 |
+| GE 3 % | 80ms | reno | 1.85 | 1.85 | 3.45 ± 0.32 | 0.0008 | 23.3 |
+| GE 3 % | 80ms | cubic | 1.83 | 1.69 | 3.04 ± 0.37 | 0.0012 | 29.5 |
+| GE 3 % | 200ms | reno | 1.49 | 1.31 | 1.28 ± 0.26 | 0.0035 | 19.0 |
+| GE 3 % | 200ms | cubic | 2.24 | 1.52 | 1.61 ± 0.45 | 0.0253 | 20.2 |
+| 0 %, 1 % adjacent swaps | 80ms | cubic | — | — | 19.24 ± 0.00 | 0.0000 | 0.0 |
+| 0 %, 1 % adjacent swaps | 200ms | cubic | — | — | 14.75 ± 1.32 | 0.0000 | 0.0 |
+
+Reading it (deterministic per seed; this table reproduces):
+- Clean paths, and 1 % reordering without loss: 0 repair bytes. (The reorder model delays a datagram by 1.5 packet
+  times: an adjacent swap when the link is busy, jitter when it is idle. At 200 ms the reordered row's goodput dip
+  is the model's inner TCP, not the tunnel: nothing was resent or repaired.)
+- Residual inner loss ≤ 0.01 % in every cell but two: 10 % at 200 ms Reno (0.017 %), GE at 200 ms CUBIC
+  (0.025 %); 10 % at 200 ms CUBIC is 0.0065 %.
+- Goodput: 7–9× the no-repair figure at 1–3 % and 80 ms; 2–7× at 200 ms. ARQ alone is at or below no repair.
+- Overhead: 8–12 % at 1 %, 15–17 % at 3 %, 41–45 % at 10 %. At 1–3 % the floor comes from the time bound (two
+  repairs per RTT/8), not from the loss.
+- Not met: the rivals' ~19 Mbit/s at 3 %/80 ms (we reach ~10.6 here). Gilbert-Elliott bursts at 200 ms: **no gain
+  at about 20 % overhead** (1.28 vs 1.49 Reno, 1.61 ± 0.45 vs 2.24 CUBIC; slightly worse).
+- R3's rule "stop paying when recoveries per repair sent fall low" was measured and not adopted: it cannot tell the
+  burst cell (0.078 recoveries per repair, GE 3 %/200 ms) from uniform 1 %/80 ms (0.074), where repair gains 6×.
+  Recoveries per **path loss** do separate them (0.49 against 0.91–0.98 in the cells that gain): a candidate rule
+  (below 0.6 over the dwell: step to off and hold), not in the simulation yet.
+- The off band (decided): with repairs off, inner CUBIC at 80 ms gets 6.7 Mbit/s at 0.1 % loss and 5.0 at 0.2 %
+  (16.5 at 0.02 %); with off below 0.1 %, about 17 at 0.15–0.4 % for about 11 % overhead, still 0 bytes at
+  ≤ 0.05 %. Low Data Mode keeps 0.3 %.
+- Optimistic in the model, so the bridge must confirm: the time bound and the deadline use the true RTT; loss
+  reports cost nothing (the real 20 reports a second are a TLV on the reverse path); a loss at the very end of a
+  run is not counted; overhead's denominator includes inner retransmissions.

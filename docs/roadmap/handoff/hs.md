@@ -80,7 +80,7 @@ No new persistent storage: the persona session caches are per profile and in mem
 
 **Protocol (v2, 2026-12-03; v1 saved no round trip: its probe waited for the handshake).** Agreed with edge for the relay side.
 1. The client resumes with a ticket from its in-memory per-profile cache (`wg/caches.go`) and dials with `DialEarly`. It offers 0-RTT only if the ticket allows early data, so nothing changes until a relay runs with `-early-data` (R1).
-2. With 0-RTT keys, phase 1 returns at once. Phase 2 sends the CONNECT-UDP request and the probe capsule as 0-RTT data, using the relay's SETTINGS remembered in memory (quic-go patch 21, c743b98). No datagram is early data. On a network where this relay was reached before (since the process started), the handshake must complete within the race's head start: max(300 ms, 3 × the smoothed RTT last measured to the relay on that network; samples are kept per (relay, network), netpath.Hint.Key). On a network without a sample the bound is the race's head start (`m.headStart()`, as a dial without 0-RTT would wait before TCP; R3: no bound there made a new network with UDP blocked wait for QUIC's own 3 s timeout), so a new network within the head start resumes with 0-RTT, and a slower one loses 0-RTT once (TestHTTPS3FastResumeNewNetwork, TestFastResumeNewNetworkUDPBlocked). The cold rerun never dials early (`withoutEarly`), so it cannot recurse. When the bound is missed the connection is closed, the relay's remembered SETTINGS and RTT are forgotten, and the race runs again cold: a 1-RTT QUIC dial, with TCP after the head start, exactly as with the switch off. A slower network than last time (a network change, a lost Initial) costs one attempt (up to the bound) and is never marked QUIC-impaired for it (`errEarlyLate`, TestHTTPS3FastResumeLateForgets; app's review).
+2. With 0-RTT keys, phase 1 returns at once. Phase 2 sends the CONNECT-UDP request and the probe capsule as 0-RTT data, using the relay's SETTINGS remembered in memory (quic-go patch 21, c743b98). No datagram is early data. On a network where this relay was reached before (since the process started), the handshake must complete within the race's head start: max(300 ms, 3 × the smoothed RTT last measured to the relay on that network; samples are kept per (relay, network), netpath.Hint.Key). On a network without a sample the bound is the race's head start (`m.headStart()`, as a dial without 0-RTT would wait before TCP; R3: no bound there made a new network with UDP blocked wait for QUIC's own 3 s timeout), so a new network within the head start resumes with 0-RTT, and a slower one loses 0-RTT once (TestHTTPS3FastResumeNewNetwork, TestFastResumeNewNetworkUDPBlocked). This bound is the only mechanism: the race ends as soon as the 0-RTT leg's phase 1 returns and phase 2 has no bound of its own, so without it (R3's mutant: the no-sample bound set to an hour after the head-start assignment) the blocked-UDP case connects over TCP only after about 3.1 s and both tests fail. The cold rerun never dials early (`withoutEarly`), so it cannot recurse. When the bound is missed the connection is closed, the relay's remembered SETTINGS and RTT are forgotten, and the race runs again cold: a 1-RTT QUIC dial, with TCP after the head start, exactly as with the switch off. A slower network than last time (a network change, a lost Initial) costs one attempt (up to the bound) and is never marked QUIC-impaired for it (`errEarlyLate`, TestHTTPS3FastResumeLateForgets; app's review).
 3. Early authorization (`cuventransport/connect_udp.go`): `Authorization: Bearer <base64url(nonce ‖ tag)>`, 48 bytes; nonce = 16 fresh random bytes; tag = HMAC-SHA256(K, "cuven/connect-udp-early" ‖ nonce ‖ len32 ‖ Cuven-Client value), K = HKDF-SHA256(relay key, info "cuven/https3-early-authorization"). The 1-RTT form (32 bytes, exporter-bound) is unchanged and tells itself apart by length. There is no early exporter (Go's TLS exposes none, and it would add no replay protection).
 4. Early codec: until the handshake completes, the early session's envelopes (the probe and its acknowledgment) use key = HKDF-SHA256(relay key, salt nonce ‖ stream ID, info "cuven/wireguard-envelope/https3-early") (`NewHTTPS3EarlyCodec`), bound to the nonce, which the relay accepts once. **Once the handshake completes, both sides move to the exporter-bound codec** (`NewHTTPS3CodecSession`, as on the 1-RTT path) with `Codec.Upgrade`: the client before it opens anything, the relay when its handshake completes. The early key is opened in a direction only until the peer's first envelope under the session key, and refused after it, so the session is bound to the TLS session for the rest of its life (TestEarlySessionUpgrades, TestHTTPS3EarlyCodecUpgrade).
 5. The relay (R1–R3; a 425 leaves the connection's one CONNECT-UDP slot free, so the 1-RTT redo gets 200, TestEarlyNonceOnce; `cuventransport/early_relay.go` by hs for edge, Hooks at the call sites):
@@ -144,8 +144,9 @@ DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the clie
 - **A, scope (R3).** A fixes the **download** direction (the client's receive window). Uploads still lose capsules at
   the relay's 64 KiB window until edge's relay raise lands (claude/r16-edge); then `TestHTTPS3CapsuleBurst`'s upload
   half is tightened to 0 drops.
-- **A, backlog bound.** Lost stream data waiting for retransmission counts toward the unsent backlog, so right after
-  a loss burst new capsules are dropped until the retransmissions leave.
+- **A, backlog bound.** Only data never sent counts toward the unsent backlog (`UnsentBytes`, lead decision (i)).
+  Lost data waiting for retransmission does not: counted, it turned the outer loss of a PMTUD-phase slow start into a
+  burst of 600–950 capsule drops and the tunnel's TCP collapsed (blackhole-1400 upload stuck at about 3 Mbit/s).
 - **A, persona.** Because the window is granted after the handshake, it holds with the QUIC persona on too
   (`TestHTTPS3CapsuleBurst` runs both), with no fingerprint change.
 - **B, client.** `datagramLimiter.maxEnvelope` uses the connection's live limit (patch 20 `MaxDatagramPayload`) less
@@ -163,3 +164,43 @@ DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the clie
   - `TestHTTPS3PaddingFitsRoom`: at 强, 50 padded 1000-byte round trips send no capsule; on dev, the first one goes
     as a capsule.
   - `TestConnectUDPReportsPath`.
+
+## HTTPS/3 throughput: option C, Split envelopes (hs, DESIGN19; envelope by wire, kind Split 10, NEG `spl` 18)
+
+What it does: on an HTTPS/3 carrier, a Data message too large for the current QUIC DATAGRAM room goes as two Split
+envelopes, one DATAGRAM each, instead of a DATAGRAM capsule on the reliable request stream. A loss stays one plain
+loss: no head-of-line delay behind it and no stream flow control. Shape (b): piece 0 fills the room and piece 1
+holds the rest; both are padded by policy.
+
+- **Negotiation.** The client asks for `spl` on HTTPS/3 unless the lab shape is `SplitOff`. The relay grants it only
+  with `-split-envelopes` (default **off**), only on QUIC, and never beside `fec`. The client uses it only on an
+  HTTPS/3 carrier whose relay granted `spl` without `fec`. Older relays and clients ignore the bit, so the capsule
+  path stays as before (backward compatible).
+- **Sender and reassembler** (`cuventransport/split_session.go`). Both are per carrier session (per relay session at
+  the relay), so the ids are sequential. Reassembler (R1/R3):
+  - a 1024-id window in serial arithmetic, and a far piece costs only itself;
+  - candidate confirmation before the window moves: 1 piece ahead, or 8 back plus 1 s of silence;
+  - a ring of the 8 most recent completed ids;
+  - expiry of min(max(2·srtt, 200 ms), 1 s), at most 32 pending, and len(piece 0) ≥ len(piece 1).
+
+  Replay protection is QUIC's packet numbers; there is no envelope replay window.
+- **Relay sizing.** `h3EnvelopeConn.maxEnvelope` takes the live room (`MaxDatagramPayload` less the prefix), never
+  above what a refusal taught the writer. Without it, downstream envelopes went as capsules until the first refusal,
+  and again every 30 s. The same as item B on the client.
+- **Accounting.**
+  - A pair's framing (two envelopes, two Split headers, `splitFraming`) is not padding.
+  - Received padding is counted per piece.
+  - The 混淆 layer is told the wire bytes of every piece since the last completed message.
+  - Counters: `SplitPiecesSent`, `SplitPiecesReceived` and `SplitIncomplete` in `netpath.Counters` / `mobile.Stats`
+    (app: 诊断).
+- **Lab switch.** `wg.SetSplitShape` / `cuventransport.SetSplitShape`: `SplitRoom` (default), `SplitOff` (the capsule
+  path) or `SplitEqual` (equal halves). For decide's classifier arms; the app never sets it.
+- **Flip.** Turning `-split-envelopes` on by default is a separate one-line commit (README/help, installer, VPS-suite
+  assertion) for the lead to take or hold.
+- **Tests:**
+  - `TestHTTPS3SplitEnvelopes`: 1300-byte path, 60 full-size packets each way, as Split pairs only, no capsules, no
+    incomplete; arms room, room with 混淆 off, equal and off.
+  - `TestCarrierSplitGrant`: the grant rules, including a TCP carrier and `SplitOff`.
+  - `TestSplitPaddingAccounting`.
+  - The reassembler tests and `FuzzSplitReassembler` (60 s).
+- **Not run here:** device and field (VPS) runs; the post-wiring fieldlab measurement follows the READY.

@@ -5,7 +5,23 @@ import (
 
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/utils"
+	"github.com/quic-go/quic-go/internal/wire"
 )
+
+// Cuven: patch 22. UnsentBytes counts data never sent (the next frame, a blocked Write) and not lost data queued for
+// retransmission.
+func TestCuvenUnsentBytesNewOnly(t *testing.T) {
+	s := &SendStream{}
+	if n := s.UnsentBytes(); n != 0 {
+		t.Fatalf("%d on a new stream", n)
+	}
+	s.nextFrame = &wire.StreamFrame{Data: make([]byte, 100)}
+	s.dataForWriting = make([]byte, 50)
+	s.retransmissionQueue = []*wire.StreamFrame{{Data: make([]byte, 1000)}, {Data: make([]byte, 7)}}
+	if n := s.UnsentBytes(); n != 150 {
+		t.Fatalf("UnsentBytes %d, want 150 (new data only)", n)
+	}
+}
 
 // Cuven: patch 22, the flow controller's raise without the network (and without auto-tuning, which hides a shrink
 // end to end).

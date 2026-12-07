@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -76,6 +77,7 @@ func render(args []string) error {
 	out := fs.String("out", "", "Markdown output (default stdout)")
 	note := fs.String("note", "", "a note appended to the method")
 	title := fs.String("title", "", "a heading above the scorecard")
+	label := fs.String("label", "", "a label stamped into every cell's heading (e.g. a baseline's)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -98,6 +100,10 @@ func render(args []string) error {
 		}
 		sc.Diagnostics = append(sc.Diagnostics, one.Diagnostics...)
 		for _, c := range cells {
+			c.Path = blackHoleName(c.Path)
+			if *label != "" {
+				c.Name = "[" + *label + "] " + c.Name
+			}
 			c.Finish()
 			sc.Cells = append(sc.Cells, c)
 		}
@@ -117,6 +123,23 @@ func render(args []string) error {
 		return nil
 	}
 	return os.WriteFile(*out, []byte(md), 0o644)
+}
+
+// mtuInName matches the path MTU a path's name states.
+var mtuInName = regexp.MustCompile(`path MTU (\d+)`)
+
+// blackHoleName names a path below a 1500-byte MTU that drops oversize
+// packets (no fragmenting) a PMTU black hole, for JSON written before paths
+// said so.
+func blackHoleName(path string) string {
+	m := mtuInName.FindStringSubmatch(path)
+	if m == nil || strings.Contains(path, "fragment") || strings.Contains(path, "black hole") {
+		return path
+	}
+	if n, _ := strconv.Atoi(m[1]); n < fieldlab.DefaultMTU {
+		return path + " (PMTU black hole both ways, no ICMP)"
+	}
+	return path
 }
 
 func fetch() error {
@@ -175,6 +198,11 @@ func client(args []string) (err error) {
 	}
 	if *direction != "down" && *direction != "up" {
 		return fmt.Errorf("unknown direction %q", *direction)
+	}
+	if *proto == "solomon" && os.Getenv(noGSOEnv) != "true" {
+		// iOS has no UDP GSO; the runner sets this, and a run without it
+		// would measure a Linux-only offload (lead, 2026-12-07).
+		return fmt.Errorf("%s=true is not set: Solomon's client would send with UDP GSO, which iOS lacks", noGSOEnv)
 	}
 	// The harness steps are done: from here a crash or exit is the row's.
 	fmt.Fprintln(os.Stderr, fieldlab.TunnelMarker)
@@ -277,8 +305,8 @@ var paths = []struct {
 }{
 	{"clean", newPath("clean", 20, 80*time.Millisecond, 0, 1, 0)},
 	{"deep-queue", newPath("deep queue", 20, 80*time.Millisecond, 0, 3, 0)},
-	{"blackhole-1400", newPath("cellular-like, PMTU black hole (no ICMP)", 20, 80*time.Millisecond, 0, 1, 1400)},
-	{"fragment-1400", fragmenting(newPath("cellular-like, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
+	{"blackhole-1400", newPath("1400 B path, PMTU black hole both ways (no ICMP)", 20, 80*time.Millisecond, 0, 1, 1400)},
+	{"fragment-1400", fragmenting(newPath("1400 B path, fragmenting", 20, 80*time.Millisecond, 0, 1, 1400))},
 	{"loss-3", newPath("3 % loss", 20, 80*time.Millisecond, 0.03, 1, 0)},
 }
 
@@ -287,6 +315,17 @@ func fragmenting(p fieldlab.Path) fieldlab.Path {
 	p.Name += ", oversize packets sent as two IPv4 fragments"
 	return p
 }
+
+// clientOffloads names the Linux-only offloads the client helpers use that
+// iOS lacks (lead, 2026-12-07); every scorecard's method states it.
+const clientOffloads = "Client-side offloads: Solomon's client (quic-go) sends without UDP GSO, as on iOS " +
+	"(QUIC_GO_DISABLE_GSO=true, which the client helper requires). The bare WireGuard client (wireguard-go's default " +
+	"bind) still sends with UDP GSO and receives with UDP GRO, Linux-only offloads iOS lacks; on this runner the " +
+	"client has no local link MTU (loopback), so they never meet EMSGSIZE, and the path's MTU applies to the " +
+	"segmented datagrams."
+
+// noGSOEnv turns off quic-go's UDP GSO (vendor quic-go internal/udp).
+const noGSOEnv = "QUIC_GO_DISABLE_GSO"
 
 // pathKind says how every path in this runner is made (R3: until the move to
 // dns's bridge, every figure carries it).
@@ -374,8 +413,13 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	}
 	r.key, r.reference, r.note = tok, false, "parametrised row"
 	cover, carrier := 1, "https3"
+	seen := map[string]bool{}
 	for _, kv := range strings.Split(params, ",") {
 		k, v, _ := strings.Cut(kv, "=")
+		if seen[k] {
+			return rowSpec{}, fmt.Errorf("row %q: parameter %q given twice", tok, k)
+		}
+		seen[k] = true
 		n, err := strconv.Atoi(v)
 		switch {
 		case k == "mtu" && err == nil && base == "solomon" && n >= 1280 && n <= 1360: // wg.Open's range
@@ -416,6 +460,23 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	r.mode += clamp
 	r.config += clamp
 	return r, nil
+}
+
+// oneReference refuses a selection with more than one reference row (a
+// parametrised ref=1 beside the plain solomon row, say): the cell compares
+// against one row, and a second would print "reference" uncompared.
+func oneReference(specs []rowSpec) error {
+	var refs []string
+	for _, r := range specs {
+		if r.reference {
+			refs = append(refs, r.key)
+		}
+	}
+	if len(refs) > 1 {
+		return fmt.Errorf("-rows selects %d reference rows (%s); keep one (ref=1 on a parametrised row needs the plain solomon row left out)",
+			len(refs), strings.Join(refs, ", "))
+	}
+	return nil
 }
 
 // build is what the running binary knows about itself, read once.
@@ -591,6 +652,9 @@ func run(args []string) error {
 			specs = append(specs, r)
 		}
 	}
+	if err := oneReference(specs); err != nil {
+		return err
+	}
 	if len(specs) == 0 {
 		return fmt.Errorf("no row matches -rows %q", *only)
 	}
@@ -607,7 +671,7 @@ func run(args []string) error {
 			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
 			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
 			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
-			"from the kernel TCP that proxy rows would use).",
+			"from the kernel TCP that proxy rows would use). "+clientOffloads,
 			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
 	sc.Diagnostics = diagnostics
 	for pi, path := range cellPaths {
@@ -759,6 +823,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	clientArgs := append([]string{"client", "-setup", setup, "-span", span.String(), "-warmup", warmup.String(),
 		"-direction", direction}, r.clientArgs...)
 	cmd := exec.Command(self, clientArgs...)
+	cmd.Env = append(os.Environ(), noGSOEnv+"=true") // every client: no quic-go GSO, as on iOS
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if os.Getenv("CUVEN_FIELDLAB_RTTPROBE") != "" {

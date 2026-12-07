@@ -189,6 +189,15 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() {
 		return
 	}
+	if m.idle.wakePending.Load() && !m.idle.asleep.Load() {
+		// The wake redial that found no network: redial now if the carrier is still the one from before the sleep;
+		// one installed or validated since is kept, and this network change is handled as usual.
+		m.idle.wakePending.Store(false)
+		if m.staleAfterSleep() {
+			m.redialAfterSleep(ctx, s)
+			return
+		}
+	}
 	hint := m.currentHint()
 	if s.upgradedOn != hint.Key() {
 		m.endProbation(s)
@@ -475,9 +484,17 @@ func (m *carrierManager) healthy(s *supervisor) {
 // that came with the wake), or migrated with the relay's validation, is kept, so one wake never reconnects twice. The new
 // carrier gets switchDwell before the throttle controller acts, as after any path change.
 func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
-	if !m.pathUsable() || !m.staleAfterSleep() {
+	if !m.pathUsable() {
+		// No network on wake: the redial waits for one (handleNetwork), rather than leave a stale carrier to be
+		// migrated (a UDP socket swap proves nothing) and found dead by the watchdog later.
+		m.idle.wakePending.Store(true)
 		return
 	}
+	m.idle.wakePending.Store(false)
+	if !m.staleAfterSleep() {
+		return
+	}
+	m.idle.wakeRedials.Add(1)
 	if ac := m.current.Load(); ac != nil && m.current.CompareAndSwap(ac, nil) {
 		m.retire(ac, 0)
 	}

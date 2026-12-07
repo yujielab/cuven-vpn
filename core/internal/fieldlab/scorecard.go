@@ -31,16 +31,37 @@ const DefaultMinEffect = 0.05
 // Summary is a row's valid runs: mean with a 95 % interval (Student's t),
 // median and interquartile range.
 type Summary struct {
-	N      int       `json:"n"`
-	Mean   float64   `json:"mean"`
-	SD     float64   `json:"sd"`
-	Lo     float64   `json:"lo"`
-	Hi     float64   `json:"hi"`
-	Median float64   `json:"median"`
-	Q1     float64   `json:"q1"`
-	Q3     float64   `json:"q3"`
+	N      int     `json:"n"`
+	Mean   float64 `json:"mean"`
+	SD     float64 `json:"sd"`
+	Lo     float64 `json:"lo"`
+	Hi     float64 `json:"hi"`
+	Median float64 `json:"median"`
+	Q1     float64 `json:"q1"`
+	Q3     float64 `json:"q3"`
+	// P10 and P90 are the 10th and 90th percentiles (addendum 2026-12-07).
+	P10    float64   `json:"p10"`
+	P90    float64   `json:"p90"`
 	Values []float64 `json:"values"`
 }
+
+// SlowShare is the fraction of a summary's values below SlowFraction of its
+// median: the slow runs a mean hides.
+func (s Summary) SlowShare() float64 {
+	if s.N == 0 {
+		return 0
+	}
+	slow := 0
+	for _, v := range s.Values {
+		if v < SlowFraction*s.Median {
+			slow++
+		}
+	}
+	return float64(slow) / float64(s.N)
+}
+
+// SlowFraction is the share of the median below which a run counts as slow.
+const SlowFraction = 0.7
 
 // t975 holds the 0.975 quantile of Student's t for 1..30 degrees of freedom.
 var t975 = [...]float64{12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
@@ -67,6 +88,7 @@ func Summarize(values []float64) Summary {
 	sorted := append([]float64(nil), values...)
 	sort.Float64s(sorted)
 	s.Median, s.Q1, s.Q3 = quantile(sorted, 0.5), quantile(sorted, 0.25), quantile(sorted, 0.75)
+	s.P10, s.P90 = quantile(sorted, 0.1), quantile(sorted, 0.9)
 	if s.N < 2 {
 		s.Lo, s.Hi = s.Mean, s.Mean
 		return s
@@ -598,7 +620,7 @@ func (s *Scorecard) Markdown() string {
 		if c.Note != "" {
 			fmt.Fprintf(&b, " — %s", c.Note)
 		}
-		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR) | " +
+		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR; p10 – p90); slow runs | " +
 			"Reference − this row, paired: clean pairs · all kept pairs | Verdict |\n|---|---|---|---|---|---|---|---|---|\n")
 		rows := append([]Row(nil), c.Rows...)
 		sort.SliceStable(rows, func(i, j int) bool {
@@ -660,8 +682,9 @@ func (s *Scorecard) Markdown() string {
 			if r.Summary.N == 0 {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | — | — | — | — | n/a (no kept runs) |\n", r.Protocol, mode, r.Version, counts)
 			} else {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f) | %s | %s |\n", r.Protocol, mode, r.Version,
-					counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1, r.Summary.Q3, paired, verdict)
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median | %s | %s |\n",
+					r.Protocol, mode, r.Version, counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1,
+					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction, paired, verdict)
 			}
 			for _, run := range r.Runs {
 				switch {

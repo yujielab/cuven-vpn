@@ -139,6 +139,7 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.CoverBytesSent, test.want.CoverBytesReceived = -1, -1
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
 		test.want.DatagramsSent, test.want.CapsulesSent, test.want.CapsuleDrops = -1, -1, -1
+		test.want.SplitPiecesSent, test.want.SplitPiecesReceived, test.want.SplitIncomplete = -1, -1, -1
 		// Nor does it have a throttle controller.
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
 		// Shaping 0 runs no provable shaper.
@@ -147,6 +148,7 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.TunnelCCFallbacks, test.want.TunnelCCAutoSwitches = -1, -1
 		// Nor does it count envelopes sent while idle.
 		test.want.IdlePacketsSent = -1
+		test.want.Wakes, test.want.WakeRedials = -1, -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()

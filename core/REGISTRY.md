@@ -56,7 +56,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 15 | `pqi` | D19-PRIV-1 PQ pre-shared key rotation inside the carrier connection, padded to `pqpsk.PaddedSize` (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
 | 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (off by default), HTTPS/3 only | WP-LOSSY | landed |
-| 18–63 | — | — | — | free |
+| 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only, never together with `fec` in version 1 | hs (carrier), wire (envelope) | landed |
+| 19–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -94,6 +95,7 @@ semantics are otherwise unchanged.
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
 | 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: payload `seq u32 | tlvLen u8 | TLVs | WireGuard message` (big endian; seq per direction, set at seal time; the message may be empty when only a TLV is sent; `cuventransport/seqdata.go`) (D19-LOSSY-1) | WP-LOSSY | reserved |
 | 9 | `Repair` | both, version 3 only, HTTPS/3 only, after `fec`: one repair symbol of `core/internal/fec` with its header, at most the path's envelope payload (≤ 1405 B) (D19-LOSSY-1) | WP-LOSSY | reserved |
+| 10 | `Split` | both, version 3 only, HTTPS/3 only, after `spl`: payload `id u16 | index u8 | count u8 | piece` (big endian; id per direction and session, wrapping; count 2; index 0 or 1; piece ≥ 1 B; piece 0 is as much as fits the room after sealing (`SplitPiece(room)`), piece 1 the remainder; `cuventransport/split.go`). Only when a sealed Data envelope would exceed the DATAGRAM room; each piece padded per the normal policy with the room as its maximum size, so padding cannot undo the split, and never sent unpadded. Never for Cover, PQInit/PQAck, DataReport, SeqData or Repair. Reassembly in memory per session: at most 32 pending ids, each expires after max(2·srtt, 200 ms) capped at 1 s or goes oldest-first when full; a repeated (id, index) is dropped; an incomplete pair is a lost packet (`SplitsIncomplete`), never retransmitted (D19 option C) | hs (carrier), wire (envelope) | landed |
 
 DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
 (N10, reserved until `prs` is granted). New TLV types are added here before first use.
@@ -366,6 +368,11 @@ of about the original's size within 8–15 ms after handshakes, flow starts, bur
 outside the delay line could leave before its delayed original (the relay's delay line takes a message before the
 duplicator sees it, so the relay copies only what it sends undelayed). LOSSY-E stays off and 实验性 until a classifier
 cell shows it is no worse.
+Split (`spl`, D19 option C, reserved) adds no bytes beyond a second envelope's overhead and padding per split
+message (not tagged: it is payload). Its tell: a full-size piece followed by a short one, each padded per policy,
+sent back to back about once per full-size packet, only when a sealed Data envelope exceeds the room (paths under
+about 1446 B, and during PMTUD). The padding blurs the short piece's size but not the pairing or the timing; the
+same class of tell as datagram size today. Nothing is stored; `SplitsIncomplete` is an in-memory counter.
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 
