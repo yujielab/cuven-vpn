@@ -1,7 +1,7 @@
 import Foundation
 
 /// Cuven Rome's `ROME1:` link as the app sees it (ROME-CLIENT §7): the core decodes it and returns a
-/// secret-free summary (`mobile.RomeLinkSummary`, passed through core/mobilemodules). The app keeps
+/// secret-free summary (core/mobilerome's `LinkSummary`). The app keeps
 /// the whole link only as the keychain credential and never shows, logs or echoes its text.
 enum RomeLink {
     static let prefix = "ROME1:"

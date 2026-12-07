@@ -453,8 +453,8 @@ enum VPNTransport: String, Codable, Sendable, CaseIterable, Identifiable {
     }
 }
 
-/// What the app knows of a Cuven Rome link: the core's secret-free summary (`MobileRomeLinkSummary`,
-/// core/mobile/rome.go), without the seed, the key ID, the pin's value or the addresses.
+/// What the app knows of a Cuven Rome link: the core's secret-free summary (`MobileromeLinkSummary`,
+/// core/mobilerome), without the seed, the key ID, the pin's value or the addresses.
 struct RomeSummary: Codable, Sendable, Equatable {
     /// The number of entrance addresses.
     let entrances: Int
