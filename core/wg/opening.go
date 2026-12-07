@@ -61,15 +61,19 @@ var coalescing atomic.Bool
 // 高安全模式 never turns it on (core/mobile/experimental_coalesce.go, enforced by ExperimentalSet).
 func EnableCoalescing(on bool) { coalescing.Store(on) }
 
-// grantMemory is the relays seen granting cw, in memory only, shared by the tunnels of one process.
+// grantMemory is what relays answered about cw, in memory only, shared by the tunnels of one process: true for a
+// relay that granted it, false for one whose negotiation header left it out (the operator's -coalesced-handshake
+// off). A relay never seen, or one too old to send the header, is absent.
 type grantMemory struct {
 	mu      sync.Mutex
-	granted map[string]struct{}
+	granted map[string]bool
 	order   []string // Oldest first, for eviction.
 }
 
+func newGrantMemory() *grantMemory { return &grantMemory{granted: map[string]bool{}} }
+
 // processGrants is the process's grant memory: a tunnel reopened in the same process remembers its relay.
-var processGrants = &grantMemory{granted: map[string]struct{}{}}
+var processGrants = newGrantMemory()
 
 // isWireGuardInitiation reports a WireGuard handshake initiation.
 func isWireGuardInitiation(msg []byte) bool {
@@ -107,7 +111,7 @@ func newOpeningScheduler(coalesce bool, clock func() time.Time) *openingSchedule
 	if clock == nil {
 		clock = time.Now
 	}
-	return &openingScheduler{coalesce: coalesce, clock: clock, grants: &grantMemory{granted: map[string]struct{}{}}}
+	return &openingScheduler{coalesce: coalesce, clock: clock, grants: newGrantMemory()}
 }
 
 // newTunnelOpeningScheduler returns the scheduler of a tunnel: coalescing when the switch is on and nothing else
@@ -135,8 +139,17 @@ func (o *openingScheduler) hold(msg []byte) bool {
 	return true
 }
 
+// noteFeatures records what a relay's authorized response said about cw: granted, or explicitly left out by a relay
+// that sent its negotiation header. A response without the header (a relay from before negotiation) records
+// nothing, so such relays keep today's first-contact coalescing (the compatibility matrix).
+func (o *openingScheduler) noteFeatures(relay string, f cuventransport.RelayFeatures) {
+	if f.Present && f.X.Present {
+		o.grant(relay, f.Granted(cuventransport.NegCW))
+	}
+}
+
 // grant records whether the relay identified by relay granted cw on a
-// carrier it authorized.
+// carrier it authorized (false: its negotiation header left cw out).
 func (o *openingScheduler) grant(relay string, cw bool) {
 	if o == nil {
 		return
@@ -144,31 +157,28 @@ func (o *openingScheduler) grant(relay string, cw bool) {
 	g := o.grants
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	_, known := g.granted[relay]
-	switch {
-	case cw && !known:
+	if _, known := g.granted[relay]; !known {
 		if len(g.order) >= maxCoalescingRelays {
 			delete(g.granted, g.order[0])
 			g.order = g.order[1:]
 		}
-		g.granted[relay] = struct{}{}
 		g.order = append(g.order, relay)
-	case !cw && known:
-		delete(g.granted, relay)
-		for i, r := range g.order {
-			if r == relay {
-				g.order = append(g.order[:i], g.order[i+1:]...)
-				break
-			}
-		}
 	}
+	g.granted[relay] = cw
 }
 
 func (o *openingScheduler) granted(relay string) bool {
 	o.grants.mu.Lock()
 	defer o.grants.mu.Unlock()
-	_, ok := o.grants.granted[relay]
-	return ok
+	return o.grants.granted[relay]
+}
+
+// refused reports whether the relay's negotiation header left cw out when last seen.
+func (o *openingScheduler) refused(relay string) bool {
+	o.grants.mu.Lock()
+	defer o.grants.mu.Unlock()
+	cw, known := o.grants.granted[relay]
+	return known && !cw
 }
 
 // plan returns the opening of a carrier of kind to relay. The held
@@ -188,7 +198,9 @@ func (o *openingScheduler) planFor(kind Carrier, relay string, zeroRTT bool) ope
 	if o == nil || !o.coalesce || zeroRTT || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
 		return p
 	}
-	if !coalesceFirstContact && !o.granted(relay) {
+	// A relay whose operator turned -coalesced-handshake off said so in its negotiation header: no coalescing to it
+	// after that first contact.
+	if o.refused(relay) || !coalesceFirstContact && !o.granted(relay) {
 		return p
 	}
 	p.Initiation, p.heldAt = o.takeAt()
