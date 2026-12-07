@@ -309,12 +309,13 @@ func (c *testConn) Close() error {
 
 // The TCP port's admission (regression for the pre-auth lockout): at a
 // per-IP, per-network or total limit a newcomer evicts the oldest idle
-// connection in the way that never carried an authorized stream and is old
-// enough; authorized and young connections are never evicted.
+// connection in the way that never carried an authorized stream; another
+// address's connection only once it is old enough (PROBE-D: an address's own
+// may go at any age); authorized connections are never evicted.
 func TestTCPAdmission(t *testing.T) {
 	setPreAuthEvictAfter(t, time.Second)
 	a := newTCPAdmission(12, 2) // At most 8 unauthorized per network.
-	if a.perPrefix != 8 || newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP).perPrefix != 128 {
+	if a.perPrefix != 8 || newDecoyAdmission().perPrefix != 128 {
 		t.Fatalf("per-network limit %d", a.perPrefix)
 	}
 	start := time.Now().Add(-time.Minute)
@@ -332,16 +333,19 @@ func TestTCPAdmission(t *testing.T) {
 		}
 		return entry
 	}
-	// Per IP: the third connection of 192.0.2.1 evicts the first, though it
-	// is busy, because the second is younger than preAuthEvictAfter.
+	// Per IP: the third connection of 192.0.2.1 evicts the address's oldest
+	// idle one, the second, though it is younger than preAuthEvictAfter; the
+	// first is busy.
 	first, second := admit("192.0.2.1", start), admit("192.0.2.1", time.Now())
 	first.slot.active.Add(1)
-	if admit("192.0.2.1", time.Now()).slot == nil || !first.conn.closed.Load() || second.conn.closed.Load() {
+	third := admit("192.0.2.1", time.Now())
+	if third.slot == nil || first.conn.closed.Load() || !second.conn.closed.Load() {
 		t.Fatal("per-IP eviction")
 	}
-	// Two young connections in the way: the newcomer is refused.
-	if admit("192.0.2.1", time.Now()).slot != nil {
-		t.Fatal("a young connection was evicted")
+	// The address's own connections in the way, one young and idle, one old
+	// and busy: the idle one goes rather than the newcomer being refused.
+	if admit("192.0.2.1", time.Now()).slot == nil || !third.conn.closed.Load() || first.conn.closed.Load() {
+		t.Fatal("a newcomer was refused, or the busy connection evicted, while its own address held an idle one")
 	}
 	// Per network: 192.0.2.0/24 holds 8 unauthorized connections; the oldest
 	// idle one among them makes room, not one of another network.
@@ -379,7 +383,11 @@ func TestTCPAdmission(t *testing.T) {
 			t.Fatal("the oldest connection was not evicted first")
 		}
 	}
-	if admit("10.0.9.1", time.Now()).slot != nil || network[0].conn.closed.Load() {
+	// 192.0.2.1's first connection (busy, but old and unauthorized) is the last evictable one.
+	if admit("10.0.9.1", time.Now()).slot == nil || !first.conn.closed.Load() || network[0].conn.closed.Load() {
+		t.Fatal("at the total, the last old unauthorized connection was not evicted (or the authorized one was)")
+	}
+	if admit("10.0.9.2", time.Now()).slot != nil || network[0].conn.closed.Load() {
 		t.Fatal("an authorized or young connection was evicted")
 	}
 	// An evicted connection cannot be authorized.
