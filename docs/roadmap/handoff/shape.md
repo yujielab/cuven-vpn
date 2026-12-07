@@ -117,3 +117,6 @@ Addendum 2026-12-06, second (frozen rule added by the lead's decision on R4's re
   kernel knows it; downstream > 1400 B dropped, no ICMP)" is dns's (bridge). A 1400 statement names its model. Agreed
   with dns 2026-12-07. `Path.ClientLink` (additive) marks the access model; the UDP proxy refuses it, and on dns's
   bridge MTU alone means the black hole both ways and MTU + Fragment the fragmenting model, as `Path` documents.
+
+Addendum 2026-12-07 (display, additive; verdict rules untouched): `Summary` gains `P10`/`P90`; every row shows its
+median with IQR and p10–p90, and its slow-run share (kept runs below 70 % of the row's median, `SlowShare`).
