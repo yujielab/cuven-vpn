@@ -192,7 +192,9 @@ type RunStats struct {
 	// Injected is what the path's attacker sent (Path.Inject).
 	Injected      uint64            `json:"injected,omitempty"`
 	ClientCarrier *netpath.Counters `json:"clientCarrier,omitempty"`
-	RelayCounters map[string]uint64 `json:"relayCounters,omitempty"`
+	// ClientUplinkCC is the Solomon client's upload controller at the end.
+	ClientUplinkCC *ClientUplinkCC   `json:"clientUplinkCC,omitempty"`
+	RelayCounters  map[string]uint64 `json:"relayCounters,omitempty"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
 	// packet seen in each direction.
 	UpMTU   MTUStats `json:"upMTU"`

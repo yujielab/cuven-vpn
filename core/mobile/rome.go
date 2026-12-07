@@ -1,6 +1,10 @@
 package mobile
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/yujielab/cuven-vpn/core/mobilerome"
+)
 
 // Cuven Rome (ROME-CLIENT §8): the gomobile surface the app and the tunnel extension build against. R0 stubs; H1
 // (hs) wires them to core/romeclient, W1 (wire) fills RomeLinkSummary and the ticket store. Rome replaces the
@@ -8,11 +12,11 @@ import "errors"
 
 var errRomeNotImplemented = errors.New("Cuven Rome: not available in this build")
 
-// RomeLinkSummary decodes a ROME1: link and returns a JSON summary without any secret: {"name", "hosts" (count),
+// RomeLinkSummary is mobilerome.LinkSummary (the app calls that one, through CuvenEnroll; H1 drops this). It decodes a ROME1: link and returns a JSON summary without any secret: {"name", "hosts" (count),
 // "port", "sni" ("" when none), "pinned", "carriers" ("q", "t" or "qt")}. It returns an error for a malformed link.
 func RomeLinkSummary(link string) (string, error) {
 	quiet()
-	return "", errRomeNotImplemented
+	return mobilerome.LinkSummary(link)
 }
 
 // StartRome starts the engine on a Cuven Rome session for link (a ROME1: link; the seed stays in memory only).
