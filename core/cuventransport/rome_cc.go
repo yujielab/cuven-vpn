@@ -224,7 +224,7 @@ func (s *romeSession) restoreDefault(c *quic.Conn) {
 // 1.25 wire bytes per payload byte and 372 RPM, against BBR's 490). After a round whose lowest RTT sample shows a
 // standing queue, the queue cap C holds the rate just under what the line delivered over the run of such rounds, and
 // returns to that rate as soon as an RTT sample is back at the base, so the line is never left short; it grows again
-// by 5 % per round without one. A forced drain renews the base RTT when no sample has confirmed it for 8 s.
+// by 5 % per round without one. A forced drain renews the base RTT when no sample has confirmed it for 28 s.
 type romeTurbo struct {
 	rate        float64 // R, bytes per second
 	rtt         congestion.RTT
@@ -256,13 +256,14 @@ type romeTurbo struct {
 }
 
 const (
-	turboBaseRTTWindow = 10 * time.Second
+	turboBaseRTTWindow = 30 * time.Second
 	turboQueueMin      = 6 * time.Millisecond // a standing queue: the round's lowest RTT above base + max(base/8, this)
 	turboDrain         = 0.95                 // C after a round with a standing queue, as a share of the delivery rate
 	turboCapGrowth     = 1.05                 // C's growth per round without one
 	// A drain stops just short of empty, when an RTT sample is back within max(base/32, this) of base, so the line
-	// is never left short; every turboBaseRTTWindow less turboProbeLead a forced drain to empty, for two round
-	// trips at turboProbeDrain, renews the base RTT, which a queue that never empties would let drift upwards.
+	// is never left short. When no sample has confirmed the base RTT for turboBaseRTTWindow less turboProbeLead, a
+	// forced drain at turboProbeDrain renews it, which a queue that never empties would let drift upwards; it ends at
+	// the first sample at the base, or after two round trips (then the base is the drain's lowest sample).
 	turboDrainedMargin = time.Millisecond
 	turboProbeLead     = 2 * time.Second
 	turboProbeDrain    = 0.9
@@ -332,7 +333,8 @@ func (t *romeTurbo) OnAckEvent(e congestion.AckEvent) {
 			t.baseRTT, t.baseRTTAt = s, e.Time
 		}
 		if drained := s <= t.baseRTT+max(t.baseRTT/32, turboDrainedMargin); drained {
-			t.baseRTTAt = e.Time // a sample at the base confirms it
+			t.baseRTTAt = e.Time // a sample at the base confirms it, and ends a forced drain
+			t.probeTill, t.probeMin = time.Time{}, 0
 			if t.drainFrom > 0 {
 				t.cap, t.drainFrom = max(t.cap, t.drainFrom), 0
 			}

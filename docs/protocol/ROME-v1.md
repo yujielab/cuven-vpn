@@ -571,9 +571,10 @@ loss response (Wang et al., FOCI 2025, found such senders 100 % identifiable). T
   - a round ends at the first acknowledgement one SRTT or more after it began; a loss timer's declaration ends none. A
     round has a standing queue when its lowest RTT sample exceeds the base RTT by more than `max(base/8, 6 ms)`. A
     round without an RTT sample counts as neither (its bytes go to `A` only, and `C` stays);
-  - base RTT: the lowest RTT sample. A sample within `max(base/32, 1 ms)` of it confirms it. When none has for 8 s, a
-    **forced drain** paces at 0.9·`P` for two SRTTs and then sets the base RTT to that drain's lowest sample; a base
-    still unrenewed at 10 s takes the next sample. A queue that never empties would otherwise let the base drift up;
+  - base RTT: the lowest RTT sample. A sample within `max(base/32, 1 ms)` of it confirms it. When none has for 28 s, a
+    **forced drain** paces at 0.9·`P` until a sample confirms the base, or for at most two SRTTs, after which the base
+    RTT is that drain's lowest sample; a base still unrenewed at 30 s takes the next sample. A queue that never
+    empties would otherwise let the base drift up;
   - queue cap `C`: none at first. After a round with a standing queue, `C = max(0.95·D / max(A_c, 0.8), R/2)`, where `D`
     is the mean delivery rate (acknowledged bytes per second) over the current run of rounds with a standing queue,
     the line's rate while its queue holds. The drain stops just short of empty: as soon as an RTT sample is within
