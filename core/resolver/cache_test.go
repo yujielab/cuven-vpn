@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"context"
 	"net/netip"
 	"sync"
 	"testing"
@@ -62,6 +63,7 @@ func TestAnswerCache(t *testing.T) {
 	clock.add(180 * time.Second) // 280 of 300 s: the last tenth
 	query(3, "example.com.")
 	waitCalls(t, up, 2)
+	waitRefreshed(t, r)
 	if r.Stats().Prefetches != 1 {
 		t.Fatalf("prefetches %d", r.Stats().Prefetches)
 	}
@@ -116,4 +118,37 @@ func waitRefreshed(t *testing.T, r *Resolver) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("a refresh is still in flight")
+}
+
+// Identical queries while one is upstream wait for its answer: one upstream query, every client answered with its own
+// ID.
+func TestCoalescedQueries(t *testing.T) {
+	up := &fakeUpstream{block: make(chan struct{})}
+	r, _ := newCached(t, up)
+	for i := range 3 {
+		q := clientQuery{id: uint16(10 + i), name: "coalesce.example.", qtype: dnsmessage.TypeAAAA}.build(t)
+		from := netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), uint16(5000+i))
+		if !r.Intercept(udpPacket(from, netip.AddrPortFrom(r4, 53), q)) {
+			t.Fatal("not intercepted")
+		}
+	}
+	waitCalls(t, up, 1)
+	close(up.block)
+	ids := map[uint16]bool{}
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		packet, err := r.Next(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("%d answers: %v", len(ids), err)
+		}
+		var p ipPacket
+		if !parseIP(packet, &p) {
+			t.Fatal("bad packet")
+		}
+		ids[parseMsg(t, p.payload).Header.ID] = true
+	}
+	if len(ids) != 3 || up.calls.Load() != 1 || r.Stats().Coalesced != 2 {
+		t.Fatalf("ids %v, %d upstream calls, coalesced %d", ids, up.calls.Load(), r.Stats().Coalesced)
+	}
 }

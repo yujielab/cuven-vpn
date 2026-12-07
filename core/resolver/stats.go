@@ -10,7 +10,7 @@ type counters struct {
 	udp, queries, local, blocked, answered, failed, malformed, busy, dropped atomic.Uint64
 	upstreamFailures, fallback, truncated, optPassed, queueFull, faults      atomic.Uint64
 	tcpConns, tcpRefused, tcpQueries, probes, rebind, adopted                atomic.Uint64
-	cacheHits, staleServed, prefetches                                       atomic.Uint64
+	cacheHits, staleServed, prefetches, coalesced                            atomic.Uint64
 	latency                                                                  histogram
 }
 
@@ -49,6 +49,8 @@ type Stats struct {
 	// CacheHits counts queries answered from the answer cache (StaleServed of them, or after an upstream failure,
 	// with an expired answer); Prefetches background refreshes started.
 	CacheHits, StaleServed, Prefetches uint64
+	// Coalesced counts queries answered with an identical query's upstream answer (no query of their own).
+	Coalesced uint64
 }
 
 // Stats returns the resolver's counts.
@@ -62,7 +64,7 @@ func (r *Resolver) Stats() Stats {
 		Faults: s.faults.Load(), Faulted: r.faulted.Load(),
 		TCPConns: s.tcpConns.Load(), TCPRefused: s.tcpRefused.Load(), TCPQueries: s.tcpQueries.Load(), Probes: s.probes.Load(), Rebind: s.rebind.Load(), Adopted: s.adopted.Load(),
 		LatencyP50Ms: s.latency.quantile(0.50), LatencyP95Ms: s.latency.quantile(0.95),
-		CacheHits: s.cacheHits.Load(), StaleServed: s.staleServed.Load(), Prefetches: s.prefetches.Load(),
+		CacheHits: s.cacheHits.Load(), StaleServed: s.staleServed.Load(), Prefetches: s.prefetches.Load(), Coalesced: s.coalesced.Load(),
 	}
 }
 

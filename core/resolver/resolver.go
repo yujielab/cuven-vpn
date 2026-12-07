@@ -122,7 +122,20 @@ type Resolver struct {
 	stats  counters
 	// cache is the answer cache, or nil (Config.DisableCache).
 	cache *answerCache
+	// inflight holds the queries waiting on an identical one already upstream (with the cache only).
+	inflightMu sync.Mutex
+	inflight   map[string][]waiter
 }
+
+// waiter is a query answered with another's upstream answer.
+type waiter struct {
+	j     *job
+	limit int
+	to    replier
+}
+
+// maxWaiters bounds the queries waiting on one upstream query.
+const maxWaiters = 16
 
 type filterSlot struct{ f Filter }
 
@@ -291,9 +304,11 @@ type job struct {
 	query  []byte
 	answer []byte
 	out    []byte
-	// key is the query's cache key ("" without a cache); cached marks an answer replayed from the cache.
+	// key is the query's cache key ("" without a cache); cached marks an answer replayed from the cache; lead marks
+	// the upstream query identical ones wait on.
 	key    string
 	cached bool
+	lead   bool
 }
 
 // jobs pools the per-query state. A waiting query holds only its message and the prepared query; the answer and the
@@ -310,7 +325,7 @@ func (j *job) release() {
 	j.m.q.name.wipe()
 	j.am.q.name.wipe()
 	j.answer, j.out = nil, nil
-	j.key, j.cached = "", false
+	j.key, j.cached, j.lead = "", false, false
 	if cap(j.msg) > 4096 {
 		j.msg = make([]byte, 0, 512) // a rare large query does not pin its buffer in the pool
 	}
@@ -386,6 +401,9 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 			j.release()
 			return true
 		}
+		if r.join(j, limit, to) {
+			return true // answered with the identical query's answer
+		}
 	}
 	select {
 	case r.sem <- struct{}{}:
@@ -393,6 +411,9 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		r.stats.busy.Add(1)
 		j.release()
 		return false
+	}
+	if j.key != "" {
+		r.lead(j)
 	}
 	if async, ok := r.upstreamFor(j).(AsyncUpstream); ok {
 		r.startAsync(async, j, limit, to)
@@ -402,6 +423,9 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 	if r.closed.Load() {
 		r.mu.RUnlock()
 		<-r.sem
+		if j.lead {
+			r.answerWaiters(j, nil, errClosed) // closed: they are abandoned
+		}
 		j.release()
 		return false
 	}
@@ -484,6 +508,54 @@ func (r *Resolver) exchange(j *job, limit int, to replier) {
 		}
 	}
 	r.answer(j, limit, to, answer, err)
+}
+
+// join parks j behind an identical query already upstream and reports whether it did.
+func (r *Resolver) join(j *job, limit int, to replier) bool {
+	r.inflightMu.Lock()
+	defer r.inflightMu.Unlock()
+	ws, ok := r.inflight[j.key]
+	if !ok || len(ws) >= maxWaiters {
+		return false
+	}
+	r.inflight[j.key] = append(ws, waiter{j: j, limit: limit, to: to})
+	r.stats.coalesced.Add(1)
+	return true
+}
+
+// lead makes j the query identical ones wait on, unless one already is.
+func (r *Resolver) lead(j *job) {
+	r.inflightMu.Lock()
+	defer r.inflightMu.Unlock()
+	if r.inflight == nil {
+		r.inflight = map[string][]waiter{}
+	}
+	if _, ok := r.inflight[j.key]; !ok {
+		r.inflight[j.key] = nil
+		j.lead = true
+	}
+}
+
+// answerWaiters answers the queries waiting on j with copies of its upstream answer (or its failure).
+func (r *Resolver) answerWaiters(j *job, answer []byte, err error) {
+	r.inflightMu.Lock()
+	ws := r.inflight[j.key]
+	delete(r.inflight, j.key)
+	r.inflightMu.Unlock()
+	j.lead = false
+	for _, w := range ws {
+		func() {
+			defer w.j.release()
+			defer r.recoverFault()
+			var a []byte
+			if answer != nil {
+				a = append([]byte(nil), answer...)
+			}
+			w.j.query = append(w.j.query[:0], j.query...)
+			w.j.cached = true // the leader stores it
+			r.answer(w.j, w.limit, w.to, a, err)
+		}()
+	}
 }
 
 // refresh asks the upstream again for a cached question in the background (prefetch, or a stale entry answered),
@@ -581,6 +653,9 @@ func (r *Resolver) answerSafe(j *job, limit int, to replier, answer []byte, err 
 // answer turns the upstream's answer (or failure) into the client's answer.
 func (r *Resolver) answer(j *job, limit int, to replier, answer []byte, err error) {
 	j.answer = answer
+	if j.lead {
+		r.answerWaiters(j, answer, err)
+	}
 	if r.closed.Load() {
 		abandon(to)
 		return
