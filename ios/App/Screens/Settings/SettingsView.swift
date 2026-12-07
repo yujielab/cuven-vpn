@@ -411,7 +411,8 @@ struct SettingsView: View {
         return PanelToggleRow(
             "高安全模式",
             description: "全部流量经隧道，阻止局域网，DNS 加密",
-            info: "强制全部流量经隧道、阻止局域网，DNS 使用隧道内 HTTPS。服务器地址需为 IP。",
+            info: "强制全部流量经隧道（包括系统服务和 AirPlay、CarPlay 等设备通信）、阻止局域网，DNS 使用隧道内 HTTPS。"
+                + "服务器地址需为 IP。更新 Cuven Solomon 时 iOS 会停止隧道，隧道重新启动前网络会被阻断。",
             isOn: $vpn.highSecurity,
             lock: lock,
             disabledReason: needsIP && lock == .none ? Self.needsIPReason : nil,
@@ -475,7 +476,8 @@ struct SettingsView: View {
             PanelToggleRow(
                 "防止应用绕过 VPN",
                 description: "由 iOS 强制应用经隧道，系统例外除外",
-                info: "由 iOS 强制所有应用经隧道。DHCP、强制门户登录、VoLTE 等系统例外仍会绕过。",
+                info: "由 iOS 强制所有应用经隧道。DHCP、强制门户登录、VoLTE 等系统例外仍会绕过。"
+                    + "更新 Cuven Solomon 时 iOS 会停止隧道；开启此项后，隧道重新启动前网络会被阻断。",
                 isOn: $vpn.preventBypass,
                 lock: lock,
                 changed: changed(.preventBypass)
