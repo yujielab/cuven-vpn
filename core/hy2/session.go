@@ -86,7 +86,9 @@ type Session struct {
 	// carried none dies young whatever its life (the storm guard).
 	lastProxied atomic.Int64
 	swaps       atomic.Int64
-	curve       atomic.Uint32
+	// pathDebounced counts network changes dropped because the path ended where the socket is (A1).
+	pathDebounced atomic.Int64
+	curve         atomic.Uint32
 }
 
 // DialSession connects and authenticates like Dial, then keeps the session
@@ -243,6 +245,11 @@ func (s *Session) supervise() {
 			}
 		case <-s.netCh:
 			if c == nil || !s.pathUsable() {
+				continue
+			}
+			// Debounce (A1): updates that ended on the path the socket already uses move nothing.
+			if on, hint := c.path.socket.On(), s.currentHint(); on.SameInterface(hint) && on.Network == hint.Network {
+				s.pathDebounced.Add(1)
 				continue
 			}
 			if err := c.path.socket.Swap(s.currentHint()); err != nil {
