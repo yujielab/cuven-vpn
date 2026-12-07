@@ -1334,6 +1334,10 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		trm := h.hub.tcpTerm.newSession(ctx, bearer)
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
+		if !early {
+			// The loss-tolerant downlink controller, also before the 200, so the session's first downlink bytes use it.
+			h.hub.applyTrmDownlink(conn, granted)
+		}
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
@@ -1363,8 +1367,6 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		// refuses a change before); the session's CONNECT streams were set up before the 200.
 		if early {
 			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
-		} else {
-			h.hub.applyTrmDownlink(conn, granted)
 		}
 	}
 	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
