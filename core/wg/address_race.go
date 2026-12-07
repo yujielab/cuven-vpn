@@ -2,6 +2,7 @@ package wg
 
 import (
 	"context"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/netip"
 	"slices"
 	"time"
@@ -105,6 +106,7 @@ func raceAddresses[T any](ctx context.Context, candidates []netip.AddrPort, dela
 		endpoint := order[started]
 		started++
 		go func() {
+			defer crash.Guard("wg/address_race:107")
 			v, err := dial(ctx, endpoint)
 			results <- raceResult[T]{endpoint: endpoint, value: v, err: err}
 		}()
@@ -113,6 +115,7 @@ func raceAddresses[T any](ctx context.Context, candidates []netip.AddrPort, dela
 	drain := func() {
 		pending := started - finished
 		go func() {
+			defer crash.Guard("wg/address_race:115")
 			for range pending {
 				if r := <-results; r.err == nil {
 					discard(r.value)

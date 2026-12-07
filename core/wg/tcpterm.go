@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"net"
 	"net/http"
@@ -103,7 +104,7 @@ func (t *tcpTerm) setMode(m Mode) {
 		// Never outside 标准: the current carrier leaves TCP-TERM's loss-tolerant controller.
 		if ac := t.mgr.current.Load(); ac != nil {
 			if c, ok := ac.conn.(*https3Carrier); ok {
-				go c.dropTCPTermCCRetrying()
+				crash.Go("wg/tcpterm:106 c.dropTCPTermCCRetrying", func() { c.dropTCPTermCCRetrying() })
 			}
 		}
 	}
@@ -204,6 +205,7 @@ func (t *tcpTerm) stackLocked() (*tunnel.Tunnel, error) {
 	}
 	t.stack, t.stop = stack, stop
 	go func() {
+		defer crash.Guard("wg/tcpterm:206")
 		// The netstack's packets go to the device beside WireGuard's.
 		for {
 			packet, err := stack.ReadPacket(ctx)

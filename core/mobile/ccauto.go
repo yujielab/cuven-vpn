@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -369,6 +370,7 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 	defer cancel()
 	if live.closed != nil {
 		go func() {
+			defer crash.Guard("mobile/ccauto:371")
 			select {
 			case <-live.closed:
 				cancel()

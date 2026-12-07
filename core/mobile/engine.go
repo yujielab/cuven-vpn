@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"net/netip"
 	"runtime/debug"
@@ -635,6 +636,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	e.cancel = cancel
 	policy.resolver = e.resolverAddrs
 	e.mu.Unlock()
+	trackEngine(e)
 
 	// Set once, so a limit the host app chose later is not overwritten.
 	memoryLimitOnce.Do(func() { debug.SetMemoryLimit(memoryLimit) })
@@ -685,13 +687,13 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	}
 	e.mu.Unlock()
 	if live.received != nil {
-		go live.sampleReceived(receiveSampleInterval)
+		crash.Go("mobile/engine:688 live.sampleReceived", func() { live.sampleReceived(receiveSampleInterval) })
 	}
 	if reporter, ok := stack.(ccReporter); ok && carrier == carrierHTTPS3 {
-		go watchCC(live, reporter)
+		crash.Go("mobile/engine:691 watchCC", func() { watchCC(live, reporter) })
 	}
 	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
-		go e.feedAuto(live, viewer)
+		crash.Go("mobile/engine:694 e.feedAuto", func() { e.feedAuto(live, viewer) })
 	}
 	return nil
 }
@@ -907,6 +909,7 @@ func (e *Engine) Stop() {
 	e.live = nil
 	e.state = engineStopped
 	e.mu.Unlock()
+	untrackEngine(e)
 
 	if cancel != nil {
 		cancel()
