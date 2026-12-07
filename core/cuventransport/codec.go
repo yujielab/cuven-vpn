@@ -26,6 +26,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -77,11 +79,15 @@ const (
 // one of two fragments of PQInitFragmentSize bytes) and PQAck (relay to client, exactly PQAckSize bytes) carry DESIGN15 I12a's hybrid
 // exchange on raw UDP (pq_raw.go), version 3 only, split so that each fits one envelope. DataReport is still
 // reserved, and validPayload refuses it: a Data envelope whose padding holds one TLV, in both directions, sent only
-// after the prs bit (NegPrs) is negotiated.
+// after the prs bit (NegPrs) is negotiated. SeqData and Repair are reserved for DESIGN19 LOSSY-1 (NegFEC, HTTPS/3
+// only), refused until it lands: SeqData is a Data envelope with a 32-bit sequence number ahead of the packet, and
+// Repair carries one repair symbol of core/internal/fec.
 const (
 	PQInit     Kind = 5
 	PQAck      Kind = 6
 	DataReport Kind = 7
+	SeqData    Kind = 8
+	Repair     Kind = 9
 )
 
 var (
@@ -104,6 +110,9 @@ type Codec struct {
 	pqReady bool
 	// pqSession marks the codec of a session key from that exchange.
 	pqSession bool
+	// upgrade is set on an early HTTPS/3 codec (REL-1b, NewHTTPS3EarlyCodec): once the TLS handshake completes it
+	// seals with the exporter-bound codec (connect_udp.go, Upgrade). Shared by the codec's copies.
+	upgrade *codecUpgrade
 }
 
 // NewCodec returns a version 3 codec.
@@ -178,6 +187,9 @@ func (c *Codec) Seal(direction Direction, kind Kind, payload []byte) ([]byte, er
 // maxWire it is returned without padding, so the caller can still send it by
 // other means. Version 1 envelopes have no padding and ignore maxWire.
 func (c *Codec) SealLimit(direction Direction, kind Kind, payload []byte, maxWire int) ([]byte, error) {
+	if n := c.upgraded(); n != nil { // REL-1b
+		return n.SealLimit(direction, kind, payload, maxWire)
+	}
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
@@ -214,6 +226,9 @@ func (c *Codec) Open(direction Direction, packet []byte) (Kind, []byte, error) {
 // Version 3 envelopes are also rejected when their timestamp is more than
 // MaxClockSkew away from the local clock. Every failure returns the same error.
 func (c *Codec) OpenTo(direction Direction, dst []byte, packet []byte) (Kind, []byte, error) {
+	if c.upgrade != nil { // REL-1b
+		return c.upgrade.open(c, direction, dst, packet)
+	}
 	if direction > ServerToClient {
 		return 0, nil, errDirection
 	}
@@ -281,3 +296,82 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 
 // v3Only reports whether kind exists only in version 3 envelopes.
 func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck }
+
+// REL-1b (hs): the upgrade of an early HTTPS/3 codec to the exporter-bound one (connect_udp.go, Upgrade).
+
+// earlyKeyGrace is how long after the upgrade an envelope under the early key is still opened (until the peer's
+// first envelope under the session key, at most this long): enough for a 0-RTT probe retransmitted in 1-RTT after
+// PTO backoff on a lossy 300 ms path (about 1 + 2 + 4 s).
+const earlyKeyGrace = 10 * time.Second
+
+// upgraded returns the session codec to seal with, carrying this copy's size policy, or nil before the upgrade.
+func (c *Codec) upgraded() *Codec {
+	if c.upgrade == nil {
+		return nil
+	}
+	n := c.upgrade.load()
+	if n == nil {
+		return nil
+	}
+	withPolicy := *n // always a copy: comparing policies could panic on a non-comparable policy type
+	withPolicy.policy = c.policy
+	return &withPolicy
+}
+
+// codecUpgrade is the shared upgrade state of an early codec and its copies.
+type codecUpgrade struct {
+	next atomic.Pointer[Codec]
+	at   atomic.Int64 // when next was set (time.Since(upgradeEpoch), monotonic), for earlyKeyGrace
+	// peer[d]: an envelope in direction d opened under next, so the early key is refused in d from now on.
+	peer [2]atomic.Bool
+	// lazy, when set before the codec is shared, returns the session codec once it can be made (the relay: once its
+	// handshake has completed), so an envelope under the session key that arrives before the upgrading goroutine
+	// has run is not dropped.
+	lazy   func() *Codec
+	lazyMu sync.Mutex
+}
+
+var upgradeEpoch = time.Now()
+
+// set installs next once.
+func (u *codecUpgrade) set(next *Codec) {
+	if u.next.CompareAndSwap(nil, next) {
+		u.at.Store(int64(time.Since(upgradeEpoch)))
+	}
+}
+
+// load returns next, trying lazy first when it is not set yet.
+func (u *codecUpgrade) load() *Codec {
+	if n := u.next.Load(); n != nil || u.lazy == nil {
+		return n
+	}
+	u.lazyMu.Lock()
+	defer u.lazyMu.Unlock()
+	if n := u.next.Load(); n != nil {
+		return n
+	}
+	if n := u.lazy(); n != nil {
+		u.set(n)
+	}
+	return u.next.Load()
+}
+
+func (u *codecUpgrade) open(c *Codec, direction Direction, dst, packet []byte) (Kind, []byte, error) {
+	if direction > ServerToClient {
+		return 0, nil, errDirection
+	}
+	if n := u.load(); n != nil {
+		kind, payload, err := n.OpenTo(direction, dst, packet)
+		if err == nil {
+			u.peer[direction].Store(true)
+			return kind, payload, nil
+		}
+		at := u.at.Load() // 0: set an instant ago (next is published before at)
+		if u.peer[direction].Load() || (at != 0 && time.Since(upgradeEpoch)-time.Duration(at) > earlyKeyGrace) {
+			return 0, nil, err
+		}
+	}
+	early := *c
+	early.upgrade = nil
+	return early.OpenTo(direction, dst, packet)
+}

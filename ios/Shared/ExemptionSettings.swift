@@ -310,3 +310,85 @@ struct CaptureStatus: Decodable, Equatable, Sendable {
         return try? JSONDecoder().decode(CaptureStatus.self, from: data)
     }
 }
+
+extension TunnelConfiguration {
+    /// providerConfiguration key: a random id made when the app creates a configuration (the first
+    /// save, and the first save after 「删除配置和密钥」), kept across later saves. Not a secret.
+    static let generationKey = "Generation"
+}
+
+/// What the tunnel extension clears of its own preferences after the user deleted the
+/// configuration (「删除配置和密钥」). The app cannot reach the extension's container and deletion needs
+/// the tunnel down, so nothing can run then: the extension does it at the first start of the next
+/// configuration. It remembers the generation of the configuration it last started with
+/// (`generationKey`), and a different one means a new configuration: it clears first thing, before
+/// anything else of the start reads its preferences or can fail, then records the new generation, so
+/// it clears once. Before the device's first unlock after a restart (始终开启, on-demand) its
+/// preferences cannot be read: it does nothing then, and decides at a later start. A configuration
+/// saved by an older app has no generation and clears nothing; the app's next save gives it one, and
+/// that configuration's first start then clears once (the exemption and notification copies come
+/// back from the configuration; the notice log, alert budget and transport outcomes restart).
+/// It clears the cached exemption rules (sites the user chose), the cached notification preferences,
+/// the notice rate log, the alert budget and the transport outcomes. It keeps `moduleSeqFloor`: one
+/// number that refuses older module data, not data about the user; clearing it would weaken that.
+/// Until the next configuration starts (or the app is removed), the old values stay.
+enum ExtensionErasure {
+    /// The extension's record of the generations it started with, most recently started last, at
+    /// most `remembered`: two configurations that both start (a duplicate the app has not removed
+    /// yet) do not clear each other's copies at every switch. Only a generation never seen clears.
+    /// A known one moves to the end when it starts (least recently used is dropped first), so one in
+    /// daily use is never evicted by a fifth.
+    static let generationStorageKey = "ConfigurationGeneration"
+    static let remembered = 4
+
+    static let clearedKeys = [
+        ExemptionSettingsStore.storageKey, NotificationPreferencesStore.storageKey, TerminalNoticeGate.storageKey,
+        AlertBudgetStore.storageKey, AdaptiveTransportSelector.storageKey,
+    ]
+
+    /// Whether a start with `generation` (the configuration's) clears, given the ones recorded.
+    static func clears(generation: String?, recorded: [String]) -> Bool {
+        guard let generation, !generation.isEmpty else { return false }
+        return !recorded.contains(generation)
+    }
+
+    /// The recorded generations, oldest first.
+    static func recorded(in defaults: UserDefaults) -> [String] {
+        if let list = defaults.array(forKey: generationStorageKey) as? [String] { return list }
+        return defaults.string(forKey: generationStorageKey).map { [$0] } ?? []
+    }
+
+    /// Clears when `generation` is new and records it; returns whether it cleared. `readable`: the
+    /// process's preferences can be read (false before the first unlock).
+    @discardableResult
+    static func apply(generation: String?, defaults: UserDefaults = .standard,
+                      readable: () -> Bool = preferencesReadable) -> Bool {
+        guard let generation, !generation.isEmpty, readable() else { return false }
+        let known = recorded(in: defaults)
+        guard clears(generation: generation, recorded: known) else {
+            // Known: move it to the end, writing only when it is not already there.
+            if known.last != generation {
+                defaults.set(known.filter { $0 != generation } + [generation], forKey: generationStorageKey)
+            }
+            return false
+        }
+        for key in clearedKeys { defaults.removeObject(forKey: key) }
+        defaults.set(Array((known + [generation]).suffix(remembered)), forKey: generationStorageKey)
+        return true
+    }
+
+    /// Whether this process's preferences file can be opened: it is protected until the first
+    /// unlock after a restart, and reads of it then come back empty. No file yet: nothing is stored,
+    /// so there is nothing a read could miss.
+    static func preferencesReadable() -> Bool {
+        guard let bundle = Bundle.main.bundleIdentifier else { return false }
+        let path = NSHomeDirectory() + "/" + StorageManifest.preferencesFile(bundleIdentifier: bundle)
+        guard FileManager.default.fileExists(atPath: path) else { return true }
+        guard let handle = FileHandle(forReadingAtPath: path) else { return false }
+        handle.closeFile()
+        return true
+    }
+
+    /// A new generation for a configuration the app creates.
+    static func makeGeneration() -> String { UUID().uuidString }
+}

@@ -88,7 +88,7 @@ func TestReservedKindsAreRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, kind := range []Kind{DataReport} {
+		for _, kind := range []Kind{DataReport, SeqData, Repair} {
 			for _, direction := range []Direction{ClientToServer, ServerToClient} {
 				if _, err := codec.Seal(direction, kind, []byte("payload")); err == nil {
 					t.Fatalf("version %d sealed reserved kind %d", version, kind)

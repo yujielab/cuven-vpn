@@ -58,7 +58,7 @@ func relayWindows(t *testing.T, f *tcpRelayFixture) (stream, connection uint32) 
 	return stream, connection
 }
 
-// With the TCP carrier the relay grants TCPCarrierWindow per stream and per
+// With the TCP carrier the relay grants relayCarrierWindow per stream and per
 // connection; a decoy-only TCP port keeps Go's defaults.
 func TestTCPCarrierWindowSettings(t *testing.T) {
 	if os.Getenv("CUVEN_H2LITE_RELAY") == "1" {
@@ -66,8 +66,8 @@ func TestTCPCarrierWindowSettings(t *testing.T) {
 	}
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
-	if stream, connection := relayWindows(t, f); stream != TCPCarrierWindow || connection != TCPCarrierWindow {
-		t.Fatalf("carrier relay grants %d per stream and %d per connection, want %d", stream, connection, TCPCarrierWindow)
+	if stream, connection := relayWindows(t, f); stream != relayCarrierWindow || connection != relayCarrierWindow {
+		t.Fatalf("carrier relay grants %d per stream and %d per connection, want %d", stream, connection, relayCarrierWindow)
 	}
 	f = tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{DisableTCPCarrier: true})
 	if stream, connection := relayWindows(t, f); stream != 1<<20 || connection != 1<<20 {
@@ -76,7 +76,7 @@ func TestTCPCarrierWindowSettings(t *testing.T) {
 }
 
 // One stream can have far more than 1 MiB in flight towards the relay: an
-// upload of almost TCPCarrierWindow completes while the handler reads
+// upload of almost relayCarrierWindow completes while the handler reads
 // nothing. With the old 1 MiB window, 2 MiB cannot.
 func TestTCPCarrierWindowHoldsUpload(t *testing.T) {
 	for _, tc := range []struct {
@@ -84,7 +84,7 @@ func TestTCPCarrierWindowHoldsUpload(t *testing.T) {
 		size    int
 		fits    bool
 	}{
-		{carrier: true, size: TCPCarrierWindow - 512<<10, fits: true},
+		{carrier: true, size: relayCarrierWindow - 512<<10, fits: true},
 		{carrier: false, size: 2 << 20, fits: false},
 	} {
 		release := make(chan struct{})

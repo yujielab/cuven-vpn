@@ -74,6 +74,9 @@ const (
 	NegPrs   NegBit = 12 // DESIGN12 U3c: relay-reported path statistics in DataReport envelopes
 	NegRel   NegBit = 13 // DESIGN12 U7: the relay half of the release scheduler
 	NegBB3   NegBit = 14 // DESIGN17 E4: downlink BBRv3 for this session (granted only once bbr3.GatePassed)
+	NegPQI   NegBit = 15 // DESIGN19 PRIV-1: the PQ rotation rides the carrier connection, padded
+	NegFEC   NegBit = 16 // DESIGN19 LOSSY-1 (reserved): loss repair on the HTTPS/3 DATAGRAM path, SeqData and Repair
+	NegDup   NegBit = 17 // DESIGN19 LOSSY-E: the relay duplicates flow-start messages toward this client
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -82,7 +85,7 @@ const (
 var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
-	NegBB3: "bb3",
+	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.

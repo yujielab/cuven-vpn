@@ -147,6 +147,23 @@ func (s *SendStream) WriteWithLimit(p []byte, limiter func(maxBytes int) int) (i
 // TryWriteAll writes data to the stream if it can be queued immediately.
 // It doesn't block for flow control credit and doesn't respect the write deadline.
 // If the entire slice can't be queued immediately, it queues nothing and returns [ErrWouldBlock].
+// Cuven: patch 22. UnsentBytes is the stream data written and not yet sent:
+// queued behind the congestion window or the pacer, being written by Write, or
+// lost and waiting for retransmission. A sender can bound its standing queue
+// with it.
+func (s *SendStream) UnsentBytes() int {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	n := len(s.dataForWriting)
+	if s.nextFrame != nil {
+		n += len(s.nextFrame.Data)
+	}
+	for _, f := range s.retransmissionQueue {
+		n += len(f.Data)
+	}
+	return n
+}
+
 func (s *SendStream) TryWriteAll(p []byte) error {
 	select {
 	case s.writeOnce <- struct{}{}:

@@ -14,7 +14,9 @@ import (
 	"github.com/yujielab/cuven-vpn/core/pqpsk"
 )
 
-// DESIGN15 I12b on the relay (WP-PQ, 实验性): the post-quantum pre-shared key rotation route. A client that holds
+// DESIGN15 I12b on the relay (WP-PQ, 实验性): the post-quantum pre-shared key rotation route. Since DESIGN19 PRIV-1
+// (NEG pqi) a client sends it on its carrier connection with request and answer padded to pqpsk.PaddedSize; the
+// separate connection of pqr still works unpadded. A client that holds
 // a relay key POSTs a pqpsk request to PQPathForKey(key) on an HTTPS carrier connection, with that carrier's
 // bearer authorization (as the speed test routes take it). The relay adds the connection's exporter
 // pqpsk.ExporterLabel and passes both to the root helper, which checks the device's proof and sets the peer's
@@ -97,25 +99,44 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 		!speedAuthorized(entry, r) {
 		return p.next != nil && p.next.ServeRoute(w, r)
 	}
-	if !p.allow(entry) {
-		w.WriteHeader(http.StatusTooManyRequests)
+	// A request on the carrier connection (NEG pqi, DESIGN19 PRIV-1) is padded to pqpsk.PaddedSize, and so is
+	// every answer to it, refusals included, so a refusal is not a size distinguisher; the separate connection's
+	// (pqr) is not padded. Before the body is read, the announced length says which it is.
+	padded := r.ContentLength == pqpsk.PaddedSize
+	answer := func(status int, body []byte) bool {
+		if padded {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.WriteHeader(status)
+			_, _ = w.Write(pqpsk.PadAnswer(body))
+			return true
+		}
+		if body != nil {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
 		return true
+	}
+	if !p.allow(entry) {
+		return answer(http.StatusTooManyRequests, nil)
 	}
 	release, ok := HoldConnection(r, pqHelperTimeout)
 	if !ok {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
+		return answer(http.StatusServiceUnavailable, nil)
 	}
 	defer release()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pqpsk.RotateSize))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, pqpsk.PaddedSize))
+	if err != nil {
+		return answer(http.StatusBadRequest, nil)
+	}
+	padded = len(raw) == pqpsk.PaddedSize
+	body, _, err := pqpsk.UnpadRequest(raw)
 	if err != nil || (len(body) != pqpsk.RotateSize && len(body) != pqpsk.RevertSize) {
-		w.WriteHeader(http.StatusBadRequest)
-		return true
+		return answer(http.StatusBadRequest, nil)
 	}
 	ekm, err := r.TLS.ExportKeyingMaterial(pqpsk.ExporterLabel, nil, pqpsk.EKMSize)
 	if err != nil {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return true
+		return answer(http.StatusServiceUnavailable, nil)
 	}
 	defer clear(ekm)
 	ctx, cancel := context.WithTimeout(r.Context(), pqHelperTimeout)
@@ -124,17 +145,17 @@ func (p *PQRoutes) ServeRoute(w http.ResponseWriter, r *http.Request) bool {
 	var refusal pqpsk.Refusal
 	switch {
 	case err == nil:
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(ct)
+		if ct == nil {
+			ct = []byte{} // a revert's answer: empty, with the content type as a rotation's
+		}
+		return answer(http.StatusOK, ct)
 	case errors.As(err, &refusal) && refusal == "rate":
-		w.WriteHeader(http.StatusTooManyRequests)
+		return answer(http.StatusTooManyRequests, nil)
 	case errors.As(err, &refusal) && (refusal == "proof" || refusal == "unknown"):
-		w.WriteHeader(http.StatusForbidden)
+		return answer(http.StatusForbidden, nil)
 	case errors.As(err, &refusal) && refusal == "format":
-		w.WriteHeader(http.StatusBadRequest)
+		return answer(http.StatusBadRequest, nil)
 	default:
-		w.WriteHeader(http.StatusServiceUnavailable)
+		return answer(http.StatusServiceUnavailable, nil)
 	}
-	return true
 }

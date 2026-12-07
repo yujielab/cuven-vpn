@@ -28,6 +28,9 @@ type builtin struct {
 	bbr bool
 	s   builtinSender
 	ex  icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
+	// their spurious reports are not forwarded either: the sender run directly hears of neither.
+	skipped []int64
 }
 
 type fixedClock monotime.Time
@@ -35,6 +38,7 @@ type fixedClock monotime.Time
 func (c fixedClock) Now() monotime.Time { return monotime.Time(c) }
 
 func (b *builtin) Start(st State) {
+	b.skipped = b.skipped[:0]       // the ack handler forgets its abandoned packets on a migration too
 	rtt := st.RTT.(*utils.RTTStats) // the connection's own
 	size := protocol.ByteCount(st.MaxDatagramSize)
 	if b.bbr {
@@ -66,6 +70,17 @@ func (b *builtin) OnPacketAcked(pn int64, priorInFlight int) {
 }
 
 func (b *builtin) OnAckEvent(e AckEvent) {
+	// NoCongestion losses are skipped; the abandoned ones, which alone may be reported spurious, are remembered as
+	// the ack handler does, so their spurious reports are skipped too, whichever sender this is (NewReno takes no
+	// ACK events, but hears spurious losses).
+	for _, p := range e.Lost {
+		if p.Abandoned {
+			if len(b.skipped) == MaxAbandoned {
+				b.skipped = b.skipped[1:]
+			}
+			b.skipped = append(b.skipped, p.PacketNumber)
+		}
+	}
 	if b.ex == nil {
 		return
 	}
@@ -73,15 +88,29 @@ func (b *builtin) OnAckEvent(e AckEvent) {
 	for i, p := range e.Acked {
 		acked[i] = icc.AckedPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesAcked: protocol.ByteCount(p.Bytes)}
 	}
-	lost := make([]icc.LostPacketInfo, len(e.Lost))
-	for i, p := range e.Lost {
-		lost[i] = icc.LostPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesLost: protocol.ByteCount(p.Bytes)}
+	lost := make([]icc.LostPacketInfo, 0, len(e.Lost))
+	for _, p := range e.Lost {
+		if p.NoCongestion { // the sender run directly never hears of it
+			continue
+		}
+		lost = append(lost, icc.LostPacketInfo{PacketNumber: protocol.PacketNumber(p.PacketNumber), BytesLost: protocol.ByteCount(p.Bytes)})
+	}
+	if len(acked) == 0 && len(lost) == 0 {
+		return // as the ack handler does for an empty event
 	}
 	b.ex.OnCongestionEventEx(protocol.ByteCount(e.PriorInFlight), monotime.FromTime(e.Time), acked, lost)
 }
 
-func (b *builtin) OnSpuriousLoss(pn int64) { b.s.OnSpuriousLoss(protocol.PacketNumber(pn)) }
-func (b *builtin) OnPTO(time.Time)         {}
+func (b *builtin) OnSpuriousLoss(pn int64) {
+	for i, s := range b.skipped {
+		if s == pn { // a loss it never heard of
+			b.skipped = append(b.skipped[:i], b.skipped[i+1:]...)
+			return
+		}
+	}
+	b.s.OnSpuriousLoss(protocol.PacketNumber(pn))
+}
+func (b *builtin) OnPTO(time.Time) {}
 func (b *builtin) SetMaxDatagramSize(size int) {
 	b.s.SetMaxDatagramSize(protocol.ByteCount(size))
 }

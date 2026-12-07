@@ -1,11 +1,16 @@
 package wg
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 // The opening scheduler (ROADMAP16 decision 15, DESIGN15 I2, WP-OPEN) owns the
@@ -33,6 +38,39 @@ const openingHoldMax = 4 * time.Second
 // maxCoalescingRelays bounds the relays remembered as granting cw.
 const maxCoalescingRelays = 16
 
+// coalesceFirstContact allows the initiation in the request flight to a relay not yet seen granting cw (ROADMAP16
+// decision 10). The compatibility matrix (wg/oldrelay_test.go: the new client × relays built from caa0d38, c18e88d
+// and the releases v0.2.0 and v0.1.1, on each carrier they have) showed those relays behave exactly as with the
+// switch off, one round trip sooner, so it is on; false limits coalescing to relays remembered in memory as granting
+// cw.
+var coalesceFirstContact = true
+
+// coalesceTestFail, set only by tests, refuses a coalesced flight of a carrier kind as a relay that never reads the
+// request body does (busy, a stopped stream).
+var coalesceTestFail func(Carrier) bool
+
+// coalescedFlights counts request flights that carried a WireGuard initiation (tests and the in-memory stats).
+var coalescedFlights atomic.Int64
+
+// coalescing is the 「握手合并」 switch (实验性, off by default): EnableCoalescing sets it, and tunnels opened while it
+// is on coalesce.
+var coalescing atomic.Bool
+
+// EnableCoalescing turns 握手合并 (DESIGN15 I2b, DESIGN19 REL-1a) on or off for tunnels opened afterwards. Nothing is
+// sent that a non-coalescing client would not send one round trip later, but the first flight's shape changes, so
+// 高安全模式 never turns it on (core/mobile/experimental_coalesce.go, enforced by ExperimentalSet).
+func EnableCoalescing(on bool) { coalescing.Store(on) }
+
+// grantMemory is the relays seen granting cw, in memory only, shared by the tunnels of one process.
+type grantMemory struct {
+	mu      sync.Mutex
+	granted map[string]struct{}
+	order   []string // Oldest first, for eviction.
+}
+
+// processGrants is the process's grant memory: a tunnel reopened in the same process remembers its relay.
+var processGrants = &grantMemory{granted: map[string]struct{}{}}
+
 // isWireGuardInitiation reports a WireGuard handshake initiation.
 func isWireGuardInitiation(msg []byte) bool {
 	return len(msg) == wgInitiationSize && binary.LittleEndian.Uint32(msg) == 1
@@ -46,6 +84,8 @@ type openingPlan struct {
 	// StartupCover is how long cover is spaced one envelope at a time after
 	// the carrier comes up.
 	StartupCover time.Duration
+	// heldAt is when Initiation was held (restore keeps its age).
+	heldAt time.Time
 }
 
 // openingScheduler is safe for concurrent use. A nil scheduler plans
@@ -55,20 +95,31 @@ type openingScheduler struct {
 
 	coalesce bool // The 「握手合并」 switch: off by default.
 	clock    func() time.Time
+	grants   *grantMemory // Relay identities that granted cw.
 
-	mu      sync.Mutex
-	held    []byte
-	heldAt  time.Time
-	granted map[string]struct{} // Relay identities that granted cw.
-	order   []string            // Oldest first, for eviction.
+	mu     sync.Mutex
+	held   []byte
+	heldAt time.Time
 }
 
+// newOpeningScheduler returns a scheduler with its own grant memory (tests).
 func newOpeningScheduler(coalesce bool, clock func() time.Time) *openingScheduler {
 	if clock == nil {
 		clock = time.Now
 	}
-	return &openingScheduler{coalesce: coalesce, clock: clock, granted: map[string]struct{}{}}
+	return &openingScheduler{coalesce: coalesce, clock: clock, grants: &grantMemory{granted: map[string]struct{}{}}}
 }
+
+// newTunnelOpeningScheduler returns the scheduler of a tunnel: coalescing when the switch is on and nothing else
+// rules it out, with the process's grant memory.
+func newTunnelOpeningScheduler(coalesce bool) *openingScheduler {
+	o := newOpeningScheduler(coalesce, nil)
+	o.grants = processGrants
+	return o
+}
+
+// coalescing reports whether the scheduler may hold initiations for a request flight.
+func (o *openingScheduler) coalescing() bool { return o != nil && o.coalesce }
 
 // hold keeps a copy of msg when it is a WireGuard initiation sent while no
 // carrier is up, so the next request flight can carry it. It reports
@@ -90,43 +141,116 @@ func (o *openingScheduler) grant(relay string, cw bool) {
 	if o == nil {
 		return
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	_, known := o.granted[relay]
+	g := o.grants
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, known := g.granted[relay]
 	switch {
 	case cw && !known:
-		if len(o.order) >= maxCoalescingRelays {
-			delete(o.granted, o.order[0])
-			o.order = o.order[1:]
+		if len(g.order) >= maxCoalescingRelays {
+			delete(g.granted, g.order[0])
+			g.order = g.order[1:]
 		}
-		o.granted[relay] = struct{}{}
-		o.order = append(o.order, relay)
+		g.granted[relay] = struct{}{}
+		g.order = append(g.order, relay)
 	case !cw && known:
-		delete(o.granted, relay)
-		for i, r := range o.order {
+		delete(g.granted, relay)
+		for i, r := range g.order {
 			if r == relay {
-				o.order = append(o.order[:i], o.order[i+1:]...)
+				g.order = append(g.order[:i], g.order[i+1:]...)
 				break
 			}
 		}
 	}
 }
 
+func (o *openingScheduler) granted(relay string) bool {
+	o.grants.mu.Lock()
+	defer o.grants.mu.Unlock()
+	_, ok := o.grants.granted[relay]
+	return ok
+}
+
 // plan returns the opening of a carrier of kind to relay. The held
 // initiation is consumed: it is sent at most once.
 func (o *openingScheduler) plan(kind Carrier, relay string) openingPlan {
+	return o.planFor(kind, relay, false)
+}
+
+// planFor is plan for a carrier whose request flight is 0-RTT data when
+// zeroRTT (快速恢复连接, REL-1b: dialled with DialEarly and holding 0-RTT
+// keys). Such a flight never carries the initiation: 0-RTT data can be
+// replayed at the TLS layer, and nothing replayable may reach WireGuard (R3,
+// R4). The held initiation is then left in place (wireguard-go retransmits
+// it once the carrier is up; a later 1-RTT opening may still take it).
+func (o *openingScheduler) planFor(kind Carrier, relay string, zeroRTT bool) openingPlan {
 	p := openingPlan{StartupCover: cover.StartupPeriod}
-	if o == nil || !o.coalesce || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
+	if o == nil || !o.coalesce || zeroRTT || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
 		return p
+	}
+	if !coalesceFirstContact && !o.granted(relay) {
+		return p
+	}
+	p.Initiation, p.heldAt = o.takeAt()
+	return p
+}
+
+// restore puts back the initiation of a plan whose flight failed, at its original age, unless a newer one is held.
+func (o *openingScheduler) restore(p openingPlan) {
+	if o == nil || p.Initiation == nil {
+		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, ok := o.granted[relay]; !ok || len(o.held) == 0 {
-		return p
+	if len(o.held) == 0 || o.heldAt.Before(p.heldAt) {
+		o.held, o.heldAt = append(o.held[:0], p.Initiation...), p.heldAt
 	}
-	if o.clock().Sub(o.heldAt) <= openingHoldMax {
-		p.Initiation = append([]byte(nil), o.held...)
+}
+
+// take returns the held initiation while it is fresh, and forgets it either way: it is sent at most once. The
+// carrier that did not coalesce it sends it right after authorization, so WireGuard does not wait out its 5 s
+// retransmission.
+func (o *openingScheduler) take() []byte {
+	msg, _ := o.takeAt()
+	return msg
+}
+
+func (o *openingScheduler) takeAt() ([]byte, time.Time) {
+	if o == nil {
+		return nil, time.Time{}
 	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var msg []byte
+	if len(o.held) > 0 && o.clock().Sub(o.heldAt) <= openingHoldMax {
+		msg = append([]byte(nil), o.held...)
+	}
+	at := o.heldAt
 	o.held = nil
-	return p
+	return msg, at
+}
+
+// relayFingerprint names a relay key in the grant memory: the first 8 bytes of its SHA-256, in memory only.
+func relayFingerprint(key []byte) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:8])
+}
+
+// coalescer is a pendingCarrier that can send a held WireGuard initiation in its request flight (HTTPS/3 and the TCP
+// carrier): as a Data envelope right behind the request headers and the early probe, if probe is not nil.
+type coalescer interface {
+	pendingCarrier
+	carrierKind() Carrier
+	// zeroRTT reports whether the request flight will be 0-RTT data (快速恢复连接): planFor then never takes the
+	// held initiation, which stays held and goes out once the carrier is up.
+	zeroRTT() bool
+	authorizeCoalesced(ctx context.Context, probe, initiation []byte) (carrierConn, *cuventransport.Codec, error)
+}
+
+// bits are the NEG positions the client asks for: cw while coalescing.
+func (o *openingScheduler) bits() cuventransport.NegSet {
+	if !o.coalescing() {
+		return 0
+	}
+	return cuventransport.NegSetOf(cuventransport.NegCW)
 }

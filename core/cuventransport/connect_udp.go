@@ -71,9 +71,11 @@ var errEarlyAuthorization = errors.New("Cuven CONNECT-UDP early authorization is
 // HTTPS3EarlyAuthorization returns the bearer value for a CONNECT-UDP request sent as 0-RTT data (DESIGN19
 // REL-1b 快速恢复连接), where no TLS exporter exists yet: the nonce and an HMAC under a key derived from the relay
 // key over the nonce and the request's Cuven-Client value. It authenticates the request but does not bind it to the
-// TLS session, and protects nothing against replay by itself: the relay accepts each nonce once (its freshness cache)
-// and creates nothing before the handshake completes, after which the codec (NewHTTPS3CodecSession, from the 1-RTT
-// exporter) binds the session. The nonce must be fresh random bytes for every request.
+// TLS session, and protects nothing against replay by itself: the relay accepts 0-RTT only on a ticket used for early
+// data once and within 10 minutes, and each nonce once (its freshness cache), before it starts the session with the
+// early codec (NewHTTPS3EarlyCodec). Once the handshake completes, both sides move to the exporter-bound codec
+// (Codec.Upgrade), which binds the session to the TLS session. 0-RTT data has no forward secrecy (its keys come from
+// the resumption secret). The nonce must be fresh random bytes for every request.
 func HTTPS3EarlyAuthorization(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) (string, error) {
 	tag, err := earlyTag(key, nonce, clientHeader)
 	if err != nil {
@@ -129,8 +131,33 @@ func NewHTTPS3EarlyCodec(key []byte, nonce [EarlyNonceSize]byte, streamID quic.S
 		return nil, err
 	}
 	defer clear(derived)
-	return NewCodecVersion(derived, Version3)
+	c, err := NewCodecVersion(derived, Version3)
+	if err != nil {
+		return nil, err
+	}
+	c.upgrade = &codecUpgrade{}
+	return c, nil
 }
+
+// Upgrade moves an early codec (NewHTTPS3EarlyCodec) to session, the exporter-bound codec of the same request
+// (NewHTTPS3CodecSession), once the TLS handshake has completed: from then on it seals with session, and opens with
+// session first. An envelope under the early key is still opened in a direction until the peer's first envelope
+// under session arrives (the peer may not have upgraded yet; the probe sent as 0-RTT data may be read late), and
+// refused after it, so the session's envelopes are bound to the TLS session for the rest of its life. It applies
+// to every copy of c (WithSizePolicy), each sealing with its own size policy. It is called once; a later call is
+// ignored. An envelope under the early key is refused in any case once earlyKeyGrace has passed since the upgrade.
+func (c *Codec) Upgrade(session *Codec) error {
+	if c.upgrade == nil || session == nil || session.upgrade != nil {
+		return errors.New("cuventransport: Upgrade needs an early codec and a session codec")
+	}
+	n := *session
+	n.now = c.now
+	c.upgrade.set(&n) // each copy seals with its own size policy (Codec.upgraded)
+	return nil
+}
+
+// Upgraded reports whether an early codec has been upgraded (always false for any other codec).
+func (c *Codec) Upgraded() bool { return c.upgraded() != nil }
 
 func earlyTag(key []byte, nonce [EarlyNonceSize]byte, clientHeader string) ([]byte, error) {
 	if err := validateKey(key); err != nil {
@@ -208,10 +235,34 @@ func exportHTTPS3Key(s TLSSession, label string, context []byte) ([]byte, error)
 
 // SendConnectUDP sends a context-zero HTTP Datagram. If path MTU is too small,
 // it uses a DATAGRAM capsule on the same request stream. Calls on one stream
-// must be serialized so writes to the capsule stream cannot interleave.
+// must be serialized so writes to the capsule stream cannot interleave. A
+// capsule the stream's flow control has no room for is dropped (best-effort
+// UDP semantics) and SendConnectUDP returns nil; SendConnectUDPPath reports it.
 func SendConnectUDP(stream DatagramWriter, envelope []byte) error {
+	_, err := SendConnectUDPPath(stream, envelope)
+	return err
+}
+
+// SendPath is the way SendConnectUDPPath sent an envelope.
+type SendPath uint8
+
+const (
+	// SentDatagram: one QUIC DATAGRAM (or an error from it).
+	SentDatagram SendPath = iota
+	// SentCapsule: a DATAGRAM capsule on the request stream, because the
+	// envelope did not fit the datagram room.
+	SentCapsule
+	// DroppedCapsule: the envelope needed a capsule and the stream's flow
+	// control (the peer's receive window) had no room for it, so it was
+	// dropped; the error is nil.
+	DroppedCapsule
+)
+
+// SendConnectUDPPath is SendConnectUDP, reporting how the envelope went, so
+// callers can count capsules and capsules dropped under flow control.
+func SendConnectUDPPath(stream DatagramWriter, envelope []byte) (SendPath, error) {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
-		return errFrame
+		return SentDatagram, errFrame
 	}
 	const capsuleHeaderSize = 3 // One-byte type and at most two bytes for length.
 	var datagram [capsuleHeaderSize + 1 + MaxDatagramSize]byte
@@ -219,15 +270,16 @@ func SendConnectUDP(stream DatagramWriter, envelope []byte) error {
 	err := stream.SendDatagram(data)
 	var tooLarge *quic.DatagramTooLargeError
 	if !errors.As(err, &tooLarge) {
-		return err
+		return SentDatagram, err
 	}
 	capsule := quicvarint.Append(datagram[:0], uint64(datagramCapsule))
 	capsule = quicvarint.Append(capsule, uint64(len(data)))
 	capsule = append(capsule, data...)
-	if err := stream.TryWriteAll(capsule); !errors.Is(err, quic.ErrWouldBlock) {
-		return err
+	err = stream.TryWriteAll(capsule)
+	if errors.Is(err, quic.ErrWouldBlock) {
+		return DroppedCapsule, nil // Preserve best-effort UDP semantics under flow-control pressure.
 	}
-	return nil // Preserve best-effort UDP semantics under flow-control pressure.
+	return SentCapsule, err
 }
 
 func ParseConnectUDPDatagram(data []byte) ([]byte, bool) {
