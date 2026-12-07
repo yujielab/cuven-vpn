@@ -470,7 +470,7 @@ func TestInitialPlanChromiumLayout(t *testing.T) {
 					t.Fatalf("n %d: byte %d of the middle in packet %d", n, i, owner[i])
 				}
 			}
-			if head < 55 || head > 86 || first < n/2-4 || first > n/2 || pieces[0] < 2 || pieces[1] < 1 {
+			if head < 55 || head > 86 || first != n/2-2 || pieces[0] < 2 || pieces[1] < 1 {
 				t.Fatalf("n %d: head %d, first packet %d bytes, pieces %v", n, head, first, pieces)
 			}
 		}
@@ -552,7 +552,7 @@ func TestInitialPlanChaosProtector(t *testing.T) {
 				t.Fatalf("n %d: byte %d of the middle in packet %d", n, i, owner[i])
 			}
 		}
-		if first := head + n - tail; head < 55 || head > 86 || first < n/2-4 || first > n/2 {
+		if first := head + n - tail; head < 55 || head > 86 || first != n/2-2 {
 			t.Fatalf("n %d: head %d, first packet %d bytes", n, head, first)
 		}
 	}

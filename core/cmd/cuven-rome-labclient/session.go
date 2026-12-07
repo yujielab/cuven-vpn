@@ -480,7 +480,9 @@ func (c *client) supervise(ctx context.Context, a *attachment) {
 	defer ack.Stop()
 	var id uint64
 	wasActive := false
-	keepAt := nextKeepalive()
+	// The keepalive has its own timer, so a long -ping cannot stretch an idle gap past the server's idle timeout.
+	keep := time.NewTimer(time.Until(nextKeepalive()))
+	defer keep.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -488,13 +490,15 @@ func (c *client) supervise(ctx context.Context, a *attachment) {
 			return
 		case <-a.dead:
 			return
+		case <-keep.C:
+			if !c.active() {
+				wasActive = false
+				_ = a.send(rome.AppendCapsule(nil, rome.CapsulePadding, make([]byte, 16+mathrand.IntN(241))))
+			}
+			keep.Reset(time.Until(nextKeepalive()))
 		case <-ping.C:
 			if !c.active() {
 				wasActive = false
-				if time.Now().After(keepAt) {
-					_ = a.send(rome.AppendCapsule(nil, rome.CapsulePadding, make([]byte, 16+mathrand.IntN(241))))
-					keepAt = nextKeepalive()
-				}
 				continue
 			}
 			if !wasActive { // the dead-path clock starts when activity does
@@ -503,7 +507,7 @@ func (c *client) supervise(ctx context.Context, a *attachment) {
 			}
 			id++
 			_ = a.send(rome.AppendPing(nil, rome.CapsulePing, id, nil))
-			keepAt = nextKeepalive()
+			keep.Reset(time.Until(nextKeepalive()))
 			if time.Since(time.Unix(0, a.pong.Load())) > c.opts.deadAfter {
 				c.ev.log("silent", map[string]any{"after_ms": c.opts.deadAfter.Milliseconds()})
 				a.kill()

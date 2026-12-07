@@ -25,6 +25,7 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		return nil, nil, errFlight
 	}
 	out := p.Clone()
+	out.Grammar = persona.GrammarVersion // the compiler writes the newest grammar
 	var notes []string
 	noted := map[string]bool{}
 	note := func(format string, args ...any) {
@@ -36,12 +37,13 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 
 	// Packetization.
 	sizes, dcids, scids, firstPNs := map[int]int{}, map[int]int{}, map[int]int{}, map[int]int{}
-	firstPNLens, laterPNLens := map[int]int{}, map[int]int{}
+	firstPNLens, laterPNLens, firstShares := map[int]int{}, map[int]int{}, map[int]int{}
 	var packets, pieces, pings, paddings, padLen, greaseLen, heads, splits []int
 	chromiumLayout := true // every flight: two packets, the first with the head and the tail, the second the middle
 	for _, f := range flights {
 		if head, ok := headTailLayout(f); ok {
 			heads = append(heads, head)
+			firstShares[firstPacketCrypto(f)-len(f.Raw)/2]++
 		} else {
 			chromiumLayout = false
 		}
@@ -142,6 +144,10 @@ func CompileQUIC(p *persona.Spec, flights []*Flight) (*persona.Spec, []string, e
 		if chromiumLayout {
 			set("head", &c.Head, heads)
 			set("splits", &c.Splits, splits)
+			// chrometls puts ⌊n/2⌋ − 2 of the hello's n bytes in the first packet, as every Chromium 158 capture does.
+			if n, ok := only(firstShares); !ok || n != -2 {
+				note("chaos head: the first packet carries ⌊n/2⌋ %+v bytes of the hello; chrometls sends ⌊n/2⌋ − 2", firstShares)
+			}
 		} else if c.Head != (persona.Range{}) {
 			note("chaos head: not every flight has the first packet's head and tail and the second's middle; kept %v", c.Head)
 		}
@@ -259,6 +265,19 @@ func span(v []int) persona.Range {
 
 func nonGrease(l []uint16) []uint16 {
 	return slices.DeleteFunc(slices.Clone(l), IsGrease)
+}
+
+// firstPacketCrypto is the number of CRYPTO bytes in a flight's first Initial packet.
+func firstPacketCrypto(f *Flight) int {
+	n := 0
+	if len(f.Frames) > 0 {
+		for _, fr := range f.Frames[0] {
+			if fr.Kind == FrameCrypto {
+				n += int(fr.Length)
+			}
+		}
+	}
+	return n
 }
 
 // headTailLayout reports whether a flight is laid out as Chromium's are: two Initial packets, the first carrying the

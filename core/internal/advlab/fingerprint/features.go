@@ -83,6 +83,8 @@ func FlightFeatures(fl *Flight) Features {
 			f[fmt.Sprintf("pn.len%d", i)] = float64(p.NumberLen) // readable once header protection is off
 		}
 	}
+	// How much of the hello the first packet carries, against half of it (Chromium: ⌊n/2⌋ − 2).
+	f["flight.crypto0.minus.half"] = float64(firstPacketCrypto(fl) - len(fl.Raw)/2)
 	if len(fl.Packets) > 0 {
 		p := fl.Packets[0]
 		f["cid.dcid.len"] = float64(len(p.DCID))

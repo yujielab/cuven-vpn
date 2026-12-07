@@ -12,15 +12,19 @@
 // core/chrometls compiles a valid spec into a ClientHello.
 package persona
 
-// GrammarVersion is the only grammar this core reads.
-const GrammarVersion = 1
+// GrammarVersion is the newest grammar this core reads. Grammar 1 is the same
+// without initial.firstPacketNumberLength and initial.chaos.splits; this core
+// reads both, and refuses those fields in a grammar-1 spec. A core that reads
+// only grammar 1 refuses a grammar-2 spec by its version.
+const GrammarVersion = 2
 
 // MaxSize bounds an encoded spec (the module's inflated cap is 64 KiB).
 const MaxSize = 64 << 10
 
 // Spec is one persona.
 type Spec struct {
-	// Grammar is GrammarVersion.
+	// Grammar is 1 or GrammarVersion; a spec that uses grammar 2's fields
+	// says 2.
 	Grammar int `json:"grammar"`
 	// Name names the population the persona wears, such as "chrome-desktop".
 	Name string `json:"name"`
@@ -222,10 +226,10 @@ type Chaos struct {
 	Paddings      Range `json:"paddings"`      // PADDING runs per packet, besides the fill
 	PaddingLength Range `json:"paddingLength"` // bytes per PADDING run
 	// Head, when set, lays a two-packet flight out as Chromium does: the
-	// first packet carries the hello's first Head bytes and its tail, half
-	// the hello together, the second packet the middle half; each packet's
-	// bytes are cut into its pieces in random order. Without it the pieces
-	// go to random packets.
+	// first packet carries the hello's first Head bytes and its tail, ⌊n/2⌋
+	// − 2 of the hello's n bytes together, the second packet the middle;
+	// each packet's bytes are cut into its pieces in random order. Without it
+	// the pieces go to random packets.
 	Head Range `json:"head,omitempty"`
 	// Splits, when set (with Head), lays each packet out as Chromium's chaos
 	// protection does (QUICHE's QuicChaosProtector, as the captures show it):

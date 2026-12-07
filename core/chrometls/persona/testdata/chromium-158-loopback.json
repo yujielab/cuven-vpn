@@ -1,5 +1,5 @@
 {
- "grammar": 1,
+ "grammar": 2,
  "name": "chromium-158-loopback",
  "source": "Chromium 158 headless, loopback capture, 2026-12",
  "tcp": {

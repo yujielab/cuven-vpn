@@ -522,14 +522,17 @@ Both ends run a congestion controller that responds to congestion as RFC 8085 §
 BBR-family controller, which does not cut its rate for random loss the way a loss-based one does.
 
 The reference server runs `bbrq` on Rome's connections by default. `bbrq` is BBRv1 (ported from Hysteria 2 v2.14.0,
-whose default it is) except in PROBE_RTT: it keeps 0.75 of the estimated BDP in flight there instead of the 4-packet
-minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 23). Plain BBRv1 drops to 4
-packets for about 200 ms and a round trip every 10 s whenever no lower RTT has renewed its estimate, about 3 % of a
-long transfer at 80 ms. The operator can choose `bbr1` or NewReno instead, and the in-house BBRv3 replaces `bbrq` once
+whose default it is) except in PROBE_RTT: it first keeps 0.75 of the estimated BDP in flight instead of the 4-packet
+minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 23). If that finds no RTT within
+1.125 times the minimum that expired (a standing queue the gentle window did not drain, as when several flows share a
+bottleneck), PROBE_RTT continues at the minimum window, as BBRv1's does, before it renews the minimum RTT. Plain
+BBRv1 drops to 4 packets for about 200 ms and a round trip every 10 s whenever no lower RTT has renewed its estimate,
+about 3 % of a long transfer at 80 ms. The operator can choose `bbr1` or NewReno instead, and the in-house BBRv3 replaces `bbrq` once
 it passes its gate. The lab client sends with `bbrq` as well.
 
-Field lab, 20 Mbit/s, 80 ms, downloads in Mbit/s, mean and 95 % interval of 5 runs (3–5 at 10 % loss, where some
-runs were void):
+Field lab, one flow, 20 Mbit/s, 80 ms, downloads in Mbit/s, mean and 95 % interval of 5 runs, fewer where the lab
+voided runs: 4 for `bbrq` at 3 % loss, and 3, 3 and 4 at 10 %. These cells ran before the fallback above was added;
+one flow drains its own queue in the gentle window, so the fallback does not change them:
 
 | Path | `bbrq` | `bbr1` | Hysteria 2 BBR |
 |---|---|---|---|
@@ -537,8 +540,9 @@ runs were void):
 | 3 % random loss | 18.65 [18.59, 18.70] | 18.41 [18.27, 18.55] | 18.45 [18.24, 18.67] |
 | 10 % random loss | 17.34 [17.11, 17.56] | 17.29 [17.16, 17.42] | 17.26 [17.07, 17.44] |
 
-`bbrq` leads on the clean path and ties within the intervals under loss. NewReno kept 11 %, 7 % and 4 % of `bbr1`'s
-download rate at 1 %, 3 % and 10 % random loss. On carrier Q the controller is per connection.
+`bbrq` leads on the clean path. At 3 % loss its interval lies above BBRv1's and overlaps Hysteria 2's; at 10 % all three
+overlap. The lab claims no lead for a cell with a void run. NewReno kept 11 %, 7 % and 4 % of `bbr1`'s download rate
+at 1 %, 3 % and 10 % random loss. On carrier Q the controller is per connection.
 
 ### 9.2 Turbo mode (极速模式)
 
@@ -657,10 +661,11 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
   (Chromium's client SCID is empty, so each connection has a socket of its own), packet number lengths and Initial
   layout.
 - Acknowledge as current Chromium does once a download is under way (ACK decimation): after the first 100
-  ack-eliciting packets, every 10 of them or after a quarter of the minimum RTT, never later than `max_ack_delay`, and
-  missing packets at once. The field lab measured, at 100 Mbit/s with the same BBR sender, against Hysteria 2:
+  ack-eliciting packets, every 10 of them or after a quarter of the minimum RTT (at least 1 ms), never later than
+  `max_ack_delay`, and missing packets at once. The field lab measured, at 100 Mbit/s with the same BBR sender,
+  alternating with Hysteria 2, five pairs without a void run (`romelab/results/2026-12-07-lead.md`):
   - packets up per packet down: 0.072 against 0.193;
-  - the server's CPU per GB: 0.87 of Hysteria 2's, from 1.08 before;
+  - the server's CPU per GB: 0.873 [0.830, 0.915] of Hysteria 2's (paired), from about 1.08 in an earlier batch;
   - wire bytes both ways per payload byte: 1.070 against 1.077.
 
 ## 12. Registry

@@ -51,6 +51,8 @@ type QUICOptions struct {
 	// OwnSocket says the connection has a socket of its own (quic.Dial's
 	// single-use transport, not netpath's shared one), so the persona's client
 	// SCID may be empty, as Chromium's is: nothing needs it to demultiplex.
+	// The caller dials as the persona says: quic.Dial for an empty SCID (it
+	// always sends one), a Transport with an 8-byte ConnectionIDLength for 8.
 	OwnSocket bool
 }
 
@@ -495,7 +497,7 @@ func ApplyQUICWindows(c *quic.Config, p *persona.Spec) {
 	c.MaxIncomingUniStreams = int64(w.InitialMaxStreamsUni)
 }
 
-var errSCID = errors.New("chrometls: the persona's zero-length client connection ID is not supported yet")
+var errSCID = errors.New("chrometls: the persona's zero-length client connection ID needs a socket per connection (QUICOptions.OwnSocket)")
 
 // QUICPersonaConfig returns a copy of base with the whole QUIC persona
 // applied, all or nothing (DESIGN14 P2): the TLS driver (patch 7), the
@@ -714,10 +716,10 @@ func drawPlan(c persona.Chaos, n, room, shrink, header int, draw func(int, int) 
 		return true
 	}
 	if c.Head != (persona.Range{}) && packets == 2 {
-		// Chromium's layout: the first packet carries the head and the tail, half the hello together; the second
+		// Chromium's layout: the first packet carries the head and the tail, ⌊n/2⌋ − 2 bytes together; the second
 		// packet the middle half.
 		head := draw(c.Head[0], c.Head[1])
-		first := n/2 - draw(0, 4)
+		first := n/2 - 2 // Chromium's first packet: ⌊n/2⌋ − 2 bytes of the hello in all 60 captures
 		if head >= first || first >= n {
 			return nil
 		}
@@ -757,7 +759,7 @@ func drawPlan(c persona.Chaos, n, room, shrink, header int, draw func(int, int) 
 
 // chaosProtectorPlan lays a two-packet first flight out as Chromium 158 does
 // (persona.Chaos.Splits): the first packet carries the hello's head and tail,
-// half the hello together, the second the middle. In each packet, as QUICHE's
+// ⌊n/2⌋ − 2 bytes together, the second the middle. In each packet, as QUICHE's
 // QuicChaosProtector does: a random piece is cut at a random point Splits
 // times (a 1-byte piece drawn is not cut), PINGs are added, each frame in turn
 // takes a PADDING run of a random length up to what is left of the packet
@@ -765,7 +767,7 @@ func drawPlan(c persona.Chaos, n, room, shrink, header int, draw func(int, int) 
 // and the packet's frames are shuffled; adjacent runs merge on the wire.
 func chaosProtectorPlan(c persona.Chaos, n, room, shrink int, draw func(int, int) int) [][]quic.InitialItem {
 	head := draw(c.Head[0], c.Head[1])
-	first := n/2 - draw(0, 4)
+	first := n/2 - 2 // ⌊n/2⌋ − 2 bytes of the hello in the first packet, as in all 60 captures
 	if head >= first || first >= n {
 		return nil
 	}

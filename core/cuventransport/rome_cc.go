@@ -258,8 +258,11 @@ var _ congestion.Controller = (*romeTurbo)(nil)
 
 // NewTurbo returns ROME-v1 §9.2's turbo controller at rate bytes per second for a client's own uplink. notify hears
 // the circuit breaker: a halved rate, or the end of turbo, after which the client puts its default sender back. It runs
-// on the connection's run loop and must not block.
+// on the connection's run loop and must not block; nil hears nothing.
 func NewTurbo(rate float64, notify func(rate float64, end bool)) congestion.Controller {
+	if notify == nil {
+		notify = func(float64, bool) {}
+	}
 	return newRomeTurbo(rate, notify)
 }
 

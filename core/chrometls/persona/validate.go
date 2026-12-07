@@ -40,7 +40,7 @@ func Decode(data []byte) (*Spec, error) {
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
 		return nil, errorf("指纹参数格式错误")
 	}
-	if s.Grammar != GrammarVersion {
+	if s.Grammar != 1 && s.Grammar != GrammarVersion {
 		return nil, errorf("指纹参数语法版本 %d 不受支持", s.Grammar)
 	}
 	return &s, nil
@@ -237,8 +237,11 @@ var (
 // psk_dhe_ke only, ALPN h2 (TCP) and h3 (QUIC) only, windows at or above
 // Cuven's floors, and every size inside its range.
 func (s *Spec) Validate() error {
-	if s.Grammar != GrammarVersion {
+	if s.Grammar != 1 && s.Grammar != GrammarVersion {
 		return errorf("指纹参数语法版本 %d 不受支持", s.Grammar)
+	}
+	if s.Grammar == 1 && (s.Initial.FirstPacketNumberLength != 0 || s.Initial.Chaos != nil && s.Initial.Chaos.Splits != (Range{})) {
+		return errorf("语法版本 1 没有 firstPacketNumberLength 和 chaos splits，请写 grammar 2")
 	}
 	if !namePattern.MatchString(s.Name) {
 		return errorf("name 无效")

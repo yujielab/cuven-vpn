@@ -125,24 +125,37 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 
 // installSender gives a carrier Q connection the client's own uplink sender once its handshake is confirmed: turbo
 // (ROME-v1 §9.2) at turboUp bytes per second, or BBRv1 with PROBE_RTT at 0.75 of the BDP for sender bbrq. It is the
-// connection's first installed controller, which spends none of the fork's interval (quic-go patch 19). When the
-// breaker ends turbo, the BDP-probe BBR takes over as soon as the fork allows.
+// connection's first installed controller, which spends none of the fork's interval (quic-go patch 19). Until then the
+// connection sends its handshake with the Config's BBRv1; the new controller starts afresh, from STARTUP, before the
+// session's flows have sent much. When the breaker ends turbo, the -cc sender takes over as soon as the fork allows.
 func installSender(c *quic.Conn, sender string, turboUp uint64, ev *events) {
 	var ctrl congestion.Controller
 	switch {
 	case turboUp > 0:
 		ctrl = cuventransport.NewTurbo(float64(turboUp), func(rate float64, end bool) {
-			ev.log("uplink_turbo_breaker", map[string]any{"rate": rate, "end": end})
+			// The breaker runs on the connection's loop: nothing here may block.
+			go ev.log("uplink_turbo_breaker", map[string]any{"rate": rate, "end": end})
 			if end {
-				go retrySender(c, congestion.BBRv1BDPProbe(), false)
+				go retrySender(c, ccFor(sender), false)
 			}
 		})
 	case sender == "bbrq":
-		ctrl = congestion.BBRv1BDPProbe()
+		ctrl = ccFor(sender)
 	default:
 		return // the configured BBRv1 or NewReno stays
 	}
 	go retrySender(c, ctrl, true)
+}
+
+// ccFor is the controller of a -cc value.
+func ccFor(sender string) congestion.Controller {
+	switch sender {
+	case "bbrq":
+		return congestion.BBRv1BDPProbe()
+	case "bbr":
+		return congestion.BBRv1()
+	}
+	return congestion.NewReno()
 }
 
 // retrySender installs ctrl as soon as the connection allows it: once the handshake is confirmed, and for a later
@@ -155,7 +168,9 @@ func retrySender(c *quic.Conn, ctrl congestion.Controller, initial bool) {
 		} else {
 			err = c.SetCongestionControl(ctrl)
 		}
-		if !errors.Is(err, quic.ErrHandshakeNotConfirmed) && !errors.Is(err, quic.ErrCongestionControlTooSoon) {
+		// Too soon is final for a first install (a controller is already in place), and worth waiting out for a
+		// later one.
+		if !errors.Is(err, quic.ErrHandshakeNotConfirmed) && (initial || !errors.Is(err, quic.ErrCongestionControlTooSoon)) {
 			return
 		}
 		select {
