@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -64,6 +65,9 @@ type RomeOptions struct {
 	Resolver *net.Resolver
 	// AllowPrivate lets flows reach loopback and private addresses: tests only.
 	AllowPrivate bool
+	// setSender, set by tests only, replaces romeSetSender for this server's connections: a per-server hook, so a
+	// test's override never races another test's server goroutines (hs: TestRomeDefaultSender under -race).
+	setSender func(*quic.Conn, congestion.Controller) error
 }
 
 const (

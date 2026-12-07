@@ -39,10 +39,15 @@ const (
 	BasisTorProbe = "Ensafi et al., IMC 2015 (GFW active probing of Tor bridges): suspicion, a probe in the " +
 		"suspected protocol, then a block of the server endpoint"
 	// BasisQUIC: Zohaib et al., "Exposing and Circumventing SNI-based QUIC Censorship of the Great Firewall of
-	// China", USENIX Security 2025. Taken: the GFW decrypts QUIC v1 client Initials with the public
-	// Initial keys, reads the SNI from the first datagram, and blocks flows to names on its list.
-	BasisQUIC = "Zohaib et al., USENIX Security 2025 (GFW SNI-based QUIC censorship): Initials decrypted, SNI " +
-		"read from the first datagram, listed names blocked"
+	// China", USENIX Security 2025. Taken: the GFW decrypts QUIC v1 client Initials with the public Initial keys,
+	// only when a UDP flow's first datagram is one; it reads the SNI from that datagram alone (no reassembly across
+	// datagrams); it keeps a flow's state for 60 s; it does not inspect a flow whose source port is at most its
+	// destination port; on a listed name it blocks the (client IP, server IP, server port) triple for 180 s, from any
+	// source port, so a spoofed Initial can set the block off.
+	BasisQUIC = "Zohaib et al., USENIX Security 2025 (GFW SNI-based QUIC censorship): v1 Initials decrypted when " +
+		"a UDP flow's first datagram is one, SNI read from that datagram only, flow state kept 60 s, flows with " +
+		"source port <= destination port not inspected, a listed name blocks (client IP, server IP, server port) " +
+		"for 180 s from any source port (a spoofed Initial can trigger it)"
 	// BasisWhitelist: Bock et al., "Detecting and Evading Censorship-in-Depth: A Case Study of Iran's Protocol
 	// Whitelister", USENIX FOCI 2020. Taken: on the ports it covers, a flow whose first bytes do not
 	// match an allowed protocol (DNS, HTTP, HTTPS) is censored. Ports and the protocol set here are lab parameters.
@@ -69,6 +74,7 @@ func GFW(prober Prober, quicSNI []string, seed uint64) Profile {
 		Rules: Rules{Name: "gfw", Action: Drop, // Wu et al. describe dropping, not injected resets
 			FET: true, FETRate: fet.BlockProbability, FETResidual: 180 * time.Second,
 			QUICBlock: quicSNI != nil, QUICBlockSNI: quicSNI,
+			QUICResidual: 180 * time.Second, QUICFlowIdle: 60 * time.Second, QUICPortExempt: true,
 			Prober: prober, ProbeDelay: time.Second, ReprobeAfter: 10 * time.Minute, BlockFor: time.Hour,
 			Seed: seed},
 		Basis: []string{BasisFET, BasisReplay, BasisTorProbe, BasisQUIC,
@@ -90,10 +96,11 @@ const (
 	// specific lengths; the lab changes one random byte and sends random bytes of the replayed length.
 	DepartureReplay = "departure: the byte-changed replay is simplified (one random byte changed; random probes " +
 		"of the replay's length), not Alice et al.'s documented positions and lengths"
-	// DepartureQUIC: Zohaib et al.'s residual blocking after a QUIC SNI match and the ports their censorship
-	// applies to are not modelled: only the matching flow is blocked, on any port. To be checked against the paper.
-	DepartureQUIC = "departure: QUIC SNI blocking without residual blocking and without port conditions (not " +
-		"modelled; to be checked against Zohaib et al.)"
+	// DepartureQUIC: the QUIC residual block is applied to UDP only (the triple's QUIC traffic; TCP to the same port
+	// passes), and a flow forgotten after 60 s is judged again on its next client datagram, which a running QUIC
+	// connection sends as a short-header packet, so it passes.
+	DepartureQUIC = "departure: the QUIC residual block covers UDP only (TCP to the same port passes); after 60 s " +
+		"idle a flow is new and its next client datagram, a short-header packet for a running connection, passes"
 	// DepartureNoSNIList: the GFW's TLS SNI block list (with injected resets) is not part of the profile: a lab
 	// relay's name is never on it.
 	DepartureNoSNIList = "departure: no TLS SNI block list (the GFW's resets on listed TLS names are not modelled)"

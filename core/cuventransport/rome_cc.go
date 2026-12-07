@@ -72,7 +72,11 @@ func (s *RomeServer) applySender(rc *romeConn) {
 	}
 	sess.mu.Unlock()
 	if !keep && !s.relayHasDefault() {
-		_ = romeSetSender(rc.quic, s.defaultCC())
+		set := s.opts.setSender
+		if set == nil {
+			set = romeSetSender
+		}
+		_ = set(rc.quic, s.defaultCC())
 	}
 }
 
@@ -80,7 +84,7 @@ func (s *RomeServer) applySender(rc *romeConn) {
 const romeIntervalMargin = 20 * time.Millisecond
 
 // romeSetSender installs a connection's first sender, which does not spend the fork's interval between sender changes,
-// so the client may ask for turbo at once (quic-go patch 19); tests replace it.
+// so the client may ask for turbo at once (quic-go patch 19); a test replaces it per server (RomeOptions.setSender).
 var romeSetSender = func(c *quic.Conn, ctrl congestion.Controller) error { return c.SetInitialCongestionControl(ctrl) }
 
 // romeChangeSender puts the default sender back after turbo (quic-go patch 19); tests replace it.
