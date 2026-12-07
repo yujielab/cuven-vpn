@@ -137,9 +137,10 @@ var (
 )
 
 // iphonePersona selects the iPhone built-in (DESIGN19 FP-3) instead of the
-// desktop-Chrome one for handshakes without an installed persona. Off here,
-// so relay-side tools and the lab keep today's bytes; the iOS client turns it
-// on (core/mobile, row 桌面浏览器握手外观 off).
+// desktop-Chrome one for handshakes without an installed persona. Off by
+// default (core/mobile row iPhone 握手外观): the grammar cannot express all of
+// Safari's values, so it matches no real client exactly until FP-0 shows it
+// wins, while the desktop one is byte-identical to Chrome 133.
 var iphonePersona atomic.Bool
 
 // SetIPhonePersona makes later handshakes without an installed persona (see
