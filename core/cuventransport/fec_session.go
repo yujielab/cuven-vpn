@@ -56,6 +56,17 @@ type FECPort interface {
 	NoteFEC(n int)
 }
 
+// FECLossObserver is an optional FECPort method: the loss the peer measured on what this side sends, as a fraction
+// smoothed over at least fecLossBatch judged sequence numbers. A loss-tolerant controller takes it as the path's
+// ambient (random) loss (r17-losscc: the carrier's setAmbientLoss). Called with the session's lock held: it must
+// not block or call back into the session.
+type FECLossObserver interface {
+	AmbientLoss(fraction float64)
+}
+
+// fecLossBatch is the judged sequence numbers one ambient-loss sample spans.
+const fecLossBatch = 256
+
 // FECLimiter bounds the sessions that hold encoder or decoder memory at once (a relay's cap); nil: no bound.
 type FECLimiter interface {
 	Acquire() bool
@@ -104,7 +115,12 @@ type FECSession struct {
 	// congestion control turns into more loss than repair recovers).
 	forceCredit float64
 	held        bool // holds a limiter slot
-	capped      bool // the limiter refused: repairs stay off
+	// the ambient-loss feed (FECLossObserver): the last report's totals, the batch so far and the smoothed figure.
+	lossLast            [2]uint32
+	lossHave            bool
+	lossLost, lossJudge uint64
+	lossEWMA            float64
+	capped              bool // the limiter refused: repairs stay off
 	// receiver
 	judge       *fec.LossJudge
 	dec         *fec.Decoder
@@ -333,6 +349,7 @@ func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byt
 
 // reportLocked feeds the peer's loss report to the controller (less our own local drops) and applies the level.
 func (s *FECSession) reportLocked(r SeqLoss, now time.Duration) {
+	s.ambientLocked(r)
 	s.ctl.SetConstrained(r.Constrained)
 	if !s.ctl.Report(r.Lost, r.Judged, now) {
 		return
@@ -531,3 +548,30 @@ func (l *fecSlots) Acquire() bool {
 }
 
 func (l *fecSlots) Release() { <-l.ch }
+
+// ambientLocked feeds the port's FECLossObserver, if any, one smoothed loss fraction per fecLossBatch judged.
+func (s *FECSession) ambientLocked(r SeqLoss) {
+	obs, ok := s.port.(FECLossObserver)
+	if !ok {
+		return
+	}
+	if !s.lossHave {
+		s.lossLast, s.lossHave = [2]uint32{r.Lost, r.Judged}, true
+		return
+	}
+	dj := int32(r.Judged - s.lossLast[1])
+	if dj <= 0 {
+		return // an old or reordered report
+	}
+	dl := min(max(int64(int32(r.Lost-s.lossLast[0])), 0), int64(dj))
+	s.lossLast = [2]uint32{r.Lost, r.Judged}
+	s.lossLost += uint64(dl)
+	s.lossJudge += uint64(dj)
+	if s.lossJudge < fecLossBatch {
+		return
+	}
+	frac := float64(s.lossLost) / float64(s.lossJudge)
+	s.lossLost, s.lossJudge = 0, 0
+	s.lossEWMA = 0.75*s.lossEWMA + 0.25*frac
+	obs.AmbientLoss(s.lossEWMA)
+}
