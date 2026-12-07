@@ -102,6 +102,9 @@ func (e *Engine) CarrierPriorRecord(state string) string {
 		fallbacks, suspicions := e.final.counters.CarrierFallbacks, e.final.shadowSuspicions
 		e.mu.Unlock()
 		switch {
+		case e.smart.movedToTCPSince(at):
+			// 智能 found UDP policed here and moved to TCP: as strong as an A/B verdict.
+			outcome = startprior.OutcomeTCPBetter
 		case suspicions > 0:
 			outcome = startprior.OutcomeSuspect
 		case time.Since(at) >= healthySession && fallbacks == 0:

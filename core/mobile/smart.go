@@ -51,6 +51,7 @@ type smartChoice struct {
 	carrier wg.Carrier // wg.CarrierNone: the profile's own
 	until   time.Time
 	reason  string
+	at      time.Time     // when the choice was made
 	oneWay  int           // consecutive policed windows
 	minSRTT time.Duration // lowest window SRTT seen
 }
@@ -111,9 +112,9 @@ func (s *smartState) observe(key string, w wg.WindowView, tcpBetter bool, now ti
 	}
 	switch {
 	case tcpBetter:
-		c.carrier, c.until, c.reason = wg.CarrierTCP, now.Add(smartHold), "tcp-better verdict"
+		c.carrier, c.until, c.reason, c.at = wg.CarrierTCP, now.Add(smartHold), "tcp-better verdict", now
 	case c.oneWay >= smartWindows:
-		c.carrier, c.until, c.reason = wg.CarrierTCP, now.Add(smartHold), "policed UDP"
+		c.carrier, c.until, c.reason, c.at = wg.CarrierTCP, now.Add(smartHold), "policed UDP", now
 	}
 	return c
 }
@@ -194,4 +195,17 @@ func (e *Engine) feedSmart(live *session, t smartTunnel) {
 		}
 		e.smart.show(shown, reason)
 	}
+}
+
+// movedToTCPSince reports whether the engine moved any network to TCP after since (for the start prior: the next
+// start on this network class then presumes TCP).
+func (s *smartState) movedToTCPSince(since time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.networks {
+		if c.carrier == wg.CarrierTCP && !c.at.Before(since) {
+			return true
+		}
+	}
+	return false
 }
