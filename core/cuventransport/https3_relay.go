@@ -167,8 +167,8 @@ type HTTPS3Options struct {
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
 	// QUIC idle timeout of max(15 s, IdleTimeout).
 	NoServerPersona bool
-	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
-	// covered until the server CRYPTO tap (quic-go patch 10) lands.
+	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port has its
+	// own mode, MirageQUIC.
 	Mirage MirageMode
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
@@ -182,6 +182,13 @@ type HTTPS3Options struct {
 	// the decoy-only server, as without the option. Its Listener stays nil (the relay's TCP listener serves). nil:
 	// none. TCP only: the QUIC port is not covered.
 	MirageOrigin *TwinOptions
+	// MirageQUIC is PROBE-1's Mirage on the HTTPS/3 (QUIC) port (mirage_quic.go, 实验性): MirageCompat opens each
+	// new client's Initial packets and counts its token; MirageStrict also sends every client without a valid token,
+	// datagram for datagram, to MirageQUICOrigin's UDP port while that origin answers (and MirageOrigin, when set, is
+	// active). MirageOff: the socket is handed to quic-go untouched.
+	MirageQUIC MirageMode
+	// MirageQUICOrigin is the origin's UDP host:port for MirageQUIC strict.
+	MirageQUICOrigin string
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
 	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to relayCarrierWindow for an authorized
 	// carrier only (announce, then raise).
