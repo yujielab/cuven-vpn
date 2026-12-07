@@ -1127,9 +1127,9 @@ cmd_rome_add() {
     else
         log ""
         log "Rome user $name"
-        log "WARNING: this QR code holds the user's private key. Scan it only with the Cuven Rome client on the"
-        log "device it is for, and do not photograph or share it. It is shown only once: the server keeps"
-        log "only the public key. Remove it with: cuvenctl rome remove $name"
+        log "WARNING: this QR code holds the user's private key; do not photograph or share it. No released Cuven"
+        log "app can use a Rome link yet: only the lab client cuven-rome-labclient reads it. It is shown only"
+        log "once: the server keeps only the public key. Remove it with: cuvenctl rome remove $name"
     fi
     if [[ -n $turbo ]]; then
         if ((S_ROME_TURBO == 0)); then
