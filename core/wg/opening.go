@@ -202,7 +202,7 @@ func (o *openingScheduler) plan(kind Carrier, relay string) openingPlan {
 // it once the carrier is up; a later 1-RTT opening may still take it).
 func (o *openingScheduler) planFor(kind Carrier, relay string, zeroRTT bool) openingPlan {
 	p := openingPlan{StartupCover: cover.StartupPeriod}
-	if o == nil || !o.coalesce || zeroRTT || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
+	if o == nil || !o.coalesce || (zeroRTT && !EarlyInitiation()) || (kind != CarrierHTTPS3 && kind != CarrierTCP) {
 		return p
 	}
 	// A relay whose operator turned -coalesced-handshake off said so in its negotiation header: no coalescing to it

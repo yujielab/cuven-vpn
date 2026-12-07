@@ -516,7 +516,8 @@ func TestFastResumeConditions(t *testing.T) {
 		{"cuven,https3,high", false},
 		{"cuven,https3,smart", false},
 	} {
-		on := ExperimentalSet(experimentFastResume, "", c.conditions) == experimentFastResume
+		// Default-on rows (DefaultOn) may be listed too: look for this one.
+		on := slices.Contains(strings.Split(ExperimentalSet(experimentFastResume, "", c.conditions), ","), experimentFastResume)
 		if on != c.on || got[len(got)-1] != c.on {
 			t.Errorf("%s: on = %v, switch = %v", c.conditions, on, got[len(got)-1])
 		}
@@ -539,8 +540,8 @@ func TestFastResumeClaims(t *testing.T) {
 	if row.Memory != "恢复凭据和服务器的设置保存在本机钥匙串（只在本设备，不同步，只用于这台服务器和密钥），删除配置和密钥时删除；高安全模式下不保存。" {
 		t.Errorf("memory = %q", row.Memory)
 	}
-	for _, want := range []string{"隧道扩展重新启动后的第一次连接也能节省这次往返（同样要在 10 分钟内）。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
-		"开启 QUIC 握手伪装时不生效", "-early-data", "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。", "不到 10 分钟", "被重放的请求不会转发任何数据。",
+	for _, want := range []string{"隧道扩展重新启动后的第一次连接也能节省这次往返（时间限制相同）。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据；WireGuard 握手消息由 WireGuard 自己加密并防重放）。",
+		"开启 QUIC 握手伪装时不生效", "-early-data", "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。", "不到 24 小时", "被重放的请求不会转发任何数据。",
 		"开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。",
 		"省不了这次往返", "如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。"} {
 		if !strings.Contains(row.Info, want) {

@@ -162,6 +162,13 @@ type HTTPS3Options struct {
 	// EarlyData accepts 0-RTT on the HTTPS/3 port for 快速恢复连接 (DESIGN19 REL-1b, 实验性; early_relay.go): a
 	// CONNECT-UDP request in a client's 0-RTT data starts its session one round trip earlier. Off: 0-RTT stays off.
 	EarlyData bool
+	// EarlyInitiation (with EarlyData; REL-1b): an early session forwards one WireGuard handshake initiation that
+	// follows the probe before the QUIC handshake completes, so WireGuard answers with the handshake (earlyGate).
+	EarlyInitiation bool
+	// EarlyWindow (with EarlyData; REL-1b) is how old a ticket may be and still carry early data. At most 10
+	// minutes (or 0): the original rules. Longer: requests must carry clock-stamped nonces (early_relay.go), so the
+	// nonce cache stays minutes long and 0-RTT keeps working after a long idle.
+	EarlyWindow time.Duration
 	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, the TCP
 	// port's TLS versions and suites of the given configuration (TLS 1.3 only with a pinned certificate, TLS 1.2 with
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
@@ -260,7 +267,8 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	// handshake has validated its address (serve) or an early request passed.
 	quicConfig := https3QUICConfig(cfg, opts)
 	if opts.EarlyData {
-		relay.early = newEarlyData()
+		relay.early = newEarlyDataWindow(opts.EarlyWindow)
+		relay.earlyInitiation = opts.EarlyInitiation
 		if err := relay.early.configure(quicTLS); err != nil {
 			return err
 		}
@@ -1022,6 +1030,8 @@ type https3Relay struct {
 	routes RouteHandler // May be nil.
 	decoy  http.Handler
 	early  *earlyData // REL-1b (early_relay.go); nil: 0-RTT is off.
+	// earlyInitiation: HTTPS3Options.EarlyInitiation.
+	earlyInitiation bool
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
@@ -1193,7 +1203,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var err error
 	if early {
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
-		carrier.early = &earlyGate{conn: conn, codec: codec}
+		carrier.early = &earlyGate{conn: conn, codec: codec, initiation: h.earlyInitiation}
 		if err == nil {
 			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec, grantedV4(granted))
 		}
