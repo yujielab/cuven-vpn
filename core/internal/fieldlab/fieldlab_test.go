@@ -607,6 +607,17 @@ func TestInnerRTO(t *testing.T) {
 			t.Fatalf("markdown lacks %q:\n%s", want, md)
 		}
 	}
+	lossy := row(false, 17, 8.8, 17)
+	for i := range lossy.Runs {
+		lossy.Runs[i].Stats = &RunStats{ClientTCP: &TCPStats{}, SenderRetransmits: 15, SenderPathDrops: 15}
+	}
+	lossy.Runs[1].Stats.SenderPathDrops = 0
+	md2 := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{lossy}, HigherIsBetter: true}}}).Markdown()
+	for _, want := range []string{"33 % in-tunnel loss", "run 1 (seed 2): in-tunnel loss, kept at 8.80: the bulk sender retransmitted 15 inner segments, the path dropped 0"} {
+		if !strings.Contains(md2, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, md2)
+		}
+	}
 	plain := row(true, 1, 2)
 	if _, ok := plain.InnerRTOShare(); ok {
 		t.Fatal("a share without counters")

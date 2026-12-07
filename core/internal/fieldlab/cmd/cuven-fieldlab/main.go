@@ -800,13 +800,15 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		// counter files are complete.
 		stats.ServerTCP = fieldlab.ReadTCPStats(dir, fieldlab.ServerTCPFile)
 		stats.ClientTCP = fieldlab.ReadTCPStats(dir, fieldlab.ClientTCPFile)
-		sender := stats.ServerTCP
+		sender, link, mtu := stats.ServerTCP, stats.Down, stats.DownMTU
 		if direction == "up" {
-			sender = stats.ClientTCP
+			sender, link, mtu = stats.ClientTCP, stats.Up, stats.UpMTU
 		}
 		if sender != nil {
 			stats.SenderRTOs = sender.Timeouts
+			stats.SenderRetransmits = sender.Retransmits
 		}
+		stats.SenderPathDrops = link.Blackout + link.Blocked + link.Loss + link.Policer + link.Queue + mtu.Oversize
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu

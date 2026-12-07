@@ -15,7 +15,7 @@ Path: clean: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, 
 | Solomon | 标准, HTTPS/3, cover 平衡 (app default) | 9aacc08f3c9c | 11 / 0 / 0 | 15.30 | 12.56 – 18.04 | 16.96 (16.84 – 17.29; 8.34 – 17.29); 18 % < 70 % of median, 82 % ≥ 15 Mbit/s | — | reference |
 | Solomon | 标准, HTTPS/3, cover 关闭 (non-default user setting) | 9aacc08f3c9c | 10 / 0 / 0 | 13.19 | 9.29 – 17.10 | 16.87 (8.84 – 17.29; 7.97 – 17.29); 40 % < 70 % of median, 60 % ≥ 15 Mbit/s | +1.90 (-3.11 – +6.92), +14.4 %, 10 pairs · +1.90 (-3.11 – +6.92), +14.4 %, 10 pairs | tie (flagged: ref 0 %, this 0 %) |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - WireGuard, userspace, MTU 1420, run 1 (seed 2): flagged, kept at 0.00: tunnel did not carry a connection: context deadline exceeded
 
@@ -32,7 +32,7 @@ Path: clean: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, 
 | Solomon | 标准, HTTPS/3, cover 平衡 (app default) | 9aacc08f3c9c | 11 / 0 / 0 | 17.02 | 17.02 – 17.03 | 17.03 (17.02 – 17.03; 17.02 – 17.03); 0 % < 70 % of median, 100 % ≥ 15 Mbit/s | — | reference |
 | Solomon | 标准, HTTPS/3, cover 关闭 (non-default user setting) | 9aacc08f3c9c | 11 / 1 / 0 | 15.57 | 12.31 – 18.83 | 17.03 (17.03 – 17.03; 17.02 – 17.03); 9 % < 70 % of median, 91 % ≥ 15 Mbit/s | -0.01 (-0.01 – +0.00), -0.0 %, 10 pairs · +1.46 (-1.80 – +4.71), +9.4 %, 11 pairs | tie (flagged: ref 0 %, this 9 %) |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - Solomon, 标准, HTTPS/3, cover 关闭, run 2 (seed 3): flagged, kept at 0.95: goodput 0.95 Mbit/s < 10 % of the path rate on a clean path
 

@@ -18,7 +18,7 @@ Path: clean: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, 
 | Hysteria 2 | Brutal, rate = path rate (best case) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 | Hysteria 2 | BBR (no bandwidth) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - WireGuard, userspace, MTU 1280, run 7 (seed 8): flagged, kept at 0.07: goodput 0.07 Mbit/s < 10 % of the path rate on a clean path
 - WireGuard, userspace, MTU 1280, run 10 (seed 11): flagged, kept at 0.06: goodput 0.06 Mbit/s < 10 % of the path rate on a clean path
@@ -38,7 +38,7 @@ Path: clean: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue = 1 BDP, 
 | Hysteria 2 | Brutal, rate = path rate (best case) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 | Hysteria 2 | BBR (no bandwidth) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - WireGuard, userspace, MTU 1280, run 7 (seed 8): flagged, kept at 1.73: goodput 1.73 Mbit/s < 10 % of the path rate on a clean path
 - WireGuard, userspace, MTU 1420, run 6 (seed 7): flagged, kept at 0.00: tunnel did not carry a connection: context deadline exceeded
@@ -88,7 +88,7 @@ Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue =
 | Hysteria 2 | Brutal, rate = path rate (best case) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 | Hysteria 2 | BBR (no bandwidth) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - WireGuard, userspace, MTU 1420, run 0 (seed 1): flagged, kept at 0.00: tunnel did not carry a connection: context deadline exceeded
 - WireGuard, userspace, MTU 1420, run 1 (seed 2): flagged, kept at 0.00: stall: no data for 10s inside the span
@@ -126,7 +126,7 @@ Path: cellular-like: 20 Mbit/s, 80ms RTT, 0.0 % loss each way, drop-tail queue =
 | Hysteria 2 | Brutal, rate = path rate (best case) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 | Hysteria 2 | BBR (no bandwidth) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - WireGuard, userspace, MTU 1420, run 0 (seed 1): flagged, kept at 0.00: stall: no data for 10s inside the span
 - WireGuard, userspace, MTU 1420, run 1 (seed 2): flagged, kept at 0.00: stall: no data for 10s inside the span
@@ -179,7 +179,7 @@ Path: 3 % loss: 20 Mbit/s, 80ms RTT, 3.0 % loss each way, drop-tail queue = 1 BD
 | Hysteria 2 | Brutal, rate = path rate (best case) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 | Hysteria 2 | BBR (no bandwidth) | app/v2.14.0 (c2b181e, built from source by tlab) | 0 / 0 / 0 | — | — | — | — | not run: rival rows run in tlab's container (this session's permission check refuses executing downloaded third-party binaries); not yet joined to this scorecard |
 
-Failed, flagged and inner-RTO runs:
+Failed, flagged, inner-RTO and in-tunnel-loss runs:
 
 - WireGuard, userspace, MTU 1420, run 7 (seed 8): flagged, kept at 0.00: tunnel did not carry a connection: context deadline exceeded
 - WireGuard, userspace, MTU 1280, run 3 (seed 4): flagged, kept at 0.00: connection failed: fieldlab: upload result: read tcp 10.77.0.2:50381->10.77.0.1:9000: i/o timeout

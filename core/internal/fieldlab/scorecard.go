@@ -179,6 +179,12 @@ type RunStats struct {
 	ServerTCP  *TCPStats `json:"serverTCP,omitempty"`
 	ClientTCP  *TCPStats `json:"clientTCP,omitempty"`
 	SenderRTOs uint64    `json:"senderRTOs"`
+	// SenderRetransmits is the bulk sender's inner Retransmits, and
+	// SenderPathDrops what the path dropped in the sender's direction
+	// (queue, random loss, blackout, blocking, policer, MTU): retransmits
+	// beyond the path's drops were lost inside the tunnel ("in-tunnel loss").
+	SenderRetransmits uint64 `json:"senderRetransmits"`
+	SenderPathDrops   uint64 `json:"senderPathDrops"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
 	// packet seen in each direction.
 	UpMTU   MTUStats `json:"upMTU"`
@@ -259,6 +265,32 @@ func (r *Row) FailsOnPath() (bool, string) {
 		return false, ""
 	}
 	return true, fmt.Sprintf("%d/%d runs flagged: %s", flagged, kept, first)
+}
+
+// InTunnelLoss reports whether the run's bulk sender retransmitted more inner
+// segments than the path dropped in its direction (display only).
+func (r Run) InTunnelLoss() bool {
+	return r.Stats != nil && (r.Stats.ServerTCP != nil || r.Stats.ClientTCP != nil) &&
+		r.Stats.SenderRetransmits > r.Stats.SenderPathDrops
+}
+
+// InTunnelLossShare is the share of the row's kept runs with counters that
+// show in-tunnel loss; ok is false when no run has counters.
+func (r *Row) InTunnelLossShare() (share float64, ok bool) {
+	with, lost := 0, 0
+	for _, run := range r.Runs {
+		if !run.Kept() || run.Stats == nil || (run.Stats.ServerTCP == nil && run.Stats.ClientTCP == nil) {
+			continue
+		}
+		with++
+		if run.InTunnelLoss() {
+			lost++
+		}
+	}
+	if with == 0 {
+		return 0, false
+	}
+	return float64(lost) / float64(with), true
 }
 
 // InnerRTOShare is the share of the row's kept runs, among those with inner
@@ -734,6 +766,9 @@ func (s *Scorecard) Markdown() string {
 				if share, ok := r.InnerRTOShare(); ok {
 					rto = fmt.Sprintf(", %.0f %% inner RTO", 100*share)
 				}
+				if share, ok := r.InTunnelLossShare(); ok {
+					rto += fmt.Sprintf(", %.0f %% in-tunnel loss", 100*share)
+				}
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median, %.0f %% ≥ %d Mbit/s%s | %s | %s |\n",
 					r.Protocol, mode, r.Version, counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1,
 					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction,
@@ -750,11 +785,15 @@ func (s *Scorecard) Markdown() string {
 					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): inner RTO (lab stand-in), kept at %.2f: the bulk sender's gVisor TCP had %d RTO(s)",
 						r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Stats.SenderRTOs))
 				}
+				if run.Kept() && run.InTunnelLoss() {
+					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): in-tunnel loss, kept at %.2f: the bulk sender retransmitted %d inner segments, the path dropped %d",
+						r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Stats.SenderRetransmits, run.Stats.SenderPathDrops))
+				}
 			}
 		}
 		b.WriteString("\n")
 		if len(notes) > 0 {
-			b.WriteString("Failed, flagged and inner-RTO runs:\n\n" + strings.Join(notes, "\n") + "\n\n")
+			b.WriteString("Failed, flagged, inner-RTO and in-tunnel-loss runs:\n\n" + strings.Join(notes, "\n") + "\n\n")
 		}
 		fmt.Fprintf(&b, "%s\n\n", s.provenance(c))
 	}
