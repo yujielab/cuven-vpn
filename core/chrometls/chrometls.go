@@ -159,9 +159,9 @@ func NewHTTP2ClientConn(c *utls.UConn) (*http2.ClientConn, error) {
 }
 
 // NewHTTP2ClientConnWindow is NewHTTP2ClientConn with a receive window of
-// window bytes per stream and per connection: the speed test uses
-// cuventransport.SpeedTestTCPWindow, so its own window does not limit what
-// it measures.
+// window bytes per stream and per connection: the speed test and chain
+// mode's relay-to-relay carrier use cuventransport.HostTCPWindow (they do
+// not run in the iOS extension's memory).
 //
 // It writes the connection preface, SETTINGS and WINDOW_UPDATE at once. The
 // SETTINGS frame carries four settings; MaxDecoderHeaderTableSize stays
