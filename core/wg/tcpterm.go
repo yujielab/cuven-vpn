@@ -39,7 +39,6 @@ const (
 	ModeHighSecurity             // 高安全
 )
 
-
 // tcpTermEnablesBBR3: Open with TCP-TERM turns on experimental BBRv3 (tests turn it off to exercise BBRv1).
 var tcpTermEnablesBBR3 = true
 
