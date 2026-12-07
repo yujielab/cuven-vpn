@@ -149,7 +149,7 @@ QUIC connection migration stays on for the cases it covers. Rome's resumption is
     owner accepts that cellular cost; carrier T then covers the failure.
   - Carrier T uses the TLS persona (`chrometls`, stage A), with ALPN `h2, http/1.1` as the spec asks.
 - **Controller.** The server already sends with `bbrq`. The client's upload uses the same controller (`ccFor("bbrq")`
-  from the lab client, quic-go patch 23); Rome does not use the Solomon `隧道拥塞控制` picker.
+  from the lab client, quic-go patch 29, congestion.BBRv1BDPProbe); Rome does not use the Solomon `隧道拥塞控制` picker.
 
 ## 7. The link and the QR code
 
