@@ -108,6 +108,8 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// `maxCorePanic` characters; nil when there was none.
     var corePanic: String? = nil
     static let maxCorePanic = 600
+    /// The minute the extension first read `corePanic` (minutes since 1970).
+    var corePanicMinute: Int64? = nil
     /// How the tunnel's HTTPS/3 carriers sent their envelopes: cumulative over every HTTPS/3 carrier
     /// this tunnel session has had (the counts survive reconnects and a fallback to TCP and back).
     /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
@@ -533,6 +535,7 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var experiments: [String]? = nil
     /// hs's MobileLastPanic: the core's last recovered panic, sanitized (no addresses); nil when none.
     var corePanic: String? = nil
+    var corePanicMinute: Int64? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -607,6 +610,7 @@ extension TunnelStatsSnapshot {
             wakes: facts.wakes,
             experiments: facts.experiments,
             corePanic: facts.corePanic.flatMap { $0.isEmpty ? nil : String($0.prefix(maxCorePanic)) },
+            corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),
             serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
         )

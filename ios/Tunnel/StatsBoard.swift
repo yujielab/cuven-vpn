@@ -83,7 +83,10 @@ struct StatsSource {
             memory?.idlePackets = idle
         }
         var facts = facts(relayCover: relayCover)
-        facts.corePanic = CorePanic.read()
+        if let panic = CorePanic.current() {
+            facts.corePanic = panic.report
+            facts.corePanicMinute = panic.minute
+        }
         let snapshot = statistics.snapshot(facts: facts, live: live,
                                            memory: memory, privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
@@ -97,6 +100,18 @@ struct StatsSource {
 /// reply; nil until the core reports one.
 enum CorePanic {
     static func read() -> String? { nil }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var seen: (report: String, minute: Int64)?
+
+    /// The report and the minute this process first read it (kept in memory only).
+    static func current(now: Date = Date()) -> (report: String, minute: Int64)? {
+        guard let report = read() else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if seen?.report != report { seen = (report, Int64(now.timeIntervalSince1970 / 60)) }
+        return seen
+    }
 }
 
 /// The extension's memory for 诊断 › 扩展资源 (ROADMAP16 §1.7): one `task_info` call and one read of
