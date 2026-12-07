@@ -40,6 +40,7 @@ open class MobileStats {
     open var coverBytesSent: Int64 = -1
     open var coverBytesReceived: Int64 = -1
     open var carrierReconnects: Int64 = -1
+    open var serverIPLikelyBlocked: Bool = false
     open var pathMigrations: Int64 = -1
     open var carrierFallbacks: Int64 = -1
     open var tunnelCCUpload: String = ""
