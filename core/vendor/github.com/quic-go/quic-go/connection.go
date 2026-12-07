@@ -3565,6 +3565,18 @@ func (c *Conn) setCongestionControl(ctrl congestion.Controller, now monotime.Tim
 	return nil
 }
 
+// RaiseMaxIncomingStreams raises the number of bidirectional streams the peer may have open at once to n, beyond
+// Config.MaxIncomingStreams and the initial_max_streams_bidi already sent (Cuven: patch 27). The limit never shrinks;
+// the peer learns the new limit from a MAX_STREAMS frame sent at once. TCP-TERM: the relay keeps its persona's
+// advertised value for unauthenticated connections and raises it after authorization.
+func (c *Conn) RaiseMaxIncomingStreams(n int64) {
+	if n <= 0 {
+		return
+	}
+	c.streamsMap.RaiseMaxIncomingStreams(uint64(n))
+	c.scheduleSending()
+}
+
 // MaxDatagramPayload is the largest payload SendDatagram accepts now (Cuven: patch 20): what fits a DATAGRAM frame
 // under the peer's max_datagram_frame_size and the current packet size estimate. 0 when the peer does not accept
 // datagrams.

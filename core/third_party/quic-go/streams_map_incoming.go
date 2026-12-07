@@ -225,6 +225,23 @@ func (m *incomingStreamsMap[T]) maybeDeleteStream(id protocol.StreamID, entry in
 	}
 }
 
+// Cuven: patch 27. raiseMaxStreams grows the number of streams the peer may have open at once to n (never shrinks)
+// and grants the new credit with a MAX_STREAMS frame at once.
+func (m *incomingStreamsMap[T]) raiseMaxStreams(n uint64) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if n <= m.maxNumStreams || m.closeErr != nil {
+		return
+	}
+	m.maxNumStreams = n
+	maxStream := m.nextStreamToOpen + 4*protocol.StreamID(m.maxNumStreams-uint64(len(m.streams))-1)
+	if maxStream > protocol.MaxStreamID || maxStream <= m.maxStream {
+		return
+	}
+	m.maxStream = maxStream
+	m.queueMaxStreamID(&wire.MaxStreamsFrame{Type: m.streamType, MaxStreamNum: m.maxStream.StreamNum()})
+}
+
 func (m *incomingStreamsMap[T]) CloseWithError(err error) {
 	m.mutex.Lock()
 	m.closeErr = err
