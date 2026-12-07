@@ -18,6 +18,7 @@ func (e *Engine) Sleep() bool {
 	if live == nil || !live.running() {
 		return false
 	}
+	trimAtSleep() // COST-B (battery.go): every transport
 	if s, ok := live.tunnel.(sleeper); ok {
 		s.Sleep()
 		return true
