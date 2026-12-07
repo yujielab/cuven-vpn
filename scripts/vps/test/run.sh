@@ -1995,9 +1995,11 @@ test_rome_2in1() {
     local unit=$root/etc/systemd/system/cuven-relay.service users=$root/etc/cuven/rome-users conf=$root/etc/cuven/cuven.conf
     # A fresh install serves both, and its first code is 2-in-1 with its own Rome user (no extra user home).
     expect_status 0 install_cuven --host 203.0.113.10 --name family
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    # Rome 0-RTT is off unless asked (DESIGN20: one replayable flight per ticket).
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users$' "$unit"
     expect_grep '^rome=1$' "$conf"
     expect_grep '^rome_offered=1$' "$conf"
+    expect_grep '^rome_0rtt=0$' "$conf"
     expect_2in1 family
     expect_eq "$(grep -cv '^#' "$users")" 1 "Rome users after a fresh install"
     expect_mode "$root/etc/cuven/rome-links" 700
@@ -2012,6 +2014,13 @@ test_rome_2in1() {
     grep -q " rome-users=$(sha256sum <"$users" | cut -d ' ' -f 1) " "$root/var/lib/cuven-relay/reload-status" ||
         fail "the reload status does not hold the users file's digest"
 
+    # --rome-0rtt opts in, and a plain re-run keeps the choice.
+    expect_status 0 install_cuven --rome-0rtt
+    expect_grep ' -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    expect_status 0 install_cuven
+    expect_grep '^rome_0rtt=1$' "$conf"
+    expect_status 0 install_cuven --no-rome-0rtt
+    expect_grep '^rome_0rtt=0$' "$conf"
     # code show prints the same 2-in-1 code; --solomon-only and --rome-only one half.
     cp "$STUB_STATE/qr-input" "$env/first"
     expect_status 0 ctl code show family
@@ -2022,6 +2031,22 @@ test_rome_2in1() {
     expect_status 0 ctl code show family --rome-only --payload-only
     expect_eq "$(cat "$env/out")" "$(cat "$root/etc/cuven/rome-links/family")" "--rome-only"
     expect_status 2 ctl code show family --rome-only --solomon-only
+
+    # A 2-in-1 code over 2048 characters is refused, never truncated (a hand-made link with every field at
+    # its largest stands in for the code's own; servers write at most about 1450).
+    local hosts='' sni name json_link i
+    for i in 1 2 3 4 5 6 7 8; do hosts+="${hosts:+,}\"2001:db8:ffff:ffff:ffff:ffff:ffff:fff$i\""; done
+    sni=$(printf 'a%.0s' {1..62}).$(printf 'b%.0s' {1..62}).$(printf 'c%.0s' {1..62}).$(printf 'd%.0s' {1..63})
+    name=$(printf '长%.0s' {1..64})
+    json_link="{\"v\":1,\"t\":\"rome\",\"n\":\"$name\",\"h\":[$hosts],\"p\":65535,\"sni\":\"$sni\",\"pin\":\"$(printf 'ab%.0s' {1..32})\",\"u\":\"oKGio6SlpqeoqaqrrK2urw\",\"k\":\"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA\",\"spk\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk\",\"c\":1}"
+    cp "$root/etc/cuven/rome-links/family" "$env/family-link"
+    printf 'ROME1:%s\n' "$(printf '%s' "$json_link" | base64 -w0 | tr '+/' '-_' | tr -d '=')" >"$root/etc/cuven/rome-links/family"
+    : >"$STUB_STATE/qr-input"
+    expect_status 1 ctl code show family
+    expect_grep 'would be longer than 2048 characters; show one half with --solomon-only or --rome-only' "$env/err"
+    [[ ! -s $STUB_STATE/qr-input ]] || fail "an oversize code was printed"
+    expect_status 0 ctl code show family --solomon-only --payload-only
+    cp "$env/family-link" "$root/etc/cuven/rome-links/family"
 
     # code add: 2-in-1 by default; --solomon-only adds no Rome user.
     expect_status 0 ctl code add office --max 2
@@ -2088,7 +2113,8 @@ test_rome_upgrade_offer() {
     expect_grep 'Also serve Cuven Rome .* Yes \(--yes' "$env/err"
     expect_grep '^rome=1$' "$conf"
     expect_grep '^rome_offered=1$' "$conf"
-    expect_grep ' -rome-users /etc/cuven/rome-users' "$root/etc/systemd/system/cuven-relay.service"
+    expect_grep ' -rome-users /etc/cuven/rome-users$' "$root/etc/systemd/system/cuven-relay.service"
+    expect_grep '^rome_0rtt=0$' "$conf"
     expect_grep 'cuvenctl code show NAME prints its 2-in-1 QR code' "$env/err"
     [[ ! -s $users ]] || expect_no_grep '^[^#]' "$users"
     # The existing code gets its Rome user when it is next shown.
@@ -2131,16 +2157,16 @@ test_rome() {
     # --rome adds the users file, the relay flags and a first user, whose link is shown once as a QR code.
     : >"$STUB_LOG"
     expect_status 0 install_cuven --rome
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users$' "$unit"
     # Rome's egress check reads the host's addresses over netlink.
     expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK$' "$unit"
     expect_grep '^rome=1$' "$root/etc/cuven/cuven.conf"
-    expect_grep '^rome_0rtt=1$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^rome_0rtt=0$' "$root/etc/cuven/cuven.conf"
     expect_grep '^rome_turbo_mbps=0$' "$root/etc/cuven/cuven.conf"
     expect_mode "$users" 640
     expect_grep '^chown root:cuven-relay .*/etc/cuven/rome-users$' "$STUB_LOG"
     expect_grep '^Rome user home$' "$env/err"
-    expect_grep '^Cuven Rome: on the same ports, 1 user\(s\), no turbo, 0-RTT logins accepted\.' "$env/err"
+    expect_grep '^Cuven Rome: on the same ports, 1 user\(s\), no turbo, no 0-RTT\.' "$env/err"
     link=$(cat "$STUB_STATE/qr-input")
     [[ $link == ROME1:* ]] || fail "the QR code holds $link"
     expect_no_grep 'ROME1:' "$env/out"
@@ -2190,7 +2216,7 @@ test_rome() {
     expect_status 0 ctl rome enable laptop
     expect_grep ' turbo=12500000 # laptop$' "$users"
     expect_status 0 ctl status
-    expect_grep '^Cuven Rome: on, 2 user\(s\), turbo off, 0-RTT on$' "$env/out"
+    expect_grep '^Cuven Rome: on, 2 user\(s\), turbo off, 0-RTT off$' "$env/out"
     expect_status 0 ctl rome remove laptop
     expect_no_grep 'laptop' "$users"
     expect_grep 'its sessions ended' "$env/err"
@@ -2328,6 +2354,12 @@ WRAP
     expect_status 0 "${install[@]}" --mirage-strict
     expect_grep '^ExecStart=.* -mirage-origin 127\.0\.0\.1:8443 -twin-origin-private -mirage strict( |$)' "$unit"
     expect_grep '^mirage_strict=1$' "$settings"
+    # Rome cannot be served with strict (its token-less hellos would go to the origin): refused, and not offered.
+    expect_status 1 "${install[@]}" --rome
+    expect_grep 'cannot be served with --mirage-strict' "$env/err"
+    CUVEN_ROME_NEW_DEFAULT=1 expect_status 0 "${install[@]}"
+    expect_grep '^rome=0$' "$settings"
+    expect_no_grep 'Also serve Cuven Rome' "$env/err"
     expect_status 0 "${install[@]}" --no-mirage-strict
     expect_no_grep ' -mirage strict' "$unit"
 

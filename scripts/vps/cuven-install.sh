@@ -668,8 +668,10 @@ Options:
                     0, the default, offers no turbo. A user also needs its own
                     cap (cuvenctl rome add NAME --turbo MBPS). Turbo is unfair
                     to other traffic on the path and easier to detect
-  --no-rome-0rtt    Rome: refuse ticket logins in QUIC 0-RTT data
-  --rome-0rtt       Rome: accept them, each ticket once (the default)
+  --rome-0rtt       Rome: accept 0-RTT (off by default; an on-path observer
+                    can replay one flight per ticket)
+  --no-rome-0rtt    Rome: refuse ticket logins in QUIC 0-RTT data (the
+                    default for a new install, or when Rome is newly turned on)
   --mirage          Mirage pass-through (experimental; the default for a new
                     install with --domain): connections without a device token
                     go to a real website server on this host (Caddy, installed
@@ -680,7 +682,8 @@ Options:
   --mirage-strict   with --mirage, splice the TCP port's connections without a
                     device token to the origin (experimental, off by default:
                     only apps that send the token can then use the TCP carrier;
-                    without it the relay only counts tokens)
+                    without it the relay only counts tokens). Cuven Rome
+                    cannot be served with it (pass --no-rome)
   --no-mirage-strict  back to counting only (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
@@ -1171,17 +1174,6 @@ resolve_options() {
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
-    ROME=$S_ROME ROME_0RTT=$S_ROME_0RTT ROME_TURBO=${OPT_ROME_TURBO:-$S_ROME_TURBO} ROME_OFFERED=$S_ROME_OFFERED
-    ((HAVE_PREVIOUS || !ROME_NEW_DEFAULT)) || ROME=1
-    ((OPT_ROME == 0)) || ROME=1
-    ((OPT_NO_ROME == 0)) || ROME=0
-    if ((ROME || OPT_NO_ROME || (!HAVE_PREVIOUS && ROME_NEW_DEFAULT))); then
-        ROME_OFFERED=1
-    elif ((ROME_NEW_DEFAULT && !ROME_OFFERED)); then
-        offer_rome
-    fi
-    ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
-    ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     # PROBE-1, Mirage 直通: on by default for a new install with a domain (its QR codes carry device tokens; there are
     # no older apps), kept as it was on an upgrade, never on a bare IP (it needs a WebPKI name).
     MIRAGE=$S_MIRAGE
@@ -1200,6 +1192,26 @@ resolve_options() {
         ((OPT_MIRAGE_STRICT == 0)) || die "--mirage-strict needs --mirage"
         MIRAGE_STRICT=0
     fi
+    ROME=$S_ROME ROME_0RTT=$S_ROME_0RTT ROME_TURBO=${OPT_ROME_TURBO:-$S_ROME_TURBO} ROME_OFFERED=$S_ROME_OFFERED
+    ((HAVE_PREVIOUS || !ROME_NEW_DEFAULT)) || ROME=1
+    ((OPT_ROME == 0)) || ROME=1
+    ((OPT_NO_ROME == 0)) || ROME=0
+    if ((ROME || OPT_NO_ROME || (!HAVE_PREVIOUS && ROME_NEW_DEFAULT))); then
+        ROME_OFFERED=1
+    elif ((ROME_NEW_DEFAULT && !ROME_OFFERED && !MIRAGE_STRICT)); then
+        offer_rome
+    fi
+    # Mirage strict splices token-less hellos to the origin, Rome's included, so Rome would be unreachable.
+    if ((ROME && MIRAGE_STRICT)); then
+        die "Cuven Rome cannot be served with --mirage-strict: its connections carry no device token, so the relay would send them to the website origin. Pass --no-rome (Solomon only) or --no-mirage-strict."
+    fi
+    # Rome 0-RTT is off unless asked (an on-path observer can replay one 0-RTT flight per ticket): a new
+    # install, or a run that newly turns Rome on, starts from off; an existing Rome install keeps its choice.
+    if ((!HAVE_PREVIOUS || (ROME && !S_ROME))); then
+        ROME_0RTT=0
+    fi
+    ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
+    ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"

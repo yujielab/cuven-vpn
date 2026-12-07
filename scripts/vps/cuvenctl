@@ -1299,8 +1299,18 @@ show_code() {
         return 0
     fi
     mapfile -t arguments <<<"$server"
-    payload=$(admin code-show "${arguments[@]}" -rome-link-file "$link" "$name" 2>/dev/null) ||
+    make_secret_dir
+    if ! payload=$(admin code-show "${arguments[@]}" -rome-link-file "$link" "$name" 2>"$SECRETS/err"); then
+        # Never truncated: a code over the 2048-byte limit is refused.
+        if grep -q 'longer than' "$SECRETS/err"; then
+            cleanup
+            die "the 2-in-1 code of $name would be longer than 2048 characters; show one half with --solomon-only or --rome-only, or use a shorter name or domain"
+        fi
+        cat "$SECRETS/err" >&2
+        cleanup
         die "could not create the 2-in-1 code of $name"
+    fi
+    cleanup
     [[ $payload == CUVEN1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected payload"
     if ((!PAYLOAD_ONLY)); then
         log "This QR code sets up both Cuven Solomon and Cuven Rome (Rome user $name)."
