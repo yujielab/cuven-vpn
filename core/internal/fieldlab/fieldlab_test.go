@@ -7,6 +7,8 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -386,4 +388,156 @@ func TestUDPProxy(t *testing.T) {
 		t.Fatalf("stats up %+v down %+v", up, down)
 	}
 	_ = netip.Addr{}
+}
+
+// TestUDPProxyMTU: datagrams whose IPv4 packet exceeds the path MTU are
+// dropped and counted; the largest size is recorded.
+func TestUDPProxyMTU(t *testing.T) {
+	echo, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			_, _ = echo.WriteToUDP(buf[:n], from)
+		}
+	}()
+	p, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	c, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(p.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	buf := make([]byte, 4096)
+	for _, size := range []int{1400 - 28, 1400 - 27} {
+		if _, err := c.Write(make([]byte, size)); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		n, err := c.Read(buf)
+		if fits := size+28 <= 1400; fits != (err == nil && n == size) {
+			t.Fatalf("size %d: fits %v, read %d %v", size, fits, n, err)
+		}
+	}
+	up, down := p.MTUStats()
+	if up.Oversize != 1 || up.MaxSize != 1401 || down.Oversize != 0 || down.MaxSize != 1400 {
+		t.Fatalf("up %+v down %+v", up, down)
+	}
+	if (Path{}).mtu() != DefaultMTU {
+		t.Fatal("default MTU")
+	}
+	// Fragmenting: the oversize datagram arrives whole, as two pieces of
+	// 1368 and 61 bytes (one extra 20-byte header) on the link.
+	pf, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400, Fragment: true}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pf.Close()
+	cf, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(pf.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cf.Close()
+	if _, err := cf.Write(make([]byte, 1409)); err != nil {
+		t.Fatal(err)
+	}
+	_ = cf.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, err := cf.Read(buf); err != nil || n != 1409 {
+		t.Fatalf("fragmented datagram: %d %v", n, err)
+	}
+	fu, fd := pf.MTUStats()
+	ls, _ := pf.Stats()
+	if fu.Fragmented != 1 || fu.Oversize != 0 || fd.Fragmented != 1 || ls.Sent != 2 || ls.BytesDelivered != 1409+20 {
+		t.Fatalf("up %+v down %+v link %+v", fu, fd, ls)
+	}
+	var st MTUStats
+	if got := (&UDPProxy{mtu: 1400, frag: true}).split(1409, &st); len(got) != 2 || got[0] != 1368 || got[1] != 61 {
+		t.Fatalf("split %v", got)
+	}
+	if got := (&UDPProxy{mtu: 1400, frag: true}).split(3000, &st); got != nil {
+		t.Fatalf("three fragments: %v", got)
+	}
+}
+
+// TestFailsOnPath is R4's WireGuard-1420 case: on a 1400-byte black-hole
+// path every WireGuard run stalls at 0. The row fails on the path, is kept
+// out of the paired analysis, and the table shows Solomon's own goodput,
+// never a relative difference against a zero base.
+func TestFailsOnPath(t *testing.T) {
+	c := Cell{HigherIsBetter: true}
+	c.Rows = []Row{{Key: "solomon", Reference: true}, {Key: "wireguard", Protocol: "WireGuard", Mode: "MTU 1420"}}
+	RunCell(&c, 10, 20, func(i int) uint64 { return uint64(i + 1) }, func(k, i int, _ uint64) Run {
+		if k == 1 {
+			return Run{Value: 0, Flag: "stall: no data for 10s inside the span"}
+		}
+		return Run{Value: 6.6 + 0.01*float64(i%3)}
+	})
+	k := c.Comparisons[0]
+	if !strings.HasPrefix(k.Verdict, "other row fails on this path (20/20 runs flagged: stall") || k.All.Pairs != 0 {
+		t.Fatalf("%+v", k)
+	}
+	md := (&Scorecard{Label: Label, Cells: []Cell{c}}).Markdown()
+	for _, want := range []string{"「此路径上无法工作」", "working row alone: 6.61"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "+0.0 %") {
+		t.Fatalf("relative against a zero base:\n%s", md)
+	}
+	// 70 % flagged is not dead; both dead is "both fail".
+	r := row(false, -1, -1, -1, -1, -1, -1, -1, 5, 5, 5)
+	if dead, _ := r.FailsOnPath(); dead {
+		t.Fatal("70 % flagged is not dead")
+	}
+	all := row(true, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)
+	if Compare(up, all, row(false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)).Verdict != "both fail on this path" {
+		t.Fatal("both fail")
+	}
+	if got := analysisCell(Analysis{Pairs: 10, Diff: Summary{Mean: 6.6}}); !strings.Contains(got, "zero base") {
+		t.Fatal(got)
+	}
+}
+
+// TestMain doubles as a crashing client helper for TestClientExitFlag.
+func TestMain(m *testing.M) {
+	if os.Getenv("FIELDLAB_TEST_CLIENT") == "panic-goroutine" {
+		fmt.Fprintln(os.Stderr, TunnelMarker)
+		go func() { panic("boom in a carrier goroutine") }()
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestClientExitFlag: a client that panics on a spawned goroutine after the
+// tunnel marker is a flagged run, not a harness failure; a pre-setup error
+// stays a harness failure.
+func TestClientExitFlag(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), "FIELDLAB_TEST_CLIENT=panic-goroutine")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the helper should exit non-zero")
+	}
+	if f := ClientExitFlag([]byte(stderr.String())); f != "client crashed: panic: boom in a carrier goroutine" {
+		t.Fatalf("%q from %q", f, stderr.String())
+	}
+	if f := ClientExitFlag([]byte("cuven-fieldlab: open setup.json: no such file\n")); f != "" {
+		t.Fatalf("pre-setup error flagged: %q", f)
+	}
+	if f := ClientExitFlag([]byte(TunnelMarker + "\ncuven-fieldlab: killed\n")); f != "client exited after the tunnel started: cuven-fieldlab: killed" {
+		t.Fatal(f)
+	}
 }

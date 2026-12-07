@@ -70,7 +70,7 @@ const (
 	// that carries an authorized speed test upload, as large as the TCP
 	// carrier's HTTP/2 window, so the relay's window does not cap the upload
 	// it measures (allowWindowIncrease).
-	speedReceiveWindow = TCPCarrierWindow
+	speedReceiveWindow = relayCarrierWindow
 )
 
 // Tests change these.

@@ -112,6 +112,26 @@ func TestPQRoutes(t *testing.T) {
 			t.Fatalf("%v, padded: HTTP %d with %d bytes, want %d and %d", err, code, lastAnswer, want, pqpsk.PaddedSize)
 		}
 	}
+	// R1: a refusal sent before the body is read (the key's limiter) is padded too, by the announced length. Exhaust
+	// the limiter with padded requests: the 429 carries PaddedSize bytes.
+	helper.err = nil
+	limited := false
+	for range int(pqKeyLimit.burst) + 5 {
+		code := send(path, true, pqpsk.PadRequest(revert))
+		if code == http.StatusTooManyRequests {
+			if lastAnswer != pqpsk.PaddedSize {
+				t.Fatalf("pre-body 429 to a padded request: %d bytes, want %d", lastAnswer, pqpsk.PaddedSize)
+			}
+			limited = true
+			break
+		}
+	}
+	if !limited {
+		t.Fatal("the limiter never refused")
+	}
+	if code := send(path, true, revert); code != http.StatusTooManyRequests || lastAnswer != 0 {
+		t.Fatalf("pre-body 429 to an unpadded request: HTTP %d with %d bytes, want 429 and none", code, lastAnswer)
+	}
 }
 
 // TestPQRoutesLimit: each relay key has its own allowance, refilled over time, within a global one.

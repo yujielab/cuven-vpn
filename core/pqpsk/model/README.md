@@ -20,7 +20,8 @@ shows the queries above can fail at all:
 - `no-proof-check.pv`: the helper rotates without checking the proof; query 2 is false.
 - `no-revert-proof.pv`: the helper reverts without checking the proof; query 4 is false.
 
-Limits of the model, stated so nobody reads more into it: the exporter is chosen by the attacker (a compromised
+Limits of the model, stated so nobody reads more into it: ML-KEM decapsulation uses implicit rejection (a foreign
+ciphertext yields an unrelated secret, never a failure), as ML-KEM-768 does. the exporter is chosen by the attacker (a compromised
 relay), so it shows nothing about binding a request to its TLS connection, and the correspondences are
 non-injective (a captured request can be replayed to the helper, which only rotates the key again: a denial of
 service, never a disclosure). Two reverts are not modelled because they take no device proof and only restore
@@ -53,9 +54,11 @@ Every query must print `is true`:
 2. `ClientKey ==> RelayKey`: the client uses a key only when the relay derived the same key from the same PQInit
    and PQAck; before the compromise only a holder of the relay key can seal either envelope.
 
-`mutants/i12a-no-kem.pv` derives k without ss_mlkem; query 1 is false.
+`mutants/i12a-no-kem.pv` derives k without ss_mlkem; query 1 is false. `mutants/i12a-no-echo.pv` drops the
+client's check of the ack's echo; query 2 is false.
 
-Limits: a holder of the relay key in phase 0 can be an active man in the middle, as the code's comment states (the
+Limits: ML-KEM decapsulation uses implicit rejection (a foreign ciphertext yields an unrelated secret, never a
+failure), as ML-KEM-768 does, so query 2 rests on the echo check and not on a decapsulation failure. A holder of the relay key in phase 0 can be an active man in the middle, as the code's comment states (the
 model does not claim otherwise: query 2 is about phase 0 without the key). The correspondence is non-injective, the
 fragmenting of PQInit and the echo's 16-byte truncation are not modelled, and "cuven/v4" names two derivations whose
 inputs differ (the root's ikm is the relay key, k's is the concatenation), which the random-oracle model treats as

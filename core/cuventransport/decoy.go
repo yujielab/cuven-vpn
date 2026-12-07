@@ -54,7 +54,7 @@ var (
 // relay-wide: about 64 bodies of decoyBodyLimit. Tests shrink it.
 //
 // It keeps unauthenticated memory bounded on a TCP port with the carrier,
-// whose HTTP/2 connections grant TCPCarrierWindow (8 MiB): the server
+// whose HTTP/2 connections grant relayCarrierWindow (8 MiB): the server
 // buffers a request body until its handler reads it, so a decoy that waited
 // for its origin with the body unread let each of the 512 connections hold
 // 8 MiB, 4 GiB in all, where Go's default window allowed 512 MiB. So the

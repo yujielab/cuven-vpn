@@ -76,3 +76,39 @@ U1 integration (after the W1 FLOOR lane) and N8 adds the stats fields.
   - in `runChannel`, use `d = channel.FloorDraw(d, e.maxWire)` after `cuventransport.BucketSize(...)` and before
     `channelRow`;
   - in `simulateChannel`, call `p.SetFloor(true)` after `channel.New`.
+
+## DESIGN18 field lab (Go: `core/internal/fieldlab`, build tags `fieldlab advlab`)
+
+Frozen API (R3 OK, round 4; merged to dev as ee4d4ca, 2026-12-03). Shapes: `Run`, `Row`, `Cell` (with
+`Comparisons`), `Comparison`/`Analysis`, `Summary`, `Machine`, `Scorecard`, `Transfer`; run loop `RunCell`; verdicts
+`Compare`/`Cell.Finish`. Verdict rules, also frozen:
+- A paired t 95 % interval of the reference row minus the other, over seeds, analysed twice: over clean pairs and over
+  all kept pairs. A lead or a loss needs both analyses to have ≥ 10 pairs, an interval excluding 0, and ≥ 5 % relative
+  effect. Otherwise the verdict is a tie.
+- Rows run interleaved until the reference has ≥ 10 kept and ≥ 10 clean pairs with every row, capped at 2n indices.
+  Short at the cap, the verdict is "unstable".
+- `Run.Harness` covers only runner-attributable failures (helper start/exit, setup, keys, direction check). These runs
+  are rerun and never compared.
+- `Run.Flag` covers protocol behaviour: a gap ≥ 1 s, < 10 % of the path rate on a clean path, or a tunnel that did not
+  come up, connect, carry data, or whose client crashed (at 0). Flagged runs are kept at their measured value.
+- A cell where any row had more than one harness failure is noted "not for publication". So is a scorecard with
+  `CUVEN_FIELDLAB_*` diagnostics set (`-diag`).
+
+Addendum 2026-12-06 (additive, lead OK; no frozen field changed, verdict rules untouched): `Path.MTU` (IPv4 packet
+bytes, 0 = `DefaultMTU` 1500). UDPProxy drops bigger datagrams without ICMP. `RunStats` gains `UpMTU`/`DownMTU`
+`{Oversize, MaxSize}`. Default cells: clean, deep queue (3 BDP), cellular-like (MTU 1400) and 3 % loss, each named
+with its queue depth and MTU.
+
+Addendum 2026-12-06, second (frozen rule added by the lead's decision on R4's review):
+- A row flagged on ≥ 80 % of its kept runs in a cell (`DeadShare`, `Row.FailsOnPath`) is reported as
+  「此路径上无法工作」 / "fails on this path (k/N runs flagged: <first reason>)". It does not enter the paired analysis.
+- The comparison reads "other row fails on this path", "reference fails on this path" or "both fail on this path".
+  The table shows the working row's absolute goodput and 95 % interval instead of a difference.
+- No relative difference is printed against a zero base.
+- The MTU cells are two: "cellular-like, PMTU black hole (no ICMP)" (`-paths blackhole-1400`) is a strict worst case,
+  oversize packets dropped both ways without ICMP. "cellular-like, fragmenting" (`-paths fragment-1400`,
+  `Path.Fragment`) delivers them as two IPv4 fragments: one extra 20-byte header, each fragment crossing the link and
+  its loss alone. `MTUStats` gains `Fragmented`.
+- Path keys for `-paths`: clean, deep-queue, blackhole-1400, fragment-1400, loss-3. An unknown key is an error.
+- The client prints `fieldlab.TunnelMarker` after its harness steps. A crash on any goroutine, or an exit after the
+  marker, is a flagged run at 0 ("client crashed: …"), not a harness failure.

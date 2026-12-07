@@ -278,10 +278,10 @@ func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.Add
 // phases of the other carrier against the same address.
 func (m *carrierManager) connectPhaseTwo(ctx context.Context, endpoint netip.AddrPort, hint netpath.Hint, w *phaseOneWinner) (*activeCarrier, error) {
 	if w.udp {
-		return m.finish(ctx, w.pending)
+		return m.finish(ctx, w.pending, endpoint)
 	}
 	failures := w.failures
-	ac, err := m.finish(ctx, w.pending)
+	ac, err := m.finish(ctx, w.pending, endpoint)
 	if err == nil {
 		m.learn(w.network, w.kind, ac, &failures, w.quicLost)
 		return ac, nil
@@ -311,7 +311,7 @@ func (m *carrierManager) tryCarrier(ctx context.Context, kind Carrier, endpoint 
 	if err != nil {
 		return nil, err
 	}
-	return m.finish(ctx, pending)
+	return m.finish(ctx, pending, endpoint)
 }
 
 func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoint netip.AddrPort, hint netpath.Hint) (pendingCarrier, error) {
@@ -323,7 +323,7 @@ func (m *carrierManager) dialPhaseOne(ctx context.Context, kind Carrier, endpoin
 
 // finish runs phase 2: authorization, then one relay probe. A carrier that
 // can sends the probe in its request body (earlyProber).
-func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*activeCarrier, error) {
+func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, endpoint netip.AddrPort) (*activeCarrier, error) {
 	token, ack, done := m.newProbeWaiter()
 	defer done()
 	authorizeCtx, cancel := context.WithTimeout(ctx, phaseOneTimeout)
@@ -331,14 +331,53 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	var codec *cuventransport.Codec
 	var err error
 	early, sent := pending.(earlyProber)
-	if sent {
+	var plan openingPlan
+	coalesce, coalesces := pending.(coalescer)
+	// The grant memory knows a relay by its key and its address: another relay behind the same name is new.
+	relay := m.relayID + "|" + endpoint.String()
+	if coalesces {
+		plan = m.opening.planFor(coalesce.carrierKind(), relay, coalesce.zeroRTT())
+	}
+	// A flight that carried the initiation and failed gives it back, at its original age, for the carrier that
+	// tries next (another carrier or address): WireGuard would retransmit only after 5 s, past the relay's
+	// wait for the first WireGuard packet. This helps when the relay refused the request without reading its body
+	// (busy, a stopped stream). When it had already forwarded the initiation, WireGuard refuses the copy (same
+	// timestamp) and the handshake waits for WireGuard's retransmission, as a first handshake lost after
+	// authorization does today.
+	giveBack := func() {
+		if plan.Initiation != nil {
+			m.opening.restore(plan)
+		}
+	}
+	switch {
+	case plan.Initiation != nil:
+		// DESIGN15 I2b: the held WireGuard initiation rides in the request flight, behind the early probe where
+		// the carrier sends one.
+		var probe []byte
+		if sent {
+			probe = token[:]
+		}
+		coalescedFlights.Add(1)
+		if coalesceTestFail != nil && coalesceTestFail(coalesce.carrierKind()) {
+			// As a relay that refuses the request without reading its body (busy, stopped stream).
+			pending.abandon()
+			conn, codec, err = nil, nil, errors.New("test: coalesced flight refused")
+		} else {
+			conn, codec, err = coalesce.authorizeCoalesced(authorizeCtx, probe, plan.Initiation)
+		}
+	case sent:
 		conn, codec, err = early.authorizeWithProbe(authorizeCtx, token[:])
-	} else {
+	default:
 		conn, codec, err = pending.authorize(authorizeCtx)
 	}
 	cancel()
 	if err != nil {
+		giveBack()
 		return nil, err
+	}
+	if coalesces {
+		// A relay that sends no negotiation header (an older build) grants nothing.
+		m.opening.grant(relay, conn.relayFeatures().Granted(cuventransport.NegCW))
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
 	go m.pump(ac)
@@ -347,7 +386,15 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier) (*a
 	cancel()
 	if err != nil {
 		_ = conn.Close()
+		giveBack()
 		return nil, err
+	}
+	if plan.Initiation == nil {
+		// An initiation held for a flight that did not carry it goes now, so WireGuard does not wait out its
+		// 5 s retransmission.
+		if held := m.opening.take(); held != nil {
+			_, _ = m.send(ac, cuventransport.Data, held)
+		}
 	}
 	return ac, nil
 }

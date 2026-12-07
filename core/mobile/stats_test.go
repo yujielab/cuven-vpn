@@ -144,6 +144,8 @@ func TestStatsWireSource(t *testing.T) {
 		shaperOff.fill(&test.want)
 		// Nor a selectable congestion controller; 自动 is not chosen.
 		test.want.TunnelCCFallbacks, test.want.TunnelCCAutoSwitches = -1, -1
+		// Nor does it count envelopes sent while idle.
+		test.want.IdlePacketsSent = -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()

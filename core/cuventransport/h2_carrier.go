@@ -15,16 +15,24 @@ import (
 // h2Protocol is the ALPN protocol of HTTP/2 over TLS.
 const h2Protocol = "h2"
 
-// TCPCarrierWindow is the HTTP/2 flow-control window, per stream and per
-// connection, that each end of the TCP carrier grants for what it receives:
-// the relay for uploads, the client for downloads. The carrier is one stream,
-// so one window per round trip is its ceiling: 8 MiB is 224 Mbit/s at 300 ms,
-// where the Go server's default of 1 MiB allowed 28 Mbit/s. It also bounds
-// what one connection can hold unread in memory, which matters to the iOS
-// extension and to a relay with hundreds of connections. Windows are
-// announced in SETTINGS and WINDOW_UPDATE, so ends with other windows keep
-// working; only the values change, not the frames or their sizes.
-const TCPCarrierWindow = 8 << 20
+// TCPCarrierWindow is the HTTP/2 flow-control window, per stream and per connection, that the client grants the
+// relay for downloads on the TCP carrier. The carrier is one stream, so one window per round trip is its download
+// ceiling: 4 MiB is 168 Mbit/s at 200 ms and 112 Mbit/s at 300 ms, above the bandwidth-delay product of a
+// 100 Mbit/s, 200 ms path (2.5 MB). It is also the largest buffer a relay can fill in the iOS extension.
+//
+// Measured (wg perf harness, TCP carrier, downstream, 20 and 100 Mbit/s at 80 and 200 ms, three runs each, handoff
+// edge.md): 2, 4 and 8 MiB gave the same goodput within run-to-run spread on every path, so 8 MiB bought nothing.
+// 2 MiB is under the 100 Mbit/s × 200 ms BDP, which the harness could not saturate, so 4 MiB keeps that margin.
+//
+// Windows are announced in SETTINGS and WINDOW_UPDATE, so ends with other windows keep working; only the values
+// change, not the frames or their sizes.
+const TCPCarrierWindow = 4 << 20
+
+// relayCarrierWindow is the relay's own HTTP/2 receive window on a TCP port with the carrier (uploads): unchanged
+// at 8 MiB, which the relay announces to every connection when the persona is off (pinned in testdata/persona/
+// off*.json) and raises an authorized carrier to with h2lite. Relay memory is bounded separately (decoyBodyBudget,
+// the admission limits).
+const relayCarrierWindow = 8 << 20
 
 // TLSSession is the part of a TLS connection's state the Cuven exporters
 // need. crypto/tls and uTLS fill it alike (TLSSessionFromState,

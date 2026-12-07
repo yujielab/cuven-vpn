@@ -180,7 +180,7 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
-	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, true, stopCancellation)
+	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, nil, true, stopCancellation)
 	if err != nil {
 		return nil, nil, err
 	}
