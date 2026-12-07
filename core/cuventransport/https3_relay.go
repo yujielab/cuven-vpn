@@ -1328,6 +1328,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
+	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
+		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
+		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
+		trm := h.hub.tcpTerm.newSession(ctx, bearer)
+		slot.trm.Store(trm)
+		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
+	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
@@ -1353,15 +1360,12 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var trmDone <-chan struct{} // LOSSY-5: an early session's TCP-TERM controller installed (or given up)
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
-		// refuses a change before), and this session's CONNECT streams, on this connection only, while it runs.
+		// refuses a change before); the session's CONNECT streams were set up before the 200.
 		if early {
 			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
 		} else {
 			h.hub.applyTrmDownlink(conn, granted)
 		}
-		trm := h.hub.tcpTerm.newSession(ctx, bearer)
-		slot.trm.Store(trm)
-		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 	}
 	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
 	h.hub.applyGuardDownlink(ctx, conn, granted, early)
