@@ -1,0 +1,1309 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "90739180",
+  "when": "2026-12-07T21:00:25.424556449Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1300",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 1.48,
+    "loadEnd": 0,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk upload (counted at the receiver), UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped [sender set cubic]",
+      "metric": "goodput over 20s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:01:03Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:01:08Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:01:52Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:01:57Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:02:40Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:02:45Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:03:29Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:03:34Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:04:17Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:04:22Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:05:06Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:05:11Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:05:55Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:06:00Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:06:44Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:06:49Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:07:32Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:07:37Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:08:21Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:08:26Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:09:10Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:09:15Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:09:59Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:10:04Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 12,
+              "seed": 1592590348,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:10:47Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:10:52Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 13,
+              "seed": 1592590349,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:11:36Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:11:41Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 14,
+              "seed": 1592590350,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:12:25Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:12:30Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 15,
+              "seed": 1592590351,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:13:14Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:13:19Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 16,
+              "seed": 1592590352,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:14:02Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:14:07Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 17,
+              "seed": 1592590353,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:14:51Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:14:56Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 18,
+              "seed": 1592590354,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:15:40Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:15:45Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 19,
+              "seed": 1592590355,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:16:29Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:16:34Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 20,
+              "seed": 1592590356,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:17:17Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:17:22Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 21,
+              "seed": 1592590357,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:18:06Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:18:11Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 22,
+              "seed": 1592590358,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:18:54Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:18:59Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 23,
+              "seed": 1592590359,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:19:43Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:19:48Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 24,
+              "seed": 1592590360,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:20:31Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:20:36Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 25,
+              "seed": 1592590361,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:21:20Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:21:25Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 26,
+              "seed": 1592590362,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:22:08Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:22:13Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 27,
+              "seed": 1592590363,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:22:57Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:23:02Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 28,
+              "seed": 1592590364,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:23:46Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:23:51Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 29,
+              "seed": 1592590365,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:24:34Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:24:39Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            }
+          ],
+          "capped": true,
+          "summary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          },
+          "cleanSummary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "connect, cold, UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped [sender set cubic]",
+      "metric": "client launch to the first inner response byte",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:25:24Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:25:29Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:26:13Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:26:18Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:01Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:06Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:50Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:55Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:28:39Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:28:44Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:29:27Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:29:32Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:30:16Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:30:21Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:05Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:10Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:53Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:58Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:32:42Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:32:47Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:33:31Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:33:36Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:34:19Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:34:24Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 12,
+              "seed": 1592590348,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:08Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:35:13Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 13,
+              "seed": 1592590349,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:56Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:01Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 14,
+              "seed": 1592590350,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:36:45Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:50Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 15,
+              "seed": 1592590351,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:37:33Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:37:38Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 16,
+              "seed": 1592590352,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:38:22Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:38:27Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 17,
+              "seed": 1592590353,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:11Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:39:16Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 18,
+              "seed": 1592590354,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:59Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:04Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 19,
+              "seed": 1592590355,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:40:48Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:53Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 20,
+              "seed": 1592590356,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:41:37Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:41:42Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 21,
+              "seed": 1592590357,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:42:25Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:42:30Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 22,
+              "seed": 1592590358,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:43:14Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:43:19Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 23,
+              "seed": 1592590359,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:03Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:08Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 24,
+              "seed": 1592590360,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:51Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:56Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 25,
+              "seed": 1592590361,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:45:40Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:45:45Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 26,
+              "seed": 1592590362,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:46:29Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:46:34Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 27,
+              "seed": 1592590363,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:47:17Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:47:22Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 28,
+              "seed": 1592590364,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:06Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:48:11Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 29,
+              "seed": 1592590365,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:55Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:49:00Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            }
+          ],
+          "capped": true,
+          "summary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          },
+          "cleanSummary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "connect, cold, on the wire, UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped [sender set cubic]",
+      "metric": "the client's first packet to the first inner response byte",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:25:24Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:25:29Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:26:13Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:26:18Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:01Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:06Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:50Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:55Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:28:39Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:28:44Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:29:27Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:29:32Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:30:16Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:30:21Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:05Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:10Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:53Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:58Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:32:42Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:32:47Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:33:31Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:33:36Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:34:19Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:34:24Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 12,
+              "seed": 1592590348,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:08Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:35:13Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 13,
+              "seed": 1592590349,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:56Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:01Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 14,
+              "seed": 1592590350,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:36:45Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:50Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 15,
+              "seed": 1592590351,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:37:33Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:37:38Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 16,
+              "seed": 1592590352,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:38:22Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:38:27Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 17,
+              "seed": 1592590353,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:11Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:39:16Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 18,
+              "seed": 1592590354,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:59Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:04Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 19,
+              "seed": 1592590355,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:40:48Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:53Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 20,
+              "seed": 1592590356,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:41:37Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:41:42Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 21,
+              "seed": 1592590357,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:42:25Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:42:30Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 22,
+              "seed": 1592590358,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:43:14Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:43:19Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 23,
+              "seed": 1592590359,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:03Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:08Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 24,
+              "seed": 1592590360,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:51Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:56Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 25,
+              "seed": 1592590361,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:45:40Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:45:45Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 26,
+              "seed": 1592590362,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:46:29Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:46:34Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 27,
+              "seed": 1592590363,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:47:17Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:47:22Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 28,
+              "seed": 1592590364,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:06Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:48:11Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 29,
+              "seed": 1592590365,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:55Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:49:00Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          },
+          "cleanSummary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "connect, cold, launch to ready, UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped [sender set cubic]",
+      "metric": "client launch to ready (process start; Solomon also its handshake and the engine's 100 ms handshake poll)",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:25:24Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:25:29Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:26:13Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:26:18Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:01Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:06Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:50Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:55Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:28:39Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:28:44Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:29:27Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:29:32Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:30:16Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:30:21Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:05Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:10Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:53Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:58Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:32:42Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:32:47Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:33:31Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:33:36Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:34:19Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:34:24Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 12,
+              "seed": 1592590348,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:08Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:35:13Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 13,
+              "seed": 1592590349,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:56Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:01Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 14,
+              "seed": 1592590350,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:36:45Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:50Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 15,
+              "seed": 1592590351,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:37:33Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:37:38Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 16,
+              "seed": 1592590352,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:38:22Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:38:27Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 17,
+              "seed": 1592590353,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:11Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:39:16Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 18,
+              "seed": 1592590354,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:59Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:04Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 19,
+              "seed": 1592590355,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:40:48Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:53Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 20,
+              "seed": 1592590356,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:41:37Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:41:42Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 21,
+              "seed": 1592590357,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:42:25Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:42:30Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 22,
+              "seed": 1592590358,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:43:14Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:43:19Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 23,
+              "seed": 1592590359,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:03Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:08Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 24,
+              "seed": 1592590360,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:51Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:56Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 25,
+              "seed": 1592590361,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:45:40Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:45:45Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 26,
+              "seed": 1592590362,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:46:29Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:46:34Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 27,
+              "seed": 1592590363,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:47:17Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:47:22Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 28,
+              "seed": 1592590364,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:06Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:48:11Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 29,
+              "seed": 1592590365,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:55Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:49:00Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          },
+          "cleanSummary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "connect, warm, UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped [sender set cubic]",
+      "metric": "a new inner connection on the running tunnel, to its first response byte",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "UDP blocked: 20 Mbit/s 80 ms, every UDP packet dropped",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:25:24Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:25:29Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:26:13Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:26:18Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:01Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:06Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:27:50Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:27:55Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:28:39Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:28:44Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:29:27Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:29:32Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:30:16Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:30:21Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:05Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:10Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:31:53Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:31:58Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:32:42Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:32:47Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:33:31Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:33:36Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:34:19Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:34:24Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 12,
+              "seed": 1592590348,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:08Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:35:13Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 13,
+              "seed": 1592590349,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:35:56Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:01Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 14,
+              "seed": 1592590350,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:36:45Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:36:50Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 15,
+              "seed": 1592590351,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:37:33Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:37:38Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 16,
+              "seed": 1592590352,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:38:22Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:38:27Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 17,
+              "seed": 1592590353,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:11Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:39:16Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 18,
+              "seed": 1592590354,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:39:59Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:04Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 19,
+              "seed": 1592590355,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:40:48Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:40:53Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 20,
+              "seed": 1592590356,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:41:37Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:41:42Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 21,
+              "seed": 1592590357,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:42:25Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:42:30Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 22,
+              "seed": 1592590358,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:43:14Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:43:19Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 23,
+              "seed": 1592590359,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:03Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:08Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 24,
+              "seed": 1592590360,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:44:51Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:44:56Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 25,
+              "seed": 1592590361,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:45:40Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:45:45Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 26,
+              "seed": 1592590362,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:46:29Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:46:34Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 27,
+              "seed": 1592590363,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:47:17Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:47:22Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 28,
+              "seed": 1592590364,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:06Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:48:11Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            },
+            {
+              "index": 29,
+              "seed": 1592590365,
+              "value": 0,
+              "harness": "start hysteria2-brutal: client not ready (tcp:1080): 2026-12-07T21:48:55Z\t\u001b[34mINFO\u001b[0m\tclient mode\n2026-12-07T21:49:00Z\t\u001b[31mFATAL\u001b[0m\tfailed to initialize client\t{\"error\": \"connect error: timeout: n…",
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          },
+          "cleanSummary": {
+            "n": 0,
+            "mean": 0,
+            "sd": 0,
+            "lo": 0,
+            "hi": 0,
+            "median": 0,
+            "q1": 0,
+            "q3": 0,
+            "p10": 0,
+            "p90": 0,
+            "values": null
+          }
+        }
+      ]
+    }
+  ],
+  "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so.",
+  "diagnostics": [
+    "partial; measures done: up/hysteria2-brutal,up,connect/hysteria2-brutal,connect"
+  ]
+}
