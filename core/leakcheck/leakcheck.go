@@ -76,6 +76,64 @@ type Config struct {
 	// TunnelAddrs are the tunnel's own addresses: a probe socket that got one of them as its local address went
 	// into the tunnel (the OS rerouted the bound socket), so an answer on it is not a leak.
 	TunnelAddrs []netip.Addr
+	// Link returns the bound interface's current addresses (InterfaceLink), nil when it is gone or down; LinkAddrs
+	// are its addresses when the control ran. A round counts only while the interface is up and still has one of
+	// them, before and after: otherwise (the interface died, or the device moved to another network) silence says
+	// nothing about the path traffic now takes, and every probe not answered is an error. Nil Link: no check
+	// (tests, the lab).
+	Link      func() []netip.Addr
+	LinkAddrs []netip.Addr
+}
+
+// InterfaceLink returns a Link for the interface the BoundDialer binds to (by index when one is given, else by
+// name; with both, they must agree).
+func InterfaceLink(ifname string, ifindex int) func() []netip.Addr {
+	return func() []netip.Addr {
+		var ifi *net.Interface
+		var err error
+		if ifindex > 0 {
+			ifi, err = net.InterfaceByIndex(ifindex)
+		} else {
+			ifi, err = net.InterfaceByName(ifname)
+		}
+		if err != nil || ifi.Flags&net.FlagUp == 0 || ifname != "" && ifi.Name != ifname {
+			return nil
+		}
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			return nil
+		}
+		var out []netip.Addr
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok {
+				if ip, ok := netip.AddrFromSlice(n.IP); ok {
+					out = append(out, ip.Unmap().WithZone(""))
+				}
+			}
+		}
+		return out
+	}
+}
+
+// linkHolds reports whether the bound interface is up and, once the control has run, still has one of its
+// addresses.
+func (c Config) linkHolds() bool {
+	if c.Link == nil {
+		return true
+	}
+	now := c.Link()
+	if len(now) == 0 {
+		return false
+	}
+	if c.LinkAddrs == nil {
+		return true
+	}
+	for _, a := range now {
+		if slices.Contains(c.LinkAddrs, a) {
+			return true
+		}
+	}
+	return false
 }
 
 // Result is one probe's reading.
@@ -112,8 +170,7 @@ func probeErr(err error) bool {
 // blockedPath reports whether err means the packet did not get out (or nothing came back): a timeout, an unreachable
 // network or host, or a send the OS refused.
 func blockedPath(err error) bool {
-	var ne net.Error
-	return errors.As(err, &ne) && ne.Timeout() || errors.Is(err, os.ErrDeadlineExceeded) ||
+	return errors.Is(err, os.ErrDeadlineExceeded) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT) ||
 		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) ||
 		errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
@@ -154,10 +211,12 @@ func (c Config) Probes() []Probe {
 	return out
 }
 
-// Round runs every probe of cfg once, in parallel, and returns their results in Probes order.
+// Round runs every probe of cfg once, in parallel, and returns their results in Probes order. If the bound interface
+// did not hold (Config.Link) before and after, every reading but a leak is an error.
 func Round(ctx context.Context, d Dialer, cfg Config) []Result {
 	probes := cfg.Probes()
 	out := make([]Result, len(probes))
+	held := cfg.linkHolds()
 	var wg sync.WaitGroup
 	for i, p := range probes {
 		wg.Add(1)
@@ -167,6 +226,13 @@ func Round(ctx context.Context, d Dialer, cfg Config) []Result {
 		}()
 	}
 	wg.Wait()
+	if !held || !cfg.linkHolds() {
+		for i := range out {
+			if !out[i].Answered || out[i].Refused || out[i].Inside {
+				out[i] = Result{Probe: out[i].Probe, Err: true} // the link changed: nothing but a leak counts
+			}
+		}
+	}
 	return out
 }
 
@@ -305,6 +371,8 @@ func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr)
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) }) // cancelled: stop waiting
+	defer stop()
 	query := slices.Clone(dnsQuery)
 	var id [2]byte
 	rand.Read(id[:])
@@ -316,6 +384,9 @@ func dnsAnswered(ctx context.Context, d Dialer, cfg Config, resolver netip.Addr)
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return false, false, false, ctx.Err() // cut short: says nothing
+			}
 			return readErr(err)
 		}
 		if n >= 2 && binary.BigEndian.Uint16(buf) == binary.BigEndian.Uint16(id[:]) {
@@ -349,4 +420,11 @@ func tcpAnswered(ctx context.Context, d Dialer, cfg Config, addr netip.AddrPort)
 		return true, false, true, nil // no local address: the path is unknown (Judge)
 	}
 	return false, false, false, err
+}
+
+// SetDNSPortForTest points the DNS probes at port (other packages' tests); it returns the restore.
+func SetDNSPortForTest(port uint16) (restore func()) {
+	old := dnsPort
+	dnsPort = port
+	return func() { dnsPort = old }
 }

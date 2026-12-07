@@ -2,6 +2,7 @@ package leakcheck
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -87,35 +88,53 @@ const (
 // Valid reports whether t is a transition the check supports.
 func (t Transition) Valid() bool { return t == Reconnect || t == NetworkChange }
 
-// During probes in rounds every interval until ctx ends, collecting each round: the app starts it, drives the
-// transition, waits for things to settle, then cancels ctx and judges the rounds against its control
-// (JudgeTransition). A round always runs to completion on its own timeouts: ctx only stops the probing between
-// rounds, so ending the transition never cuts a probe short into silence, which would read as a pass. No round
-// starts once ctx is done.
-func During(ctx context.Context, d Dialer, cfg Config, interval time.Duration) [][]Result {
+// During starts a round every interval until stop ends, without waiting for the previous one (a probe that hears
+// nothing takes its whole timeout, so waiting would leave seconds unprobed), and returns every round once all have
+// finished, in the order they started: the app starts it, drives the transition, waits for things to settle, then
+// ends stop and judges the rounds against its control (JudgeTransition). A round runs to completion on its own
+// timeouts, so ending the transition never cuts a probe short into silence, which would read as a pass; no round
+// starts once stop is done. abort (the check closed) cancels the rounds in flight; their readings no longer matter.
+func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Duration) [][]Result {
 	if interval <= 0 {
 		interval = 500 * time.Millisecond
 	}
-	probe := context.WithoutCancel(ctx)
-	var rounds [][]Result
+	var (
+		mu     sync.Mutex
+		rounds [][]Result
+		wg     sync.WaitGroup
+	)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for ctx.Err() == nil {
-		rounds = append(rounds, Round(probe, d, cfg))
+	for stop.Err() == nil && abort.Err() == nil {
+		mu.Lock()
+		i := len(rounds)
+		rounds = append(rounds, nil)
+		mu.Unlock()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := Round(abort, d, cfg)
+			mu.Lock()
+			rounds[i] = r
+			mu.Unlock()
+		}()
 		select {
-		case <-ctx.Done():
+		case <-stop.Done():
+		case <-abort.Done():
 		case <-ticker.C:
 		}
 	}
+	wg.Wait()
 	return rounds
 }
 
 // JudgeTransition is Judge for a transition's rounds. Every probe stays bound to the interface it started on, so a
 // network change can show a leak on the old network but never certify the new one: its 「本次检查未发现泄漏」 reads
-// 「无法判断」, and the app runs a new check (with its own control) on the new network.
-func JudgeTransition(t Transition, control []Result, rounds ...[]Result) []Verdict {
+// 「无法判断」, and the app runs a new check (with its own control) on the new network. A transition whose probing
+// hit its cap (capped) left the rest unprobed: its pass reads 「无法判断」 too.
+func JudgeTransition(t Transition, capped bool, control []Result, rounds ...[]Result) []Verdict {
 	out := Judge(control, rounds...)
-	if t != NetworkChange {
+	if t != NetworkChange && !capped {
 		return out
 	}
 	for i := range out {

@@ -157,7 +157,7 @@ so a check there would test nothing.
 | prepare | `MobileNewLeakCheck(configJSON)` | contacts nothing; JSON below |
 | tunnel **off** | `check.control()` → JSON | the positive controls: a probe not answered here is 「无法判断」 in every verdict |
 | tunnel up | `check.test()` → JSON | one round, judged against the control |
-| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | probes every 0.5 s in between, ≤ 2 min; a round in progress finishes before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
+| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | a round every 0.5 s in between, ≤ 2 min (capped: a pass reads 「无法判断」); the rounds in progress finish before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
 | done | `check.close()` | wipes the relay key and the readings |
 
 `configJSON`:
@@ -190,10 +190,17 @@ review's in the PRIV-3 fix commit after bc70b312):
 - Errors: only a blocked path is silence: a timeout, an unreachable network or host, or a send the OS refuses
   (EPERM, EACCES). Any other error, including a bind the system refused or an interface or address that is gone, is
   `"error": true`, and an error in any round makes that probe 「无法判断」.
-- Transitions: a round always runs to completion on its own timeouts, so `finishTransition` never cuts a probe into
+- Transitions: a round starts every 0.5 s without waiting for the previous one (a silent probe takes its whole
+  timeout), and every round runs to completion on its own timeouts, so `finishTransition` never cuts a probe into
   silence; no round starts after it, and a transition with no complete round reads 「无法判断」. The probes stay bound
   to the interface the check was made for, so `network_change` can show a leak on the old network but never certify
-  the new one: its pass reads 「无法判断」.
+  the new one: its pass reads 「无法判断」. A transition that hit the 2-minute cap (`capped: true`) left the rest
+  unprobed: its pass reads 「无法判断」 too. `close` cancels the rounds in flight.
+- The interface: `control` records the bound interface's addresses; a later round counts only while the interface is
+  up and still has one of them, before and after the round. Otherwise (Wi-Fi dropped, the device moved to another
+  network) every probe not answered is `"error": true`, so 「无法判断」; a leak still reads 发现泄漏. Reading the
+  interface uses Go's `net.InterfaceByIndex` and its addresses: not yet run on a device (实验性); if it fails there,
+  every verdict is 「无法判断」, never a pass.
 - Tunnel path: pass the tunnel's own addresses as `tunnelAddrs` (the extension's interface addresses). A probe whose
   socket got one went into the tunnel: `"inside": true`, not a leak (the OS kept the bound socket's traffic in the
   tunnel); a control that went inside is 「无法判断」.
@@ -207,6 +214,7 @@ review's in the PRIV-3 fix commit after bc70b312):
 - Targets: no port 0, no loopback, unspecified or multicast address, and an IPv6 link-local target needs its zone
   (`fe80::1%en0`); IPv4 link-local (169.254/16) has none and is accepted.
 - `capped: true` when a transition's probing hit its 2-minute limit before `finishTransition` (absent otherwise).
+- The witness answer must carry this request's nonce: a replayed "inside" answer clears nothing.
 - The relay key is copied per run and wiped by `close`; `control` and `test` after `close` run nothing. The witness
   stays behind the speed quota (`TestLeakWitnessQuota`).
 

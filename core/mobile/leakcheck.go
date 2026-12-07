@@ -34,8 +34,9 @@ type LeakCheck struct {
 	mu         sync.Mutex
 	control    []leakcheck.Result
 	transition leakcheck.Transition
-	cancel     context.CancelFunc
-	capped     context.Context // the transition's context: done before FinishTransition means the cap hit
+	cancel     context.CancelFunc // ends the transition's probing (FinishTransition)
+	abort      context.CancelFunc // cancels its rounds in flight (Close)
+	capped     context.Context    // the transition's context: done before FinishTransition means the cap hit
 	done       chan [][]leakcheck.Result
 	closed     bool
 }
@@ -136,6 +137,7 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 	if len(cfg.Probes()) == 0 {
 		return nil, errLeakConfig
 	}
+	cfg.Link = leakCheckLink(in.InterfaceName, in.InterfaceIndex)
 	return &LeakCheck{dialer: leakcheck.BoundDialer(in.InterfaceName, in.InterfaceIndex), cfg: cfg}, nil
 }
 
@@ -177,6 +179,11 @@ func (c *LeakCheck) Control() string {
 	}
 	cfg := c.snapshotLocked()
 	c.mu.Unlock()
+	// The interface's addresses now: later rounds count only while it keeps one of them.
+	var addrs []netip.Addr
+	if cfg.Link != nil {
+		addrs = cfg.Link()
+	}
 	results := leakcheck.Round(context.Background(), c.dialer, cfg)
 	clear(cfg.RelayKey)
 	c.mu.Lock()
@@ -184,7 +191,7 @@ func (c *LeakCheck) Control() string {
 	if c.closed {
 		return leakReport{Phase: "control"}.json()
 	}
-	c.control = results
+	c.control, c.cfg.LinkAddrs = results, addrs
 	return leakReport{Phase: "control", Results: results}.json()
 }
 
@@ -204,7 +211,7 @@ func (c *LeakCheck) Test() (string, error) {
 	return leakReport{Phase: "test", Results: round, Verdicts: leakcheck.Judge(control, round)}.json(), nil
 }
 
-// StartTransition starts probing every half second while the app drives the transition ("reconnect" or
+// StartTransition starts a round every half second (rounds overlap: a silent probe takes its whole timeout) while the app drives the transition ("reconnect" or
 // "network_change"). It needs the control and no transition in progress.
 func (c *LeakCheck) StartTransition(kind string) error {
 	quiet()
@@ -215,15 +222,19 @@ func (c *LeakCheck) StartTransition(kind string) error {
 		return errLeakState
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), transitionCap)
+	abort, cancelAbort := context.WithCancel(context.Background())
 	done := make(chan [][]leakcheck.Result, 1)
-	c.transition, c.cancel, c.done, c.capped = t, cancel, done, ctx
+	c.transition, c.cancel, c.abort, c.done, c.capped = t, cancel, cancelAbort, done, ctx
 	cfg := c.snapshotLocked()
 	go func() {
-		done <- leakcheck.During(ctx, c.dialer, cfg, 500*time.Millisecond)
+		done <- leakcheck.During(ctx, abort, c.dialer, cfg, 500*time.Millisecond)
 		clear(cfg.RelayKey)
 	}()
 	return nil
 }
+
+// leakCheckLink reads the bound interface's addresses (tests replace it).
+var leakCheckLink = leakcheck.InterfaceLink
 
 // transitionCap bounds a transition's probing (tests shorten it).
 var transitionCap = 2 * time.Minute
@@ -244,27 +255,39 @@ func (c *LeakCheck) snapshotLocked() leakcheck.Config {
 func (c *LeakCheck) FinishTransition() (string, error) {
 	quiet()
 	c.mu.Lock()
-	cancel, done, t, control, ctx := c.cancel, c.done, c.transition, c.control, c.capped
-	c.cancel, c.done = nil, nil
+	cancel, abort, done, t, control, ctx := c.cancel, c.abort, c.done, c.transition, c.control, c.capped
+	c.cancel, c.abort, c.done = nil, nil, nil
 	c.mu.Unlock()
 	if cancel == nil {
 		return "", errLeakState
 	}
 	capped := ctx.Err() != nil // the cap ended the probing before this call
 	cancel()
-	rounds := <-done
-	return leakReport{Phase: string(t), Capped: capped, Verdicts: leakcheck.JudgeTransition(t, control, rounds...)}.json(), nil
+	rounds := <-done // the rounds in flight finish first
+	abort()
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return "", errLeakState
+	}
+	return leakReport{Phase: string(t), Capped: capped,
+		Verdicts: leakcheck.JudgeTransition(t, capped, control, rounds...)}.json(), nil
 }
 
-// Close ends the check: a transition in progress stops, and the readings and the relay key are wiped.
+// Close ends the check: a transition in progress stops, its rounds in flight cancelled, and the readings and the
+// relay key are wiped.
 func (c *LeakCheck) Close() {
 	quiet()
 	c.mu.Lock()
-	cancel := c.cancel
-	c.cancel, c.done, c.control, c.closed = nil, nil, nil, true
+	cancel, abort := c.cancel, c.abort
+	c.cancel, c.abort, c.done, c.control, c.closed = nil, nil, nil, nil, true
 	clear(c.cfg.RelayKey)
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if abort != nil {
+		abort() // the rounds in flight stop too
 	}
 }
