@@ -907,7 +907,7 @@ test_domain() {
 test_wildcard() {
     new_env wildcard
     local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
-    local token=$root/etc/cuven/dns-token label payload
+    local token=$root/etc/cuven/dns-token label payload json
     printf 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab\n' >"$env/token"
     printf 'two tokens\n' >"$env/bad-token"
     for bad in "--dns-provider cloudflare" "--wildcard-domain example.com" \
@@ -955,6 +955,13 @@ test_wildcard() {
     expect_status 2 install_cuven --hop-ports 20000-20099
     expect_grep 'endpoint hopping needs a certificate file' "$env/err"
 
+    # Rome on a DNS-01 wildcard server (review item 13): the link names the label, with no pin (there is no cert.pem
+    # to pin, and the certificate renews).
+    expect_status 0 install_cuven --rome
+    json=$(decode_rome "$(cat "$STUB_STATE/qr-input")")
+    expect_eq "$(field "$json" sni)" "$label.example.com" "Rome link sni (DNS-01 wildcard)"
+    expect_eq "$(field "$json" pin)" "" "Rome link pin (DNS-01 wildcard)"
+
     # Your own wildcard certificate: same label, no token, hopping allowed.
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=example.com \
         -addext 'subjectAltName=DNS:*.example.com,DNS:example.com' -keyout "$env/wild.key" -out "$env/wild.pem" 2>/dev/null
@@ -972,6 +979,13 @@ test_wildcard() {
     expect_grep '^wildcard_mode=cert$' "$settings"
     cmp -s "$env/wild.pem" "$root/etc/cuven/tls/cert.pem" || fail "the certificate was not installed"
     expect_mode "$root/etc/cuven/tls/key.pem" 600
+    # With your own wildcard certificate a Rome link names the label too: a pin of the CA-issued leaf would break at
+    # its first renewal.
+    expect_status 0 ctl rome add cert-user --payload-only
+    json=$(decode_rome "$(cat "$env/out")")
+    expect_eq "$(field "$json" sni)" "$label.example.com" "Rome link sni (own wildcard certificate)"
+    expect_eq "$(field "$json" pin)" "" "Rome link pin (own wildcard certificate)"
+    expect_status 0 install_cuven --no-rome
 
     # --no-wildcard: back to a self-signed certificate and a pin.
     expect_status 0 install_cuven --no-wildcard --no-hop

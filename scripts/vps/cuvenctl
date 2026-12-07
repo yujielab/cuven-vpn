@@ -1090,8 +1090,10 @@ cmd_rome_add() {
 
     ! rome_find "$name" || die "a Rome user named $name already exists (cuvenctl rome remove $name removes it)"
     local link_arguments=(-payload-name "$name" -payload-host "$S_HOST" -payload-port "$S_PORT") pin
-    if [[ -n $S_DOMAIN ]]; then
-        link_arguments+=(-payload-sni "$S_DOMAIN")
+    # A name (a domain, or the wildcard mode's label under its domain) is checked against the CA, so the link
+    # survives certificate renewals; only a bare IP's self-signed certificate is pinned (as add-client does).
+    if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
+        link_arguments+=(-payload-sni "$(server_name)")
     else
         pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
         link_arguments+=(-payload-pin "$pin")
