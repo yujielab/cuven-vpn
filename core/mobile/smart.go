@@ -36,6 +36,11 @@ func (e *Engine) SetSmartCarrier(on bool) {
 	smartCarrier.Store(on)
 }
 
+// smartFastPolicer enables the fast policer rule (two one-way-loss windows move the network to TCP before an A/B).
+// Default OFF: random radio loss on a cellular downlink can look the same, and moving such a path to TCP makes it
+// worse. With it off, 智能 follows the measured TCP-better verdict (the throttle controller's A/B) and remembers it.
+var smartFastPolicer atomic.Bool
+
 // The rule's thresholds.
 const (
 	smartHold       = 10 * time.Minute
@@ -113,7 +118,7 @@ func (s *smartState) observe(key string, w wg.WindowView, tcpBetter bool, now ti
 	switch {
 	case tcpBetter:
 		c.carrier, c.until, c.reason, c.at = wg.CarrierTCP, now.Add(smartHold), "tcp-better verdict", now
-	case c.oneWay >= smartWindows:
+	case c.oneWay >= smartWindows && smartFastPolicer.Load():
 		c.carrier, c.until, c.reason, c.at = wg.CarrierTCP, now.Add(smartHold), "policed UDP", now
 	}
 	return c

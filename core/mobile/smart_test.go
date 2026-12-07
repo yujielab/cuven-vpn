@@ -11,6 +11,8 @@ import (
 // smartHold; random loss in both directions, or loss with an inflated RTT (congestion), does not; networks are
 // separate; the hold expires.
 func TestSmartCarrierRule(t *testing.T) {
+	smartFastPolicer.Store(true)
+	defer smartFastPolicer.Store(false)
 	var s smartState
 	now := time.Unix(5000, 0)
 	clean := wg.WindowView{SRTT: 50 * time.Millisecond}
