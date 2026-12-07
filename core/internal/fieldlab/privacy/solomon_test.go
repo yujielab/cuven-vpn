@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 }
 
 // TestMeasureSolomon measures Cuven Solomon (HTTPS/3 and TCP carrier) exactly as TestMeasure measures the rivals,
-// at the default level (the relay has no other; FIELDLAB_SOLOMON_ONLY picks one row), and writes FIELDLAB_OUT/privacy-solomon-linux.json.
+// at the default level (the relay has no other; FIELDLAB_SOLOMON_ONLY picks one row and names the file after it), and writes FIELDLAB_OUT/privacy-solomon-linux.json.
 func TestMeasureSolomon(t *testing.T) {
 	out := os.Getenv("FIELDLAB_OUT")
 	if out == "" || os.Geteuid() != 0 {
@@ -82,7 +82,11 @@ func TestMeasureSolomon(t *testing.T) {
 			p, m.ServerLogs, m.ClientLogs, m.FilesWritten, len(m.Hellos), m.ServerGroups, m.StableSame, m.StablePrefix, m.IdlePackets, m.KeepaliveMedianMs)
 		r.Rows = append(r.Rows, m)
 	}
-	if err := r.Write(filepath.Join(out, "privacy-solomon-linux.json")); err != nil {
+	name := "privacy-solomon-linux.json"
+	if only := os.Getenv("FIELDLAB_SOLOMON_ONLY"); only != "" {
+		name = "privacy-" + only + "-linux.json" // a partial run is never taken for the full Solomon set
+	}
+	if err := r.Write(filepath.Join(out, name)); err != nil {
 		t.Fatal(err)
 	}
 }
