@@ -215,7 +215,7 @@ func (h *relayHub) negotiateTCP(value string) (ClientFeatures, bool, grant, rela
 }
 
 // downlinkCC are the positions that choose the session's downlink controller (DESIGN17 E4).
-var downlinkCC = NegSetOf(NegTCC, NegBB3)
+var downlinkCC = NegSetOf(NegTCC, NegBB3, NegBB1)
 
 // FECWithSplit (Solomon push, on) grants spl beside fec. A Data message too large for one datagram then goes as
 // two unprotected Split envelopes instead of a capsule on the reliable stream, and every other message stays a

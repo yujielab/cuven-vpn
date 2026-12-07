@@ -20,7 +20,7 @@ import (
 // the relay is not running. Sessions that asked for nothing are not touched. Only HTTPS/3 sessions are granted a
 // downlink controller at all (negotiateCarrier).
 
-// DownlinkSwitch applies controller (NegTCC or NegBB3) to an authorized session's connection. Contract: it is all or
+// DownlinkSwitch applies controller (NegTCC, NegBB3 or NegBB1) to an authorized session's connection. Contract: it is all or
 // nothing. When it returns an error or panics, the connection must still run the controller it had before the call
 // (patch 19's Conn.SetCongestionControl promises the same; third_party/quic-go/CUVEN.md row 19), because the relay
 // then withdraws the grant and the session goes on with that controller. cuven-wg-relay sets it
@@ -36,13 +36,19 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 		return granted, headers
 	}
 	controller := NegTCC
-	if want.Has(NegBB3) {
+	switch {
+	case want.Has(NegBB3):
 		controller = NegBB3
+	case want.Has(NegBB1):
+		controller = NegBB1
 	}
 	if DownlinkSwitch != nil && switchDownlink(conn, controller) == nil {
-		if controller == NegBB3 {
+		switch controller {
+		case NegBB3:
 			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBBR3 })
-		} else {
+		case NegBB1:
+			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBBR1 })
+		default:
 			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBreaker })
 		}
 		return granted, headers
@@ -122,7 +128,7 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	}()
 	if ok {
 		h.counters.add(counter)
-		if lt, isLT := controller.(*losstol.Controller); isLT {
+		if lt, isLT := controller.(losstol.AmbientLossSetter); isLT {
 			registerTrmLossTol(conn, lt)
 		}
 	}
@@ -132,9 +138,9 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 // trmLossTol maps a trm session's connection to its loss-tolerant downlink controller, so the session's FEC egress
 // loss (LOSSY-1's FECLossObserver on the relay port) can be fed to it: trmAmbientLoss. An entry lives as long as
 // its connection.
-var trmLossTol sync.Map // *quic.Conn → *losstol.Controller
+var trmLossTol sync.Map // *quic.Conn → losstol.AmbientLossSetter
 
-func registerTrmLossTol(conn *quic.Conn, lt *losstol.Controller) {
+func registerTrmLossTol(conn *quic.Conn, lt losstol.AmbientLossSetter) {
 	trmLossTol.Store(conn, lt)
 	go func() {
 		<-conn.Context().Done()
@@ -150,7 +156,7 @@ func trmAmbientLoss(conn *quic.Conn, f float64) {
 		return
 	}
 	if v, ok := trmLossTol.Load(conn); ok {
-		v.(*losstol.Controller).SetAmbientLoss(f)
+		v.(losstol.AmbientLossSetter).SetAmbientLoss(f)
 	}
 }
 

@@ -45,6 +45,17 @@ type Config struct {
 	DetectFloor float64
 	// NoCompensation keeps the floor's measurement but never paces above the delivered rate (a lab arm).
 	NoCompensation bool
+	// QueueBackoff backs off for a standing queue (three rounds with a queue over a quarter of the min RTT) and for
+	// excess loss with a queue. Off by default, as BBRv1: shield's lossy A/B (1 BDP buffer) had losstol at 60–75 %
+	// of the link even at 1 % loss, where BBRv1 kept about 90 %; a 2×BDP window keeps a standing queue there by
+	// design. Off, only ECN, a held excess loss (policer) and loss over MaxLoss back off.
+	QueueBackoff bool
+	// NoAckHeight leaves the measured ACK aggregation out of the window (BBRv1 adds it; a lab arm).
+	NoAckHeight bool
+	// OwnCore makes NewQUIC the own-core controller (Controller: its own bandwidth model and gain cycle) instead of
+	// BBR1 (quic-go's BBRv1 with the loss compensation on top). Off by default: in shield's lossy A/B the own core
+	// trailed BBRv1 by 25–40 % for reasons the simulation does not reproduce, so the default keeps BBRv1's model.
+	OwnCore bool
 }
 
 func (c Config) withDefaults() Config {
@@ -134,6 +145,11 @@ type Controller struct {
 	queueRounds        int
 
 	bw [bwWindow]bwEntry
+	// ACK aggregation (BBRv1's max_ack_height): bytes acknowledged beyond what the bandwidth model expects since the
+	// aggregation epoch began, windowed max over bwWindow rounds; added to the window.
+	ackHeight     [bwWindow]bwEntry
+	aggEpochStart time.Time
+	aggEpochBytes int
 
 	minRTT      time.Duration
 	minRTTStamp time.Time
@@ -160,8 +176,19 @@ var _ congestion.AppLimitedAware = (*Controller)(nil)
 // New returns a controller with cfg, started by the connection (Start).
 func New(cfg Config) *Controller { return &Controller{cfg: cfg.withDefaults()} }
 
-// NewQUIC returns a controller with the default configuration as a patch 19 congestion.Controller.
-func NewQUIC() congestion.Controller { return New(Config{}) }
+// Default is the configuration NewQUIC uses (the zero value: every default). A lab knob: set it before connections
+// install the controller (QueueBackoff, NoAckHeight, NoCompensation are the A/B arms).
+var Default Config
+
+// NewQUIC returns the loss-tolerant controller with the Default configuration as a patch 19 congestion.Controller:
+// BBR1 (BBRv1 with the loss compensation), or the own-core Controller with Default.OwnCore. Both are
+// AmbientLossSetters.
+func NewQUIC() congestion.Controller {
+	if Default.OwnCore {
+		return New(Default)
+	}
+	return NewBBR1(Default)
+}
 
 // SetAmbientLoss gives the controller an outside measure of the path's random loss (a fraction, 0 to 1), such as
 // the FEC egress's judged loss; 0 withdraws it. Safe from any goroutine.
@@ -295,12 +322,14 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 		roundEnded  bool
 		resolved    int
 	)
+	ackedBytes := 0
 	for _, a := range e.Acked {
 		p, ok := c.take(a.PacketNumber)
 		if !ok {
 			continue
 		}
 		resolved += p.bytes
+		ackedBytes += p.bytes
 		c.delivered += int64(p.bytes)
 		c.deliveredTime = e.Time
 		c.firstSentTime = p.sent
@@ -339,6 +368,7 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 		}
 	}
 	c.inflight = max(e.PriorInFlight-resolved, 0)
+	c.updateAckHeight(e.Time, ackedBytes)
 	if c.appLimitedUntil > 0 && c.delivered > c.appLimitedUntil {
 		c.appLimitedUntil = 0
 	}
@@ -365,6 +395,38 @@ func (c *Controller) updateBW(s float64) {
 		return
 	}
 	e.bw = math.Max(e.bw, s)
+}
+
+// updateAckHeight tracks ACK aggregation as BBRv1 does: an epoch starts when the bytes acknowledged fall behind
+// the bandwidth model; while they run ahead of it, the excess is a measure of how bursty the ACKs are.
+func (c *Controller) updateAckHeight(now time.Time, acked int) {
+	if acked == 0 {
+		return
+	}
+	bw := c.maxBW()
+	expected := bw * now.Sub(c.aggEpochStart).Seconds()
+	if bw == 0 || c.aggEpochStart.IsZero() || float64(c.aggEpochBytes+acked) <= expected {
+		c.aggEpochStart, c.aggEpochBytes = now, acked
+		return
+	}
+	c.aggEpochBytes += acked
+	excess := float64(c.aggEpochBytes) - expected
+	e := &c.ackHeight[c.round%bwWindow]
+	if e.round != c.round {
+		*e = bwEntry{round: c.round, bw: excess}
+	} else {
+		e.bw = math.Max(e.bw, excess)
+	}
+}
+
+func (c *Controller) maxAckHeight() float64 {
+	var m float64
+	for _, e := range c.ackHeight {
+		if e.round > c.round-bwWindow && e.bw > m {
+			m = e.bw
+		}
+	}
+	return m
 }
 
 func (c *Controller) maxBW() float64 {
@@ -407,19 +469,23 @@ func (c *Controller) endRound() {
 		if clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1 {
 			c.floor += floorAlpha * (math.Min(loss, c.cfg.MaxLoss) - c.floor)
 		}
-		if excess {
+		if excess && clear {
 			c.excessRounds++
 		} else {
 			c.excessRounds = 0
 		}
 		switch {
-		case excess && queued:
+		case excess && queued && c.cfg.QueueBackoff:
 			congested = true
-		case excess && c.mode == modeCruise && c.excessRounds >= 3:
-			congested = true // a policer: excess loss with no queue, held
+		case loss > c.cfg.MaxLoss+c.cfg.Margin && queued:
+			congested = true // past what the sender may ever pay back
+		case excess && clear && c.mode == modeCruise && c.excessRounds >= 3:
+			// A policer: excess loss with no queue, held. A round with a queue is not one (a policer drops with
+			// none), and where a queue stands the floor cannot be learned, so random loss would look like excess.
+			congested = true
 		}
 	}
-	if c.mode == modeCruise && c.queueRounds >= 3 {
+	if c.cfg.QueueBackoff && c.mode == modeCruise && c.queueRounds >= 3 {
 		congested = true // a standing queue of more than a quarter of the min RTT
 		c.queueRounds = 0
 	}
@@ -517,6 +583,9 @@ func (c *Controller) Window() int {
 		g = startupGain
 	}
 	w := float64(c.bdp(g))*c.compensation() + float64(3*c.mss)
+	if !c.cfg.NoAckHeight && c.mode != modeStartup {
+		w += c.maxAckHeight()
+	}
 	return max(int(math.Min(w, 1<<30)), 4*c.mss)
 }
 

@@ -84,7 +84,7 @@ type uplinkCC struct {
 	// guarded: a patch 19 controller (wrapped by police.Wrap while it is on) replaced quic-go's own NewReno.
 	guarded bool
 	// lt is the loss-tolerant controller TCP-TERM installed (nil otherwise), fed by setAmbientLoss.
-	lt *losstol.Controller
+	lt losstol.AmbientLossSetter
 }
 
 // setAmbientLoss gives the carrier's loss-tolerant controller, if one is in place, the path's random loss as an
@@ -151,7 +151,7 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		return err
 	}
 	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.bbr1, s.cc.lossTol, s.cc.err, s.cc.guarded = kind, before, false, false, false, nil, true
-	s.cc.lt, _ = ctrl.(*losstol.Controller)
+	s.cc.lt, _ = ctrl.(losstol.AmbientLossSetter)
 	s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	s.setDatagramBypass(false)
 	return nil
@@ -240,11 +240,12 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 		s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	case wantLT && !s.cc.lossTol:
 		before := s.conn.ConnectionStats().CCFallbacks
-		lt := losstol.New(losstol.Config{})
-		if err := setCongestionControl(s.conn, lt); err != nil {
+		ctrl := losstol.NewQUIC()
+		if err := setCongestionControl(s.conn, ctrl); err != nil {
 			return err
 		}
-		s.cc.fallbacks, s.cc.lt = before, lt
+		s.cc.fallbacks = before
+		s.cc.lt, _ = ctrl.(losstol.AmbientLossSetter)
 		s.resume.rearm(s.conn)
 	case wantBBR1 && !s.cc.bbr1:
 		// BBRv1 (quic-go's own BBR, the controller TUIC and Hysteria ship): tolerant of random loss, where NewReno
@@ -258,7 +259,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.resume.rearm(s.conn)
-	case !wantBBR3 && !s.cc.guarded && police.Enabled():
+	case !wantBBR3 && !wantBBR1 && !wantLT && !s.cc.guarded && police.Enabled(): // never swaps an installed BBRv1/losstol back
 		// quic-go's own NewReno has no guard: patch 19's NewReno goes in under it. Only a handshake not yet confirmed
 		// is returned (applyAtConnect retries it); any other refusal leaves the unguarded NewReno sending.
 		if err := setCongestionControl(s.conn, congestion.NewReno()); errors.Is(err, quic.ErrHandshakeNotConfirmed) {
@@ -268,7 +269,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			s.resume.rearm(s.conn)
 		}
 	}
-	if wantBBR3 || s.cc.bbr3 {
+	if wantBBR3 || s.cc.bbr3 || wantBBR1 || s.cc.bbr1 || wantLT || s.cc.lossTol { // a patch 19 controller is in place
 		s.cc.guarded = true
 	}
 	if !wantLT {

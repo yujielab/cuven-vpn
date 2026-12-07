@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
@@ -56,6 +58,9 @@ func TestCCLab(t *testing.T) {
 			pending := controller.pending(up)
 			for _, cell := range cells {
 				name := controller.name + "/" + dir + "/" + cell.name
+				if !ccLabSelected(controller.name, cell.name) {
+					continue
+				}
 				if pending != "" {
 					table.add(ccRow{controller: controller.name, dir: dir, cell: cell.name, pending: pending})
 					continue
@@ -72,7 +77,7 @@ func TestCCLab(t *testing.T) {
 				table.add(ccRow{controller: controller.name, dir: dir, cell: "foci", pending: pending})
 				continue
 			}
-			if pending != "" || (short && up) {
+			if pending != "" || (short && up) || os.Getenv("CUVEN_CCLAB_CELLS") != "" { // a quick A/B: cells only
 				continue
 			}
 			if !short {
@@ -146,10 +151,14 @@ func (c ccController) pending(up bool) string {
 // ccControllers lists E6's controllers. Rows fill in as their code lands: patch 15 (断路器, I14), agile's bbr3 (E3)
 // and decide's 自动 (E5), and the client option hs threads (E7) for upload.
 func ccControllers() []ccController {
-	client := "client option (hs, E7) not landed"
 	return []ccController{
 		{name: "newreno"},
-		{name: "bbr1", relay: func(o *cuventransport.HTTPS3Options) { o.BBRCongestionControl = true }, pendingUp: client},
+		// Solomon push: BBRv1 per session, as shipped: the client uploads with it (TunnelCCBBR1) and the relay runs
+		// it for the session once granted bb1 (ccDownlinkSwitch).
+		{name: "bbr1", configure: func(cfg *Config, relay *cuventransport.RelayConfig) {
+			cfg.TunnelCC = TunnelCCBBR1
+			relay.Negotiation.Offer = relay.Negotiation.Offer.With(cuventransport.NegBB1)
+		}},
 		{name: "breaker", pendingDown: "patch 15 (I14) not landed", pendingUp: "patch 15 (I14) not landed"},
 		// agile's BBRv3 (E3): the client uploads with it, and the relay runs it for the session once granted bb3
 		// (ccDownlinkSwitch). A lab relay offers bb3 directly; the shipped relay offers it only once
@@ -469,8 +478,21 @@ func (t *ccTable) markdown() string {
 // ccDownlinkSwitch stands in for edge's relay hook: a session granted bb3 runs agile's BBRv3, through patch 19.
 // (tcc, 断路器, waits for patch 15.)
 func ccDownlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
-	if controller == cuventransport.NegBB3 {
+	switch controller {
+	case cuventransport.NegBB3:
 		return conn.SetCongestionControl(bbr3.NewQUIC())
+	case cuventransport.NegBB1:
+		return conn.SetCongestionControl(congestion.BBRv1())
 	}
 	return errors.New("cc lab: no downlink controller for " + controller.String())
+}
+
+// ccLabSelected applies CUVEN_CCLAB_ONLY (controllers) and CUVEN_CCLAB_CELLS (cells), comma-separated, for quick
+// A/B runs; unset selects everything.
+func ccLabSelected(controller, cell string) bool {
+	in := func(env, v string) bool {
+		list := os.Getenv(env)
+		return list == "" || slices.Contains(strings.Split(list, ","), v)
+	}
+	return in("CUVEN_CCLAB_ONLY", controller) && in("CUVEN_CCLAB_CELLS", cell)
 }
