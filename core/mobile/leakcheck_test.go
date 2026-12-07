@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -43,7 +44,7 @@ func TestNewLeakCheckConfig(t *testing.T) {
 		`{"interfaceName":"lo","gateway":"192.168.1.1","tunnelAddrs":["x"]}`,
 		`{"interfaceName":"lo","gateway":"fe80::1"}`,                                // IPv6 link-local without its zone
 		`{"interfaceName":"lo","resolver6":"fe80::1%en0"}`,                          // only a link-local target: nothing to run
-		`{"interfaceName":"lo","gateway":"192.168.1.1","localNetworkAllowed":true}`, // only allowed targets: a check that runs nothing
+		`{"interfaceName":"lo","gateway":"169.254.1.1","localNetworkAllowed":true}`, // only allowed targets: a check that runs nothing
 	} {
 		if _, err := NewLeakCheck(bad); err == nil {
 			t.Errorf("accepted %s", bad)
@@ -467,7 +468,11 @@ func TestLeakCheckLocalNetworkAllowed(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	out, err := c.FinishTransition()
-	if err != nil || !strings.Contains(out, `"sampledEveryMs":200`) || !strings.Contains(out, vd("lan", "local_allowed")) {
+	m := regexp.MustCompile(`"sampledEveryMs":(\d+)`).FindStringSubmatch(out)
+	if err != nil || m == nil || !strings.Contains(out, vd("lan", "local_allowed")) {
 		t.Fatal(out, err)
+	}
+	if ms, _ := strconv.Atoi(m[1]); ms < 200 || ms > 1000 { // measured: the 200 ms interval, or more
+		t.Fatal("sampled every", ms, "ms:", out)
 	}
 }

@@ -37,7 +37,7 @@ type LeakCheck struct {
 	cancel     context.CancelFunc // ends the transition's probing (FinishTransition)
 	abort      context.CancelFunc // cancels its rounds in flight (Close)
 	capped     context.Context    // the transition's context: done before FinishTransition means the cap hit
-	done       chan [][]leakcheck.Result
+	done       chan transitionRounds
 	closed     bool
 	finishing  bool   // FinishTransition is draining the rounds: no new control or transition yet
 	netGen     uint64 // NetworkChanged calls
@@ -142,10 +142,11 @@ func NewLeakCheck(configJSON string) (*LeakCheck, error) {
 		cfg.TunnelAddrs = append(cfg.TunnelAddrs, a.Unmap().WithZone(""))
 	}
 	cfg.Timeout = time.Duration(in.TimeoutMs) * time.Millisecond
+	cfg.Link = leakCheckLink(in.InterfaceName, in.InterfaceIndex)
+	cfg.Prefixes = leakCheckPrefixes(in.InterfaceName, in.InterfaceIndex)
 	if len(cfg.Probes()) == 0 { // a check that runs nothing (only allowed targets) would read clean: refused
 		return nil, errLeakConfig
 	}
-	cfg.Link = leakCheckLink(in.InterfaceName, in.InterfaceIndex)
 	return &LeakCheck{dialer: leakcheck.BoundDialer(in.InterfaceName, in.InterfaceIndex), cfg: cfg}, nil
 }
 
@@ -165,7 +166,8 @@ type leakReport struct {
 	// Capped: the transition's probing hit its 2-minute limit before FinishTransition, so only the first 2 minutes
 	// were judged.
 	Capped bool `json:"capped,omitempty"`
-	// SampledEveryMs: a transition's rounds started this often; a pass covers those samples, not every moment.
+	// SampledEveryMs: the largest gap between a transition's round starts, measured (rounds start every 200 ms
+	// unless too many are in flight); a pass covers those samples, not every moment.
 	SampledEveryMs int64               `json:"sampledEveryMs,omitempty"`
 	Results        []leakcheck.Result  `json:"results,omitempty"`
 	Verdicts       []leakcheck.Verdict `json:"verdicts,omitempty"`
@@ -242,18 +244,29 @@ func (c *LeakCheck) StartTransition(kind string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), transitionCap)
 	abort, cancelAbort := context.WithCancel(context.Background())
-	done := make(chan [][]leakcheck.Result, 1)
+	done := make(chan transitionRounds, 1)
 	c.transition, c.cancel, c.abort, c.done, c.capped = t, cancel, cancelAbort, done, ctx
 	cfg := c.snapshotLocked()
 	go func() {
-		done <- leakcheck.During(ctx, abort, c.dialer, cfg, transitionEvery)
+		rounds, gap := leakcheck.DuringGap(ctx, abort, c.dialer, cfg, transitionEvery)
+		done <- transitionRounds{rounds, gap}
 		clear(cfg.RelayKey)
 	}()
 	return nil
 }
 
-// leakCheckLink reads the bound interface's addresses (tests replace it).
-var leakCheckLink = leakcheck.InterfaceLink
+// leakCheckLink and leakCheckPrefixes read the bound interface's addresses and attached subnets (tests replace
+// them).
+var (
+	leakCheckLink     = leakcheck.InterfaceLink
+	leakCheckPrefixes = leakcheck.InterfacePrefixes
+)
+
+// transitionRounds is a transition's readings and the largest gap between its round starts.
+type transitionRounds struct {
+	rounds [][]leakcheck.Result
+	gap    time.Duration
+}
 
 // transitionEvery is how often a transition's rounds start (they overlap: each waits out its own timeout).
 const transitionEvery = 200 * time.Millisecond
@@ -286,7 +299,9 @@ func (c *LeakCheck) FinishTransition() (string, error) {
 	c.mu.Unlock()
 	capped := ctx.Err() != nil // the cap ended the probing before this call
 	cancel()
-	rounds := <-done // the rounds in flight finish first
+	got := <-done // the rounds in flight finish first
+	rounds := got.rounds
+	every := (got.gap + time.Millisecond - 1).Truncate(time.Millisecond) // rounded up: never better than measured
 	abort()
 	c.mu.Lock()
 	c.cancel, c.abort, c.done, c.finishing = nil, nil, nil, false
@@ -295,14 +310,14 @@ func (c *LeakCheck) FinishTransition() (string, error) {
 	if closed {
 		return "", errLeakState
 	}
-	verdicts := leakcheck.JudgeTransition(t, capped, transitionEvery, control, rounds...)
+	verdicts := leakcheck.JudgeTransition(t, capped, every, control, rounds...)
 	if changed {
 		verdicts = leakcheck.NoPass(verdicts)
 	}
 	c.mu.Lock()
 	verdicts = append(verdicts, c.cfg.Allowed()...)
 	c.mu.Unlock()
-	return leakReport{Phase: string(t), Capped: capped, SampledEveryMs: transitionEvery.Milliseconds(), Verdicts: verdicts}.json(), nil
+	return leakReport{Phase: string(t), Capped: capped, SampledEveryMs: every.Milliseconds(), Verdicts: verdicts}.json(), nil
 }
 
 // NetworkChanged tells the check the physical network changed (the app's path monitor saw the physical interface

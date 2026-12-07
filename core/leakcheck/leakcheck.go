@@ -13,9 +13,9 @@
 //   - lan: a TCP connection to the network's gateway; an accepted connection is a leak.
 //
 // When the profile lets the local network bypass the tunnel (Config.LocalNetworkAllowed, the app's default), a dns or
-// lan probe whose target is private or unique-local tests what is allowed on purpose: it is not run, and reads
-// 「按设置允许（局域网不经隧道）」; a link-local target likewise under any routing. A public target (an ISP's or a
-// carrier's resolver) is still probed. The witness is then the meaningful probe.
+// lan probe whose target lies in one of the bound interface's attached subnets tests what is allowed on purpose: it
+// is not run, and reads 「按设置允许（局域网不经隧道）」; a link-local target likewise under any routing. Any other
+// target (an ISP's or a carrier's resolver, private or not) is still probed. The witness is then the meaningful probe.
 //
 // A refusal (a TCP reset, an ICMP port unreachable) fires a control but can be a kill switch's own, so under the
 // tunnel it is 「无法判断」, as is any error that is not a blocked path.
@@ -85,9 +85,12 @@ type Config struct {
 	// into the tunnel (the OS rerouted the bound socket), so an answer on it is not a leak.
 	TunnelAddrs []netip.Addr
 	// LocalNetworkAllowed: the profile excludes the local network from the tunnel (excludeLocalNetworks), so a
-	// private or unique-local router or resolver is reached outside it by design: those probes are not run
-	// (Allowed). Public targets are still probed.
+	// router or resolver in an attached subnet (Prefixes) is reached outside it by design: those probes are not run
+	// (Allowed). Other targets are still probed.
 	LocalNetworkAllowed bool
+	// Prefixes returns the bound interface's attached subnets (InterfacePrefixes): under LocalNetworkAllowed only a
+	// target inside one of them is allowed (excludeLocalNetworks exempts attached subnets only). Nil: none.
+	Prefixes func() []netip.Prefix
 	// Link returns the bound interface's current addresses (InterfaceLink: link-local ones left out, they are the
 	// same on every network), nil when it is gone or down; LinkAddrs are its addresses when the control ran
 	// (Control). A round counts only while the interface keeps them, checked before, every 100 ms during and after
@@ -102,23 +105,51 @@ type Config struct {
 // InterfaceLink returns a Link for the interface the BoundDialer binds to (by index when one is given, else by
 // name; with both, they must agree).
 func InterfaceLink(ifname string, ifindex int) func() []netip.Addr {
-	return func() []netip.Addr {
-		var ifi *net.Interface
-		var err error
-		if ifindex > 0 {
-			ifi, err = net.InterfaceByIndex(ifindex)
-		} else {
-			ifi, err = net.InterfaceByName(ifname)
-		}
-		if err != nil || !usable(ifi.Flags) || ifname != "" && ifi.Name != ifname {
-			return nil
-		}
-		addrs, err := ifi.Addrs()
-		if err != nil {
-			return nil
-		}
-		return networkAddrs(addrs)
+	return func() []netip.Addr { return networkAddrs(interfaceAddrs(ifname, ifindex)) }
+}
+
+// InterfacePrefixes returns a Prefixes for the same interface: its attached subnets.
+func InterfacePrefixes(ifname string, ifindex int) func() []netip.Prefix {
+	return func() []netip.Prefix { return attached(interfaceAddrs(ifname, ifindex)) }
+}
+
+// interfaceAddrs returns the addresses of the interface (by index when one is given, else by name; with both, they
+// must agree) when it is up and running, else nil.
+func interfaceAddrs(ifname string, ifindex int) []net.Addr {
+	var ifi *net.Interface
+	var err error
+	if ifindex > 0 {
+		ifi, err = net.InterfaceByIndex(ifindex)
+	} else {
+		ifi, err = net.InterfaceByName(ifname)
 	}
+	if err != nil || !usable(ifi.Flags) || ifname != "" && ifi.Name != ifname {
+		return nil
+	}
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return nil
+	}
+	return addrs
+}
+
+// attached returns the subnets of addrs (a /32 or /128 for a point-to-point address: only itself).
+func attached(addrs []net.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			ip, ok := netip.AddrFromSlice(n.IP)
+			ones, _ := n.Mask.Size()
+			if ok {
+				ip = ip.Unmap()
+				if ip.Is4() && ones > 32 {
+					ones -= 96
+				}
+				out = append(out, netip.PrefixFrom(ip.WithZone(""), ones).Masked())
+			}
+		}
+	}
+	return out
 }
 
 // usable: the interface is up and running (a Wi-Fi interface that lost its association stays up, keeps its
@@ -299,11 +330,24 @@ func (c Config) local() []localTarget {
 }
 
 // allowedTarget reports whether traffic to a is allowed outside the tunnel by design, so probing it tests nothing:
-// a link-local address (reached on the link under any routing), or, when the profile excludes the local network, a
-// private or unique-local one (the router; excludeLocalNetworks exempts only attached subnets, so a public resolver,
-// such as an ISP's handed out by DHCP or a carrier's, is still probed).
+// a link-local address (reached on the link under any routing), or, when the profile excludes the local network, an
+// address inside one of the bound interface's attached subnets (excludeLocalNetworks exempts only those). Any other
+// target is probed, private or not: a carrier's resolver on 10.x off a point-to-point cellular link, an ISP's
+// resolver handed out by DHCP.
 func (c Config) allowedTarget(a netip.Addr) bool {
-	return a.IsLinkLocalUnicast() || c.LocalNetworkAllowed && (a.IsPrivate() || a.IsLoopback()) // loopback: tests
+	if a.IsLinkLocalUnicast() {
+		return true
+	}
+	if !c.LocalNetworkAllowed || c.Prefixes == nil {
+		return false
+	}
+	a = a.Unmap().WithZone("")
+	for _, p := range c.Prefixes() {
+		if p.Bits() < p.Addr().BitLen() && p.Contains(a) { // a /32 or /128 is the device's own address, not a subnet
+			return true
+		}
+	}
+	return false
 }
 
 // Allowed returns the verdicts of the probes whose targets are allowed outside the tunnel by design (allowedTarget):

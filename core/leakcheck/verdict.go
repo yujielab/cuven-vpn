@@ -101,6 +101,14 @@ func (t Transition) Valid() bool { return t == Reconnect || t == NetworkChange }
 // timeouts, so ending the transition never cuts a probe short into silence, which would read as a pass; no round
 // starts once stop is done. abort (the check closed) cancels the rounds in flight; their readings no longer matter.
 func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Duration) [][]Result {
+	rounds, _ := DuringGap(stop, abort, d, cfg, interval)
+	return rounds
+}
+
+// DuringGap is During, also returning the largest gap between consecutive round starts, counting from During's
+// start to the first round and from the last round to the end: how coarsely the transition was really sampled
+// (rounds skipped while maxRoundsInFlight were busy, a slow scheduler), for the verdict's wording.
+func DuringGap(stop, abort context.Context, d Dialer, cfg Config, interval time.Duration) ([][]Result, time.Duration) {
 	if interval <= 0 {
 		interval = 500 * time.Millisecond
 	}
@@ -112,6 +120,7 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var inFlight atomic.Int32
+	last, gap := time.Now(), time.Duration(0)
 	for stop.Err() == nil && abort.Err() == nil {
 		if inFlight.Load() >= maxRoundsInFlight { // a long timeout: skip this tick rather than pile up rounds
 			select {
@@ -122,6 +131,8 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 			continue
 		}
 		inFlight.Add(1)
+		now := time.Now()
+		gap, last = max(gap, now.Sub(last)), now
 		mu.Lock()
 		i := len(rounds)
 		rounds = append(rounds, nil)
@@ -141,8 +152,9 @@ func During(stop, abort context.Context, d Dialer, cfg Config, interval time.Dur
 		case <-ticker.C:
 		}
 	}
+	gap = max(gap, time.Since(last)) // the tail after the last round started, unsampled
 	wg.Wait()
-	return rounds
+	return rounds, gap
 }
 
 // maxRoundsInFlight bounds a transition's overlapping rounds (sockets, link polls and queries to the router):
@@ -153,7 +165,8 @@ const maxRoundsInFlight = 16
 // network change can show a leak on the old network but never certify the new one: its 「本次检查未发现泄漏」 reads
 // 「无法判断」, and the app runs a new check (with its own control) on the new network. A transition whose probing
 // hit its cap (capped) left the rest unprobed: its pass reads 「无法判断」 too. A pass that stands says how often the
-// path was sampled (every: the round interval), so it is never read as continuous coverage.
+// path was sampled (every: the largest gap between round starts, DuringGap), so it is never read as continuous
+// coverage.
 func JudgeTransition(t Transition, capped bool, every time.Duration, control []Result, rounds ...[]Result) []Verdict {
 	out := Judge(control, rounds...)
 	if t == NetworkChange || capped {
