@@ -1315,9 +1315,12 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	defer cancel()
 	client, valid, granted, relayHeader := h.hub.negotiate(r.Header.Get(ClientHeader))
 	// DESIGN17 E4: the granted downlink controller, or no grant (downlink_cc.go).
+	var earlyCC NegSet
 	if early {
-		// REL-1b v1: no downlink controller for an early session (patch 19
-		// refuses a change before the handshake is confirmed anyway).
+		// An early session's controller is installed once its handshake is confirmed (patch 19 refuses a change
+		// before): applyDownlinkWhenConfirmed below. Relay-X goes out with the 200, before that, so it never names it
+		// (no claim of a controller not running yet); the session keeps the grant itself.
+		earlyCC = granted.bits & downlinkCC
 		granted, relayHeader = h.hub.withdrawDownlinkCC(granted, relayHeader)
 	} else {
 		granted, relayHeader = h.hub.applyDownlinkCC(conn, granted, relayHeader)
@@ -1383,12 +1386,18 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
 		// refuses a change before); the session's CONNECT streams were set up before the 200.
-		if early {
+		if early && earlyCC == 0 {
 			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
 		}
 	}
-	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
-	h.hub.applyGuardDownlink(ctx, conn, granted, early)
+	if earlyCC != 0 {
+		// The early session's granted downlink controller (bb1, bb3, tcc), not the relay-wide -quic-cc for its whole
+		// life; a failed switch falls back to what a session without the grant gets (TCP-TERM's, or the guard).
+		trmDone = h.hub.applyDownlinkWhenConfirmed(ctx, conn, granted, earlyCC, conn.HandshakeComplete())
+	} else {
+		// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
+		h.hub.applyGuardDownlink(ctx, conn, granted, early)
+	}
 	// LOSSY-5: careful resume of the downlink, after any controller install above (patch 19 restarts it).
 	if resume := startRelayResume(ctx.Done(), conn, key); resume != nil && trmDone != nil {
 		go func() {

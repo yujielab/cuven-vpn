@@ -63,14 +63,25 @@ with the relay's TCP-TERM downlink on BBRv1 (`-trm-cc=bbr1`) and the client's `w
 the loss-tolerant default at n=10 on the lossy paths. Hosts A and B run it on every path in their lists (clean on A; rtt300 and
 udpblock on B), which adds about 1 h each: A ≈ 13.5 h, B ≈ 13 h.
 
-Then copy the three OUT directories to one machine. Each one holds `settings.json`, `matrix-<path>.json` and
+Each host hands in its results through git, because the hosts are separate containers. Copy `settings.json`,
+`matrix-*.json`, `MATRIX.md` and `cost-cell.json` (host C only) from its OUT directory into
+`core/internal/fieldlab/results/matrix-final/<a|b|c>/`, commit them to the host's own branch and push. If a run
+dies (a reclaimed container), rerun the same command into the same OUT directory: it resumes, keeping every finished
+path and every finished measure of the path it was on (`matrix-<path>.partial.json`), and loses at most the measure
+in progress. OUT survives only as long as the container does. If the container itself is gone, hand in what was
+committed and rerun the missing paths with `-paths`.
+
+Then fetch the three result directories onto one machine. Each one holds `settings.json`, `matrix-<path>.json` and
 `cost-cell.json` if present; the binaries are not needed. Merge them with no lab and no root:
 
 ```sh
 cd core && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -merge /tmp/m-a,/tmp/m-b,/tmp/m-c -out /tmp/matrix-final
 ```
 
-`-merge` refuses directories that ran with different measurement settings (rows may differ, as with the guard row), or that contain the same path class twice.
+`-merge` refuses directories that ran with different measurement settings; rows may differ, as with the guard row. A
+path class found in two directories is joined cell by cell. That covers a measure added later (shield's UDP cells), or
+rival rows run on another host. Rows line up by name, a row that did not run on one side gives way to the side where
+it ran, and a row that ran in both is refused.
 It marks the table when the runs measured different commits, and lists any path class missing from all of them.
 The merged `MATRIX.md` lists path classes in the usual order, followed by the cost cell.
 

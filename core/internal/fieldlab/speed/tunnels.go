@@ -182,6 +182,7 @@ func serveSolomon(spec string) error {
 	if c.StatsDir != "" {
 		go dumpStats(e, c.StatsDir, c.StatsLabel)
 	}
+	go logCarrierState(e) // speed/carrierstate.go: the carrier, 0-RTT and granted controller per run
 	errs := make(chan error, 2)
 	go func() {
 		buf := make([]byte, 1<<16)

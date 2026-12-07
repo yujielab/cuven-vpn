@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,15 +56,27 @@ func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 		b.WriteString("\n|---|")
 		b.WriteString(strings.Repeat("---|", len(sc.Cells)))
 		b.WriteString("\n")
-		for k := range sc.Cells[0].Rows {
-			name := sc.Cells[0].Rows[k].Protocol
-			if sc.Cells[0].Rows[k].Reference {
+		// Rows line up by name: cells joined from two runs may list different rows, in different orders.
+		var names []string
+		ref := map[string]bool{}
+		for _, c := range sc.Cells {
+			for _, r := range c.Rows {
+				if !slices.Contains(names, r.Protocol) {
+					names = append(names, r.Protocol)
+				}
+				ref[r.Protocol] = ref[r.Protocol] || r.Reference
+			}
+		}
+		for _, n := range names {
+			name := n
+			if ref[n] {
 				name = "**" + name + "** (ref)"
 			}
 			fmt.Fprintf(&b, "| %s |", name)
 			for _, c := range sc.Cells {
-				if k >= len(c.Rows) {
-					b.WriteString(" |")
+				k := slices.IndexFunc(c.Rows, func(r fieldlab.Row) bool { return r.Protocol == n })
+				if k < 0 {
+					b.WriteString(" — |")
 					continue
 				}
 				r := c.Rows[k]
@@ -88,6 +101,9 @@ func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 				fmt.Fprintf(&b, " %s%s |", figure(r), mark)
 			}
 			b.WriteString("\n")
+		}
+		if lines := sessionLines(sc); len(lines) > 0 {
+			b.WriteString("\nSolomon sessions (the client's report per run, over every cell of this path): " + strings.Join(lines, "; ") + "\n")
 		}
 		var notes []string
 		for _, c := range sc.Cells {
@@ -203,4 +219,45 @@ func hashFile(path string) string {
 	h := sha256.New()
 	_, _ = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sessionLines summarises the rows' Run.Session reports on one path: per row, how many runs had a 0-RTT session and
+// which carriers and granted sets appeared, so a controller result can be told from a resume artefact.
+func sessionLines(sc *fieldlab.Scorecard) []string {
+	type agg struct {
+		runs, early int
+		seen        []string
+	}
+	by := map[string]*agg{}
+	var order []string
+	for _, c := range sc.Cells {
+		for _, r := range c.Rows {
+			for _, run := range r.Runs {
+				if run.Session == "" {
+					continue
+				}
+				a := by[r.Protocol]
+				if a == nil {
+					a = &agg{}
+					by[r.Protocol] = a
+					order = append(order, r.Protocol)
+				}
+				a.runs++
+				if strings.Contains(run.Session, "early=true") {
+					a.early++
+				}
+				for _, f := range strings.Fields(run.Session) {
+					if (strings.HasPrefix(f, "carrier=") || strings.HasPrefix(f, "granted=")) && !slices.Contains(a.seen, f) {
+						a.seen = append(a.seen, f)
+					}
+				}
+			}
+		}
+	}
+	var out []string
+	for _, p := range order {
+		a := by[p]
+		out = append(out, fmt.Sprintf("%s: 0-RTT in %d of %d runs, %s", p, a.early, a.runs, strings.Join(a.seen, " ")))
+	}
+	return out
 }

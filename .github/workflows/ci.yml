@@ -804,7 +804,7 @@ jobs:
           }
           unit 1 && exit 0
           log=$RUNNER_TEMP/test-results/unit-1.log
-          never='encountered an error \((Test crashed with signal (term|kill) before establishing connection|Failed to install or launch the test runner)'
+          never='encountered an error \((Test crashed with signal (term|kill) before establishing connection|Failed to install or launch the test runner|Lost pending connection to the test runner before launch)'
           if grep -q -E "$never" "$log" && ! grep -q '^Failing tests:' "$log"; then
             echo "::warning::the test host never started on the simulator (no test failed); running the tests once more"
             unit 2
