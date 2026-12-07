@@ -1026,7 +1026,8 @@ test_tcp_term_early_data() {
     expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$unit"
     expect_grep ' -early-data( |$)' "$unit"
     expect_status 0 install_cuven --no-early-data
-    expect_no_grep 'early-data' "$unit"
+    expect_no_grep ' -early-data( |$)' "$unit"
+    expect_grep ' -early-data=false( |$)' "$unit"
     expect_status 0 ctl status
     expect_grep '^tcp termination \(experimental\): off$' "$env/out"
     expect_grep '^0-RTT for 快速恢复连接 \(experimental\): off$' "$env/out"

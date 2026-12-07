@@ -14,7 +14,7 @@ func TestFastResumeDefaultOn(t *testing.T) {
 	if !on("", "cuven,https3") {
 		t.Fatal("not on by default in 标准")
 	}
-	if on(experimentFastResume+experimentOptOut, "cuven,https3") {
+	if on("no-"+experimentFastResume, "cuven,https3") {
 		t.Fatal("on despite its opt-out id")
 	}
 	if on("", "cuven,https3,high") || on("", "cuven,https3,smart") {

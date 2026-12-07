@@ -269,8 +269,8 @@ extension ExperimentalFeature {
         isOn(in: ids) || alternatives.contains(where: ids.contains)
     }
 
-    /// The id a default-on switch saves when the user turns it off (the core's experimentOptOut).
-    var optOutID: String { id + "-off" }
+    /// The id a default-on switch saves when the user turns it off (the core's "no-<id>").
+    var optOutID: String { "no-" + id }
 
     /// Whether saved ids `ids` turn this switch on: its id, or for a default-on switch the absence of
     /// its opt-out id.

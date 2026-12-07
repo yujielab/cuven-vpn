@@ -59,11 +59,10 @@ func init() {
 		Excludes:   []string{experimentHighSecurity, experimentNeedsSmart},
 		Locked:     "高安全模式和智能模式下不可用",
 		RelayBit:   experimentNoRelayBit,
-		// 标准 default (DESIGN19 REL-1b, owner-approved): on unless the configuration saves "fast-resume-off";
-		// never in 高安全 or 智能 (Excludes). 对比测试 cannot arm it while it is on by default.
-		DefaultOn:  true,
-		Comparable: false,
-		order:      90,
-		apply:      &setFastResume,
+		Comparable: true,
+		// REL-1b, owner-approved for 标准 (the Solomon push): on by default; 高安全 and 智能 still exclude it.
+		DefaultOn: true,
+		order:     90,
+		apply:     &setFastResume,
 	})
 }

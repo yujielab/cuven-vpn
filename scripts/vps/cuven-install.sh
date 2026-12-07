@@ -1868,7 +1868,13 @@ write_unit() {
             die "--tcp-termination needs -https3 and a loopback upstream"
         arguments+=" -tcp-termination"
     fi
-    ((EARLY_DATA == 0)) || arguments+=" -early-data"
+    # The relay's -early-data defaults on in newer builds, so "off" is passed
+    # explicitly to any build that has the flag.
+    if ((EARLY_DATA)); then
+        arguments+=" -early-data"
+    elif relay_has_flag early-data; then
+        arguments+=" -early-data=false"
+    fi
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
