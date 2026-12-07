@@ -1044,3 +1044,69 @@ func TestRelayForwardsOnlyData(t *testing.T) {
 		t.Fatal("a non-Data envelope started a session")
 	}
 }
+
+// TestRelayRefusedNonceSpent (lead round 3, lead a): an initiation envelope the
+// relay refused (no room) must not be admitted when replayed later, once room
+// has freed: its nonce is spent at the refusal.
+func TestRelayRefusedNonceSpent(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeers: 1})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	holder, client, replayer := localSocket(t), localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, holder, codec, now, 1, wireGuardData(9))
+	initiation := encode(t, codec, Data, handshakeInitiation(0x21))
+	r.deliver(now, socketAddr(client), initiation)
+	expectSilence(t, upstream, "an initiation was admitted with no room")
+	r.remove(socketAddr(holder)) // room frees
+	r.deliver(now.Add(time.Second), socketAddr(replayer), initiation)
+	expectSilence(t, upstream, "a refused initiation was admitted when replayed")
+	if r.peers[socketAddr(replayer)] != nil {
+		t.Fatal("the replay of a refused initiation started a session")
+	}
+}
+
+// TestRelaySettleRespectsMaxPeers (lead round 3, lead b): with MaxPeers filled
+// by answered sessions of distinct keys at cap 1, an over-cap newcomer that
+// settles (its key's old session idled out, or stopped being answered) never
+// leaves the relay above MaxPeers.
+func TestRelaySettleRespectsMaxPeers(t *testing.T) {
+	const peers = 4
+	keys := make([][]byte, peers)
+	codecs := make([]*Codec, peers)
+	for i := range keys {
+		keys[i] = bytes.Repeat([]byte{byte(i + 1)}, KeySize)
+		codecs[i] = testVersionCodec(t, byte(i+1), Version3)
+	}
+	r, upstream := newTestRelay(t, RelayConfig{Keys: keys, MaxPeers: peers, MaxSessionsPerKey: 1})
+	now := time.Now()
+	devices := make([]*net.UDPConn, peers)
+	for i := range devices {
+		devices[i] = localSocket(t)
+		confirmDevice(t, r, upstream, devices[i], codecs[i], now, uint32(10+i), wireGuardData(9))
+	}
+	// Key 0 under-cap branch: its old session idles out, then the newcomer settles.
+	over0 := localSocket(t)
+	confirmDevice(t, r, upstream, over0, codecs[0], now.Add(time.Millisecond), 50, wireGuardData(9))
+	if len(r.peers) != peers+1 || r.overKey != 1 {
+		t.Fatalf("%d sessions, %d over the cap", len(r.peers), r.overKey)
+	}
+	r.remove(socketAddr(devices[0]))
+	sendData(t, r, upstream, over0, codecs[0], now.Add(2*time.Millisecond), 50, 1)
+	if len(r.peers) > peers || r.overKey != 0 {
+		t.Fatalf("under-cap settle: %d sessions (MaxPeers %d), %d over the cap", len(r.peers), peers, r.overKey)
+	}
+	// Key 1 stale branch: its old session stops being answered.
+	over1 := localSocket(t)
+	confirmDevice(t, r, upstream, over1, codecs[1], now.Add(3*time.Millisecond), 60, wireGuardData(9))
+	lapse(t, r, socketAddr(devices[1]), abandoned)
+	sendData(t, r, upstream, over1, codecs[1], now.Add(4*time.Millisecond), 60, 1)
+	if len(r.peers) > peers || r.overKey != 0 {
+		t.Fatalf("stale settle: %d sessions (MaxPeers %d), %d over the cap", len(r.peers), peers, r.overKey)
+	}
+	// A further key's newcomer finds the relay full again and waits over the cap.
+	over2 := localSocket(t)
+	confirmDevice(t, r, upstream, over2, codecs[2], now.Add(5*time.Millisecond), 70, wireGuardData(9))
+	if len(r.peers) != peers+1 || !r.peers[socketAddr(over2)].overKey {
+		t.Fatal("the next newcomer was admitted as a settled session beyond MaxPeers")
+	}
+}

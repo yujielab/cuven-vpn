@@ -496,7 +496,17 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 	if r.legacyData != nil && !r.legacyData.add(nonce) {
 		return
 	}
-	if !r.canAdmit(now, remote, codec) || !r.insertFresh(now, remote, nonce) {
+	if !r.canAdmit(now, remote, codec) {
+		// A refused handshake initiation still spends its nonce, so it cannot
+		// be replayed into a session once room frees; refused transport data
+		// does not, so a full relay keeps the shared cache for probes and new
+		// sessions (TestRelayDoesNotSpendNoncesWithoutRoom).
+		if binary.LittleEndian.Uint32(payload[:4]) == 1 {
+			r.insertFresh(now, remote, nonce)
+		}
+		return
+	}
+	if !r.insertFresh(now, remote, nonce) {
 		return
 	}
 	if peer = r.admit(now, remote, codec, codec); peer != nil {
