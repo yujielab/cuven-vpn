@@ -10,9 +10,14 @@ package mobile
 
 // The row's claims, pinned by TestWakeRedialClaims.
 const (
-	wakeRedialWhen = "设备唤醒时，如果休眠时间超过连接通道的空闲超时（HTTP/3 通道 30 秒；TCP 和 UDP 通道按服务器设置，默认 60 秒），" +
-		"就立即换一条新的通道，而不是先发探测包、等它超时。"
-	wakeRedialKeeps = "只更换外层通道，WireGuard 会话保持不变，不重新握手；休眠后已经换过或迁移过的通道不会再换。"
+	// The 60 s is the client's assumption of the relay's default -idle-timeout (agile): a relay set longer still gets the
+	// redial after 60 s. No redial is attempted while no path is usable (the supervisor's redialAfterSleep waits).
+	wakeRedialWhen = "设备唤醒时，如果休眠时间超过连接通道的空闲超时（HTTP/3 通道 30 秒；TCP 和 UDP 通道按服务器的默认设置 60 秒计），" +
+		"就立即换一条新的通道，而不是先发探测包、等它超时。没有可用网络时不会尝试，等网络恢复后再处理。"
+	// After a sleep past WireGuard's key lifetime (about 3 min) wireguard-go handshakes again on the first packet anyway,
+	// with or without the redial.
+	wakeRedialKeeps = "只更换外层通道，WireGuard 会话保持不变，换通道本身不会多一次 WireGuard 握手；" +
+		"休眠后已经换过的通道、或已由服务器确认迁移的 HTTP/3 通道不会再换。"
 	wakeRedialCost  = "代价：休眠超过空闲超时后唤醒，几乎每次都会换一次通道，即使原来的通道其实还能用；频繁唤醒时会多一些耗电和流量。"
 )
 

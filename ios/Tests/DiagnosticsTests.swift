@@ -538,6 +538,11 @@ final class DiagnosticsTests: XCTestCase {
         split.splitIncomplete = 3
         XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
                        "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分 发出 2,400 / 收到 1,802 · 拆分未拼合 3")
+        var onlyIncomplete = split
+        onlyIncomplete.splitPiecesSent = 0
+        onlyIncomplete.splitPiecesReceived = 0
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: onlyIncomplete))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分未拼合 3", "incomplete alone shows alone")
         XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: live)?.splitSent,
                      "a core before option C: not counted, no split part")
     }

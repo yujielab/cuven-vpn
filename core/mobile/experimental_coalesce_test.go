@@ -3,6 +3,8 @@ package mobile
 import (
 	"strings"
 	"testing"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // TestCoalesceRefusedInHighSecurity: 高安全模式 never turns 握手合并 on, whatever the app saved or an arm adds
@@ -36,17 +38,21 @@ func TestCoalesceRefusedInHighSecurity(t *testing.T) {
 }
 
 // 握手合并 needs nothing from the relay (the client coalesces to every relay: wg's coalesceFirstContact is true), so the
-// row carries no relay bit and the app does not add 「需要服务器支持」 to its ⓘ. If agile makes -coalesced-handshake a
-// real switch (the client respects a relay that does not grant cw, i.e. coalesceFirstContact false or equivalent),
-// RelayBit 2 (cw) must come back in experimental_coalesce.go in the SAME batch, and this test change with it
-// (docs/roadmap/handoff/app.md says so too).
+// row carries no relay bit and the app does not add 「需要服务器支持」 to its ⓘ. It reads wg.CoalescesWithoutGrant(), so if
+// agile makes -coalesced-handshake a real switch (the client waits for cw), this test fails until RelayBit 2 (cw) comes
+// back in experimental_coalesce.go, in the same batch (docs/roadmap/handoff/app.md says so too).
 func TestCoalesceNeedsNoRelayGrant(t *testing.T) {
 	for _, e := range experiments {
 		if e.ID != experimentCoalesce {
 			continue
 		}
-		if e.RelayBit != experimentNoRelayBit || strings.Contains(e.Info, "需要服务器支持") {
-			t.Errorf("relayBit = %d, info claims server support", e.RelayBit)
+		// The row needs nothing from the relay exactly while the client coalesces without a cw grant; when agile's
+		// real -coalesced-handshake switch makes the client wait for cw, this fails until RelayBit 2 comes back.
+		if (e.RelayBit == experimentNoRelayBit) != wg.CoalescesWithoutGrant() {
+			t.Errorf("relayBit = %d, but the client coalesces without a grant: %v", e.RelayBit, wg.CoalescesWithoutGrant())
+		}
+		if wg.CoalescesWithoutGrant() && strings.Contains(e.Info, "需要服务器支持") {
+			t.Error("info claims server support")
 		}
 		return
 	}
