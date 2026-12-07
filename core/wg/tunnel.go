@@ -116,6 +116,9 @@ type Config struct {
 	// HTTPS/3 asks the relay for it as the session's downlink controller
 	// (NEG tcc or bb3), and the client's own sender uses it for upload.
 	TunnelCC TunnelCC
+	// FairQueue queues inner packets per flow before encryption (FQ-TUNNEL U, fairqueue.go; 实验性, off by
+	// default). EnableFairQueue also turns it on.
+	FairQueue bool
 	// AddressRace (DESIGN19 REL-A, 实验性) races the relay's addresses RFC 8305
 	// style, 250 ms apart and families interleaved, instead of one after
 	// another. Client only; nothing changes on the wire. It helps the HTTPS
@@ -503,6 +506,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// relay address.
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
+	if cfg.FairQueue || fairQueue.Load() {
+		tun.enableFQ(m) // FQ-TUNNEL U (fairqueue.go)
+	}
 	m.innerReceived = tun.written.Load
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
