@@ -12,11 +12,6 @@ import "github.com/yujielab/cuven-vpn/core/wg"
 
 const experimentCoalesce = "coalesce"
 
-// coalesceRelayOff: agile's 988fe81d makes the relay's -coalesced-handshake a real switch. A relay whose negotiation
-// leaves cw out is remembered and never coalesced to afterwards; the first contact to a relay still coalesces
-// (coalesceFirstContact), which is why the row needs no relay bit. Pinned by TestCoalesceNeedsNoRelayGrant.
-const coalesceRelayOff = "服务器在协商中表示不接受时（运营者关闭 -coalesced-handshake），之后连接该服务器不再合并；第一次连接仍会合并，旧版服务器也能正常处理。"
-
 // setCoalesce is the switch: wg.EnableCoalescing, read by tunnels opened afterwards.
 var setCoalesce func(on bool) = wg.EnableCoalescing
 
@@ -26,7 +21,6 @@ func init() {
 		Title:  "握手合并",
 		Detail: "把 WireGuard 握手和连接请求一起发送，少一个往返",
 		Info: "把 WireGuard 握手和连接请求放在同一批数据里发送，连接时少等一个往返。旧版服务器也能正常处理（已在实验室用旧版本验证）。" +
-			coalesceRelayOff +
 			"提前发送的只是本来就要发送的握手包，不改变加密。实验室在 100 ms 往返延迟下测得：HTTP/3 连接约从 318 ms 降到 218 ms，" +
 			"TCP 连接约从 418 ms 降到 308 ms；尚未经过实地测试。" +
 			"连接开始时多一个约 200 字节的数据块，流量特征的变化尚未测量，所以高安全模式下不使用。下次连接时生效。",
