@@ -39,7 +39,9 @@ type LeakCheck struct {
 	capped     context.Context    // the transition's context: done before FinishTransition means the cap hit
 	done       chan [][]leakcheck.Result
 	closed     bool
-	netChanged bool // NetworkChanged since the control: no pass any more
+	finishing  bool   // FinishTransition is draining the rounds: no new control or transition yet
+	netGen     uint64 // NetworkChanged calls
+	controlGen uint64 // netGen when the control started: a control older than the last change vouches for nothing
 }
 
 // leakCheckConfig is NewLeakCheck's JSON. interfaceName and interfaceIndex name the physical interface (iOS binds
@@ -174,10 +176,11 @@ func (r leakReport) json() string {
 func (c *LeakCheck) Control() string {
 	quiet()
 	c.mu.Lock()
-	if c.closed || c.cancel != nil { // closed, or a transition is judged against the current control
+	if c.closed || c.cancel != nil || c.finishing { // closed, or a transition is judged against the current control
 		c.mu.Unlock()
 		return leakReport{Phase: "control"}.json()
 	}
+	gen := c.netGen
 	cfg := c.snapshotLocked()
 	c.mu.Unlock()
 	// The interface's addresses now: later rounds count only while it keeps them (leakcheck.Control).
@@ -185,10 +188,11 @@ func (c *LeakCheck) Control() string {
 	clear(cfg.RelayKey)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.cancel != nil {
+	if c.closed || c.cancel != nil || c.finishing {
 		return leakReport{Phase: "control"}.json()
 	}
-	c.control, c.cfg.LinkAddrs, c.netChanged = results, addrs, false
+	// Kept with the generation it started at: if the network changed during it, later verdicts see that.
+	c.control, c.cfg.LinkAddrs, c.controlGen = results, addrs, gen
 	return leakReport{Phase: "control", Results: results}.json()
 }
 
@@ -196,7 +200,7 @@ func (c *LeakCheck) Control() string {
 func (c *LeakCheck) Test() (string, error) {
 	quiet()
 	c.mu.Lock()
-	control := c.control
+	control, gen := c.control, c.controlGen
 	if control == nil || c.closed {
 		c.mu.Unlock()
 		return "", errLeakState
@@ -206,7 +210,7 @@ func (c *LeakCheck) Test() (string, error) {
 	round := leakcheck.Round(context.Background(), c.dialer, cfg)
 	clear(cfg.RelayKey)
 	c.mu.Lock()
-	closed, changed := c.closed, c.netChanged
+	closed, changed := c.closed, c.netGen != gen
 	c.mu.Unlock()
 	if closed {
 		return "", errLeakState
@@ -225,7 +229,7 @@ func (c *LeakCheck) StartTransition(kind string) error {
 	t := leakcheck.Transition(kind)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !t.Valid() || c.control == nil || c.cancel != nil || c.closed {
+	if !t.Valid() || c.control == nil || c.cancel != nil || c.finishing || c.closed {
 		return errLeakState
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), transitionCap)
@@ -262,18 +266,20 @@ func (c *LeakCheck) snapshotLocked() leakcheck.Config {
 func (c *LeakCheck) FinishTransition() (string, error) {
 	quiet()
 	c.mu.Lock()
-	cancel, abort, done, t, control, ctx := c.cancel, c.abort, c.done, c.transition, c.control, c.capped
-	c.cancel, c.abort, c.done = nil, nil, nil
-	c.mu.Unlock()
-	if cancel == nil {
+	cancel, abort, done, t, control, gen, ctx := c.cancel, c.abort, c.done, c.transition, c.control, c.controlGen, c.capped
+	if cancel == nil || c.finishing {
+		c.mu.Unlock()
 		return "", errLeakState
 	}
+	c.finishing = true
+	c.mu.Unlock()
 	capped := ctx.Err() != nil // the cap ended the probing before this call
 	cancel()
 	rounds := <-done // the rounds in flight finish first
 	abort()
 	c.mu.Lock()
-	closed, changed := c.closed, c.netChanged
+	c.cancel, c.abort, c.done, c.finishing = nil, nil, nil, false
+	closed, changed := c.closed, c.netGen != gen
 	c.mu.Unlock()
 	if closed {
 		return "", errLeakState
@@ -286,13 +292,13 @@ func (c *LeakCheck) FinishTransition() (string, error) {
 }
 
 // NetworkChanged tells the check the physical network changed (the app's path monitor saw the physical interface
-// or its network change; not the tunnel's own interface): from now on no verdict is a pass, until a new Control on
-// the new network. The address check catches most changes by itself; this catches the rest (the same lease on
+// or its network change; not the tunnel's own interface): from now on no verdict is a pass, until a Control started
+// after this call (on the new network). The address check catches most changes by itself; this catches the rest (the same lease on
 // another network).
 func (c *LeakCheck) NetworkChanged() {
 	quiet()
 	c.mu.Lock()
-	c.netChanged = true
+	c.netGen++
 	c.mu.Unlock()
 }
 

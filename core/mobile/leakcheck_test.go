@@ -297,13 +297,49 @@ func TestLeakCheckLinkChange(t *testing.T) {
 	if control := c.Control(); strings.Contains(control, "results") {
 		t.Fatal("a control during a transition:", control)
 	}
-	if out, _ := c.FinishTransition(); !strings.Contains(out, `"probe":"dns4","outcome":"undetermined"`) {
+	time.Sleep(700 * time.Millisecond) // complete rounds: lan leaks in them, dns4 is silent
+	if out, _ := c.FinishTransition(); !strings.Contains(out, `"probe":"dns4","outcome":"undetermined"`) ||
+		!strings.Contains(out, `"probe":"lan","outcome":"leak"`) {
 		t.Fatal("a transition after NetworkChanged:", out)
+	}
+	// A control that started before a change vouches for nothing: the change lands during it (same lease).
+	answer.Store(true)
+	slow := make(chan struct{})
+	go func() { time.Sleep(50 * time.Millisecond); c.NetworkChanged(); close(slow) }()
+	c.Control()
+	<-slow
+	answer.Store(false)
+	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) {
+		t.Fatal("a control older than the change:", test)
 	}
 	answer.Store(true)
 	c.Control() // a new control on this network clears it
 	answer.Store(false)
 	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"no_leak_observed"`) {
 		t.Fatal("after a new control:", test)
+	}
+}
+
+// A Test whose round was in flight when Close ran returns an error, not verdicts.
+func TestLeakCheckTestDuringClose(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	leakTestLoopback = true
+	t.Cleanup(func() { leakTestLoopback = false })
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	silent, _ := net.ListenPacket("udp4", "127.0.0.1:0") // never answers: the round waits out its timeout
+	defer silent.Close()
+	defer leakcheck.SetDNSPortForTest(uint16(silent.LocalAddr().(*net.UDPAddr).Port))()
+	c, err := NewLeakCheck(`{"interfaceName":"lo","gateway":"127.0.0.1","gatewayPort":` +
+		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"resolver4":"127.0.0.1","timeoutMs":400}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Control()
+	time.AfterFunc(100*time.Millisecond, c.Close)
+	if out, err := c.Test(); err == nil {
+		t.Fatal("verdicts after Close:", out)
 	}
 }

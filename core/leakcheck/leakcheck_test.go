@@ -481,6 +481,37 @@ func TestLeakLink(t *testing.T) {
 	if !sameLink([]netip.Addr{v6a}, []netip.Addr{v6a}) || sameLink([]netip.Addr{v6a}, []netip.Addr{a, v6a}) {
 		t.Error("IPv6-only links")
 	}
+	if !sameLink([]netip.Addr{a}, []netip.Addr{a}) || sameLink([]netip.Addr{a}, []netip.Addr{a, v6a}) ||
+		sameLink([]netip.Addr{}, []netip.Addr{a}) {
+		t.Error("IPv4-only links: IPv6 that was not there is another network")
+	}
+	// A change in the last moment of the round (after the last poll) is caught by the check after it.
+	calls := 0
+	last := cfg
+	last.LinkAddrs = []netip.Addr{a, v6a}
+	last.Timeout = 50 * time.Millisecond
+	last.Link = func() []netip.Addr {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls >= 2 { // before: 1; no poll in 50 ms; after: 2
+			return []netip.Addr{b}
+		}
+		return []netip.Addr{a, v6a}
+	}
+	if r := Round(t.Context(), PlainDialer, last); !r[0].Err {
+		t.Errorf("a change at the end of the round: %+v", r[0])
+	}
+	// A flap during the control: answered readings are errors too.
+	set(a, v6a)
+	time.AfterFunc(120*time.Millisecond, func() { set(b) })
+	time.AfterFunc(240*time.Millisecond, func() { set(a, v6a) })
+	flap := cfg
+	flap.Timeout = 400 * time.Millisecond
+	dnsPort = slowResolver(t, true, 300*time.Millisecond)
+	if r, _ := Control(t.Context(), PlainDialer, flap); !r[0].Err || r[0].Answered || !r[1].Err {
+		t.Errorf("a control across a flap: %+v", r)
+	}
 	if runtime.GOOS == "linux" {
 		lo := InterfaceLink("lo", 0)()
 		if !slices.Contains(lo, netip.MustParseAddr("127.0.0.1")) {
@@ -497,5 +528,20 @@ func TestLeakLink(t *testing.T) {
 		if ifi, err := net.InterfaceByName("lo"); err == nil && InterfaceLink("eth-other", ifi.Index)() != nil {
 			t.Fatal("index and name disagree, yet addresses")
 		}
+	}
+}
+
+// The interface's own state: up and running, and its network addresses without link-local ones.
+func TestLeakInterfaceState(t *testing.T) {
+	if usable(net.FlagUp) || usable(net.FlagRunning) || !usable(net.FlagUp|net.FlagRunning|net.FlagMulticast) {
+		t.Fatal("usable")
+	}
+	got := networkAddrs([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("fe80::1")}, &net.IPNet{IP: net.ParseIP("169.254.3.4").To4()},
+		&net.IPNet{IP: net.ParseIP("::ffff:192.0.2.5")}, &net.IPNet{IP: net.ParseIP("2001:db8::5")},
+		&net.IPAddr{IP: net.ParseIP("192.0.2.6")},
+	})
+	if want := []netip.Addr{netip.MustParseAddr("192.0.2.5"), netip.MustParseAddr("2001:db8::5")}; !slices.Equal(got, want) {
+		t.Fatalf("%v", got)
 	}
 }

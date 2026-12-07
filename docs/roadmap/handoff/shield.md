@@ -198,14 +198,16 @@ review's in the PRIV-3 fix commit after bc70b312):
   the new one: its pass reads 「无法判断」. A transition that hit the 2-minute cap (`capped: true`) left the rest
   unprobed: its pass reads 「无法判断」 too. `close` cancels the rounds in flight.
 - The interface: `control` records the bound interface's addresses (link-local ones left out: they are the same on
-  every network). A later round counts only while the interface keeps them, checked before, every 100 ms during, and
-  after the round: the same IPv4 addresses and one of the IPv6 ones (temporary addresses rotate). Otherwise (Wi-Fi
+  every network). A later round counts only while the interface is up **and running** (a Wi-Fi interface that lost
+  its association stays up) and keeps them, checked before, every 100 ms during, and after the round: the same IPv4
+  addresses and one of the IPv6 ones (temporary addresses rotate), or no IPv6 if the control's network had none. Otherwise (Wi-Fi
   dropped or flapped, the device moved to another network) every probe not answered is `"error": true`, so
-  「无法判断」; a leak still reads 发现泄漏. A control run without an address, or across an address change, is all
-  errors. `control` is refused while a transition runs. Reading the interface uses Go's `net.InterfaceByIndex` and
+  「无法判断」; a leak still reads 发现泄漏. A control run without an address, or across any change (a flap included), is
+  all errors, answered readings too. `control` is refused while a transition runs. Reading the interface uses Go's `net.InterfaceByIndex` and
   its addresses: not yet run on a device (实验性); if it fails there, every verdict is 「无法判断」, never a pass.
 - **Call `check.networkChanged()`** from the path monitor when the **physical** network changes (not the tunnel's
-  own interface): from then on no verdict is a pass until a new `control`. It covers what the address check cannot
+  own interface): from then on no verdict is a pass until a `control` started after that call (one that was
+  already running when the network changed vouches for nothing). It covers what the address check cannot
   (the same DHCP lease on another network).
 - Tunnel path: pass the tunnel's own addresses as `tunnelAddrs` (the extension's interface addresses). A probe whose
   socket got one went into the tunnel: `"inside": true`, not a leak (the OS kept the bound socket's traffic in the
