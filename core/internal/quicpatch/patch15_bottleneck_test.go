@@ -370,6 +370,10 @@ func TestDatagramCCBypassBurstsNoTrip(t *testing.T) {
 // old path's in-flight bypass packets lost; they say nothing about the new
 // path, so the breaker's interval starts over and the bypass keeps going.
 // With one-interval trips, counting them would trip the breaker.
+// migrationTripWindow: TestDatagramCCBypassMigration looks for a trip caused by the switch this long after it, two
+// breaker intervals plus margin.
+const migrationTripWindow = 250 * time.Millisecond
+
 func TestDatagramCCBypassMigration(t *testing.T) {
 	if raceEnabled {
 		// Under the race detector the flood never fills the window, so no
@@ -438,12 +442,20 @@ func TestDatagramCCBypassMigration(t *testing.T) {
 		if err := path.Switch(); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Second)
+		// The switch declares the old path's bypass packets lost at once: counted, they would be more than the
+		// interval's sent packets (1.2–6× in 80 runs under load) and trip it when it closes, ≤ 100 ms later. The
+		// trip check ends at 250 ms. The flood's own loss on the new path (pacing starts over at the 2 Mbit/s floor)
+		// comes later, at 300–500 ms while the rate ramps up, at up to 42 % in an interval: a trip then says
+		// nothing about the migration's accounting and made this test flaky (edge, PR #4).
+		time.Sleep(migrationTripWindow)
+		switched := conn.ConnectionStats()
+		time.Sleep(time.Second - migrationTripWindow)
 		after = conn.ConnectionStats()
-		t.Logf("migration %d: bypass packets %d before the switch, %d after; lost %d, then %d; trips %d",
-			attempt+1, before.BypassPackets, after.BypassPackets, before.BypassLost, after.BypassLost, after.BreakerTrips)
-		if after.BreakerTrips != before.BreakerTrips {
-			t.Fatalf("the breaker tripped on the bypass packets the migration declared lost (%d trips)", after.BreakerTrips-before.BreakerTrips)
+		t.Logf("migration %d: bypass packets %d before the switch, %d after; lost %d, then %d; trips %d, %d by %v, %d after 1 s",
+			attempt+1, before.BypassPackets, after.BypassPackets, before.BypassLost, after.BypassLost, before.BreakerTrips,
+			switched.BreakerTrips, migrationTripWindow, after.BreakerTrips)
+		if switched.BreakerTrips != before.BreakerTrips {
+			t.Fatalf("the breaker tripped on the bypass packets the migration declared lost (%d trips)", switched.BreakerTrips-before.BreakerTrips)
 		}
 		if after.BypassLost-before.BypassLost >= 5 {
 			break
