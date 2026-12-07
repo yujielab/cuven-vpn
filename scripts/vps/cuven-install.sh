@@ -50,6 +50,8 @@ export PATH LC_ALL=C
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
     ROME_USERS=$CONF_DIR/rome-users
+    ORIGIN_DIR=$ROOT/etc/cuven-origin
+    ORIGIN_UNIT_FILE=$ROOT/etc/systemd/system/cuven-origin.service
     REVOKED=$CONF_DIR/revoked
     LOCK_FILE=$CONF_DIR/lock
     TXN_DIR=$CONF_DIR/.txn
@@ -252,7 +254,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
@@ -264,7 +266,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt | mirage) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -309,6 +311,7 @@ load_settings() {
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
+        mirage) S_MIRAGE=$value ;;
         rome_0rtt) S_ROME_0RTT=$value ;;
         rome_turbo_mbps) S_ROME_TURBO=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
@@ -636,6 +639,13 @@ Options:
                     to other traffic on the path and easier to detect
   --no-rome-0rtt    Rome: refuse ticket logins in QUIC 0-RTT data
   --rome-0rtt       Rome: accept them, each ticket once (the default)
+  --mirage          Mirage pass-through (experimental; the default for a new
+                    install with --domain): connections without a device token
+                    go to a real website server on this host (Caddy, installed
+                    and run as cuven-origin.service, with its own Let's Encrypt
+                    certificate through port 80), which serves the decoy; a
+                    prober talks to that server, not to the relay
+  --no-mirage       turn it off: such connections get the relay's own answers
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
                     (built with Go 1.24 or later for --pq-psk in the carrier)
@@ -657,7 +667,7 @@ OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
-OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0
+OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -721,7 +731,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -749,6 +759,8 @@ parse_args() {
             --no-rome) OPT_NO_ROME=1 ;;
             --rome-0rtt) OPT_ROME_0RTT=1 ;;
             --no-rome-0rtt) OPT_NO_ROME_0RTT=1 ;;
+            --mirage) OPT_MIRAGE=1 ;;
+            --no-mirage) OPT_NO_MIRAGE=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -767,6 +779,7 @@ parse_args() {
     check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
     ((OPT_ROME == 0 || OPT_NO_ROME == 0)) || usage_error "--rome and --no-rome cannot be combined"
+    ((OPT_MIRAGE == 0 || OPT_NO_MIRAGE == 0)) || usage_error "--mirage and --no-mirage cannot be combined"
     ((OPT_ROME_0RTT == 0 || OPT_NO_ROME_0RTT == 0)) || usage_error "--rome-0rtt and --no-rome-0rtt cannot be combined"
     [[ -z $OPT_ROME_TURBO ]] || valid_turbo_mbps "$OPT_ROME_TURBO" ||
         usage_error "--rome-turbo-mbps must be a number from 0 to 100000"
@@ -1072,6 +1085,16 @@ resolve_options() {
     ((OPT_NO_ROME == 0)) || ROME=0
     ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
     ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
+    # PROBE-1, Mirage 直通: on by default for a new install with a domain (its QR codes carry device tokens; there are
+    # no older apps), kept as it was on an upgrade, never on a bare IP (it needs a WebPKI name).
+    MIRAGE=$S_MIRAGE
+    ((HAVE_PREVIOUS)) || [[ -z $DOMAIN ]] || MIRAGE=1
+    ((OPT_MIRAGE == 0)) || MIRAGE=1
+    ((OPT_NO_MIRAGE == 0)) || MIRAGE=0
+    if ((MIRAGE)) && [[ -z $DOMAIN ]]; then
+        ((OPT_MIRAGE == 0)) || die "--mirage needs --domain: the website origin gets its own certificate for the name"
+        MIRAGE=0
+    fi
     PQ_PSK=$S_PQ_PSK
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
@@ -1442,6 +1465,7 @@ write_settings() {
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
         printf 'rome=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_0RTT" "$ROME_TURBO"
+        printf 'mirage=%s\n' "$MIRAGE"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1802,6 +1826,127 @@ relay_has_flag() {
 
 # setup_decoy copies --decoy-dir to $DECOY_DEST, readable by the relay, or
 # removes the copy when the relay no longer serves it.
+# PROBE-1, Mirage 直通 (DESIGN19): the website origin that connections without a
+# device token reach through the relay. It is Caddy, the server the relay's
+# persona copies, run as cuven-origin.service: the site on 127.0.0.1:8443 (TCP
+# and UDP; its alt-svc names the public :443), plain HTTP on the public port 80
+# for Let's Encrypt's HTTP-01 and the usual redirect. It has its own
+# certificate for the domain (the relay passes -mirage-origin-cert any) and
+# serves the decoy: the static site, a proxy to the decoy URL, or an empty site.
+ORIGIN_UNIT=cuven-origin.service
+ORIGIN_PORT=8443
+
+# setup_origin sets MIRAGE_ON when the origin runs: --mirage with a relay build
+# that has the pass-through with its own origin certificate and a Caddy that
+# installs. A stored --mirage the build or the host cannot run yet is kept and
+# reported; asked for now on such a host, it is refused instead.
+setup_origin() {
+    MIRAGE_ON=0 MIRAGE_NOTE=''
+    if ((MIRAGE)) && ! relay_has_flag mirage-origin-cert; then
+        MIRAGE_NOTE="Mirage pass-through (--mirage) is kept and takes effect with a relay build that has -mirage-origin-cert."
+    elif ((MIRAGE)); then
+        local caddy_before=0
+        command -v caddy >/dev/null && caddy_before=1
+        if ((caddy_before)) && systemctl is-active --quiet caddy.service; then
+            # The operator's own Caddy holds port 80 and their sites: not ours to reconfigure.
+            ((OPT_MIRAGE == 0)) || die "--mirage: caddy.service already runs here; Cuven runs its own origin on port 80 (cuven-origin.service). Stop yours or pass --no-mirage"
+            MIRAGE_NOTE="Mirage pass-through is off: caddy.service already runs on this host (--mirage after stopping it turns it on)."
+        else
+            if ((caddy_before == 0)); then
+                log "Installing Caddy, the website origin for Mirage pass-through"
+                case $PACKAGE_MANAGER in
+                apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends caddy || true ;;
+                dnf) dnf install -y -q caddy || true ;;
+                esac
+                # The distribution's own service would hold port 80 with its default site.
+                systemctl disable --now caddy.service >/dev/null 2>&1 || true
+            fi
+            if command -v caddy >/dev/null; then
+                MIRAGE_ON=1
+            else
+                ((OPT_MIRAGE == 0)) || die "--mirage: Caddy could not be installed (no caddy package for this system); install it or pass --no-mirage"
+                MIRAGE_NOTE="Mirage pass-through is off: Caddy could not be installed (install the caddy package, then run the installer again)."
+            fi
+        fi
+    fi
+    if ((MIRAGE_ON == 0)); then
+        if [[ -e $ORIGIN_UNIT_FILE ]]; then
+            systemctl disable --now "$ORIGIN_UNIT" >/dev/null 2>&1 || true
+            rm -f -- "$ORIGIN_UNIT_FILE"
+            rm -rf -- "$ORIGIN_DIR"
+            systemctl daemon-reload || warn "systemctl daemon-reload failed"
+        fi
+        return 0
+    fi
+    local content=$'\troot * /srv/cuven-decoy\n\tfile_server' # the static site, or an empty one: Caddy's own 404s
+    if ((DECOY_DIR == 0)) && [[ -n $DECOY_URL ]]; then
+        content=$'\treverse_proxy '"$DECOY_URL"$' {\n\t\theader_up Host {upstream_hostport}\n\t}'
+    fi
+    mkdir -p "$ORIGIN_DIR/empty" || die "could not create $ORIGIN_DIR"
+    chmod 0755 "$ORIGIN_DIR" "$ORIGIN_DIR/empty"
+    write_file "$ORIGIN_DIR/Caddyfile" 0644 root:root <<CADDYFILE || die "could not write $ORIGIN_DIR/Caddyfile"
+# Written by cuven-install.sh: the website origin of Mirage pass-through (--mirage).
+{
+	admin off
+	http_port 80
+	https_port $ORIGIN_PORT
+	auto_https disable_redirects
+	storage file_system /var/lib/cuven-origin
+}
+
+http://$DOMAIN {
+	redir https://{host}{uri} 308
+}
+
+https://$DOMAIN:$ORIGIN_PORT {
+	bind 127.0.0.1
+	# Visitors reach this site through the relay on the public :443.
+	header >Alt-Svc "h3=\":443\"; ma=2592000"
+$content
+}
+CADDYFILE
+    local decoy_mount=/etc/cuven-origin/empty
+    ((DECOY_DIR == 0)) || decoy_mount=/etc/cuven/decoy
+    write_file "$ORIGIN_UNIT_FILE" 0644 root:root <<UNIT || die "could not write $ORIGIN_UNIT_FILE"
+# Written by cuven-install.sh.
+[Unit]
+Description=Cuven Solomon website origin (Caddy; Mirage pass-through)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=cuven-origin
+Environment=HOME=/var/lib/cuven-origin XDG_DATA_HOME=/var/lib/cuven-origin XDG_CONFIG_HOME=/var/lib/cuven-origin
+ExecStart=$(command -v caddy) run --config /etc/cuven-origin/Caddyfile --adapter caddyfile
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+BindReadOnlyPaths=$decoy_mount:/srv/cuven-decoy
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# start_origin starts or restarts the origin after the relay; a failure is
+# reported and the relay keeps running (untokened connections then get the
+# relay's own answers, as the relay falls back while its origin is down).
+start_origin() {
+    ((MIRAGE_ON)) || return 0
+    systemctl daemon-reload || warn "systemctl daemon-reload failed"
+    if ! systemctl enable "$ORIGIN_UNIT" >/dev/null 2>&1 || ! systemctl restart "$ORIGIN_UNIT"; then
+        warn "$ORIGIN_UNIT failed to start; connections without a device token get the relay's own answers until it runs (journalctl -u $ORIGIN_UNIT)"
+    fi
+}
+
 setup_decoy() {
     if [[ -n $OPT_DECOY_DIR ]]; then
         log "Copying the decoy site from $OPT_DECOY_DIR to /etc/cuven/decoy"
@@ -1899,6 +2044,10 @@ write_unit() {
         arguments+=" -decoy-dir /etc/cuven/decoy"
     elif [[ -n $DECOY_URL ]]; then
         arguments+=" -decoy-url $DECOY_URL"
+    fi
+    # PROBE-1, Mirage 直通: connections without a device token go to the local origin (setup_origin).
+    if ((MIRAGE_ON)); then
+        arguments+=" -mirage strict -mirage-origin 127.0.0.1:$ORIGIN_PORT -mirage-origin-cert any -twin-origin-private"
     fi
     # The escape hatch from the relay's server persona (X5 P4b), when the build has it.
     if ((NO_PERSONA)); then
@@ -2168,6 +2317,12 @@ open_firewall() {
             ufw delete allow "$PREV_PORT/udp" >/dev/null 2>&1 || true
             ufw delete allow "$PREV_PORT/tcp" >/dev/null 2>&1 || true
         fi
+        # The website origin's HTTP-01 and redirect (setup_origin), only while it runs.
+        if ((MIRAGE_ON)); then
+            ufw allow 80/tcp comment 'Cuven website origin' >/dev/null || warn "could not open TCP 80 in ufw"
+        elif ((S_MIRAGE)); then
+            ufw delete allow 80/tcp >/dev/null 2>&1 || true
+        fi
         ;;
     firewalld)
         log "Opening UDP and TCP $PORT in firewalld"
@@ -2184,6 +2339,11 @@ open_firewall() {
         # Uninstalling closes only the current port, so close the previous one now.
         if [[ -n $PREV_PORT && $PREV_PORT != "$PORT" ]]; then
             firewall-cmd --permanent --remove-port="$PREV_PORT/udp" --remove-port="$PREV_PORT/tcp" >/dev/null 2>&1 || true
+        fi
+        if ((MIRAGE_ON)); then
+            firewall-cmd --permanent --add-port=80/tcp >/dev/null || warn "could not open TCP 80 in firewalld"
+        elif ((S_MIRAGE)); then
+            firewall-cmd --permanent --remove-port=80/tcp >/dev/null 2>&1 || true
         fi
         firewall-cmd --reload >/dev/null || warn "could not reload firewalld"
         ;;
@@ -2270,12 +2430,14 @@ main() {
     setup_tls
     setup_dns_token
     setup_decoy
+    setup_origin
     write_unit
     open_firewall
     write_settings
     apply_hop
     restore_psks
     start_relay
+    start_origin
     add_first_code
     add_first_rome_user
 
@@ -2326,6 +2488,10 @@ main() {
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
+    if ((MIRAGE_ON)); then
+        log "Mirage pass-through (experimental): connections without a device token reach the website origin $ORIGIN_UNIT (Caddy, its own Let's Encrypt certificate through port 80); --no-mirage turns it off."
+    fi
+    [[ -z $MIRAGE_NOTE ]] || log "$MIRAGE_NOTE"
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
     # The relay logs the same at startup (noDecoyWarning); the summary is where an operator reads it.
     if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then

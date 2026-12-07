@@ -2075,6 +2075,74 @@ WRAP
     unset STUB_EXTRA_ADDRESS4
 }
 
+# test_mirage: PROBE-1's installer side. A new domain install gets Mirage
+# pass-through by default, with Caddy as the website origin; --no-mirage
+# removes the origin; a bare IP never gets it; a relay build without the flag
+# keeps the setting for later.
+test_mirage() {
+    new_env mirage
+    local unit=$root/etc/systemd/system/cuven-relay.service origin=$root/etc/systemd/system/cuven-origin.service
+    local settings=$root/etc/cuven/cuven.conf caddyfile=$root/etc/cuven-origin/Caddyfile
+    cat >"$env/relay-mirage" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 || true
+    printf '  -mirage-origin-cert string\n'
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-mirage"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$env/bin/caddy"
+    chmod 755 "$env/bin/caddy"
+    local install=(bash "$vps/cuven-install.sh" --binary "$env/relay-mirage" --cuvenctl "$vps/cuvenctl" --yes)
+
+    # A new install with a domain: on by default.
+    : >"$STUB_LOG"
+    expect_status 0 "${install[@]}" --host 203.0.113.10 --domain relay.example.com --single-device
+    expect_grep '^mirage=1$' "$settings"
+    expect_grep '^ExecStart=.* -mirage strict -mirage-origin 127\.0\.0\.1:8443 -mirage-origin-cert any -twin-origin-private( |$)' "$unit"
+    expect_grep '^ExecStart=.*/caddy run --config /etc/cuven-origin/Caddyfile --adapter caddyfile$' "$origin"
+    expect_grep '^DynamicUser=yes$' "$origin"
+    expect_grep '^BindReadOnlyPaths=/etc/cuven-origin/empty:/srv/cuven-decoy$' "$origin"
+    expect_grep '^https://relay\.example\.com:8443 \{$' "$caddyfile"
+    expect_grep '^http://relay\.example\.com \{$' "$caddyfile"
+    expect_grep 'header >Alt-Svc "h3=\\":443\\"; ma=2592000"' "$caddyfile"
+    expect_grep '^systemctl restart cuven-origin\.service$' "$STUB_LOG"
+    expect_grep 'Mirage pass-through \(experimental\)' "$env/err"
+
+    # An upgrade keeps it; a decoy URL is proxied by the origin.
+    expect_status 0 "${install[@]}" --decoy-url https://www.example.org
+    expect_grep '^mirage=1$' "$settings"
+    expect_grep 'reverse_proxy https://www\.example\.org \{' "$caddyfile"
+
+    # --no-mirage removes the origin and the relay's flags.
+    : >"$STUB_LOG"
+    expect_status 0 "${install[@]}" --no-mirage
+    expect_grep '^mirage=0$' "$settings"
+    [[ ! -e $origin ]] || fail "the origin unit was kept after --no-mirage"
+    [[ ! -e $caddyfile ]] || fail "the Caddyfile was kept after --no-mirage"
+    expect_no_grep '-mirage-origin' "$unit"
+    expect_grep '^systemctl disable --now cuven-origin\.service$' "$STUB_LOG"
+    # An upgrade does not turn it back on.
+    expect_status 0 "${install[@]}"
+    expect_grep '^mirage=0$' "$settings"
+
+    # A bare IP: never on its own, refused when asked for.
+    new_env mirage-ip
+    expect_status 1 install_cuven --host 203.0.113.10 --no-domain --single-device --mirage
+    expect_grep '\-\-mirage needs --domain' "$env/err"
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^mirage=0$' "$root/etc/cuven/cuven.conf"
+
+    # A relay build without -mirage-origin-cert: kept for after an update, no origin yet.
+    new_env mirage-old
+    expect_status 0 install_cuven --host 203.0.113.10 --domain relay.example.com --single-device
+    expect_grep '^mirage=1$' "$root/etc/cuven/cuven.conf"
+    [[ ! -e $root/etc/systemd/system/cuven-origin.service ]] || fail "an origin without a relay that splices to it"
+    expect_grep 'takes effect with a relay build that has -mirage-origin-cert' "$env/err"
+}
+
 test_installer_first_code() {
     new_env first-code
     expect_status 0 install_cuven --host 203.0.113.10
@@ -2460,7 +2528,7 @@ tests=(
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
-    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome
+    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome test_mirage
 )
 failed=()
 for test in "${tests[@]}"; do

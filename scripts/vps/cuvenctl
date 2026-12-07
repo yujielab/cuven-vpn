@@ -40,6 +40,8 @@ export PATH LC_ALL=C
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
     ROME_USERS=$CONF_DIR/rome-users
+    ORIGIN_DIR=$ROOT/etc/cuven-origin
+    ORIGIN_UNIT_FILE=$ROOT/etc/systemd/system/cuven-origin.service
     REVOKED=$CONF_DIR/revoked
     LOCK_FILE=$CONF_DIR/lock
     TXN_DIR=$CONF_DIR/.txn
@@ -242,7 +244,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
@@ -254,7 +256,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt | mirage) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -299,6 +301,7 @@ load_settings() {
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
+        mirage) S_MIRAGE=$value ;;
         rome_0rtt) S_ROME_0RTT=$value ;;
         rome_turbo_mbps) S_ROME_TURBO=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
@@ -1703,6 +1706,14 @@ cmd_uninstall() {
     done
     rm -rf -- "$TXN_DIR" "$WG_TXN_DIR"
 
+    # The website origin of Mirage pass-through (cuven-install.sh --mirage), and its HTTP port.
+    if [[ -e $ORIGIN_UNIT_FILE ]]; then
+        systemctl disable --now cuven-origin.service >/dev/null 2>&1 9>&- || true
+        rm -f -- "$ORIGIN_UNIT_FILE"
+        rm -rf -- "$ORIGIN_DIR"
+        ufw delete allow 80/tcp >/dev/null 2>&1 9>&- || true
+        firewall-cmd --permanent --remove-port=80/tcp >/dev/null 2>&1 9>&- || true
+    fi
     systemctl disable --now "$RELAY_UNIT" >/dev/null 2>&1 9>&- || true
     systemctl disable --now "$WG_UNIT" >/dev/null 2>&1 9>&- || true
     cmd_firewall down
