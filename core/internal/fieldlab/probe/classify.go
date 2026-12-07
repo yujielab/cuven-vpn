@@ -108,6 +108,28 @@ func isPrefixOfMethod(data []byte) bool {
 	return false
 }
 
+// classifyUDPFlight reads a QUIC client's ClientHello across a flow's first datagrams (the upper-bound censor
+// variant, Rules.QUICReassemble): the CRYPTO frames of every datagram whose first packet decrypts as a client Initial
+// are gathered by offset. Raw is the first datagram. With one datagram it is classifyUDP.
+func classifyUDPFlight(datagrams [][]byte) FirstFlight {
+	f := classifyUDP(datagrams[0])
+	if !f.HelloSplit || len(datagrams) == 1 {
+		return f
+	}
+	var crypto cryptoStream
+	for _, d := range datagrams {
+		if plain, err := initialPlaintext(d); err == nil {
+			if crypto.add(plain) != nil {
+				return f
+			}
+		}
+	}
+	if hello, err := crypto.hello(); err == nil {
+		f.SNI, f.ALPN, f.HelloSplit = mirage.ServerName(hello), mirage.ALPN(hello), false
+	}
+	return f
+}
+
 // classifyUDP reads a flow's first datagram.
 func classifyUDP(datagram []byte) FirstFlight {
 	f := FirstFlight{Raw: datagram, Kind: OtherUDP}
@@ -168,6 +190,20 @@ var (
 // QUIC Censorship of the Great Firewall of China"); a ClientHello spread over two datagrams (a large post-quantum
 // key share) is therefore not read, a stated limit of this censor and of the one it models.
 func quicClientHello(d []byte) ([]byte, error) {
+	plain, err := initialPlaintext(d)
+	if err != nil {
+		return nil, err
+	}
+	hello, err := cryptoClientHello(plain)
+	if err != nil {
+		return nil, errHelloSplit // it decrypted: a client Initial, its hello not whole here
+	}
+	return hello, nil
+}
+
+// initialPlaintext decrypts the first packet of d as a QUIC v1 client Initial (public Initial keys) and returns its
+// payload.
+func initialPlaintext(d []byte) ([]byte, error) {
 	if len(d) < 7 || d[0]&0xf0 != 0xc0 || binary.BigEndian.Uint32(d[1:5]) != 1 {
 		return nil, errNotInitial
 	}
@@ -229,19 +265,28 @@ func quicClientHello(d []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errNotInitial
 	}
-	hello, err := cryptoClientHello(plain)
-	if err != nil {
-		return nil, errHelloSplit // it decrypted: a client Initial, its hello not whole here
-	}
-	return hello, nil
+	return plain, nil
 }
 
 // cryptoClientHello gathers the CRYPTO frames of a decrypted Initial payload and returns the ClientHello message
 // when its bytes from offset 0 are all there.
 func cryptoClientHello(payload []byte) ([]byte, error) {
+	var crypto cryptoStream
+	if err := crypto.add(payload); err != nil {
+		return nil, err
+	}
+	return crypto.hello()
+}
+
+// cryptoStream gathers CRYPTO frame data by offset, across one or more Initial packets.
+type cryptoStream struct {
+	stream []byte
+	have   []bool
+}
+
+// add gathers the CRYPTO frames of a decrypted Initial payload.
+func (c *cryptoStream) add(payload []byte) error {
 	const maxHello = 1 << 14
-	stream := make([]byte, 0, 2048)
-	have := make([]bool, 0, 2048)
 	for len(payload) > 0 {
 		frame := payload[0]
 		payload = payload[1:]
@@ -250,37 +295,42 @@ func cryptoClientHello(payload []byte) ([]byte, error) {
 		case 0x02, 0x03: // ACK
 			var err error
 			if payload, err = skipACK(payload, frame == 0x03); err != nil {
-				return nil, errNotInitial
+				return errNotInitial
 			}
 		case 0x06: // CRYPTO
 			offset, n, err := quicvarint.Parse(payload)
 			if err != nil {
-				return nil, errNotInitial
+				return errNotInitial
 			}
 			payload = payload[n:]
 			length, n, err := quicvarint.Parse(payload)
 			if err != nil || uint64(len(payload)-n) < length || offset+length > maxHello {
-				return nil, errNotInitial
+				return errNotInitial
 			}
 			data := payload[n : n+int(length)]
 			payload = payload[n+int(length):]
-			if need := int(offset + length); need > len(stream) {
-				stream = append(stream, make([]byte, need-len(stream))...)
-				have = append(have, make([]bool, need-len(have))...)
+			if need := int(offset + length); need > len(c.stream) {
+				c.stream = append(c.stream, make([]byte, need-len(c.stream))...)
+				c.have = append(c.have, make([]bool, need-len(c.have))...)
 			}
-			copy(stream[offset:], data)
+			copy(c.stream[offset:], data)
 			for i := range data {
-				have[int(offset)+i] = true
+				c.have[int(offset)+i] = true
 			}
 		default: // CONNECTION_CLOSE or anything else ends what the censor reads
 			payload = nil
 		}
 	}
+	return nil
+}
+
+// hello returns the ClientHello message when its bytes from offset 0 are all there.
+func (c *cryptoStream) hello() ([]byte, error) {
 	contiguous := 0
-	for contiguous < len(have) && have[contiguous] {
+	for contiguous < len(c.have) && c.have[contiguous] {
 		contiguous++
 	}
-	stream = stream[:contiguous]
+	stream := c.stream[:contiguous]
 	if len(stream) < 4 || stream[0] != 1 {
 		return nil, errNotInitial
 	}

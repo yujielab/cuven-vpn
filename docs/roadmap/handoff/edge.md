@@ -118,7 +118,9 @@ A/B on their own relay. D-31: no promotion without it.
 
 **Counters.** `-operator-counters 127.0.0.1:9471` (with `-https3`; loopback only, off by default) serves totals since
 the relay started, one `name value` line each, in memory only, with no addresses, keys or times:
-`carrier_refused`, `carrier_relayed`, `carrier_sessions`, `decoy_requests`, `mirage_valid`, `mirage_misses`,
+`carrier_capsule_dropped`, `carrier_refused`, `carrier_relayed`, `carrier_sessions`, `carrier_too_early`,
+`carrier_window_budget_full`, `decoy_requests`,
+`mirage_valid`, `mirage_misses`,
 `mirage_replays`, `twin_splices`, `twin_refused`. Read them with `curl -s 127.0.0.1:9471` (GET or HEAD only; at
 most 4 connections at once, 5 s timeouts, no keep-alive, headers up to about 8 KiB: MaxHeaderBytes 4 KiB plus
 net/http's 4 KiB slack). A restart resets them.
@@ -127,8 +129,24 @@ net/http's 4 KiB slack). A restart resets them.
   carriers).
 - `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
   (relay busy), a failed join or a codec error (both carriers).
-- `carrier_sessions`: authorized sessions started (a session can start and never relay). A TCP session counts once its
-  200 is flushed; a stream the client cancels before then is neither a session nor refused.
+- `carrier_sessions`: authorized sessions started (a session can start and never relay). An early (0-RTT) session
+  counts once its handshake completes; a 425 counts in `carrier_too_early`, not `carrier_refused`. A TCP session
+  counts once its 200 is flushed; a stream the client cancels before then is neither a session nor refused.
+- `carrier_too_early`: early (0-RTT) carrier requests answered 425 (a nonce already admitted, or no room without
+  evicting); the client redoes them in 1-RTT. Descriptive: whoever captured a device's early flight can drive it
+  (R2), so it is kept out of `carrier_refused`.
+- `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
+  no room, or because the capsule would have left more than max(64 KiB, 50 ms at cwnd/srtt) unsent on the stream
+  (the backlog bound, lead decision 3; on once quic-go patch 22 is on dev) (HTTPS/3; an envelope too large for a
+  DATAGRAM goes as a capsule). Descriptive: the throughput lab's
+  measure of the PMTUD-phase loss, not an A/B decision metric.
+- `carrier_window_budget_full`: HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
+  window growth past today's 512 KiB because the relay's window budget was spent; once per connection. The budget
+  is a quarter of GOMEMLIMIT when it is set, otherwise an eighth of the host's memory (the relay's cgroup limit,
+  else physical memory: 64 MiB on a 512 MiB VPS, 128 MiB on 1 GiB), at most 256 MiB (R2; hostmem.go). Such a
+  connection keeps what it has (at least today's 512 KiB) and may grow again once budget is freed. Non-zero means
+  the budget is short for the carriers' bursts: more memory (or a GOMEMLIMIT) raises it, up to 256 MiB; a lower
+  -max-peers only means fewer connections share it.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
@@ -150,19 +168,25 @@ net/http's 4 KiB slack). A restart resets them.
    - An A day with no authorized request is a dropped pair; extend the run by a pair, so n pairs are complete.
 6. Per pair i compute `d_i = s_B,i − s_A,i`. Over the n pairs, take the mean d̄ and the standard deviation sd.
    Compute the one-sided 95 % lower bound `L = d̄ − t(0.95, n−1) · sd / √n`, where t(0.95, n−1) is Student's t
-   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15). Report the exact sign test on the d_i
-   beside it as a check that does not assume normal differences.
-7. For Mirage features (Mirage strict, the Mirage origin, Origin Twin), also per day the valid share
+   (1.943 for n = 7, 1.895 for n = 8, 1.833 for n = 10, 1.761 for n = 15). Beside it, report the exact one-sided
+   sign test on d_i + δ (H0: the median of d is at most −δ): the count k of pairs with d_i + δ > 0 out of the
+   n' pairs where it is not 0, and the exact binomial p = P(K ≥ k) for K ~ Binomial(n', 1/2). It is a check that
+   does not assume normal differences.
+7. For Mirage strict and the Mirage origin, also per day the valid share
    `v = mirage_valid / (mirage_valid + mirage_misses)`, paired the same way into `L_v`. A B that sends devices to
    the decoy shows up here, while s, which counts only the devices that reached the relay, would not show it.
    Outsiders can raise `mirage_misses` on either arm; the random pairing spreads that over both.
+   Origin Twin has no L_v. Its B arm counts every tokenless hello on the twin address in `mirage_misses` (site
+   visitors, ACME, probers), which A, with no twin, never sees, so v is not comparable between the arms. Twin is
+   decided on s, the `mirage_valid > 0` floor, and `twin_refused`.
 8. Decide. B may be promoted only if:
    - `L ≥ −δ`;
-   - for Mirage features: `mirage_valid > 0` on every B day, and `L_v ≥ −δ_v`;
+   - for Mirage features: `mirage_valid > 0` on every B day, and `L_v ≥ −δ_v` (not for Origin Twin, step 7);
    - for Origin Twin or the Mirage origin: `twin_refused` is 0 on every B day (the splice bounds were never
      reached).
    Otherwise B stays off.
-9. Descriptive only, never part of the decision: `decoy_requests`, `mirage_replays` and `twin_splices`.
+9. Descriptive only, never part of the decision: `decoy_requests`, `mirage_replays`, `twin_splices` and
+   `carrier_too_early`.
    Outsiders can drive these. Report them beside the result as context (probe pressure, replays seen).
 
 The counters count sessions and requests, not devices: one device that reconnects often weighs more. A result is
@@ -218,7 +242,8 @@ all, 5 min idle, never evicting).
     server answers. Residual: up to 5 minutes can pass between a renewal and the check that notices it.
 - The origin is dialled when a connection is accepted, during the ClientHello peek, for every connection. A device's
   connection discards that dial, closing it without a byte. With `-twin-proxy-protocol` the PROXY header is written
-  only when the connection is spliced, so a device's address never reaches the origin. The origin's
+  only when the connection is spliced, so a device's address never reaches the origin, except for a device
+  spliced under the residual below (a late hello, or a token that fails to verify). The origin's
   own timeouts therefore run from the moment the visitor connected. If the origin sends, closes, resets or refuses
   first, for example a silent client hitting its handshake timeout, the peek ends and the client sees what the
   origin did. The peek never ends sooner than 1 s after the accept, so an origin that closes everything at once
@@ -276,9 +301,17 @@ Lab only (tags fieldlab and advlab). It contains:
   - Result: 6 of 6 answer as a TLS or HTTP/3 server.
   - The TCP flight is a 3.8–4.2 KB ClientHello naming the relay.
   - The QUIC ClientHello spans three 1280-byte Initials, because of the post-quantum key share. A censor that reads
-    only the first datagram (as Zohaib et al. found the GFW to be) decrypts the Initial but reads no SNI.
-  - A stock QUIC server stays silent on a repeat of an Initial whose connection ID it holds, so the replayed
-    Initial is recorded but not judged.
+    only the first datagram (as Zohaib et al. found the GFW to be) decrypts the Initial but reads no SNI. **A
+    reassembling censor would read the relay's name:** the labelled upper-bound variant GFWReassembling
+    (Rules.QUICReassemble, the first 4 Initial datagrams) reads "fieldlab.test" from the real flight and drops it on
+    a QUIC block of that name; the GFW model passes it (checked in the test).
+  - The replayed Initial is recorded but not judged. Measured (TestQUICReplayConditions, a quic-go client's flight,
+    each condition on fresh servers): while the client's connection is open, stock quic-go and the relay both stay
+    silent to the first datagram and to the whole flight; after it closes (3 s later) or on a server that never saw
+    it, both answer the first datagram with an Initial ACK and the whole flight with a full handshake. The relay
+    answers as stock quic-go in all 6 rows (asserted). In TestSolomonRealFlights the two replays run after the client
+    closed, one after the other on the same connection ID, which is why FlightReplay sees an Initial ACK and the
+    prober silence.
   - Not yet covered: 0-RTT flights. The first connection holds no ticket, and REL-1b's early data is not on dev.
   - Mirage strict is absent because today's client core sends no Mirage token (no caller sets chrometls'
     ClientRandom): strict refuses its TCP carrier with a 404.
@@ -292,8 +325,9 @@ TestRelayProbeParity/stock already lists, each with its reason:
 1. **Alt-Svc lifetime: `ma=86400` against quic-go's `ma=2592000`, 11 fields.** Kept as it is: the persona-off mode is
    defined as "everything a prober sees equals the relay before the persona" (TestServerPersonaOff, captures in
    testdata/persona/off*.json). It is a compatibility mode for operators who opt out, not a claim to be a stock Go
-   server. The default (persona on) sends 2592000, the reference's value. Changing it is one line
-   (persona.go:72) plus recapturing off*.json. That is the lead's call, because it breaks that contract.
+   server. The default (persona on) sends 2592000, the reference's value. **Residual, by the lead's decision
+   (2026-12-06):** persona-off stays pinned to the pre-persona relay; the persona is on by default and in the
+   installer.
 2. **The static decoy's POST (405 with Allow) and CONNECT (an empty 404), 31 fields.** net/http.FileServer serves
    the file for any method; the decoy refuses, as common static file servers do. Acceptable: the reference is not
    the target. The persona answers as its Caddy reference.
@@ -321,6 +355,113 @@ runs each, both ends at the same window. Goodput in Mbit/s, median, with the ran
 - No smaller window lowered goodput on any path. The 20 Mbit/s, 200 ms path is bimodal at every window, so
   something other than the window limits it there (likely the harness or the inner TCP over the 50 ms queue).
 - 2 MiB is under the 100 Mbit/s × 200 ms bandwidth-delay product (2.5 MB), which would cap that path near
-  84 Mbit/s. The harness reached about 50 Mbit/s at most there, so the measurement cannot tell 2 MiB from 4 MiB.
-  I chose 4 MiB to keep that margin.
+  84 Mbit/s. The harness reached about 50 Mbit/s at most there.
+- So the measurement cannot separate 2, 4 and 8 MiB. 4 MiB is chosen on the BDP margin (2.5 MB at 100 Mbit/s ×
+  200 ms) and the extension's memory, not on a measured difference.
+- TCP clients outside the iOS extension's memory keep 8 MiB (`HostTCPWindow`, chrometls.NewHTTP2ClientConnWindow):
+  the speed test, so its own window does not limit what it measures, and chain mode's relay-to-relay carrier
+  (carrierdial). The extension's TCP carrier, enrollment and the PQ side request keep 4 MiB (NewHTTP2ClientConn).
+  Lead's decisions on R3's and R2's findings; pinned by speedtest TestRelayTCPWindow, carrierdial TestDialWindow and
+  chrometls TestHTTP2ClientWindow.
 - n = 3 per cell; this is a sizing check, not a scorecard row.
+
+## DESIGN19 PROBE-D — admission parity (cuventransport admission, fieldlab TestAdmissionParity)
+
+**Measured before** (59c121d5, loopback, one address opening and holding unauthenticated connections): the relay
+sent QUIC Retry from the 11th connection and CONNECTION_REFUSED from the 17th, and refused TCP TLS handshakes (EOF)
+from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every one.
+
+**Changed** (the lead's decisions 1–4 and the CGNAT decision):
+- QUIC: one address's unauthorized connections are bounded by its share, min(-max-peers-per-ip, (room/2 − 1)/2),
+  just under a quarter of the unauthorized room so that the share plus as many handshakes in flight stay below the
+  Retry threshold (the review's M1) — 16 at the installer's settings (-max-peers 512, room 96; 15 at -max-peers 256). Over it, a validated newcomer takes
+  the place of the address's own oldest idle unauthorized connection, at any age, closed with H3_NO_ERROR (as an
+  idle close); another address's connections only after preAuthEvictAfter (1 s); authorized ones never.
+- Retry on global load only, at half the unauthorized room, which one address never reaches alone while carriers
+  leave room (TestShareAndBurstBelowRetry at every -max-peers). **The one sanctioned exception** (R4): Retry is also
+  required of an address whose in-flight unvalidated handshakes fill its share (a parallel burst, or Initials
+  spoofed with the address). Do not turn it into a refusal or a silent drop: spoofed Initials would then lock the
+  victim address out, while Retry costs the real client one round trip and an off-path spoofer never receives the
+  token (TestHTTPS3AdmissionAccounting).
+- An early (0-RTT) request's promotion never evicts (R4): with no room it gets 425 and redoes in 1-RTT.
+- Unfinished handshakes (the lead's review, MAJOR): a token proves an address once and is replayable for its
+  lifetime (quic-go skips Retry for a valid token, and checks only address, version and age), so a token-validated
+  Initial is an unfinished handshake until HTTP/3 serves it, like any other: counted per address (validated ones
+  apart from unvalidated ones, so spoofed Initials never keep an address's validated handshakes out), in the total
+  and among the unauthorized, never among the served connections, and admission evicts no served connection for
+  it. Its place among the served is made when its handshake completes: a handshake admitted within the budget has
+  its place; only an overflow slot (admitted beyond a full room) takes a served connection's place then, counted
+  without the other overflow slots, so handshakes that are never accepted cost nothing to those that complete
+  (TestOverflowCostsNoInBudgetHandshake). Once HTTP/3 has accepted it (0.5-RTT), an unfinished handshake stalled for
+  max(3 s, HandshakeIdleTimeout/2) (counted from its first Initial, so a Retry and a retransmitted first flight are
+  included; the lead's decision: a live handshake on a satellite or congested mobile path takes 1.5–3 s) can be
+  closed by a validated newcomer: of its own address over the share, of any address at the room limit; a live
+  handshake never is (TestUnfinishedHandshakes (a)–(d); TestSlowHandshakeIsNotStalled: a 600 ms RTT handshake with
+  its first Initial lost took 0.8 s). Admission decides before it closes anything (counting the stalled handshakes it
+  would need), so a refused newcomer has closed nothing, and admission never evicts a served connection: at a full room a validated newcomer closes a stalled
+  handshake or enters a small overflow (at most the share, so at most budget + share connections in all) and takes a
+  served unauthorized connection's place (or a stalled handshake's) when its handshake completes, so only a newcomer
+  that finishes its handshake displaces anyone (TestAdmissionRefusesBeforeClosing). Spoofed Initials meet Retry at
+  half the room left, so they never fill the budget's last places (TestSpoofedHandshakesKeepNoCarrierOut, MaxPeers −
+  1 carriers). Evicted and closed QUIC connections close as quic-go's HTTP/3 idle close: H3_NO_ERROR and the reason
+  "idle timeout" (TestAdmissionParity asserts it).
+- TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
+  address's own oldest idle connection is closed. Shape T's twin address keeps the 1 s guard for an address's own
+  connections too (newTwinAdmission): they leave the admission when spliced, and a newcomer evicting one still on its
+  way to the origin cut the splices short (TestTwinBoundsSplicesPerAddress failed 6 of 16 stressed runs without it).
+- CGNAT: authorized carriers are not counted per address on QUIC or TCP; they are bounded by -max-peers, the budget
+  and -max-sessions-per-key. 70 devices with distinct keys behind one address all connect over both carriers at the
+  installer's settings (TestCGNATDevices). The raw UDP relay's per-IP session cap (relay.go, wire's) is unchanged:
+  proposed to wire.
+
+**Measured after** (TestAdmissionParity, gated): 40 QUIC connections opened one after another from one address meet
+no Retry and no refusal, 16 stay open (the oldest closed as idle); 40 at once: 8–12 meet Retry, none refused. 80 TCP
+connections: 80 handshakes, no refusal, 64 stay open; 8 held from another address meanwhile all stay open. Stock
+servers keep everything. DoS gates: TestSingleAddressBounds (one address never above its share, never evicts another
+address, never triggers Retry, never keeps a carrier out), TestManyAddressFlood (Retry at half the room; the
+unauthorized room and the budget hold under 2000 addresses; carriers still admitted).
+
+**Residual tells** (what a prober can still find):
+- one address keeps at most its share of unauthorized QUIC connections (16 at the installer's settings) and 64 TCP
+  connections; beyond that its oldest are closed: QUIC as quic-go's idle close (H3_NO_ERROR, "idle timeout"); TCP
+  with a bare FIN, without the TLS close_notify and HTTP/2 GOAWAY Go's own idle close sends (the admission holds the
+  raw connection, not the TLS one);
+- a burst of more than the share of parallel QUIC handshakes from one address meets Retry;
+- Retry under global load (half the unauthorized room), which includes a relay whose budget is nearly all
+  authorized carriers (then even one address's share can reach half of the little room left);
+- an idle unauthenticated connection is closed at the HTTP idle timeout, a busy one at the pre-auth maximum age.
+  Measured (TestHoldCell, CUVEN_HOLD_CELL=75m, loopback, client keep-alives every 10 s, one run): the relay closed
+  the idle one after 1m0s with H3_NO_ERROR and reason "idle timeout" (upstream quic-go's http3 idle close, the same
+  any quic-go server with an idle timeout sends, Caddy's included, whose default is 5 min) and the busy one (a decoy
+  request every 10 s) after 1h2m33s with H3_NO_ERROR, within 1 h ± 10 %; stock quic-go's HTTP/3 server (no idle
+  timeout by default) closed neither within 75 min. The tells are the 60 s idle close (against Caddy's 5 min) and a
+  busy visitor's close near 1 h;
+- behind one shared address (CGNAT), another user of the address can evict a device's connection in the moment
+  between its handshake and its CONNECT if it is the address's oldest idle one (own-address eviction has no age
+  guard); the device reconnects;
+- a /24 (or /48) filled by other addresses: a newcomer there evicts a neighbour's connection served at least 1 s (the
+  network limit, 4 × share, as before); one IPv6 subscriber spread over several /64s of its /48 can reach the global
+  Retry threshold;
+- a burst of parallel handshakes from one address over a real RTT: Retry-validated connections that are not served
+  yet count in the address's share, so a burst larger than the share can meet a refusal (loopback showed none);
+- (resolved by quic-go patch 23) an unfinished handshake that HTTP/3 never accepts (a ClientHello split over
+  Initials, only the first sent) used to be unclosable for its 5–10 s: quic-go gave no handle before the 0.5-RTT
+  accept. Patch 23 (Hook into hs's fork: cancelling ConnContext's context closes the connection, silently before the
+  handshake completes) lets admission close any unfinished handshake from its first Initial, so a token holder's
+  never-accepted handshakes are closed like any other stalled one (after max(3 s, HandshakeIdleTimeout/2)).
+
+## Open items
+
+- **Who sets chrometls' ClientRandom in the client core.** Today no caller in core/wg sets it, so the client sends
+  no Mirage device token, and Mirage strict refuses its TCP carrier (README: 目前的应用都不发送设备令牌…).
+  Found by PROBE-6's real-flight test. Mirage compat routes nothing differently and stays usable.
+- **HTTPS/3 relay stream window (item 1 of the throughput fix).** The lead's decision (A): the transport
+  parameters keep today's initial windows (the unauthenticated bound); at authorization, before the 200, the relay
+  raises the CONNECT-UDP stream to 2 MiB and its connection to 2.5 MiB (RaiseReceiveWindow, hs's quic-go patch 22;
+  MAX_STREAM_DATA / MAX_DATA in 1-RTT packets, invisible to probers, who never authorize), and auto-tuning may grow
+  them to 4 / 5 MiB. What carrier and speed test connections grow past 512 KiB comes out of one budget,
+  min(256 MiB, GOMEMLIMIT/4, or host memory/8 without GOMEMLIMIT) (`carrier_window_budget_full`); N unread
+  connections hold at most the budget plus
+  N × 512 KiB (TestCarrierWindowBudget). Patch 22 is on dev: the raise is a direct call, and a compile-time
+  assertion pins the request stream's RaiseReceiveWindow and UnsentBytes, so a fork without them fails the build
+  (TestCarrierRaisedAtAuthorization runs). The end-to-end check is hs's TestHTTPS3CapsuleBurst at 0 drops.

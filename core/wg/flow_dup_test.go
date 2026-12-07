@@ -69,11 +69,14 @@ type dupHarness struct {
 func newDupHarness(enabled bool) *dupHarness {
 	h := &dupHarness{now: time.Unix(1_700_000_000, 0)}
 	h.enabled.Store(enabled)
-	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) int {
+	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) (int, bool) {
+		if !h.enabled.Load() {
+			return 0, false
+		}
 		h.mu.Lock()
 		h.copies = append(h.copies, m)
 		h.mu.Unlock()
-		return len(m) + 47
+		return len(m) + 47, true
 	})
 	h.d.after = func(_ time.Duration, f func()) { f() }
 	h.d.now = func() time.Time {
@@ -481,5 +484,101 @@ func TestFlowDuplicatorStopClearsQueue(t *testing.T) {
 	d.outbound([][]byte{wgTransport(d, len(syn), 1)})
 	if len(h.taken()) != 0 {
 		t.Fatal("a copy went out for an entry staged before stop")
+	}
+}
+
+// TestFlowDuplicationCoalescing (lead): FlowDuplication with 握手合并 over HTTPS/3, and with 快速恢复连接. The first
+// tunnel carries its WireGuard initiation in the request flight; the second resumes with 0-RTT, whose flight carries
+// no initiation. In both the handshake completes and every packet arrives once; every copy leaves on a carrier whose
+// QUIC handshake has completed (so none is 0-RTT data, and none precedes the request flight that carried the
+// original), and the budget holds exactly the copies that left.
+func TestFlowDuplicationCoalescing(t *testing.T) {
+	setFastResume(t, true)
+	EnableCoalescing(true)
+	saved := processGrants
+	processGrants = newGrantMemory()
+	var mu sync.Mutex
+	var early, sent int
+	hook := func(_ []byte, ac *activeCarrier) {
+		h3, ok := ac.conn.(*https3Carrier)
+		mu.Lock()
+		defer mu.Unlock()
+		sent++
+		if !ok || !h3.conn.ConnectionState().TLS.HandshakeComplete {
+			early++
+		}
+	}
+	dupSendHook.Store(&hook)
+	t.Cleanup(func() { EnableCoalescing(false); processGrants = saved; dupSendHook.Store(nil) })
+	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegCW)}
+	env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{EarlyData: true})
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.FlowDuplication = true
+	cfg.SessionCaches = NewSessionCaches()
+	for round := range 2 {
+		spaceOpens()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		before := coalescedFlights.Load()
+		start := time.Now()
+		client, err := open(ctx, cfg, 1280, itestHealth())
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		took := time.Since(start)
+		h3 := client.mgr.current.Load().conn.(*https3Carrier)
+		resumed := h3.conn.ConnectionState().Used0RTT
+		coalesced := coalescedFlights.Load() - before
+		switch {
+		case round == 0 && coalesced == 0:
+			t.Fatal("the first tunnel did not coalesce its initiation")
+		case round == 1 && resumed && coalesced != 0:
+			t.Fatalf("%d coalesced flights in a 0-RTT opening", coalesced)
+		}
+		if took > 3*time.Second {
+			t.Fatalf("round %d: open took %v, the initiation waited for a retransmission", round, took)
+		}
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0)} {
+			if err := client.WritePacket(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 2 {
+			select {
+			case <-env.server.tun.egress:
+			case <-ctx.Done():
+				t.Fatalf("round %d: packet %d did not arrive", round, i)
+			}
+		}
+		time.Sleep(3 * cuventransport.FlowDupSpacingMax)
+		select {
+		case <-env.server.tun.egress:
+			t.Fatalf("round %d: a copy reached the server's TUN", round)
+		default:
+		}
+		d := client.dup
+		d.mu.Lock()
+		charged, left := d.dups, d.sentDups
+		d.mu.Unlock()
+		if charged != left || client.FlowDuplicates() == 0 {
+			t.Fatalf("round %d: budget charged %d bytes, copies that left %d, %d copies", round, charged, left,
+				client.FlowDuplicates())
+		}
+		client.Close()
+		cancel()
+		if !dupDrained(d, 2*time.Second) {
+			t.Fatalf("round %d: the duplicator's queue outlived Close", round)
+		}
+		if round == 0 {
+			time.Sleep(500 * time.Millisecond) // the session ticket
+		} else if !resumed {
+			t.Log("the second tunnel did not resume with 0-RTT; its half was checked as a 1-RTT opening")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sent == 0 || early != 0 {
+		t.Fatalf("%d copies, %d of them before the carrier's handshake completed", sent, early)
 	}
 }
