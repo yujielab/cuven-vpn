@@ -478,10 +478,19 @@ final class VPNController: ObservableObject {
     private func showLastDisconnectError() {
         guard let connection = manager?.connection else { return }
         connection.fetchLastDisconnectError { [weak self] lastError in
-            guard let lastError else { return }
             Task { @MainActor in
-                guard let self, self.error == Self.connectionLostMessage,
-                      self.status == .disconnected || self.status == .invalid else { return }
+                // Only while the generic message still stands (a connection clears it). Not tied to
+                // the status: 始终开启 and on-demand start again at once, so when the fetch returns
+                // the status is often 连接中 already and the reason must still show.
+                guard let self, self.error == Self.connectionLostMessage else { return }
+                guard let lastError else {
+                    // iOS reported nothing: the extension's own 「上次结束」 record, if it is recent.
+                    if let record = self.credentialAccessGroup().flatMap({ LastStopKeychain(accessGroup: $0).read() }),
+                       let text = record.cardText(now: Date()) {
+                        self.error = "VPN 连接已中断：\(text)"
+                    }
+                    return
+                }
                 let reported = lastError as NSError
                 if reported.domain == TunnelConfiguration.tunnelErrorDomain {
                     self.error = reported.localizedDescription

@@ -44,9 +44,37 @@ struct LastStopRecord: Codable, Equatable, Sendable {
         case .connected:
             return "上次启动成功 · \(time)"
         case .startFailed:
-            return "启动失败（代码 \(code)）· \(time)"
+            return "启动失败：\(Self.failureText(code))（代码 \(code)）· \(time)"
         case .stopped:
             return "已停止（\(Self.stopReason(code))）· \(time)"
+        }
+    }
+
+    /// The connection card's reason when iOS reports none (fetchLastDisconnectError nil): only for a
+    /// record of the last few minutes, and never for a start that connected.
+    func cardText(now: Date) -> String? {
+        guard now.timeIntervalSince(date) < 6 * 60 else { return nil }
+        switch event {
+        case .starting: return "启动时被 iOS 结束，隧道扩展未能报告原因（超时、崩溃或内存不足）。"
+        case .startFailed: return Self.failureText(code)
+        case .stopped: return "iOS 停止了隧道（\(Self.stopReason(code))）。"
+        case .connected: return nil
+        }
+    }
+
+    /// The extension's TunnelFailure by code (its own texts live in the extension).
+    static func failureText(_ code: Int) -> String {
+        switch code {
+        case 1: "VPN 配置无效，请在 Cuven Solomon 中重新保存。"
+        case 2: "无法解析 VPN 服务器地址。"
+        case 3: "无法连接 VPN 服务器，请检查地址、凭据和服务端配置。"
+        case 4: "无法应用系统 VPN 路由或 DNS 设置。"
+        case 5: "VPN 连接已断开，且无法恢复。"
+        case 6: "隧道核心返回了无效的数据包。"
+        case 7: "VPN 连接已取消。"
+        case 8: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven Solomon 中重新保存。"
+        case 9: "隧道扩展读不到钥匙串中的连接密钥。"
+        default: "隧道错误。"
         }
     }
 

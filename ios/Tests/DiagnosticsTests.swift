@@ -720,7 +720,13 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(starting.text(tunnelRunning: false, time: "t"),
                        "启动中被 iOS 结束，扩展未能报告原因（超时、崩溃或内存不足）· t")
         XCTAssertEqual(LastStopRecord(event: .startFailed, code: 3, at: at).text(tunnelRunning: false, time: "t"),
-                       "启动失败（代码 3）· t")
+                       "启动失败：无法连接 VPN 服务器，请检查地址、凭据和服务端配置。（代码 3）· t")
+        // The connection card's reason when iOS reports none: recent records only, never a success.
+        XCTAssertEqual(starting.cardText(now: at + 60), "启动时被 iOS 结束，隧道扩展未能报告原因（超时、崩溃或内存不足）。")
+        XCTAssertNil(starting.cardText(now: at + 3600), "an old record says nothing about this failure")
+        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 9, at: at).cardText(now: at), "隧道扩展读不到钥匙串中的连接密钥。")
+        XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).cardText(now: at), "iOS 停止了隧道（应用更新）。")
+        XCTAssertNil(LastStopRecord(event: .connected, at: at).cardText(now: at))
         XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).text(tunnelRunning: false, time: "t"),
                        "已停止（应用更新）· t")
         XCTAssertEqual(LastStopRecord.stopReason(99), "原因 99")
