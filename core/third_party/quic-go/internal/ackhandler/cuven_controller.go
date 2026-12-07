@@ -42,6 +42,30 @@ type controllerSender struct {
 func (s *controllerSender) windowExcludesBypass() bool { return s.fallback != nil || s.excludesBypass }
 
 var _ icc.SendAlgorithmEx = &controllerSender{}
+var _ icc.CarefulResumer = &controllerSender{}
+
+// SetCarefulResume forwards careful resume (patch 12, LOSSY-5) to a controller that takes it (congestion.Resumer),
+// or to NewReno after a fallback.
+func (s *controllerSender) SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration) {
+	if s.fallback != nil {
+		if cr, ok := s.fallback.(icc.CarefulResumer); ok {
+			cr.SetCarefulResume(cwnd, rtt)
+		}
+		return
+	}
+	if r, ok := s.c.(congestion.Resumer); ok {
+		s.call(func() { r.Resume(int(cwnd), rtt) })
+	}
+}
+
+// CarefulResumeAcked: a Controller counts PipeSize from its AckEvents; only NewReno after a fallback hears it here.
+func (s *controllerSender) CarefulResumeAcked(number protocol.PacketNumber, bytes protocol.ByteCount) {
+	if s.fallback != nil {
+		if cr, ok := s.fallback.(icc.CarefulResumer); ok {
+			cr.CarefulResumeAcked(number, bytes)
+		}
+	}
+}
 
 // minRateInterval: a controller must pace at least one maximum-size packet per this interval.
 const minRateInterval = 64 * time.Second

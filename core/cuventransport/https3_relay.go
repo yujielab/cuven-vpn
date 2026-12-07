@@ -116,6 +116,14 @@ type HTTPS3Options struct {
 	// reference file server over an empty site, E1), or with NoServerPersona
 	// the stock Go server's 404 (http.NotFound).
 	DecoyDir string
+	// DecoySite, when DecoyURL and DecoyDir are empty, is a website generated
+	// from the install's seed (DESIGN19 PROBE-2, decoy_site.go), served by the
+	// persona's file server with its own 404 page.
+	DecoySite *GeneratedSite
+	// ServerHeader, when set, is the Server header of every static or default
+	// decoy answer on all three HTTP versions (DESIGN19 PROBE-2; off by default:
+	// a server name invites checks of the stack values it implies).
+	ServerHeader string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
 	// MaxConnectionsPerIP limits the unauthorized QUIC connections of one
@@ -168,6 +176,13 @@ type HTTPS3Options struct {
 	// EarlyData accepts 0-RTT on the HTTPS/3 port for 快速恢复连接 (DESIGN19 REL-1b, 实验性; early_relay.go): a
 	// CONNECT-UDP request in a client's 0-RTT data starts its session one round trip earlier. Off: 0-RTT stays off.
 	EarlyData bool
+	// EarlyInitiation (with EarlyData; REL-1b): an early session forwards one WireGuard handshake initiation that
+	// follows the probe before the QUIC handshake completes, so WireGuard answers with the handshake (earlyGate).
+	EarlyInitiation bool
+	// EarlyWindow (with EarlyData; REL-1b) is how old a ticket may be and still carry early data. At most 10
+	// minutes (or 0): the original rules. Longer: requests must carry clock-stamped nonces (early_relay.go), so the
+	// nonce cache stays minutes long and 0-RTT keeps working after a long idle.
+	EarlyWindow time.Duration
 	// NoServerPersona keeps the stack values of relays before D14-P4b (persona.go): Alt-Svc ma=86400, the TCP
 	// port's TLS versions and suites of the given configuration (TLS 1.3 only with a pinned certificate, TLS 1.2 with
 	// Go's default suites under -acme-domain), Go's default groups, net/http's file server for the static decoy and a
@@ -273,7 +288,8 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	// handshake has validated its address (serve) or an early request passed.
 	quicConfig := https3QUICConfig(cfg, opts)
 	if opts.EarlyData {
-		relay.early = newEarlyData()
+		relay.early = newEarlyDataWindow(opts.EarlyWindow)
+		relay.earlyInitiation = opts.EarlyInitiation
 		if err := relay.early.configure(quicTLS); err != nil {
 			return err
 		}
@@ -325,6 +341,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
+		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
+		ResumeOnMigration: relayResumeOnMigration,
 	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
@@ -1049,6 +1067,8 @@ type https3Relay struct {
 	routes RouteHandler // May be nil.
 	decoy  http.Handler
 	early  *earlyData // REL-1b (early_relay.go); nil: 0-RTT is off.
+	// earlyInitiation: HTTPS3Options.EarlyInitiation.
+	earlyInitiation bool
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
@@ -1220,7 +1240,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var err error
 	if early {
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
-		carrier.early = &earlyGate{conn: conn, codec: codec}
+		carrier.early = &earlyGate{conn: conn, codec: codec, initiation: h.earlyInitiation}
 		if err == nil {
 			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec, grantedV4(granted))
 		}
@@ -1254,11 +1274,12 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	} else {
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	}
+	var trmDone <-chan struct{} // LOSSY-5: an early session's TCP-TERM controller installed (or given up)
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
 		// refuses a change before), and this session's CONNECT streams, on this connection only, while it runs.
 		if early {
-			h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
+			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
 		} else {
 			h.hub.applyTrmDownlink(conn, granted)
 		}
@@ -1268,6 +1289,16 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
 	h.hub.applyGuardDownlink(ctx, conn, granted, early)
+	// LOSSY-5: careful resume of the downlink, after any controller install above (patch 19 restarts it).
+	if resume := startRelayResume(ctx.Done(), conn, key); resume != nil && trmDone != nil {
+		go func() {
+			select {
+			case <-trmDone:
+				resume.arm()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }

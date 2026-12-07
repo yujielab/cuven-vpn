@@ -29,8 +29,15 @@ const (
 	// DefaultTimeout bounds one exchange, dialing included (DESIGN13 §3.4: 4 s per query).
 	DefaultTimeout = 4 * time.Second
 	// IdleAfter: a connection unused this long is not trusted with a new query; the next exchange dials again. The
-	// client keeps no timer (no wake-ups while idle): the check runs when an exchange starts or CloseIdle is called.
+	// check runs when an exchange starts or CloseIdle is called.
 	IdleAfter = 60 * time.Second
+	// KeepWarmFor: for this long after the last query (or Prewarm) the client keeps its connection warm with an HTTP/2
+	// PING every keepWarmEvery, so the next query needs no handshake through the tunnel (Solomon push). Past it the
+	// client keeps no timer: no wake-ups while the device is idle.
+	KeepWarmFor   = 5 * time.Minute
+	keepWarmEvery = 40 * time.Second
+	// prewarmTimeout bounds Prewarm's dial.
+	prewarmTimeout = 10 * time.Second
 	// dialTimeout bounds the TCP and TLS handshakes of one bootstrap address.
 	dialTimeout = 3 * time.Second
 )
@@ -53,6 +60,8 @@ type Config struct {
 	// VerifyIP, when valid, must also be covered by the server's certificate: RFC 9462 verified discovery, where the
 	// designated resolver proves it speaks for the plain server's address.
 	VerifyIP netip.Addr
+	// NoKeepWarm turns off the keep-warm PINGs (KeepWarmFor); the zero value keeps them on.
+	NoKeepWarm bool
 }
 
 // Endpoint is a parsed DoH URL.
@@ -133,6 +142,11 @@ type Client struct {
 	stats counters
 	// curve is the key exchange group of the last connection established (tls.CurveID; 0 before the first).
 	curve atomic.Uint32
+
+	// noKeepWarm turns the keep-warm PINGs off (Config.NoKeepWarm); lastQuery and warm are under mu.
+	noKeepWarm bool
+	lastQuery  time.Time
+	warm       *time.Timer
 }
 
 type counters struct {
@@ -172,7 +186,8 @@ func New(cfg Config) (*Client, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	c := &Client{endpoint: endpoint, bootstrap: bootstrap, stack: cfg.Stack, timeout: timeout, verifyIP: cfg.VerifyIP.Unmap(), budget: cfg.Budget}
+	c := &Client{endpoint: endpoint, bootstrap: bootstrap, stack: cfg.Stack, timeout: timeout, verifyIP: cfg.VerifyIP.Unmap(), budget: cfg.Budget,
+		noKeepWarm: cfg.NoKeepWarm}
 	c.tls = &tls.Config{
 		ServerName: endpoint.Host,
 		RootCAs:    cfg.RootCAs,
@@ -210,6 +225,7 @@ func (c *Client) KeyExchange() string {
 // connection when the connection ended before answering.
 func (c *Client) Exchange(ctx context.Context, query, buf []byte) ([]byte, error) {
 	c.stats.exchanges.Add(1)
+	c.noteQuery()
 	return c.exchange(ctx, query, buf)
 }
 
@@ -246,6 +262,7 @@ func (c *Client) exchange(ctx context.Context, query, buf []byte) ([]byte, error
 // otherwise, and for the one retry on a fresh connection, it runs on a goroutine of its own.
 func (c *Client) ExchangeAsync(query, buf []byte, done func(answer []byte, err error)) {
 	c.stats.exchanges.Add(1)
+	c.noteQuery()
 	// One time bound for the whole exchange, the retry included.
 	deadline := time.Now().Add(c.timeout)
 	later := func() {
@@ -423,10 +440,57 @@ func (c *Client) Reset() {
 	}
 }
 
+// Prewarm dials the connection in the background if none is open, so the first query after a connect, a wake or a
+// network change needs no TCP and TLS handshake through the tunnel; the connection is then kept warm for KeepWarmFor.
+func (c *Client) Prewarm() {
+	c.noteQuery()
+	if c.ready() != nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), prewarmTimeout)
+		defer cancel()
+		_, _ = c.sessionFor(ctx)
+	}()
+}
+
+// noteQuery records a query (or a prewarm) and arms the keep-warm timer.
+func (c *Client) noteQuery() {
+	if c.noKeepWarm {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastQuery = time.Now()
+	if c.warm == nil && !c.closed {
+		c.warm = time.AfterFunc(keepWarmEvery, c.keepWarm)
+	}
+}
+
+// keepWarm PINGs the open connection while a query came within KeepWarmFor, then stops.
+func (c *Client) keepWarm() {
+	c.mu.Lock()
+	if c.closed || time.Since(c.lastQuery) > KeepWarmFor {
+		c.warm = nil
+		c.mu.Unlock()
+		return
+	}
+	s := c.session
+	c.warm.Reset(keepWarmEvery)
+	c.mu.Unlock()
+	if s != nil && s.Usable() {
+		_ = s.Ping()
+	}
+}
+
 // Close closes the client; exchanges in flight fail.
 func (c *Client) Close() {
 	c.mu.Lock()
 	c.closed = true
+	if c.warm != nil {
+		c.warm.Stop()
+		c.warm = nil
+	}
 	s := c.session
 	c.session = nil
 	c.mu.Unlock()

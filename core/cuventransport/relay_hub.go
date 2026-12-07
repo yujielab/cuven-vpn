@@ -341,6 +341,10 @@ type hubSession struct {
 	fec *FECSession
 }
 
+// AmbientLoss is FECLossObserver: the client-measured loss of the relay's sends goes to the session's loss-tolerant
+// downlink controller, if it has one (trm with -trm-cc losstol; r17).
+func (p relayFECPort) AmbientLoss(f float64) { trmAmbientLoss(p.h3.conn, f) }
+
 // relayFECPort is an HTTPS/3 session as its FECSession sees it.
 type relayFECPort struct {
 	s  *hubSession

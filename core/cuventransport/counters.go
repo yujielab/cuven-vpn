@@ -45,6 +45,9 @@ type RelayCounters struct {
 	CarrierCCBBR1 atomic.Uint64
 	// CarrierCCBBR3 counts the same with BBRv3 (TrmBBR3: the gate passed or -bbr3-experimental). Descriptive.
 	CarrierCCBBR3 atomic.Uint64
+	// CCTrmLossTol counts the same with the loss-tolerant controller (TrmLossTolerant: -trm-cc losstol).
+	// Descriptive.
+	CCTrmLossTol atomic.Uint64
 	// CarrierTooEarly counts early (0-RTT) carrier requests answered 425, which the client redoes in 1-RTT: a nonce
 	// already admitted, or no room without eviction. Descriptive, not part of the A/B decision: whoever captured a
 	// device's early flight can drive it, so it is kept out of CarrierRefused (R2).
@@ -90,6 +93,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_tcp_dial_failed":       c.CarrierTCPDialFailed.Load(),
 		"carrier_cc_bbr1":               c.CarrierCCBBR1.Load(),
 		"carrier_cc_bbr3":               c.CarrierCCBBR3.Load(),
+		"cc_trm_losstol":                c.CCTrmLossTol.Load(),
 		"carrier_window_budget_full":    c.CarrierWindowBudgetFull.Load(),
 		"carrier_too_early":             c.CarrierTooEarly.Load(),
 		"mirage_valid":                  c.MirageValid.Load(),

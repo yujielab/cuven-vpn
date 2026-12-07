@@ -58,6 +58,7 @@ type ccOptions struct {
 	quicCC       string
 	allow        string
 	experimental bool
+	trmCC        string
 }
 
 func (o *ccOptions) register(fs *flag.FlagSet) {
@@ -69,6 +70,10 @@ func (o *ccOptions) register(fs *flag.FlagSet) {
 
 		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs); "+
 			"with -tcp-termination it also moves every trm session's downlink from BBRv1 to BBRv3")
+	fs.StringVar(&o.trmCC, "trm-cc", "bbr1",
+		"with -tcp-termination, experimental: the downlink controller of trm sessions (标准模式): bbr1 (BBRv1, "+
+			"whatever -bbr3-experimental says), bbr3 (BBRv3 where -bbr3-experimental or the gate allows it, else "+
+			"BBRv1) or losstol (loss-tolerant: learns the path's random loss and does not back off for it)")
 }
 
 // parseAllow parses -tunnel-cc-allow.
@@ -142,6 +147,18 @@ func (o *ccOptions) apply(fs *flag.FlagSet, n *cuventransport.Negotiation, https
 	}
 	if legacyBBR && explicit["quic-cc"] && o.quicCC != "bbr1" {
 		return fmt.Errorf("-bbr is -quic-cc bbr1; it conflicts with -quic-cc %s", o.quicCC)
+	}
+	switch o.trmCC {
+	case "losstol":
+		cuventransport.TrmLossTolerant = func() bool { return true }
+	case "", "bbr1", "bbr3":
+		cuventransport.TrmLossTolerant = nil
+	default:
+		return fmt.Errorf("-trm-cc: %q is not bbr1, bbr3 or losstol", o.trmCC)
+	}
+	trmCC = o.trmCC
+	if trmCC == "" {
+		trmCC = "bbr1"
 	}
 	relayQUICCC = o.quicCC
 	if legacyBBR {

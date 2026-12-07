@@ -9,6 +9,7 @@ open class MobileEngine {
     open func idleSeconds() -> Int64 { -1 }
     open func networkChanged(_ available: Bool, interfaceName: String?, interfaceIndex: Int64, interfaceType: Int64, flags: Int64) -> Bool { false }
     open func checkConnection() -> Bool { false }
+    open func pathAtRisk() -> Bool { false }
     open func setObfuscationLevel(_ level: Int64) throws {}
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}

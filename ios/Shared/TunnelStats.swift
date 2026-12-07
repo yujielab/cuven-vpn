@@ -230,6 +230,12 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// (keepalives, cover, probes): the radio's idle wake-ups (COST-A, the core's
         /// `Stats.IdlePacketsSent`, agile COST-5a); nil when the core does not count them.
         var idlePackets: Int64? = nil
+        /// The extension process's CPU wake-ups since it started (`task_info(TASK_POWER_INFO)`:
+        /// interrupt wake-ups, timers included), and of those the ones from the platform's idle
+        /// state, the costliest for the battery (COST-A). Read on each reply, kept nowhere; nil from
+        /// an extension that predates them.
+        var wakeups: Int64? = nil
+        var idleWakeups: Int64? = nil
 
         /// ROADMAP16 §1.7 (core/REGISTRY.md ledgers): the extension's footprint stays at or below
         /// 40 MiB (p99), and the live Go heap at or below 24 MiB.
@@ -332,7 +338,7 @@ extension TunnelStatsSnapshot.Memory {
     /// From the kernel's reply (nil when `task_info` failed) and the core's live heap (nil when not
     /// read). nil when neither reported a figure.
     static func make(task: TaskVMReading?, goHeapLive: Int64?, gcCycles: Int64? = nil, cpuMillis: Int64? = nil,
-                     idlePackets: Int64? = nil) -> Self? {
+                     idlePackets: Int64? = nil, wakeups: (all: Int64, idle: Int64)? = nil) -> Self? {
         let footprint = task.flatMap { $0.value($0.footprint) }
         let recordedPeak = task.flatMap { $0.value($0.peak) }
         // The ledger peak is never below the footprint; a late read must not show it so.
@@ -342,10 +348,11 @@ extension TunnelStatsSnapshot.Memory {
         let gc = gcCycles.flatMap { $0 >= 0 ? $0 : nil }
         let cpu = cpuMillis.flatMap { $0 >= 0 ? $0 : nil }
         let idle = idlePackets.flatMap { $0 >= 0 ? $0 : nil }
+        let wake = wakeups.flatMap { $0.all >= 0 && $0.idle >= 0 ? $0 : nil }
         guard footprint != nil || peak != nil || available != nil || goHeap != nil || gc != nil || cpu != nil
-            || idle != nil else { return nil }
+            || idle != nil || wake != nil else { return nil }
         return Self(footprint: footprint, peak: peak, available: available, goHeap: goHeap, gcCycles: gc, cpuMillis: cpu,
-                    idlePackets: idle)
+                    idlePackets: idle, wakeups: wake?.all, idleWakeups: wake?.idle)
     }
 }
 

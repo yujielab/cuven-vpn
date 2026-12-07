@@ -516,7 +516,8 @@ func TestFastResumeConditions(t *testing.T) {
 		{"cuven,https3,high", false},
 		{"cuven,https3,smart", false},
 	} {
-		on := ExperimentalSet(experimentFastResume, "", c.conditions) == experimentFastResume
+		// Default-on rows (DefaultOn) may be listed too: look for this one.
+		on := slices.Contains(strings.Split(ExperimentalSet(experimentFastResume, "", c.conditions), ","), experimentFastResume)
 		if on != c.on || got[len(got)-1] != c.on {
 			t.Errorf("%s: on = %v, switch = %v", c.conditions, on, got[len(got)-1])
 		}
@@ -539,8 +540,8 @@ func TestFastResumeClaims(t *testing.T) {
 	if row.Memory != "恢复凭据和服务器的设置保存在本机钥匙串（只在本设备，不同步，只用于这台服务器和密钥），删除配置和密钥时删除；高安全模式下不保存。" {
 		t.Errorf("memory = %q", row.Memory)
 	}
-	for _, want := range []string{"隧道扩展重新启动后的第一次连接也能节省这次往返（同样要在 10 分钟内）。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
-		"开启 QUIC 握手伪装时不生效", "-early-data", "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。", "不到 10 分钟", "被重放的请求不会转发任何数据。",
+	for _, want := range []string{"隧道扩展重新启动后的第一次连接也能节省这次往返（时间限制相同）。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
+		"开启 QUIC 握手伪装时不生效", "-early-data", "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。", "不到 24 小时", "被重放的请求不会转发任何数据。",
 		"开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。",
 		"省不了这次往返", "如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。"} {
 		if !strings.Contains(row.Info, want) {
@@ -634,7 +635,7 @@ func TestTCPTermClaims(t *testing.T) {
 	}
 	for _, want := range []string{
 		"服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。",
-		"需要服务器开启 -tcp-termination（实验性，默认关闭），否则和现在一样。",
+		"需要服务器开启 -tcp-termination（一键部署的新服务器默认开启；旧版服务器不支持时自动保持关闭），否则和现在一样。",
 		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
 		"实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。",
 		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。", "通道重连或切换时，所有代连中的 TCP 连接都会被重置（经 WireGuard 的连接不受影响）。",
@@ -659,7 +660,8 @@ func TestTCPTermClaims(t *testing.T) {
 	saved, savedSmart := tcpTermination.Load(), experimentsSmart.Load()
 	t.Cleanup(func() { ExperimentalSet("", "", ""); tcpTermination.Store(saved); experimentsSmart.Store(savedSmart) })
 	// Never a 对比测试 arm: an arm id alone does not turn it on.
-	if on := ExperimentalSet("", experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
+	// (DefaultOn: the user's "no-tcp-term" stands, and an arm does not override it.)
+	if on := ExperimentalSet("no-"+experimentTCPTerm, experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
 		t.Errorf("an arm turned TCP 加速 on: %q", on)
 	}
 	// 智能模式: the switch stays off, and tcpTermConfig refuses even with the switch forced on.

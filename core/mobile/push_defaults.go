@@ -10,20 +10,19 @@ var (
 	pushLossRepair = true
 	// pushFlowDuplication asks for LOSSY-E flow-start duplication (NEG dup) on every 标准 HTTPS/3 connection.
 	pushFlowDuplication = true
-	// pushAutoCC makes 隧道拥塞控制 default to 自动, whose lossy-long pick becomes BBRv3 (installed before its gate).
+	// pushAutoCC makes 隧道拥塞控制 default to 自动, whose clean pick becomes BBRv3 (installed before its gate).
 	// BBRv3 measured 4.5× working latency under bufferbloat for 1.6–4.4 % goodput (shield, 2026-12-uplink-bbr3)
 	// and treats random loss below 2 % as no congestion signal.
 	pushAutoCC = true
-	// pushTCPTerm asks for TCP-TERM (NEG trm) in 标准 over HTTPS/3: the device's TCP ends at the client, so path
-	// loss never reaches it, which is why proxies (Hysteria 2, TUIC) beat a packet tunnel under loss. The relay
-	// offers trm only with a loopback -upstream, so the WireGuard server's host, which already sees every inner
-	// packet, sees nothing new. The row's own switch stays as an explicit opt-in.
-	pushTCPTerm = true
+	// TCP-TERM's default is the 「TCP 加速」 row's DefaultOn (experimental_tcpterm.go), the one default-on mechanism;
+	// the user turns it off with "no-tcp-term".
 )
 
 func init() {
 	if pushAutoCC {
-		ccLossyLong = tunnelCCBBR3
+		// The lossy-long pick is decide's switch (bbr1 by default): BBRv3 collapsed at 10 % loss (2.5 against BBRv1's
+		// 17.6 Mbit/s, shield's lossy A/B, 80 ms, n=1), so the push no longer overrides it. The clean pick stays
+		// BBRv3 for bufferbloat.
 		ccClean = tunnelCCBBR3
 		wg.EnableExperimentalBBR3(true)
 	}

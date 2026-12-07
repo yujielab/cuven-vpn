@@ -472,7 +472,7 @@ func (m *carrierManager) migrationBudget(ctx context.Context, p *predial, pathCh
 }
 
 // PathAtRisk tells the tunnel the OS sees its path degrading before traffic stalls (iOS NWPathMonitor: the current
-// interface left availableInterfaces, the path became satisfiable-only, or another interface became preferred but
+// interface left availableInterfaces, the path became requires-connection, or another interface became preferred but
 // is not primary yet). The tunnel pre-dials a replacement (QUIC phase 1, and TCP when the network calls for it) and
 // keeps it ready for the stall or path change that may follow; nothing is swapped on the hint alone. It never blocks
 // and returns false once the tunnel has closed.

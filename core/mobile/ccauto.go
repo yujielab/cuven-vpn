@@ -39,10 +39,9 @@ const (
 	tunnelCCBreaker int64 = 1 // 断路器: NewReno with patch 15's datagram bypass and breaker
 	tunnelCCBBR3    int64 = 2 // BBRv3 (core/internal/cc/bbr3)
 	tunnelCCAuto    int64 = 3 // 自动: this file's rule (the default, Solomon push)
-	tunnelCCBBR1    int64 = 4 // BBRv1 both ways: upload on the carrier, download by asking the relay for bb1
 )
 
-var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2, 3 or 4")
+var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 or 3")
 
 // SetTunnelCC chooses 隧道拥塞控制 (实验性功能 slot 15, DESIGN17 E7) for the next start: 0 NewReno (the default), 1
 // 断路器, 2 BBRv3, 3 自动. It applies to the HTTPS/3 carrier only: upload through the connection's own controller,
@@ -50,7 +49,7 @@ var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2, 
 // runs NewReno and asks for nothing. It returns an error for other values and once the engine has started.
 func (e *Engine) SetTunnelCC(mode int64) error {
 	quiet()
-	if mode < tunnelCCNewReno || mode > tunnelCCBBR1 {
+	if mode < tunnelCCNewReno || mode > tunnelCCAuto {
 		return errInvalidTunnelCC
 	}
 	e.mu.Lock()
@@ -75,7 +74,8 @@ func (e *Engine) tunnelCCMode() int64 {
 func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
 	mode := e.tunnelCCMode()
 	e.autoOn.Store(!highSecurity && mode == tunnelCCAuto)
-	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCBBR1 {
+	e.smartHigh.Store(highSecurity)
+	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
 		return wg.TunnelCCNewReno, nil
 	}
 	if mode != tunnelCCAuto {
@@ -95,7 +95,7 @@ func ccNetworkKey() string {
 // ccNames are the Stats names of the controllers.
 // Index wg.TunnelCCBBR1 is reported only: TCP-TERM's loss-tolerant upload controller where BBRv3 does not install.
 var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3",
-	wg.TunnelCCBBR1: "bbr1"}
+	wg.TunnelCCBBR1: "bbr1", wg.TunnelCCLossTol: "losstol"}
 
 // ccName returns a controller's Stats name, "" for anything else.
 func ccName(mode int64) string {
@@ -113,10 +113,39 @@ type ccReporter interface {
 	CarrierLimits() wg.CarrierLimits
 }
 
-// ccLossyLong is L, the controller 自动 picks on a lossy or long path. Solomon push (lead 2026-12-07): BBRv1, the
-// loss-tolerant controller Hysteria 2 and TUIC ship and TCP-TERM already uses (BBRv3 lost to it at 3 % loss, shape
-// n=10); 断路器 is never installed by the relay yet (breakerAvailable). The relay grants bb1 for the download.
+// tunnelCCBBR1 is BBRv1 (quic-go's BBR, as TUIC and Hysteria ship it): 自动's loss-tolerant upload controller. Not a
+// SetTunnelCC value; the download stays the relay's.
+const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
+
+// ccLossyLong is L, the controller 自动 picks on a lossy, long path: a three-way switch (lead decision), set by name
+// with SetLossyUploader: "bbr1" (the default: shape measured BBRv1 ahead of BBRv3 at 3 % loss, n=10, and it is what
+// TUIC and Hysteria ship), "losstol" (r17-losscc's loss-tolerant controller, once it registers its value in
+// ccLossTol) or "bbr3". shield's composed lossy A/B decides between bbr1 and losstol for the final default.
 var ccLossyLong = tunnelCCBBR1
+
+// ccLossTol is r17-losscc's loss-tolerant controller as a wg.TunnelCC value; -1 until it registers one (then
+// SetLossyUploader("losstol") selects it).
+var ccLossTol int64 = -1
+
+// SetLossyUploader picks 自动's lossy, long-path uploader by name (bbr1, losstol, bbr3) for the next start; it reports
+// whether the name is known (losstol only once registered).
+func SetLossyUploader(name string) bool {
+	quiet()
+	switch name {
+	case "bbr1":
+		ccLossyLong = tunnelCCBBR1
+	case "bbr3":
+		ccLossyLong = tunnelCCBBR3
+	case "losstol":
+		if ccLossTol < 0 {
+			return false
+		}
+		ccLossyLong = ccLossTol
+	default:
+		return false
+	}
+	return true
+}
 
 // ccClean is the controller 自动 picks on a clean path and starts a new network with. The Solomon push sets it to
 // BBRv3 (push_defaults.go): bufferbloat is not loss, so a clean window can still sit behind a deep FIFO, where
@@ -142,7 +171,21 @@ const (
 type ccWindow struct {
 	wg.WindowView
 	Policed bool
+	// FECLoss is the FEC session's upload path loss (relay-measured, before repair) when the window was read; 0
+	// without fec (r17).
+	FECLoss float64
 }
+
+// ccFECRandom is r17's classification switch: a window whose FEC-measured path loss is at least ccRandomLoss counts
+// as lossy for 自动's lossy uploader (SetLossyUploader), whatever its RTT, beside the lossy-long rule. Off: the
+// lossy-long rule alone.
+var ccFECRandom = true
+
+// ccRandomLoss is the FEC-measured upload path loss (before repair) that marks a window as randomly lossy.
+const ccRandomLoss = 0.01
+
+// random reports FEC-measured random loss (ccFECRandom on).
+func (w ccWindow) random() bool { return ccFECRandom && w.FECLoss >= ccRandomLoss }
 
 // lossyLong reports whether the window has loss ≥ 2 % with ≥ 10 lost packets in either direction and SRTT ≥ 80 ms.
 func (w ccWindow) lossyLong() bool {
@@ -189,9 +232,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	defer a.mu.Unlock()
 	n := a.network(network, now)
 	copy(n.recent[1:], n.recent[:ccLossyOf-1])
-	n.recent[0] = w.lossTolerant()
+	n.recent[0] = w.lossTolerant() || w.random()
 	n.count = min(n.count+1, ccLossyOf)
-	if w.Policed || w.lossTolerant() {
+	if w.Policed || w.lossTolerant() || w.random() {
 		n.clean = 0
 	} else {
 		n.clean++
@@ -287,7 +330,7 @@ func (a *ccAuto) switchCount() int64 {
 	return a.switches
 }
 
-// lossyLong reports two lossy, long windows among the latest three.
+// lossyLong reports two lossy windows among the latest three: lossy and long, or with FEC-measured random loss.
 func (n *ccNetwork) lossyLong() bool {
 	k := 0
 	for _, v := range n.recent[:n.count] {
@@ -328,6 +371,9 @@ var ccPollInterval = time.Second
 
 // autoFeeds counts running feedAuto goroutines, for the tests.
 var autoFeeds atomic.Int64
+
+// fecViewer is implemented by *wg.Tunnel: LOSSY-1's counters and the relay-measured upload path loss.
+type fecViewer interface{ FEC() wg.FECStats }
 
 // throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
 type throttleViewer interface{ ThrottleView() wg.ThrottleView }
@@ -411,6 +457,12 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		v := viewer.ThrottleView()
 		key, now := ccNetworkKey(), time.Now()
 		policed := v.Trial || v.TCPBetter
+		var fecLoss float64
+		if f, ok := live.tunnel.(fecViewer); ok {
+			if st := f.FEC(); st.HasPathLoss {
+				fecLoss = st.PathLoss
+			}
+		}
 		if v.Closed > seen {
 			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
 			seen = v.Closed
@@ -418,7 +470,11 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 				// A window belongs to the network it was measured on (wg stamps it), even if the path changed since;
 				// the policer signal is the current network's.
 				windowKey := v.Recent[i].Network
-				e.auto.observe(windowKey, ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}, now)
+				w := ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}
+				if windowKey == key {
+					w.FECLoss = fecLoss // the session's current figure: only the current network's windows
+				}
+				e.auto.observe(windowKey, w, now)
 			}
 		}
 		if policed {
@@ -435,6 +491,7 @@ var (
 	_ uplinkController = (*wg.Tunnel)(nil)
 	_ ccReporter       = (*wg.Tunnel)(nil)
 	_ innerWaiter      = (*wg.Tunnel)(nil)
+	_ fecViewer        = (*wg.Tunnel)(nil)
 )
 
 // ccSnapshot is the tunnel's controllers as Stats shows them, read off the Stats path: wg's UplinkCC takes the
@@ -495,6 +552,11 @@ func watchCC(live *session, reporter ccReporter) {
 		case <-live.closed:
 			return
 		case <-ticker.C:
+		}
+		// 本地空闲休眠 (battery.go): an idle tunnel changes no controller, so the watcher sleeps until the next inner
+		// packet instead of waking every ccPollInterval.
+		if !live.waitActive() {
+			return
 		}
 	}
 }

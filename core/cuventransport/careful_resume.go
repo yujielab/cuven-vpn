@@ -95,6 +95,10 @@ func putResume(p netip.Prefix, window int, now time.Time) {
 	resumeStore.m[p] = resumeEntry{window: min(window, carefulResumeMax), at: now}
 }
 
+// bbr3Resumed holds the connections whose BBRv3 downlink ResumedBBR3 built: their careful resume is its own, so the
+// relay's patch 12 arm (careful_resume_relay.go) skips them and no connection resumes twice (merge glue).
+var bbr3Resumed sync.Map
+
 // ResumedBBR3 returns a BBRv3 downlink controller for conn: started from half of the window its client's prefix
 // held recently (careful resume), and remembering its own window when conn ends.
 func ResumedBBR3(conn *quic.Conn) congestion.Controller {
@@ -106,7 +110,9 @@ func ResumedBBR3(conn *quic.Conn) congestion.Controller {
 		return bbr3.NewQUIC()
 	}
 	q := bbr3.NewQUICResume(takeResume(p, time.Now()) / 2)
+	bbr3Resumed.Store(conn, struct{}{}) // r17-resume's relay arm leaves this connection alone (one resume per session)
 	context.AfterFunc(conn.Context(), func() {
+		bbr3Resumed.Delete(conn)
 		if w := q.LastWindow(); w > 0 {
 			putResume(p, w, time.Now())
 		}
