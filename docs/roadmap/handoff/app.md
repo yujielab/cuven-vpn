@@ -66,11 +66,8 @@ copy of the app under another bundle id neither sees nor deletes it.
 | cherry-pick `97d3aaf`, `33dbbf1` (例外网络 risk) | shape U2 `mobileexempt.Risk` |
 | `CoreFeatures.trackerShield = true` with the provider wiring of shield §1 and `VPNProfile.trackerBlocking` (staged switch; default on, off in profiles without 防止应用绕过 VPN, D-11). `TrackerShield.swift` already follows shield's handoff (6db6f04) | shield merged |
 | (done after merge 64500c83, lead: BBRv3 gated) flip `tunnelCCInEngine = true` | hs's upload side (patch 19, `SetUplinkCC`) and the tunnel's `TunnelCC()` report: until then only the downlink request moves and the ⓘ's upload sentence is false |
-| `git revert 98784031` (快速恢复连接's ⓘ: 「如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。」; every earlier fast-resume held pair is net zero, do not revert them) | hs's REL-1b follow-ups on dev: 2235de11, Hook f97cbf8b, fe53dbfd and R3's head-start fix |
-| `git revert 30d3cd66` (Stats.DatagramsSent/CapsulesSent/CapsuleDrops, hooks ceb88e8c stats.go + 5937524a stats_test.go + 9a26b2b2 stub, and the extension's read 7dc3d0c3: 诊断's 「HTTP/3 报文（本次连接）」 line shows) | hs's netpath capsule counters on dev |
 | `git revert 969b532a` (the extension's read 298e600f of MobileStats.splitPiecesSent/splitPiecesReceived/splitIncomplete: 诊断's 拆分 parts show) | hs's option C commit with SplitPiecesSent/SplitPiecesReceived/SplitIncomplete in netpath.Counters and mobile.Stats (-1 off HTTPS/3) |
 | restore `RelayBit: 2` (NEG cw) in `core/mobile/experimental_coalesce.go` and invert `TestCoalesceNeedsNoRelayGrant` (握手合并's ⓘ then says 「需要服务器支持，服务器未开启时保持现状」, which becomes true) | agile making `-coalesced-handshake` a real switch (the client respects a relay that does not grant cw): in the SAME batch |
-| `git revert e1bb87d` (restores the extension's read of `Stats.IdlePacketsSent` into 扩展资源 「空闲时发出的包」, COST-A) | agile's counter (COST-5a): outer packets sent while no inner packet crossed for ≥ N s; int64, -1 unknown |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
@@ -210,5 +207,5 @@ REL-B 唤醒后立即重连 (`wake-redial`): `wake()`'s early `idleSeconds()` re
 0 s retry through `connectionFailed(.wake, immediate:)`, and the Solomon-wake counters in `SessionStatistics`.
 Device gate (not run): wake-to-first-byte (Solomon only).
 
-COST-A 扩展资源: 「空闲时发出的包」 stays 「—」 while e1bb87d holds the extension's read of `Stats.IdlePacketsSent`
-(agile's counter); 「Go 垃圾回收」 and 「CPU 时间」 read on a device only.
+COST-A 扩展资源: 「空闲时发出的包」, 「Go 垃圾回收」 and 「CPU 时间」 read on a device only (the hold on
+`Stats.IdlePacketsSent` was released with agile's counter in batch 6).
