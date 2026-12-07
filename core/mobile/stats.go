@@ -95,6 +95,9 @@ type Stats struct {
 	TunnelCCFallbacks                int64
 	// TunnelCCBBR3Unavailable: BBRv3 was chosen and NewReno uploads instead, since BBRv3 has not passed its gate.
 	TunnelCCBBR3Unavailable bool
+	// The HTTPS/3 carrier's envelopes sent as QUIC DATAGRAMs, as DATAGRAM capsules on the request stream, and dropped
+	// for want of the relay's receive window (netpath.Counters); -1 when not counted. Counts only (诊断's HTTP/3 报文).
+	DatagramsSent, CapsulesSent, CapsuleDrops int64
 	// TunnelCCRequested is the upload controller asked for, 自动 resolved ("newreno", "breaker", "bbr3"; "" as
 	// TunnelCCUpload).
 	TunnelCCRequested string
@@ -129,6 +132,7 @@ func (e *Engine) Stats() *Stats {
 	stats.PaddingBytesSent, stats.PaddingBytesReceived = c.PaddingBytesSent, c.PaddingBytesReceived
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
+	stats.DatagramsSent, stats.CapsulesSent, stats.CapsuleDrops = c.DatagramsSent, c.CapsulesSent, c.CapsuleDrops
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	stats.IdlePacketsSent = wire.idleSent
 	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
@@ -297,6 +301,7 @@ type counterSource interface{ Counters() netpath.Counters }
 var uncounted = netpath.Counters{
 	PaddingBytesSent: -1, PaddingBytesReceived: -1, CoverBytesSent: -1, CoverBytesReceived: -1,
 	CarrierReconnects: -1, PathMigrations: -1, CarrierFallbacks: -1,
+	DatagramsSent: -1, CapsulesSent: -1, CapsuleDrops: -1,
 }
 
 // wireSnapshot reads the session's carrier counters. It never blocks.

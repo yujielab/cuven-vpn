@@ -31,16 +31,37 @@ const DefaultMinEffect = 0.05
 // Summary is a row's valid runs: mean with a 95 % interval (Student's t),
 // median and interquartile range.
 type Summary struct {
-	N      int       `json:"n"`
-	Mean   float64   `json:"mean"`
-	SD     float64   `json:"sd"`
-	Lo     float64   `json:"lo"`
-	Hi     float64   `json:"hi"`
-	Median float64   `json:"median"`
-	Q1     float64   `json:"q1"`
-	Q3     float64   `json:"q3"`
+	N      int     `json:"n"`
+	Mean   float64 `json:"mean"`
+	SD     float64 `json:"sd"`
+	Lo     float64 `json:"lo"`
+	Hi     float64 `json:"hi"`
+	Median float64 `json:"median"`
+	Q1     float64 `json:"q1"`
+	Q3     float64 `json:"q3"`
+	// P10 and P90 are the 10th and 90th percentiles (addendum 2026-12-07).
+	P10    float64   `json:"p10"`
+	P90    float64   `json:"p90"`
 	Values []float64 `json:"values"`
 }
+
+// SlowShare is the fraction of a summary's values below SlowFraction of its
+// median: the slow runs a mean hides.
+func (s Summary) SlowShare() float64 {
+	if s.N == 0 {
+		return 0
+	}
+	slow := 0
+	for _, v := range s.Values {
+		if v < SlowFraction*s.Median {
+			slow++
+		}
+	}
+	return float64(slow) / float64(s.N)
+}
+
+// SlowFraction is the share of the median below which a run counts as slow.
+const SlowFraction = 0.7
 
 // t975 holds the 0.975 quantile of Student's t for 1..30 degrees of freedom.
 var t975 = [...]float64{12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
@@ -67,6 +88,7 @@ func Summarize(values []float64) Summary {
 	sorted := append([]float64(nil), values...)
 	sort.Float64s(sorted)
 	s.Median, s.Q1, s.Q3 = quantile(sorted, 0.5), quantile(sorted, 0.25), quantile(sorted, 0.75)
+	s.P10, s.P90 = quantile(sorted, 0.1), quantile(sorted, 0.9)
 	if s.N < 2 {
 		s.Lo, s.Hi = s.Mean, s.Mean
 		return s
@@ -182,6 +204,33 @@ func (r *Row) Finish() {
 		}
 	}
 	r.Summary, r.CleanSummary = Summarize(all), Summarize(clean)
+}
+
+// DeadShare is the flagged share of a row's kept runs in a cell at which the
+// row fails on that path (addendum 2026-12-06).
+const DeadShare = 0.8
+
+// FailsOnPath reports whether the row was flagged on at least DeadShare of
+// its kept runs, with "k/N runs flagged: <first reason>". Such a row is
+// reported as failing on the path and does not enter the paired analysis.
+func (r *Row) FailsOnPath() (bool, string) {
+	kept, flagged, first := 0, 0, ""
+	for _, run := range r.Runs {
+		if !run.Kept() {
+			continue
+		}
+		kept++
+		if run.Flag != "" {
+			flagged++
+			if first == "" {
+				first = run.Flag
+			}
+		}
+	}
+	if kept == 0 || float64(flagged) < DeadShare*float64(kept) {
+		return false, ""
+	}
+	return true, fmt.Sprintf("%d/%d runs flagged: %s", flagged, kept, first)
 }
 
 // Failed is the number of runs the harness failed.
@@ -365,6 +414,19 @@ func Compare(c Cell, ref, other Row) Comparison {
 		return float64(flagged) / float64(kept)
 	}
 	k.FlaggedRef, k.FlaggedOther = share(ref), share(other)
+	refDead, refWhy := ref.FailsOnPath()
+	otherDead, otherWhy := other.FailsOnPath()
+	switch {
+	case refDead && otherDead:
+		k.Verdict = "both fail on this path"
+		return k
+	case otherDead:
+		k.Verdict = "other row fails on this path (" + otherWhy + ")"
+		return k
+	case refDead:
+		k.Verdict = "reference fails on this path (" + refWhy + ")"
+		return k
+	}
 	k.CleanOnly = analyse(c, ref, other, Run.Clean)
 	k.All = analyse(c, ref, other, Run.Kept)
 	capped := ref.Capped || other.Capped
@@ -558,7 +620,7 @@ func (s *Scorecard) Markdown() string {
 		if c.Note != "" {
 			fmt.Fprintf(&b, " — %s", c.Note)
 		}
-		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR) | " +
+		b.WriteString("\n\n| Protocol | Mode | Version | kept / flagged / failed | Mean | 95 % interval | Median (IQR; p10 – p90); slow runs | " +
 			"Reference − this row, paired: clean pairs · all kept pairs | Verdict |\n|---|---|---|---|---|---|---|---|---|\n")
 		rows := append([]Row(nil), c.Rows...)
 		sort.SliceStable(rows, func(i, j int) bool {
@@ -574,6 +636,13 @@ func (s *Scorecard) Markdown() string {
 		cmps := map[string]Comparison{}
 		for _, k := range c.Comparisons {
 			cmps[k.Other] = k
+		}
+		var refRow Row
+		for _, r := range c.Rows {
+			if r.Reference {
+				refRow = r
+				break
+			}
 		}
 		var notes []string
 		for _, r := range rows {
@@ -595,13 +664,27 @@ func (s *Scorecard) Markdown() string {
 				if k, ok := cmps[r.Key]; ok {
 					verdict = fmt.Sprintf("%s (flagged: ref %.0f %%, this %.0f %%)", k.Verdict, 100*k.FlaggedRef, 100*k.FlaggedOther)
 					paired = analysisCell(k.CleanOnly) + " · " + analysisCell(k.All)
+					refDead, _ := refRow.FailsOnPath()
+					otherDead, _ := r.FailsOnPath()
+					switch {
+					case refDead && otherDead:
+						paired = "—"
+					case otherDead:
+						paired = absoluteCell(refRow)
+					case refDead:
+						paired = absoluteCell(r)
+					}
 				}
+			}
+			if dead, why := r.FailsOnPath(); dead {
+				verdict = "「此路径上无法工作」 fails on this path (" + why + "); " + verdict
 			}
 			if r.Summary.N == 0 {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | — | — | — | — | n/a (no kept runs) |\n", r.Protocol, mode, r.Version, counts)
 			} else {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f) | %s | %s |\n", r.Protocol, mode, r.Version,
-					counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1, r.Summary.Q3, paired, verdict)
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median | %s | %s |\n",
+					r.Protocol, mode, r.Version, counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1,
+					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction, paired, verdict)
 			}
 			for _, run := range r.Runs {
 				switch {
@@ -625,5 +708,18 @@ func analysisCell(a Analysis) string {
 	if a.Pairs == 0 {
 		return "no pairs"
 	}
-	return fmt.Sprintf("%+.2f (%+.2f – %+.2f), %+.1f %%, %d pairs", a.Diff.Mean, a.Diff.Lo, a.Diff.Hi, 100*a.Relative, a.Pairs)
+	rel := fmt.Sprintf("%+.1f %%", 100*a.Relative)
+	if a.Relative == 0 && a.Diff.Mean != 0 {
+		rel = "relative n/a (zero base)" // analyse leaves Relative 0 only for a zero base
+	}
+	return fmt.Sprintf("%+.2f (%+.2f – %+.2f), %s, %d pairs", a.Diff.Mean, a.Diff.Lo, a.Diff.Hi, rel, a.Pairs)
+}
+
+// absoluteCell is a row's own goodput, for a comparison with a row that fails
+// on the path.
+func absoluteCell(r Row) string {
+	if r.Summary.N == 0 {
+		return "no kept runs"
+	}
+	return fmt.Sprintf("working row alone: %.2f (%.2f – %.2f), n = %d", r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N)
 }

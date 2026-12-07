@@ -75,7 +75,7 @@ type activeCarrier struct {
 	installed time.Time
 }
 
-type carrierTotals struct{ packets, sent, received uint64 }
+type carrierTotals struct{ packets, sent, received, capsules, capsuleDrops, datagrams uint64 }
 
 func (ac *activeCarrier) totals() carrierTotals {
 	var t carrierTotals
@@ -85,6 +85,7 @@ func (ac *activeCarrier) totals() carrierTotals {
 	}
 	stats := ac.conn.stats()
 	t.sent, t.received = stats.bytesSent, stats.bytesReceived
+	t.capsules, t.capsuleDrops, t.datagrams = stats.capsules, stats.capsuleDrops, stats.datagrams
 	return t
 }
 
@@ -160,7 +161,7 @@ type carrierManager struct {
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
-	floors    struct{ packets, sent, received atomic.Uint64 }
+	floors    struct{ packets, sent, received, capsules, capsuleDrops, datagrams atomic.Uint64 }
 
 	hint      atomic.Pointer[netpath.Hint]
 	hintKnown atomic.Bool
@@ -686,6 +687,9 @@ func (m *carrierManager) retire(ac *activeCarrier, delay time.Duration) {
 	m.retired.packets += ac.retired.packets
 	m.retired.sent += ac.retired.sent
 	m.retired.received += ac.retired.received
+	m.retired.capsules += ac.retired.capsules
+	m.retired.capsuleDrops += ac.retired.capsuleDrops
+	m.retired.datagrams += ac.retired.datagrams
 	m.retiredMu.Unlock()
 	finish := func() {
 		final := ac.totals()
@@ -694,6 +698,9 @@ func (m *carrierManager) retire(ac *activeCarrier, delay time.Duration) {
 		m.retired.packets += final.packets - min(final.packets, ac.retired.packets)
 		m.retired.sent += final.sent - min(final.sent, ac.retired.sent)
 		m.retired.received += final.received - min(final.received, ac.retired.received)
+		m.retired.capsules += final.capsules - min(final.capsules, ac.retired.capsules)
+		m.retired.capsuleDrops += final.capsuleDrops - min(final.capsuleDrops, ac.retired.capsuleDrops)
+		m.retired.datagrams += final.datagrams - min(final.datagrams, ac.retired.datagrams)
 		m.retiredMu.Unlock()
 	}
 	select {
@@ -795,6 +802,24 @@ func (m *carrierManager) wireTotals() (sent, received uint64, srtt, minRTT time.
 		srtt, minRTT = stats.srtt, stats.minRTT
 	}
 	return monotonic(&m.floors.sent, sent), monotonic(&m.floors.received, received), srtt, minRTT
+}
+
+// capsuleTotals returns the data envelopes sent as DATAGRAM capsules, those
+// dropped (no window, or over the backlog bound), and those sent as QUIC
+// DATAGRAMs, cumulative across carrier swaps.
+func (m *carrierManager) capsuleTotals() (capsules, drops, datagrams uint64) {
+	m.retiredMu.Lock()
+	capsules, drops, datagrams = m.retired.capsules, m.retired.capsuleDrops, m.retired.datagrams
+	m.retiredMu.Unlock()
+	if ac := m.current.Load(); ac != nil {
+		stats := ac.conn.stats()
+		capsules += stats.capsules
+		drops += stats.capsuleDrops
+		datagrams += stats.datagrams
+	}
+	// Monotonic across a swap, as wireTotals is.
+	return monotonic(&m.floors.capsules, capsules), monotonic(&m.floors.capsuleDrops, drops),
+		monotonic(&m.floors.datagrams, datagrams)
 }
 
 func (m *carrierManager) keyExchange() tls.CurveID {

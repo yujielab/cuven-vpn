@@ -1,0 +1,1657 @@
+{
+  "commit": "80a9d201a4ec5d8f5ae58d9e443e1d28127e9866",
+  "binaries": {
+    "amneziawg-go": "512c0650a2e3fd66b4a451fb7906ed0fa00f8ed3a55068ab9189a1b95d5a7293",
+    "awg": "69d1349275a1a97853478c75b62019fcd6707022f231c794e7f45b00e3d0f8e9",
+    "fieldlab-site": "77a06ea4742190049088c811badb7afe9b698606478a79a219fe6dff3e98665e",
+    "hysteria": "c7f819b5f4f0efdbfd96e4a271545d0d02443b061b72ab4a42bc70151d78c37e",
+    "privacy.test (the harness)": "205b2489b0b5342e11d0e112193d8de187eeb45d4717399a2ac99dcf16fcec0a",
+    "sing-box": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+    "wg": "db75235c853de9bb1c20df798ab86c9a3bc4bdf3fc66758e1aaed6f5e23973a8",
+    "wireguard": "260a633a96cffcc4bd35c2c42473ce0c02401a3bce3fc2fbe8b8d8e4c7d5cb62",
+    "xray": "07c0adc2a14c75f7a4fa13791bf457f503558b4b4624f8119d70028ba9f1e337"
+  },
+  "rows": [
+    {
+      "protocol": "wireguard",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 765,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 1530,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": [
+        "/tmp/env-manager.log",
+        "/tmp/environment-manager.out"
+      ],
+      "stableSame": 20,
+      "stablePrefix": 4,
+      "firstSize": [
+        148,
+        148
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 25,
+      "connectExchanges": 3,
+      "connectDetail": [
+        {
+          "startMs": 108,
+          "packets": 23,
+          "up": 14,
+          "down": 9,
+          "upBytes": 1508,
+          "downBytes": 1276
+        },
+        {
+          "startMs": 10128,
+          "packets": 1,
+          "up": 0,
+          "down": 1,
+          "upBytes": 0,
+          "downBytes": 32
+        },
+        {
+          "startMs": 35129,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 129,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 25130,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 50130,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 3,
+      "idleExchanges": 3,
+      "keepaliveMedianMs": 25000
+    },
+    {
+      "protocol": "wireguard",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 4283,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 8424,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "stableSame": 20,
+      "stablePrefix": 4,
+      "firstSize": [
+        148,
+        148
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "amneziawg",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 867,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 1734,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "stableSame": 0,
+      "stablePrefix": 0,
+      "firstSize": [
+        45,
+        66
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 37,
+      "connectExchanges": 3,
+      "connectDetail": [
+        {
+          "startMs": 109,
+          "packets": 35,
+          "up": 26,
+          "down": 9,
+          "upBytes": 2313,
+          "downBytes": 1336
+        },
+        {
+          "startMs": 10135,
+          "packets": 1,
+          "up": 0,
+          "down": 1,
+          "upBytes": 0,
+          "downBytes": 32
+        },
+        {
+          "startMs": 35136,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 136,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 25137,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        },
+        {
+          "startMs": 50138,
+          "packets": 1,
+          "up": 1,
+          "down": 0,
+          "upBytes": 32,
+          "downBytes": 0
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 3,
+      "idleExchanges": 3,
+      "keepaliveMedianMs": 25001
+    },
+    {
+      "protocol": "amneziawg",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 5817,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 8786,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "stableSame": 0,
+      "stablePrefix": 0,
+      "firstSize": [
+        56,
+        55
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "hysteria2-brutal",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 1173,
+        "clientAddress": true,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 710,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 12,
+      "stablePrefix": 0,
+      "firstSize": [
+        1250,
+        1250
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 62,
+      "connectExchanges": 6,
+      "connectDetail": [
+        {
+          "startMs": 9,
+          "packets": 52,
+          "up": 28,
+          "down": 24,
+          "upBytes": 12114,
+          "downBytes": 12074
+        },
+        {
+          "startMs": 10164,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20199,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30226,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40261,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50296,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 332,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 10366,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20401,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30437,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40473,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50508,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 12,
+      "idleExchanges": 6,
+      "keepaliveMedianMs": 10035
+    },
+    {
+      "protocol": "hysteria2-brutal",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 2796,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2482,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 12,
+      "stablePrefix": 0,
+      "firstSize": [
+        1250,
+        1250
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "hysteria2-bbr",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 1157,
+        "clientAddress": true,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 694,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 14,
+      "stablePrefix": 6,
+      "firstSize": [
+        1250,
+        1250
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 62,
+      "connectExchanges": 6,
+      "connectDetail": [
+        {
+          "startMs": 7,
+          "packets": 52,
+          "up": 28,
+          "down": 24,
+          "upBytes": 11475,
+          "downBytes": 12450
+        },
+        {
+          "startMs": 10162,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20197,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30233,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40261,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50296,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 332,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 10367,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 20402,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 30437,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 40473,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        },
+        {
+          "startMs": 50508,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 25,
+          "downBytes": 28
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 12,
+      "idleExchanges": 6,
+      "keepaliveMedianMs": 10035
+    },
+    {
+      "protocol": "hysteria2-bbr",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 2780,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2466,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 13,
+      "stablePrefix": 0,
+      "firstSize": [
+        1250,
+        1250
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "tuic-v5",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 2487,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2464,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 10,
+      "stablePrefix": 0,
+      "firstSize": [
+        1280,
+        1280
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 53,
+      "connectExchanges": 6,
+      "connectDetail": [
+        {
+          "startMs": 119,
+          "packets": 33,
+          "up": 17,
+          "down": 16,
+          "upBytes": 10064,
+          "downBytes": 8695
+        },
+        {
+          "startMs": 10122,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 50
+        },
+        {
+          "startMs": 20121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 30131,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 40121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 50125,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 50
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 129,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        },
+        {
+          "startMs": 10121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 20131,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 30121,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 40122,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 59,
+          "downBytes": 51
+        },
+        {
+          "startMs": 50131,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 58,
+          "downBytes": 51
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 24,
+      "idleExchanges": 6,
+      "keepaliveMedianMs": 10000
+    },
+    {
+      "protocol": "tuic-v5",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 2528,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2464,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 14,
+      "stablePrefix": 5,
+      "firstSize": [
+        1280,
+        1280
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "vless-reality-vision",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 411,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 822,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            64250,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            64250,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            43690,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            43690,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            39578,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            39578,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            60138,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            60138,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588,
+        4588,
+        4588
+      ],
+      "stableSame": 56,
+      "stablePrefix": 4,
+      "firstSize": [
+        1791,
+        1791,
+        1791,
+        1759
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 40,
+      "connectExchanges": 3,
+      "connectDetail": [
+        {
+          "startMs": 116,
+          "packets": 24,
+          "up": 14,
+          "down": 10,
+          "upBytes": 4324,
+          "downBytes": 4660
+        },
+        {
+          "startMs": 800,
+          "packets": 12,
+          "up": 8,
+          "down": 4,
+          "upBytes": 48,
+          "downBytes": 48
+        },
+        {
+          "startMs": 2122,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 0,
+          "downBytes": 48
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "vless-reality-vision",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 4796,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 4853,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            35466,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            35466,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            60138,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            60138,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            14906,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            14906,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            10794,
+            4588,
+            29,
+            23,
+            24
+          ],
+          "keyShares": [
+            10794,
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588,
+        4588,
+        4588
+      ],
+      "stableSame": 62,
+      "stablePrefix": 4,
+      "firstSize": [
+        1759,
+        1823,
+        1759,
+        1791
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "trojan",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 2278,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2472,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588,
+        4588,
+        4588
+      ],
+      "stableSame": 220,
+      "stablePrefix": 11,
+      "firstSize": [
+        1527,
+        1527,
+        1527,
+        1527
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 32,
+      "connectExchanges": 1,
+      "connectDetail": [
+        {
+          "startMs": 117,
+          "packets": 32,
+          "up": 16,
+          "down": 16,
+          "upBytes": 3601,
+          "downBytes": 4242
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "trojan",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 2288,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2472,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        },
+        {
+          "sni": "www.fieldlab.test",
+          "alpn": [
+            "h2",
+            "http/1.1"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 32,
+          "resumption": false,
+          "quic": false
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588,
+        4588,
+        4588
+      ],
+      "stableSame": 227,
+      "stablePrefix": 11,
+      "firstSize": [
+        1527,
+        1527,
+        1527,
+        1527
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "shadowsocks-2022",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 2390,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2484,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "stableSame": 1,
+      "stablePrefix": 0,
+      "firstSize": [
+        338,
+        441,
+        528,
+        289
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 20,
+      "connectExchanges": 1,
+      "connectDetail": [
+        {
+          "startMs": 118,
+          "packets": 20,
+          "up": 12,
+          "down": 8,
+          "upBytes": 817,
+          "downBytes": 564
+        }
+      ],
+      "idleSeconds": 60,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    },
+    {
+      "protocol": "shadowsocks-2022",
+      "logLevel": "debug",
+      "serverLogs": {
+        "bytes": 2395,
+        "clientAddress": true,
+        "destination": true,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 2114,
+        "clientAddress": false,
+        "destination": true,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "stableSame": 0,
+      "stablePrefix": 0,
+      "firstSize": [
+        663,
+        455,
+        250,
+        188
+      ],
+      "connectSeconds": 0,
+      "connectPackets": 0,
+      "connectExchanges": 0,
+      "idleSeconds": 0,
+      "idlePackets": 0,
+      "idleExchanges": 0,
+      "keepaliveMedianMs": 0
+    }
+  ]
+}

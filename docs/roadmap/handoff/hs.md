@@ -80,7 +80,7 @@ No new persistent storage: the persona session caches are per profile and in mem
 
 **Protocol (v2, 2026-12-03; v1 saved no round trip: its probe waited for the handshake).** Agreed with edge for the relay side.
 1. The client resumes with a ticket from its in-memory per-profile cache (`wg/caches.go`) and dials with `DialEarly`. It offers 0-RTT only if the ticket allows early data, so nothing changes until a relay runs with `-early-data` (R1).
-2. With 0-RTT keys, phase 1 returns at once. Phase 2 sends the CONNECT-UDP request and the probe capsule as 0-RTT data, using the relay's SETTINGS remembered in memory (quic-go patch 21, c743b98). No datagram is early data. The handshake must complete within the race's head start (max(300 ms, 3 × the relay's last smoothed RTT)), or the connection is closed and TCP is tried, as the race would have done.
+2. With 0-RTT keys, phase 1 returns at once. Phase 2 sends the CONNECT-UDP request and the probe capsule as 0-RTT data, using the relay's SETTINGS remembered in memory (quic-go patch 21, c743b98). No datagram is early data. On a network where this relay was reached before (since the process started), the handshake must complete within the race's head start: max(300 ms, 3 × the smoothed RTT last measured to the relay on that network; samples are kept per (relay, network), netpath.Hint.Key). On a network without a sample the bound is the race's head start (`m.headStart()`, as a dial without 0-RTT would wait before TCP; R3: no bound there made a new network with UDP blocked wait for QUIC's own 3 s timeout), so a new network within the head start resumes with 0-RTT, and a slower one loses 0-RTT once (TestHTTPS3FastResumeNewNetwork, TestFastResumeNewNetworkUDPBlocked). This bound is the only mechanism: the race ends as soon as the 0-RTT leg's phase 1 returns and phase 2 has no bound of its own, so without it (R3's mutant: the no-sample bound set to an hour after the head-start assignment) the blocked-UDP case connects over TCP only after about 3.1 s and both tests fail. The cold rerun never dials early (`withoutEarly`), so it cannot recurse. When the bound is missed the connection is closed, the relay's remembered SETTINGS and RTT are forgotten, and the race runs again cold: a 1-RTT QUIC dial, with TCP after the head start, exactly as with the switch off. A slower network than last time (a network change, a lost Initial) costs one attempt (up to the bound) and is never marked QUIC-impaired for it (`errEarlyLate`, TestHTTPS3FastResumeLateForgets; app's review).
 3. Early authorization (`cuventransport/connect_udp.go`): `Authorization: Bearer <base64url(nonce ‖ tag)>`, 48 bytes; nonce = 16 fresh random bytes; tag = HMAC-SHA256(K, "cuven/connect-udp-early" ‖ nonce ‖ len32 ‖ Cuven-Client value), K = HKDF-SHA256(relay key, info "cuven/https3-early-authorization"). The 1-RTT form (32 bytes, exporter-bound) is unchanged and tells itself apart by length. There is no early exporter (Go's TLS exposes none, and it would add no replay protection).
 4. Early codec: until the handshake completes, the early session's envelopes (the probe and its acknowledgment) use key = HKDF-SHA256(relay key, salt nonce ‖ stream ID, info "cuven/wireguard-envelope/https3-early") (`NewHTTPS3EarlyCodec`), bound to the nonce, which the relay accepts once. **Once the handshake completes, both sides move to the exporter-bound codec** (`NewHTTPS3CodecSession`, as on the 1-RTT path) with `Codec.Upgrade`: the client before it opens anything, the relay when its handshake completes. The early key is opened in a direction only until the peer's first envelope under the session key, and refused after it, so the session is bound to the TLS session for the rest of its life (TestEarlySessionUpgrades, TestHTTPS3EarlyCodecUpgrade).
 5. The relay (R1–R3; a 425 leaves the connection's one CONNECT-UDP slot free, so the 1-RTT redo gets 200, TestEarlyNonceOnce; `cuventransport/early_relay.go` by hs for edge, Hooks at the call sites):
@@ -101,7 +101,11 @@ No new persistent storage: the persona session caches are per profile and in mem
    - Counters (edge's counters.go, not on dev yet): count an early session's carrier_sessions at handshake completion, and the 425 as carrier_refused. `earlySessions` also counts a race-ahead replay's session.
    - Fingerprint: with `-early-data` the relay's NewSessionTicket carries `max_early_data`, which a relay without it does not (the open fingerprint cell).
    - Ticket ages are monotonic durations since the relay process started (a wall-clock step cannot make an old ticket young).
-8. Fail closed: with the persona on (TLS drivers never give 0-RTT keys, patches 7/16), with stage B, with the switch off, or in 高安全 or 智能 (the row's exclusions), the dial is today's.
+8. App wording (agreed with app):
+   - 「被重放的请求不会转发任何数据」, not "不会建立会话": a replay that arrives before the original is admitted (7, race-ahead).
+   - 「距上次连接同一服务器开始不到 10 分钟时」 (earlyWindow).
+   - On a missed bound (only on a network where this relay was reached before, and slower than then): the connect is redone the ordinary way, and the network is not marked as TCP-first (TestFastResumeMissReconnectsOverQUIC). The lead lets app drop the 「可能比现在更慢」 caveat.
+9. Fail closed: with the persona on (TLS drivers never give 0-RTT keys, patches 7/16), with stage B, with the switch off, or in 高安全 or 智能 (the row's exclusions), the dial is today's.
 
 **Parts.**
 | Part | What | Owner |
@@ -113,3 +117,50 @@ No new persistent storage: the persona session caches are per profile and in mem
 | R1–R3 | relay (`cuventransport/early_relay.go` + call sites, `-early-data`; Hooks 2350c53, edd08b5, edge reviews) | hs for edge |
 | M | `core/pqpsk/model/rel1b-early.pv` + 4 mutants (Hook ec097a1; check-models.sh Hook 8cb4a9d), all pass with ProVerif 2.05 | hs for wire |
 | G | replay cell: `cuventransport/early_relay_test.go` TestEarlyReplayCell (0 sessions, 0 packets forwarded; same and another address; before and after a restart; shown non-vacuous by disabling both defences). Fingerprint cell with early data: open (needs a Chromium 0-RTT resumption capture; with the persona off the QUIC hello is Go's anyway). Warm connect against TUIC: wire's DESIGN18 fieldlab (W7) | hs, wire |
+
+## HTTPS/3 throughput: capsule loss, items A and B (hs)
+
+Root cause (lead, measured): during PMTUD, and always on a path below 1426/1446 bytes, full-size envelopes go as
+DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the client's 64 KiB stream window, and
+`SendConnectUDP` silently dropped each capsule that got `ErrWouldBlock`.
+
+- **A, client.** The transport parameters keep advertising today's 64 KiB stream and 256 KiB connection windows,
+  or the QUIC persona's own values, so nothing a prober sees changes. At authorization, the CONNECT-UDP stream is
+  granted 2 MiB (stream) and 2.5 MiB (connection) at once with quic-go patch 22's `RaiseReceiveWindow`. Auto-tuning
+  can then grow them to 4 MiB and 5 MiB. The 2 MiB covers a 2 MiB bandwidth-delay product (200 Mbit/s at 80 ms).
+  The maximum covers the device's CPU ceiling (BENCH7: 36 µs per packet, about 280 Mbit/s at 1280 bytes) at about
+  115 ms.
+- **A, counters.** `cuventransport.SendConnectUDPPath` reports `SentDatagram`, `SentCapsule` or `DroppedCapsule`;
+  `SendConnectUDP` is unchanged. The client counts `netpath.Counters.CapsulesSent` and `CapsuleDrops` (via
+  Tunnel.Counters), cumulative across carrier swaps.
+- **A, memory.** The capsule reader never stalls: it drops when its queue is full. So buffered capsule data is only
+  what is held behind a lost packet: about the relay's congestion window (0.2–0.4 MiB at 20 Mbit/s and 80 ms).
+  The theoretical worst case per carrier is the connection maximum, 5 MiB (was 1 MiB). With two HTTPS/3 carriers
+  overlapping, that is 10 MiB (was 2 MiB): +8 MiB against R4's 11.5 MiB worst-case overlap, so 19.5 MiB in theory.
+  REGISTRY §11 is lead-owned; this figure is for the lead to record.
+- **A, latency risk.** A capsule that finds window room now waits in the sender's stream buffer instead of being
+  dropped. A loss-based inner TCP could queue up to the window before it sees loss (2 MiB at 20 Mbit/s is 0.84 s).
+  This needs measuring: RTT under load in shape's cell. A sender-side backlog bound would be a follow-up.
+- **A, scope (R3).** A fixes the **download** direction (the client's receive window). Uploads still lose capsules at
+  the relay's 64 KiB window until edge's relay raise lands (claude/r16-edge); then `TestHTTPS3CapsuleBurst`'s upload
+  half is tightened to 0 drops.
+- **A, backlog bound.** Only data never sent counts toward the unsent backlog (`UnsentBytes`, lead decision (i)).
+  Lost data waiting for retransmission does not: counted, it turned the outer loss of a PMTUD-phase slow start into a
+  burst of 600–950 capsule drops and the tunnel's TCP collapsed (blackhole-1400 upload stuck at about 3 Mbit/s).
+- **A, persona.** Because the window is granted after the handshake, it holds with the QUIC persona on too
+  (`TestHTTPS3CapsuleBurst` runs both), with no fingerprint change.
+- **B, client.** `datagramLimiter.maxEnvelope` uses the connection's live limit (patch 20 `MaxDatagramPayload`) less
+  the prefix. It falls back to the learned limit only without one. Padding never pushes an envelope over the room.
+- **Edge (relay):**
+  - the relay's QUIC receive windows (upstream capsules): the client's `TestHTTPS3CapsuleBurst` logs about 14 of 60
+    upstream capsules dropped at today's 64 KiB. Edge raises them with patch 22 before its 200, keeping the advertised
+    values;
+  - `limitedDatagramWriter` sizing from `MaxDatagramPayload`;
+  - relay counters through `SendConnectUDPPath`.
+- **App:** `mobile.Stats` can show `CapsuleDrops` (诊断).
+- **Tests:**
+  - `TestHTTPS3CapsuleBurst`: a loopback relay behind a forwarder that drops UDP payloads over 1300 bytes, with
+    20 ms each way. 60 full-size downstream packets arrive whole; on dev, 47 of 60 arrive.
+  - `TestHTTPS3PaddingFitsRoom`: at 强, 50 padded 1000-byte round trips send no capsule; on dev, the first one goes
+    as a capsule.
+  - `TestConnectUDPReportsPath`.

@@ -134,6 +134,35 @@ func (s *ReceiveStream) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Cuven: patch 22. RaiseReceiveWindow grows this stream's receive window
+// size to stream bytes and the connection's to conn bytes, and sends the peer
+// MAX_STREAM_DATA and MAX_DATA granting them at once (credit: bytes read plus
+// the window), so an endpoint can advertise small initial windows and grant
+// an authenticated peer more as soon as it knows it. Each is bounded by
+// Config.MaxStreamReceiveWindow and MaxConnectionReceiveWindow, and asks
+// Config.AllowStreamWindowIncrease and AllowConnectionWindowIncrease as
+// auto-tuning does; a window never shrinks, and auto-tuning continues from the
+// new size. No effect on a stream whose final size is known or whose reading
+// was canceled.
+func (s *ReceiveStream) RaiseReceiveWindow(stream, conn uint64) {
+	s.mutex.Lock()
+	if s.cancelledLocally || s.cancelledRemotely || s.closeForShutdownErr != nil {
+		s.mutex.Unlock()
+		return
+	}
+	streamRaised, connRaised := s.flowController.Raise(protocol.ByteCount(stream), protocol.ByteCount(conn), monotime.Now())
+	if streamRaised {
+		s.queuedMaxStreamData = true
+	}
+	s.mutex.Unlock()
+	if streamRaised {
+		s.sender.onHasStreamControlFrame(s.streamID, s)
+	}
+	if connRaised {
+		s.sender.onHasConnectionData()
+	}
+}
+
 // ReleaseStreamCredit allows the peer to open a new stream in place of this one.
 // It only has an effect if [Config.RequireStreamCreditRelease] is set.
 // The peer is granted the new stream credit once the stream has completed

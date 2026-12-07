@@ -16,6 +16,9 @@ source  hysteria        github.com/apernet/hysteria/app/v2         v2.14.0      
 source  amneziawg-go    github.com/amnezia-vpn/amneziawg-go        v0.2.19                             h1:l3rOmrA4o5z38kpgnA5iSk1yOm7Cv3AafIi4vxpSEV0=  go install
 source  amneziawg-tools github.com/amnezia-vpn/amneziawg-tools      master                              ee0f0a9aa34ff0a0da4b3433b9512781cfe02843         make -C src, src/wg installed as awg
 source  wireguard-go    golang.zx2c4.com/wireguard                 v0.0.0-20261024220952-b3bc704ef0ee  h1:hByBPN/P/BVzJ591rJfvNhdoL94vmBtRbnVw77QJL20=  go install; wg from apt wireguard-tools 1.0.20210914-1ubuntu4
+# wg (system tool, not built from source): Ubuntu package wireguard-tools 1.0.20210914-1ubuntu4, .deb SHA-256
+# 19790a3203a12791bfaf622ea000780a7558de858766100d52f802079d44c400 (apt-cache); /usr/bin/wg is copied into the lab's bin
+# directory and configs pins it there like the source builds, and each run records its SHA-256.
 source  caddy           github.com/caddyserver/caddy/v2            v2.11.9                             h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=  xcaddy v0.4.7 (h1:WHNm6tqCFXcOxBovXqMzOvNa0W4arbQRxCeNap2S+aU=) with forwardproxy below; not built yet
 source  forwardproxy    github.com/klzgrad/forwardproxy            v0.0.0-20261022172731-e747854e7874  h1:mPxEAShMwwnq1AC2kVYxzYlcPkchA7qLGK7mLgx8XtY=  caddy plugin (naive's server side); not built yet
 # unpinned: naive client (release asset only; refused in tlab's container).

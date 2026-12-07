@@ -7,6 +7,8 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -265,6 +267,23 @@ func TestFlag(t *testing.T) {
 	if got := Summarize([]float64{1, 2, 3, 4}); got.Median != 2.5 || got.Q1 != 1.75 || got.Q3 != 3.25 {
 		t.Fatalf("quantiles %+v", got)
 	}
+	if got := Summarize([]float64{10, 10, 10, 10, 10, 10, 10, 10, 2, 3}); got.Median != 10 || math.Abs(got.SlowShare()-0.2) > 1e-9 ||
+		math.Abs(got.P10-2.9) > 1e-9 || got.P90 != 10 {
+		t.Fatalf("slow share %v p10 %v p90 %v", got.SlowShare(), got.P10, got.P90)
+	}
+	// R2's mutants: distinct values pin p10/p90; a value exactly at 0.7 x
+	// median is not slow; the rendered row shows (q1 - q3; p10 - p90).
+	if got := Summarize([]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}); math.Abs(got.P10-1.9) > 1e-9 || math.Abs(got.P90-9.1) > 1e-9 {
+		t.Fatalf("p10 %v p90 %v", got.P10, got.P90)
+	}
+	if at := Summarize([]float64{7, 10, 10, 10, 10, 10, 10, 10, 10, 10}); at.Median != 10 || 7 != SlowFraction*at.Median || at.SlowShare() != 0 {
+		t.Fatalf("a run at exactly 70 %% of the median counted slow: %v", at.SlowShare())
+	}
+	ten := row(true, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{ten}}}}).Markdown()
+	if !strings.Contains(md, "5.50 (3.25 – 7.75; 1.90 – 9.10); 30 % < 70 % of median") {
+		t.Fatalf("rendered row:\n%s", md)
+	}
 }
 
 // TestUpload: the server measures an upload and returns its Transfer.
@@ -296,7 +315,7 @@ func TestMarkdownLabels(t *testing.T) {
 	cell.Finish()
 	sc := Scorecard{Label: Label, Commit: "abc", Machine: m, Cells: []Cell{cell, cell}}
 	md := sc.Markdown()
-	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR)"} {
+	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR; p10 – p90); slow runs"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, md)
 		}
@@ -431,7 +450,125 @@ func TestUDPProxyMTU(t *testing.T) {
 	if up.Oversize != 1 || up.MaxSize != 1401 || down.Oversize != 0 || down.MaxSize != 1400 {
 		t.Fatalf("up %+v down %+v", up, down)
 	}
+	if _, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400, ClientLink: true}, 1); err == nil {
+		t.Fatal("the UDP proxy accepted a ClientLink path")
+	}
 	if (Path{}).mtu() != DefaultMTU {
 		t.Fatal("default MTU")
 	}
+	// Fragmenting: the oversize datagram arrives whole, as two pieces of
+	// 1368 and 61 bytes (one extra 20-byte header) on the link.
+	pf, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400, Fragment: true}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pf.Close()
+	cf, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(pf.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cf.Close()
+	if _, err := cf.Write(make([]byte, 1409)); err != nil {
+		t.Fatal(err)
+	}
+	_ = cf.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, err := cf.Read(buf); err != nil || n != 1409 {
+		t.Fatalf("fragmented datagram: %d %v", n, err)
+	}
+	fu, fd := pf.MTUStats()
+	ls, _ := pf.Stats()
+	if fu.Fragmented != 1 || fu.Oversize != 0 || fd.Fragmented != 1 || ls.Sent != 2 || ls.BytesDelivered != 1409+20 {
+		t.Fatalf("up %+v down %+v link %+v", fu, fd, ls)
+	}
+	var st MTUStats
+	if got := (&UDPProxy{mtu: 1400, frag: true}).split(1409, &st); len(got) != 2 || got[0] != 1368 || got[1] != 61 {
+		t.Fatalf("split %v", got)
+	}
+	if got := (&UDPProxy{mtu: 1400, frag: true}).split(3000, &st); got != nil {
+		t.Fatalf("three fragments: %v", got)
+	}
+}
+
+// TestFailsOnPath is R4's WireGuard-1420 case: on a 1400-byte black-hole
+// path every WireGuard run stalls at 0. The row fails on the path, is kept
+// out of the paired analysis, and the table shows Solomon's own goodput,
+// never a relative difference against a zero base.
+func TestFailsOnPath(t *testing.T) {
+	c := Cell{HigherIsBetter: true}
+	c.Rows = []Row{{Key: "solomon", Reference: true}, {Key: "wireguard", Protocol: "WireGuard", Mode: "MTU 1420"}}
+	RunCell(&c, 10, 20, func(i int) uint64 { return uint64(i + 1) }, func(k, i int, _ uint64) Run {
+		if k == 1 {
+			return Run{Value: 0, Flag: "stall: no data for 10s inside the span"}
+		}
+		return Run{Value: 6.6 + 0.01*float64(i%3)}
+	})
+	k := c.Comparisons[0]
+	if !strings.HasPrefix(k.Verdict, "other row fails on this path (20/20 runs flagged: stall") || k.All.Pairs != 0 {
+		t.Fatalf("%+v", k)
+	}
+	md := (&Scorecard{Label: Label, Cells: []Cell{c}}).Markdown()
+	for _, want := range []string{"「此路径上无法工作」", "working row alone: 6.61"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "+0.0 %") {
+		t.Fatalf("relative against a zero base:\n%s", md)
+	}
+	// 70 % flagged is not dead; both dead is "both fail".
+	r := row(false, -1, -1, -1, -1, -1, -1, -1, 5, 5, 5)
+	if dead, _ := r.FailsOnPath(); dead {
+		t.Fatal("70 % flagged is not dead")
+	}
+	all := row(true, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)
+	if Compare(up, all, row(false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)).Verdict != "both fail on this path" {
+		t.Fatal("both fail")
+	}
+	if got := analysisCell(Analysis{Pairs: 10, Diff: Summary{Mean: 6.6}}); !strings.Contains(got, "zero base") {
+		t.Fatal(got)
+	}
+}
+
+// TestMain doubles as a crashing client helper for TestClientExitFlag.
+func TestMain(m *testing.M) {
+	if os.Getenv("FIELDLAB_TEST_CLIENT") == "panic-goroutine" {
+		fmt.Fprintln(os.Stderr, TunnelMarker)
+		go func() { panic("boom in a carrier goroutine") }()
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestClientExitFlag: a client that panics on a spawned goroutine after the
+// tunnel marker is a flagged run, not a harness failure; a pre-setup error
+// stays a harness failure.
+func TestClientExitFlag(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), "FIELDLAB_TEST_CLIENT=panic-goroutine")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the helper should exit non-zero")
+	}
+	if f := ClientExitFlag([]byte(stderr.String())); f != "client crashed: panic: boom in a carrier goroutine" {
+		t.Fatalf("%q from %q", f, stderr.String())
+	}
+	if f := ClientExitFlag([]byte("cuven-fieldlab: open setup.json: no such file\n")); f != "" {
+		t.Fatalf("pre-setup error flagged: %q", f)
+	}
+	if f := ClientExitFlag([]byte(TunnelMarker + "\ncuven-fieldlab: killed\n")); f != "client exited after the tunnel started: cuven-fieldlab: killed" {
+		t.Fatal(f)
+	}
+}
+
+func FuzzClientExitFlag(f *testing.F) {
+	f.Add([]byte(TunnelMarker + "\npanic: x\n"))
+	f.Add([]byte("fatal error: y"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		flag := ClientExitFlag(b)
+		if flag != "" && !strings.HasPrefix(flag, "client ") {
+			t.Fatalf("%q", flag)
+		}
+	})
 }

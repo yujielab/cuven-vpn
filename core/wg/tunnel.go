@@ -123,6 +123,14 @@ type Config struct {
 	// 1 only opens a socket, so the first address always wins it and the
 	// race behaves as the sequential order.
 	AddressRace bool
+	// FlowDuplication (DESIGN19 LOSSY-E, 实验性, off by default) sends one
+	// spaced copy of the WireGuard messages that start flows (handshakes,
+	// inner TCP SYN, QUIC Initial, DNS) and of a burst's last message, on
+	// the HTTPS/3 carrier only, within 3 % of the bytes sent. The receiver's
+	// WireGuard replay window drops the copies; nothing on the wire is new.
+	// The app must not set it in 高安全 or 智能. It sends nothing while the
+	// 混淆 level 2 delay line holds data (copies bypass the delay line).
+	FlowDuplication bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -287,6 +295,7 @@ var defaultHealth = healthConfig{
 type Tunnel struct {
 	device *device.Device
 	tun    *memoryTUN
+	dup    *flowDuplicator // LOSSY-E, nil when off
 	bind   *relayBind
 	// mgr owns the carriers and replaces them under the device.
 	mgr    *carrierManager
@@ -427,6 +436,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			resolved := cfg
 			resolved.TunnelCC = resolveTunnelCC(cfg)
 			pending, err := dialHTTPS3(ctx, https3Options{
+				headStart:    m.headStart,
 				endpoint:     endpoint,
 				authority:    cfg.Endpoint,
 				serverName:   cfg.ServerName,
@@ -485,7 +495,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	m.innerReceived = tun.written.Load
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
-	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
+	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
+	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
 	defer func() {
@@ -583,7 +594,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 
-	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health}
+	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health, dup: dup}
+	context.AfterFunc(lifetime, dup.stop)
 	m.fail = func(err error) {
 		t.failure.Store(&err)
 		t.device.Close()

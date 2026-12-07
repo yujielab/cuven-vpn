@@ -51,6 +51,8 @@ type RelayConfig struct {
 	// KeyRing supplies the keys of an HTTPS relay; Key and Keys must then be empty. Without it an
 	// HTTPS relay builds a ring from Key and Keys. Raw UDP relays must leave it nil.
 	KeyRing *KeyRing
+	// FlowDupCopies, when set, counts this relay's LOSSY-E copies (relay_dup.go), besides the process-wide count.
+	FlowDupCopies *atomic.Uint64
 	// MaxSessionsPerKey bounds concurrent carrier sessions per relay key; a new session closes
 	// the key's oldest. Zero means unlimited.
 	MaxSessionsPerKey int
