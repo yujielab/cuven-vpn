@@ -93,6 +93,11 @@ var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
 // before a newcomer may take its slot at a limit. Tests change it.
 var preAuthEvictAfter = time.Second
 
+// stalledHandshakeAfter is how long an unfinished handshake runs before a validated newcomer may close it
+// (closeStalledLocked): max(3 s, half the handshake idle timeout), since a live handshake on a satellite or
+// congested mobile path, with a Retry or a retransmitted first flight, can take 1.5–3 s (the lead's decision).
+var stalledHandshakeAfter = max(3*time.Second, https3HandshakeIdleTimeout/2)
+
 // HTTPS3Options configures the HTTPS relay (HTTP/3 and the TCP carrier) and
 // the decoy website it shows to every request that is not an authorized
 // carrier request.
@@ -334,10 +339,13 @@ type https3Admission struct {
 	// verifiedPending counts unfinished handshakes whose first Initial's address was validated (Retry or a token),
 	// per IP bucket: replayable tokens make them no more than that (connContext).
 	verifiedPending map[netip.Addr]int
-	validated       map[netip.Addr]int // Validated and unauthorized, per IP bucket (authorized ones are not limited per IP).
-	preAuth         map[netip.Addr]int // Validated and unauthorized, per wide prefix.
-	holds           holdCounts         // HoldConnection.
-	slots           map[*https3Slot]struct{}
+	// overflow counts validated newcomers admitted beyond a full room whose handshakes have not completed; at most
+	// overflowCap (the per-address share), so the relay holds at most the budget plus that many connections.
+	overflow, overflowCap int
+	validated             map[netip.Addr]int // Validated and unauthorized, per IP bucket (authorized ones are not limited per IP).
+	preAuth               map[netip.Addr]int // Validated and unauthorized, per wide prefix.
+	holds                 holdCounts         // HoldConnection.
+	slots                 map[*https3Slot]struct{}
 	// windowBudget bounds what carrier and speed test connections' receive windows grow past
 	// https3ConnectionWindow, together;
 	// windowRaised is what they hold of it (https3Slot.growWindow).
@@ -376,6 +384,7 @@ func newHTTPS3Admission(budget, perIP int) *https3Admission {
 	return &https3Admission{
 		budget:          budget,
 		perIP:           share,
+		overflowCap:     share,
 		perPrefix:       min(budget, prefixConnectionFactor*share),
 		preAuthCap:      preAuthCap,
 		pending:         make(map[netip.Addr]int),
@@ -411,6 +420,9 @@ type https3Slot struct {
 	// verified is set when the first Initial's address was validated (Retry or a token): until served, the slot
 	// counts in verifiedPending, else in pending.
 	verified bool
+	// overflow is set when the slot was admitted beyond a full room (connContext); it takes a served unauthorized
+	// connection's place when its handshake completes (serve), and until then counts in admission.overflow.
+	overflow bool
 	held     connHold
 	// promote runs once: it waits for the handshake, then records that HTTP/3
 	// serves the connection (admission.promote). Set before HTTP/3 serves it.
@@ -564,52 +576,60 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	defer a.mu.Unlock()
 	// Every new connection is an unfinished handshake until HTTP/3 serves it (admission.serve, then promote), whether
 	// its Initial carried a valid token or not: a token proves the address once, not this handshake, and is
-	// replayable for its lifetime (the lead's PROBE-D review). An unfinished handshake counts in pending, in the total
-	// and among the unauthorized, never in validated or preAuth, and it displaces no served connection: its place is
-	// made when the handshake completes (serve's makeRoomLocked). One address's handshakes in flight are bounded by
-	// its share (beyond it requireRetry asks for Retry). When the room is full, a newcomer whose address is validated
-	// (Retry or a token) may close an unfinished handshake that has stalled for preAuthEvictAfter, of its own address
-	// over the share or of any at the global limit (closeStalledLocked); an unvalidated one, whose address may be
-	// spoofed, closes nothing.
+	// replayable for its lifetime (the lead's PROBE-D review). An unfinished handshake counts per address (validated
+	// ones apart from unvalidated ones, so Initials spoofed with an address never keep its validated handshakes out),
+	// in the total and among the unauthorized, never in validated or preAuth, and admission evicts no served
+	// connection for it: its place among the served, and any eviction that takes, is made when the handshake
+	// completes (https3Slot.serve), so only a newcomer that finishes its handshake ever displaces anyone. A validated
+	// newcomer may close an unfinished handshake that has stalled (closeStalledLocked): of its own address over the
+	// share, of any address when the room is full. When the room is full and none has stalled, a validated newcomer
+	// is admitted into a small overflow (overflowCap, beyond the budget) and takes a served unauthorized connection's
+	// place when its handshake completes, so connections that reconnect quickly cannot keep others out. An
+	// unvalidated newcomer, whose address may be spoofed, closes nothing and never overflows. The per-address limit
+	// is checked first, so a refused newcomer has closed nothing.
 	now := time.Now()
 	verified := info.AddrVerified
-	anySlot := func(*https3Slot) bool { return true }
-	if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap {
-		// The room is full: a validated newcomer closes a stalled handshake, or else takes the place of a served
-		// unauthorized connection (evictLocked: one of its own address's, or another's served for
-		// preAuthEvictAfter), so connections that reconnect quickly cannot keep others out.
-		if !verified || !(a.closeStalledLocked(now, anySlot) || a.evictLocked(now, bucket, anySlot)) {
-			return nil, errHTTPS3Busy
-		}
-	}
-	// Unvalidated handshakes (spoofable) and validated ones are bounded per address separately, so Initials spoofed
-	// with an address never keep its validated handshakes out.
 	if verified {
 		if a.verifiedPending[bucket] >= a.perIP &&
 			!a.closeStalledLocked(now, func(s *https3Slot) bool { return s.bucket == bucket }) {
 			return nil, errHTTPS3Busy
 		}
-		a.verifiedPending[bucket]++
-	} else {
-		if a.pending[bucket] >= a.perIP {
+	} else if a.pending[bucket] >= a.perIP {
+		return nil, errHTTPS3Busy
+	}
+	overflow := false
+	if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap {
+		switch {
+		case !verified:
+			return nil, errHTTPS3Busy
+		case a.closeStalledLocked(now, func(*https3Slot) bool { return true }):
+		case a.overflow < a.overflowCap:
+			overflow = true
+			a.overflow++
+		default:
 			return nil, errHTTPS3Busy
 		}
+	}
+	if verified {
+		a.verifiedPending[bucket]++
+	} else {
 		a.pending[bucket]++
 	}
 	a.total++
-	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, started: now, verified: verified}
+	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, started: now, verified: verified, overflow: overflow}
 	a.slots[slot] = struct{}{}
 	context.AfterFunc(ctx, slot.release)
 	return context.WithValue(ctx, https3SlotKey{}, slot), nil
 }
 
 // closeStalledLocked closes the oldest unfinished handshake for which match holds that HTTP/3 has accepted (so it can
-// be closed) and that started at least preAuthEvictAfter ago, and reports whether there was one. A live handshake
-// completes well within that, so only a stalled one goes, never a served connection.
+// be closed) and that started at least stalledHandshakeAfter ago, and reports whether there was one: only a stalled
+// handshake goes, never a served connection. The age is counted from the first Initial, so it includes a Retry and
+// any retransmitted first flight.
 func (a *https3Admission) closeStalledLocked(now time.Time, match func(*https3Slot) bool) bool {
 	var oldest *https3Slot
 	for s := range a.slots {
-		if s.validated || s.abort == nil || now.Sub(s.started) < preAuthEvictAfter || !match(s) {
+		if s.validated || s.abort == nil || now.Sub(s.started) < stalledHandshakeAfter || !match(s) {
 			continue
 		}
 		if oldest == nil || s.started.Before(oldest.started) {
@@ -698,7 +718,8 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		return
 	}
 	a.mu.Lock()
-	slot.abort = func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
+	// Closed as quic-go's HTTP/3 idle close does (the same code and reason phrase, PROBE-D).
+	slot.abort = func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "idle timeout") }
 	a.mu.Unlock()
 	// Promotion happens once. An early attempt (REL-1b, before the handshake has validated the address) never
 	// evicts another connection (R4), and when it finds no room it is not final: the client redoes its request in
@@ -731,7 +752,8 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 // busy with decoy requests.
 // With !mayEvict (an early request) it evicts no other connection, and when there is no room it leaves conn open.
 func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time.Duration, mayEvict bool) bool {
-	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
+	// An eviction closes as quic-go's HTTP/3 idle close does (the same code and reason phrase, PROBE-D).
+	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "idle timeout") }
 	if !slot.serve(conn, time.Now(), evict, mayEvict) {
 		if mayEvict {
 			_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
@@ -782,6 +804,20 @@ func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func(), mayEvic
 	if !s.validated {
 		if !a.makeRoomLocked(now, s.bucket, s.prefix, false, mayEvict) {
 			return false
+		}
+		// Admitted beyond a full room (the overflow; this slot counts in the total and among the unauthorized): now
+		// that its handshake is complete, the newcomer takes a served unauthorized connection's place, or closes a
+		// stalled handshake, if the room is still over (another may have left meanwhile). The relay thus holds at
+		// most the budget plus overflowCap connections.
+		if a.total > a.budget || a.unauthorizedLocked() > a.preAuthCap {
+			other := func(o *https3Slot) bool { return o != s }
+			if !mayEvict || !(a.evictLocked(now, s.bucket, other) || a.closeStalledLocked(now, other)) {
+				return false
+			}
+		}
+		if s.overflow {
+			s.overflow = false
+			a.overflow--
 		}
 		s.unpendLocked()
 		a.validated[s.bucket]++
@@ -886,6 +922,10 @@ func (s *https3Slot) releaseLocked() {
 	a.total--
 	if !s.validated {
 		s.unpendLocked()
+		if s.overflow {
+			s.overflow = false
+			a.overflow--
+		}
 		return
 	}
 	if s.authorized {

@@ -203,9 +203,10 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
 	flags.IntVar(&opts.maxPeers, "max-peers", 0, "maximum concurrent upstream sessions, 1 to 1024; 0 selects 512 with -https3 and 64 without")
 	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", defaultPeersPerIP,
-		"per IPv4 address or IPv6 /64, 1 to 1024: unconfirmed sessions of the raw UDP relay; with -https3, unauthorized "+
-			"QUIC connections (at most just under a quarter of the unauthorized room); confirmed sessions and authorized "+
-			"devices are not limited per address")
+		"per IPv4 address or IPv6 /64, 1 to 1024: sessions of the raw UDP relay that WireGuard has not confirmed (one it "+
+			"answered within max(idle timeout, 240 s) counts as confirmed); with -https3, unauthorized QUIC connections (at "+
+			"most just under a quarter of the unauthorized room); confirmed sessions and authorized devices are not "+
+			"limited per address")
 	flags.IntVar(&opts.maxSessionsPerKey, "max-sessions-per-key", 0,
 		"with -https3, maximum concurrent sessions per relay key, 0 (unlimited) to 1024; a new session ends the key's oldest")
 	flags.DurationVar(&opts.idle, "idle-timeout", time.Minute, "evict a session after this much time without client data")

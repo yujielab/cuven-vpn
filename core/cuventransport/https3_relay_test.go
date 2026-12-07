@@ -430,9 +430,17 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 		}
 	}
 	alive := 0
-	for _, conn := range held {
-		if conn.Context().Err() == nil {
-			alive++
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(20 * time.Millisecond) {
+		// A newcomer beyond a full room is admitted into the overflow and closed when its handshake completes if
+		// nothing can give way (closes are asynchronous).
+		alive = 0
+		for _, conn := range held {
+			if conn.Context().Err() == nil {
+				alive++
+			}
+		}
+		if alive <= budget || time.Now().After(deadline) {
+			break
 		}
 	}
 	t.Logf("relay admitted %d of %d idle unauthenticated connections in %v", len(held), budget+8, time.Since(start))
@@ -457,8 +465,8 @@ func TestHTTPS3IdleTimeoutFreesSlots(t *testing.T) {
 		if alive != budget {
 			t.Fatalf("%d connections alive, want the budget %d", alive, budget)
 		}
-		if _, err := f.dial(t, net.IPv4(127, 0, 200, 1)); err == nil {
-			t.Fatal("relay admitted a connection beyond its budget")
+		if conn, err := f.dial(t, net.IPv4(127, 0, 200, 1)); err == nil && !closedSoon(conn) {
+			t.Fatal("relay kept a connection beyond its budget")
 		}
 	}
 	deadline := time.After(5 * time.Second)
@@ -667,6 +675,17 @@ func waitAdmissionEmpty(t *testing.T, a *https3Admission) {
 	}
 }
 
+// closedSoon reports whether conn is closed within a second (a newcomer the relay admitted into the overflow and then
+// could not serve).
+func closedSoon(conn *quic.Conn) bool {
+	select {
+	case <-conn.Context().Done():
+		return true
+	case <-time.After(time.Second):
+		return false
+	}
+}
+
 func setPreAuthEvictAfter(t *testing.T, d time.Duration) {
 	t.Helper()
 	old := preAuthEvictAfter
@@ -758,17 +777,25 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	}
 
 	// Total: 2 authorized + 8 + 1 = 11 of 20. Fill the budget from other
-	// networks with connections that are not yet served.
+	// networks with connections served just now (too young to evict).
 	var fill []*https3Slot
 	for i := range 9 {
 		slot := admit(net.IPv4(203, 0, byte(i), 1), true)
 		if slot == nil {
 			t.Fatal("refused below the budget")
 		}
+		serve(slot, young)
 		fill = append(fill, slot)
 	}
-	if admit(net.IPv4(203, 0, 100, 1), false) != nil || admit(net.IPv4(203, 0, 101, 1), true) != nil {
-		t.Fatal("admitted beyond the budget with nothing to evict")
+	// A full budget: an unvalidated newcomer is refused; a validated one is admitted into the overflow and served
+	// only if a served connection can give way when its handshake completes.
+	if admit(net.IPv4(203, 0, 100, 1), false) != nil {
+		t.Fatal("an unvalidated connection was admitted beyond the budget")
+	}
+	if overflow := admit(net.IPv4(203, 0, 101, 1), true); tryServe(overflow) {
+		t.Fatal("served beyond the budget with nothing to evict")
+	} else if overflow != nil {
+		overflow.release()
 	}
 	a.mu.Lock()
 	network[0].served = time.Now().Add(-old)
@@ -776,7 +803,7 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	if admit(net.IPv4(203, 0, 100, 1), false) != nil {
 		t.Fatal("an unvalidated connection displaced another")
 	}
-	if admit(net.IPv4(203, 0, 101, 1), true) == nil || !evicted[network[0]] {
+	if !tryServe(admit(net.IPv4(203, 0, 101, 1), true)) || !evicted[network[0]] {
 		t.Fatal("budget did not evict the oldest unauthorized connection")
 	}
 
@@ -836,12 +863,18 @@ func TestHTTPS3EvictionPrefersIdleConnections(t *testing.T) {
 	busy := admit(net.IPv4(203, 0, 113, 1))
 	serve(busy, 3*time.Second)
 	busy.active.Add(1)
+	// The newcomer takes its place when its handshake completes (serve).
 	newcomer := admit(net.IPv4(203, 0, 114, 1))
-	if newcomer == nil || !evicted[idle] || evicted[oldBusy] || evicted[busy] {
-		t.Fatal("eviction did not prefer the idle connection over older busy ones")
+	if newcomer == nil || evicted[idle] {
+		t.Fatal("a newcomer was refused, or evicted at admission")
 	}
 	serve(newcomer, 0) // Idle, but too young to be evicted.
-	if admit(net.IPv4(203, 0, 115, 1)) == nil || !evicted[oldBusy] || evicted[busy] || evicted[newcomer] {
+	if !evicted[idle] || evicted[oldBusy] || evicted[busy] {
+		t.Fatal("eviction did not prefer the idle connection over older busy ones")
+	}
+	last := admit(net.IPv4(203, 0, 115, 1))
+	serve(last, 0)
+	if !evicted[oldBusy] || evicted[busy] || evicted[newcomer] {
 		t.Fatal("a busy connection was not evicted when no idle one could be")
 	}
 	cancel()
@@ -871,8 +904,9 @@ func TestHTTPS3EvictsOldestUnauthorizedConnection(t *testing.T) {
 		held = append(held, conn)
 	}
 	if time.Since(start) < evictAfter/2 {
-		// From an address with no connections there: another address's young connections are not evictable.
-		if _, err := f.dial(t, net.IPv4(127, 0, 200, 1)); err == nil {
+		// From an address with no connections there: another address's young connections are not evictable, so
+		// the newcomer (admitted into the overflow) is closed when its handshake completes.
+		if conn, err := f.dial(t, net.IPv4(127, 0, 200, 1)); err == nil && !closedSoon(conn) {
 			t.Fatal("a connection served for less than the eviction age was evicted")
 		}
 	}

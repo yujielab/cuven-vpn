@@ -391,9 +391,19 @@ from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every 
   and among the unauthorized, never among the served connections, and it evicts no served connection at
   admission (except, as before, at the global room limit: a validated newcomer takes the place of a served
   unauthorized connection served for 1 s, or of its own address's). Its place among the served is made when its
-  handshake completes. Once HTTP/3 has accepted it (0.5-RTT), an unfinished handshake stalled for 1 s can be closed
-  by a validated newcomer: of its own address over the share, of any address at the room limit; a live handshake
-  never is (TestUnfinishedHandshakes, (a)–(d)).
+  handshake completes. Once HTTP/3 has accepted it (0.5-RTT), an unfinished handshake stalled for
+  max(3 s, HandshakeIdleTimeout/2) (counted from its first Initial, so a Retry and a retransmitted first flight are
+  included; the lead's decision: a live handshake on a satellite or congested mobile path takes 1.5–3 s) can be
+  closed by a validated newcomer: of its own address over the share, of any address at the room limit; a live
+  handshake never is (TestUnfinishedHandshakes (a)–(d); TestSlowHandshakeIsNotStalled: a 600 ms RTT handshake with
+  its first Initial lost took 0.8 s). The per-address limit is checked first, so a refused newcomer has closed
+  nothing, and admission never evicts a served connection: at a full room a validated newcomer closes a stalled
+  handshake or enters a small overflow (at most the share, so at most budget + share connections in all) and takes a
+  served unauthorized connection's place (or a stalled handshake's) when its handshake completes, so only a newcomer
+  that finishes its handshake displaces anyone (TestAdmissionRefusesBeforeClosing). Spoofed Initials meet Retry at
+  half the room left, so they never fill the budget's last places (TestSpoofedHandshakesKeepNoCarrierOut, MaxPeers −
+  1 carriers). Evicted and closed QUIC connections close as quic-go's HTTP/3 idle close: H3_NO_ERROR and the reason
+  "idle timeout" (TestAdmissionParity asserts it).
 - TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
   address's own oldest idle connection is closed. Shape T's twin address keeps the 1 s guard for an address's own
   connections too (newTwinAdmission): they leave the admission when spliced, and a newcomer evicting one still on its
@@ -411,8 +421,10 @@ address, never triggers Retry, never keeps a carrier out), TestManyAddressFlood 
 unauthorized room and the budget hold under 2000 addresses; carriers still admitted).
 
 **Residual tells** (what a prober can still find):
-- one address keeps at most its share of unauthorized QUIC connections (16 at the installer's settings) and 64 TCP connections; beyond that its
-  oldest are closed as idle ones are (QUIC H3_NO_ERROR; TCP without the GOAWAY Go's own idle close sends);
+- one address keeps at most its share of unauthorized QUIC connections (16 at the installer's settings) and 64 TCP
+  connections; beyond that its oldest are closed: QUIC as quic-go's idle close (H3_NO_ERROR, "idle timeout"); TCP
+  with a bare FIN, without the TLS close_notify and HTTP/2 GOAWAY Go's own idle close sends (the admission holds the
+  raw connection, not the TLS one);
 - a burst of more than the share of parallel QUIC handshakes from one address meets Retry;
 - Retry under global load (half the unauthorized room), which includes a relay whose budget is nearly all
   authorized carriers (then even one address's share can reach half of the little room left);
@@ -433,8 +445,9 @@ unauthorized room and the budget hold under 2000 addresses; carriers still admit
   yet count in the address's share, so a burst larger than the share can meet a refusal (loopback showed none);
 - an unfinished handshake that HTTP/3 never accepts (a ClientHello split over Initials, only the first sent) cannot be
   closed: quic-go gives no handle before the 0.5-RTT accept, and does not watch ConnContext's context. With a valid
-  token, one per address share per 5 s (the handshake idle timeout) locks that address's validated handshakes out,
-  and room/share addresses (6 at defaults) lock out new handshakes relay-wide, while refreshed. Asked of hs: a fork
+  token, one address's share of them, refreshed every 5–10 s (the handshake idle timeout; up to twice that with
+  keep-alive retransmits), locks that address's validated handshakes out, and room/share addresses (6 at defaults)
+  lock out new handshakes relay-wide while refreshed; the overflow (at most the share) can be held the same way. Asked of hs: a fork
   patch closing the connection when ConnContext's context is cancelled, after which these become closable too.
 
 ## Open items

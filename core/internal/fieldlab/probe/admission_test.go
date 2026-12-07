@@ -81,6 +81,7 @@ type admissionRow struct {
 	aliveAtEnd               int // of the connections that were established
 	established              int
 	refusal                  string
+	closes                   map[string]int // how the closed ones were closed, as the prober saw it
 }
 
 func (r admissionRow) String() string {
@@ -134,13 +135,25 @@ func openAndHold(t *testing.T, addr netip.AddrPort, n int, pause time.Duration) 
 		conns = append(conns, conn)
 	}
 	time.Sleep(pause)
+	row.closes = map[string]int{}
 	for _, c := range conns {
 		if c.Context().Err() == nil {
 			row.aliveAtEnd++
+		} else {
+			row.closes[closeKind(context.Cause(c.Context()))]++
 		}
 		c.CloseWithError(0, "")
 	}
 	return row
+}
+
+// closeKind names how a QUIC connection was closed by its peer: the application error code and reason phrase.
+func closeKind(err error) string {
+	var ae *quic.ApplicationError
+	if errors.As(err, &ae) && ae.Remote {
+		return fmt.Sprintf("application 0x%x %q", uint64(ae.ErrorCode), ae.ErrorMessage)
+	}
+	return fmt.Sprint(err)
 }
 
 // tcpRow is what a prober sees opening n TLS connections from one address and holding them idle.
@@ -148,6 +161,7 @@ type tcpRow struct {
 	established, failed, aliveAtEnd int
 	firstFailed                     int
 	failure                         string
+	resets                          int // closed connections that ended in a reset rather than a FIN
 }
 
 func (r tcpRow) String() string {
@@ -197,8 +211,11 @@ func openAndHoldTCPFrom(t *testing.T, from netip.Addr, addr netip.AddrPort, n in
 			_, err = c.Read(make([]byte, 4096))
 		}
 		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
+		switch {
+		case errors.As(err, &ne) && ne.Timeout():
 			row.aliveAtEnd++
+		case !errors.Is(err, io.EOF):
+			row.resets++ // not a FIN: a reset (or a TLS alert)
 		}
 		c.Close()
 	}
@@ -288,6 +305,13 @@ func TestAdmissionParity(t *testing.T) {
 		if burst.refused != 0 {
 			t.Errorf("QUIC %s: a burst from one address was refused: %s", s.name, burst)
 		}
+		// What the prober sees of an eviction: quic-go's HTTP/3 idle close, code H3_NO_ERROR and its reason phrase.
+		fmt.Fprintf(&report, "     closes seen: %v\n", row.closes)
+		for kind, n := range row.closes {
+			if kind != `application 0x100 "idle timeout"` {
+				t.Errorf("QUIC %s: %d evicted connections closed with %s, not as an idle close", s.name, n, kind)
+			}
+		}
 	}
 	// TCP (PROBE-D gate): 80 connections from one address, while 8 from another address are held. A prober sees no
 	// refusal; past 64, its own oldest connections are closed as idle ones are; the other address's stay open.
@@ -315,6 +339,9 @@ func TestAdmissionParity(t *testing.T) {
 			s.name, nTCP, row, others, row2, other)
 		if row.failed != 0 || row2.failed != 0 {
 			t.Errorf("TCP %s: a single-address prober was refused (%s / %s)", s.name, row, row2)
+		}
+		if row.resets != 0 || row2.resets != 0 {
+			t.Errorf("TCP %s: %d / %d closed connections ended in a reset, not a FIN", s.name, row.resets, row2.resets)
 		}
 		if other.aliveAtEnd != others {
 			t.Errorf("TCP %s: a prober from one address closed %d of another address's connections", s.name, others-other.aliveAtEnd)

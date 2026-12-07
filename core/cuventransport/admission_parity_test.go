@@ -1,13 +1,18 @@
 package cuventransport
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 // installerConfig is the relay's configuration as the one-click installer runs it (README: -max-peers 512
@@ -56,7 +61,7 @@ func TestCGNATDevices(t *testing.T) {
 // it takes the place of the address's own oldest and never another address's connection; one address alone never
 // triggers Retry, and its flood does not keep an authorized carrier of another address out.
 func TestSingleAddressBounds(t *testing.T) {
-	setPreAuthEvictAfter(t, time.Hour) // other addresses' connections are never old enough: only own ones may go
+	setPreAuthEvictAfter(t, time.Second)
 	a := newHTTPS3Admission(512+preAuthBudget, 16)
 	if a.perIP != 16 || newHTTPS3Admission(64+preAuthBudget, 0).perIP != 9 || newHTTPS3Admission(64+preAuthBudget, 1000).perIP != 9 {
 		t.Fatalf("share %d", a.perIP)
@@ -76,9 +81,15 @@ func TestSingleAddressBounds(t *testing.T) {
 		}
 		return slot
 	}
+	// Other addresses' connections, old enough to be evicted: an eviction at the prober's per-address limit must
+	// still stay within the prober's address (a makeRoomLocked that evicted across addresses fails here).
 	var others []*https3Slot
 	for i := range 4 {
-		others = append(others, admit(net.IPv4(198, 51, 100, byte(1+i)), true))
+		o := admit(net.IPv4(198, 51, 100, byte(1+i)), false)
+		if o == nil || !o.serve(nil, time.Now().Add(-time.Minute), func() { evicted[o] = true }, true) {
+			t.Fatal("another address's connection refused")
+		}
+		others = append(others, o)
 	}
 	prober := net.IPv4(203, 0, 113, 7)
 	for i := range 200 {
@@ -164,11 +175,14 @@ func TestManyAddressFlood(t *testing.T) {
 			retryAt = i
 		}
 		admit(ip, i%3 != 0) // a third unvalidated, as spoofed Initials would be
+		// Bounds: the served unauthorized within the room, everything within the room (or the budget) plus the
+		// overflow of validated newcomers admitted beyond a full room.
 		a.mu.Lock()
 		unauthorized, total := a.unauthorizedLocked(), a.total
 		a.mu.Unlock()
-		if unauthorized > a.preAuthCap || total > a.budget {
-			t.Fatalf("after %d: %d unauthorized (room %d), %d in all (budget %d)", i, unauthorized, a.preAuthCap, total, a.budget)
+		if unauthorized > a.preAuthCap+a.overflowCap || total > a.budget+a.overflowCap {
+			t.Fatalf("after %d: %d unauthorized (room %d, overflow %d), %d in all (budget %d)",
+				i, unauthorized, a.preAuthCap, a.overflowCap, total, a.budget)
 		}
 	}
 	if retryAt != a.preAuthCap/2 {
@@ -237,8 +251,8 @@ func TestUnfinishedHandshakes(t *testing.T) {
 		t.Fatal("(b) phantom token Initials kept V's device out, or its service evicted V's other connection")
 	}
 	// Once accepted and stalled, a validated newcomer of V closes the oldest phantom.
-	accepted(phantoms[0], 2*time.Second)
-	accepted(phantoms[1], 3*time.Second)
+	accepted(phantoms[0], stalledHandshakeAfter+time.Second)
+	accepted(phantoms[1], stalledHandshakeAfter+2*time.Second)
 	if admit(victim, true) == nil || !aborted[phantoms[1]] || aborted[phantoms[0]] {
 		t.Fatal("(b) a validated newcomer did not close V's oldest stalled handshake")
 	}
@@ -273,7 +287,7 @@ func TestUnfinishedHandshakes(t *testing.T) {
 			len(room), a.preAuthCap)
 	}
 	for _, slot := range room {
-		accepted(slot, 2*time.Second)
+		accepted(slot, stalledHandshakeAfter+time.Second)
 	}
 	if c := admit(carrier, true); c == nil || !serve(c, 0) || !c.authorize() {
 		t.Fatal("(c) the room's stalled handshakes kept a carrier out")
@@ -319,4 +333,292 @@ func TestUnfinishedHandshakes(t *testing.T) {
 	}
 	cancel()
 	waitAdmissionEmpty(t, a)
+}
+
+// TestAdmissionRefusesBeforeClosing (the PROBE-D re-review): a newcomer that admission refuses has closed and
+// evicted nothing, and admission never evicts a served connection. A token address holding its share of handshakes
+// HTTP/3 never accepts (no abort, old) in a room full of evictable served visitors: further token Initials are
+// refused or admitted into the overflow, never evicting a visitor; a served slot with an abort set is never closed as
+// stalled; a stalled handshake of another address is not closed for an address over its share; at a full room a
+// stalled handshake is closed before anything else.
+func TestAdmissionRefusesBeforeClosing(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(64+preAuthBudget, 16) // room 40, share 9
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted, aborted := map[*https3Slot]bool{}, map[*https3Slot]bool{}
+	admit := func(ip net.IP, verified bool) *https3Slot {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: verified})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	old := stalledHandshakeAfter + time.Minute
+	// The room: 31 served visitors from other addresses, old enough to evict, each with an abort set as in
+	// production (admission.serve sets it at 0.5-RTT), so a closeStalled that ignored "validated" would close them.
+	var visitors []*https3Slot
+	for i := range a.preAuthCap - a.perIP {
+		v := admit(net.IPv4(198, 51, byte(i), 1), false)
+		if v == nil || !v.serve(nil, time.Now().Add(-old), func() { evicted[v] = true }, true) {
+			t.Fatal("visitor refused")
+		}
+		a.mu.Lock()
+		v.abort, v.started = func() { aborted[v] = true }, time.Now().Add(-old)
+		a.mu.Unlock()
+		visitors = append(visitors, v)
+	}
+	// A token address's share of handshakes never accepted (no abort), long stalled: they fill the room.
+	attacker := net.IPv4(203, 0, 113, 66)
+	for range a.perIP {
+		p := admit(attacker, true)
+		if p == nil {
+			t.Fatal("token Initial within the share refused")
+		}
+		a.mu.Lock()
+		p.started = time.Now().Add(-old)
+		a.mu.Unlock()
+	}
+	for range 3 * a.overflowCap {
+		admit(attacker, true) // over its share: refused (nothing of its own to close)
+	}
+	other := net.IPv4(203, 0, 114, 1)
+	for range 3 * a.overflowCap {
+		admit(other, true) // a full room: into the overflow, then refused
+	}
+	for _, v := range visitors {
+		if evicted[v] || aborted[v] {
+			t.Fatal("admission evicted or closed a served visitor")
+		}
+	}
+	a.mu.Lock()
+	overflow := a.overflow
+	a.mu.Unlock()
+	if overflow > a.overflowCap {
+		t.Fatalf("overflow %d over its cap %d", overflow, a.overflowCap)
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+
+	// Own-address match and order: V over its share; another address has a stalled accepted handshake; V's newcomer
+	// does not close it. At a full room a stalled handshake goes, and no served connection.
+	a = newHTTPS3Admission(64+preAuthBudget, 16)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	victim := net.IPv4(192, 0, 2, 1)
+	stranger := admit(net.IPv4(192, 0, 3, 1), true)
+	a.mu.Lock()
+	stranger.abort, stranger.started = func() { aborted[stranger] = true }, time.Now().Add(-old)
+	a.mu.Unlock()
+	for range a.perIP {
+		if p := admit(victim, true); p == nil {
+			t.Fatal("V refused within its share")
+		}
+	}
+	if admit(victim, true) != nil || aborted[stranger] {
+		t.Fatal("an address over its share closed another address's handshake")
+	}
+	var served []*https3Slot
+	for i := 0; ; i++ {
+		v := admit(net.IPv4(198, 51, byte(i), 2), false)
+		if v == nil {
+			break
+		}
+		if !v.serve(nil, time.Now().Add(-old), func() { evicted[v] = true }, true) {
+			t.Fatal("visitor refused")
+		}
+		served = append(served, v)
+	}
+	if admit(net.IPv4(198, 18, 0, 1), true) == nil || !aborted[stranger] {
+		t.Fatal("at a full room the stalled handshake was not closed first")
+	}
+	for _, v := range served {
+		if evicted[v] {
+			t.Fatal("at a full room admission evicted a served connection")
+		}
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+}
+
+// TestSpoofedHandshakesKeepNoCarrierOut (the lead's PROBE-D review, minor 1): at the installer's settings with
+// MaxPeers − 1 carriers, spoofed Initials from many addresses (which cannot answer a Retry, so they create state only
+// while requireRetry lets them) leave room for the last carrier, which validates through Retry and is served.
+func TestSpoofedHandshakesKeepNoCarrierOut(t *testing.T) {
+	a := newHTTPS3Admission(512+preAuthBudget, 16)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	admit := func(ip net.IP, verified bool) *https3Slot {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: verified})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	for i := range 511 {
+		c := admit(net.IPv4(10, 0, byte(i>>8), byte(i)), true)
+		if c == nil || !c.serve(nil, time.Now(), func() {}, true) || !c.authorize() {
+			t.Fatalf("carrier %d refused", i)
+		}
+	}
+	spoofed := 0
+	for i := range 5000 {
+		addr := &net.UDPAddr{IP: net.IPv4(172, 16+byte(i>>16), byte(i>>8), byte(i)), Port: 1}
+		if a.requireRetry(addr) {
+			continue // quic-go answers with a Retry and keeps no state; a spoofer never sees it
+		}
+		if admit(addr.IP, false) != nil {
+			spoofed++
+		}
+	}
+	carrier := net.IPv4(192, 0, 2, 200)
+	if !a.requireRetry(&net.UDPAddr{IP: carrier, Port: 1}) {
+		t.Fatal("no Retry under the spoofed load")
+	}
+	c := admit(carrier, true) // after Retry
+	if c == nil || !c.serve(nil, time.Now(), func() {}, true) || !c.authorize() {
+		t.Fatalf("the last carrier was kept out by %d spoofed handshakes", spoofed)
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+}
+
+// TestSlowHandshakeIsNotStalled (the lead's decision on the stalled threshold): a live handshake on a 600 ms RTT
+// path whose first Initial is lost completes well within stalledHandshakeAfter, so validated newcomers never close
+// it. Measured end to end through a 300 ms each-way proxy that drops the client's first datagram; then a slot that
+// old is checked at admission against newcomers at the address's share and at a full room.
+func TestSlowHandshakeIsNotStalled(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := startHTTPS3Relay(t, RelayConfig{Key: key}, HTTPS3Options{})
+	proxy := newLossyDelayProxy(t, f.addr, 300*time.Millisecond, 1)
+	transport := &quic.Transport{Conn: localSocket(t)}
+	t.Cleanup(func() { transport.Close() })
+	start := time.Now()
+	dialCtx, dialCancel := context.WithTimeout(t.Context(), 10*time.Second)
+	conn, err := transport.Dial(dialCtx, proxy, f.cert.client(http3.NextProtoH3), &quic.Config{EnableDatagrams: true})
+	dialCancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+	conn.CloseWithError(0, "")
+	t.Logf("a 600 ms RTT handshake with its first Initial lost took %v (stalled after %v)", took, stalledHandshakeAfter)
+	if took >= stalledHandshakeAfter*3/4 {
+		t.Fatalf("the slow handshake took %v, not well within %v", took, stalledHandshakeAfter)
+	}
+
+	a := newHTTPS3Admission(64+preAuthBudget, 16)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	admit := func(ip net.IP) *https3Slot {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: true})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	victim := net.IPv4(192, 0, 2, 1)
+	closed := false
+	slow := admit(victim)
+	a.mu.Lock()
+	// The lead's estimate for a live handshake on a satellite or congested mobile path is 1.5–3 s; the slot is as
+	// old as the slower of that (2.5 s) and the measured one.
+	slow.abort, slow.started = func() { closed = true }, time.Now().Add(-max(took, 2500*time.Millisecond))
+	a.mu.Unlock()
+	for range 3 * a.perIP {
+		admit(victim)
+	}
+	for i := range 3 * a.preAuthCap {
+		admit(net.IPv4(198, 51, byte(i), 1))
+	}
+	if closed {
+		t.Fatal("validated newcomers closed a live slow handshake")
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+}
+
+// newLossyDelayProxy is newDelayProxy that also drops the client's first drop datagrams.
+func newLossyDelayProxy(t *testing.T, target *net.UDPAddr, delay time.Duration, drop int) *net.UDPAddr {
+	t.Helper()
+	front, back := localSocket(t), localSocket(t)
+	var client atomic.Pointer[net.UDPAddr]
+	var dropped atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	t.Cleanup(func() { cancel(); front.Close(); back.Close(); wg.Wait() })
+	forward := func(from, to *net.UDPConn, destination func() *net.UDPAddr, upstream bool) {
+		defer wg.Done()
+		buffer := make([]byte, 2048)
+		for {
+			n, addr, err := from.ReadFromUDP(buffer)
+			if err != nil {
+				return
+			}
+			if upstream {
+				client.Store(addr)
+				if dropped.Add(1) <= int32(drop) {
+					continue
+				}
+			}
+			packet := bytes.Clone(buffer[:n])
+			time.AfterFunc(delay, func() {
+				if ctx.Err() == nil {
+					if dst := destination(); dst != nil {
+						to.WriteToUDP(packet, dst)
+					}
+				}
+			})
+		}
+	}
+	wg.Add(2)
+	go forward(front, back, func() *net.UDPAddr { return target }, true)
+	go forward(back, front, client.Load, false)
+	return front.LocalAddr().(*net.UDPAddr)
+}
+
+// TestTCPPerAddressAdmission (the lead's PROBE-D review, test gaps): the TCP port admits 64 unauthorized connections
+// per address; over it a newcomer replaces the address's own oldest, even a young one, and never another address's
+// connection, however old; shape T's twin address (newTwinAdmission, guardOwn) keeps an address's own young
+// connections, so its newcomer is refused instead.
+func TestTCPPerAddressAdmission(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	for _, twin := range []bool{false, true} {
+		a := newDecoyAdmission()
+		if twin {
+			a = newTwinAdmission()
+		}
+		if a.perIP != 64 || a.perPrefix != 128 || a.total != 512 {
+			t.Fatalf("limits %d per address, %d per network, %d in all", a.perIP, a.perPrefix, a.total)
+		}
+		now := time.Now()
+		var others []*testConn
+		for i := range 8 {
+			c := testTCPConn(fmt.Sprintf("198.51.100.%d", 1+i))
+			if a.admit(c, now.Add(-time.Hour)) == nil {
+				t.Fatal("another address refused")
+			}
+			others = append(others, c)
+		}
+		var own []*testConn
+		for i := range 64 {
+			c := testTCPConn("203.0.113.7")
+			if a.admit(c, now.Add(time.Duration(i)*time.Millisecond)) == nil {
+				t.Fatalf("twin %v: a connection within 64 refused", twin)
+			}
+			own = append(own, c)
+		}
+		newcomer := a.admit(testTCPConn("203.0.113.7"), now.Add(100*time.Millisecond))
+		switch {
+		case twin && newcomer != nil:
+			t.Fatal("the twin's admission evicted an address's own young connection")
+		case !twin && (newcomer == nil || !own[0].closed.Load()):
+			t.Fatal("the 65th connection did not replace the address's own oldest")
+		}
+		for _, o := range others {
+			if o.closed.Load() {
+				t.Fatalf("twin %v: an address over its limit closed another address's connection", twin)
+			}
+		}
+	}
 }
