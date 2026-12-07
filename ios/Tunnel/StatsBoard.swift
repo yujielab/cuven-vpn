@@ -71,8 +71,14 @@ struct StatsSource {
         let relayCover = engine?.relayCoverLevel()
         let privacy = shield.map { PrivacyReport.decode(Data($0.statsJSON().utf8)) ?? .unavailable }
             ?? (shieldWanted ? .unavailable : nil)
+        var memory = ExtensionMemory.sample()
+        // COST-A: the running connection's outer packets sent while idle (agile's counter).
+        if let idle = live?.idlePacketsSent, idle >= 0 {
+            memory = memory ?? TunnelStatsSnapshot.Memory(footprint: nil, peak: nil, available: nil, goHeap: nil)
+            memory?.idlePackets = idle
+        }
         let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
-                                           memory: ExtensionMemory.sample(), privacy: privacy)
+                                           memory: memory, privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }
