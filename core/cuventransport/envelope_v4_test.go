@@ -215,14 +215,15 @@ func TestV4TCPStrict(t *testing.T) {
 	}
 	// The sender's queue dropped p1 after sealing it: p2 still opens; p0 and p2 again are replays, not failures.
 	p0, _ := c.Seal(ClientToServer, Data, []byte("a"))
-	_, _ = c.Seal(ClientToServer, Data, []byte("b"))
+	p1, _ := c.Seal(ClientToServer, Data, []byte("b"))
 	p2, _ := c.Seal(ClientToServer, Data, []byte("c"))
 	for _, p := range [][]byte{p0, p2} {
 		if _, _, err := c.Open(ClientToServer, p); err != nil {
 			t.Fatalf("after a dropped envelope: %v", err)
 		}
 	}
-	for _, p := range [][]byte{p0, p2} {
+	// p1 arriving after p2 is inside the shared window but below the highest: a replay on TCP (R3).
+	for _, p := range [][]byte{p1, p0, p2} {
 		if _, _, err := c.Open(ClientToServer, p); !errors.Is(err, ErrV4Replay) {
 			t.Fatalf("an older or repeated counter on TCP: %v", err)
 		}
