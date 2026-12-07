@@ -54,6 +54,14 @@ type Rules struct {
 	// QUICBlock blocks QUIC flows whose Initial names an SNI on QUICBlockSNI (nil: every QUIC Initial read).
 	QUICBlock    bool
 	QUICBlockSNI []string
+	// QUICResidual, when > 0, also blocks the UDP of the (client IP, server IP, server port) triple for that long
+	// after a QUIC block, from any client port (Zohaib et al.: 180 s); a spoofed Initial can set it off.
+	QUICResidual time.Duration
+	// QUICFlowIdle, when > 0, is how long the censor keeps a UDP flow's state (Zohaib et al.: 60 s): a flow silent
+	// longer is a new flow, judged again on its next datagram, which must be a client Initial to be read.
+	QUICFlowIdle time.Duration
+	// QUICPortExempt passes, unread, a UDP flow whose client port is at most its server port (Zohaib et al.).
+	QUICPortExempt bool
 	// QUICReassemble reads a QUIC ClientHello spread over the flow's first maxReassembled datagrams (a large
 	// post-quantum key share) before judging the flow; the datagrams before the last pass. An upper-bound variant:
 	// Zohaib et al. found the GFW reads the first datagram only (rules.go, GFWReassembling).
@@ -124,6 +132,7 @@ type Censor struct {
 }
 
 type residualKey struct {
+	proto  uint8 // 0: every protocol (FET's); protoUDP: UDP only (QUIC's)
 	client netip.Addr
 	server netip.AddrPort
 }
@@ -225,7 +234,8 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 	if c.exempt[key.client] {
 		return Pass
 	}
-	if now.Before(c.blocked[key.server]) || now.Before(c.residual[residualKey{key.client.Addr(), key.server}]) {
+	if now.Before(c.blocked[key.server]) || now.Before(c.residual[residualKey{0, key.client.Addr(), key.server}]) ||
+		now.Before(c.residual[residualKey{s.proto, key.client.Addr(), key.server}]) {
 		return c.action(s)
 	}
 	if until, ok := c.evicted[key]; ok {
@@ -236,6 +246,19 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 		delete(c.evicted, key)
 	}
 	f := c.flows[key]
+	if f != nil && s.proto == protoUDP && c.rules.QUICFlowIdle > 0 && !f.blocked && now.Sub(f.lastSeen) > c.rules.QUICFlowIdle {
+		// The censor forgot the flow (Zohaib et al.: 60 s): what comes next is a new flow, judged on its next
+		// datagram from the client. Reset in place: the flow keeps its place in the eviction ring.
+		if f.crypto != nil {
+			c.reassembling--
+		}
+		*f = flow{}
+		c.exemptPort(f, key)
+		if !up {
+			f.lastSeen = now
+			return Pass
+		}
+	}
 	if f == nil {
 		if !up {
 			return Pass
@@ -243,6 +266,7 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 		c.track(key, now)
 		f = &flow{}
 		c.flows[key] = f
+		c.exemptPort(f, key)
 		if s.proto == protoTCP && s.flags&tcpSYN == 0 {
 			// The censor missed the flow's start (it began before the censor, or was evicted): it passes it
 			// unjudged, as a DPI box that never saw the first flight.
@@ -311,6 +335,14 @@ func (c *Censor) Packet(pkt []byte, up bool, now time.Time) Verdict {
 	return Pass
 }
 
+// exemptPort decides, unread, a new UDP flow whose client port is at most its server port, under QUICPortExempt
+// (Zohaib et al.: such flows are not inspected).
+func (c *Censor) exemptPort(f *flow, key flowKey) {
+	if key.proto == protoUDP && c.rules.QUICPortExempt && key.client.Port() <= key.server.Port() {
+		f.decided = true
+	}
+}
+
 // judge applies the passive rules to a decided first flight and names the rule that blocks it, or "".
 func (c *Censor) judge(key flowKey, first FirstFlight, now time.Time) (rule, reason string) {
 	r := &c.rules
@@ -329,10 +361,13 @@ func (c *Censor) judge(key flowKey, first FirstFlight, now time.Time) (rule, rea
 		}
 	}
 	if r.QUICBlock && first.Kind == QUIC && (r.QUICBlockSNI == nil || nameMatches(first.SNI, r.QUICBlockSNI)) {
+		if r.QUICResidual > 0 {
+			c.residual[residualKey{protoUDP, key.client.Addr(), key.server}] = now.Add(r.QUICResidual)
+		}
 		return "quic-initial", ""
 	}
 	if r.FET && key.proto == protoTCP && first.FullyEncrypted && (r.FETRate == 0 || c.rng.Float64() < r.FETRate) {
-		c.residual[residualKey{key.client.Addr(), key.server}] = now.Add(r.FETResidual)
+		c.residual[residualKey{0, key.client.Addr(), key.server}] = now.Add(r.FETResidual)
 		return "fully-encrypted", ""
 	}
 	return "", ""

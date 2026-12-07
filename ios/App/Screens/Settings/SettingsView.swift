@@ -461,7 +461,7 @@ struct SettingsView: View {
     private var blockLANRow: some View {
         PanelToggleRow(
             "阻止局域网访问",
-            description: "不与打印机、电视和 AirDrop 等设备通信",
+            description: "关闭后可使用打印机和 AirPlay，但在不可信的 Wi-Fi 上部分流量可能绕过 VPN",
             isOn: $vpn.blockLAN,
             lock: lock,
             changed: changed(.blockLAN)

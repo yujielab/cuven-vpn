@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -176,16 +177,23 @@ func TestRomeFinishedFlowFreesSlot(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the destination did not see the end")
 	}
-	// The one slot is free again: a second flow opens instead of 429.
+	// The one slot is free again: a second flow opens instead of 429. The relay frees it on the flow's own goroutine
+	// once both directions have ended, which can be just after the client sees the end, so a request at once may
+	// still get 429; the client asks again with a new flow ID, as romeclient does (NextFlowID) and as ROME-v1 §6.1
+	// requires (a refused request's ID counts as used).
 	var rsp2 *http.Response
-	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	for id, deadline := 2, time.Now().Add(3*time.Second); ; id++ {
 		req2 := flowRequest(ln.Addr().String(), auth)
-		req2.Header.Set(rome.HeaderFlow, "2")
+		req2.Header.Set(rome.HeaderFlow, strconv.Itoa(id))
 		_, rsp2 = c.request(t, req2)
 		if rsp2.StatusCode == http.StatusOK || time.Now().After(deadline) {
 			break
 		}
-		req2 = nil
+		if rsp2.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("flow %d while the slot frees: %d %s, want 429 or 200", id, rsp2.StatusCode,
+				rsp2.Header.Get("Proxy-Status"))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if rsp2.StatusCode != http.StatusOK {
 		t.Fatalf("flow 2: %d %s, want 200", rsp2.StatusCode, rsp2.Header.Get("Proxy-Status"))
@@ -209,12 +217,10 @@ func TestRomeFinishedFlowFreesSlot(t *testing.T) {
 // Rome's connections get Rome's default sender at admission when the relay's -quic-cc differs: bbr1 by default.
 func TestRomeDefaultSender(t *testing.T) {
 	var installed atomic.Int32
-	saved := romeSetSender
-	romeSetSender = func(c *quic.Conn, ctrl congestion.Controller) error {
+	count := func(c *quic.Conn, ctrl congestion.Controller) error {
 		installed.Add(1)
-		return saved(c, ctrl)
+		return romeSetSender(c, ctrl)
 	}
-	t.Cleanup(func() { romeSetSender = saved })
 	for _, tc := range []struct {
 		sender string
 		want   int32
@@ -224,7 +230,7 @@ func TestRomeDefaultSender(t *testing.T) {
 	} {
 		installed.Store(0)
 		u := newRomeUserKey(t)
-		f := startRomeRelay(t, RomeOptions{AllowPrivate: true, QUICSender: tc.sender}, u.line(""))
+		f := startRomeRelay(t, RomeOptions{AllowPrivate: true, QUICSender: tc.sender, setSender: count}, u.line(""))
 		openSessionQ(t, f.dialQ(t), u)
 		if n := installed.Load(); n != tc.want {
 			t.Fatalf("sender %q: installed %d times, want %d", tc.sender, n, tc.want)

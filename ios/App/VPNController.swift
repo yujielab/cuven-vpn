@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 import SwiftUI
 import UserNotifications
@@ -106,6 +107,10 @@ final class VPNController: ObservableObject {
     @Published private(set) var configurationFromMirror = false
     /// That mirror (version 2: with K and 例外网络; version 1: without), until the next `load`.
     private(set) var adoptedMirror: ConfigurationMirror?
+    /// TunnelCrack LocalNet: the current Wi-Fi or wired network's `LocalNetworkGuard` verdict, which
+    /// the saved routing follows (`applyLocalNetworkGuardIfNeeded`).
+    @Published private(set) var localNetworkVerdict: LocalNetworkGuard.Verdict = .unknown
+    private var localNetworkMonitor: NWPathMonitor?
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     /// Set when 删除配置 removed the configurations but not every key; the next launch without a
@@ -363,7 +368,13 @@ final class VPNController: ObservableObject {
                let values = (existing.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
                     .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues,
                let data = values[TunnelConfiguration.profileKey] as? Data,
-               let profile = try? VPNProfile.decode(data) {
+               let loaded = try? VPNProfile.decode(data) {
+                // TunnelCrack LocalNet: a profile saved under the old default that allowed the local
+                // network moves to the new one; the configuration is saved again after load
+                // (`applyLocalNetworkGuardIfNeeded`), and the user is told once.
+                let migrated = try? loaded.migratingLocalNetworkDefault()
+                if migrated != nil { notice = Self.localNetworkDefaultNotice }
+                let profile = migrated ?? loaded
                 if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
                     .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
                     enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
@@ -407,6 +418,8 @@ final class VPNController: ObservableObject {
                 await self.syncExemptionsIfNeeded()
                 await self.syncTrackersIfNeeded()
                 await self.syncMailboxKeyIfNeeded()
+                self.startLocalNetworkMonitor()
+                await self.applyLocalNetworkGuardIfNeeded()
             }
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
@@ -422,6 +435,8 @@ final class VPNController: ObservableObject {
             Task { await self.refreshNotificationSettings() }
             // A live preference send may have failed while the app was away.
             Task { await self.resendNotificationPreferencesIfNeeded() }
+            // The network may have changed while the app was away (TunnelCrack LocalNet).
+            Task { await self.applyLocalNetworkGuardIfNeeded() }
             Task { await self.resendExemptionsIfNeeded() }
         }
         guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
@@ -1215,7 +1230,7 @@ final class VPNController: ObservableObject {
         // routing of the two.
         var policyProfiles = [primary.profile]
         if fallback, let alternate { policyProfiles.append(alternate.profile) }
-        let routing = TunnelRoutingPolicy(profiles: policyProfiles)
+        let routing = TunnelRoutingPolicy(profiles: policyProfiles, localNetwork: localNetworkVerdict)
 
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
@@ -1387,7 +1402,7 @@ final class VPNController: ObservableObject {
         alwaysOn = true
         autoConnect = .off
         requirePostQuantum = false
-        blockLAN = false
+        blockLAN = true
         preventBypass = true
         highSecurity = false
         smartMode = server?.transport == .cuvenWG && server?.https3 == true
@@ -2161,6 +2176,62 @@ extension VPNController {
         try? await manager.loadFromPreferences()
         refreshStatus()
     }
+}
+
+// MARK: - TunnelCrack LocalNet (LocalNetworkGuard)
+
+extension VPNController {
+    /// Follows the device's networks while the app runs, so a Wi-Fi with a routable "LAN" gets local
+    /// traffic through the tunnel (and an ordinary one gets local network access back).
+    func startLocalNetworkMonitor() {
+        guard localNetworkMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in await self?.applyLocalNetworkGuardIfNeeded() }
+        }
+        monitor.start(queue: .main)
+        localNetworkMonitor = monitor
+    }
+
+    /// Saves the configuration again when its excludeLocalNetworks no longer matches the current
+    /// network's verdict (TunnelCrack LocalNet, §6.1.2), and restarts a running tunnel once so the new
+    /// flag takes effect. Nothing changes on cellular (no verdict) or without includeAllNetworks,
+    /// where the flag has no effect. Runs only when nothing else is saving.
+    func applyLocalNetworkGuardIfNeeded() async {
+        let verdict = LocalNetworkGuard.currentVerdict()
+        if verdict != .unknown { localNetworkVerdict = verdict }
+        guard idle, !applyingSettings, let manager, let profile = savedProfile,
+              let saved = enrollments[profile.transport],
+              let configured = manager.protocolConfiguration else { return }
+        // `load` moved the saved profile to the new 阻止局域网访问 default: saved with it now.
+        let migrating = saved.profile != profile
+        let primary = Enrollment(profile: profile, reference: saved.reference)
+        let alternate = alternateEnrollment(for: profile)
+        var profiles = [profile]
+        if savedAutomaticFallback, let alternate { profiles.append(alternate.profile) }
+        let wanted = TunnelRoutingPolicy(profiles: profiles, localNetwork: localNetworkVerdict).excludeLocalNetworks
+        guard migrating || (configured.includeAllNetworks && configured.excludeLocalNetworks != wanted) else { return }
+        let running = tunnelRunning
+        busy = true
+        defer { busy = false }
+        if running {
+            applyingSettings = true
+            await announceStop()
+        }
+        do {
+            try await manager.loadFromPreferences()
+            try await writeConfiguration(primary: primary, alternate: alternate, fallback: savedAutomaticFallback,
+                                         onDemand: manager.isOnDemandEnabled, manager: manager)
+        } catch {
+            applyingSettings = false
+            return
+        }
+        enrollments[profile.transport] = primary
+        try? await manager.loadFromPreferences()
+        if running { await restartTunnel(manager) }
+    }
+
+    static let localNetworkDefaultNotice = "为防止在不可信的 Wi-Fi 上有流量绕过 VPN，现已默认阻止局域网访问。需要使用打印机、AirPlay 等设备时，可在设置中关闭「阻止局域网访问」。"
 }
 
 // MARK: - Re-signed installs (ConfigurationMirror)

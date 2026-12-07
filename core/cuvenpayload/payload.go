@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
 const (
@@ -42,8 +44,8 @@ const (
 // The keys each kind allows, in encoder order. allKeys is their union: any
 // other key is unknown to every kind.
 var (
-	wireGuardKeys = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "psk", "rk", "a"}
-	enrollKeys    = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk"}
+	wireGuardKeys = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "psk", "rk", "a", "r"}
+	enrollKeys    = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "r"}
 	allKeys       = wireGuardKeys
 )
 
@@ -105,13 +107,17 @@ type Payload struct {
 	// Addresses holds one or two tunnel addresses "ip/prefix", at most one
 	// per address family.
 	Addresses []string `json:"a"`
+	// RomeLink is the optional "r", as EnrollPayload.RomeLink: a Cuven Rome
+	// link that the same QR code imports (2-in-1).
+	RomeLink string `json:"r,omitempty"`
 }
 
-// String describes p without its secret keys.
+// String describes p without its secret keys or Rome link.
 func (p Payload) String() string {
-	return fmt.Sprintf("cuvenpayload.Payload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q psk:%s rk:%s a:%q}",
+	return fmt.Sprintf("cuvenpayload.Payload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q psk:%s rk:%s a:%q r:%s}",
 		p.Version, p.Type, p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin,
-		redacted(p.PrivateKey), p.PeerPublicKey, redacted(p.PresharedKey), redacted(p.RelayKey), p.Addresses)
+		redacted(p.PrivateKey), p.PeerPublicKey, redacted(p.PresharedKey), redacted(p.RelayKey), p.Addresses,
+		redacted(p.RomeLink))
 }
 
 // GoString describes p without its secret keys.
@@ -152,13 +158,18 @@ type EnrollPayload struct {
 	CodeSecret string `json:"k"`
 	// PeerPublicKey is the server's WireGuard public key.
 	PeerPublicKey string `json:"pk"`
+	// RomeLink is the optional "r": the full text of a Cuven Rome provisioning
+	// link (ROME1:…, rome.ParseLink), so that one code imports both Solomon
+	// and Rome. It holds the Rome user's private key. An app built before "r"
+	// existed rejects a code that has it (unknown key).
+	RomeLink string `json:"r,omitempty"`
 }
 
-// String describes p without its code secret.
+// String describes p without its code secret or Rome link.
 func (p EnrollPayload) String() string {
-	return fmt.Sprintf("cuvenpayload.EnrollPayload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q}",
+	return fmt.Sprintf("cuvenpayload.EnrollPayload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q r:%s}",
 		p.Version, p.Type, p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin,
-		redacted(p.CodeSecret), p.PeerPublicKey)
+		redacted(p.CodeSecret), p.PeerPublicKey, redacted(p.RomeLink))
 }
 
 // GoString describes p without its code secret.
@@ -353,12 +364,14 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 			p.RelayKey, err = decodeString(raw)
 		case "a":
 			p.Addresses, err = decodeStrings(raw)
+		case "r":
+			p.RomeLink, err = decodeString(raw)
 		}
 		if err != nil {
 			return Payload{}, fieldError(key, err.Error())
 		}
 	}
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey}
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey, "r": p.RomeLink}
 	if err := checkPresence(fields, wireGuardKeys, optional); err != nil {
 		return Payload{}, err
 	}
@@ -396,12 +409,14 @@ func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 			p.CodeSecret, err = decodeString(raw)
 		case "pk":
 			p.PeerPublicKey, err = decodeString(raw)
+		case "r":
+			p.RomeLink, err = decodeString(raw)
 		}
 		if err != nil {
 			return EnrollPayload{}, fieldError(key, err.Error())
 		}
 	}
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin}
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "r": p.RomeLink}
 	if err := checkPresence(fields, enrollKeys, optional); err != nil {
 		return EnrollPayload{}, err
 	}
@@ -564,6 +579,9 @@ func (p Payload) Validate() error {
 	if !validAddresses(p.Addresses) {
 		return fieldError("a", "must hold one or two ip/prefix tunnel addresses, at most one per address family")
 	}
+	if p.RomeLink != "" && !ValidRomeLink(p.RomeLink) {
+		return fieldError("r", "must be a valid "+rome.LinkPrefix+" link")
+	}
 	return nil
 }
 
@@ -584,7 +602,18 @@ func (p EnrollPayload) Validate() error {
 	if !ValidKey(p.PeerPublicKey) {
 		return fieldError("pk", "must be a 32-byte nonzero key in padded standard base64")
 	}
+	if p.RomeLink != "" && !ValidRomeLink(p.RomeLink) {
+		return fieldError("r", "must be a valid "+rome.LinkPrefix+" link")
+	}
 	return nil
+}
+
+// ValidRomeLink reports whether text is a Cuven Rome provisioning link that
+// rome.ParseLink accepts. The decoded seed is cleared.
+func ValidRomeLink(text string) bool {
+	link, err := rome.ParseLink(text)
+	clear(link.Seed[:])
+	return err == nil
 }
 
 // validateServer checks the fields both kinds share: n, h, p, sni and pin.

@@ -251,10 +251,11 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !granted.bits.Has(NegEV4) {
 			granted.bits &^= NegSetOf(NegE4C)
 		}
-		// DESIGN19 LOSSY-1: fec only on HTTPS/3 (the DATAGRAM path), and never beside ev4 until a test covers fec
-		// over envelope v4 (lead's decision on R3's merge note; REGISTRY row 16). Decided after ev4's own carrier
-		// filter, so an ev4 the operator does not grant on this carrier does not cost the session fec.
-		if !quic || granted.bits.Has(NegEV4) {
+		// DESIGN19 LOSSY-1: fec only on HTTPS/3 (the DATAGRAM path). Beside ev4 too: SeqData and Repair are envelope
+		// kinds like any other, and wg's TestHTTPS3LossRepairOverEnvelopeV4 covers fec over envelope v4 (dropping fec
+		// there, R3's interim rule, left the push's loss repair off on every HTTPS/3 connection once ev4 became the
+		// default).
+		if !quic {
 			granted.bits &^= NegSetOf(NegFEC)
 		}
 		// DESIGN19 option C: Split envelopes only on HTTPS/3 (the DATAGRAM room), and never with fec in v1 (fec
