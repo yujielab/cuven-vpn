@@ -135,5 +135,4 @@ type ServerChoice struct {
 	Config      *tls.Config
 	Driver      ServerTLSDriver
 	NoDatagrams bool
-	TicketExtra []byte // Cuven: patch 33
 }

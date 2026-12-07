@@ -25,9 +25,6 @@ var QUICVersionContextKey = &quicVersionContextKey{}
 const clientSessionStateRevision = 5
 
 type cryptoSetup struct {
-	// Cuven: patch 33, the tap's TicketExtra: appended to every session ticket this connection issues.
-	ticketExtra []byte
-
 	tlsConf *tls.Config
 	conn    quicTLS // Cuven: patch 7, crypto/tls's QUICConn or a client TLS driver
 	// Cuven: driver is the client TLS driver, if any (patch 7).
@@ -331,8 +328,6 @@ func (h *cryptoSetup) startFromHello(hello []byte, encLevel protocol.EncryptionL
 	if choice.NoDatagrams {
 		h.ourParams.MaxDatagramFrameSize = protocol.InvalidByteCount
 	}
-	// Cuven: patch 33
-	h.ticketExtra = choice.TicketExtra
 	if choice.Driver != nil { // Cuven: patch 16 through the tap
 		h.driver = choice.Driver
 		h.conn = serverDriverConn{choice.Driver}
@@ -541,13 +536,9 @@ func (h *cryptoSetup) GetSessionTicket() ([]byte, error) {
 	if h.conn == nil { // Cuven: patch 10
 		return nil, errors.New("cuven: handshake not started")
 	}
-	extra := [][]byte{addSessionStateExtraPrefix(h.getDataForSessionTicket())}
-	if h.ticketExtra != nil { // Cuven: patch 33, after quic-go's own
-		extra = append(extra, h.ticketExtra)
-	}
 	if err := h.conn.SendSessionTicket(tls.QUICSessionTicketOptions{
 		EarlyData: h.allow0RTT,
-		Extra:     extra,
+		Extra:     [][]byte{addSessionStateExtraPrefix(h.getDataForSessionTicket())},
 	}); err != nil {
 		return nil, err
 	}
