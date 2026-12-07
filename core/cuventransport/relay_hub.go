@@ -65,6 +65,8 @@ type relayHub struct {
 	firstFlightPadding bool
 	// counters are the operator counters (DESIGN19 PROBE-E, counters.go); nil when off.
 	counters *RelayCounters
+	// tcpTerm is TCP-TERM's relay-wide state (tcp_term.go); nil unless trm is offered.
+	tcpTerm *tcpTermination
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
 	// dialUpstream opens a session's upstream: the loopback WireGuard, or
@@ -100,7 +102,20 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 	if opts.SpeedTest {
 		speed = newSpeedService(ring, tcpCarrier)
 	}
+	negotiation := cfg.Negotiation
+	var tcpTerm *tcpTermination
+	if negotiation.Offer.Has(NegTrm) {
+		// TCP-TERM: only a relay whose WireGuard server is this host (a loopback upstream, no chain) terminates TCP,
+		// so no new party sees a device's connections.
+		if cfg.Upstream.Addr().IsLoopback() && negotiation.Upstream == nil {
+			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), newEgress(),
+				opts.Counters)
+		} else {
+			negotiation.Offer &^= NegSetOf(NegTrm)
+		}
+	}
 	return &relayHub{
+		tcpTerm:            tcpTerm,
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
 		maxSessionsPerKey:  cfg.MaxSessionsPerKey,
@@ -112,7 +127,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		limiter:            newCoverLimiter(opts.CoverBytesPerSecond),
 		tcpCarrier:         tcpCarrier,
 		speed:              speed,
-		negotiation:        cfg.Negotiation,
+		negotiation:        negotiation,
 		dialUpstream:       cfg.Negotiation.Upstream,
 		firstFlightPadding: opts.FirstFlightPadding,
 		counters:           opts.Counters,
@@ -217,6 +232,10 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		// wins; REGISTRY §1): a client asking for both gets at most one.
 		if !quic || granted.bits.Has(NegFEC) {
 			granted.bits &^= NegSetOf(NegSpl)
+		}
+		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
+		if !quic {
+			granted.bits &^= NegSetOf(NegTrm)
 		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}

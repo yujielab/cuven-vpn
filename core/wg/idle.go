@@ -187,6 +187,18 @@ func (t *Tunnel) WakeCounts() (wakes, redials int64) {
 	return t.mgr.idle.wakes.Load(), t.mgr.idle.wakeRedials.Load()
 }
 
+// IdleRamps returns how many idle-keeper ramps began (wg.EnableIdleKeepers), 0 with the switch off or no cover,
+// -1 for a closed manager.
+func (t *Tunnel) IdleRamps() int64 {
+	if t == nil || t.mgr == nil {
+		return -1
+	}
+	if t.mgr.obf == nil {
+		return 0
+	}
+	return t.mgr.obf.ramps.Load()
+}
+
 func (t *Tunnel) IdlePacketsSent() int64 {
 	if t == nil || t.mgr == nil {
 		return -1

@@ -148,7 +148,7 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.TunnelCCFallbacks, test.want.TunnelCCAutoSwitches = -1, -1
 		// Nor does it count envelopes sent while idle.
 		test.want.IdlePacketsSent = -1
-		test.want.Wakes, test.want.WakeRedials = -1, -1
+		test.want.Wakes, test.want.WakeRedials, test.want.IdleKeeperRamps = -1, -1, -1
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()

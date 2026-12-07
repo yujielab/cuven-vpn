@@ -135,6 +135,10 @@ type Config struct {
 	TCPTermination bool
 	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
 	Mode Mode
+	// SequentialCarriers (C1/C3) never runs two connection attempts toward the relay at once: the second carrier
+	// starts only after the first failed, and the relay's addresses are tried one after another (AddressRace is
+	// ignored). For networks where parallel attempts toward one destination trip detectors; off races as before.
+	SequentialCarriers bool
 	// FlowDuplication (DESIGN19 LOSSY-E, 实验性, off by default) sends one
 	// spaced copy of the WireGuard messages that start flows (handshakes,
 	// inner TCP SYN, QUIC Initial, DNS) and of a burst's last message, on
@@ -417,7 +421,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
 	m.relayID = relayFingerprint(relayKey)
-	m.addressRace = cfg.AddressRace
+	m.addressRace = cfg.AddressRace && !cfg.SequentialCarriers
+	m.sequentialCarriers = cfg.SequentialCarriers
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
 		m.resolveOnReconnect = true
@@ -545,6 +550,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		return nil, err
 	}
 	m.install(first, swapFirst)
+	if afterFirstInstall != nil {
+		afterFirstInstall()
+	}
 	// An initiation held after the carrier's flight and before its install goes now.
 	if held := m.opening.take(); held != nil {
 		m.sendWireGuard([][]byte{held})
@@ -614,7 +622,28 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			}
 		}()
 	}
+	rescueCtx, stopRescue := context.WithCancel(starting)
+	rescued := make(chan struct{})
+	initiate := func() {
+		// A fresh initiation now: wireguard-go sends at most one per 5 s, and the first may have reached the server
+		// (resending it would be a replay). Before the first handshake the peer has no session to lose, so it is
+		// added again, which resets that limit, and its first initiation goes on the new carrier.
+		// With the PQ rotator its revert may change the peer's key meanwhile: the peer is kept, and the next
+		// initiation waits for wireguard-go's own retransmission.
+		if rotator == nil {
+			dev.RemovePeer(keys.public)
+			if configurePeer(dev, wgEndpoint, &keys, persistentKeepalive) != nil {
+				return
+			}
+		}
+		if p := dev.LookupPeer(keys.public); p != nil {
+			p.SendKeepalive()
+		}
+	}
+	go func() { defer close(rescued); m.rescueStartup(rescueCtx, dev, initiate) }()
 	watch, err := waitForHandshake(starting, dev)
+	stopRescue()
+	<-rescued // The supervisor owns the carrier from here.
 	if err != nil {
 		return nil, err
 	}

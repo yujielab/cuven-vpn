@@ -72,7 +72,8 @@ extension CoreStatsValues {
             capsuleDrops: stats.capsuleDrops,
             splitPiecesSent: stats.splitPiecesSent,
             splitPiecesReceived: stats.splitPiecesReceived,
-            splitIncomplete: stats.splitIncomplete
+            splitIncomplete: stats.splitIncomplete,
+            serverIPLikelyBlocked: stats.serverIPLikelyBlocked
         )
     }
 }

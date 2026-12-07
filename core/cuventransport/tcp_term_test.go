@@ -1,0 +1,305 @@
+package cuventransport
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"regexp"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
+)
+
+// TestEgressMatchesForwardRules: the egress table is exactly the WireGuard path's forward rules (R1): every destination
+// cuvenctl's CUVEN-FORWARD drops, the WireGuard subnets (NET4, NET6), and what forwarding never reaches, are refused;
+// what forwarding reaches (public and private addresses) is allowed.
+func TestEgressMatchesForwardRules(t *testing.T) {
+	script, err := os.ReadFile("../../scripts/vps/cuvenctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drops := regexp.MustCompile(`CUVEN-FORWARD -i "\$WG_IF" -d ([0-9a-f.:/]+) -j DROP`).FindAllStringSubmatch(string(script), -1)
+	if len(drops) == 0 {
+		t.Fatal("no CUVEN-FORWARD destination drop found in cuvenctl")
+	}
+	var scriptDrops []netip.Prefix
+	for _, m := range drops {
+		scriptDrops = append(scriptDrops, netip.MustParsePrefix(m[1]))
+	}
+	if !equalPrefixes(scriptDrops, forwardDrops) {
+		t.Fatalf("cuvenctl drops %v, egress.go's forwardDrops %v", scriptDrops, forwardDrops)
+	}
+	net4 := regexp.MustCompile(`(?m)^\s*NET4=([0-9.]+)$`).FindStringSubmatch(string(script))
+	net6 := regexp.MustCompile(`(?m)^\s*NET6=([0-9a-f:]+)$`).FindStringSubmatch(string(script))
+	if net4 == nil || net6 == nil {
+		t.Fatal("cuvenctl's NET4/NET6 not found")
+	}
+	subnets := []netip.Prefix{netip.MustParsePrefix(net4[1] + ".0/24"), netip.MustParsePrefix(net6[1] + ":/64")}
+	if !equalPrefixes(subnets, wireGuardSubnets) {
+		t.Fatalf("cuvenctl's subnets %v, egress.go's %v", subnets, wireGuardSubnets)
+	}
+	p := newEgressPolicy()
+	p.ownFunc = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("203.0.113.10")} }
+	for address, want := range map[string]bool{
+		"93.184.216.34:443": true, "10.0.0.5:80": true, "192.168.1.1:443": true, "[2001:db8::1]:443": true,
+		"169.254.169.254:80": false, "10.66.66.7:22": false, "[fd66:66::2]:80": false, "127.0.0.1:22": false,
+		"[::1]:22": false, "0.0.0.0:80": false, "224.0.0.1:80": false, "255.255.255.255:80": false,
+		"[fe80::1]:80": false, "[ff02::1]:80": false, "203.0.113.10:22": false, "[::ffff:127.0.0.1]:22": false,
+		"[::ffff:203.0.113.10]:443": false, "93.184.216.34:0": false,
+	} {
+		if got := p.allowed(netip.MustParseAddrPort(address)); got != want {
+			t.Errorf("%s: allowed %v, want %v", address, got, want)
+		}
+	}
+}
+
+func equalPrefixes(a, b []netip.Prefix) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// trmRelay starts a relay offering trm whose egress also allows loopback (the test's destinations).
+func trmRelay(t *testing.T, cfg RelayConfig) *https3Fixture {
+	t.Helper()
+	old := newEgress
+	newEgress = func() *egressPolicy {
+		p := newEgressPolicy()
+		var deny []netip.Prefix
+		for _, prefix := range p.deny {
+			if !prefix.Addr().IsLoopback() {
+				deny = append(deny, prefix)
+			}
+		}
+		p.deny, p.ownFunc = deny, func() []netip.Addr { return nil }
+		return p
+	}
+	t.Cleanup(func() { newEgress = old })
+	cfg.Negotiation.Offer = NegSetOf(NegTrm)
+	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: &RelayCounters{}})
+}
+
+// trmSession opens an authorized carrier session asking for trm and returns its authorization and whether the
+// relay granted trm.
+func trmSession(t *testing.T, client *h3Client, key []byte, ask NegSet) (string, bool) {
+	t.Helper()
+	authorization, err := HTTPS3Authorization(key, client.conn.ConnectionState().TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.http.OpenRequestStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := http.Header{http3.CapsuleProtocolHeader: {ConnectUDPCapsuleValue}, "Authorization": {authorization},
+		ClientHeader: {ClientFeatures{Negotiates: true, Bits: ask}.Header()}}
+	if err := stream.SendRequestHeader(&http.Request{Method: http.MethodConnect, Proto: ConnectUDPProtocol,
+		Header: header, URL: &url.URL{Scheme: "https", Host: "relay.test:443", Path: ConnectUDPPathForKey(key)}}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := stream.ReadResponse()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("carrier session: %v %v", response, err)
+	}
+	return authorization, ParseRelayExtras(response.Header.Get(RelayXHeader)).Granted.Has(NegTrm)
+}
+
+// connectTCP opens a CONNECT stream to destination and returns it with the status.
+func connectTCP(t *testing.T, client *h3Client, destination, authorization string) (*http3.RequestStream, int) {
+	t.Helper()
+	stream, err := client.http.OpenRequestStream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.SendRequestHeader(&http.Request{Method: http.MethodConnect, Header: http.Header{
+		"Authorization": {authorization}}, Host: destination, URL: &url.URL{Host: destination}}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := stream.ReadResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stream, response.StatusCode
+}
+
+// echoServer accepts TCP connections and echoes each line; it returns its address.
+func echoServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// TestTCPTermSplices: a session granted trm opens CONNECT streams that reach their destination both ways, with FIN
+// carried as FIN; a refused egress is 403, an unreachable destination 502.
+func TestTCPTermSplices(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	client := newH3Client(t, f.mustDial(t))
+	authorization, granted := trmSession(t, client, key, NegSetOf(NegTrm))
+	if !granted {
+		t.Fatal("trm not granted")
+	}
+	echo := echoServer(t)
+	stream, status := connectTCP(t, client, echo, authorization)
+	if status != http.StatusOK {
+		t.Fatalf("CONNECT got %d", status)
+	}
+	if _, err := stream.Write([]byte("hello\n")); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(stream).ReadString('\n')
+	if err != nil || line != "hello\n" {
+		t.Fatalf("echo: %q %v", line, err)
+	}
+	stream.Close() // FIN: the echo server sees EOF and closes, so the relay sends FIN back
+	if _, err := io.ReadAll(stream); err != nil {
+		t.Fatalf("after FIN: %v", err)
+	}
+	for destination, want := range map[string]int{
+		"169.254.169.254:80": http.StatusForbidden, "10.66.66.2:80": http.StatusForbidden,
+		"example.com:443": http.StatusForbidden, reservedClosedPort(t): http.StatusBadGateway,
+	} {
+		if _, status := connectTCP(t, client, destination, authorization); status != want {
+			t.Errorf("CONNECT %s: %d, want %d", destination, status, want)
+		}
+	}
+}
+
+// TestTCPTermNeedsItsSession: CONNECT streams need a session granted trm on the same connection, with its
+// authorization: without trm asked, on another connection, or with a wrong authorization, the decoy answers.
+func TestTCPTermNeedsItsSession(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	echo := echoServer(t)
+	plain := newH3Client(t, f.mustDial(t))
+	authorization, granted := trmSession(t, plain, key, 0)
+	if granted {
+		t.Fatal("trm granted without being asked")
+	}
+	if _, status := connectTCP(t, plain, echo, authorization); status == http.StatusOK {
+		t.Fatal("CONNECT served on a session without trm")
+	}
+	asked := newH3Client(t, f.mustDial(t))
+	trmAuthorization, _ := trmSession(t, asked, key, NegSetOf(NegTrm))
+	other := newH3Client(t, f.mustDial(t))
+	if _, status := connectTCP(t, other, echo, trmAuthorization); status == http.StatusOK {
+		t.Fatal("CONNECT served on a connection without the session")
+	}
+	if _, status := connectTCP(t, asked, echo, "Bearer wrong"); status == http.StatusOK {
+		t.Fatal("CONNECT served with a wrong authorization")
+	}
+}
+
+// TestTCPTermNotOfferedWithRemoteUpstream: a relay whose WireGuard upstream is not loopback never grants trm.
+func TestTCPTermNotOfferedWithRemoteUpstream(t *testing.T) {
+	h := newRelayHub(nil, RelayConfig{Upstream: netip.MustParseAddrPort("192.0.2.1:51820"),
+		Negotiation: Negotiation{Offer: NegSetOf(NegTrm)}}, HTTPS3Options{}, true)
+	if h.tcpTerm != nil || h.negotiation.Offer.Has(NegTrm) {
+		t.Fatal("trm offered with a remote upstream")
+	}
+	_, _, granted, _ := h.negotiate(ClientFeatures{Negotiates: true, Bits: NegSetOf(NegTrm)}.Header())
+	if granted.bits.Has(NegTrm) {
+		t.Fatal("trm granted with a remote upstream")
+	}
+	h = newRelayHub(nil, RelayConfig{Upstream: netip.MustParseAddrPort("127.0.0.1:51820"), MaxPeers: 4,
+		Negotiation: Negotiation{Offer: NegSetOf(NegTrm)}}, HTTPS3Options{}, true)
+	if _, _, granted, _ := h.negotiateTCP(ClientFeatures{Negotiates: true, Bits: NegSetOf(NegTrm)}.Header()); granted.bits.Has(NegTrm) {
+		t.Fatal("trm granted on the TCP carrier (slice 1: HTTPS/3 only)")
+	}
+}
+
+// TestTCPTermLimits: at the global cap a new stream is refused with 503 (the device's SYN then goes through
+// WireGuard); a session whose 128 places are taken closes its longest-idle stream for a newcomer instead (R1).
+func TestTCPTermLimits(t *testing.T) {
+	term := newTCPTermination(1, 3*tcpTermStreamCost, newEgressPolicy(), nil)
+	if term.limit != 3 {
+		t.Fatalf("limit %d, want min(1 × 128, budget / 64 KiB) = 3", term.limit)
+	}
+	s := term.newSession(t.Context(), "")
+	var cancelled sync.Map
+	stream := func(last int64) *termStream {
+		st := &termStream{}
+		st.cancel = func(error) { cancelled.Store(st, true) }
+		st.last.Store(last)
+		return st
+	}
+	for i := range 3 {
+		if !s.admit(stream(int64(i))) {
+			t.Fatalf("stream %d refused below the cap", i)
+		}
+	}
+	if s.admit(stream(10)) {
+		t.Fatal("a stream past the global cap was admitted (want 503)")
+	}
+	// The session's own bound: 128 places, the longest-idle one goes.
+	term = newTCPTermination(2, 1<<40, newEgressPolicy(), nil)
+	s = term.newSession(t.Context(), "")
+	var oldest *termStream
+	for i := range tcpTermSessionStreams {
+		st := stream(int64(1000 + i))
+		if i == 7 {
+			st.last.Store(1) // the longest idle
+			oldest = st
+		}
+		if !s.admit(st) {
+			t.Fatalf("stream %d refused", i)
+		}
+	}
+	if !s.admit(stream(5000)) {
+		t.Fatal("a newcomer to a full session was refused instead of closing the longest-idle stream")
+	}
+	if _, ok := cancelled.Load(oldest); !ok {
+		t.Fatal("the longest-idle stream was not closed")
+	}
+	if got := term.active.Load(); got != tcpTermSessionStreams {
+		t.Fatalf("%d active, want %d", got, tcpTermSessionStreams)
+	}
+	s.close()
+}
+
+// TestTCPTermSessionEndClosesStreams: when the carrier session ends, its terminated connections are reset.
+func TestTCPTermSessionEndClosesStreams(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	client := newH3Client(t, f.mustDial(t))
+	authorization, _ := trmSession(t, client, key, NegSetOf(NegTrm))
+	echo := echoServer(t)
+	stream, status := connectTCP(t, client, echo, authorization)
+	if status != http.StatusOK {
+		t.Fatalf("CONNECT got %d", status)
+	}
+	_ = client.conn.CloseWithError(0, "")
+	done := make(chan error, 1)
+	go func() { _, err := io.ReadAll(stream); done <- err }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived its connection")
+	}
+}
