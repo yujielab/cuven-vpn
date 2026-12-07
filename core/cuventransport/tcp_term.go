@@ -24,8 +24,8 @@ import (
 const (
 	// tcpTermSessionStreams bounds a session's concurrent streams (the client's flow limit is 96).
 	tcpTermSessionStreams = 128
-	// tcpTermStreamCost is what one stream costs the global cap: its copy buffers, 32 KiB each way. The cap keeps
-	// this cost whatever TCPTermCopyBuffer is, so a larger buffer never lowers the number of streams.
+	// tcpTermStreamCost is the least one stream costs the global cap: its copy buffers, at least 32 KiB each way
+	// (newTCPTermination counts 2 × TCPTermCopyBuffer when that is larger).
 	tcpTermStreamCost = 64 << 10
 	// tcpTermIdle closes a stream with no byte either way for this long.
 	tcpTermIdle = 2 * time.Hour
@@ -67,7 +67,7 @@ type tcpTermination struct {
 // newTCPTermination returns the relay-wide state for maxPeers sessions: the global cap is min(maxPeers × 128,
 // carrierWindowBudget() / 64 KiB) streams (R1: from host memory).
 func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counters *RelayCounters) *tcpTermination {
-	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/tcpTermStreamCost)
+	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*int64(TCPTermCopyBuffer)))
 	dialer := tcpTermDialer()
 	return &tcpTermination{
 		limit: max(limit, 1), egress: egress, counters: counters, now: time.Now,
