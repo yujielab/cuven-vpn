@@ -24,10 +24,11 @@ const (
 type swapReason uint8
 
 const (
-	swapFirst     swapReason = iota // the tunnel's first carrier
-	swapReconnect                   // replaces a failed carrier
-	swapTrial                       // TCP replaces a throttled QUIC carrier (carriers_throttle.go)
-	swapUpgrade                     // the preferred carrier replaces the other one
+	swapFirst      swapReason = iota // the tunnel's first carrier
+	swapReconnect                    // replaces a failed carrier
+	swapTrial                        // TCP replaces a throttled QUIC carrier (carriers_throttle.go)
+	swapUpgrade                      // the preferred carrier replaces the other one
+	swapPreference                   // SetCarrierPreference's carrier replaces the current one (carrier_switch.go)
 )
 
 type legResult struct {

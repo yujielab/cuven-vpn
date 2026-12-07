@@ -481,14 +481,19 @@ func (c *tcpCarrier) readPacket() ([]byte, error) {
 	}
 }
 
-func (c *tcpCarrier) writePacket(envelope []byte) error {
+func (c *tcpCarrier) writePacket(envelope []byte) error { return c.write(envelope, false) }
+
+// writeKeep implements keepWriter (REL-4 part 1).
+func (c *tcpCarrier) writeKeep(envelope []byte, _ bool) error { return c.write(envelope, true) }
+
+func (c *tcpCarrier) write(envelope []byte, keep bool) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven TCP carrier: invalid envelope size")
 	}
-	c.queue.PushData(appendTCPCapsule(envelope)) // Dropped when full.
+	c.queue.PushDataKeep(appendTCPCapsule(envelope), false, keep) // Dropped when full (a flow-start one into KeepReserve).
 	return nil
 }
 

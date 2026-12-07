@@ -529,6 +529,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		tun.enableFQ(m) // FQ-TUNNEL U (fairqueue.go)
 	}
 	m.innerReceived = tun.written.Load
+	m.starts = tun.starts
 	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening

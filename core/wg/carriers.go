@@ -129,11 +129,7 @@ type carrierManager struct {
 	// attempts caps the carrier races per minute (connectAny), whoever asks: a reconnect storm, an upgrade, a redial.
 	attempts attemptLimiter
 	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
-	ipBlocked atomic.Bool
-	// prefOverride is 智能's live carrier choice (SetCarrierPreference), CarrierNone when none; prefCh asks the
-	// supervisor to move to it.
-	prefOverride atomic.Int32
-	prefCh       chan struct{}
+	ipBlocked    atomic.Bool
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
@@ -199,6 +195,8 @@ type carrierManager struct {
 	// innerReceived reads when wireguard-go last delivered an authenticated packet (memoryTUN.written); nil in
 	// tests without a TUN.
 	innerReceived func() int64
+	// starts matches flow-start packets to their envelopes (flowstart.go, REL-4 part 1); nil in tests without a TUN.
+	starts *flowStartTracker
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
@@ -232,6 +230,8 @@ type carrierManager struct {
 	shadow throttleShadow
 	// throttleView is the throttle controller's latest windows (carriers_throttle.go, DESIGN17 E5).
 	throttleView atomic.Pointer[ThrottleView]
+	// pref is the mid-session carrier preference (carrier_switch.go, R17).
+	pref carrierPref
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -249,12 +249,12 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		stallCh:      make(chan struct{}, 1),
 		netCh:        make(chan struct{}, 1),
 		switchCh:     make(chan struct{}, 1),
-		prefCh:       make(chan struct{}, 1),
 		redialCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
 	}
+	m.pref.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
@@ -278,14 +278,19 @@ func (m *carrierManager) setCarriers(carriers []Carrier) {
 // Config.Carriers, except that 优先 TCP behaves as 自动 while the relay does
 // not offer TCP.
 func (m *carrierManager) preferredCarrier(now time.Time) Carrier {
-	preferred := m.preferred
-	if o := Carrier(m.prefOverride.Load()); o != CarrierNone && m.allowed[o] {
-		preferred = o // 智能's live choice (SetCarrierPreference)
-	}
+	preferred := m.preferredKind()
 	if preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
 		return CarrierHTTPS3
 	}
 	return preferred
+}
+
+// preferredKind is the carrier a SetCarrierPreference pinned (R17), else the first of Config.Carriers.
+func (m *carrierManager) preferredKind() Carrier {
+	if p := m.pref.pinnedCarrier(); p != CarrierNone && m.allowed[p] {
+		return p
+	}
+	return m.preferred
 }
 
 // noteChange records a carrier change or a path change for the throttle
@@ -552,8 +557,12 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
 		write := ac.conn.writePacket
+		eligible := false
 		if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
-			write = w.writeBypassEligible
+			write, eligible = w.writeBypassEligible, true
+		}
+		if w, ok := ac.conn.(keepWriter); ok && kind == cuventransport.Data && m.keepEnvelope(payload) {
+			write = func(envelope []byte) error { return w.writeKeep(envelope, eligible) }
 		}
 		if err := write(envelope); err != nil {
 			return 0, 0, err
@@ -777,6 +786,8 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	case swapReconnect, swapTrial:
 		m.reconnects.Add(1)
 		m.obf.carrierUp(true)
+	case swapPreference:
+		m.obf.carrierUp(true)
 	}
 	if reason != swapFirst && previous == CarrierHTTPS3 && kind == CarrierTCP {
 		m.fallbacks.Add(1)
@@ -859,6 +870,7 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	}
 	if old.Key() != h.Key() {
 		m.caches.memory.setImpaired(h.Key(), false)
+		m.recallChoice(h.Key())
 	}
 	if cancel := m.raceCancel.Load(); cancel != nil {
 		(*cancel)()
@@ -1077,30 +1089,4 @@ func (m *carrierManager) freezeOrder(network string, candidates []netip.AddrPort
 		return 1
 	})
 	return candidates
-}
-
-// SetCarrierPreference is 智能's live carrier choice (the auto engine, core/mobile): kind becomes the preferred
-// carrier on every path until changed, and the supervisor moves to it at once, make-before-break, when the current
-// carrier is another kind (a failed move keeps the current carrier; the usual upgrade backoff then retries).
-// CarrierNone returns to the profile's own preference. A kind the profile does not allow is refused.
-func (t *Tunnel) SetCarrierPreference(kind Carrier) error {
-	if t == nil || t.mgr == nil {
-		return errors.New("no tunnel")
-	}
-	m := t.mgr
-	if kind != CarrierNone && (int(kind) >= len(m.allowed) || !m.allowed[kind]) {
-		return fmt.Errorf("carrier %v is not allowed by this profile", kind)
-	}
-	if Carrier(m.prefOverride.Swap(int32(kind))) != kind {
-		post(m.prefCh)
-	}
-	return nil
-}
-
-// CarrierPreference is 智能's live carrier choice, CarrierNone when none is set.
-func (t *Tunnel) CarrierPreference() Carrier {
-	if t == nil || t.mgr == nil {
-		return CarrierNone
-	}
-	return Carrier(t.mgr.prefOverride.Load())
 }

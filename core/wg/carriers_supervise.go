@@ -83,6 +83,9 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
+		if m.pref.gap != nil {
+			m.pref.gap.Stop()
+		}
 	}()
 	for {
 		ac := m.current.Load()
@@ -111,13 +114,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
 			m.networkSwitched(s)
-		case <-m.prefCh:
-			// 智能 chose another carrier kind: move to it now (make-before-break).
-			if cur := m.current.Load(); cur != nil && m.pathUsable() {
-				if want := m.preferredCarrier(time.Now()); cur.conn.kind() != want {
-					m.upgradeTo(ctx, s, want, m.currentHint())
-				}
-			}
+		case <-m.pref.ch:
+			m.handlePreference(ctx, s)
 		case <-m.redialCh:
 			m.redialAfterSleep(ctx, s)
 		case <-m.throttle:
