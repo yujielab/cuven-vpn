@@ -25,6 +25,15 @@ func (e *Engine) Sleep() bool {
 	return false
 }
 
+// WakeRedialAsked reports whether the last Wake asked the tunnel for a wake redial (DESIGN19 REL-B). When it did,
+// the core recovers the connection itself: it redials, keeps a carrier that is fresh since the sleep, or redials when
+// a usable network returns; so the extension skips its own post-wake check exactly then. False after a Wake that
+// did nothing (HY2, the switch off, a short sleep, no Sleep pending) and before any Wake.
+func (e *Engine) WakeRedialAsked() bool {
+	quiet()
+	return e.wakeRedialAsked.Load()
+}
+
 // SetWakeRedial is the 唤醒后立即重连 switch (DESIGN19 REL-B), off by default: with it on, Wake after a sleep longer
 // than the carrier's idle timeout replaces the carrier at once instead of probing the old one first (about 0.3 s to
 // the first packet on loopback, against 1.8 s through the stall watchdog), keeping the engine. The core owns the
@@ -40,12 +49,13 @@ func (e *Engine) SetWakeRedial(on bool) {
 // transport takes part.
 func (e *Engine) Wake() bool {
 	quiet()
+	e.wakeRedialAsked.Store(false)
 	live := e.current()
 	if live == nil || !live.running() {
 		return false
 	}
 	if s, ok := live.tunnel.(sleeper); ok {
-		s.Wake(e.wakeRedial.Load())
+		e.wakeRedialAsked.Store(s.Wake(e.wakeRedial.Load()))
 		return true
 	}
 	return false

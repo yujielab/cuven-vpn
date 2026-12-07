@@ -46,4 +46,17 @@ func TestEngineSleepWake(t *testing.T) {
 	if len(tun.redials) != 3 || tun.redials[0] || !tun.redials[1] || tun.redials[2] {
 		t.Fatalf("redial asked %v, want [false true false]", tun.redials)
 	}
+	// WakeRedialAsked follows the last Wake's answer (the fake tunnel asks exactly when told to redial).
+	engine.SetWakeRedial(true)
+	engine.Sleep()
+	engine.Wake()
+	if !engine.WakeRedialAsked() {
+		t.Fatal("WakeRedialAsked false after a Wake that asked")
+	}
+	engine.SetWakeRedial(false)
+	engine.Sleep()
+	engine.Wake()
+	if engine.WakeRedialAsked() {
+		t.Fatal("WakeRedialAsked true after a Wake that did not ask")
+	}
 }
