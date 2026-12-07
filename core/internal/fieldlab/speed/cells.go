@@ -513,6 +513,32 @@ func rpmCell(path Path, protocols []Protocol, set Settings, up bool) fieldlab.Ce
 	return c
 }
 
+// ShareUpCell is the fairness check: the row's bulk upload beside one direct kernel NewReno upload on the same
+// bottleneck. The value is the row's share of the two flows' goodput in percent (50: an even split).
+func ShareUpCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
+	c := newCell("upload share against one NewReno flow, "+path.Name,
+		"the row's share of goodput beside one direct NewReno upload (50 = even)", "%", true, path, protocols, set)
+	prepare(&c, preflight(path, protocols, set))
+	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var v float64
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			job := Job{Kind: "share-up", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			r, err := measure(b, s, job)
+			if err != nil {
+				return err
+			}
+			if r.Mbit+r.Competitor <= 0 {
+				return fmt.Errorf("neither flow moved")
+			}
+			v = 100 * r.Mbit / (r.Mbit + r.Competitor)
+			return nil
+		})
+		return result(v, err, 0)
+	})
+	judge(&c, path)
+	return c
+}
+
 // joinNames lists the protocols, for logs.
 func joinNames(ps []Protocol) string {
 	var names []string

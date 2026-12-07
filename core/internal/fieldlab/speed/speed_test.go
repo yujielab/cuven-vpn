@@ -324,6 +324,44 @@ func TestFairQueueRPM(t *testing.T) {
 	}
 }
 
+// TestUplinkCC compares Solomon's upload controller, NewReno (the reference) against BBRv3 (lab install before its
+// gate), with WireGuard-1280 beside them: RPM and goodput both ways on clean 80 ms (1 BDP), the 1 s FIFO and 1 %
+// loss, and the upload's share against one direct NewReno flow on the 1 s FIFO. The download stays NewReno in both
+// Solomon rows (the relay grants no bb3 before the gate): it is a control.
+func TestUplinkCC(t *testing.T) {
+	requireLab(t)
+	relay, err := BuildRelay(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocols := []Protocol{Solomon{Carrier: "https3", Relay: relay}, Solomon{Carrier: "https3", Relay: relay, BBR3: true},
+		BareWireGuard{MTU: 1280}}
+	var paths []Path
+	for _, p := range BulkPaths() {
+		switch p.Name {
+		case "clean 20 Mbit/s 80 ms", "bloat 1 s FIFO", "1 % loss":
+			if p.MTU == 0 {
+				paths = append(paths, p)
+			}
+		}
+	}
+	for _, set := range settings() {
+		sc := scorecard(t, set)
+		for _, path := range keep(paths) {
+			cells := []fieldlab.Cell{RPMUpCell(path, protocols, set), RPMCell(path, protocols, set),
+				BulkCell(path, protocols, true, set), BulkCell(path, protocols, false, set)}
+			if path.Name == "bloat 1 s FIFO" {
+				cells = append(cells, ShareUpCell(path, protocols, set))
+			}
+			for _, c := range cells {
+				logCell(t, c)
+				sc.Cells = append(sc.Cells, c)
+			}
+		}
+		writeScorecard(t, sc, "speed-uplink-cc-"+set.Sender)
+	}
+}
+
 // TestBridgeHooks checks the Filter hook (a reset answers the client's SYN, so connect fails at once), Path.MTU
 // (an oversize packet is dropped and counted) and the source check (a direct session's requests come from the
 // client namespace, and a wrong Via is refused).

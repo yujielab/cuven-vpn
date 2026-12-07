@@ -247,6 +247,8 @@ type Result struct {
 	Bytes   int64     `json:"bytes"`
 	Mbit    float64   `json:"mbit,omitempty"`
 	RTTs    []float64 `json:"rtts_ms,omitempty"`
+	// Competitor is the direct NewReno flow's goodput beside the row's upload (job "share-up").
+	Competitor float64 `json:"competitor_mbit,omitempty"`
 	// Who is the requester's address as the origin saw it (job "who").
 	Who string `json:"who,omitempty"`
 	Err string `json:"err,omitempty"`
@@ -272,6 +274,8 @@ func drive(spec string) error {
 		r, err = bulk(ctx, job, job.Kind == "rpm-up", true)
 	case "who":
 		r, err = who(ctx, job)
+	case "share-up":
+		r, err = shareUp(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}
@@ -392,27 +396,9 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 	var count atomic.Int64
 	done := make(chan error, 2)
 	if up {
-		if _, err := io.WriteString(c, "UP\n"); err != nil {
+		if err := startUpload(c, &count, done); err != nil {
 			return Result{}, err
 		}
-		go func() {
-			for {
-				if _, err := c.Write(filler); err != nil {
-					done <- err
-					return
-				}
-			}
-		}()
-		go func() {
-			var b [8]byte
-			for {
-				if _, err := io.ReadFull(c, b[:]); err != nil {
-					done <- err
-					return
-				}
-				count.Store(int64(binary.BigEndian.Uint64(b[:])))
-			}
-		}()
 	} else {
 		if _, err := io.WriteString(c, "DOWN\n"); err != nil {
 			return Result{}, err
@@ -455,6 +441,75 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 	end, to := time.Now(), count.Load()
 	window := end.Sub(begin).Seconds()
 	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6, RTTs: rtts}, nil
+}
+
+// startUpload sends filler on c as an upload and keeps count at the origin's reported byte count.
+func startUpload(c net.Conn, count *atomic.Int64, done chan<- error) error {
+	if _, err := io.WriteString(c, "UP\n"); err != nil {
+		return err
+	}
+	go func() {
+		for {
+			if _, err := c.Write(filler); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		var b [8]byte
+		for {
+			if _, err := io.ReadFull(c, b[:]); err != nil {
+				done <- err
+				return
+			}
+			count.Store(int64(binary.BigEndian.Uint64(b[:])))
+		}
+	}()
+	return nil
+}
+
+// shareUp runs the row's bulk upload beside a direct kernel NewReno upload from the client namespace's own address
+// across the same bottleneck, and reports both goodputs over the window (Mbit: the row's; Competitor: the direct
+// flow's).
+func shareUp(ctx context.Context, job Job) (Result, error) {
+	tunnel, err := dial(ctx, job, OriginBulk)
+	if err != nil {
+		return Result{}, err
+	}
+	defer tunnel.Close()
+	direct := job
+	direct.Proxy, direct.Target, direct.Sender = "", ServerAddr, "reno"
+	other, err := dial(ctx, direct, OriginBulk)
+	if err != nil {
+		return Result{}, fmt.Errorf("competing flow: %w", err)
+	}
+	defer other.Close()
+	stop := context.AfterFunc(ctx, func() { _ = tunnel.Close(); _ = other.Close() })
+	defer stop()
+	var mine, theirs atomic.Int64
+	done := make(chan error, 4)
+	if err := startUpload(tunnel, &mine, done); err != nil {
+		return Result{}, err
+	}
+	if err := startUpload(other, &theirs, done); err != nil {
+		return Result{}, err
+	}
+	select {
+	case <-time.After(job.Warm):
+	case err := <-done:
+		return Result{}, fmt.Errorf("share ended in warm-up: %w", err)
+	}
+	begin, m0, t0 := time.Now(), mine.Load(), theirs.Load()
+	select {
+	case <-time.After(job.Measure):
+	case err := <-done:
+		return Result{}, fmt.Errorf("share ended: %w", err)
+	}
+	end := time.Now()
+	window := end.Sub(begin).Seconds()
+	return Result{End: end.UnixNano(), Seconds: window, Bytes: mine.Load() - m0,
+		Mbit: float64(mine.Load()-m0) * 8 / window / 1e6, Competitor: float64(theirs.Load()-t0) * 8 / window / 1e6}, nil
 }
 
 // probe measures application round trips on an idle connection beside the bulk flow for d: the RPM probe.

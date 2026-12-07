@@ -434,7 +434,7 @@ func (Solomon) Version() string {
 }
 
 // Reference marks Solomon HTTPS/3 as the cell's reference row.
-func (s Solomon) Reference() bool { return s.Carrier == "https3" && !s.FairQueue }
+func (s Solomon) Reference() bool { return s.Carrier == "https3" && !s.FairQueue && !s.BBR3 }
 
 func (s Solomon) Crossing(sender, nsDefault string) string {
 	if s.Carrier == "tcp" {
