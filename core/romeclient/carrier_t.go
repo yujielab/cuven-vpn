@@ -41,7 +41,11 @@ const (
 func init() {
 	dialers[CarrierT] = func(ctx context.Context, cfg *Config, _ CarrierKind, addr netip.AddrPort, cache tls.ClientSessionCache,
 		_ *EarlyState) (Carrier, error) {
-		return dialT(ctx, cfg, addr, cache)
+		t, err := dialT(ctx, cfg, addr, cache)
+		if err != nil {
+			return nil, err // never a nil *tCarrier in a non-nil Carrier
+		}
+		return t, nil
 	}
 }
 
