@@ -119,6 +119,20 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// repeatedly cut after a little data on this network. Present only while true; it clears after a
     /// sustained connection, at the latest after an hour.
     var serverIPLikelyBlocked: Bool? = nil
+    /// The settings revisions this session started with, and how its configuration was read: what
+    /// the app compares with its own to show 「已确认」 or 「重新连接后生效」 when provider messages are
+    /// refused (a re-signed install) and only the mailbox gets through. Revisions only: no rule,
+    /// host or address. nil from an extension that predates it.
+    var running: Running? = nil
+
+    struct Running: Codable, Equatable, Sendable {
+        var notifications: UInt64?
+        var exemptions: UInt64?
+        var trackers: Int64?
+        /// "v2" (the keychain mirror, bound by every field), "v1" (an older mirror, without K and
+        /// 例外网络), nil (the configuration's own values).
+        var mirror: String?
+    }
 
     /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
     static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
@@ -536,6 +550,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     /// hs's MobileLastPanic: the core's last recovered panic, sanitized (no addresses); nil when none.
     var corePanic: String? = nil
     var corePanicMinute: Int64? = nil
+    /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
+    var running: TunnelStatsSnapshot.Running? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -612,7 +628,8 @@ extension TunnelStatsSnapshot {
             corePanic: facts.corePanic.flatMap { $0.isEmpty ? nil : String($0.prefix(maxCorePanic)) },
             corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),
-            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
+            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil,
+            running: facts.running
         )
     }
 }
