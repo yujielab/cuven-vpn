@@ -406,8 +406,13 @@ unauthorized room and the budget hold under 2000 addresses; carriers still admit
 - a burst of more than the share of parallel QUIC handshakes from one address meets Retry;
 - Retry under global load (half the unauthorized room), which includes a relay whose budget is nearly all
   authorized carriers (then even one address's share can reach half of the little room left);
-- an idle unauthenticated connection is closed at the HTTP idle timeout (60 s), a busy one at the pre-auth maximum
-  age (1 h ± 10 %): the long cell TestHoldCell (CUVEN_HOLD_CELL=75m) measures both against stock quic-go;
+- an idle unauthenticated connection is closed at the HTTP idle timeout, a busy one at the pre-auth maximum age.
+  Measured (TestHoldCell, CUVEN_HOLD_CELL=75m, loopback, client keep-alives every 10 s, one run): the relay closed
+  the idle one after 1m0s with H3_NO_ERROR and reason "idle timeout" (upstream quic-go's http3 idle close, the same
+  any quic-go server with an idle timeout sends, Caddy's included, whose default is 5 min) and the busy one (a decoy
+  request every 10 s) after 1h2m33s with H3_NO_ERROR, within 1 h ± 10 %; stock quic-go's HTTP/3 server (no idle
+  timeout by default) closed neither within 75 min. The tells are the 60 s idle close (against Caddy's 5 min) and a
+  busy visitor's close near 1 h;
 - behind one shared address (CGNAT), another user of the address can evict a device's connection in the moment
   between its handshake and its CONNECT if it is the address's oldest idle one (own-address eviction has no age
   guard); the device reconnects;
