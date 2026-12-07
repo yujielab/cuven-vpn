@@ -203,7 +203,8 @@ func TestV4Malformed(t *testing.T) {
 	}
 }
 
-// TestV4TCPStrict: on the TCP carrier each counter must be the previous plus one.
+// TestV4TCPStrict (R3): on the TCP carrier counters only increase; a gap (a sealed envelope dropped by the sender's
+// queue) is allowed, a repeat or an older counter is a replay.
 func TestV4TCPStrict(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	session := v4Session("s", h2Protocol)
@@ -212,15 +213,22 @@ func TestV4TCPStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The sender's queue dropped p1 after sealing it: p2 still opens; p0 and p2 again are replays, not failures.
 	p0, _ := c.Seal(ClientToServer, Data, []byte("a"))
-	p1, _ := c.Seal(ClientToServer, Data, []byte("b"))
-	if _, _, err := c.Open(ClientToServer, p1); err == nil {
-		t.Fatal("TCP accepted a skipped counter")
-	}
-	for _, p := range [][]byte{p0, p1} {
+	_, _ = c.Seal(ClientToServer, Data, []byte("b"))
+	p2, _ := c.Seal(ClientToServer, Data, []byte("c"))
+	for _, p := range [][]byte{p0, p2} {
 		if _, _, err := c.Open(ClientToServer, p); err != nil {
-			t.Fatal(err)
+			t.Fatalf("after a dropped envelope: %v", err)
 		}
+	}
+	for _, p := range [][]byte{p0, p2} {
+		if _, _, err := c.Open(ClientToServer, p); !errors.Is(err, ErrV4Replay) {
+			t.Fatalf("an older or repeated counter on TCP: %v", err)
+		}
+	}
+	if c.v4[0].failures != 0 {
+		t.Fatal("TCP replays counted as failed opens")
 	}
 }
 
@@ -496,4 +504,23 @@ func TestTCPCarrierEV4Withdrawn(t *testing.T) {
 		t.Fatalf("granted ev4/e4c to a per-session bearer: %q", stream.response.Header.Get(RelayXHeader))
 	}
 	stream.exchangeProbe(t)
+}
+
+// TestV4EarlyDesync (R3): an early session upgraded to a v4 session codec reports the v4 codec's desync.
+func TestV4EarlyDesync(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	var nonce [EarlyNonceSize]byte
+	early, _ := NewHTTPS3EarlyCodec(key, nonce, 4)
+	v4, _ := NewHTTPS3CodecV4Session(key, v4Session("s", "h3"), 4, false)
+	if err := early.Upgrade(v4); err != nil {
+		t.Fatal(err)
+	}
+	good, _ := v4.Seal(ClientToServer, Data, []byte("x"))
+	early.Open(ClientToServer, good) // the peer has upgraded: early-key envelopes no longer open
+	for range V4DesyncFailures {
+		early.Open(ClientToServer, bytes.Repeat([]byte{0x55}, 100))
+	}
+	if !early.Desynced(ClientToServer) {
+		t.Fatal("an upgraded early session never reports the v4 desync")
+	}
 }

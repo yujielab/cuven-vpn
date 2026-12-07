@@ -63,7 +63,7 @@ var (
 type v4State struct {
 	base   [KeySize]byte // HKDF input of the epoch subkeys
 	chacha bool
-	strict bool // TCP: in order and reliable, so each counter must be the previous plus one
+	strict bool // TCP: in order, so each counter must exceed the highest (gaps allowed: queues drop sealed envelopes)
 
 	next atomic.Uint64 // the next counter to seal
 
@@ -205,9 +205,10 @@ func (c *Codec) openV4(direction Direction, dst, packet []byte) (Kind, []byte, e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.decode(binary.BigEndian.Uint32(packet))
-	if s.strict && n != s.expected() {
-		s.failures++
-		return 0, nil, errFrame
+	if s.strict && s.seen && n <= s.highest {
+		// TCP is in order, so a counter at or below the highest is a replay. A gap is allowed: the senders seal
+		// before queueing, and a full queue drops sealed envelopes (R3).
+		return 0, nil, ErrV4Replay
 	}
 	if s.seen && n+v4Window <= s.highest {
 		return 0, nil, ErrV4Replay
@@ -297,6 +298,9 @@ func (s *v4State) mark(n uint64) bool {
 // Desynced reports whether V4DesyncFailures envelopes in a row failed to open in direction: the carrier then closes
 // the request and opens a new one, with a fresh key and counter.
 func (c *Codec) Desynced(direction Direction) bool {
+	if n := c.upgraded(); n != nil { // an early session upgraded to v4 (REL-1b)
+		return n.Desynced(direction)
+	}
 	if c.version != Version4 || direction > ServerToClient {
 		return false
 	}

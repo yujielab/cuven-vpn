@@ -212,8 +212,9 @@ code.
   stricter than the WireGuard inside (R3). Below the window, or a repeat inside it, the envelope is dropped. Tests:
   FEC-recovered sources (LOSSY-1, which arrive late) and Split pieces (two envelopes, possibly reordered) pass at
   reorder distances up to the window; a repeat is dropped.
-- **TCP:** in order and reliable, so the receiver requires exactly the previous counter plus one; any other value
-  fails, and there is no window.
+- **TCP:** in order, so the receiver requires each counter to exceed the highest so far; a repeat or an older
+  counter is a replay, dropped and not counted as a failure. Gaps are allowed: both TCP senders seal before
+  queueing, and a full queue drops sealed envelopes (R3). There is no window.
 - **Desync rule (R3):** after 1024 consecutive failed opens on one stream (a decode gone wrong after a gap, or
   garbage), the receiver closes the request, and the carrier opens a new one with a fresh key and counter.
   - A failed open is an envelope that fails authentication under every key currently valid for the stream.
@@ -325,7 +326,7 @@ alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 |---|---|
 | Inner layout | TLS 1.3 inner plaintext, a constant 21 B (R1) |
 | Counter width | 4 bytes plus the desync rule (R3, lead) |
-| Window | HTTPS/3: at least 8192, WireGuard's size (lead, between R1's bounded window and R3's no window); TCP: strict +1 |
+| Window | HTTPS/3: at least 8192, WireGuard's size (lead, between R1's bounded window and R3's no window); TCP: strictly increasing, gaps allowed |
 | TCP key | exporter `EXPORTER-Cuven-H2-WireGuard-v4` with the stream ID as context; one stream per connection as a second layer (R1, R3) |
 | Transition | the early key keeps v3; the exporter-bound key opens v4 only (R1) |
 | Grant | one NEG bit 19 `ev4`, granted per carrier kind (`-envelope-v4=h3,tcp`) (lead) |

@@ -132,12 +132,12 @@ func TestEnvelopeV4DesyncClosesCarrier(t *testing.T) {
 	carrier := &closeCountingCarrier{fixedLimitCarrier: fixedLimitCarrier{limit: 1452}}
 	from := &activeCarrier{conn: carrier, codec: codec}
 	dst := make([]byte, cuventransport.MaxDatagramSize)
-	for range cuventransport.V4DesyncFailures {
+	for range cuventransport.V4DesyncFailures + 50 {
 		buf := new([cuventransport.MaxDatagramSize]byte)
 		n := copy(buf[:], bytesOf(0x55, 100))
 		m.open(inboundItem{buf: buf, n: n, from: from}, dst)
 	}
-	if carrier.closes == 0 || m.v4Desyncs.Load() == 0 {
+	if carrier.closes != 1 || m.v4Desyncs.Load() != 1 { // once per carrier, not per later failing envelope (R3)
 		t.Fatalf("closes %d, desyncs %d", carrier.closes, m.v4Desyncs.Load())
 	}
 }
