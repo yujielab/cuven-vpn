@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/tls"
 	"sync/atomic"
 
@@ -11,15 +12,12 @@ import (
 // datagramMarkStamp marks a session ticket the relay issued on a connection that DatagramMark offered DATAGRAM to
 // (a valid Mirage token, or a resumption of such a ticket). A client resuming with it, through stock crypto/tls 0-RTT,
 // carries no token, so the tap counts a PSK that opens to a stamped ticket as marked (DESIGN19, option (c) with
-// r17-policer and hs). Every other ticket carries datagramMarkFiller instead, so stamped and unstamped tickets are the
+// r17-policer and hs). Every other ticket carries a random filler instead, so stamped and unstamped tickets are the
 // same size; both are inside the ticket's encryption, where only the relay's ticket keys reach. The filler is longer
 // by datagramTicketParamSize: quic-go stores the connection's transport parameters in its own ticket entry, and
 // max_datagram_frame_size is among them only where DATAGRAM was offered (TestDatagramMarkTicketResumes checks the
 // sizes match).
-var (
-	datagramMarkStamp  = []byte("cuven-dgmark-1")
-	datagramMarkFiller = append([]byte("cuven-dgmark-0"), make([]byte, datagramTicketParamSize)...)
-)
+var datagramMarkStamp = []byte("cuven-dgmark-1")
 
 // datagramTicketParamSize is max_datagram_frame_size's encoding in quic-go's ticket entry: ID 0x20 (1 byte), length
 // (1 byte), value 16383 (2 bytes).
@@ -41,11 +39,15 @@ type markTickets struct {
 // stamp (marked) or the filler (unmarked), added ahead of any ticket hook base already has (REL-1b's early data).
 func (m *markTickets) bind(base, keys *tls.Config) {
 	m.keys.Store(keys)
-	m.marked.Store(markConfig(base, keys, datagramMarkStamp))
-	m.unmarked.Store(markConfig(base, keys, datagramMarkFiller))
+	m.marked.Store(markConfig(base, keys, func() ([]byte, error) { return bytes.Clone(datagramMarkStamp), nil }))
+	m.unmarked.Store(markConfig(base, keys, func() ([]byte, error) {
+		filler := make([]byte, len(datagramMarkStamp)+datagramTicketParamSize)
+		_, err := rand.Read(filler)
+		return filler, err
+	}))
 }
 
-func markConfig(base, keys *tls.Config, field []byte) *tls.Config {
+func markConfig(base, keys *tls.Config, field func() ([]byte, error)) *tls.Config {
 	out := base.Clone()
 	gfc := base.GetConfigForClient
 	out.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -61,7 +63,11 @@ func markConfig(base, keys *tls.Config, field []byte) *tls.Config {
 		conf.GetConfigForClient = nil
 		wrap := conf.WrapSession
 		conf.WrapSession = func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
-			ss.Extra = append(ss.Extra, bytes.Clone(field))
+			f, err := field()
+			if err != nil {
+				return nil, err
+			}
+			ss.Extra = append(ss.Extra, f)
 			if wrap != nil {
 				return wrap(cs, ss)
 			}
