@@ -11,12 +11,17 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -435,28 +440,68 @@ func TestRunStartsAndStops(t *testing.T) {
 			"-tcp-decoy=false", "-tcp-carrier=false", "-cover-max-level", "1", "-cover-max-mbps", "10000"},
 		"raw, carrier off": {"-listen", "127.0.0.1:0", "-key-file", keyFile, "-tcp-carrier=false"},
 	} {
-		opts, err := parseFlags(args, io.Discard)
+		// The relay binds TCP on its UDP port's number (-tcp-decoy, -tcp-carrier), which another test or process may
+		// hold: each attempt listens on a port free for both, and only a bind refused at startup takes a new one.
+		for attempt := 1; ; attempt++ {
+			listen := slices.Clone(args)
+			listen[slices.Index(listen, "127.0.0.1:0")] = freeTCPUDPAddr(t)
+			err := startAndStop(t, listen)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, syscall.EADDRINUSE) || attempt == 5 {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
+// startAndStop runs the relay with args for 200 ms and stops it; an error says how it failed.
+func startAndStop(t *testing.T, args []string) error {
+	t.Helper()
+	opts, err := parseFlags(args, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, opts) }()
+	select {
+	case err := <-done:
+		return fmt.Errorf("relay stopped early: %w", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("relay stopped with an error (not a startup bind): %v", err)
+		}
+		return nil
+	case <-time.After(5 * time.Second):
+		return errors.New("relay did not stop")
+	}
+}
+
+// freeTCPUDPAddr returns a loopback address whose port was free for both TCP and UDP when it returned.
+func freeTCPUDPAddr(t *testing.T) string {
+	t.Helper()
+	for range 100 {
+		udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- run(ctx, opts) }()
-		select {
-		case err := <-done:
-			t.Fatalf("%s: relay stopped early: %v", name, err)
-		case <-time.After(200 * time.Millisecond):
-		}
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: relay did not stop", name)
+		addr := udp.LocalAddr().String()
+		tcp, err := net.Listen("tcp", addr)
+		udp.Close()
+		if err == nil {
+			tcp.Close()
+			return addr
 		}
 	}
+	t.Fatal("no port free for both TCP and UDP")
+	return ""
 }
 
 func writeCertificate(t *testing.T) (string, string) {
