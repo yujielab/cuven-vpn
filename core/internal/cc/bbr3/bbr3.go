@@ -270,6 +270,10 @@ func New(cfg Config, now time.Time) *Controller {
 	}
 	c.minRTTStamp = c.clock(now)
 	c.extraAckedStart = c.minRTTStamp
+	// Rate sampling starts now (§4.1.2.1's C.first_send_time and C.delivered_time): a controller installed with bytes
+	// in flight, which OnPacketSent's inflight-0 reset never sees while the sender stays busy, otherwise stamps every
+	// packet with delivered time 0, so no acknowledgement gives a sample and Startup paces at its initial rate for good.
+	c.firstSendTime, c.deliveredTime = c.minRTTStamp, c.minRTTStamp
 	c.maxBw.len = maxBwFilterLen
 	c.extraAcked.len = 1
 	c.enterStartup()
