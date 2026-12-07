@@ -75,11 +75,11 @@ type romeSession struct {
 	detached    bool
 	detachCh    chan struct{} // Closed when the current connection is lost.
 	graceTimer  *time.Timer
-	detachedAt  time.Time       // When the grace began.
-	sweepTimer  *time.Timer     // After a resume: closes the TCP flows not re-requested (§8.2).
-	flows       int             // Open flows, TCP and UDP.
-	lingering   int             // Finished TCP flows kept for their last acknowledgement (releaseSlot).
-	ids         map[uint64]bool // Flow IDs used in the session.
+	detachedAt  time.Time   // When the grace began.
+	sweepTimer  *time.Timer // After a resume: closes the TCP flows not re-requested (§8.2).
+	flows       int         // Open flows, TCP and UDP.
+	lingering   int         // Finished TCP flows kept for their last acknowledgement (releaseSlot).
+	ids         romeIDs     // Flow IDs used in the session (never reused, §6.1).
 	udp         map[uint64]*romeUDP
 	early       map[uint64]*romeEarlyUDP // Datagrams read before their flow's ROME_UDP_OPEN (romeUDPEarlyWait).
 	earlyBytes  int
@@ -94,7 +94,7 @@ type romeSession struct {
 
 func newRomeSession(srv *RomeServer, user *romeUser, rc *romeConn) *romeSession {
 	s := &romeSession{srv: srv, user: user, conn: rc, done: make(chan struct{}), ackNow: make(chan struct{}, 1),
-		detachCh: make(chan struct{}), ids: map[uint64]bool{}, udp: map[uint64]*romeUDP{}, tcp: map[uint64]*romeTCPFlow{},
+		detachCh: make(chan struct{}), udp: map[uint64]*romeUDP{}, tcp: map[uint64]*romeTCPFlow{},
 		budget: &romeBudget{limit: int64(srv.opts.ResumeSessionBuffer)}}
 	s.startAttachTimer()
 	return s
@@ -392,14 +392,14 @@ func (s *romeSession) controlStream() *romeControl {
 func (s *romeSession) acquireFlow(id uint64) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id != 0 && s.ids[id] {
+	if id != 0 && s.ids.has(id) {
 		return rome.ErrRequest
 	}
 	if s.flows >= s.user.flows {
 		return rome.ErrLimit
 	}
-	if id != 0 {
-		s.ids[id] = true
+	if id != 0 && !s.ids.add(id) {
+		return rome.ErrLimit
 	}
 	s.flows++
 	return ""
@@ -846,7 +846,7 @@ type romeEarlyUDP struct {
 
 // holdEarlyLocked keeps a datagram for a flow ID the session has not used yet, within the early bounds; s.mu is held.
 func (s *romeSession) holdEarlyLocked(id uint64, payload []byte) {
-	if id == 0 || s.ids[id] {
+	if id == 0 || s.ids.has(id) {
 		return // a flow that was opened and has ended, or a TCP flow: dropped (§7.2)
 	}
 	now := time.Now()

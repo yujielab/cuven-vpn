@@ -42,7 +42,8 @@ func TestRomeUDPDatagramBeforeOpen(t *testing.T) {
 // Early datagrams are bounded: a flow ID already used is not held, and at most romeUDPEarlyFlows IDs,
 // romeUDPPendingMax datagrams each and romeUDPPendingBytes in all are kept, for romeUDPEarlyWait.
 func TestRomeUDPEarlyBounds(t *testing.T) {
-	s := &romeSession{ids: map[uint64]bool{3: true}}
+	s := &romeSession{}
+	s.ids.add(3)
 	s.holdEarlyLocked(3, []byte("x"))
 	if len(s.early) != 0 {
 		t.Fatal("a datagram for a used flow ID was held")

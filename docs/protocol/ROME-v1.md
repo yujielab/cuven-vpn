@@ -360,7 +360,9 @@ No `:scheme` and `:path`, as RFC 9113 and RFC 9114 require for CONNECT. The clie
 knows it (from the device's DNS query or the TLS server name): the server's resolver then picks the address family and
 the content network's location for the server's position, which is faster than an address resolved on the device.
 Flow IDs are chosen by the client, unique within the session (TCP and UDP flows share one space), never reused,
-and at most 2^32−1; larger values are reserved.
+and at most 2^32−1; larger values are reserved. A client SHOULD number its flows upward: a server keeps the IDs a
+session used as ranges and MAY refuse an ID that leaves a new gap once it keeps many (429 `connection_limit_reached`); IDs used in
+increasing order, even arriving out of order, never meet that bound.
 
 ### 6.2 Optimistic data
 
