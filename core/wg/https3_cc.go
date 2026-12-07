@@ -3,6 +3,7 @@ package wg
 import (
 	"errors"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -215,6 +216,7 @@ func (s *https3Carrier) applyAtConnect(cc TunnelCC) {
 			return
 		}
 		go func() {
+			defer crash.Guard("wg/https3_cc:217")
 			tick := time.NewTicker(20 * time.Millisecond)
 			defer tick.Stop()
 			for {
@@ -234,6 +236,7 @@ func (s *https3Carrier) applyAtConnect(cc TunnelCC) {
 		return
 	}
 	go func() {
+		defer crash.Guard("wg/https3_cc:236")
 		tick := time.NewTicker(20 * time.Millisecond)
 		defer tick.Stop()
 		for {

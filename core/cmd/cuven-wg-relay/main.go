@@ -82,6 +82,7 @@ const (
 	modeClientPayload = "client-payload"
 	modeEnrollHelper  = "enroll-helper"
 	modeEnrollAdmin   = "enroll-admin"
+	// modeRomeNewUser is in rome_user.go.
 )
 
 // adminOptions are the flags of -enroll-admin.
@@ -145,6 +146,7 @@ type relayOptions struct {
 
 	clientPayload bool
 	payload       payloadOptions
+	romeUser      romeUserOptions
 
 	enrollHelper bool
 	enrollAdmin  bool
@@ -153,6 +155,7 @@ type relayOptions struct {
 	adminArgs []string
 	// extensions are the flags of the WP-NEG registry (flags.go).
 	extensions relayExtensionSet
+	rome       romeFlags
 }
 
 // stringList collects the values of a repeatable flag.
@@ -183,6 +186,8 @@ func main() {
 		err = printCertificatePin(opts.certificate, os.Stdout)
 	case modeClientPayload:
 		err = writeClientPayload(opts.payload, os.Stdout)
+	case modeRomeNewUser:
+		err = newRomeUser(opts.payload, opts.romeUser, os.Stdout)
 	case modeEnrollHelper:
 		err = runEnrollHelper()
 	case modeEnrollAdmin:
@@ -256,8 +261,10 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
+	opts.romeUser.register(flags)
 	opts.persona.register(flags)
 	opts.wildcard.register(flags)
+	opts.rome.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
 	opts.operator.register(flags)
@@ -298,6 +305,7 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 		{modeGenerateCert, opts.generateCert},
 		{modePrintPin, opts.printPin},
 		{modeClientPayload, opts.clientPayload},
+		{modeRomeNewUser, opts.romeUser.enabled},
 		{modeEnrollHelper, opts.enrollHelper},
 		{modeEnrollAdmin, opts.enrollAdmin},
 	} {
@@ -335,8 +343,8 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 		allowed := flagModes(f.Name)
 		switch {
 		case allowed == nil || slices.Contains(allowed, opts.mode):
-		case len(allowed) == 1 && allowed[0] != modeServe:
-			err = fmt.Errorf("-%s requires -%s", f.Name, allowed[0])
+		case !slices.Contains(allowed, modeServe):
+			err = fmt.Errorf("-%s requires -%s", f.Name, strings.Join(allowed, " or -"))
 		default:
 			err = fmt.Errorf("-%s cannot be used with -%s", f.Name, opts.mode)
 		}
@@ -349,12 +357,16 @@ func checkFlags(flags *flag.FlagSet, opts *relayOptions) error {
 func flagModes(name string) []string {
 	switch {
 	case name == modeGenerateKey || name == modeGenerateCert || name == modePrintPin || name == modeClientPayload ||
-		name == modeEnrollHelper || name == modeEnrollAdmin:
+		name == modeRomeNewUser || name == modeEnrollHelper || name == modeEnrollAdmin:
 		return nil
 	case name == "root" || name == "lock-fd":
 		return []string{modeEnrollAdmin}
+	case romeUserFlags[name]:
+		return []string{modeClientPayload, modeRomeNewUser}
 	case strings.HasPrefix(name, "payload-"):
 		return []string{modeClientPayload}
+	case name == "rome-user-out" || name == "rome-carriers":
+		return []string{modeRomeNewUser}
 	case name == "cert-ip" || name == "cert-dns" || name == "force":
 		return []string{modeGenerateCert}
 	case name == "tls-cert":
@@ -465,7 +477,7 @@ func run(ctx context.Context, opts relayOptions) error {
 
 	sources := keySources{
 		keyFile: opts.keyFile, enrollKeyFile: opts.enrollKeyFile, environment: os.Getenv(keyEnvironment),
-		credentialsDir: os.Getenv(credentialsDirs), https: opts.https3,
+		credentialsDir: os.Getenv(credentialsDirs), https: opts.https3, rome: opts.https3 && opts.rome.users != "",
 	}
 	set, err := loadRelayKeys(sources)
 	if err != nil {
@@ -496,6 +508,10 @@ func run(ctx context.Context, opts relayOptions) error {
 	if config.ExitAddresses, err = parseExitAddresses(opts.exitAddress, hostAddressSet); err != nil {
 		conn.Close()
 		return err
+	}
+	if !opts.https3 && opts.rome.users != "" {
+		conn.Close()
+		return errors.New("-rome-users requires -https3")
 	}
 	if !opts.https3 {
 		if opts.operator.counters != "" {
@@ -541,6 +557,14 @@ func run(ctx context.Context, opts relayOptions) error {
 		MirageReport:       opts.mirage.report,
 	}
 	reloader := newKeyReloader(sources, ring, reloadStatusPath(os.Getenv(stateDirectory)))
+	if https3.Rome, err = opts.rome.server(opts.https3); err != nil {
+		conn.Close()
+		return err
+	}
+	reloader.rome = https3.Rome
+	if https3.Rome != nil {
+		log.Printf("Cuven Rome served on the same ports for %d user(s)", https3.Rome.Users())
+	}
 	if opts.enrollKeyFile != "" {
 		router, err := cuvenenroll.NewRouter(set.enroll, cuvenenroll.RouterOptions{
 			Helper: cuvenenroll.UnixHelper{Path: opts.enrollSocket, Timeout: helperTimeout},
@@ -667,6 +691,9 @@ type keySources struct {
 	// https allows MaxHTTPS3RelayKeys relay keys, and none when there is
 	// an enrollment code.
 	https bool
+	// rome allows no relay key and no enrollment code: Cuven Rome
+	// (-rome-users) may be the relay's only service.
+	rome bool
 }
 
 // keySet is one load of the relay's keys.
@@ -804,6 +831,7 @@ func loadRelayKeys(src keySources) (keySet, error) {
 		if !src.https {
 			return fail(stageError(stageEmpty, errors.New("device enrollment requires -https3")))
 		}
+	case src.rome:
 	case src.enrollKeyFile != "":
 		return fail(stageError(stageEmpty, errors.New("no relay key and no enrollment code")))
 	default:

@@ -75,6 +75,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.Stats":              func() { engine.Stats() },
 		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
 		"GCArmStats":                func() { _ = GCArmStats() },
+		"LastPanic":                 func() { _ = LastPanic() },
 		"SetGCArm":                  func() { SetGCArm(0) },
 		"ReadMemory":                func() { ReadMemory() },
 		"SetNetworkIdentity":        func() { SetNetworkIdentity("") },

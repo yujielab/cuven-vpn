@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/yujielab/cuven-vpn/core/pathclass"
 	"github.com/yujielab/cuven-vpn/core/tinynn"
@@ -24,9 +25,26 @@ func main() {
 	source := flag.String("source", "", "use only records from this source (sim, sim-stack or realtime)")
 	eval := flag.String("eval", "", "held-out records: score R1, the shipped TR1 and the baseline trained on the inputs")
 	classifier := flag.String("classifier", "", "train the U3 classifier on the inputs, write its CVNN1 file here and score it on -eval")
+	selectVariants := flag.Bool("select", false, "with -classifier: choose V1 or V2 by the registered cross-validation (docs/roadmap/handoff/u3-v2.md)")
+	gateFiles := flag.String("gate", "", "with -classifier: comma-separated held-out files, the primary first; apply the registered gate")
 	flag.Parse()
 	if *classifier != "" {
-		_, data, err := trainClassifier(readAll(flag.Args(), *source), *maxFalse)
+		windows := readAll(flag.Args(), *source)
+		weight := 1
+		if *selectVariants {
+			var results []cvResult
+			var err error
+			weight, results, err = selectVariant(windows, *maxFalse)
+			if err != nil {
+				fail(err)
+			}
+			for _, r := range results {
+				fmt.Printf("cv band weight %d: in-band policed missed %d/%d, in-band clean, queue and random loss marked %d/%d, errors %d\n",
+					r.BandWeight, r.Missed, r.Policed, r.Marked, r.Negatives, r.Errors())
+			}
+			fmt.Printf("selected band weight %d\n", weight)
+		}
+		_, data, err := trainVariant(windows, *maxFalse, weight)
 		if err != nil {
 			fail(err)
 		}
@@ -40,6 +58,14 @@ func main() {
 		fmt.Printf("classifier: %d bytes, digest %x\n", len(data), tinynn.Digest(data))
 		if *eval != "" {
 			evaluateClassifier(c, readAll([]string{*eval}, ""))
+		}
+		if *gateFiles != "" {
+			files := strings.Split(*gateFiles, ",")
+			secondary := map[string][]pathclass.Labelled{}
+			for _, name := range files[1:] {
+				secondary[name] = readAll([]string{name}, "")
+			}
+			printGate(gate(c, readAll(files[:1], ""), secondary))
 		}
 		return
 	}

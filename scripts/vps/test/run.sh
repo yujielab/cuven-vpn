@@ -1880,6 +1880,147 @@ device_key() {
     awk -F '\t' -v n="$1" '$1 == n { print $2 }' "$root/etc/cuven/clients"
 }
 
+# decode_rome prints the JSON of a ROME1 link.
+decode_rome() {
+    local text=${1#ROME1:}
+    text=$(printf '%s' "$text" | tr '_-' '/+')
+    case $((${#text} % 4)) in
+    2) text+='==' ;;
+    3) text+='=' ;;
+    esac
+    printf '%s' "$text" | base64 -d
+}
+
+test_rome() {
+    new_env rome
+    local unit=$root/etc/systemd/system/cuven-relay.service users=$root/etc/cuven/rome-users link json line
+    # Without --rome nothing of Rome is set up.
+    expect_status 0 install_cuven --host 203.0.113.10
+    expect_no_grep ' -rome-' "$unit"
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$unit"
+    expect_grep '^rome=0$' "$root/etc/cuven/cuven.conf"
+    [[ ! -e $users ]] || fail "a Rome users file without --rome"
+    expect_status 1 ctl rome list
+    expect_grep 'Cuven Rome is off on this server' "$env/err"
+
+    # --rome adds the users file, the relay flags and a first user, whose link is shown once as a QR code.
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --rome
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    # Rome's egress check reads the host's addresses over netlink.
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK$' "$unit"
+    expect_grep '^rome=1$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^rome_0rtt=1$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^rome_turbo_mbps=0$' "$root/etc/cuven/cuven.conf"
+    expect_mode "$users" 640
+    expect_grep '^chown root:cuven-relay .*/etc/cuven/rome-users$' "$STUB_LOG"
+    expect_grep '^Rome user home$' "$env/err"
+    expect_grep '^Cuven Rome: on the same ports, 1 user\(s\), no turbo, 0-RTT logins accepted\.' "$env/err"
+    link=$(cat "$STUB_STATE/qr-input")
+    [[ $link == ROME1:* ]] || fail "the QR code holds $link"
+    expect_no_grep 'ROME1:' "$env/out"
+    expect_no_grep 'ROME1:' "$env/err"
+    json=$(decode_rome "$link")
+    expect_eq "$(field "$json" n)" home "link name"
+    expect_eq "$(field "$json" pin)" "$("$relay" -print-pin -tls-cert "$root/etc/cuven/tls/cert.pem")" "link pin"
+    grep -q '"h":\["203.0.113.10"\]' <<<"$json" || fail "link hosts: $json"
+    expect_eq "$(field "$json" p)" 443 "link port"
+    line=$(grep '# home$' "$users")
+    expect_eq "${line%% *}" "$(field "$json" u)" "key ID in the users file"
+    expect_no_secrets "$(field "$json" k)"
+    # The relay confirmed the users file.
+    grep -q " rome-users=$(sha256sum <"$users" | cut -d ' ' -f 1) " "$root/var/lib/cuven-relay/reload-status" ||
+        fail "the reload status does not hold the users file's digest"
+
+    expect_status 0 ctl rome add laptop --payload-only --rate 50 --turbo 100 --sessions 2
+    expect_eq "$(wc -l <"$env/out")" 1 "--payload-only output lines"
+    json=$(decode_rome "$(cat "$env/out")")
+    expect_eq "$(field "$json" n)" laptop "link name"
+    expect_grep ' sessions=2 rate=6250000 turbo=12500000 # laptop$' "$users"
+    expect_grep 'the server offers no turbo' "$env/err"
+    expect_grep 'private key of Rome user laptop' "$env/err"
+    expect_no_secrets "$(field "$json" k)"
+    expect_status 1 ctl rome add laptop
+    expect_grep 'already exists' "$env/err"
+    local bad
+    for bad in "" "bad/name" "x --rate 0" "x --rate 100001" "x --turbo x" "x --sessions 65" "x --sessions 0" \
+        "x --show-text --payload-only" "x y" "x --frobnicate" "x --rate"; do
+        # shellcheck disable=SC2086 # The arguments are split on purpose.
+        expect_status 2 ctl rome add $bad
+    done
+    expect_status 2 ctl rome
+    expect_status 2 ctl rome frobnicate
+    expect_status 2 ctl rome remove
+    expect_status 1 ctl rome remove nobody
+    expect_grep 'no Rome user named nobody' "$env/err"
+
+    expect_status 0 ctl rome list
+    expect_grep '^Rome users: 2 \(server turbo: none\)$' "$env/out"
+    expect_grep '^  home +active +sessions 4 +rate - +turbo - +key [A-Za-z0-9_-]{22}$' "$env/out"
+    expect_grep '^  laptop +active +sessions 2 +rate 50 Mbit/s +turbo 100 Mbit/s +key ' "$env/out"
+    expect_status 0 ctl rome disable laptop
+    expect_grep ' turbo=12500000 disabled # laptop$' "$users"
+    expect_status 0 ctl rome list
+    expect_grep '^  laptop +disabled ' "$env/out"
+    expect_status 0 ctl rome enable laptop
+    expect_grep ' turbo=12500000 # laptop$' "$users"
+    expect_status 0 ctl status
+    expect_grep '^Cuven Rome: on, 2 user\(s\), turbo off, 0-RTT on$' "$env/out"
+    expect_status 0 ctl rome remove laptop
+    expect_no_grep 'laptop' "$users"
+    expect_grep 'its sessions ended' "$env/err"
+
+    # Rome users keep the relay running without any code or client.
+    expect_status 0 ctl code revoke home --yes
+    expect_no_grep '^systemctl disable' "$STUB_LOG"
+    [[ -e $STUB_STATE/active/cuven-relay.service ]] || fail "the relay stopped while a Rome user is left"
+    : >"$STUB_LOG"
+    expect_status 0 ctl rome remove home
+    expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
+    expect_grep 'no relay key, no code and no Rome user is left' "$env/err"
+
+    # A turbo cap and no 0-RTT; Rome without users gets a first user again.
+    expect_status 0 install_cuven --rome-turbo-mbps 200 --no-rome-0rtt
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-turbo-max-mbps 200$' "$unit"
+    expect_grep '^rome_turbo_mbps=200$' "$root/etc/cuven/cuven.conf"
+    expect_grep '^Cuven Rome: on the same ports, 1 user\(s\), turbo up to 200 Mbit/s per user, no 0-RTT\.' "$env/err"
+    expect_eq "$(grep -cv '^#' "$users")" 1 "Rome users after the reinstall"
+    expect_status 0 ctl rome add fast --payload-only --turbo 300
+    expect_grep 'cap of 200 Mbit/s is lower than --turbo 300' "$env/err"
+    # An upgrade with users adds none.
+    expect_status 0 install_cuven
+    expect_eq "$(grep -cv '^#' "$users")" 2 "Rome users after the upgrade"
+
+    # --no-rome keeps the users for later.
+    expect_status 0 install_cuven --no-rome
+    expect_no_grep ' -rome-' "$unit"
+    expect_eq "$(grep -cv '^#' "$users")" 2 "Rome users kept"
+    expect_status 1 ctl rome add x
+    expect_grep 'Cuven Rome is off' "$env/err"
+
+    for bad in "--rome --no-rome" "--rome-0rtt --no-rome-0rtt" "--rome-turbo-mbps 100001" "--rome-turbo-mbps x" \
+        "--rome-turbo-mbps" "--rome=1" "--no-rome=yes"; do
+        # shellcheck disable=SC2086 # The options are split on purpose.
+        expect_status 2 bash "$vps/cuven-install.sh" $bad
+        expect_grep '^error: ' "$env/err"
+    done
+
+    # A relay build without Rome: asked for, it is refused before the configuration changes.
+    new_env rome-old
+    cat >"$env/relay-old" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -rome-' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-old"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes --no-domain --host 203.0.113.10 --rome
+    expect_grep 'this relay build has no Cuven Rome' "$env/err"
+    [[ ! -e $root/etc/cuven/cuven.conf ]] || fail "the settings were written"
+}
+
 test_installer_first_code() {
     new_env first-code
     expect_status 0 install_cuven --host 203.0.113.10
@@ -2265,7 +2406,7 @@ tests=(
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
-    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
+    test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock test_rome
 )
 failed=()
 for test in "${tests[@]}"; do

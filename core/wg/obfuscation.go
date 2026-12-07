@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"encoding/binary"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -270,7 +271,7 @@ func (o *clientObfuscation) run(ctx context.Context) {
 	if o.delay != nil {
 		var line sync.WaitGroup
 		defer line.Wait()
-		line.Go(func() { o.delay.Run(ctx, o.clock, o.link.sendData) })
+		line.Go(func() { defer crash.Guard("wg/obfuscation:273"); o.delay.Run(ctx, o.clock, o.link.sendData) })
 	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()

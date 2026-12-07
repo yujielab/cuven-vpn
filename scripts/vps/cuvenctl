@@ -39,6 +39,7 @@ export PATH LC_ALL=C
     WG_CONF=$WG_DIR/wg-cuven.conf
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
+    ROME_USERS=$CONF_DIR/rome-users
     REVOKED=$CONF_DIR/revoked
     LOCK_FILE=$CONF_DIR/lock
     TXN_DIR=$CONF_DIR/.txn
@@ -92,6 +93,10 @@ valid_expires() {
 }
 
 valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (($1 <= 65535)); }
+
+# valid_turbo_mbps accepts the Rome turbo cap in Mbit/s: 0 (no turbo) to
+# 100000, as cuven-wg-relay -rome-turbo-max-mbps takes it.
+valid_turbo_mbps() { [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]] && (($1 <= 100000)); }
 
 valid_ipv4() {
     local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -237,7 +242,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
@@ -249,7 +254,8 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -292,6 +298,9 @@ load_settings() {
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
+        rome) S_ROME=$value ;;
+        rome_0rtt) S_ROME_0RTT=$value ;;
+        rome_turbo_mbps) S_ROME_TURBO=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -360,6 +369,15 @@ count_codes() {
         return 0
     }
     awk -F '\t' '$0 !~ /^#/ && NF >= 7 { n++ } END { print n + 0 }' "$CODES"
+}
+
+# count_rome_users prints the number of users in the Rome users file.
+count_rome_users() {
+    [[ -f $ROME_USERS ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk '{ sub(/#.*/, ""); if ($0 ~ /[^ \t\r]/) n++ } END { print n + 0 }' "$ROME_USERS"
 }
 
 # name_taken succeeds when a client, a code or the code of a device has the
@@ -480,6 +498,20 @@ Single-device clients:
                     text, --payload-only prints only the payload text.
   remove NAME       revoke a single-device client, or a device (as device
                     revoke): remove its WireGuard peer and relay key
+
+Cuven Rome users (on a server installed with --rome):
+  rome add NAME [--rate MBPS] [--turbo MBPS] [--sessions N]
+           [--show-text | --payload-only]
+                    add a user and print its ROME1 link as a QR code once.
+                    The link holds the user's private key; the server keeps
+                    only the public key. --rate caps the user's downlink,
+                    --turbo lets it ask for 极速模式 up to MBPS (within the
+                    server's --rome-turbo-mbps), --sessions caps its
+                    concurrent sessions (1 to 64, default 4).
+  rome remove NAME  remove a user; its sessions end at once
+  rome disable NAME suspend a user (its sessions end); rome enable NAME
+                    lets it connect again with the same link
+  rome list         list the users
 
   list              list the codes, the clients and the devices
   status [--peers]  show the services, the server settings and the counts;
@@ -639,14 +671,22 @@ free_host_number() {
 # itself cannot hand the lock to it. The relay owns the status file's directory, so the file is
 # read without following a link, without blocking on a FIFO and at most 512 bytes of it.
 reload_relay() {
-    local keys codes want status
+    local keys codes rome_users=0 want status
     keys=$(count_relay_keys) codes=$(count_codes)
-    if ((keys + codes == 0)); then
+    ((S_ROME == 0)) || rome_users=$(count_rome_users)
+    if ((keys + codes + rome_users == 0)); then
         systemctl disable --now "$RELAY_UNIT" >/dev/null 2>&1 9>&- || true
-        warn "no relay key and no code is left, so $RELAY_UNIT was stopped"
+        if ((S_ROME)); then
+            warn "no relay key, no code and no Rome user is left, so $RELAY_UNIT was stopped"
+        else
+            warn "no relay key and no code is left, so $RELAY_UNIT was stopped"
+        fi
         return 0
     fi
     want="relay-keys=$(sha256sum <"$RELAY_KEYS" | cut -d ' ' -f 1) enroll-keys=$(sha256sum <"$ENROLL_KEYS" | cut -d ' ' -f 1)"
+    if ((S_ROME)); then
+        want+=" rome-users=$(sha256sum <"$ROME_USERS" | cut -d ' ' -f 1)"
+    fi
     if systemctl is-active --quiet "$RELAY_UNIT"; then
         systemctl reload "$RELAY_UNIT" 9>&- || return 1
     else
@@ -867,6 +907,236 @@ cmd_remove() {
         die "the peer of $name was removed, but the relay may still accept its key: $(reload_message "$reload")"
     fi
     log "Removed client $name. Its QR code no longer connects."
+}
+
+# require_rome stops unless the server serves Cuven Rome.
+require_rome() {
+    ((S_ROME)) || die "Cuven Rome is off on this server; turn it on with: cuven-install.sh --rome"
+    [[ -f $ROME_USERS ]] || die "$ROME_USERS is missing; run cuven-install.sh --rome again"
+}
+
+# valid_mbps accepts a rate of 1 to 100000 Mbit/s.
+valid_mbps() { [[ $1 =~ ^[1-9][0-9]{0,5}$ ]] && (($1 <= 100000)); }
+
+# rome_find succeeds when the Rome users file has a user named $1: the name
+# is the comment of its line.
+rome_find() {
+    awk -v name="$1" '{
+            i = index($0, "#")
+            if (i > 1) {
+                comment = substr($0, i + 1)
+                gsub(/^[ \t]+|[ \t\r]+$/, "", comment)
+                if (comment == name && substr($0, 1, i - 1) ~ /[^ \t]/)
+                    found = 1
+            }
+        } END { exit !found }' "$ROME_USERS"
+}
+
+# rome_edit rewrites the Rome users file: the line of user $1 is dropped
+# (remove), or gets (disable) or loses (enable) the disabled option.
+rome_edit() {
+    awk -v name="$1" -v action="$2" '{
+            i = index($0, "#")
+            if (i > 1) {
+                comment = substr($0, i + 1)
+                gsub(/^[ \t]+|[ \t\r]+$/, "", comment)
+                fields = substr($0, 1, i - 1)
+                if (comment == name && fields ~ /[^ \t]/) {
+                    if (action == "remove")
+                        next
+                    n = split(fields, f, /[ \t]+/)
+                    line = ""
+                    for (j = 1; j <= n; j++)
+                        if (f[j] != "" && f[j] != "disabled")
+                            line = line (line == "" ? "" : " ") f[j]
+                    if (action == "disable")
+                        line = line " disabled"
+                    print line " # " name
+                    next
+                }
+            }
+            print
+        }' "$ROME_USERS" | write_file "$ROME_USERS" 0640 "root:$RELAY_USER"
+}
+
+cmd_rome() {
+    local action=${1:-}
+    (($# == 0)) || shift
+    case $action in
+    add) cmd_rome_add "$@" ;;
+    remove | disable | enable)
+        (($# == 1)) || usage_error "rome $action takes one NAME"
+        local name=$1 reload=0
+        valid_name "$name" || usage_error "NAME must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+        require_root rome "$action" "$name"
+        require_installed
+        require_rome
+        lock
+        rome_find "$name" || die "there is no Rome user named $name (see cuvenctl rome list)"
+        rome_edit "$name" "$action" || die "could not update $ROME_USERS"
+        reload_relay || reload=$?
+        if ((reload)); then
+            die "$ROME_USERS was updated, but the relay did not take it up: $(reload_message "$reload")"
+        fi
+        case $action in
+        remove) log "Removed Rome user $name: its sessions ended and its link no longer connects." ;;
+        disable) log "Suspended Rome user $name: its sessions ended. cuvenctl rome enable $name lets it connect again." ;;
+        enable) log "Rome user $name can connect again with its link." ;;
+        esac
+        ;;
+    list)
+        (($# == 0)) || usage_error "rome list takes no arguments"
+        require_root rome list
+        require_installed
+        require_rome
+        lock
+        rome_list
+        ;;
+    *) usage_error "rome takes add, remove, disable, enable or list" ;;
+    esac
+}
+
+# rome_list prints the Rome users: name, state, sessions, rate and turbo
+# caps, and key ID.
+rome_list() {
+    local turbo=none
+    ((S_ROME_TURBO == 0)) || turbo="up to $S_ROME_TURBO Mbit/s per user"
+    printf 'Rome users: %s (server turbo: %s)\n' "$(count_rome_users)" "$turbo"
+    awk '
+        function mbps(bytes) {
+            if (bytes == "" || bytes == 0)
+                return "-"
+            return sprintf("%g Mbit/s", bytes / 125000)
+        }
+        {
+            line = $0
+            name = "-"
+            i = index(line, "#")
+            if (i > 0) {
+                name = substr(line, i + 1)
+                gsub(/^[ \t]+|[ \t\r]+$/, "", name)
+                line = substr(line, 1, i - 1)
+            }
+            n = split(line, f, /[ \t]+/)
+            id = ""
+            state = "active"
+            sessions = 4
+            rate = ""
+            turbo = ""
+            for (j = 1; j <= n; j++) {
+                if (f[j] == "")
+                    continue
+                if (id == "") {
+                    id = f[j]
+                    continue
+                }
+                if (f[j] == "disabled")
+                    state = "disabled"
+                else if (f[j] ~ /^sessions=/)
+                    sessions = substr(f[j], 10)
+                else if (f[j] ~ /^rate=/)
+                    rate = substr(f[j], 6)
+                else if (f[j] ~ /^turbo=/)
+                    turbo = substr(f[j], 7)
+            }
+            if (id == "")
+                next
+            if (name == "")
+                name = "-"
+            printf "  %-32s %-8s sessions %-3s rate %-14s turbo %-14s key %s\n", name, state, sessions, mbps(rate), mbps(turbo), id
+        }' "$ROME_USERS"
+}
+
+cmd_rome_add() {
+    local name='' show_text=0 payload_only=0 rate='' turbo='' sessions='' option value
+    while (($# > 0)); do
+        option=$1 value=''
+        case $option in
+        --rate=* | --turbo=* | --sessions=*)
+            value=${option#*=}
+            option=${option%%=*}
+            ;;
+        --rate | --turbo | --sessions)
+            (($# >= 2)) || usage_error "$option requires a value"
+            value=$2
+            shift
+            ;;
+        esac
+        case $option in
+        --show-text) show_text=1 ;;
+        --payload-only) payload_only=1 ;;
+        --rate) rate=$value ;;
+        --turbo) turbo=$value ;;
+        --sessions) sessions=$value ;;
+        -*) usage_error "unknown rome add option $option" ;;
+        *)
+            [[ -z $name ]] || usage_error "rome add takes one NAME"
+            name=$option
+            ;;
+        esac
+        shift
+    done
+    [[ -n $name ]] || usage_error "rome add requires a NAME"
+    ((show_text + payload_only < 2)) || usage_error "--show-text and --payload-only cannot be combined"
+    valid_name "$name" || usage_error "NAME must be 1 to 32 characters from A-Z a-z 0-9 . _ -"
+    [[ -z $rate ]] || valid_mbps "$rate" || usage_error "--rate must be 1 to 100000 (Mbit/s)"
+    [[ -z $turbo ]] || valid_mbps "$turbo" || usage_error "--turbo must be 1 to 100000 (Mbit/s)"
+    [[ -z $sessions ]] || { [[ $sessions =~ ^[1-9][0-9]?$ ]] && ((sessions <= 64)); } ||
+        usage_error "--sessions must be 1 to 64"
+    require_root rome add "$name"
+    require_installed
+    require_rome
+    lock
+
+    ! rome_find "$name" || die "a Rome user named $name already exists (cuvenctl rome remove $name removes it)"
+    local link_arguments=(-payload-name "$name" -payload-host "$S_HOST" -payload-port "$S_PORT") pin
+    if [[ -n $S_DOMAIN ]]; then
+        link_arguments+=(-payload-sni "$S_DOMAIN")
+    else
+        pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
+        link_arguments+=(-payload-pin "$pin")
+    fi
+
+    # The private key exists only in the link: in a variable, never in a file or a command line.
+    make_secret_dir
+    local payload line options=''
+    payload=$("$RELAY_BIN" -rome-new-user -rome-user-out "$SECRETS/rome-user" "${link_arguments[@]}") ||
+        die "could not create the Rome user"
+    [[ $payload == ROME1:* && $payload != *$'\n'* ]] || die "cuven-wg-relay printed an unexpected link"
+    line=$(<"$SECRETS/rome-user")
+    [[ $line =~ ^[A-Za-z0-9_-]{22}\ [A-Za-z0-9_-]{43}$ ]] || die "cuven-wg-relay wrote an unexpected users line"
+    [[ -z $sessions ]] || options+=" sessions=$sessions"
+    [[ -z $rate ]] || options+=" rate=$((rate * 125000))"
+    [[ -z $turbo ]] || options+=" turbo=$((turbo * 125000))"
+    {
+        awk 1 "$ROME_USERS"
+        printf '%s%s # %s\n' "$line" "$options" "$name"
+    } | write_file "$ROME_USERS" 0640 "root:$RELAY_USER" || die "could not update $ROME_USERS"
+    cleanup
+
+    local reload=0
+    reload_relay || reload=$?
+    if ((payload_only)); then
+        log "The link holds the private key of Rome user $name; treat it like a password."
+    else
+        log ""
+        log "Rome user $name"
+        log "WARNING: this QR code holds the user's private key. Scan it only with the Cuven Rome client on the"
+        log "device it is for, and do not photograph or share it. It is shown only once: the server keeps"
+        log "only the public key. Remove it with: cuvenctl rome remove $name"
+    fi
+    if [[ -n $turbo ]]; then
+        if ((S_ROME_TURBO == 0)); then
+            warn "the server offers no turbo, so --turbo takes effect only after cuven-install.sh --rome-turbo-mbps N"
+        elif ((turbo > S_ROME_TURBO)); then
+            warn "the server's turbo cap of $S_ROME_TURBO Mbit/s is lower than --turbo $turbo and applies"
+        fi
+    fi
+    show_payload "$payload" "$show_text" "$payload_only"
+    payload=''
+    if ((reload)); then
+        die "$(reload_message "$reload")"
+    fi
 }
 
 # parse_code_options reads the arguments of a code or device command into
@@ -1102,6 +1372,11 @@ cmd_status() {
     read -r clients devices codes open keys <<<"$(sed -E 's/[a-z-]+=//g' <<<"$counts")"
     printf 'clients: %s of %s (%s from multi-device codes); codes: %s (%s open); relay keys: %s of %s\n' \
         "$clients" "$MAX_CLIENTS" "$devices" "$codes" "$open" "$keys" "$MAX_RELAY_KEYS"
+    if ((S_ROME)); then
+        printf 'Cuven Rome: on, %s user(s), turbo %s, 0-RTT %s\n' "$(count_rome_users)" \
+            "$( ((S_ROME_TURBO == 0)) && printf 'off' || printf 'up to %s Mbit/s' "$S_ROME_TURBO")" \
+            "$( ((S_ROME_0RTT)) && printf 'on' || printf 'off')"
+    fi
     printf 'installed release: %s\n' "${S_VERSION:-local build}"
     printf 'tcp termination (experimental): %s\n' "$( ((S_TCP_TERM)) && printf on || printf off)"
     printf '0-RTT for 快速恢复连接 (experimental): %s\n' "$( ((S_EARLY_DATA)) && printf on || printf off)"
@@ -1403,7 +1678,9 @@ cmd_uninstall() {
     if ! load_settings; then
         warn "$SETTINGS is missing; removing what is left"
     fi
-    confirm "Remove Cuven Solomon: the relay, the WireGuard interface $WG_IF, $(client_count) client(s) and device(s), $(count_codes) code(s) and all their keys?" ||
+    local rome=''
+    [[ ! -f $ROME_USERS ]] || rome=", $(count_rome_users) Cuven Rome user(s)"
+    confirm "Remove Cuven Solomon: the relay, the WireGuard interface $WG_IF, $(client_count) client(s) and device(s), $(count_codes) code(s)$rome and all their keys?" ||
         die "cancelled"
     if [[ -d $CONF_DIR ]]; then
         exec 9>>"$LOCK_FILE"
@@ -1477,6 +1754,7 @@ main() {
     device) cmd_device "$@" ;;
     add-client) cmd_add_client "$@" ;;
     remove) cmd_remove "$@" ;;
+    rome) cmd_rome "$@" ;;
     list) cmd_list "$@" ;;
     status) cmd_status "$@" ;;
     perf) cmd_perf "$@" ;;

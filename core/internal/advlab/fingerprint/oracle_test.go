@@ -44,6 +44,10 @@ func loadChromium(t *testing.T) []*Flight {
 	return out
 }
 
+// ownSocket, as a source connection ID length, dials with quic.Dial: a socket of the connection's own, whose
+// single-use transport is the only one that allows an empty client SCID.
+const ownSocket = -1
+
 // recordQUIC dials a recorder n times with config and returns each first flight.
 func recordQUIC(t *testing.T, n int, config func() (*quic.Config, int)) []*Flight {
 	t.Helper()
@@ -58,12 +62,20 @@ func recordQUIC(t *testing.T, n int, config func() (*quic.Config, int)) []*Fligh
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr := &quic.Transport{Conn: socket, ConnectionIDLength: scid}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		go tr.Dial(ctx, r.Addr(), &tls.Config{ServerName: CaptureName, NextProtos: []string{"h3"}}, qc)
+		tc := &tls.Config{ServerName: CaptureName, NextProtos: []string{"h3"}}
+		var tr *quic.Transport
+		if scid == ownSocket {
+			go quic.Dial(ctx, socket, r.Addr(), tc, qc)
+		} else {
+			tr = &quic.Transport{Conn: socket, ConnectionIDLength: scid}
+			go tr.Dial(ctx, r.Addr(), tc, qc)
+		}
 		fl, _, err := r.Wait(ctx)
 		cancel()
-		tr.Close()
+		if tr != nil {
+			tr.Close()
+		}
 		socket.Close()
 		r.Close()
 		if err != nil {
@@ -76,7 +88,9 @@ func recordQUIC(t *testing.T, n int, config func() (*quic.Config, int)) []*Fligh
 
 func stockQUIC() (*quic.Config, int) { return &quic.Config{}, 0 }
 
-func chromiumPersona(t *testing.T) func() (*quic.Config, int) {
+// chromiumPersona dials with the committed persona; own dials as the Rome client does (ROME-v1 §4.4), with a socket
+// of its own and an empty SCID, Chromium's.
+func chromiumPersona(t *testing.T, own bool) func() (*quic.Config, int) {
 	data, err := os.ReadFile("../../../chrometls/persona/testdata/chromium-158-loopback.json")
 	if err != nil {
 		t.Fatal(err)
@@ -85,12 +99,16 @@ func chromiumPersona(t *testing.T) func() (*quic.Config, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	scid := p.Initial.SCIDLength
+	if own {
+		p.Initial.SCIDLength, scid = 0, ownSocket
+	}
 	return func() (*quic.Config, int) {
-		c, err := chrometls.QUICPersonaConfig(&quic.Config{}, chrometls.QUICOptions{Pin: make([]byte, 32), Persona: p})
+		c, err := chrometls.QUICPersonaConfig(&quic.Config{}, chrometls.QUICOptions{Pin: make([]byte, 32), Persona: p, OwnSocket: own})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c, p.Initial.SCIDLength
+		return c, scid
 	}
 }
 
@@ -157,14 +175,21 @@ func TestOracleOfTheOracle(t *testing.T) {
 // TestP2Oracle measures the QUIC persona (chromium-158-loopback) against Chromium per feature group. DESIGN14's gate
 // is AUC ≤ 0.55 per group with N ≥ 2000 per side; with the committed set it only reports (see the persona's
 // README): the QUIC persona stays off and 实验性 until the gate passes.
+// "own socket" is the persona as the Rome client sends it (ROME-v1 §4.4): an empty SCID on a socket of its own.
 func TestP2Oracle(t *testing.T) {
 	chromium := features(loadChromium(t))
-	persona := features(recordQUIC(t, len(chromium), chromiumPersona(t)))
-	for _, g := range []string{"hello", "transport", "initial"} {
-		s, err := Separate(group(persona, g), group(chromium, g), newLogistic, 3)
-		if err != nil {
-			t.Fatal(err)
+	for _, own := range []bool{false, true} {
+		name := "persona"
+		if own {
+			name = "persona, own socket"
 		}
-		t.Logf("persona vs Chromium, %s: AUC %.3f [%.3f, %.3f], N %d/%d, top %v", g, s.AUC, s.Low, s.High, s.N0, s.N1, s.TopWeights)
+		persona := features(recordQUIC(t, len(chromium), chromiumPersona(t, own)))
+		for _, g := range []string{"hello", "transport", "initial"} {
+			s, err := Separate(group(persona, g), group(chromium, g), newLogistic, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s vs Chromium, %s: AUC %.3f [%.3f, %.3f], N %d/%d, top %v", name, g, s.AUC, s.Low, s.High, s.N0, s.N1, s.TopWeights)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"net"
 	"net/http"
@@ -512,9 +513,9 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		carrier.trm = p.opts.trm
 	}
 	carrier.applyAtConnect(p.opts.cc)
-	go carrier.receiveDatagrams()
-	go carrier.receiveCapsules()
-	go carrier.writeLoop()
+	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
+	crash.Go("wg/https3:509 carrier.receiveCapsules", func() { carrier.receiveCapsules() })
+	crash.Go("wg/https3:510 carrier.writeLoop", func() { carrier.writeLoop() })
 	return carrier, codec, nil
 }
 

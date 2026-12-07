@@ -315,6 +315,12 @@ func newDecoyProxy(raw string) (http.Handler, error) {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target) // Also replaces the Host header with the target host.
 			stripCarrierHeaders(r.Out.Header)
+			// A request that arrived in 0-RTT data (Rome's -rome-0rtt lets the listener accept it) can be replayed:
+			// tell the origin, as the persona reference does, so it can answer 425 (RFC 8470).
+			r.Out.Header.Del("Early-Data")
+			if r.In.TLS != nil && !r.In.TLS.HandshakeComplete {
+				r.Out.Header.Set("Early-Data", "1")
+			}
 		},
 		Transport: &http.Transport{
 			DialContext:            dialer.DialContext,
@@ -418,7 +424,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 	}
 	defer release()
 	admission := newDecoyAdmission()
-	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona, nil, opts.H2liteRelay, nil)
+	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona, nil, opts.H2liteRelay, nil, nil)
 }
 
 // serveTCP serves the relay's TCP port, whose connections admission bounds:
@@ -435,7 +441,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 // the speed test and the routes, so TLS 1.2 only ever gets the decoy.
 func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
 	decoy http.Handler, h3Port int, admission *tcpAdmission, persona bool, router *mirageRouter, h2lite bool,
-	twin *twinRoute) error {
+	twin *twinRoute, rome *RomeServer) error {
 	altSvc := personaAltSvc(h3Port, persona)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -458,13 +464,16 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 				if hub != nil && tls13 && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
 					return
 				}
+				if tls13 && rome.serveH2(w, r) {
+					return
+				}
 				if routes != nil && !isCarrierShaped(r) && tls13 && routes.ServeRoute(w, r) {
 					return
 				}
 				w.Header().Set("Alt-Svc", altSvc)
 				decoy.ServeHTTP(w, r)
 			}),
-			HTTP2:             tcpHTTP2Config(hub != nil),
+			HTTP2:             tcpHTTP2Config(hub != nil, rome != nil),
 			TLSConfig:         config,
 			ReadHeaderTimeout: decoyReadHeaderTimeout,
 			ReadTimeout:       decoyReadTimeout,

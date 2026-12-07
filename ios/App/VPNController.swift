@@ -302,7 +302,11 @@ final class VPNController: ObservableObject {
             let chosen = ConfigurationChoice.preferred(cuven.map(Self.choiceCandidate))
             let existing = chosen.map { cuven[$0] }
             manager = existing ?? NETunnelProviderManager()
-            duplicateConfigurations = cuven.filter { $0 !== existing }
+            // loadAllFromPreferences returns only this app's configurations. One that is not
+            // recognisable as Cuven Solomon's (no provider identifier and no saved profile, as
+            // under a re-signing whose profile iOS does not keep) is still this app's: it goes with
+            // the next save like a duplicate, so configurations never pile up.
+            duplicateConfigurations = managers.filter { $0 !== existing }
             if managers.isEmpty {
                 // No configuration of this app exists (never saved, or removed in Settings), so
                 // nothing of this app refers to the items it stored. Another copy of Cuven Solomon
@@ -1018,7 +1022,9 @@ final class VPNController: ObservableObject {
         var references: [Data] = []
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            for candidate in managers where Self.isCuven(candidate) {
+            // Every configuration of this app, including ones iOS returns without their provider
+            // identifier or profile (诊断 shows them as 「其他」).
+            for candidate in managers {
                 references += Self.credentialReferences(of: candidate)
                 try await candidate.removeFromPreferences()
             }

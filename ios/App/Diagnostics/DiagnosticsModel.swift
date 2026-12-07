@@ -152,6 +152,8 @@ final class DiagnosticsModel {
             },
             dnsPath: snapshot?.protection.dnsPathValue,
             lastStop: vpn.credentialAccessGroup().flatMap { LastStopKeychain(accessGroup: $0).read() },
+            corePanic: snapshot?.corePanic,
+            corePanicMinute: snapshot?.corePanicMinute,
             tunnelRunning: vpn.status == .connected || vpn.status == .connecting || vpn.status == .reasserting
         )
         document = DiagnosticsDocument.make(facts)

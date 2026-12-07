@@ -1,5 +1,5 @@
 {
- "grammar": 1,
+ "grammar": 2,
  "name": "chromium-158-loopback",
  "source": "Chromium 158 headless, loopback capture, 2026-12",
  "tcp": {
@@ -266,6 +266,7 @@
  "initial": {
   "dcidLength": 8,
   "firstPacketNumber": 1,
+  "firstPacketNumberLength": 1,
   "scidLength": 8,
   "packetSize": 1250,
   "fragments": [
@@ -277,7 +278,7 @@
    0,
    0
   ],
-  "chaos": {"packets": [2, 2], "pieces": [3, 12], "pings": [2, 10], "paddings": [1, 7], "paddingLength": [1, 162]}
+  "chaos": {"packets": [2, 2], "pieces": [3, 12], "pings": [2, 10], "paddings": [1, 7], "paddingLength": [1, 162], "head": [55, 86], "splits": [2, 10]}
  },
  "h2": {
   "settings": [
