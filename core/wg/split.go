@@ -60,6 +60,9 @@ type splitReassembler struct {
 	// newest is the newest split id seen (serial arithmetic), once seen is set.
 	newest uint16
 	seen   bool
+	// candidate is a far-ahead id waiting for a second piece near it before the tracker moves there (hasCandidate).
+	candidate    uint16
+	hasCandidate bool
 }
 
 // splitBehind is how far id is behind newest in u16 serial arithmetic (negative when ahead). A distance of exactly
@@ -91,16 +94,25 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	switch d := splitBehind(r.newest, id); {
 	case !r.seen:
 		r.newest, r.seen = id, true
-	case d < -splitWindow || d > splitWindow:
-		// A jump of more than the window either way: the peer's id sequence restarted (a lifetime mismatch) or one
-		// piece was far off. Start over at this id (pending halves given up) rather than refuse every genuine piece
-		// until the u16 wraps (R3's poisoning probe).
+	case d > splitWindow || d < -splitWindow:
+		// Far from the newest id, either way: a piece the path held back past the window (a radio retransmission,
+		// ECMP), one stray piece, or the peer's sequence restarted (a lifetime mismatch). The piece costs only itself
+		// (counted incomplete) and nothing moves, unless the very next piece lands near it too: then the sequence
+		// really moved, and the tracker follows (pending halves given up). R3: resetting on a single late piece, and
+		// back on the next current one, was sustained loss under ordinary reordering.
+		if !r.hasCandidate || abs(splitBehind(r.candidate, id)) > splitWindow {
+			r.candidate, r.hasCandidate = id, true
+			r.incomplete++
+			return dst, false
+		}
 		r.incomplete += uint64(len(r.pending))
 		clear(r.pending)
 		r.nrecent, r.next = 0, 0
-		r.newest = id
+		r.newest, r.hasCandidate = id, false
 	case d < 0:
-		r.newest = id
+		r.newest, r.hasCandidate = id, false
+	default:
+		r.hasCandidate = false
 	}
 	r.expireLocked(now)
 	if r.recentLocked(id) {
@@ -147,6 +159,13 @@ func splitPair(index int, piece, other []byte) bool {
 	}
 	d := len(first) - len(second)
 	return d == 0 || d == 1
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
 func (r *splitReassembler) recentLocked(id uint16) bool {

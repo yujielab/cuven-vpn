@@ -186,7 +186,7 @@ func TestSplitReassembler(t *testing.T) {
 		}
 	})
 	// R3's poisoning probe: 10 pairs at 100–109, one stray piece at 20100, then 5,000 genuine pairs at 110–5109.
-	t.Run("a far-off piece resets, never blocks", func(t *testing.T) {
+	t.Run("poisoning: a stray far-off piece never blocks", func(t *testing.T) {
 		r := newSplitReassembler()
 		advance(r, 100, 10)
 		r.add(20100, 0, 2, a, now, time.Second, nil)
@@ -200,6 +200,84 @@ func TestSplitReassembler(t *testing.T) {
 		}
 		if delivered < 4990 {
 			t.Fatalf("%d of 5000 genuine pairs delivered after a stray piece", delivered)
+		}
+	})
+	// R3: steady traffic with halves in flight, then one piece 1500 ids behind: it costs only itself.
+	t.Run("one late piece far behind costs only itself", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 2000, 50)
+		for id := uint16(2050); id < 2070; id++ { // 20 halves in flight
+			r.add(id, 0, 2, a, now, time.Second, nil)
+		}
+		before := r.incompleteCount()
+		if _, ok := r.add(2070-1500, 1, 2, b, now, time.Second, nil); ok {
+			t.Fatal("a far-behind piece completed something")
+		}
+		if r.incompleteCount() != before+1 {
+			t.Fatalf("incomplete +%d, want +1", r.incompleteCount()-before)
+		}
+		delivered := 0
+		for id := uint16(2050); id < 2070; id++ {
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		for i := range 100 {
+			id := uint16(2070 + i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered != 120 {
+			t.Fatalf("%d of 120 pairs completed after a late piece", delivered)
+		}
+	})
+	t.Run("a lone far-ahead stray costs nothing", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 300, 10)
+		r.add(30000, 0, 2, a, now, time.Second, nil)
+		before := r.incompleteCount()
+		delivered := 0
+		for i := range 100 {
+			id := uint16(310 + i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered != 100 || r.incompleteCount() != before {
+			t.Fatalf("%d of 100 delivered, incomplete +%d", delivered, r.incompleteCount()-before)
+		}
+	})
+	t.Run("a sequence restarted behind is followed after two pieces", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 5000, 10)
+		delivered := 0
+		for i := range 100 { // the peer restarted at 0, 5,000 ids behind
+			id := uint16(i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered < 99 {
+			t.Fatalf("%d of 100 delivered after a restart behind", delivered)
+		}
+	})
+	t.Run("a restarted sequence is followed after two pieces", func(t *testing.T) {
+		r := newSplitReassembler()
+		advance(r, 40000, 10)
+		delivered := 0
+		for i := range 100 { // the peer restarted at 0
+			id := uint16(i)
+			r.add(id, 0, 2, a, now, time.Second, nil)
+			if got, ok := r.add(id, 1, 2, b, now, time.Second, nil); ok && bytes.Equal(got, payload) {
+				delivered++
+			}
+		}
+		if delivered < 99 {
+			t.Fatalf("%d of 100 delivered after a restart", delivered)
 		}
 	})
 	t.Run("a late piece of a completed id opens nothing", func(t *testing.T) {
