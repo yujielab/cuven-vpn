@@ -5,7 +5,7 @@ set -e
 D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TC=${CUVEN_SWIFT_TC:-$HOME/.cache/cuven-swift/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin}
 R=${CUVEN_IOS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../ios" && pwd)}
-TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests SpeedTestLogicTests SpeedTestStateTests SpeedTestModelTests SpeedTestUIGeometryTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests RelaySegmentTests ExperimentalTests ModuleTransferTests ComparisonRecorderTests ComparisonRecordTests ComparisonFileStoreTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests KeyExchangeRowsTests StartPipelineTests"
+TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests SpeedTestLogicTests SpeedTestStateTests SpeedTestModelTests SpeedTestUIGeometryTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests RelaySegmentTests ExperimentalTests ModuleTransferTests ComparisonRecorderTests ComparisonRecordTests ComparisonFileStoreTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests KeyExchangeRowsTests StartPipelineTests HysteriaRemovalTests"
 mkdir -p $D/tests $D/stubs
 rm -f $D/tests/*.swift
 for t in $TESTS; do grep -v '^@testable import Cuven' $R/Tests/$t.swift > $D/tests/$t.swift; done
@@ -38,7 +38,7 @@ SOURCES="$R/App/Diagnostics/MessageLedger.swift $R/App/Diagnostics/CodeSignature
 $R/App/Diagnostics/DiagnosticsVerdict.swift $R/App/Diagnostics/DiagnosticsDocument.swift $R/App/Diagnostics/DiagnosticsChecks.swift $R/App/ProviderRequest.swift
 $R/App/ConfigurationChoice.swift $R/App/Screens/Monitor/StatsReadOutcome.swift $R/App/Screens/Monitor/StatsDerivation.swift
 $R/Shared/AppMessageRoute.swift $R/Shared/ExemptionSettings.swift $R/Shared/NotificationPreferences.swift
-$R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift $R/Shared/LastStopRecord.swift $R/Shared/ConfigurationMirror.swift
+$R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift $R/Shared/LastStopRecord.swift $R/Shared/ConfigurationMirror.swift $R/Shared/HysteriaMigration.swift
 $R/Shared/Mailbox.swift $R/Shared/MailboxCipher.swift $R/App/Screens/Monitor/StatsMailbox.swift
 $R/App/ServerConfiguration.swift $R/App/CuvenPayload.swift
 $R/App/Screens/Monitor/TrafficFormat.swift
@@ -54,7 +54,7 @@ $R/App/Screens/Security/SecurityMatrix.swift $R/App/SpeedTest/RelaySegment.swift
 $R/App/Experimental/ExperimentalCatalog.swift $R/App/Experimental/ComparisonRun.swift $R/Shared/ExperimentalStart.swift $R/Shared/ModuleTransfer.swift $R/App/Experimental/ComparisonRecorder.swift $R/App/Experimental/ComparisonFileStore.swift $R/App/Screens/Monitor/LengthMeter.swift $R/App/Screens/Monitor/TunnelCCLine.swift $R/App/Screens/Monitor/KeyExchangeRows.swift $R/Shared/ModuleSeqFloor.swift $R/Shared/TrackerShield.swift $R/App/State/PrivacyReportModel.swift $R/App/State/TrackerShieldDelivery.swift $R/Shared/PacketBatch.swift $R/Shared/ShieldReading.swift $R/Shared/StartPipeline.swift
 $R/App/Screens/Monitor/ProtectionStatus.swift $R/Shared/TunnelNetworkPlan.swift
 $R/App/State/LocalHardening.swift $R/App/State/StorageAudit.swift $R/Shared/StorageManifest.swift
-$R/Shared/AdaptiveTransportSelector.swift $R/App/Diagnostics/ExtensionResources.swift
+$R/Shared/LegacyTransportOutcomes.swift $R/App/Diagnostics/ExtensionResources.swift
 $R/App/DeviceRegistrationPhase.swift $R/App/Screens/Settings/SettingsCopy.swift"
 STUBS=$(ls $D/stubs/*.swift 2>/dev/null || true)
 # The mailbox's cipher imports CryptoKit: a functional test double (real SHA256 and HMAC, an
