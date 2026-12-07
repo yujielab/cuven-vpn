@@ -1,0 +1,246 @@
+package cuventransport
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+)
+
+// TCP termination in 标准模式 (docs/roadmap/TCP-TERM.md, DECISIONS #7; 实验性, off unless the relay offers NEG trm
+// with -tcp-termination): an authorized carrier session that was granted trm may open CONNECT streams on its own
+// connection, each one TCP connection the relay dials to the destination and splices. UDP and everything else stay
+// WireGuard. CONNECT streams carry no envelopes, so ENVELOPE-V4's TCP key context is unaffected. Nothing is logged or
+// persisted; the counters hold totals only.
+
+const (
+	// tcpTermSessionStreams bounds a session's concurrent streams (the client's flow limit is 96).
+	tcpTermSessionStreams = 128
+	// tcpTermStreamCost is what one stream costs the global cap: its copy buffers, 32 KiB each way.
+	tcpTermStreamCost = 64 << 10
+	tcpTermCopyBuffer = 32 << 10
+	// tcpTermIdle closes a stream with no byte either way for this long.
+	tcpTermIdle = 2 * time.Hour
+	// tcpTermDialTimeout bounds the relay's connect to the destination.
+	tcpTermDialTimeout = 10 * time.Second
+)
+
+var errTCPTermIdle = errors.New("idle")
+
+// tcpTermination is the relay-wide state: the global stream cap, the egress policy and the dialer.
+type tcpTermination struct {
+	limit  int64
+	active atomic.Int64
+	egress *egressPolicy
+	dial   func(ctx context.Context, address string) (net.Conn, error)
+	now    func() time.Time
+	// counters are the operator counters (nil when off).
+	counters *RelayCounters
+}
+
+// newTCPTermination returns the relay-wide state for maxPeers sessions: the global cap is min(maxPeers × 128,
+// carrierWindowBudget() / 64 KiB) streams (R1: from host memory).
+func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counters *RelayCounters) *tcpTermination {
+	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/tcpTermStreamCost)
+	dialer := &net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second}
+	return &tcpTermination{
+		limit: max(limit, 1), egress: egress, counters: counters, now: time.Now,
+		dial: func(ctx context.Context, address string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", address)
+		},
+	}
+}
+
+// tcpTermSession is one carrier session's set of streams; the carrier session owns it and closes it when it ends.
+type tcpTermSession struct {
+	term          *tcpTermination
+	authorization string
+	ctx           context.Context
+	mu            sync.Mutex
+	streams       map[*termStream]struct{}
+	closed        bool
+}
+
+type termStream struct {
+	last   atomic.Int64 // Unix nanoseconds of the last byte either way
+	cancel context.CancelCauseFunc
+}
+
+func (t *tcpTermination) newSession(ctx context.Context, authorization string) *tcpTermSession {
+	return &tcpTermSession{term: t, authorization: authorization, ctx: ctx, streams: map[*termStream]struct{}{}}
+}
+
+// close ends every stream of the session.
+func (s *tcpTermSession) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for st := range s.streams {
+		st.cancel(context.Canceled)
+	}
+}
+
+// admit takes a place for a new stream: within the session's 128 (closing its longest-idle stream when all are
+// taken, R1) and the global cap. It reports false at the global cap or for a closed session (503).
+func (s *tcpTermSession) admit(st *termStream) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if len(s.streams) >= tcpTermSessionStreams {
+		var idlest *termStream
+		for o := range s.streams {
+			if idlest == nil || o.last.Load() < idlest.last.Load() {
+				idlest = o
+			}
+		}
+		idlest.cancel(errTCPTermIdle)
+		delete(s.streams, idlest)
+		s.term.active.Add(-1)
+	}
+	if s.term.active.Add(1) > s.term.limit {
+		s.term.active.Add(-1)
+		return false
+	}
+	s.streams[st] = struct{}{}
+	return true
+}
+
+func (s *tcpTermSession) leave(st *termStream) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.streams[st]; ok {
+		delete(s.streams, st)
+		s.term.active.Add(-1)
+	}
+}
+
+// isConnectTCP reports whether r is a plain CONNECT (RFC 9114 §4.4), not an extended one.
+func isConnectTCP(r *http.Request) bool {
+	return r.Method == http.MethodConnect && r.Header.Get(":protocol") == "" && r.Proto == "HTTP/3.0"
+}
+
+// serveConnectTCP handles a CONNECT stream of a session granted trm on the same connection and reports whether it
+// did; anything else (no such session, a wrong authorization) is left to the decoy. 403: the egress policy (the
+// device answers its app with an RST); 503: a limit (the device sends the SYN through WireGuard); 502: the
+// destination refused or did not answer.
+func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request, stream *http3.Stream) {
+	t := s.term
+	destination, err := netip.ParseAddrPort(r.Host)
+	if err != nil || !t.egress.allowed(destination) {
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusForbidden)
+		return
+	}
+	ctx, cancel := context.WithCancelCause(s.ctx)
+	defer cancel(nil)
+	st := &termStream{cancel: cancel}
+	st.last.Store(t.now().UnixNano())
+	if !s.admit(st) {
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusServiceUnavailable)
+		return
+	}
+	defer s.leave(st)
+	dialCtx, dialCancel := context.WithTimeout(ctx, tcpTermDialTimeout)
+	dest, err := t.dial(dialCtx, destination.String())
+	dialCancel()
+	if err != nil {
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPDialFailed })
+		refuseConnect(w, http.StatusBadGateway)
+		return
+	}
+	defer dest.Close()
+	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
+	w.WriteHeader(http.StatusOK)
+	if http.NewResponseController(w).Flush() != nil {
+		return
+	}
+	splice(ctx, cancel, st, stream, dest, t.now)
+}
+
+// refuseConnect answers a CONNECT stream with status and ends it: HTTP/3 sends a CONNECT's response headers only
+// when flushed.
+func refuseConnect(w http.ResponseWriter, status int) {
+	w.WriteHeader(status)
+	_ = http.NewResponseController(w).Flush()
+}
+
+var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, tcpTermCopyBuffer); return &b }}
+
+// splice copies both ways until both are done or ctx ends: a FIN becomes a FIN (stream close, CloseWrite), an
+// error or a cancellation an abort of both sides (RST_STREAM, a TCP reset).
+func splice(ctx context.Context, cancel context.CancelCauseFunc, st *termStream, stream *http3.Stream, dest net.Conn,
+	now func() time.Time) {
+	var wg sync.WaitGroup
+	abort := func(err error) { cancel(err) }
+	wg.Go(func() { // device → destination
+		if err := copyActive(dest, stream, st, now); err != nil {
+			abort(err)
+			return
+		}
+		if tcp, ok := dest.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+		}
+	})
+	wg.Go(func() { // destination → device
+		if err := copyActive(stream, dest, st, now); err != nil {
+			abort(err)
+			return
+		}
+		_ = stream.Close() // FIN
+	})
+	idle := time.NewTicker(time.Minute)
+	defer idle.Stop()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	for {
+		select {
+		case <-done:
+			return
+		case <-idle.C:
+			if now().Sub(time.Unix(0, st.last.Load())) >= tcpTermIdle {
+				cancel(errTCPTermIdle)
+			}
+		case <-ctx.Done():
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			if tcp, ok := dest.(*net.TCPConn); ok {
+				_ = tcp.SetLinger(0) // an RST toward the destination
+			}
+			_ = dest.Close()
+			<-done
+			return
+		}
+	}
+}
+
+// copyActive copies src to dst with a pooled buffer, marking the stream active on every read; io.EOF is a clean end.
+func copyActive(dst io.Writer, src io.Reader, st *termStream, now func() time.Time) error {
+	buffer := tcpTermBuffers.Get().(*[]byte)
+	defer tcpTermBuffers.Put(buffer)
+	for {
+		n, err := src.Read(*buffer)
+		if n > 0 {
+			st.last.Store(now().UnixNano())
+			if _, werr := dst.Write((*buffer)[:n]); werr != nil {
+				return werr
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
