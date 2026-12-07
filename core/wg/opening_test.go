@@ -144,3 +144,30 @@ func TestNoteFeatures(t *testing.T) {
 		t.Fatal("an old relay lost first-contact coalescing")
 	}
 }
+
+// TestRefusedRelayRecovers (R4): a relay recorded as refusing cw (its operator turned -coalesced-handshake off)
+// is coalesced to again once a later header grants it, in both first-contact and remembered-relays modes.
+func TestRefusedRelayRecovers(t *testing.T) {
+	saved := coalesceFirstContact
+	t.Cleanup(func() { coalesceFirstContact = saved })
+	refusing := cuventransport.RelayFeatures{Present: true, X: cuventransport.RelayExtras{Present: true}}
+	granting := refusing
+	granting.X.Granted = cuventransport.NegSetOf(cuventransport.NegCW)
+	for _, first := range []bool{true, false} {
+		coalesceFirstContact = first
+		o := newOpeningScheduler(true, nil)
+		o.noteFeatures("r", granting)
+		o.noteFeatures("r", refusing)
+		o.hold(testInitiation(1))
+		if p := o.plan(CarrierHTTPS3, "r"); p.Initiation != nil {
+			t.Fatalf("first contact %v: coalesced to a relay that turned cw off", first)
+		}
+		o.noteFeatures("r", granting)
+		if o.refused("r") || !o.granted("r") {
+			t.Fatalf("first contact %v: granted, refused = %v, %v after the relay granted again", first, o.granted("r"), o.refused("r"))
+		}
+		if p := o.plan(CarrierHTTPS3, "r"); p.Initiation == nil {
+			t.Fatalf("first contact %v: a relay that turned cw back on is not coalesced to", first)
+		}
+	}
+}
