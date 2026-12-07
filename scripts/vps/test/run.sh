@@ -590,6 +590,9 @@ test_install_self_signed() {
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
     expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem$' "$unit"
+    # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
+    "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
+        fail "the relay does not offer split envelopes by default"
     local setting
     for setting in User=cuven-relay NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes \
         CapabilityBoundingSet=CAP_NET_BIND_SERVICE AmbientCapabilities=CAP_NET_BIND_SERVICE \

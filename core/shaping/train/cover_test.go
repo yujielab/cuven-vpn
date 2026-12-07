@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -74,5 +75,25 @@ func TestLabPrior(t *testing.T) {
 				t.Fatalf("dir %d: not deterministic at %d", dir, size)
 			}
 		}
+	}
+}
+
+// TestWithCoverIgnoresHandshakes: after an idle gap, WireGuard handshake
+// messages (types 1-3) and keepalives start no cover episode; real data does.
+func TestWithCoverIgnoresHandshakes(t *testing.T) {
+	p := cover.Client(cover.Strong, false, false)
+	t0 := 10 * p.IdleGap
+	hs := Trace{
+		{Time: t0, Dir: Up, Size: wgInitiation, Kind: cuventransport.Data},
+		{Time: t0 + 40*time.Millisecond, Dir: Down, Size: wgResponse, Kind: cuventransport.Data},
+		{Time: t0 + 80*time.Millisecond, Dir: Up, Size: wgKeepalive, Kind: cuventransport.Data},
+		{Time: t0 + 90*time.Millisecond, Dir: Down, Size: wgCookieReply, Kind: cuventransport.Data},
+	}
+	if n := countKind(WithCover(hs, cover.Strong, 1), cuventransport.Cover); n != 0 {
+		t.Fatalf("handshakes started cover: %d entries", n)
+	}
+	real := append(hs, Packet{Time: t0 + 2*p.IdleGap, Dir: Up, Size: 1312, Kind: cuventransport.Data})
+	if n := countKind(WithCover(real, cover.Strong, 1), cuventransport.Cover); n == 0 {
+		t.Fatal("real data after an idle gap started no cover episode")
 	}
 }

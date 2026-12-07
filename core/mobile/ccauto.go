@@ -413,6 +413,7 @@ var (
 	_ throttleViewer   = (*wg.Tunnel)(nil)
 	_ uplinkController = (*wg.Tunnel)(nil)
 	_ ccReporter       = (*wg.Tunnel)(nil)
+	_ innerWaiter      = (*wg.Tunnel)(nil)
 )
 
 // ccSnapshot is the tunnel's controllers as Stats shows them, read off the Stats path: wg's UplinkCC takes the

@@ -239,8 +239,12 @@ func TestRelayPerIPLimit(t *testing.T) {
 	}
 	write(t, upstream, peerB, wireGuardData(3))
 	read(t, b)
+	// B is confirmed, so it no longer counts against the per-IP limit (PROBE-D):
+	// a second device behind the same address gets a session.
 	write(t, c, remote, encode(t, codec, Data, wireGuardData(4)))
-	expectSilence(t, upstream, "relay admitted a second session for one IP")
+	if request, peerC := read(t, upstream); !bytes.Equal(request, wireGuardData(4)) || peerC == peerB {
+		t.Fatal("a confirmed session blocked another device behind its address")
+	}
 
 	other, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)})
 	if err != nil {

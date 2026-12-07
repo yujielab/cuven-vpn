@@ -313,6 +313,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         )
         // 隧道拥塞控制: the choice the core accepted for this session's connections.
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
+        // 对比测试 counts a connection only while the feature under test was on (ComparisonRun).
+        session.experimentsOn = experimentsOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
         // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
@@ -1331,6 +1334,8 @@ private final class Session {
     let routing: TunnelRoutingPolicy
     /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
     var tunnelCC: Int64 = 0
+    /// The ids ExperimentalSet turned on for this session (saved ones and 对比测试's arm).
+    var experimentsOn: [String] = []
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
     var dialFirst = false
     /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
@@ -1567,6 +1572,7 @@ private final class Session {
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
             tunnelCC: tunnelCC,
+            experiments: experimentsOn,
             shield: shield,
             shieldWanted: shieldWanted
         )

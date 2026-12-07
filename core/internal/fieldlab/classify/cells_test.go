@@ -264,3 +264,21 @@ func TestRelayPathMTU(t *testing.T) {
 		}
 	}
 }
+
+// StripTiming keeps sizes, directions and order, zeroes every time and marks the label; the original is unchanged.
+func TestStripTiming(t *testing.T) {
+	in := synthetic("x", 1, 1000, rand.New(rand.NewPCG(3, 4)))
+	out := StripTiming(in)
+	if out[0].Meta.Label != "sizes:x" || len(out[0].Records) != len(in[0].Records) {
+		t.Fatalf("label %q, %d records", out[0].Meta.Label, len(out[0].Records))
+	}
+	for k, r := range out[0].Records {
+		o := in[0].Records[k]
+		if r.T != 0 || r.Size != o.Size || r.Dir != o.Dir {
+			t.Fatalf("record %d: %+v from %+v", k, r, o)
+		}
+	}
+	if in[0].Records[1].T == 0 || in[0].Meta.Label != "x" {
+		t.Fatal("the original changed")
+	}
+}
