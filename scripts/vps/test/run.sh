@@ -991,6 +991,57 @@ test_wildcard() {
     [[ ! -e $token ]] || fail "uninstall kept the token"
 }
 
+# test_tcp_term_early_data: --tcp-termination and --early-data (实验性, opt-in)
+# pass their relay flags, are kept on rerun, are cleared by their --no- forms,
+# show in cuvenctl status, and are refused by a relay build without them.
+test_tcp_term_early_data() {
+    new_env tcp-term
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 2 install_cuven --tcp-termination --no-tcp-termination
+    expect_status 2 install_cuven --early-data --no-early-data
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_no_grep 'tcp-termination|early-data' "$unit"
+    expect_grep '^tcp_termination=0$' "$settings"
+    expect_status 0 install_cuven --tcp-termination --early-data
+    expect_grep '^ExecStart=.* -upstream 127\.0\.0\.1:51820 .* -tcp-termination( |$)' "$unit"
+    expect_grep ' -early-data( |$)' "$unit"
+    expect_grep 'destination address, port and bytes' "$env/err"
+    expect_grep '中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP' "$env/err"
+    expect_grep 'no forward secrecy' "$env/err"
+    expect_grep '^tcp_termination=1$' "$settings"
+    expect_grep '^early_data=1$' "$settings"
+    expect_status 0 ctl status
+    expect_grep '^tcp termination \(experimental\): on$' "$env/out"
+    expect_grep '^0-RTT for 快速恢复连接 \(experimental\): on$' "$env/out"
+    expect_status 0 install_cuven
+    expect_grep ' -tcp-termination( |$)' "$unit"
+    expect_grep ' -early-data( |$)' "$unit"
+    expect_status 0 install_cuven --no-tcp-termination
+    expect_no_grep 'tcp-termination' "$unit"
+    expect_grep ' -early-data( |$)' "$unit"
+    expect_status 0 install_cuven --no-early-data
+    expect_no_grep 'early-data' "$unit"
+    expect_status 0 ctl status
+    expect_grep '^tcp termination \(experimental\): off$' "$env/out"
+    expect_grep '^0-RTT for 快速恢复连接 \(experimental\): off$' "$env/out"
+
+    # A relay build without the flags: refused, not silently dropped.
+    cat >"$env/relay-noterm" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -(tcp-termination|early-data)( |\$)' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-noterm"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" --cuvenctl "$vps/cuvenctl" --yes --tcp-termination
+    expect_grep 'no -tcp-termination' "$env/err"
+    expect_grep '^tcp_termination=0$' "$settings"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" --cuvenctl "$vps/cuvenctl" --yes --early-data
+    expect_grep 'no -early-data' "$env/err"
+}
+
 test_address_detection() {
     new_env detect-public
     expect_status 0 install_cuven
@@ -2195,7 +2246,7 @@ test_installer_lock() {
 tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
-    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_address_detection
+    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
