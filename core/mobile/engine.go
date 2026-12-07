@@ -130,8 +130,6 @@ type Engine struct {
 	autoOn atomic.Bool
 	// wakeRedial is the 唤醒后立即重连 switch (SetWakeRedial, DESIGN19 REL-B): off by default.
 	wakeRedial atomic.Bool
-	// wakeRedialAsked is what the last Wake's tunnel answered (WakeRedialAsked).
-	wakeRedialAsked atomic.Bool
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
 	inbound atomic.Pointer[func([]byte)]
 	// shield, when set, holds the privacy shield's hooks (core/shield). Like inbound it outlives sessions; without
