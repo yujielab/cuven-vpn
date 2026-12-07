@@ -19,10 +19,12 @@ type romeEgress struct {
 	exit4, exit6 netip.Addr // Source addresses of flows; invalid: the system's choice.
 	allowSMTP    bool
 	allowPrivate bool // Tests only: loopback and private destinations.
-	own          map[netip.Addr]bool
-	resolver     *net.Resolver
-	dialTimeout  time.Duration
-	lookupWait   time.Duration
+	// own is the host's own addresses, read again at most once a minute and failing closed (egressPolicy.isOwn);
+	// nil with allowPrivate.
+	own         *egressPolicy
+	resolver    *net.Resolver
+	dialTimeout time.Duration
+	lookupWait  time.Duration
 }
 
 var errProhibited = errors.New("Rome egress: destination prohibited")
@@ -78,7 +80,7 @@ func (e *romeEgress) allowed(addr netip.Addr, port uint16, tcp bool) bool {
 		if e.allowPrivate {
 			continue // tests only: loopback destinations are the test's own servers
 		}
-		if e.own[a] {
+		if e.own.isOwn(a) {
 			return false
 		}
 		if a.IsUnspecified() || a.IsLoopback() || a.IsPrivate() || a.IsMulticast() || a.IsLinkLocalUnicast() ||
@@ -219,6 +221,10 @@ func (e *romeEgress) dialTCP(ctx context.Context, a rome.Authority) (net.Conn, s
 						}
 					}
 				}(started - failed - 1)
+				if e.reachedSelf(r.conn) {
+					r.conn.Close()
+					return nil, rome.ErrProhibited
+				}
 				return r.conn, ""
 			}
 			failed++
@@ -255,7 +261,39 @@ func (e *romeEgress) dialUDP(ctx context.Context, a rome.Authority) (*net.UDPCon
 	if err != nil {
 		return nil, classifyDialError(err)
 	}
+	if e.reachedSelf(conn) {
+		conn.Close()
+		return nil, rome.ErrProhibited
+	}
 	return conn.(*net.UDPConn), ""
+}
+
+// reachedSelf reports whether a dialed socket reaches the host itself: its local and remote addresses are the same
+// (the kernel's choice for one of its own addresses, also one added after the last read of them), or its remote is
+// among the host's addresses (failing closed when they cannot be read). Such a destination was not refused before
+// the dial only because the address was new: delivered over lo it would bypass the firewall's input rules.
+func (e *romeEgress) reachedSelf(conn net.Conn) bool {
+	if e.allowPrivate {
+		return false
+	}
+	local, remote := addrOf(conn.LocalAddr()), addrOf(conn.RemoteAddr())
+	if !local.IsValid() || !remote.IsValid() {
+		return true
+	}
+	return local == remote || e.own.isOwn(remote)
+}
+
+// addrOf returns the IP of a TCP or UDP address, unmapped; invalid for other kinds.
+func addrOf(a net.Addr) netip.Addr {
+	switch a := a.(type) {
+	case *net.TCPAddr:
+		ip, _ := netip.AddrFromSlice(a.IP)
+		return ip.Unmap()
+	case *net.UDPAddr:
+		ip, _ := netip.AddrFromSlice(a.IP)
+		return ip.Unmap()
+	}
+	return netip.Addr{}
 }
 
 // classifyDialError maps a dial error to a Proxy-Status error type.
@@ -323,18 +361,4 @@ func romeUDPError(errType string) uint64 {
 		return rome.UDPErrDNSTimeout
 	}
 	return rome.UDPErrUnavailable
-}
-
-// localAddresses returns the host's interface addresses: flows may not reach the server itself. It fails closed
-// (HostAddresses): without them the egress check could not refuse the server's own public addresses.
-func localAddresses() (map[netip.Addr]bool, error) {
-	addrs, err := HostAddresses()
-	if err != nil {
-		return nil, err
-	}
-	own := make(map[netip.Addr]bool, len(addrs))
-	for _, a := range addrs {
-		own[a] = true
-	}
-	return own, nil
 }

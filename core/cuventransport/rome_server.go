@@ -141,12 +141,14 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	if opts.Exit4.IsValid() && !opts.Exit4.Is4() || opts.Exit6.IsValid() && (!opts.Exit6.Is6() || opts.Exit6.Is4In6()) {
 		return nil, errors.New("Rome exit addresses must be one IPv4 and one IPv6 address")
 	}
-	var own map[netip.Addr]bool
+	var own *egressPolicy
 	if !opts.AllowPrivate {
-		var err error
-		if own, err = localAddresses(); err != nil {
+		// The host's addresses are read now, so a relay that cannot read them does not start; flows read them again
+		// at most once a minute (egressPolicy.isOwn) and fail closed if that stops working.
+		if _, err := HostAddresses(); err != nil {
 			return nil, fmt.Errorf("Rome: %w", err)
 		}
+		own = &egressPolicy{ownFunc: HostAddresses}
 	}
 	resolver := opts.Resolver
 	if resolver == nil {
