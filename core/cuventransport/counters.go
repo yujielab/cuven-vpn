@@ -25,6 +25,17 @@ type RelayCounters struct {
 	// window had no room, or because the capsule would have left more than CapsuleBacklog unsent on the stream
 	// (HTTPS/3 carrier; an envelope too large for a DATAGRAM goes as a capsule on the stream).
 	CarrierCapsuleDropped atomic.Uint64
+	// CarrierCapsulesSent counts downstream envelopes the relay sent as DATAGRAM capsules on the request stream
+	// because they did not fit a QUIC DATAGRAM (HTTPS/3 carrier): the fallback whose drops CarrierCapsuleDropped
+	// counts. Descriptive (the throughput lab's drop table).
+	CarrierCapsulesSent atomic.Uint64
+	// CarrierSplitPiecesSent and CarrierSplitPiecesReceived count Split envelopes (DESIGN19 option C) the relay
+	// queued downstream and received upstream; CarrierSplitIncomplete counts upstream pairs given up for a missing
+	// half. Descriptive.
+	CarrierSplitPiecesSent, CarrierSplitPiecesReceived, CarrierSplitIncomplete atomic.Uint64
+	// CarrierSendqOverflow and CarrierSendqCoDel count downstream envelopes the relay's send queue dropped
+	// (internal/sendq) because it was full and because CoDel dropped them, on both carriers. Descriptive.
+	CarrierSendqOverflow, CarrierSendqCoDel atomic.Uint64
 	// CarrierTooEarly counts early (0-RTT) carrier requests answered 425, which the client redoes in 1-RTT: a nonce
 	// already admitted, or no room without eviction. Descriptive, not part of the A/B decision: whoever captured a
 	// device's early flight can drive it, so it is kept out of CarrierRefused (R2).
@@ -45,22 +56,35 @@ type RelayCounters struct {
 // Snapshot returns the counters by name, for the operator endpoint.
 func (c *RelayCounters) Snapshot() map[string]uint64 {
 	return map[string]uint64{
-		"decoy_requests":             c.DecoyRequests.Load(),
-		"carrier_sessions":           c.CarrierSessions.Load(),
-		"carrier_refused":            c.CarrierRefused.Load(),
-		"carrier_relayed":            c.CarrierRelayed.Load(),
-		"carrier_capsule_dropped":    c.CarrierCapsuleDropped.Load(),
-		"carrier_window_budget_full": c.CarrierWindowBudgetFull.Load(),
-		"carrier_too_early":          c.CarrierTooEarly.Load(),
-		"mirage_valid":               c.MirageValid.Load(),
-		"mirage_misses":              c.MirageMisses.Load(),
-		"mirage_replays":             c.MirageReplays.Load(),
-		"twin_splices":               c.TwinSplices.Load(),
-		"twin_refused":               c.TwinRefused.Load(),
+		"decoy_requests":                c.DecoyRequests.Load(),
+		"carrier_sessions":              c.CarrierSessions.Load(),
+		"carrier_refused":               c.CarrierRefused.Load(),
+		"carrier_relayed":               c.CarrierRelayed.Load(),
+		"carrier_capsule_dropped":       c.CarrierCapsuleDropped.Load(),
+		"carrier_capsules_sent":         c.CarrierCapsulesSent.Load(),
+		"carrier_split_pieces_sent":     c.CarrierSplitPiecesSent.Load(),
+		"carrier_split_pieces_received": c.CarrierSplitPiecesReceived.Load(),
+		"carrier_split_incomplete":      c.CarrierSplitIncomplete.Load(),
+		"carrier_sendq_overflow":        c.CarrierSendqOverflow.Load(),
+		"carrier_sendq_codel":           c.CarrierSendqCoDel.Load(),
+		"carrier_window_budget_full":    c.CarrierWindowBudgetFull.Load(),
+		"carrier_too_early":             c.CarrierTooEarly.Load(),
+		"mirage_valid":                  c.MirageValid.Load(),
+		"mirage_misses":                 c.MirageMisses.Load(),
+		"mirage_replays":                c.MirageReplays.Load(),
+		"twin_splices":                  c.TwinSplices.Load(),
+		"twin_refused":                  c.TwinRefused.Load(),
 	}
 }
 
 // add increments a counter of c when c is set.
+// addN adds n to field; c may be nil.
+func (c *RelayCounters) addN(field func(*RelayCounters) *atomic.Uint64, n uint64) {
+	if c != nil && n > 0 {
+		field(c).Add(n)
+	}
+}
+
 func (c *RelayCounters) add(field func(*RelayCounters) *atomic.Uint64) {
 	if c != nil {
 		field(c).Add(1)

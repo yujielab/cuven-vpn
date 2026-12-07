@@ -1316,6 +1316,8 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 // maxEnvelope is the largest envelope that goes as one QUIC DATAGRAM now: the live room (patch 20) when the
 // connection reports one, else MaxDatagramSize, and never above what a refusal taught the writer. With the live room
 // a split session splits from the first full-size packet instead of sending capsules until the first refusal.
+func (c *h3EnvelopeConn) queueDrops() (overflow, codel uint64) { return c.queue.Drops() }
+
 func (c *h3EnvelopeConn) maxEnvelope() int {
 	room := c.writer.maxEnvelope(time.Now())
 	if c.conn != nil {
@@ -1423,6 +1425,9 @@ func (w *limitedDatagramWriter) TryWriteAll(data []byte) error {
 		err = quic.ErrWouldBlock // over the backlog bound: dropped as a full window drops it
 	} else {
 		err = w.stream.TryWriteAll(data)
+	}
+	if err == nil {
+		w.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsulesSent })
 	}
 	if errors.Is(err, quic.ErrWouldBlock) {
 		// SendConnectUDP drops the capsule (best-effort UDP): counted, for the operator and the throughput lab.
