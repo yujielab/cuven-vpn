@@ -1772,6 +1772,22 @@ check_relay_features() {
         log "error: this relay build has no -early-data; update it or pass --no-early-data"
         return 1
     fi
+    # Cuven Rome: asked for now, a build without it is refused; stored from an
+    # earlier run, Rome is turned off until an update brings it back.
+    if ((ROME)) && ! relay_has_flag rome-users "$1"; then
+        if ((OPT_ROME)); then
+            log "error: this relay build has no Cuven Rome (-rome-users); install a release that has it"
+            return 1
+        fi
+        warn "this relay build has no Cuven Rome, so Rome is turned off; run cuven-install.sh --rome after an update"
+        ROME=0
+    fi
+    # With an exit address, Rome's flows must leave from it too: refused rather
+    # than leaving from the entry address.
+    if ((ROME)) && [[ -n $EXIT_ADDRESS ]] && ! relay_has_flag rome-exit4 "$1"; then
+        log "error: this relay build cannot send Cuven Rome's flows from the exit address (-rome-exit4); update it, or pass --no-rome or --no-exit-address"
+        return 1
+    fi
 }
 
 # relay_has_flag reports whether the relay binary (the installed one, or the
@@ -1960,11 +1976,20 @@ EOF
             warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
         fi
     fi
-    # Cuven Rome (DESIGN20) on the same ports; check_rome_feature made sure the build has it.
+    # Cuven Rome (DESIGN20) on the same ports; check_relay_features made sure the build has it.
     if ((ROME)); then
         arguments+=" -rome-users /etc/cuven/rome-users"
         ((ROME_0RTT == 0)) || arguments+=" -rome-0rtt"
         ((ROME_TURBO == 0)) || arguments+=" -rome-turbo-max-mbps $ROME_TURBO"
+        # Entry/exit split: Rome's flows leave from the exit address as the
+        # tunnel's traffic does (check_relay_features made sure the build can).
+        if [[ -n $EXIT_ADDRESS ]]; then
+            local rome_exit
+            rome_exit=$(exit_address_for "$EXIT_ADDRESS" 4)
+            [[ -z $rome_exit ]] || arguments+=" -rome-exit4 $rome_exit"
+            rome_exit=$(exit_address_for "$EXIT_ADDRESS" 6)
+            [[ -z $rome_exit ]] || arguments+=" -rome-exit6 $rome_exit"
+        fi
     fi
     # TCP-TERM's and Rome's own-address egress blocks and -exit-address read
     # the host's addresses over netlink; without it the relay cannot see them.
@@ -2169,24 +2194,14 @@ start_relay() {
     local rome_users=0
     ((ROME == 0)) || rome_users=$(count_rome_users)
     if (($(count_relay_keys) + $(count_codes) + rome_users == 0)); then
+        # Nothing to serve (a Rome-only server after --no-rome, say): a relay
+        # still running from before would keep its old flags, so it stops.
+        systemctl disable --now "$RELAY_UNIT" >/dev/null 2>&1 || true
         return 0
     fi
     systemctl enable "$RELAY_UNIT" >/dev/null 2>&1 || die "could not enable $RELAY_UNIT"
     systemctl restart "$RELAY_UNIT" || die "$RELAY_UNIT failed to start; see: journalctl -u $RELAY_UNIT"
     wait_for_relay "$PORT" || die "$RELAY_UNIT is not listening on UDP $PORT; see: journalctl -u $RELAY_UNIT"
-}
-
-# check_rome_feature runs once the relay binary is installed and before the
-# configuration changes: Cuven Rome needs a relay build that has it. Asked for
-# now, an older build is refused; stored from an earlier run, Rome is turned
-# off until an update brings it back.
-check_rome_feature() {
-    ((ROME)) || return 0
-    if ! relay_has_flag rome-users; then
-        ((OPT_ROME == 0)) || die "this relay build has no Cuven Rome (-rome-users); install a release that has it"
-        warn "this relay build has no Cuven Rome, so Rome is turned off; run cuven-install.sh --rome after an update"
-        ROME=0
-    fi
 }
 
 # add_first_rome_user adds a Rome user named home and prints its link when
@@ -2243,7 +2258,6 @@ main() {
 
     fingerprint_advice
     install_relay_binary
-    check_rome_feature
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
     record_release_seq
     create_user

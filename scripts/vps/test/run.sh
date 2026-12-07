@@ -1974,6 +1974,15 @@ test_rome() {
     expect_status 0 ctl code revoke home --yes
     expect_no_grep '^systemctl disable' "$STUB_LOG"
     [[ -e $STUB_STATE/active/cuven-relay.service ]] || fail "the relay stopped while a Rome user is left"
+    # A Rome-only server turning Rome off has nothing left to serve: the relay
+    # stops rather than keep serving Rome with its old flags; --rome brings it back.
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-rome
+    expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --rome
+    expect_grep '^systemctl restart cuven-relay.service$' "$STUB_LOG"
+    expect_status 0 ctl code revoke home --yes # the reinstall's first code: Rome-only again
     : >"$STUB_LOG"
     expect_status 0 ctl rome remove home
     expect_grep '^systemctl disable --now cuven-relay.service$' "$STUB_LOG"
@@ -2019,6 +2028,33 @@ WRAP
     expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes --no-domain --host 203.0.113.10 --rome
     expect_grep 'this relay build has no Cuven Rome' "$env/err"
     [[ ! -e $root/etc/cuven/cuven.conf ]] || fail "the settings were written"
+    [[ ! -e $root/usr/local/bin/cuven-wg-relay ]] || fail "the refused relay build was installed"
+    # On an installed server the refusal leaves the installed relay as it was.
+    expect_status 0 install_cuven --host 203.0.113.10 --rome
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-old" --cuvenctl "$vps/cuvenctl" --yes --rome
+    cmp -s "$relay" "$root/usr/local/bin/cuven-wg-relay" || fail "a refused upgrade replaced the relay binary"
+
+    # Entry/exit split: Rome's flows leave from the exit address too, and a build
+    # that cannot do that is refused rather than leaving from the entry address.
+    new_env rome-exit
+    unit=$root/etc/systemd/system/cuven-relay.service
+    export STUB_EXTRA_ADDRESS4=203.0.113.20
+    expect_status 0 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20 --rome
+    expect_grep '^ExecStart=.* -exit-address 203\.0\.113\.20 .*-rome-exit4 203\.0\.113\.20( |$)' "$unit"
+    expect_no_grep '-rome-exit6' "$unit"
+    cat >"$env/relay-noexit" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -rome-exit' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-noexit"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noexit" --cuvenctl "$vps/cuvenctl" --yes
+    expect_grep 'cannot send Cuven Rome.s flows from the exit address' "$env/err"
+    cmp -s "$relay" "$root/usr/local/bin/cuven-wg-relay" || fail "a refused upgrade replaced the relay binary"
+    unset STUB_EXTRA_ADDRESS4
 }
 
 test_installer_first_code() {
