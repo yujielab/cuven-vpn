@@ -265,6 +265,7 @@ Goodput in Mbit/s, down / up:
 | **trm + BBRv1** | **18.84 / 18.66** | **19.17 / 19.24** | **17.61 / 18.07** | **19.70 / 19.63** | **19.07 / 19.10** | **18.02 / –¹** |
 | trm + BBRv3 | 18.44 / 18.39 | 17.05 / 17.08 | 2.53 / 2.29 | 18.36 / 19.44 | 16.40 / 17.55 | 11.06 / 8.78 |
 | trm + losstol (b97d0d0f) | 14.13 / 13.93 | 14.69 / 14.36 | 12.80 / 7.60 | 13.46 / 12.06 | 12.85 / 12.22 | 11.07 / 9.98 |
+| trm + losstol (9c39ae8e) | 14.38 / 13.73 | 14.77 / 14.00 | 14.97 / 13.23 | 12.65 / 12.41 | 12.16 / 11.83 | 9.61 / 0.61 |
 | trm + losstol + fec + dup | 14.74 / 13.94 | 15.16 / 13.24 | 11.97 / 10.23 | 12.14 / 12.09 | 12.34 / 12.02 | 11.03 / 8.87 |
 
 ¹ Harness, not a rate: the run is flagged "no upload result in band or out of band" (the server's result file was
@@ -274,7 +275,7 @@ not delivered at 10 % loss and 200 ms). The download in the same cell is 18.02.
   packet tunnel, whose inner TCP sees every loss.
 - **BBRv3** collapses at 10 % loss: its 2 % loss threshold caps inflight.
 - **losstol at b97d0d0f** sat at 60–75 % of the link even at 1 % loss. r17-losscc traced this to steady-state
-  under-sending (fixed in 9c39ae8e; rerun pending).
+  under-sending. Its fixes in 9c39ae8e did not move the lab: 12–15 Mbit/s, against BBRv1's 18–19.7.
 - **fec and dup** add nothing on the trm path: TCP rides streams, not SeqData. fec stays for the datagram path (UDP,
   QUIC in the browser).
 - **The fec level A/B** (3 % loss, n = 1, packet tunnel): the old levels gave 0.59/0.65 Mbit/s, the denser levels
