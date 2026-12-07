@@ -74,7 +74,7 @@ func (m *mirageOptions) twin(acmeDomain string, tcpTLS *tls.Config) (*cuventrans
 	if host, port, err := net.SplitHostPort(m.twinOrigin); err != nil || host == "" || port == "" {
 		return nil, fmt.Errorf("-twin-origin %q is not host:port", m.twinOrigin)
 	}
-	listener, err := net.Listen("tcp", m.twinListen)
+	listener, err := listenPlainTCP(m.twinListen)
 	if err != nil {
 		return nil, fmt.Errorf("-twin-listen: %w", err)
 	}
