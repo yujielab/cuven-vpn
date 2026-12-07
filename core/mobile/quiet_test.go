@@ -55,7 +55,6 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.SetTransportPreference": func() {
 			_ = NewEngine().SetTransportPreference(transportAuto)
 		},
-		"Engine.Start": func() { _ = NewEngine().Start("192.0.2.1:443", "", "", "", -1, 1280, false, false, false) },
 		"Engine.StartWireGuard": func() {
 			_ = NewEngine().StartWireGuard("192.0.2.1:443", "", "", "", "", 1280, false, false, true, "", "not a pin", 0)
 		},
@@ -73,7 +72,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 			engine.CheckConnection()
 		},
 		"Engine.Stats":              func() { engine.Stats() },
-		"Engine.StartRome":          func() { _ = engine.StartRome("", 1280, false, false) },
+		"Engine.StartRome":          func() { _ = NewEngine().StartRome("not a link", 1280, false, false) },
 		"Engine.SetRomeTickets":     func() { engine.SetRomeTickets(nil) },
 		"Engine.RomeTickets":        func() { _ = engine.RomeTickets() },
 		"RomeLinkSummary":           func() { _, _ = RomeLinkSummary("") },

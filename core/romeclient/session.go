@@ -46,6 +46,7 @@ type Session struct {
 
 	nextFlow  atomic.Uint64
 	reconnect chan ReconnectReason
+	check     chan struct{}
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -62,7 +63,7 @@ func New(cfg Config) *Session {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{cfg: cfg, key: cfg.Link.PrivateKey(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1)}
+		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
@@ -415,6 +416,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
 	var pingID, ticks uint64
 	wasActive := false
+	var checkSince time.Time // a Check's PING is out: the path is dead without a PONG within deadAfter
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -425,9 +427,24 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			return ReconnectDeadPath
 		case r := <-s.reconnect:
 			return r
+		case <-s.check:
+			now := s.cfg.Now()
+			if checkSince.IsZero() {
+				checkSince = now
+				pingID++
+				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+			}
+			continue
 		case <-ticker.C:
 		}
 		now := s.cfg.Now()
+		if !checkSince.IsZero() {
+			if time.Unix(0, a.pong.Load()).After(checkSince) {
+				checkSince = time.Time{}
+			} else if now.Sub(checkSince) > deadAfter {
+				return ReconnectWake
+			}
+		}
 		s.sendAcks(a)
 		ticks++
 		if s.active() {
@@ -487,6 +504,15 @@ func randomPadding(max int) []byte {
 func (s *Session) requestReconnect(r ReconnectReason) {
 	select {
 	case s.reconnect <- r:
+	default:
+	}
+}
+
+// Check verifies the path on request (the engine's wake check): a ROME_PING now, and a reconnect when no PONG comes
+// within 3 s. It never blocks.
+func (s *Session) Check() {
+	select {
+	case s.check <- struct{}{}:
 	default:
 	}
 }
@@ -607,5 +633,7 @@ func (a *attachment) SendDatagram(payload []byte) error {
 func (a *attachment) MaxDatagramPayload() int { return a.ctrl.MaxDatagramPayload() }
 
 func (a *attachment) NextFlowID() uint64 { return a.s.nextFlow.Add(1) }
+
+func (a *attachment) Resumed() bool { return a.resumed }
 
 var _ Attachment = (*attachment)(nil)

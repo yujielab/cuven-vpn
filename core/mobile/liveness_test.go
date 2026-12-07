@@ -2,22 +2,11 @@ package mobile
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"encoding/hex"
-	"errors"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/http3"
-	"github.com/yujielab/cuven-vpn/core/hy2"
 )
 
 func TestReceiveClock(t *testing.T) {
@@ -123,122 +112,5 @@ func TestIdleSecondsLifecycle(t *testing.T) {
 	engine.Stop()
 	if idle := engine.IdleSeconds(); idle != -1 {
 		t.Fatalf("IdleSeconds after Stop = %d, want -1", idle)
-	}
-}
-
-// hy2TestServer is a minimal Hysteria 2 server that authenticates any client
-// and allows UDP. kill closes its socket without telling the client, like a
-// server that crashed or a path that died.
-type hy2TestServer struct {
-	addr string
-	pin  string
-	kill func()
-}
-
-func startHY2TestServer(t *testing.T) hy2TestServer {
-	t.Helper()
-	fixture := httptest.NewTLSServer(nil)
-	certificate := fixture.TLS.Certificates[0]
-	leaf := fixture.Certificate()
-	fixture.Close()
-
-	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport := &quic.Transport{Conn: socket}
-	listener, err := transport.Listen(&tls.Config{
-		Certificates: []tls.Certificate{certificate}, NextProtos: []string{http3.NextProtoH3},
-		MinVersion: tls.VersionTLS13,
-	}, &quic.Config{EnableDatagrams: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http3.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Hysteria-UDP", "true")
-		w.WriteHeader(233)
-	})}
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		_ = server.ServeListener(listener)
-	}()
-	t.Cleanup(func() {
-		_ = server.Close()
-		_ = listener.Close()
-		_ = transport.Close()
-		_ = socket.Close()
-		<-served
-	})
-	digest := sha256.Sum256(leaf.Raw)
-	return hy2TestServer{
-		addr: socket.LocalAddr().String(),
-		pin:  hex.EncodeToString(digest[:]),
-		kill: func() { _ = socket.Close() },
-	}
-}
-
-// A HY2 server that disappears without closing the QUIC connection ends the
-// connection within the QUIC idle timeout. The session then reconnects, and
-// when that fails for the outage budget (20 s while a network is usable)
-// ReadBatch fails, the signal the tunnel provider reconnects on. Until then,
-// keep-alive acknowledgments keep IdleSeconds near zero on an idle tunnel.
-func TestHY2DeadServerFailsReadBatch(t *testing.T) {
-	const idleTimeout = time.Second
-	const outage = 20 * time.Second
-	server := startHY2TestServer(t)
-	restore := dialHY2Session
-	dialHY2Session = func(ctx context.Context, cfg hy2.Config) (*hy2.Session, error) {
-		cfg.MaxIdleTimeout, cfg.KeepAlivePeriod = idleTimeout, 200*time.Millisecond
-		cfg.Obfuscation = 0
-		return hy2.DialSession(ctx, cfg)
-	}
-	t.Cleanup(func() { dialHY2Session = restore })
-	shortenReceiveSampling(t, 50*time.Millisecond)
-
-	engine := NewEngine()
-	defer engine.Stop()
-	if err := engine.Start(server.addr, "secret", "", server.pin, 0, 1280, false, false, false); err != nil {
-		t.Fatal(err)
-	}
-	// Idle for several timeouts: only keep-alives reach the server.
-	time.Sleep(3 * idleTimeout)
-	if idle := engine.IdleSeconds(); idle != 0 {
-		t.Fatalf("IdleSeconds = %d on an idle tunnel with keep-alives, want 0", idle)
-	}
-
-	read := make(chan error, 1)
-	go func() {
-		_, err := engine.ReadBatch()
-		read <- err
-	}()
-	server.kill()
-	died := time.Now()
-	select {
-	case err := <-read:
-		elapsed := time.Since(died)
-		if err == nil {
-			t.Fatal("ReadBatch returned a batch from a dead server")
-		}
-		if elapsed > 3*idleTimeout+outage {
-			t.Fatalf("ReadBatch failed %v after the server died, want about %v", elapsed, idleTimeout+outage)
-		}
-		t.Logf("ReadBatch failed %v after the server died: %v", elapsed.Round(time.Millisecond), err)
-	case <-time.After(2*outage + 15*time.Second):
-		t.Fatal("ReadBatch stayed blocked after the server died")
-	}
-	if idle := engine.IdleSeconds(); idle != -1 {
-		t.Fatalf("IdleSeconds = %d after the connection failed, want -1", idle)
-	}
-	packet := testIPv4("198.18.0.7", "1.1.1.1", protocolUDP, testUDP(50000, 443, []byte("x")))
-	if err := engine.WriteBatch(encodeTestBatch(packet)); err == nil {
-		t.Fatal("WriteBatch succeeded after the connection failed")
-	}
-	engine.Stop()
-	if idle := engine.IdleSeconds(); idle != -1 {
-		t.Fatalf("IdleSeconds after Stop = %d, want -1", idle)
-	}
-	if _, err := engine.ReadBatch(); !errors.Is(err, errEngineInactive) {
-		t.Fatalf("ReadBatch after Stop returned %v", err)
 	}
 }
