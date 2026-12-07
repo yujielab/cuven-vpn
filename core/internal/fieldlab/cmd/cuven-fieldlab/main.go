@@ -311,6 +311,13 @@ func fragmenting(p fieldlab.Path) fieldlab.Path {
 	return p
 }
 
+// clientOffloads names the Linux-only offloads the client helpers use that
+// iOS lacks (lead, 2026-12-07); every scorecard's method states it.
+const clientOffloads = "Client-side Linux offloads iOS lacks: the bare WireGuard client (wireguard-go's default bind) " +
+	"sends with UDP GSO and receives with UDP GRO; Solomon's client (quic-go) sends with UDP GSO. On this runner the " +
+	"client has no local link MTU (loopback), so these never meet EMSGSIZE; the path's MTU applies to the segmented " +
+	"datagrams."
+
 // pathKind says how every path in this runner is made (R3: until the move to
 // dns's bridge, every figure carries it).
 const pathKind = "loopback UDP proxy, gVisor inner TCP"
@@ -655,7 +662,7 @@ func run(args []string) error {
 			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
 			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
 			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
-			"from the kernel TCP that proxy rows would use).",
+			"from the kernel TCP that proxy rows would use). "+clientOffloads,
 			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
 	sc.Diagnostics = diagnostics
 	for pi, path := range cellPaths {
