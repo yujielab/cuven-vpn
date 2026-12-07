@@ -864,9 +864,18 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
 		batch = append(batch, packet...)
 	}
+	// The packets are copied into the batch: their buffers go back to the tunnel's pool (core/wg H4).
+	if r, ok := live.tunnel.(packetReleaser); ok {
+		for _, packet := range packets[:count] {
+			r.ReleasePacket(packet)
+		}
+	}
 	e.payload.addReceived(int64(count), int64(size-count*packetHeaderLen))
 	return batch, nil
 }
+
+// packetReleaser is a tunnel whose read packets can be handed back for reuse once copied (core/wg Tunnel).
+type packetReleaser interface{ ReleasePacket([]byte) }
 
 // deliver runs the inbound slots in the order ROADMAP16 decision 7 fixes and reports whether packet goes to the
 // device:
