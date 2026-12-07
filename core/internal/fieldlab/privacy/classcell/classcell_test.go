@@ -137,6 +137,41 @@ func captureOn(dir string, port uint16) (stop func() string, err error) {
 	}, nil
 }
 
+// streamHandler answers GET /stream?ms=D by sending as fast as the path allows for D milliseconds: the same
+// response for the HTTP/3 baseline and the Solomon arms' HTTPS/2.
+func streamHandler() http.Handler {
+	chunk := make([]byte, 16<<10)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
+		end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+		for time.Now().Before(end) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+}
+
+// appMode is CLASSCELL_APP: "h2" (default) runs the Solomon arms' workload as HTTPS/2 requests to an origin inside
+// the tunnel, the same requests and responses as the HTTP/3 baseline (browsing through a tunnel carries an
+// application protocol); "raw" is the first cell's raw TCP streams.
+func appMode() string {
+	if m := os.Getenv("CLASSCELL_APP"); m != "" {
+		return m
+	}
+	return "h2"
+}
+
+// serveH2 serves streamHandler over TLS (h2) on l with the setup's certificate.
+func serveH2(l net.Listener, s *fieldlab.WGSetup) {
+	cert, err := tls.X509KeyPair([]byte(s.CertPEM), []byte(s.KeyPEM))
+	if err != nil {
+		return
+	}
+	srv := &http.Server{Handler: streamHandler(), TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "http/1.1"}}}
+	srv.ServeTLS(l, "", "")
+}
+
 // runSolomon runs one Solomon trace of arm and returns the proxy's front port (the observer's server port).
 func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
 	s, err := fieldlab.NewWGSetup()
@@ -166,6 +201,29 @@ func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record
 		}
 		s.TCPTermination, s.HostBulk = true, l.Addr().String()
 		l.Close()
+	}
+	const innerHTTPS = 8443
+	appTarget := netip.AddrPortFrom(fieldlab.ServerInner, innerHTTPS)
+	if appMode() == "h2" {
+		if arm == ArmTrm {
+			host, err := hostIPv4()
+			if err != nil {
+				return "", 0, err
+			}
+			hl, err := net.Listen("tcp4", net.JoinHostPort(host.String(), "0"))
+			if err != nil {
+				return "", 0, err
+			}
+			defer hl.Close()
+			go serveH2(hl, s)
+			appTarget = hl.Addr().(*net.TCPAddr).AddrPort()
+		} else {
+			s.ServeInner = func(st *fieldlab.Stack) {
+				if l, err := st.Listen(innerHTTPS); err == nil {
+					serveH2(l, s)
+				}
+			}
+		}
 	}
 	proxy, err := fieldlab.NewUDPProxy(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.RelayPort), cleanPath, seed)
 	if err != nil {
@@ -197,6 +255,39 @@ func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record
 	target := netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort)
 	if arm == ArmTrm {
 		target = netip.MustParseAddrPort(s.HostBulk)
+	}
+	if appMode() == "h2" {
+		roots := x509.NewCertPool()
+		roots.AppendCertsFromPEM([]byte(s.CertPEM))
+		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: s.ServerName},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var c net.Conn
+				var err error
+				for attempt := 0; attempt < 6; attempt++ {
+					dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
+					c, err = st.Dial(dctx, appTarget)
+					dcancel()
+					if err == nil {
+						break
+					}
+				}
+				return c, err
+			}}
+		client := &http.Client{Transport: tr}
+		url := "https://" + appTarget.String() + "/stream?ms="
+		err = workload(sctx, seed, func(ctx context.Context, d time.Duration) error {
+			req, _ := http.NewRequestWithContext(ctx, "GET", url+strconv.Itoa(int(d/time.Millisecond)), nil)
+			resp, err := client.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			_, err = io.Copy(io.Discard, resp.Body)
+			return err
+		})
+		tr.CloseIdleConnections()
+		closeClient()
+		return stop(), proxy.Addr().Port(), err
 	}
 	err = workload(sctx, seed, func(ctx context.Context, d time.Duration) error {
 		var c net.Conn
@@ -235,17 +326,7 @@ func runH3(ctx context.Context, seed uint64, dir string, record func(port uint16
 	if err != nil {
 		return "", 0, err
 	}
-	chunk := make([]byte, 16<<10)
-	srv := &http3.Server{TLSConfig: http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}),
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
-			end := time.Now().Add(time.Duration(ms) * time.Millisecond)
-			for time.Now().Before(end) {
-				if _, err := w.Write(chunk); err != nil {
-					return
-				}
-			}
-		})}
+	srv := &http3.Server{TLSConfig: http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}), Handler: streamHandler()}
 	go srv.Serve(udp)
 	defer srv.Close()
 	proxy, err := fieldlab.NewUDPProxy(udp.LocalAddr().(*net.UDPAddr).AddrPort(), cleanPath, seed)
