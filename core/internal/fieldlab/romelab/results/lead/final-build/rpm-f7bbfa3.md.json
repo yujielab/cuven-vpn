@@ -1,0 +1,56 @@
+[
+  {
+    "table": "RPM under a bulk download",
+    "commit": "1dada4a9590571857b4dfc3397e4ddd4646d317c",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "4000..4004",
+    "binaries": {
+      "cuven-rome-labclient": "6b2419b09e6e99b00e80b19f9deeff19db3ccde9dbf306acc6cf85ace1e91898",
+      "cuven-rome-relay": "b94cb6c0783b4864c943b2d2724b99f7d8d982a5e25cabdff9d2b31ca9702f88",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "e01aded781605fcbe605d2b456c5dece8860c87a0c7d514d67ac265e518e43ac"
+    },
+    "cells": [
+      {
+        "Protocol": "rome-bbr",
+        "Path": "bloat 1 s FIFO",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "RPM",
+        "Mean": 556.3246606386745,
+        "Lo": 533.4523073861172,
+        "Hi": 579.1970138912317,
+        "P50": 559.6022910248369,
+        "P95": 574.1294282595051,
+        "Min": 526.6506029747833,
+        "Max": 577.1559454731344,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 125,
+        "Note": "download 19.1 Mbit/s"
+      },
+      {
+        "Protocol": "rome-bbr",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 5,
+        "Failed": 0,
+        "Unit": "RPM",
+        "Mean": 551.6564664269624,
+        "Lo": 539.0563505385245,
+        "Hi": 564.2565823154004,
+        "P50": 553.2457519797173,
+        "P95": 560.307402669976,
+        "Min": 534.7633189689667,
+        "Max": 560.9246693594479,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 175,
+        "Note": "download 19.1 Mbit/s"
+      }
+    ]
+  }
+]
