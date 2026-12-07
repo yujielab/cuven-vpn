@@ -27,7 +27,8 @@ import (
 //     each nonce once and derives nothing for a nonce it has seen, so a replayed flight gets nothing.
 //   - Phase 1 returns at once, so the race (carriers_race.go) gets no liveness signal from it; instead the handshake
 //     must complete within the race's head start (max(300 ms, 3 × the relay's last smoothed RTT)), or the connection
-//     is closed and the TCP carrier is tried, as it would have been started by then.
+//     is closed, the relay's remembered state forgotten, and the race run again cold (a 1-RTT QUIC dial, TCP after
+//     the head start), so a network slower than last time is never marked QUIC-impaired for it (errEarlyLate).
 //   - The relay's HTTP/3 SETTINGS are remembered in memory per profile (quic-go patch 21); tickets live in the
 //     profile's in-memory session cache. Nothing is persisted: the first connect after the process starts is cold.
 //   - Never with the QUIC persona or stage B (a TLS driver never gives 0-RTT keys), so the switch has no effect
@@ -49,13 +50,19 @@ func FastResume() bool { return fastResume.Load() }
 const maxRememberedRelays = sessionCacheSize
 
 // earlyMemory remembers, per relay (authority and server name), that its HTTP/3 SETTINGS enabled Extended CONNECT
-// and HTTP datagrams, and the last smoothed RTT. In memory only; safe for concurrent use.
+// and HTTP datagrams, and the last smoothed RTT per network (netpath.Hint.Key) the relay was reached on. In memory
+// only; safe for concurrent use.
 type earlyMemory struct {
 	mu    sync.Mutex
 	relay map[string]earlyRelay
 }
 
-type earlyRelay struct{ srtt time.Duration }
+type earlyRelay struct {
+	srtt map[string]time.Duration // by network
+}
+
+// maxRememberedNetworks bounds the RTT samples kept per relay.
+const maxRememberedNetworks = 8
 
 func newEarlyMemory() *earlyMemory { return &earlyMemory{relay: map[string]earlyRelay{}} }
 
@@ -63,22 +70,38 @@ func earlyKey(opts https3Options, serverName string) string {
 	return opts.authority + "\x00" + serverName
 }
 
-// get returns the remembered SETTINGS and the 0-RTT liveness bound, or nil.
-func (m *earlyMemory) get(key string) (*http3.Settings, time.Duration) {
+// get returns the remembered SETTINGS, or nil.
+func (m *earlyMemory) get(key string) *http3.Settings {
 	if m == nil {
-		return nil, 0
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.relay[key]
-	if !ok {
-		return nil, 0
+	if _, ok := m.relay[key]; !ok {
+		return nil
 	}
-	return &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}, max(minHeadStart, 3*r.srtt)
+	return &http3.Settings{EnableExtendedConnect: true, EnableDatagrams: true}
 }
 
-// put remembers usable SETTINGS; anything else forgets the relay.
-func (m *earlyMemory) put(key string, s *http3.Settings, srtt time.Duration) {
+// liveness returns the 0-RTT liveness bound on network: max(300 ms, 3 × the RTT last measured to the relay on that
+// network). ok is false without a sample for that network (a network not seen with this relay since the process
+// started): the caller then uses the race's head start, as a dial without 0-RTT would (lead decision on R3's review:
+// with no bound, a new network with UDP blocked waited for QUIC's own timeout before TCP).
+func (m *earlyMemory) liveness(key, network string) (time.Duration, bool) {
+	if m == nil {
+		return 0, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	srtt, ok := m.relay[key].srtt[network]
+	if !ok {
+		return 0, false
+	}
+	return max(minHeadStart, 3*srtt), true
+}
+
+// put remembers usable SETTINGS and the RTT measured on network; anything else forgets the relay.
+func (m *earlyMemory) put(key, network string, s *http3.Settings, srtt time.Duration) {
 	if m == nil {
 		return
 	}
@@ -94,10 +117,21 @@ func (m *earlyMemory) put(key string, s *http3.Settings, srtt time.Duration) {
 			break
 		}
 	}
-	m.relay[key] = earlyRelay{srtt: srtt}
+	r := m.relay[key]
+	if r.srtt == nil {
+		r.srtt = map[string]time.Duration{}
+	}
+	if _, ok := r.srtt[network]; !ok && len(r.srtt) >= maxRememberedNetworks {
+		for k := range r.srtt {
+			delete(r.srtt, k)
+			break
+		}
+	}
+	r.srtt[network] = srtt
+	m.relay[key] = r
 }
 
-func (m *earlyMemory) forget(key string) { m.put(key, nil, 0) }
+func (m *earlyMemory) forget(key string) { m.put(key, "", nil, 0) }
 
 // rememberSettings stores the relay's SETTINGS once they arrive, and forgets them when the connection is closed
 // because they were reduced after 0-RTT (patch 21's H3_SETTINGS_ERROR), so the next dial is 1-RTT.
@@ -110,7 +144,7 @@ func (p *https3Pending) rememberSettings() {
 	go func() {
 		select {
 		case <-client.ReceivedSettings():
-			memory.put(key, client.Settings(), conn.ConnectionStats().SmoothedRTT)
+			memory.put(key, p.opts.hint.Key(), client.Settings(), conn.ConnectionStats().SmoothedRTT)
 		case <-conn.Context().Done():
 			var appErr *quic.ApplicationError
 			if errors.As(context.Cause(conn.Context()), &appErr) && !appErr.Remote &&
@@ -124,21 +158,53 @@ func (p *https3Pending) rememberSettings() {
 // errEarlyRetry: the 0-RTT request was not accepted (0-RTT rejected, or 425); redo it in 1-RTT.
 var errEarlyRetry = errors.New("Cuven HTTPS/3: redo the early request in 1-RTT")
 
+// noEarly marks a connect that must not dial with 0-RTT: the cold rerun after errEarlyLate, which so can never
+// recurse (R3).
+type noEarlyKey struct{}
+
+// withoutEarly returns ctx for a connect that dials without 0-RTT.
+func withoutEarly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noEarlyKey{}, true)
+}
+
+func earlyAllowed(ctx context.Context) bool { return ctx.Value(noEarlyKey{}) == nil }
+
+// errEarlyLate: the resumed handshake missed the liveness bound. The remembered SETTINGS and RTT are forgotten, so
+// the caller redials cold, with today's race (a 1-RTT QUIC dial, TCP after the head start): a slower network than
+// last time (a network change, a lost Initial) is not taken for impaired QUIC.
+var errEarlyLate = errors.New("Cuven HTTPS/3: the resumed handshake missed its liveness bound")
+
 // connectEarly sends the CONNECT-UDP request and the probe as 0-RTT data and starts the carrier on the relay's
 // answer. It returns errEarlyRetry, with the connection ready for a 1-RTT request, when the relay rejected 0-RTT or
 // answered 425; any other error closes the connection.
 func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier.
-	liveness := time.AfterFunc(p.liveness(), func() {
+	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier: 3 × the RTT
+	// measured to this relay on this network, or, on a network without a sample, the race's own head start.
+	var late atomic.Bool
+	bound, ok := p.opts.persona.early.liveness(earlyKey(p.opts, p.serverName), p.opts.hint.Key())
+	if !ok {
+		bound = minHeadStart
+		if p.opts.headStart != nil {
+			bound = p.opts.headStart()
+		}
+	}
+	liveness := time.AfterFunc(bound, func() {
 		select {
 		case <-connection.HandshakeComplete():
 		default:
+			late.Store(true)
 			_ = connection.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
 		}
 	})
 	defer liveness.Stop()
 	carrier, codec, err := p.sendEarly(ctx, probe, stopCancellation)
+	if err != nil && late.Load() {
+		if memory := p.opts.persona.early; memory != nil {
+			memory.forget(earlyKey(p.opts, p.serverName))
+		}
+		return nil, nil, fmt.Errorf("%w: %w", errEarlyLate, err)
+	}
 	switch {
 	case err == nil:
 		p.rememberSettings()
@@ -180,7 +246,7 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
-	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, true, stopCancellation)
+	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, nil, true, stopCancellation)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -207,11 +273,6 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
 	return carrier, codec, nil
-}
-
-func (p *https3Pending) liveness() time.Duration {
-	_, d := p.opts.persona.early.get(earlyKey(p.opts, p.serverName))
-	return max(d, minHeadStart)
 }
 
 // connectRequest is the CONNECT-UDP request with authorization.

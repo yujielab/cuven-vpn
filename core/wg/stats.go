@@ -38,6 +38,7 @@ func (t *Tunnel) Counters() netpath.Counters {
 		return netpath.Counters{}
 	}
 	coverSent, coverReceived := t.obf.coverBytes()
+	capsules, capsuleDrops, datagrams := t.mgr.capsuleTotals()
 	return netpath.Counters{
 		PaddingBytesSent:     t.mgr.paddingSent.Load(),
 		PaddingBytesReceived: t.mgr.paddingReceived.Load(),
@@ -46,6 +47,9 @@ func (t *Tunnel) Counters() netpath.Counters {
 		CarrierReconnects:    t.mgr.reconnects.Load(),
 		PathMigrations:       t.mgr.migrations.Load(),
 		CarrierFallbacks:     t.mgr.fallbacks.Load(),
+		CapsulesSent:         clampCounter(capsules),
+		CapsuleDrops:         clampCounter(capsuleDrops),
+		DatagramsSent:        clampCounter(datagrams),
 	}
 }
 

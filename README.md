@@ -179,6 +179,8 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `--pq-psk` | 实验性：中继允许客户端用 ML-KEM-768 轮换各自的 WireGuard 预共享密钥，经登记助手完成（中继参数 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`），默认关闭。已在 CI 中通过形式化模型和故障注入测试，尚未在实际网络中验证。应用中的「后量子前向安全」开关尚未接入，目前不显示，客户端不会请求轮换，所以开启后暂无效果 |
 | `--peer-scrub` | 隐私：服务器内核里的 WireGuard 为每台设备保留最近一次握手的时间和收发字节数，直到 WireGuard 接口关闭或服务器重启。开启后，中继每分钟经登记助手检查一次，把最近一次握手已超过 5 分钟的设备（5 分钟内做过后量子轮换的设备除外）从 WireGuard 移除再按配置加回，清零这两项（中继参数 `-peer-scrub`），默认关闭。正在使用的 Cuven 连接通常约每 2 分钟握手一次；最近一次握手超过 200 秒时客户端会重新连接，所以握手间隔不超过约 4 分钟，低于 5 分钟，不会被清除。不发保活包的普通 WireGuard 客户端闲置时可能被清除，之后服务器在它再次发送数据前无法主动联系它。它同时清理登记助手在内存中的轮换记录（`/run/cuven-pq/rotations`，超过 5 分钟的条目），并让系统日志只保留登记助手 notice 及以上的消息（失败仍会记录）。CI 用真实的内核 WireGuard 检查：会话结束 5 分钟后再过一个检查周期，握手时间和计数都已清零（`scripts/vps/test/residue.sh`）。中继进程的内存、连接跟踪表和 DNS 解析缓存不在检查范围内 |
 | `--no-peer-scrub` | 保留这些记录（默认） |
+| `--flow-duplication` | 实验性：对在握手中请求副本的客户端，中继把开启连接的少量报文各多发一份（握手报文、下行空闲 50 毫秒后的第一个报文、一阵报文的最后一个），用于丢包网络上让网页更快开始加载，效果尚未测量（中继参数 `-flow-duplication`），默认关闭。副本在原报文后 8–15 毫秒发出（一阵报文末尾的为 4–8 毫秒，均随机），各自重新填充，总量不超过所发字节的 3% 加 16 KiB，只用于 HTTPS/3。网络能看到这些副本：握手、连接开始和一阵报文结束后不久多出一个与原报文大小相近的数据报。目前的应用没有请求副本的开关，所以开启后暂无效果 |
+| `--no-flow-duplication` | 关闭（默认） |
 | `--no-pq-psk` | 关闭轮换（默认）；之前开启过时，把每个 Peer 的预共享密钥恢复为配置中的值 |
 | `--no-server-persona` | 备用开关：中继不再让探测者看到的协议栈参数（Alt-Svc、密钥交换组、QUIC 空闲超时等）与常见的 Go 网站服务器一致，改回早期版本的值（中继参数 `-server-persona=false`）。只在客户端与这些参数不兼容时使用 |
 | `--server-persona` | 改回与常见的 Go 网站服务器一致的参数（默认） |
@@ -193,7 +195,7 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 
 - 软件包 wireguard-tools、qrencode、iptables、ca-certificates、curl 和 iproute2，以及 `/usr/local/bin/cuven-wg-relay` 和 `/usr/local/sbin/cuvenctl`。
 - WireGuard 接口 `wg-cuven`（`/etc/wireguard/wg-cuven.conf`，服务 `wg-quick@wg-cuven`）：UDP 51820（已被其他 WireGuard 接口或程序占用时，脚本在写入 Cuven Solomon 的文件和配置前报错退出），MTU 1280，地址 10.66.66.1/24，服务器有全局 IPv6 地址时另加 fd66:66::1/64。
-- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，再按选项另加：`--quic-bbr` 或 `--quic-cc bbr1` 时加 `-quic-cc bbr1`（没有 `-quic-cc` 的旧版中继改加 `-bbr`），`--tunnel-cc-allow` 时加 `-tunnel-cc-allow 列表`（值为 `default` 时不加；目前中继不提供任何下行拥塞控制，这个参数暂无效果），`--decoy-dir` 时加 `-decoy-dir /etc/cuven/decoy`，`--decoy-url` 时加 `-decoy-url URL`，`--no-server-persona` 时加 `-server-persona=false`，`--pq-psk` 时加 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`，`--peer-scrub` 时加 `-peer-scrub`，`--hop-prefix`、`--hop-ports` 时加 `-hop-prefix 前缀`、`-hop-ports 端口范围`。中继版本没有 `-tunnel-cc-allow`、`-server-persona`、`-pq-psk-rotation`、`-peer-scrub`，或缺少 `-hop-prefix` 和 `-hop-ports` 中的任何一个时，脚本给出警告，不加对应参数。服务只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
+- 服务 `cuven-relay.service`：以无登录的系统用户 `cuven-relay` 运行 `cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4` 及证书参数，再按选项另加：`--quic-bbr` 或 `--quic-cc bbr1` 时加 `-quic-cc bbr1`（没有 `-quic-cc` 的旧版中继改加 `-bbr`），`--tunnel-cc-allow` 时加 `-tunnel-cc-allow 列表`（值为 `default` 时不加；目前中继不提供任何下行拥塞控制，这个参数暂无效果），`--decoy-dir` 时加 `-decoy-dir /etc/cuven/decoy`，`--decoy-url` 时加 `-decoy-url URL`，`--no-server-persona` 时加 `-server-persona=false`，`--pq-psk` 时加 `-pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock`，`--peer-scrub` 时加 `-peer-scrub`，`--flow-duplication` 时加 `-flow-duplication`，`--hop-prefix`、`--hop-ports` 时加 `-hop-prefix 前缀`、`-hop-ports 端口范围`。中继版本没有 `-tunnel-cc-allow`、`-server-persona`、`-pq-psk-rotation`、`-peer-scrub`、`-flow-duplication`，或缺少 `-hop-prefix` 和 `-hop-ports` 中的任何一个时，脚本给出警告，不加对应参数。服务只有 `CAP_NET_BIND_SERVICE` 权限，并启用 systemd 沙箱。服务类型为 `Type=notify`（中继读完密钥、开始监听后才算启动），`Restart=always`，`systemctl reload` 发送 SIGHUP 让中继重新读取密钥文件。ACME 数据在 `/var/lib/cuven-relay/acme`。
 - 设备登记助手 `cuven-enroll.socket` 和 `cuven-enroll@.service`：套接字 `/run/cuven-enroll.sock`（0660，`root:cuven-relay`），每个连接由 systemd 启动一个新的 `cuven-wg-relay -enroll-helper` 进程，以 root 运行，但只有 `CAP_NET_ADMIN`（执行 `wg syncconf`）和 `CAP_CHOWN`（把密钥文件交给中继的属组）两项权限，不能创建 IP 套接字（`RestrictAddressFamilies=AF_UNIX AF_NETLINK`、`IPAddressDeny=any`），文件系统只读，只有 `/etc/cuven`、`/etc/wireguard` 和 `/run/cuven-pq` 可写（`/run/cuven-pq` 在内存中，各实例共用，服务器重启后清空，保存 `--pq-psk` 开启的实验性后量子密钥轮换的限速记录），20 秒后强制结束。它再用 `SO_PEERCRED` 确认对方是 root 或 `cuven-relay`，校验请求和设备的证明后才改动配置。面向互联网的中继因此仍不能修改 WireGuard、读取服务器私钥或授权登记：即使中继被攻破，攻击者也只能转发请求。
 - `/etc/cuven`：`relay-keys`（`root:cuven-relay` 0640，每行 `<密钥> # <客户端名>`）、`enroll-keys`（`root:cuven-relay` 0640，每个多设备二维码一行 `<密钥> # <二维码名>`）、`codes`（root 0600，多设备二维码的状态、上限、已用数、期限和二维码密钥）、`clients`（0600，名称、WireGuard 公钥、地址、添加日期，以及设备所属的二维码和机型）、`revoked`（0600，已吊销设备的公钥）、`lock`（0600，`cuvenctl` 和登记助手共用的锁）、`tls/key.pem`（0600，属 `cuven-relay`）、`tls/cert.pem`、设置文件 `cuven.conf`（root 0600），以及使用 `--decoy-dir` 时伪装站点的副本 `decoy/`（属 root，目录 0755、文件 0644，不保留符号链接）。只有 root 写密钥文件，中继经属组读取；旧版本中属 `cuven-relay` 的 `relay-keys` 在升级时改为 `root:cuven-relay` 0640。
 - 多文件改动按事务进行：先把要改的文件备份到 `/etc/cuven/.txn`（WireGuard 配置备份到 `/etc/wireguard/.cuven-txn`，服务器私钥不离开该目录），写入清单后才改文件，完成后删除备份。改到一半断电或崩溃时，下一次 `cuvenctl` 命令、登记请求或开机时 `wg-quick@wg-cuven` 的 `ExecStartPre=-cuven-wg-relay -enroll-admin recover`（drop-in `/etc/systemd/system/wg-quick@wg-cuven.service.d/cuven-recover.conf`）会恢复原状；恢复失败也不会阻止 WireGuard 启动。
@@ -238,7 +240,7 @@ TCP 备用通道的下载由服务器内核的 TCP 发送，上传受中继的 H
 - BBR：中继在自己的 TCP 端口上选用 BBR（套接字选项 `TCP_CONGESTION`，接受的连接沿用它），其他程序仍用系统默认的拥塞控制（通常是 CUBIC）。在丢包的长距离线路上 CUBIC 会把速率降得很低，BBR 不会。中继以普通用户运行，只能选用 `net.ipv4.tcp_allowed_congestion_control` 列出的算法，所以脚本把 `bbr` 加进这个列表：只是允许选用，不改默认值。这个设置是整个列表，脚本写入的是服务器当前允许的全部算法加上 `bbr`；以后在别处修改这个列表时请再运行一次脚本，否则开机时以 `99-cuven.conf` 为准。BBR 是内核模块时脚本加载它；列表中的算法凡是内核模块（包括 BBR）都写入 `/etc/modules-load.d/cuven.conf`，开机时在应用 sysctl 之前加载，因为缺少其中任何一个，内核都会拒绝整个列表。默认队列规则是发行版默认的 `pfifo_fast` 或 `fq_codel` 时改为 `fq`，由它控制 BBR 的发送节奏；它只对之后建立的网卡生效，也就是下次开机起，在此之前 Linux 4.13 及以上的内核由 TCP 自己控制节奏。其他队列规则保持不变。内核没有 BBR 时中继照常使用系统默认值，中继启动时在日志中记录 TCP 端口实际使用的拥塞控制。
 - 缓冲区上限：`net.core.rmem_max`、`net.core.wmem_max` 以及 `net.ipv4.tcp_rmem`、`net.ipv4.tcp_wmem` 的最大值提高到 16 MiB，足够 TCP 在 300 毫秒往返时达到约 100 Mbit/s，也满足 QUIC 要求的 7 MiB UDP 缓冲区。只提高不降低：服务器原有的值更大时保持不变。
 - `net.ipv4.tcp_slow_start_after_idle = 0`：TCP 备用通道停顿片刻后不必从慢启动重新开始。
-- HTTP/2 窗口：中继和客户端为 TCP 备用通道的每条流和每个连接各给 8 MiB 流量控制窗口。原来中继用 Go 的默认值 1 MiB，上传在 200 毫秒往返时最多约 42 Mbit/s；8 MiB 在 300 毫秒往返时约 224 Mbit/s。窗口同时限制一个连接最多积压多少未读数据（iOS 扩展的内存有限，中继最多有 512 个 TCP 连接）。窗口由 SETTINGS 和 WINDOW_UPDATE 协商，新旧客户端和中继可以任意搭配，旧的一端按原来的窗口。
+- HTTP/2 窗口：中继为 TCP 备用通道的每条流和每个连接各给 8 MiB 流量控制窗口（决定上传）。原来中继用 Go 的默认值 1 MiB，上传在 200 毫秒往返时最多约 42 Mbit/s；8 MiB 在 300 毫秒往返时约 224 Mbit/s。客户端给 4 MiB（决定下载；目前经 TCP 端口的测速、登记和密钥轮换请求，以及链式中继 `-chain-to` 的中继间 TCP 通道也是 4 MiB）：通道只有一条流，下载每个往返最多一个窗口，4 MiB 在 200 毫秒往返时约 168 Mbit/s、300 毫秒时约 112 Mbit/s，高于 100 Mbit/s、200 毫秒路径的带宽时延积（约 2.5 MB）。在测过的路径上（20 和 100 Mbit/s，80 和 200 毫秒，每格 3 次），较小的窗口在任何路径上都没有更慢；测试环境最高只到约 76 Mbit/s，上述上限是计算值。选 4 MiB 是为了留出余量并减少扩展的内存占用。窗口同时限制一个连接最多积压多少未读数据（iOS 扩展的内存有限，中继最多有 512 个 TCP 连接）。窗口由 SETTINGS 和 WINDOW_UPDATE 协商，新旧客户端和中继可以任意搭配，旧的一端按原来的窗口。
 - 不改的：系统默认的拥塞控制；`TCP_NOTSENT_LOWAT`，中继已为自己的连接设为 16 KiB，未发出的数据留在中继的队列里，由中继决定先发数据还是掩护流量。中继按 cgroup 的 CPU 限额决定并行线程数（Go 1.25 起的默认行为），容器 VPS 无需设置 `GOMAXPROCS`。
 
 内核当前已经是目标值时脚本也照样写入（例如 `cuvenctl uninstall` 后未重启就重新安装，内核里还是上次的值），重启后不会丢失；这不会降低任何值。安装结束时的摘要说明哪些设置已生效；容器等内核设置只读的环境中脚本给出警告并继续，中继使用系统原有的设置。查看：`sysctl net.ipv4.tcp_allowed_congestion_control net.core.default_qdisc`，以及 `ss -ti 'sport = :443'` 中各连接显示的 `bbr`。撤销：删除 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`（`cuvenctl uninstall` 会删除它们）后重启服务器，已生效的值在重启前保持。再次运行脚本会重新写入这两个文件。
@@ -433,7 +435,13 @@ HY2 链接可用 `pinSHA256` 参数携带指纹，例如 `hysteria2://凭据@203
 
 ## 实验性功能
 
-「设置 › 通用 › 实验性功能」列出尚在验证的功能，默认全部关闭，效果尚未在实际网络中验证；每项的 ⓘ 说明代价、做不到什么和它在内存里保留什么。目前有：[报文大小整形](#实验性报文大小整形)（智能模式的 Cuven Solomon）、精简确认包（Cuven Solomon）、[连接前先确认目标](#配置-hysteria-2)（Hysteria 2）、提前安装隧道设置（未开启自动切换时）和唤醒后立即重连（Cuven Solomon），都在下次连接时生效。
+「设置 › 通用 › 实验性功能」列出尚在验证的功能，默认全部关闭，效果尚未在实际网络中验证；每项的 ⓘ 说明代价、做不到什么和它在内存里保留什么。目前有：[报文大小整形](#实验性报文大小整形)（智能模式的 Cuven Solomon）、精简确认包（Cuven Solomon）、握手合并（Cuven Solomon 的 HTTPS 配置，HTTP/3 和 TCP 通道）、快速恢复连接和隧道拥塞控制（HTTP/3 通道；这三项高安全模式下不可用，快速恢复连接在智能模式下也不可用，见下文）、[连接前先确认目标](#配置-hysteria-2)（Hysteria 2）、提前安装隧道设置（未开启自动切换时）和唤醒后立即重连（Cuven Solomon），都在下次连接时生效。
+
+「握手合并」把 WireGuard 握手和连接请求放在同一批数据里发送，连接时少等一个往返：实验室在 100 毫秒往返延迟下测得 HTTP/3 连接约从 318 毫秒降到 218 毫秒，TCP 连接约从 418 毫秒降到 308 毫秒，尚未经过实地测试。提前发送的只是本来就要发送的握手包，不改变加密；旧版服务器也能正常处理（已在实验室用旧版本验证）。连接开始时多一个约 200 字节的数据块，这种流量特征的变化尚未测量，所以高安全模式下不使用。服务器参数 `-coalesced-handshake`（需要 `-https3`，默认开启）在协商中表明本服务器接受这种方式；服务器为此不需要做别的处理，它在请求通过认证后才读取请求体。目前的客户端对所有服务器都合并发送（兼容性已在实验室对旧版服务器验证），所以关闭这个参数不改变客户端的行为。
+
+「快速恢复连接」：距上次连接同一服务器开始不到 10 分钟时再次连接，在握手完成前就发送连接请求（QUIC 0-RTT），节省一次往返。开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。被重放的请求不会转发任何数据。服务器不接受时（例如服务器重启过或超过 10 分钟），按普通方式重新发送请求，省不了这次往返。需要服务器开启 `-early-data`（实验性，默认关闭），否则和现在一样。如果握手比平常慢（在连接过的网络上超过约 300 毫秒和上次往返时间的 3 倍中的较大者，在没连接过的网络上超过平常先等 QUIC 的时间），本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。开启 QUIC 握手伪装时不生效。握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。恢复凭据只在内存里，不写入存储，隧道扩展进程结束时清除（断开连接不会立即清除）；隧道扩展重新启动后的第一次连接仍是普通连接。效果尚未测量。
+
+「隧道拥塞控制」选择 HTTP/3 通道外层、iPhone 发往服务器方向的拥塞控制算法：NewReno（默认）、断路器、BBRv3 和自动。TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制，下载方向保持服务器的默认算法。目前断路器需要服务器支持而服务器尚不提供，BBRv3 尚未通过实验室测试，自动在这种情况下与 NewReno 相同，所以四个选项实际都按 NewReno 运行；「监控」显示实际使用的算法。
 
 「对比测试」在你从应用发起连接时轮流使用现状（A）和所选功能（B），两次切换至少间隔 10 分钟，每组需 6 轮、至少 2 天；只提供可对比、不会阻断流量的功能，高安全模式下不可用。按两组统计连接、失败、中断、握手时间、TCP 切换和到中继的测速（对比唤醒后立即重连时另计唤醒和唤醒后重连次数）；TCP 切换和唤醒只在「监控」打开时读取。开始后修改设置会停止统计。结果不会上传，「拷贝结果」只留在本机剪贴板，10 分钟后清除。
 
@@ -504,7 +512,7 @@ go run ./cmd/cuven-shaper-train -target-pcap target.pcap -port 443 -seed 1 -out 
 
 应用在主屏幕和 iOS「设置 › VPN」中显示为 Cuven Solomon，隧道扩展为 Cuven Solomon Tunnel；工程、scheme 和包标识符仍沿用 `Cuven`。
 
-未签名的 `Cuven-unsigned.ipa` 由 CI 每次构建并作为构件保留 14 天，不随 Release 发布。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
+未签名的 IPA 由 CI 在推送到 main 或版本标签、拉取请求和手动运行时构建（每周定时运行不构建），作为构件保留 14 天，不随 Release 发布，文件名为 `Cuven-<版本>-<构建号>-<提交前 7 位>.ipa`。应用和扩展的 Info.plist 都以 `CuvenCommit` 记录与所构建源码完全一致的提交，「诊断」显示它的前 12 位：通常就是推送或拉取请求的最新提交；拉取请求的目标分支已有该提交没有的改动时，记录 GitHub 合并两者后实际构建的提交。本地构建记为 `unknown`，显示「提交 未知」。只有同一次运行中 Go 核心测试、实验室测试、形式化模型、隐私检查、VPS 端到端测试、中继残留检查（拉取请求只在改动安装脚本、登记助手存储或 pqpsk 时实际执行，其余时候该项不检查即通过）以及 iOS 构建、单元测试和隐私检查全部通过，且记录的正是最新提交本身时，同一个 IPA 另作为 `Cuven-final-candidate` 构件保留 90 天。未签名的 IPA 不能直接安装，需按「标识符与重签」重签。
 
 ### 构建
 
@@ -558,13 +566,13 @@ Cuven Solomon 适配 iPhone Duo（iOS 27.1 及以上）的外屏和内屏：
 
 - 签名：从应用和扩展自己的可执行文件读出签名标识符、团队和授权，以及 `embedded.mobileprovision` 的 App ID、类型和到期日。关键一项是「通信检查」：iOS 只有在主应用签名里的 App ID 去掉开头的「团队ID.」后，以应用的签名标识符开头时，才把应用的消息交给扩展。例如 App ID 是 `团队ID.com.other.app` 而应用标识符是 `dev.cuven.vpn` 时，隧道照常工作，但监控、例外网络采集和规则即时生效都收不到回复。Network Extensions 授权还要包含 `packet-tunnel-provider`。
 - 消息：本次运行中每类消息的发送次数和结果（回复、nil、空数据、超时、发送失败、无会话分开计数）、到 nil 和到回复的时间、第一个结果，以及 VPN 连接时打开页面发送一次的 `cuven.ping`：扩展回复它的版本号和一个每次启动随机生成的进程标记。ping 没有回复时再发一次统计请求：早于此版本的扩展不认识 ping，但会回复统计，这时显示「扩展未回复 ping」和「早于此版本的扩展不认识 ping」，不据此判定签名有问题。VPN 未连接时 ping 显示「未发送」。
-- 隧道与配置：连接状态、上次断开原因（只有错误的域和代码）、本应用的每个 VPN 配置、配置指向的扩展标识符及其来源、服务器名称（Hysteria 2 和 HTTPS/3 配置：「域名（发送 SNI）」，或「仅 IP 地址（无 SNI）」并标 ⚠，提示这种连接更容易被识别，建议改用域名中继；不显示名称本身）、路由开关，以及应用和扩展包的版本。
+- 隧道与配置：连接状态、上次断开原因（只有错误的域和代码）、本应用的每个 VPN 配置、配置指向的扩展标识符及其来源、服务器名称（Hysteria 2 和 HTTPS/3 配置：「域名（发送 SNI）」，或「仅 IP 地址（无 SNI）」并标 ⚠，提示这种连接更容易被识别，建议改用域名中继；不显示名称本身）、路由开关，以及应用和扩展包的版本。经 HTTP/3 通道连接时另有一行「HTTP/3 报文（本次连接）」：本次连接各 HTTP/3 通道累计以 QUIC 数据报发出的报文数、因超过数据报能承载的大小而改经请求流发出的报文数及其比例，以及因服务器接收窗口已满而丢弃的报文数；断线重连和改用 TCP 后再回来都不清零，只是计数，不作判断。
 - 扩展心跳（统计中转）：本应用的配置是否已有统计中转的密钥（「已配置 · 隧道尚未使用」表示密钥在本次连接之后才写入，断开后重新连接即可）；本次运行中写入的请求数，接受和拒绝的快照数（拒绝原因分开计数：无法解密、不是本应用的请求、时间不符、重放），最近一份快照是多久以前、其中的扩展版本是否与应用相同（✓/✗），以及扩展是经通知（门铃）还是自己每 5 秒的检查（轮询）收到请求。统计中转送达过统计时，规则 2 的结论后加「统计已改用钥匙串中转」。
 
 「诊断」页下方另有两项，随时可以打开：
 
 - 本机保存的内容：核对应用实际保存的数据是否与声明一致，见[本机加固](#本机加固)。
-- 扩展资源：连接时向隧道扩展读取它的资源用量（打开页面和点「重新读取」时各读一次）：内存占用（iOS 计入扩展上限的 `phys_footprint`）、本次扩展进程的峰值、距系统上限还有多少、由两者推算的系统上限、Go 堆（上次垃圾回收后仍在使用的部分）、Go 垃圾回收次数，以及扩展进程的 CPU 时间（用户态加内核态，只在读取时计算，不保存）。「空闲时发出的包」一行要等核心提供该计数，目前显示「—」。内存占用不超过 40 MiB、Go 堆不超过 24 MiB 时标 ✓，超过时标 ⚠；峰值不作判断。只是数字，只在内存中，不保存也不发送。签名不允许应用直接与隧道扩展通信时，显示「监控」经统计中转最近一次读到的数值和读取时间；没有时提示先打开「监控」。「拷贝」把这些数值和应用版本复制到本机剪贴板（不经通用剪贴板，10 分钟后清除），用于发回真机测量结果。
+- 扩展资源：连接时向隧道扩展读取它的资源用量（打开页面和点「重新读取」时各读一次）：内存占用（iOS 计入扩展上限的 `phys_footprint`）、本次扩展进程的峰值、距系统上限还有多少、由两者推算的系统上限、Go 堆（上次垃圾回收后仍在使用的部分）、Go 垃圾回收次数，以及扩展进程的 CPU 时间（用户态加内核态，只在读取时计算，不保存）。「空闲时发出的包」：本次连接中 30 秒没有网页或应用流量（或设备休眠）期间通道仍发出的外层报文数（保活、掩护流量和探测）；Hysteria 2 不统计，显示「—」。内存占用不超过 40 MiB、Go 堆不超过 24 MiB 时标 ✓，超过时标 ⚠；峰值不作判断。只是数字，只在内存中，不保存也不发送。签名不允许应用直接与隧道扩展通信时，显示「监控」经统计中转最近一次读到的数值和读取时间；没有时提示先打开「监控」。「拷贝」把这些数值和应用版本复制到本机剪贴板（不经通用剪贴板，10 分钟后清除），用于发回真机测量结果。
 
 团队 ID 只显示首尾两位。页面不显示也不保留服务器地址、密钥、描述文件名称或设备标识，描述文件只取 App ID、类型和到期日；计数只在内存中，不写日志。「复制诊断信息」把同样的文字复制到本机剪贴板：不经通用剪贴板同步到其他设备，10 分钟后自动清除；不生成文件，也不联网。VoiceOver 把 ✓、✗、⚠ 读作「通过」「未通过」「注意」。
 
@@ -635,6 +643,10 @@ Hysteria 2 模式下可在[实验性功能](#实验性功能)中开启「连接�
 `-pq-psk-rotation`（实验性，需要 `-https3`，默认关闭）让中继在客户端请求时用 ML-KEM-768 轮换该设备的 WireGuard 预共享密钥，由登记助手执行，`-pq-psk-socket`（默认 `/run/cuven-enroll.sock`）是助手的套接字；不能与 `-chain-to` 同用。它在 CI 中通过了形式化模型和故障注入测试，尚未在实际网络中验证，一键部署用 `--pq-psk` 开启。目前的应用还没有开启轮换的开关，只会在首次握手迟迟不来时请中继恢复该设备配置的预共享密钥，所以开启后中继不会收到轮换请求。不开启时，HTTPS 中继启动时请登记助手把每个 Peer 恢复为配置的预共享密钥：套接字不存在时跳过，多次失败后在日志中提示重启 wg-quick。
 
 `-peer-scrub`（需要 `-https3` 和登记助手的套接字 `-pq-psk-socket`，默认 `/run/cuven-enroll.sock`，套接字不存在时中继拒绝启动；默认关闭，一键部署用 `--peer-scrub` 开启）：每分钟请登记助手清零最近一次握手已超过 5 分钟的 WireGuard 设备的握手时间和收发字节数，见一键部署的 `--peer-scrub`。中继自己不知道哪个会话属于哪台设备，判断依据只是内核记录的握手时间。
+
+`-flow-duplication`（实验性，需要 `-https3`，默认关闭，一键部署用 `--flow-duplication` 开启）只对在握手中请求副本的客户端生效，见一键部署的 `--flow-duplication`。不请求的客户端收不到任何副本。
+
+`-early-data`（实验性，需要 `-https3`，默认关闭，一键部署不设置）让中继接受「快速恢复连接」的 QUIC 0-RTT：每张会话票据只在签发后 10 分钟内可用，每个请求只接受一次（随机数在内存中记录，中继重启后全部失效），被重放的请求得到 425 且不转发任何数据；握手完成前只接受连接请求和一次探测，不接受数据报。
 
 `-operator-counters 地址`（需要 `-https3`，默认关闭）在本机回环地址（如 `127.0.0.1:9471`，不接受其他地址）上以纯文本提供中继自启动以来的累计计数：伪装站点回应的请求、开始的载体会话、被拒绝的载体请求（同一连接的第二个流、繁忙、加入失败或编码错误）、双向都转发过 WireGuard 数据的会话，以及 Mirage 的有效令牌、无令牌或令牌无效、重放的次数、Origin Twin 转接和拒绝的连接数。每行一个 `名称 数值`，按名称排序（`carrier_refused`、`carrier_relayed`、`carrier_sessions`、`decoy_requests`、`mirage_misses`、`mirage_replays`、`mirage_valid`、`twin_refused`、`twin_splices`）。计数只在内存中，不含地址、密钥或时间，不写日志；它用于运营者自己对比中继功能开启前后的可用性。HTTP/3 载体连接的接收窗口超过 512 KiB 的部分共用一个预算：设置了 `GOMEMLIMIT` 时为它的四分之一，否则为本机内存（中继所在 cgroup 的上限，没有上限时为物理内存）的八分之一，最多 256 MiB（512 MiB 内存的 VPS 为 64 MiB）；预算用完时连接保持原有窗口（`carrier_window_budget_full` 计数）。早期数据（0-RTT）请求收到 425 的次数单独计入 `carrier_too_early`，不计入被拒绝的载体请求，因为截获设备首个数据包的人可以重放它。
 
@@ -736,7 +748,7 @@ HTTPS 模式的中继在已有的 HTTPS 端口上提供[到中继的测速](#测
 - 接入网络能看到服务器 IP 和端口、连接时间、流量时序、包数和总量。填充只隐藏单个报文的确切长度。
 - HY2 和 HTTPS/3 载体的 QUIC/TLS 握手特征来自 quic-go，HTTP/3 的 SETTINGS 宣告支持 CONNECT 和数据报。保活在混淆强度为「关闭」时间隔固定，其他强度下随机（见「流量混淆」）。早期版本保存的原始 UDP 配置在空闲时会在最后一次收到中继报文后 5 到 10 秒发出一次探测（流量混淆开启时每轮间隔为 3–7 秒随机），用来及时发现断线。
 - TCP 备用通道可见：UDP 受阻、「自动」判断 TCP 更快或选择「优先 TCP」时，同一 IP 和端口上出现一条长时间的 TLS 连接，ClientHello 类似 Chrome 133。这一指纹会随 Chrome 更新逐渐过时，只随经过审阅的 uTLS 升级更新。重连时 QUIC 和 TCP 可能并行尝试，落选的 TCP 连接空闲 2–8 秒后关闭。
-- TLS 会话票据和 QUIC 地址令牌让重连更快，服务器可据此关联同一设备的多次连接；不使用 0-RTT。
+- TLS 会话票据和 QUIC 地址令牌让重连更快，服务器可据此关联同一设备的多次连接。默认不使用 0-RTT；开启实验性「快速恢复连接」且服务器开启 `-early-data` 时，重连时的连接请求在握手完成前发出（0-RTT），这部分没有前向保密，但不含网页或应用数据，被重放的请求不会转发任何数据。
 - WireGuard 约每两分钟重新握手一次；连接时长和总流量都可见。
 - 中继的连接上限和每 IP 限制可以从外部探测到。
 - `-https3` 中继默认开启服务器伪装参数（`-server-persona`，见「HTTPS/3 载体与伪装站点」）：探测者在认证前看到的 Alt-Svc 有效期、密钥交换组、QUIC 空闲超时，以及 `-decoy-dir` 静态站点的回应，与一种常见的 Go 网站服务器相同；TCP 端口也接受 TLS 1.2，但 TLS 1.2 连接只能访问伪装站点，载体、测速和登记都要求 TLS 1.3。仍与该服务器不同、探测者可据此区分的有：证书链长度（实验性的 `-pad-chain` 可把 `-tls-cert` 的证书链补到指定字节数）、QUIC 数据报和 HTTP/3 的 H3_DATAGRAM、QUIC 流数上限和接收窗口、HTTP/3 请求头上限、HTTP/2 的并发流上限和宣告的窗口、HTTP/2 不发送 `SETTINGS_NO_RFC7540_PRIORITIES`、没有 `Server` 回复头，以及较短的 TCP 空闲超时和请求头超时。`-server-persona=false`（一键部署 `--no-server-persona`）恢复早期中继的参数。

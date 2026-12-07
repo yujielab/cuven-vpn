@@ -1297,6 +1297,17 @@ test_peer_privacy() {
     expect_grep '^peer_scrub=0$' "$settings"
     [[ ! -e $quiet ]] || fail "the helper's journal drop-in stays after --no-peer-scrub"
     expect_status 2 install_cuven --peer-scrub --no-peer-scrub
+    # --flow-duplication (LOSSY-E) passes -flow-duplication, is kept across upgrades, and --no-flow-duplication removes it.
+    expect_no_grep 'flow-duplication' "$unit"
+    expect_status 0 install_cuven --flow-duplication
+    expect_grep ' -flow-duplication( |$)' "$unit"
+    expect_grep '^flow_duplication=1$' "$settings"
+    expect_status 0 install_cuven
+    expect_grep ' -flow-duplication( |$)' "$unit"
+    expect_status 0 install_cuven --no-flow-duplication
+    expect_no_grep 'flow-duplication' "$unit"
+    expect_grep '^flow_duplication=0$' "$settings"
+    expect_status 2 install_cuven --flow-duplication --no-flow-duplication
     # A relay build without -peer-scrub: a warning, no drop-in and no summary line claiming the scrub.
     old_relay
     sed -i 's/hop-ports)( |/hop-ports|peer-scrub)( |/' "$env/relay-old"

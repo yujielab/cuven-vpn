@@ -460,6 +460,7 @@ type itestForwarder struct {
 	relay   *net.UDPAddr
 	blocked atomic.Bool
 	delay   atomic.Int64 // time.Duration in each direction; 0 forwards at once.
+	mtu     atomic.Int64 // drops UDP payloads larger than this in each direction; 0 drops none.
 	delayed chan itestDelayed
 	done    chan struct{}
 	mu      sync.Mutex
@@ -532,7 +533,7 @@ func (f *itestForwarder) run() {
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}
-		if err != nil || f.blocked.Load() {
+		if err != nil || f.blocked.Load() || f.tooLarge(n) {
 			continue
 		}
 		if upstream := f.flow(client); upstream != nil {
@@ -562,13 +563,18 @@ func (f *itestForwarder) flow(client netip.AddrPort) *net.UDPConn {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			if err != nil || f.blocked.Load() {
+			if err != nil || f.blocked.Load() || f.tooLarge(n) {
 				continue
 			}
 			f.send(buf[:n], func(packet []byte) { _, _ = f.front.WriteToUDPAddrPort(packet, client) })
 		}
 	})
 	return upstream
+}
+
+func (f *itestForwarder) tooLarge(n int) bool {
+	mtu := f.mtu.Load()
+	return mtu > 0 && int64(n) > mtu
 }
 
 func (f *itestForwarder) close() {
