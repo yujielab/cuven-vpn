@@ -112,7 +112,9 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 		return err
 	}
 	f.mu.Lock()
-	if f.str == str {
+	// Only the flow's first stream, before any reattach: a reattach leaves f.str in place until its resume installs
+	// a new one, so f.str == str alone would make the old stream readable again (review C).
+	if f.str == str && f.resumeGen == 0 && f.failed == nil {
 		f.readable = true
 	}
 	f.mu.Unlock()
@@ -185,8 +187,9 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
 	f.wmu.Lock()
 	resend, ok := f.buf.From(fh.Offset)
 	f.mu.Lock()
-	if f.resumeGen != gen || a.isDead() {
-		// A newer resume owns the flow, or this attachment died: drop this one quietly (R3).
+	if f.resumeGen != gen || a.isDead() || f.failed != nil || f.finished {
+		// A newer resume owns the flow, this attachment died, or the flow ended meanwhile (review N): drop this
+		// one quietly (R3).
 		f.mu.Unlock()
 		f.wmu.Unlock()
 		str.Reset()
@@ -205,10 +208,24 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
 	if len(resend) > 0 {
 		if _, err := str.Write(resend); err != nil {
 			f.wmu.Unlock()
-			return // this connection died as well: the next attachment resumes again
+			// The connection died as well (the next attachment resumes again), or the stream alone failed on a
+			// live one: then the flow is lost rather than left neither writable nor failed (review J).
+			if !f.staleResume(a, gen) {
+				str.Reset()
+				f.lose(err)
+			}
+			return
 		}
 	}
 	f.mu.Lock()
+	if f.resumeGen != gen || f.failed != nil || f.str != str {
+		// Superseded while resending (a newer reattach) or failed: the newer resume, if any, marks the flow; this
+		// stream must not make it readable twice (review C).
+		f.mu.Unlock()
+		f.wmu.Unlock()
+		str.Reset()
+		return
+	}
 	f.wrote = fh.Offset + uint64(len(resend))
 	f.writable, f.readable = true, true
 	f.mu.Unlock()
