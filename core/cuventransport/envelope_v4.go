@@ -183,16 +183,40 @@ func (c *Codec) sealV4Size(direction Direction, kind Kind, payload []byte, size 
 	if err != nil {
 		return nil, err
 	}
-	packet := make([]byte, v4CounterSize, size)
+	packet := make([]byte, size)
+	sealV4Into(a, n, kind, payload, packet)
+	return packet, nil
+}
+
+// sealV4Into seals in place into packet, which is the whole envelope (len(packet) is its size): the plaintext is
+// written where the ciphertext goes and the AEAD encrypts over it, so no scratch plaintext is allocated (COST-1).
+// The bytes are those of the former copy-then-seal path.
+func sealV4Into(a cipher.AEAD, n uint64, kind Kind, payload, packet []byte) {
 	binary.BigEndian.PutUint32(packet, uint32(n))
-	plain := make([]byte, size-v4CounterSize-a.Overhead())
+	plain := packet[v4CounterSize : len(packet)-a.Overhead()]
 	copy(plain, payload)
-	plain[len(payload)] = byte(kind) // the rest stays zero: padding
+	plain[len(payload)] = byte(kind)
+	clear(plain[len(payload)+1:]) // padding is zero
 	var nonce [v4NonceSize]byte
 	binary.BigEndian.PutUint64(nonce[4:], n)
-	packet = a.Seal(packet, nonce[:], plain, nil)
-	clear(plain)
-	return packet, nil
+	a.Seal(packet[:v4CounterSize], nonce[:], plain, nil)
+}
+
+// sealV4SizeInto is sealV4Size into out (len(out) is the size).
+func (c *Codec) sealV4SizeInto(direction Direction, kind Kind, payload, out []byte) error {
+	s := c.v4[direction]
+	n := s.next.Add(1) - 1
+	if n >= v4MaxCounter {
+		return errV4Exhausted
+	}
+	s.mu.Lock()
+	a, err := s.aead(n)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	sealV4Into(a, n, kind, payload, out)
+	return nil
 }
 
 // openV4 opens one envelope. A window drop (ErrV4Replay) or a malformed plaintext (ErrV4Malformed) is not a failed
