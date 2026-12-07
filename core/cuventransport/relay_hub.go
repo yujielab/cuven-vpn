@@ -336,6 +336,12 @@ func (s *hubSession) srtt() time.Duration {
 func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
+	// RelaySkipSealWhenFull: an envelope the carrier would drop anyway is not sealed (no counter, no AEAD work).
+	if kind == Data && RelaySkipSealWhenFull {
+		if f, ok := s.conn.(interface{ full() bool }); ok && f.full() {
+			return nil
+		}
+	}
 	room := s.conn.maxEnvelope()
 	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room && s.splitGate.Split(room, time.Now(), s.srtt()) {
 		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
@@ -495,21 +501,17 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				upstream := peer
 				workers.Go(func() {
 					defer cancel()
-					var response [MaxPayloadSize + 1]byte
-					for {
-						n, err := upstream.Read(response[:])
-						if err != nil {
-							return
+					readUpstream(upstream, func(response []byte) bool { // recvmmsg batches (relay_batch.go)
+						if !isWireGuardFrame(response) || rc.downstream(response) {
+							return true
 						}
-						if !isWireGuardFrame(response[:n]) || rc.downstream(response[:n]) {
-							continue
-						}
-						if session.send(Data, response[:n]) != nil {
-							return
+						if session.send(Data, response) != nil {
+							return false
 						}
 						relayed.downstream()
-						dup.observe(response[:n])
-					}
+						dup.observe(response)
+						return true
+					})
 				})
 			}
 			if _, err := peer.Write(payload); err != nil {

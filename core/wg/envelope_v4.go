@@ -3,6 +3,7 @@ package wg
 import (
 	"runtime"
 	"slices"
+	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
 	"golang.org/x/sys/cpu"
@@ -141,3 +142,10 @@ func tcpFeatures(client cuventransport.ClientFeatures, relay string) cuventransp
 	}
 	return client
 }
+
+// envelopeV4Default (Solomon push, owner 2026-12-07): every HTTPS/3 client asks ev4 unless switched off, as if
+// Config.EnvelopeV4 were set. The TCP carrier still asks it only toward a relay known to grant it (tcpFeatures).
+var envelopeV4Default = func() *atomic.Bool { var b atomic.Bool; b.Store(true); return &b }()
+
+// SetEnvelopeV4Default switches the default ev4 ask (on unless set false); Config.EnvelopeV4 still asks it.
+func SetEnvelopeV4Default(on bool) { envelopeV4Default.Store(on) }
