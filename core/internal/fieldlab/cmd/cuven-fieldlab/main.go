@@ -75,6 +75,7 @@ func render(args []string) error {
 	fs := flag.NewFlagSet("render", flag.ContinueOnError)
 	out := fs.String("out", "", "Markdown output (default stdout)")
 	note := fs.String("note", "", "a note appended to the method")
+	title := fs.String("title", "", "a heading above the scorecard")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -108,6 +109,9 @@ func render(args []string) error {
 		sc.Method += " " + *note
 	}
 	md := sc.Markdown()
+	if *title != "" {
+		md = "## " + *title + "\n\n" + md
+	}
 	if *out == "" {
 		fmt.Print(md)
 		return nil
