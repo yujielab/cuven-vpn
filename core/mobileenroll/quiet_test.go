@@ -12,5 +12,6 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"NewEnroller":     func() { NewEnroller() },
 		"Enroller.Enroll": func() { _, _ = NewEnroller().Enroll("{}") },
 		"Enroller.Cancel": func() { NewEnroller().Cancel() },
+		"RomeLink":        func() { _, _ = RomeLink("") },
 	})
 }
