@@ -245,6 +245,8 @@ type carrierManager struct {
 	// redialCh: Tunnel.Wake after a sleep longer than the idle timeout (DESIGN19 REL-B).
 	redialCh chan struct{}
 	checkCh  chan struct{}
+	// initGuard resends an unanswered WireGuard handshake initiation (initiation_guard.go).
+	initGuard initiationGuard
 	// suspectCh: the watchdog's early suspicion or an OS path-risk hint (carriers_predial.go).
 	suspectCh chan struct{}
 	throttle  chan struct{}
@@ -541,6 +543,9 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	switch kind {
 	case cuventransport.Data:
+		if isWireGuardResponse(payload) {
+			m.noteResponse()
+		}
 		if isWireGuardTransportData(payload) && !m.recentCopies.repeat(payload) {
 			// The relay's LOSSY-E copy of a message already received is not inner activity (it would end Sleep).
 			m.idle.noteInner(time.Now())
@@ -723,6 +728,10 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 		if i < len(tags) {
 			tag = tags[i]
 		}
+		if isWireGuardInitiation(data) {
+			m.sendInitiation(data, tag) // initiation_guard.go
+			continue
+		}
 		m.sendDataTagged(data, tag)
 	}
 }
@@ -732,7 +741,12 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 func (m *carrierManager) sendData(payload []byte) { m.sendDataTagged(payload, sendq.Tag{}) }
 
 func (m *carrierManager) sendDataTagged(payload []byte, tag sendq.Tag) {
-	wire, framing, err := m.sendFramedTagged(m.current.Load(), cuventransport.Data, payload, tag)
+	m.sendDataOn(m.current.Load(), payload, tag)
+}
+
+// sendDataOn is sendDataTagged on ac.
+func (m *carrierManager) sendDataOn(ac *activeCarrier, payload []byte, tag sendq.Tag) {
+	wire, framing, err := m.sendFramedTagged(ac, cuventransport.Data, payload, tag)
 	if err != nil {
 		return
 	}
@@ -920,6 +934,11 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 	}
 	if reason != swapFirst {
 		m.keepalive()
+		// A pending handshake initiation may have gone out on the old carrier: resend it unless the keepalive just
+		// made WireGuard send a new one here (a copy beside it could trip the server's 20 ms initiation flood limit
+		// and leave the new one unanswered for 5 s). The first carrier's request flight already carries an
+		// initiation held without one (opening.go).
+		m.carrierMoved()
 	}
 }
 
@@ -1035,6 +1054,7 @@ func (m *carrierManager) shutdown() {
 	m.close.Do(func() {
 		close(m.closing)
 		m.watchdog.Stop()
+		m.stopInitiationGuard()
 		if ac := m.current.Swap(nil); ac != nil {
 			m.retire(ac, 0)
 		}
