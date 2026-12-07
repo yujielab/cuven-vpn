@@ -37,9 +37,9 @@ var (
 	// BBRv3 installs once its gate passed or, under the Solomon push (pushAutoCC), experimentally on both ends.
 	tunnelCCBBR3Armable    = (bbr3.GatePassed && tunnelCCBBR3Installs) || pushAutoCC
 	tunnelCCBreakerArmable = tunnelCCBreakerOffered
-	tunnelCCAutoArmable    = (ccLossyLong == tunnelCCBreaker && tunnelCCBreakerArmable) ||
-		(ccLossyLong == tunnelCCBBR3 && tunnelCCBBR3Armable) || ccLossyLong == tunnelCCBBR1 ||
-		ccLossyLong == int64(wg.TunnelCCLossTol) // installs like BBRv1 (r17)
+	tunnelCCAutoArmable    = (ccLossyLong() == tunnelCCBreaker && tunnelCCBreakerArmable) ||
+		(ccLossyLong() == tunnelCCBBR3 && tunnelCCBBR3Armable) || ccLossyLong() == tunnelCCBBR1 ||
+		ccLossyLong() == int64(wg.TunnelCCLossTol) // installs like BBRv1 (r17)
 )
 
 // The ⓘ's sentences for 断路器 and 自动 while they run NewReno (pinned by TestTunnelCCListedAndHonest). A gate that
