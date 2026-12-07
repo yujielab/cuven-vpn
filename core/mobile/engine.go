@@ -121,7 +121,13 @@ type Engine struct {
 	payload   payloadCounters
 	tickets   sessionTickets   // session tickets kept across restarts (tickets.go)
 	protocols protocolRegistry // this run's Solomon/Rome registration and switch state (protocol.go)
-	final     wireTotals
+	// rootCtx is the run's context (Stop cancels it); drain is the old backend after a protocol switch, nil when
+	// none; readWake interrupts a blocked ReadBatch (protocol.go).
+	rome     romeState // Cuven Rome (rome.go)
+	rootCtx  context.Context
+	drain    atomic.Pointer[drainState]
+	readWake atomic.Pointer[context.CancelFunc]
+	final    wireTotals
 	// level is the obfuscation level for the next start.
 	level cover.Level
 	// transport is the transport preference for the next StartWireGuard
@@ -210,6 +216,8 @@ type session struct {
 	cc atomic.Pointer[ccSnapshot]
 	// synedit is the segment slot (DESIGN17 D17-A5, REGISTRY §10); nil passes every packet.
 	synedit segmentEditor
+	// cancel ends the session's own context (a protocol switch's backend); nil when it is the run's.
+	cancel context.CancelFunc
 }
 
 // segmentEditor fills the synedit slot (edge, core/internal/synedit): it may lower the MSS option of a TCP SYN in
@@ -484,13 +492,41 @@ func (e *Engine) Start(address, auth, serverName, certificatePin string, receive
 // back to bucket padding.
 func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKey, transportKey string, mtu int64, blockLAN, highSecurity, https3 bool, serverName, certificatePin string, shaping int64) error {
 	quiet()
-	pin, err := parseCertificatePin(certificatePin)
+	p := solomonParams{endpoint, privateKey, peerPublicKey, presharedKey, transportKey, mtu, blockLAN, highSecurity,
+		https3, serverName, certificatePin, shaping}
+	spec, err := e.solomonSpec(p)
 	if err != nil {
 		return err
 	}
+	if err := e.startCarrier(spec.carrier, spec.mtu, spec.policy, spec.shaper, spec.open); err != nil {
+		return err
+	}
+	e.protocols.started(ProtocolSolomon, &p, nil)
+	return nil
+}
+
+// backendSpec is one protocol's backend, ready to open: StartWireGuard's and StartRome's, and a switch's.
+type backendSpec struct {
+	carrier string
+	mtu     int64
+	policy  packetPolicy
+	shaper  shaperStatsSource
+	open    func(context.Context) (packetTunnel, io.Closer, error)
+}
+
+// solomonSpec is StartWireGuard's backend for p.
+func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
+	endpoint, privateKey, peerPublicKey, presharedKey, transportKey := p.endpoint, p.privateKey, p.peerPublicKey,
+		p.presharedKey, p.transportKey
+	mtu, blockLAN, highSecurity, https3 := p.mtu, p.blockLAN, p.highSecurity, p.https3
+	serverName, certificatePin, shaping := p.serverName, p.certificatePin, p.shaping
+	pin, err := parseCertificatePin(certificatePin)
+	if err != nil {
+		return backendSpec{}, err
+	}
 	sizePolicy, err := selectSizePolicy(shaping)
 	if err != nil {
-		return err
+		return backendSpec{}, err
 	}
 	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: highSecurity, filterInbound: highSecurity}
 	carrier := carrierUDP
@@ -512,7 +548,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
 	flowFair := flowFairQueue.Load()
 	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
-	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
+	return backendSpec{carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
 			PrivateKey:     privateKey,
@@ -542,7 +578,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			NoACKShape: !ackShapeOn(highSecurity),
 		}, int(mtu))
 		return stack, nil, err
-	})
+	}}, nil
 }
 
 // parseCertificatePin decodes an empty pin to nil and otherwise requires a
@@ -661,6 +697,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	ctx, cancel := context.WithCancel(context.Background())
 	e.state = engineStarting
 	e.cancel = cancel
+	e.rootCtx = ctx
 	policy.resolver = e.resolverAddrs
 	e.mu.Unlock()
 	trackEngine(e)
@@ -674,30 +711,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 		e.Stop()
 		return err
 	}
-	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy, shaper: shaper}
-	live.attachWireStats(carrier)
-	// Burst blunting watches the inner flows of Cuven WG only; it times
-	// SYN to SYN-ACK at the strong level.
-	if observer, ok := stack.(flowObserver); ok && carrier != carrierHY2 {
-		level := e.obfuscationLevel()
-		live.flows = newFlowDetector(level, level == cover.Strong, observer)
-	}
-	if policy.filterInbound {
-		live.inbound = newInboundFilter(maxTrackedFlows)
-	}
-	if ackThinning.Load() && carrier != carrierHY2 {
-		live.ackthin = &ackthin.Thinner{}
-	}
-	var count uint64
-	if connection, ok := transport.(liveTransport); ok {
-		live.received, live.closed = connection.PacketsReceived, connection.Done()
-	} else if connection, ok := stack.(liveTransport); ok {
-		live.received, live.closed = connection.PacketsReceived, connection.Done()
-	}
-	if live.received != nil {
-		count = live.received()
-	}
-	live.clock.reset(time.Now(), count)
+	live := e.newSession(ctx, carrier, mtu, policy, shaper, stack, transport)
 
 	e.mu.Lock()
 	if e.state == engineStopped {
@@ -714,6 +728,42 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 		applyShaperCost(live.shaper)
 	}
 	e.mu.Unlock()
+	e.watchSession(live, stack, carrier)
+	return nil
+}
+
+// newSession builds the session for an opened stack and transport (startCarrier, and a protocol switch's new backend).
+func (e *Engine) newSession(ctx context.Context, carrier string, mtu int64, policy packetPolicy, shaper shaperStatsSource,
+	stack packetTunnel, transport io.Closer) *session {
+	live := &session{ctx: ctx, transport: transport, tunnel: stack, mtu: int(mtu), policy: policy, shaper: shaper}
+	live.attachWireStats(carrier)
+	// Burst blunting watches the inner flows of Cuven WG only; it times
+	// SYN to SYN-ACK at the strong level.
+	if observer, ok := stack.(flowObserver); ok && carrier != carrierHY2 && carrier != carrierRome {
+		level := e.obfuscationLevel()
+		live.flows = newFlowDetector(level, level == cover.Strong, observer)
+	}
+	if policy.filterInbound {
+		live.inbound = newInboundFilter(maxTrackedFlows)
+	}
+	if ackThinning.Load() && carrier != carrierHY2 && carrier != carrierRome {
+		live.ackthin = &ackthin.Thinner{}
+	}
+	var count uint64
+	if connection, ok := transport.(liveTransport); ok {
+		live.received, live.closed = connection.PacketsReceived, connection.Done()
+	} else if connection, ok := stack.(liveTransport); ok {
+		live.received, live.closed = connection.PacketsReceived, connection.Done()
+	}
+	if live.received != nil {
+		count = live.received()
+	}
+	live.clock.reset(time.Now(), count)
+	return live
+}
+
+// watchSession starts a running session's background work (receive sampling, CC reports, 智能, 自动).
+func (e *Engine) watchSession(live *session, stack packetTunnel, carrier string) {
 	if live.received != nil {
 		crash.Go("mobile/engine:688 live.sampleReceived", func() { live.sampleReceived(receiveSampleInterval) })
 	}
@@ -724,7 +774,6 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
 		crash.Go("mobile/engine:694 e.feedAuto", func() { e.feedAuto(live, viewer) })
 	}
-	return nil
 }
 
 // WriteBatch injects up to 64 raw packets encoded as big-endian uint16 length
@@ -742,7 +791,26 @@ func (e *Engine) WriteBatch(batch []byte) error {
 	if err != nil {
 		return err
 	}
-	return e.writePackets(live, packets[:count], false)
+	return e.writeRouted(live, packets[:count], originDevice)
+}
+
+// writeRouted is writeFrom with a protocol switch's drain: the flows in progress at the switch go to the old backend,
+// everything else to live (protocol.go). It notes the device's flows for a later switch.
+func (e *Engine) writeRouted(live *session, packets [][]byte, origin packetOrigin) error {
+	e.noteOutbound(packets)
+	d := e.drain.Load()
+	if d == nil {
+		return e.writeFrom(live, packets, origin)
+	}
+	var oldBuf, newBuf [maxBatchPackets][]byte
+	oldOut, newOut := d.routeOutbound(packets, oldBuf[:0], newBuf[:0])
+	if len(oldOut) > 0 {
+		_ = e.writeFrom(d.old, oldOut, origin) // a closing backend's error is not the engine's
+	}
+	if len(newOut) == 0 {
+		return nil
+	}
+	return e.writeFrom(live, newOut, origin)
 }
 
 // packetOrigin says where outbound packets come from, which decides the slots they pass.
@@ -765,7 +833,7 @@ func (e *Engine) writePackets(live *session, packets [][]byte, forwardedDNS bool
 	if forwardedDNS {
 		origin = originForwardedDNS
 	}
-	return e.writeFrom(live, packets, origin)
+	return e.writeRouted(live, packets, origin)
 }
 
 // writeCore sends packets of the core's own client stack into the tunnel (DESIGN13 §2.1, D13-RESOLVE).
@@ -774,7 +842,7 @@ func (e *Engine) writeCore(packets [][]byte) error {
 	if live == nil {
 		return errEngineInactive
 	}
-	return e.writeFrom(live, packets, originCore)
+	return e.writeRouted(live, packets, originCore)
 }
 
 // writeFrom runs the outbound slots in the order ROADMAP16 decision 7 fixes, and sends what is left:
@@ -863,33 +931,57 @@ func (p packetPolicy) allowsForwarded(packet []byte, forwardedDNS bool) bool {
 // when the WireGuard peer completed no handshake for 200 s.
 func (e *Engine) ReadBatch() ([]byte, error) {
 	quiet()
-	live := e.current()
-	if live == nil {
-		return nil, errEngineInactive
-	}
-
 	var packets [maxBatchPackets][]byte
+	// release marks the packets read from live's tunnel (a drain's are copies).
+	var release [maxBatchPackets]bool
 	count := 0
+	var live *session
 	for count == 0 {
-		packet, err := live.tunnel.ReadPacket(live.ctx)
+		live = e.current()
+		if live == nil {
+			return nil, errEngineInactive
+		}
+		if d := e.drain.Load(); d != nil {
+			select {
+			case packet := <-d.in:
+				if e.deliver(d.old, packet) {
+					packets[0] = packet
+					count = 1
+				}
+				continue
+			default:
+			}
+		}
+		packet, err := e.readLive(live)
 		if err != nil {
+			if errors.Is(err, errReadWoken) {
+				continue
+			}
 			return nil, err
 		}
 		if e.deliver(live, packet) {
-			packets[0] = packet
+			packets[0], release[0] = packet, true
 			count = 1
 		}
 	}
 	size := packetHeaderLen + len(packets[0])
+	d := e.drain.Load()
 	for polled := 0; count < len(packets) && polled < maxPolledPackets; polled++ {
-		packet := live.tunnel.TryReadPacket()
+		from, packet := live, live.tunnel.TryReadPacket()
+		if packet == nil && d != nil {
+			select {
+			case packet = <-d.in:
+				from = d.old
+			default:
+			}
+		}
 		if packet == nil {
 			break
 		}
-		if !e.deliver(live, packet) {
+		if !e.deliver(from, packet) {
 			continue
 		}
-		packets[count] = packet
+		packets[count], release[count] = packet, from == live
 		count++
 		size += packetHeaderLen + len(packet)
 	}
@@ -900,12 +992,37 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 	}
 	// The packets are copied into the batch: their buffers go back to the tunnel's pool (core/wg H4).
 	if r, ok := live.tunnel.(packetReleaser); ok {
-		for _, packet := range packets[:count] {
-			r.ReleasePacket(packet)
+		for i, packet := range packets[:count] {
+			if release[i] {
+				r.ReleasePacket(packet)
+			}
 		}
 	}
 	e.payload.addReceived(int64(count), int64(size-count*packetHeaderLen))
 	return batch, nil
+}
+
+// errReadWoken is a read interrupted to look at a protocol switch (never returned by ReadBatch).
+var errReadWoken = errors.New("read woken")
+
+// readLive blocks for live's next packet. While a protocol switch is possible it can be woken (wakeReader): a new
+// session, or the old backend's packets, are then read instead.
+func (e *Engine) readLive(live *session) ([]byte, error) {
+	if !e.protocols.tracking.Load() && e.drain.Load() == nil {
+		return live.tunnel.ReadPacket(live.ctx)
+	}
+	ctx, cancel := context.WithCancel(live.ctx)
+	defer cancel()
+	e.readWake.Store(&cancel)
+	defer e.readWake.CompareAndSwap(&cancel, nil)
+	if d := e.drain.Load(); d != nil && len(d.in) > 0 || e.current() != live {
+		return nil, errReadWoken // a wake before the store above
+	}
+	packet, err := live.tunnel.ReadPacket(ctx)
+	if err != nil && live.ctx.Err() == nil && (ctx.Err() != nil || e.current() != live) {
+		return nil, errReadWoken // woken, or the session was replaced and closed under the read
+	}
+	return packet, err
 }
 
 // packetReleaser is a tunnel whose read packets can be handed back for reuse once copied (core/wg Tunnel).
@@ -961,6 +1078,7 @@ func (e *Engine) Stop() {
 	if live != nil {
 		live.close()
 	}
+	e.endDrain() // a protocol switch's old backend
 }
 
 // IdleSeconds returns the whole seconds since the last packet was received from the server
@@ -1087,6 +1205,9 @@ func (s *session) admit(packet []byte) bool {
 }
 
 func (s *session) close() {
+	if s.cancel != nil {
+		defer s.cancel()
+	}
 	if s.transport != nil {
 		_ = s.transport.Close()
 	}
