@@ -190,6 +190,8 @@ type carrierManager struct {
 	// innerReceived reads when wireguard-go last delivered an authenticated packet (memoryTUN.written); nil in
 	// tests without a TUN.
 	innerReceived func() int64
+	// starts matches flow-start packets to their envelopes (flowstart.go, REL-4 part 1); nil in tests without a TUN.
+	starts *flowStartTracker
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
@@ -509,8 +511,12 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
 		write := ac.conn.writePacket
+		eligible := false
 		if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
-			write = w.writeBypassEligible
+			write, eligible = w.writeBypassEligible, true
+		}
+		if w, ok := ac.conn.(keepWriter); ok && kind == cuventransport.Data && m.keepEnvelope(payload) {
+			write = func(envelope []byte) error { return w.writeKeep(envelope, eligible) }
 		}
 		if err := write(envelope); err != nil {
 			return 0, 0, err
