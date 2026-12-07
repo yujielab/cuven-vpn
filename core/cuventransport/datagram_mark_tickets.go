@@ -6,7 +6,7 @@ import (
 	"crypto/tls"
 	"sync/atomic"
 
-	"golang.org/x/crypto/cryptobyte"
+	"github.com/quic-go/quic-go"
 )
 
 // datagramMarkStamp marks a session ticket the relay issued on a connection that DatagramMark offered DATAGRAM to
@@ -29,28 +29,38 @@ const datagramTicketParamSize = 4
 // decide DATAGRAM from the token alone and serve the listener's own configuration: no stamp or filler in tickets.
 var datagramMarkNoStamp atomic.Bool
 
-// maxMarkIdentities caps the PSK identities the tap tries to open; Chrome offers one.
-const maxMarkIdentities = 4
-
-// markTickets stamps and recognizes the tickets of marked connections. Bound once in serve before the listener
-// starts: keys is the configuration that holds the relay's ticket keys (the one REL-1b's early data rotates), and
-// every ticket of the QUIC port is encrypted and decrypted with them whichever per-connection configuration served it.
+// markTickets stamps the tickets of marked connections. Bound once in serve before the listener starts: base is the
+// listener's configuration and keys the one that holds the relay's ticket keys (the one REL-1b's early data
+// rotates); every ticket of the QUIC port is encrypted and decrypted with them whichever per-connection configuration
+// served it.
 type markTickets struct {
-	keys     atomic.Pointer[tls.Config]
-	marked   atomic.Pointer[tls.Config]
-	unmarked atomic.Pointer[tls.Config]
+	base, keys atomic.Pointer[tls.Config]
 }
 
-// bind builds the configurations the tap serves: base (the listener's), with every ticket it issues carrying the
-// stamp (marked) or the filler (unmarked), added ahead of any ticket hook base already has (REL-1b's early data).
 func (m *markTickets) bind(base, keys *tls.Config) {
 	m.keys.Store(keys)
-	m.marked.Store(markConfig(base, keys, func() ([]byte, error) { return bytes.Clone(datagramMarkStamp), nil }))
-	m.unmarked.Store(markConfig(base, keys, func() ([]byte, error) {
+	m.base.Store(base)
+}
+
+// connConfig returns one connection's configuration, nil before bind: base, with every ticket it issues carrying the
+// stamp while marked is set and a filler of the same size otherwise, added ahead of any ticket hook base already has
+// (REL-1b's early data).
+func (m *markTickets) connConfig(marked *atomic.Bool) *tls.Config {
+	if m == nil {
+		return nil
+	}
+	base, keys := m.base.Load(), m.keys.Load()
+	if base == nil || keys == nil {
+		return nil
+	}
+	return markConfig(base, keys, func() ([]byte, error) {
+		if marked.Load() {
+			return bytes.Clone(datagramMarkStamp), nil
+		}
 		filler := make([]byte, len(datagramMarkStamp)+datagramTicketParamSize)
 		_, err := rand.Read(filler)
 		return filler, err
-	}))
+	})
 }
 
 func markConfig(base, keys *tls.Config, field func() ([]byte, error)) *tls.Config {
@@ -88,80 +98,41 @@ func markConfig(base, keys *tls.Config, field func() ([]byte, error)) *tls.Confi
 	return out
 }
 
-// config returns the configuration of a marked or unmarked connection, nil before bind.
-func (m *markTickets) config(marked bool) *tls.Config {
-	if m == nil {
-		return nil
-	}
-	if marked {
-		return m.marked.Load()
-	}
-	return m.unmarked.Load()
-}
-
-// resumes reports whether hello offers a PSK identity that opens, with the relay's ticket keys, to a stamped ticket.
-// The binder is not checked here: crypto/tls checks it before the server's first flight and aborts on a bad one, so
-// a replayed identity never sees the transport parameters this decides.
-func (m *markTickets) resumes(hello []byte) bool {
-	if m == nil {
-		return false
-	}
-	keys := m.keys.Load()
-	if keys == nil {
-		return false
-	}
-	for _, id := range pskIdentities(hello) {
-		ss, err := keys.DecryptTicket(id, tls.ConnectionState{})
-		if err != nil || ss == nil {
-			continue
-		}
-		for _, x := range ss.Extra {
-			if bytes.Equal(x, datagramMarkStamp) {
-				return true
-			}
+// stampedExtra reports whether a resumed session's Extra carries the stamp.
+func stampedExtra(extra [][]byte) bool {
+	for _, x := range extra {
+		if bytes.Equal(x, datagramMarkStamp) {
+			return true
 		}
 	}
 	return false
 }
 
-// pskIdentities returns the identities of hello's pre_shared_key extension (RFC 8446 §4.2.11), at most
-// maxMarkIdentities, none for a malformed hello. hello is the handshake message, header included.
-func pskIdentities(hello []byte) [][]byte {
-	s := cryptobyte.String(hello)
-	var body, ignored, exts cryptobyte.String
-	var typ uint8
-	if !s.ReadUint8(&typ) || typ != 1 || !s.ReadUint24LengthPrefixed(&body) ||
-		!body.Skip(2+32) || !body.ReadUint8LengthPrefixed(&ignored) || // version, random, session ID
-		!body.ReadUint16LengthPrefixed(&ignored) || !body.ReadUint8LengthPrefixed(&ignored) || // ciphers, compression
-		!body.ReadUint16LengthPrefixed(&exts) {
-		return nil
-	}
-	for !exts.Empty() {
-		var ext uint16
-		var data cryptobyte.String
-		if !exts.ReadUint16(&ext) || !exts.ReadUint16LengthPrefixed(&data) {
-			return nil
+// datagramMarkTap is the QUIC listener's ClientHello tap under DatagramMark. check reports a valid, first-seen token
+// (mirageRouter.check). A hello with one is marked at once. Any other is offered DATAGRAM only if crypto/tls resumes
+// it from a stamped ticket: fork patch 34 asks DatagramsOnResume with that one session's Extra, right before
+// crypto/tls checks its binder (aborting the handshake on a bad one) and before the transport parameters go out. So
+// a stamped identity counts only when it is the one resumed and its binder is good: a captured identity pasted beside
+// the prober's own gains nothing (fix-check 2, item 1). A marked connection's tickets are stamped, so the chain goes on.
+func datagramMarkTap(check func([]byte) bool, tickets *markTickets) func(*quic.ClientInfo, []byte) (quic.ServerHelloDecision, error) {
+	return func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
+		marked := check(hello)
+		if datagramMarkNoStamp.Load() { // the lab's A/B arm only
+			return quic.ServerHelloDecision{NoDatagrams: !marked}, nil
 		}
-		if ext != extensionPreSharedKey {
-			continue
-		}
-		var ids cryptobyte.String
-		if !data.ReadUint16LengthPrefixed(&ids) {
-			return nil
-		}
-		var out [][]byte
-		for !ids.Empty() && len(out) < maxMarkIdentities {
-			var id cryptobyte.String
-			var age uint32
-			if !ids.ReadUint16LengthPrefixed(&id) || !ids.ReadUint32(&age) {
-				return nil
+		flag := &atomic.Bool{}
+		flag.Store(marked)
+		conf := tickets.connConfig(flag)
+		d := quic.ServerHelloDecision{NoDatagrams: !marked, TLSConfig: conf}
+		if !marked && conf != nil {
+			d.DatagramsOnResume = func(extra [][]byte) bool {
+				if !stampedExtra(extra) {
+					return false
+				}
+				flag.Store(true)
+				return true
 			}
-			out = append(out, []byte(id))
 		}
-		return out
+		return d, nil
 	}
-	return nil
 }
-
-// extensionPreSharedKey is TLS's pre_shared_key extension (RFC 8446).
-const extensionPreSharedKey = 41

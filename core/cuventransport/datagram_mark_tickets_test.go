@@ -58,10 +58,8 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 	var token atomic.Bool
 	token.Store(true)
 	conf := &quic.Config{EnableDatagrams: true, Allow0RTT: true}
-	conf.ServerHelloTap = func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
-		marked := token.Swap(false) || tickets.resumes(hello)
-		return quic.ServerHelloDecision{NoDatagrams: !marked, TLSConfig: tickets.config(marked)}, nil
-	}
+	// The relay's own tap (datagramMarkTap), with the token check standing in for mirageRouter.check.
+	conf.ServerHelloTap = datagramMarkTap(func([]byte) bool { return token.Swap(false) }, tickets)
 	ln, err := quic.ListenAddrEarly("127.0.0.1:0", listenTLS, conf)
 	if err != nil {
 		t.Fatal(err)
@@ -126,14 +124,6 @@ func testDatagramMarkTicketResumes(t *testing.T, early bool) {
 	}
 }
 
-func TestPSKIdentitiesMalformed(t *testing.T) {
-	for _, hello := range [][]byte{nil, {1}, {1, 0, 0, 5, 3, 3}, {2, 0, 0, 0}} {
-		if ids := pskIdentities(hello); ids != nil {
-			t.Fatalf("pskIdentities(%x) = %x", hello, ids)
-		}
-	}
-}
-
 // tlab's fingerprint pass: the mark adds as little as can be to a ticket. A marked connection's ticket is the stock
 // one (the same server offering DATAGRAM, no mark) plus the 1-byte stamp and crypto/tls's 3-byte length.
 func TestDatagramMarkTicketOverhead(t *testing.T) {
@@ -147,9 +137,7 @@ func TestDatagramMarkTicketOverhead(t *testing.T) {
 		if stamp {
 			tickets := &markTickets{}
 			tickets.bind(listenTLS, server)
-			conf.ServerHelloTap = func(_ *quic.ClientInfo, _ []byte) (quic.ServerHelloDecision, error) {
-				return quic.ServerHelloDecision{TLSConfig: tickets.config(true)}, nil
-			}
+			conf.ServerHelloTap = datagramMarkTap(func([]byte) bool { return true }, tickets)
 		}
 		ln, err := quic.ListenAddr("127.0.0.1:0", listenTLS, conf)
 		if err != nil {

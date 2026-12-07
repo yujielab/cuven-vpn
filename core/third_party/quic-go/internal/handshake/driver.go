@@ -135,4 +135,9 @@ type ServerChoice struct {
 	Config      *tls.Config
 	Driver      ServerTLSDriver
 	NoDatagrams bool
+	// DatagramsOnResume (patch 34), with NoDatagrams: called with the Extra of the session crypto/tls resumes, before
+	// the server's transport parameters are written and before any 0-RTT check; true offers datagrams after all.
+	// crypto/tls checks that session's binder right after and aborts on a bad one, so only a client holding the
+	// ticket's secret can make it true. Not called on a driver (patch 16), which never resumes through these events.
+	DatagramsOnResume func(extra [][]byte) bool
 }
