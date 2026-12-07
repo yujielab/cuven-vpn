@@ -19,4 +19,7 @@ type Counters struct {
 	// SplitPiecesSent and SplitPiecesReceived count Split envelope pieces (DESIGN19 option C: a message too large for
 	// a QUIC datagram sent as two datagrams), and SplitIncomplete the pairs given up on receipt (a half missing).
 	SplitPiecesSent, SplitPiecesReceived, SplitIncomplete int64
+	// LOSSY-1 (NEG fec): repair envelopes and their bytes sent, ARQ retransmissions sent, messages the repairs
+	// recovered, repairs the decoder's budget refused, and the current upstream repair level (0: off).
+	FECRepairsSent, FECRepairBytes, FECRetransmits, FECRecovered, FECOverBudget, FECLevel int64
 }

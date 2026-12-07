@@ -34,6 +34,16 @@ import (
 // messages the bind sends: a transport message is 32 bytes longer than its plaintext padded to 16 (capped at the
 // MTU), so a match checks the length too and a mismatch (a packet wireguard-go dropped) resynchronizes.
 
+// flowDupOff is the process's opt-out of the flow-start duplicate: the Solomon push (REL-4 part 1, lead 2026-12-07)
+// turns LOSSY-E on for every HTTPS/3 tunnel by default; Config.FlowDuplication still turns it on where this is off.
+var flowDupOff atomic.Bool
+
+// EnableFlowDuplicationByDefault turns the default-on flow-start duplicate on (the default) or off.
+func EnableFlowDuplicationByDefault(on bool) { flowDupOff.Store(!on) }
+
+// flowDuplication reports whether cfg's tunnel duplicates flow-start messages.
+func flowDuplication(cfg Config) bool { return cfg.FlowDuplication || !flowDupOff.Load() }
+
 const (
 	// The same budget as the relay's copies (cuventransport/relay_dup.go); the spacing and the tail gap are drawn
 	// from the same ranges there (cuventransport.FlowDupSpacing, FlowDupTailGap).

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -260,12 +261,21 @@ const (
 
 // SendConnectUDPPath is SendConnectUDP, reporting how the envelope went, so
 // callers can count capsules and capsules dropped under flow control.
+const (
+	capsuleHeaderSize    = 3 // One-byte type and at most two bytes for length.
+	connectUDPBufferSize = capsuleHeaderSize + 1 + MaxDatagramSize
+)
+
+var connectUDPBuffers = sync.Pool{New: func() any { return new([connectUDPBufferSize]byte) }}
+
 func SendConnectUDPPath(stream DatagramWriter, envelope []byte) (SendPath, error) {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return SentDatagram, errFrame
 	}
-	const capsuleHeaderSize = 3 // One-byte type and at most two bytes for length.
-	var datagram [capsuleHeaderSize + 1 + MaxDatagramSize]byte
+	// A pooled buffer (CPU per GB): an array here escapes through DatagramWriter and costs an allocation and a
+	// clear per packet. http3 copies the datagram before SendDatagram returns, and TryWriteAll before it returns.
+	datagram := connectUDPBuffers.Get().(*[connectUDPBufferSize]byte)
+	defer connectUDPBuffers.Put(datagram)
 	data := datagram[capsuleHeaderSize : capsuleHeaderSize+1+copy(datagram[capsuleHeaderSize+1:], envelope)]
 	err := stream.SendDatagram(data)
 	var tooLarge *quic.DatagramTooLargeError

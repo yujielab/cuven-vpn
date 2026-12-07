@@ -33,6 +33,9 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
     let locked: String?
     /// A picker's options, today's behaviour first (its id is ""); nil for a switch.
     let choices: [Choice]?
+    /// A switch that is on unless the configuration saves its opt-out id (`optOutID`); requirements
+    /// and exclusions still apply. Absent (an older core) counts as false.
+    let defaultOn: Bool?
     /// For one choice of a picker offered to 对比测试 (`ExperimentalCatalog.candidates`): the ids of
     /// all the picker's choices, which exclude one another. Not part of the core's JSON.
     var alternatives: [String] = []
@@ -56,12 +59,13 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, detail, info, memory, section, requires, relayBit, failsClosed, comparable, profile
-        case excludes, locked, choices
+        case excludes, locked, choices, defaultOn
     }
 
     init(id: String, title: String, detail: String, info: String, memory: String, section: String,
          requires: [String], relayBit: Int, failsClosed: Bool, comparable: Bool, profile: Bool,
-         excludes: [String]? = nil, locked: String? = nil, choices: [Choice]? = nil, alternatives: [String] = []) {
+         excludes: [String]? = nil, locked: String? = nil, choices: [Choice]? = nil, alternatives: [String] = [],
+         defaultOn: Bool? = nil) {
         self.id = id
         self.title = title
         self.detail = detail
@@ -77,6 +81,7 @@ struct ExperimentalFeature: Decodable, Equatable, Identifiable, Sendable {
         self.locked = locked
         self.choices = choices
         self.alternatives = alternatives
+        self.defaultOn = defaultOn
     }
 
     /// A picker rather than a switch.
@@ -205,7 +210,7 @@ enum ExperimentalCatalog {
             } else if feature.isPicker {
                 on = choice(feature, in: experiments) != nil
             } else {
-                on = experiments.contains(feature.id)
+                on = feature.isOn(in: experiments)
             }
             return on && unavailableReason(feature, in: configuration) == nil
         }.count
@@ -261,6 +266,28 @@ enum ExperimentalCatalog {
 extension ExperimentalFeature {
     /// Whether saved ids `ids` already turn this feature on, or another choice of its picker.
     func conflicts(with ids: Set<String>) -> Bool {
-        ids.contains(id) || alternatives.contains(where: ids.contains)
+        isOn(in: ids) || alternatives.contains(where: ids.contains)
+    }
+
+    /// The id a default-on switch saves when the user turns it off (the core's "no-<id>").
+    var optOutID: String { "no-" + id }
+
+    /// Whether saved ids `ids` turn this switch on: its id, or for a default-on switch the absence of
+    /// its opt-out id.
+    func isOn(in ids: Set<String>) -> Bool {
+        ids.contains(id) || (defaultOn == true && !ids.contains(optOutID))
+    }
+
+    /// `ids` with this switch set to `on`.
+    func setting(_ on: Bool, in ids: Set<String>) -> Set<String> {
+        var result = ids
+        if on {
+            result.remove(optOutID)
+            if defaultOn != true { result.insert(id) }
+        } else {
+            result.remove(id)
+            if defaultOn == true { result.insert(optOutID) }
+        }
+        return result
     }
 }

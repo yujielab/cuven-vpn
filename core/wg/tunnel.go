@@ -118,6 +118,9 @@ type Config struct {
 	// HTTPS/3 asks the relay for it as the session's downlink controller
 	// (NEG tcc or bb3), and the client's own sender uses it for upload.
 	TunnelCC TunnelCC
+	// FairQueue queues inner packets per flow before encryption (FQ-TUNNEL U, fairqueue.go; 实验性, off by
+	// default). EnableFairQueue also turns it on.
+	FairQueue bool
 	// AddressRace (DESIGN19 REL-A, 实验性) races the relay's addresses RFC 8305
 	// style, 250 ms apart and families interleaved, instead of one after
 	// another. Client only; nothing changes on the wire. It helps the HTTPS
@@ -158,6 +161,10 @@ type Config struct {
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
 	// HTTPS/3 is configured (Config.HTTPS3); it then covers the TCP carrier too, which sends the r-form bearer.
 	EnvelopeV4 bool
+	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
+	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
+	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
+	LossRepair bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -327,10 +334,12 @@ type Tunnel struct {
 	dup     *flowDuplicator // LOSSY-E, nil when off
 	bind    *relayBind
 	// mgr owns the carriers and replaces them under the device.
-	mgr    *carrierManager
-	obf    *clientObfuscation
-	cancel context.CancelFunc
-	health healthConfig
+	mgr *carrierManager
+	obf *clientObfuscation
+	// flowStart pads new inner TCP connections' first data packets (flowstart.go).
+	flowStart flowStart
+	cancel    context.CancelFunc
+	health    healthConfig
 	// failure records why the tunnel closed itself.
 	failure atomic.Pointer[error]
 }
@@ -434,7 +443,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
 	m.relayID = relayFingerprint(relayKey)
-	m.addressRace = cfg.AddressRace && !cfg.SequentialCarriers
+	// The Solomon push: REL-A runs by default (addressRaceDefault); Config.AddressRace still turns it on alone.
+	m.addressRace = (cfg.AddressRace || !addressRaceOff.Load()) && !cfg.SequentialCarriers
 	m.sequentialCarriers = cfg.SequentialCarriers
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	if _, err := netip.ParseAddr(host); err != nil {
@@ -525,11 +535,15 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// relay address.
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
+	if cfg.FairQueue || fairQueue.Load() {
+		tun.enableFQ(m) // FQ-TUNNEL U (fairqueue.go)
+	}
 	m.innerReceived = tun.written.Load
 	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
+	setFullPadMode(cfg.Mode) // DESIGN19 R17 (wg/fullpad.go)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
-	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
+	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
@@ -669,7 +683,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 
 	t := &Tunnel{device: dev, tun: tun, bind: bind, mgr: m, obf: obf, cancel: cancel, health: health, dup: dup}
 	if !cfg.NoACKShape {
-		t.ackHold = ackthin.NewHolder(0, 0, tun.inject)
+		t.ackHold = ackthin.NewHolder(0, 0, func(p []byte) error { return tun.inject(t.flowStart.pad(p, tun.mtu)) })
 		t.ackHold.SetSegment(tun.mtu - 40)
 	}
 	context.AfterFunc(lifetime, dup.stop)
@@ -1053,13 +1067,13 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if !validIPPacket(packet) || len(packet) > t.tun.mtu {
 		return tunnel.ErrInvalidPacket
 	}
-	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
+	if t.mgr != nil && t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go); bare WireGuard has no manager
 		return nil
 	}
-	if t.ackHold != nil { // 确认包整形 (Config.NoACKShape)
+	if t.ackHold != nil { // 确认包整形 (Config.NoACKShape), before flowStart's padding
 		return t.ackHold.Write(packet)
 	}
-	return t.tun.inject(packet)
+	return t.tun.inject(t.flowStart.pad(packet, t.tun.mtu)) // flowstart.go
 }
 
 func (t *Tunnel) ReadPacket(ctx context.Context) ([]byte, error) {
@@ -1117,7 +1131,10 @@ func (t *Tunnel) Close() error {
 // SetMode tells the tunnel the app's effective protection mode (TCP-TERM's gate): leaving ModeStandard stops
 // splitting new TCP connections at once and resets the terminated ones; carriers connected from then on ask for
 // trm only in ModeStandard.
-func (t *Tunnel) SetMode(m Mode) { t.mgr.trm.setMode(m) }
+func (t *Tunnel) SetMode(m Mode) {
+	setFullPadMode(m) // DESIGN19 R17 (wg/fullpad.go)
+	t.mgr.trm.setMode(m)
+}
 
 // NetworkChanged moves the carrier to the path iOS reported. It never
 // blocks. It returns false when the tunnel has closed or failed, or when the

@@ -19,8 +19,8 @@ type Encoder struct {
 	id         byte
 
 	// Added counts protected sources, Skipped sources sent unprotected (Skip, or over the size limit), Repairs the
-	// repairs made, Stale seqs that did not advance (ignored).
-	Added, Skipped, Repairs, Stale uint64
+	// repairs made, Stale seqs that did not advance (ignored), Dropped sources taken out of later repairs (Drop).
+	Added, Skipped, Repairs, Stale, Dropped uint64
 }
 
 type encSlot struct {
@@ -119,6 +119,19 @@ func (e *Encoder) Skip(seq uint32) {
 	if e.advance(seq) {
 		e.Skipped++
 	}
+}
+
+// Drop takes a source already added out of later repairs (the sender's own queue dropped it after sealing: repairs
+// must not heal our own congestion drops). Repairs already made still cover it. A seq no longer in the window is
+// ignored. It reports whether the source was in the window.
+func (e *Encoder) Drop(seq uint32) bool {
+	s := &e.slots[seq%MaxWindow]
+	if !s.used || s.seq != seq {
+		return false
+	}
+	s.used = false
+	e.Dropped++
+	return true
 }
 
 // covered reports whether slot s is one of the newest Window seqs and fits the current limit.

@@ -230,6 +230,9 @@ func (c *h2EnvelopeConn) writeLoop() {
 	}
 }
 
+// full reports whether a data envelope would be dropped now (RelaySkipSealWhenFull).
+func (c *h2EnvelopeConn) full() bool { return c.queue.DataFull() }
+
 func (c *h2EnvelopeConn) send(envelope []byte) error {
 	select {
 	case <-c.done:
