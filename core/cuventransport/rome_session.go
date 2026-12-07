@@ -466,7 +466,11 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		str = w.(http3.HTTPStreamer).HTTPStream()
 		reader = str
 		ctrl.write = func(b []byte) error { _, err := str.Write(b); return err }
-		ctrl.datagram = str.SendDatagram
+		// A peer without DATAGRAM (it offered none, as a client may on a -quic-datagram-mark relay) gets UDP in
+		// DATAGRAM capsules on the session stream, as on carrier T (ROME-v1 allows either).
+		if rc.quic == nil || rc.quic.MaxDatagramPayload() > 0 {
+			ctrl.datagram = str.SendDatagram
+		}
 	default:
 		controller := http.NewResponseController(w)
 		if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
