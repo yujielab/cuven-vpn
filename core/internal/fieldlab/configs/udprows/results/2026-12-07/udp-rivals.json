@@ -1,0 +1,1005 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "ba932f63",
+  "when": "2026-12-07T06:34:18.519098221Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1252",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.07,
+    "loadEnd": 0.83,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk down, loss-3",
+      "metric": "goodput",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "3 % loss: 20 Mbit/s, 80ms RTT, 3.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500",
+      "pathKind": "loopback UDP proxy (fieldlab.UDPProxy), rival terminates TCP at each end",
+      "rows": [
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "hysteria2-bbr: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 4001,
+              "value": 19.125792,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 4002,
+              "value": 18.546234666666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 4003,
+              "value": 19.200632888888887,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 4004,
+              "value": 19.266190222222225,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 4005,
+              "value": 19.274992,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 4006,
+              "value": 19.340771555555555,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 4007,
+              "value": 19.295322666666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 4008,
+              "value": 19.347064888888887,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 4009,
+              "value": 18.672590222222222,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 4010,
+              "value": 19.154957333333332,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.122454844444444,
+            "sd": 0.28156503327240007,
+            "lo": 18.9210493469815,
+            "hi": 19.323860341907388,
+            "median": 19.233411555555556,
+            "q1": 19.13308333333333,
+            "q3": 19.29024,
+            "p10": 18.659954666666668,
+            "p90": 19.341400888888888,
+            "values": [
+              19.125792,
+              18.546234666666667,
+              19.200632888888887,
+              19.266190222222225,
+              19.274992,
+              19.340771555555555,
+              19.295322666666667,
+              19.347064888888887,
+              18.672590222222222,
+              19.154957333333332
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.122454844444444,
+            "sd": 0.28156503327240007,
+            "lo": 18.9210493469815,
+            "hi": 19.323860341907388,
+            "median": 19.233411555555556,
+            "q1": 19.13308333333333,
+            "q3": 19.29024,
+            "p10": 18.659954666666668,
+            "p90": 19.341400888888888,
+            "values": [
+              19.125792,
+              18.546234666666667,
+              19.200632888888887,
+              19.266190222222225,
+              19.274992,
+              19.340771555555555,
+              19.295322666666667,
+              19.347064888888887,
+              18.672590222222222,
+              19.154957333333332
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "tuic-v5: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 4001,
+              "value": 19.265907555555557,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 4002,
+              "value": 19.339370666666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 4003,
+              "value": 18.754779555555555,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 4004,
+              "value": 19.470912,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 4005,
+              "value": 19.19933866666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 4006,
+              "value": 19.268885333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 4007,
+              "value": 19.315456,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 4008,
+              "value": 19.351027555555557,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 4009,
+              "value": 18.050730666666666,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 4010,
+              "value": 19.27392,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.1290328,
+            "sd": 0.42323992587171905,
+            "lo": 18.82628623084805,
+            "hi": 19.43177936915195,
+            "median": 19.271402666666667,
+            "q1": 19.215980888888893,
+            "q3": 19.333392,
+            "p10": 18.684374666666667,
+            "p90": 19.363016000000002,
+            "values": [
+              19.265907555555557,
+              19.339370666666667,
+              18.754779555555555,
+              19.470912,
+              19.19933866666667,
+              19.268885333333333,
+              19.315456,
+              19.351027555555557,
+              18.050730666666666,
+              19.27392
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.1290328,
+            "sd": 0.42323992587171905,
+            "lo": 18.82628623084805,
+            "hi": 19.43177936915195,
+            "median": 19.271402666666667,
+            "q1": 19.215980888888893,
+            "q3": 19.333392,
+            "p10": 18.684374666666667,
+            "p90": 19.363016000000002,
+            "values": [
+              19.265907555555557,
+              19.339370666666667,
+              18.754779555555555,
+              19.470912,
+              19.19933866666667,
+              19.268885333333333,
+              19.315456,
+              19.351027555555557,
+              18.050730666666666,
+              19.27392
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bulk up, loss-3",
+      "metric": "goodput",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "3 % loss: 20 Mbit/s, 80ms RTT, 3.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500",
+      "pathKind": "loopback UDP proxy (fieldlab.UDPProxy), rival terminates TCP at each end",
+      "rows": [
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "hysteria2-bbr: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 4001,
+              "value": 19.27461333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 4002,
+              "value": 19.223893333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 4003,
+              "value": 19.087872,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 4004,
+              "value": 19.077004444444444,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 4005,
+              "value": 19.27212088888889,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 4006,
+              "value": 18.965809777777775,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 4007,
+              "value": 19.227653333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 4008,
+              "value": 19.093598222222223,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 4009,
+              "value": 19.221386666666668,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 4010,
+              "value": 19.340410666666667,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.178436266666665,
+            "sd": 0.11618651804979614,
+            "lo": 19.09532721298077,
+            "hi": 19.26154532035256,
+            "median": 19.22264,
+            "q1": 19.089303555555556,
+            "q3": 19.261004,
+            "p10": 19.065884977777777,
+            "p90": 19.281193066666663,
+            "values": [
+              19.27461333333333,
+              19.223893333333333,
+              19.087872,
+              19.077004444444444,
+              19.27212088888889,
+              18.965809777777775,
+              19.227653333333333,
+              19.093598222222223,
+              19.221386666666668,
+              19.340410666666667
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.178436266666665,
+            "sd": 0.11618651804979614,
+            "lo": 19.09532721298077,
+            "hi": 19.26154532035256,
+            "median": 19.22264,
+            "q1": 19.089303555555556,
+            "q3": 19.261004,
+            "p10": 19.065884977777777,
+            "p90": 19.281193066666663,
+            "values": [
+              19.27461333333333,
+              19.223893333333333,
+              19.087872,
+              19.077004444444444,
+              19.27212088888889,
+              18.965809777777775,
+              19.227653333333333,
+              19.093598222222223,
+              19.221386666666668,
+              19.340410666666667
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "tuic-v5: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 4001,
+              "value": 19.38832888888889,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 4002,
+              "value": 19.27557333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 4003,
+              "value": 19.371475555555556,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 4004,
+              "value": 18.812061333333332,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 4005,
+              "value": 19.274313777777778,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 4006,
+              "value": 19.203518222222225,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 4007,
+              "value": 18.43743911111111,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 4008,
+              "value": 19.289305777777777,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 4009,
+              "value": 18.66605688888889,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 4010,
+              "value": 18.866543111111113,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.058461599999998,
+            "sd": 0.3353350690672468,
+            "lo": 18.818594008426864,
+            "hi": 19.29832919157313,
+            "median": 19.238916000000003,
+            "q1": 18.825681777777778,
+            "q3": 19.285872666666666,
+            "p10": 18.643195111111112,
+            "p90": 19.37316088888889,
+            "values": [
+              19.38832888888889,
+              19.27557333333333,
+              19.371475555555556,
+              18.812061333333332,
+              19.274313777777778,
+              19.203518222222225,
+              18.43743911111111,
+              19.289305777777777,
+              18.66605688888889,
+              18.866543111111113
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.058461599999998,
+            "sd": 0.3353350690672468,
+            "lo": 18.818594008426864,
+            "hi": 19.29832919157313,
+            "median": 19.238916000000003,
+            "q1": 18.825681777777778,
+            "q3": 19.285872666666666,
+            "p10": 18.643195111111112,
+            "p90": 19.37316088888889,
+            "values": [
+              19.38832888888889,
+              19.27557333333333,
+              19.371475555555556,
+              18.812061333333332,
+              19.274313777777778,
+              19.203518222222225,
+              18.43743911111111,
+              19.289305777777777,
+              18.66605688888889,
+              18.866543111111113
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bulk down, loss-1",
+      "metric": "goodput",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "1 % loss: 20 Mbit/s, 80ms RTT, 1.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500",
+      "pathKind": "loopback UDP proxy (fieldlab.UDPProxy), rival terminates TCP at each end",
+      "rows": [
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "hysteria2-bbr: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 5001,
+              "value": 18.910001777777776,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 5002,
+              "value": 19.6528,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 5003,
+              "value": 19.421425777777777,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 5004,
+              "value": 19.095638222222224,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 5005,
+              "value": 18.976846222222225,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 5006,
+              "value": 18.936576,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 5007,
+              "value": 19.376199111111113,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 5008,
+              "value": 18.912305777777775,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 5009,
+              "value": 19.33702311111111,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 5010,
+              "value": 19.04388266666667,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.166269866666667,
+            "sd": 0.2611560208392265,
+            "lo": 18.979463082879416,
+            "hi": 19.353076650453918,
+            "median": 19.069760444444448,
+            "q1": 18.946643555555553,
+            "q3": 19.366405111111114,
+            "p10": 18.912075377777775,
+            "p90": 19.4445632,
+            "values": [
+              18.910001777777776,
+              19.6528,
+              19.421425777777777,
+              19.095638222222224,
+              18.976846222222225,
+              18.936576,
+              19.376199111111113,
+              18.912305777777775,
+              19.33702311111111,
+              19.04388266666667
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.166269866666667,
+            "sd": 0.2611560208392265,
+            "lo": 18.979463082879416,
+            "hi": 19.353076650453918,
+            "median": 19.069760444444448,
+            "q1": 18.946643555555553,
+            "q3": 19.366405111111114,
+            "p10": 18.912075377777775,
+            "p90": 19.4445632,
+            "values": [
+              18.910001777777776,
+              19.6528,
+              19.421425777777777,
+              19.095638222222224,
+              18.976846222222225,
+              18.936576,
+              19.376199111111113,
+              18.912305777777775,
+              19.33702311111111,
+              19.04388266666667
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "tuic-v5: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 5001,
+              "value": 18.901,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 5002,
+              "value": 18.93661688888889,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 5003,
+              "value": 19.090452444444445,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 5004,
+              "value": 18.963008,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 5005,
+              "value": 18.850672888888887,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 5006,
+              "value": 18.914824,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 5007,
+              "value": 19.586134222222224,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 5008,
+              "value": 18.89130666666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 5009,
+              "value": 19.03255466666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 5010,
+              "value": 19.02213066666667,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.018870044444444,
+            "sd": 0.21246656279664544,
+            "lo": 18.86689118088683,
+            "hi": 19.170848908002057,
+            "median": 18.949812444444444,
+            "q1": 18.904456,
+            "q3": 19.02994866666667,
+            "p10": 18.88724328888889,
+            "p90": 19.140020622222224,
+            "values": [
+              18.901,
+              18.93661688888889,
+              19.090452444444445,
+              18.963008,
+              18.850672888888887,
+              18.914824,
+              19.586134222222224,
+              18.89130666666667,
+              19.03255466666667,
+              19.02213066666667
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.018870044444444,
+            "sd": 0.21246656279664544,
+            "lo": 18.86689118088683,
+            "hi": 19.170848908002057,
+            "median": 18.949812444444444,
+            "q1": 18.904456,
+            "q3": 19.02994866666667,
+            "p10": 18.88724328888889,
+            "p90": 19.140020622222224,
+            "values": [
+              18.901,
+              18.93661688888889,
+              19.090452444444445,
+              18.963008,
+              18.850672888888887,
+              18.914824,
+              19.586134222222224,
+              18.89130666666667,
+              19.03255466666667,
+              19.02213066666667
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bulk up, loss-1",
+      "metric": "goodput",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "1 % loss: 20 Mbit/s, 80ms RTT, 1.0 % loss each way, drop-tail queue = 1 BDP, path MTU 1500",
+      "pathKind": "loopback UDP proxy (fieldlab.UDPProxy), rival terminates TCP at each end",
+      "rows": [
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "hysteria2-bbr: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 5001,
+              "value": 18.990876444444446,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 5002,
+              "value": 18.834913777777775,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 5003,
+              "value": 18.990876444444446,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 5004,
+              "value": 18.816113777777776,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 5005,
+              "value": 18.88439466666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 5006,
+              "value": 18.62977066666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 5007,
+              "value": 18.67769333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 5008,
+              "value": 18.726225777777778,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 5009,
+              "value": 19.625098666666666,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 5010,
+              "value": 18.91985066666667,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 18.909581422222224,
+            "sd": 0.2800633684519937,
+            "lo": 18.70925007642741,
+            "hi": 19.10991276801704,
+            "median": 18.859654222222222,
+            "q1": 18.748697777777778,
+            "q3": 18.97312,
+            "p10": 18.672901066666665,
+            "p90": 19.054298666666668,
+            "values": [
+              18.990876444444446,
+              18.834913777777775,
+              18.990876444444446,
+              18.816113777777776,
+              18.88439466666667,
+              18.62977066666667,
+              18.67769333333333,
+              18.726225777777778,
+              19.625098666666666,
+              18.91985066666667
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 18.909581422222224,
+            "sd": 0.2800633684519937,
+            "lo": 18.70925007642741,
+            "hi": 19.10991276801704,
+            "median": 18.859654222222222,
+            "q1": 18.748697777777778,
+            "q3": 18.97312,
+            "p10": 18.672901066666665,
+            "p90": 19.054298666666668,
+            "values": [
+              18.990876444444446,
+              18.834913777777775,
+              18.990876444444446,
+              18.816113777777776,
+              18.88439466666667,
+              18.62977066666667,
+              18.67769333333333,
+              18.726225777777778,
+              19.625098666666666,
+              18.91985066666667
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "client QUIC GSO off",
+          "version": "",
+          "config": "tuic-v5: configured as its documentation recommends (core/internal/fieldlab/configs; Brutal states the 20 Mbit/s path rate)",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 5001,
+              "value": 18.948649777777778,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 5002,
+              "value": 18.716891555555556,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 5003,
+              "value": 19.54572888888889,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 5004,
+              "value": 18.966739555555556,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 5005,
+              "value": 18.806092444444445,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 5006,
+              "value": 18.811252444444445,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 5007,
+              "value": 18.836425777777777,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 5008,
+              "value": 18.882858666666667,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 5009,
+              "value": 18.733733333333333,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 5010,
+              "value": 19.678337777777777,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 18.992671022222225,
+            "sd": 0.33762583684319514,
+            "lo": 18.75116482795001,
+            "hi": 19.23417721649444,
+            "median": 18.85964222222222,
+            "q1": 18.807382444444446,
+            "q3": 18.962217111111112,
+            "p10": 18.732049155555554,
+            "p90": 19.55898977777778,
+            "values": [
+              18.948649777777778,
+              18.716891555555556,
+              19.54572888888889,
+              18.966739555555556,
+              18.806092444444445,
+              18.811252444444445,
+              18.836425777777777,
+              18.882858666666667,
+              18.733733333333333,
+              19.678337777777777
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 18.992671022222225,
+            "sd": 0.33762583684319514,
+            "lo": 18.75116482795001,
+            "hi": 19.23417721649444,
+            "median": 18.85964222222222,
+            "q1": 18.807382444444446,
+            "q3": 18.962217111111112,
+            "p10": 18.732049155555554,
+            "p90": 19.55898977777778,
+            "values": [
+              18.948649777777778,
+              18.716891555555556,
+              19.54572888888889,
+              18.966739555555556,
+              18.806092444444445,
+              18.811252444444445,
+              18.836425777777777,
+              18.882858666666667,
+              18.733733333333333,
+              19.678337777777777
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "method": "tlab's UDP rivals on fieldlab's runner (configs/udprows): shape's gate paths and seeds (path index × 1000 + run index + 1), the rival's client and server on loopback with fieldlab.UDPProxy between them, the bulk stream through the client's SOCKS5 port; goodput over seconds 2–10 of a 10 s span after a 3 s warm-up. The proxied TCP legs are the host's loopback kernel TCP at each end (the rival terminates TCP; only its QUIC crosses the lossy path). Client QUIC_GO_DISABLE_GSO=true."
+}
