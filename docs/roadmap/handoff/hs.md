@@ -173,7 +173,7 @@ loss: no head-of-line delay behind it and no stream flow control. Shape (b): pie
 holds the rest; both are padded by policy.
 
 - **Negotiation.** The client asks for `spl` on HTTPS/3 unless the lab shape is `SplitOff`. The relay grants it only
-  with `-split-envelopes` (default **off**), only on QUIC, and never beside `fec`. The client uses it only on an
+  with `-split-envelopes` (default **on** since batch 9; `-split-envelopes=false` turns it off), only on QUIC, and never beside `fec`. The client uses it only on an
   HTTPS/3 carrier whose relay granted `spl` without `fec`. Older relays and clients ignore the bit, so the capsule
   path stays as before (backward compatible).
 - **Sender and reassembler** (`cuventransport/split_session.go`). Both are per carrier session (per relay session at
@@ -195,8 +195,8 @@ holds the rest; both are padded by policy.
     (app: 诊断).
 - **Lab switch.** `wg.SetSplitShape` / `cuventransport.SetSplitShape`: `SplitRoom` (default), `SplitOff` (the capsule
   path) or `SplitEqual` (equal halves). For decide's classifier arms; the app never sets it.
-- **Flip.** Turning `-split-envelopes` on by default is a separate one-line commit (README/help, installer, VPS-suite
-  assertion) for the lead to take or hold.
+- **Flip (done).** `-split-envelopes` is on by default (README/help; the installer needs no flag; the VPS suite asserts
+  the relay offers it by default).
 - **Tests:**
   - `TestHTTPS3SplitEnvelopes`: 1300-byte path, 60 full-size packets each way, as Split pairs only, no capsules, no
     incomplete; arms room, room with 混淆 off, equal and off.
