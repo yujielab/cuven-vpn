@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -81,9 +84,16 @@ func equalPrefixes(a, b []netip.Prefix) bool {
 // trmRelay starts a relay offering trm whose egress also allows loopback (the test's destinations).
 func trmRelay(t *testing.T, cfg RelayConfig) *https3Fixture {
 	t.Helper()
+	f, _ := trmRelayCounters(t, cfg)
+	return f
+}
+
+func trmRelayCounters(t *testing.T, cfg RelayConfig) (*https3Fixture, *RelayCounters) {
+	t.Helper()
 	cfg.EgressAllow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	cfg.Negotiation.Offer = NegSetOf(NegTrm)
-	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: &RelayCounters{}})
+	counters := &RelayCounters{}
+	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: counters}), counters
 }
 
 // trmSession opens an authorized carrier session asking for trm and returns its authorization and whether the
@@ -322,5 +332,56 @@ func TestTCPTermLeavesFromExitAddress(t *testing.T) {
 	defer c.Close()
 	if from := (<-seen).(*net.TCPAddr).IP.String(); from != "127.0.0.2" {
 		t.Fatalf("the destination saw %s, want the exit address 127.0.0.2", from)
+	}
+}
+
+// TestTCPTermDownlinkController: a session granted trm runs the loss-tolerant downlink controller (BBRv1 through
+// patch 19, counted in carrier_cc_bbr1); a session without trm keeps the relay-wide one.
+func TestTCPTermDownlinkController(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f, counters := trmRelayCounters(t, RelayConfig{Key: key})
+	if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, 0); granted {
+		t.Fatal("trm granted unasked")
+	}
+	if n := counters.CarrierCCBBR1.Load(); n != 0 {
+		t.Fatalf("a session without trm got BBRv1 (%d)", n)
+	}
+	if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, NegSetOf(NegTrm)); !granted {
+		t.Fatal("trm not granted")
+	}
+	if n := counters.CarrierCCBBR1.Load(); n != 1 {
+		t.Fatalf("carrier_cc_bbr1 %d after a trm session, want 1 (the real switch must succeed)", n)
+	}
+}
+
+// TestApplyTrmDownlink: only trm without a downlink grant of its own (tcc, bb3) is switched; a failed or panicking
+// switch is not counted and leaves the session as it was.
+func TestApplyTrmDownlink(t *testing.T) {
+	old := trmSwitch
+	t.Cleanup(func() { trmSwitch = old })
+	var calls int
+	var result error
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { calls++; return result }
+	h := &relayHub{counters: &RelayCounters{}}
+	conn := &quic.Conn{}
+	for _, c := range []struct {
+		bits NegSet
+		want bool
+	}{{0, false}, {NegSetOf(NegTrm, NegBB3), false}, {NegSetOf(NegTrm, NegTCC), false}, {NegSetOf(NegTrm), true}} {
+		calls = 0
+		if got := h.applyTrmDownlink(conn, grant{bits: c.bits}); got != c.want || (calls == 1) != c.want {
+			t.Fatalf("%v: switched %v (%d calls), want %v", c.bits, got, calls, c.want)
+		}
+	}
+	result = errors.New("refused")
+	if h.applyTrmDownlink(conn, grant{bits: NegSetOf(NegTrm)}) {
+		t.Fatal("a failed switch reported success")
+	}
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { panic("boom") }
+	if h.applyTrmDownlink(conn, grant{bits: NegSetOf(NegTrm)}) {
+		t.Fatal("a panicking switch reported success")
+	}
+	if n := h.counters.CarrierCCBBR1.Load(); n != 1 {
+		t.Fatalf("carrier_cc_bbr1 %d, want 1 (only the successful switch)", n)
 	}
 }

@@ -101,6 +101,11 @@ congestion control; and the relay's own TCP to the destination runs on the serve
   - Toward the destination: the stream's receive window closes when the destination socket does not drain.
 - **Timeouts.** Idle streams close after 2 h, with TCP keepalive on the destination side. A device-side stream
   closes when its carrier session ends.
+- **Downlink controller.** A session granted `trm` gets a loss-tolerant downlink controller on its QUIC connection
+  (patch 19): BBRv1 until BBRv3 passes agile's experimental gate (the lead's decision on hs's smoke: BBR at both
+  ends holds Hysteria 2's band at 1–3 % loss, NewReno does not). It applies only to `trm` sessions without a `tcc`
+  or `bb3` grant of their own, and never to others. A failed switch keeps the relay-wide controller. Counted in
+  `carrier_cc_bbr1`.
 - **Counters (descriptive).** `carrier_tcp_streams`, `carrier_tcp_refused`, `carrier_tcp_dial_failed`. No
   destination, no address, nothing logged or persisted.
 

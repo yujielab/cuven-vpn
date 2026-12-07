@@ -2,8 +2,10 @@ package cuventransport
 
 import (
 	"errors"
+	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 )
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
@@ -41,6 +43,38 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 }
 
 var errDownlinkSwitch = errors.New("downlink controller switch panicked")
+
+// trmController is the loss-tolerant downlink controller of a session granted trm (TCP-TERM, the lead's decision on
+// hs's smoke: with BBR both ends, 1-3 % loss stays near Hysteria 2's band where NewReno collapses): BBRv1 (the fork's
+// internal/congestion/bbr) until BBRv3 passes agile's experimental gate. Only trm sessions get it, and only when they
+// were granted no downlink controller of their own (tcc, bb3).
+var trmController = func() congestion.Controller { return congestion.BBRv1() }
+
+// trmSwitch installs controller on conn (patch 19's Conn.SetCongestionControl); tests replace it.
+var trmSwitch = func(conn *quic.Conn, controller congestion.Controller) error {
+	return conn.SetCongestionControl(controller)
+}
+
+// applyTrmDownlink gives a session granted trm, and no downlink controller, trmController; it reports whether the
+// switch took. A failed switch (or a panic) leaves the connection's controller as it was: the session keeps trm on
+// the relay-wide controller. Counted per controller in effect (carrier_cc_bbr1).
+func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
+	if !granted.bits.Has(NegTrm) || granted.bits&downlinkCC != 0 || conn == nil {
+		return false
+	}
+	ok := func() (ok bool) {
+		defer func() {
+			if recover() != nil {
+				ok = false
+			}
+		}()
+		return trmSwitch(conn, trmController()) == nil
+	}()
+	if ok {
+		h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 })
+	}
+	return ok
+}
 
 // switchDownlink calls DownlinkSwitch with a panic counted as a failed switch: the session was already authorized
 // (and exempted from eviction), so a panic left to the HTTP/3 handler's recovery would skip every close and leave the

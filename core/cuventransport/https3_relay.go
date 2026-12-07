@@ -1221,7 +1221,11 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	}
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
-		// TCP-TERM: this session's CONNECT streams, on this connection only, while the session runs.
+		// TCP-TERM: a loss-tolerant downlink controller (not for an early session: patch 19 refuses a change before
+		// the handshake is confirmed), and this session's CONNECT streams, on this connection only, while it runs.
+		if !early {
+			h.hub.applyTrmDownlink(conn, granted)
+		}
 		trm := h.hub.tcpTerm.newSession(ctx, bearer)
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
