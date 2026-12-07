@@ -404,6 +404,14 @@ func cellOf(m, name string) bool {
 // joinCell adds c to sc: a new cell is appended; a cell sc already has gains c's rows. A row that did not run on one
 // side gives way to the side where it ran; a row that ran on both is refused (two measurements of one cell).
 func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
+	return joinCellMode(sc, c, false)
+}
+
+// Supersede makes -merge take a row that ran in two directories from the later one (a Solomon re-run on a fixed
+// build replacing the first pass's Solomon rows) instead of refusing it.
+var Supersede bool
+
+func joinCellMode(sc *fieldlab.Scorecard, c fieldlab.Cell, supersede bool) error {
 	i := slices.IndexFunc(sc.Cells, func(p fieldlab.Cell) bool { return p.Name == c.Name })
 	if i < 0 {
 		sc.Cells = append(sc.Cells, c)
@@ -418,6 +426,8 @@ func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
 		case p.Rows[j].NotRun != "":
 			p.Rows[j] = r
 		case r.NotRun != "":
+		case supersede:
+			p.Rows[j] = r
 		default:
 			return fmt.Errorf("cell %q: row %s ran in more than one directory", c.Name, r.Protocol)
 		}
@@ -499,7 +509,7 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			// cell; the same cell with the same row twice is refused.
 			if prev := byKey[mp.Key]; prev != nil {
 				for _, c := range sc.Cells {
-					if err := joinCell(prev, c); err != nil {
+					if err := joinCellMode(prev, c, Supersede); err != nil {
 						return fmt.Errorf("path %s: %w", mp.Key, err)
 					}
 				}

@@ -44,6 +44,7 @@ func main() {
 	flag.StringVar(&o.Relay, "relay", "", "prebuilt cuven-wg-relay (empty: build from this checkout)")
 	flag.StringVar(&extra, "extra", "", "comma-separated scorecard JSON files from other harnesses (e.g. core/wg's cost cell) to add to MATRIX.md")
 	flag.StringVar(&merge, "merge", "", "comma-separated OUT directories of runs split by -paths: combine them into -out/MATRIX.md and exit (no lab, no root)")
+	flag.BoolVar(&matrix.Supersede, "supersede", false, "with -merge: a row that ran in two directories is taken from the later one (a Solomon re-run on a fixed build)")
 	flag.Parse()
 	split := func(s string) []string {
 		var out []string
