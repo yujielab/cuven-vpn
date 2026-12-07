@@ -48,7 +48,7 @@ var DefaultRivals = []string{string(configs.Hysteria2Brutal), string(configs.Hys
 	string(configs.WireGuard), string(configs.Naive), string(configs.VLESSReality)}
 
 // Measures are the matrix's measure groups, in table order.
-var Measures = []string{"down", "up", "connect", "reconnect", "page", "cost"}
+var Measures = []string{"down", "up", "connect", "reconnect", "page", "cost", "udprt", "h3down"}
 
 // Options is one matrix run.
 type Options struct {
@@ -264,6 +264,10 @@ func Run(o Options) error {
 				add(speed.PageDistCells(mp.Path, rows, set)...)
 			case "cost":
 				add(speed.CostCells(mp.Path, rows, set)...)
+			case "udprt": // shield: the app's UDP (real-time flow) through each row
+				add(speed.RealtimeCells(mp.Path, rows, set)...)
+			case "h3down": // shield: inner QUIC (HTTP/3) download through each row
+				add(speed.H3DownCell(mp.Path, rows, set))
 			default:
 				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
 			}
