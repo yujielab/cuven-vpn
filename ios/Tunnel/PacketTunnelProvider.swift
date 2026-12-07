@@ -123,22 +123,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// otherwise today's check runs.
     override func wake() {
         state.async {
-            guard let session = self.session, session.routesInstalled else { return }
+            guard let session = self.session else { return }
             // A path change during sleep may not have reached the monitor's handler yet. One it
             // already handled leaves the path unchanged here.
-            if let path = session.monitor?.currentPath {
+            if session.routesInstalled, let path = session.monitor?.currentPath {
                 self.pathChanged(path, session: session)
             }
-            guard session.ready, let engine = session.engine else { return }
+            guard session.routesInstalled, session.ready, let engine = session.engine else {
+                // Not connected yet (waiting for settings, a fail-closed start): still end the
+                // engine's idle sleep, or it would stay asleep until its next inner packet.
+                if let engine = session.engine { self.worker.async { _ = engine.wake() } }
+                return
+            }
             let solomon = session.current.profile.transport == .cuvenWG
             let pathAvailable = session.path?.available != false
-            let coreRedials = WakeCheck.coreRedials(enabled: session.wakeRedialEnabled, solomon: solomon)
             self.worker.async {
+                // First, so the core ends its idle sleep and (唤醒后立即重连) replaces a carrier older than
+                // a sleep that outlasted its idle timeout. The probe still follows, whatever the switch:
+                // the core does not say whether it redialled, and a wake it skipped (a carrier used
+                // during the sleep, a sleep shorter than the timeout) must not lose today's check.
                 _ = engine.wake()
-                // Cuven Solomon sends a probe and recovers in the core if it goes unanswered (with
-                // 唤醒后立即重连 on, the core has already redialled a stale carrier: no probe); only an
+                // Cuven Solomon sends a probe and recovers in the core if it goes unanswered; only an
                 // engine that cannot verify itself (Hysteria 2) is judged by its idle time.
-                let verifies = coreRedials ? true : engine.checkConnection()
+                let verifies = engine.checkConnection()
                 let idle = engine.idleSeconds()
                 let carrier = engine.stats()?.carrier
                 self.state.async {

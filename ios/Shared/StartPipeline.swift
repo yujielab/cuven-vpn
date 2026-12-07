@@ -69,20 +69,13 @@ enum StartPipeline {
 /// (`Engine.Wake`, ending its idle sleep). Today's rule: a connection with no idle reading, or one whose
 /// engine cannot probe (Hysteria 2) and that received nothing from the server for longer than
 /// `idleLimit`, is redialled; a Cuven Solomon connection sends a probe and the core recovers if it goes
-/// unanswered. With 唤醒后立即重连 on, the core owns the redial (Engine.SetWakeRedial: a carrier older
-/// than a sleep that outlasted its idle timeout is replaced at once, the engine kept), so the app sends
-/// no probe and reconnects only an engine that stopped.
+/// unanswered. 唤醒后立即重连 adds nothing here: the core owns that redial (Engine.SetWakeRedial: a
+/// carrier older than a sleep that outlasted its idle timeout is replaced at once, the engine kept), and
+/// the app's rule and probe stay the same with the switch on or off.
 enum WakeCheck {
     /// The relay and QUIC idle timeouts have likely closed a connection that received nothing for longer.
     static let idleLimit: Int64 = 30
 
-    /// Whether the core owns this wake's redial (唤醒后立即重连 on, Engine.SetWakeRedial): only while the
-    /// connection runs Cuven Solomon (a smart pair or a fallback may have moved it to Hysteria 2, whose
-    /// rule stays today's). The app then sends no probe; a stopped engine (no idle reading) still
-    /// reconnects.
-    static func coreRedials(enabled: Bool, solomon: Bool) -> Bool {
-        enabled && solomon
-    }
 
     /// Today's rule, after the probe (`verifies`: the engine probes and recovers by itself).
     static func redials(idle: Int64, verifies: Bool) -> Bool {

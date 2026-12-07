@@ -64,24 +64,12 @@ final class StartPipelineTests: XCTestCase {
                        "no new condition without fallback")
     }
 
-    /// REL-B: with the switch off nothing changes: today's rule and backoff.
+    /// REL-B: the app's wake rule is today's with the switch on or off (the core owns the redial).
     func testWakeSwitchOffKeepsTodaysRule() {
-        XCTAssertFalse(WakeCheck.coreRedials(enabled: false, solomon: true))
         XCTAssertTrue(WakeCheck.redials(idle: -1, verifies: true))
         XCTAssertFalse(WakeCheck.redials(idle: 3600, verifies: true))
         XCTAssertTrue(WakeCheck.redials(idle: 31, verifies: false))
         XCTAssertFalse(WakeCheck.redials(idle: 30, verifies: false))
         XCTAssertEqual((0...6).map { WakeCheck.retryDelay(attempts: $0) }, [1, 2, 4, 8, 16, 30, 30])
-    }
-
-    /// REL-B: with the switch on the core owns the redial for Cuven Solomon (Engine.SetWakeRedial), so
-    /// the app counts the engine as verifying itself: only a stopped engine (no idle reading) makes it
-    /// reconnect, however long the connection was idle. Hysteria 2 keeps today's rule.
-    func testWakeSwitchOnLeavesTheRedialToTheCore() {
-        XCTAssertTrue(WakeCheck.coreRedials(enabled: true, solomon: true))
-        XCTAssertFalse(WakeCheck.coreRedials(enabled: true, solomon: false), "a smart pair on Hysteria 2: today's rule")
-        let verifies = WakeCheck.coreRedials(enabled: true, solomon: true)
-        XCTAssertFalse(WakeCheck.redials(idle: 3600, verifies: verifies), "no app reconnect: the core redials")
-        XCTAssertTrue(WakeCheck.redials(idle: -1, verifies: verifies), "a stopped engine still reconnects")
     }
 }

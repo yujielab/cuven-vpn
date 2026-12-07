@@ -203,8 +203,10 @@ REL-5 提前安装隧道设置 (`early-settings`):
   second profile.
 Device gate (not run): 20 cold starts per network type; the "during start" leak row.
 
-REL-B 唤醒后立即重连 (`wake-redial`): `wake()`'s early `idleSeconds()` read, the skipped `checkConnection()`, the
-0 s retry through `connectionFailed(.wake, immediate:)`, and the Solomon-wake counters in `SessionStatistics`.
+REL-B 唤醒后立即重连 (`wake-redial`, owned by the core since batch 6): `engine.setWakeRedial` at each Cuven Solomon
+engine start, `sleep()`'s `engine.sleep()` before its completion, `wake()`'s `engine.wake()` before today's probe (also
+before the session is ready), and the Solomon-wake counter in `SessionStatistics`. The core's `Stats.Wakes` and
+`Stats.WakeRedials` (agile, next batch) are to replace that counter and fill 对比测试's 「唤醒后重连」 row.
 Device gate (not run): wake-to-first-byte (Solomon only).
 
 COST-A 扩展资源: 「空闲时发出的包」, 「Go 垃圾回收」 and 「CPU 时间」 read on a device only (the hold on

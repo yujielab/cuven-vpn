@@ -317,6 +317,7 @@ XCTMain([
         ("testOutcomesOfAConnection", ExperimentalTests.testOutcomesOfAConnection),
         ("testWakeRedialRunCountsWakesPerArm", ExperimentalTests.testWakeRedialRunCountsWakesPerArm),
         ("testEarlySettingsRunSaysArmBHoldsTraffic", ExperimentalTests.testEarlySettingsRunSaysArmBHoldsTraffic),
+        ("testAnOlderRecordDropsItsAppSideRedials", ExperimentalTests.testAnOlderRecordDropsItsAppSideRedials),
         ("testAnUnendedConnectionIsClosedByTheNextStart", ExperimentalTests.testAnUnendedConnectionIsClosedByTheNextStart),
         ("testSamplesAreCapped", ExperimentalTests.testSamplesAreCapped),
         ("testCompletionNeedsSixPeriodsPerArmOnTwoDays", ExperimentalTests.testCompletionNeedsSixPeriodsPerArmOnTwoDays),
@@ -515,7 +516,6 @@ XCTMain([
         ("testFailClosedStartUsesOrAwaitsTheEarlyInstall", StartPipelineTests.testFailClosedStartUsesOrAwaitsTheEarlyInstall),
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
-        ("testWakeSwitchOnLeavesTheRedialToTheCore", StartPipelineTests.testWakeSwitchOnLeavesTheRedialToTheCore),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

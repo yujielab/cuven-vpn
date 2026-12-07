@@ -240,6 +240,28 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertNil(ComparisonRun(feature: Self.feature("f")).armNote)
     }
 
+    /// A record from before the core owned the wake redial (version 2) restores without its app-side
+    /// redial counts; its wakes and other counts stay.
+    func testAnOlderRecordDropsItsAppSideRedials() throws {
+        var tally = ComparisonTally()
+        tally.connections = 3
+        tally.solomonWakes = 5
+        tally.wakeRedials = 2
+        var record = ComparisonRecord(feature: "wake-redial", armB: false, armCounted: true, a: tally, b: tally)
+        record.v = 2
+        let run = try XCTUnwrap(ComparisonRun(record: record, feature: Self.feature("wake-redial", requires: ["cuven"]),
+                                              now: t0))
+        XCTAssertNil(run.tally(.a).wakeRedials)
+        XCTAssertNil(run.tally(.b).wakeRedials)
+        XCTAssertEqual(run.tally(.a).solomonWakes, 5)
+        XCTAssertEqual(run.tally(.a).connections, 3)
+        XCTAssertEqual(run.record.v, 3)
+        XCTAssertFalse(run.rows.contains { $0.title == "唤醒后重连" })
+        record.v = 1
+        XCTAssertNil(ComparisonRun(record: record, feature: Self.feature("wake-redial", requires: ["cuven"]), now: t0),
+                     "version 1 stays unreadable")
+    }
+
     func testAnUnendedConnectionIsClosedByTheNextStart() {
         var run = ComparisonRun(feature: Self.feature("f"))
         _ = run.start(at: t0)

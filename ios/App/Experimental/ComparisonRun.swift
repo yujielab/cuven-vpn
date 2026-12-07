@@ -43,8 +43,8 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     /// Relay-segment speed test results in Mbit/s (the newest `sampleLimit`).
     var relayMbps: [Double] = []
     /// 唤醒后立即重连's runs only (nil otherwise, and absent from the record): wakes while the
-    /// connection ran Cuven Solomon with a usable path, and how many redialled, as far as the
-    /// statistics were read.
+    /// connection ran Cuven Solomon with a usable path, and the core's wake redials (nil until the core
+    /// counts them), as far as the statistics were read.
     var solomonWakes: Int64?
     var wakeRedials: Int64?
     /// On how many days a connection of this arm came up.
@@ -123,7 +123,8 @@ struct ComparisonRun: Equatable, Sendable {
         var connectedAt: Date?
         /// The highest switch count the statistics showed for this connection.
         var switches: Int64 = 0
-        /// The highest Solomon wake and redial counts the statistics showed for this connection.
+        /// The highest Solomon wake count, and core wake redial count (nil until counted), the statistics
+        /// showed for this connection.
         var wakes: Int64 = 0
         /// nil until the core counts wake redials.
         var wakeRedials: Int64?
@@ -159,7 +160,13 @@ struct ComparisonRun: Equatable, Sendable {
     /// keeps no time: the current arm counts as begun now, so it changes 10 minutes later at the
     /// earliest, and no connection is being tracked.
     init?(record: ComparisonRecord, feature: ExperimentalFeature, now: Date) {
-        guard record.v == ComparisonRecord.version, record.feature == feature.id else { return nil }
+        guard ComparisonRecord.readable.contains(record.v), record.feature == feature.id else { return nil }
+        var record = record
+        if record.v < 3 {
+            record.a.wakeRedials = nil
+            record.b.wakeRedials = nil
+            record.v = ComparisonRecord.version
+        }
         featureID = feature.id
         featureTitle = feature.title
         alternatives = feature.alternatives
@@ -429,7 +436,11 @@ struct ComparisonRun: Equatable, Sendable {
 /// The id is its only text; there is no name, address, key, time or traffic content.
 struct ComparisonRecord: Codable, Equatable, Sendable {
     /// 2: the latest day is a keyed token, never a day number (records of version 1 are dropped).
-    static let version = 2
+    static let version = 3
+    /// Records of version 2 are still read: their wake redial counts were the extension's own (before
+    /// the core owned the redial, DESIGN19 REL-B) and are dropped, so a run that spans the update never
+    /// compares them with the core's.
+    static let readable: Set<Int> = [2, 3]
 
     var v = Self.version
     var feature: String
