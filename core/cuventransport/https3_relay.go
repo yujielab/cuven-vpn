@@ -1205,8 +1205,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	romeEarly := false
 	if h.early == nil && h.allow0RTT && IsHTTPS3EarlyAuthorization(bearer) {
 		// The listener takes 0-RTT for Rome (-rome-0rtt) but has no -early-data. A verified early form that does not
-		// verify is a wrong key like any other. One that does waits for the handshake before any answer, as Rome
-		// logins and the decoy do: without -early-data's single-use tickets a replayed 0-RTT flight is accepted
+		// verify is a wrong key like any other. One that does waits for the handshake before any answer, as the decoy
+		// does (Rome's own early logins do not wait: a ticket logs in once, rome_server.go): without -early-data's single-use tickets a replayed 0-RTT flight is accepted
 		// again, but it never completes the handshake, so it gets no answer and no count, and no replay can tell a
 		// verified early form from any other request. A genuine one, sent in this connection's 0-RTT, is then
 		// served with its nonce admitted once, as on an -early-data relay (no extra round trip for 快速恢复连接);

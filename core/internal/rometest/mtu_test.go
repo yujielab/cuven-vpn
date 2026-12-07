@@ -78,7 +78,8 @@ func mtuProxy(t *testing.T, relay string, limit int) (addr string, dropped *atom
 
 // A Rome login on carrier Q crosses a 1280-byte path MTU: the relay's listener (persona on, as deployed) sends
 // Initials of 1200 bytes, and so does a client that follows ROME-v1's 1200 (the lab client and the Solomon client
-// do). Nothing larger than the path takes is sent during the handshake and the session request.
+// do). No handshake (long-header) datagram larger than the path takes is sent, and the session request is served
+// across it; PMTUD probes after the handshake are larger by design, and the path drops them.
 func TestRomeLoginCrossesMTU1280(t *testing.T) {
 	r := Start(t, Options{})
 	l := r.NewUser(t, "")
