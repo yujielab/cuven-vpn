@@ -21,7 +21,9 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // pageBytes is the page the baselines load and the tunnel's inner transfer carries.
@@ -99,6 +101,7 @@ func startBaseline(tcp bool, cert tls.Certificate, delay time.Duration) (*baseli
 		_ = server.Close()
 		return nil, err
 	}
+	relay.SetPathMTU(labPath.mtu)
 	return &baseline{relay: relay, pages: pages, close: func() { relay.Close(); _ = server.Close() }}, nil
 }
 
@@ -206,4 +209,14 @@ func nodePath() string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// labPath is the emulated path and workload of the cell that runs, for the captures it makes; the zero value is the
+// default (no path MTU, inner MSS 1200, the relay's default offer). Cells set it before capturing and reset it after.
+var labPath struct {
+	mtu   int                               // path MTU in IPv4 packet bytes on the UDP relays (0: none)
+	mss   int                               // inner TCP MSS (0: 1200)
+	relay func(*cuventransport.RelayConfig) // changes Solomon's relay configuration
+	// beforeClose sees the tunnel after the transfer, before it closes (a cell's check of its counters).
+	beforeClose func(*wg.Tunnel) error
 }
