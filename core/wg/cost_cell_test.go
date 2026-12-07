@@ -37,6 +37,11 @@ import (
 //	cd core && CUVEN_PERF=1 go test ./wg -run '^TestPerfCostCell$' -count=1 -v -timeout 60m
 func TestPerfCostCell(t *testing.T) {
 	perfRequire(t)
+	// iOS has no UDP GSO, so every QUIC stack here (Solomon's and the hysteria processes) runs without it unless
+	// CUVEN_COST_GSO=1.
+	if os.Getenv("CUVEN_COST_GSO") != "1" {
+		t.Setenv("QUIC_GO_DISABLE_GSO", "true")
+	}
 	var paths []perfPath
 	for _, carrier := range []Carrier{CarrierHTTPS3, CarrierTCP, CarrierNone} {
 		p := perfPath{carrier: carrier, level: cover.Off}
@@ -46,6 +51,21 @@ func TestPerfCostCell(t *testing.T) {
 	}
 	if len(paths) == 0 {
 		t.Skip("no path selected")
+	}
+	// The Hysteria 2 row (hy2_cost_test.go) is the last row index when CUVEN_HYSTERIA_BIN names the binary.
+	var hy *hy2Cost
+	if bin := os.Getenv("CUVEN_HYSTERIA_BIN"); bin != "" && perfSelected("CUVEN_PERF_CARRIERS", "hysteria2") {
+		hy = startHy2Cost(t, bin)
+	}
+	nrows := len(paths)
+	if hy != nil {
+		nrows++
+	}
+	rowLabel := func(i int) string {
+		if i == len(paths) {
+			return "hysteria2"
+		}
+		return paths[i].name()
 	}
 	runs := 10
 	if n, err := strconv.Atoi(os.Getenv(perfRunsEnv)); err == nil && n > 1 {
@@ -98,7 +118,27 @@ func TestPerfCostCell(t *testing.T) {
 		for _, up := range dirs {
 			for _, load := range loads {
 				rate := int(full[up] * float64(load) / 100 * 1e6)
-				for i := range paths {
+				for i := range nrows {
+					if i == len(paths) {
+						client, server, mbit, loss, seconds := hy.run(t, up, rate, warm, measure)
+						gb := mbit * seconds / 8 / 1000
+						if gb <= 0 {
+							t.Fatalf("hysteria2 %s %d%%: nothing delivered", dirName(up), load)
+						}
+						k := key{i, up, load}
+						s := samples[k]
+						if s == nil {
+							s = &sampleSet{}
+							samples[k] = s
+						}
+						s.relay = append(s.relay, server.Seconds()/gb)
+						s.client = append(s.client, client.Seconds()/gb)
+						s.wgserver = append(s.wgserver, 0)
+						s.all = append(s.all, (client+server).Seconds()/gb)
+						s.mbit = append(s.mbit, mbit)
+						s.loss = append(s.loss, loss)
+						continue
+					}
 					var profile bytes.Buffer
 					// 1 kHz instead of 100 Hz: at 100 Hz a 4 s window holds a few hundred relay samples, and their
 					// counting noise alone was about 7 %. The runtime warns that the rate is already set; harmless.
@@ -157,7 +197,8 @@ func TestPerfCostCell(t *testing.T) {
 	}
 
 	if out := os.Getenv("CUVEN_COST_SCORECARD"); out != "" {
-		rowName := map[Carrier]string{CarrierHTTPS3: "Solomon HTTPS/3", CarrierTCP: "Solomon TCP carrier", CarrierNone: "wireguard-go (bare)"}
+		rowName := map[string]string{"https3": "Solomon HTTPS/3", "tcp": "Solomon TCP carrier", "wg": "wireguard-go (bare)",
+			"hysteria2": "hysteria2 (app/v2.14.0 processes, BBR)"}
 		var cells []costCell
 		for _, role := range []string{"client", "relay", "wgserver"} {
 			for _, load := range loads {
@@ -171,10 +212,11 @@ func TestPerfCostCell(t *testing.T) {
 						PathKind: "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
 						Note:     fmt.Sprintf("offered %.0f Mbit/s inner", full[up]*float64(load)/100),
 					}
-					for i, p := range paths {
+					for i := range nrows {
 						s := samples[key{i, up, load}]
 						values := map[string][]float64{"client": s.client, "relay": s.relay, "wgserver": s.wgserver}[role]
-						row := costRow{Key: rowName[p.carrier], Protocol: rowName[p.carrier], Reference: p.carrier == CarrierHTTPS3}
+						name := rowName[rowLabel(i)]
+						row := costRow{Key: name, Protocol: name, Reference: rowLabel(i) == "https3"}
 						for run, v := range values {
 							row.Runs = append(row.Runs, costRun{Index: run, Value: v})
 						}
@@ -201,13 +243,13 @@ func TestPerfCostCell(t *testing.T) {
 		}
 	}
 
-	for i, p := range paths {
+	for i := range nrows {
 		for _, up := range dirs {
 			for _, load := range loads {
 				s := samples[key{i, up, load}]
 				r := perfResult{
 					"cell":         "cost",
-					"carrier":      p.name(),
+					"carrier":      rowLabel(i),
 					"dir":          dirName(up),
 					"load_pct":     load,
 					"offered_mbit": perfRound(full[up]*float64(load)/100, 1),
@@ -225,7 +267,7 @@ func TestPerfCostCell(t *testing.T) {
 					r[name+"_ci95"] = perfRound(half, 4)
 				}
 				t.Logf("%-6s %-4s %3d%%: relay %.3f±%.3f client %.3f±%.3f all %.3f±%.3f CPU-s/GB, %.0f Mbit/s, loss %.2f%%",
-					p.name(), dirName(up), load, r["relay_cpu_s_per_gb"], r["relay_cpu_s_per_gb_ci95"],
+					rowLabel(i), dirName(up), load, r["relay_cpu_s_per_gb"], r["relay_cpu_s_per_gb_ci95"],
 					r["client_cpu_s_per_gb"], r["client_cpu_s_per_gb_ci95"], r["all_cpu_s_per_gb"],
 					r["all_cpu_s_per_gb_ci95"], r["mbit"], r["loss_pct"])
 				perfRecord(t, r)
