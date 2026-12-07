@@ -12,7 +12,9 @@
 //     moves the resolver to a reported fault in which it drops every such packet; the engine's packet policy drops
 //     the addresses too, so a missing resolver cannot leak a query past the relay either (TestNoResolverEgress).
 //   - I8 name hygiene: a name is decoded only into a fixed slot, zeroed after the verdict; query and answer buffers
-//     are zeroed when the answer has been handed on. There is no cache and nothing is kept per name.
+//     are zeroed when the answer has been handed on. The answer cache (cache.go, on unless Config.DisableCache)
+//     keeps answers per name in memory only, until their TTL and stale windows end, the upstream changes or the
+//     resolver closes, and zeroes them when dropped.
 //   - Fidelity (edns.go): the client sees its own ID and EDNS state; otherwise the server's answer.
 package resolver
 
@@ -77,6 +79,8 @@ type Config struct {
 	// Rebind is the 局域网重绑定防护 mode: the zero value counts private-only answers; RebindBlock (实验性, only
 	// where the device may reach its LAN) answers them with no data.
 	Rebind RebindMode
+	// DisableCache turns off the answer cache with prefetch and serve-stale (cache.go); the zero value keeps it on.
+	DisableCache bool
 }
 
 const (
@@ -116,6 +120,8 @@ type Resolver struct {
 	mu     sync.RWMutex
 	closed atomic.Bool
 	stats  counters
+	// cache is the answer cache, or nil (Config.DisableCache).
+	cache *answerCache
 }
 
 type filterSlot struct{ f Filter }
@@ -135,6 +141,9 @@ func (r *Resolver) upstream() *upstreamSlot { return r.up.Load() }
 func (r *Resolver) SetUpstream(up Upstream, encrypted bool, fallback Upstream) {
 	if up != nil {
 		r.up.Store(&upstreamSlot{up: up, encrypted: encrypted, fallback: fallback})
+		if r.cache != nil {
+			r.cache.clear() // another provider's answers are not this one's
+		}
 	}
 }
 
@@ -177,6 +186,9 @@ func New(cfg Config) (*Resolver, error) {
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted, fallback: cfg.Fallback})
 	r.tcp = newTerminator(r)
+	if !cfg.DisableCache {
+		r.cache = newAnswerCache(nil)
+	}
 	if cfg.Filter != nil {
 		r.SetFilter(cfg.Filter)
 	}
@@ -279,6 +291,9 @@ type job struct {
 	query  []byte
 	answer []byte
 	out    []byte
+	// key is the query's cache key ("" without a cache); cached marks an answer replayed from the cache.
+	key    string
+	cached bool
 }
 
 // jobs pools the per-query state. A waiting query holds only its message and the prepared query; the answer and the
@@ -295,6 +310,7 @@ func (j *job) release() {
 	j.m.q.name.wipe()
 	j.am.q.name.wipe()
 	j.answer, j.out = nil, nil
+	j.key, j.cached = "", false
 	if cap(j.msg) > 4096 {
 		j.msg = make([]byte, 0, 512) // a rare large query does not pin its buffer in the pool
 	}
@@ -351,6 +367,25 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 	if r.local(j, to) {
 		j.release()
 		return true
+	}
+	if r.cache != nil {
+		j.key = cacheKey(j.msg, &j.m)
+		if hit, state, refresh := r.cache.lookup(j.key); state != cacheMiss {
+			r.stats.cacheHits.Add(1)
+			if state == cacheStale {
+				r.stats.staleServed.Add(1)
+			}
+			if refresh != nil {
+				r.refresh(refresh)
+			}
+			j.cached = true
+			func() {
+				defer r.recoverFault()
+				r.answer(j, limit, to, hit, nil)
+			}()
+			j.release()
+			return true
+		}
 	}
 	select {
 	case r.sem <- struct{}{}:
@@ -451,6 +486,52 @@ func (r *Resolver) exchange(j *job, limit int, to replier) {
 	r.answer(j, limit, to, answer, err)
 }
 
+// refresh asks the upstream again for a cached question in the background (prefetch, or a stale entry answered),
+// within the in-flight limit, and stores the answer.
+func (r *Resolver) refresh(job *refreshJob) {
+	r.mu.RLock()
+	if r.closed.Load() {
+		r.mu.RUnlock()
+		r.cache.done(job.key)
+		return
+	}
+	select {
+	case r.sem <- struct{}{}:
+	default:
+		r.mu.RUnlock()
+		r.cache.done(job.key) // busy: the next hit tries again
+		return
+	}
+	r.wg.Add(1)
+	r.mu.RUnlock()
+	r.stats.prefetches.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer func() { <-r.sem }()
+		defer r.cache.done(job.key)
+		defer r.recoverFault()
+		up := r.upstream().up
+		if len(r.cfg.Spread) > 1 {
+			up = r.cfg.Spread[job.shard]
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
+		defer cancel()
+		answer, err := up.Exchange(ctx, job.query, nil)
+		if err != nil {
+			r.stats.upstreamFailures.Add(1)
+			return
+		}
+		var qm, am message
+		if parse(job.query, &qm) != nil || parse(answer, &am) != nil || !sameQuestion(job.query, &qm, answer, &am) {
+			return
+		}
+		qm.q.name.wipe()
+		am.q.name.wipe()
+		r.cache.store(job.key, answer, job.query, job.shard)
+		clear(answer)
+	}()
+}
+
 // startAsync asks an asynchronous upstream; the answer completes the query from the upstream's goroutine, and only
 // a failure that needs the plain fallback takes a goroutine of its own.
 func (r *Resolver) startAsync(up AsyncUpstream, j *job, limit int, to replier) {
@@ -504,8 +585,19 @@ func (r *Resolver) answer(j *job, limit int, to replier, answer []byte, err erro
 		abandon(to)
 		return
 	}
+	if err != nil && r.cache != nil && j.key != "" && r.ctx.Err() == nil {
+		if stale := r.cache.stale(j.key); stale != nil {
+			// RFC 8767: the last answer, with a short TTL, rather than SERVFAIL or silence.
+			r.stats.staleServed.Add(1)
+			answer, err, j.cached = stale, nil, true
+			j.answer = answer
+		}
+	}
 	if err == nil {
 		err = parse(answer, &j.am)
+		if err == nil && r.cache != nil && j.key != "" && !j.cached && sameQuestion(j.msg, &j.m, answer, &j.am) {
+			r.cache.store(j.key, answer, j.query, j.shard)
+		}
 	}
 	if err == nil && j.am.h.rcode == rcodeNoError && r.cfg.Rebind != RebindOff && privateOnly(answer, &j.am) &&
 		!rebindAllowed(j.am.q.name.bytes()) {
@@ -648,6 +740,9 @@ func (r *Resolver) Close() {
 	r.cancel()
 	r.wg.Wait()
 	r.tcp.close()
+	if r.cache != nil {
+		r.cache.clear()
+	}
 	for {
 		select {
 		case p := <-r.out:

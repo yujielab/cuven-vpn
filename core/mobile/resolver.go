@@ -92,6 +92,9 @@ type resolverConfig struct {
 	ProbeZone string `json:"probeZone"`
 	// RebindBlock turns 局域网重绑定防护 from counting to blocking (实验性; 标准 with LAN allowed only).
 	RebindBlock bool `json:"rebindBlock"`
+	// NoCache turns off the resolver's answer cache (prefetch, serve-stale); it is on by default, and off in 高安全模式
+	// (no name kept in memory beyond its query there).
+	NoCache bool `json:"noCache"`
 	// Steer arms C8's decision (实验性 「让应用的 DNS 也经过拦截」); the shield's gate consults it.
 	Steer bool `json:"steer"`
 	// Spread lists further presets for 分散解析 (实验性; 标准 and 智能模式): with "doh", each registrable domain always
@@ -206,7 +209,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 				addrs = append(addrs, a)
 			}
 		}
-		rc := resolver.Config{Addresses: addrs, Strict: strict}
+		rc := resolver.Config{Addresses: addrs, Strict: strict, DisableCache: cfg.NoCache || cfg.Mode == "high"}
 		if cfg.RebindBlock {
 			if strict {
 				return fail()
