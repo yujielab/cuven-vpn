@@ -37,6 +37,16 @@ func TestTCPTermModeGate(t *testing.T) {
 	}
 }
 
+// A tunnel without TCP-TERM has a nil tcpTerm: every method is a no-op (Tunnel.Close calls reset).
+func TestTCPTermNilSafe(t *testing.T) {
+	var term *tcpTerm
+	term.reset()
+	term.setMode(ModeStandard)
+	if term.wanted() || term.route(tcpPacket4(0x02)) || term.features(cuventransport.ClientFeatures{}).Bits.Has(negTrm) {
+		t.Fatal("a nil tcpTerm acted")
+	}
+}
+
 func tcpPacket4(flags byte) []byte {
 	p := make([]byte, 40)
 	p[0], p[9] = 0x45, 6

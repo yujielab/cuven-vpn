@@ -102,6 +102,9 @@ func (t *tcpTerm) setMode(m Mode) {
 
 // reset closes the netstack (resetting its connections) and forgets every flow.
 func (t *tcpTerm) reset() {
+	if t == nil {
+		return
+	}
 	t.mu.Lock()
 	stack, stop := t.stack, t.stop
 	t.stack, t.stop = nil, nil
