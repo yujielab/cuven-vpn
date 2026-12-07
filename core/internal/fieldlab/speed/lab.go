@@ -102,7 +102,8 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), job.Deadline+30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ip", "netns", "exec", b.ClientNS, self())
+	args := NamespaceArgs(b.ClientNS, self())
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = append(CleanEnv(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -122,9 +123,9 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 
 // checkTools fails early when the container lacks what the bridge needs.
 func checkTools() error {
-	for _, tool := range []string{"ip"} {
+	for _, tool := range []string{"ip", "taskset"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			return fmt.Errorf("%s not installed (apt-get install iproute2)", tool)
+			return fmt.Errorf("%s not installed (apt-get install iproute2 util-linux)", tool)
 		}
 	}
 	if os.Geteuid() != 0 {

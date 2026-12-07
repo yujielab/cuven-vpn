@@ -119,8 +119,15 @@ func serveSolomon(spec string) error {
 	if err := e.SetTransportPreference(c.Transport); err != nil {
 		return err
 	}
+	if err := c.validate(); err != nil {
+		return fmt.Errorf("harness configuration: %w", err)
+	}
 	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, false, true,
 		c.ServerName, c.Pin, 0); err != nil {
+		if engineValidation(err) {
+			return fmt.Errorf("harness configuration: start: %w", err)
+		}
+		// Past validation, StartWireGuard fails only dialling or in the handshake: the protocol did not connect.
 		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
 	fmt.Println("ready")
@@ -158,6 +165,38 @@ func serveSolomon(spec string) error {
 		}
 	}()
 	return <-errs
+}
+
+// validate checks what StartWireGuard validates before it dials (keys, pin, MTU), so a harness misconfiguration is
+// never charged to the protocol as a connect failure (R5).
+func (c solomonConfig) validate() error {
+	for name, k := range map[string]string{"private key": c.Private, "peer key": c.PeerKey, "PSK": c.PSK, "relay key": c.RelayKey} {
+		if b, err := base64.StdEncoding.DecodeString(k); err != nil || len(b) != 32 {
+			return fmt.Errorf("%s is not 32 bytes of base64", name)
+		}
+	}
+	if b, err := hex.DecodeString(c.Pin); err != nil || len(b) != 32 {
+		return fmt.Errorf("certificate pin %q is not a SHA-256 in hex", c.Pin)
+	}
+	if c.MTU < 1280 || c.MTU > 9000 {
+		return fmt.Errorf("MTU %d out of the engine's range", c.MTU)
+	}
+	if _, err := netip.ParseAddrPort(c.Endpoint); err != nil {
+		return fmt.Errorf("endpoint: %w", err)
+	}
+	return nil
+}
+
+// engineValidation reports whether err is one of the engine's own validation errors (mobile/engine.go), which it
+// returns before dialling.
+func engineValidation(err error) bool {
+	for _, s := range []string{"certificate pin must be", "tunnel MTU must be", "unknown traffic shaping mode",
+		"experimental traffic shaper", "packet engine has already been used"} {
+		if strings.Contains(err.Error(), s) {
+			return true
+		}
+	}
+	return false
 }
 
 // openTUN creates a TUN device in this namespace (IFF_TUN | IFF_NO_PI) and returns it as a file.
@@ -319,10 +358,10 @@ func (w BareWireGuard) Start(b *Bridge) (Session, error) {
 	clientSpec, _ := json.Marshal(wgConfig{TUN: "wgc", MTU: w.mtu(), Addr: InnerClient, Peer: InnerServer,
 		Private: hex.EncodeToString(client.private), PeerKey: hex.EncodeToString(server.public), PSK: psk,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 51820).String()})
-	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) })
+	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "wg", string(clientSpec), 10*time.Second) }, false)
 	if _, err := client0.restart(nil); err != nil {
 		stopServer()
-		return Session{}, clientErr(err)
+		return Session{}, err
 	}
 	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopServer() }, RestartClient: client0.restart, Via: InnerClient}, nil
 }
@@ -406,12 +445,12 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
 		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]})
-	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) })
+	client0 := clientRestarter(func() (func(), error) { return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second) }, true)
 	if _, err := client0.restart(nil); err != nil {
 		stopRelay()
 		stopWG()
 		cleanup()
-		return Session{}, clientErr(err)
+		return Session{}, err
 	}
 	return Session{Target: InnerServer, Stop: func() { client0.stop(); stopRelay(); stopWG(); cleanup() },
 		RestartClient: client0.restart, Via: InnerClient}, nil
@@ -473,13 +512,18 @@ func wireguardVersion() string {
 	return "(vendored)"
 }
 
-// restarter runs one client process at a time.
+// restarter runs one client process at a time. waitsOnPath is whether the client's "ready" waits for the path
+// (Solomon's engine handshakes first; wireguard-go is ready when its device is up): only then is a client not ready by
+// its deadline the protocol failing to connect.
 type restarter struct {
-	start   func() (func(), error)
-	current func()
+	start       func() (func(), error)
+	current     func()
+	waitsOnPath bool
 }
 
-func clientRestarter(start func() (func(), error)) *restarter { return &restarter{start: start} }
+func clientRestarter(start func() (func(), error), waitsOnPath bool) *restarter {
+	return &restarter{start: start, waitsOnPath: waitsOnPath}
+}
 
 // restart stops the running client, if any, calls beforeStart, and starts a fresh one; it returns the time from
 // launch to ready.
@@ -491,7 +535,10 @@ func (r *restarter) restart(beforeStart func()) (time.Duration, error) {
 	launched := time.Now()
 	stop, err := r.start()
 	if err != nil {
-		return 0, clientErr(err)
+		if r.waitsOnPath {
+			return 0, clientErr(err)
+		}
+		return 0, err
 	}
 	r.current = stop
 	return time.Since(launched), nil

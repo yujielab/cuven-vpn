@@ -4,6 +4,7 @@ package speed
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,9 +159,14 @@ func diagnostics(set Settings) []string {
 const method = "Speed cells (dns, core/internal/fieldlab/speed). Every run is a fresh bridge, origin and session; rows " +
 	"pair by run index and seed (common random numbers). The bridge is two network namespaces joined by TUNs with " +
 	"advlab/emulate applied to every packet in each direction, so TCP and UDP cross the same loss, delay, rate and " +
-	"queue. The 1400 B MTU cells give the client a 1400 B link and drop larger server packets without ICMP. A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
+	"queue. The access-1400 cells give the client a 1400 B link its kernel knows and drop server packets above 1400 B without ICMP (not the blackhole-1400 model). A run the bridge limited (overflow; delivery lag p99 > 500 µs over ≥ 1000 packets; any lag > 50 ms; " +
 	"more than 1 + span/10 s stalls of lag > 5 ms) is void and rerun, as is a run whose setup failed or whose requests did not reach " +
-	"the origin from the row's own address. A protocol failure (a timeout, a refused connection) is kept at the " +
+	"the origin from the row's own address. The bridge runs on half the CPUs and every row's processes on the " +
+	"others (PathKind gives the split); void limits follow the path (no lag above a quarter of its round trip, no stall " +
+	"in a run under 10 s). A cell whose void rates differ by row (Fisher's exact p < 0.05, or more than 20 points " +
+	"from the reference), whose reference kept no run, or that runs at 100 Mbit/s on a host under 8 CPUs, is not " +
+	"comparable on this host and not published. Before each cell every row runs once on a clean version of the path; " +
+	"a row that does not connect there is not run, with its error, never penalised. A protocol failure (a timeout, a refused connection) is kept at the " +
 	"deadline (times) or 0 (rates) and flagged; a row that does not connect across the path (a client not ready by " +
 	"its deadline, a first request timing out through the tunnel) is such a failure, never a rerun. Mode says which " +
 	"congestion controller crosses the lossy path, which is not always the sender set: Solomon's TCP carrier " +
@@ -180,6 +186,11 @@ func scorecard(t *testing.T, set Settings) *fieldlab.Scorecard {
 func writeScorecard(t *testing.T, sc *fieldlab.Scorecard, name string) {
 	sc.Machine.EndLoad()
 	voidRates(sc)
+	for _, c := range sc.Cells {
+		if i := strings.Index(c.Note, NotComparable); i >= 0 {
+			sc.Diagnostics = append(sc.Diagnostics, c.Name+": "+c.Note[i:])
+		}
+	}
 	md := sc.Markdown()
 	t.Log("\n" + md)
 	dir := os.Getenv("CUVEN_FIELDLAB_OUT")
@@ -201,19 +212,8 @@ func logCell(t *testing.T, c fieldlab.Cell) {
 	for _, r := range c.Rows {
 		t.Logf("%s | %s: mean %.3f [%.3f, %.3f] median %.3f n=%d, %d harness reruns (%d void), %d flagged%s", c.Name,
 			r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.N, r.Failed(),
-			voids(r), r.Flagged(), map[bool]string{true: " (capped)"}[r.Capped])
+			Voids(r), r.Flagged(), map[bool]string{true: " (capped)"}[r.Capped])
 	}
-}
-
-// voids counts r's runs the bridge voided (rerun as harness failures).
-func voids(r fieldlab.Row) int {
-	n := 0
-	for _, run := range r.Runs {
-		if strings.HasPrefix(run.Harness, "void: ") {
-			n++
-		}
-	}
-	return n
 }
 
 // voidRates adds each row's void rate over the scorecard's cells to its diagnostics, so a reviewer can see whether
@@ -226,7 +226,7 @@ func voidRates(sc *fieldlab.Scorecard) {
 			if _, ok := all[r.Protocol]; !ok {
 				keys = append(keys, r.Protocol)
 			}
-			void[r.Protocol] += voids(r)
+			void[r.Protocol] += Voids(r)
 			all[r.Protocol] += len(r.Runs)
 		}
 	}
@@ -336,9 +336,11 @@ func TestBridgeHooks(t *testing.T) {
 	if _, err := Run(b, s, Job{Kind: "connect", Deadline: 5 * time.Second}); err != nil {
 		t.Fatalf("connect after removing the filter: %v", err)
 	}
-	// A 1280-byte path MTU: the client's kernel clamps TCP to it, so direct TCP downloads with nothing dropped, but
-	// wireguard-go at MTU 1420 sends 1480-byte datagrams down, which are dropped and counted (a black hole).
-	b2, err := StartBridge("h1", Path{Name: "mtu", MTU: 1280, Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}}, 1)
+	// access-1400: the client's kernel clamps TCP to it, so direct TCP downloads with nothing dropped; wireguard-go at
+	// MTU 1420 uploads (its 1480-byte datagrams are fragmented by the client's kernel: no DF), but its downstream
+	// 1480-byte datagrams are dropped and counted (a black hole).
+	path := access1400(Path{Name: "mtu", Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}})
+	b2, err := StartBridge("h1", path, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,9 +352,9 @@ func TestBridgeHooks(t *testing.T) {
 	defer stop2()
 	s2, _ := Direct{}.Start(b2)
 	if r, err := Run(b2, s2, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 10 * time.Second}); err != nil || r.Mbit == 0 {
-		t.Fatalf("direct TCP across a 1280 B path: %v, %v", r, err)
+		t.Fatalf("direct TCP across access-1400: %v, %v", r, err)
 	}
-	if h := b2.Health(); h.Oversize != 0 || h.MaxDown > 1280 {
+	if h := b2.Health(); h.Oversize != 0 || h.MaxDown > 1400 {
 		t.Fatalf("direct TCP: oversize %d, max down %d", h.Oversize, h.MaxDown)
 	}
 	w, err := BareWireGuard{}.Start(b2)
@@ -360,9 +362,16 @@ func TestBridgeHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Stop()
+	before := b2.Health()
+	r, err := Run(b2, w, Job{Kind: "up", Warm: time.Second, Measure: 2 * time.Second, Deadline: 15 * time.Second})
+	if h := b2.Health().Since(before); err != nil || r.Mbit == 0 || h.Oversize != 0 {
+		t.Fatalf("wireguard-go at 1420, upload across access-1400: %.2f Mbit/s, %v, oversize %d", r.Mbit, err, h.Oversize)
+	}
+	t.Logf("wireguard-go at 1420, upload across access-1400: %.2f Mbit/s, nothing dropped", r.Mbit)
+	before = b2.Health()
 	_, _ = Run(b2, w, Job{Kind: "down", Warm: time.Second, Measure: time.Second, Deadline: 10 * time.Second})
-	if h := b2.Health(); h.Oversize == 0 {
-		t.Fatalf("wireguard-go at 1420: oversize %d, max down %d", h.Oversize, h.MaxDown)
+	if h := b2.Health().Since(before); h.Oversize == 0 {
+		t.Fatalf("wireguard-go at 1420, download across access-1400: nothing dropped (max down %d)", h.MaxDown)
 	}
 }
 
@@ -374,32 +383,49 @@ func TestVoidRules(t *testing.T) {
 			b.health.lag(true, d)
 		}
 	}
+	long := 20 * time.Second // a bulk run's span; 0 is a short run (connect, page load)
 	for _, c := range []struct {
-		name string
-		set  func(b *Bridge)
-		void bool
+		name  string
+		span  time.Duration
+		limit time.Duration // the path's lag limit; 0: MaxLag
+		set   func(b *Bridge)
+		void  bool
 	}{
-		{"clean", func(b *Bridge) { fill(100_000, 50*time.Microsecond, b) }, false},
-		{"one lag of 60 ms", func(b *Bridge) { fill(100_000, 0, b); fill(1, 60*time.Millisecond, b) }, true},
-		{"one stall of 80 packets at 40 ms", func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, false},
-		{"three separate stalls in an instant", func(b *Bridge) {
+		{"clean", long, 0, func(b *Bridge) { fill(100_000, 50*time.Microsecond, b) }, false},
+		{"one lag of 60 ms", long, 0, func(b *Bridge) { fill(100_000, 0, b); fill(1, 60*time.Millisecond, b) }, true},
+		{"one stall of 80 packets at 40 ms, long run", long, 0, func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, false},
+		{"one stall of 80 packets at 40 ms, 20 ms path", long, LagLimit(Path{Up: emulate.Config{Delay: 10 * time.Millisecond}, Down: emulate.Config{Delay: 10 * time.Millisecond}}),
+			func(b *Bridge) { fill(100_000, 0, b); fill(80, 40*time.Millisecond, b) }, true},
+		{"one stall of 6 ms, short run", 0, 0, func(b *Bridge) { fill(1000, 0, b); fill(10, 6*time.Millisecond, b) }, true},
+		{"three separate stalls in a long run", long, 0, func(b *Bridge) {
 			for range 3 {
-				fill(1000, 0, b)
+				fill(10_000, 0, b)
+				fill(80, 6*time.Millisecond, b)
+			}
+		}, false},
+		{"four separate stalls in a long run", long, 0, func(b *Bridge) {
+			for range 4 {
+				fill(10_000, 0, b)
 				fill(80, 6*time.Millisecond, b)
 			}
 		}, true},
-		{"p99 of 600 µs", func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 600*time.Microsecond, b) }, true},
-		{"p99 of 400 µs", func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 400*time.Microsecond, b) }, false},
-		{"a short run's single 2 ms lag", func(b *Bridge) { fill(10, 0, b); fill(1, 2*time.Millisecond, b) }, false},
-		{"overflow", func(b *Bridge) { fill(10, 0, b); b.health.overflow.Add(1) }, true},
+		{"p99 of 600 µs", long, 0, func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 600*time.Microsecond, b) }, true},
+		{"p99 of 400 µs", long, 0, func(b *Bridge) { fill(97_000, 0, b); fill(3_000, 400*time.Microsecond, b) }, false},
+		{"a short run's single 2 ms lag", 0, 0, func(b *Bridge) { fill(10, 0, b); fill(1, 2*time.Millisecond, b) }, false},
+		{"overflow", long, 0, func(b *Bridge) { fill(10, 0, b); b.health.overflow.Add(1) }, true},
 	} {
 		b := &Bridge{}
+		b.health.limit = c.limit
 		before := b.Health()
+		before.At = before.At.Add(-c.span)
 		c.set(b)
 		h := b.Health().Since(before)
 		if got := h.Void() != ""; got != c.void {
 			t.Errorf("%s: void %v (%q), want %v", c.name, got, h.Void(), c.void)
 		}
+	}
+	if l := LagLimit(Path{Up: emulate.Config{Delay: 100 * time.Millisecond}, Down: emulate.Config{Delay: 100 * time.Millisecond}}); l != MaxLag {
+		t.Errorf("lag limit at 200 ms: %v, want %v", l, MaxLag)
 	}
 	b := &Bridge{}
 	fill(1, 60*time.Millisecond, b)
@@ -425,6 +451,23 @@ func TestConnectFailureIsProtocol(t *testing.T) {
 		run := result(0, err, 1)
 		if run.Harness != "" || run.Flag == "" {
 			t.Errorf("%s over a UDP-blocked path: harness %q, flag %q (err %v); want a flagged protocol failure", p.Name(), run.Harness, run.Flag, err)
+		}
+	}
+}
+
+// TestFisherExact checks the void-rate test against exact hypergeometric sums (computed apart, in Python).
+func TestFisherExact(t *testing.T) {
+	for _, c := range []struct {
+		a, b, c, d int
+		p          float64
+	}{
+		{16, 0, 6, 10, 0.000248}, // R5: Solomon HTTPS/3 16/16 void vs direct 6/16, 100 Mbit/s 20 ms
+		{1, 9, 11, 3, 0.002759},
+		{3, 7, 3, 7, 1},       // equal rates
+		{0, 10, 2, 8, 0.4737}, // too few to tell
+	} {
+		if p := FisherExact(c.a, c.b, c.c, c.d); math.Abs(p-c.p) > 1e-3*c.p+1e-6 {
+			t.Errorf("FisherExact(%d, %d, %d, %d) = %.6g, want %.6g", c.a, c.b, c.c, c.d, p, c.p)
 		}
 	}
 }
