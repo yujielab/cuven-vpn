@@ -109,11 +109,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// until `wake` or the next inner packet. Nothing changes on the wire.
     override func sleep(completionHandler: @escaping () -> Void) {
         state.async {
-            guard let engine = self.session?.engine else { return completionHandler() }
-            self.worker.async {
-                _ = engine.sleep()
-                completionHandler()
-            }
+            // Engine.Sleep only stores two atomics: called here, so the system's sleep never waits
+            // behind a blocking start or connect on the worker queue.
+            _ = self.session?.engine?.sleep()
+            completionHandler()
         }
     }
 

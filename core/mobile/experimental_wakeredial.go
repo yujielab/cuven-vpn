@@ -5,8 +5,9 @@ package mobile
 // a sleep that outlasted the carrier's idle timeout (the QUIC idle timeout, 30 s, on HTTPS/3; the relay's
 // -idle-timeout, 60 s by default, on TCP and UDP) the tunnel replaces that carrier at once instead of probing it, and
 // keeps the engine and its WireGuard session. A carrier installed, or migrated with the relay's validation, since the
-// sleep began is kept. With the switch on the extension sends no probe of its own for Cuven Solomon; Hysteria 2 keeps
-// today's rule. The extension reads the switch from ExperimentalSet's result.
+// sleep began is kept. The extension still runs today's probe after every wake (until agile's Engine.Wake reports
+// whether the core asked for the redial: then only when it did not; held in the app, docs/roadmap/handoff/app.md);
+// Hysteria 2 keeps today's rule. The extension reads the switch from ExperimentalSet's result.
 
 // The row's claims, pinned by TestWakeRedialClaims.
 const (

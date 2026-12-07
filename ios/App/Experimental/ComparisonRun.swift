@@ -47,6 +47,9 @@ struct ComparisonTally: Equatable, Codable, Sendable {
     /// counts them), as far as the statistics were read.
     var solomonWakes: Int64?
     var wakeRedials: Int64?
+    /// Some connection of this arm counted wakes but no redials (an extension or core from before the
+    /// redial counter, e.g. a run spanning that update): its redial total is partial, never shown.
+    var wakeRedialsPartial: Bool?
     /// On how many days a connection of this arm came up.
     var dayCount = 0
     /// An opaque token of the latest of those days (an HMAC of the day under a key kept on this
@@ -128,6 +131,8 @@ struct ComparisonRun: Equatable, Sendable {
         var wakes: Int64 = 0
         /// nil until the core counts wake redials.
         var wakeRedials: Int64?
+        /// A statistics reading with the wake counts arrived for this connection.
+        var sawWakes = false
         /// The day token of when it came up, until it counts (`carrierOnly`).
         var day: String?
         /// Its period, day and handshake were counted.
@@ -266,6 +271,7 @@ struct ComparisonRun: Equatable, Sendable {
     mutating func observe(wakes: Int64, redials: Int64?) {
         guard countsWakes, var current = pending, current.connectedAt != nil else { return }
         current.wakes = max(current.wakes, wakes)
+        current.sawWakes = true
         if let redials { current.wakeRedials = max(current.wakeRedials ?? 0, redials) }
         pending = current
     }
@@ -325,7 +331,11 @@ struct ComparisonRun: Equatable, Sendable {
         if countsWakes {
             var tally = tallies[current.arm, default: ComparisonTally()]
             tally.solomonWakes = (tally.solomonWakes ?? 0) + current.wakes
-            if let redials = current.wakeRedials { tally.wakeRedials = (tally.wakeRedials ?? 0) + redials }
+            if let redials = current.wakeRedials {
+                tally.wakeRedials = (tally.wakeRedials ?? 0) + redials
+            } else if current.sawWakes {
+                tally.wakeRedialsPartial = true
+            }
             tallies[current.arm] = tally
         }
         if !requestedByApp { tallies[current.arm, default: ComparisonTally()].drops += 1 }
@@ -377,10 +387,10 @@ struct ComparisonRun: Equatable, Sendable {
         ]
         if countsWakes {
             rows.append(Row(title: "唤醒（Solomon）", a: "\(a.solomonWakes ?? 0)", b: "\(b.solomonWakes ?? 0)"))
-            // Only once the core counts redials: an app-side count of one arm only would mislead.
-            if a.wakeRedials != nil || b.wakeRedials != nil {
-                rows.append(Row(title: "唤醒后重连", a: a.wakeRedials.map { "\($0)" } ?? "—",
-                                b: b.wakeRedials.map { "\($0)" } ?? "—"))
+            // Only with complete counts in both arms: one arm's (or a partial) number against
+            // another would mislead.
+            if let ra = a.wakeRedials, let rb = b.wakeRedials, a.wakeRedialsPartial != true, b.wakeRedialsPartial != true {
+                rows.append(Row(title: "唤醒后重连", a: "\(ra)", b: "\(rb)"))
             }
         }
         return rows

@@ -317,6 +317,7 @@ XCTMain([
         ("testOutcomesOfAConnection", ExperimentalTests.testOutcomesOfAConnection),
         ("testWakeRedialRunCountsWakesPerArm", ExperimentalTests.testWakeRedialRunCountsWakesPerArm),
         ("testEarlySettingsRunSaysArmBHoldsTraffic", ExperimentalTests.testEarlySettingsRunSaysArmBHoldsTraffic),
+        ("testRedialRowNeedsCompleteCountsInBothArms", ExperimentalTests.testRedialRowNeedsCompleteCountsInBothArms),
         ("testAnOlderRecordDropsItsAppSideRedials", ExperimentalTests.testAnOlderRecordDropsItsAppSideRedials),
         ("testAnUnendedConnectionIsClosedByTheNextStart", ExperimentalTests.testAnUnendedConnectionIsClosedByTheNextStart),
         ("testSamplesAreCapped", ExperimentalTests.testSamplesAreCapped),
