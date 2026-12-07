@@ -325,17 +325,16 @@ func romeUDPError(errType string) uint64 {
 	return rome.UDPErrUnavailable
 }
 
-// localAddresses returns the host's interface addresses: flows may not reach the server itself.
-func localAddresses() map[netip.Addr]bool {
-	own := map[netip.Addr]bool{}
-	addrs, err := net.InterfaceAddrs()
+// localAddresses returns the host's interface addresses: flows may not reach the server itself. It fails closed
+// (HostAddresses): without them the egress check could not refuse the server's own public addresses.
+func localAddresses() (map[netip.Addr]bool, error) {
+	addrs, err := HostAddresses()
 	if err != nil {
-		return own
+		return nil, err
 	}
+	own := make(map[netip.Addr]bool, len(addrs))
 	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil {
-			own[p.Addr().Unmap()] = true
-		}
+		own[a] = true
 	}
-	return own
+	return own, nil
 }

@@ -1897,6 +1897,7 @@ test_rome() {
     # Without --rome nothing of Rome is set up.
     expect_status 0 install_cuven --host 203.0.113.10
     expect_no_grep ' -rome-' "$unit"
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$unit"
     expect_grep '^rome=0$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $users ]] || fail "a Rome users file without --rome"
     expect_status 1 ctl rome list
@@ -1906,6 +1907,8 @@ test_rome() {
     : >"$STUB_LOG"
     expect_status 0 install_cuven --rome
     expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay .* -rome-users /etc/cuven/rome-users -rome-0rtt$' "$unit"
+    # Rome's egress check reads the host's addresses over netlink.
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK$' "$unit"
     expect_grep '^rome=1$' "$root/etc/cuven/cuven.conf"
     expect_grep '^rome_0rtt=1$' "$root/etc/cuven/cuven.conf"
     expect_grep '^rome_turbo_mbps=0$' "$root/etc/cuven/cuven.conf"

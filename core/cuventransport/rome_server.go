@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -140,6 +141,13 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	if opts.Exit4.IsValid() && !opts.Exit4.Is4() || opts.Exit6.IsValid() && (!opts.Exit6.Is6() || opts.Exit6.Is4In6()) {
 		return nil, errors.New("Rome exit addresses must be one IPv4 and one IPv6 address")
 	}
+	var own map[netip.Addr]bool
+	if !opts.AllowPrivate {
+		var err error
+		if own, err = localAddresses(); err != nil {
+			return nil, fmt.Errorf("Rome: %w", err)
+		}
+	}
 	resolver := opts.Resolver
 	if resolver == nil {
 		resolver = net.DefaultResolver
@@ -153,7 +161,7 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 		perUser:  map[rome.KeyID]int{},
 		budget:   &romeBudget{limit: int64(opts.ResumeTotalBuffer)},
 		egress: &romeEgress{exit4: opts.Exit4, exit6: opts.Exit6, allowSMTP: opts.AllowSMTP,
-			allowPrivate: opts.AllowPrivate, own: localAddresses(), resolver: resolver,
+			allowPrivate: opts.AllowPrivate, own: own, resolver: resolver,
 			dialTimeout: romeDialTimeout, lookupWait: romeLookupTimeout},
 	}
 	if _, err := s.ReloadUsers(); err != nil {

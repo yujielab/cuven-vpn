@@ -1966,10 +1966,10 @@ EOF
         ((ROME_0RTT == 0)) || arguments+=" -rome-0rtt"
         ((ROME_TURBO == 0)) || arguments+=" -rome-turbo-max-mbps $ROME_TURBO"
     fi
-    # TCP-TERM's own-address egress block and -exit-address read the host's
-    # addresses over netlink; without it the relay cannot see them.
+    # TCP-TERM's and Rome's own-address egress blocks and -exit-address read
+    # the host's addresses over netlink; without it the relay cannot see them.
     local netlink=''
-    if ((TCP_TERM)) || [[ -n $EXIT_ADDRESS ]]; then
+    if ((TCP_TERM || ROME)) || [[ -n $EXIT_ADDRESS ]]; then
         netlink=' AF_NETLINK'
     fi
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
