@@ -21,9 +21,11 @@ extension VPNController {
         ProtocolChoice.concrete(transport: transport, https3: draftHTTPS3)
     }
 
-    /// On a 2-in-1 server, what a switch does; nothing to say with one protocol.
+    /// On a 2-in-1 server, what a switch does (in re-sign mode, that it waits for 重新连接); nothing to
+    /// say with one protocol.
     var protocolPickerNote: String? {
-        server?.hasBothProtocols == true ? ProtocolSwitch.explanation : nil
+        guard server?.hasBothProtocols == true else { return nil }
+        return configurationFromMirror ? ProtocolSwitch.reSignedNote : ProtocolSwitch.explanation
     }
 
     /// A 2-in-1 server's picker works while connected (a live switch, no restart), but not during
@@ -39,7 +41,12 @@ extension VPNController {
         guard let server, server.hasBothProtocols, choice.transport != transport, !switchingProtocol,
               choice.transport != .rome || !smartMode else { return }
         draftTransport = choice.transport
-        guard tunnelRunning, !configurationFromMirror else { return }
+        guard tunnelRunning else { return }
+        guard !configurationFromMirror else {
+            // Never a silent no-op: the choice waits for 重新连接 (the callout offers it).
+            showNotice(ProtocolSwitch.reSignedNote)
+            return
+        }
         Task { await switchProtocolLive(to: choice.transport) }
     }
 

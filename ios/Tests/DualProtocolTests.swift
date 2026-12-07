@@ -85,6 +85,32 @@ final class DualProtocolTests: XCTestCase {
         XCTAssertLessThanOrEqual(code.utf8.count, CuvenPayload.maximumLength, "a typical 2-in-1 code fits 2048")
     }
 
+    /// Swift = core: every negative vector of core/cuvenpayload/testdata is refused here too, and the
+    /// goldens still decode, with the "r" key added to the decoder.
+    func testTheCoresVectorsStillHold() throws {
+        var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("core/cuvenpayload/testdata").path) {
+            guard root.pathComponents.count > 1 else { throw XCTSkip("testdata not found") }
+            root.deleteLastPathComponent()
+        }
+        let data = root.appendingPathComponent("core/cuvenpayload/testdata")
+        for file in ["invalid.txt", "enroll-invalid.txt"] {
+            let lines = try String(contentsOf: data.appendingPathComponent(file), encoding: .utf8)
+                .split(separator: "\n").filter { !$0.hasPrefix("#") && !$0.isEmpty }
+            XCTAssertFalse(lines.isEmpty, file)
+            for line in lines {
+                let parts = line.split(separator: "\t", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                XCTAssertThrowsError(try CuvenPayload.decodeAny(String(parts[1])), "\(file) \(parts[0])")
+            }
+        }
+        for file in ["golden.txt", "enroll-golden.txt"] {
+            let line = try String(contentsOf: data.appendingPathComponent(file), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertNoThrow(try CuvenPayload.decodeAny(line), file)
+        }
+    }
+
     func testABadRomeLinkInAnOtherwiseValidCodeIsRefused() {
         for raw in [#""""#, #""rome1:eyJ4IjoxfQ""#, #""ROME1:eyJ4IjoxfQ ""#, #""ROME1:eyJ4IjoxfQ=""#, "1"] {
             XCTAssertThrowsError(try CuvenPayload.decode(Self.code(r: raw)), raw) {

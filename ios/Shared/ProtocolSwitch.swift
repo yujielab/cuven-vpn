@@ -68,4 +68,6 @@ enum ProtocolSwitch {
     /// 「切换时不断开 VPN，进行中的连接在原协议上完成」: what a switch does, for the picker.
     static let explanation = "切换时不断开 VPN，进行中的连接在原协议上完成。"
     static let failedNotice = "切换未完成，仍在使用原协议。"
+    /// Re-sign mode: provider messages are refused, so the choice applies at the next connection.
+    static let reSignedNote = "重签名模式下，协议切换在重新连接后生效。"
 }

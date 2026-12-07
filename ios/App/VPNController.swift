@@ -2012,6 +2012,11 @@ extension VPNController {
     /// and answers once it carries new flows, or fails and stays.
     static let protocolSwitchTimeout: Duration = .seconds(30)
 
+    /// Shows a one-line notice in the app's banner.
+    func showNotice(_ text: String) {
+        notice = text
+    }
+
     /// Asks the running extension to move a 2-in-1 server to `target` without dropping the VPN. On
     /// success the new protocol is saved as the server's own while the tunnel is down
     /// (`syncTransportIfNeeded`); a failure keeps the old one and says so.

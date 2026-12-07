@@ -21,6 +21,10 @@ struct ProtocolPickerView: View {
             if let reason = settingsDraftBlockReason(vpn) {
                 PanelBanner(reason, glyph: .symbol("lock.fill"))
             }
+            // Re-sign mode: iOS refuses the messages a live switch needs, so it applies at 重新连接.
+            if vpn.mirroredChangesAwaitReconnect {
+                MirroredChangesCallout()
+            }
         } content: {
             PanelSection(footnote: footer) {
                 PanelCard {
