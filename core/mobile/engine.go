@@ -492,6 +492,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
 	applyShaperCost(sizePolicy)
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
+	flowDup, flowFair := flowDupConfig(https3, highSecurity), flowFairQueue.Load()
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -513,6 +514,9 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
 			Mode:           termMode,
+			// Page-load latency (flowstart_switch.go): flow-start priority and LOSSY-E, both on by default.
+			FlowFairQueue:   flowFair,
+			FlowDuplication: flowDup,
 		}, int(mtu))
 		return stack, nil, err
 	})
