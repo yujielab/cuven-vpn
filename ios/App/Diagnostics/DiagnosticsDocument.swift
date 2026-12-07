@@ -594,7 +594,12 @@ struct DiagnosticsDocument: Equatable, Sendable {
             rows.append(Row(key: "上次结束", value: "内部错误（已自动重连）· "
                                 + ([Self.panicWhere(panic)] + (time.map { [$0] } ?? [])).joined(separator: " · "), mark: .warn,
                             footnote: "复制诊断信息时附上错误位置"))
-        } else if let record = facts.lastStop,
+        }
+        if facts.lastStop?.fromMirror == true {
+            rows.append(Row(key: "配置来源", value: "隧道从钥匙串读取了配置（重签名兼容）", mark: .warn,
+                            footnote: "iOS 交给隧道的 VPN 配置缺少应用保存的内容；统计中转和例外网络此时不可用"))
+        }
+        if facts.corePanic == nil, let record = facts.lastStop,
            let text = record.text(tunnelRunning: facts.tunnelRunning, time: Self.minuteText(record.date)) {
             rows.append(Row(key: "上次结束", value: text, mark: record.event == .starting ? .warn : nil))
         }
