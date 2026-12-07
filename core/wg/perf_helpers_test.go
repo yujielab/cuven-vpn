@@ -774,6 +774,9 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		Carriers:      p.carrierList(),
 		Obfuscation:   p.level,
 	}
+	if os.Getenv("CUVEN_PERF_BUFCAP") == "0" {
+		cuventransport.BufferedCapsules = false
+	}
 	if v := os.Getenv("CUVEN_PERF_H2LITE"); v != "" {
 		tcpCarrierH2lite.Store(v == "1")
 	}
