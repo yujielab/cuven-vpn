@@ -18,6 +18,13 @@ func (r *simRTT) LatestRTT() time.Duration   { return r.latest }
 // owd each way, and random loss p before the bottleneck. It returns goodput in bytes/s.
 func simulate(t *testing.T, ctrl congestion.Controller, rate float64, buffer int, owd time.Duration, p float64,
 	dur time.Duration) float64 {
+	return simulateJitter(t, ctrl, rate, buffer, owd, p, dur, 0)
+}
+
+// simulateJitter is simulate with each ACK delayed by a uniform 0..jitter (a receiver's delayed ACKs: QUIC's
+// max_ack_delay is 25 ms). ACKs stay in order.
+func simulateJitter(t *testing.T, ctrl congestion.Controller, rate float64, buffer int, owd time.Duration, p float64,
+	dur time.Duration, jitter time.Duration) float64 {
 	t.Helper()
 	const size = 1200
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -100,7 +107,14 @@ func simulate(t *testing.T, ctrl congestion.Controller, rate float64, buffer int
 			d = d.Add(time.Duration(float64(size) / rate * float64(time.Second)))
 			lastDepart = d
 			queued = append(queued, d)
-			acks = append(acks, ack{at: d.Add(owd), pn: pn})
+			at := d.Add(owd)
+			if jitter > 0 {
+				at = at.Add(time.Duration(rng.Int64N(int64(jitter))))
+			}
+			if n := len(acks); n > 0 && at.Before(acks[n-1].at) {
+				at = acks[n-1].at
+			}
+			acks = append(acks, ack{at: at, pn: pn})
 		}
 		pn++
 	}
@@ -139,5 +153,19 @@ func TestShallowBufferNoRunaway(t *testing.T) {
 	}
 	if got < 0.6*rate {
 		t.Errorf("shallow buffer: goodput %.0f B/s", got)
+	}
+}
+
+// Delayed ACKs (QUIC's max_ack_delay, 25 ms) inflate a round's mean and maximum RTT but not its minimum: the floor
+// must still be learned, or the controller backs off on every random loss (shield's lossy A/B, 2026-12-07: 30 %
+// under BBRv1; this cell fell to 7.6 % before the standing-queue fix).
+func TestRandomLossWithACKJitter(t *testing.T) {
+	const rate = 2.5e6
+	for _, p := range []float64{0.03, 0.10} {
+		c := New(Config{})
+		got := simulateJitter(t, c, rate, 128*1200, 40*time.Millisecond, p, 30*time.Second, 25*time.Millisecond)
+		if got < 0.85*rate {
+			t.Errorf("loss %.0f%% with 25 ms ACK jitter: %.1f%% of the bottleneck, want ≥ 85%%", p*100, got/rate*100)
+		}
 	}
 }
