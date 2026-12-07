@@ -138,7 +138,6 @@ func TestStatsWireSource(t *testing.T) {
 		test.want.PaddingBytesSent, test.want.PaddingBytesReceived = -1, -1
 		test.want.CoverBytesSent, test.want.CoverBytesReceived = -1, -1
 		test.want.CarrierReconnects, test.want.PathMigrations, test.want.CarrierFallbacks = -1, -1, -1
-		test.want.DatagramsSent, test.want.CapsulesSent, test.want.CapsuleDrops = -1, -1, -1
 		// Nor does it have a throttle controller.
 		test.want.ThrottleRuleAgree, test.want.ThrottleRuleDiffer, test.want.ThrottleCandidateEarlier = -1, -1, -1
 		// Shaping 0 runs no provable shaper.
