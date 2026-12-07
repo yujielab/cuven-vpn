@@ -343,3 +343,77 @@ func TestLeakCheckTestDuringClose(t *testing.T) {
 		t.Fatal("verdicts after Close:", out)
 	}
 }
+
+// The network changes while the control is still running (its resolver holds the answer until then): that control
+// vouches for nothing, so the test after it is no pass. And while FinishTransition drains its rounds, no control,
+// transition or second finish starts.
+func TestLeakCheckChangeDuringControl(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	leakTestLoopback = true
+	t.Cleanup(func() { leakTestLoopback = false })
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	resolver, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+	defer resolver.Close()
+	release := make(chan struct{})
+	var answer atomic.Bool
+	answer.Store(true)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := resolver.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if answer.Load() {
+				reply := append([]byte(nil), buf[:n]...)
+				go func() { <-release; resolver.WriteTo(reply, from) }()
+			}
+		}
+	}()
+	defer leakcheck.SetDNSPortForTest(uint16(resolver.LocalAddr().(*net.UDPAddr).Port))()
+	c, err := NewLeakCheck(`{"interfaceName":"lo","gateway":"127.0.0.1","gatewayPort":` +
+		strconv.Itoa(gateway.Addr().(*net.TCPAddr).Port) + `,"resolver4":"127.0.0.1","timeoutMs":1500}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	done := make(chan string)
+	go func() { done <- c.Control() }()
+	time.Sleep(100 * time.Millisecond) // the control's query is out, its answer held
+	c.NetworkChanged()
+	close(release)
+	if control := <-done; !strings.Contains(control, `"probe":"dns4","answered":true`) {
+		t.Fatal(control)
+	}
+	answer.Store(false)
+	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) {
+		t.Fatal("a control the change landed in:", test)
+	}
+
+	// The drain: a silent resolver keeps the last round open for its timeout.
+	if err := c.StartTransition("reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error)
+	time.Sleep(100 * time.Millisecond) // a round is in flight (it waits out the silent resolver)
+	go func() { _, err := c.FinishTransition(); finished <- err }()
+	time.Sleep(200 * time.Millisecond)
+	if control := c.Control(); strings.Contains(control, "results") {
+		t.Fatal("a control while finishing:", control)
+	}
+	if err := c.StartTransition("reconnect"); err == nil {
+		t.Fatal("a transition while finishing")
+	}
+	if _, err := c.FinishTransition(); err == nil {
+		t.Fatal("a second finish while finishing")
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if err := c.StartTransition("reconnect"); err != nil { // and free again afterwards
+		t.Fatal(err)
+	}
+}
