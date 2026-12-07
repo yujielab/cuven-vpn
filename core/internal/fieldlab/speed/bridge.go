@@ -245,7 +245,7 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 				return
 			}
 			_, _ = out.Write(q.data)
-		b.health.wire[dir(up)].Add(uint64(len(q.data)))
+			b.health.wire[dir(up)].Add(uint64(len(q.data)))
 			data := q.data
 			packetPool.Put(&data)
 			b.health.lag(up, time.Since(q.at))
