@@ -38,6 +38,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
     private var packetReadPending = false
+    /// 诊断's 「上次结束」 record of the current start; used on the state queue only.
+    private var lastStop: LastStopKeychain?
     /// Status notifications; used on the state queue only.
     private lazy var notices = StatusNotifier(queue: state)
     /// The newest 例外网络 settings the app delivered, for the next start (the app's copy in the saved
@@ -63,6 +65,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
                 self.startMailbox()
             } catch {
+                self.lastStop?.write(LastStopRecord(event: .startFailed, code: (error as NSError).code, at: Date()))
                 self.notices.startFailed(startFailureCategory(error), origin: origin) {
                     completionHandler(error)
                 }
@@ -87,6 +90,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.reasserting = false
             session.cancelMonitoring()
             session.finishStart(TunnelFailure.cancelled)
+            self.lastStop?.write(LastStopRecord(event: .stopped, code: reason.rawValue, at: Date()))
             let keepTickets = session.ticketKeeper
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
@@ -275,6 +279,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               let credential = configuration.passwordReference ?? values[TunnelConfiguration.credentialKey] as? Data else {
             throw TunnelFailure.configuration
         }
+        // 诊断's 「上次结束」: 「启动中」 until the start ends, so a start iOS ends silently stays so.
+        lastStop = KeychainCredential.accessGroup(reference: credential).map(LastStopKeychain.init)
+        lastStop?.write(LastStopRecord(event: .starting, at: Date()))
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
         Self.importModules(credential: credential)
@@ -322,6 +329,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
         session.tickets = KeychainCredential.accessGroup(reference: credential).map(SessionTicketKeychain.init)
+        session.lastStop = lastStop
         // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
@@ -1361,6 +1369,8 @@ private final class Session {
     var experimentsOn: [String] = []
     /// Where TLS session tickets are kept (nil without the credential's access group).
     var tickets: SessionTicketKeychain?
+    /// 诊断's 「上次结束」 record (nil without the credential's access group).
+    var lastStop: LastStopKeychain?
 
     /// Saves an engine's session tickets: only for a Cuven Solomon connection, so a Hysteria 2
     /// engine (no export) never removes them.
@@ -1512,6 +1522,10 @@ private final class Session {
     func finishStart(_ error: Error?) {
         let callback = completion
         completion = nil
+        if callback != nil {
+            lastStop?.write(error.map { LastStopRecord(event: .startFailed, code: ($0 as NSError).code, at: Date()) }
+                ?? LastStopRecord(event: .connected, at: Date()))
+        }
         callback?(error)
     }
 
