@@ -11,6 +11,7 @@ type counters struct {
 	upstreamFailures, fallback, truncated, optPassed, queueFull, faults      atomic.Uint64
 	tcpConns, tcpRefused, tcpQueries, probes, rebind, adopted                atomic.Uint64
 	cacheHits, staleServed, prefetches, coalesced, raceWins, siblings        atomic.Uint64
+	coldPlain                                                                atomic.Uint64
 	latency                                                                  histogram
 }
 
@@ -54,6 +55,8 @@ type Stats struct {
 	// RaceWins counts races won by an upstream other than the one in use; Siblings A/AAAA fetches of the other
 	// family started for a missed question.
 	RaceWins, Siblings uint64
+	// ColdPlain counts client queries also sent to the plain fallback because no encrypted connection was warm.
+	ColdPlain uint64
 }
 
 // Stats returns the resolver's counts.
@@ -67,7 +70,7 @@ func (r *Resolver) Stats() Stats {
 		Faults: s.faults.Load(), Faulted: r.faulted.Load(),
 		TCPConns: s.tcpConns.Load(), TCPRefused: s.tcpRefused.Load(), TCPQueries: s.tcpQueries.Load(), Probes: s.probes.Load(), Rebind: s.rebind.Load(), Adopted: s.adopted.Load(),
 		LatencyP50Ms: s.latency.quantile(0.50), LatencyP95Ms: s.latency.quantile(0.95),
-		CacheHits: s.cacheHits.Load(), StaleServed: s.staleServed.Load(), Prefetches: s.prefetches.Load(), Coalesced: s.coalesced.Load(), RaceWins: s.raceWins.Load(), Siblings: s.siblings.Load(),
+		CacheHits: s.cacheHits.Load(), StaleServed: s.staleServed.Load(), Prefetches: s.prefetches.Load(), Coalesced: s.coalesced.Load(), RaceWins: s.raceWins.Load(), Siblings: s.siblings.Load(), ColdPlain: s.coldPlain.Load(),
 	}
 }
 
