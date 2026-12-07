@@ -100,8 +100,29 @@ func (b *BBR1) Start(s congestion.State) {
 	b.pace = pacer{mss: max(s.MaxDatagramSize, 1200), rateFunc: b.PacingRate}
 }
 
-func (b *BBR1) TimeUntilSend() time.Time           { return b.pace.timeUntilSend() }
-func (b *BBR1) HasPacingBudget(now time.Time) bool { return b.pace.hasBudget(now) }
+// Until random loss is detected (and during a probe round) BBR1 is BBRv1 exactly: window, CanSend and pacing are
+// BBRv1's own, so a connection's start, its handshake and a clean path see no difference at all (shield's decision
+// run had three tunnels that did not come up with losstol, one at 0 % loss; not reproduced, so every difference at
+// start is removed). Its own pacer is kept warm (sent on every packet) for when the compensation applies.
+func (b *BBR1) compensating() bool { return b.compensation() != 1 }
+
+func (b *BBR1) TimeUntilSend() time.Time {
+	if !b.compensating() {
+		if sp, ok := b.inner.(congestion.SelfPacing); ok {
+			return sp.TimeUntilSend()
+		}
+	}
+	return b.pace.timeUntilSend()
+}
+
+func (b *BBR1) HasPacingBudget(now time.Time) bool {
+	if !b.compensating() {
+		if sp, ok := b.inner.(congestion.SelfPacing); ok {
+			return sp.HasPacingBudget(now)
+		}
+	}
+	return b.pace.hasBudget(now)
+}
 
 func (b *BBR1) OnPacketSent(p congestion.SentPacket) {
 	b.inner.OnPacketSent(p)
@@ -199,10 +220,23 @@ func (b *BBR1) endRound(now time.Time) {
 }
 
 func (b *BBR1) Window() int {
+	if !b.compensating() {
+		return b.inner.Window()
+	}
 	w := float64(b.inner.Window()) * b.compensation()
 	return int(math.Min(w, 1<<30))
 }
 
-func (b *BBR1) CanSend(inFlight int) bool { return inFlight < b.Window() }
+func (b *BBR1) CanSend(inFlight int) bool {
+	if !b.compensating() {
+		return b.inner.CanSend(inFlight)
+	}
+	return inFlight < b.Window()
+}
 
-func (b *BBR1) PacingRate() float64 { return b.inner.PacingRate() * b.compensation() }
+func (b *BBR1) PacingRate() float64 {
+	if !b.compensating() {
+		return b.inner.PacingRate()
+	}
+	return b.inner.PacingRate() * b.compensation()
+}

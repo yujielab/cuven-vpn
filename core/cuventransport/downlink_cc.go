@@ -79,7 +79,8 @@ func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters)
 	// The loss-tolerant controller first: -trm-cc losstol is the trm downlink's own switch, while TrmBBR3 follows the
 	// relay-wide BBRv3 rule (-bbr3-experimental), which may be on for bb3 grants. -trm-cc bbr1 hands it back.
 	if TrmLossTolerant != nil && TrmLossTolerant() {
-		return losstol.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
+		// Guarded like the BBRv1 arm (police.Wrap), so the two arms differ only in the controller.
+		return police.Wrap(losstol.NewQUIC()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
 	}
 	if TrmBBR3 != nil && TrmBBR3() {
 		// BBRv3 owns its policer model (shield's bbr3.PolicerModel); police.Wrap leaves BBRv3 unwrapped anyway.
@@ -128,7 +129,11 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	}()
 	if ok {
 		h.counters.add(counter)
-		if lt, isLT := controller.(losstol.AmbientLossSetter); isLT {
+		inner := controller
+		if g, wrapped := controller.(interface{ Inner() congestion.Controller }); wrapped {
+			inner = g.Inner() // police.Wrap's guard
+		}
+		if lt, isLT := inner.(losstol.AmbientLossSetter); isLT {
 			registerTrmLossTol(conn, lt)
 		}
 	}
