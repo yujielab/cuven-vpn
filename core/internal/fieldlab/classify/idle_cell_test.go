@@ -28,6 +28,14 @@ import (
 // CUVEN_FIELDLAB_CLASS is the trace's label (chromium-h3-idle, or a Solomon class such as solomon-h3-idle-with);
 // CUVEN_FIELDLAB_INDEX its index; CUVEN_FIELDLAB_DIR the directory.
 
+// buildRevision is the commit this test binary was built from, set by the driver
+// (-ldflags "-X github.com/yujielab/cuven-vpn/core/internal/fieldlab/classify.buildRevision=<sha>"): a test binary
+// carries no VCS stamp, and an idle cell compares builds.
+var buildRevision string
+
+// buildStamp is the note every idle capture carries.
+func buildStamp() string { return "build " + buildRevision }
+
 func idleHold() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("CUVEN_FIELDLAB_IDLE")); err == nil && d > 0 {
 		return d
@@ -39,6 +47,9 @@ func TestIdleCapture(t *testing.T) {
 	dir, class := os.Getenv("CUVEN_FIELDLAB_DIR"), os.Getenv("CUVEN_FIELDLAB_CLASS")
 	if os.Getenv("CUVEN_FIELDLAB") == "" || dir == "" || class == "" {
 		t.Skip("CUVEN_FIELDLAB=1, CUVEN_FIELDLAB_DIR and CUVEN_FIELDLAB_CLASS run one idle capture")
+	}
+	if buildRevision == "" {
+		t.Fatal("no build revision: build with -ldflags -X ...classify.buildRevision=<sha>")
 	}
 	index := 0
 	fmt.Sscan(os.Getenv("CUVEN_FIELDLAB_INDEX"), &index)
@@ -63,6 +74,7 @@ func TestIdleCapture(t *testing.T) {
 	} else if tr, _, err = solomonCapture(name, class, wg.CarrierHTTPS3, cover.Balanced, cellDelay, false); err != nil {
 		t.Fatal(err)
 	}
+	tr.Meta.Notes += "; " + buildStamp()
 	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("%s-%04d.jsonl", class, index)))
 	if err != nil {
 		t.Fatal(err)
@@ -99,9 +111,25 @@ func TestIdleAnalyse(t *testing.T) {
 	}
 	version, _ := os.ReadFile(filepath.Join(dir, "chromium-version.txt"))
 	sources, _ := os.ReadFile(filepath.Join(dir, "sources.txt"))
+	// sources.txt: one line per class, "<class> <revision> <description>"; every capture of a class must carry that
+	// revision and no other.
+	want := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(sources)), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 {
+			want[f[0]] = f[1]
+		}
+	}
+	for label, ts := range classes {
+		for _, tr := range ts {
+			_, rev, ok := strings.Cut(tr.Meta.Notes, "; build ")
+			if !ok || want[label] == "" || rev != want[label] {
+				t.Fatalf("%s: build %q, sources.txt says %q", tr.Meta.Name, rev, want[label])
+			}
+		}
+	}
 	method := methodNote("HTTPS/3", string(version)) + fmt.Sprintf("; idle cell: workload then %v idle, client open, then "+
 		"closed; Solomon at 平衡; one capture per process, every class's jobs shuffled together and run in parallel; "+
-		"builds: %s", idleHold(), strings.TrimSpace(string(sources)))
+		"builds (class revision description): %s", idleHold(), strings.ReplaceAll(strings.TrimSpace(string(sources)), "\n", "; "))
 	var rows []Row
 	add := func(pos, neg []*trace.Trace, notes string) {
 		got, err := Cells(pos, neg, method, notes)

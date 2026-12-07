@@ -26,7 +26,7 @@ quote them only as "separable in this harness". The build commit is also unpushe
 
 `split-sizes-1mb-h3-blackhole1400-n200.json` is the same pair with a different workload: 1 MB, so Chromium's page and
 Solomon's inner transfer both run long stretches of full-size packets. Its rows come in two versions, full features
-and sizes only (`sizes:`, every record's time zeroed, so timing is removed).
+and 「sizes, directions and order (every record's time zeroed)」 (`sizes:`).
 
 **Build.** A local merge, 1d9b809e, of decide d9e0e643 and hs af3ff1cd. It is unpushed, so this run is not quotable.
 
@@ -39,6 +39,6 @@ and sizes only (`sizes:`, every record's time zeroed, so timing is removed).
 | room | 1357, plus 126/158 remainders |
 | equal | 798/1054 |
 
-With timing removed, every arm still reads 1.000 against the browser, because each arm's packet sizes differ from
+With every record's time zeroed (sizes, directions and order kept), every arm still reads 1.000 against the browser, because each arm's packet sizes differ from
 the baseline's. Room still can't be ranked against equal against a browser here. That needs a baseline whose packet
 sizes overlap Solomon's: the QUIC persona or size shaping.
