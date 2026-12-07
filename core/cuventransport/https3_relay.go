@@ -1190,8 +1190,10 @@ func CapsuleBacklog(cwnd uint64, srtt time.Duration) int {
 	return max(minCapsuleBacklog, int(min(float64(cwnd)*float64(capsuleBacklogDelay)/float64(srtt), 1<<30)))
 }
 
-// unsentStream is quic-go patch 22's UnsentBytes: stream data written and not yet sent (behind cwnd or the pacer,
-// in a blocked write, or lost and queued for retransmission).
+// unsentStream is quic-go patch 22's UnsentBytes: stream data written and never sent (the next frame and a blocked
+// write), not lost data queued for retransmission. Counting retransmissions collapsed transfers on a lossy path (a
+// slow-start loss burst became a burst of capsule drops; hs measured on blackhole-1400), so by the lead's decision
+// only new data counts, on the client and the relay alike.
 type unsentStream interface {
 	UnsentBytes() int
 }
