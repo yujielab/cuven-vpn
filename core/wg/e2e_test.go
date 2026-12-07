@@ -334,7 +334,7 @@ func openE2ETunnel(t *testing.T, ctx context.Context, config wg.Config) *wg.Tunn
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			t.Fatalf("open the Cuven WG tunnel: %v", err)
 		}
-		t.Logf("attempt %d: %v; retrying", attempt, err)
+		t.Logf("attempt %d: %s; retrying", attempt, oneLine(err))
 		time.Sleep(2 * time.Second)
 	}
 }
@@ -359,7 +359,7 @@ func testE2ERevoked(t *testing.T, config wg.Config) {
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			t.Fatalf("wanted the relay to reject the revoked key, got: %v", err)
 		}
-		t.Logf("attempt %d: %v; retrying", attempt, err)
+		t.Logf("attempt %d: %s; retrying", attempt, oneLine(err))
 		time.Sleep(2 * time.Second)
 	}
 }
@@ -644,4 +644,10 @@ func fetchDecoy(t *testing.T, connection net.Conn, payload cuvenpayload.Payload)
 	}
 	response.Body.Close()
 	t.Logf("the relay's decoy answered %s over TLS through the tunnel", response.Status)
+}
+
+// oneLine is err's message on one line: an errors.Join message spans lines, and scripts/vps/test/pq-chaos.sh greps
+// for the whole "attempt N: ...; retrying" line.
+func oneLine(err error) string {
+	return strings.ReplaceAll(err.Error(), "\n", "; ")
 }
