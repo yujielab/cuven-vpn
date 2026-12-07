@@ -65,7 +65,7 @@ struct PrivacyView: View {
         ),
         Statement(
             title: "服务器能看到什么",
-            text: "你的流量经过你扫描的服务器，由部署它的人运营。一键部署的中继日志不记录密钥和客户端地址，但服务器能看到流量的去向。所选 DNS 服务（默认 Cloudflare）能看到 DNS 查询。"
+            text: "你的流量经过你扫描的服务器，由部署它的人运营。一键部署的中继日志不记录密钥和客户端地址，但服务器能看到流量的去向。开启实验性「TCP 加速」且服务器开启 -tcp-termination 时，服务器终止设备的 TCP 连接，能在内存中看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 内容仍端到端加密）。所选 DNS 服务（默认 Cloudflare）能看到 DNS 查询。"
         ),
         Statement(
             title: "网络仍能观察到的信息",
