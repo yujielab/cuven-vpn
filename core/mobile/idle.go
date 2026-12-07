@@ -36,8 +36,11 @@ func (e *Engine) SetWakeRedial(on bool) {
 }
 
 // Wake ends Sleep (NEPacketTunnelProvider.wake). With SetWakeRedial on, after a sleep longer than the carrier's idle
-// timeout the tunnel redials at once (DESIGN19 REL-B); otherwise it only ends Sleep. It reports whether the running
-// transport takes part.
+// timeout the tunnel redials at once (DESIGN19 REL-B); otherwise it only ends Sleep. It reports whether the core
+// asked for a wake redial; when it did, the core recovers the connection itself (it redials, keeps a carrier found
+// fresh since the sleep on its re-check, or redials when a usable network returns), so the extension skips its own
+// post-wake check exactly then. False for HY2, with the switch off, without a pending Sleep, after a sleep shorter
+// than the carrier's idle timeout, or when the carrier is fresh since the sleep.
 func (e *Engine) Wake() bool {
 	quiet()
 	live := e.current()
@@ -45,8 +48,7 @@ func (e *Engine) Wake() bool {
 		return false
 	}
 	if s, ok := live.tunnel.(sleeper); ok {
-		s.Wake(e.wakeRedial.Load())
-		return true
+		return s.Wake(e.wakeRedial.Load())
 	}
 	return false
 }

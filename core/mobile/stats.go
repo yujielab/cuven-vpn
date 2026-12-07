@@ -60,6 +60,11 @@ type Stats struct {
 	// the wire, keepalives and cover (DESIGN19 COST-5a, COST-A). -1 when the transport does not count them (HY2),
 	// 0 before Start. Memory only.
 	IdlePacketsSent int64
+	// Wakes counts the Engine.Wake calls that ended a Sleep; WakeRedials the wake redials the core performed
+	// (唤醒后立即重连: after a sleep longer than the carrier's idle timeout, with no carrier fresh since and a usable
+	// path), so 对比测试's arms count both the same way (DESIGN19 REL-B). -1 when the transport does not take part
+	// (HY2), 0 before Start. Memory only.
+	Wakes, WakeRedials int64
 	// 报文大小整形 (DESIGN12 U1, StartWireGuard shaping 1), for 诊断; all memory only and about this connection.
 	// ShaperModel is "builtin" or "module" (whose tables the channel uses), "" when the shaper is off. There is no
 	// fallback: a shaper that cannot load fails the connection. ChannelVersion is 「内置 v2 · 1721a449」 or
@@ -130,6 +135,7 @@ func (e *Engine) Stats() *Stats {
 	stats.DatagramsSent, stats.CapsulesSent, stats.CapsuleDrops = c.DatagramsSent, c.CapsulesSent, c.CapsuleDrops
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	stats.IdlePacketsSent = wire.idleSent
+	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
 	wire.shaper.fill(stats)
 	stats.TunnelCCUpload, stats.TunnelCCDownload, stats.TunnelCCFallbacks = wire.ccUpload, wire.ccDownload, wire.ccFallbacks
 	stats.TunnelCCBBR3Unavailable = wire.ccBBR3Unavailable
@@ -240,10 +246,15 @@ type wireTotals struct {
 	ccRequested          string
 	// idleSent is IdlePacketsSent (-1 unknown), from idleSource.
 	idleSent int64
+	// wakes and wakeRedials are Wakes and WakeRedials (-1 unknown), from wakeSource.
+	wakes, wakeRedials int64
 }
 
 // idleSource is implemented by *wg.Tunnel: envelopes sent while idle (DESIGN19 COST-5a).
 type idleSource interface{ IdlePacketsSent() int64 }
+
+// wakeSource is implemented by *wg.Tunnel: REL-B's wake counts.
+type wakeSource interface{ WakeCounts() (wakes, redials int64) }
 
 // shaperStatsSource is implemented by *shaping.Provable.
 type shaperStatsSource interface{ Stats() shaping.ProvableStats }
@@ -305,6 +316,10 @@ func (s *session) wireSnapshot() wireTotals {
 	totals.idleSent = -1
 	if source, ok := s.tunnel.(idleSource); ok {
 		totals.idleSent = source.IdlePacketsSent()
+	}
+	totals.wakes, totals.wakeRedials = -1, -1
+	if source, ok := s.tunnel.(wakeSource); ok {
+		totals.wakes, totals.wakeRedials = source.WakeCounts()
 	}
 	if snap := s.cc.Load(); snap != nil {
 		totals.ccUpload, totals.ccDownload, totals.ccFallbacks = snap.upload, snap.download, snap.fallbacks
