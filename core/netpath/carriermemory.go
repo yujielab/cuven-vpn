@@ -53,7 +53,7 @@ func (m *CarrierMemory) SetQUICBlocked(network string, blocked bool, now time.Ti
 	}
 }
 
-// RTT returns network's last measured round trip, or 0.
+// RTT returns network's smoothed round trip (SetRTT), or 0.
 func (m *CarrierMemory) RTT(network string) time.Duration {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -63,12 +63,19 @@ func (m *CarrierMemory) RTT(network string) time.Duration {
 	return 0
 }
 
-// SetRTT records network's round trip (a connected carrier's smoothed RTT).
+// SetRTT folds a connected carrier's RTT into network's: the first sample as is, then an EWMA (7/8 old, 1/8 new),
+// so one slow connection does not stretch the next race's head start (R3).
 func (m *CarrierMemory) SetRTT(network string, rtt time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if n := m.network(network, rtt > 0); n != nil && rtt > 0 {
+	n := m.network(network, rtt > 0)
+	if n == nil || rtt <= 0 {
+		return
+	}
+	if n.rtt == 0 {
 		n.rtt = rtt
+	} else {
+		n.rtt = (7*n.rtt + rtt) / 8
 	}
 }
 
