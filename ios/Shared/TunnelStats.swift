@@ -107,6 +107,11 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         let datagrams: Int64
         let capsules: Int64
         let drops: Int64
+        /// Split pieces sent and received, and pairs left incomplete; nil while not counted (a core
+        /// before option C).
+        var splitSent: Int64? = nil
+        var splitReceived: Int64? = nil
+        var splitIncomplete: Int64? = nil
 
         /// From the engine's cumulative counters, only while on HTTPS/3 and only when all are counted.
         init?(carrier: String?, live: CoreStatsValues?) {
@@ -115,6 +120,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
             datagrams = live.datagramsSent
             capsules = live.capsulesSent
             drops = live.capsuleDrops
+            splitSent = live.splitPiecesSent >= 0 ? live.splitPiecesSent : nil
+            splitReceived = live.splitPiecesReceived >= 0 ? live.splitPiecesReceived : nil
+            splitIncomplete = live.splitIncomplete >= 0 ? live.splitIncomplete : nil
         }
     }
 
@@ -353,6 +361,10 @@ struct CoreStatsValues: Equatable, Sendable {
     /// request stream, and dropped for want of the relay's receive window, cumulative for the tunnel
     /// session; -1 when not counted.
     var datagramsSent: Int64 = -1, capsulesSent: Int64 = -1, capsuleDrops: Int64 = -1
+    /// hs's split envelopes (option C): pieces sent (2 per split envelope) and authenticated pieces
+    /// received, and pairs the reassembler gave up on (receive side; each is one lost inner packet);
+    /// cumulative for the tunnel session, -1 when not counted. Split pieces are not in datagramsSent.
+    var splitPiecesSent: Int64 = -1, splitPiecesReceived: Int64 = -1, splitIncomplete: Int64 = -1
 }
 
 /// Totals of the engines a tunnel session has retired.
