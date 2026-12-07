@@ -159,12 +159,12 @@ struct ComparisonRun: Equatable, Sendable {
         var relaySwitches: Int64?
     }
 
-    /// HTTP/3 for the features whose arms differ only on that carrier: a choice of 隧道拥塞控制 and
-    /// TCP 分段适配 (DESIGN17 A7d). Never for a feature whose effect includes leaving HTTP/3 (QUIC
+    /// HTTP/3 for the features whose arms differ only on that carrier: a choice of 隧道拥塞控制,
+    /// TCP 分段适配 (DESIGN17 A7d) and TCP 加速 (TCP-TERM, negotiated only by the HTTPS/3 carrier). Never for a feature whose effect includes leaving HTTP/3 (QUIC
     /// 握手伪装 falls back to TCP when it cannot apply), whose TCP connections are the result.
     static func carrierOnly(_ feature: ExperimentalFeature) -> String? {
         guard feature.requires.contains("https3") else { return nil }
-        return !feature.alternatives.isEmpty || feature.id == "segment-fit" ? "https3" : nil
+        return !feature.alternatives.isEmpty || ["segment-fit", "tcp-term"].contains(feature.id) ? "https3" : nil
     }
 
     init(feature: ExperimentalFeature) {
