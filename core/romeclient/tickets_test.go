@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"math/big"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -295,9 +297,18 @@ func TestTicketStoreMalformed(t *testing.T) {
 
 // resumeTLS runs a TLS 1.3 handshake through cache so it holds one resumable session.
 func resumeTLS(t *testing.T, cache tls.ClientSessionCache) {
+	resumeTLSAs(t, cache, "cdn.example.com", 0)
+}
+
+// resumeTLSAs is resumeTLS for server name, its certificate padded with pad extra DNS names (a larger session).
+func resumeTLSAs(t *testing.T, cache tls.ClientSessionCache, name string, pad int) {
 	t.Helper()
+	names := []string{name}
+	for i := range pad {
+		names = append(names, fmt.Sprintf("pad-%04d-%s.example.com", i, strings.Repeat("x", 40)))
+	}
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"cdn.example.com"},
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: names,
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -323,12 +334,67 @@ func resumeTLS(t *testing.T, cache tls.ClientSessionCache) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	client := tls.Client(a, &tls.Config{ServerName: "cdn.example.com", InsecureSkipVerify: true,
+	client := tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true,
 		ClientSessionCache: cache, MinVersion: tls.VersionTLS13})
 	if _, err := client.Read(make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cache.Get("cdn.example.com"); !ok {
+	if _, ok := cache.Get(name); !ok {
 		t.Fatal("no session in the cache")
+	}
+}
+
+// TestTicketStoreExportCap: two tickets, both SETTINGS and four TLS sessions whose certificate chains (in the
+// session state) are large stay within MaxTicketStoreExport after sealing; the oldest TLS sessions are the ones
+// dropped, and the tickets and settings always fit.
+func TestTicketStoreExportCap(t *testing.T) {
+	setClock(t, time.Unix(1_800_000_000, 0))
+	link := ticketLink()
+	s := NewTicketStore(link)
+	s.Remember(rome.Settings{rome.SettingEarlyData: 1, rome.SettingMaxFlows: 96},
+		&http3.Settings{EnableDatagrams: true, EnableExtendedConnect: true, Other: map[uint64]uint64{1: 2, 3: 4}})
+	big := rome.TicketCapsule{Secret: [32]byte{1}, Lifetime: 3600, Ticket: bytes.Repeat([]byte{1}, rome.MaxTicketSize)}
+	s.Put(big)
+	big.Secret[0] = 2
+	s.Put(big)
+	names := []string{"s1.example.com", "s2.example.com", "s3.example.com", "s4.example.com"} // oldest first
+	for _, name := range names {
+		resumeTLSAs(t, s.TLSCache(), name, 80) // a certificate of about 6 KB
+	}
+	// A server with many SETTINGS cannot crowd the tickets out: each map keeps its 64 lowest IDs.
+	many := rome.Settings{rome.SettingEarlyData: 1}
+	manyH3 := &http3.Settings{EnableDatagrams: true, Other: map[uint64]uint64{}}
+	for id := uint64(100); id < 1100; id++ {
+		many[id], manyH3.Other[id] = id, id
+	}
+	s.Remember(many, manyH3)
+	if st := s.(*ticketStore); len(st.settings) != 64 || len(st.h3.Other) != 64 || st.settings[rome.SettingEarlyData] != 1 {
+		t.Fatalf("remembered %d settings, %d H3 settings", len(st.settings), len(st.h3.Other))
+	}
+	data := s.Export()
+	if len(data) == 0 || len(data) > MaxTicketStoreExport {
+		t.Fatalf("export of %d bytes, bound %d", len(data), MaxTicketStoreExport)
+	}
+	fresh := NewTicketStore(link)
+	if err := fresh.Import(data); err != nil {
+		t.Fatal(err)
+	}
+	cache := fresh.TLSCache()
+	kept := 0
+	for i := len(names) - 1; i >= 0; i-- {
+		if _, ok := cache.Get(names[i]); ok {
+			if kept != len(names)-1-i {
+				t.Fatalf("%s kept while a newer session was dropped", names[i])
+			}
+			kept++
+		}
+	}
+	if kept == 0 || kept == len(names) {
+		t.Fatalf("kept %d of %d large sessions: the cap was not exercised", kept, len(names))
+	}
+	for _, want := range []byte{2, 1} {
+		if got, early, ok := fresh.Take(); !ok || got.Secret[0] != want || early == nil {
+			t.Fatalf("ticket %d after the cap: %v %v %v", want, got, early, ok)
+		}
 	}
 }

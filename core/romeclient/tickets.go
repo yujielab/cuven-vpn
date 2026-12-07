@@ -29,6 +29,10 @@ const (
 	MaxTicketStoreExport = 16 << 10
 	maxRomeTickets       = 2
 	maxTLSSessions       = 4 // per store: the entrance addresses' latest sessions
+	// maxRememberedSettings bounds each remembered SETTINGS map (lowest IDs kept), so the server cannot crowd the
+	// tickets out of the export: header and tag (45+16), settings (3+64·16), H3 settings (3+1+64·16) and two tickets
+	// (2·(3+32+8+512)) take at most 3226 bytes, and TLS sessions fill the rest of MaxTicketStoreExport.
+	maxRememberedSettings = 64
 
 	recordTicket     = 1 // secret 32 | expires (Unix s) u64 | ticket
 	recordSettings   = 2 // (id u64, value u64)*
@@ -167,6 +171,10 @@ func (s *ticketStore) Remember(settings rome.Settings, h3 *http3.Settings) {
 	defer s.mu.Unlock()
 	s.settings = cloneSettings(settings)
 	s.h3 = cloneH3(h3)
+	if s.h3 != nil {
+		s.h3.Other = boundPairs(s.h3.Other)
+	}
+	s.settings = boundPairs(s.settings)
 }
 
 func (s *ticketStore) Forget() {
@@ -189,9 +197,11 @@ func (s *ticketStore) empty() bool {
 func (s *ticketStore) Export() []byte {
 	var out []byte // the plaintext records
 	records := 0
-	add := func(kind byte, body []byte) {
+	// add appends one record unless it would take the sealed export past MaxTicketStoreExport.
+	add := func(kind byte, body []byte) bool {
 		if len(body) > 0xffff || exportMinimum+len(out)+3+len(body) > MaxTicketStoreExport {
-			return
+			clear(body)
+			return false
 		}
 		out = append(out, kind)
 		out = binary.BigEndian.AppendUint16(out, uint16(len(body)))
@@ -200,6 +210,7 @@ func (s *ticketStore) Export() []byte {
 		if kind == recordTicket || kind == recordTLS {
 			records++
 		}
+		return true
 	}
 	s.mu.Lock()
 	now := ticketNow()
@@ -237,8 +248,16 @@ func (s *ticketStore) Export() []byte {
 	for _, b := range tickets {
 		add(recordTicket, b)
 	}
-	for _, e := range s.tls.export() {
-		add(recordTLS, e)
+	// TLS sessions newest first, stopping at the first that does not fit: the oldest are dropped first. (A session
+	// carries the server's certificate chain, so four can exceed the bound; settings and tickets are small.)
+	sessions := s.tls.export()
+	for i, e := range sessions {
+		if !add(recordTLS, e) {
+			for _, rest := range sessions[i+1:] {
+				clear(rest)
+			}
+			break
+		}
 	}
 	defer clear(out)
 	if records == 0 {
@@ -388,6 +407,22 @@ func parsePairs(b []byte) (map[uint64]uint64, bool) {
 		m[id] = binary.BigEndian.Uint64(b[8:])
 	}
 	return m, true
+}
+
+// boundPairs keeps the maxRememberedSettings lowest IDs of m.
+func boundPairs[M ~map[uint64]uint64](m M) M {
+	if len(m) <= maxRememberedSettings {
+		return m
+	}
+	ids := make([]uint64, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids[maxRememberedSettings:] {
+		delete(m, id)
+	}
+	return m
 }
 
 func cloneSettings(s rome.Settings) rome.Settings {
