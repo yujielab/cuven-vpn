@@ -41,7 +41,8 @@ final class KeyExchangeRowsTests: XCTestCase {
 
     func testHysteria2AndUnknownTransports() {
         XCTAssertEqual(KeyExchangeRows.rows(transport: "hy2", carrier: "hy2", tlsGroup: "X25519MLKEM768"),
-                       [.init(title: "密钥交换 · TLS", value: "X25519MLKEM768（混合后量子）")])
+                       [.init(title: "密钥交换", value: "X25519MLKEM768（混合后量子）")],
+                       "an older extension's Hysteria 2: the generic row")
         XCTAssertEqual(KeyExchangeRows.rows(transport: nil, carrier: nil, tlsGroup: nil),
                        [.init(title: "密钥交换", value: "—")])
         XCTAssertEqual(KeyExchangeRows.group(""), "—")

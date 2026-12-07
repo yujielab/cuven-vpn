@@ -41,6 +41,8 @@ struct StatsSource {
     var running: TunnelStatsSnapshot.Running? = nil
     /// TunnelCrack LocalNet exposure on the current network.
     var localNetworkExposed = false
+    /// The server has both protocols, so the engine's protocol state is reported.
+    var switchable = false
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -89,6 +91,9 @@ struct StatsSource {
             memory?.idlePackets = idle
         }
         var facts = facts(relayCover: relayCover)
+        if switchable, let state = engine.flatMap({ ProtocolSwitch.State.decode($0.protocolState()) }) {
+            facts.protocolSwitch = state
+        }
         if let panic = CorePanic.current() {
             facts.corePanic = panic.report
             facts.corePanicMinute = panic.minute

@@ -156,13 +156,16 @@ struct TrafficComposition: Equatable, Sendable {
 }
 
 /// User-facing names of the carrier the tunnel runs over (the extension reports
-/// `https3` / `tcp` / `udp` / `hy2`; anything else is unknown).
+/// `https3` / `tcp` / `udp` / `hy2`, and for Cuven Rome `rome-q` / `rome-t` / `rome`; anything else
+/// is unknown).
 enum CarrierLabel {
-    /// The 通道 chip: 「HTTP/3 · QUIC」, 「TLS · TCP 备用通道」, 「UDP（旧版）」, 「QUIC」; nil when unknown.
+    /// The 通道 chip: 「HTTP/3 · QUIC」, 「TLS · TCP 备用通道」, 「UDP（旧版）」, 「QUIC」, Rome's
+    /// 「HTTP/3 · QUIC」 or 「HTTP/2 · TLS · TCP」; nil when unknown (Rome between connections too).
     static func chip(_ carrier: String?) -> String? {
         switch carrier {
-        case "https3": "HTTP/3 · QUIC"
+        case "https3", "rome-q": "HTTP/3 · QUIC"
         case "tcp": "TLS · TCP 备用通道"
+        case "rome-t": "HTTP/2 · TLS · TCP"
         case "udp": "UDP（旧版）"
         case "hy2": "QUIC"
         default: nil
@@ -182,13 +185,21 @@ enum CarrierLabel {
             case "udp": return "\(name) · UDP（旧版）"
             default: return name
             }
+        case .rome:
+            let name = VPNTransport.rome.title
+            switch carrier {
+            case "rome-q": return "\(name) · HTTP/3"
+            case "rome-t": return "\(name) · TCP"
+            default: return name
+            }
         }
     }
 
-    /// The carrier a saved profile starts with: "https3", "udp" or "hy2".
+    /// The carrier a saved profile starts with: "https3", "udp", "rome" or "hy2".
     static func expected(_ transport: VPNTransport, https3: Bool) -> String {
         switch transport {
         case .hy2: "hy2"
+        case .rome: "rome"
         case .cuvenWG: https3 ? "https3" : "udp"
         }
     }
@@ -198,6 +209,8 @@ enum CarrierLabel {
         switch carrier {
         case "https3": "HTTP/3 · TLS 1.3"
         case "tcp": "TLS 1.3 · TCP"
+        case "rome-q": "HTTP/3 · TLS 1.3"
+        case "rome-t": "HTTP/2 · TLS 1.3 · TCP"
         case "udp": "WireGuard · UDP"
         case "hy2": "QUIC · TLS 1.3"
         default: "加密通道"

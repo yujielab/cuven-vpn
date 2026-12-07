@@ -15,9 +15,15 @@ struct ProtocolPickerView: View {
     var body: some View {
         let options = vpn.protocolOptions
         let selected: ProtocolChoice? = vpn.server == nil ? nil : vpn.protocolChoice
-        PanelPage("协议", description: "选择本机与 Cuven Solomon 服务器之间的传输方式。") {
+        PanelPage("协议", description: vpn.server?.hasBothProtocols == true
+                  ? "这台服务器同时支持 Cuven Solomon 和 Cuven Rome，可随时切换。" + ProtocolSwitch.explanation
+                  : "选择本机与服务器之间的传输方式。") {
             if let reason = settingsDraftBlockReason(vpn) {
                 PanelBanner(reason, glyph: .symbol("lock.fill"))
+            }
+            // Re-sign mode: iOS refuses the messages a live switch needs, so it applies at 重新连接.
+            if vpn.mirroredChangesAwaitReconnect {
+                MirroredChangesCallout()
             }
         } content: {
             PanelSection(footnote: footer) {
@@ -25,7 +31,7 @@ struct ProtocolPickerView: View {
                     ForEach(options) { option in
                         PanelOptionRow(
                             Self.title(option.choice),
-                            badge: option.choice == .automatic ? .recommended : nil,
+                            badge: nil,
                             detail: option.detail,
                             note: option.activeNote,
                             reason: option.reason,
@@ -35,27 +41,14 @@ struct ProtocolPickerView: View {
                             vpn.selectProtocol(option.choice)
                             if changed { userSelections += 1 }
                         }
-                        .disabled(!vpn.canEdit || vpn.server == nil || !option.isEnabled)
+                        .disabled(!(vpn.canEdit || vpn.canSwitchProtocol) || vpn.server == nil || !option.isEnabled)
                     }
-                }
-            }
-            if showsAddAlternate {
-                PanelSection(footnote: vpn.alternateScanBlockReason ?? Self.alternateHint) {
-                    Button {
-                        router.scan(.alternate)
-                    } label: {
-                        PanelPillLabel("添加另一种协议", systemImage: "qrcode.viewfinder")
-                    }
-                    .buttonStyle(PanelButtonStyle(kind: .grey, height: PanelMetrics.largePillHeight, fullWidth: true))
-                    .disabled(!vpn.canScanAlternate)
-                    .accessibilityHint(vpn.alternateScanBlockReason ?? Self.alternateHint)
                 }
             }
         }
         .sensoryFeedback(.selection, trigger: userSelections)
     }
 
-    private static let alternateHint = "扫描另一种协议的二维码，连接受阻时可自动切换。"
 
     /// The option's title without 「（推荐）」, which shows as a badge (VISUAL11 §3.3).
     static func title(_ choice: ProtocolChoice) -> String {
@@ -70,11 +63,6 @@ struct ProtocolPickerView: View {
         return text
     }
 
-    /// Only one protocol is saved, so 自动 has nothing to switch to yet.
-    private var showsAddAlternate: Bool {
-        guard vpn.server != nil else { return false }
-        return Set(vpn.savedServers.map(\.transport)).count < 2
-    }
 }
 
 /// Why the VPN draft cannot change now: the controller's reason, or the missing server.

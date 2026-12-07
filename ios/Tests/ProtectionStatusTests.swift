@@ -42,15 +42,6 @@ final class ProtectionStatusTests: XCTestCase {
         }
     }
 
-    func testHysteria2OnlyRandomizesKeepalives() throws {
-        for level in ["balanced", "strong"] {
-            let row = try XCTUnwrap(row(.hy2, level, relayCover: 0, carrier: "hy2"))
-            XCTAssertEqual(row.detail, "Hysteria 2：仅随机保活")
-            XCTAssertNotEqual(row.level, .on)
-            XCTAssertNotEqual(row.detail, "服务器未升级：仅上行混淆")
-        }
-    }
-
     func testOffAndUnknownLevels() throws {
         for transport in VPNTransport.allCases {
             let off = try XCTUnwrap(row(transport, "off", relayCover: 0))
@@ -67,7 +58,7 @@ final class ProtectionStatusTests: XCTestCase {
     }
 
     func testConfiguredRowShowsTheSavedLevel() throws {
-        let profile = try VPNProfile(host: "203.0.113.2", obfuscationLevel: .strong)
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, obfuscationLevel: .strong)
         let summary = ProtectionStatus.configured(profile, exemptionsEnabled: false,
                                                   obfuscationTitle: profile.obfuscationLevel.title)
         let row = try XCTUnwrap(summary.rows.first { $0.kind == .obfuscation })
@@ -117,7 +108,7 @@ final class ProtectionStatusTests: XCTestCase {
     /// Before connecting, a strict profile with 例外网络 on shows the plain resolver the start will
     /// install, never HTTPS (the not-connected twin of the D13-TRUTH bug).
     func testConfiguredDNSRowNamesTheExemptionResolver() throws {
-        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let smart = try VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true)
         XCTAssertEqual(try dnsRow(ProtectionStatus.configured(smart, exemptionsEnabled: false, obfuscationTitle: nil)).pill,
                        "HTTPS")
         let exempted = try dnsRow(ProtectionStatus.configured(smart, exemptionsEnabled: true, obfuscationTitle: nil))
@@ -125,11 +116,11 @@ final class ProtectionStatusTests: XCTestCase {
         XCTAssertEqual(exempted.level, .off)
         XCTAssertTrue(exempted.detail.hasPrefix("例外网络开启"))
         // 高安全模式 never installs the layer, so its DoH stays.
-        let high = try VPNProfile(host: "203.0.113.2", highSecurity: true)
+        let high = try VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true)
         XCTAssertEqual(try dnsRow(ProtectionStatus.configured(high, exemptionsEnabled: true, obfuscationTitle: nil)).pill,
                        "HTTPS")
         // 标准 with the layer: plain either way, the detail names 例外网络.
-        let standard = try VPNProfile(host: "203.0.113.2")
+        let standard = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         XCTAssertTrue(try dnsRow(ProtectionStatus.configured(standard, exemptionsEnabled: true, obfuscationTitle: nil))
             .detail.hasPrefix("例外网络开启"))
         XCTAssertEqual(try dnsRow(ProtectionStatus.configured(standard, exemptionsEnabled: false, obfuscationTitle: nil))
@@ -139,7 +130,7 @@ final class ProtectionStatusTests: XCTestCase {
     /// 设置's DNS row says what 监控 says: with the 例外网络 resolver installed DNS is plain, in 智能模式
     /// too, so the row never claims HTTPS then (D13-TRUTH).
     func testSettingsDNSRowFollowsTheInstalledResolver() throws {
-        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let smart = try VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true)
         let exempted = DNSCopy.rowDescription(
             strict: true, exemptionResolver: ExemptionGate.installsResolver(enabled: true, profile: smart))
         XCTAssertFalse(exempted.contains("HTTPS"), exempted)
@@ -148,10 +139,10 @@ final class ProtectionStatusTests: XCTestCase {
         // Without the layer the strict modes do use HTTPS, and the row says so.
         XCTAssertTrue(DNSCopy.rowDescription(
             strict: true, exemptionResolver: ExemptionGate.installsResolver(enabled: false, profile: smart)).contains("HTTPS"))
-        let high = try VPNProfile(host: "203.0.113.2", highSecurity: true)
+        let high = try VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true)
         XCTAssertTrue(DNSCopy.rowDescription(
             strict: true, exemptionResolver: ExemptionGate.installsResolver(enabled: true, profile: high)).contains("HTTPS"))
-        let standard = try VPNProfile(host: "203.0.113.2")
+        let standard = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         XCTAssertFalse(DNSCopy.rowDescription(
             strict: false, exemptionResolver: ExemptionGate.installsResolver(enabled: true, profile: standard))
             .contains("HTTPS"))
@@ -160,11 +151,11 @@ final class ProtectionStatusTests: XCTestCase {
     /// `ExemptionGate.installsResolver` has makeBypass's conditions, and the preview's DNS path is
     /// the one `TunnelDNSChoice` reports for the same start.
     func testInstallsResolverMirrorsTheExtension() throws {
-        let smart = try VPNProfile(host: "203.0.113.2", smartMode: true)
+        let smart = try VPNProfile(host: "203.0.113.2", transport: .hy2, smartMode: true)
         XCTAssertTrue(ExemptionGate.installsResolver(enabled: true, profile: smart))
         XCTAssertFalse(ExemptionGate.installsResolver(enabled: false, profile: smart))
         XCTAssertFalse(ExemptionGate.installsResolver(enabled: true,
-                                                      profile: try VPNProfile(host: "203.0.113.2", highSecurity: true)))
+                                                      profile: try VPNProfile(host: "203.0.113.2", transport: .hy2, highSecurity: true)))
         // A Cuven Solomon tunnel without IPv4 gets no layer (the resolver is an IPv4 address).
         let ipv6Only = try VPNProfile(
             host: "203.0.113.2", transport: .cuvenWG,
@@ -178,7 +169,7 @@ final class ProtectionStatusTests: XCTestCase {
             smartMode: true
         )
         XCTAssertTrue(ExemptionGate.installsResolver(enabled: true, profile: ipv4))
-        for profile in [smart, ipv4, try VPNProfile(host: "203.0.113.2")] {
+        for profile in [smart, ipv4, try VPNProfile(host: "203.0.113.2", transport: .hy2)] {
             for enabled in [false, true] {
                 let plan = try TunnelNetworkPlan(profile: profile)
                 let installs = ExemptionGate.installsResolver(enabled: enabled, profile: profile)

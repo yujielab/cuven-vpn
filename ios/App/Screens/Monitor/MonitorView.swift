@@ -138,7 +138,7 @@ struct MonitorSection: View {
             alwaysOn: alwaysOn,
             preventsBypass: vpn.preventBypass || vpn.strict || alwaysOn,
             strict: vpn.strict,
-            postQuantumRequired: vpn.transport == .hy2 && (vpn.requirePostQuantum || vpn.smartMode),
+            postQuantumRequired: false,
             exemptionResolver: vpn.draftInstallsExemptionResolver
         )
         return ProtectionStatus.configured(draft, obfuscationTitle: vpn.obfuscationLevel.title)
@@ -249,10 +249,12 @@ private struct MonitorSessionCard: View {
     }
 
     /// The carrier a profile uses (SPEC-UI §7.6 `CarrierLabel.chip`): HTTP/3 over QUIC for Cuven
-    /// Solomon, the legacy raw UDP for early profiles, QUIC for Hysteria 2.
+    /// Solomon, the legacy raw UDP for early profiles, the link's carriers for Cuven Rome, QUIC for
+    /// Hysteria 2.
     static func channelTitle(_ server: ServerDetails) -> String {
         switch server.transport {
         case .cuvenWG: server.https3 ? "HTTP/3 · QUIC" : "UDP（旧版）"
+        case .rome: server.rome?.carriersTitle ?? "—"
         case .hy2: "QUIC"
         }
     }
