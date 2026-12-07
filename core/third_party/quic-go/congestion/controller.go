@@ -136,3 +136,13 @@ type SelfPacing interface {
 	TimeUntilSend() time.Time
 	HasPacingBudget(now time.Time) bool
 }
+
+// Resumer is a Controller that takes careful resume (Cuven: patches 12 and 19, LOSSY-5): a previous connection's or
+// path's congestion window (bytes) and smoothed RTT, armed when the connection or Conn.ArmCarefulResume asks. The
+// controller then follows draft-ietf-tsvwg-careful-resume: it jumps to half the window only once its own smoothed
+// RTT is within a factor of two of rtt, paces the jump, and retreats on a loss in the unvalidated flight. Resume
+// runs on the run loop like every other method; values that would not raise the window, or arrive after the
+// controller left slow start (STARTUP), are ignored. NewReno() and BBRv1() implement it. A wrapper must forward it.
+type Resumer interface {
+	Resume(cwnd int, rtt time.Duration)
+}

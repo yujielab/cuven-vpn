@@ -303,6 +303,15 @@ type Config struct {
 	// acknowledged of packets sent after it. NewReno only; BBR ignores it.
 	// Ignored by servers.
 	CarefulResume func() (cwnd uint64, rtt time.Duration, ok bool)
+	// Cuven: ResumeOnMigration, if set, is asked on each path migration
+	// (LOSSY-5): a client's switch to a new local address (old and new are
+	// local addresses), a server's switch to a client's new address (remote
+	// addresses). Returning true arms careful resume on the new path with the
+	// old path's congestion window and smoothed RTT, under the same rules as
+	// CarefulResume: the jump happens only if the new path's smoothed RTT is
+	// within a factor of two, and retreats on loss. It runs on the run loop:
+	// it must be fast and must not block.
+	ResumeOnMigration func(old, new net.Addr) bool
 	// Cuven: ServerTLSDriver, if set on a server, creates each connection's
 	// TLS stack instead of crypto/tls (patch 16): the relay's cuventls. The
 	// driver never accepts 0-RTT. A factory error closes the connection.
