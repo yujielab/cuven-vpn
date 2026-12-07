@@ -1,4 +1,4 @@
-//go:build fieldlab && advlab && lossrepair
+//go:build fieldlab && advlab
 
 package fieldlab
 

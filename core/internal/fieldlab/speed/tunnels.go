@@ -27,6 +27,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/yujielab/cuven-vpn/core/mobile"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // Inner addresses: the tunnel's two ends. The origin listens on every address of the server namespace, so a
@@ -110,6 +111,7 @@ type solomonConfig struct {
 	// HighSecurity and Shaping are StartWireGuard's highSecurity and shaping arguments (both off by default).
 	HighSecurity bool  `json:",omitempty"`
 	Shaping      int64 `json:",omitempty"`
+	FairQueue                       bool // FQ-TUNNEL U (wg.EnableFairQueue)
 }
 
 func serveSolomon(spec string) error {
@@ -124,6 +126,7 @@ func serveSolomon(spec string) error {
 	if err := address(c.TUN, c.MTU, c.Addr, c.Peer); err != nil {
 		return err
 	}
+	wg.EnableFairQueue(c.FairQueue)
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
@@ -397,6 +400,8 @@ type Solomon struct {
 	Relay string
 	// RelayArgs are extra relay flags (e.g. -split-envelopes), appended after the defaults and named in Config.
 	RelayArgs []string
+	// FairQueue turns on the client's upstream fair queue (实验性 公平排队, FQ-TUNNEL U).
+	FairQueue bool
 	// Mode, when set, replaces Carrier's fixed settings with one of the app's modes (the competitive matrix's
 	// "each default" rows); nil keeps the rows above exactly as they were.
 	Mode *SolomonMode
@@ -412,6 +417,8 @@ type SolomonMode struct {
 	// HighSecurity and Shaping are StartWireGuard's arguments of those names (高安全模式; 流量整形).
 	HighSecurity bool
 	Shaping      int64
+	// FairQueue is the client's upstream fair queue (FQ-TUNNEL U).
+	FairQueue bool
 	// Reference marks the matrix's reference row.
 	Reference bool
 	// Note is quoted in Config (what the mode stands for).
@@ -425,12 +432,16 @@ func (s Solomon) Name() string {
 	if s.Mode != nil {
 		return "Solomon " + s.Mode.Label
 	}
-	return "Solomon " + map[string]string{"https3": "HTTPS/3", "tcp": "TCP carrier"}[s.Carrier]
+	name := "Solomon " + map[string]string{"https3": "HTTPS/3", "tcp": "TCP carrier"}[s.Carrier]
+	if s.FairQueue {
+		name += ", 公平排队"
+	}
+	return name
 }
 func (s Solomon) Config() string {
 	if m := s.Mode; m != nil {
-		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, env [%s], MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
-			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, strings.Join(m.Env, " "),
+		return fmt.Sprintf("%s: engine SetObfuscationLevel(%d), SetTransportPreference(%d), SetTunnelCC(%d), highSecurity %t, shaping %d, fair queue %t, env [%s], MTU 1280; relay: cuven-wg-relay -https3 %s → wireguard-go",
+			m.Note, m.Obfuscation, m.Transport, m.TunnelCC, m.HighSecurity, m.Shaping, m.FairQueue, strings.Join(m.Env, " "),
 			strings.Join(append(append([]string{}, s.RelayArgs...), m.RelayArgs...), " "))
 	}
 	pref := map[string]string{"https3": "仅 HTTPS/3 (2)", "tcp": "优先 TCP (1)"}[s.Carrier]
@@ -456,7 +467,7 @@ func (s Solomon) Reference() bool {
 	if s.Mode != nil {
 		return s.Mode.Reference
 	}
-	return s.Carrier == "https3"
+	return s.Carrier == "https3" && !s.FairQueue
 }
 
 func (s Solomon) Crossing(sender, nsDefault string) string {
@@ -518,10 +529,10 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	conf := solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
 		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
-		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier]}
+		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue}
 	if m := s.Mode; m != nil {
 		conf.Obfuscation, conf.Transport, conf.TunnelCC = m.Obfuscation, m.Transport, m.TunnelCC
-		conf.HighSecurity, conf.Shaping = m.HighSecurity, m.Shaping
+		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue
 	}
 	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) {

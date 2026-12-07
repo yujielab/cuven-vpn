@@ -15,5 +15,5 @@ var errNoTCPTerm = errors.New("fieldlab: this build has no TCP-TERM (build with 
 
 // TCP-TERM (DECISIONS #7) needs hs's client and edge's relay; trees without
 // them build without the tcpterm tag, and a trm=1 row then refuses to run.
-func applyClientTCPTerm(*wg.Config) error                               { return errNoTCPTerm }
+func applyClientTCPTerm(*wg.Config, bool) error                         { return errNoTCPTerm }
 func applyRelayTCPTerm(*cuventransport.RelayConfig, netip.Prefix) error { return errNoTCPTerm }

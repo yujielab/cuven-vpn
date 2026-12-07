@@ -32,7 +32,7 @@ import (
 // DefaultSolomon is the Solomon rows: every app default the final build can ship, one row each. The reference row
 // (标准, the app's defaults) is the one every rival is compared with. Format: Label=key:value,... with keys obf
 // (0 off, 1 平衡, 2 强), transport (0 自动, 1 优先 TCP, 2 仅 HTTPS/3), cc (0 NewReno, 1 断路器, 2 BBRv3, 3 自动),
-// hs (高安全: 1), shaping, ref (1: the reference), relay (one cuven-wg-relay flag, -flag=value; repeatable) and env
+// hs (高安全: 1), fq (公平排队: 1), shaping, ref (1: the reference), relay (one cuven-wg-relay flag, -flag=value; repeatable) and env
 // (KEY=VALUE for the client engine and the relay; repeatable). Rows are separated by ";". relay and env make every
 // track's switch selectable per row, e.g. "A=obf:1,ref:1;B=obf:1,relay:-split-envelopes,env:CUVEN_X=1".
 const DefaultSolomon = "标准=obf:1,transport:0,cc:0,ref:1;" +
@@ -143,6 +143,8 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 				m.TunnelCC = n
 			case "hs":
 				m.HighSecurity = n != 0
+			case "fq":
+				m.FairQueue = n != 0
 			case "shaping":
 				m.Shaping = n
 			case "ref":

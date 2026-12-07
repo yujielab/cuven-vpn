@@ -65,6 +65,9 @@ var coalescing atomic.Bool
 // 高安全模式 never turns it on (core/mobile/experimental_coalesce.go, enforced by ExperimentalSet).
 func EnableCoalescing(on bool) { coalescing.Store(on) }
 
+// The Solomon push (lead 2026-12-07): coalescing is on by default (REL-1a); EnableCoalescing(false) turns it off.
+func init() { coalescing.Store(true) }
+
 // grantMemory is what relays answered about cw, in memory only, shared by the tunnels of one process: true for a
 // relay that granted it, false for one whose negotiation header left it out (the operator's -coalesced-handshake
 // off). A relay never seen, or one too old to send the header, is absent.
