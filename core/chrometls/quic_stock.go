@@ -21,9 +21,9 @@ import (
 // the key shares and the random are fresh. A hello that uTLS cannot reproduce fails the connection closed, never
 // a different hello.
 //
-// The driver never resumes and never offers 0-RTT (patch 7), and its tickets cannot feed crypto/tls's cache for a
-// later 0-RTT (quic-go keeps the server's transport parameters in the session through session events, which a driver
-// never sends). wg uses it only while 快速恢复连接 is off; there, every dial with the token is a full handshake.
+// The driver never resumes and never offers 0-RTT (patch 7). With a ClientSessionCache in the tls.Config it hands
+// the relay's tickets to that cache through patch 7's extension (stockDriver), so the next dial runs crypto/tls
+// itself and resumes, 0-RTT included (快速恢复连接), from a ticket issued on this marked connection.
 
 var errStockQUIC = errors.New("chrometls: stock QUIC hello with client_random failed")
 
@@ -138,6 +138,14 @@ func StockQUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, err
 				return nil
 			}
 		}
+		// Tickets go to crypto/tls's cache (quic-go's patch 7 extension), so the next dial resumes with crypto/tls
+		// itself, 0-RTT included, from a ticket the relay issued on this marked connection.
+		var sd *stockDriver
+		key := conf.ServerName
+		if conf.ClientSessionCache != nil && key != "" {
+			sd = &stockDriver{cache: conf.ClientSessionCache, key: key}
+			config.ClientSessionCache = &stockTicketSink{d: sd}
+		}
 		conn := utls.UQUICClient(&utls.QUICConfig{TLSConfig: config}, utls.HelloCustom)
 		if err := conn.ApplyPreset(spec); err != nil {
 			return nil, errStockQUIC
@@ -145,7 +153,12 @@ func StockQUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, err
 		if err := reuseX25519(uquicConn(conn)); err != nil {
 			return nil, err
 		}
-		return &uquicDriver{conn: conn, params: params, random: o.ClientRandom}, nil
+		d := &uquicDriver{conn: conn, params: params, random: o.ClientRandom}
+		if sd == nil {
+			return d, nil
+		}
+		sd.uquicDriver = d
+		return sd, nil
 	}
 }
 
@@ -187,4 +200,67 @@ func reuseX25519(c *utls.UConn) error {
 		return nil
 	}
 	return nil
+}
+
+// stockDriver is the stock-shaped driver that hands the relay's tickets to crypto/tls's ClientSessionCache
+// (quic.ClientSessionStoringDriver): uTLS stores a ticket in stockTicketSink, the driver emits QUICStoreSession with
+// it as a crypto/tls SessionState (the same encoding, TestUTLSSessionConvertsToCryptoTLS), quic-go appends its Extra
+// and calls StoreSession, which puts it in the cache under crypto/tls's key (ServerName). It never resumes itself.
+type stockDriver struct {
+	*uquicDriver
+	cache tls.ClientSessionCache
+	key   string
+	// pending is the session to emit next and ticket its ticket; stored is the ticket StoreSession will file.
+	pending *tls.SessionState
+	ticket  []byte
+	stored  []byte
+}
+
+var _ quic.ClientSessionStoringDriver = (*stockDriver)(nil)
+
+func (d *stockDriver) NextEvent() tls.QUICEvent {
+	if d.pending != nil {
+		s := d.pending
+		d.pending, d.stored, d.ticket = nil, d.ticket, nil
+		return tls.QUICEvent{Kind: tls.QUICStoreSession, SessionState: s}
+	}
+	return d.uquicDriver.NextEvent()
+}
+
+func (d *stockDriver) StoreSession(state *tls.SessionState) error {
+	if state == nil || d.stored == nil {
+		return nil
+	}
+	cs, err := tls.NewResumptionState(d.stored, state)
+	d.stored = nil
+	if err != nil {
+		return nil // a ticket that cannot be filed is dropped; the connection is unaffected
+	}
+	d.cache.Put(d.key, cs)
+	return nil
+}
+
+// stockTicketSink is the uTLS session cache of a stockDriver: it converts each ticket and queues it for the driver.
+// It never returns a session (the driver does not resume).
+type stockTicketSink struct{ d *stockDriver }
+
+func (s *stockTicketSink) Get(string) (*utls.ClientSessionState, bool) { return nil, false }
+
+func (s *stockTicketSink) Put(_ string, cs *utls.ClientSessionState) {
+	if cs == nil {
+		return
+	}
+	ticket, state, err := cs.ResumptionState()
+	if err != nil || state == nil || len(ticket) == 0 {
+		return
+	}
+	b, err := state.Bytes()
+	if err != nil {
+		return
+	}
+	ss, err := tls.ParseSessionState(b)
+	if err != nil {
+		return
+	}
+	s.d.pending, s.d.ticket = ss, bytes.Clone(ticket)
 }

@@ -254,23 +254,23 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
 	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
 	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
-	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
-	// never gives 0-RTT keys anyway.
-	var remembered *http3.Settings
-	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
-		remembered = opts.persona.early.get(earlyKey(opts, serverName))
-	}
-	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver, chrometls/quic_stock.go): with the persona off,
-	// crypto/tls's own QUIC hello goes out through a driver that sets client_random to the Mirage token. Not with
-	// 快速恢复连接 (on by default in 标准), which needs crypto/tls's tickets: a driver never resumes nor offers 0-RTT.
-	// With 快速恢复连接 off the stock path still keeps a ClientSessionCache (opts.sessionCache) and would resume with
-	// pre_shared_key; with the token it does a full 1-RTT handshake every time instead (no resumption).
-	if quicConfig.ClientTLSDriver == nil && remembered == nil && !FastResume() {
+	// PROBE-1 on the stock carrier (patch 7's ClientTLSDriver and its session-storing extension,
+	// chrometls/quic_stock.go): with the persona off and no ticket from this relay in crypto/tls's cache, crypto/tls's
+	// own QUIC hello goes out through a driver that sets client_random to the Mirage token, and the relay's ticket from
+	// that marked connection lands in the cache. Later dials run crypto/tls itself and resume from it (0-RTT with
+	// 快速恢复连接); the relay counts a resumed hello whose ticket it stamped on a marked connection as marked (edge).
+	if quicConfig.ClientTLSDriver == nil && !hasTicket(opts.sessionCache, serverName) {
 		if random := mirageClientRandom(opts.relayKey); random != nil {
 			quicConfig.ClientTLSDriver = chrometls.StockQUICDriver(chrometls.QUICOptions{
 				RootCAs: opts.roots, Pin: opts.pin, PinError: errCertificatePin, ClientRandom: random,
 			})
 		}
+	}
+	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
+	// never gives 0-RTT keys anyway.
+	var remembered *http3.Settings
+	if FastResume() && quicConfig.ClientTLSDriver == nil && earlyAllowed(ctx) {
+		remembered = opts.persona.early.get(earlyKey(opts, serverName))
 	}
 	dial := netpath.DialQUIC
 	if remembered != nil {
@@ -915,4 +915,13 @@ func (c *https3Carrier) sideRoundTrip(ctx context.Context, path, authorization s
 		return 0, nil, err
 	}
 	return response.StatusCode, answer, nil
+}
+
+// hasTicket reports whether cache holds a session for key (crypto/tls's cache key: the ServerName).
+func hasTicket(cache tls.ClientSessionCache, key string) bool {
+	if cache == nil || key == "" {
+		return false
+	}
+	cs, ok := cache.Get(key)
+	return ok && cs != nil
 }
