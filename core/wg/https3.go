@@ -94,6 +94,8 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// ackDecimation is quic-go patch 28 for this carrier (Config.QUICAckDecimation or SetQUICAckDecimation).
+	ackDecimation bool
 	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
 	trm func() bool
 	// junk sends netpath.DialQUICJunk's random datagram before the first Initial (Config.InitialJunk).
@@ -268,7 +270,7 @@ func https3ClientQUICConfig(opts https3Options) *quic.Config {
 		// quic-go patch 25: a forged Version Negotiation or Initial CONNECTION_CLOSE does not abort the dial.
 		IgnoreUnauthenticatedClose: true,
 		// quic-go patch 28 (SetQUICAckDecimation): acknowledge the relay's bulk downstream every 10 packets.
-		AckDecimation: quicAckDecimation.Load(),
+		AckDecimation: opts.ackDecimation,
 	}
 }
 

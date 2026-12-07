@@ -9,5 +9,8 @@ import "sync/atomic"
 // changes, and no NEG position is needed. Off until the cost-and-loss A/B sets the default.
 var quicAckDecimation atomic.Bool
 
+// carrierAckDecimation is whether an HTTPS/3 carrier of cfg's tunnel decimates its ACKs.
+func carrierAckDecimation(cfg Config) bool { return cfg.QUICAckDecimation || quicAckDecimation.Load() }
+
 // SetQUICAckDecimation switches ACK decimation for HTTPS/3 carriers dialled from now on.
 func SetQUICAckDecimation(on bool) { quicAckDecimation.Store(on) }
