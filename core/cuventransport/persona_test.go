@@ -514,3 +514,35 @@ func TestPersonaOldClientsHoldTheTunnel(t *testing.T) {
 		})
 	}
 }
+
+// TestServerPersonaNoSite (E1): with the persona and no decoy site (the default install), a missing path gets the
+// reference file server's answer byte for byte, and so does "/" (an empty site has no index).
+func TestServerPersonaNoSite(t *testing.T) {
+	reference, err := os.ReadFile("testdata/persona/reference.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := tcpStartRelayProduction(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)}, HTTPS3Options{})
+	probed, err := json.Marshal(probeAll(f.tcp, f.udp.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, got := loadPersona(t, reference), loadPersona(t, probed)
+	compared := 0
+	for key, value := range want {
+		if !strings.Contains(key, "GET /missing") {
+			continue
+		}
+		compared++
+		if a, b := personaNormalizeFor(key, value, false), personaNormalizeFor(key, got[key], false); a != b {
+			t.Errorf("%s:\n  reference %s\n  relay     %s", key, value, got[key])
+		}
+		root := strings.Replace(key, "GET /missing", "GET /", 1)
+		if got[root] != got[key] {
+			t.Errorf("%s: %s, but the missing path's %s", root, got[root], got[key])
+		}
+	}
+	if compared == 0 {
+		t.Fatal("no missing-path field in the reference")
+	}
+}
