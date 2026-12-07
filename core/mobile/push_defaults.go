@@ -24,6 +24,7 @@ var (
 func init() {
 	if pushAutoCC {
 		ccLossyLong = tunnelCCBBR3
+		ccClean = tunnelCCBBR3
 		wg.EnableExperimentalBBR3(true)
 	}
 }
