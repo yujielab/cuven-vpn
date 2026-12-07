@@ -74,6 +74,9 @@ type Options struct {
 	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
 	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
 	Extra []string
+	// StopAfter, when set, ends the run cleanly at the first row boundary after this long (checkpointed; the same
+	// command resumes it): a session whose jobs are capped runs the matrix as fresh jobs that each end in time.
+	StopAfter time.Duration
 	// Log receives progress lines.
 	Log func(format string, args ...any)
 }
@@ -210,6 +213,7 @@ func Run(o Options) error {
 	}
 	o.Outage, o.PageLoads = speed.Outage, speed.PageLoads
 	speed.RetryInPlace(3) // rows run one at a time (checkpoints) keep their run indices aligned
+	began := time.Now()
 	rows, missing, err := Contenders(o)
 	if err != nil {
 		return err
@@ -310,6 +314,10 @@ func Run(o Options) error {
 				key := m + "/" + row.Name()
 				if slices.Contains(done, key) {
 					continue
+				}
+				if o.StopAfter > 0 && time.Since(began) > o.StopAfter {
+					o.Log("stopping after %v at %s / %s (checkpointed): run the same command to continue", o.StopAfter, mp.Key, key)
+					return ErrStopped
 				}
 				for _, c := range cells([]speed.Protocol{row}) {
 					for _, r := range c.Rows {
@@ -435,6 +443,9 @@ func joinCellMode(sc *fieldlab.Scorecard, c fieldlab.Cell, supersede bool) error
 	p.Finish()
 	return nil
 }
+
+// ErrStopped is Run ending at StopAfter with work left (checkpointed).
+var ErrStopped = errors.New("stopped at -stop-after; run the same command to continue")
 
 // partialMark starts the diagnostic a partial scorecard records its finished measures in.
 const partialMark = "partial; measures done: "
