@@ -668,3 +668,13 @@ func TestTCPTermClaims(t *testing.T) {
 		}
 	}
 }
+
+// 监控 names TCP-TERM's BBRv1 upload controller ("bbr1"), which no 隧道拥塞控制 choice asks for.
+func TestCCNameReportsBBR1(t *testing.T) {
+	if got := ccName(int64(wg.TunnelCCBBR1)); got != "bbr1" {
+		t.Errorf("ccName(TunnelCCBBR1) = %q", got)
+	}
+	if got := ccName(tunnelCCAuto); got != "" {
+		t.Errorf("ccName(auto) = %q, want none (never in effect)", got)
+	}
+}
