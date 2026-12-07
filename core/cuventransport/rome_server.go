@@ -96,17 +96,17 @@ const (
 
 // RomeServer is the Rome server. It is safe for concurrent use.
 type RomeServer struct {
-	opts    RomeOptions
+	opts RomeOptions
 	// keyMu guards keyEpoch, the last keySince a reload gave (ApplyUsers): each later one is at least a second on.
 	keyMu    sync.Mutex
 	keyEpoch time.Time
-	users   atomic.Pointer[romeUsers]
-	tickets *rome.TicketSealer
-	used    *rome.UsedTickets
-	egress  *romeEgress
-	now     func() time.Time
-	bbr     bool        // the relay's default controller is BBRv1 (-quic-cc)
-	budget  *romeBudget // resume buffers of all sessions
+	users    atomic.Pointer[romeUsers]
+	tickets  *rome.TicketSealer
+	used     *rome.UsedTickets
+	egress   *romeEgress
+	now      func() time.Time
+	bbr      bool        // the relay's default controller is BBRv1 (-quic-cc)
+	budget   *romeBudget // resume buffers of all sessions
 
 	mu       sync.Mutex
 	sessions map[[16]byte]*romeSession

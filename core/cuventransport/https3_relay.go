@@ -313,6 +313,11 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		quicConfig.Allow0RTT = true
 	}
 	relay.allow0RTT = quicConfig.Allow0RTT
+	if relay.early == nil && relay.allow0RTT {
+		// -rome-0rtt without -early-data: Solomon's verified early form is still served, after the handshake, once
+		// per nonce (romeNonces; no ticket hooks, the listener's tickets are Rome's).
+		relay.romeNonces = newEarlyData()
+	}
 	listenTLS := http3.ConfigureTLSConfig(quicTLS)
 	if t := opts.datagramTickets; t != nil {
 		t.bind(listenTLS, quicTLS)
@@ -1117,6 +1122,9 @@ type https3Relay struct {
 	allow0RTT bool
 	// earlyInitiation: HTTPS3Options.EarlyInitiation.
 	earlyInitiation bool
+	// romeNonces: on a listener that takes 0-RTT only for Rome (-rome-0rtt), the single-use nonces of Solomon's early
+	// form, which is served once the handshake completes (serveConnectUDP).
+	romeNonces *earlyData
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
@@ -1193,39 +1201,57 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// REL-1b: the early form (early_relay.go) only with -early-data; otherwise
 	// it is a wrong key like any other.
 	bearer := r.Header.Get("Authorization")
+	var nonce [EarlyNonceSize]byte
+	romeEarly := false
 	if h.early == nil && h.allow0RTT && IsHTTPS3EarlyAuthorization(bearer) {
-		// The listener takes 0-RTT for Rome (-rome-0rtt) but CONNECT-UDP has no early form (no -early-data): a
-		// client with 快速恢复连接 redoes a verified early request in 1-RTT on 425, as when the nonce was used.
-		// An early form that does not verify is a wrong key like any other. Without -early-data there is no
-		// single-use nonce or ticket check, so the 425 waits for the handshake, as Rome logins and the decoy do: a
-		// replayed flight never completes it and gets no answer and no count, so no replay can tell a verified
-		// early form from any other request.
-		if _, err := VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader)); err != nil {
+		// The listener takes 0-RTT for Rome (-rome-0rtt) but has no -early-data. A verified early form that does not
+		// verify is a wrong key like any other. One that does waits for the handshake before any answer, as Rome
+		// logins and the decoy do: without -early-data's single-use tickets a replayed 0-RTT flight is accepted
+		// again, but it never completes the handshake, so it gets no answer and no count, and no replay can tell a
+		// verified early form from any other request. A genuine one, sent in this connection's 0-RTT, is then
+		// served with its nonce admitted once, as on an -early-data relay (no extra round trip for 快速恢复连接);
+		// anything else gets 425 and the client redoes it in 1-RTT.
+		n, err := VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader))
+		if err != nil {
 			return false
 		}
 		if !h.awaitHandshake(r) {
 			return true
 		}
-		earlyTooEarly.Add(1)
-		h.hub.counters.tooEarly()
-		http.Error(w, "too early", http.StatusTooEarly)
-		return true
+		slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+		if h.romeNonces == nil || slot == nil || slot.earlyConn == nil ||
+			!slot.earlyConn.ConnectionState().Used0RTT || !h.romeNonces.admitNonce(n) {
+			earlyTooEarly.Add(1)
+			h.hub.counters.tooEarly()
+			http.Error(w, "too early", http.StatusTooEarly)
+			return true
+		}
+		nonce, romeEarly = n, true
 	}
-	early := h.early != nil && IsHTTPS3EarlyAuthorization(bearer)
-	var nonce [EarlyNonceSize]byte
-	if early {
+	early := romeEarly || h.early != nil && IsHTTPS3EarlyAuthorization(bearer)
+	if early && !romeEarly {
 		var err error
 		if nonce, err = VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader)); err != nil {
 			return false
 		}
-	} else if authorization, err := HTTPS3Authorization(key, *r.TLS); err != nil ||
-		!hmac.Equal([]byte(authorization), []byte(bearer)) {
-		return false
+	} else if !early {
+		if authorization, err := HTTPS3Authorization(key, *r.TLS); err != nil ||
+			!hmac.Equal([]byte(authorization), []byte(bearer)) {
+			return false
+		}
 	}
 	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
 	var conn *quic.Conn
 	if slot != nil {
 		switch {
+		case romeEarly:
+			// Checked above, after the handshake.
+			if !slot.promoteEarly() {
+				earlyTooEarly.Add(1)
+				h.hub.counters.tooEarly()
+				http.Error(w, "too early", http.StatusTooEarly)
+				return true
+			}
 		case early:
 			// REL-1b: only on a connection whose 0-RTT was accepted, and only
 			// once per nonce; then promoted without waiting for the handshake.
