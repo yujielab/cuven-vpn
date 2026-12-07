@@ -131,15 +131,20 @@ type Client struct {
 	preferred int
 
 	stats counters
+	// curve is the key exchange group of the last connection established (tls.CurveID; 0 before the first).
+	curve atomic.Uint32
 }
 
 type counters struct {
 	exchanges, failures, dials, dialFailures, resumed, retries atomic.Uint64
 }
 
-// Stats are the client's counts: integers only.
+// Stats are the client's counts, and the TLS key exchange group of its last connection.
 type Stats struct {
 	Exchanges, Failures, Dials, DialFailures, Resumed, Retries uint64
+	// KeyExchange is the group the last connection established negotiated, for example "X25519MLKEM768"; "" before
+	// the first connection.
+	KeyExchange string
 }
 
 // New returns a client; it dials on the first exchange.
@@ -189,7 +194,16 @@ func (c *Client) Stats() Stats {
 	return Stats{
 		Exchanges: c.stats.exchanges.Load(), Failures: c.stats.failures.Load(), Dials: c.stats.dials.Load(),
 		DialFailures: c.stats.dialFailures.Load(), Resumed: c.stats.resumed.Load(), Retries: c.stats.retries.Load(),
+		KeyExchange: c.KeyExchange(),
 	}
+}
+
+// KeyExchange returns the TLS key exchange group of the last connection established ("" before the first).
+func (c *Client) KeyExchange() string {
+	if id := tls.CurveID(c.curve.Load()); id != 0 {
+		return id.String()
+	}
+	return ""
 }
 
 // Exchange sends query and returns the answer, appended to buf[:0] (see Session.Exchange). It retries once on a fresh
@@ -366,7 +380,11 @@ func (c *Client) dialOne(ctx context.Context, addr netip.Addr) (*Session, error)
 	if state.DidResume {
 		c.stats.resumed.Add(1)
 	}
-	return newSession(conn, c.endpoint.authority(), c.endpoint.Path, c.budget)
+	s, err := newSession(conn, c.endpoint.authority(), c.endpoint.Path, c.budget)
+	if err == nil {
+		c.curve.Store(uint32(state.CurveID))
+	}
+	return s, err
 }
 
 // drop discards s if it is still the current session.
