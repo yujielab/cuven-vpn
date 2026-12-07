@@ -271,3 +271,36 @@ func TestFastResumeWithCoalescing(t *testing.T) {
 	}
 	assertPacketRoundTrip(t, ctx, second, env.server.tun, itestClient, itestServer, 1280)
 }
+
+// TestEarlyPendingWithInitiationGoes1RTT (hs): a dial holding 0-RTT keys that is handed an initiation anyway sends a
+// 1-RTT request after the handshake, carrying it: success, no 0-RTT data, never a dropped initiation.
+func TestEarlyPendingWithInitiationGoes1RTT(t *testing.T) {
+	setFastResume(t, true)
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	opts := fastResumeOptions(env, NewSessionCaches())
+	first, _, _ := connectProbed(t, opts)
+	awaitTicket(t, opts, nil)
+	first.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pending, err := dialHTTPS3(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pending.zeroRTT() {
+		t.Skip("the dial did not hold 0-RTT keys")
+	}
+	initiation := make([]byte, wgInitiationSize)
+	initiation[0] = 1
+	conn, codec, err := pending.authorizeCoalesced(ctx, make([]byte, cuventransport.TokenSize), initiation)
+	if err != nil {
+		t.Fatalf("a coalesced request on an early dial failed: %v", err)
+	}
+	carrier := conn.(*https3Carrier)
+	defer carrier.Close()
+	// The 0-RTT path's codec is the early form upgraded after the handshake; the 1-RTT path's is exporter-bound from
+	// the start.
+	if codec.Upgraded() {
+		t.Fatal("the request with an initiation went out on the 0-RTT path")
+	}
+}

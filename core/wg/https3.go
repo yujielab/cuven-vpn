@@ -309,6 +309,14 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 		}
 		// Redo the request in 1-RTT on the same connection.
 	}
+	// The 1-RTT request needs the handshake's exporter (HTTPS3AuthorizationSession): a dial holding 0-RTT keys that
+	// comes here (a 425, or a caller with an initiation) waits for it. A no-op for a normal dial, whose phase 1
+	// already waited.
+	select {
+	case <-connection.HandshakeComplete():
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 	stream, err := p.client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 open request stream: %w", err)
