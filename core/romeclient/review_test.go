@@ -2,12 +2,14 @@ package romeclient
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -292,5 +294,88 @@ func TestTicketPutBackKeepsExpiry(t *testing.T) {
 	now = now.Add(95 * time.Second) // 105 s after it was stored with a 100 s lifetime
 	if _, _, ok := store.Take(); ok {
 		t.Fatal("a ticket put back unsent outlived its expiry")
+	}
+}
+
+// doneHandshakeCarrier is an earlyCarrier whose transport handshake has completed (1-RTT) while its verified channel
+// is not closed yet (the PQ check runs on a background goroutine).
+type doneHandshakeCarrier struct{ *earlyCarrier }
+
+func (doneHandshakeCarrier) Handshaking() bool { return false }
+
+// Review E: a ticket login after a completed 1-RTT handshake is not marked early (it carries the exporter binding),
+// even while the carrier's verified channel lags behind.
+func TestTicketLoginAfterHandshakeNotEarly(t *testing.T) {
+	link, _ := testLink(t)
+	ec := &earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}
+	c := doneHandshakeCarrier{ec}
+	saved := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) { return c, nil }
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	time.Sleep(50 * time.Millisecond)
+	close(ec.verified) // the PQ check passes
+	var ctrl *fakeStream
+	select {
+	case ctrl = <-ec.opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no session request")
+	}
+	a, err := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Type != rome.AuthTicket || a.Early() {
+		t.Fatalf("a ticket login after a 1-RTT handshake went out as early: %+v", a)
+	}
+	answer(ctrl, http.StatusOK)
+}
+
+// earlyQ is an early carrier Q still in its handshake.
+type earlyQ struct{ *earlyCarrier }
+
+func (earlyQ) Kind() CarrierKind { return CarrierQ }
+func (q earlyQ) Handshaking() bool {
+	select {
+	case <-q.verified:
+		return false
+	default:
+		return true
+	}
+}
+
+// Review D: a 0-RTT carrier Q returned before its handshake completes does not count as QUIC working (it would clear
+// the QUIC-blocked mark): that is recorded once the handshake completes, and a handshake that never completes marks
+// QUIC blocked, so the next attach starts with carrier T.
+func TestEarlyQRememberedAfterHandshake(t *testing.T) {
+	link, _ := testLink(t)
+	cfg := &Config{Link: link, Network: "wifi:test"}
+	now := time.Now()
+	cfg.Now = func() time.Time { return now }
+
+	mem := &netpath.CarrierMemory{}
+	mem.SetQUICBlocked(cfg.Network, true, now)
+	ok := earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}
+	rememberIn(mem, cfg, ok, false)
+	if !mem.QUICBlocked(cfg.Network, now) {
+		t.Fatal("an early Q cleared the QUIC-blocked mark before its handshake completed")
+	}
+	close(ok.verified)
+	deadline := time.Now().Add(time.Second)
+	for mem.QUICBlocked(cfg.Network, now) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if mem.QUICBlocked(cfg.Network, now) {
+		t.Fatal("the completed handshake did not clear the QUIC-blocked mark")
+	}
+
+	stuck := earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}
+	rememberIn(mem, cfg, stuck, false)
+	time.Sleep(quicGrace + 300*time.Millisecond)
+	if !mem.QUICBlocked(cfg.Network, now) {
+		t.Fatal("an early Q whose handshake never completed did not mark QUIC blocked")
 	}
 }

@@ -140,10 +140,17 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	var auth rome.Authorization
 	sentEarly := false
 	if ticket != nil {
-		select {
-		case <-c.HandshakeComplete():
-		default:
-			sentEarly = early != nil
+		if h, ok := c.(interface{ Handshaking() bool }); ok {
+			// The transport itself (review E): HandshakeComplete closes only after the PQ check, on a background
+			// goroutine, so it lags a handshake that already completed; the request would then go out marked early,
+			// without the exporter binding, on a 1-RTT connection.
+			sentEarly = early != nil && h.Handshaking()
+		} else {
+			select {
+			case <-c.HandshakeComplete():
+			default:
+				sentEarly = early != nil
+			}
 		}
 		if !sentEarly {
 			if err := waitHandshake(dctx, c); err != nil {

@@ -170,9 +170,20 @@ func (q *qCarrier) Exporter() rome.Exporter {
 }
 func (q *qCarrier) ServerName() string                 { return q.sni }
 func (q *qCarrier) HandshakeComplete() <-chan struct{} { return q.verified }
-func (q *qCarrier) Early() bool                        { return q.conn.ConnectionState().Used0RTT }
-func (q *qCarrier) Done() <-chan struct{}              { return q.conn.Context().Done() }
-func (q *qCarrier) Close() error                       { return q.conn.CloseWithError(0, "") }
+
+// Handshaking reports whether the QUIC handshake is still running: a request opened now goes out as 0-RTT data
+// (review E; HandshakeComplete lags it by the PQ check).
+func (q *qCarrier) Handshaking() bool {
+	select {
+	case <-q.conn.HandshakeComplete():
+		return false
+	default:
+		return q.early
+	}
+}
+func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
+func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
+func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }
 
 func (q *qCarrier) ServerH3Settings() *http3.Settings {
 	select {
