@@ -89,6 +89,8 @@ struct DiagnosticsFacts: Sendable {
     /// across reconnects), from one statistics reply; nil on another carrier, while the counters are
     /// unknown, or with no reply.
     var http3Packets: TunnelStatsSnapshot.HTTP3Packets? = nil
+    /// The core's IP-freeze mark from the same reply; shown only while true.
+    var serverIPLikelyBlocked = false
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -520,6 +522,10 @@ struct DiagnosticsDocument: Equatable, Sendable {
             rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
         case .notApplicable, nil:
             break
+        }
+        if facts.serverIPLikelyBlocked {
+            rows.append(Row(key: "服务器 IP", value: "可能已被封锁", mark: .warn,
+                            footnote: "连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"))
         }
         if let packets = facts.http3Packets {
             rows.append(Row(key: "HTTP/3 报文（本次连接）", value: DiagnosticsFacts.http3PacketsText(packets)))

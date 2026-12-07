@@ -665,4 +665,14 @@ final class DiagnosticsTests: XCTestCase {
         appex.commit = "ffffffffffff7890abcdef1234567890abcdef12"
         XCTAssertEqual(row(DiagnosticsDocument.make(facts(app: app, appex: appex)), 3, "扩展包版本")?.mark, .warn)
     }
+
+    /// 「服务器 IP」 appears only while the core's IP-freeze mark holds.
+    func testServerIPRowOnlyWhileMarked() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "服务器 IP"))
+        var marked = facts()
+        marked.serverIPLikelyBlocked = true
+        let shown = row(DiagnosticsDocument.make(marked), 3, "服务器 IP")
+        XCTAssertEqual(shown?.mark, .warn)
+        XCTAssertEqual(shown?.value, "可能已被封锁")
+    }
 }

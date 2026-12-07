@@ -53,6 +53,7 @@ XCTMain([
         ("testChecksShowEachProblemOnceAndNameSharedKeys", DiagnosticsTests.testChecksShowEachProblemOnceAndNameSharedKeys),
         ("testVersionTextCarriesTheCommit", DiagnosticsTests.testVersionTextCarriesTheCommit),
         ("testTheReportAndTheExtensionRowNameTheBuild", DiagnosticsTests.testTheReportAndTheExtensionRowNameTheBuild),
+        ("testServerIPRowOnlyWhileMarked", DiagnosticsTests.testServerIPRowOnlyWhileMarked),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
@@ -438,6 +439,7 @@ XCTMain([
         ("testTrafficFormat", TunnelStatsTests.testTrafficFormat),
         ("testLiveProtection", TunnelStatsTests.testLiveProtection),
         ("testConfiguredProtection", TunnelStatsTests.testConfiguredProtection),
+        ("testServerIPMarkIsSentOnlyWhileTrue", TunnelStatsTests.testServerIPMarkIsSentOnlyWhileTrue),
     ]),
     testCase([
         ("testCuvenSolomonWithCoverFromTheServer", ProtectionStatusTests.testCuvenSolomonWithCoverFromTheServer),
