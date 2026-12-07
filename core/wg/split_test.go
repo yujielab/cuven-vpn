@@ -113,12 +113,20 @@ func TestCarrierSplitGrant(t *testing.T) {
 		{"spl", &https3Carrier{features: granted(cuventransport.NegSpl)}, true},
 		{"spl and fec", &https3Carrier{features: granted(cuventransport.NegSpl, cuventransport.NegFEC)}, false},
 		{"not granted", &https3Carrier{features: granted()}, false},
+		{"TCP carrier", &tcpCarrier{}, false},
 	} {
 		ac := &activeCarrier{conn: c.conn}
 		newCarrierSplit(ac)
 		if (ac.splitOut != nil) != c.split || (ac.splitIn != nil) != c.split {
 			t.Errorf("%s: sender %v, reassembler %v, want %v", c.name, ac.splitOut != nil, ac.splitIn != nil, c.split)
 		}
+	}
+	SetSplitShape(cuventransport.SplitOff)
+	off := &activeCarrier{conn: &https3Carrier{features: granted(cuventransport.NegSpl)}}
+	newCarrierSplit(off)
+	SetSplitShape(cuventransport.SplitRoom)
+	if off.splitOut != nil || off.splitIn != nil {
+		t.Fatal("split state under SplitOff")
 	}
 	a, b := &activeCarrier{conn: &https3Carrier{features: granted(cuventransport.NegSpl)}}, &activeCarrier{conn: &https3Carrier{features: granted(cuventransport.NegSpl)}}
 	newCarrierSplit(a)
