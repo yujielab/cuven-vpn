@@ -3,11 +3,13 @@ package cuventransport
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 )
 
@@ -57,12 +59,22 @@ var errDownlinkSwitch = errors.New("downlink controller switch panicked")
 // (the gate passed, or the operator's -bbr3-experimental). Nil: BBRv1. Set it before the relay starts.
 var TrmBBR3 func() bool
 
+// TrmLossTolerant reports whether sessions granted trm (and not moved to BBRv3 by TrmBBR3) get the loss-tolerant
+// controller (core/internal/cc/losstol) rather than BBRv1: cuven-wg-relay sets it from -trm-cc (default losstol).
+// Nil: BBRv1, or BBRv3 under TrmBBR3. It takes precedence over TrmBBR3. Set it before the relay starts.
+var TrmLossTolerant func() bool
+
 // trmController is the loss-tolerant downlink controller of a session granted trm (TCP-TERM, the lead's decision on
 // hs's smoke: with BBR both ends, 1-3 % loss stays near Hysteria 2's band where NewReno collapses): BBRv3 (agile's
 // bbr3.NewQUIC) when TrmBBR3 says so, else BBRv1 (the fork's internal/congestion/bbr), and the counter of the
 // controller it is. Only trm sessions get it, and only when they were granted no downlink controller of their own
 // (tcc, bb3).
 func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
+	// The loss-tolerant controller first: -trm-cc losstol is the trm downlink's own switch, while TrmBBR3 follows the
+	// relay-wide BBRv3 rule (-bbr3-experimental), which may be on for bb3 grants. -trm-cc bbr1 hands it back.
+	if TrmLossTolerant != nil && TrmLossTolerant() {
+		return losstol.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
+	}
 	if TrmBBR3 != nil && TrmBBR3() {
 		// BBRv3 owns its policer model (shield's bbr3.PolicerModel); police.Wrap leaves BBRv3 unwrapped anyway.
 		return ResumedBBR3(conn), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
@@ -110,8 +122,36 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	}()
 	if ok {
 		h.counters.add(counter)
+		if lt, isLT := controller.(*losstol.Controller); isLT {
+			registerTrmLossTol(conn, lt)
+		}
 	}
 	return ok
+}
+
+// trmLossTol maps a trm session's connection to its loss-tolerant downlink controller, so the session's FEC egress
+// loss (LOSSY-1's FECLossObserver on the relay port) can be fed to it: trmAmbientLoss. An entry lives as long as
+// its connection.
+var trmLossTol sync.Map // *quic.Conn → *losstol.Controller
+
+func registerTrmLossTol(conn *quic.Conn, lt *losstol.Controller) {
+	trmLossTol.Store(conn, lt)
+	go func() {
+		<-conn.Context().Done()
+		trmLossTol.Delete(conn)
+	}()
+}
+
+// trmAmbientLoss gives conn's loss-tolerant downlink controller, if it has one, the path's random loss measured by
+// the peer's FEC egress (a fraction). Non-blocking; a no-op for any other session. At the merge with LOSSY-1:
+// func (p relayFECPort) AmbientLoss(f float64) { trmAmbientLoss(p.h3.conn, f) }.
+func trmAmbientLoss(conn *quic.Conn, f float64) {
+	if conn == nil {
+		return
+	}
+	if v, ok := trmLossTol.Load(conn); ok {
+		v.(*losstol.Controller).SetAmbientLoss(f)
+	}
 }
 
 // switchDownlink calls DownlinkSwitch with a panic counted as a failed switch: the session was already authorized

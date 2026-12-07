@@ -95,7 +95,7 @@ func ccNetworkKey() string {
 // ccNames are the Stats names of the controllers.
 // Index wg.TunnelCCBBR1 is reported only: TCP-TERM's loss-tolerant upload controller where BBRv3 does not install.
 var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3",
-	wg.TunnelCCBBR1: "bbr1"}
+	wg.TunnelCCBBR1: "bbr1", wg.TunnelCCLossTol: "losstol"}
 
 // ccName returns a controller's Stats name, "" for anything else.
 func ccName(mode int64) string {
@@ -171,7 +171,21 @@ const (
 type ccWindow struct {
 	wg.WindowView
 	Policed bool
+	// FECLoss is the FEC session's upload path loss (relay-measured, before repair) when the window was read; 0
+	// without fec (r17).
+	FECLoss float64
 }
+
+// ccFECRandom is r17's classification switch: a window whose FEC-measured path loss is at least ccRandomLoss counts
+// as lossy for 自动's lossy uploader (SetLossyUploader), whatever its RTT, beside the lossy-long rule. Off: the
+// lossy-long rule alone.
+var ccFECRandom = true
+
+// ccRandomLoss is the FEC-measured upload path loss (before repair) that marks a window as randomly lossy.
+const ccRandomLoss = 0.01
+
+// random reports FEC-measured random loss (ccFECRandom on).
+func (w ccWindow) random() bool { return ccFECRandom && w.FECLoss >= ccRandomLoss }
 
 // lossyLong reports whether the window has loss ≥ 2 % with ≥ 10 lost packets in either direction and SRTT ≥ 80 ms.
 func (w ccWindow) lossyLong() bool {
@@ -211,9 +225,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	defer a.mu.Unlock()
 	n := a.network(network, now)
 	copy(n.recent[1:], n.recent[:ccLossyOf-1])
-	n.recent[0] = w.lossyLong()
+	n.recent[0] = w.lossyLong() || w.random()
 	n.count = min(n.count+1, ccLossyOf)
-	if w.Policed || w.lossy() {
+	if w.Policed || w.lossy() || w.random() {
 		n.clean = 0
 	} else {
 		n.clean++
@@ -309,7 +323,7 @@ func (a *ccAuto) switchCount() int64 {
 	return a.switches
 }
 
-// lossyLong reports two lossy, long windows among the latest three.
+// lossyLong reports two lossy windows among the latest three: lossy and long, or with FEC-measured random loss.
 func (n *ccNetwork) lossyLong() bool {
 	k := 0
 	for _, v := range n.recent[:n.count] {
@@ -350,6 +364,9 @@ var ccPollInterval = time.Second
 
 // autoFeeds counts running feedAuto goroutines, for the tests.
 var autoFeeds atomic.Int64
+
+// fecViewer is implemented by *wg.Tunnel: LOSSY-1's counters and the relay-measured upload path loss.
+type fecViewer interface{ FEC() wg.FECStats }
 
 // throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
 type throttleViewer interface{ ThrottleView() wg.ThrottleView }
@@ -433,6 +450,12 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		v := viewer.ThrottleView()
 		key, now := ccNetworkKey(), time.Now()
 		policed := v.Trial || v.TCPBetter
+		var fecLoss float64
+		if f, ok := live.tunnel.(fecViewer); ok {
+			if st := f.FEC(); st.HasPathLoss {
+				fecLoss = st.PathLoss
+			}
+		}
 		if v.Closed > seen {
 			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
 			seen = v.Closed
@@ -440,7 +463,11 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 				// A window belongs to the network it was measured on (wg stamps it), even if the path changed since;
 				// the policer signal is the current network's.
 				windowKey := v.Recent[i].Network
-				e.auto.observe(windowKey, ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}, now)
+				w := ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}
+				if windowKey == key {
+					w.FECLoss = fecLoss // the session's current figure: only the current network's windows
+				}
+				e.auto.observe(windowKey, w, now)
 			}
 		}
 		if policed {
@@ -457,6 +484,7 @@ var (
 	_ uplinkController = (*wg.Tunnel)(nil)
 	_ ccReporter       = (*wg.Tunnel)(nil)
 	_ innerWaiter      = (*wg.Tunnel)(nil)
+	_ fecViewer        = (*wg.Tunnel)(nil)
 )
 
 // ccSnapshot is the tunnel's controllers as Stats shows them, read off the Stats path: wg's UplinkCC takes the

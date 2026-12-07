@@ -299,17 +299,17 @@ func NewEngine() *Engine {
 	return &Engine{level: cover.Balanced, tunnelCC: newEngineTunnelCC()}
 }
 
+// defaultTunnelCC is a new engine's congestion control (the switch: tunnelCCNewReno restores the old default).
+var defaultTunnelCC = tunnelCCAuto
+
 // newEngineTunnelCC merges the two switches (merge r16-shield × r16-decide): defaultTunnelCC, unless the Solomon
-// push's pushAutoCC is off, which restores NewReno.
+// push's pushAutoCC is off (NewReno).
 func newEngineTunnelCC() int64 {
 	if pushTunnelCC() == tunnelCCNewReno {
 		return tunnelCCNewReno
 	}
 	return defaultTunnelCC
 }
-
-// defaultTunnelCC is a new engine's congestion control (the switch: tunnelCCNewReno restores the old default).
-var defaultTunnelCC = tunnelCCAuto
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
 // StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
