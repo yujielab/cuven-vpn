@@ -113,6 +113,8 @@ func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, re
 	if len(candidates) == 0 {
 		return nil, errFamilyUnsupported
 	}
+	// Addresses that froze recently on this network go last (the IP-freeze rule).
+	candidates = m.freezeOrder(hint.Key(), candidates)
 	if m.addressRace && len(candidates) > 1 {
 		return m.connectRace(ctx, candidates, hint)
 	}
