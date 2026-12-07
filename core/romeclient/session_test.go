@@ -1,0 +1,260 @@
+package romeclient
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net/http"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
+	"github.com/yujielab/cuven-vpn/core/rome"
+)
+
+// fakeStream is a request stream: the client writes up (the server reads it), the server writes down.
+type fakeStream struct {
+	req      *http.Request
+	upR      *io.PipeReader
+	upW      *io.PipeWriter
+	downR    *io.PipeReader
+	downW    *io.PipeWriter
+	response chan *http.Response
+}
+
+func newFakeStream(req *http.Request) *fakeStream {
+	s := &fakeStream{req: req, response: make(chan *http.Response, 1)}
+	s.upR, s.upW = io.Pipe()
+	s.downR, s.downW = io.Pipe()
+	return s
+}
+
+func (s *fakeStream) Read(b []byte) (int, error)  { return s.downR.Read(b) }
+func (s *fakeStream) Write(b []byte) (int, error) { return s.upW.Write(b) }
+func (s *fakeStream) CloseWrite() error           { return s.upW.Close() }
+func (s *fakeStream) Reset() {
+	s.upW.CloseWithError(errFlowFailed)
+	s.downW.CloseWithError(errFlowFailed)
+}
+func (s *fakeStream) SendDatagram([]byte) error { return ErrNoDatagrams }
+func (s *fakeStream) ReceiveDatagram(ctx context.Context) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (s *fakeStream) MaxDatagramPayload() int   { return 0 }
+func (s *fakeStream) RaiseReceiveWindow(uint64) {}
+func (s *fakeStream) Response(ctx context.Context) (*http.Response, error) {
+	select {
+	case r := <-s.response:
+		return r, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// fakeCarrier is a carrier T connection whose handshake is complete, with a fixed exporter.
+type fakeCarrier struct {
+	opened chan *fakeStream
+	done   chan struct{}
+	once   sync.Once
+}
+
+func newFakeCarrier() *fakeCarrier {
+	return &fakeCarrier{opened: make(chan *fakeStream, 8), done: make(chan struct{})}
+}
+
+var closedCh = func() chan struct{} { c := make(chan struct{}); close(c); return c }()
+
+func (c *fakeCarrier) Kind() CarrierKind { return CarrierT }
+func (c *fakeCarrier) Open(_ context.Context, req *http.Request) (Stream, error) {
+	s := newFakeStream(req)
+	c.opened <- s
+	return s, nil
+}
+func (c *fakeCarrier) Exporter() rome.Exporter {
+	return func(label string, ctx []byte, n int) ([]byte, error) { return make([]byte, n), nil }
+}
+func (c *fakeCarrier) ServerName() string                 { return "relay.test" }
+func (c *fakeCarrier) HandshakeComplete() <-chan struct{} { return closedCh }
+func (c *fakeCarrier) Early() bool                        { return false }
+func (c *fakeCarrier) ServerH3Settings() *http3.Settings  { return nil }
+func (c *fakeCarrier) Close() error                       { c.once.Do(func() { close(c.done) }); return nil }
+func (c *fakeCarrier) Done() <-chan struct{}              { return c.done }
+
+// recordingTickets is a TicketStore that records what the session hands it.
+type recordingTickets struct {
+	noTickets
+	mu      sync.Mutex
+	put     []rome.TicketCapsule
+	pending *rome.TicketCapsule
+}
+
+func (r *recordingTickets) Put(t rome.TicketCapsule) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.put = append(r.put, t)
+}
+
+func (r *recordingTickets) Take() (*rome.TicketCapsule, *EarlyState, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.pending
+	r.pending = nil
+	return t, nil, t != nil
+}
+
+func (r *recordingTickets) puts() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.put)
+}
+
+func testLink(t *testing.T) (rome.Link, ed25519.PublicKey) {
+	t.Helper()
+	var l rome.Link
+	l.Name, l.Port, l.SNI = "t", 443, "relay.test"
+	l.Hosts = []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	l.Seed[0] = 7
+	return l, l.PrivateKey().Public().(ed25519.PublicKey)
+}
+
+// withFakeDial makes dialRace return the carriers from next, in order.
+func withFakeDial(t *testing.T, carriers ...*fakeCarrier) {
+	t.Helper()
+	saved := dialRace
+	var mu sync.Mutex
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(carriers) == 0 {
+			return nil, errors.New("no more carriers")
+		}
+		c := carriers[0]
+		carriers = carriers[1:]
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+}
+
+func answer(s *fakeStream, status int) {
+	s.response <- &http.Response{StatusCode: status, Header: http.Header{}}
+}
+
+// R1: a type 1 login the server can verify, tickets and settings to the store, and GOAWAY "user disabled" ends the
+// session with ErrRefused.
+func TestSessionKeyLoginTicketsGoAway(t *testing.T) {
+	link, pub := testLink(t)
+	c := newFakeCarrier()
+	withFakeDial(t, c)
+	store := &recordingTickets{}
+	s := New(Config{Link: link, Tickets: store})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	auth, err := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization"))
+	if err != nil || auth.Type != rome.AuthKey {
+		t.Fatalf("authorization %v %v", auth, err)
+	}
+	if !rome.VerifyKey(&auth, pub, c.Exporter(), "relay.test") {
+		t.Fatal("the server cannot verify the login")
+	}
+	if ctrl.req.Header.Get(rome.HeaderSession) != "?1" || ctrl.req.Method != http.MethodConnect {
+		t.Fatalf("not a carrier T session request: %v %v", ctrl.req.Method, ctrl.req.Header)
+	}
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	var b []byte
+	b = rome.AppendSettings(b, rome.Settings{rome.SettingResumeGraceMS: 30000})
+	b = rome.AppendTicket(b, &rome.TicketCapsule{Ticket: []byte("opaque"), Lifetime: 3600})
+	if _, err := ctrl.downW.Write(b); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for store.puts() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if store.puts() != 1 {
+		t.Fatal("the ticket did not reach the store")
+	}
+	if _, err := ctrl.downW.Write(rome.AppendGoAway(nil, rome.GoAwayDisabled, 0)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("GOAWAY did not end the session")
+	}
+	if !errors.Is(s.Err(), ErrRefused) {
+		t.Fatalf("err %v", s.Err())
+	}
+}
+
+// R1: a ticket the server refuses (spent before a restart) is dropped and the login is retried with the key.
+func TestSessionSpentTicketRetriesWithKey(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	store := &recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("spent")}}
+	s := New(Config{Link: link, Tickets: store})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	if a, _ := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization")); a.Type != rome.AuthTicket {
+		t.Fatalf("first login type %d, want a ticket", a.Type)
+	}
+	answer(ctrl, http.StatusNotFound) // the website's answer to a spent ticket
+	ctrl2 := <-second.opened
+	if a, _ := rome.ParseAuthorization(ctrl2.req.Header.Get("Authorization")); a.Type != rome.AuthKey {
+		t.Fatalf("retry login type %d, want the key", a.Type)
+	}
+	answer(ctrl2, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if store.puts() != 0 {
+		t.Fatal("the spent ticket was put back")
+	}
+}
+
+// 高安全模式 keeps no tickets: the session never asks the store.
+func TestSessionHighSecurityNoTickets(t *testing.T) {
+	link, _ := testLink(t)
+	store := &recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("x")}}
+	s := New(Config{Link: link, Tickets: store, HighSecurity: true})
+	defer s.Close()
+	if _, _, ok := s.tickets.Take(); ok {
+		t.Fatal("高安全模式 used the ticket store")
+	}
+}
+
+// Check (the engine's wake check) sends a PING; without a PONG within 3 s the session moves to a new connection,
+// even with no flow active.
+func TestSessionCheckReconnectsWithoutPong(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	s.Check()
+	select {
+	case ctrl2 := <-second.opened:
+		answer(ctrl2, http.StatusOK)
+	case <-time.After(6 * time.Second):
+		t.Fatal("no reconnect after an unanswered check")
+	}
+}

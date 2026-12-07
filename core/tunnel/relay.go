@@ -183,9 +183,10 @@ func (t *Tunnel) relayUDP(flow *flow, local *gonet.UDPConn, session udpSession, 
 			if err != nil || netip.AddrPortFrom(from.Addr().Unmap(), from.Port()) != address {
 				continue
 			}
-			if _, err := local.Write(payload); err == nil {
-				flow.touch()
-			}
+			// Touch before the write: once the write returns, the app may already have the payload and act on
+			// it, so a touch after it could land later than activity on another flow that the payload caused.
+			flow.touch()
+			_, _ = local.Write(payload)
 		}
 	}()
 	// Eviction and tunnel shutdown cancel ctx. Closing the local socket
