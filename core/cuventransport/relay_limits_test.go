@@ -1110,3 +1110,32 @@ func TestRelaySettleRespectsMaxPeers(t *testing.T) {
 		t.Fatal("the next newcomer was admitted as a settled session beyond MaxPeers")
 	}
 }
+
+// TestRelayRefusedInitiationRetry (lead round 3, lead a): an initiation refused
+// for want of room is refused again when replayed from the same address once
+// room frees, while the client's honest retry (a new initiation, sealed anew,
+// so a new nonce) is admitted.
+func TestRelayRefusedInitiationRetry(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeers: 1})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	holder, client := localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, holder, codec, now, 1, wireGuardData(9))
+	refused := encode(t, codec, Data, handshakeInitiation(0x31))
+	r.deliver(now, socketAddr(client), refused)
+	expectSilence(t, upstream, "an initiation was admitted with no room")
+	r.remove(socketAddr(holder)) // room frees
+	r.deliver(now.Add(time.Second), socketAddr(client), refused)
+	expectSilence(t, upstream, "a refused initiation replayed from its own address was admitted")
+	if r.peers[socketAddr(client)] != nil {
+		t.Fatal("the replay started a session")
+	}
+	retry := encode(t, codec, Data, handshakeInitiation(0x32))
+	r.deliver(now.Add(2*time.Second), socketAddr(client), retry)
+	if request, _ := read(t, upstream); !bytes.Equal(request, handshakeInitiation(0x32)) {
+		t.Fatal("the honest retry was not forwarded")
+	}
+	if r.peers[socketAddr(client)] == nil {
+		t.Fatal("the honest retry got no session")
+	}
+}
