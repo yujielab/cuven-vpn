@@ -54,7 +54,9 @@ type Config struct {
 	// AllowEarly permits 0-RTT. The engine sets it only in 标准模式 without the persona (the owner's 0-RTT ruling,
 	// as wg's 快速恢复连接); off, a ticket is still used, after the handshake (R1).
 	AllowEarly bool
-	// Persona dials carrier Q and T with the browser persona's first flight (Initial 1200 B, lead 2026-12-07).
+	// Persona dials carrier Q with the browser persona's QUIC ClientHello and transport parameters (Initial capped
+	// at 1200 B, lead 2026-12-07), never with 0-RTT, and carrier T with the persona's TLS hello. On Q it does so
+	// whatever chrometls's process-wide QUIC switch says; an error fails the Q dial (the race falls back to T).
 	Persona bool
 	// DialFirst completes the device's TCP handshake only after the flow's 200 (spec §6.2; 连接前先确认目标).
 	DialFirst bool
