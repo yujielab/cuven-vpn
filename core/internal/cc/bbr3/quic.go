@@ -2,6 +2,7 @@ package bbr3
 
 import (
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go/congestion"
@@ -26,6 +27,10 @@ type QUIC struct {
 	// report spurious, so a late acknowledgement of one (OnSpuriousLoss) undoes nothing: no loss was counted for it.
 	abandoned [congestion.MaxAbandoned]int64
 	nextAban  int
+	// resume is a careful-resume initial window (NewQUICResume), used by the first Start only; last is the window
+	// after the latest ACK event, readable from any goroutine (LastWindow).
+	resume int
+	last   atomic.Int64
 }
 
 type slot struct {
@@ -40,6 +45,16 @@ func NewQUIC() congestion.Controller {
 	return &QUIC{rng: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))}
 }
 
+// NewQUICResume is NewQUIC starting from window bytes instead of the default initial window (LOSSY-5 careful resume,
+// Solomon push): the caller passes half a window this path held recently. Startup paces it from the start
+// (initPacingRate), so it is never sent as a burst. 0 is NewQUIC.
+func NewQUICResume(window int) *QUIC {
+	return &QUIC{rng: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())), resume: max(window, 0)}
+}
+
+// LastWindow is the congestion window after the latest ACK event (0 before any); safe from any goroutine.
+func (q *QUIC) LastWindow() int { return int(q.last.Load()) }
+
 // initialRing is the ring's first size: 16 packets (about 1 KiB), doubled as the packets in flight need.
 const initialRing = 16
 
@@ -52,7 +67,8 @@ func (q *QUIC) Start(s congestion.State) {
 		srtt = s.RTT.SmoothedRTT()
 	}
 	mss := s.MaxDatagramSize
-	q.c = New(Config{MSS: mss, InitialCwnd: max(10*mss, s.BytesInFlight+mss), SRTT: srtt, Rand: q.rng}, s.Now)
+	q.c = New(Config{MSS: mss, InitialCwnd: max(10*mss, s.BytesInFlight+mss, q.resume), SRTT: srtt, Rand: q.rng}, s.Now)
+	q.resume = 0 // a path migration's restart forgets the old path
 	q.ring = make([]slot, initialRing)
 	for i := range q.ring {
 		q.ring[i].pn = -1
@@ -164,6 +180,9 @@ func (q *QUIC) OnAckEvent(e congestion.AckEvent) {
 	q.inflight = ev.InFlight
 	q.rttSampled, q.ce = false, 0
 	q.c.OnAck(&ev)
+	if q.c.Check() == nil {
+		q.last.Store(int64(q.c.Window()))
+	}
 }
 
 // OnAppLimited is patch 19's app-limited signal (§4.1.2.4): the send loop ran dry while the controller allowed
