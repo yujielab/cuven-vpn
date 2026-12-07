@@ -82,6 +82,16 @@ func (p *egressPolicy) allowed(destination netip.AddrPort) bool {
 	return !p.isOwn(addr)
 }
 
+// exempt reports whether addr is in the allow list (RelayConfig.EgressAllow: tests and the lab).
+func (p *egressPolicy) exempt(addr netip.Addr) bool {
+	for _, prefix := range p.allow {
+		if prefix.Contains(addr.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
 // isOwn reports whether addr is one of the host's addresses, or true for every address while they cannot be read
 // (fail closed: a relay that cannot tell its own addresses would let a client reach services bound to them).
 func (p *egressPolicy) isOwn(addr netip.Addr) bool {
