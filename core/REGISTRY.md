@@ -355,8 +355,12 @@ One report tags every non-payload byte by source: U1, U5, U6, morph, CMR, P5, P8
 FEC (D19-LOSSY-1, reserved: repair symbols and bounded retransmissions) is its own tag, outside the 混淆 caps: it is
 charged to the outer congestion window, shown on its own, and a FOCI cell must show offered bytes do not rise under
 injected loss. DUP (D19-LOSSY-E: the copies of flow-start messages, both directions) is another tag outside the 混淆
-caps, capped at 3 % of the bytes sent plus 16 KiB in each direction; counted by `wg.Tunnel.FlowDuplicates` (client)
-and `cuventransport.FlowDupCopies` (relay).
+caps, capped at 3 % of the bytes sent plus 16 KiB in each direction; counted by `wg.Tunnel.FlowDuplicates` and
+`FlowDuplicateBytes` (client; the copies are sealed outside the 混淆 layer, which neither holds nor counts them) and
+`cuventransport.FlowDupCopies` (relay). Copies go 8–15 ms after their originals and the burst-tail gap is 4–8 ms, both
+drawn uniformly per copy or burst, and each copy gets its own envelope padding. The remaining tell: a second datagram
+of about the original's size within 8–15 ms after handshakes, flow starts, burst ends and (relay) the first data after
+50 ms of downstream silence. LOSSY-E stays off and 实验性 until a classifier cell shows it is no worse.
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 
