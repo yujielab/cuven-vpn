@@ -752,7 +752,8 @@ func run(args []string) error {
 	}
 	sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: b.commit, When: time.Now(), Machine: fieldlab.ThisMachine(),
 		Method: fmt.Sprintf("Bulk transfer through the tunnel: a warm-up of max(3 s, 20 × RTT), then goodput over %v counted "+
-			"from the first read after it, by when the bytes are read (upload: by the server, as it receives them). Rows run "+
+			"from the first read after it, by when the bytes are read, leaving out its first second (seconds 2-10 of a 10 s span; "+
+			"a tunnel's warm-up backlog drains into it) (upload: by the server, as it receives them). Rows run "+
 			"interleaved: at each run index every row that still needs runs goes once, in an order rotated by the index, on "+
 			"the same path seed. A run the harness fails (a helper does not start or exits, no data after the warm-up) is "+
 			"rerun and never compared. A run with a gap of %v or more between reads inside the span, or on a clean path a "+
