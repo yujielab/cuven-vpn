@@ -143,9 +143,8 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 
 ## Default in 标准 (r17)
 
-- **Client:** `core/mobile` `tcpTermDefaultOn` (true) turns TCP 加速 on in 标准模式 on HTTPS/3 with no row saved;
-  the new row 关闭 TCP 加速 (`tcp-term-off`) opts out. The opt-in row `tcp-term` still works. 高安全, 智能 and
-  non-HTTPS/3 starts never ask for `trm` (`tcpTermConfig`). The BBRv1 `trm` uplink is unchanged.
+- **Client:** shield's `pushTCPTerm` (core/mobile/push_defaults.go) asks for `trm` in 标准 on HTTPS/3; 高安全 and
+  智能 never ask. The BBRv1 `trm` uplink is unchanged.
 - **Relay:** unchanged: `-tcp-termination` offers `trm` to every client that asks (loopback upstream, HTTPS/3).
 - **Installer:** `TCP_TERM_NEW_DEFAULT` (1; env `CUVEN_TCP_TERM_NEW_DEFAULT`) adds `-tcp-termination` on a new
   installation unless `--no-tcp-termination`; an existing installation keeps its stored setting. A relay build
