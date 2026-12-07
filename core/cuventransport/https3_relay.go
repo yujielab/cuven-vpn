@@ -620,11 +620,13 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	case overflow && a.overflow >= a.overflowCap:
 		return nil, errHTTPS3Busy
 	}
-	if overShare {
-		a.closeStalledLocked(now, own)
+	// A newcomer that closes a stalled overflow handshake takes its place in the overflow: closing it freed no
+	// place within the budget.
+	if overShare && a.closeStalledLocked(now, own) == closedOverflow {
+		overflow = true
 	}
-	if full && !overflow {
-		a.closeStalledLocked(now, anySlot)
+	if full && !overflow && a.closeStalledLocked(now, anySlot) == closedOverflow {
+		overflow = true
 	}
 	if overflow {
 		a.overflow++
@@ -664,11 +666,19 @@ func btoi(b bool) int {
 	return 0
 }
 
-// closeStalledLocked closes the oldest unfinished handshake for which match holds that HTTP/3 has accepted (so it can
-// be closed) and that started at least stalledHandshakeAfter ago, and reports whether there was one: only a stalled
-// handshake goes, never a served connection. The age is counted from the first Initial, so it includes a Retry and
-// any retransmitted first flight.
-func (a *https3Admission) closeStalledLocked(now time.Time, match func(*https3Slot) bool) bool {
+// stalledClose is what closeStalledLocked closed.
+type stalledClose int
+
+const (
+	closedNone     stalledClose = iota
+	closedInBudget              // a handshake within the budget: a place freed
+	closedOverflow              // a handshake in the overflow: no place within the budget freed
+)
+
+// closeStalledLocked closes the oldest unfinished handshake for which match holds and that started at least
+// stalledHandshakeAfter ago, and reports what it closed: only a stalled handshake goes, never a served connection.
+// The age is counted from the first Initial, so it includes a Retry and any retransmitted first flight.
+func (a *https3Admission) closeStalledLocked(now time.Time, match func(*https3Slot) bool) stalledClose {
 	var oldest *https3Slot
 	for s := range a.slots {
 		if s.validated || s.abort == nil || now.Sub(s.started) < stalledHandshakeAfter || !match(s) {
@@ -679,11 +689,15 @@ func (a *https3Admission) closeStalledLocked(now time.Time, match func(*https3Sl
 		}
 	}
 	if oldest == nil {
-		return false
+		return closedNone
+	}
+	closed := closedInBudget
+	if oldest.overflow {
+		closed = closedOverflow
 	}
 	oldest.releaseLocked()
 	oldest.abort()
-	return true
+	return closed
 }
 
 // makeRoomLocked reports whether one more validated, unauthorized connection
@@ -850,8 +864,9 @@ func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func(), mayEvic
 		// Only an overflow slot, and with the overflow left out: a handshake admitted within the budget has its
 		// place, and other overflow slots (perhaps never accepted) must not make it pay for theirs.
 		if s.overflow && (a.total-a.overflow >= a.budget || a.unauthorizedLocked()-a.overflow >= a.preAuthCap) {
-			other := func(o *https3Slot) bool { return o != s }
-			if !mayEvict || !(a.evictLocked(now, s.bucket, other) || a.closeStalledLocked(now, other)) {
+			// Another overflow handshake is no candidate: closing it frees no place within the budget.
+			other := func(o *https3Slot) bool { return o != s && !o.overflow }
+			if !mayEvict || !(a.evictLocked(now, s.bucket, other) || a.closeStalledLocked(now, other) != closedNone) {
 				return false
 			}
 		}

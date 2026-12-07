@@ -694,3 +694,62 @@ func TestOverflowCostsNoInBudgetHandshake(t *testing.T) {
 	cancel()
 	waitAdmissionEmpty(t, a)
 }
+
+// Closing a stalled overflow handshake frees no place within the budget (the reviewer's LOW 5), so: an overflow slot
+// that needs a place at serve never takes it from another overflow slot, and a newcomer that closes one at admission
+// takes its place in the overflow. The room never holds more than its size outside the overflow.
+func TestOverflowNeverPaysWithOverflow(t *testing.T) {
+	a := newHTTPS3Admission(64+preAuthBudget, 16)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	admit := func(ip net.IP) *https3Slot {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: true})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	inBudget := func() int {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.unauthorizedLocked() - a.overflow // nothing is authorized: the room is preAuthCap
+	}
+	// Young in-budget handshakes, one per address, fill the room; then two newcomers enter the overflow.
+	var overflow []*https3Slot
+	for i := 0; len(overflow) < 2; i++ {
+		s := admit(net.IPv4(198, 51, byte(i), 1))
+		if s == nil {
+			t.Fatal("refused before the overflow was full")
+		}
+		if s.overflow {
+			overflow = append(overflow, s)
+		}
+	}
+	if got := inBudget(); got != a.preAuthCap {
+		t.Fatalf("%d in the room, want %d", got, a.preAuthCap)
+	}
+	// The first overflow handshake stalls.
+	stalled, aborted := overflow[0], false
+	a.mu.Lock()
+	stalled.started = time.Now().Add(-stalledHandshakeAfter - time.Minute)
+	stalled.abort = func() { aborted = true }
+	a.mu.Unlock()
+	if overflow[1].serve(nil, time.Now(), func() {}, true) {
+		t.Fatal("an overflow slot was served with no place within the budget")
+	}
+	if aborted {
+		t.Fatal("an overflow slot closed another overflow handshake for a place it does not free")
+	}
+	newcomer := admit(net.IPv4(203, 0, 113, 1))
+	if newcomer == nil || !aborted {
+		t.Fatal("a newcomer at a full room did not take the stalled overflow handshake's place")
+	}
+	if !newcomer.overflow {
+		t.Fatal("a newcomer that closed an overflow handshake took a place within the budget")
+	}
+	if got := inBudget(); got > a.preAuthCap {
+		t.Fatalf("%d in the room, over %d", got, a.preAuthCap)
+	}
+	cancel()
+	waitAdmissionEmpty(t, a)
+}
