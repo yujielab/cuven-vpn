@@ -196,6 +196,27 @@ func (q *qCarrier) Handshaking() bool {
 		return q.early
 	}
 }
+
+// Heard is closed once the server answered on this connection: a packet from it, or the handshake done (review D).
+// An early (0-RTT) dial returns before that; until then the dial race goes on.
+func (q *qCarrier) Heard() <-chan struct{} {
+	heard := make(chan struct{})
+	go func() {
+		defer close(heard)
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for q.conn.ConnectionStats().PacketsReceived == 0 {
+			select {
+			case <-q.conn.HandshakeComplete():
+				return
+			case <-q.conn.Context().Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return heard
+}
 func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
 func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }
