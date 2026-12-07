@@ -483,9 +483,14 @@ func TestRelayMaxSessionsPerKey(t *testing.T) {
 			t.Fatalf("device %d lost its session", i)
 		}
 	}
-	// Key 0 holds devices 0 and 32; a third session ends device 0's.
+	// Key 0 holds devices 0 and 32; a third session waits over the cap and,
+	// once WireGuard has confirmed it, ends device 0's.
 	third := localSocket(t)
 	confirmDevice(t, r, upstream, third, codecs[0], now.Add(time.Millisecond), 99, wireGuardData(9))
+	if r.peers[socketAddr(devices[0])] == nil {
+		t.Fatal("an unconfirmed newcomer ended a confirmed session")
+	}
+	sendData(t, r, upstream, third, codecs[0], now.Add(2*time.Millisecond), 99, 1)
 	if r.peers[socketAddr(devices[0])] != nil {
 		t.Fatal("the key's oldest session survived a third")
 	}
@@ -521,6 +526,7 @@ func TestRelayKeyCapFreesSlotWhenFull(t *testing.T) {
 	}
 	rebound := localSocket(t)
 	confirmDevice(t, r, upstream, rebound, codecs[0], now.Add(time.Millisecond), 99, wireGuardData(9))
+	sendData(t, r, upstream, rebound, codecs[0], now.Add(2*time.Millisecond), 99, 1)
 	if r.peers[socketAddr(devices[0])] != nil || r.peers[socketAddr(rebound)] == nil || len(r.peers) != peers {
 		t.Fatalf("the rebound device was not admitted in its old session's place: %d sessions", len(r.peers))
 	}
@@ -528,5 +534,130 @@ func TestRelayKeyCapFreesSlotWhenFull(t *testing.T) {
 		if r.peers[socketAddr(devices[i])] == nil {
 			t.Fatalf("key %d's session was ended", i)
 		}
+	}
+}
+
+// sendData sends one transport message from client and reads it upstream.
+func sendData(t *testing.T, r *udpRelay, upstream, client *net.UDPConn, codec *Codec, now time.Time, index uint32,
+	counter uint64) {
+	t.Helper()
+	r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(index, counter)))
+	if request, _ := read(t, upstream); !bytes.Equal(request, transportData(index, counter)) {
+		t.Fatal("transport data was not forwarded")
+	}
+}
+
+// handshakeInitiation is a WireGuard handshake initiation (type 1, 148 bytes).
+func handshakeInitiation(tag byte) []byte {
+	frame := bytes.Repeat([]byte{tag}, 148)
+	copy(frame, []byte{1, 0, 0, 0})
+	return frame
+}
+
+// TestRelayReplayCannotEndSession (lead review of PROBE-D, MAJOR): an observer
+// without the key replays the victim's in-session envelopes from another
+// address under MaxSessionsPerKey 1. The victim's confirmed session survives:
+// a handshake envelope is refused as a replay (its nonce is in the shared
+// cache), and a transport envelope of a previous keypair after the victim
+// rebuilt makes only an unconfirmed session, which never ends a confirmed one
+// and is swept.
+func TestRelayReplayCannotEndSession(t *testing.T) {
+	for _, version := range []Version{Version3, Version2} {
+		t.Run(fmt.Sprint("v", version), func(t *testing.T) {
+			key := bytes.Repeat([]byte{7}, KeySize)
+			r, upstream := newTestRelay(t, RelayConfig{Key: key, MaxSessionsPerKey: 1, Version: version})
+			codec := testVersionCodec(t, 7, version)
+			now := time.Now()
+			victim, attacker := localSocket(t), localSocket(t)
+			confirmDevice(t, r, upstream, victim, codec, now, 1, wireGuardData(9))
+
+			// The rekey initiation, sent in-session and captured.
+			initiation := encode(t, codec, Data, handshakeInitiation(0x11))
+			r.deliver(now, socketAddr(victim), initiation)
+			read(t, upstream)
+			if version == Version2 {
+				// The legacy ring has rotated past it: v2 has no timestamp.
+				r.legacyData = newReplayCache(replayCapacity)
+			}
+			r.deliver(now.Add(time.Second), socketAddr(attacker), initiation)
+			if version == Version3 {
+				expectSilence(t, upstream, "a replayed in-session handshake started a session")
+			} else {
+				drain(upstream) // v2: no shared cache entry outlives the ring; the key rule must hold
+			}
+			if r.peers[socketAddr(victim)] == nil {
+				t.Fatal("a replayed handshake ended the victim's session")
+			}
+			r.sweep(now.Add(unconfirmedPeerTTL + time.Second))
+			if r.peers[socketAddr(victim)] == nil || r.peers[socketAddr(attacker)] != nil {
+				t.Fatal("after the sweep: victim gone or the replay's session kept")
+			}
+
+			// Previous-keypair transport data replayed after the victim rebuilt
+			// from a new address: replaysSession no longer knows the index.
+			old := encode(t, codec, Data, transportData(1, 5))
+			r.deliver(now, socketAddr(victim), old)
+			read(t, upstream)
+			rebuilt := localSocket(t)
+			r.remove(socketAddr(victim))
+			confirmDevice(t, r, upstream, rebuilt, codec, now.Add(2*time.Second), 2, wireGuardData(9))
+			sendData(t, r, upstream, rebuilt, codec, now.Add(2*time.Second), 2, 1)
+			r.deliver(now.Add(3*time.Second), socketAddr(attacker), old)
+			drain(upstream)
+			if r.peers[socketAddr(rebuilt)] == nil {
+				t.Fatal("a replayed transport envelope ended the rebuilt session")
+			}
+		})
+	}
+}
+
+// TestRelayJunkDoesNotKeepConfirmation (minor a): a session WireGuard stopped
+// answering for IdleTimeout counts as unconfirmed again, however much junk
+// keeps it active, so it is held to MaxPeersPerIP and can be evicted.
+func TestRelayJunkDoesNotKeepConfirmation(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeersPerIP: 1,
+		IdleTimeout: time.Minute})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	stale, fresh := localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, stale, codec, now, 1, wireGuardData(9))
+	later := now.Add(2 * time.Minute)
+	for i := range 3 { // junk that keeps lastActive fresh; WireGuard never answers it
+		sendData(t, r, upstream, stale, codec, now.Add(time.Duration(i+1)*40*time.Second), 1, uint64(10+i))
+	}
+	if r.live(later, r.peers[socketAddr(stale)]) {
+		t.Fatal("a session unanswered for IdleTimeout is still live")
+	}
+	r.deliver(later, socketAddr(fresh), encode(t, codec, Data, transportData(2, 0)))
+	read(t, upstream)
+	if r.peers[socketAddr(stale)] != nil || r.peers[socketAddr(fresh)] == nil {
+		t.Fatal("the stale session was still exempt from the per-IP limit")
+	}
+}
+
+// TestRelayCookieSessionWaitsForRetry (minor b): a cookie-answered session
+// outlives unconfirmedPeerTTL until cookiePeerTTL, so WireGuard's MAC2 retry
+// finds it, and is evicted after sessions without any answer.
+func TestRelayCookieSessionWaitsForRetry(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxPeersPerIP: 2})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	cookie, silent, third := localSocket(t), localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, cookie, codec, now, 1, cookieReply())
+	r.deliver(now.Add(time.Millisecond), socketAddr(silent), encode(t, codec, Data, transportData(2, 0)))
+	read(t, upstream)
+	// At the per-IP limit, the silent session goes first although it is newer.
+	r.deliver(now.Add(2*time.Millisecond), socketAddr(third), encode(t, codec, Data, transportData(3, 0)))
+	read(t, upstream)
+	if r.peers[socketAddr(silent)] != nil || r.peers[socketAddr(cookie)] == nil {
+		t.Fatal("the cookie-answered session was evicted before the silent one")
+	}
+	r.sweep(now.Add(unconfirmedPeerTTL + 500*time.Millisecond))
+	if r.peers[socketAddr(cookie)] == nil {
+		t.Fatal("the cookie-answered session was swept before the MAC2 retry")
+	}
+	r.sweep(now.Add(cookiePeerTTL))
+	if r.peers[socketAddr(cookie)] != nil {
+		t.Fatal("the cookie-answered session outlived cookiePeerTTL")
 	}
 }

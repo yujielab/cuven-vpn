@@ -30,8 +30,16 @@ var (
 	// first envelope under the new key.
 	pqPendingTTL       = 10 * time.Second
 	unconfirmedPeerTTL = 5 * time.Second
+	// cookiePeerTTL keeps a session whose only answer was a cookie reply long
+	// enough for WireGuard's MAC2 retry (REKEY_TIMEOUT 5 s plus up to 334 ms
+	// of jitter plus a round trip) to arrive on it.
+	cookiePeerTTL      = 7 * time.Second
 	relaySweepInterval = time.Second
 )
+
+// sessionHandshakeLimit bounds the in-session WireGuard handshake messages
+// (types 1 to 3) whose nonces a session adds to the shared freshness cache.
+var sessionHandshakeLimit = sourceLimit{rate: 1, burst: 8}
 
 // RelayConfig configures a relay listener. Key and Keys are merged; a raw UDP
 // relay accepts up to 32 distinct keys and an HTTPS relay up to 256, so
@@ -42,9 +50,11 @@ type RelayConfig struct {
 	Upstream netip.AddrPort
 	MaxPeers int
 	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64
-	// that WireGuard has not yet confirmed; confirmed sessions are bounded by
+	// that WireGuard has not confirmed; confirmed sessions are bounded by
 	// MaxPeers alone, so devices behind one carrier-grade NAT address all
-	// connect (PROBE-D). Zero selects 16.
+	// connect (PROBE-D). On raw UDP a session counts as confirmed while
+	// WireGuard has answered it with a handshake response or transport data
+	// within IdleTimeout; cookie replies do not count. Zero selects 16.
 	MaxPeersPerIP int
 	IdleTimeout   time.Duration
 	// Version selects the envelope version. Zero selects version 3. Versions
@@ -55,9 +65,12 @@ type RelayConfig struct {
 	KeyRing *KeyRing
 	// FlowDupCopies, when set, counts this relay's LOSSY-E copies (relay_dup.go), besides the process-wide count.
 	FlowDupCopies *atomic.Uint64
-	// MaxSessionsPerKey bounds concurrent carrier sessions per relay key, on
-	// HTTPS and on raw UDP; a new session closes the key's oldest. Zero means
-	// unlimited.
+	// MaxSessionsPerKey bounds concurrent carrier sessions per relay key; a
+	// new session closes the key's oldest. Zero means unlimited. On raw UDP a
+	// session WireGuard has not confirmed never ends a confirmed one: at the
+	// cap it ends the key's oldest unconfirmed session or waits over the cap
+	// (at most MaxPeers/8 such sessions) and ends the key's oldest confirmed
+	// session only once WireGuard confirms it.
 	MaxSessionsPerKey int
 	// Negotiation is what an HTTPS relay offers through WP-NEG. The zero
 	// value offers nothing: the relay then answers a negotiating client with
@@ -344,6 +357,9 @@ type udpRelay struct {
 	codecs   []*Codec
 	peers    map[netip.AddrPort]*relayPeer
 	perIP    map[netip.Addr]int
+	// overKey counts sessions admitted over MaxSessionsPerKey that have not
+	// confirmed yet; at most MaxPeers/8 (at least 1).
+	overKey int
 	// fresh holds the nonces of Probes from addresses without a confirmed
 	// session and of Data that would create a session. sessionProbes holds
 	// those of Probes from confirmed sessions.
@@ -459,7 +475,7 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 	if r.legacyData != nil && !r.legacyData.add(nonce) {
 		return
 	}
-	if !r.canAdmit(remote, codec) || !r.insertFresh(now, remote, nonce) {
+	if !r.canAdmit(now, remote, codec) || !r.insertFresh(now, remote, nonce) {
 		return
 	}
 	if peer = r.admit(now, remote, codec, codec); peer != nil {
@@ -509,6 +525,18 @@ func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *rel
 	if r.legacyData != nil && !r.legacyData.add(nonce) {
 		return
 	}
+	if binary.LittleEndian.Uint32(payload[:4]) != 4 {
+		// A handshake message's envelope must not start a session from another
+		// address: replaysSession covers transport data only. A session sends
+		// a few per two minutes; more are dropped. The add is best effort: a
+		// full cache (a flood from other sources) must not stop a rekey.
+		if r.fresh.contains(now, nonce) || peer.handshakes.fill(now, sessionHandshakeLimit) < 1 {
+			return
+		}
+		peer.handshakes.tokens--
+		r.fresh.add(now, nonce)
+	}
+	r.settleOverKey(now, remote, peer)
 	r.forward(now, peer, payload)
 }
 
@@ -628,7 +656,7 @@ func (r *udpRelay) handlePending(now time.Time, remote netip.AddrPort, packet, d
 		if r.peers[remote] != nil {
 			r.remove(remote)
 		}
-		if !r.canAdmit(remote, pending.static) {
+		if !r.canAdmit(now, remote, pending.static) {
 			return true
 		}
 		r.dropPending(remote)
@@ -689,16 +717,98 @@ func (r *udpRelay) open(dst, packet []byte) (*Codec, Kind, []byte, bool) {
 // canAdmit reports whether admit can create a session for remote under the
 // relay key static, without evicting anything, so a nonce is not spent on a
 // session that cannot exist.
-func (r *udpRelay) canAdmit(remote netip.AddrPort, static *Codec) bool {
+func (r *udpRelay) canAdmit(now time.Time, remote netip.AddrPort, static *Codec) bool {
 	bucket := ipBucket(remote.Addr())
-	if r.unconfirmedAtLimit(bucket) && !r.findUnconfirmed(bucket, true).IsValid() {
+	if r.unconfirmedAtLimit(now, bucket) && !r.findUnconfirmed(now, bucket, true).IsValid() {
 		return false
 	}
-	keyFull := r.oldestOfKey(static).IsValid() // admit frees one of the key's slots
-	if len(r.peers) >= r.cfg.MaxPeers && !keyFull && !r.findUnconfirmed(bucket, false).IsValid() {
+	plan := r.keyPlan(now, static)
+	if plan == keyRefuse {
+		return false
+	}
+	// At the key's cap a slot of the key is freed (keyEvict) or the newcomer
+	// waits over the cap (keyOver), so MaxPeers does not stop it.
+	if len(r.peers) >= r.cfg.MaxPeers && plan == keyFree && !r.findUnconfirmed(now, bucket, false).IsValid() {
 		return false
 	}
 	return len(r.workerSlots) < cap(r.workerSlots)
+}
+
+// keyAction is what admission does about MaxSessionsPerKey.
+type keyAction int
+
+const (
+	keyFree   keyAction = iota // under the cap, or no cap
+	keyEvict                   // at the cap: end the key's oldest unconfirmed session
+	keyOver                    // at the cap, all confirmed: admit over it until the newcomer confirms
+	keyRefuse                  // at the cap, all confirmed, no room over it
+)
+
+// keyPlan decides the per-key step for a new session of the relay key static.
+// A session WireGuard has not confirmed never ends a confirmed one: an
+// envelope replayed from another address by an observer without the key
+// would otherwise end the victim's session (lead review of PROBE-D). The key's
+// oldest confirmed session ends only once the newcomer confirms
+// (settleOverKey), which a replay never does.
+func (r *udpRelay) keyPlan(now time.Time, static *Codec) keyAction {
+	if r.cfg.MaxSessionsPerKey == 0 {
+		return keyFree
+	}
+	n, unconfirmed := 0, false
+	for _, peer := range r.peers {
+		if peer.static == static {
+			n++
+			unconfirmed = unconfirmed || !r.live(now, peer)
+		}
+	}
+	switch {
+	case n < r.cfg.MaxSessionsPerKey:
+		return keyFree
+	case unconfirmed:
+		return keyEvict
+	case r.overKey < max(1, r.cfg.MaxPeers/8):
+		return keyOver
+	default:
+		return keyRefuse
+	}
+}
+
+// oldestOfKey returns the oldest session of static, live (confirmed within
+// IdleTimeout) or not as asked, other than skip; the zero address if none.
+func (r *udpRelay) oldestOfKey(now time.Time, static *Codec, live bool, skip *relayPeer) netip.AddrPort {
+	var oldest netip.AddrPort
+	var found *relayPeer
+	for remote, peer := range r.peers {
+		if peer.static != static || peer == skip || r.live(now, peer) != live {
+			continue
+		}
+		if found == nil || peer.created.Before(found.created) {
+			oldest, found = remote, peer
+		}
+	}
+	return oldest
+}
+
+// settleOverKey ends the key's oldest confirmed session once a session admitted
+// over MaxSessionsPerKey has itself been confirmed by WireGuard.
+func (r *udpRelay) settleOverKey(now time.Time, remote netip.AddrPort, peer *relayPeer) {
+	if !peer.overKey || !r.live(now, peer) {
+		return
+	}
+	peer.overKey = false
+	r.overKey--
+	if oldest := r.oldestOfKey(now, peer.static, true, peer); oldest.IsValid() {
+		r.remove(oldest)
+	}
+}
+
+// live reports whether WireGuard has answered peer with a handshake response or
+// transport data within IdleTimeout. Only a live session is exempt from
+// MaxPeersPerIP and safe from eviction by newcomers: a session kept open with
+// junk the upstream never answers stops counting as confirmed.
+func (r *udpRelay) live(now time.Time, peer *relayPeer) bool {
+	last := peer.lastConfirmed.Load()
+	return last != 0 && now.UnixNano()-last < int64(r.cfg.IdleTimeout)
 }
 
 // admit creates a session for remote, evicting the oldest unconfirmed session
@@ -707,15 +817,19 @@ func (r *udpRelay) canAdmit(remote netip.AddrPort, static *Codec) bool {
 // it came from, codec itself unless codec holds a post-quantum session key.
 func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Codec) *relayPeer {
 	bucket := ipBucket(remote.Addr())
-	if r.unconfirmedAtLimit(bucket) && !r.evictUnconfirmed(bucket, true) {
+	if r.unconfirmedAtLimit(now, bucket) && !r.evictUnconfirmed(now, bucket, true) {
 		return nil
 	}
-	// MaxSessionsPerKey: a new session ends the key's oldest, as on HTTPS, so
-	// one relay key cannot hold MaxPeers sessions from one address.
-	if oldest := r.oldestOfKey(static); oldest.IsValid() {
-		r.remove(oldest)
+	// MaxSessionsPerKey, as on HTTPS, so one relay key cannot hold MaxPeers
+	// sessions from one address; see keyPlan.
+	plan := r.keyPlan(now, static)
+	switch plan {
+	case keyRefuse:
+		return nil
+	case keyEvict:
+		r.remove(r.oldestOfKey(now, static, false, nil))
 	}
-	if len(r.peers) >= r.cfg.MaxPeers && !r.evictUnconfirmed(bucket, false) {
+	if plan != keyOver && len(r.peers) >= r.cfg.MaxPeers && !r.evictUnconfirmed(now, bucket, false) {
 		return nil
 	}
 	select {
@@ -728,9 +842,13 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Co
 		<-r.workerSlots
 		return nil
 	}
-	peer := &relayPeer{conn: conn, codec: codec, static: static, bucket: bucket, created: now, lastActive: now}
+	peer := &relayPeer{conn: conn, codec: codec, static: static, bucket: bucket, created: now, lastActive: now,
+		overKey: plan == keyOver}
 	r.peers[remote] = peer
 	r.perIP[bucket]++
+	if peer.overKey {
+		r.overKey++
+	}
 	r.workers.Go(func() {
 		defer func() { <-r.workerSlots }()
 		peer.reply(r.listener, remote)
@@ -742,46 +860,21 @@ func (r *udpRelay) admit(now time.Time, remote netip.AddrPort, codec, static *Co
 // WireGuard has not confirmed. Confirmed sessions do not count: they are real
 // devices, possibly many behind one carrier-grade NAT address, and MaxPeers
 // bounds them. The scan runs only when the bucket's total reaches the limit.
-func (r *udpRelay) unconfirmedAtLimit(bucket netip.Addr) bool {
+func (r *udpRelay) unconfirmedAtLimit(now time.Time, bucket netip.Addr) bool {
 	if r.perIP[bucket] < r.cfg.MaxPeersPerIP {
 		return false
 	}
 	unconfirmed := 0
 	for _, peer := range r.peers {
-		if peer.bucket == bucket && !peer.confirmed.Load() {
+		if peer.bucket == bucket && !r.live(now, peer) {
 			unconfirmed++
 		}
 	}
 	return unconfirmed >= r.cfg.MaxPeersPerIP
 }
 
-// oldestOfKey returns the oldest session of the relay key static when the key
-// holds MaxSessionsPerKey sessions, or the zero address (also when the cap is
-// zero, unlimited).
-func (r *udpRelay) oldestOfKey(static *Codec) netip.AddrPort {
-	if r.cfg.MaxSessionsPerKey == 0 {
-		return netip.AddrPort{}
-	}
-	var oldest netip.AddrPort
-	var found *relayPeer
-	n := 0
-	for remote, peer := range r.peers {
-		if peer.static != static {
-			continue
-		}
-		n++
-		if found == nil || peer.created.Before(found.created) {
-			oldest, found = remote, peer
-		}
-	}
-	if n < r.cfg.MaxSessionsPerKey {
-		return netip.AddrPort{}
-	}
-	return oldest
-}
-
-func (r *udpRelay) evictUnconfirmed(bucket netip.Addr, sameIP bool) bool {
-	oldest := r.findUnconfirmed(bucket, sameIP)
+func (r *udpRelay) evictUnconfirmed(now time.Time, bucket netip.Addr, sameIP bool) bool {
+	oldest := r.findUnconfirmed(now, bucket, sameIP)
 	if !oldest.IsValid() {
 		return false
 	}
@@ -789,20 +882,29 @@ func (r *udpRelay) evictUnconfirmed(bucket netip.Addr, sameIP bool) bool {
 	return true
 }
 
-// findUnconfirmed returns the address of the oldest unconfirmed session, of
-// bucket only when sameIP is set, or the zero address if there is none.
-func (r *udpRelay) findUnconfirmed(bucket netip.Addr, sameIP bool) netip.AddrPort {
-	var oldest netip.AddrPort
-	var found *relayPeer
+// findUnconfirmed returns the address of the oldest session that is not live,
+// of bucket only when sameIP is set, or the zero address if there is none.
+// Sessions without any answer go before those that got a cookie reply, which
+// may still be waiting for WireGuard's MAC2 retry.
+func (r *udpRelay) findUnconfirmed(now time.Time, bucket netip.Addr, sameIP bool) netip.AddrPort {
+	var oldest [2]netip.AddrPort // [0] no answer, [1] cookie seen
+	var found [2]*relayPeer
 	for remote, peer := range r.peers {
-		if peer.confirmed.Load() || (sameIP && peer.bucket != bucket) {
+		if r.live(now, peer) || (sameIP && peer.bucket != bucket) {
 			continue
 		}
-		if found == nil || peer.created.Before(found.created) {
-			oldest, found = remote, peer
+		i := 0
+		if peer.cookieSeen.Load() {
+			i = 1
+		}
+		if found[i] == nil || peer.created.Before(found[i].created) {
+			oldest[i], found[i] = remote, peer
 		}
 	}
-	return oldest
+	if found[0] != nil {
+		return oldest[0]
+	}
+	return oldest[1]
 }
 
 func (r *udpRelay) sweep(now time.Time) {
@@ -812,10 +914,16 @@ func (r *udpRelay) sweep(now time.Time) {
 		}
 	}
 	for remote, peer := range r.peers {
-		if peer.closed.Load() || now.Sub(peer.lastActive) >= r.cfg.IdleTimeout ||
-			(!peer.confirmed.Load() && now.Sub(peer.created) >= unconfirmedPeerTTL) {
-			r.remove(remote)
+		ttl := unconfirmedPeerTTL
+		if peer.cookieSeen.Load() {
+			ttl = cookiePeerTTL
 		}
+		if peer.closed.Load() || now.Sub(peer.lastActive) >= r.cfg.IdleTimeout ||
+			(!peer.confirmed.Load() && now.Sub(peer.created) >= ttl) {
+			r.remove(remote)
+			continue
+		}
+		r.settleOverKey(now, remote, peer)
 	}
 }
 
@@ -826,6 +934,9 @@ func (r *udpRelay) remove(remote netip.AddrPort) {
 	}
 	peer.conn.Close()
 	delete(r.peers, remote)
+	if peer.overKey {
+		r.overKey--
+	}
 	if r.perIP[peer.bucket]--; r.perIP[peer.bucket] <= 0 {
 		delete(r.perIP, peer.bucket)
 	}
@@ -850,8 +961,20 @@ type relayPeer struct {
 	// transport holds the WireGuard receiver index and the highest counter
 	// of the current and the previous keypair in this session's data.
 	transport [2]transportCounter
-	confirmed atomic.Bool // WireGuard has answered this session.
-	closed    atomic.Bool
+	// handshakes bounds the handshake nonces the session adds to the shared
+	// freshness cache.
+	handshakes tokenBucket
+	// overKey marks a session admitted over MaxSessionsPerKey; it ends the
+	// key's oldest confirmed session once it is confirmed itself.
+	overKey bool
+	// confirmed: WireGuard has answered with a handshake response or transport
+	// data at least once. lastConfirmed is when it last did (Unix ns); only a
+	// recent answer makes the session live (udpRelay.live).
+	confirmed     atomic.Bool
+	lastConfirmed atomic.Int64
+	// cookieSeen: WireGuard answered with a cookie reply.
+	cookieSeen atomic.Bool
+	closed     atomic.Bool
 }
 
 type transportCounter struct {
@@ -902,7 +1025,10 @@ func (p *relayPeer) reply(listener *net.UDPConn, remote netip.AddrPort) {
 			continue
 		}
 		if confirms(payload) {
+			p.lastConfirmed.Store(time.Now().UnixNano())
 			p.confirmed.Store(true)
+		} else if binary.LittleEndian.Uint32(payload[:4]) == 3 {
+			p.cookieSeen.Store(true)
 		}
 		data, err := p.codec.Seal(ServerToClient, Data, payload)
 		if err == nil {
