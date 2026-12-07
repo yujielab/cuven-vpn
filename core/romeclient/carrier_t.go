@@ -239,9 +239,12 @@ func (s *tStream) Response(ctx context.Context) (*http.Response, error) {
 // send RST_STREAM.
 func (s *tStream) Reset() {
 	s.reset.Do(func() {
-		_ = s.w.CloseWithError(errStreamReset)
-		s.body.abort()
+		// The request's context first: x/net/http2 then resets the stream itself, so closing the response body
+		// does not wait on it. The close still takes the connection's write lock (a blocked TCP write holds it), so
+		// it runs off the caller's goroutine: flows reset old-connection streams from install and end() (review A/B).
 		s.cancel()
+		_ = s.w.CloseWithError(errStreamReset)
+		go s.body.abort()
 	})
 }
 

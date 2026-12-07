@@ -230,3 +230,34 @@ func TestCarrierTStreamOutlivesOpenContext(t *testing.T) {
 		t.Fatalf("echo after the open's context ended: %q, %v", got, err)
 	}
 }
+
+// Review A/B: Reset never blocks its caller, even on a live stream whose response arrived (closing the response body
+// with a live request context waits on the stream in x/net/http2). Flows reset old-connection streams from install
+// and end(); a blocked Reset there stalls the session.
+func TestCarrierTResetDoesNotBlock(t *testing.T) {
+	s := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519MLKEM768})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, err := dialCarrier(ctx, s.config(false), CarrierT, s.addr, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	str, err := c.Open(ctx, connectRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rsp, err := str.Response(ctx); err != nil || rsp.StatusCode != http.StatusOK {
+		t.Fatalf("response %v, %v", rsp, err)
+	}
+	done := make(chan struct{})
+	go func() { str.Reset(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Reset blocked its caller")
+	}
+	if _, err := str.Write([]byte("x")); err == nil {
+		t.Fatal("a write after Reset succeeded")
+	}
+}
