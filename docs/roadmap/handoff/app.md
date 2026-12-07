@@ -69,6 +69,7 @@ copy of the app under another bundle id neither sees nor deletes it.
 | `git revert 98784031` (快速恢复连接's ⓘ: 「如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。」; every earlier fast-resume held pair is net zero, do not revert them) | hs's REL-1b follow-ups on dev: 2235de11, Hook f97cbf8b, fe53dbfd and R3's head-start fix |
 | `git revert 30d3cd66` (Stats.DatagramsSent/CapsulesSent/CapsuleDrops, hooks ceb88e8c stats.go + 5937524a stats_test.go + 9a26b2b2 stub, and the extension's read 7dc3d0c3: 诊断's 「HTTP/3 报文（本次连接）」 line shows) | hs's netpath capsule counters on dev |
 | `git revert 969b532a` (the extension's read 298e600f of MobileStats.splitPiecesSent/splitPiecesReceived/splitIncomplete: 诊断's 拆分 parts show) | hs's option C commit with SplitPiecesSent/SplitPiecesReceived/SplitIncomplete in netpath.Counters and mobile.Stats (-1 off HTTPS/3) |
+| restore `RelayBit: 2` (NEG cw) in `core/mobile/experimental_coalesce.go` and invert `TestCoalesceNeedsNoRelayGrant` (握手合并's ⓘ then says 「需要服务器支持，服务器未开启时保持现状」, which becomes true) | agile making `-coalesced-handshake` a real switch (the client respects a relay that does not grant cw): in the SAME batch |
 | `git revert e1bb87d` (restores the extension's read of `Stats.IdlePacketsSent` into 扩展资源 「空闲时发出的包」, COST-A) | agile's counter (COST-5a): outer packets sent while no inner packet crossed for ≥ N s; int64, -1 unknown |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)

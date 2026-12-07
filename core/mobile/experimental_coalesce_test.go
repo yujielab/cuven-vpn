@@ -36,8 +36,10 @@ func TestCoalesceRefusedInHighSecurity(t *testing.T) {
 }
 
 // 握手合并 needs nothing from the relay (the client coalesces to every relay: wg's coalesceFirstContact is true), so the
-// row carries no relay bit and the app does not add 「需要服务器支持」 to its ⓘ. If coalesceFirstContact ever becomes
-// false, the row must name NEG bit 2 (cw) again and this test change with it.
+// row carries no relay bit and the app does not add 「需要服务器支持」 to its ⓘ. If agile makes -coalesced-handshake a
+// real switch (the client respects a relay that does not grant cw, i.e. coalesceFirstContact false or equivalent),
+// RelayBit 2 (cw) must come back in experimental_coalesce.go in the SAME batch, and this test change with it
+// (docs/roadmap/handoff/app.md says so too).
 func TestCoalesceNeedsNoRelayGrant(t *testing.T) {
 	for _, e := range experiments {
 		if e.ID != experimentCoalesce {
