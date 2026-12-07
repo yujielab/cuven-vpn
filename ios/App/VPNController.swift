@@ -302,7 +302,11 @@ final class VPNController: ObservableObject {
             let chosen = ConfigurationChoice.preferred(cuven.map(Self.choiceCandidate))
             let existing = chosen.map { cuven[$0] }
             manager = existing ?? NETunnelProviderManager()
-            duplicateConfigurations = cuven.filter { $0 !== existing }
+            // loadAllFromPreferences returns only this app's configurations. One that is not
+            // recognisable as Cuven Solomon's (no provider identifier and no saved profile, as
+            // under a re-signing whose profile iOS does not keep) is still this app's: it goes with
+            // the next save like a duplicate, so configurations never pile up.
+            duplicateConfigurations = managers.filter { $0 !== existing }
             if managers.isEmpty {
                 // No configuration of this app exists (never saved, or removed in Settings), so
                 // nothing of this app refers to the items it stored. Another copy of Cuven Solomon
@@ -315,6 +319,8 @@ final class VPNController: ObservableObject {
                 // No tunnel of this app can be running, so no mailbox item is in use (SPEC8-mailbox).
                 KeychainMailboxStore.removeAll()
                 SessionTicketKeychain.removeAll()
+                LastStopKeychain.removeAll()
+                ConfigurationMirrorKeychain.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -477,10 +483,19 @@ final class VPNController: ObservableObject {
     private func showLastDisconnectError() {
         guard let connection = manager?.connection else { return }
         connection.fetchLastDisconnectError { [weak self] lastError in
-            guard let lastError else { return }
             Task { @MainActor in
-                guard let self, self.error == Self.connectionLostMessage,
-                      self.status == .disconnected || self.status == .invalid else { return }
+                // Only while the generic message still stands (a connection clears it). Not tied to
+                // the status: 始终开启 and on-demand start again at once, so when the fetch returns
+                // the status is often 连接中 already and the reason must still show.
+                guard let self, self.error == Self.connectionLostMessage else { return }
+                guard let lastError else {
+                    // iOS reported nothing: the extension's own 「上次结束」 record, if it is recent.
+                    if let record = self.credentialAccessGroup().flatMap({ LastStopKeychain(accessGroup: $0).read() }),
+                       let text = record.cardText(now: Date()) {
+                        self.error = "VPN 连接已中断：\(text)"
+                    }
+                    return
+                }
                 let reported = lastError as NSError
                 if reported.domain == TunnelConfiguration.tunnelErrorDomain {
                     self.error = reported.localizedDescription
@@ -1008,7 +1023,9 @@ final class VPNController: ObservableObject {
         var references: [Data] = []
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            for candidate in managers where Self.isCuven(candidate) {
+            // Every configuration of this app, including ones iOS returns without their provider
+            // identifier or profile (诊断 shows them as 「其他」).
+            for candidate in managers {
                 references += Self.credentialReferences(of: candidate)
                 try await candidate.removeFromPreferences()
             }
@@ -1024,6 +1041,8 @@ final class VPNController: ObservableObject {
         for reference in references { KeychainCredential.remove(reference: reference) }
         KeychainMailboxStore.removeAll()
         SessionTicketKeychain.removeAll()
+        LastStopKeychain.removeAll()
+        ConfigurationMirrorKeychain.removeAll()
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
@@ -1206,6 +1225,14 @@ final class VPNController: ObservableObject {
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
         if let writtenTrackers { providerTrackersRevision = writtenTrackers.revision }
+        // The keychain mirror a re-signed install's extension falls back to (ConfigurationMirror),
+        // in the credential's access group. Best effort: a failure leaves today's behaviour.
+        if let group = KeychainCredential.accessGroup(reference: primary.reference) {
+            ConfigurationMirrorKeychain.write(ConfigurationMirror(
+                profile: profileData, credential: primary.reference,
+                alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data,
+                alternateCredential: alternate?.reference, automaticFallback: fallback), accessGroup: group)
+        }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)

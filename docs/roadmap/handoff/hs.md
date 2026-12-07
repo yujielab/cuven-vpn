@@ -13,6 +13,10 @@ A switch on the 实验性功能 page, **off by default**. It is not a 传输方�
 - Effect: the HTTPS/3 carrier, enrollment over QUIC and the relay speed test use the persona's QUIC ClientHello (uTLS),
   transport-parameter order and Initial shape. If the persona cannot be applied, the HTTPS/3 attempt fails and the TCP
   carrier takes over; it never falls back to a plain QUIC handshake.
+- Residuals (stated, distinguishable from Chromium): the connection ID length, as the footer says; and the first
+  Initial is capped at 1200 B (wg/https3.go `quicInitialPacketSize`, as the speed test caps it) where Chromium's is
+  larger, so the handshake crosses a 1280-byte path MTU (IPv6's minimum, 464XLAT cellular; the owner's 5G failure,
+  TestFieldWANConnect).
 - Copy (Chinese):
   - Title: 「QUIC 握手伪装（实验性）」
   - Footer: 「让 HTTPS/3 通道的 QUIC 握手按浏览器的样子发出。参数已与 Chromium 的本机采集比对，但仍能被区分（例如连接 ID 长度），只用于测试；未在真实审查或限速网络上验证。若握手失败会自动改用 TCP 通道。」

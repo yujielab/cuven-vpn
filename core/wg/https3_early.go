@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -142,6 +143,7 @@ func (p *https3Pending) rememberSettings() {
 	}
 	client, conn := p.client, p.qc.Conn
 	go func() {
+		defer crash.Guard("wg/https3_early:144")
 		select {
 		case <-client.ReceivedSettings():
 			memory.put(key, p.opts.hint.Key(), client.Settings(), conn.ConnectionStats().SmoothedRTT)

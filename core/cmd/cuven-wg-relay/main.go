@@ -493,7 +493,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		conn.Close()
 		return err
 	}
-	if config.ExitAddresses, err = parseExitAddresses(opts.exitAddress, hostAddressSet()); err != nil {
+	if config.ExitAddresses, err = parseExitAddresses(opts.exitAddress, hostAddressSet); err != nil {
 		conn.Close()
 		return err
 	}

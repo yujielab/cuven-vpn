@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -348,7 +349,7 @@ func (r *Resolver) Attach(e *Engine) {
 	// it, a fast answer to its one DDR query reached the device instead and discovery timed out (4 s) with no
 	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
-		go r.discover()
+		crash.Go("mobile/resolver:351 r.discover", func() { r.discover() })
 	}
 }
 

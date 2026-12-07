@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -257,6 +258,7 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 	}
 	results := make(chan result, 1)
 	go func() {
+		defer crash.Guard("wg/tcp_carrier:259")
 		response, err := client.RoundTrip(request)
 		results <- result{response, err}
 	}()
@@ -265,6 +267,7 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 	earlyDone := make(chan struct{})
 	if early != nil {
 		go func() {
+			defer crash.Guard("wg/tcp_carrier:267")
 			defer close(earlyDone)
 			_, _ = bodyWriter.Write(early)
 		}()
@@ -280,6 +283,7 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		response = r.response
 	case <-ctx.Done():
 		go func() {
+			defer crash.Guard("wg/tcp_carrier:282")
 			if r := <-results; r.response != nil {
 				r.response.Body.Close()
 			}
@@ -301,8 +305,9 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
 	c.storeRelayFeatures(response.Header)
-	go c.readLoop(response.Body)
+	crash.Go("wg/tcp_carrier:304 c.readLoop", func() { c.readLoop(response.Body) })
 	go func() {
+		defer crash.Guard("wg/tcp_carrier:305")
 		select {
 		case <-earlyDone:
 		case <-c.ctx.Done():
@@ -356,6 +361,7 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	earlyDone := make(chan struct{})
 	if early != nil {
 		go func() {
+			defer crash.Guard("wg/tcp_carrier:358")
 			defer close(earlyDone)
 			_, _ = stream.Write(early)
 		}()
@@ -385,8 +391,9 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
 	c.storeRelayFeatures(response.HTTPHeader())
-	go c.readLoop(stream)
+	crash.Go("wg/tcp_carrier:388 c.readLoop", func() { c.readLoop(stream) })
 	go func() {
+		defer crash.Guard("wg/tcp_carrier:389")
 		select {
 		case <-earlyDone:
 		case <-c.ctx.Done():

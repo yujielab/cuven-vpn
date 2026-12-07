@@ -98,6 +98,14 @@ struct DiagnosticsFacts: Sendable {
     var keyExchange: [KeyExchangeRows.Row]? = nil
     /// How the system's DNS leaves the device, from the same reply.
     var dnsPath: TunnelDNSPath? = nil
+    /// The extension's record of how the last start or session ended (LastStopRecord), with whether a
+    /// tunnel runs now.
+    var lastStop: LastStopRecord? = nil
+    /// The core's last recovered panic from the stats reply; shown only when present.
+    var corePanic: String? = nil
+    /// The minute the extension first read that report (minutes since 1970).
+    var corePanicMinute: Int64? = nil
+    var tunnelRunning = false
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -206,6 +214,8 @@ struct DiagnosticsDocument: Equatable, Sendable {
     var verdictNote: String?
     /// 「应用版本」 as the copied text's first line, so a pasted report names its build.
     var appVersion: String = ""
+    /// Copied after the sections only (the core's panic frames), never shown.
+    var appendix: String? = nil
 
     /// The verdict line as shown and copied.
     var verdictLine: String {
@@ -235,7 +245,22 @@ struct DiagnosticsDocument: Equatable, Sendable {
             }
         }
         let note = verdict.rule == 2 && facts.mailbox.tally.accepted > 0 ? mailboxNote : nil
-        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note, appVersion: facts.appVersion)
+        return DiagnosticsDocument(verdict: verdict, sections: sections, verdictNote: note, appVersion: facts.appVersion,
+                                   appendix: facts.corePanic.map { "【隧道核心内部错误】\n" + $0 })
+    }
+
+    /// The core panic report's entry point: its first line up to 「: 」 (crash.Report: "where: value").
+    static func panicWhere(_ report: String) -> String {
+        let first = report.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? report
+        return first.components(separatedBy: ": ").first ?? first
+    }
+
+    /// 「12月7日 15:04」 in the device's time zone.
+    static func minuteText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: date)
     }
 
     /// The text 「复制诊断信息」 copies: the same lines as the screen, masked the same way.
@@ -250,6 +275,10 @@ struct DiagnosticsDocument: Equatable, Sendable {
                 lines.append("\(row.key)：\(row.shownValue)" + (row.footnote.map { "（\($0)）" } ?? ""))
             }
         }
+        if let appendix {
+            lines.append("")
+            lines.append(appendix)
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -262,8 +291,18 @@ struct DiagnosticsDocument: Equatable, Sendable {
             passesGate: facts.app.passesGate,
             allowsProviderIPC: facts.app.allowsProviderIPC,
             messages: facts.ledger.evidence,
-            configurationConflict: configurationConflict(facts)
+            configurationConflict: configurationConflict(facts),
+            sharedApplicationIdentifier: sharedApplicationIdentifier(facts)
         )
+    }
+
+    /// The app and the extension carry one application-identifier, and every configuration iOS
+    /// returns lacks both the provider and the profile (诊断 shows each as 「其他」).
+    static func sharedApplicationIdentifier(_ facts: DiagnosticsFacts) -> Bool {
+        guard let app = facts.app.signature.entitlements?.applicationIdentifier,
+              app == facts.appex?.signature.entitlements?.applicationIdentifier,
+              let configurations = facts.configurations, !configurations.isEmpty else { return false }
+        return configurations.allSatisfy { !$0.isCuven }
     }
 
     /// C2 > 1, or the configuration in use names another extension; nil while unknown.
@@ -549,6 +588,16 @@ struct DiagnosticsDocument: Equatable, Sendable {
             "强制路由 \(onOff(connection.enforceRoutes))",
             "按需连接 \(onOff(connection.onDemand))",
         ].joined(separator: " · ") + (connection.deviceCommunication.map { " · 设备通信 \($0 ? "经隧道" : "可绕过")" } ?? "")))
+        if let panic = facts.corePanic {
+            // The frames go only into the copied text (`appendix`).
+            let time = facts.corePanicMinute.map { Self.minuteText(Date(timeIntervalSince1970: TimeInterval($0) * 60)) }
+            rows.append(Row(key: "上次结束", value: "内部错误（已自动重连）· "
+                                + ([Self.panicWhere(panic)] + (time.map { [$0] } ?? [])).joined(separator: " · "), mark: .warn,
+                            footnote: "复制诊断信息时附上错误位置"))
+        } else if let record = facts.lastStop,
+           let text = record.text(tunnelRunning: facts.tunnelRunning, time: Self.minuteText(record.date)) {
+            rows.append(Row(key: "上次结束", value: text, mark: record.event == .starting ? .warn : nil))
+        }
         rows.append(Row(key: "应用版本", value: facts.appVersion))
         let appexBuild = facts.appex?.build
         let sameBuild = appexBuild != nil && appexBuild == facts.app.build && facts.appex?.commit == facts.app.commit

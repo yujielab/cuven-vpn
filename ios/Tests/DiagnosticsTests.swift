@@ -710,4 +710,116 @@ final class DiagnosticsTests: XCTestCase {
         f.dnsPath = .plain
         XCTAssertNil(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换"))
     }
+
+    /// 「上次结束」: a start iOS ended without a report stays 「启动中」 and is named so once no tunnel
+    /// runs; the other endings show their code or reason; the record holds no text.
+    func testLastStopRecord() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let starting = LastStopRecord(event: .starting, at: at)
+        XCTAssertNil(starting.text(tunnelRunning: true, time: "t"), "the running start has not ended")
+        XCTAssertEqual(starting.text(tunnelRunning: false, time: "t"),
+                       "启动中被 iOS 结束，扩展未能报告原因（超时、崩溃或内存不足）· t")
+        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 3, at: at).text(tunnelRunning: false, time: "t"),
+                       "启动失败：无法连接 VPN 服务器，请检查地址、凭据和服务端配置。（代码 3）· t")
+        // The connection card's reason when iOS reports none: recent records only, never a success.
+        XCTAssertEqual(starting.cardText(now: at + 60), "启动时被 iOS 结束，隧道扩展未能报告原因（超时、崩溃或内存不足）。")
+        XCTAssertNil(starting.cardText(now: at + 3600), "an old record says nothing about this failure")
+        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 9, at: at).cardText(now: at), "隧道扩展读不到钥匙串中的连接密钥。")
+        XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).cardText(now: at), "iOS 停止了隧道（应用更新）。")
+        XCTAssertNil(LastStopRecord(event: .connected, at: at).cardText(now: at))
+        XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).text(tunnelRunning: false, time: "t"),
+                       "已停止（应用更新）· t")
+        XCTAssertEqual(LastStopRecord.stopReason(99), "原因 99")
+        XCTAssertEqual(LastStopRecord(event: .connected, at: at).date, at, "whole minutes")
+
+        let data = try XCTUnwrap(starting.encoded)
+        XCTAssertEqual(LastStopRecord.decode(data), starting)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["v", "event", "code", "minute"], "an event, a number and the minute only")
+        XCTAssertNil(LastStopRecord.decode(Data(repeating: 0x20, count: 300)))
+
+        var f = facts()
+        f.lastStop = starting
+        let row = row(DiagnosticsDocument.make(f), 3, "上次结束")
+        XCTAssertEqual(row?.mark, .warn)
+        XCTAssertTrue(row?.value.hasPrefix("启动中被 iOS 结束") == true)
+        f.tunnelRunning = true
+        XCTAssertNil(self.row(DiagnosticsDocument.make(f), 3, "上次结束"))
+    }
+
+    /// hs's recovered core panic: 「上次结束」 shows where and when; the frames go only into the copy.
+    func testCorePanicRowAndBound() {
+        var f = facts()
+        f.corePanic = "wg.(*tunnel).readLoop: runtime error: index out of range\nwg.(*tunnel).readLoop\n\twg/tunnel.go:120"
+        f.corePanicMinute = 30_000_000
+        f.lastStop = LastStopRecord(event: .connected, at: Date(timeIntervalSince1970: 0))
+        let document = DiagnosticsDocument.make(f)
+        let shown = row(document, 3, "上次结束")
+        XCTAssertEqual(shown?.mark, .warn)
+        XCTAssertTrue(shown?.value.hasPrefix("内部错误（已自动重连）· wg.(*tunnel).readLoop · ") == true, shown?.value ?? "")
+        XCTAssertFalse(shown?.value.contains("tunnel.go:120") == true, "frames are not shown")
+        XCTAssertTrue(document.text.hasSuffix("【隧道核心内部错误】\n" + f.corePanic!), "frames go into the copy")
+        XCTAssertNil(DiagnosticsDocument.make(facts()).appendix)
+    }
+
+    /// The owner's field case: one App ID for app and extension, every configuration 「其他」. 诊断
+    /// names the cause (rule 9) instead of 「配置重复」.
+    func testSharedApplicationIdentifierIsNamed() {
+        let shared = "WJ00000A6.app.example.squash"
+        let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: false,
+                                                   status: "未连接", inUse: false)
+        let f = facts(app: signing(appID: shared), appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared),
+                      configurations: [other, other, other])
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.verdict, .sharedApplicationIdentifier)
+        XCTAssertEqual(document.verdict.rule, 9)
+        XCTAssertEqual(document.verdict.level, .critical)
+        XCTAssertEqual(document.verdict.line,
+                       "签名把应用和隧道扩展设成了同一个 App ID，iOS 不保存 VPN 配置。请重新签名，让隧道扩展使用自己的 App ID。")
+        // A recognised configuration, or distinct App IDs: today's rules.
+        let mine = DiagnosticsFacts.Configuration(isCuven: true, isEnabled: true, isOnDemandEnabled: false,
+                                                  status: "未连接", inUse: true)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(app: signing(appID: shared),
+            appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared), configurations: [mine, other])).verdict,
+                          .sharedApplicationIdentifier)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(configurations: [other, other])).verdict,
+                          .sharedApplicationIdentifier)
+    }
+
+    /// The field bug's Plan B: the extension uses the configuration's own values whenever they carry
+    /// a profile, and the app's keychain mirror only when they do not; the mirror carries no
+    /// mailbox key and no 例外规则.
+    func testStartConfigurationFallsBackToTheMirrorOnly() throws {
+        let mirror = ConfigurationMirror(profile: Data([1]), credential: Data([2]), alternateProfile: Data([3]),
+                                         alternateCredential: Data([4]), automaticFallback: true)
+        var read = 0
+        let own: [String: Any] = [TunnelConfiguration.profileKey: Data([9]), TunnelConfiguration.credentialKey: Data([8])]
+        let fromOwn = try XCTUnwrap(StartConfiguration.resolve(provider: own, passwordReference: Data([7])) {
+            read += 1
+            return mirror
+        })
+        XCTAssertFalse(fromOwn.fromMirror)
+        XCTAssertEqual(fromOwn.credential, Data([7]), "the configuration's passwordReference first")
+        XCTAssertEqual(read, 0, "the mirror is not read when the configuration is whole")
+
+        for stripped in [nil, [TunnelConfiguration.credentialKey: Data([8])] as [String: Any]] {
+            let fromMirror = try XCTUnwrap(StartConfiguration.resolve(provider: stripped, passwordReference: Data([7])) {
+                mirror
+            })
+            XCTAssertTrue(fromMirror.fromMirror)
+            XCTAssertEqual(fromMirror.credential, Data([2]), "the mirror's profile goes with the mirror's credential")
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.profileKey] as? Data, Data([1]))
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.automaticFallbackKey] as? Bool, true)
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.alternateCredentialKey] as? Data, Data([4]))
+            XCTAssertEqual(Set(fromMirror.values.keys).count, 5, "no generation, mailbox key, 例外规则 or other key")
+        }
+        XCTAssertNil(StartConfiguration.resolve(provider: nil, passwordReference: nil) { nil })
+
+        let data = try XCTUnwrap(mirror.encoded)
+        XCTAssertEqual(ConfigurationMirror.decode(data), mirror)
+        XCTAssertNil(ConfigurationMirror.decode(Data(count: ConfigurationMirror.maxBytes + 1)))
+        var single = mirror
+        single.alternateCredential = nil
+        XCTAssertNil(single.values[TunnelConfiguration.alternateProfileKey], "an alternate only with its credential")
+    }
 }

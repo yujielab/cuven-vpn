@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net"
 	"net/netip"
 	"slices"
@@ -493,7 +494,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				policy:       cfg.SizePolicy,
 				hint:         hint,
 				sessionCache: caches.utls,
-				client:       features,
+				// ev4 only toward a relay known to know it (envelope_v4.go tcpFeatures).
+				client: tcpFeatures(features, m.relayID+"|"+endpoint.String()),
 			})
 			if err != nil {
 				return nil, err
@@ -582,7 +584,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		clear(psk)
 		keys.hasPSK = true
 	}
-	go obf.run(lifetime)
+	crash.Go("wg/tunnel:585 obf.run", func() { obf.run(lifetime) })
 	// Adding the peer with a persistent keepalive sends the first
 	// handshake now, over the carrier (when coalescing, it was added before
 	// the dial).
@@ -616,6 +618,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		reverter := *rotator
 		reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
 		go func() {
+			defer crash.Guard("wg/tunnel:618")
 			defer reverter.clear()
 			select {
 			case <-time.After(pqRevertAfter):
@@ -645,7 +648,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			p.SendKeepalive()
 		}
 	}
-	go func() { defer close(rescued); m.rescueStartup(rescueCtx, dev, initiate) }()
+	go func() {
+		defer crash.Guard("wg/tunnel:648")
+		defer close(rescued)
+		m.rescueStartup(rescueCtx, dev, initiate)
+	}()
 	watch, err := waitForHandshake(starting, dev)
 	stopRescue()
 	<-rescued // The supervisor owns the carrier from here.
@@ -663,13 +670,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if cfg.PQPresharedKeyRotation {
 		periodic := *rotator
 		periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
-		go t.rotatePeriodically(lifetime, &periodic, keys.public)
+		crash.Go("wg/tunnel:666 t.rotatePeriodically", func() { t.rotatePeriodically(lifetime, &periodic, keys.public) })
 	}
-	go m.supervise(lifetime)
-	go t.monitor(lifetime, watch)
+	crash.Go("wg/tunnel:668 m.supervise", func() { m.supervise(lifetime) })
+	crash.Go("wg/tunnel:669 t.monitor", func() { t.monitor(lifetime, watch) })
 	if m.allowed[CarrierUDP] {
 		if interval := t.udpKeepAliveInterval(cfg.Obfuscation); interval != nil {
-			go t.keepAlive(lifetime, interval)
+			crash.Go("wg/tunnel:672 t.keepAlive", func() { t.keepAlive(lifetime, interval) })
 		}
 	}
 	return t, nil
