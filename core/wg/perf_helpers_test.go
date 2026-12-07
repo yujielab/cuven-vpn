@@ -774,6 +774,9 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		Carriers:      p.carrierList(),
 		Obfuscation:   p.level,
 	}
+	if n, err := strconv.Atoi(os.Getenv("CUVEN_PERF_BATCH")); err == nil {
+		SetPacketBatchSize(n)
+	}
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: env.server.addr, MaxPeersPerIP: 64}
 	// As cuven-wg-relay's default -envelope-v4=h3,tcp (Solomon push); CUVEN_PERF_EV4=0 measures version 3.
 	if os.Getenv("CUVEN_PERF_EV4") != "0" {
