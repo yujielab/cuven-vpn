@@ -389,6 +389,7 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
 	newCarrierSplit(ac) // DESIGN19 option C (split.go)
+	m.newCarrierFEC(ac) // DESIGN19 LOSSY-1 (fec.go)
 	go m.pump(ac)
 	probeCtx, cancel := context.WithTimeout(ctx, relayTimeout)
 	err = m.awaitProbe(probeCtx, ac, token, ack, sent)

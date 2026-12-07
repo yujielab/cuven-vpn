@@ -69,6 +69,8 @@ type activeCarrier struct {
 	splitIn  *cuventransport.SplitReassembler
 	// splitWire holds the wire bytes of Split pieces received since the last completed message.
 	splitWire atomic.Int64
+	// fec is the carrier session's LOSSY-1 state (fec.go), nil unless an HTTPS/3 relay granted fec.
+	fec *cuventransport.FECSession
 	// retired holds the counters already added to the manager's retired
 	// totals when the carrier was replaced.
 	retired carrierTotals
@@ -151,9 +153,12 @@ type carrierManager struct {
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64
-	coverLevel                                atomic.Uint32
-	curve                                     atomic.Uint32
-	lastSRTT                                  atomic.Int64
+	// fecCounters are LOSSY-1's across carriers; fecQueue holds recovered messages for receive (fec.go).
+	fecCounters cuventransport.FECCounters
+	fecQueue    chan []byte
+	coverLevel  atomic.Uint32
+	curve       atomic.Uint32
+	lastSRTT    atomic.Int64
 	// changedAt is when a carrier was last installed or the path under the
 	// current one last changed (Unix nanoseconds); the throttle controller
 	// waits health.switchDwell after it.
@@ -211,6 +216,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
+		fecQueue:     make(chan []byte, fecRecovered),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -356,6 +362,15 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 			}
 			break
 		}
+		// LOSSY-1 (fec.go): messages a repair recovered beyond the one its envelope's open returned.
+		select {
+		case msg := <-m.fecQueue:
+			sizes[count] = copy(packets[count], msg)
+			endpoints[count] = endpoint
+			count++
+			continue
+		default:
+		}
 		var item inboundItem
 		if count == 0 {
 			select {
@@ -404,6 +419,13 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 			return 0, false
 		}
 		payload, kind, wire, padded = dst[:n], cuventransport.Data, int(item.from.splitWire.Swap(0)), false
+	}
+	if kind == cuventransport.SeqData || kind == cuventransport.Repair { // DESIGN19 LOSSY-1 (fec.go)
+		n, ok := m.openFEC(item.from, kind, payload, dst)
+		if !ok {
+			return 0, false
+		}
+		payload, kind, padded = dst[:n], cuventransport.Data, false
 	}
 	switch kind {
 	case cuventransport.Data:
@@ -465,6 +487,10 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		return 0, 0, err
 	}
 	framing = splitFraming
+	if !split {
+		// DESIGN19 LOSSY-1 (fec.go): a Data message as SeqData on a carrier with fec.
+		wire, framing, split = sendFEC(ac, kind, payload)
+	}
 	if !split {
 		if len(payload)+envelopeOverhead > limit {
 			// The envelope takes the fallback path whatever its padding, so
