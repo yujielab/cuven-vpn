@@ -24,11 +24,11 @@ const (
 	// TestReconnectLab (wg, advlab; n=3 on an emulated path): time to the first inner byte 298 ms cold, 216 ms with a
 	// ticket after a restart, clean and 1 % loss alike.
 	fastResumeMeasured       = "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。"
-	fastResumeForwardSecrecy = "握手完成前发出的连接请求没有前向保密（不含网页或应用数据；WireGuard 握手消息由 WireGuard 自己加密并防重放）。"
+	fastResumeForwardSecrecy = "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。"
 	// A relay with -early-window (24 h by default) admits early data on a ticket up to that old with a clock-stamped
 	// nonce; an older relay only within 10 minutes (earlyWindow). quic-go
 	// issues one ticket per connection, at its handshake.
-	fastResumeWhen = "距上次连接同一服务器开始不到 24 小时（较旧的服务器为 10 分钟；需要本机时钟与服务器相差不超过 2 分钟）时再次连接，在握手完成前就发送连接请求和 WireGuard 握手消息，节省一次往返。"
+	fastResumeWhen = "距上次连接同一服务器开始不到 24 小时（较旧的服务器为 10 分钟；需要本机时钟与服务器相差不超过 2 分钟）时再次连接，在握手完成前就发送连接请求，节省一次往返。"
 	// The relay's SETTINGS are remembered only while the switch is on (rememberSettings checks FastResume()).
 	fastResumeFirst = "开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。"
 	// A seen nonce (425), a full nonce cache, a relay restart or an aged ticket: the request is redone in 1-RTT.

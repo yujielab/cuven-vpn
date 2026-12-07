@@ -228,7 +228,7 @@ func TestHTTPS3FastResumeDeadPath(t *testing.T) {
 func TestOpeningNeverCoalescesInto0RTT(t *testing.T) {
 	// The rule without 0-RTT initiation (SetEarlyInitiation(false)); with it, the initiation rides 0-RTT.
 	SetEarlyInitiation(false)
-	t.Cleanup(func() { SetEarlyInitiation(true) })
+	t.Cleanup(func() { SetEarlyInitiation(false) })
 	o := newOpeningScheduler(true, nil)
 	o.grant("relay", true)
 	initiation := make([]byte, wgInitiationSize)
@@ -492,7 +492,7 @@ func TestFastResumeWithCoalescing(t *testing.T) {
 func TestEarlyPendingWithInitiationGoes1RTT(t *testing.T) {
 	// The rule without 0-RTT initiation (SetEarlyInitiation(false)); with it, the initiation rides 0-RTT.
 	SetEarlyInitiation(false)
-	t.Cleanup(func() { SetEarlyInitiation(true) })
+	t.Cleanup(func() { SetEarlyInitiation(false) })
 	setFastResume(t, true)
 	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
 	opts := fastResumeOptions(env, NewSessionCaches())

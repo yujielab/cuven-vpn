@@ -41,7 +41,8 @@ import (
 
 var fastResume atomic.Bool
 
-// earlyInitiation (REL-1b, 0-RTT initiation; on by default with 快速恢复连接): the held WireGuard handshake
+// earlyInitiation (REL-1b, 0-RTT initiation; off by default: hs, the area owner, keeps 0-RTT to the request and
+// probe until a replay review clears it): the held WireGuard handshake
 // initiation rides the 0-RTT flight behind the probe, so a relay that forwards it on the admitted nonce
 // (cuventransport HTTPS3Options.EarlyInitiation) answers WireGuard with the handshake: data flows one round trip
 // sooner. Replay: the relay admits each early nonce once per process and its ticket keys die with it, so a replayed
@@ -49,8 +50,6 @@ var fastResume atomic.Bool
 // timestamp). A relay without the option holds the initiation until the handshake completes, as before (no gain, no
 // loss). On a 425 or a rejected 0-RTT the request is redone in 1-RTT with the initiation in its flight.
 var earlyInitiation atomic.Bool
-
-func init() { earlyInitiation.Store(true) }
 
 // SetEarlyInitiation turns the 0-RTT initiation on or off for carriers dialled afterwards.
 func SetEarlyInitiation(on bool) { earlyInitiation.Store(on) }
