@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -92,7 +93,7 @@ func mustPayload(t *testing.T, b []byte) (uint64, string) {
 // capsule); later payloads reuse the flow; each destination has its own flow; replies come back from the destination
 // the netstack named, and payloads for unknown flows are dropped.
 func TestUDPOpenPerDestination(t *testing.T) {
-	m := newUDPFlows()
+	m := newUDPFlows(nil)
 	a := &fakeAttachment{kind: CarrierT}
 	m.attach(a)
 	u, err := m.open()
@@ -147,7 +148,7 @@ func TestUDPOpenPerDestination(t *testing.T) {
 // D1: on carrier Q a payload goes as an HTTP Datagram when it fits the room, otherwise (or when the datagram send
 // fails) as a DATAGRAM capsule.
 func TestUDPDatagramOrCapsule(t *testing.T) {
-	m := newUDPFlows()
+	m := newUDPFlows(nil)
 	a := &fakeAttachment{kind: CarrierQ, room: 100}
 	m.attach(a)
 	u, _ := m.open()
@@ -173,7 +174,7 @@ func TestUDPDatagramOrCapsule(t *testing.T) {
 // D1: a failed ROME_UDP_STATUS or a ROME_UDP_CLOSE forgets the flow, so the next payload opens a new one; a 200
 // keeps it.
 func TestUDPStatusAndClose(t *testing.T) {
-	m := newUDPFlows()
+	m := newUDPFlows(nil)
 	a := &fakeAttachment{kind: CarrierT}
 	m.attach(a)
 	u, _ := m.open()
@@ -186,7 +187,7 @@ func TestUDPStatusAndClose(t *testing.T) {
 	if caps, _ := a.take(); len(caps) != 1 || caps[0].typ != rome.CapsuleDatagram {
 		t.Fatalf("after 200: %d capsules", len(caps))
 	}
-	m.capsule(rome.CapsuleUDPStatus, statusValue(first, 403, rome.UDPErrProhibited))
+	m.capsule(rome.CapsuleUDPStatus, statusValue(first, 502, rome.UDPErrDNS)) // not held
 	_ = u.Send([]byte("c"), "192.0.2.1:9")
 	caps, _ = a.take()
 	second := mustOpen(t, caps[0]).FlowID
@@ -205,7 +206,7 @@ func TestUDPStatusAndClose(t *testing.T) {
 // D1: while detached payloads are dropped; a resumed attachment re-opens every flow with flags bit 1, the same flow
 // ID and authority; a new session's attachment forgets them, and the next payload opens a new flow.
 func TestUDPResume(t *testing.T) {
-	m := newUDPFlows()
+	m := newUDPFlows(nil)
 	a := &fakeAttachment{kind: CarrierT}
 	m.attach(a)
 	u, _ := m.open()
@@ -259,7 +260,7 @@ func TestUDPResume(t *testing.T) {
 // D1: closing a UDP session closes its flows on the server and ends Receive; the session's end ends every UDP
 // session and refuses new ones.
 func TestUDPClose(t *testing.T) {
-	m := newUDPFlows()
+	m := newUDPFlows(nil)
 	a := &fakeAttachment{kind: CarrierT}
 	m.attach(a)
 	u, _ := m.open()
@@ -375,4 +376,162 @@ func statusValue(id, status, code uint64) []byte {
 func closeValue(id uint64) []byte {
 	_, v, _ := rome.NewCapsuleReader(bytes.NewReader(rome.AppendUDPClose(nil, id))).Next()
 	return v
+}
+
+// testClock is a settable clock.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *testClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// opens counts ROME_UDP_OPEN capsules among caps.
+func opens(caps []sent) int {
+	n := 0
+	for _, c := range caps {
+		if c.typ == rome.CapsuleUDPOpen {
+			n++
+		}
+	}
+	return n
+}
+
+// R3: a destination refused for policy or routing is not re-opened for 5 s; after connection_limit_reached the hold
+// is 1 s, then 2 s; DNS errors and a terminated resume are not held; at most 64 authorities are held.
+func TestUDPRefusedHold(t *testing.T) {
+	clock := &testClock{t: time.Unix(1000, 0)}
+	m := newUDPFlows(clock.now)
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, _ := m.open()
+	refuse := func(dest string, status, code uint64) {
+		t.Helper()
+		_ = u.Send([]byte("x"), dest)
+		caps, _ := a.take()
+		if opens(caps) != 1 {
+			t.Fatalf("%s: %d opens before the refusal", dest, opens(caps))
+		}
+		m.capsule(rome.CapsuleUDPStatus, statusValue(mustOpen(t, caps[0]).FlowID, status, code))
+	}
+	burst := func(dest string) int {
+		for range 10 {
+			_ = u.Send([]byte("y"), dest)
+		}
+		caps, _ := a.take()
+		return opens(caps)
+	}
+
+	refuse("192.0.2.1:9", 403, rome.UDPErrProhibited)
+	if n := burst("192.0.2.1:9"); n != 0 {
+		t.Fatalf("%d opens within the hold", n)
+	}
+	clock.add(udpRefusedHold)
+	if n := burst("192.0.2.1:9"); n != 1 {
+		t.Fatalf("%d opens after the hold", n)
+	}
+
+	refuse("192.0.2.2:9", 429, rome.UDPErrLimit)
+	clock.add(udpLimitHold - time.Millisecond)
+	if n := burst("192.0.2.2:9"); n != 0 {
+		t.Fatalf("%d opens within the first limit hold", n)
+	}
+	clock.add(time.Millisecond)
+	caps := func() []sent { _ = u.Send([]byte("z"), "192.0.2.2:9"); c, _ := a.take(); return c }()
+	m.capsule(rome.CapsuleUDPStatus, statusValue(mustOpen(t, caps[0]).FlowID, 429, rome.UDPErrLimit))
+	clock.add(udpLimitHold)
+	if n := burst("192.0.2.2:9"); n != 0 {
+		t.Fatalf("%d opens within the doubled limit hold", n)
+	}
+	clock.add(udpLimitHoldMax - udpLimitHold)
+	if n := burst("192.0.2.2:9"); n != 1 {
+		t.Fatalf("%d opens after the doubled limit hold", n)
+	}
+
+	refuse("192.0.2.3:53", 502, rome.UDPErrDNS)
+	if n := burst("192.0.2.3:53"); n != 1 {
+		t.Fatalf("a DNS error held the destination: %d opens", n)
+	}
+
+	for i := range udpMaxHeld + 10 {
+		refuse(netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), 9).String(), 403, rome.UDPErrProhibited)
+	}
+	m.mu.Lock()
+	n := len(m.held)
+	m.mu.Unlock()
+	if n > udpMaxHeld {
+		t.Fatalf("%d authorities held", n)
+	}
+}
+
+// R3: a socket keeps at most udpMaxFlowsPerSocket flows; a new destination beyond closes the least recently used.
+func TestUDPFlowCap(t *testing.T) {
+	m := newUDPFlows(nil)
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, _ := m.open()
+	dest := func(i int) string {
+		return netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), 9).String()
+	}
+	ids := map[string]uint64{}
+	for i := range udpMaxFlowsPerSocket {
+		_ = u.Send([]byte("x"), dest(i))
+		caps, _ := a.take()
+		ids[dest(i)] = mustOpen(t, caps[0]).FlowID
+	}
+	_ = u.Send([]byte("again"), dest(0)) // dest(1) is now the least recently used
+	a.take()
+	_ = u.Send([]byte("x"), dest(udpMaxFlowsPerSocket))
+	caps, _ := a.take()
+	if len(caps) != 3 || caps[0].typ != rome.CapsuleUDPClose || opens(caps) != 1 {
+		t.Fatalf("over the cap: %d capsules", len(caps))
+	}
+	if id, _ := rome.ParseUDPClose(caps[0].value); id != ids[dest(1)] {
+		t.Fatalf("closed flow %d, want the least recently used %d", id, ids[dest(1)])
+	}
+	if n := len(u.(*udpSocket).flows); n != udpMaxFlowsPerSocket {
+		t.Fatalf("%d flows", n)
+	}
+}
+
+// R3: flows closed while detached are closed on the server after a resume, and forgotten after a new session.
+func TestUDPPendingClose(t *testing.T) {
+	m := newUDPFlows(nil)
+	a := &fakeAttachment{kind: CarrierT}
+	m.attach(a)
+	u, _ := m.open()
+	v, _ := m.open()
+	_ = u.Send([]byte("x"), "192.0.2.1:9")
+	_ = v.Send([]byte("x"), "192.0.2.2:9")
+	caps, _ := a.take()
+	closed, kept := mustOpen(t, caps[0]).FlowID, mustOpen(t, caps[2]).FlowID
+	m.detach()
+	_ = u.Close()
+	if caps, _ := a.take(); len(caps) != 0 {
+		t.Fatalf("%d capsules while detached", len(caps))
+	}
+	b := &fakeAttachment{kind: CarrierT, resumed: true}
+	m.attach(b)
+	caps, _ = b.take()
+	if len(caps) != 2 || caps[0].typ != rome.CapsuleUDPClose || caps[1].typ != rome.CapsuleUDPOpen {
+		t.Fatalf("resume: %d capsules", len(caps))
+	}
+	if id, _ := rome.ParseUDPClose(caps[0].value); id != closed {
+		t.Fatalf("closed %d, want %d", id, closed)
+	}
+	if o := mustOpen(t, caps[1]); o.FlowID != kept {
+		t.Fatalf("re-opened %d, want %d", o.FlowID, kept)
+	}
+	m.detach()
+	_ = v.Close()
+	fresh := &fakeAttachment{kind: CarrierT}
+	m.attach(fresh)
+	if caps, _ := fresh.take(); len(caps) != 0 {
+		t.Fatalf("new session: %d capsules", len(caps))
+	}
 }

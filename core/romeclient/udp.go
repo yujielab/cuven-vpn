@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/rome"
@@ -17,30 +18,57 @@ import (
 // costs one round trip. Payloads go as HTTP Datagrams when they fit the path, otherwise as DATAGRAM capsules on the
 // session stream (always on carrier T). After a resume the flows are re-opened with flags bit 1, the same flow ID and
 // authority (§7.3); after a new session (not resumed) they are forgotten and the next payload opens a new flow.
-// While detached, payloads are dropped (§7.3: datagrams lost meanwhile are lost). Port 53 is not special here: the
-// server's 10 s port-53 idle rule applies.
+// While detached, payloads are dropped (§7.3: datagrams lost meanwhile are lost); flows closed meanwhile are closed on
+// the server after a resume. Port 53 is not special here: the server's 10 s port-53 idle rule applies.
+//
+// A destination the server refused is held for a while (udpHold) so a device retrying it does not send an OPEN per
+// packet, and a socket keeps at most udpMaxFlowsPerSocket flows, closing the least recently used beyond.
 
 func init() {
-	newUDPMux = func(s *Session) udpMux { return newUDPFlows() }
+	newUDPMux = func(s *Session) udpMux { return newUDPFlows(s.cfg.Now) }
 }
 
-// udpQueue is how many received payloads one UDP session holds before it drops (the netstack reads them at once).
-const udpQueue = 64
+const (
+	// udpQueue is how many received payloads one UDP session holds before it drops (the netstack reads them at once).
+	udpQueue = 64
+	// udpMaxFlowsPerSocket caps one socket's destinations; beyond it the least recently used flow is closed.
+	udpMaxFlowsPerSocket = 256
+	// udpMaxHeld caps the refused destinations remembered per session.
+	udpMaxHeld = 64
+	// udpRefusedHold is how long a destination refused for policy or routing (errors 2, 6, 7) is not re-opened.
+	udpRefusedHold = 5 * time.Second
+	// udpLimitHold and udpLimitHoldMax bound the hold after connection_limit_reached (error 4), doubling per refusal.
+	udpLimitHold    = time.Second
+	udpLimitHoldMax = 2 * time.Second
+)
 
 // errUDPClosed is returned by a UDP session's methods after Close or the session's end.
 var errUDPClosed = errors.New("romeclient: UDP session closed")
 
 // udpFlows is the session's udpMux.
 type udpFlows struct {
-	mu     sync.Mutex
-	att    Attachment // nil while detached
-	closed bool
-	byID   map[uint64]*udpFlow
-	socks  map[*udpSocket]struct{}
+	now func() time.Time
+
+	mu      sync.Mutex
+	att     Attachment // nil while detached
+	closed  bool
+	byID    map[uint64]*udpFlow
+	socks   map[*udpSocket]struct{}
+	held    map[string]udpHeld // refused authorities (session-wide)
+	pending []uint64           // flows closed while detached: ROME_UDP_CLOSE after a resume
 }
 
-func newUDPFlows() *udpFlows {
-	return &udpFlows{byID: map[uint64]*udpFlow{}, socks: map[*udpSocket]struct{}{}}
+// udpHeld is a refused authority: no OPEN before until; hold is the last hold for error 4 (doubled next time).
+type udpHeld struct {
+	until time.Time
+	hold  time.Duration
+}
+
+func newUDPFlows(now func() time.Time) *udpFlows {
+	if now == nil {
+		now = time.Now
+	}
+	return &udpFlows{now: now, byID: map[uint64]*udpFlow{}, socks: map[*udpSocket]struct{}{}, held: map[string]udpHeld{}}
 }
 
 // udpFlow is one destination of one UDP session.
@@ -48,6 +76,7 @@ type udpFlow struct {
 	id        uint64
 	authority string // the destination as the netstack names it, "ip:port" (IPv6 in brackets)
 	sock      *udpSocket
+	used      uint64 // the socket's send counter at the last payload (least recently used goes first)
 }
 
 // udpSocket is one tunnel.UDPSession.
@@ -55,6 +84,7 @@ type udpSocket struct {
 	m      *udpFlows
 	sendMu sync.Mutex // one Send at a time, so a flow's OPEN always precedes its first payload
 	flows  map[string]*udpFlow
+	sends  uint64
 	in     chan udpPayload
 	done   chan struct{}
 	once   sync.Once
@@ -77,7 +107,7 @@ func (m *udpFlows) open() (tunnel.UDPSession, error) {
 }
 
 // attachmentResumed reports whether a continues the session the flows were opened on. The session's own attachment
-// knows; any other Attachment (tests) counts as resumed.
+// knows; any other Attachment (tests) counts as resumed unless it says otherwise.
 func attachmentResumed(a Attachment) bool {
 	if at, ok := a.(*attachment); ok {
 		return at.resumed
@@ -96,10 +126,12 @@ func (m *udpFlows) attach(a Attachment) {
 	}
 	m.att = a
 	var reopen []*udpFlow
+	var closes []uint64
 	if attachmentResumed(a) {
 		for _, f := range m.byID {
 			reopen = append(reopen, f)
 		}
+		closes = m.pending
 	} else {
 		// A new session: the server has none of these flows. The next payload to each destination opens a new one.
 		for id, f := range m.byID {
@@ -107,7 +139,11 @@ func (m *udpFlows) attach(a Attachment) {
 			delete(m.byID, id)
 		}
 	}
+	m.pending = nil
 	m.mu.Unlock()
+	for _, id := range closes {
+		_ = a.SendCapsule(rome.CapsuleUDPClose, quicvarint.Append(nil, id))
+	}
 	for _, f := range reopen {
 		_ = a.SendCapsule(rome.CapsuleUDPOpen, udpOpenValue(f.id, rome.UDPResumable|rome.UDPResume, f.authority))
 	}
@@ -134,27 +170,72 @@ func (m *udpFlows) datagram(flowID uint64, payload []byte) {
 }
 
 func (m *udpFlows) capsule(typ uint64, value []byte) {
-	var id uint64
 	switch typ {
 	case rome.CapsuleUDPStatus:
 		st, err := rome.ParseUDPStatus(value)
-		if err != nil || st.Status == 200 {
+		if err != nil {
 			return
 		}
-		id = st.FlowID // refused, or a resumed flow the server no longer has: the next payload opens a new flow
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		f := m.byID[st.FlowID]
+		if f == nil {
+			return
+		}
+		if st.Status == 200 {
+			delete(m.held, f.authority)
+			return
+		}
+		// Refused, or a resumed flow the server no longer has: forget it; the next payload opens a new flow unless
+		// the authority is held.
+		m.forget(f)
+		m.hold(f.authority, st.Error)
 	case rome.CapsuleUDPClose:
-		var err error
-		if id, err = rome.ParseUDPClose(value); err != nil {
+		id, err := rome.ParseUDPClose(value)
+		if err != nil {
 			return
 		}
+		m.mu.Lock()
+		if f := m.byID[id]; f != nil {
+			m.forget(f)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// hold remembers a refused authority (R3): policy and routing refusals for udpRefusedHold, the connection limit for
+// a doubling udpLimitHold..udpLimitHoldMax; a terminated resume and DNS errors not at all. m.mu is held.
+func (m *udpFlows) hold(authority string, code uint64) {
+	now := m.now()
+	var h udpHeld
+	switch code {
+	case rome.UDPErrProhibited, rome.UDPErrUnroutable, rome.UDPErrUnavailable:
+		h.until = now.Add(udpRefusedHold)
+	case rome.UDPErrLimit:
+		h.hold = udpLimitHold
+		if prev, ok := m.held[authority]; ok && prev.hold > 0 {
+			h.hold = min(2*prev.hold, udpLimitHoldMax)
+		}
+		h.until = now.Add(h.hold)
 	default:
 		return
 	}
-	m.mu.Lock()
-	if f := m.byID[id]; f != nil {
-		m.forget(f)
+	if _, ok := m.held[authority]; !ok && len(m.held) >= udpMaxHeld {
+		var oldest string
+		for a, e := range m.held {
+			if oldest == "" || e.until.Before(m.held[oldest].until) {
+				oldest = a
+			}
+		}
+		delete(m.held, oldest)
 	}
-	m.mu.Unlock()
+	m.held[authority] = h
+}
+
+// isHeld reports whether authority may not be opened now. m.mu is held.
+func (m *udpFlows) isHeld(authority string) bool {
+	h, ok := m.held[authority]
+	return ok && m.now().Before(h.until)
 }
 
 // forget drops f from both maps; m.mu is held.
@@ -163,6 +244,18 @@ func (m *udpFlows) forget(f *udpFlow) {
 	if f.sock.flows[f.authority] == f {
 		delete(f.sock.flows, f.authority)
 	}
+}
+
+// closeFlows forgets fs and returns the attachment to send their ROME_UDP_CLOSE on, or nil when detached: then they
+// wait on the pending list for a resume. m.mu is held.
+func (m *udpFlows) closeFlows(fs []*udpFlow) Attachment {
+	for _, f := range fs {
+		m.forget(f)
+		if m.att == nil {
+			m.pending = append(m.pending, f.id)
+		}
+	}
+	return m.att
 }
 
 func (m *udpFlows) close() {
@@ -175,6 +268,7 @@ func (m *udpFlows) close() {
 	}
 	m.socks = map[*udpSocket]struct{}{}
 	m.byID = map[uint64]*udpFlow{}
+	m.pending = nil
 	m.mu.Unlock()
 	for _, u := range socks {
 		u.once.Do(func() { close(u.done) })
@@ -186,8 +280,15 @@ func udpOpenValue(id, flags uint64, authority string) []byte {
 	return append(quicvarint.Append(quicvarint.Append(nil, id), flags), authority...)
 }
 
+func sendUDPCloses(a Attachment, fs []*udpFlow) {
+	for _, f := range fs {
+		_ = a.SendCapsule(rome.CapsuleUDPClose, quicvarint.Append(nil, f.id))
+	}
+}
+
 // Send sends payload to destination ("ip:port"), opening the destination's flow first if it has none. A payload
-// that cannot go (detached, the connection failing) is dropped, as UDP would: the netstack ignores the error anyway.
+// that cannot go (detached, a held destination, the connection failing) is dropped, as UDP would: the netstack
+// ignores the error anyway.
 func (u *udpSocket) Send(payload []byte, destination string) error {
 	ap, err := netip.ParseAddrPort(destination)
 	if err != nil {
@@ -209,14 +310,37 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 		m.mu.Unlock()
 		return nil
 	}
+	u.sends++
 	f := u.flows[authority]
 	fresh := f == nil
+	var evicted []*udpFlow
 	if fresh {
-		f = &udpFlow{id: a.NextFlowID(), authority: authority, sock: u}
+		if m.isHeld(authority) {
+			m.mu.Unlock()
+			return nil
+		}
+		id := a.NextFlowID()
+		if id == 0 || id > rome.MaxFlowID {
+			m.mu.Unlock()
+			return nil // never a reserved ID (the session ends before it runs out)
+		}
+		if len(u.flows) >= udpMaxFlowsPerSocket {
+			var lru *udpFlow
+			for _, g := range u.flows {
+				if lru == nil || g.used < lru.used {
+					lru = g
+				}
+			}
+			evicted = []*udpFlow{lru}
+			m.closeFlows(evicted)
+		}
+		f = &udpFlow{id: id, authority: authority, sock: u}
 		u.flows[authority] = f
 		m.byID[f.id] = f
 	}
+	f.used = u.sends
 	m.mu.Unlock()
+	sendUDPCloses(a, evicted)
 	if fresh {
 		if err := a.SendCapsule(rome.CapsuleUDPOpen, udpOpenValue(f.id, rome.UDPResumable, authority)); err != nil {
 			return nil
@@ -250,7 +374,7 @@ func (u *udpSocket) Receive(ctx context.Context) ([]byte, string, error) {
 	}
 }
 
-// Close ends the session's flows, telling the server while attached.
+// Close ends the socket's flows: at once on the server while attached, after a resume while detached.
 func (u *udpSocket) Close() error {
 	m := u.m
 	m.mu.Lock()
@@ -261,17 +385,17 @@ func (u *udpSocket) Close() error {
 		return nil
 	}
 	delete(m.socks, u)
-	a := m.att
-	ids := make([]uint64, 0, len(u.flows))
+	fs := make([]*udpFlow, 0, len(u.flows))
 	for _, f := range u.flows {
-		ids = append(ids, f.id)
-		m.forget(f)
+		fs = append(fs, f)
+	}
+	var a Attachment
+	if !m.closed {
+		a = m.closeFlows(fs)
 	}
 	m.mu.Unlock()
 	if a != nil {
-		for _, id := range ids {
-			_ = a.SendCapsule(rome.CapsuleUDPClose, quicvarint.Append(nil, id))
-		}
+		sendUDPCloses(a, fs)
 	}
 	return nil
 }
