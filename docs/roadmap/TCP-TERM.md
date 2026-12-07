@@ -1,7 +1,8 @@
 # TCP-TERM: the relay terminates TCP in 标准模式 (design note)
 
 Owner decision: DECISIONS.md #7 (2026-12-07). Track edge (relay) leads; hs (client) owns the device side. Status:
-design, for R1's review. Nothing here is implemented; every slice ships 实验性, off, until its lab gate passes.
+design, R1 reviewed (CHANGES folded in below; R1 checks them in the code review). Every slice ships 实验性, off,
+until its lab gate passes.
 
 ## Why
 
@@ -14,8 +15,9 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 
 ## Scope and gating
 
-- **Standard mode only.** The app turns it on only in 标准模式. 高安全 and 智能 never send the request, and the
-  client library refuses it in those modes (as `ExperimentalSet` does for other 标准-only rows).
+- **Standard mode only, as a core rule.** `wg.Config` asks for `trm` only when a core-side field says the
+  effective mode is 标准. 高安全 and 智能 never set the bit; a test asserts it. When the mode leaves 标准 in the
+  middle of a session, new SYNs stop being split at once, and the terminated connections are reset.
 - **Negotiated.** A new WP-NEG bit `trm` (REGISTRY §1, Hook → lead). The relay offers it only with
   `-tcp-termination` (实验性, default off) **and** only when its WireGuard upstream is loopback. The relay and the
   WireGuard server must be one host, under one operator: the WireGuard server already sees the device's inner
@@ -24,7 +26,8 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 - **TCP only.** UDP, ICMP, QUIC from apps, and DNS stay inside WireGuard, unchanged.
 - **Fallback.** If the relay does not grant `trm`, or the device's mode forbids it, every packet goes over WireGuard
   as today. Per connection: a stream the relay refuses (policy, limits) sends that connection's SYN through WireGuard
-  instead (see "Client"). A destination that refuses or is unreachable gets an RST, as it would over WireGuard.
+  instead, but only for 503 (the relay's limits). A 403 (the egress policy) answers the app with an RST and is never
+  re-injected. A destination that refuses or is unreachable gets an RST, as it would over WireGuard.
 
 ## Client (hs)
 
@@ -38,9 +41,12 @@ congestion control; and the relay's own TCP to the destination runs on the serve
   exempted (例外网络 routes never enter the tunnel at all), not to the tunnel's DNS address, and not to LAN when
   BlockLAN is set. The netstack tracks its own 4-tuples (`Owns`). Flows opened before `trm` was granted, or before a
   reconnect, stay WireGuard until they end.
-- **DialFirst always.** The SYN is answered only once the relay's stream is open. If the relay refuses the stream
-  (403 policy, 503 limit), the held SYN is re-injected into WireGuard, so a refused stream costs one RTT and no
-  connection.
+- **DialFirst always.** The SYN is answered only once the relay's stream is open. On 503 (the relay's limits), the
+  held SYN is re-injected into WireGuard, so a refused stream costs one RTT and no connection. On 403 (the egress
+  policy), the app gets an RST.
+- **Hook point (hs).** `Tunnel.WritePacket`, before `tun.inject`, so terminated flows skip DUP; netstack output
+  merges into `ReadPacket`. CONNECT streams go beside PRIV-1's side requests on the live connection (h2lite needs a
+  CONNECT stream API, hs). Never in 0-RTT data: DialFirst waits for the authorized, confirmed carrier.
 - **Carrier switches.** A terminated connection lives on one carrier connection: a carrier switch, a relay
   reconnect or a relay restart resets it. Over WireGuard the inner TCP survives these. This is the main
   user-visible cost, the same as Hysteria 2's. The client therefore keeps `trm` off while the throttle controller
@@ -59,25 +65,31 @@ congestion control; and the relay's own TCP to the destination runs on the serve
   - A browser's connection also opens many request streams, so an observer sees no new shape. Stream sizes and
     timings follow the app's TCP, which the WireGuard path's envelopes already reveal in aggregate.
 - **TCP carrier (HTTP/2).** The same CONNECT, on an HTTP/2 stream.
-- **Stream limit (fork patch 27, hs).** The persona sends `initial_max_streams_bidi` 16, and an unauthenticated
-  connection must keep it (P4b). Authorization raises the connection's concurrent stream limit to 128 through a
-  `Conn.RaiseMaxIncomingStreams`, in the same way as patch 22's window raise. HTTP/2 already allows 250.
+- **Stream limit (a fork patch, hs; it takes the next free number when it lands).** The persona sends
+  `initial_max_streams_bidi` 16, and an unauthenticated connection must keep it (P4b). Authorization raises the
+  connection's concurrent stream limit to 128: a server-side `Conn.RaiseMaxIncomingStreams`, in the same way as
+  patch 22's window raise. HTTP/2 already allows 250.
+- **A separate route.** CONNECT-TCP is its own route. It needs a live, authorized carrier session on the same
+  connection; on HTTP/2 that connection's one admitted carrier stream. CONNECT streams carry no envelopes, so
+  ENVELOPE-V4's TCP key context is unaffected.
 
 ## Relay (edge)
 
 - **Dial.** `net.Dialer` from the relay process: MPTCP off (C32), TCP_NODELAY and BBR as the TCP carrier uses
   them, a 10 s connect timeout. On a refused or timed-out dial, the stream is answered 502 and the device sends an
   RST.
-  - Egress policy, checked on the resolved address: never loopback, link-local (including 169.254.169.254), multicast,
-    unspecified, or the relay's own addresses. Never the WireGuard subnet (clients reaching each other, which
-    CUVEN-FORWARD drops). Everything else is allowed, with the same reach the WireGuard path's forwarding has (no
-    new SSRF surface).
+  - Egress policy (403): exactly the forward rules, as one table. That table is tested against cuvenctl's
+    CUVEN-FORWARD drops (169.254.0.0/16, the WireGuard subnet), plus what forwarding can never reach: loopback,
+    link-local (fe80::/10), multicast, unspecified, and the relay's own addresses. Everything else is allowed, with
+    the same reach the WireGuard path's forwarding has (no new SSRF surface).
 - **Bounds.**
   - Per session: at most 128 concurrent streams (the client's flow limit is 96).
   - Per stream: the QUIC receive window starts at 256 KiB, grows to 2 MiB, and counts against
     `carrierWindowBudget()` (hostmem.go), the global bound that patch 22 already uses. When the budget is spent, a
     stream gets no growth, never a refusal.
-  - Global: at most `-max-peers` × 128 streams. Copy buffers are 32 KiB per direction, pooled.
+  - Global: at most min(`-max-peers` × 128, `carrierWindowBudget()` / 64 KiB) streams. 64 KiB is the copy buffers
+    (32 KiB per direction, pooled). At the cap the relay refuses with 503, and the SYN falls back to WireGuard (tested).
+  - A session whose 128 slots are all held by idle streams gets its longest-idle stream closed, not a refusal.
   - Kernel socket buffers stay within the existing 16 MiB sysctl limits.
 - **Backpressure.** Every hop is flow controlled, and the relay writes only what the next hop accepts:
   - Toward the device: the relay reads from the destination only while the QUIC stream has send credit (no
@@ -95,7 +107,9 @@ congestion control; and the relay's own TCP to the destination runs on the serve
   it and sees each inner packet (destination address and port, and the payload, which is usually TLS). The kernel
   NATs it.
 - **With TCP-TERM** (标准模式, when granted): for TCP, the relay process itself sees each connection's destination
-  address and port and its byte stream (the same content), and it opens the connection to the destination. There
+  address and port and its byte stream (the same content), and it opens the connection to the destination. That
+  plaintext TCP content now sits in the relay process's user-space memory, where before it was in the WireGuard
+  server's kernel. The relay's unit keeps `LimitCORE=0`, so no core dump can capture it. There
   is no new party: the relay is the WireGuard server's host, under the same operator, and a relay with a remote
   upstream never offers it.
 - **What changes outside:** the destination sees the server's Linux TCP instead of the device's TCP stack. TCP
@@ -107,16 +121,14 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 
 1. **Relay:** `trm` NEG bit (REGISTRY Hook); CONNECT on authorized HTTP/3 and HTTP/2 carrier connections; the dial and
    egress policy; bounds; counters. Unit tests plus a relay-side race test. Flag off.
-2. **Fork patch 27** (hs): per-connection raise of the stream limit after authorization, with the persona test
+2. **Fork patch, next free number** (hs): per-connection raise of the stream limit after authorization, with the persona test
    unchanged for unauthenticated connections.
 3. **Client** (hs): the netstack branch with split at SYN, DialFirst and fallback, gated to 标准模式.
 4. **Lab gate** (n=3): sim and fieldlab, 1 % and 3 % loss, 20 Mbit/s, 80 ms, against WireGuard and Hysteria 2:
    goodput, page load, and resets on a carrier switch. Default on in 标准模式 only if it beats WireGuard-path
    Solomon at 1 % and 3 % with no regression at 0 %.
 
-## Open questions for R1
+## R1's answers
 
-- **Re-injecting a refused SYN into WireGuard:** a refusal shows the relay a destination it then sees again over
-  WireGuard. Is that acceptable, or should a refusal end in an RST?
-- **The 2 h idle timeout:** is it right, against NAT-typical values (5–15 min) that a destination-side observer
-  would expect from a server?
+- **Refused SYNs:** re-injected into WireGuard only on 503; on 403, an RST.
+- **Idle timeout:** 2 h is kept. A session full of idle streams closes the longest-idle one.
