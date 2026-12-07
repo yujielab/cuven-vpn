@@ -619,7 +619,7 @@ test_install_self_signed() {
     expect_grep "^chown root:cuven-relay $root/etc/cuven/relay-keys $root/etc/cuven/enroll-keys\$" "$STUB_LOG"
     expect_grep '^useradd --system --user-group --no-create-home .* cuven-relay$' "$STUB_LOG"
 
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     # Split envelopes (DESIGN19 option C) are the relay's default: the unit needs no flag for them.
     "$relay" -h 2>&1 | grep -A4 -- '^  -split-envelopes$' | grep -qF '(default true)' ||
         fail "the relay does not offer split envelopes by default"
@@ -881,7 +881,7 @@ test_domain() {
     echo "relay.example.com 203.0.113.99" >"$STUB_STATE/hosts"
     expect_status 0 install_cuven --host 203.0.113.10 --domain Relay.Example.COM --single-device
     local unit=$root/etc/systemd/system/cuven-relay.service payload
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 -listen :443 -upstream 127.0.0.1:51820 -tcp-decoy=true -key-file /etc/cuven/relay-keys -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4 -acme-domain relay.example.com -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     expect_grep 'resolves to 203.0.113.99 but not to 203.0.113.10' "$env/err"
     expect_grep '^domain=relay.example.com$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/cuven/tls/key.pem ]] || fail "a self-signed key was created in domain mode"
@@ -900,7 +900,7 @@ test_domain() {
     expect_status 1 setsid -w bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --no-domain
     expect_grep 'certificate changes .*Pass --yes' "$env/err"
     expect_status 0 install_cuven --no-domain
-    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=.* -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     expect_grep '^domain=$' "$root/etc/cuven/cuven.conf"
 }
 
@@ -930,7 +930,7 @@ test_wildcard() {
 
     expect_status 0 install_cuven --host 203.0.113.10 --single-device \
         --wildcard-domain Example.COM --dns-provider cloudflare --dns-token-file "$env/token"
-    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed$' "$unit"
+    expect_grep '^ExecStart=.* -acme-wildcard example.com -dns-provider cloudflare -decoy-site-seed /etc/cuven/site-seed -early-data$' "$unit"
     expect_grep '^LoadCredential=dns-token:/etc/cuven/dns-token$' "$unit"
     expect_no_grep 'tls-cert' "$unit"
     expect_eq "$(cat "$token")" AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ab "token"
@@ -1042,7 +1042,7 @@ exec "$relay" "\$@"
 WRAP
     chmod 755 "$env/relay-noterm"
     CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" \
-        --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 --single-device $(fresh_domain)
+        --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 --single-device --no-domain
     expect_grep 'no -tcp-termination; TCP termination stays off' "$env/err"
     expect_no_grep 'tcp-termination' "$unit"
     expect_grep '^tcp_termination=0$' "$settings"
@@ -1432,8 +1432,9 @@ test_tuning_without_bbr() {
     expect_no_grep 'congestion|qdisc' "$file"
     [[ ! -e $root/etc/modules-load.d/cuven.conf ]] || fail "the module file stayed without BBR"
     expect_grep "this kernel has no BBR, so the relay's TCP port uses cubic\.$" "$env/err"
-    # No tuning warning; the fingerprint advice (FP-3, and the summary's no-decoy warning) is the only one.
-    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名\|^warning: no decoy site:\|^warning: 没有伪装站点') == 0 ]] ||
+    # No tuning warning; the fingerprint advice (FP-3, and the summary's no-decoy warning) and the 0-RTT notice of a
+    # new install's default -early-data are the only ones.
+    [[ $(grep '^warning' "$env/err" | grep -vc '^warning: no domain:\|^warning: 没有域名\|^warning: no decoy site:\|^warning: 没有伪装站点\|^warning: 0-RTT 的连接请求没有前向保密。$\|^warning: the connect request sent in 0-RTT has no forward secrecy\.$') == 0 ]] ||
         fail "unexpected warning" "$(grep '^warning' "$env/err")"
 
     new_env tuning-container
@@ -1471,7 +1472,7 @@ test_quic_bbr() {
     # A relay build without -quic-cc still gets -bbr.
     old_relay
     expect_status 0 install_old --quic-bbr
-    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr$' "$unit"
+    expect_grep '^ExecStart=/usr/local/bin/cuven-wg-relay -https3 .* -tls-key /etc/cuven/tls/key.pem -bbr -early-data$' "$unit"
     expect_grep 'QUIC congestion control: bbr1 \(experimental' "$env/err"
 }
 
@@ -1512,7 +1513,7 @@ test_quic_cc() {
     # An older relay build: bbr1 falls back to -bbr; the allow list only warns, and the summary reports what runs.
     old_relay
     expect_status 0 install_old --quic-cc bbr1 --tunnel-cc-allow breaker
-    expect_grep ' -bbr$' "$unit"
+    expect_grep ' -bbr -early-data$' "$unit"
     expect_no_grep 'tunnel-cc-allow breaker' "$unit"
     expect_grep 'no -tunnel-cc-allow; --tunnel-cc-allow takes effect after an update' "$env/err"
     expect_no_grep 'downlink controllers clients may ask for' "$env/err"
@@ -2203,7 +2204,17 @@ WRAP
 
     # A relay build without -mirage-origin-cert: kept for after an update, no origin yet.
     new_env mirage-old
-    expect_status 0 install_cuven --host 203.0.113.10 --domain relay.example.com --single-device
+    cat >"$env/relay-nomirage" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -mirage-origin-cert( |\$)' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-nomirage"
+    expect_status 0 bash "$vps/cuven-install.sh" --binary "$env/relay-nomirage" --cuvenctl "$vps/cuvenctl" --yes \
+        --host 203.0.113.10 --domain relay.example.com --single-device
     expect_grep '^mirage=1$' "$root/etc/cuven/cuven.conf"
     [[ ! -e $root/etc/systemd/system/cuven-origin.service ]] || fail "an origin without a relay that splices to it"
     expect_grep 'takes effect with a relay build that has -mirage-origin-cert' "$env/err"
