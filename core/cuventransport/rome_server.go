@@ -611,3 +611,16 @@ func (s *RomeServer) CutConnections() int {
 	}
 	return len(conns)
 }
+
+// closeSessions ends every session, when the relay stops.
+func (s *RomeServer) closeSessions() {
+	s.mu.Lock()
+	sessions := make([]*romeSession, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.mu.Unlock()
+	for _, sess := range sessions {
+		sess.close()
+	}
+}

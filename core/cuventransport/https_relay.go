@@ -176,6 +176,11 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 	// Speed test answers stop when the relay does.
 	defer context.AfterFunc(ctx, r.hub.speed.close)()
 	defer r.hub.speed.close()
+	if r.opts.Rome != nil {
+		// Rome's sessions end when the relay does, those kept for a resume or holding finished flows included: the
+		// HTTP/3 and TCP servers wait for their connections' handlers, so a shutdown would wait out the grace.
+		defer context.AfterFunc(ctx, r.opts.Rome.closeSessions)()
+	}
 	results := make(chan error, 2)
 	servers := 1
 	go func() { results <- serveHTTP3(ctx, r.udp, r.quicTLS, r.cfg, r.opts, r.hub, r.decoy, r.admission) }()
