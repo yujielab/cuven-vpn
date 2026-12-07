@@ -114,6 +114,9 @@ type Negotiation struct {
 	// EnvelopeV4 lists the carrier kinds an offered ev4 is granted on (ENVELOPE-V4: HTTPS/3 and TCP ship
 	// separately).
 	EnvelopeV4 EnvelopeV4Kinds
+	// FECMaxSessions bounds the sessions holding LOSSY-1 codec memory at once (NegFEC; 0: MaxPeers/4, at least 1);
+	// a session over it keeps its repairs off (FECRelayCounters.Capped).
+	FECMaxSessions int
 	// Extras returns the optional RelayXHeader items for one authorized
 	// session that was granted granted (never empty: Extras is not called
 	// for a session granted nothing). Its Present and Granted fields are

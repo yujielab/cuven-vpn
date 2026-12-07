@@ -7,8 +7,6 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
-
-	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 )
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
@@ -62,9 +60,9 @@ var TrmBBR3 func() bool
 // bbr3.NewQUIC) when TrmBBR3 says so, else BBRv1 (the fork's internal/congestion/bbr), and the counter of the
 // controller it is. Only trm sessions get it, and only when they were granted no downlink controller of their own
 // (tcc, bb3).
-func trmController() (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
+func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
 	if TrmBBR3 != nil && TrmBBR3() {
-		return bbr3.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
+		return ResumedBBR3(conn), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
 	}
 	return congestion.BBRv1(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
 }
@@ -98,7 +96,7 @@ func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
 	if !granted.bits.Has(NegTrm) || granted.bits&downlinkCC != 0 || conn == nil {
 		return false
 	}
-	controller, counter := trmController()
+	controller, counter := trmController(conn)
 	ok := func() (ok bool) {
 		defer func() {
 			if recover() != nil {

@@ -616,6 +616,7 @@ func (r *Resolver) DoHKeyExchange() string {
 }
 
 // dohClient returns the DoH client in use: the configured one, or the one discovery verified.
+
 func (r *Resolver) dohClient() *doh.Client {
 	if r.doh != nil {
 		return r.doh

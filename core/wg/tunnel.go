@@ -117,6 +117,9 @@ type Config struct {
 	// HTTPS/3 asks the relay for it as the session's downlink controller
 	// (NEG tcc or bb3), and the client's own sender uses it for upload.
 	TunnelCC TunnelCC
+	// FairQueue queues inner packets per flow before encryption (FQ-TUNNEL U, fairqueue.go; 实验性, off by
+	// default). EnableFairQueue also turns it on.
+	FairQueue bool
 	// AddressRace (DESIGN19 REL-A, 实验性) races the relay's addresses RFC 8305
 	// style, 250 ms apart and families interleaved, instead of one after
 	// another. Client only; nothing changes on the wire. It helps the HTTPS
@@ -153,6 +156,10 @@ type Config struct {
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
 	// HTTPS/3 is configured (Config.HTTPS3); it then covers the TCP carrier too, which sends the r-form bearer.
 	EnvelopeV4 bool
+	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
+	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
+	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
+	LossRepair bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -519,6 +526,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	// relay address.
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
+	if cfg.FairQueue || fairQueue.Load() {
+		tun.enableFQ(m) // FQ-TUNNEL U (fairqueue.go)
+	}
 	m.innerReceived = tun.written.Load
 	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
 	bind := newRelayBind(wgEndpoint, m)

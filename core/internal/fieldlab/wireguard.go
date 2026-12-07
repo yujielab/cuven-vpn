@@ -26,8 +26,10 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 
+	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -87,6 +89,9 @@ type WGSetup struct {
 	// dials itself ("ip:port"), which the client dials through the tunnel.
 	TCPTermination bool
 	HostBulk       string
+	// BBR3 runs BBRv3 as the outer controller both ways, before bbr3.GatePassed (lab only): the relay offers bb3
+	// and installs it through DownlinkSwitch, the client picks 「BBRv3（实验性）」 (wg.LabInstallBBR3).
+	BBR3 bool
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -244,6 +249,17 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if s.FEC {
 		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegFEC) // the relay's -fec
 	}
+	if s.BBR3 {
+		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegBB3)
+		cuventransport.DownlinkSwitch = func(conn *quic.Conn, c cuventransport.NegBit) error {
+			if c != cuventransport.NegBB3 {
+				return fmt.Errorf("fieldlab: no controller for NEG position %d", c)
+			}
+			err := conn.SetCongestionControl(bbr3.NewQUIC())
+			fmt.Fprintf(os.Stderr, "relay downlink BBRv3 install: err=%v\n", err)
+			return err
+		}
+	}
 	var counters cuventransport.RelayCounters
 	defer func() { writeJSON(s.ResultDir, RelayCountersFile, counters.Snapshot()) }()
 	errc := make(chan error, 1)
@@ -309,6 +325,10 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		RootCAs:       roots,
 		Carriers:      o.Carriers,
 	}
+	if s.BBR3 {
+		wg.LabInstallBBR3()
+		cfg.TunnelCC = wg.TunnelCCBBR3
+	}
 	cfg.Obfuscation = coverLevel(o.Obfuscation)
 	if err := enableLossRepair(o.LossRepair); err != nil {
 		return nil, nil, err
@@ -340,6 +360,10 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 	return st, func() {
 		// The carrier's counters (capsules, datagrams, Split pieces), out of band.
 		writeJSON(s.ResultDir, ClientCarrierFile, tunnel.Counters())
+		if s.BBR3 {
+			cc, ok := tunnel.UplinkCC()
+			fmt.Fprintf(os.Stderr, "client uplink CC: %+v (ok %v)\n", cc, ok)
+		}
 		cancel()
 		st.Close()
 		tunnel.Close()
