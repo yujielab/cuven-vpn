@@ -201,12 +201,17 @@ func connectAndRecord(t *testing.T, addr netip.AddrPort, condition string, start
 	return flight
 }
 
-// replyKind is what a prober compares between servers: the packet types of the answers, not their sizes (which a
-// certificate's length sets).
+// replyKind is what a prober compares between servers: silence, an Initial ACK only (the hello is not whole), or a
+// handshake. Not the exact packets: whether 0.5-RTT data leaves in its own datagram, and how many Initial and
+// Handshake retransmissions go out within the wait, vary from run to run on either server.
 func replyKind(answer string) string {
-	var kinds []string
-	for _, a := range strings.Split(answer, ", ") {
-		kinds = append(kinds, strings.Fields(a)[0])
+	switch {
+	case answer == "silent":
+		return "silent"
+	case strings.Contains(answer, "Handshake"):
+		return "handshake"
+	case strings.HasPrefix(answer, "Initial") && !strings.Contains(answer, ", "):
+		return "initial-ack"
 	}
-	return strings.Join(kinds, ",")
+	return answer
 }
