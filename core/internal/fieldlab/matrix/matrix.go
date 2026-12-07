@@ -74,6 +74,8 @@ type Options struct {
 	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
 	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
 	Extra []string
+	// ChunkRuns is how many runs of one row run between checkpoints (default 3).
+	ChunkRuns int
 	// StopAfter, when set, ends the run cleanly at the first row boundary after this long (checkpointed; the same
 	// command resumes it): a session whose jobs are capped runs the matrix as fresh jobs that each end in time.
 	StopAfter time.Duration
@@ -236,6 +238,10 @@ func Run(o Options) error {
 	}
 	o.Outage, o.PageLoads = speed.Outage, speed.PageLoads
 	speed.RetryInPlace(3) // rows run one at a time (checkpoints) keep their run indices aligned
+	speed.OffsetSeeds()   // and in chunks of runs (ChunkRuns), each seeded from its first index
+	if o.ChunkRuns <= 0 {
+		o.ChunkRuns = 3
+	}
 	began := time.Now()
 	rows, missing, err := Contenders(o)
 	if err != nil {
@@ -338,15 +344,35 @@ func Run(o Options) error {
 				if slices.Contains(done, key) {
 					continue
 				}
-				if o.StopAfter > 0 && time.Since(began) > o.StopAfter {
-					o.Log("stopping after %v at %s / %s (checkpointed): run the same command to continue", o.StopAfter, mp.Key, key)
-					return ErrStopped
-				}
-				for _, c := range cells([]speed.Protocol{row}) {
-					for _, r := range c.Rows {
-						o.Log("%s | %s: mean %.3f [%.3f, %.3f] n=%d %s", c.Name, r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N, r.NotRun)
+				// The row's runs in chunks of ChunkRuns (each a small cell whose run indices start at chunk·ChunkStride,
+				// seeds alike), checkpointed after each, so no job outlasts a capped session (a page row at 3 % loss
+				// alone ran over an hour).
+				for ci := 0; ci*o.ChunkRuns < o.N; ci++ {
+					ck := fmt.Sprintf("%s#%d", key, ci)
+					if slices.Contains(done, ck) {
+						continue
 					}
-					if err := joinCell(sc, c); err != nil {
+					if o.StopAfter > 0 && time.Since(began) > o.StopAfter {
+						o.Log("stopping after %v at %s / %s (checkpointed): run the same command to continue", o.StopAfter, mp.Key, ck)
+						return ErrStopped
+					}
+					size := min(o.ChunkRuns, o.N-ci*o.ChunkRuns)
+					whole := set
+					set.N, set.MaxRuns = size, 3*size
+					speed.SeedOffset = ci * ChunkStride
+					cs := cells([]speed.Protocol{row})
+					set, speed.SeedOffset = whole, 0
+					for _, c := range cs {
+						shiftRuns(&c, ci*ChunkStride)
+						for _, r := range c.Rows {
+							o.Log("%s | %s (chunk %d): mean %.3f n=%d %s", c.Name, r.Protocol, ci, r.Summary.Mean, r.Summary.N, r.NotRun)
+						}
+						if err := joinRuns(sc, c); err != nil {
+							return err
+						}
+					}
+					done = append(done, ck)
+					if err := checkpoint(); err != nil {
 						return err
 					}
 				}
@@ -416,6 +442,44 @@ type settings struct {
 	Measure, Outage       time.Duration
 	Solomon               string
 	Rivals                []string
+}
+
+// ChunkStride separates chunks' run indices (chunk c's runs start at c·ChunkStride): a chunk's reruns of void runs
+// take further indices, which must not reach the next chunk's.
+const ChunkStride = 100
+
+// shiftRuns adds off to the index of every run in c.
+func shiftRuns(c *fieldlab.Cell, off int) {
+	for k := range c.Rows {
+		for j := range c.Rows[k].Runs {
+			c.Rows[k].Runs[j].Index += off
+		}
+	}
+}
+
+// joinRuns is joinCell for chunks: a row already in the cell gains c's runs.
+func joinRuns(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
+	i := slices.IndexFunc(sc.Cells, func(p fieldlab.Cell) bool { return p.Name == c.Name })
+	if i < 0 {
+		sc.Cells = append(sc.Cells, c)
+		return nil
+	}
+	p := &sc.Cells[i]
+	for _, r := range c.Rows {
+		j := slices.IndexFunc(p.Rows, func(q fieldlab.Row) bool { return q.Protocol == r.Protocol })
+		switch {
+		case j < 0:
+			p.Rows = append(p.Rows, r)
+		case p.Rows[j].NotRun != "":
+			p.Rows[j] = r
+		case r.NotRun != "":
+		default:
+			p.Rows[j].Runs = append(p.Rows[j].Runs, r.Runs...)
+			p.Rows[j].Capped = p.Rows[j].Capped || r.Capped
+		}
+	}
+	p.Finish()
+	return nil
 }
 
 // cellOf reports whether the cell named name belongs to measure m.

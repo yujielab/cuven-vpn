@@ -47,6 +47,7 @@ func main() {
 	flag.StringVar(&merge, "merge", "", "comma-separated OUT directories of runs split by -paths: combine them into -out/MATRIX.md and exit (no lab, no root)")
 	flag.BoolVar(&matrix.Supersede, "supersede", false, "with -merge: a row that ran in two directories is taken from the later one (a Solomon re-run on a fixed build)")
 	flag.DurationVar(&o.StopAfter, "stop-after", 0, "end cleanly at the first row boundary after this long (exit 3, checkpointed; rerun to continue), for sessions whose jobs are capped")
+	flag.IntVar(&o.ChunkRuns, "chunk", 3, "runs of one row between checkpoints (with -stop-after: the longest a job overruns is one chunk)")
 	flag.Parse()
 	split := func(s string) []string {
 		var out []string
