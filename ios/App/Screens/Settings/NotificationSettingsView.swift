@@ -42,6 +42,7 @@ struct NotificationSettingsView: View {
             KindItem(kind: .unexpectedStop, title: "意外断开", detail: "iOS 或其他 VPN 结束连接时提醒", glyph: .failed),
             KindItem(kind: .alwaysOnPaused, title: "始终开启已暂停", detail: "VPN 在 Cuven Solomon 之外被断开时提醒", glyph: .paused),
             KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接因配置、密钥或服务器问题失败时提醒", glyph: .failed),
+            KindItem(kind: .localNetwork, title: "局域网可能绕过 VPN", detail: "允许局域网访问时，Wi-Fi 把公网地址当作局域网时提醒", glyph: .blocked),
         ]
         if CoreFeatures.tcpFallback {
             kinds.append(KindItem(kind: .tcpFallback, title: "TCP 备用通道", detail: "网络限制 UDP、改用 TCP 时静默提醒（优先 TCP 时不提醒）", glyph: .done))
@@ -54,6 +55,9 @@ struct NotificationSettingsView: View {
     var body: some View {
         PanelPage("通知", description: "连接出现问题时提醒你，即使应用没有打开。") {
             systemBanner
+            if vpn.mirroredChangesAwaitReconnect {
+                MirroredChangesCallout()
+            }
         } content: {
             PanelCard {
                 PanelToggleRow(

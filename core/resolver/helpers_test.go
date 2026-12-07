@@ -189,7 +189,9 @@ func writeOPT(b *dnsmessage.Builder, spec answerSpec) {
 // newTest builds a resolver serving r4 and r6 with up as its upstream.
 func newTest(t testing.TB, up Upstream, mutate func(*Config)) *Resolver {
 	t.Helper()
-	cfg := Config{Addresses: []netip.Addr{r4, r6}, Upstream: up, Encrypted: true}
+	// The answer cache is off here: these tests look at what each upstream answer becomes (cache_test.go covers the
+	// cache).
+	cfg := Config{Addresses: []netip.Addr{r4, r6}, Upstream: up, Encrypted: true, DisableCache: true}
 	if mutate != nil {
 		mutate(&cfg)
 	}

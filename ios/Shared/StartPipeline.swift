@@ -21,6 +21,17 @@ enum StartPipeline {
     /// with no fallback or smart pair whose other profile could bring other addresses or DNS. The
     /// caller has resolved the server name (the extension's own lookup must not meet the tunnel's
     /// DNS).
+    /// How long one connection attempt of a start may take before the extension gives up on it, in
+    /// seconds; nil once routes are installed (reconnects have their own backoff). With another
+    /// address or the fallback profile still to try, 8 s, as before. The last attempt gets 30 s, so
+    /// a core that keeps retrying a blocked carrier ends the start with an error the app can show
+    /// instead of running into iOS's own start limit, which ends the extension without one.
+    static func attemptLimit(routesInstalled: Bool, hasStartupFallback: Bool, endpointsLeft: Bool) -> Int? {
+        guard !routesInstalled || hasStartupFallback else { return nil }
+        if hasStartupFallback || endpointsLeft { return 8 }
+        return 30
+    }
+
     static func preinstalls(enabled: Bool, routesInstalled: Bool, hasAlternate: Bool, state: EarlySettings) -> Bool {
         // A smart pair always has an alternate.
         enabled && !routesInstalled && !hasAlternate && state == .off

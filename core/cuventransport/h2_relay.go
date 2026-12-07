@@ -37,9 +37,12 @@ const (
 // before it asks its origin (decoyBodyBudget), the other decoys drop bodies
 // at once, and route handlers read what they use and return. Without the
 // carrier the defaults stay.
-func tcpHTTP2Config(carrier bool) *http.HTTP2Config {
+func tcpHTTP2Config(carrier, rome bool) *http.HTTP2Config {
 	config := &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams}
-	if carrier {
+	if rome {
+		config.MaxConcurrentStreams = romeH2MaxStreams
+	}
+	if carrier || rome {
 		config.MaxReceiveBufferPerConnection = relayCarrierWindow
 		config.MaxReceiveBufferPerStream = relayCarrierWindow
 	}
@@ -59,6 +62,8 @@ type h2ConnState struct {
 	// claimed is set while, and after, the connection carries a carrier
 	// stream: the relay admits one per connection.
 	claimed atomic.Bool
+	// rome is the connection's Rome state (rome_server.go), created on its first Rome-shaped request.
+	rome atomic.Pointer[romeConn]
 }
 
 // serveStream handles an authorized HTTP/2 carrier request and reports
@@ -182,7 +187,7 @@ func (c *h2EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 		defer c.close()
 		c.writeLoop()
 	})
-	parser := http3.NewCapsuleParser(c.body)
+	parser := http3.NewCapsuleParser(CapsuleReader(c.body))
 	var scratch [MaxDatagramSize]byte
 read:
 	for {
@@ -229,6 +234,9 @@ func (c *h2EnvelopeConn) writeLoop() {
 		}
 	}
 }
+
+// full reports whether a data envelope would be dropped now (RelaySkipSealWhenFull).
+func (c *h2EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 func (c *h2EnvelopeConn) send(envelope []byte) error {
 	select {

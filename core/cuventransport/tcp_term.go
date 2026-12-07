@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,9 +25,9 @@ import (
 const (
 	// tcpTermSessionStreams bounds a session's concurrent streams (the client's flow limit is 96).
 	tcpTermSessionStreams = 128
-	// tcpTermStreamCost is what one stream costs the global cap: its copy buffers, 32 KiB each way.
+	// tcpTermStreamCost is the least one stream costs the global cap: its copy buffers, at least 32 KiB each way
+	// (newTCPTermination counts 2 × TCPTermCopyBuffer when that is larger).
 	tcpTermStreamCost = 64 << 10
-	tcpTermCopyBuffer = 32 << 10
 	// tcpTermIdle closes a stream with no byte either way for this long.
 	tcpTermIdle = 2 * time.Hour
 	// tcpTermDialTimeout bounds the relay's connect to the destination.
@@ -35,13 +36,34 @@ const (
 
 var errTCPTermIdle = errors.New("idle")
 
+// TCPTermDestinationCC is the congestion control of the relay's TCP connections to destinations (r17, -tcp-termination-cc):
+// "bbr" by default, as the TCP carrier's listener uses, so the relay's leg to a far destination keeps its rate under
+// loss; "" keeps the system default. Set before the relay starts.
+var TCPTermDestinationCC = "bbr"
+
+// TCPTermCopyBuffer is each direction's copy buffer (r17, -tcp-termination-buffer): 64 KiB by default (32 KiB before),
+// so one read from a fast destination fills larger QUIC stream writes with half the system calls. Set before the
+// relay starts; the pool takes the value at first use.
+var TCPTermCopyBuffer = 64 << 10
+
+// tcpTermDialer is the dialer toward destinations: no MPTCP (C32, as an ordinary client), TCP keepalive, and
+// TCPTermDestinationCC set before the SYN.
+func tcpTermDialer() *net.Dialer {
+	dialer := &net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second, Control: tcpTermDialControl}
+	dialer.SetMultipathTCP(false)
+	return dialer
+}
+
 // tcpTermination is the relay-wide state: the global stream cap, the egress policy and the dialer.
 type tcpTermination struct {
 	limit  int64
 	active atomic.Int64
 	egress *egressPolicy
 	dial   func(ctx context.Context, address string) (net.Conn, error)
-	now    func() time.Time
+	// bound is set when dials leave from an exit address (RelayConfig.ExitAddresses): local == remote then no
+	// longer reveals an own destination, so the host's addresses are read again after each dial.
+	bound bool
+	now   func() time.Time
 	// counters are the operator counters (nil when off).
 	counters *RelayCounters
 }
@@ -49,8 +71,8 @@ type tcpTermination struct {
 // newTCPTermination returns the relay-wide state for maxPeers sessions: the global cap is min(maxPeers × 128,
 // carrierWindowBudget() / 64 KiB) streams (R1: from host memory).
 func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counters *RelayCounters) *tcpTermination {
-	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/tcpTermStreamCost)
-	dialer := &net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second}
+	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*int64(TCPTermCopyBuffer)))
+	dialer := tcpTermDialer()
 	return &tcpTermination{
 		limit: max(limit, 1), egress: egress, counters: counters, now: time.Now,
 		dial: func(ctx context.Context, address string) (net.Conn, error) {
@@ -62,7 +84,7 @@ func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counter
 // exitDialer dials destinations from the exit address of the destination's family, when one is set.
 func exitDialer(exits []netip.Addr) func(ctx context.Context, address string) (net.Conn, error) {
 	return func(ctx context.Context, address string) (net.Conn, error) {
-		dialer := net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second}
+		dialer := tcpTermDialer()
 		if destination, err := netip.ParseAddrPort(address); err == nil {
 			for _, exit := range exits {
 				if exit.Unmap().Is4() == destination.Addr().Unmap().Is4() {
@@ -175,6 +197,13 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer dest.Close()
+	if t.reachedSelf(dest) && !t.egress.exempt(destination.Addr()) {
+		// An own address that appeared between the egress policy's refreshes (docker0, a new IP, DHCP): the kernel
+		// answered from the destination address itself (R1).
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusForbidden)
+		return
+	}
 	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
@@ -188,6 +217,41 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	splice(ctx, cancel, st, stream, dest, t.now)
 }
 
+// reachedSelf reports whether dest reached one of the host's own addresses: its local and remote IPs are the same,
+// or, with dials bound to an exit address, its remote is among the host's addresses read now (fail closed: true
+// when they cannot be read).
+func (t *tcpTermination) reachedSelf(dest net.Conn) bool {
+	if dialedSelf(dest) {
+		return true
+	}
+	if !t.bound {
+		return false
+	}
+	remote, ok := dest.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		return true
+	}
+	r, _ := netip.AddrFromSlice(remote.IP)
+	own, err := t.egress.ownFunc()
+	if err != nil {
+		return true
+	}
+	return slices.Contains(own, r.Unmap())
+}
+
+// dialedSelf reports whether conn's local and remote IPs are the same: the destination was one of the host's own
+// addresses.
+func dialedSelf(conn net.Conn) bool {
+	local, lok := conn.LocalAddr().(*net.TCPAddr)
+	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
+	if !lok || !rok {
+		return false
+	}
+	l, _ := netip.AddrFromSlice(local.IP)
+	r, _ := netip.AddrFromSlice(remote.IP)
+	return l.Unmap() == r.Unmap()
+}
+
 // refuseConnect answers a CONNECT stream with status and ends it: HTTP/3 sends a CONNECT's response headers only
 // when flushed.
 func refuseConnect(w http.ResponseWriter, status int) {
@@ -195,7 +259,7 @@ func refuseConnect(w http.ResponseWriter, status int) {
 	_ = http.NewResponseController(w).Flush()
 }
 
-var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, tcpTermCopyBuffer); return &b }}
+var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, max(TCPTermCopyBuffer, 4<<10)); return &b }}
 
 // splice copies both ways until both are done or ctx ends: a FIN becomes a FIN (stream close, CloseWrite), an
 // error or a cancellation an abort of both sides (RST_STREAM, a TCP reset).

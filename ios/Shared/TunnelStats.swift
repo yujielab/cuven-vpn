@@ -104,6 +104,12 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// 对比测试 counts a connection only while the feature under test ran; nil from an extension that
     /// predates it. Feature ids only, never kept by the app.
     var experiments: [String]? = nil
+    /// The core's last recovered panic (MobileLastPanic, sanitized by the core: no addresses), at most
+    /// `maxCorePanic` characters; nil when there was none.
+    var corePanic: String? = nil
+    static let maxCorePanic = 600
+    /// The minute the extension first read `corePanic` (minutes since 1970).
+    var corePanicMinute: Int64? = nil
     /// How the tunnel's HTTPS/3 carriers sent their envelopes: cumulative over every HTTPS/3 carrier
     /// this tunnel session has had (the counts survive reconnects and a fallback to TCP and back).
     /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
@@ -113,6 +119,23 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// repeatedly cut after a little data on this network. Present only while true; it clears after a
     /// sustained connection, at the latest after an hour.
     var serverIPLikelyBlocked: Bool? = nil
+    /// The settings revisions this session started with, and how its configuration was read: what
+    /// the app compares with its own to show 「已确认」 or 「重新连接后生效」 when provider messages are
+    /// refused (a re-signed install) and only the mailbox gets through. Revisions only: no rule,
+    /// host or address. nil from an extension that predates it.
+    var running: Running? = nil
+    /// TunnelCrack LocalNet: local traffic leaves outside the tunnel and the current Wi-Fi's "LAN" is
+    /// routable (LocalNetworkGuard). Present only while true.
+    var localNetworkExposed: Bool? = nil
+
+    struct Running: Codable, Equatable, Sendable {
+        var notifications: UInt64?
+        var exemptions: UInt64?
+        var trackers: Int64?
+        /// "v2" (the keychain mirror, bound by every field), "v1" (an older mirror, without K and
+        /// 例外网络), nil (the configuration's own values).
+        var mirror: String?
+    }
 
     /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
     static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
@@ -167,12 +190,14 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// The upload controller asked for, 自动 resolved: "newreno" | "breaker" | "bbr3"; nil unknown.
         var requested: String?
 
-        /// nil for mode 0 (NewReno): nothing experimental to show.
+        /// nil for mode 0 (NewReno), unless TCP 加速 (TCP-TERM) pins the upload to BBRv1 ("bbr1"):
+        /// otherwise nothing experimental to show.
         init?(mode: Int64, live: CoreStatsValues?) {
-            guard (1...3).contains(mode) else { return nil }
+            let pinned = live?.tunnelCCUpload == "bbr1" || live?.tunnelCCUpload == "losstol"
+            guard (1...3).contains(mode) || (mode == 0 && pinned) else { return nil }
             self.mode = mode
-            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3"]) }
-            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "none"]) }
+            upload = live.flatMap { Self.known($0.tunnelCCUpload, ["newreno", "breaker", "bbr3", "bbr1", "losstol"]) }
+            download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "bbr1", "losstol", "trm", "none"]) }
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
             bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil
@@ -208,6 +233,12 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         /// (keepalives, cover, probes): the radio's idle wake-ups (COST-A, the core's
         /// `Stats.IdlePacketsSent`, agile COST-5a); nil when the core does not count them.
         var idlePackets: Int64? = nil
+        /// The extension process's CPU wake-ups since it started (`task_info(TASK_POWER_INFO)`:
+        /// interrupt wake-ups, timers included), and of those the ones from the platform's idle
+        /// state, the costliest for the battery (COST-A). Read on each reply, kept nowhere; nil from
+        /// an extension that predates them.
+        var wakeups: Int64? = nil
+        var idleWakeups: Int64? = nil
 
         /// ROADMAP16 §1.7 (core/REGISTRY.md ledgers): the extension's footprint stays at or below
         /// 40 MiB (p99), and the live Go heap at or below 24 MiB.
@@ -310,7 +341,7 @@ extension TunnelStatsSnapshot.Memory {
     /// From the kernel's reply (nil when `task_info` failed) and the core's live heap (nil when not
     /// read). nil when neither reported a figure.
     static func make(task: TaskVMReading?, goHeapLive: Int64?, gcCycles: Int64? = nil, cpuMillis: Int64? = nil,
-                     idlePackets: Int64? = nil) -> Self? {
+                     idlePackets: Int64? = nil, wakeups: (all: Int64, idle: Int64)? = nil) -> Self? {
         let footprint = task.flatMap { $0.value($0.footprint) }
         let recordedPeak = task.flatMap { $0.value($0.peak) }
         // The ledger peak is never below the footprint; a late read must not show it so.
@@ -320,10 +351,11 @@ extension TunnelStatsSnapshot.Memory {
         let gc = gcCycles.flatMap { $0 >= 0 ? $0 : nil }
         let cpu = cpuMillis.flatMap { $0 >= 0 ? $0 : nil }
         let idle = idlePackets.flatMap { $0 >= 0 ? $0 : nil }
+        let wake = wakeups.flatMap { $0.all >= 0 && $0.idle >= 0 ? $0 : nil }
         guard footprint != nil || peak != nil || available != nil || goHeap != nil || gc != nil || cpu != nil
-            || idle != nil else { return nil }
+            || idle != nil || wake != nil else { return nil }
         return Self(footprint: footprint, peak: peak, available: available, goHeap: goHeap, gcCycles: gc, cpuMillis: cpu,
-                    idlePackets: idle)
+                    idlePackets: idle, wakeups: wake?.all, idleWakeups: wake?.idle)
     }
 }
 
@@ -525,6 +557,12 @@ struct TunnelStatsFacts: Equatable, Sendable {
     var wakes: TunnelStatsSnapshot.Wakes? = nil
     /// The 实验性功能 ids on for the session (`TunnelStatsSnapshot.experiments`).
     var experiments: [String]? = nil
+    /// hs's MobileLastPanic: the core's last recovered panic, sanitized (no addresses); nil when none.
+    var corePanic: String? = nil
+    var corePanicMinute: Int64? = nil
+    /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
+    var running: TunnelStatsSnapshot.Running? = nil
+    var localNetworkExposed = false
 }
 
 extension TunnelStatsSnapshot {
@@ -598,8 +636,12 @@ extension TunnelStatsSnapshot {
             privacy: privacy,
             wakes: facts.wakes,
             experiments: facts.experiments,
+            corePanic: facts.corePanic.flatMap { $0.isEmpty ? nil : String($0.prefix(maxCorePanic)) },
+            corePanicMinute: facts.corePanic?.isEmpty == false ? facts.corePanicMinute : nil,
             http3Packets: HTTP3Packets(carrier: carrier, live: live),
-            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
+            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil,
+            running: facts.running,
+            localNetworkExposed: facts.localNetworkExposed ? true : nil
         )
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 import SwiftUI
 import UserNotifications
@@ -99,6 +100,17 @@ final class VPNController: ObservableObject {
     @Published var trackerBlockingChoice: Bool?
     /// The mailbox key K is being written into a saved configuration that has none (SPEC8-mailbox).
     @Published private(set) var syncingMailboxKey = false
+    /// A re-signed install: iOS returned this app's configuration without its providerConfiguration,
+    /// and `load` read it from the keychain mirror it verified (`ConfigurationMirror.bound`). Then
+    /// the per-key syncs cannot patch the configuration, provider messages are refused, and changes
+    /// reach the extension only with the next connection (重新连接).
+    @Published private(set) var configurationFromMirror = false
+    /// That mirror (version 2: with K and 例外网络; version 1: without), until the next `load`.
+    private(set) var adoptedMirror: ConfigurationMirror?
+    /// TunnelCrack LocalNet: the current Wi-Fi or wired network's `LocalNetworkGuard` verdict, which
+    /// the saved routing follows (`applyLocalNetworkGuardIfNeeded`).
+    @Published private(set) var localNetworkVerdict: LocalNetworkGuard.Verdict = .unknown
+    private var localNetworkMonitor: NWPathMonitor?
 
     private static let removedSettingsNoticeKey = "RemovedSettingsNoticeShown"
     /// Set when 删除配置 removed the configurations but not every key; the next launch without a
@@ -298,11 +310,35 @@ final class VPNController: ObservableObject {
         defer { busy = false }
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            let cuven = managers.filter(Self.isCuven)
+            var cuven = managers.filter(Self.isCuven)
+            // A re-signed install: iOS hands this app's configuration back without its provider and
+            // profile (a plain NEVPNProtocol). The one whose credential reference is the keychain
+            // mirror's is adopted, with the mirror's values, so exactly one configuration is kept.
+            var mirrorValues: [String: Any]?
+            adoptedMirror = nil
+            if cuven.isEmpty {
+                let mirrors = ConfigurationMirrorKeychain.readAll()
+                for candidate in managers {
+                    let configured = candidate.protocolConfiguration
+                    guard configured?.passwordReference != nil, let mirror = mirrors.lazy.compactMap({
+                        $0.bound(serverAddress: configured?.serverAddress, passwordReference: configured?.passwordReference,
+                                 username: configured?.username)
+                    }).first else { continue }
+                    cuven = [candidate]
+                    mirrorValues = mirror.values
+                    adoptedMirror = mirror
+                    break
+                }
+            }
+            configurationFromMirror = mirrorValues != nil
             let chosen = ConfigurationChoice.preferred(cuven.map(Self.choiceCandidate))
             let existing = chosen.map { cuven[$0] }
             manager = existing ?? NETunnelProviderManager()
-            duplicateConfigurations = cuven.filter { $0 !== existing }
+            // loadAllFromPreferences returns only this app's configurations. One that is not
+            // recognisable as Cuven Solomon's (no provider identifier and no saved profile, as
+            // under a re-signing whose profile iOS does not keep) is still this app's: it goes with
+            // the next save like a duplicate, so configurations never pile up.
+            duplicateConfigurations = managers.filter { $0 !== existing }
             if managers.isEmpty {
                 // No configuration of this app exists (never saved, or removed in Settings), so
                 // nothing of this app refers to the items it stored. Another copy of Cuven Solomon
@@ -315,6 +351,8 @@ final class VPNController: ObservableObject {
                 // No tunnel of this app can be running, so no mailbox item is in use (SPEC8-mailbox).
                 KeychainMailboxStore.removeAll()
                 SessionTicketKeychain.removeAll()
+                LastStopKeychain.removeAll()
+                ConfigurationMirrorKeychain.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -326,11 +364,19 @@ final class VPNController: ObservableObject {
                     // Tried again at the next launch.
                 }
             }
-            if let configuration = existing?.protocolConfiguration as? NETunnelProviderProtocol,
-               let values = configuration.providerConfiguration,
+            if let existing,
+               let values = (existing.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+                    .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues,
                let data = values[TunnelConfiguration.profileKey] as? Data,
-               let profile = try? VPNProfile.decode(data) {
-                if let reference = Self.credentialReference(in: configuration) {
+               let loaded = try? VPNProfile.decode(data) {
+                // TunnelCrack LocalNet: a profile saved under the old default that allowed the local
+                // network moves to the new one; the configuration is saved again after load
+                // (`applyLocalNetworkGuardIfNeeded`), and the user is told once.
+                let migrated = try? loaded.migratingLocalNetworkDefault()
+                if migrated != nil { notice = Self.localNetworkDefaultNotice }
+                let profile = migrated ?? loaded
+                if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
+                    .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
                     enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
                 }
                 let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data
@@ -352,7 +398,7 @@ final class VPNController: ObservableObject {
                 automaticFallback = savedAutomaticFallback
                 apply(profile)
                 refreshCredential()
-                autoConnectPaused = profile.connectsOnDemand && existing?.isOnDemandEnabled == false
+                autoConnectPaused = profile.connectsOnDemand && existing.isOnDemandEnabled == false
                 providerNotificationsRevision = (values[TunnelConfiguration.notificationsKey] as? Data)
                     .flatMap(NotificationPreferences.decode)?.revision ?? 0
                 providerExemptionsRevision = (values[TunnelConfiguration.exemptionsKey] as? Data)
@@ -372,6 +418,8 @@ final class VPNController: ObservableObject {
                 await self.syncExemptionsIfNeeded()
                 await self.syncTrackersIfNeeded()
                 await self.syncMailboxKeyIfNeeded()
+                self.startLocalNetworkMonitor()
+                await self.applyLocalNetworkGuardIfNeeded()
             }
         } catch {
             self.error = "无法读取系统 VPN 配置。\(error.localizedDescription)"
@@ -387,6 +435,8 @@ final class VPNController: ObservableObject {
             Task { await self.refreshNotificationSettings() }
             // A live preference send may have failed while the app was away.
             Task { await self.resendNotificationPreferencesIfNeeded() }
+            // The network may have changed while the app was away (TunnelCrack LocalNet).
+            Task { await self.applyLocalNetworkGuardIfNeeded() }
             Task { await self.resendExemptionsIfNeeded() }
         }
         guard loaded, !busy, !reloading, let manager, let profile = savedProfile else { return }
@@ -477,10 +527,19 @@ final class VPNController: ObservableObject {
     private func showLastDisconnectError() {
         guard let connection = manager?.connection else { return }
         connection.fetchLastDisconnectError { [weak self] lastError in
-            guard let lastError else { return }
             Task { @MainActor in
-                guard let self, self.error == Self.connectionLostMessage,
-                      self.status == .disconnected || self.status == .invalid else { return }
+                // Only while the generic message still stands (a connection clears it). Not tied to
+                // the status: 始终开启 and on-demand start again at once, so when the fetch returns
+                // the status is often 连接中 already and the reason must still show.
+                guard let self, self.error == Self.connectionLostMessage else { return }
+                guard let lastError else {
+                    // iOS reported nothing: the extension's own 「上次结束」 record, if it is recent.
+                    if let record = self.credentialAccessGroup().flatMap({ LastStopKeychain(accessGroup: $0).read() }),
+                       let text = record.cardText(now: Date()) {
+                        self.error = "VPN 连接已中断：\(text)"
+                    }
+                    return
+                }
                 let reported = lastError as NSError
                 if reported.domain == TunnelConfiguration.tunnelErrorDomain {
                     self.error = reported.localizedDescription
@@ -1008,7 +1067,9 @@ final class VPNController: ObservableObject {
         var references: [Data] = []
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            for candidate in managers where Self.isCuven(candidate) {
+            // Every configuration of this app, including ones iOS returns without their provider
+            // identifier or profile (诊断 shows them as 「其他」).
+            for candidate in managers {
                 references += Self.credentialReferences(of: candidate)
                 try await candidate.removeFromPreferences()
             }
@@ -1024,6 +1085,8 @@ final class VPNController: ObservableObject {
         for reference in references { KeychainCredential.remove(reference: reference) }
         KeychainMailboxStore.removeAll()
         SessionTicketKeychain.removeAll()
+        LastStopKeychain.removeAll()
+        ConfigurationMirrorKeychain.removeAll()
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
@@ -1152,9 +1215,13 @@ final class VPNController: ObservableObject {
             ((manager.protocolConfiguration as? NETunnelProviderProtocol)?
                 .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
             ?? ExtensionErasure.makeGeneration()
-        let keptMailboxKey = Self.mailboxKey(in: manager)
-        providerConfiguration[TunnelConfiguration.mailboxKey] = keptMailboxKey ?? Mailbox.makeKey()
-        let mailboxKeyCreated = keptMailboxKey == nil ? Date() : Self.mailboxKeyCreated(in: manager)
+        // On a re-signed install iOS strips the configuration's K, so the bound mirror's stands in: K
+        // stays the same across saves, and a running tunnel's mailbox keeps working.
+        let keptMailboxKey = Self.mailboxKey(in: manager) ?? adoptedMirror?.mailboxKey
+        let mailboxKey = keptMailboxKey ?? Mailbox.makeKey()
+        providerConfiguration[TunnelConfiguration.mailboxKey] = mailboxKey
+        let mailboxKeyCreated = keptMailboxKey == nil ? Date()
+            : Self.mailboxKeyCreated(in: manager) ?? adoptedMirror?.mailboxKeyCreated
         if let mailboxKeyCreated {
             providerConfiguration[TunnelConfiguration.mailboxKeyCreatedKey] = mailboxKeyCreated
         }
@@ -1163,12 +1230,24 @@ final class VPNController: ObservableObject {
         // routing of the two.
         var policyProfiles = [primary.profile]
         if fallback, let alternate { policyProfiles.append(alternate.profile) }
-        let routing = TunnelRoutingPolicy(profiles: policyProfiles)
+        let routing = TunnelRoutingPolicy(profiles: policyProfiles, localNetwork: localNetworkVerdict)
 
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
         configuration.serverAddress = primary.profile.endpoint
         configuration.passwordReference = primary.reference
+        // The keychain mirror a re-signed install's extension falls back to (ConfigurationMirror),
+        // version 2: every field the extension reads, K and 例外网络 included. The username ties it
+        // to this configuration by a digest of all of them (ConfigurationMirror.bound).
+        let mirror = ConfigurationMirror(
+            profile: profileData, credential: primary.reference,
+            alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data,
+            alternateCredential: alternate?.reference, automaticFallback: fallback,
+            notifications: providerConfiguration[TunnelConfiguration.notificationsKey] as? Data,
+            trackers: providerConfiguration[TunnelConfiguration.trackersKey] as? Data,
+            mailboxKey: mailboxKey, mailboxKeyCreated: mailboxKeyCreated,
+            exemptions: providerConfiguration[TunnelConfiguration.exemptionsKey] as? Data)
+        configuration.username = mirror.username
         configuration.providerConfiguration = providerConfiguration
         configuration.includeAllNetworks = routing.includeAllNetworks
         configuration.enforceRoutes = routing.enforceRoutes
@@ -1206,6 +1285,13 @@ final class VPNController: ObservableObject {
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
         if let writtenTrackers { providerTrackersRevision = writtenTrackers.revision }
+        // The mirror, in the credential's access group. Best effort: a failure leaves the
+        // configuration's own values, and a re-signed install's extension then finds no mirror that
+        // matches the new username and fails closed.
+        if let group = KeychainCredential.accessGroup(reference: primary.reference),
+           ConfigurationMirrorKeychain.write(mirror, accessGroup: group), configurationFromMirror {
+            adoptedMirror = mirror
+        }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)
@@ -1316,7 +1402,7 @@ final class VPNController: ObservableObject {
         alwaysOn = true
         autoConnect = .off
         requirePostQuantum = false
-        blockLAN = false
+        blockLAN = true
         preventBypass = true
         highSecurity = false
         smartMode = server?.transport == .cuvenWG && server?.https3 == true
@@ -1599,7 +1685,10 @@ final class VPNController: ObservableObject {
         }
         guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol,
               let previous = configuration.providerConfiguration,
-              previous[TunnelConfiguration.profileKey] != nil else { return }
+              previous[TunnelConfiguration.profileKey] != nil else {
+            await rewriteMirroredConfiguration()
+            return
+        }
         var values = previous
         values[TunnelConfiguration.notificationsKey] = current.encoded()
         configuration.providerConfiguration = values
@@ -1998,7 +2087,9 @@ extension VPNController {
         }
         guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol,
               let previous = configuration.providerConfiguration,
-              previous[TunnelConfiguration.profileKey] != nil else { return false }
+              previous[TunnelConfiguration.profileKey] != nil else {
+            return await rewriteMirroredConfiguration(enablesOnDemand: enablesOnDemand)
+        }
         var values = previous
         values[TunnelConfiguration.exemptionsKey] = current.encoded()
         configuration.providerConfiguration = values
@@ -2024,14 +2115,16 @@ extension VPNController {
 // MARK: - Statistics mailbox (SPEC8-mailbox)
 
 extension VPNController {
-    /// The mailbox key K in the saved configuration; nil without one.
-    var mailboxKey: Data? { manager.flatMap(Self.mailboxKey(in:)) }
+    /// The mailbox key K in the saved configuration, or on a re-signed install in the verified
+    /// version 2 mirror; nil without one.
+    var mailboxKey: Data? { manager.flatMap(Self.mailboxKey(in:)) ?? adoptedMirror?.mailboxKey }
 
     /// K was saved after the running tunnel connected, so its extension started without it. The
     /// time is read from the saved configuration, so this holds across app launches.
     var mailboxKeyAwaitsReconnect: Bool {
         Mailbox.keyAwaitsReconnect(
-            keyCreated: manager.flatMap(Self.mailboxKeyCreated(in:)), connectedDate: connectedDate,
+            keyCreated: manager.flatMap(Self.mailboxKeyCreated(in:)) ?? adoptedMirror?.mailboxKeyCreated,
+            connectedDate: connectedDate,
             tunnelRunning: tunnelRunning
         )
     }
@@ -2050,9 +2143,15 @@ extension VPNController {
     /// starts with it. Called where the notification and exemption syncs are.
     func syncMailboxKeyIfNeeded() async {
         guard idle, savedProfile != nil, let manager, status == .disconnected || status == .invalid,
-              Self.mailboxKey(in: manager) == nil else { return }
+              mailboxKey == nil else { return }
         syncingMailboxKey = true
         defer { syncingMailboxKey = false }
+        // A re-signed install (a version 1 mirror, or none bound): the whole configuration and a
+        // version 2 mirror with a new K.
+        if configurationFromMirror {
+            await rewriteMirroredConfiguration()
+            return
+        }
         do {
             try await manager.loadFromPreferences()
         } catch {
@@ -2076,6 +2175,135 @@ extension VPNController {
         // Read back before the status (RESEARCH7-ipc-code §6.4).
         try? await manager.loadFromPreferences()
         refreshStatus()
+    }
+}
+
+// MARK: - TunnelCrack LocalNet (LocalNetworkGuard)
+
+extension VPNController {
+    /// Follows the device's networks while the app runs, so a Wi-Fi with a routable "LAN" gets local
+    /// traffic through the tunnel (and an ordinary one gets local network access back).
+    func startLocalNetworkMonitor() {
+        guard localNetworkMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in await self?.applyLocalNetworkGuardIfNeeded() }
+        }
+        monitor.start(queue: .main)
+        localNetworkMonitor = monitor
+    }
+
+    /// Saves the configuration again when its excludeLocalNetworks no longer matches the current
+    /// network's verdict (TunnelCrack LocalNet, §6.1.2), and restarts a running tunnel once so the new
+    /// flag takes effect. Nothing changes on cellular (no verdict) or without includeAllNetworks,
+    /// where the flag has no effect. Runs only when nothing else is saving.
+    func applyLocalNetworkGuardIfNeeded() async {
+        let verdict = LocalNetworkGuard.currentVerdict()
+        if verdict != .unknown { localNetworkVerdict = verdict }
+        guard idle, !applyingSettings, let manager, let profile = savedProfile,
+              let saved = enrollments[profile.transport],
+              let configured = manager.protocolConfiguration else { return }
+        // `load` moved the saved profile to the new 阻止局域网访问 default: saved with it now.
+        let migrating = saved.profile != profile
+        let primary = Enrollment(profile: profile, reference: saved.reference)
+        let alternate = alternateEnrollment(for: profile)
+        var profiles = [profile]
+        if savedAutomaticFallback, let alternate { profiles.append(alternate.profile) }
+        let wanted = TunnelRoutingPolicy(profiles: profiles, localNetwork: localNetworkVerdict).excludeLocalNetworks
+        guard migrating || (configured.includeAllNetworks && configured.excludeLocalNetworks != wanted) else { return }
+        let running = tunnelRunning
+        busy = true
+        defer { busy = false }
+        if running {
+            applyingSettings = true
+            await announceStop()
+        }
+        do {
+            try await manager.loadFromPreferences()
+            try await writeConfiguration(primary: primary, alternate: alternate, fallback: savedAutomaticFallback,
+                                         onDemand: manager.isOnDemandEnabled, manager: manager)
+        } catch {
+            applyingSettings = false
+            return
+        }
+        enrollments[profile.transport] = primary
+        try? await manager.loadFromPreferences()
+        if running { await restartTunnel(manager) }
+    }
+
+    static let localNetworkDefaultNotice = "为防止在不可信的 Wi-Fi 上有流量绕过 VPN，现已默认阻止局域网访问。需要使用打印机、AirPlay 等设备时，可在设置中关闭「阻止局域网访问」。"
+}
+
+// MARK: - Re-signed installs (ConfigurationMirror)
+
+extension VPNController {
+    /// iOS strips providerConfiguration on a re-signed install, so a change to one key cannot be
+    /// patched in: the whole configuration is written again from what the app holds (the saved
+    /// profile and credential, the current notification, 例外网络 and 放行 settings, K kept from the
+    /// mirror), with a new version 2 mirror and username. The extension reads the mirror only at
+    /// start, so the running tunnel keeps what it started with until it reconnects. Returns whether
+    /// it was saved; does nothing outside mirror mode.
+    @discardableResult
+    func rewriteMirroredConfiguration(enablesOnDemand: Bool = false) async -> Bool {
+        guard configurationFromMirror, let manager, let profile = savedProfile,
+              let primary = enrollments[profile.transport] else { return false }
+        let onDemand = manager.isOnDemandEnabled || enablesOnDemand
+        do {
+            try await writeConfiguration(
+                primary: primary, alternate: alternateEnrollment(for: profile), fallback: savedAutomaticFallback,
+                onDemand: onDemand, manager: manager
+            )
+        } catch {
+            return false
+        }
+        if enablesOnDemand { autoConnectPaused = false }
+        try? await manager.loadFromPreferences()
+        return true
+    }
+
+    /// 「重新连接后生效」: on a re-signed install a change saved while the tunnel runs (例外规则, 通知,
+    /// 追踪器放行) is not in the mirror the running extension started from, and provider messages are
+    /// refused, so it applies only after reconnecting.
+    /// Also while the mirror the app read has no K yet (written by an earlier version): under 始终开启
+    /// the tunnel is rarely down long enough for the disconnected-only syncs to add it.
+    var mirroredChangesAwaitReconnect: Bool {
+        configurationFromMirror && tunnelRunning && (
+            adoptedMirror?.mailboxKey == nil ||
+            notificationPreferences.revision > providerNotificationsRevision ||
+                (exemptionsAllowed && exemptions.revision > providerExemptionsRevision) ||
+                trackerSettings.revision > providerTrackersRevision
+        )
+    }
+
+    static let mirroredChangesNotice = "重签名模式下，改动在重新连接后生效"
+
+    /// The settings revisions the running session reported through the mailbox, taken as its
+    /// acknowledgements (they only ever grow within a session). Revisions only.
+    func noteRunningRevisions(_ running: TunnelStatsSnapshot.Running?) {
+        guard let running, status != .disconnected, status != .invalid else { return }
+        if let notifications = running.notifications, notifications > extensionPreferencesRevision {
+            extensionPreferencesRevision = notifications
+        }
+        if let applied = running.exemptions, applied > extensionExemptionsRevision {
+            extensionExemptionsRevision = applied
+            if applied >= exemptions.revision { exemptionsDeliveryDeferred = false }
+        }
+    }
+
+    /// 重新连接: writes the configuration and its mirror with the current settings, then restarts the
+    /// tunnel, which reads them at start. `busy` holds throughout, as for every restart.
+    func reconnectToApplyMirroredChanges() async {
+        guard configurationFromMirror, !busy, let manager else { return }
+        busy = true
+        defer { busy = false }
+        applyingSettings = true
+        await announceStop()
+        guard await rewriteMirroredConfiguration() else {
+            applyingSettings = false
+            error = "无法保存设置，请稍后重试。"
+            return
+        }
+        await restartTunnel(manager)
     }
 }
 
@@ -2186,7 +2414,10 @@ extension VPNController: PrivacyShieldHost {
         }
         guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol,
               let previous = configuration.providerConfiguration,
-              previous[TunnelConfiguration.profileKey] != nil else { return }
+              previous[TunnelConfiguration.profileKey] != nil else {
+            await rewriteMirroredConfiguration()
+            return
+        }
         var values = previous
         values[TunnelConfiguration.trackersKey] = encoded
         configuration.providerConfiguration = values

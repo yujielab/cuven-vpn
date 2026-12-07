@@ -774,7 +774,28 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		Carriers:      p.carrierList(),
 		Obfuscation:   p.level,
 	}
+	if os.Getenv("CUVEN_PERF_BUFCAP") == "0" {
+		cuventransport.BufferedCapsules = false
+	}
+	if v := os.Getenv("CUVEN_PERF_H2LITE"); v != "" {
+		tcpCarrierH2lite.Store(v == "1")
+	}
+	if n, err := strconv.Atoi(os.Getenv("CUVEN_PERF_BATCH")); err == nil {
+		SetPacketBatchSize(n)
+	}
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: env.server.addr, MaxPeersPerIP: 64}
+	// As cuven-wg-relay's default -envelope-v4=h3,tcp (Solomon push); CUVEN_PERF_EV4=0 measures version 3.
+	// The raw UDP relay has no negotiation (it refuses an offer), so only the HTTPS carriers get ev4.
+	if os.Getenv("CUVEN_PERF_EV4") != "0" {
+		if p.carrier != CarrierUDP {
+			relayCfg.Negotiation.EnvelopeV4 = cuventransport.EnvelopeV4Kinds{H3: true, TCP: true}
+			relayCfg.Negotiation.Offer = relayCfg.Negotiation.Offer.With(cuventransport.NegEV4).With(cuventransport.NegE4C)
+		}
+	} else {
+		was := envelopeV4Default.Load()
+		SetEnvelopeV4Default(false)
+		t.Cleanup(func() { SetEnvelopeV4Default(was) })
+	}
 	if p.configure != nil {
 		p.configure(&cfg, &relayCfg)
 	}

@@ -66,6 +66,8 @@ func RunRole() {
 		err = serveWG(os.Getenv("FIELDLAB_SPEED_SPEC"))
 	case "solomon":
 		err = serveSolomon(os.Getenv("FIELDLAB_SPEED_SPEC"))
+	case "site":
+		err = serveSite(os.Getenv("FIELDLAB_SPEED_SPEC"))
 	default:
 		err = fmt.Errorf("unknown role %q", role)
 	}
@@ -90,6 +92,9 @@ func serveOrigin(sender string) error {
 			return err
 		}
 		listeners = append(listeners, l)
+	}
+	if err := serveOriginUDP(); err != nil { // udp.go: the real-time echo and the HTTP/3 server
+		return err
 	}
 	fmt.Println("ready")
 	var wg sync.WaitGroup
@@ -247,6 +252,8 @@ type Result struct {
 	Bytes   int64     `json:"bytes"`
 	Mbit    float64   `json:"mbit,omitempty"`
 	RTTs    []float64 `json:"rtts_ms,omitempty"`
+	// Loss is the real-time flow's share of packets with no echo (job "udp-rt", udp.go).
+	Loss float64 `json:"loss,omitempty"`
 	// Who is the requester's address as the origin saw it (job "who").
 	Who string `json:"who,omitempty"`
 	Err string `json:"err,omitempty"`
@@ -268,10 +275,14 @@ func drive(spec string) error {
 		r, err = connectOnce(ctx, job)
 	case "down", "up":
 		r, err = bulk(ctx, job, job.Kind == "up", false)
-	case "rpm":
-		r, err = bulk(ctx, job, false, true)
+	case "rpm", "rpm-up":
+		r, err = bulk(ctx, job, job.Kind == "rpm-up", true)
 	case "who":
 		r, err = who(ctx, job)
+	case "udp-rt":
+		r, err = realtime(ctx, job)
+	case "h3-down":
+		r, err = h3Download(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}

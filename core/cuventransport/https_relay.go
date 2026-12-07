@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 )
@@ -76,8 +77,11 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	if _, err := applyRelayDefaults(&cfg); err != nil {
 		return nil, err
 	}
-	if cfg.KeyRing.Len() == 0 && opts.Routes == nil {
+	if cfg.KeyRing.Len() == 0 && opts.Routes == nil && opts.Rome == nil {
 		return nil, errors.New("an HTTPS relay needs a relay key or an enrollment route")
+	}
+	if opts.Rome != nil {
+		opts.Rome.bbr = opts.BBRCongestionControl
 	}
 	if err := applyHTTPSDefaults(&opts, cfg); err != nil {
 		return nil, err
@@ -96,13 +100,21 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		}
 	}
 	hub := newRelayHub(cfg.KeyRing, cfg, opts, tcp != nil && !opts.DisableTCPCarrier)
+	if hub.tcpTerm != nil {
+		// TCP-TERM's egress policy needs the host's own addresses (a client must never reach services bound to
+		// them): a relay that cannot read them does not start (fail closed; the installer's sandbox once lacked
+		// AF_NETLINK, so every own address was allowed).
+		if _, err := hub.tcpTerm.egress.ownFunc(); err != nil {
+			return nil, fmt.Errorf("-tcp-termination: %w", err)
+		}
+	}
 	decoy, release, err := newDecoyHandler(opts)
 	if err != nil {
 		return nil, err
 	}
 	var router *mirageRouter
 	var tokens *tokenCache
-	if opts.Mirage != MirageOff || opts.Twin != nil {
+	if opts.Mirage != MirageOff || opts.Twin != nil || opts.DatagramMark || opts.MirageQUIC != MirageOff {
 		// One token cache for the relay: a hello captured on one address and replayed on the other is a replay.
 		tokens = newTokenCache()
 	}
@@ -110,6 +122,22 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		router = newMirageRouter(opts.Mirage, cfg.KeyRing, tokens)
 		router.report = opts.MirageReport
 		router.counters = opts.Counters
+	}
+	if opts.DatagramMark {
+		// The QUIC port's own router over the relay's one token cache: a hello replayed from TCP to QUIC is a replay.
+		markTokens := tokens
+		if opts.MirageQUIC != MirageOff {
+			// Mirage on the QUIC port (mirage_quic.go) has already checked this hello's token, against the shared
+			// cache, before quic-go sees it; a second check there would find it spent and take DATAGRAM from every
+			// genuine client. The mark gets a cache of its own, and Mirage's counters count the hello once. A
+			// replayed QUIC hello cannot finish the handshake, so it never reads the DATAGRAM offer either way.
+			markTokens = newTokenCache()
+		}
+		opts.datagramMark = newMirageRouter(MirageStrict, cfg.KeyRing, markTokens)
+		if opts.MirageQUIC == MirageOff {
+			opts.datagramMark.counters = opts.Counters
+		}
+		opts.datagramTickets = &markTickets{}
 	}
 	r := &httpsRelay{
 		mirage: router,
@@ -164,9 +192,29 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 	// Speed test answers stop when the relay does.
 	defer context.AfterFunc(ctx, r.hub.speed.close)()
 	defer r.hub.speed.close()
+	if r.opts.Rome != nil {
+		// Rome's sessions end when the relay does, those kept for a resume or holding finished flows included: the
+		// HTTP/3 and TCP servers wait for their connections' handlers, so a shutdown would wait out the grace.
+		defer context.AfterFunc(ctx, r.opts.Rome.closeSessions)()
+	}
 	results := make(chan error, 2)
 	servers := 1
-	go func() { results <- serveHTTP3(ctx, r.udp, r.quicTLS, r.cfg, r.opts, r.hub, r.decoy, r.admission) }()
+	packets := r.udp
+	if udp, ok := r.udp.(*net.UDPConn); ok && r.opts.MirageQUIC != MirageOff {
+		// PROBE-1 on the QUIC port (mirage_quic.go): its own router over the relay's one token cache, so a hello
+		// seen on TCP and replayed over QUIC (or the reverse) is a replay.
+		router := newMirageRouter(r.opts.MirageQUIC, r.cfg.KeyRing, r.tokens)
+		router.report = r.opts.MirageReport
+		router.counters = r.opts.Counters
+		var active func() bool
+		allowPrivate := false
+		if r.opts.MirageOrigin != nil {
+			active, allowPrivate = r.opts.MirageOrigin.active, r.opts.MirageOrigin.AllowPrivateOrigin
+		}
+		packets = newMirageQUICConn(ctx, udp, r.opts.MirageQUIC, router, r.opts.MirageQUICOrigin, active, allowPrivate,
+			r.opts.Counters)
+	}
+	go func() { results <- serveHTTP3(ctx, packets, r.quicTLS, r.cfg, r.opts, r.hub, r.decoy, r.admission) }()
 	if r.tcp != nil {
 		servers++
 		var carrier *relayHub
@@ -182,7 +230,7 @@ func (r *httpsRelay) serve(ctx context.Context) error {
 		}
 		go func() {
 			results <- serveTCP(ctx, r.tcp, r.tcpTLS, carrier, r.opts.Routes, r.decoy, h3Port, r.tcpAdmission,
-				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, origin)
+				!r.opts.NoServerPersona, r.mirage, r.opts.H2liteRelay, origin, r.opts.Rome)
 		}()
 	}
 	if r.opts.Twin != nil {

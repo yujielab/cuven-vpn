@@ -59,6 +59,10 @@ func validateConfig(config *Config) error {
 	if n := config.InitialPacketNumber; n < 0 || n > 16 {
 		return fmt.Errorf("invalid initial packet number: %d", n)
 	}
+	// Cuven: patch 30.
+	if n := config.InitialPacketNumberLength; n < 0 || n > 4 {
+		return fmt.Errorf("invalid initial packet number length: %d", n)
+	}
 	// check that all QUIC versions are actually supported
 	for _, v := range config.Versions {
 		if !protocol.IsValidVersion(v) {
@@ -135,17 +139,20 @@ func populateConfig(config *Config) *Config {
 		DatagramCCBypass:                     config.DatagramCCBypass,           // Cuven: patch 15
 		IgnoreUnauthenticatedClose:           config.IgnoreUnauthenticatedClose, // Cuven: patch 25
 		CongestionControlBBR:                 config.CongestionControlBBR,
+		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.
 		InitialDestinationConnectionIDLength: config.InitialDestinationConnectionIDLength, // Cuven: see Config.
 		InitialPacketNumber:                  config.InitialPacketNumber,                  // Cuven: see Config.
+		InitialPacketNumberLength:            config.InitialPacketNumberLength,            // Cuven: see Config.
 		InitialLayout:                        config.InitialLayout,                        // Cuven: see Config.
 		DisableClientHelloScrambling:         config.DisableClientHelloScrambling,         // Cuven: see Config.
 		InitialPlan:                          config.InitialPlan,                          // Cuven: see Config.
 		HandshakeSizePolicy:                  config.HandshakeSizePolicy,                  // Cuven: see Config.
 		ServerHelloTap:                       config.ServerHelloTap,                       // Cuven: see Config.
 		CarefulResume:                        config.CarefulResume,                        // Cuven: see Config.
+		ResumeOnMigration:                    config.ResumeOnMigration,                    // Cuven: see Config.
 		ServerTLSDriver:                      config.ServerTLSDriver,                      // Cuven: see Config.
 		InitialPacketSize:                    config.InitialPacketSize,
 		DisablePathMTUDiscovery:              config.DisablePathMTUDiscovery,

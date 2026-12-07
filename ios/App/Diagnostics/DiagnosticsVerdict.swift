@@ -17,6 +17,11 @@ enum DiagnosticsVerdict: Equatable, Sendable {
     case notDelivered
     /// Rule 9: more than one configuration, or the one in use names another extension.
     case configurationConflict
+    /// Rule 9, its cause named: the app and the extension are signed with one App ID, and iOS
+    /// returns every configuration without its provider and profile (all 「其他」).
+    case sharedApplicationIdentifier
+    /// The same signature, with the tunnel connected through the keychain mirror (re-sign mode).
+    case reSignedConnected
     /// No message was tried while the tunnel was up; the fault is a failed gate check, if any.
     case notTested(SignatureFault?)
     /// Rule 10.
@@ -43,14 +48,22 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         var messages: MessageEvidence
         /// C2 > 1 or C3 mismatch; nil while unknown.
         var configurationConflict: Bool?
+        /// The app and the extension share one application-identifier and no configuration is
+        /// recognisable as Cuven Solomon's.
+        var sharedApplicationIdentifier = false
+        /// The tunnel is connected from the keychain mirror (配置来源: 重签名兼容).
+        var reSignedConnected = false
 
         init(appSignatureProblem: String?, passesGate: Bool, allowsProviderIPC: Bool,
-             messages: MessageEvidence, configurationConflict: Bool?) {
+             messages: MessageEvidence, configurationConflict: Bool?, sharedApplicationIdentifier: Bool = false,
+             reSignedConnected: Bool = false) {
+            self.reSignedConnected = reSignedConnected
             self.appSignatureProblem = appSignatureProblem
             self.passesGate = passesGate
             self.allowsProviderIPC = allowsProviderIPC
             self.messages = messages
             self.configurationConflict = configurationConflict
+            self.sharedApplicationIdentifier = sharedApplicationIdentifier
         }
 
         var signatureFault: SignatureFault? {
@@ -70,6 +83,14 @@ enum DiagnosticsVerdict: Equatable, Sendable {
     static func make(_ inputs: Inputs) -> DiagnosticsVerdict {
         if let problem = inputs.appSignatureProblem {
             return .signatureUnreadable(problem)
+        }
+        // Connected all the same, from the keychain mirror: the refused messages are expected.
+        if inputs.reSignedConnected {
+            return .reSignedConnected
+        }
+        // The cause of everything below it (no tunnel, so no messages either).
+        if inputs.sharedApplicationIdentifier {
+            return .sharedApplicationIdentifier
         }
         let messages = inputs.messages
         let fault = inputs.signatureFault
@@ -105,11 +126,13 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         case .sendRejected: 3
         case .channelNotEstablished: 6
         case .notDelivered: 7
-        case .configurationConflict: 9
+        case .configurationConflict, .sharedApplicationIdentifier, .reSignedConnected: 9
         case .notTested: nil
         case .healthy: 10
         }
     }
+
+    static let reSignedConnectedLine = "已通过重签名兼容方式连接。签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息；监控、当前协议和通知确认改走统计中转，例外规则在重新连接后生效。"
 
     var line: String {
         switch self {
@@ -125,6 +148,10 @@ enum DiagnosticsVerdict: Equatable, Sendable {
             return "系统未能建立与扩展的通信通道（签名正常）。请断开 VPN 后重新连接；仍失败时，按 README「诊断」一节的步骤收集 sysdiagnose。"
         case .notDelivered:
             return "系统没有把消息交给扩展（签名正常）。请按 README「诊断」一节的步骤收集 sysdiagnose。"
+        case .sharedApplicationIdentifier:
+            return "签名把应用和隧道扩展设成了同一个 App ID，iOS 不保存 VPN 配置。请重新签名，让隧道扩展使用自己的 App ID。"
+        case .reSignedConnected:
+            return Self.reSignedConnectedLine
         case .configurationConflict:
             return "VPN 配置重复或指向其他扩展。断开 VPN 后点「连接」，应用会重新保存配置并删除多余的配置。"
         case .notTested(.applicationIdentifier):
@@ -142,7 +169,8 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         switch self {
         case .healthy: .ok
         case .notTested(nil): .info
-        case .signatureBlocksMessages: .critical
+        case .signatureBlocksMessages, .sharedApplicationIdentifier: .critical
+        case .reSignedConnected: .info
         default: .warning
         }
     }

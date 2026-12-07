@@ -40,6 +40,7 @@ export PATH LC_ALL=C
     SETTINGS=$CONF_DIR/cuven.conf
     DECOY_DEST=$CONF_DIR/decoy
     RELAY_KEYS=$CONF_DIR/relay-keys
+    SITE_SEED=$CONF_DIR/site-seed
     CLIENTS=$CONF_DIR/clients
     TLS_DIR=$CONF_DIR/tls
     TLS_CERT=$TLS_DIR/cert.pem
@@ -49,6 +50,12 @@ export PATH LC_ALL=C
     WG_CONF=$WG_DIR/wg-cuven.conf
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
+    ROME_USERS=$CONF_DIR/rome-users
+    ROME_LINKS=$CONF_DIR/rome-links
+    ROME_SWEEP_SERVICE_FILE=$ROOT/etc/systemd/system/cuven-rome-sweep.service
+    ROME_SWEEP_TIMER_FILE=$ROOT/etc/systemd/system/cuven-rome-sweep.timer
+    ORIGIN_DIR=$ROOT/etc/cuven-origin
+    ORIGIN_UNIT_FILE=$ROOT/etc/systemd/system/cuven-origin.service
     REVOKED=$CONF_DIR/revoked
     LOCK_FILE=$CONF_DIR/lock
     TXN_DIR=$CONF_DIR/.txn
@@ -69,6 +76,7 @@ export PATH LC_ALL=C
     RELAY_UNIT=cuven-relay.service
     WG_UNIT=wg-quick@wg-cuven.service
     ENROLL_UNIT=cuven-enroll.socket
+    ROME_SWEEP_TIMER=cuven-rome-sweep.timer
     NET4=10.66.66
     NET6=fd66:66:
     # The relay accepts 256 keys over HTTPS; hosts 2-254 give 253 clients
@@ -102,6 +110,10 @@ valid_expires() {
 }
 
 valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (($1 <= 65535)); }
+
+# valid_turbo_mbps accepts the Rome turbo cap in Mbit/s: 0 (no turbo) to
+# 100000, as cuven-wg-relay -rome-turbo-max-mbps takes it.
+valid_turbo_mbps() { [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]] && (($1 <= 100000)); }
 
 valid_ipv4() {
     local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -247,9 +259,12 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
+    S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
+    S_DEFAULT_SITE=0
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
         [[ -z $line || $line == '#'* ]] && continue
@@ -259,7 +274,8 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -296,10 +312,19 @@ load_settings() {
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
+        tcp_termination) S_TCP_TERM=$value ;;
+        early_data) S_EARLY_DATA=$value ;;
+        default_site) S_DEFAULT_SITE=$value ;;
         wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
+        rome) S_ROME=$value ;;
+        rome_offered) S_ROME_OFFERED=$value ;;
+        mirage) S_MIRAGE=$value ;;
+        mirage_strict) S_MIRAGE_STRICT=$value ;;
+        rome_0rtt) S_ROME_0RTT=$value ;;
+        rome_turbo_mbps) S_ROME_TURBO=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -368,6 +393,15 @@ count_codes() {
         return 0
     }
     awk -F '\t' '$0 !~ /^#/ && NF >= 7 { n++ } END { print n + 0 }' "$CODES"
+}
+
+# count_rome_users prints the number of users in the Rome users file.
+count_rome_users() {
+    [[ -f $ROME_USERS ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk '{ sub(/#.*/, ""); if ($0 ~ /[^ \t\r]/) n++ } END { print n + 0 }' "$ROME_USERS"
 }
 
 # name_taken succeeds when a client, a code or the code of a device has the
@@ -488,8 +522,10 @@ The default is your own domain: --domain NAME, a name that resolves to this
 server, gets a publicly trusted (Let's Encrypt) certificate, so the relay shows
 a name and a real certificate; add --decoy-dir PATH or --decoy-url URL so probes
 see an ordinary website. A first installation asks for the domain on the
-terminal; with --yes or without a terminal it needs --domain NAME or
---no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
+terminal and, without one, offers a free name for this server's IPv4 address
+(--auto-domain: A-B-C-D.sslip.io, a real server name with a Let's Encrypt
+certificate, no DNS work). With --yes or without a terminal it needs
+--domain NAME, --auto-domain or --no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
 easier to identify (clients send no server name, the certificate is
 self-signed, and without a decoy probes get the relay's plain 404).
 
@@ -498,6 +534,10 @@ Options:
                     already resolve to this server; the QR code carries the
                     name. Without it the relay uses a self-signed
                     certificate and the QR code carries its pin.
+  --auto-domain     a free name for the server's IPv4 address under sslip.io
+                    (A-B-C-D.sslip.io) with a Let's Encrypt certificate:
+                    clients send a real server name without your own domain.
+                    Needs port 443 and an IPv4 address; otherwise the bare IP
   --no-domain       fallback: use the bare IP with a self-signed certificate
                     (easier to identify); also switches an installation that
                     uses --domain back to it
@@ -550,7 +590,13 @@ Options:
                     makes probes of the relay see an ordinary web server
   --decoy-url URL   instead reverse proxy those requests to this http or
                     https origin, for example a web server on this host
-  --no-decoy        go back to the relay's built-in default answer (a plain 404)
+  --no-decoy        go back to the relay's built-in default answer (a plain
+                    404); also turns off the generated default site unless
+                    --default-site is given too
+  --default-site    with no --decoy-dir or --decoy-url, serve a small website
+                    generated for this server, different on every install,
+                    with its own 404 page (default for new installs)
+  --no-default-site the relay's plain 404 instead
   --hop-prefix P    experimental endpoint hopping: a routed IPv6 /64 of this
                     server (such as 2a01:4f8:1:2::/64) that the relay accepts
                     on as a whole; clients hop only if the relay offers it
@@ -585,7 +631,21 @@ Options:
                     that start flows to clients that ask for it (their own
                     switch), within 3 % of the bytes sent; helps page loads
                     on lossy networks (DESIGN19 LOSSY-E, not yet measured)
-  --no-flow-duplication  turn it off (the default)
+                    On by default for a new installation; an existing one
+                    keeps its setting
+  --no-flow-duplication  turn it off
+  --tcp-termination the relay terminates the TCP connections of clients that
+                    ask for it (标准模式 only) and dials their destinations
+                    itself. The relay then sees each one's destination
+                    address, port and bytes (in its memory) and websites see
+                    the server's TCP. On by default for new installations;
+                    an existing installation keeps its setting
+  --no-tcp-termination  turn it off
+  --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
+                    reconnects within 10 minutes); the connect request sent in
+                    0-RTT has no forward secrecy. On by default for a new
+                    install; an existing install keeps its saved choice
+  --no-early-data   turn it off
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -593,6 +653,38 @@ Options:
                     (cuven-wg-relay -server-persona=false); only if a client
                     misbehaves with the persona
   --server-persona  back to the persona (the default)
+  --rome            serve Cuven Rome, a proxy protocol for Cuven's Rome
+                    client, on the same ports with the same certificate and
+                    decoy (the default for a new install; an existing install
+                    without it is asked once, and --yes accepts). Every code
+                    gets its own Rome user and a 2-in-1 QR code that sets up
+                    both; apps older than it reject that code. When Rome has
+                    no user yet, the run adds one named home and prints its
+                    link; add more with cuvenctl rome add
+  --no-rome         do not serve Cuven Rome (its users are kept)
+  --rome-turbo-mbps N
+                    the highest 极速模式 (turbo, a fixed-rate sender)
+                    downlink a Rome user may be granted, 0 to 100000 Mbit/s;
+                    0, the default, offers no turbo. A user also needs its own
+                    cap (cuvenctl rome add NAME --turbo MBPS). Turbo is unfair
+                    to other traffic on the path and easier to detect
+  --rome-0rtt       Rome: accept 0-RTT (off by default; an on-path observer
+                    can replay one flight per ticket)
+  --no-rome-0rtt    Rome: refuse ticket logins in QUIC 0-RTT data (the
+                    default for a new install, or when Rome is newly turned on)
+  --mirage          Mirage pass-through (experimental; the default for a new
+                    install with --domain): connections without a device token
+                    go to a real website server on this host (Caddy, installed
+                    and run as cuven-origin.service, with its own Let's Encrypt
+                    certificate through port 80), which serves the decoy; a
+                    prober talks to that server, not to the relay
+  --no-mirage       turn it off: such connections get the relay's own answers
+  --mirage-strict   with --mirage, splice the TCP port's connections without a
+                    device token to the origin (experimental, off by default:
+                    only apps that send the token can then use the TCP carrier;
+                    without it the relay only counts tokens). Cuven Rome
+                    cannot be served with it (pass --no-rome)
+  --no-mirage-strict  back to counting only (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
                     (built with Go 1.24 or later for --pq-psk in the carrier)
@@ -609,16 +701,30 @@ Manage codes and clients afterwards with cuvenctl (cuvenctl help).
 EOF
 }
 
-OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
+OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
+OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0 OPT_MIRAGE_STRICT=0 OPT_NO_MIRAGE_STRICT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
 # run 47044612785. The rotation stays off unless --pq-psk asks for it.
 PQ_PSK_GATE=1
+# TCP_TERM_NEW_DEFAULT (TCP-TERM default, DECISIONS #7): 1 turns -tcp-termination
+# on for a new installation unless --no-tcp-termination is given; clients ask
+# for it only in 标准模式, so 高安全 and 智能 never use it. An existing
+# installation keeps what it has. A relay build without the flag drops the
+# default with a warning instead of refusing the install. 0 restores opt-in.
+TCP_TERM_NEW_DEFAULT=${CUVEN_TCP_TERM_NEW_DEFAULT:-1}
+# ROME_NEW_DEFAULT (one-click Solomon + Rome): 1 serves Cuven Rome on a new
+# installation unless --no-rome is given, and every code gets its own Rome
+# user (the 2-in-1 QR code). An existing installation without Rome is offered
+# it once (ROME_OFFERED); --yes accepts. A relay build without Rome drops the
+# default with a warning. 0 restores opt-in (--rome).
+ROME_NEW_DEFAULT=${CUVEN_ROME_NEW_DEFAULT:-1}
+TCP_TERM_DEFAULTED=0
 # BBR3_GATE is 1 once the relay's BBRv3 passes its gate (agile flips
 # bbr3.GatePassed and patch 19 installs it); until then a relay refuses to start
 # with -quic-cc bbr3, so --quic-cc bbr3 is refused here and a stored bbr3 runs
@@ -642,14 +748,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -671,15 +777,17 @@ parse_args() {
         --exit-address) OPT_EXIT_ADDRESS=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
+        --rome-turbo-mbps) OPT_ROME_TURBO=$value ;;
         --wildcard-domain) OPT_WILDCARD_DOMAIN=${value,,} ;;
         --dns-provider) OPT_DNS_PROVIDER=${value,,} ;;
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
+            --auto-domain) OPT_AUTO_DOMAIN=1 ;;
             --single-device) OPT_SINGLE=1 ;;
             --quic-bbr) OPT_QUIC_BBR=1 ;;
             --no-quic-bbr) OPT_NO_QUIC_BBR=1 ;;
@@ -693,9 +801,23 @@ parse_args() {
             --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
             --flow-duplication) OPT_FLOW_DUP=1 ;;
             --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
+            --tcp-termination) OPT_TCP_TERM=1 ;;
+            --no-tcp-termination) OPT_NO_TCP_TERM=1 ;;
+            --early-data) OPT_EARLY_DATA=1 ;;
+            --no-early-data) OPT_NO_EARLY_DATA=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
+            --default-site) OPT_DEFAULT_SITE=1 ;;
+            --no-default-site) OPT_NO_DEFAULT_SITE=1 ;;
             --no-wildcard) OPT_NO_WILDCARD=1 ;;
+            --rome) OPT_ROME=1 ;;
+            --no-rome) OPT_NO_ROME=1 ;;
+            --rome-0rtt) OPT_ROME_0RTT=1 ;;
+            --no-rome-0rtt) OPT_NO_ROME_0RTT=1 ;;
+            --mirage) OPT_MIRAGE=1 ;;
+            --no-mirage) OPT_NO_MIRAGE=1 ;;
+            --mirage-strict) OPT_MIRAGE_STRICT=1 ;;
+            --no-mirage-strict) OPT_NO_MIRAGE_STRICT=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -711,8 +833,19 @@ parse_args() {
         ((OPT_NO_DOMAIN == 0)) || usage_error "--domain and --no-domain cannot be combined"
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
     fi
+    if ((OPT_AUTO_DOMAIN)); then
+        if [[ -n $OPT_DOMAIN$OPT_WILDCARD_DOMAIN ]] || ((OPT_NO_DOMAIN)); then
+            usage_error "--auto-domain cannot be combined with --domain, --wildcard-domain or --no-domain"
+        fi
+    fi
     check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
+    ((OPT_ROME == 0 || OPT_NO_ROME == 0)) || usage_error "--rome and --no-rome cannot be combined"
+    ((OPT_MIRAGE == 0 || OPT_NO_MIRAGE == 0)) || usage_error "--mirage and --no-mirage cannot be combined"
+    ((OPT_MIRAGE_STRICT == 0 || OPT_NO_MIRAGE_STRICT == 0)) || usage_error "--mirage-strict and --no-mirage-strict cannot be combined"
+    ((OPT_ROME_0RTT == 0 || OPT_NO_ROME_0RTT == 0)) || usage_error "--rome-0rtt and --no-rome-0rtt cannot be combined"
+    [[ -z $OPT_ROME_TURBO ]] || valid_turbo_mbps "$OPT_ROME_TURBO" ||
+        usage_error "--rome-turbo-mbps must be a number from 0 to 100000"
     if [[ -n $OPT_QUIC_CC ]]; then
         ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
         [[ $OPT_QUIC_CC =~ ^(newreno|bbr1|bbr3)$ ]] || usage_error "--quic-cc must be newreno, bbr1 or bbr3"
@@ -759,7 +892,10 @@ parse_args() {
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
     ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
     ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
+    ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
+    ((OPT_EARLY_DATA == 0 || OPT_NO_EARLY_DATA == 0)) || usage_error "--early-data and --no-early-data cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
+    ((OPT_DEFAULT_SITE == 0 || OPT_NO_DEFAULT_SITE == 0)) || usage_error "--default-site and --no-default-site cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
 
@@ -857,15 +993,18 @@ new_wildcard_label() {
 # a bare IP the fallback the operator picks knowingly. It asks on the terminal;
 # with --yes or without a terminal it refuses.
 choose_domain() {
-    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for the bare IP: "
+    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for other choices: "
     if [[ ${ASSUME_YES:-0} == 1 ]] || ! { printf '%s' "$prompt" >/dev/tty; } 2>/dev/null; then
-        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
+        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate), --auto-domain (a free A-B-C-D.sslip.io name for the address) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
     fi
     while :; do
-        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME or --no-domain"
+        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME, --auto-domain or --no-domain"
         answer=${answer,,}
         if [[ -z $answer ]]; then
-            if confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
+            if confirm "No domain of your own: use a free name for this server's IPv4 address (A-B-C-D.sslip.io) with a Let's Encrypt certificate instead? Clients then send a real server name (recommended over the bare IP)."; then
+                DOMAIN=$AUTO_DOMAIN
+                return
+            elif confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
                 DOMAIN=''
                 return
             fi
@@ -877,6 +1016,22 @@ choose_domain() {
         fi
         printf '%s' "$prompt" >/dev/tty
     done
+}
+
+# AUTO_DOMAIN marks --auto-domain until the address is known.
+AUTO_DOMAIN='@auto'
+
+# resolve_auto_domain turns the --auto-domain marker into A-B-C-D.sslip.io for
+# HOST (DESIGN19 FP-3), or the bare IP when that cannot work (an IPv6 HOST).
+resolve_auto_domain() {
+    [[ $DOMAIN == "$AUTO_DOMAIN" ]] || return 0
+    if valid_ipv4 "$HOST" && public_ipv4 "$HOST"; then
+        DOMAIN="${HOST//./-}.sslip.io"
+        log "Using the free server name $DOMAIN (sslip.io answers it with $HOST); clients send it as the server name"
+    else
+        warn "--auto-domain needs a public IPv4 address; $HOST has none, so the bare IP is used"
+        DOMAIN=''
+    fi
 }
 
 # resolve_options merges the options with a previous installation's settings.
@@ -894,6 +1049,8 @@ resolve_options() {
         DOMAIN=$OPT_DOMAIN
     elif ((OPT_NO_DOMAIN)); then
         DOMAIN=''
+    elif ((OPT_AUTO_DOMAIN)); then
+        DOMAIN=$AUTO_DOMAIN
     elif ((HAVE_PREVIOUS)) || [[ -n $OPT_WILDCARD_DOMAIN ]]; then
         DOMAIN=$PREV_DOMAIN # --wildcard-domain is a choice too; it clears DOMAIN below
     else
@@ -915,6 +1072,11 @@ resolve_options() {
         WILDCARD_DOMAIN='' WILDCARD_LABEL='' WILDCARD_MODE=''
     fi
     PREV_SERVER_NAME=$(server_name)
+    if [[ $DOMAIN == "$AUTO_DOMAIN" && $PORT != 443 ]]; then
+        ((OPT_AUTO_DOMAIN == 0)) || die "--auto-domain needs port 443: the CA validates the name with TLS-ALPN-01 on TCP 443"
+        warn "port $PORT is not 443, so no free server name: the bare IP is used"
+        DOMAIN=''
+    fi
     if [[ -n $DOMAIN && $PORT != 443 ]]; then
         die "--domain needs port 443: the CA validates the domain with TLS-ALPN-01 on TCP 443"
     fi
@@ -944,7 +1106,7 @@ resolve_options() {
     RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1005,9 +1167,51 @@ resolve_options() {
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
         done
     fi
+    DEFAULT_SITE=$S_DEFAULT_SITE
+    ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
+    ((OPT_DEFAULT_SITE == 0)) || DEFAULT_SITE=1
+    ((OPT_NO_DEFAULT_SITE == 0)) || DEFAULT_SITE=0
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
+    # PROBE-1, Mirage 直通: on by default for a new install with a domain (its QR codes carry device tokens; there are
+    # no older apps), kept as it was on an upgrade, never on a bare IP (it needs a WebPKI name).
+    MIRAGE=$S_MIRAGE
+    ((HAVE_PREVIOUS)) || [[ -z $DOMAIN ]] || MIRAGE=1
+    ((OPT_MIRAGE == 0)) || MIRAGE=1
+    ((OPT_NO_MIRAGE == 0)) || MIRAGE=0
+    if ((MIRAGE)) && [[ -z $DOMAIN ]]; then
+        ((OPT_MIRAGE == 0)) || die "--mirage needs --domain: the website origin gets its own certificate for the name"
+        MIRAGE=0
+    fi
+    # Strict (the splice) only for apps that send the device token: off until such an app ships.
+    MIRAGE_STRICT=$S_MIRAGE_STRICT
+    ((OPT_MIRAGE_STRICT == 0)) || MIRAGE_STRICT=1
+    ((OPT_NO_MIRAGE_STRICT == 0)) || MIRAGE_STRICT=0
+    if ((MIRAGE_STRICT && !MIRAGE)); then
+        ((OPT_MIRAGE_STRICT == 0)) || die "--mirage-strict needs --mirage"
+        MIRAGE_STRICT=0
+    fi
+    ROME=$S_ROME ROME_0RTT=$S_ROME_0RTT ROME_TURBO=${OPT_ROME_TURBO:-$S_ROME_TURBO} ROME_OFFERED=$S_ROME_OFFERED
+    ((HAVE_PREVIOUS || !ROME_NEW_DEFAULT)) || ROME=1
+    ((OPT_ROME == 0)) || ROME=1
+    ((OPT_NO_ROME == 0)) || ROME=0
+    if ((ROME || OPT_NO_ROME || (!HAVE_PREVIOUS && ROME_NEW_DEFAULT))); then
+        ROME_OFFERED=1
+    elif ((ROME_NEW_DEFAULT && !ROME_OFFERED && !MIRAGE_STRICT)); then
+        offer_rome
+    fi
+    # Mirage strict splices token-less hellos to the origin, Rome's included, so Rome would be unreachable.
+    if ((ROME && MIRAGE_STRICT)); then
+        die "Cuven Rome cannot be served with --mirage-strict: its connections carry no device token, so the relay would send them to the website origin. Pass --no-rome (Solomon only) or --no-mirage-strict."
+    fi
+    # Rome 0-RTT is off unless asked (an on-path observer can replay one 0-RTT flight per ticket): a new
+    # install, or a run that newly turns Rome on, starts from off; an existing Rome install keeps its choice.
+    if ((!HAVE_PREVIOUS || (ROME && !S_ROME))); then
+        ROME_0RTT=0
+    fi
+    ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
+    ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
@@ -1022,8 +1226,25 @@ resolve_options() {
     ((OPT_PEER_SCRUB == 0)) || PEER_SCRUB=1
     ((OPT_NO_PEER_SCRUB == 0)) || PEER_SCRUB=0
     FLOW_DUP=$S_FLOW_DUP
+    # LOSSY-E: a new install duplicates by default (only for clients that ask,
+    # NEG dup); an existing install keeps its saved choice.
+    ((HAVE_PREVIOUS || OPT_NO_FLOW_DUP)) || FLOW_DUP=1
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
+    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
+    TCP_TERM_DEFAULTED=0
+    if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
+        TCP_TERM=1 TCP_TERM_DEFAULTED=1
+    fi
+    # 快速恢复连接 (REL-1b): a new install accepts 0-RTT by default; an existing
+    # install keeps its saved choice. --no-early-data turns it off.
+    if ((HAVE_PREVIOUS == 0 && OPT_EARLY_DATA == 0 && OPT_NO_EARLY_DATA == 0)); then
+        EARLY_DATA=1 EARLY_DATA_DEFAULTED=1
+    fi
+    ((OPT_TCP_TERM == 0)) || TCP_TERM=1
+    ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
+    ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
+    ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -1130,8 +1351,16 @@ install_relay_binary() {
     mkdir -p "${RELAY_BIN%/*}"
     temporary=$(mktemp "${RELAY_BIN%/*}/.cuven-wg-relay.XXXXXX")
     if cat "$WORK/cuven-wg-relay" >"$temporary" && chmod 0755 "$temporary" && chown root:root "$temporary" &&
-        "$temporary" -generate-key >/dev/null 2>&1 && mv -f "$temporary" "$RELAY_BIN"; then
-        return 0
+        "$temporary" -generate-key >/dev/null 2>&1; then
+        # The opt-ins are checked on the new binary before it replaces the old
+        # one, so a refusal leaves the server as it was.
+        if ! check_relay_features "$temporary"; then
+            rm -f "$temporary"
+            exit 1
+        fi
+        if mv -f "$temporary" "$RELAY_BIN"; then
+            return 0
+        fi
     fi
     rm -f "$temporary"
     die "the cuven-wg-relay binary does not run on this machine ($ARCH)"
@@ -1328,6 +1557,15 @@ setup_directories() {
             write_file "$REVOKED" 0600 root:root || die "could not create $REVOKED"
     fi
     [[ -f $LOCK_FILE ]] || write_file "$LOCK_FILE" 0600 root:root </dev/null || die "could not create $LOCK_FILE"
+    if ((ROME)) && [[ ! -f $ROME_USERS ]]; then
+        printf '# Cuven Rome users, managed by cuvenctl: <key ID> <public key> [options] # <name>\n' |
+            write_file "$ROME_USERS" 0640 "root:$RELAY_USER" || die "could not create $ROME_USERS"
+    fi
+    if [[ -f $ROME_USERS ]]; then
+        # Whoever can write it can add users: only root does; the relay reads it through its group.
+        chown "root:$RELAY_USER" "$ROME_USERS"
+        chmod 0640 "$ROME_USERS"
+    fi
     chown root:root "$CLIENTS" "$CODES" "$REVOKED" "$LOCK_FILE"
     chmod 0600 "$CLIENTS" "$CODES" "$REVOKED" "$LOCK_FILE"
 }
@@ -1354,7 +1592,10 @@ write_settings() {
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
-        printf 'exit_address=%s\n' "$EXIT_ADDRESS"
+        printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
+        printf 'rome=%s\nrome_offered=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_OFFERED" "$ROME_0RTT" "$ROME_TURBO"
+        printf 'mirage=%s\nmirage_strict=%s\n' "$MIRAGE" "$MIRAGE_STRICT"
+        printf 'default_site=%s\n' "$DEFAULT_SITE"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1674,17 +1915,176 @@ setup_dns_token() {
     [[ -s $DNS_TOKEN ]] || die "$DNS_TOKEN is missing; pass --dns-token-file"
 }
 
-# relay_has_flag reports whether the installed relay binary knows -NAME. The
+# check_relay_features fails, with a message, when the relay binary given
+# cannot run an opt-in that is on (rather than dropping it silently).
+check_relay_features() {
+    if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
+        warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
+        TCP_TERM=0 TCP_TERM_DEFAULTED=0
+    fi
+    if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
+        log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
+        return 1
+    fi
+    if ((EARLY_DATA && EARLY_DATA_DEFAULTED)) && ! relay_has_flag early-data "$1"; then
+        warn "this relay build has no -early-data; 0-RTT stays off"
+        EARLY_DATA=0
+    fi
+    if ((EARLY_DATA)) && ! relay_has_flag early-data "$1"; then
+        log "error: this relay build has no -early-data; update it or pass --no-early-data"
+        return 1
+    fi
+    # Cuven Rome: asked for now, a build without it is refused; stored from an
+    # earlier run, Rome is turned off until an update brings it back.
+    if ((ROME)) && ! relay_has_flag rome-users "$1"; then
+        if ((OPT_ROME)); then
+            log "error: this relay build has no Cuven Rome (-rome-users); install a release that has it"
+            return 1
+        fi
+        warn "this relay build has no Cuven Rome, so Rome is turned off; run cuven-install.sh --rome after an update"
+        ROME=0
+    fi
+    # With an exit address, Rome's flows must leave from it too: refused rather
+    # than leaving from the entry address.
+    if ((ROME)) && [[ -n $EXIT_ADDRESS ]] && ! relay_has_flag rome-exit4 "$1"; then
+        log "error: this relay build cannot send Cuven Rome's flows from the exit address (-rome-exit4); update it, or pass --no-rome or --no-exit-address"
+        return 1
+    fi
+}
+
+# relay_has_flag reports whether the relay binary (the installed one, or the
+# second argument) knows -NAME. The
 # help text is captured first: grep -q closing the pipe early would make the
 # relay die of SIGPIPE, which pipefail reports as a failure.
 relay_has_flag() {
     local help
-    help=$("$RELAY_BIN" -h 2>&1 || true)
-    grep -q -- "^  -$1\b" <<<"$help"
+    help=$("${2:-$RELAY_BIN}" -h 2>&1 || true)
+    grep -qE -- "^  -$1( |$)" <<<"$help"
 }
 
 # setup_decoy copies --decoy-dir to $DECOY_DEST, readable by the relay, or
 # removes the copy when the relay no longer serves it.
+# PROBE-1, Mirage 直通 (DESIGN19): the website origin that connections without a
+# device token reach through the relay. It is Caddy, the server the relay's
+# persona copies, run as cuven-origin.service: the site on 127.0.0.1:8443 (TCP
+# and UDP; its alt-svc names the public :443), plain HTTP on the public port 80
+# for Let's Encrypt's HTTP-01 and the usual redirect. It has its own
+# certificate for the domain (the relay passes -mirage-origin-cert any) and
+# serves the decoy: the static site, a proxy to the decoy URL, or an empty site.
+ORIGIN_UNIT=cuven-origin.service
+ORIGIN_PORT=8443
+
+# setup_origin sets MIRAGE_ON when the origin runs: --mirage with a relay build
+# that has the pass-through with its own origin certificate and a Caddy that
+# installs. A stored --mirage the build or the host cannot run yet is kept and
+# reported; asked for now on such a host, it is refused instead.
+setup_origin() {
+    MIRAGE_ON=0 MIRAGE_NOTE=''
+    if ((MIRAGE)) && ! relay_has_flag mirage-origin-cert; then
+        MIRAGE_NOTE="Mirage pass-through (--mirage) is kept and takes effect with a relay build that has -mirage-origin-cert."
+    elif ((MIRAGE)); then
+        local caddy_before=0
+        command -v caddy >/dev/null && caddy_before=1
+        if ((caddy_before)) && systemctl is-active --quiet caddy.service; then
+            # The operator's own Caddy holds port 80 and their sites: not ours to reconfigure.
+            ((OPT_MIRAGE == 0)) || die "--mirage: caddy.service already runs here; Cuven runs its own origin on port 80 (cuven-origin.service). Stop yours or pass --no-mirage"
+            MIRAGE_NOTE="Mirage pass-through is off: caddy.service already runs on this host (--mirage after stopping it turns it on)."
+        else
+            if ((caddy_before == 0)); then
+                log "Installing Caddy, the website origin for Mirage pass-through"
+                case $PACKAGE_MANAGER in
+                apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends caddy || true ;;
+                dnf) dnf install -y -q caddy || true ;;
+                esac
+                # The distribution's own service would hold port 80 with its default site.
+                systemctl disable --now caddy.service >/dev/null 2>&1 || true
+            fi
+            if command -v caddy >/dev/null; then
+                MIRAGE_ON=1
+            else
+                ((OPT_MIRAGE == 0)) || die "--mirage: Caddy could not be installed (no caddy package for this system); install it or pass --no-mirage"
+                MIRAGE_NOTE="Mirage pass-through is off: Caddy could not be installed (install the caddy package, then run the installer again)."
+            fi
+        fi
+    fi
+    if ((MIRAGE_ON == 0)); then
+        if [[ -e $ORIGIN_UNIT_FILE ]]; then
+            systemctl disable --now "$ORIGIN_UNIT" >/dev/null 2>&1 || true
+            rm -f -- "$ORIGIN_UNIT_FILE"
+            rm -rf -- "$ORIGIN_DIR"
+            systemctl daemon-reload || warn "systemctl daemon-reload failed"
+        fi
+        return 0
+    fi
+    local content=$'\troot * /srv/cuven-decoy\n\tfile_server' # the static site, or an empty one: Caddy's own 404s
+    if ((DECOY_DIR == 0)) && [[ -n $DECOY_URL ]]; then
+        content=$'\treverse_proxy '"$DECOY_URL"$' {\n\t\theader_up Host {upstream_hostport}\n\t}'
+    fi
+    mkdir -p "$ORIGIN_DIR/empty" || die "could not create $ORIGIN_DIR"
+    chmod 0755 "$ORIGIN_DIR" "$ORIGIN_DIR/empty"
+    write_file "$ORIGIN_DIR/Caddyfile" 0644 root:root <<CADDYFILE || die "could not write $ORIGIN_DIR/Caddyfile"
+# Written by cuven-install.sh: the website origin of Mirage pass-through (--mirage).
+{
+	admin off
+	http_port 80
+	https_port $ORIGIN_PORT
+	auto_https disable_redirects
+	storage file_system /var/lib/cuven-origin
+}
+
+http://$DOMAIN {
+	redir https://{host}{uri} 308
+}
+
+https://$DOMAIN:$ORIGIN_PORT {
+	bind 127.0.0.1
+	# Visitors reach this site through the relay on the public :443.
+	header >Alt-Svc "h3=\":443\"; ma=2592000"
+$content
+}
+CADDYFILE
+    local decoy_mount=/etc/cuven-origin/empty
+    ((DECOY_DIR == 0)) || decoy_mount=/etc/cuven/decoy
+    write_file "$ORIGIN_UNIT_FILE" 0644 root:root <<UNIT || die "could not write $ORIGIN_UNIT_FILE"
+# Written by cuven-install.sh.
+[Unit]
+Description=Cuven Solomon website origin (Caddy; Mirage pass-through)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=cuven-origin
+Environment=HOME=/var/lib/cuven-origin XDG_DATA_HOME=/var/lib/cuven-origin XDG_CONFIG_HOME=/var/lib/cuven-origin
+ExecStart=$(command -v caddy) run --config /etc/cuven-origin/Caddyfile --adapter caddyfile
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+BindReadOnlyPaths=$decoy_mount:/srv/cuven-decoy
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+# start_origin starts or restarts the origin after the relay; a failure is
+# reported and the relay keeps running (untokened connections then get the
+# relay's own answers, as the relay falls back while its origin is down).
+start_origin() {
+    ((MIRAGE_ON)) || return 0
+    systemctl daemon-reload || warn "systemctl daemon-reload failed"
+    if ! systemctl enable "$ORIGIN_UNIT" >/dev/null 2>&1 || ! systemctl restart "$ORIGIN_UNIT"; then
+        warn "$ORIGIN_UNIT failed to start; connections without a device token get the relay's own answers until it runs (journalctl -u $ORIGIN_UNIT)"
+    fi
+}
+
 setup_decoy() {
     if [[ -n $OPT_DECOY_DIR ]]; then
         log "Copying the decoy site from $OPT_DECOY_DIR to /etc/cuven/decoy"
@@ -1782,6 +2182,26 @@ write_unit() {
         arguments+=" -decoy-dir /etc/cuven/decoy"
     elif [[ -n $DECOY_URL ]]; then
         arguments+=" -decoy-url $DECOY_URL"
+    elif ((DEFAULT_SITE)); then
+        # DESIGN19 PROBE-2: a small site generated from this install's own seed (no two installs alike), with its
+        # own 404 page, instead of an empty site. The seed is made once and kept.
+        if relay_has_flag decoy-site-seed; then
+            if [[ ! -s $SITE_SEED ]]; then
+                od -An -tx1 -N32 /dev/urandom | tr -d ' \n' | write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
+                    die "could not create $SITE_SEED"
+            fi
+            arguments+=" -decoy-site-seed /etc/cuven/site-seed"
+            DEFAULT_SITE_IN_EFFECT=1
+        else
+            warn "this relay build has no -decoy-site-seed; the generated default site takes effect after an update"
+        fi
+    fi
+    # PROBE-1, Mirage 直通: connections without a device token go to the local origin (setup_origin).
+    if ((MIRAGE_ON)); then
+        # Compat (the relay's default with an origin) counts device tokens and splices nothing: today's apps send
+        # none. --mirage-strict splices the TCP port's untokened connections, for apps that send the token.
+        arguments+=" -mirage-origin 127.0.0.1:$ORIGIN_PORT -twin-origin-private"
+        ((MIRAGE_STRICT == 0)) || arguments+=" -mirage strict"
     fi
     # The escape hatch from the relay's server persona (X5 P4b), when the build has it.
     if ((NO_PERSONA)); then
@@ -1805,12 +2225,37 @@ write_unit() {
         fi
     fi
     # Selective duplication (DESIGN19 LOSSY-E, experimental): offered to clients that ask for it.
+    # TCP-TERM and 0-RTT (实验性, opt-in; check_relay_features refused a build
+    # without them). The unit always runs -https3 with the loopback
+    # upstream 127.0.0.1:$WG_PORT that -tcp-termination needs.
+    if ((TCP_TERM && TCP_TERM_DEFAULTED)) &&
+        ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
+        warn "TCP termination needs -https3 and a loopback upstream; it stays off"
+        TCP_TERM=0 TCP_TERM_DEFAULTED=0
+    fi
+    if ((TCP_TERM)); then
+        [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
+            die "--tcp-termination needs -https3 and a loopback upstream"
+        arguments+=" -tcp-termination"
+    fi
+    # The relay's -early-data defaults on in newer builds, so "off" is passed
+    # explicitly to any build that has the flag.
+    if ((EARLY_DATA)); then
+        arguments+=" -early-data"
+    elif relay_has_flag early-data; then
+        arguments+=" -early-data=false"
+    fi
+    # The relay's -flow-duplication defaults on in newer builds, so "off"
+    # (--no-flow-duplication, or an existing install's saved off) is passed
+    # explicitly to any build that has the flag.
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
         else
             warn "this relay build has no -flow-duplication; --flow-duplication takes effect after an update"
         fi
+    elif relay_has_flag flow-duplication; then
+        arguments+=" -flow-duplication=false"
     fi
     if ((PEER_SCRUB_IN_EFFECT)); then
         mkdir -p "$ENROLL_DROPIN_DIR"
@@ -1850,6 +2295,27 @@ EOF
             warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
         fi
     fi
+    # Cuven Rome (DESIGN20) on the same ports; check_relay_features made sure the build has it.
+    if ((ROME)); then
+        arguments+=" -rome-users /etc/cuven/rome-users"
+        ((ROME_0RTT == 0)) || arguments+=" -rome-0rtt"
+        ((ROME_TURBO == 0)) || arguments+=" -rome-turbo-max-mbps $ROME_TURBO"
+        # Entry/exit split: Rome's flows leave from the exit address as the
+        # tunnel's traffic does (check_relay_features made sure the build can).
+        if [[ -n $EXIT_ADDRESS ]]; then
+            local rome_exit
+            rome_exit=$(exit_address_for "$EXIT_ADDRESS" 4)
+            [[ -z $rome_exit ]] || arguments+=" -rome-exit4 $rome_exit"
+            rome_exit=$(exit_address_for "$EXIT_ADDRESS" 6)
+            [[ -z $rome_exit ]] || arguments+=" -rome-exit6 $rome_exit"
+        fi
+    fi
+    # TCP-TERM's and Rome's own-address egress blocks and -exit-address read
+    # the host's addresses over netlink; without it the relay cannot see them.
+    local netlink=''
+    if ((TCP_TERM || ROME)) || [[ -n $EXIT_ADDRESS ]]; then
+        netlink=' AF_NETLINK'
+    fi
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
 [Unit]
@@ -1886,7 +2352,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$netlink
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -2021,6 +2487,12 @@ open_firewall() {
             ufw delete allow "$PREV_PORT/udp" >/dev/null 2>&1 || true
             ufw delete allow "$PREV_PORT/tcp" >/dev/null 2>&1 || true
         fi
+        # The website origin's HTTP-01 and redirect (setup_origin), only while it runs.
+        if ((MIRAGE_ON)); then
+            ufw allow 80/tcp comment 'Cuven website origin' >/dev/null || warn "could not open TCP 80 in ufw"
+        elif ((S_MIRAGE)); then
+            ufw delete allow 80/tcp >/dev/null 2>&1 || true
+        fi
         ;;
     firewalld)
         log "Opening UDP and TCP $PORT in firewalld"
@@ -2038,18 +2510,100 @@ open_firewall() {
         if [[ -n $PREV_PORT && $PREV_PORT != "$PORT" ]]; then
             firewall-cmd --permanent --remove-port="$PREV_PORT/udp" --remove-port="$PREV_PORT/tcp" >/dev/null 2>&1 || true
         fi
+        if ((MIRAGE_ON)); then
+            firewall-cmd --permanent --add-port=80/tcp >/dev/null || warn "could not open TCP 80 in firewalld"
+        elif ((S_MIRAGE)); then
+            firewall-cmd --permanent --remove-port=80/tcp >/dev/null 2>&1 || true
+        fi
         firewall-cmd --reload >/dev/null || warn "could not reload firewalld"
         ;;
     esac
 }
 
 start_relay() {
-    if (($(count_relay_keys) + $(count_codes) == 0)); then
+    local rome_users=0
+    ((ROME == 0)) || rome_users=$(count_rome_users)
+    if (($(count_relay_keys) + $(count_codes) + rome_users == 0)); then
+        # Nothing to serve (a Rome-only server after --no-rome, say): a relay
+        # still running from before would keep its old flags, so it stops.
+        systemctl disable --now "$RELAY_UNIT" >/dev/null 2>&1 || true
         return 0
     fi
     systemctl enable "$RELAY_UNIT" >/dev/null 2>&1 || die "could not enable $RELAY_UNIT"
     systemctl restart "$RELAY_UNIT" || die "$RELAY_UNIT failed to start; see: journalctl -u $RELAY_UNIT"
     wait_for_relay "$PORT" || die "$RELAY_UNIT is not listening on UDP $PORT; see: journalctl -u $RELAY_UNIT"
+}
+
+# offer_rome asks, once, whether an existing installation without Rome should
+# serve it too; --yes accepts. Without a terminal nothing is asked or stored.
+offer_rome() {
+    local question="Also serve Cuven Rome on the same ports, so that each code's QR code sets up both Solomon and Rome (2-in-1)?" answer
+    if ((ASSUME_YES)); then
+        log "$question Yes (--yes; --no-rome declines)."
+        ROME=1 ROME_OFFERED=1
+        return 0
+    fi
+    if ! { printf '%s [y/N] ' "$question" >/dev/tty; } 2>/dev/null; then
+        log "Cuven Rome is off; cuven-install.sh --rome turns it on (2-in-1 codes)."
+        return 0
+    fi
+    read -r answer </dev/tty || answer=''
+    ROME_OFFERED=1
+    if [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+        ROME=1
+    else
+        log "Cuven Rome stays off; cuven-install.sh --rome turns it on later. You will not be asked again."
+    fi
+}
+
+# setup_rome_sweep writes cuven-rome-sweep.timer, which runs cuvenctl rome
+# sweep hourly (the Rome users of revoked or expired codes), with Rome on, and
+# removes it with Rome off.
+setup_rome_sweep() {
+    if ((ROME == 0)); then
+        if [[ -e $ROME_SWEEP_TIMER_FILE ]]; then
+            systemctl disable --now "$ROME_SWEEP_TIMER" >/dev/null 2>&1 || true
+            rm -f -- "$ROME_SWEEP_TIMER_FILE" "$ROME_SWEEP_SERVICE_FILE"
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
+    write_file "$ROME_SWEEP_SERVICE_FILE" 0644 root:root <<'EOF_UNIT' || die "could not write $ROME_SWEEP_SERVICE_FILE"
+[Unit]
+Description=Cuven Rome: suspend the Rome users of expired codes, remove those of revoked ones
+After=cuven-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cuvenctl rome sweep
+EOF_UNIT
+    write_file "$ROME_SWEEP_TIMER_FILE" 0644 root:root <<'EOF_UNIT' || die "could not write $ROME_SWEEP_TIMER_FILE"
+[Unit]
+Description=Cuven Rome: hourly sweep of the Rome users of codes
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF_UNIT
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now "$ROME_SWEEP_TIMER" >/dev/null 2>&1 || warn "could not start $ROME_SWEEP_TIMER"
+}
+
+# add_first_rome_user adds a Rome user named home and prints its link when
+# Rome is on and has no user yet, unless codes exist that get their own.
+add_first_rome_user() {
+    ((ROME)) || return 0
+    (($(count_rome_users) == 0)) || return 0
+    # 2-in-1: with codes, each code gets its own Rome user instead (cuvenctl code show adds it).
+    if ((ROME_NEW_DEFAULT && $(count_codes) > 0)); then
+        log "Each code gets its own Rome user: cuvenctl code show NAME prints its 2-in-1 QR code, which sets up both Solomon and Rome."
+        return 0
+    fi
+    "$CTL_BIN" rome add home || die "could not add the Rome user home"
 }
 
 # add_first_code adds the first multi-device code, or with --single-device
@@ -2092,6 +2646,7 @@ main() {
     install_packages
     check_wireguard
     detect_addresses
+    resolve_auto_domain
     detect_firewall
     check_port_free
     warn_other_tunnels
@@ -2110,13 +2665,17 @@ main() {
     setup_tls
     setup_dns_token
     setup_decoy
+    setup_origin
     write_unit
     open_firewall
     write_settings
     apply_hop
     restore_psks
     start_relay
+    start_origin
+    setup_rome_sweep
     add_first_code
+    add_first_rome_user
 
     local certificate="a self-signed certificate"
     [[ -z $DOMAIN ]] || certificate="a Let's Encrypt certificate for $DOMAIN"
@@ -2134,6 +2693,8 @@ main() {
     [[ -z $ALLOW_IN_EFFECT ]] || log "Per-session downlink controllers clients may ask for: $ALLOW_IN_EFFECT (experimental; --tunnel-cc-allow default returns to the relay's own)."
     if ((DECOY_DIR)); then
         log "Decoy: the static site in /etc/cuven/decoy."
+    elif ((DEFAULT_SITE_IN_EFFECT)); then
+        log "Decoy: a small website generated for this server (no two servers alike); --no-default-site returns to the plain 404, --decoy-dir or --decoy-url serve your own."
     elif [[ -n $DECOY_URL ]]; then
         log "Decoy: requests that are not from Cuven clients go to $DECOY_URL."
     fi
@@ -2143,15 +2704,42 @@ main() {
     if ((PEER_SCRUB_IN_EFFECT)); then
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
+    if ((TCP_TERM)); then
+        log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."
+        warn "中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP。"
+        warn "the relay sees the destination address, port and bytes of each TCP connection it terminates (in its process memory), and websites see the server's TCP."
+    fi
+    if ((EARLY_DATA)); then
+        log "0-RTT for 快速恢复连接 (experimental): on; --no-early-data turns it off."
+        warn "0-RTT 的连接请求没有前向保密。"
+        warn "the connect request sent in 0-RTT has no forward secrecy."
+    fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."
+    fi
+    if ((ROME)); then
+        local turbo="no turbo" early="0-RTT logins accepted"
+        ((ROME_TURBO == 0)) || turbo="turbo up to $ROME_TURBO Mbit/s per user"
+        ((ROME_0RTT)) || early="no 0-RTT"
+        log "Cuven Rome: on the same ports, $(count_rome_users) user(s), $turbo, $early. Users: cuvenctl rome add NAME | rome list | rome remove NAME; --no-rome turns it off."
+        log "2-in-1 codes: each code (cuvenctl code add NAME) gets its own Rome user, and its QR code sets up both Solomon and Rome; code revoke removes the user, and once the code's window ends the user is suspended (code open resumes it). --solomon-only and --rome-only show one of them."
+        warn "Cuven 应用的旧版本会拒绝 2-in-1 二维码（未知字段 \"r\"）：请先更新应用，或用 cuvenctl code show NAME --solomon-only 显示只含 Solomon 的二维码。"
+        warn "Cuven apps older than the 2-in-1 code reject its QR code (unknown key \"r\"): update the app first, or show a Solomon-only code with: cuvenctl code show NAME --solomon-only"
     fi
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."
     fi
+    if ((MIRAGE_ON)); then
+        if ((MIRAGE_STRICT)); then
+            log "Mirage pass-through (experimental, strict): TCP connections without a device token reach the website origin $ORIGIN_UNIT (Caddy, its own Let's Encrypt certificate through port 80); --no-mirage-strict goes back to counting, --no-mirage removes it."
+        else
+            log "Mirage pass-through (experimental): the website origin $ORIGIN_UNIT (Caddy) runs and the relay counts device tokens; --mirage-strict splices connections without a token to it once your apps send tokens; --no-mirage removes it."
+        fi
+    fi
+    [[ -z $MIRAGE_NOTE ]] || log "$MIRAGE_NOTE"
     [[ -z $FINGERPRINT_NOTE ]] || log "$FINGERPRINT_NOTE"
     # The relay logs the same at startup (noDecoyWarning); the summary is where an operator reads it.
-    if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then
+    if ((!DECOY_DIR && !DEFAULT_SITE_IN_EFFECT)) && [[ -z $DECOY_URL ]]; then
         warn "没有伪装站点：所有不是 Cuven 授权连接的请求都得到一个普通的 404，服务器还声明 HTTP/3（alt-svc）且不发送 Server 头，主动探测可以把它与普通网站区分开。推荐：--decoy-url（你控制的网站）或 --decoy-dir。"
         warn "no decoy site: every request that is not an authorized Cuven carrier gets a plain 404 from a server that announces HTTP/3 (alt-svc) and sends no Server header, which an active prober can tell apart from an ordinary website. Recommended: --decoy-url URL (a site you control) or --decoy-dir PATH."
     fi
@@ -2173,9 +2761,9 @@ fingerprint_advice() {
         decoy=1
     fi
     if [[ -z $DOMAIN$WILDCARD_DOMAIN ]]; then
-        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url。裸 IP 仍可完全正常使用。"
-        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url. A bare IP still works fully."
-        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url；没有域名时可用 --auto-domain（免费的 A-B-C-D.sslip.io 名称）。裸 IP 仍可完全正常使用。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url; without one, --auto-domain gives a free A-B-C-D.sslip.io name. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME (or --auto-domain) with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."

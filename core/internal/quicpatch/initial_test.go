@@ -31,6 +31,7 @@ func hkdfLabel(secret []byte, label string, length int) []byte {
 type initialPacket struct {
 	dcid    []byte
 	number  uint64
+	pnLen   int // bytes of the packet number on the wire
 	payload []byte
 }
 
@@ -90,7 +91,7 @@ func openClientInitialWith(d, keyDCID []byte) (*initialPacket, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &initialPacket{dcid: dcid, number: pn, payload: plain}, nil
+	return &initialPacket{dcid: dcid, number: pn, pnLen: pnLen, payload: plain}, nil
 }
 
 // frame is one frame of an Initial payload: CRYPTO (offset, length), PING or PADDING.

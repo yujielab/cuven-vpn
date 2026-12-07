@@ -8,7 +8,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/gctune"
 )
 
-// SetGCArm turns DESIGN19 COST-B's GC arm on with GOGC percent (clamped to 200–400) or off (0, the default). The
+// SetGCArm turns DESIGN19 COST-B's GC arm on with GOGC percent (clamped to 200–400) or off (0). Without a call, an engine start turns it on at defaultGCArmPercent (battery.go). The
 // collector then runs less often while the Go live heap is well below the 32 MiB soft memory limit, which stays the
 // guard: near it the limit, not GOGC, decides when the collector runs. Turning the arm on sets that limit now if no
 // engine has yet (the same once as the engine), and the arm raises GOGC only while a soft limit is set. 实验性: the
@@ -16,6 +16,7 @@ import (
 // 高安全模式 and stores nothing.
 func SetGCArm(percent int64) {
 	quiet()
+	gcArmChosen.Store(true) // the app's choice replaces the default arm (battery.go)
 	if percent > 0 {
 		memoryLimitOnce.Do(func() { debug.SetMemoryLimit(memoryLimit) })
 	}

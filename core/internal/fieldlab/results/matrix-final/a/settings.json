@@ -1,0 +1,17 @@
+{
+  "N": 10,
+  "MaxRuns": 30,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 20000000000,
+  "Outage": 10000000000,
+  "Solomon": "标准=obf:1,transport:0,cc:0,ref:1;高安全=obf:1,transport:0,hs:1;强混淆=obf:2,transport:0;优先TCP=obf:1,transport:1;自动CC=obf:1,transport:0,cc:3;标准-trmBBRv1=obf:1,transport:0,relay:-trm-cc=bbr1,losstol:0",
+  "Rivals": [
+    "hysteria2-brutal",
+    "hysteria2-bbr",
+    "tuic-v5",
+    "wireguard",
+    "naive",
+    "vless-reality-vision"
+  ]
+}

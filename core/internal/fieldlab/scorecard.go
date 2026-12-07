@@ -161,6 +161,10 @@ type Run struct {
 	ResultSource string `json:"resultSource,omitempty"`
 	// Stats are the run's counters, read without perturbing it.
 	Stats *RunStats `json:"stats,omitempty"`
+	// Session is what the row's client reported about its session during the run (the matrix's Solomon rows: the
+	// carrier, whether it used 0-RTT and the controllers the relay granted, one entry per change), so a controller
+	// result can be told from a resume artefact. "" when the row reports nothing.
+	Session string `json:"session,omitempty"`
 }
 
 // RunStats are a run's harness and path counters: what the path did (drops
@@ -192,7 +196,9 @@ type RunStats struct {
 	// Injected is what the path's attacker sent (Path.Inject).
 	Injected      uint64            `json:"injected,omitempty"`
 	ClientCarrier *netpath.Counters `json:"clientCarrier,omitempty"`
-	RelayCounters map[string]uint64 `json:"relayCounters,omitempty"`
+	// ClientUplinkCC is the Solomon client's upload controller at the end.
+	ClientUplinkCC *ClientUplinkCC   `json:"clientUplinkCC,omitempty"`
+	RelayCounters  map[string]uint64 `json:"relayCounters,omitempty"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
 	// packet seen in each direction.
 	UpMTU   MTUStats `json:"upMTU"`

@@ -131,6 +131,27 @@ func TestWakeCounts(t *testing.T) {
 		t.Fatalf("nil tunnel: %d, %d", w, r)
 	}
 	client, _, ctx := openWake(t, true)
+	checkWakeCounts(t, client, ctx)
+}
+
+// TestWakeCountsWithFlowDuplication: LOSSY-E's copies (the burst tail sent after Sleep, the relay's copies received)
+// are not inner activity, so they never end Sleep and every wake is still counted.
+func TestWakeCountsWithFlowDuplication(t *testing.T) {
+	env := newTestEnv(t, true, 0)
+	env.cfg.FlowDuplication = true
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	t.Cleanup(cancel)
+	client, err := open(ctx, env.cfg, 1280, wakeHealth())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	checkWakeCounts(t, client, ctx)
+}
+
+func checkWakeCounts(t *testing.T, client *Tunnel, ctx context.Context) {
+	t.Helper()
 	m := client.mgr
 	if w, r := client.WakeCounts(); w != 0 || r != 0 {
 		t.Fatalf("after open: %d wakes, %d redials", w, r)

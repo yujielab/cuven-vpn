@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"net"
 	"net/http"
@@ -39,8 +40,28 @@ const (
 	ModeHighSecurity             // 高安全
 )
 
-// tcpTermEnablesBBR3: Open with TCP-TERM turns on experimental BBRv3 (tests turn it off to exercise BBRv1).
-var tcpTermEnablesBBR3 = true
+// Optimistic open (DESIGN19 page-load latency, SetTCPTermOptimistic; off in the core, the app turns it on by default
+// (mobile/flowstart_switch.go); effective only with TCP-TERM):
+// openTCP returns as soon as the CONNECT request's headers are sent, without waiting for the relay's answer, so the
+// netstack answers the device's SYN at once and the app's first bytes (the ClientHello) follow the request in the same
+// flight. The relay buffers them in the stream until its dial succeeds. That saves one client–relay round trip on
+// every terminated connection's first byte, the way Hysteria 2 and TUIC open streams. The cost: a refusal arrives
+// after the app's handshake, so it is a reset, never a fallback to WireGuard. After a 503 (the relay's limits) the
+// opens wait for the answer again for tcpTermOptimisticHold, so a busy relay still gets the WireGuard fallback.
+var tcpTermOptimistic atomic.Bool
+
+// SetTCPTermOptimistic turns TCP-TERM's optimistic open on or off for the opens that follow.
+func SetTCPTermOptimistic(on bool) { tcpTermOptimistic.Store(on) }
+
+// tcpTermOptimisticHold is how long a 503 turns the optimistic open off.
+const tcpTermOptimisticHold = 30 * time.Second
+
+// tcpTermCarrierWait: with the optimistic open on, a SYN that arrives while no carrier is installed (a reconnect, a
+// 快速恢复连接 dial still completing its handshake) after a carrier of this tunnel granted trm is still terminated, and
+// its open waits up to this long for a granting carrier (never 0-RTT: granted() requires the completed handshake),
+// instead of pinning the connection to WireGuard for its whole life. Over WireGuard it would wait for the carrier
+// just as long; if none grants trm in time, the SYN falls back to WireGuard as before.
+const tcpTermCarrierWait = 2 * time.Second
 
 // tcpTermLinger keeps a terminated flow's routing after its stream ends, so its last packets (FIN, ACK, a late
 // retransmission) still reach the netstack and are answered there; a fallback flow's routing lasts as long, so the
@@ -62,26 +83,26 @@ type tcpTerm struct {
 	tun      *memoryTUN
 	relayKey []byte
 	mtu      int
-	standard atomic.Bool // the effective mode is 标准: trm is asked for and new SYNs are split
+	standard atomic.Bool  // the effective mode is 标准: trm is asked for and new SYNs are split
+	busyAt   atomic.Int64 // when the relay last answered 503 (unix nanoseconds), for the optimistic open
+	granting atomic.Bool  // a carrier of this tunnel granted trm (tcpTermCarrierWait)
 
 	mu    sync.Mutex
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
 	flows map[tcpTermKey]*tcpTermFlow
 	stop  context.CancelFunc
 	now   func() time.Time
+	// after schedules a flow's deletion at its linger's end (time.AfterFunc; tests replace it), so a finished
+	// flow's destination is not kept until a later SYN sweeps it (batch 15 review).
+	after func(time.Duration, func()) *time.Timer
 }
 
 func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte, mtu int) *tcpTerm {
 	if !cfg.TCPTermination {
 		return nil
 	}
-	// The TCP-TERM experiment brings agile's experimental BBRv3 with it (lead, 2026-12-07): its loss-tolerant
-	// outer controller is BBRv3 wherever it installs (BBR3Installable), BBRv1 otherwise. Process-wide, as the switch.
-	if tcpTermEnablesBBR3 {
-		EnableExperimentalBBR3(true)
-	}
 	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{},
-		now: time.Now}
+		now: time.Now, after: time.AfterFunc}
 	t.standard.Store(cfg.Mode == ModeStandard)
 	return t
 }
@@ -108,7 +129,7 @@ func (t *tcpTerm) setMode(m Mode) {
 		// Never outside 标准: the current carrier leaves TCP-TERM's loss-tolerant controller.
 		if ac := t.mgr.current.Load(); ac != nil {
 			if c, ok := ac.conn.(*https3Carrier); ok {
-				go c.dropTCPTermCCRetrying()
+				crash.Go("wg/tcpterm:106 c.dropTCPTermCCRetrying", func() { c.dropTCPTermCCRetrying() })
 			}
 		}
 	}
@@ -146,6 +167,34 @@ func (t *tcpTerm) granted() *https3Carrier {
 	return c
 }
 
+// mayTerminate reports whether a new SYN may go to the netstack: a granting carrier is current, or none is installed
+// yet after one granted trm and the optimistic open is on (tcpTermCarrierWait).
+func (t *tcpTerm) mayTerminate() bool {
+	if t.granted() != nil {
+		t.granting.Store(true)
+		return true
+	}
+	return tcpTermOptimistic.Load() && t.granting.Load() && t.mgr.current.Load() == nil
+}
+
+// awaitGranted returns the granting carrier, waiting up to tcpTermCarrierWait while none is installed.
+func (t *tcpTerm) awaitGranted(ctx context.Context) *https3Carrier {
+	deadline := time.Now().Add(tcpTermCarrierWait)
+	for {
+		if c := t.granted(); c != nil {
+			return c
+		}
+		if !tcpTermOptimistic.Load() || t.mgr.current.Load() != nil || !time.Now().Before(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // route takes a packet the device sent. It reports whether TCP-TERM took it (the netstack's); false sends it
 // through WireGuard as before.
 func (t *tcpTerm) route(packet []byte) bool {
@@ -165,13 +214,14 @@ func (t *tcpTerm) route(packet []byte) bool {
 	}
 	if flow == nil {
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
-		if !syn || key.dst.Port() == 53 || !t.standard.Load() || t.granted() == nil {
+		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
 			t.mu.Unlock()
 			return false
 		}
 		t.sweep(now)
 		flow = &tcpTermFlow{syn: slices.Clone(packet), until: now.Add(tcpTermLinger)}
 		t.flows[key] = flow
+		t.expireLocked(key, flow)
 	}
 	stack, err := t.stackLocked()
 	t.mu.Unlock()
@@ -208,6 +258,7 @@ func (t *tcpTerm) stackLocked() (*tunnel.Tunnel, error) {
 	}
 	t.stack, t.stop = stack, stop
 	go func() {
+		defer crash.Guard("wg/tcpterm:206")
 		// The netstack's packets go to the device beside WireGuard's.
 		for {
 			packet, err := stack.ReadPacket(ctx)
@@ -238,7 +289,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		return nil, err
 	}
 	key := tcpTermKey{source, destination}
-	c := t.granted()
+	c := t.awaitGranted(ctx)
 	if c == nil || !t.standard.Load() {
 		return nil, t.fallback(key)
 	}
@@ -261,6 +312,25 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
+	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
+		t.opened(key)
+		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.await = func() error {
+			response, err := stream.ReadResponse()
+			if err != nil {
+				return err
+			}
+			switch response.StatusCode {
+			case http.StatusOK:
+				stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
+				return nil
+			case http.StatusServiceUnavailable:
+				t.busyAt.Store(t.now().UnixNano())
+			}
+			return fmt.Errorf("%w: %d", errTCPTermRefused, response.StatusCode)
+		}
+		return conn, nil
+	}
 	response, err := stream.ReadResponse()
 	if err != nil {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -275,6 +345,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		t.opened(key)
 		return newTermConn(stream, c, func() { t.linger(key) }), nil
 	case http.StatusServiceUnavailable:
+		t.busyAt.Store(t.now().UnixNano())
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeNoError))
 		return nil, t.fallback(key)
@@ -294,6 +365,7 @@ func (t *tcpTerm) fallback(key tcpTermKey) error {
 	if flow != nil {
 		syn, flow.syn, flow.fallback, flow.open = flow.syn, nil, true, false
 		flow.until = t.now().Add(tcpTermLinger)
+		t.expireLocked(key, flow)
 	}
 	t.mu.Unlock()
 	if syn != nil {
@@ -316,8 +388,21 @@ func (t *tcpTerm) linger(key tcpTermKey) {
 	t.mu.Lock()
 	if flow := t.flows[key]; flow != nil {
 		flow.syn, flow.open, flow.until = nil, false, t.now().Add(tcpTermLinger)
+		t.expireLocked(key, flow)
 	}
 	t.mu.Unlock()
+}
+
+// expireLocked deletes key's flow at the end of its linger, unless its stream opened meanwhile or a later event
+// moved its end (t.mu held).
+func (t *tcpTerm) expireLocked(key tcpTermKey, flow *tcpTermFlow) {
+	t.after(flow.until.Sub(t.now()), func() {
+		t.mu.Lock()
+		if t.flows[key] == flow && !flow.open && !t.now().Before(flow.until) {
+			delete(t.flows, key)
+		}
+		t.mu.Unlock()
+	})
 }
 
 // parseTCP returns a TCP packet's 4-tuple (source, destination) and whether it is a connection's first SYN (SYN
@@ -361,6 +446,11 @@ type termConn struct {
 	wroteFIN    atomic.Bool
 	readEOF     atomic.Bool
 	stopCarrier func() bool
+	// await, set by the optimistic open, reads the relay's answer before the first Read: an error (a refusal) fails
+	// every Read, and the netstack resets the device's connection.
+	await     func() error
+	awaitOnce sync.Once
+	awaitErr  error
 }
 
 func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *termConn {
@@ -370,6 +460,12 @@ func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *te
 }
 
 func (c *termConn) Read(b []byte) (int, error) {
+	if c.await != nil {
+		c.awaitOnce.Do(func() { c.awaitErr = c.await() })
+		if c.awaitErr != nil {
+			return 0, c.awaitErr
+		}
+	}
 	n, err := c.stream.Read(b)
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)

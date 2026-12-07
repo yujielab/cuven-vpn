@@ -87,6 +87,15 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if name := opts.ServerHeader; name != "" && opts.DecoyURL == "" {
+		// DESIGN19 PROBE-2: one Server header on every decoy answer, on HTTP/1.1, HTTP/2 and HTTP/3 alike (a proxied
+		// origin keeps its own).
+		inner := h
+		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Server", name)
+			inner.ServeHTTP(w, r)
+		})
+	}
 	return countDecoy(h, opts.Counters), release, nil
 }
 
@@ -121,6 +130,9 @@ func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 			}
 			files.ServeHTTP(w, r)
 		})
+	case opts.DecoySite != nil:
+		// DESIGN19 PROBE-2: the per-install generated site, with its own 404 page.
+		handler = dropBody(generatedSiteHandler(opts.DecoySite).ServeHTTP)
 	case !opts.NoServerPersona:
 		// E1: with the persona and no site, the reference's file server over an empty site, so that every answer
 		// (an empty 404, a 308 for CONNECT) matches the persona's headers byte for byte; the stock Go 404 under
@@ -131,7 +143,7 @@ func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 	}
 	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); the other decoys keep
 	// the empty 404 for it.
-	personaConnect := opts.DecoyURL == "" && !opts.NoServerPersona
+	personaConnect := opts.DecoyURL == "" && (!opts.NoServerPersona || (opts.DecoyDir == "" && opts.DecoySite != nil))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect && !personaConnect {
 			w.WriteHeader(http.StatusNotFound)
@@ -315,6 +327,12 @@ func newDecoyProxy(raw string) (http.Handler, error) {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target) // Also replaces the Host header with the target host.
 			stripCarrierHeaders(r.Out.Header)
+			// A request that arrived in 0-RTT data (Rome's -rome-0rtt lets the listener accept it) can be replayed:
+			// tell the origin, as the persona reference does, so it can answer 425 (RFC 8470).
+			// A client's own Early-Data passes as it came (RFC 8470 §5.2: an intermediary does not remove it).
+			if r.In.TLS != nil && !r.In.TLS.HandshakeComplete {
+				r.Out.Header.Set("Early-Data", "1")
+			}
 		},
 		Transport: &http.Transport{
 			DialContext:            dialer.DialContext,
@@ -351,7 +369,16 @@ func stripCarrierHeaders(header http.Header) {
 	}
 	header.Del("Authorization")
 	header.Del(http3.CapsuleProtocolHeader)
+	// Rome's own fields (rome-session, rome-resume, rome-flow, rome-pad, ...) never reach the origin (ROME-v1 §10.1).
+	for name := range header {
+		if len(name) >= len(romeHeaderPrefix) && strings.EqualFold(name[:len(romeHeaderPrefix)], romeHeaderPrefix) {
+			delete(header, name)
+		}
+	}
 }
+
+// romeHeaderPrefix starts every Rome header field name.
+const romeHeaderPrefix = "rome-"
 
 // emptyFS is a site with no files.
 type emptyFS struct{}
@@ -418,7 +445,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 	}
 	defer release()
 	admission := newDecoyAdmission()
-	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona, nil, opts.H2liteRelay, nil)
+	return serveTCP(ctx, ln, tlsConfig, nil, opts.Routes, decoy, h3Port, admission, !opts.NoServerPersona, nil, opts.H2liteRelay, nil, nil)
 }
 
 // serveTCP serves the relay's TCP port, whose connections admission bounds:
@@ -435,7 +462,7 @@ func ServeHTTPSDecoy(ctx context.Context, ln net.Listener, tlsConfig *tls.Config
 // the speed test and the routes, so TLS 1.2 only ever gets the decoy.
 func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *relayHub, routes RouteHandler,
 	decoy http.Handler, h3Port int, admission *tcpAdmission, persona bool, router *mirageRouter, h2lite bool,
-	twin *twinRoute) error {
+	twin *twinRoute, rome *RomeServer) error {
 	altSvc := personaAltSvc(h3Port, persona)
 	config := tlsConfig.Clone()
 	config.MinVersion = max(config.MinVersion, tls.VersionTLS12)
@@ -458,13 +485,16 @@ func serveTCP(ctx context.Context, ln net.Listener, tlsConfig *tls.Config, hub *
 				if hub != nil && tls13 && (hub.serveStream(w, r) || hub.speed.serve(w, r)) {
 					return
 				}
+				if tls13 && rome.serveH2(w, r) {
+					return
+				}
 				if routes != nil && !isCarrierShaped(r) && tls13 && routes.ServeRoute(w, r) {
 					return
 				}
 				w.Header().Set("Alt-Svc", altSvc)
 				decoy.ServeHTTP(w, r)
 			}),
-			HTTP2:             tcpHTTP2Config(hub != nil),
+			HTTP2:             tcpHTTP2Config(hub != nil, rome != nil),
 			TLSConfig:         config,
 			ReadHeaderTimeout: decoyReadHeaderTimeout,
 			ReadTimeout:       decoyReadTimeout,

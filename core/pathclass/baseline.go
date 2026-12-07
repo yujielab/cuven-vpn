@@ -70,11 +70,11 @@ func (g Guarded) Assess(windows []Window) Verdict {
 	return v
 }
 
-// sequences groups labelled windows into runs: consecutive windows of one cell, in order.
+// sequences groups labelled windows into runs: consecutive windows of one cell and run, in order.
 func sequences(windows []Labelled) [][]Labelled {
 	var out [][]Labelled
 	for i, l := range windows {
-		if i == 0 || l.Cell != windows[i-1].Cell {
+		if i == 0 || !l.SameRun(windows[i-1]) {
 			out = append(out, nil)
 		}
 		out[len(out)-1] = append(out[len(out)-1], l)

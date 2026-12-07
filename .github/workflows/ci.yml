@@ -69,6 +69,9 @@ jobs:
       # exhaustive checks, and it leaves out the deployed-accuracy record; run them in full here.
       - name: Shaping floor tests without the race detector (the W1 gate's 10^7 draws)
         run: go test -count=1 -run '^TestFloor' ./shaping/...
+      # Under the race detector core/internal/fec/sim runs shorter spans and fewer seeds (same assertions); in full here.
+      - name: LOSSY-1 controller simulations without the race detector (full spans and seeds)
+        run: go test -count=1 ./internal/fec/sim
       - run: go vet ./...
       - name: Vet the build-tagged code (sim seams, the Sim; the ACK-thinning lab, which only the perf job runs)
         run: |
@@ -84,13 +87,13 @@ jobs:
       # traces, the guard, the bypass and careful-resume tests, and internal/handshake's driver test: no TLS driver,
       # client (patch 7) or server (16), ever gets 0-RTT keys, which patch 21's Offered0RTT relies on). Run its
       # Cuven-relevant packages here.
-      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21)
+      - name: The quic-go fork's own tests (patches 7, 12, 15, 16, 19, 20, 21, 28)
         working-directory: core/third_party/quic-go
         env:
           GOFLAGS: -mod=mod
         run: |
-          go test -race -count=1 ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
-          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload' .
+          go test -race -count=1 ./congestion/... ./internal/ackhandler/... ./internal/congestion/... ./internal/handshake/...
+          go test -race -count=1 -run 'Congestion|Controller|Datagram|Bypass|Careful|MaxDatagramPayload|AckDecimation' .
       - name: Tracker shield with the tracker-core kind registered (build tag trackercore)
         run: |
           go vet -tags trackercore ./modules
@@ -476,11 +479,13 @@ jobs:
             openssl x509 -outform der | sha256sum | cut -d ' ' -f 1)
           echo "pin $pin, served $served"
           test "$served" = "$pin"
-          # Without a -decoy-url or -decoy-dir the decoy answers 404 and advertises HTTP/3.
+          # Without a -decoy-url or -decoy-dir a new install serves its generated default site (-decoy-site-seed,
+          # r17-probehyg): an HTML page, and HTTP/3 advertised.
           # The pin was checked above; curl only reads the response.
           headers=$(curl --silent --show-error --insecure --max-time 10 --dump-header - --output /dev/null https://127.0.0.1/)
           printf '%s\n' "$headers"
-          grep -q '^HTTP/[0-9.]* 404' <<<"$headers"
+          grep -q '^HTTP/[0-9.]* 200' <<<"$headers"
+          grep -qi '^content-type: text/html' <<<"$headers"
           grep -qi '^alt-svc: h3=":443"' <<<"$headers"
           sudo /usr/local/sbin/cuvenctl status
           sudo /usr/local/sbin/cuvenctl list
@@ -799,7 +804,7 @@ jobs:
           }
           unit 1 && exit 0
           log=$RUNNER_TEMP/test-results/unit-1.log
-          never='encountered an error \((Test crashed with signal (term|kill) before establishing connection|Failed to install or launch the test runner)'
+          never='encountered an error \((Test crashed with signal (term|kill) before establishing connection|Failed to install or launch the test runner|Lost pending connection to the test runner before launch)'
           if grep -q -E "$never" "$log" && ! grep -q '^Failing tests:' "$log"; then
             echo "::warning::the test host never started on the simulator (no test failed); running the tests once more"
             unit 2

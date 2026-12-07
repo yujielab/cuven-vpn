@@ -83,6 +83,15 @@ type Lab struct {
 	// LogLevel is "" for each implementation's default logging, or "debug" for its most verbose level (the privacy
 	// rows run both).
 	LogLevel string
+	// Hysteria 2's own per-user controls, for the limits cells; every other cell leaves them zero.
+	// HysteriaServerUpMbps is the server's bandwidth up (its rate to each client, the client's download), the
+	// per-connection limit its documentation offers; 0: none. HysteriaUsers switches the server to userpass auth
+	// with that many users (user1, user2, …; the client is user1). HysteriaStatsPort turns on the traffic
+	// statistics API on 127.0.0.1 in the server namespace, with HysteriaStatsSecret; its /kick disconnects users.
+	HysteriaServerUpMbps int
+	HysteriaUsers        int
+	HysteriaStatsPort    int
+	HysteriaStatsSecret  string
 }
 
 // DefaultLab returns the lab defaults in dir.

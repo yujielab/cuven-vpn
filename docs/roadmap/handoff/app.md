@@ -73,6 +73,8 @@ copy of the app under another bundle id neither sees nor deletes it.
 | `git revert b53061a4` (cf2d7493, 握手合并's ⓘ 「…之后（隧道扩展重新启动前）连接该服务器不再合并；第一次连接仍会合并…」 and Memory 「已确认支持或不接受的服务器（最多 16 个）」; dbdeb78f/002df8ca is net zero, do not revert 002df8ca; RelayBit stays none while wg.CoalescesWithoutGrant() is true) | agile's 988fe81d on dev; the lead mirrors the sentence in README:440 |
 | `git revert d31f3cf6` (f3c10b9d: the tunnel saves and imports Cuven Solomon's TLS session tickets, DECISIONS.md #7; the Go hooks 986c8999..2a7f7f61 and the keychain item, manifest row and removal 2b4bf45e ship now and are inert without it) | the lead's README:123 and PrivacyView:20 text: replace 「，扩展进程结束时清除，不写入存储。」 with 「；其中 Cuven Solomon 的 TLS 会话票据另在钥匙串中保存一份（只存于本机、不同步，只对应当前服务器和密钥），供扩展重启后的首次连接恢复会话，高安全模式不保存，「删除配置和密钥」时删除；其余在扩展进程结束时清除，不写入存储。」 |
 | `git revert 5f87820a` (e6559d2a: SessionStatistics reads `stats.serverIPLikelyBlocked`; 59e8fbd2 (诊断 row, connection card strip, snapshot field) and the stub 49b89e0d ship now and stay inert) | decide's hook 81fe2a1d (core/mobile/stats.go Stats.ServerIPLikelyBlocked) on dev; NEVER before: the gomobile build lacks the property. The README:123 / PrivacyView:20 list of what a stats reply holds gains 「服务器 IP 是否可能被封锁的标记」 (lead's text) |
+| (released in 96298531, lead) `git revert 61f1a2e0` (d2b2eacb: the extension writes the 「上次结束」 record; d74ef99b (record, keychain item dev.cuven.vpn.last-stop, StorageManifest row, 诊断 row, removal by 删除配置和密钥) ships now and stays inert) | the lead's privacy review and README/PrivacyView text: 本机保存 gains 「隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除配置和密钥时删除」 |
+| `git revert 4ed3478e` (d7285182: CorePanic.read calls MobileLastPanic; bc41fbc2 (「上次结束」 shows 「内部错误（已自动重连）· where · time」, frames only in 复制诊断信息) and the stub 8dfffad3 ship now and stay inert. 9ad7c93a/1befc8ea are an obsolete net-zero pair: do NOT revert 1befc8ea) | hs's 0e550bca (MobileLastPanic) on dev; NEVER before: the gomobile build lacks it. The stats-reply contents list (README:123 / PrivacyView:20) gains 「隧道核心最近一次捕获的内部错误报告（不含地址）」 |
 
 ## H-APP-3 DESIGN17: 隧道拥塞控制, TCP 分段适配, A7d (W5)
 
@@ -216,3 +218,12 @@ Device gate (not run): wake-to-first-byte (Solomon only).
 
 COST-A 扩展资源: 「空闲时发出的包」, 「Go 垃圾回收」 and 「CPU 时间」 read on a device only (the hold on
 `Stats.IdlePacketsSent` was released with agile's counter in batch 6).
+
+## Re-sign field fix (mirror v2): README and PrivacyView text for the lead
+
+README line 124, replace the whole bullet with:
+- 为兼容重签名，钥匙串中另存一份 VPN 配置（服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用），删除配置和密钥时删除。隧道扩展只在 iOS 交给它的配置缺少服务器设置时读取这份副本（App 和隧道扩展被签成同一个 App ID 时会发生），且只在连接开始时读取一次。若签名使用带通配符的钥匙串组，用同一证书签名的其他应用能读到这份副本，包括例外规则中的域名和统计中转密钥（和连接凭据一样）；它们改动过的副本会被拒绝，因为 VPN 配置中记录了整份副本的摘要，隧道不会使用。此模式下 iOS 拒收应用与隧道扩展之间的消息：监控、当前协议和通知确认经统计中转，例外规则和通知设置的改动在重新连接后生效。
+
+PrivacyView, the sentence 「为兼容重签名，钥匙串中另存一份 VPN 配置（…），删除配置和密钥时删除；若签名使用带通配符的钥匙串组，用同一证书签名的其他应用也能读到这份副本（和连接凭据一样）。」 becomes:
+「为兼容重签名，钥匙串中另存一份 VPN 配置（服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用），删除配置和密钥时删除；若签名使用带通配符的钥匙串组，用同一证书签名的其他应用能读到这份副本，包括例外规则中的域名（和连接凭据一样），改动过的副本会被拒绝；此模式下例外规则和通知设置的改动在重新连接后生效。」
+And in the same paragraph, 「例外网络的规则保存在应用的偏好设置、系统 VPN 配置和隧道扩展的缓存中」 → 「例外网络的规则保存在应用的偏好设置、系统 VPN 配置（重签名时另在上述钥匙串副本中）和隧道扩展的缓存中」.

@@ -14,17 +14,31 @@ import (
 func TestEnvelopeV4OverHTTPS3(t *testing.T) {
 	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegEV4, cuventransport.NegE4C),
 		EnvelopeV4: cuventransport.EnvelopeV4Kinds{H3: true}}
+	// ev4 is asked by default (SetEnvelopeV4Default); noDefault switches that off, so only Config.EnvelopeV4 asks.
 	for _, c := range []struct {
-		name   string
-		ask    bool
-		aes    bool
-		want   int
-		chacha bool
-	}{{"aes", true, true, 21, false}, {"chacha", true, false, 21, true}, {"off", false, true, 47, false}} {
+		name      string
+		ask       bool // Config.EnvelopeV4
+		noDefault bool // SetEnvelopeV4Default(false)
+		aes       bool
+		granted   bool
+		want      int
+		chacha    bool
+	}{
+		{"aes", true, false, true, true, 21, false},
+		{"chacha", true, false, false, true, 21, true},
+		{"default", false, false, true, true, 21, false},
+		{"off", false, true, true, false, 47, false},
+		{"opt-out, Config asks", true, true, true, true, 21, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			saved := hasHardwareAES
 			hasHardwareAES = func() bool { return c.aes }
 			t.Cleanup(func() { hasHardwareAES = saved })
+			if c.noDefault {
+				was := envelopeV4Default.Load()
+				SetEnvelopeV4Default(false)
+				t.Cleanup(func() { SetEnvelopeV4Default(was) })
+			}
 			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{CarrierHTTPS3}
@@ -35,7 +49,7 @@ func TestEnvelopeV4OverHTTPS3(t *testing.T) {
 			defer client.Close()
 			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1200)
 			granted := client.RelayGranted()
-			if granted.Has(cuventransport.NegEV4) != c.ask || granted.Has(cuventransport.NegE4C) != c.chacha {
+			if granted.Has(cuventransport.NegEV4) != c.granted || granted.Has(cuventransport.NegE4C) != c.chacha {
 				t.Fatalf("granted %v", granted)
 			}
 			if got := client.mgr.current.Load().codec.Overhead(); got != c.want {
@@ -78,20 +92,43 @@ func TestEnvelopeV4FastResume(t *testing.T) {
 // initiation, when any, under the v3 per-session key the relay accepts for the request flight).
 func TestEnvelopeV4OverTCP(t *testing.T) {
 	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegEV4, cuventransport.NegE4C),
-		EnvelopeV4: cuventransport.EnvelopeV4Kinds{TCP: true}}
+		EnvelopeV4: cuventransport.EnvelopeV4Kinds{H3: true, TCP: true}}
 	for _, h2lite := range []bool{false, true} {
 		t.Run(map[bool]string{false: "x/net", true: "h2lite"}[h2lite], func(t *testing.T) {
 			tcpCarrierH2lite.Store(h2lite)
 			EnableCoalescing(true) // the initiation rides the request flight, under the v3 per-session key
-			saved := processGrants
-			processGrants = &grantMemory{granted: map[string]bool{}}
-			t.Cleanup(func() { tcpCarrierH2lite.Store(false); EnableCoalescing(false); processGrants = saved })
+			saved, savedEV4 := processGrants, processEV4
+			processGrants, processEV4 = &grantMemory{granted: map[string]bool{}}, newGrantMemory()
+			t.Cleanup(func() {
+				tcpCarrierH2lite.Store(false)
+				EnableCoalescing(false)
+				processGrants, processEV4 = saved, savedEV4
+			})
 			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{CarrierTCP}
 			cfg.EnvelopeV4 = true
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			// First contact over TCP: no r-form, no ev4 (the relay could be from before ENVELOPE-V4); v3 envelopes.
+			first := itestOpen(t, ctx, cfg, itestHealth())
+			assertPacketRoundTrip(t, ctx, first, env.server.tun, itestClient, itestServer, 1200)
+			if first.RelayGranted().Has(cuventransport.NegEV4) {
+				t.Fatal("ev4 asked over TCP on first contact")
+			}
+			first.Close()
+			// An HTTPS/3 session that is granted ev4 makes the relay known; TCP asks it from then on.
+			h3 := cfg
+			h3.Carriers = []Carrier{CarrierHTTPS3}
+			known := itestOpen(t, ctx, h3, itestHealth())
+			if !known.RelayGranted().Has(cuventransport.NegEV4) {
+				t.Fatalf("HTTPS/3 granted %v", known.RelayGranted())
+			}
+			known.Close()
+			spaceOpens()
+			// The cw memory learned this relay does not offer it; forget that, so the flight below coalesces as on
+			// first contact (what this test checks), while the ev4 memory keeps the relay.
+			processGrants = &grantMemory{granted: map[string]bool{}}
 			before := coalescedFlights.Load()
 			start := time.Now()
 			client := itestOpen(t, ctx, cfg, itestHealth())

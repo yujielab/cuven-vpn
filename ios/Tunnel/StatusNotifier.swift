@@ -46,8 +46,12 @@ final class StatusNotifier {
     /// Loads the newest of the saved configuration's copy and the cache. Before the first unlock
     /// the cache is unreadable and the configuration's copy is used.
     func loadPreferences(from configuration: NEVPNProtocol?) {
-        let saved = ((configuration as? NETunnelProviderProtocol)?
-            .providerConfiguration?[TunnelConfiguration.notificationsKey] as? Data)
+        loadPreferences(values: (configuration as? NETunnelProviderProtocol)?.providerConfiguration)
+    }
+
+    /// The same from a start's configuration values (the keychain mirror's on a re-signed install).
+    func loadPreferences(values: [String: Any]?) {
+        let saved = (values?[TunnelConfiguration.notificationsKey] as? Data)
             .flatMap(NotificationPreferences.decode)
         let cached = cache.load()
         let newest = NotificationPreferences.newest(machine.preferences, saved, cached)
@@ -79,6 +83,15 @@ final class StatusNotifier {
             send(.started(origin: origin, alwaysOn: false))
         }
         send(.startFailed(category), completion: completion)
+    }
+
+    /// TunnelCrack LocalNet on the current network: posted directly (it is not part of the connection
+    /// state machine), at most once an hour, and only when the user allows it.
+    func localNetworkExposed() {
+        guard machine.preferences.allows(.localNetwork) else { return }
+        let notice = StatusNoticeCopy.localNetwork()
+        if let key = notice.repeatKey, !gate.admit(key: key, interval: notice.repeatInterval) { return }
+        poster.post(notice) {}
     }
 
     /// Feeds one event to the machine and carries out its actions. `completion`, if any, runs on

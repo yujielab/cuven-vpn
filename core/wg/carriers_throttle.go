@@ -72,6 +72,7 @@ type assessment struct {
 	upLoss, downLoss float64
 	upLost, downLost uint64
 	srtt             time.Duration
+	minRTT           time.Duration // the connection's minimum RTT at the window's end (the path's base delay)
 	// network is the salted gateway digest of the path the window was measured on (netpath.Hint.Network at arm).
 	network string
 }
@@ -184,7 +185,7 @@ func (h healthConfig) assess(kind Carrier, before, after carrierStats, elapsed t
 		after.srtt >= max(2*after.minRTT, after.minRTT+h.shapedDelay)
 	a.loss = upLoss || downLoss
 	a.suspect = a.loss || shaped
-	a.upLost, a.downLost, a.srtt = lost, missing, after.srtt
+	a.upLost, a.downLost, a.srtt, a.minRTT = lost, missing, after.srtt, after.minRTT
 	if sent > 0 {
 		a.upLoss = min(float64(lost)/float64(sent), 1) // quic-go's lost count can include earlier windows' packets.
 	}
@@ -201,6 +202,9 @@ type WindowView struct {
 	UpLoss, DownLoss float64
 	UpLost, DownLost uint64
 	SRTT             time.Duration
+	// MinRTT is the connection's minimum RTT at the window's end: the path's base delay, which a standing queue does
+	// not inflate as it does SRTT (0 when unknown).
+	MinRTT time.Duration
 	// Suspect: the window was suspect; Loss: for its loss.
 	Suspect, Loss bool
 	// Network is the salted gateway digest (netpath.Hint.Network) of the path the window was measured on, stamped
@@ -239,7 +243,7 @@ func (m *carrierManager) publishView(t *throttleState) {
 	}
 	view := func(w assessment) WindowView {
 		return WindowView{UpLoss: w.upLoss, DownLoss: w.downLoss, UpLost: w.upLost, DownLost: w.downLost,
-			SRTT: w.srtt, Suspect: w.suspect, Loss: w.loss, Network: w.network}
+			SRTT: w.srtt, MinRTT: w.minRTT, Suspect: w.suspect, Loss: w.loss, Network: w.network}
 	}
 	for i, w := range t.windows[:t.count] {
 		v.Windows[i] = view(w)
@@ -325,7 +329,7 @@ func (m *carrierManager) closeWindow(ctx context.Context, s *supervisor) {
 // tcpRemedy reports whether the controller may move to TCP: 自动, with TCP
 // allowed and offered by the relay.
 func (m *carrierManager) tcpRemedy(now time.Time) bool {
-	return m.preferred == CarrierHTTPS3 && m.allowed[CarrierTCP] && !m.caches.memory.tcpUnsupported(now)
+	return m.preferredCarrier(now) == CarrierHTTPS3 && m.allowed[CarrierTCP] && !m.caches.memory.tcpUnsupported(now)
 }
 
 // mayMigrate reports whether remedy 1 may move ac to a new source port: not

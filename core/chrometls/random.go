@@ -122,3 +122,7 @@ func truncateBeforeBinders(m []byte) ([]byte, error) {
 	}
 	return m, nil
 }
+
+// ErrClientRandom is the error a handshake fails with when the ClientRandom
+// hook could not be applied (the caller may retry without it).
+var ErrClientRandom = errClientRandom

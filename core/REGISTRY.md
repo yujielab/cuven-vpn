@@ -54,13 +54,14 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 13 | `rel` | D12-U7 relay half of the release scheduler | N11 | reserved |
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session. Side: client landed (asked by `wg/tunnel_cc.go`); the relay grants nothing yet. That needs `bbr3.GatePassed` (false: E6 gate not met), `bbr3Available` and a `DownlinkSwitch` that installs it | WP-CC | landed |
 | 15 | `pqi` | D19-PRIV-1 PQ pre-shared key rotation inside the carrier connection, padded to `pqpsk.PaddedSize` (relay `-pq-psk-rotation`) | WP-PQ | landed |
-| 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
-| 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (off by default), HTTPS/3 only | WP-LOSSY | landed |
-| 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only, never together with `fec` in version 1 | hs (carrier), wire (envelope) | landed |
+| 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec; `cuventransport/fec_session.go`, asked by `wg.Config.LossRepair` / `wg.EnableLossRepair`, the 实验性 row 隧道丢包修复; offered with the relay's `-fec`, on by default, `-fec-max-sessions`). HTTPS/3 only; beside `spl` while the relay's `FECWithSplit` is on (the default): Split carries a Data message too large for the room and fec the rest, at the relay and at the client; granted beside `ev4` (19; wg's TestHTTPS3LossRepairOverEnvelopeV4); never in 高安全 or 智能 | WP-LOSSY | landed |
+| 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (on by default), HTTPS/3 only | WP-LOSSY | landed |
+| 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only; beside `fec` while the relay's `FECWithSplit` is on (the default), and the client then splits and reassembles too | hs (carrier), wire (envelope) | landed |
 | 19 | `ev4` | ENVELOPE-V4: the version 4 envelope (counter 4, AEAD(payload \| kind \| zeros), tag 16: a constant 21 B) under the per-request exporter-bound key, on HTTPS/3 and TCP; asked by the client, granted per carrier kind (relay `-envelope-v4=h3,tcp`); the early key of 快速恢复连接 stays v3 (`docs/roadmap/ENVELOPE-V4.md`) | wire | reserved |
 | 20 | `e4c` | ENVELOPE-V4 §4.1a: with `ev4`, the client lacks hardware AES and asks for ChaCha20-Poly1305 instead of AES-256-GCM; the relay echoes it with `ev4` only, and the choice is part of the v4 key derivation, so a mismatch fails at derivation | wire | reserved |
 | 21 | `trm` | TCP-TERM (DECISIONS #7, docs/roadmap/TCP-TERM.md): the relay terminates the client's TCP connections on CONNECT streams of the same connection and dials their destinations; asked only in 标准模式 (never 高安全 or 智能), offered with the relay's `-tcp-termination` (实验性, off by default) and only with a loopback WireGuard upstream; Side: relay landed (slice 1, HTTPS/3 only); client pending | edge (relay), hs (client) | landed |
-| 22–63 | — | — | — | free |
+| 22 | `bb1` | Solomon push (lead 2026-12-07): the relay runs BBRv1 (the fork's `internal/congestion/bbr`) as this HTTPS/3 session's downlink controller, through patch 19 like `tcc`/`bb3`; asked by the client's 自动 on a lossy or long path (`mobile/ccauto.go`), offered unless `-tunnel-cc-allow` leaves out `bbr1`; withdrawn when the switch fails | wire | landed |
+| 23–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -96,18 +97,20 @@ semantics are otherwise unchanged.
 | 5 | `PQInit` | client → relay, version 3 only, in two fragments: index byte (0, 1) + 608 B each (1216 B: X25519 + ML-KEM-768 key), sealed unpadded at 656 B so each fits 1232 B; the relay answers once per complete round (D15-I12a). Exception (lead, 2026-12-02): sent inline before the WireGuard handshake on raw UDP, which has no DPI-resistance goal, until WP-OPEN's opening scheduler lands; then it moves there | WP-PQ | landed |
 | 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
-| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: payload `seq u32 | tlvLen u8 | TLVs | WireGuard message` (big endian; seq per direction, set at seal time; the message may be empty when only a TLV is sent; `cuventransport/seqdata.go`) (D19-LOSSY-1) | WP-LOSSY | reserved |
-| 9 | `Repair` | both, version 3 only, HTTPS/3 only, after `fec`: one repair symbol of `core/internal/fec` with its header, at most the path's envelope payload (≤ 1405 B) (D19-LOSSY-1) | WP-LOSSY | reserved |
+| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: payload `seq u32 | tlvLen u8 | TLVs | WireGuard message` (big endian; seq per direction, set at seal time; the message may be empty when only a TLV is sent; `cuventransport/seqdata.go`) (D19-LOSSY-1) | WP-LOSSY | landed |
+| 9 | `Repair` | both, version 3 only, HTTPS/3 only, after `fec`: one repair symbol of `core/internal/fec` with its header, at most the path's envelope payload (≤ 1405 B) (D19-LOSSY-1) | WP-LOSSY | landed |
 | 10 | `Split` | both, version 3 only, HTTPS/3 only, after `spl`: payload `id u16 | index u8 | count u8 | piece` (big endian; id per direction and session, wrapping; count 2; index 0 or 1; piece ≥ 1 B; piece 0 is as much as fits the room after sealing (`SplitPiece(room)`), piece 1 the remainder; `cuventransport/split.go`). Only when a sealed Data envelope would exceed the DATAGRAM room; each piece padded per the normal policy with the room as its maximum size (piece 0 fills the room, so the clamp leaves it no padding), so padding cannot undo the split; the policy is never bypassed. Never for Cover, PQInit/PQAck, DataReport, SeqData or Repair. Reassembly in memory per session: at most 32 pending ids, each expires after max(2·srtt, 200 ms) capped at 1 s or goes oldest-first when full; a repeated (id, index) is dropped; an incomplete pair is a lost packet (`SplitsIncomplete`), never retransmitted (D19 option C) | hs (carrier), wire (envelope) | landed |
 
 DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
 (N10, reserved until `prs` is granted). New TLV types are added here before first use.
 
-SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands; in the payload's TLV area, not in the padding,
+SeqData TLVs (D19-LOSSY-1, WP-LOSSY, landed with `fec`; in the payload's TLV area, not in the padding,
 which stays random): type 1, length 8, is a NACK, a big-endian u32 first sequence number and a u32 mask of the 32
 sequence numbers from it that the receiver still misses after repair, for the bounded retransmission; type 2,
-length 2, is the loss report, a big-endian u16 in basis points (at most 10000) of what the sender of the TLV
-receives, sent every 50 ms so the other side sets its repair level (shield's controller). Each type at most once;
+length 9, is the loss report, the sender of the TLV's running totals over what it receives, `lost u32 | judged u32
+| flags u8` (big endian, wrapping; bit 0 of flags: the sender is in Low Data Mode, the other side then uses its
+constrained levels; other bits sent 0 and ignored), sent every 50 ms so the other side sets its repair level
+(`internal/fec` `LossJudge` and `Controller`). Each type at most once;
 unknown types are skipped. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
 dropped with it (storage check: no file, no log line per packet). Its repair and retransmitted bytes are tagged FEC
 in the data report (§11.3) and charged to the outer congestion window.
@@ -145,7 +148,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 4 | BBRv1 congestion control (`CongestionControlBBR`) | — | landed |
 | 5 | `PacketsMissing` | — | landed |
 | 6 | path-migration data race | — | landed |
-| 7 | client TLS driver | X2 | landed |
+| 7 | client TLS driver; extension: a `ClientSessionStoringDriver`'s tickets land in crypto/tls's cache (PROBE-1, hs) | X2 | landed |
 | 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
 | 9 | CID and Initial shape (its empty-SCID test includes hopping; partial: the empty client SCID waits for WP-HOP) | X2 | landed |
 | 10 | server CRYPTO tap | X2 | landed |
@@ -166,7 +169,13 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 25 | `Config.IgnoreUnauthenticatedClose` (Version Negotiation and Initial-level CONNECTION_CLOSE ignored by the client; owner plan A8) | hs | landed |
 | 26 | HyStart++ (RFC 9406) in the NewReno sender's slow start | hs | landed |
 | 27 | `Conn.RaiseMaxIncomingStreams` (TCP-TERM, raised after authorization) | hs | landed |
-| 28–99 | — | — | free |
+| 28 | ACK decimation as Chromium's (`Config.AckDecimation`; Cuven Rome's client) | lead | landed |
+| 29 | BBRv1 with PROBE_RTT at 0.75 of the BDP (`congestion.BBRv1BDPProbe`; Cuven Rome's default sender `bbrq`) | lead | landed |
+| 30 | first Initial's packet number length (`Config.InitialPacketNumberLength`; Chromium 158 sends 1 byte) | lead | landed |
+| 31 | `Conn.SendDatagramOwned`, http3 datagrams without the second copy (COST-1) | r17-clientalloc (Hook) | landed |
+| 32 | per-connection DATAGRAM under the ClientHello tap's `ServerChoice.NoDatagrams` (`Conn.DatagramsEnabledLocally`, http3 SETTINGS_H3_DATAGRAM = 0; edge's DATAGRAM mark) | hs (Hook) | landed |
+| 34 | the ClientHello tap's `DatagramsOnResume`: DATAGRAM decided on the session crypto/tls resumes, before its binder check aborts a bad one (edge's DATAGRAM mark; 33 is parked on claude/r16-hs) | edge | landed |
+| 35–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -209,9 +218,17 @@ carriers: raw UDP has no exporter.
 | `cuven/wireguard-envelope/v4/` | HKDF info prefix of the v4 per-direction keys (`client-to-server`, `server-to-client`) | `cuventransport/envelope_v4.go` | landed |
 | `cuven/v4/epoch` | HKDF info prefix of a v4 AES-GCM subkey, followed by the 64-bit epoch (counter >> 23) | `cuventransport/envelope_v4.go` | landed |
 | `cuven/h2-auth/v4` | HMAC domain of the TCP carrier v4 bearer (r ‖ HMAC) | `cuventransport/envelope_v4.go` | landed |
+| `cuven/rome/tickets/v1` | SHA-256 domain of the Rome ticket export's link digest (hosts, port, SNI, pin, key ID) | `romeclient/tickets.go` | landed |
+| `cuven/rome/tickets/v1 export` | HKDF info of the Rome ticket export's sealing key (secret = the link's seed, salt = the link digest; AES-256-GCM) | `romeclient/tickets.go` | landed |
 | `EXPORTER-Cuven-Enroll-Authorization` | TLS exporter of enrollment authorization | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Hello` | TLS exporter of the enrollment hello | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |
+| `EXPORTER-Cuven-Rome-Authorization` | TLS exporter of a Rome type 1 authorization (ROME-v1 §5.2) | `rome/rome.go` | landed |
+| `EXPORTER-Cuven-Rome-Ticket` | TLS exporter of a Rome type 2 authorization sent after the handshake | `rome/rome.go` | landed |
+| `cuven/rome/1` | Rome exporter context and its prefix | `rome/rome.go` | landed |
+| `cuven/rome/authorization/v1` | Prefix of the message a Rome type 1 authorization signs | `rome/rome.go` | landed |
+| `cuven/rome/ticket-auth/v1` | Prefix of the HMAC input of a Rome type 2 authorization | `rome/rome.go` | landed |
+| `cuven/rome/ticket/v1` | AEAD additional data of a sealed Rome ticket | `rome/rome.go` | landed |
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |

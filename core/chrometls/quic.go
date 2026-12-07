@@ -42,12 +42,18 @@ type QUICOptions struct {
 	StageB      bool
 	StageBCache StageBCache
 	// ClientRandom chooses client_random (the Mirage token, see
-	// ClientRandomFunc); stage B only:
-	// with uTLS a set ClientRandom refuses the handshake.
+	// ClientRandomFunc), on stage B and on uTLS (uquicConn reaches the
+	// UQUICConn's UConn; a uTLS whose layout differs refuses the handshake).
 	ClientRandom func(transcript []byte) ([]byte, error)
 	// PinError is the error a pin mismatch fails the handshake with (wrapped
 	// as a TLS alert), so callers keep telling it apart; nil: chrometls's.
 	PinError error
+	// OwnSocket says the connection has a socket of its own (quic.Dial's
+	// single-use transport, not netpath's shared one), so the persona's client
+	// SCID may be empty, as Chromium's is: nothing needs it to demultiplex.
+	// The caller dials as the persona says: quic.Dial for an empty SCID (it
+	// always sends one), a Transport with an 8-byte ConnectionIDLength for 8.
+	OwnSocket bool
 }
 
 var errQUICPersona = errors.New("chrometls: QUIC persona handshake failed")
@@ -68,8 +74,8 @@ func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
 		return stageBDriver(o)
 	}
 	return func(conf *tls.Config) (quic.ClientTLSDriver, error) {
-		if o.ClientRandom != nil {
-			return nil, errQUICPersona // uTLS hides the QUIC hello; stage B only
+		if o.ClientRandom != nil && !uquicConnOK {
+			return nil, errQUICPersona // this uTLS hides the QUIC hello
 		}
 		p, err := o.persona()
 		if err != nil {
@@ -119,7 +125,7 @@ func QUICDriver(o QUICOptions) func(*tls.Config) (quic.ClientTLSDriver, error) {
 		if err := conn.ApplyPreset(spec); err != nil {
 			return nil, errQUICPersona
 		}
-		return &uquicDriver{conn: conn, params: params}, nil
+		return &uquicDriver{conn: conn, params: params, random: o.ClientRandom}, nil
 	}
 }
 
@@ -132,6 +138,9 @@ type uquicDriver struct {
 	// does not report it), 0 until then.
 	initial []byte
 	group   atomic.Uint32
+	// random, when set, chooses client_random (the Mirage token) once the
+	// transport parameters are in the hello, before Start sends it.
+	random func(transcript []byte) ([]byte, error)
 }
 
 // rawParam is one encoded transport parameter.
@@ -162,6 +171,12 @@ func (d *uquicDriver) SetTransportParameters(encoded []byte) {
 func (d *uquicDriver) Start(ctx context.Context) error {
 	if len(d.params.TransportParameters) == 0 {
 		return errQUICPersona
+	}
+	if d.random != nil {
+		uc := uquicConn(d.conn)
+		if uc == nil || applyClientRandom(uc, d.random) != nil {
+			return errQUICPersona
+		}
 	}
 	return tlsError(d.conn.Start(ctx))
 }
@@ -491,14 +506,15 @@ func ApplyQUICWindows(c *quic.Config, p *persona.Spec) {
 	c.MaxIncomingUniStreams = int64(w.InitialMaxStreamsUni)
 }
 
-var errSCID = errors.New("chrometls: the persona's zero-length client connection ID is not supported yet")
+var errSCID = errors.New("chrometls: the persona's zero-length client connection ID needs a socket per connection (QUICOptions.OwnSocket)")
 
 // QUICPersonaConfig returns a copy of base with the whole QUIC persona
 // applied, all or nothing (DESIGN14 P2): the TLS driver (patch 7), the
 // transport-parameter program and windows (patch 8), the Initial's DCID
-// length, size and CRYPTO layout (patch 9). The client SCID stays the 8 bytes
-// netpath uses: a persona asking for an empty SCID is refused until the
-// per-socket demultiplexing test (WP-HOP) decides it.
+// length, size and CRYPTO layout (patch 9), the first packet number's length
+// (patch 30). The client SCID stays the 8 bytes netpath uses unless the
+// connection has a socket of its own (OwnSocket): a persona asking for an
+// empty SCID is refused otherwise.
 func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	p, err := o.persona()
 	if err != nil {
@@ -507,7 +523,7 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	if err := p.Validate(); err != nil {
 		return nil, errQUICPersona
 	}
-	if p.Initial.SCIDLength != 8 {
+	if p.Initial.SCIDLength != 8 && !(o.OwnSocket && p.Initial.SCIDLength == 0) {
 		return nil, errSCID
 	}
 	// version_information names v1 as the chosen version: only a v1-only
@@ -529,9 +545,17 @@ func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {
 	ApplyQUICWindows(c, p)
 	c.InitialDestinationConnectionIDLength = p.Initial.DCIDLength
 	c.InitialPacketNumber = p.Initial.FirstPacketNumber
+	c.InitialPacketNumberLength = p.Initial.FirstPacketNumberLength
 	c.InitialPacketSize = uint16(p.Initial.PacketSize)
 	if p.Initial.Chaos != nil {
-		c.InitialPlan = InitialPlanFor(*p.Initial.Chaos, randomBytes)
+		// quic-go asks the plan with the first packet's room; the later
+		// Initial packets carry 2-byte packet numbers, so a shorter first
+		// one leaves them that much less room.
+		shrink := 0
+		if l := p.Initial.FirstPacketNumberLength; l != 0 {
+			shrink = max(0, 2-l)
+		}
+		c.InitialPlan = initialPlanFor(*p.Initial.Chaos, shrink, randomBytes)
 	} else if p.Initial.Fragments[1] > 1 || p.Initial.Pings[1] > 0 {
 		c.InitialLayout = InitialLayoutFor(p.Initial, randomBytes)
 	} else {
@@ -617,6 +641,12 @@ func pinScope(pin []byte) string {
 // one fill run per packet at a random place. It returns nil (quic-go then
 // sends the ClientHello in order) when no drawing fits after a few tries.
 func InitialPlanFor(c persona.Chaos, random func([]byte)) func(int, int) [][]quic.InitialItem {
+	return initialPlanFor(c, 0, random)
+}
+
+// initialPlanFor is InitialPlanFor for a flight whose packets after the first
+// have shrink bytes less room than the first (a shorter first packet number).
+func initialPlanFor(c persona.Chaos, shrink int, random func([]byte)) func(int, int) [][]quic.InitialItem {
 	draw := func(lo, hi int) int {
 		if hi <= lo {
 			return lo
@@ -628,7 +658,7 @@ func InitialPlanFor(c persona.Chaos, random func([]byte)) func(int, int) [][]qui
 	const frameHeader = 1 + 4 + 2 // CRYPTO type, offset and length varints at most
 	return func(n, room int) [][]quic.InitialItem {
 		for try := 0; try < 16; try++ {
-			if plan := drawPlan(c, n, room, frameHeader, draw); plan != nil {
+			if plan := drawPlan(c, n, room, shrink, frameHeader, draw); plan != nil {
 				return plan
 			}
 		}
@@ -636,20 +666,28 @@ func InitialPlanFor(c persona.Chaos, random func([]byte)) func(int, int) [][]qui
 	}
 }
 
-func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][]quic.InitialItem {
-	packets := draw(c.Packets[0], c.Packets[1])
-	type slot struct {
-		items  []quic.InitialItem
-		pieces int
-		free   int
+// planSlot is one Initial packet of a plan being drawn.
+type planSlot struct {
+	items  []quic.InitialItem
+	pieces int
+	free   int
+}
+
+func drawPlan(c persona.Chaos, n, room, shrink, header int, draw func(int, int) int) [][]quic.InitialItem {
+	if c.Splits != (persona.Range{}) && c.Head != (persona.Range{}) {
+		return chaosProtectorPlan(c, n, room, shrink, draw)
 	}
-	slots := make([]slot, packets)
+	packets := draw(c.Packets[0], c.Packets[1])
+	slots := make([]planSlot, packets)
 	total := 0
 	for i := range slots {
 		s := &slots[i]
 		s.pieces = draw(c.Pieces[0], c.Pieces[1])
 		total += s.pieces
 		s.free = room
+		if i > 0 {
+			s.free -= shrink
+		}
 		for range draw(c.Pings[0], c.Pings[1]) {
 			s.items = append(s.items, quic.InitialItem{Kind: quic.InitialPing})
 			s.free--
@@ -663,7 +701,7 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 	// a drawing almost always fits instead of falling back to an in-order
 	// ClientHello, which would stand out. A run is cut to its packet's
 	// remaining share; one that would be empty ends the packet's runs.
-	slack := packets*room - n - total*header
+	slack := packets*room - (packets-1)*shrink - n - total*header
 	for i := range slots {
 		s := &slots[i]
 		budget := slack/packets - (room - s.free) - room/8
@@ -678,21 +716,35 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 		}
 		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialFill})
 	}
+	place := func(s *planSlot, off, length int) bool {
+		if s.free < length+header {
+			return false
+		}
+		s.items = append(s.items, quic.InitialItem{Kind: quic.InitialCrypto, Offset: off, Length: length})
+		s.free -= length + header
+		return true
+	}
+	if c.Head != (persona.Range{}) && packets == 2 {
+		// Chromium's layout: the first packet carries the head and the tail, ⌊n/2⌋ − 2 bytes together; the second
+		// packet the middle half.
+		head := draw(c.Head[0], c.Head[1])
+		first := n/2 - 2 // Chromium's first packet: ⌊n/2⌋ − 2 bytes of the hello in all 60 captures
+		if head >= first || first >= n {
+			return nil
+		}
+		tail := first - head
+		ranges := [2][][2]int{{{0, head}, {n - tail, tail}}, {{head, n - tail - head}}}
+		for i := range slots {
+			for _, p := range cutRanges(ranges[i], max(slots[i].pieces, len(ranges[i])), draw) {
+				if !place(&slots[i], p[0], p[1]) {
+					return nil
+				}
+			}
+		}
+		return finishPlan(slots, draw)
+	}
 	// total-1 distinct cut points split the ClientHello into pieces.
-	cuts := map[int]bool{}
-	for k := 0; len(cuts) < total-1 && k < 64*total; k++ {
-		cuts[draw(1, n-1)] = true
-	}
-	bounds := []int{0}
-	for x := range cuts {
-		bounds = append(bounds, x)
-	}
-	bounds = append(bounds, n)
-	slices.Sort(bounds)
-	pieces := make([][2]int, 0, len(bounds)-1)
-	for i := 1; i < len(bounds); i++ {
-		pieces = append(pieces, [2]int{bounds[i-1], bounds[i] - bounds[i-1]})
-	}
+	pieces := cutRanges([][2]int{{0, n}}, total, draw)
 	// Shuffle the pieces, then place each in a random packet with room.
 	for i := len(pieces) - 1; i > 0; i-- {
 		j := draw(0, i)
@@ -702,10 +754,7 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 		start := draw(0, packets-1)
 		placed := false
 		for k := 0; k < packets; k++ {
-			s := &slots[(start+k)%packets]
-			if s.free >= p[1]+header {
-				s.items = append(s.items, quic.InitialItem{Kind: quic.InitialCrypto, Offset: p[0], Length: p[1]})
-				s.free -= p[1] + header
+			if place(&slots[(start+k)%packets], p[0], p[1]) {
 				placed = true
 				break
 			}
@@ -714,7 +763,124 @@ func drawPlan(c persona.Chaos, n, room, header int, draw func(int, int) int) [][
 			return nil
 		}
 	}
-	plan := make([][]quic.InitialItem, 0, packets)
+	return finishPlan(slots, draw)
+}
+
+// chaosProtectorPlan lays a two-packet first flight out as Chromium 158 does
+// (persona.Chaos.Splits): the first packet carries the hello's head and tail,
+// ⌊n/2⌋ − 2 bytes together, the second the middle. In each packet, as QUICHE's
+// QuicChaosProtector does: a random piece is cut at a random point Splits
+// times (a 1-byte piece drawn is not cut), PINGs are added, each frame in turn
+// takes a PADDING run of a random length up to what is left of the packet
+// (possibly none), what is left after the last is one more run (the fill),
+// and the packet's frames are shuffled; adjacent runs merge on the wire.
+func chaosProtectorPlan(c persona.Chaos, n, room, shrink int, draw func(int, int) int) [][]quic.InitialItem {
+	head := draw(c.Head[0], c.Head[1])
+	first := n/2 - 2 // ⌊n/2⌋ − 2 bytes of the hello in the first packet, as in all 60 captures
+	if head >= first || first >= n {
+		return nil
+	}
+	tail := first - head
+	ranges := [2][][2]int{{{0, head}, {n - tail, tail}}, {{head, n - tail - head}}}
+	plan := make([][]quic.InitialItem, 0, len(ranges))
+	for i, rs := range ranges {
+		var frames []quic.InitialItem
+		for _, r := range rs {
+			frames = append(frames, quic.InitialItem{Kind: quic.InitialCrypto, Offset: r[0], Length: r[1]})
+		}
+		for range draw(c.Splits[0], c.Splits[1]) {
+			k := draw(0, len(frames)-1)
+			if frames[k].Length <= 1 {
+				continue
+			}
+			keep := draw(1, frames[k].Length-1)
+			frames = append(frames, quic.InitialItem{Kind: quic.InitialCrypto, Offset: frames[k].Offset + keep, Length: frames[k].Length - keep})
+			frames[k].Length = keep
+		}
+		for range draw(c.Pings[0], c.Pings[1]) {
+			frames = append(frames, quic.InitialItem{Kind: quic.InitialPing})
+		}
+		left := room
+		if i > 0 {
+			left -= shrink
+		}
+		for _, f := range frames {
+			left -= itemLength(f)
+		}
+		if left < 0 {
+			return nil
+		}
+		items := make([]quic.InitialItem, 0, 2*len(frames)+1)
+		for _, f := range frames {
+			if l := draw(0, left); l > 0 {
+				items = append(items, quic.InitialItem{Kind: quic.InitialPadding, Length: l})
+				left -= l
+			}
+			items = append(items, f)
+		}
+		items = append(items, quic.InitialItem{Kind: quic.InitialFill}) // what is left, if anything
+		for j := len(items) - 1; j > 0; j-- {
+			k := draw(0, j)
+			items[j], items[k] = items[k], items[j]
+		}
+		plan = append(plan, items)
+	}
+	return plan
+}
+
+// itemLength is the wire length of a plan's CRYPTO frame (of the first
+// flight, whose CRYPTO offsets start at 0) or PING.
+func itemLength(it quic.InitialItem) int {
+	if it.Kind == quic.InitialPing {
+		return 1
+	}
+	return 1 + quicvarint.Len(uint64(it.Offset)) + quicvarint.Len(uint64(it.Length)) + it.Length
+}
+
+// cutRanges cuts the ranges ([offset, length]) into k pieces in all, at distinct random points inside them; a range
+// is never merged with another, so there are at least len(ranges) pieces.
+func cutRanges(ranges [][2]int, k int, draw func(int, int) int) [][2]int {
+	size := 0
+	for _, r := range ranges {
+		size += r[1]
+	}
+	// Cut points in the ranges' concatenation, avoiding the boundaries between ranges (already cuts).
+	boundary := map[int]bool{}
+	acc := 0
+	for _, r := range ranges[:len(ranges)-1] {
+		acc += r[1]
+		boundary[acc] = true
+	}
+	cuts := map[int]bool{}
+	for t := 0; len(cuts) < k-len(ranges) && t < 64*k && size > 1; t++ {
+		if x := draw(1, size-1); !boundary[x] {
+			cuts[x] = true
+		}
+	}
+	var out [][2]int
+	acc = 0
+	for _, r := range ranges {
+		var at []int
+		for x := range cuts {
+			if x > acc && x < acc+r[1] {
+				at = append(at, x-acc)
+			}
+		}
+		slices.Sort(at)
+		prev := 0
+		for _, x := range at {
+			out = append(out, [2]int{r[0] + prev, x - prev})
+			prev = x
+		}
+		out = append(out, [2]int{r[0] + prev, r[1] - prev})
+		acc += r[1]
+	}
+	return out
+}
+
+// finishPlan shuffles each packet's items into the plan, or returns nil when a packet is over its room.
+func finishPlan(slots []planSlot, draw func(int, int) int) [][]quic.InitialItem {
+	plan := make([][]quic.InitialItem, 0, len(slots))
 	for _, s := range slots {
 		if s.free < 0 {
 			return nil

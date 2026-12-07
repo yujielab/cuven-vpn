@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"flag"
 	"io"
 	"net"
 	"net/http"
@@ -89,8 +90,43 @@ func TestMirageOriginFlags(t *testing.T) {
 	if o, err := (&mirageOptions{mode: strict}).mirageOrigin("relay.example", nil); o != nil || err != nil {
 		t.Error("no -mirage-origin must mean no origin")
 	}
-	if _, err := (&mirageOptions{origin: "origin.example:443", mode: cuventransport.MirageCompat}).mirageOrigin("relay.example", nil); err == nil {
-		t.Error("-mirage-origin without -mirage strict accepted")
+	// An origin alone selects compat (check), which counts tokens only: no splice, no error.
+	alone := &mirageOptions{origin: "origin.example:443"}
+	if err := alone.check(true); err != nil || alone.mode != cuventransport.MirageCompat {
+		t.Errorf("-mirage-origin alone: mode %v, %v; want compat", alone.mode, err)
+	}
+	if o, err := alone.mirageOrigin("relay.example", nil); o != nil || err != nil {
+		t.Errorf("-mirage-origin with compat spliced: %+v %v", o, err)
+	}
+	if _, err := (&mirageOptions{origin: "origin.example:443", mode: cuventransport.MirageOff, modeSet: true}).mirageOrigin("relay.example", nil); err == nil {
+		t.Error("-mirage-origin with -mirage off accepted")
+	}
+	if _, err := (&mirageOptions{origin: "origin.example", mode: cuventransport.MirageCompat}).mirageOrigin("relay.example", nil); err == nil {
+		t.Error("an origin without a port accepted in compat")
+	}
+	// -mirage-quic: compat by default with an origin, off without; strict needs an origin; bad values refused.
+	if mode, _, err := alone.quicMode(); err != nil || mode != cuventransport.MirageCompat {
+		t.Errorf("-mirage-quic default with an origin: %v %v", mode, err)
+	}
+	if mode, _, err := (&mirageOptions{}).quicMode(); err != nil || mode != cuventransport.MirageOff {
+		t.Errorf("-mirage-quic default without an origin: %v %v", mode, err)
+	}
+	if _, _, err := (&mirageOptions{quic: strict, quicSet: true}).quicMode(); err == nil {
+		t.Error("-mirage-quic strict without an origin accepted")
+	}
+	if _, origin, err := (&mirageOptions{origin: "origin.example:443", quic: strict, quicSet: true}).quicMode(); err != nil || origin != "origin.example:443" {
+		t.Errorf("-mirage-quic strict: origin %q, %v", origin, err)
+	}
+	for _, bad := range []string{"", "on", "Strict"} {
+		if _, err := parseMirageMode("-mirage-quic", bad); err == nil {
+			t.Errorf("-mirage-quic %q accepted", bad)
+		}
+	}
+	flags := flag.NewFlagSet("relay", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	(&mirageOptions{}).register(flags)
+	if err := flags.Parse([]string{"-mirage-origin-cert", "sometimes"}); err == nil {
+		t.Error("-mirage-origin-cert sometimes accepted")
 	}
 	if _, err := (&mirageOptions{origin: "origin.example", mode: strict}).mirageOrigin("relay.example", nil); err == nil {
 		t.Error("an origin without a port accepted")
@@ -153,7 +189,7 @@ func TestOperatorCounters(t *testing.T) {
 	response.Body.Close()
 	if !strings.Contains(string(body), "decoy_requests 3\n") || !strings.Contains(string(body), "mirage_replays 1\n") ||
 		!strings.HasPrefix(string(body), "carrier_capsule_dropped 0\ncarrier_capsules_sent 0\ncarrier_cc_bbr1 0\ncarrier_cc_bbr3 0\n"+
-			"carrier_downlink_bbr3 0\ncarrier_downlink_breaker 0\ncarrier_downlink_withdrawn 0\ncarrier_refused 0\n"+
+			"carrier_downlink_bbr1 0\ncarrier_downlink_bbr3 0\ncarrier_downlink_breaker 0\ncarrier_downlink_withdrawn 0\ncarrier_refused 0\n"+
 			"carrier_relayed 0\ncarrier_sendq_codel 0\ncarrier_sendq_overflow 0\ncarrier_sessions 0\n"+
 			"carrier_split_incomplete 0\ncarrier_split_pieces_received 0\ncarrier_split_pieces_sent 0\n"+
 			"carrier_tcp_dial_failed 0\ncarrier_tcp_refused 0\ncarrier_tcp_streams 0\n"+

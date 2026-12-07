@@ -169,6 +169,9 @@ final class TunnelStatsModel {
                 mailboxSnapshotAt = ProcessInfo.processInfo.systemUptime
                 updateMailboxLine(keyUsable: true, missed: false)
                 accept(snapshot, vpn: vpn)
+                // The mailbox is the only way back on a re-signed install: its revisions stand in for
+                // the acknowledgements the refused messages would bring.
+                vpn.noteRunningRevisions(snapshot.running)
                 return true
             case .failure(let failure):
                 // The extension answered, without a snapshot (no session yet).

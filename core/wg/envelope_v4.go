@@ -2,6 +2,8 @@ package wg
 
 import (
 	"runtime"
+	"slices"
+	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
 	"golang.org/x/sys/cpu"
@@ -72,3 +74,78 @@ func (t *Tunnel) EnvelopeV4Desyncs() uint64 {
 	}
 	return t.mgr.v4Desyncs.Load()
 }
+
+// processEV4 is the process's memory of relays that granted ev4 on some carrier, known by key and address as the
+// grant memory knows them: such a relay is ENVELOPE-V4-aware and accepts the TCP carrier's r-form bearer.
+var processEV4 = newGrantMemory()
+
+// noteEV4 records what an authorized carrier learned of relay: known when it granted ev4; forgotten when the carrier
+// asked ev4 and the relay's negotiation header left it out (R3: a relay rolled back to a build without ENVELOPE-V4,
+// or no longer offering it, must not keep getting the r-form). A response without the header changes nothing.
+func noteEV4(relay string, f cuventransport.RelayFeatures, asked bool) {
+	if !f.Granted(cuventransport.NegEV4) {
+		if asked && f.Present && f.X.Present {
+			forgetEV4(relay)
+		}
+		return
+	}
+	g := processEV4
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, known := g.granted[relay]; !known {
+		if len(g.order) >= maxCoalescingRelays {
+			delete(g.granted, g.order[0])
+			g.order = g.order[1:]
+		}
+		g.order = append(g.order, relay)
+	}
+	g.granted[relay] = true
+}
+
+// forgetEV4 drops relay from processEV4: its next TCP carrier asks no ev4 and sends the v3 bearer.
+func forgetEV4(relay string) {
+	g := processEV4
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, known := g.granted[relay]; !known {
+		return
+	}
+	delete(g.granted, relay)
+	g.order = slices.DeleteFunc(g.order, func(r string) bool { return r == relay })
+}
+
+// askedEV4 reports whether pending's request asks ev4.
+func askedEV4(pending pendingCarrier) bool {
+	switch p := pending.(type) {
+	case *https3Pending:
+		return p.opts.client.Bits.Has(cuventransport.NegEV4)
+	case tcpPending:
+		return p.carrier.opts.client.Bits.Has(cuventransport.NegEV4)
+	}
+	return false
+}
+
+// tcpFeatures is what the TCP carrier asks relay for: client without ev4 and e4c unless relay is known to have
+// granted ev4 (processEV4). Asking ev4 on TCP means sending the r-form bearer, which a relay from before
+// ENVELOPE-V4 (every v0.2.0) does not know: it answers the decoy's 404, so the r-form never goes on first contact
+// with an unknown relay (the release interop smoke). No retry after a 404 either: a second request after a decoy
+// answer is a probeable pattern.
+func tcpFeatures(client cuventransport.ClientFeatures, relay string) cuventransport.ClientFeatures {
+	if !client.Bits.Has(cuventransport.NegEV4) {
+		return client
+	}
+	processEV4.mu.Lock()
+	known := processEV4.granted[relay]
+	processEV4.mu.Unlock()
+	if !known {
+		client.Bits &^= cuventransport.NegSetOf(cuventransport.NegEV4, cuventransport.NegE4C)
+	}
+	return client
+}
+
+// envelopeV4Default (Solomon push, owner 2026-12-07): every HTTPS/3 client asks ev4 unless switched off, as if
+// Config.EnvelopeV4 were set. The TCP carrier still asks it only toward a relay known to grant it (tcpFeatures).
+var envelopeV4Default = func() *atomic.Bool { var b atomic.Bool; b.Store(true); return &b }()
+
+// SetEnvelopeV4Default switches the default ev4 ask (on unless set false); Config.EnvelopeV4 still asks it.
+func SetEnvelopeV4Default(on bool) { envelopeV4Default.Store(on) }

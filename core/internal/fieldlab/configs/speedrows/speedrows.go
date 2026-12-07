@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -33,6 +34,8 @@ type Rival struct {
 	Scale int
 	// LogDir, when set, keeps each run's render and process output.
 	LogDir string
+	// Lab, when set, adjusts the rendered lab before Render (the limits cells' Hysteria 2 controls).
+	Lab func(*configs.Lab)
 }
 
 // Version is the rival's source pin (versions.txt).
@@ -247,17 +250,32 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	lab.ServerIP, lab.ClientIP = speed.ServerAddr.String(), speed.ClientAddr.String()
 	scale := max(r.Scale, 1)
 	lab.UpMbps, lab.DownMbps = scale*speed.UpMbps(b.Path), scale*speed.DownMbps(b.Path)
+	if r.Lab != nil {
+		r.Lab(&lab)
+	}
 	setup, err := configs.Render(r.Protocol, lab)
 	if err != nil {
 		return speed.Session{}, err
 	}
+	// The lab site (REALITY's borrowed site, Trojan's fallback, Hysteria's masquerade upstream), as configs.StartSite
+	// runs it in the configuration lab.
+	_, cert, key, err := configs.TestCerts(lab)
+	if err != nil {
+		return speed.Session{}, err
+	}
+	stopSite, err := speed.StartSite(b, net.JoinHostPort(lab.ServerIP, fmt.Sprint(lab.SitePort)), cert, key)
+	if err != nil {
+		return speed.Session{}, fmt.Errorf("lab site: %w", err)
+	}
 	server, err := r.side(b, b.ServerNS, "server", dir, setup.Server)
 	if err != nil {
+		stopSite()
 		return speed.Session{}, err
 	}
 	client, err := r.side(b, b.ClientNS, "client", dir, setup.Client)
 	if err != nil {
 		server.stop()
+		stopSite()
 		return speed.Session{}, err
 	}
 	// The origin listens on every address of the server namespace: a proxy's server dials it at the server's own
@@ -276,6 +294,7 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	s.Stop = func() {
 		client.stop()
 		server.stop()
+		stopSite()
 		if r.LogDir == "" {
 			os.RemoveAll(dir)
 		}
@@ -313,3 +332,15 @@ func Available(p configs.Protocol, bin string) error {
 	}
 	return nil
 }
+
+// NoUDP implements speed.UDPless: NaiveProxy carries TCP only (its client offers SOCKS5 CONNECT, no UDP
+// ASSOCIATE), so the UDP cells report its row as not run. VLESS+REALITY's xray client enables SOCKS5 UDP
+// ("udp": true; VLESS carries it as UDP-over-TCP, XUDP), so it is measured like the others.
+func (r Rival) NoUDP() string {
+	if r.Protocol == configs.Naive {
+		return "NaiveProxy carries TCP only (SOCKS5 CONNECT, no UDP ASSOCIATE)"
+	}
+	return ""
+}
+
+var _ speed.UDPless = Rival{}

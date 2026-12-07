@@ -264,6 +264,18 @@ func appendSetting(b []byte, id uint16, value uint32) []byte {
 	return binary.BigEndian.AppendUint32(b, value)
 }
 
+// Ping sends an HTTP/2 PING, keeping the connection and the paths under it warm; it counts as a use. A dead
+// connection fails the next exchange, which retries once on a fresh one.
+func (s *Session) Ping() error {
+	s.mu.Lock()
+	s.lastUse = time.Now()
+	s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	b := appendFrameHeader(make([]byte, 0, 17), 8, framePing, 0, 0)
+	return s.write(append(b, 'c', 'u', 'v', 'e', 'n', 'k', 'w', 0))
+}
+
 // LastUse returns when an exchange last started or ended on the session.
 func (s *Session) LastUse() time.Time {
 	s.mu.Lock()

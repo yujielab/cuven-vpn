@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,7 +38,7 @@ const (
 	tunnelCCNewReno int64 = 0 // the default
 	tunnelCCBreaker int64 = 1 // 断路器: NewReno with patch 15's datagram bypass and breaker
 	tunnelCCBBR3    int64 = 2 // BBRv3 (core/internal/cc/bbr3)
-	tunnelCCAuto    int64 = 3 // 自动: this file's rule
+	tunnelCCAuto    int64 = 3 // 自动: this file's rule (the default, Solomon push)
 )
 
 var errInvalidTunnelCC = errors.New("tunnel congestion control must be 0, 1, 2 or 3")
@@ -73,6 +74,7 @@ func (e *Engine) tunnelCCMode() int64 {
 func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
 	mode := e.tunnelCCMode()
 	e.autoOn.Store(!highSecurity && mode == tunnelCCAuto)
+	e.smartHigh.Store(highSecurity)
 	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
 		return wg.TunnelCCNewReno, nil
 	}
@@ -91,7 +93,9 @@ func ccNetworkKey() string {
 }
 
 // ccNames are the Stats names of the controllers.
-var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3"}
+// Index wg.TunnelCCBBR1 is reported only: TCP-TERM's loss-tolerant upload controller where BBRv3 does not install.
+var ccNames = [...]string{tunnelCCNewReno: "newreno", tunnelCCBreaker: "breaker", tunnelCCBBR3: "bbr3",
+	wg.TunnelCCBBR1: "bbr1", wg.TunnelCCLossTol: "losstol"}
 
 // ccName returns a controller's Stats name, "" for anything else.
 func ccName(mode int64) string {
@@ -109,9 +113,44 @@ type ccReporter interface {
 	CarrierLimits() wg.CarrierLimits
 }
 
-// ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
-// cells. Until wire's table (docs/roadmap/handoff/wire.md) sets it, it is 断路器, which needs no relay gate.
-var ccLossyLong = tunnelCCBreaker
+// tunnelCCBBR1 is BBRv1 (quic-go's BBR, as TUIC and Hysteria ship it): 自动's loss-tolerant upload controller. Not a
+// SetTunnelCC value; the download stays the relay's.
+const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
+
+// ccLossyLong is L, the controller 自动 picks on a lossy, long path: a three-way switch (lead decision), set by name
+// with SetLossyUploader: "losstol" (the default: r17-losscc's loss-tolerant controller, BBRv1 with the random-loss
+// compensation; shield's interleaved A/B, n=3: identical to BBRv1 at 0 % loss, equal within the run-to-run spread at
+// 1–3 %, the 1 %/200 ms mean slightly lower, ahead at 10 %), "bbr1" (BBRv1, what TUIC and Hysteria ship) or "bbr3".
+var ccLossyLong = int64(wg.TunnelCCLossTol)
+
+// ccLossTol is r17-losscc's loss-tolerant controller as a wg.TunnelCC value; -1 until it registers one (then
+// SetLossyUploader("losstol") selects it).
+var ccLossTol int64 = -1
+
+// SetLossyUploader picks 自动's lossy, long-path uploader by name (bbr1, losstol, bbr3) for the next start; it reports
+// whether the name is known (losstol only once registered).
+func SetLossyUploader(name string) bool {
+	quiet()
+	switch name {
+	case "bbr1":
+		ccLossyLong = tunnelCCBBR1
+	case "bbr3":
+		ccLossyLong = tunnelCCBBR3
+	case "losstol":
+		if ccLossTol < 0 {
+			return false
+		}
+		ccLossyLong = ccLossTol
+	default:
+		return false
+	}
+	return true
+}
+
+// ccClean is the controller 自动 picks on a clean path and starts a new network with. The Solomon push sets it to
+// BBRv3 (push_defaults.go): bufferbloat is not loss, so a clean window can still sit behind a deep FIFO, where
+// BBRv3 measured 4.5× NewReno's working latency for 1.6–4.4 % goodput. Under a policer 自动 still picks NewReno.
+var ccClean = tunnelCCNewReno
 
 // The rule's thresholds (DESIGN17 E5).
 const (
@@ -132,11 +171,41 @@ const (
 type ccWindow struct {
 	wg.WindowView
 	Policed bool
+	// FECLoss is the FEC session's upload path loss (relay-measured, before repair) when the window was read; 0
+	// without fec (r17).
+	FECLoss float64
 }
+
+// ccFECRandom is r17's classification switch: a window whose FEC-measured path loss is at least ccRandomLoss counts
+// as lossy for 自动's lossy uploader (SetLossyUploader), whatever its RTT, beside the lossy-long rule. Off: the
+// lossy-long rule alone.
+var ccFECRandom = true
+
+// ccRandomLoss is the FEC-measured upload path loss (before repair) that marks a window as randomly lossy.
+const ccRandomLoss = 0.01
+
+// random reports FEC-measured random loss (ccFECRandom on).
+func (w ccWindow) random() bool { return ccFECRandom && w.FECLoss >= ccRandomLoss }
 
 // lossyLong reports whether the window has loss ≥ 2 % with ≥ 10 lost packets in either direction and SRTT ≥ 80 ms.
 func (w ccWindow) lossyLong() bool {
 	return w.SRTT >= ccLongRTT && w.lossy()
+}
+
+// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (base delay
+// ≥ 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
+// path does not swing back to NewReno every switch interval.
+func (w ccWindow) lossTolerant() bool {
+	return w.lossy() || w.long()
+}
+
+// long reports a long path: the base delay (MinRTT) at least 80 ms. A queue inflates SRTT but not MinRTT, so a
+// bloated short path stays clean and keeps the clean pick (BBRv3, for bufferbloat); without a MinRTT, SRTT decides.
+func (w ccWindow) long() bool {
+	if w.MinRTT > 0 {
+		return w.MinRTT >= ccLongRTT
+	}
+	return w.SRTT >= ccLongRTT
 }
 
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
@@ -156,6 +225,9 @@ type ccNetwork struct {
 	seen     time.Time
 	// bbr3Until is when BBRv3 may be chosen here again after it fell back to NewReno on this network.
 	bbr3Until time.Time
+	// provisional: choice is still the unseen network's start pick (ccUnseenLossTolerant); leaving it is a
+	// classification, not a switch, so it does not start ccSwitchInterval.
+	provisional bool
 }
 
 // ccAuto is 自动 for one engine. Safe for concurrent use.
@@ -172,9 +244,9 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	defer a.mu.Unlock()
 	n := a.network(network, now)
 	copy(n.recent[1:], n.recent[:ccLossyOf-1])
-	n.recent[0] = w.lossyLong()
+	n.recent[0] = w.lossTolerant() || w.random()
 	n.count = min(n.count+1, ccLossyOf)
-	if w.Policed || w.lossy() {
+	if w.Policed || w.lossTolerant() || w.random() {
 		n.clean = 0
 	} else {
 		n.clean++
@@ -189,7 +261,10 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 			want = tunnelCCBreaker // BBRv3 broke an invariant on this network not long ago
 		}
 	case n.clean >= ccCleanWindows:
-		want = tunnelCCNewReno
+		want = ccClean
+		if want == tunnelCCBBR3 && now.Before(n.bbr3Until) {
+			want = tunnelCCNewReno // BBRv3 broke an invariant on this network not long ago
+		}
 	}
 	if want == n.choice {
 		return n.choice, false
@@ -198,7 +273,12 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	if !toPolicer && !n.switched.IsZero() && now.Sub(n.switched) < ccSwitchInterval {
 		return n.choice, false
 	}
-	n.choice, n.switched = want, now
+	n.choice = want
+	if n.provisional {
+		n.provisional = false // classified: like a new network before, its first real switch is not held back
+	} else {
+		n.switched = now
+	}
 	a.switches++
 	return want, true
 }
@@ -211,7 +291,7 @@ func (a *ccAuto) police(network string, now time.Time) {
 	n := a.network(network, now)
 	n.clean = 0
 	if n.choice != tunnelCCNewReno {
-		n.choice, n.switched = tunnelCCNewReno, now
+		n.choice, n.switched, n.provisional = tunnelCCNewReno, now, false
 		a.switches++
 	}
 }
@@ -245,7 +325,7 @@ func (a *ccAuto) bbr3FellBack(network string, now time.Time) {
 	n := a.network(network, now)
 	n.bbr3Until = now.Add(ccBBR3Avoid)
 	if n.choice == tunnelCCBBR3 {
-		n.choice, n.switched = tunnelCCBreaker, now
+		n.choice, n.switched, n.provisional = tunnelCCBreaker, now, false
 		a.switches++
 	}
 }
@@ -257,7 +337,24 @@ func (a *ccAuto) choice(network string) int64 {
 	if n, ok := a.networks[network]; ok {
 		return n.choice
 	}
-	return tunnelCCNewReno
+	return ccStart() // a network 自动 has no window of yet starts on the start pick, as network() creates it
+}
+
+// ccUnseenLossTolerant is shield's switch (UDP cells): a network 自动 has no window of yet starts on the lossy
+// uploader (ccLossyLong) and moves to the clean pick once ccCleanWindows clean windows say so (about a minute),
+// instead of starting on the clean pick and needing two lossy 10 s windows (20 s or more) to leave it. BBRv3, the clean
+// pick, collapses under 10 % random loss: a real-time UDP flow lost 40-80 % for the whole first 20 s of a session.
+// On by default: shield's UDP cells, n=3, 80 ms, with fec: 2 Mbit/s real-time round-trip loss 0.00 against 76 % at
+// 10 % loss (HTTP/3 download 10.7 against 7.0 Mbit/s), unchanged at 0 %, behind a 1 s FIFO and at 3 % (loss, jitter
+// and download within the run spread).
+var ccUnseenLossTolerant = true
+
+// ccStart is the controller a network 自动 has not seen starts on.
+func ccStart() int64 {
+	if ccUnseenLossTolerant {
+		return ccLossyLong
+	}
+	return ccClean
 }
 
 // switchCount returns how many times 自动 changed its choice.
@@ -267,7 +364,7 @@ func (a *ccAuto) switchCount() int64 {
 	return a.switches
 }
 
-// lossyLong reports two lossy, long windows among the latest three.
+// lossyLong reports two lossy windows among the latest three: lossy and long, or with FEC-measured random loss.
 func (n *ccNetwork) lossyLong() bool {
 	k := 0
 	for _, v := range n.recent[:n.count] {
@@ -295,7 +392,7 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 			}
 			delete(a.networks, oldest)
 		}
-		n = &ccNetwork{choice: tunnelCCNewReno}
+		n = &ccNetwork{choice: ccStart(), provisional: ccUnseenLossTolerant}
 		a.networks[key] = n
 	}
 	n.seen = now
@@ -308,6 +405,9 @@ var ccPollInterval = time.Second
 
 // autoFeeds counts running feedAuto goroutines, for the tests.
 var autoFeeds atomic.Int64
+
+// fecViewer is implemented by *wg.Tunnel: LOSSY-1's counters and the relay-measured upload path loss.
+type fecViewer interface{ FEC() wg.FECStats }
 
 // throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
 type throttleViewer interface{ ThrottleView() wg.ThrottleView }
@@ -367,6 +467,7 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 	defer cancel()
 	if live.closed != nil {
 		go func() {
+			defer crash.Guard("mobile/ccauto:371")
 			select {
 			case <-live.closed:
 				cancel()
@@ -390,6 +491,12 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		v := viewer.ThrottleView()
 		key, now := ccNetworkKey(), time.Now()
 		policed := v.Trial || v.TCPBetter
+		var fecLoss float64
+		if f, ok := live.tunnel.(fecViewer); ok {
+			if st := f.FEC(); st.HasPathLoss {
+				fecLoss = st.PathLoss
+			}
+		}
 		if v.Closed > seen {
 			fresh := int(min(v.Closed-seen, uint64(len(v.Recent))))
 			seen = v.Closed
@@ -397,7 +504,11 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 				// A window belongs to the network it was measured on (wg stamps it), even if the path changed since;
 				// the policer signal is the current network's.
 				windowKey := v.Recent[i].Network
-				e.auto.observe(windowKey, ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}, now)
+				w := ccWindow{WindowView: v.Recent[i], Policed: policed && windowKey == key}
+				if windowKey == key {
+					w.FECLoss = fecLoss // the session's current figure: only the current network's windows
+				}
+				e.auto.observe(windowKey, w, now)
 			}
 		}
 		if policed {
@@ -414,6 +525,7 @@ var (
 	_ uplinkController = (*wg.Tunnel)(nil)
 	_ ccReporter       = (*wg.Tunnel)(nil)
 	_ innerWaiter      = (*wg.Tunnel)(nil)
+	_ fecViewer        = (*wg.Tunnel)(nil)
 )
 
 // ccSnapshot is the tunnel's controllers as Stats shows them, read off the Stats path: wg's UplinkCC takes the
@@ -455,6 +567,12 @@ func watchCC(live *session, reporter ccReporter) {
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"
+			case granted.Has(cuventransport.NegBB1):
+				snap.download = "bbr1"
+			case granted.Has(cuventransport.NegTrm):
+				// TCP 加速: the relay moved this session's downlink to a loss-tolerant controller (BBRv1, or BBRv3 with
+				// its -bbr3-experimental), not its default (batch 15 review).
+				snap.download = "trm"
 			case granted.Has(cuventransport.NegTCC):
 				snap.download = "breaker"
 			default:
@@ -468,6 +586,11 @@ func watchCC(live *session, reporter ccReporter) {
 		case <-live.closed:
 			return
 		case <-ticker.C:
+		}
+		// 本地空闲休眠 (battery.go): an idle tunnel changes no controller, so the watcher sleeps until the next inner
+		// packet instead of waking every ccPollInterval.
+		if !live.waitActive() {
+			return
 		}
 	}
 }

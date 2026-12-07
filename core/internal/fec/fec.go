@@ -34,8 +34,9 @@ const (
 	// protected. The goodput cost of the cap: sources the tunnel wants protected are at most 1392 bytes, 13 below
 	// what an envelope could otherwise carry (1405), under 1 %, on top of the repair overhead Repairs/Step.
 	MaxProtected = MaxSymbol - 2
-	// minRepair is the smallest MaxRepair a config may set.
-	minRepair = RepairHeaderSize + 2 + 64
+	// MinRepair is the smallest MaxRepair a config may set (SetMaxRepair).
+	MinRepair = RepairHeaderSize + 2 + 64
+	minRepair = MinRepair
 )
 
 // Config is a code's shape; encoder and decoder of one direction use the same.

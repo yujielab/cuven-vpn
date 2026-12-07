@@ -29,7 +29,7 @@ func ccWindowOf(w pathclass.Window, policed bool) ccWindow {
 	}
 	return ccWindow{WindowView: wg.WindowView{
 		UpLoss: ratio(w.Lost, w.Sent), DownLoss: ratio(w.Missing, w.Received+w.Missing),
-		UpLost: w.Lost, DownLost: w.Missing, SRTT: w.SRTT,
+		UpLost: w.Lost, DownLost: w.Missing, SRTT: w.SRTT, MinRTT: w.MinRTT,
 	}, Policed: policed}
 }
 
@@ -42,81 +42,102 @@ func ccTestWindow(perMille uint64, srtt time.Duration, policed bool) ccWindow {
 }
 
 func TestCCAutoRule(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	var a ccAuto
 	at := time.Unix(1_800_000_000, 0)
 	step := func(network string, w ccWindow) (int64, bool) {
 		at = at.Add(10 * time.Second)
 		return a.observe(network, w, at)
 	}
-	long := 150 * time.Millisecond
-	// One lossy, long window is not enough; the second of three is.
-	if choice, changed := step("A", ccTestWindow(30, long, false)); changed || choice != tunnelCCNewReno {
+	long, short := 150*time.Millisecond, 40*time.Millisecond
+	// A new network starts on ccClean. One lossy window is not enough; the second of three is (a short path: loss alone
+	// asks for the loss-tolerant pick).
+	if choice, changed := step("A", ccTestWindow(30, short, false)); changed || choice != ccClean {
 		t.Fatalf("after one lossy window: %d %v", choice, changed)
 	}
-	if choice, changed := step("A", ccTestWindow(30, long, false)); !changed || choice != ccLossyLong {
+	if choice, changed := step("A", ccTestWindow(30, short, false)); !changed || choice != ccLossyLong {
 		t.Fatalf("after two lossy windows: %d %v", choice, changed)
 	}
-	// Six clean windows would return to NewReno, but not within 10 minutes of the last change.
+	// Six clean windows would return to ccClean, but not within 10 minutes of the last change.
 	for range ccCleanWindows {
-		if choice, changed := step("A", ccTestWindow(0, long, false)); changed || choice != ccLossyLong {
+		if choice, changed := step("A", ccTestWindow(0, short, false)); changed || choice != ccLossyLong {
 			t.Fatalf("a change within 10 minutes: %d %v", choice, changed)
 		}
 	}
 	at = at.Add(ccSwitchInterval)
 	// A window that is not clean restarts the count: six clean windows straddling a lossy one do not yet return.
-	step("A", ccTestWindow(30, 40*time.Millisecond, false))
+	step("A", ccTestWindow(30, short, false))
 	for range ccCleanWindows - 1 {
-		if choice, changed := step("A", ccTestWindow(0, long, false)); changed || choice != ccLossyLong {
-			t.Fatalf("clean windows straddling a lossy one returned to NewReno: %d %v", choice, changed)
+		if choice, changed := step("A", ccTestWindow(0, short, false)); changed || choice != ccLossyLong {
+			t.Fatalf("clean windows straddling a lossy one returned: %d %v", choice, changed)
 		}
 	}
-	if choice, changed := step("A", ccTestWindow(0, long, false)); !changed || choice != tunnelCCNewReno {
+	if choice, changed := step("A", ccTestWindow(0, short, false)); !changed || choice != ccClean {
 		t.Fatalf("clean after 10 minutes: %d %v", choice, changed)
 	}
-	// Short paths and light loss never pick L.
-	for range 10 {
-		step("B", ccTestWindow(30, 40*time.Millisecond, false))
-		step("C", ccTestWindow(15, long, false))
+	// A long path (base delay ≥ 80 ms) picks L without any loss, and its loss-free windows are not clean.
+	step("G", ccTestWindow(0, long, false))
+	if choice, changed := step("G", ccTestWindow(0, long, false)); !changed || choice != ccLossyLong {
+		t.Fatalf("a long path: %d %v", choice, changed)
 	}
-	if a.choice("B") != tunnelCCNewReno || a.choice("C") != tunnelCCNewReno {
-		t.Fatalf("short or light: %d %d", a.choice("B"), a.choice("C"))
+	// A standing queue on a short path inflates SRTT, not MinRTT: still clean, so the clean pick (BBRv3, for
+	// bufferbloat) stays.
+	bloat := ccWindowOf(pathclass.Window{Elapsed: 10 * time.Second, Sent: 3000, Received: 3000,
+		SRTT: 400 * time.Millisecond, MinRTT: 20 * time.Millisecond}, false)
+	for range 3 {
+		step("H", bloat)
+	}
+	if a.choice("H") != ccClean {
+		t.Fatalf("a bloated short path left the clean pick: %d", a.choice("H"))
+	}
+	// Light loss on a short path never picks L.
+	for range 10 {
+		step("B", ccTestWindow(15, short, false))
+	}
+	if a.choice("B") != ccClean {
+		t.Fatalf("light loss: %d", a.choice("B"))
 	}
 	// Ten lost packets at least: 2 % of a small window is not lossy.
-	small := ccWindowOf(pathclass.Window{Sent: 300, Received: 300, Missing: 9, SRTT: long}, false)
+	small := ccWindowOf(pathclass.Window{Sent: 300, Received: 300, Missing: 9, SRTT: short, MinRTT: short}, false)
 	for range 3 {
 		step("D", small)
 	}
-	if a.choice("D") != tunnelCCNewReno {
+	if a.choice("D") != ccClean {
 		t.Fatal("nine lost packets counted as lossy")
 	}
 	// A policer: back to NewReno at once, even within 10 minutes of a change; L never runs while it is active.
-	step("E", ccTestWindow(30, long, false))
-	step("E", ccTestWindow(30, long, false))
+	step("E", ccTestWindow(30, short, false))
+	step("E", ccTestWindow(30, short, false))
 	if a.choice("E") != ccLossyLong {
-		t.Fatal("E is not lossy and long")
+		t.Fatal("E is not lossy")
 	}
-	if choice, changed := step("E", ccTestWindow(30, long, true)); !changed || choice != tunnelCCNewReno {
+	if choice, changed := step("E", ccTestWindow(30, short, true)); !changed || choice != tunnelCCNewReno {
 		t.Fatalf("under a policer: %d %v", choice, changed)
 	}
 	for range 5 {
-		if choice, _ := step("E", ccTestWindow(30, long, true)); choice != tunnelCCNewReno {
+		if choice, _ := step("E", ccTestWindow(30, short, true)); choice != tunnelCCNewReno {
 			t.Fatal("L while policed")
 		}
 	}
 	// A policed window restarts the clean count too.
 	for range 3 {
-		step("F", ccTestWindow(0, long, false))
+		step("F", ccTestWindow(0, short, false))
 	}
-	step("F", ccTestWindow(0, long, true))
+	step("F", ccTestWindow(0, short, true))
 	if n := a.networks["F"]; n.clean != 0 {
 		t.Fatalf("a policed window left the clean count at %d", n.clean)
 	}
 	// Networks are separate: E's policer left A alone.
-	if a.choice("A") != tunnelCCNewReno || a.choice("unseen") != tunnelCCNewReno {
+	if a.choice("A") != ccClean || a.choice("unseen") != ccClean {
 		t.Fatal("state leaked between networks")
 	}
-	if got := a.switchCount(); got != 4 {
-		t.Fatalf("switches %d, want 4", got)
+	// A: clean→L→clean; G: clean→L; E: clean→L→NewReno; F: clean→NewReno when ccClean is not NewReno.
+	want := int64(5)
+	if ccClean != tunnelCCNewReno {
+		want++
+	}
+	if got := a.switchCount(); got != want {
+		t.Fatalf("switches %d, want %d", got, want)
 	}
 }
 
@@ -140,6 +161,7 @@ func TestCCAutoForgetsOldNetworks(t *testing.T) {
 // controller's policer signal: no change on clean, jitter, bloat, app-limited and policed cells; lossy, long cells
 // pick L; short or light-loss cells do not. Decisions are a function of the windows alone, so seeds and replays agree.
 func TestCCAutoOnRecordedCells(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	cells := map[string][]ccWindow{}
 	var order []string
 	for _, name := range []string{"sim-stack-train-2026-12-02.jsonl", "sim-stack-held-2026-12-02.jsonl"} {
@@ -170,8 +192,9 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 		}
 		_ = f.Close()
 	}
-	want := map[string]bool{"lossy-3.0pct-150ms": true, "lossy-2.0pct-80ms": true, "lossy-5.0pct-20ms": false,
-		"lossy-1.0pct-20ms": false, "lossy-0.5pct-150ms": false, "lossy-0.2pct-80ms": false, "lossy-1.5pct-40ms": false}
+	// Lossy (≥ 2 %) or long (base delay ≥ 80 ms) cells pick L (lead's 自动 table); short cells with light loss do not.
+	want := map[string]bool{"lossy-3.0pct-150ms": true, "lossy-2.0pct-80ms": true, "lossy-5.0pct-20ms": true,
+		"lossy-1.0pct-20ms": false, "lossy-0.5pct-150ms": true, "lossy-0.2pct-80ms": true, "lossy-1.5pct-40ms": false}
 	run := func(cell string) []int64 {
 		var a ccAuto
 		at := time.Unix(1_800_000_000, 0)
@@ -185,16 +208,17 @@ func TestCCAutoOnRecordedCells(t *testing.T) {
 	}
 	for _, cell := range order {
 		choices := run(cell)
-		picked := false
-		for _, c := range choices {
-			picked = picked || c != tunnelCCNewReno
+		picked, wants := false, false
+		for i, c := range choices {
+			picked = picked || c == ccLossyLong
+			wants = wants || cells[cell][i].lossTolerant() || cells[cell][i].random()
 		}
 		lossy, isLossy := want[cell]
 		switch {
 		case isLossy && picked != lossy:
 			t.Errorf("%s: picked L %v, want %v (%v)", cell, picked, lossy, choices)
-		case !isLossy && picked:
-			t.Errorf("%s: 自动 acted on a cell that is not lossy and long: %v", cell, choices)
+		case !isLossy && picked && !wants:
+			t.Errorf("%s: 自动 picked L on a cell that is neither lossy nor long: %v", cell, choices)
 		}
 		again := run(cell)
 		for i := range choices {
@@ -273,6 +297,11 @@ func TestSetTunnelCC(t *testing.T) {
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "breaker" })
 	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegBB3) })
 	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "bbr3" })
+	// TCP 加速: the relay moved the downlink to its loss-tolerant controller, not 「服务器未启用」 (batch 15 review).
+	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegTrm) })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "trm" })
+	stack.set(func(c *ccTunnel) { c.granted = cuventransport.NegSetOf(cuventransport.NegBB3) })
+	waitUntil(t, func() bool { return engine.Stats().TunnelCCDownload == "bbr3" })
 	// A new carrier connection starts its count at 0: the session's total keeps the earlier fallbacks, even when the
 	// new connection's count is not smaller (it is known by its age).
 	stack.set(func(c *ccTunnel) { c.age, c.status.CCFallbacks = time.Second, 2 })
@@ -299,6 +328,7 @@ func TestSetTunnelCC(t *testing.T) {
 // StartWireGuard hands the choice to wg: fixed controllers as chosen, 自动 as a chooser over this engine's rule, and in
 // 高安全模式 always NewReno without a chooser (wg sends what the config says).
 func TestTunnelCCConfig(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	resetNetworkIdentity(t)
 	for _, test := range []struct {
 		mode        int64
@@ -333,7 +363,7 @@ func TestTunnelCCConfig(t *testing.T) {
 			t.Errorf("mode %d, 高安全 %v: TunnelCC %d, chooser %v", test.mode, test.high, got.TunnelCC, got.CCChooser != nil)
 		}
 		if test.wantChooser {
-			if c := got.CCChooser(); c != wg.TunnelCCNewReno {
+			if c := got.CCChooser(); c != wg.TunnelCC(ccClean) { // a new network starts on the clean pick
 				t.Errorf("自动 before any window chose %d", c)
 			}
 			// 自动's rule on this network turns the chooser to L.
@@ -434,6 +464,7 @@ func (v *viewTunnel) uplinks() []wg.TunnelCC {
 // moves both back to NewReno at once; a network change moves the upload controller to that network's choice.
 // 高安全 runs no feed.
 func TestAutoFeed(t *testing.T) {
+	cleanStart(t) // the steady-state rule; the unseen start pick: TestCCAutoUnseenStartsLossTolerant
 	resetHint(t)
 	resetNetworkIdentity(t)
 	restore := ccPollInterval
@@ -449,6 +480,7 @@ func TestAutoFeed(t *testing.T) {
 		})
 		NewEngine().NetworkChanged(true, "en0", 1, 1, 4)
 		engine := NewEngine()
+		t.Cleanup(engine.Stop) // a failure below must not leave the engine (and its GC arm) running into later tests
 		if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
 			t.Fatal(err)
 		}
@@ -475,7 +507,7 @@ func TestAutoFeed(t *testing.T) {
 			t.Fatalf("under an A/B: uplink %v, chooser %d", got, cfg.CCChooser())
 		}
 		stack.trial(false)
-		// Back to L on this network after 10 minutes, then a network change: the new network is NewReno.
+		// Back to L on this network after 10 minutes, then a network change: the new network starts on ccClean.
 		engine.auto.mu.Lock()
 		engine.auto.networks[ccNetworkKey()].switched = time.Now().Add(-ccSwitchInterval)
 		engine.auto.mu.Unlock()
@@ -485,12 +517,20 @@ func TestAutoFeed(t *testing.T) {
 		SetNetworkIdentity("other network")
 		NewEngine().NetworkChanged(true, "pdp_ip0", 2, 2, 4)
 		waitUntil(t, func() bool { return len(stack.uplinks()) == 4 })
-		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong) || got[3] != wg.TunnelCCNewReno {
+		if got := stack.uplinks(); got[2] != wg.TunnelCC(ccLossyLong) || got[3] != wg.TunnelCC(ccClean) {
 			t.Fatalf("across a network change: uplink %v", got)
 		}
 		// Windows measured on the old network, read after the change, count for the old network; a policer signal on
 		// the current network does not reach them.
 		stack.trial(true)
+		// The current network starts on ccClean (BBRv3 under the push): its own policer switch to NewReno is a switch
+		// of its own, so it must land before the count is taken.
+		waitUntil(t, func() bool {
+			engine.auto.mu.Lock()
+			defer engine.auto.mu.Unlock()
+			n, ok := engine.auto.networks[ccNetworkKey()]
+			return ok && n.choice == tunnelCCNewReno
+		})
 		old := engine.auto.choice("")
 		before := engine.auto.switchCount()
 		for range 2 {
@@ -509,7 +549,8 @@ func TestAutoFeed(t *testing.T) {
 			t.Fatal("the current network's A/B was applied to the old network's window")
 		}
 		if engine.auto.choice(ccNetworkKey()) != tunnelCCNewReno || engine.auto.choice("") != old || engine.auto.switchCount() != before+1 {
-			t.Fatal("windows of the old network moved the new one")
+			t.Fatalf("windows of the old network moved the new one: current %d, \"\" %d (was %d), switches %d (want %d)",
+				engine.auto.choice(ccNetworkKey()), engine.auto.choice(""), old, engine.auto.switchCount(), before+1)
 		}
 		stack.trial(false)
 		engine.Stop()

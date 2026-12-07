@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -129,6 +130,7 @@ func TestExperimentalListShape(t *testing.T) {
 }
 
 func TestExperimentalSet(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	saved, reach := experiments, experimentsReachExtension
 	experimentsReachExtension = true
 	t.Cleanup(func() {
@@ -221,6 +223,7 @@ func ids(list []experiment) []string {
 // With every real seam wired, the real catalogue keeps its rules: nothing is listed before the extension is reached,
 // the persona needs HTTPS/3, the PQ switch is never an arm, and every switch is turned off again.
 func TestRealCatalogueWired(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	type seam struct {
 		at  *func(bool)
 		was func(bool)
@@ -451,6 +454,7 @@ func TestDialFirstIsAnEngineSwitch(t *testing.T) {
 
 // 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
 func TestEarlySettingsExcludesFallback(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	if got := ExperimentalSet(experimentEarlySettings, "", "hy2"); got != experimentEarlySettings {
 		t.Fatalf("on = %q", got)
@@ -469,6 +473,7 @@ func TestEarlySettingsExcludesFallback(t *testing.T) {
 
 // 唤醒后立即重连 is for Cuven Solomon only (Hysteria 2 already redials on that rule) and may be an arm outside 高安全模式.
 func TestWakeRedialNeedsSolomon(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
 	if got := ExperimentalSet(experimentWakeRedial, "", "cuven,rawudp"); got != experimentWakeRedial {
 		t.Fatalf("on = %q", got)
@@ -486,6 +491,7 @@ func TestWakeRedialNeedsSolomon(t *testing.T) {
 
 // 快速恢复连接: Cuven Solomon on HTTPS/3 only, never in 高安全模式 or 智能模式, listed only once its seam is set.
 func TestFastResumeConditions(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	if setFastResume == nil || !strings.Contains(ExperimentalList(), `"id":"fast-resume"`) {
 		t.Fatal("快速恢复连接 is not wired to wg.SetFastResume and listed")
 	}
@@ -515,7 +521,8 @@ func TestFastResumeConditions(t *testing.T) {
 		{"cuven,https3,high", false},
 		{"cuven,https3,smart", false},
 	} {
-		on := ExperimentalSet(experimentFastResume, "", c.conditions) == experimentFastResume
+		// Default-on rows (DefaultOn) may be listed too: look for this one.
+		on := slices.Contains(strings.Split(ExperimentalSet(experimentFastResume, "", c.conditions), ","), experimentFastResume)
 		if on != c.on || got[len(got)-1] != c.on {
 			t.Errorf("%s: on = %v, switch = %v", c.conditions, on, got[len(got)-1])
 		}
@@ -538,8 +545,8 @@ func TestFastResumeClaims(t *testing.T) {
 	if row.Memory != "恢复凭据和服务器的设置保存在本机钥匙串（只在本设备，不同步，只用于这台服务器和密钥），删除配置和密钥时删除；高安全模式下不保存。" {
 		t.Errorf("memory = %q", row.Memory)
 	}
-	for _, want := range []string{"隧道扩展重新启动后的第一次连接也能节省这次往返（同样要在 10 分钟内）。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
-		"开启 QUIC 握手伪装时不生效", "-early-data", "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。", "不到 10 分钟", "被重放的请求不会转发任何数据。",
+	for _, want := range []string{"隧道扩展重新启动后的第一次连接也能节省这次往返（时间限制相同）。", "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。",
+		"开启 QUIC 握手伪装时不生效", "-early-data", "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。", "不到 24 小时", "被重放的请求不会转发任何数据。",
 		"开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。",
 		"省不了这次往返", "如果握手比平常慢，本次会改用普通方式重新连接，比不开启时慢一些；不会因此改成先用 TCP。"} {
 		if !strings.Contains(row.Info, want) {
@@ -568,35 +575,55 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 			info = e.Info
 		}
 	}
-	for _, want := range []string{"BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用", "断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
-		"自动：在丢包多、延迟高的网络上改用断路器；它目前按 NewReno 运行，所以暂时与 NewReno 相同。", "监控页显示实际使用的算法",
-		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法"} {
-		if !strings.Contains(info, want) {
-			t.Errorf("info lacks %q", want)
+	// What each choice runs today: the relay never installs 断路器; BBRv3 runs experimentally under the push; 自动
+	// follows the lead's table (policer NewReno; lossy or long: the loss-tolerant uploader up, BBRv1 down; else BBRv3 up,
+	// BBRv1 down).
+	want := []string{"断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
+		"受到限速时用 NewReno", "丢包多或线路本身的往返延迟在 80 毫秒以上时上传用能容忍丢包的 BBRv1（按测得的随机丢包多发相应的数据，最多 25%），下载用 BBRv1",
+		"其他情况上传用 BBRv3，下载请服务器用 BBRv1", "下载从下次连接起生效", "监控页显示实际使用的算法",
+		"选择 NewReno 或断路器时下载方向保持服务器默认算法",
+		tunnelCCWithTCPTerm}
+	if pushAutoCC {
+		want = append(want, "BBRv3：上传用 BBRv3（尚未通过实验室门槛，按实验性启用）")
+	} else {
+		want = append(want, tunnelCCBBR3Gated)
+	}
+	for _, w := range want {
+		if !strings.Contains(info, w) {
+			t.Errorf("info lacks %q", w)
 		}
 	}
-	for _, wrong := range []string{"在干净的线路上可能更慢", "丢包时可能更稳定", "改用自研 BBRv3"} {
+	for _, wrong := range []string{"在干净的线路上可能更慢", "丢包时可能更稳定", "改用自研 BBRv3", tunnelCCAutoAsNewReno,
+		"改用断路器"} {
 		if strings.Contains(info, wrong) {
 			t.Errorf("info claims %q", wrong)
 		}
 	}
 }
 
-// While BBRv3 and 断路器 are gated, every 隧道拥塞控制 choice runs NewReno: none may be a 对比测试 arm (a run would
-// report "no difference" as a result), though the user may still choose one, and the catalogue says so per choice.
+// TestTunnelCCGatedChoicesAreNotArmable: an arm never turns on a choice the relay would refuse (断路器: the relay does
+// not install it) or one excluded in 高安全 or 智能; the choices that run (BBRv3 under the push, 自动) arm in 标准 only.
+// A saved choice is kept either way.
 func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
-	for _, id := range []string{experimentTunnelCCBreaker, experimentTunnelCCBBR3, experimentTunnelCCAuto} {
-		if got := ExperimentalSet("", id, "cuven,https3"); got != "" {
-			t.Errorf("arm %s accepted: %q", id, got)
+	runs := map[string]bool{experimentTunnelCCBreaker: false, experimentTunnelCCBBR3: pushAutoCC, experimentTunnelCCAuto: true}
+	for id, armable := range runs {
+		if got := ExperimentalSet("", id, "cuven,https3"); strings.Contains(got, id) != armable {
+			t.Errorf("arm %s in 标准: %q, armable %v", id, got, armable)
 		}
-		if got := ExperimentalSet(id, "", "cuven,https3"); got != id {
+		for _, conditions := range []string{"cuven,https3,high"} { // the row's Excludes (高安全, E4)
+			if got := ExperimentalSet("", id, conditions); strings.Contains(got, id) {
+				t.Errorf("arm %s accepted with %s: %q", id, conditions, got)
+			}
+		}
+		if got := ExperimentalSet(id, "", "cuven,https3"); !strings.Contains(got, id) {
 			t.Errorf("saved %s refused: %q", id, got)
 		}
 	}
 	list := ExperimentalList()
-	if strings.Contains(list, `"armable":true`) {
-		t.Errorf("a gated choice is listed armable: %s", list)
+	if strings.Contains(list, `"id":"tunnel-cc-breaker","title":"断路器（实验性）","armable":true`) {
+		t.Errorf("断路器 is listed armable: %s", list)
 	}
 }
 
@@ -619,5 +646,77 @@ func TestWakeRedialClaims(t *testing.T) {
 		if strings.Contains(info, wrong) {
 			t.Errorf("info still claims %q", wrong)
 		}
+	}
+}
+
+// TCP 加速's honest claims (DECISIONS #7): what the relay sees, that it needs -tcp-termination, the lab number as
+// lab only, and its exclusions; and the engine asks for it only with the switch on, on HTTPS/3, outside 高安全模式.
+func TestTCPTermClaims(t *testing.T) {
+	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
+	var row experiment
+	for _, e := range experiments {
+		if e.ID == experimentTCPTerm {
+			row = e
+		}
+	}
+	for _, want := range []string{
+		"服务器终止设备的 TCP 连接并自己连接目标：它在自己的内存中能看到每条 TCP 连接的目标地址、端口和传输的字节（HTTPS 的内容仍是端到端加密的），网站看到的是服务器发起的 TCP 连接。",
+		"需要服务器开启 -tcp-termination（一键部署的新服务器默认开启；旧版服务器不支持时自动保持关闭），否则和现在一样。",
+		"有丢包时两个方向都使用能容忍丢包的拥塞控制。",
+		"实验室 80 ms 往返时延、10 次测量：1 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 1.1–1.2 Mbit/s；3 % 丢包时下载、上传都约 19 Mbit/s，WireGuard 约 0.6 Mbit/s。尚未经过实地测试。",
+		"UDP（包括 QUIC）仍经 WireGuard", "下次连接时生效。", "通道重连或切换时，所有代连中的 TCP 连接都会被重置（经 WireGuard 的连接不受影响）。",
+	} {
+		if !strings.Contains(row.Info, want) {
+			t.Errorf("info lacks %q", want)
+		}
+	}
+	for _, wrong := range []string{"更快", "不会看到", "看不到", "无隐私代价"} {
+		if strings.Contains(row.Info+row.Detail+row.Memory, wrong) {
+			t.Errorf("claims %q", wrong)
+		}
+	}
+	if row.Memory != "不写入存储：代连中的 TCP 连接（目标地址和端口）只在隧道扩展的内存中，连接结束后约 2 分钟删除；服务器也只在内存中处理它们。" {
+		t.Errorf("memory = %q", row.Memory)
+	}
+	if !slices.Contains(row.Excludes, experimentHighSecurity) || !slices.Contains(row.Excludes, experimentNeedsSmart) ||
+		!slices.Contains(row.Requires, experimentNeedsHTTPS3) || row.RelayBit != int(cuventransport.NegTrm) ||
+		row.Comparable {
+		t.Errorf("row gates: requires %v, excludes %v, relay bit %d", row.Requires, row.Excludes, row.RelayBit)
+	}
+	saved, savedSmart := tcpTermination.Load(), experimentsSmart.Load()
+	t.Cleanup(func() { ExperimentalSet("", "", ""); tcpTermination.Store(saved); experimentsSmart.Store(savedSmart) })
+	// Never a 对比测试 arm: an arm id alone does not turn it on.
+	// (DefaultOn: the user's "no-tcp-term" stands, and an arm does not override it.)
+	if on := ExperimentalSet("no-"+experimentTCPTerm, experimentTCPTerm, "cuven,https3"); strings.Contains(on, experimentTCPTerm) || tcpTermination.Load() {
+		t.Errorf("an arm turned TCP 加速 on: %q", on)
+	}
+	// 智能模式: the switch stays off, and tcpTermConfig refuses even with the switch forced on.
+	ExperimentalSet(experimentTCPTerm, "", "cuven,https3,smart")
+	tcpTermination.Store(true)
+	if got, mode := tcpTermConfig(true, false); got || mode != wg.ModeUnset {
+		t.Errorf("智能模式: %v %v", got, mode)
+	}
+	if on := ExperimentalSet(experimentTCPTerm, "", "cuven,https3"); on != experimentTCPTerm || !tcpTermination.Load() {
+		t.Errorf("saved in 标准: %q, switch %v", on, tcpTermination.Load())
+	}
+	for _, c := range []struct {
+		on, https3, high bool
+		want             bool
+	}{{false, true, false, false}, {true, true, false, true}, {true, false, false, false}, {true, true, true, false}} {
+		tcpTermination.Store(c.on)
+		got, mode := tcpTermConfig(c.https3, c.high)
+		if got != c.want || (got && mode != wg.ModeStandard) || (!got && mode != wg.ModeUnset) {
+			t.Errorf("switch %v https3 %v high %v: %v %v", c.on, c.https3, c.high, got, mode)
+		}
+	}
+}
+
+// 监控 names TCP-TERM's BBRv1 upload controller ("bbr1"), which no 隧道拥塞控制 choice asks for.
+func TestCCNameReportsBBR1(t *testing.T) {
+	if got := ccName(int64(wg.TunnelCCBBR1)); got != "bbr1" {
+		t.Errorf("ccName(TunnelCCBBR1) = %q", got)
+	}
+	if got := ccName(tunnelCCAuto); got != "" {
+		t.Errorf("ccName(auto) = %q, want none (never in effect)", got)
 	}
 }

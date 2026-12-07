@@ -3,8 +3,10 @@ package wg
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -38,6 +40,22 @@ import (
 //     exporter-bound authorization and codec.
 
 var fastResume atomic.Bool
+
+// earlyInitiation (REL-1b, 0-RTT initiation; off by default: hs, the area owner, keeps 0-RTT to the request and
+// probe until a replay review clears it): the held WireGuard handshake
+// initiation rides the 0-RTT flight behind the probe, so a relay that forwards it on the admitted nonce
+// (cuventransport HTTPS3Options.EarlyInitiation) answers WireGuard with the handshake: data flows one round trip
+// sooner. Replay: the relay admits each early nonce once per process and its ticket keys die with it, so a replayed
+// flight opens no session and reaches no WireGuard; WireGuard itself refuses a repeated initiation (TAI64N
+// timestamp). A relay without the option holds the initiation until the handshake completes, as before (no gain, no
+// loss). On a 425 or a rejected 0-RTT the request is redone in 1-RTT with the initiation in its flight.
+var earlyInitiation atomic.Bool
+
+// SetEarlyInitiation turns the 0-RTT initiation on or off for carriers dialled afterwards.
+func SetEarlyInitiation(on bool) { earlyInitiation.Store(on) }
+
+// EarlyInitiation reports whether a 0-RTT flight may carry the held WireGuard initiation.
+func EarlyInitiation() bool { return earlyInitiation.Load() }
 
 // SetFastResume turns 快速恢复连接 on or off for HTTPS/3 carriers dialled afterwards (WP-APP's 实验性功能 switch;
 // off by default).
@@ -142,6 +160,7 @@ func (p *https3Pending) rememberSettings() {
 	}
 	client, conn := p.client, p.qc.Conn
 	go func() {
+		defer crash.Guard("wg/https3_early:144")
 		select {
 		case <-client.ReceivedSettings():
 			memory.put(key, p.opts.hint.Key(), client.Settings(), conn.ConnectionStats().SmoothedRTT)
@@ -177,7 +196,7 @@ var errEarlyLate = errors.New("Cuven HTTPS/3: the resumed handshake missed its l
 // connectEarly sends the CONNECT-UDP request and the probe as 0-RTT data and starts the carrier on the relay's
 // answer. It returns errEarlyRetry, with the connection ready for a 1-RTT request, when the relay rejected 0-RTT or
 // answered 425; any other error closes the connection.
-func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+func (p *https3Pending) connectEarly(ctx context.Context, probe, initiation []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
 	// The liveness bound: a handshake that has not completed by the race's head start fails the carrier: 3 × the RTT
 	// measured to this relay on this network, or, on a network without a sample, the race's own head start.
@@ -198,7 +217,7 @@ func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCanc
 		}
 	})
 	defer liveness.Stop()
-	carrier, codec, err := p.sendEarly(ctx, probe, stopCancellation)
+	carrier, codec, err := p.sendEarly(ctx, probe, initiation, stopCancellation)
 	if err != nil && late.Load() {
 		if memory := p.opts.persona.early; memory != nil {
 			memory.forget(earlyKey(p.opts, p.serverName))
@@ -228,7 +247,7 @@ func (p *https3Pending) connectEarly(ctx context.Context, probe []byte, stopCanc
 	}
 }
 
-func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
+func (p *https3Pending) sendEarly(ctx context.Context, probe, initiation []byte, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
 	stream, err := p.client.OpenRequestStream(ctx)
 	if err != nil {
@@ -238,6 +257,10 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, nil, err
 	}
+	// The first 8 bytes carry this device's clock (Unix milliseconds): a relay with a long -early-window admits a
+	// nonce only near its own clock, so it remembers nonces for minutes while tickets stay usable for hours. The rest
+	// stays random; to a relay with the original rules the nonce is just bytes.
+	binary.BigEndian.PutUint64(nonce[:8], uint64(time.Now().UnixMilli()))
 	authorization, err := cuventransport.HTTPS3EarlyAuthorization(p.opts.relayKey, nonce, p.opts.client.Header())
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 early authorization: %w", err)
@@ -246,7 +269,7 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	if err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 	}
-	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, nil, true, stopCancellation)
+	carrier, codec, err := p.exchange(ctx, stream, codec, p.connectRequest(authorization), probe, initiation, true, stopCancellation)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -260,6 +283,10 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	state := connection.ConnectionState()
 	if !state.Used0RTT || !state.SupportsDatagrams.Remote {
 		_ = carrier.Close()
+		if !state.SupportsDatagrams.Remote {
+			p.abandon()
+			p.dropUnmarkedTicket() // PROBE-1: the resumed ticket did not carry the mark
+		}
 		return nil, nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 	}
 	// From here the session's envelopes are bound to the TLS session: the exporter-bound codec, as on the 1-RTT

@@ -34,6 +34,17 @@ import (
 // messages the bind sends: a transport message is 32 bytes longer than its plaintext padded to 16 (capped at the
 // MTU), so a match checks the length too and a mismatch (a packet wireguard-go dropped) resynchronizes.
 
+// flowDupOn turns the flow-start duplicate on for every HTTPS/3 tunnel (off by default). The app's default is the
+// per-mode Config.FlowDuplication (mobile pushLossFeatures: 标准 over HTTPS/3 only), the one default-on mechanism, as
+// TCP-TERM's; this process-wide switch is for tools and labs.
+var flowDupOn atomic.Bool
+
+// EnableFlowDuplicationByDefault turns the flow-start duplicate on or off for tunnels whose Config does not ask for it.
+func EnableFlowDuplicationByDefault(on bool) { flowDupOn.Store(on) }
+
+// flowDuplication reports whether cfg's tunnel duplicates flow-start messages.
+func flowDuplication(cfg Config) bool { return cfg.FlowDuplication || flowDupOn.Load() }
+
 const (
 	// The same budget as the relay's copies (cuventransport/relay_dup.go); the spacing and the tail gap are drawn
 	// from the same ranges there (cuventransport.FlowDupSpacing, FlowDupTailGap).
@@ -339,7 +350,7 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 		if hook := dupSendHook.Load(); hook != nil {
 			(*hook)(message, ac)
 		}
-		wire, err := m.send(ac, cuventransport.Data, message)
+		wire, err := m.sendCopy(ac, message)
 		return wire, err == nil
 	})
 	return dupTUN{memoryTUN: t, dup: dup}, dupBind{relayBind: b, dup: dup}, dup
@@ -379,4 +390,37 @@ func (t *Tunnel) FlowDuplicateBytes() int64 {
 		return 0
 	}
 	return t.dup.wireBytes.Load()
+}
+
+// dupSeenSize is how many received transport messages dupSeen remembers: the relay sends a copy 8–15 ms after its
+// original, so a few dozen cover it even at high packet rates for the flow-start and tail messages it copies.
+const dupSeenSize = 64
+
+// dupSeen recognises a received WireGuard transport message seen moments ago (the relay's LOSSY-E copy) by its
+// receiver index and counter, which are in the clear. It does not decide delivery: WireGuard's replay window does.
+type dupSeen struct {
+	mu   sync.Mutex
+	keys [dupSeenSize]uint64
+	next int
+}
+
+// repeat records message and reports whether it was seen already.
+func (s *dupSeen) repeat(message []byte) bool {
+	if len(message) < 16 {
+		return false
+	}
+	key := binary.LittleEndian.Uint64(message[8:16]) ^ uint64(binary.LittleEndian.Uint32(message[4:8]))<<48
+	if key == 0 {
+		key = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range s.keys {
+		if k == key {
+			return true
+		}
+	}
+	s.keys[s.next] = key
+	s.next = (s.next + 1) % dupSeenSize
+	return false
 }

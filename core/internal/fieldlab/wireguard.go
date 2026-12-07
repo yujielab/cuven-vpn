@@ -26,8 +26,10 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 
+	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -96,6 +98,9 @@ type WGSetup struct {
 	// EnvelopeV4 makes the relay offer the version 4 envelope on both carrier kinds (NEG ev4 and e4c, the relay's
 	// -envelope-v4 h3,tcp) and the client ask for it (wg.Config.EnvelopeV4).
 	EnvelopeV4 bool
+	// BBR3 runs BBRv3 as the outer controller both ways, before bbr3.GatePassed (lab only): the relay offers bb3
+	// and installs it through DownlinkSwitch, the client picks 「BBRv3（实验性）」 (wg.LabInstallBBR3).
+	BBR3 bool
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -265,6 +270,17 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if s.FEC {
 		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegFEC) // the relay's -fec
 	}
+	if s.BBR3 {
+		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegBB3)
+		cuventransport.DownlinkSwitch = func(conn *quic.Conn, c cuventransport.NegBit) error {
+			if c != cuventransport.NegBB3 {
+				return fmt.Errorf("fieldlab: no controller for NEG position %d", c)
+			}
+			err := conn.SetCongestionControl(bbr3.NewQUIC())
+			fmt.Fprintf(os.Stderr, "relay downlink BBRv3 install: err=%v\n", err)
+			return err
+		}
+	}
 	var counters cuventransport.RelayCounters
 	defer func() { writeJSON(s.ResultDir, RelayCountersFile, counters.Snapshot()) }()
 	errc := make(chan error, 1)
@@ -314,6 +330,9 @@ type SolomonOptions struct {
 	// downstream policy (NEG shp).
 	SizePolicy        cuventransport.SizePolicy
 	DownstreamShaping bool
+	// TCPTermBBR3 puts TCP-TERM's upload on BBRv3 instead of production's
+	// BBRv1 (wg.LabTCPTermUplinkBBR3).
+	TCPTermBBR3 bool
 }
 
 // SolomonClient opens Solomon's client core (core/wg.Open, what the app
@@ -336,12 +355,16 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		EnvelopeV4:    s.EnvelopeV4,
 	}
 	cfg.SizePolicy, cfg.DownstreamShaping = o.SizePolicy, o.DownstreamShaping
+	if s.BBR3 {
+		wg.LabInstallBBR3()
+		cfg.TunnelCC = wg.TunnelCCBBR3
+	}
 	cfg.Obfuscation = coverLevel(o.Obfuscation)
 	if err := enableLossRepair(o.LossRepair); err != nil {
 		return nil, nil, err
 	}
 	if o.TCPTermination {
-		if err := applyClientTCPTerm(&cfg); err != nil {
+		if err := applyClientTCPTerm(&cfg, o.TCPTermBBR3); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -367,6 +390,9 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 	return st, func() {
 		// The carrier's counters (capsules, datagrams, Split pieces), out of band.
 		writeJSON(s.ResultDir, ClientCarrierFile, tunnel.Counters())
+		if cc, ok := tunnel.UplinkCC(); ok {
+			writeJSON(s.ResultDir, ClientUplinkCCFile, uplinkCC(cc))
+		}
 		cancel()
 		st.Close()
 		tunnel.Close()
@@ -377,9 +403,41 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 // writes its carrier counters (netpath.Counters) and the relay its operator
 // counters, in the run's result directory.
 const (
-	ClientCarrierFile = "client-carrier.json"
-	RelayCountersFile = "relay-counters.json"
+	ClientCarrierFile  = "client-carrier.json"
+	ClientUplinkCCFile = "client-uplink-cc.json"
+	RelayCountersFile  = "relay-counters.json"
 )
+
+// ClientUplinkCC is the Solomon client's upload controller at the end of a
+// run (wg.UplinkCCStatus): which one was sending, and whether TCP-TERM pinned
+// it. The relay's counters only cover its download controller.
+type ClientUplinkCC struct {
+	Requested       string `json:"requested"`
+	InEffect        string `json:"inEffect"`
+	TCPTermination  bool   `json:"tcpTermination,omitempty"`
+	BBR3Unavailable bool   `json:"bbr3Unavailable,omitempty"`
+	CCFallbacks     uint64 `json:"ccFallbacks,omitempty"`
+}
+
+func uplinkCC(st wg.UplinkCCStatus) ClientUplinkCC {
+	return ClientUplinkCC{tunnelCCName(st.Requested), tunnelCCName(st.InEffect), st.TCPTermination, st.BBR3Unavailable, st.CCFallbacks}
+}
+
+func tunnelCCName(c wg.TunnelCC) string {
+	switch c {
+	case wg.TunnelCCNewReno:
+		return "NewReno"
+	case wg.TunnelCCBreaker:
+		return "breaker"
+	case wg.TunnelCCBBR3:
+		return "BBRv3"
+	case wg.TunnelCCAuto:
+		return "auto"
+	case wg.TunnelCCBBR1:
+		return "BBRv1"
+	}
+	return fmt.Sprintf("cc%d", int(c))
+}
 
 // writeJSON writes v to dir/name atomically ("" dir: nothing).
 func writeJSON(dir, name string, v any) {
