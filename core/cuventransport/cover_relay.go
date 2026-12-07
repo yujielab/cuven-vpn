@@ -321,7 +321,9 @@ func (c *relayCover) step(now time.Time) time.Time {
 }
 
 // estimateWire is the bucket policy's length for a Data envelope of dataLen
-// bytes, which bounds cover against the per-session and global byte caps.
+// bytes, which bounds cover against the per-session and global byte caps. It
+// uses the v3 overhead for every session: for a v4 session (21 B, not 47 B)
+// that is an upper bound, which keeps the caps conservative.
 func estimateWire(dataLen int) int {
 	minWire := max(dataLen, 1) + v3Overhead
 	for _, bucket := range wireBuckets {

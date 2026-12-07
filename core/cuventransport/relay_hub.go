@@ -218,10 +218,21 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || granted.bits.Has(NegFEC) {
 			granted.bits &^= NegSetOf(NegSpl)
 		}
+		// ENVELOPE-V4: only on the carrier kinds the operator enabled; e4c (the AEAD choice) only with ev4, and it
+		// is echoed so both ends derive the same key (it is part of the key derivation).
+		if (quic && !h.negotiation.EnvelopeV4.H3) || (!quic && !h.negotiation.EnvelopeV4.TCP) {
+			granted.bits &^= NegSetOf(NegEV4)
+		}
+		if !granted.bits.Has(NegEV4) {
+			granted.bits &^= NegSetOf(NegE4C)
+		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
 	return client, ok, granted, headers
 }
+
+// EnvelopeV4Kinds are the carrier kinds ev4 is granted on.
+type EnvelopeV4Kinds struct{ H3, TCP bool }
 
 // relayExtrasHeader formats the RelayXHeader value of a session granted
 // bits. Items whose position was not granted are dropped. Every item has a
@@ -289,7 +300,7 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	room := s.conn.maxEnvelope()
-	if s.split != nil && kind == Data && len(data)+v3Overhead > room {
+	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room {
 		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
 		first, second, ok, err := SealSplitPair(s.codec, ServerToClient, s.split, data, room)
 		if err != nil {
@@ -302,7 +313,7 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			return s.conn.send(second)
 		}
 	}
-	if len(data)+v3Overhead > room {
+	if len(data)+s.codec.Overhead() > room {
 		// The envelope takes the fallback path whatever its padding, so pad it as usual rather than reveal its exact
 		// length there (as the client does).
 		room = MaxDatagramSize
@@ -324,7 +335,7 @@ func (s *hubSession) sendCover(body []byte, dataLen int) bool {
 	return s.conn.sendCover(envelope)
 }
 
-func (s *hubSession) maxDataLen() int { return max(0, s.conn.maxEnvelope()-v3Overhead) }
+func (s *hubSession) maxDataLen() int { return max(0, s.conn.maxEnvelope()-s.codec.Overhead()) }
 
 func (s *hubSession) busy() bool { return s.conn.busy() }
 

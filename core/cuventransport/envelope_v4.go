@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/quic-go/quic-go"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -419,4 +420,20 @@ func exportHTTPS2KeyContext(s TLSSession, label string, context []byte) ([]byte,
 		return nil, errors.New("Cuven HTTP/2 carrier requires an authenticated TLS 1.3 session with ALPN h2")
 	}
 	return s.ExportKeyingMaterial(label, context, KeySize)
+}
+
+// envelopeV4 is a session's ev4 grant: whether its exporter-bound codec is version 4, and with which AEAD. The early
+// codec of 快速恢复连接 stays version 3 either way.
+type envelopeV4 struct{ on, chacha bool }
+
+func grantedV4(g grant) envelopeV4 {
+	return envelopeV4{on: g.bits.Has(NegEV4), chacha: g.bits.Has(NegE4C)}
+}
+
+// sessionCodec is the HTTP/3 session codec of the grant: version 4 when ev4 was granted, else version 3.
+func (v envelopeV4) sessionCodec(key []byte, s TLSSession, stream quic.StreamID) (*Codec, error) {
+	if v.on {
+		return NewHTTPS3CodecV4Session(key, s, uint64(stream), v.chacha)
+	}
+	return NewHTTPS3CodecSession(key, s, stream)
 }

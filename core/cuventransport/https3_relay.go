@@ -825,10 +825,10 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
 		carrier.early = &earlyGate{conn: conn, codec: codec}
 		if err == nil {
-			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec)
+			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec, grantedV4(granted))
 		}
 	} else {
-		codec, err = NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
+		codec, err = grantedV4(granted).sessionCodec(key, TLSSessionFromState(*r.TLS), stream.StreamID())
 	}
 	if err != nil {
 		h.hub.counters.refused()

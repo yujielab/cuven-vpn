@@ -78,7 +78,8 @@ const (
 	NegFEC   NegBit = 16 // DESIGN19 LOSSY-1 (reserved): loss repair on the HTTPS/3 DATAGRAM path, SeqData and Repair
 	NegDup   NegBit = 17 // DESIGN19 LOSSY-E: the relay duplicates flow-start messages toward this client
 	NegSpl   NegBit = 18 // DESIGN19 option C (reserved): Split envelopes when a Data envelope exceeds the DATAGRAM room
-	NegEV4   NegBit = 19 // ENVELOPE-V4 (reserved): the 21 B envelope on the HTTPS carriers, granted per carrier kind
+	NegEV4   NegBit = 19 // ENVELOPE-V4: the 21 B envelope on the HTTPS carriers, granted per carrier kind
+	NegE4C   NegBit = 20 // ENVELOPE-V4 §4.1a: with ev4, ChaCha20-Poly1305 instead of AES-256-GCM (client lacks hardware AES)
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -87,7 +88,7 @@ const (
 var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
-	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4",
+	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.
