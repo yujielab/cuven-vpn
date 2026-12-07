@@ -186,3 +186,56 @@ func TestWakeRedialWaitsForNetwork(t *testing.T) {
 		t.Fatalf("%d wake redials counted", r)
 	}
 }
+
+// TestWakeAnswers pins Tunnel.Wake's answer, which Engine.Wake returns to the extension (it skips its own post-wake
+// check exactly when true). False: no Sleep pending, the switch off, a sleep shorter than the idle timeout, a carrier
+// fresh since the sleep (installed or validated before the Wake). True: a stale carrier (redialled). Also true, and
+// pinned elsewhere: no usable network (the redial waits for one: TestWakeRedialWaitsForNetwork); freshness that
+// lands after Wake but before the supervisor's re-check keeps the carrier (TestRedialAfterSleepChecksAgain).
+func TestWakeAnswers(t *testing.T) {
+	client, _, ctx := openWake(t, true)
+	m := client.mgr
+	if client.Wake(true) {
+		t.Fatal("true without a pending Sleep")
+	}
+	sleepPast(client)
+	if client.Wake(false) {
+		t.Fatal("true with the switch off")
+	}
+	client.Sleep()
+	if client.Wake(true) {
+		t.Fatal("true after a short sleep")
+	}
+	sleepPast(client)
+	if err := m.migrate(ctx, m.current.Load(), m.currentHint()); err != nil {
+		t.Fatal(err)
+	}
+	if client.Wake(true) {
+		t.Fatal("true for a carrier fresh since the sleep")
+	}
+	sleepPast(client)
+	before := m.reconnects.Load()
+	if !client.Wake(true) {
+		t.Fatal("false for a stale carrier")
+	}
+	for m.reconnects.Load() == before {
+		if ctx.Err() != nil {
+			t.Fatal("no redial")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Freshness that lands before Wake: no redial asked, the carrier kept.
+	sleepPast(client)
+	if !m.staleAfterSleep() {
+		t.Fatal("not stale after a long sleep")
+	}
+	m.freshAt.Store(time.Now().UnixNano())
+	before = m.reconnects.Load()
+	if client.Wake(true) {
+		t.Fatal("Wake did not see the freshness that landed before it")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if m.reconnects.Load() != before {
+		t.Fatal("a fresh carrier was replaced")
+	}
+}

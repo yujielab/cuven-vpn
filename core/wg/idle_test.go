@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -406,9 +407,12 @@ func TestIdleKeepersHoldRelaySession(t *testing.T) {
 
 // TestIdleRampSurvivesRekeys (R4's probe): an idle tunnel with the idle-keeper switch on spans two WireGuard rekeys
 // (~120 s each) with a single idle ramp; before the fix each rekey ended it and a new one began.
+//
+// It takes 5 minutes, which would push the package past go test's default 10 min timeout under -race: it runs with
+// CUVEN_LONG=1, like R4's 60 s flaky-link cells (CUVEN_R4FLAKY).
 func TestIdleRampSurvivesRekeys(t *testing.T) {
-	if testing.Short() {
-		t.Skip("5 min")
+	if os.Getenv("CUVEN_LONG") == "" {
+		t.Skip("5 min: set CUVEN_LONG=1")
 	}
 	savedIdle, savedMin, savedMax := innerIdleAfter, idleRampMin, idleRampMax
 	innerIdleAfter, idleRampMin, idleRampMax = 500*time.Millisecond, time.Second, 2*time.Second
