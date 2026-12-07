@@ -52,6 +52,27 @@ type flightRecorder struct {
 	mu             sync.Mutex
 	stopped        bool
 	captured       [][]byte
+	// held, when set, holds the client's reads (the relay's handshake answers) until it is closed or 2 s pass, so
+	// on loopback the handshake cannot complete before the early request is written (it would then go as 1-RTT).
+	held     chan struct{}
+	waitOnce sync.Once
+}
+
+// release lets the held reads through once the client's send loop has had time to send what was written.
+func (r *flightRecorder) release() {
+	time.AfterFunc(20*time.Millisecond, func() { close(r.held) })
+}
+
+func (r *flightRecorder) ReadFrom(b []byte) (int, net.Addr, error) {
+	if r.held != nil {
+		r.waitOnce.Do(func() {
+			select {
+			case <-r.held:
+			case <-time.After(2 * time.Second):
+			}
+		})
+	}
+	return r.PacketConn.ReadFrom(b)
 }
 
 func (r *flightRecorder) WriteTo(b []byte, addr net.Addr) (int, error) {
@@ -61,6 +82,38 @@ func (r *flightRecorder) WriteTo(b []byte, addr net.Addr) (int, error) {
 	}
 	r.mu.Unlock()
 	return r.PacketConn.WriteTo(b, addr)
+}
+
+// countZeroRTT counts the 0-RTT packets in a datagram, walking its coalesced long-header packets: quic-go may
+// coalesce the first 0-RTT packet into the datagram of the Initial, so the datagram's first byte alone misses it.
+func countZeroRTT(d []byte) int {
+	n := 0
+	for len(d) > 6 && d[0]&0x80 != 0 {
+		kind := (d[0] >> 4) & 0x3
+		if kind == 1 {
+			n++
+		}
+		b := d[5:]
+		for range 2 { // destination and source connection IDs
+			if len(b) < 1 || len(b) < 1+int(b[0]) {
+				return n
+			}
+			b = b[1+int(b[0]):]
+		}
+		if kind == 0 { // Initial: a token
+			tokenLen, k, err := quicvarint.Parse(b)
+			if err != nil || uint64(len(b)-k) < tokenLen {
+				return n
+			}
+			b = b[k+int(tokenLen):]
+		}
+		length, k, err := quicvarint.Parse(b)
+		if err != nil || uint64(len(b)-k) < length {
+			return n
+		}
+		d = b[k+int(length):]
+	}
+	return n
 }
 
 func (r *flightRecorder) flight() [][]byte {
@@ -99,6 +152,13 @@ func earlyRequest(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byt
 
 // earlyRequestProbe is earlyRequest, without the probe capsule when !probe.
 func earlyRequestProbe(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, probe bool, extra ...[]byte) (*http3.RequestStream, int, *Codec) {
+	t.Helper()
+	return earlyRequestWritten(t, conn, h3, key, nonce, probe, nil, extra...)
+}
+
+// earlyRequestWritten is earlyRequestProbe, calling written (when set) once the request and capsules are written.
+func earlyRequestWritten(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key []byte, nonce [EarlyNonceSize]byte, probe bool,
+	written func(), extra ...[]byte) (*http3.RequestStream, int, *Codec) {
 	t.Helper()
 	stream, err := h3.OpenRequestStream(t.Context())
 	if err != nil {
@@ -140,6 +200,9 @@ func earlyRequestProbe(t *testing.T, conn *quic.Conn, h3 *http3.ClientConn, key 
 		if _, err := stream.Write(capsule); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if written != nil {
+		written()
 	}
 	response, err := stream.ReadResponse()
 	if err != nil {
@@ -222,7 +285,7 @@ func TestEarlyReplayCell(t *testing.T) {
 	sessions := earlySessions.Load()
 	clientSocket := localSocket(t)
 	clientAddr := clientSocket.LocalAddr().(*net.UDPAddr)
-	recorder := &flightRecorder{PacketConn: clientSocket}
+	recorder := &flightRecorder{PacketConn: clientSocket, held: make(chan struct{})}
 	conn, h3 := dialEarly(t, recorder, relayAddr, earlyClientTLS(cert, cache))
 	if !conn.ConnectionState().Offered0RTT {
 		t.Fatal("no 0-RTT keys")
@@ -232,13 +295,11 @@ func TestEarlyReplayCell(t *testing.T) {
 	// The flight carries a WireGuard initiation besides the probe, as coalescing (REL-1a) would put it there.
 	initiation := make([]byte, 148)
 	initiation[0] = 1
-	stream, status, codec := earlyRequest(t, conn, h3, key, nonce, initiation)
+	stream, status, codec := earlyRequestWritten(t, conn, h3, key, nonce, true, recorder.release, initiation)
 	flight := recorder.flight()
 	zeroRTT := 0
 	for _, d := range flight {
-		if d[0]&0x80 != 0 && (d[0]&0x30)>>4 == 1 {
-			zeroRTT++
-		}
+		zeroRTT += countZeroRTT(d)
 	}
 	if zeroRTT == 0 {
 		t.Fatal("the recorded first flight has no 0-RTT packet: the request, probe and initiation did not travel early")
