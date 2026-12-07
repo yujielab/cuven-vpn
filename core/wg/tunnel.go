@@ -156,6 +156,10 @@ type Config struct {
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
 	// HTTPS/3 is configured (Config.HTTPS3); it then covers the TCP carrier too, which sends the r-form bearer.
 	EnvelopeV4 bool
+	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
+	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
+	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
+	LossRepair bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC

@@ -403,6 +403,7 @@ type rowSpec struct {
 	split                                 bool // the relay offers Split envelopes (-split-envelopes)
 	fec                                   bool // loss repair: the relay's -fec and the client's lossrepair
 	trm                                   bool // TCP-TERM: the relay terminates the inner TCP itself
+	bbr3                                  bool // BBRv3 as the outer controller both ways (lab only, before its gate)
 	notRun                                string
 }
 
@@ -505,6 +506,8 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			r.fec = v == "1"
 		case k == "trm" && base == "solomon" && (v == "0" || v == "1"):
 			r.trm = v == "1"
+		case k == "cc" && base == "solomon" && (v == "newreno" || v == "bbr3"):
+			r.bbr3 = v == "bbr3"
 		case k == "ref" && v == "1":
 			r.reference = true
 		default:
@@ -535,6 +538,14 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			r.mode += ", split envelopes on (relay -split-envelopes)"
 		} else if strings.Contains(params, "split=0") {
 			r.mode += ", split envelopes off"
+		}
+		if r.fec {
+			r.mode += ", loss repair on (relay -fec, client LossRepair)"
+		} else if strings.Contains(params, "fec=0") {
+			r.mode += ", loss repair off"
+		}
+		if r.bbr3 {
+			r.mode += ", outer CC BBRv3 both ways (lab install, gate not passed)"
 		}
 		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
 			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
@@ -911,6 +922,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		l.Close()
 		s.TCPTermination = true
 	}
+	s.BBR3 = r.bbr3
 	s.ResultDir = dir
 	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
