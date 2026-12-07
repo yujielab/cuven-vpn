@@ -55,7 +55,7 @@ func pqBits(cfg Config) cuventransport.NegSet {
 		bits = bits.With(cuventransport.NegDup)
 	}
 	// ENVELOPE-V4 (envelope_v4.go): the AEAD choice goes with the ask and comes back with the grant.
-	if cfg.HTTPS3 && cfg.EnvelopeV4 {
+	if cfg.HTTPS3 && (cfg.EnvelopeV4 || envelopeV4Default.Load()) {
 		bits = bits.With(cuventransport.NegEV4)
 		if !hasHardwareAES() {
 			bits = bits.With(cuventransport.NegE4C)
