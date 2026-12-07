@@ -195,9 +195,14 @@ func TestHoldConnection(t *testing.T) {
 	}
 	other := admit("198.51.100.1")
 	serve(other, 3*time.Second)
-	// The budget is full: the newcomer evicts the oldest connection that is
-	// not held.
-	if admit("203.0.113.1") == nil || evicted[held] || !evicted[sameBucket] {
+	// The budget is full: the newcomer, served, evicts the oldest connection
+	// that is not held.
+	newcomer := admit("203.0.113.1")
+	if newcomer == nil {
+		t.Fatal("newcomer refused")
+	}
+	serve(newcomer, 0)
+	if evicted[held] || !evicted[sameBucket] {
 		t.Fatal("eviction took the held connection")
 	}
 	release()
@@ -208,7 +213,7 @@ func TestHoldConnection(t *testing.T) {
 	if heldTotal != 0 || heldBuckets != 0 {
 		t.Fatal("release left the hold counted")
 	}
-	if admit("203.0.113.2") == nil || !evicted[held] {
+	if next := admit("203.0.113.2"); next == nil || !next.serve(nil, time.Now(), func() {}, true) || !evicted[held] {
 		t.Fatal("a released connection is still exempt")
 	}
 
