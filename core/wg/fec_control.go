@@ -8,32 +8,56 @@ package wg
 // fecLossTau is the estimator's time constant in sequence numbers.
 const fecLossTau = 256
 
-// fecLossEstimator is an EWMA of the loss of a sequence-numbered stream: each sequence number skipped when a higher
-// one arrives counts as a loss, each arrival as a delivery. Late arrivals (reordering) are not credited back; with a
-// 256-packet time constant a reordering burst moves the estimate only briefly. Not safe for concurrent use.
+// fecReorderWindow is how far behind the highest sequence number a late arrival still counts as delivered: a
+// sequence number is judged (delivered or lost) only when it leaves this window. It is the NACK mask's width.
+const fecReorderWindow = 32
+
+// fecLossEstimator is an EWMA of the loss of a sequence-numbered stream. Each sequence number is sampled once, when it
+// leaves the reorder window behind the highest one seen: lost if it never arrived, delivered otherwise. So reordering
+// within the window costs nothing, and the estimate decays to 0 on a lossless path whatever its reordering. A jump
+// forward (an outage) is bounded to one time constant of losses; a jump of 2^31 or more reads as a late arrival and
+// is ignored, which is harmless for one session's sequence numbers. Not safe for concurrent use.
 type fecLossEstimator struct {
 	started bool
 	highest uint32
-	ewma    float64 // 0 to 1
+	seen    uint64 // bit i: highest-i arrived (i < fecReorderWindow)
+	ewma    float64
 }
 
 // observe records the arrival of seq.
 func (e *fecLossEstimator) observe(seq uint32) {
 	if !e.started {
-		e.started, e.highest = true, seq
-		e.sample(0)
+		// Nothing before the first arrival counts as lost.
+		e.started, e.highest, e.seen = true, seq, ^uint64(0)
 		return
 	}
-	gap := int32(seq - e.highest)
-	if gap <= 0 {
-		return // a duplicate or a late arrival
+	d := int32(seq - e.highest)
+	if d <= 0 {
+		if back := -d; back < fecReorderWindow {
+			e.seen |= 1 << back
+		}
+		return
 	}
-	// Bound one jump (a long outage, or a sender restarting its numbers) to a full window of losses.
-	for range min(int(gap)-1, fecLossTau) {
+	k := int(d)
+	// Positions i of the window that shift out (i+k ≥ window) are judged now, oldest first.
+	for i := fecReorderWindow - 1; i >= 0 && i+k >= fecReorderWindow; i-- {
+		if e.seen>>i&1 == 0 {
+			e.sample(1)
+		} else {
+			e.sample(0)
+		}
+	}
+	// Sequence numbers skipped past the whole window never arrived: lost, bounded to one time constant.
+	for range min(max(k-fecReorderWindow, 0), fecLossTau) {
 		e.sample(1)
 	}
+	if k >= 64 {
+		e.seen = 0
+	} else {
+		e.seen <<= k
+	}
+	e.seen = (e.seen | 1) & (1<<fecReorderWindow - 1)
 	e.highest = seq
-	e.sample(0)
 }
 
 func (e *fecLossEstimator) sample(lost float64) { e.ewma += (lost - e.ewma) / fecLossTau }

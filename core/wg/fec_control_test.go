@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// TestFECLossEstimator: the estimate converges to the stream's loss rate, ignores duplicates and late arrivals, and
-// survives wrapping sequence numbers.
+// TestFECLossEstimator: the estimate converges to the stream's loss rate, ignores duplicates, and survives wrapping
+// sequence numbers.
 func TestFECLossEstimator(t *testing.T) {
 	for _, rate := range []float64{0, 0.01, 0.03, 0.10} {
 		var e fecLossEstimator
@@ -19,14 +19,14 @@ func TestFECLossEstimator(t *testing.T) {
 				continue
 			}
 			e.observe(seq)
-			e.observe(seq - 3) // late or duplicate: ignored
+			e.observe(seq) // a duplicate: ignored
 		}
 		got := float64(e.basisPoints()) / 10000
 		if math.Abs(got-rate) > 0.01+rate/3 {
 			t.Errorf("loss %.2f: estimate %.4f", rate, got)
 		}
 	}
-	// A long outage counts as at most one window of losses.
+	// A long outage counts as at most one time constant of losses.
 	var e fecLossEstimator
 	e.observe(1)
 	e.observe(1_000_000)
@@ -64,5 +64,47 @@ func TestFECController(t *testing.T) {
 		if c.level != tc.level || level != fecLevels[tc.level] || changed != (previous != tc.level) {
 			t.Fatalf("after %.2f %%: level %d, want %d", 100*tc.loss, c.level, tc.level)
 		}
+	}
+}
+
+// TestFECLossReorderNoLoss is R1's probe: no loss, every 100th packet swapped with the next, 20 000 packets. The
+// estimate must stay at 0 (it read 82 bp and held the controller at (32,2) before the reorder window), and so must
+// the controller.
+func TestFECLossReorderNoLoss(t *testing.T) {
+	var e fecLossEstimator
+	var c fecController
+	for i := uint32(0); i < 20000; i++ {
+		seq := i
+		switch {
+		case i%100 == 0:
+			seq = i + 1
+		case i%100 == 1:
+			seq = i - 1
+		}
+		e.observe(seq)
+		if i%64 == 0 {
+			c.report(e.basisPoints())
+		}
+	}
+	if bp := e.basisPoints(); bp != 0 {
+		t.Fatalf("lossless reordered stream: %d bp", bp)
+	}
+	if c.level != 0 {
+		t.Fatalf("controller at level %d on a lossless path", c.level)
+	}
+	// Reordering beyond the window is loss, as a NACK would see it.
+	var far fecLossEstimator
+	for i := uint32(0); i < 20000; i++ {
+		seq := i
+		if i%100 == 50 {
+			continue // sent 40 later
+		}
+		if i%100 == 90 {
+			far.observe(i - 40)
+		}
+		far.observe(seq)
+	}
+	if bp := far.basisPoints(); bp == 0 {
+		t.Fatal("a 40-packet reordering past the window counted as no loss")
 	}
 }

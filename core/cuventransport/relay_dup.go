@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"encoding/binary"
+	mrand "math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,15 +18,22 @@ import (
 //     client asked for (a SYN-ACK, a DNS answer, the first bytes of a response);
 //   - the burst tail: the last transport message before FlowDupTailGap of silence.
 //
-// The client's WireGuard drops the copies (its replay window), so nothing reaches its inner stack twice. Copies are
+// Copies are drawn FlowDupSpacingMin–Max after their originals and the tail gap FlowDupTailGapMin–Max, and a copy is
+// sealed in an envelope of its own (the size policy pads it afresh); what remains for an observer is a second datagram
+// of about the original's size within 8–15 ms (REGISTRY §11.3). The client's WireGuard drops the copies (its replay
+// window), so nothing reaches its inner stack twice. Copies are
 // capped at FlowDupShare of the bytes sent plus FlowDupAllowance, the same budget as the client's
 // (wg/flow_dup.go), and counted in FlowDupCopies.
 
 const (
-	// FlowDupSpacing is the delay of a copy after its original.
-	FlowDupSpacing = 10 * time.Millisecond
-	// FlowDupTailGap is the silence after which the last message of a burst is copied.
-	FlowDupTailGap = 5 * time.Millisecond
+	// FlowDupSpacingMin and FlowDupSpacingMax bound the delay of a copy after its original, drawn uniformly for each
+	// copy, so copies do not sit at one fixed offset from their originals (a classifier signal).
+	FlowDupSpacingMin = 8 * time.Millisecond
+	FlowDupSpacingMax = 15 * time.Millisecond
+	// FlowDupTailGapMin and FlowDupTailGapMax bound the silence after which the last message of a burst is copied,
+	// drawn uniformly for each burst.
+	FlowDupTailGapMin = 4 * time.Millisecond
+	FlowDupTailGapMax = 8 * time.Millisecond
 	// FlowDupIdle is the downstream silence after which the next transport message counts as a flow start.
 	FlowDupIdle = 50 * time.Millisecond
 	// FlowDupShare and FlowDupAllowance bound the copies: at most FlowDupShare of the bytes sent, plus the
@@ -39,14 +47,26 @@ const (
 	wgKeepaliveSize     = 32
 )
 
-// FlowDupCopies counts the copies relays in this process have sent (LOSSY-E), for tests and the cost read-out.
+// FlowDupCopies counts the copies relays in this process have sent (LOSSY-E), for the cost read-out. A relay also
+// counts into RelayConfig.FlowDupCopies when set (per relay, for tests).
 var FlowDupCopies atomic.Uint64
+
+// FlowDupSpacing draws the delay of one copy.
+func FlowDupSpacing() time.Duration { return jitterBetween(FlowDupSpacingMin, FlowDupSpacingMax) }
+
+// FlowDupTailGap draws the silence after which one burst's last message is copied.
+func FlowDupTailGap() time.Duration { return jitterBetween(FlowDupTailGapMin, FlowDupTailGapMax) }
+
+func jitterBetween(lo, hi time.Duration) time.Duration {
+	return lo + time.Duration(mrand.Int64N(int64(hi-lo)+1))
+}
 
 // relayDup duplicates one session's downstream flow starts.
 type relayDup struct {
-	send  func(message []byte) error
-	now   func() time.Time
-	after func(time.Duration, func())
+	send    func(message []byte) error
+	counter *atomic.Uint64 // the relay's own count, or nil
+	now     func() time.Time
+	after   func(time.Duration, func())
 
 	mu        sync.Mutex
 	stopped   bool
@@ -98,14 +118,14 @@ func (d *relayDup) observe(message []byte) {
 		d.tail = append(d.tail, message...)
 		d.tailEpoch = d.epoch
 		if d.timer == nil {
-			d.timer = time.AfterFunc(FlowDupTailGap, d.tailDue)
+			d.timer = time.AfterFunc(FlowDupTailGap(), d.tailDue)
 		} else {
-			d.timer.Reset(FlowDupTailGap)
+			d.timer.Reset(FlowDupTailGap())
 		}
 	}
 	d.mu.Unlock()
 	if c != nil {
-		d.after(FlowDupSpacing, func() { d.sendCopy(c) })
+		d.after(FlowDupSpacing(), func() { d.sendCopy(c) })
 	}
 }
 
@@ -138,6 +158,9 @@ func (d *relayDup) sendCopy(message []byte) {
 	}
 	if d.send(message) == nil {
 		FlowDupCopies.Add(1)
+		if d.counter != nil {
+			d.counter.Add(1)
+		}
 	}
 }
 

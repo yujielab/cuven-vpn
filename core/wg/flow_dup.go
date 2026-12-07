@@ -19,10 +19,12 @@ import (
 //   - WireGuard handshake initiations and responses;
 //   - the message that carries an inner TCP SYN, a QUIC Initial (long header, at least 1200 bytes) or a DNS query
 //     (UDP or TCP to port 53);
-//   - the burst tail: the last data message before dupTailGap of silence, whose loss the inner sender can only
+//   - the burst tail: the last data message before 4–8 ms (drawn per burst) of silence, whose loss the inner sender can only
 //     detect by its RTO (no later packet triggers a duplicate acknowledgement).
 //
-// The copy goes out dupSpacing after the original, so one loss burst rarely takes both. The receiver needs no
+// The copy goes out 8–15 ms (drawn per copy) after the original, so one loss burst rarely takes both and copies sit at
+// no fixed offset. It is sealed directly, outside the 混淆 layer, which neither holds nor counts it (REGISTRY §11.3,
+// DUP). The receiver needs no
 // change: WireGuard's replay window drops the second copy of a transport message by its counter, a repeated
 // initiation is refused by its timestamp, and a repeated response finds no handshake waiting, so nothing reaches
 // the inner stack twice and nothing on the wire is new (no NEG bit). The copies are bounded: at most dupShare of the
@@ -33,11 +35,13 @@ import (
 // MTU), so a match checks the length too and a mismatch (a packet wireguard-go dropped) resynchronizes.
 
 const (
-	// The same timing and budget as the relay's copies (cuventransport/relay_dup.go).
-	dupSpacing   = cuventransport.FlowDupSpacing
-	dupTailGap   = cuventransport.FlowDupTailGap
+	// The same budget as the relay's copies (cuventransport/relay_dup.go); the spacing and the tail gap are drawn
+	// from the same ranges there (cuventransport.FlowDupSpacing, FlowDupTailGap).
 	dupShare     = cuventransport.FlowDupShare
 	dupAllowance = cuventransport.FlowDupAllowance
+	// dupStale is wireguard-go's RekeyAttemptTime: a packet staged that long without a session is flushed unsent
+	// (FlushStagedPackets), so its queue entry would only mismatch later messages.
+	dupStale = 90 * time.Second
 	// dupQueue bounds the inner packets waiting for their transport message (the TUN queue's size).
 	dupQueue = packetQueueSize
 	// dupResync bounds how many queued entries one transport message may skip to find its match.
@@ -54,14 +58,16 @@ const (
 type dupEntry struct {
 	wireLen uint16
 	start   bool
+	at      int64 // when wireguard-go read it, unix nanoseconds
 }
 
 // flowDuplicator holds the classification queue, the budget and the tail timer. A nil one does nothing.
 type flowDuplicator struct {
 	mtu    int
-	enable func() bool                 // the carrier is HTTPS/3 and the switch is on
-	send   func(message []byte)        // sends one copy (the manager's WireGuard send)
+	enable func() bool                 // the switch is on and the carrier is HTTPS/3
+	send   func(message []byte) int    // sends one copy, sealed directly (outside the 混淆 layer); its wire bytes
 	after  func(time.Duration, func()) // time.AfterFunc, replaced in tests
+	now    func() time.Time
 
 	mu        sync.Mutex
 	queue     [dupQueue]dupEntry
@@ -74,11 +80,12 @@ type flowDuplicator struct {
 	epoch     uint64      // bumped by every send, so a stale tail timer does nothing
 	tailEpoch uint64
 
-	copies atomic.Uint64
+	copies    atomic.Uint64
+	wireBytes atomic.Int64 // the copies' envelope bytes (REGISTRY §11.3's DUP tag)
 }
 
-func newFlowDuplicator(mtu int, enable func() bool, send func([]byte)) *flowDuplicator {
-	return &flowDuplicator{mtu: mtu, enable: enable, send: send,
+func newFlowDuplicator(mtu int, enable func() bool, send func([]byte) int) *flowDuplicator {
+	return &flowDuplicator{mtu: mtu, enable: enable, send: send, now: time.Now,
 		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
 }
 
@@ -96,7 +103,8 @@ func (d *flowDuplicator) noteInner(packet []byte) {
 	if d == nil {
 		return
 	}
-	entry := dupEntry{wireLen: uint16(min(d.wireLen(len(packet)), 0xffff)), start: flowStartPacket(packet)}
+	entry := dupEntry{wireLen: uint16(min(d.wireLen(len(packet)), 0xffff)), start: flowStartPacket(packet),
+		at: d.now().UnixNano()}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.count == dupQueue {
@@ -132,7 +140,7 @@ func (d *flowDuplicator) outbound(messages [][]byte) {
 			if len(msg) == wgTransportExtra {
 				continue // a keepalive: no inner packet behind it
 			}
-			duplicate = d.match(len(msg))
+			duplicate = d.match(len(msg), d.now().UnixNano())
 			lastData = msg
 		}
 		copied := duplicate && enabled && d.affordLocked(len(msg))
@@ -148,19 +156,24 @@ func (d *flowDuplicator) outbound(messages [][]byte) {
 		d.tail = append(d.tail, lastData...)
 		d.tailEpoch = d.epoch
 		if d.timer == nil {
-			d.timer = time.AfterFunc(dupTailGap, d.tailDue)
+			d.timer = time.AfterFunc(cuventransport.FlowDupTailGap(), d.tailDue)
 		} else {
-			d.timer.Reset(dupTailGap)
+			d.timer.Reset(cuventransport.FlowDupTailGap())
 		}
 	}
 	d.mu.Unlock()
 	for _, c := range copies {
-		d.after(dupSpacing, func() { d.sendCopy(c) })
+		d.after(cuventransport.FlowDupSpacing(), func() { d.sendCopy(c) })
 	}
 }
 
 // match pops the queue up to the entry for a transport message of n bytes and reports whether it starts a flow.
-func (d *flowDuplicator) match(n int) bool {
+// Entries older than dupStale (packets wireguard-go flushed unsent) are dropped first and do not count as skips.
+func (d *flowDuplicator) match(n int, now int64) bool {
+	for d.count > 0 && now-d.queue[d.head].at > int64(dupStale) {
+		d.head = (d.head + 1) % dupQueue
+		d.count--
+	}
 	for skipped := 0; d.count > 0 && skipped <= dupResync; skipped++ {
 		entry := d.queue[d.head]
 		d.head = (d.head + 1) % dupQueue
@@ -183,22 +196,26 @@ func (d *flowDuplicator) affordLocked(n int) bool {
 
 // tailDue duplicates the last data message when nothing was sent since.
 func (d *flowDuplicator) tailDue() {
+	enabled := d.enable() // checked before the budget is charged
 	d.mu.Lock()
-	if d.tailEpoch != d.epoch || len(d.tail) == 0 || !d.affordLocked(len(d.tail)) {
+	if !enabled || d.tailEpoch != d.epoch || len(d.tail) == 0 || !d.affordLocked(len(d.tail)) {
 		d.mu.Unlock()
 		return
 	}
 	c := append([]byte(nil), d.tail...)
 	d.tail = d.tail[:0]
 	d.mu.Unlock()
-	if d.enable() {
-		d.sendCopy(c)
-	}
+	d.sendCopy(c)
 }
 
+// sendCopy sends one copy unless the carrier has changed from HTTPS/3 (or the switch went off) since it was
+// scheduled.
 func (d *flowDuplicator) sendCopy(message []byte) {
+	if !d.enable() {
+		return
+	}
 	d.copies.Add(1)
-	d.send(message)
+	d.wireBytes.Add(int64(d.send(message)))
 }
 
 // flowStartPacket reports whether an inner IP packet starts a flow: a TCP SYN without ACK, a QUIC Initial (long
@@ -300,8 +317,16 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 	}
 	dup := newFlowDuplicator(mtu, func() bool {
 		ac := m.current.Load()
-		return ac != nil && ac.conn.kind() == CarrierHTTPS3
-	}, func(message []byte) { m.sendWireGuard([][]byte{message}) })
+		return on && ac != nil && ac.conn.kind() == CarrierHTTPS3
+	}, func(message []byte) int {
+		// Sealed directly, as cover is: the 混淆 layer neither holds a copy nor counts it as payload; its bytes are
+		// the DUP tag of REGISTRY §11.3 (FlowDuplicateBytes).
+		wire, err := m.send(m.current.Load(), cuventransport.Data, message)
+		if err != nil {
+			return 0
+		}
+		return wire
+	})
 	return dupTUN{memoryTUN: t, dup: dup}, dupBind{relayBind: b, dup: dup}, dup
 }
 
@@ -311,4 +336,12 @@ func (t *Tunnel) FlowDuplicates() uint64 {
 		return 0
 	}
 	return t.dup.copies.Load()
+}
+
+// FlowDuplicateBytes returns the envelope bytes of those copies: the DUP tag of REGISTRY §11.3.
+func (t *Tunnel) FlowDuplicateBytes() int64 {
+	if t == nil || t.dup == nil {
+		return 0
+	}
+	return t.dup.wireBytes.Load()
 }

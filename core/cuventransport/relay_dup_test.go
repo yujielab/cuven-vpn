@@ -52,13 +52,13 @@ func TestRelayDupRules(t *testing.T) {
 	}
 	h.now = h.now.Add(FlowDupIdle)
 	h.d.observe(wgMessage(wgMessageTransport, 200)) // after idle: copied, so not also a tail
-	time.Sleep(4 * FlowDupTailGap)
+	time.Sleep(3 * FlowDupTailGapMax)
 	if n := h.count(); n != 3 {
 		t.Fatalf("%d copies after an idle start, want 3", n)
 	}
 	h.now = h.now.Add(time.Millisecond)
 	h.d.observe(wgMessage(wgMessageTransport, 300)) // a tail
-	time.Sleep(4 * FlowDupTailGap)
+	time.Sleep(3 * FlowDupTailGapMax)
 	if n := h.count(); n != 4 {
 		t.Fatalf("%d copies after a tail, want 4", n)
 	}

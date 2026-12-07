@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,20 +58,35 @@ func TestFlowStartPacket(t *testing.T) {
 
 // dupHarness runs a duplicator whose copies are recorded at once instead of after the spacing.
 type dupHarness struct {
-	d      *flowDuplicator
-	mu     sync.Mutex
-	copies [][]byte
+	d       *flowDuplicator
+	mu      sync.Mutex
+	copies  [][]byte
+	enabled atomic.Bool
+	now     time.Time
 }
 
 func newDupHarness(enabled bool) *dupHarness {
-	h := &dupHarness{}
-	h.d = newFlowDuplicator(1280, func() bool { return enabled }, func(m []byte) {
+	h := &dupHarness{now: time.Unix(1_700_000_000, 0)}
+	h.enabled.Store(enabled)
+	h.d = newFlowDuplicator(1280, h.enabled.Load, func(m []byte) int {
 		h.mu.Lock()
 		h.copies = append(h.copies, m)
 		h.mu.Unlock()
+		return len(m) + 47
 	})
 	h.d.after = func(_ time.Duration, f func()) { f() }
+	h.d.now = func() time.Time {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.now
+	}
 	return h
+}
+
+func (h *dupHarness) advance(d time.Duration) {
+	h.mu.Lock()
+	h.now = h.now.Add(d)
+	h.mu.Unlock()
 }
 
 func (h *dupHarness) taken() [][]byte {
@@ -149,14 +165,14 @@ func TestFlowDuplicatorTail(t *testing.T) {
 	d.noteInner(plain)
 	d.outbound([][]byte{wgTransport(d, len(plain), 1)})
 	d.outbound([][]byte{wgTransport(d, len(plain), 2)}) // resets the tail timer
-	time.Sleep(4 * dupTailGap)
+	time.Sleep(3 * cuventransport.FlowDupTailGapMax)
 	got := h.taken()
 	if len(got) != 1 || got[0][len(got[0])-1] != 2 {
 		t.Fatalf("tail copies: %d", len(got))
 	}
 	d.noteInner(dupTestTCP(60, 0x02))
 	d.outbound([][]byte{wgTransport(d, 60, 3)})
-	time.Sleep(4 * dupTailGap)
+	time.Sleep(3 * cuventransport.FlowDupTailGapMax)
 	if got := h.taken(); len(got) != 2 {
 		t.Fatalf("a flow start was copied again as a tail: %d copies", len(got))
 	}
@@ -210,7 +226,8 @@ collect:
 // a client that did not ask gets no copies.
 func TestFlowDuplicationRelayDirection(t *testing.T) {
 	for _, asked := range []bool{true, false} {
-		env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{
+		var relayCopies atomic.Uint64
+		env := itestStart(t, cuventransport.RelayConfig{FlowDupCopies: &relayCopies, Negotiation: cuventransport.Negotiation{
 			Offer: cuventransport.NegSetOf(cuventransport.NegDup)}}, cuventransport.HTTPS3Options{})
 		cfg := env.cfg
 		cfg.Carriers = []Carrier{CarrierHTTPS3}
@@ -219,7 +236,7 @@ func TestFlowDuplicationRelayDirection(t *testing.T) {
 		client := itestOpen(t, ctx, cfg, itestHealth())
 		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
 		time.Sleep(3 * cuventransport.FlowDupIdle)
-		before := cuventransport.FlowDupCopies.Load()
+		before := relayCopies.Load()
 		var down [][]byte
 		for i := range 3 {
 			p := makeTestPacket(itestServer, itestClient, 300+100*i)
@@ -250,10 +267,83 @@ func TestFlowDuplicationRelayDirection(t *testing.T) {
 				t.Fatalf("asked %v: packet %d reached the client %d times", asked, i, seen[string(p)])
 			}
 		}
-		copies := cuventransport.FlowDupCopies.Load() - before
+		copies := relayCopies.Load() - before
 		if asked && copies < 2 || !asked && copies != 0 {
 			t.Fatalf("asked %v: the relay sent %d copies (want ≥ 2 when asked: the idle start and the tail; 0 otherwise)", asked, copies)
 		}
 		cancel()
+	}
+}
+
+// TestFlowDuplicatorStaleEntries is R1's probe: entries of packets wireguard-go flushed unsent (staged without a
+// session for RekeyAttemptTime) must not take the place of a later SYN of the same padded length.
+func TestFlowDuplicatorStaleEntries(t *testing.T) {
+	h := newDupHarness(true)
+	d := h.d
+	ack, syn := dupTestTCP(52, 0x10), dupTestTCP(60, 0x02)
+	if d.wireLen(len(ack)) != d.wireLen(len(syn)) {
+		t.Fatal("the probe needs equal padded lengths")
+	}
+	for range 3 {
+		d.noteInner(ack) // staged, then flushed unsent
+	}
+	h.advance(dupStale + time.Second)
+	d.noteInner(syn)
+	d.noteInner(ack)
+	d.outbound([][]byte{wgTransport(d, len(syn), 1), wgTransport(d, len(ack), 2)})
+	got := h.taken()
+	if len(got) != 1 || got[0][len(got[0])-1] != 1 {
+		t.Fatalf("copies %d, want the SYN's message only", len(got))
+	}
+	d.stop()
+}
+
+// TestFlowDuplicatorCarrierChange: a copy scheduled on HTTPS/3 is not sent once the carrier has changed (or the
+// switch went off), and a tail is not charged to the budget then.
+func TestFlowDuplicatorCarrierChange(t *testing.T) {
+	h := newDupHarness(true)
+	var pending []func()
+	h.d.after = func(_ time.Duration, f func()) { pending = append(pending, f) }
+	initiation := make([]byte, 148)
+	initiation[0] = wgTypeInitiation
+	h.d.outbound([][]byte{initiation})
+	h.enabled.Store(false)
+	for _, f := range pending {
+		f()
+	}
+	if len(h.taken()) != 0 || h.d.copies.Load() != 0 {
+		t.Fatal("a copy went out after the carrier changed")
+	}
+	dups := h.d.dups
+	h.d.tail = append(h.d.tail[:0], wgTransport(h.d, 300, 9)...)
+	h.d.tailEpoch = h.d.epoch
+	h.d.tailDue()
+	if h.d.dups != dups || len(h.taken()) != 0 {
+		t.Fatal("a tail was charged or sent while not on HTTPS/3")
+	}
+	h.d.stop()
+}
+
+// TestFlowDuplicationOffIsInert (R1): with the switch off over HTTPS/3 nothing is wrapped and no copy is sent,
+// whatever the traffic.
+func TestFlowDuplicationOffIsInert(t *testing.T) {
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{})
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	client := itestOpen(t, ctx, cfg, itestHealth())
+	if client.dup != nil {
+		t.Fatal("the TUN and bind are wrapped with the switch off")
+	}
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+	for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0), makeTestPacket(itestClient, itestServer, 700)} {
+		if err := client.WritePacket(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := client.FlowDuplicates(); n != 0 {
+		t.Fatalf("%d copies with the switch off", n)
 	}
 }

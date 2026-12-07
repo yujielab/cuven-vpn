@@ -313,9 +313,9 @@ test -tags advlab ./wg -run '^TestCCLab$' -count=1 -timeout 0 -v` (about 9 minut
 
 - Go API: `wg.Config.FlowDuplication bool` (实验性, off by default); `Tunnel.FlowDuplicates()` counts the copies
   sent. The app must not set it in 高安全 or 智能; it acts only while the carrier is HTTPS/3.
-- What is copied, once, 10 ms after the original: WireGuard handshake initiations and responses; the transport
+- What is copied, once, 8–15 ms (drawn per copy) after the original: WireGuard handshake initiations and responses; the transport
   message carrying an inner TCP SYN, a QUIC Initial (long header, ≥ 1200 B) or a DNS query (UDP or TCP to port
-  53); and a burst's last data message after 5 ms of silence (whose loss the inner sender only finds by its RTO).
+  53); and a burst's last data message after 4–8 ms (drawn per burst) of silence (whose loss the inner sender only finds by its RTO).
   Copies are capped at 3 % of the bytes sent plus 16 KiB at the start. The inner packets are classified as
   wireguard-go reads them from the TUN and matched in order (and by padded length) to the messages the bind sends;
   with the switch off neither the TUN nor the bind is wrapped.
