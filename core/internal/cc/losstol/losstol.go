@@ -127,7 +127,7 @@ type Controller struct {
 	roundPkts          int
 	roundRTTSum        time.Duration
 	roundRTTN          int
-	roundRTTMax        time.Duration
+	roundRTTMin        time.Duration
 	roundCE            bool
 	lastBackoffRound   int64
 	excessRounds       int
@@ -257,7 +257,9 @@ func (c *Controller) OnRTTUpdated() {
 	}
 	c.roundRTTSum += r
 	c.roundRTTN++
-	c.roundRTTMax = max(c.roundRTTMax, r)
+	if c.roundRTTMin == 0 || r < c.roundRTTMin {
+		c.roundRTTMin = r
+	}
 }
 
 func (c *Controller) OnCongestionEvent(_ int64, ecn bool) {
@@ -379,15 +381,16 @@ func (c *Controller) maxBW() float64 {
 func (c *Controller) endRound() {
 	defer func() {
 		c.roundAcked, c.roundLost, c.roundPkts, c.roundRTTSum, c.roundRTTN, c.roundCE = 0, 0, 0, 0, 0, false
-		c.roundRTTMax = 0
+		c.roundRTTMin = 0
 	}()
 	c.floor *= floorDecay
 	queued, clear := false, false
 	if c.roundRTTN > 0 && c.minRTT > 0 {
-		mean := c.roundRTTSum / time.Duration(c.roundRTTN)
-		queued = mean-c.minRTT > c.minRTT/4+2*time.Millisecond
-		// No sample of the round saw a queue: its loss cannot be a full buffer's.
-		clear = c.roundRTTMax-c.minRTT <= c.minRTT/8+2*time.Millisecond
+		// The round's smallest RTT sample is its standing queue: receivers delay ACKs (QUIC's max_ack_delay, up to
+		// 25 ms), which inflates the mean and the maximum of a round's samples but not its minimum.
+		standing := c.roundRTTMin - c.minRTT
+		queued = standing > c.minRTT/4+2*time.Millisecond
+		clear = standing <= c.minRTT/8+2*time.Millisecond
 	}
 	if queued {
 		c.queueRounds++

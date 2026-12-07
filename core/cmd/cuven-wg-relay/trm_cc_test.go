@@ -6,10 +6,15 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 )
 
-// TestTrmBBR3FollowsExperimental: trm sessions get BBRv3 exactly when a bb3 grant could (-bbr3-experimental before
-// the gate), BBRv1 otherwise.
+// TestTrmBBR3FollowsExperimental: with -trm-cc bbr3, trm sessions get BBRv3 exactly when a bb3 grant could
+// (-bbr3-experimental before the gate), BBRv1 otherwise; with the default -trm-cc bbr1, never.
 func TestTrmBBR3FollowsExperimental(t *testing.T) {
-	t.Cleanup(func() { bbr3.EnableExperimental(false) })
+	t.Cleanup(func() { bbr3.EnableExperimental(false); trmCC = "bbr1" })
+	bbr3.EnableExperimental(true)
+	if trmBBR3() {
+		t.Fatal("-trm-cc bbr1 (the default) gave trm sessions BBRv3")
+	}
+	trmCC = "bbr3"
 	bbr3.EnableExperimental(false)
 	if trmBBR3() != (bbr3.GatePassed && bbr3Available) {
 		t.Fatal("trm BBRv3 without the gate or -bbr3-experimental")
