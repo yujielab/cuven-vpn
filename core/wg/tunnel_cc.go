@@ -13,8 +13,8 @@ const (
 	TunnelCCBreaker                 // 「断路器（实验性）」: NewReno with patch 15; asks for tcc
 	TunnelCCBBR3                    // 「BBRv3（实验性）」: asks for bb3
 	TunnelCCAuto                    // 「自动（实验性）」: Config.CCChooser picks one of the above per carrier connection
-	// TunnelCCBBR1 is only reported (UplinkCCStatus.InEffect), never asked for: BBRv1 (quic-go's
-	// internal/congestion/bbr), TCP-TERM's loss-tolerant outer controller until BBRv3 installs.
+	// TunnelCCBBR1 is BBRv1 (quic-go's internal/congestion/bbr): TCP-TERM's loss-tolerant outer controller until
+	// BBRv3 installs, and 自动's loss-tolerant upload controller (asked for, upload only: no NEG bit for downlink).
 	TunnelCCBBR1
 )
 
@@ -28,7 +28,7 @@ func resolveTunnelCC(cfg Config) TunnelCC {
 			cc = cfg.CCChooser()
 		}
 	}
-	if cc > TunnelCCBBR3 {
+	if cc == TunnelCCAuto || cc > TunnelCCBBR1 {
 		return TunnelCCNewReno
 	}
 	return cc

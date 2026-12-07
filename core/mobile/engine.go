@@ -130,6 +130,9 @@ type Engine struct {
 	auto     ccAuto
 	// autoOn is set when a start runs 自动 (not in 高安全模式).
 	autoOn atomic.Bool
+	// smart is 智能's carrier engine (smart.go); smartHigh is the latest start's 高安全模式.
+	smart     smartState
+	smartHigh atomic.Bool
 	// wakeRedial is the 唤醒后立即重连 switch (SetWakeRedial, DESIGN19 REL-B): off by default.
 	wakeRedial atomic.Bool
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
@@ -293,8 +296,20 @@ type packetTunnel interface {
 // transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine {
 	quiet()
-	return &Engine{level: cover.Balanced, tunnelCC: pushTunnelCC()}
+	return &Engine{level: cover.Balanced, tunnelCC: newEngineTunnelCC()}
 }
+
+// newEngineTunnelCC merges the two switches (merge r16-shield × r16-decide): defaultTunnelCC, unless the Solomon
+// push's pushAutoCC is off, which restores NewReno.
+func newEngineTunnelCC() int64 {
+	if pushTunnelCC() == tunnelCCNewReno {
+		return tunnelCCNewReno
+	}
+	return defaultTunnelCC
+}
+
+// defaultTunnelCC is a new engine's congestion control (the switch: tunnelCCNewReno restores the old default).
+var defaultTunnelCC = tunnelCCAuto
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
 // StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
@@ -696,6 +711,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	if reporter, ok := stack.(ccReporter); ok && carrier == carrierHTTPS3 {
 		crash.Go("mobile/engine:691 watchCC", func() { watchCC(live, reporter) })
 	}
+	e.startSmart(live, stack, e.smartHigh.Load())
 	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
 		crash.Go("mobile/engine:694 e.feedAuto", func() { e.feedAuto(live, viewer) })
 	}

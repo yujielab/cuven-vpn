@@ -74,6 +74,7 @@ func (e *Engine) tunnelCCMode() int64 {
 func (e *Engine) tunnelCCConfig(highSecurity bool) (wg.TunnelCC, func() wg.TunnelCC) {
 	mode := e.tunnelCCMode()
 	e.autoOn.Store(!highSecurity && mode == tunnelCCAuto)
+	e.smartHigh.Store(highSecurity)
 	if highSecurity || mode < tunnelCCNewReno || mode > tunnelCCAuto {
 		return wg.TunnelCCNewReno, nil
 	}
@@ -112,9 +113,39 @@ type ccReporter interface {
 	CarrierLimits() wg.CarrierLimits
 }
 
-// ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
-// cells. Until wire's table (docs/roadmap/handoff/wire.md) sets it, it is 断路器, which needs no relay gate.
-var ccLossyLong = tunnelCCBreaker
+// tunnelCCBBR1 is BBRv1 (quic-go's BBR, as TUIC and Hysteria ship it): 自动's loss-tolerant upload controller. Not a
+// SetTunnelCC value; the download stays the relay's.
+const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
+
+// ccLossyLong is L, the controller 自动 picks on a lossy, long path: a three-way switch (lead decision), set by name
+// with SetLossyUploader: "bbr1" (the default: shape measured BBRv1 ahead of BBRv3 at 3 % loss, n=10, and it is what
+// TUIC and Hysteria ship), "losstol" (r17-losscc's loss-tolerant controller, once it registers its value in
+// ccLossTol) or "bbr3". shield's composed lossy A/B decides between bbr1 and losstol for the final default.
+var ccLossyLong = tunnelCCBBR1
+
+// ccLossTol is r17-losscc's loss-tolerant controller as a wg.TunnelCC value; -1 until it registers one (then
+// SetLossyUploader("losstol") selects it).
+var ccLossTol int64 = -1
+
+// SetLossyUploader picks 自动's lossy, long-path uploader by name (bbr1, losstol, bbr3) for the next start; it reports
+// whether the name is known (losstol only once registered).
+func SetLossyUploader(name string) bool {
+	quiet()
+	switch name {
+	case "bbr1":
+		ccLossyLong = tunnelCCBBR1
+	case "bbr3":
+		ccLossyLong = tunnelCCBBR3
+	case "losstol":
+		if ccLossTol < 0 {
+			return false
+		}
+		ccLossyLong = ccLossTol
+	default:
+		return false
+	}
+	return true
+}
 
 // ccClean is the controller 自动 picks on a clean path and starts a new network with. The Solomon push sets it to
 // BBRv3 (push_defaults.go): bufferbloat is not loss, so a clean window can still sit behind a deep FIFO, where
