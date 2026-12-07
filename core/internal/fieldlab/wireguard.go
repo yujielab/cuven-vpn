@@ -87,6 +87,9 @@ type WGSetup struct {
 	// dials itself ("ip:port"), which the client dials through the tunnel.
 	TCPTermination bool
 	HostBulk       string
+	// ServeInner, when set, is started with the server's inner stack once it is up (extra inner services, such as
+	// an HTTPS origin for the classifier cell's application workload). Not saved.
+	ServeInner func(*Stack) `json:"-"`
 	// EnvelopeV4 makes the relay offer the version 4 envelope on both carrier kinds (NEG ev4 and e4c, the relay's
 	// -envelope-v4 h3,tcp) and the client ask for it (wg.Config.EnvelopeV4).
 	EnvelopeV4 bool
@@ -196,6 +199,9 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 		return err
 	}
 	go ServeBulkTo(l, s.ResultDir)
+	if s.ServeInner != nil {
+		go s.ServeInner(t.stack)
+	}
 	if d, err := time.ParseDuration(os.Getenv("CUVEN_FIELDLAB_CWND")); err == nil && d > 0 {
 		go t.stack.TraceTCP(ctx, d, os.Stderr)
 	}
