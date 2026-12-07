@@ -18,7 +18,7 @@
 //     and holds it off for a while, so the guard never starves the tunnel against cross traffic.
 //
 // Every method runs on the connection's run loop (patch 19's contract), so the guard needs no lock. The process-wide
-// switch is Enabled (SetEnabled), on by default; Wrap returns the controller unchanged when it is off.
+// switch is Enabled (SetEnabled), off by default (parked, see SetEnabled); Wrap returns the controller unchanged when it is off.
 package police
 
 import (
@@ -33,7 +33,7 @@ import (
 )
 
 var (
-	disabled       atomic.Bool // inverted so the zero value is on
+	enabled        atomic.Bool // off by default: see SetEnabled
 	policerOff     atomic.Bool
 	bloatOff       atomic.Bool
 	wrappedCount   atomic.Uint64
@@ -43,16 +43,22 @@ var (
 	probeRaisesCnt atomic.Uint64
 )
 
-// SetEnabled is the process-wide switch (default on). Controllers wrapped afterwards read it; it does not unwrap
-// controllers already installed.
-func SetEnabled(on bool) { disabled.Store(!on) }
+// SetEnabled is the process-wide switch, OFF by default (parked): a quick local A/B (NewReno, advlab cells, 6 s,
+// one run) showed no win. The policer detector never fired: NewReno's sawtooth at 20 Mbit/s and 80 ms gives one
+// loss episode per ~5 s, so two agreeing episodes need longer flows. The bloat cap fired but measured worse on the
+// 2 s-queue cell (down 16.7→15.4 Mbit/s, p99 189→338 ms; up 16.3→14.5, p99 328→687). Controllers wrapped afterwards
+// read it; it does not unwrap controllers already installed.
+func SetEnabled(on bool) { enabled.Store(on) }
 
 // Enabled reports the switch.
-func Enabled() bool { return !disabled.Load() }
+func Enabled() bool { return enabled.Load() }
 
-// SetPolicer and SetBloat turn the two detectors on or off separately (both on by default). They are read live.
+// SetPolicer and SetBloat turn the two detectors on or off separately (policer on, bloat off by default, within
+// SetEnabled). They are read live.
 func SetPolicer(on bool) { policerOff.Store(!on) }
 func SetBloat(on bool)   { bloatOff.Store(!on) }
+
+func init() { bloatOff.Store(true) }
 
 // Stats are process-wide counters, for 诊断 and the lab.
 type Stats struct {
@@ -67,24 +73,25 @@ func ReadStats() Stats {
 
 // Parameters. They are the guard's own starting values until the LOSSY cells set them.
 const (
-	histRounds = 16 // rounds kept for detection
+	histRounds = 64 // rounds kept for detection
 
 	// Policer.
-	policerMinLossyRounds = 3    // lossy rounds needed, within histRounds
-	policerRateSpread     = 0.15 // lossy-round rates within ±15 % of their median
-	policerRTTInflation   = 1.3  // a lossy round's lowest RTT ≤ 1.3·minRTT + policerRTTSlack: no queue before the drop
-	policerRTTSlack       = 5 * time.Millisecond
-	policerMinLossRatio   = 0.01 // a round counts as lossy at ≥ 1 % of its bytes lost
-	policerPaceFraction   = 0.95 // pace just under the policed rate
-	policerWindowGain     = 1.5  // window cap: rate · sRTT · gain
-	policerProbeAfter     = 8    // loss-free capped rounds before the cap starts to grow
-	policerProbeGrowth    = 1.03 // per loss-free capped round after that
-	policerReleaseRounds  = 128  // loss-free capped rounds after which the policer is forgotten
+	policerMinEpisodes   = 2    // loss episodes needed, within histRounds
+	policerMaxLossyShare = 3    // at most 1/3 of the kept rounds lossy: more is random loss
+	policerRateSpread    = 0.15 // lossy-round rates within ±15 % of their median
+	policerRTTInflation  = 1.3  // a lossy round's lowest RTT ≤ 1.3·minRTT + policerRTTSlack: no queue before the drop
+	policerRTTSlack      = 5 * time.Millisecond
+	policerMinLossRatio  = 0.005 // a round counts as lossy at ≥ 0.5 % of its bytes lost
+	policerPaceFraction  = 0.95  // pace just under the policed rate
+	policerWindowGain    = 1.5   // window cap: rate · sRTT · gain
+	policerProbeAfter    = 64    // loss-free capped rounds before the cap starts to grow
+	policerProbeGrowth   = 1.01  // per loss-free capped round after that
+	policerReleaseRounds = 512   // loss-free capped rounds after which the policer is forgotten
 
 	// Bloat.
 	bloatInflation     = 1.5 // a round's lowest RTT ≥ 1.5·minRTT …
 	bloatSlack         = 20 * time.Millisecond
-	bloatRounds        = 4    // … for this many consecutive rounds
+	bloatRounds        = 2    // … for this many consecutive rounds
 	bloatFlat          = 1.10 // and the rate grew by less than 10 % over them
 	bloatWindowGain    = 1.25 // window cap: bestRate · minRTT · gain + bloatExtraPackets
 	bloatExtraPackets  = 3
@@ -94,6 +101,16 @@ const (
 	paceBurstPackets   = 2 // own pacer's burst allowance
 	minRateBytesPerSec = 16 << 10
 )
+
+const (
+	ackRing        = 512
+	rateWindowRTTs = 2
+)
+
+type ackPoint struct {
+	t   time.Time
+	cum int64
+}
 
 type round struct {
 	rate     float64 // delivery rate, bytes/s; 0: app-limited or too short
@@ -130,9 +147,19 @@ type Guard struct {
 	bloatStuck   int
 	bloatHoldTil time.Time
 
+	// Delivery-rate samples: cumulative bytes acknowledged at each ACK event, a ring of ackRing entries; the round's
+	// peak rate over a window of rateWindowRTTs min RTTs.
+	cumAcked  int64
+	acks      [ackRing]ackPoint
+	ackN      int
+	ackPos    int
+	roundPeak float64
+
 	// Own pacer, used when the guard caps pacing and the inner controller paces itself.
 	nextSend time.Time
 }
+
+var debugRounds = false
 
 // Wrap returns c guarded, or c itself when the switch is off or c is nil. The result keeps c's optional
 // interfaces (SelfPacing, BypassExcluding, AppLimitedAware).
@@ -174,6 +201,7 @@ func (g *Guard) Start(s congestion.State) {
 	g.policedRate, g.cleanRounds = 0, 0
 	g.bloatStreak, g.bloatCap, g.bloatStuck = 0, 0, 0
 	g.nextSend = time.Time{}
+	g.cumAcked, g.ackN, g.ackPos, g.roundPeak = 0, 0, 0, 0
 	g.inner.Start(s)
 }
 
@@ -219,6 +247,7 @@ func (g *Guard) OnAckEvent(e congestion.AckEvent) {
 	largest := int64(-1)
 	for _, a := range e.Acked {
 		g.roundAcked += int64(a.Bytes)
+		g.cumAcked += int64(a.Bytes)
 		if a.PacketNumber > largest {
 			largest = a.PacketNumber
 		}
@@ -228,8 +257,11 @@ func (g *Guard) OnAckEvent(e congestion.AckEvent) {
 			g.roundLost += int64(l.Bytes)
 		}
 	}
+	if len(e.Acked) > 0 {
+		g.sampleRate(e.Time)
+	}
 	g.inner.OnAckEvent(e)
-	if g.roundEnd >= 0 && largest >= g.roundEnd {
+	if g.roundEnd >= 0 && largest >= g.roundEnd && e.Time.Sub(g.roundStart) >= max(g.minRTT(), time.Millisecond) {
 		g.endRound(e.Time)
 	}
 }
@@ -250,6 +282,37 @@ func (g *Guard) ExcludesBypass() bool {
 	return false
 }
 
+// sampleRate records the ACK event and updates the round's peak delivery rate over the last rateWindowRTTs min RTTs.
+func (g *Guard) sampleRate(now time.Time) {
+	g.acks[g.ackPos] = ackPoint{now, g.cumAcked}
+	g.ackPos = (g.ackPos + 1) % ackRing
+	if g.ackN < ackRing {
+		g.ackN++
+	}
+	mr := g.minRTT()
+	if mr <= 0 {
+		return
+	}
+	from := now.Add(-rateWindowRTTs * mr)
+	var base ackPoint
+	found := false
+	for i := 1; i <= g.ackN; i++ {
+		p := g.acks[(g.ackPos-i+ackRing)%ackRing]
+		if p.t.Before(from) {
+			base, found = p, true
+			break
+		}
+	}
+	if !found {
+		return // less than a window of history
+	}
+	if el := now.Sub(base.t); el > 0 {
+		if r := float64(g.cumAcked-base.cum) / el.Seconds(); r > g.roundPeak {
+			g.roundPeak = r
+		}
+	}
+}
+
 func (g *Guard) minRTT() time.Duration {
 	if g.rtt == nil {
 		return 0
@@ -267,11 +330,12 @@ func (g *Guard) srtt() time.Duration {
 func (g *Guard) endRound(now time.Time) {
 	r := round{lossy: false, minRTT: g.roundMinRTT, appLimit: g.roundAppLimit}
 	total := g.roundAcked + g.roundLost
-	if el := now.Sub(g.roundStart); el > time.Millisecond && g.roundAcked > 0 {
-		r.rate = float64(g.roundAcked) / el.Seconds()
-	}
-	if total > 0 && float64(g.roundLost) >= policerMinLossRatio*float64(total) {
+	r.rate = g.roundPeak
+	if total > 0 && g.roundLost > 0 && float64(g.roundLost) >= policerMinLossRatio*float64(total) {
 		r.lossy = true
+	}
+	if debugRounds {
+		println("police round", int(r.rate*8/1e6*100), r.lossy, g.roundLost, total, r.minRTT/time.Millisecond, g.minRTT()/time.Millisecond, r.appLimit)
 	}
 	g.hist[g.histPos] = r
 	g.histPos = (g.histPos + 1) % histRounds
@@ -279,7 +343,7 @@ func (g *Guard) endRound(now time.Time) {
 		g.histN++
 	}
 	g.roundEnd, g.roundStart = g.lastSent+1, now
-	g.roundAcked, g.roundLost, g.roundMinRTT, g.roundAppLimit = 0, 0, 0, false
+	g.roundAcked, g.roundLost, g.roundMinRTT, g.roundAppLimit, g.roundPeak = 0, 0, 0, false, 0
 
 	if !policerOff.Load() {
 		g.judgePolicer(r)
@@ -293,13 +357,14 @@ func (g *Guard) endRound(now time.Time) {
 	}
 }
 
-// judgePolicer looks for lossy rounds at a stable rate with no queue before the drop.
+// judgePolicer looks for loss episodes (runs of lossy rounds between loss-free ones) at a stable delivery rate with
+// no queue before the drop. Loss in most rounds is random loss, not a policer, and is left alone.
 func (g *Guard) judgePolicer(last round) {
 	mr := g.minRTT()
 	if g.policedRate > 0 {
 		if last.lossy {
 			g.cleanRounds = 0
-		} else if !last.appLimit {
+		} else {
 			g.cleanRounds++
 			if g.cleanRounds > policerReleaseRounds {
 				g.policedRate, g.cleanRounds = 0, 0
@@ -315,29 +380,47 @@ func (g *Guard) judgePolicer(last round) {
 		return
 	}
 	var rates []float64
+	lossyRounds := 0
 	limit := time.Duration(float64(mr)*policerRTTInflation) + policerRTTSlack
+	inEpisode, epRate, epOK := false, 0.0, false
+	flush := func() {
+		if inEpisode && epOK && epRate > 0 {
+			rates = append(rates, epRate)
+		}
+		inEpisode, epRate, epOK = false, 0, false
+	}
 	for i := 0; i < g.histN; i++ {
-		r := g.hist[i]
-		if !r.lossy || r.appLimit || r.rate <= 0 {
+		r := g.hist[(g.histPos-g.histN+i+histRounds)%histRounds]
+		if !r.lossy {
+			flush()
 			continue
 		}
-		if r.minRTT > 0 && r.minRTT > limit {
-			continue // a queue stood before this drop: a bottleneck, not a policer
+		lossyRounds++
+		if !inEpisode {
+			inEpisode, epOK = true, true
 		}
-		rates = append(rates, r.rate)
+		// An episode's rate is its best round's; any round with a queue before the drop makes it a bottleneck's.
+		epRate = max(epRate, r.rate)
+		if r.minRTT > 0 && r.minRTT > limit {
+			epOK = false
+		}
 	}
-	if len(rates) < policerMinLossyRounds {
+	flush()
+	if len(rates) < policerMinEpisodes || lossyRounds*policerMaxLossyShare > g.histN {
 		return
 	}
-	sort.Float64s(rates)
-	med := rates[len(rates)/2]
+	// The newest episodes must agree within policerRateSpread of their median.
+	rates = rates[max(0, len(rates)-4):]
+	sorted := append([]float64(nil), rates...)
+	sort.Float64s(sorted)
+	med := sorted[len(sorted)/2]
 	in := 0
 	for _, v := range rates {
 		if math.Abs(v-med) <= policerRateSpread*med {
 			in++
 		}
 	}
-	if in < policerMinLossyRounds {
+	if in < policerMinEpisodes {
 		return
 	}
 	if g.policedRate == 0 {
@@ -349,7 +432,7 @@ func (g *Guard) judgePolicer(last round) {
 // judgeBloat caps the window at the BDP while a standing queue does not move.
 func (g *Guard) judgeBloat(last round, now time.Time) {
 	mr := g.minRTT()
-	if mr <= 0 || last.appLimit || last.minRTT <= 0 || now.Before(g.bloatHoldTil) {
+	if mr <= 0 || last.minRTT <= 0 || now.Before(g.bloatHoldTil) {
 		g.bloatStreak = 0
 		if now.Before(g.bloatHoldTil) {
 			g.bloatCap = 0
@@ -402,7 +485,7 @@ func (g *Guard) judgeBloat(last round, now time.Time) {
 func (g *Guard) bestRate() float64 {
 	best := 0.0
 	for i := 0; i < g.histN; i++ {
-		if r := g.hist[i]; !r.appLimit && r.rate > best {
+		if r := g.hist[i]; r.rate > best {
 			best = r.rate
 		}
 	}
