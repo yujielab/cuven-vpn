@@ -182,7 +182,8 @@ so a check there would test nothing.
 - **`localNetworkAllowed`: pass the profile's `excludeLocalNetworks`** (`!blockLAN`; true on new profiles, see
   `TunnelRoutingPolicy.swift`). Then the router and its resolver are reached outside the tunnel **by design**: the
   dns and lan probes whose target lies in one of the bound interface's **attached subnets** (read from the
-  interface) are not run and read 「按设置允许（局域网不经隧道）」 (`local_allowed`), never a leak or a pass.
+  interface when `control` runs, and kept for the whole check) are not run and read 「按设置允许（局域网不经隧道）」
+  (`local_allowed`), never a leak or a pass.
   `excludeLocalNetworks` exempts only attached subnets, so any other resolver is still probed, private or not: an
   ISP's handed out by DHCP, a carrier's 10.x resolver off a point-to-point cellular link.
   **With the LAN excluded, the witness is the meaningful probe.**

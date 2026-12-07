@@ -193,7 +193,7 @@ func (c *LeakCheck) Control() string {
 	cfg := c.snapshotLocked()
 	c.mu.Unlock()
 	// The interface's addresses now: later rounds count only while it keeps them (leakcheck.Control).
-	results, addrs := leakcheck.Control(context.Background(), c.dialer, cfg)
+	results, snap := leakcheck.Control(context.Background(), c.dialer, cfg)
 	clear(cfg.RelayKey)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -201,7 +201,8 @@ func (c *LeakCheck) Control() string {
 		return leakReport{Phase: "control"}.json()
 	}
 	// Kept with the generation it started at: if the network changed during it, later verdicts see that.
-	c.control, c.cfg.LinkAddrs, c.controlGen = results, addrs, gen
+	// The interface's addresses and attached subnets as the control saw them hold for the rest of the check.
+	c.control, c.cfg.LinkAddrs, c.cfg.Prefixes, c.controlGen = results, snap.LinkAddrs, snap.Prefixes, gen
 	return leakReport{Phase: "control", Results: results}.json()
 }
 

@@ -476,3 +476,51 @@ func TestLeakCheckLocalNetworkAllowed(t *testing.T) {
 		t.Fatal("sampled every", ms, "ms:", out)
 	}
 }
+
+// With a long timeout the 16-round cap binds and rounds start less often than every 200 ms: sampledEveryMs and the
+// pass's wording give the measured gap, the same N in both.
+func TestLeakCheckMeasuredSampling(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("binds to lo")
+	}
+	leakTestLoopback = true
+	t.Cleanup(func() { leakTestLoopback = false })
+	resolver, _ := net.ListenPacket("udp4", "127.0.0.1:0") // answers the control only
+	defer resolver.Close()
+	var answer atomic.Bool
+	answer.Store(true)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := resolver.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if answer.Load() {
+				resolver.WriteTo(buf[:n], from)
+			}
+		}
+	}()
+	defer leakcheck.SetDNSPortForTest(uint16(resolver.LocalAddr().(*net.UDPAddr).Port))()
+	c, err := NewLeakCheck(`{"interfaceName":"lo","resolver4":"127.0.0.1","timeoutMs":4000}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if control := c.Control(); !strings.Contains(control, `"answered":true`) {
+		t.Fatal(control)
+	}
+	answer.Store(false)
+	if err := c.StartTransition("reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4500 * time.Millisecond) // 16 rounds by 3.2 s, the next only when the first ends at 4 s
+	out, err := c.FinishTransition()
+	m := regexp.MustCompile(`"sampledEveryMs":(\d+)`).FindStringSubmatch(out)
+	if err != nil || m == nil {
+		t.Fatal(out, err)
+	}
+	if ms, _ := strconv.Atoi(m[1]); ms <= 200 || !strings.Contains(out, "每 "+m[1]+" 毫秒采样一次") {
+		t.Fatalf("sampled every %s ms: %s", m[1], out)
+	}
+}

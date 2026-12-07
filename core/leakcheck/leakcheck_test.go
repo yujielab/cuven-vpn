@@ -474,7 +474,7 @@ func TestLeakLink(t *testing.T) {
 	}
 	// Control: no address at the start, or a change during it, and every reading is an error (answered or not).
 	set()
-	if r, got := Control(t.Context(), PlainDialer, cfg); got != nil || !r[0].Err || !r[1].Err {
+	if r, got := Control(t.Context(), PlainDialer, cfg); len(got.LinkAddrs) != 0 || !r[0].Err || !r[1].Err {
 		t.Errorf("a control without an address: %+v %v", r, got)
 	}
 	set(a, v6a)
@@ -483,7 +483,7 @@ func TestLeakLink(t *testing.T) {
 		t.Errorf("a control across a change: %+v", r)
 	}
 	set(a, v6a)
-	if r, got := Control(t.Context(), PlainDialer, cfg); r[1].Err || !r[1].Answered || !slices.Equal(got, []netip.Addr{a, v6a}) {
+	if r, got := Control(t.Context(), PlainDialer, cfg); r[1].Err || !r[1].Answered || !slices.Equal(got.LinkAddrs, []netip.Addr{a, v6a}) {
 		t.Errorf("a control: %+v %v", r, got)
 	}
 	if !sameLink([]netip.Addr{v6a}, []netip.Addr{v6a}) || sameLink([]netip.Addr{v6a}, []netip.Addr{a, v6a}) {
@@ -735,5 +735,41 @@ func TestLeakDuringGap(t *testing.T) {
 	_, gap = DuringGap(ctx, t.Context(), PlainDialer, cfg, 10*time.Millisecond)
 	if gap < 500*time.Millisecond {
 		t.Fatalf("gap %v with the cap reached", gap)
+	}
+}
+
+// DuringGap counts the unsampled tail: stopped well after its only round started, the gap is that whole time.
+func TestLeakDuringGapTail(t *testing.T) {
+	silent, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+	defer silent.Close()
+	dnsPort = uint16(silent.LocalAddr().(*net.UDPAddr).Port)
+	t.Cleanup(func() { dnsPort = 53 })
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer cancel()
+	rounds, gap := DuringGap(ctx, t.Context(), PlainDialer, Config{Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: 100 * time.Millisecond}, 10*time.Second)
+	if len(rounds) != 1 || gap < 350*time.Millisecond {
+		t.Fatalf("%d rounds, gap %v: the tail after the last round is unsampled", len(rounds), gap)
+	}
+}
+
+// Control freezes the attached subnets: the set of probes stays the control's when the subnets change later.
+func TestLeakControlFreezesPrefixes(t *testing.T) {
+	gateway, _ := net.Listen("tcp4", "127.0.0.1:0")
+	defer gateway.Close()
+	var mu sync.Mutex
+	prefixes := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	cfg := Config{Gateway: netip.MustParseAddr("127.0.0.1"), GatewayPort: uint16(gateway.Addr().(*net.TCPAddr).Port),
+		Relay4: netip.MustParseAddrPort("127.0.0.1:1"), RelayKey: make([]byte, 32), LocalNetworkAllowed: true,
+		Timeout:  200 * time.Millisecond,
+		Prefixes: func() []netip.Prefix { mu.Lock(); defer mu.Unlock(); return slices.Clone(prefixes) }}
+	_, snap := Control(t.Context(), PlainDialer, cfg)
+	mu.Lock()
+	prefixes = nil // the subnets change after the control
+	mu.Unlock()
+	if p := snap.Probes(); !slices.Equal(p, []Probe{Witness4}) || len(snap.Allowed()) != 1 {
+		t.Fatalf("after the subnets changed: probes %v, allowed %+v", p, snap.Allowed())
+	}
+	if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4, LAN}) {
+		t.Fatalf("the live config: %v", p)
 	}
 }
