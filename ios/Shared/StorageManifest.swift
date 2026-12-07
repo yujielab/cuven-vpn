@@ -127,6 +127,11 @@ enum StorageManifest {
         KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",
                         detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
+        // ConfigurationMirrorKeychain: written by the app on every save, read by the extension only
+        // when iOS starts it with a configuration that lost its providerConfiguration.
+        KeychainService(service: "dev.cuven.vpn.config-mirror", site: .app, title: "VPN 配置副本",
+                        detail: "为兼容重签名保存的一份 VPN 配置（服务器地址、端口、证书指纹和开关，以及钥匙串中凭据的引用，不含密钥），删除配置和密钥时删除",
+                        holds: .server, accessibility: .afterFirstUnlockThisDeviceOnly),
         // LastStopKeychain: written by the tunnel extension in the credential's group, for 诊断.
         KeychainService(service: "dev.cuven.vpn.last-stop", site: .app, title: "上次结束记录",
                         detail: "隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除配置和密钥时删除",

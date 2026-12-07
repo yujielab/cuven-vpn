@@ -761,4 +761,112 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(document.text.hasSuffix("【隧道核心内部错误】\n" + f.corePanic!), "frames go into the copy")
         XCTAssertNil(DiagnosticsDocument.make(facts()).appendix)
     }
+
+    /// The owner's field case: one App ID for app and extension, every configuration 「其他」. 诊断
+    /// names the cause (rule 9) instead of 「配置重复」.
+    func testSharedApplicationIdentifierIsNamed() {
+        let shared = "WJ00000A6.app.example.squash"
+        let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: false,
+                                                   status: "未连接", inUse: false)
+        let f = facts(app: signing(appID: shared), appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared),
+                      configurations: [other, other, other])
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.verdict, .sharedApplicationIdentifier)
+        XCTAssertEqual(document.verdict.rule, 9)
+        XCTAssertEqual(document.verdict.level, .critical)
+        XCTAssertEqual(document.verdict.line,
+                       "签名把应用和隧道扩展设成了同一个 App ID，iOS 不保存 VPN 配置。请重新签名，让隧道扩展使用自己的 App ID。")
+        // A recognised configuration, or distinct App IDs: today's rules.
+        let mine = DiagnosticsFacts.Configuration(isCuven: true, isEnabled: true, isOnDemandEnabled: false,
+                                                  status: "未连接", inUse: true)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(app: signing(appID: shared),
+            appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared), configurations: [mine, other])).verdict,
+                          .sharedApplicationIdentifier)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(configurations: [other, other])).verdict,
+                          .sharedApplicationIdentifier)
+    }
+
+    /// The field bug's Plan B: the extension uses the configuration's own values whenever they carry
+    /// a profile, and the app's keychain mirror only when they do not, and then only a mirror that
+    /// belongs to this configuration (R1: another app with the same wildcard keychain group could
+    /// plant one): same endpoint, same credential reference, same profile digest. The mirror
+    /// carries no mailbox key and no 例外规则.
+    func testStartConfigurationFallsBackToTheMirrorOnly() throws {
+        let profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7"))
+        let endpoint = try XCTUnwrap(try VPNProfile.decode(profile).endpoint)
+        let mirror = ConfigurationMirror(profile: profile, credential: Data([2]), alternateProfile: nil,
+                                         alternateCredential: nil, automaticFallback: true, notifications: Data([5]),
+                                         trackers: nil)
+        let username = mirror.username
+        XCTAssertTrue(username.hasPrefix("cuven:"))
+        var read = 0
+        let own: [String: Any] = [TunnelConfiguration.profileKey: Data([9]), TunnelConfiguration.credentialKey: Data([8])]
+        let fromOwn = try XCTUnwrap(StartConfiguration.resolve(provider: own, passwordReference: Data([7]),
+                                                               serverAddress: endpoint, username: username) {
+            read += 1
+            return [mirror]
+        })
+        XCTAssertFalse(fromOwn.fromMirror)
+        XCTAssertEqual(fromOwn.credential, Data([7]), "the configuration's passwordReference first")
+        XCTAssertEqual(read, 0, "the mirror is not read when the configuration is whole")
+
+        for stripped in [nil, [TunnelConfiguration.credentialKey: Data([8])] as [String: Any]] {
+            let fromMirror = try XCTUnwrap(StartConfiguration.resolve(provider: stripped, passwordReference: Data([2]),
+                                                                      serverAddress: endpoint, username: username) { [mirror] })
+            XCTAssertTrue(fromMirror.fromMirror)
+            XCTAssertEqual(fromMirror.credential, Data([2]))
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.profileKey] as? Data, profile)
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.automaticFallbackKey] as? Bool, true)
+            XCTAssertEqual(Set(fromMirror.values.keys).count, 4, "profile, credential, fallback, notifications; no mailbox key or 例外规则")
+        }
+
+        // R1: a planted mirror is ignored, and with no matching one the start has no configuration.
+        var plantedPin = mirror
+        plantedPin.profile = try JSONEncoder().encode(try VPNProfile(host: "203.0.113.7", certificatePin: String(repeating: "a", count: 64)))
+        var plantedServer = mirror
+        plantedServer.profile = try JSONEncoder().encode(try VPNProfile(host: "198.51.100.9"))
+        var plantedCredential = mirror
+        plantedCredential.credential = Data([66])
+        for planted in [plantedPin, plantedServer, plantedCredential] {
+            XCTAssertNil(StartConfiguration.resolve(provider: nil, passwordReference: Data([2]), serverAddress: endpoint,
+                                                    username: username) { [planted] })
+        }
+        XCTAssertNil(StartConfiguration.resolve(provider: nil, passwordReference: Data([2]), serverAddress: nil,
+                                                username: username) { [mirror] }, "no server address: no mirror")
+        // Every candidate is checked, not just the first.
+        let chosen = try XCTUnwrap(StartConfiguration.resolve(provider: nil, passwordReference: Data([2]),
+                                                              serverAddress: endpoint, username: username) {
+            [plantedPin, plantedCredential, mirror]
+        })
+        XCTAssertEqual(chosen.values[TunnelConfiguration.profileKey] as? Data, profile)
+        XCTAssertNil(StartConfiguration.resolve(provider: nil, passwordReference: nil, serverAddress: nil, username: nil) { [] })
+
+        let data = try XCTUnwrap(mirror.encoded)
+        XCTAssertEqual(ConfigurationMirror.decode(data), mirror)
+        XCTAssertNil(ConfigurationMirror.decode(Data(count: ConfigurationMirror.maxBytes + 1)))
+        var single = mirror
+        single.alternateProfile = Data([3])
+        XCTAssertNil(single.values[TunnelConfiguration.alternateProfileKey], "an alternate only with its credential")
+        XCTAssertNotEqual(single.username, mirror.username, "the digest covers the alternate profile")
+
+        // Erased with the configuration: 删除配置和密钥 and a launch that finds no configuration.
+        var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("ios/App").path) {
+            guard root.pathComponents.count > 1 else { throw XCTSkip("sources not found") }
+            root.deleteLastPathComponent()
+        }
+        let source = try String(contentsOf: root.appendingPathComponent("ios/App/VPNController.swift"), encoding: .utf8)
+        XCTAssertEqual(source.components(separatedBy: "ConfigurationMirrorKeychain.removeAll()").count - 1, 2)
+    }
+
+    /// 诊断 says when the tunnel's last start read the keychain mirror.
+    func testMirrorUseIsShown() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "配置来源"))
+        var record = LastStopRecord(event: .connected, at: Date(timeIntervalSince1970: 0))
+        record.fromMirror = true
+        var f = facts()
+        f.lastStop = record
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "配置来源")?.value, "隧道从钥匙串读取了配置（重签名兼容）")
+        XCTAssertNotNil(row(DiagnosticsDocument.make(f), 3, "上次结束"), "the ending still shows")
+    }
 }
