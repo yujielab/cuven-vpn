@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -271,5 +272,23 @@ func TestTCPTermUsesBBR3WhenInstallable(t *testing.T) {
 	}
 	if st := waitUplinkCC(t, tunnel, TunnelCCBBR3, 5*time.Second); !st.TCPTermination {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// The lab knob forces BBRv1 where BBRv3 would install, and only while it is on.
+func TestLabTCPTermUplinkBBR1(t *testing.T) {
+	saved := newBBR3
+	newBBR3 = bbr3.NewQUIC
+	t.Cleanup(func() { newBBR3 = saved; LabTCPTermUplinkBBR1(false) })
+	if _, cc := lossTolerant(); cc != TunnelCCBBR3 {
+		t.Fatalf("without the knob: %v, want BBRv3", cc)
+	}
+	LabTCPTermUplinkBBR1(true)
+	if _, cc := lossTolerant(); cc != TunnelCCBBR1 {
+		t.Fatalf("with the knob: %v, want BBRv1", cc)
+	}
+	LabTCPTermUplinkBBR1(false)
+	if _, cc := lossTolerant(); cc != TunnelCCBBR3 {
+		t.Fatalf("knob off again: %v, want BBRv3", cc)
 	}
 }

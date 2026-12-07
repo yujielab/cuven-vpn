@@ -72,8 +72,16 @@ type uplinkCC struct {
 var ErrUplinkCCPinned = errors.New("wg: the upload controller is pinned to TCP-TERM's loss-tolerant controller")
 
 // lossTolerant returns TCP-TERM's outer controller: BBRv3 where it installs, else BBRv1.
+// labTCPTermBBR1 is LabTCPTermUplinkBBR1's switch.
+var labTCPTermBBR1 atomic.Bool
+
+// LabTCPTermUplinkBBR1 is a lab knob (fieldlab, shape): with on, TCP-TERM's loss-tolerant upload controller is BBRv1
+// even where BBRv3 installs, to compare the two on the same cells. Process-wide; carrier connections installing the
+// controller afterwards read it. Never set by the app.
+func LabTCPTermUplinkBBR1(on bool) { labTCPTermBBR1.Store(on) }
+
 func lossTolerant() (congestion.Controller, TunnelCC) {
-	if f := uplinkBBR3(); f != nil { // BBR3Installable
+	if f := uplinkBBR3(); f != nil && !labTCPTermBBR1.Load() { // BBR3Installable
 		return f(), TunnelCCBBR3
 	}
 	return congestion.BBRv1(), TunnelCCBBR1
