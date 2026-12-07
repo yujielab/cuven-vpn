@@ -102,7 +102,8 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 	// No transport keepalive: the client keeps the path alive itself (supervise), less often when idle.
 	// ACK decimation as Chromium's (quic-go patch 28): a fifth of the ACKs once a download is under way.
 	config := &quic.Config{EnableDatagrams: true, MaxIdleTimeout: 30 * time.Second, AckDecimation: true,
-		MaxStreamReceiveWindow: uint64(streamWindow), MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr}
+		MaxStreamReceiveWindow: uint64(streamWindow), MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr,
+		InitialPacketSize: quicInitialPacketSize}
 	tc := tlsConfig(l, http3.NextProtoH3, cache)
 	var c *quic.Conn
 	switch {
@@ -183,7 +184,7 @@ func retrySender(c *quic.Conn, ctrl congestion.Controller, initial bool) {
 
 // dialPersona dials carrier Q with a browser's first flight (ROME-v1 §4.4): the persona's TLS ClientHello through
 // uTLS, its transport parameters and windows, its Initial layout and first packet number (chrometls, quic-go patches
-// 7 to 9 and 24). The pin, or the system roots, authenticate the server; the persona never offers 0-RTT.
+// 7 to 9 and 30). The pin, or the system roots, authenticate the server; the persona never offers 0-RTT.
 func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Config, base *quic.Config, p *persona.Spec) (*quic.Conn, error) {
 	// A socket per connection: the client SCID is empty, as Chromium's (ROME-v1 §4.4); quic.Dial's single-use
 	// transport is the one that allows it.
@@ -193,6 +194,10 @@ func dialPersona(ctx context.Context, udp *net.UDPAddr, l *rome.Link, tc *tls.Co
 	if err != nil {
 		return nil, err
 	}
+	// The persona's Initial size (Chromium's 1250, 1280 in builtin.json) is dropped on a 1280-byte path MTU (IPv6's
+	// minimum, a cellular 464XLAT path): capped at QUIC's minimum, as the Solomon client caps it (wg/https3.go), at the
+	// cost of a first flight smaller than the browser's.
+	config.InitialPacketSize = min(config.InitialPacketSize, quicInitialPacketSize)
 	sock, err := net.ListenUDP("udp", nil)
 	if err != nil {
 		return nil, err
@@ -370,3 +375,7 @@ func sessionRequest(c conn, authority, auth string, newSession bool) *http.Reque
 	r.URL = &url.URL{Scheme: "https", Host: authority, Path: "/"}
 	return r
 }
+
+// quicInitialPacketSize is the client's largest QUIC Initial: QUIC's minimum (RFC 9000 §14.1), so the handshake
+// crosses a 1280-byte path MTU.
+const quicInitialPacketSize = 1200
