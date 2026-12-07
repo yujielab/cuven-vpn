@@ -60,7 +60,8 @@ func patch23Server(t *testing.T, cancelNow bool) (net.Addr, func() []context.Can
 
 // Patch 23, before the handshake completes: a connection whose ConnContext context is cancelled is destroyed
 // silently, so with every context cancelled no handshake completes, the client sees nothing from the server (not even
-// CONNECTION_REFUSED: its dial ends in a timeout), and Accept never returns a connection. The client sends a default
+// CONNECTION_REFUSED: its dial ends in a timeout), Accept never returns a connection, and the client's later Initials
+// (retransmits, the rest of the ClientHello) meet the closed entry: ConnContext runs once. The client sends a default
 // (post-quantum, split over Initials) ClientHello, the case the relay needs: a handshake HTTP/3 never accepts.
 func TestPatch23CancelBeforeHandshake(t *testing.T) {
 	addr, _, accepted, calls := patch23Server(t, true)
@@ -79,8 +80,10 @@ func TestPatch23CancelBeforeHandshake(t *testing.T) {
 		t.Fatal("Accept returned a connection whose ConnContext context was cancelled")
 	default:
 	}
-	if calls.Load() == 0 {
-		t.Fatal("ConnContext was never called")
+	// The dial sent the rest of its split ClientHello and retransmitted its Initials: the closed entry
+	// kept them all from starting new connections.
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("ConnContext called %d times, want 1", n)
 	}
 }
 
