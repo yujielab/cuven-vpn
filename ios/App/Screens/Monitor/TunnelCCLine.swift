@@ -15,6 +15,8 @@ enum TunnelCCLine {
         case "breaker": "断路器"
         case "bbr3": "BBRv3"
         case "bbr1": "BBRv1"
+        // TCP 加速's loss-tolerant upload: BBRv1 that makes up for measured random loss (r17).
+        case "losstol": "BBRv1（耐丢包）"
         // TCP 加速's download: the server's loss-tolerant controller (hs 8dc609ef).
         case "trm": "能容忍丢包（服务器）"
         default: nil
@@ -65,7 +67,9 @@ enum TunnelCCLine {
         if stats.mode == 3, let switches = stats.switches { parts.append("切换 \(switches) 次") }
         if let fallbacks = stats.fallbacks { parts.append("回退 \(fallbacks) 次") }
         // TCP 加速 (TCP-TERM) pins the upload controller whatever the choice.
-        if stats.upload == "bbr1" { parts.append("TCP 加速期间固定为 BBRv1") }
+        if let upload = stats.upload, upload == "bbr1" || upload == "losstol", let pinned = name(upload) {
+            parts.append("TCP 加速期间固定为 \(pinned)")
+        }
         return parts.joined(separator: " · ")
     }
 }

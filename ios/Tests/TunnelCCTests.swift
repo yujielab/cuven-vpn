@@ -353,6 +353,19 @@ final class TunnelCCTests: XCTestCase {
         XCTAssertNil(decoded.tunnelCC)
     }
 
+    /// TCP 加速 with the loss-tolerant upload (r17, core "losstol"): pinned like BBRv1 and named
+    /// 「BBRv1（耐丢包）」.
+    func testTCPTermsLossTolReachesTheLine() throws {
+        var live = CoreStatsValues()
+        live.carrier = "https3"
+        live.tunnelCCUpload = "losstol"
+        live.tunnelCCDownload = "trm"
+        let pinned = try XCTUnwrap(TunnelStatsSnapshot.TunnelCC(mode: 0, live: live))
+        XCTAssertEqual(pinned.upload, "losstol")
+        XCTAssertEqual(TunnelCCLine.value(pinned, carrier: "https3"), "上传 BBRv1（耐丢包） · 下载 能容忍丢包（服务器）")
+        XCTAssertEqual(TunnelCCLine.footnote(pinned), "已选NewReno · TCP 加速期间固定为 BBRv1（耐丢包）")
+    }
+
     /// TCP 加速 (TCP-TERM) pins the upload to BBRv1: the reply carries it through the parser, also
     /// with the picker at NewReno (mode 0), and 监控 names it.
     func testTCPTermsBBRv1ReachesTheLine() throws {
