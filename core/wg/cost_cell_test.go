@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/pprof"
 	"strconv"
@@ -103,6 +104,11 @@ func TestPerfCostCell(t *testing.T) {
 				t.Logf("calibrate %s %s: %.0f Mbit/s", p.name(), dirName(up), mbit)
 				slowest = min(slowest, mbit)
 			}
+			if hy != nil {
+				_, _, mbit, _, _ := hy.run(t, up, 20_000_000_000, warm, 3*time.Second) // unpaced in effect
+				t.Logf("calibrate hysteria2 %s: %.0f Mbit/s", dirName(up), mbit)
+				slowest = min(slowest, mbit)
+			}
 			full[up] = slowest
 		}
 	}
@@ -151,6 +157,10 @@ func TestPerfCostCell(t *testing.T) {
 					spent := processCPU() - before
 					pprof.StopCPUProfile()
 					runtime.SetCPUProfileRate(0)
+					if dir := os.Getenv("CUVEN_PERF_PROFILE_DIR"); dir != "" { // for go tool pprof -tagfocus role=client
+						name := fmt.Sprintf("cost-%s-%s-%d-run%d.pprof", rowLabel(i), dirName(up), load, run)
+						_ = os.WriteFile(filepath.Join(dir, name), profile.Bytes(), 0o600)
+					}
 					roles, err := profileRoleCPU(profile.Bytes())
 					if err != nil {
 						t.Fatal(err)

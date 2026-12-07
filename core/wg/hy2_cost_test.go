@@ -165,7 +165,8 @@ func (h *hy2Cost) run(t *testing.T, up bool, rate int, warm, measure time.Durati
 				return
 			case <-tick.C:
 			}
-			for float64(paced) < time.Since(started).Seconds()*float64(rate)/8 {
+			// At most one tick's worth (capped) per tick, so an unpaced calibration still sees stop.
+			for burst := 0; burst < 4096 && float64(paced) < time.Since(started).Seconds()*float64(rate)/8; burst++ {
 				if send(payload) == nil && counting.Load() {
 					sent.Add(1)
 				}
