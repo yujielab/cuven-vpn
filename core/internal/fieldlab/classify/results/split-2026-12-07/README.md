@@ -13,6 +13,7 @@ unpushed, so rebuild it by merging those two commits.
   DATAGRAM room.
 - **Arms:** off (capsules), equal, room, and room twice as the interleaved null.
 - **Baseline:** Chromium 158 over HTTP/3, a 40 KB page on the same path.
+- **Shape switch:** the arm's shape applies to both ends (one process-wide switch; the relay runs in the test process).
 - **Order:** shuffled per round.
 - **Size:** 40 blocks of 5 rounds, each block a fresh process, 200 traces per class.
 
