@@ -710,4 +710,34 @@ final class DiagnosticsTests: XCTestCase {
         f.dnsPath = .plain
         XCTAssertNil(row(DiagnosticsDocument.make(f), 3, "DNS 密钥交换"))
     }
+
+    /// 「上次结束」: a start iOS ended without a report stays 「启动中」 and is named so once no tunnel
+    /// runs; the other endings show their code or reason; the record holds no text.
+    func testLastStopRecord() throws {
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let starting = LastStopRecord(event: .starting, at: at)
+        XCTAssertNil(starting.text(tunnelRunning: true, time: "t"), "the running start has not ended")
+        XCTAssertEqual(starting.text(tunnelRunning: false, time: "t"),
+                       "启动中被 iOS 结束，扩展未能报告原因（超时、崩溃或内存不足）· t")
+        XCTAssertEqual(LastStopRecord(event: .startFailed, code: 3, at: at).text(tunnelRunning: false, time: "t"),
+                       "启动失败（代码 3）· t")
+        XCTAssertEqual(LastStopRecord(event: .stopped, code: 16, at: at).text(tunnelRunning: false, time: "t"),
+                       "已停止（应用更新）· t")
+        XCTAssertEqual(LastStopRecord.stopReason(99), "原因 99")
+        XCTAssertEqual(LastStopRecord(event: .connected, at: at).date, at, "whole minutes")
+
+        let data = try XCTUnwrap(starting.encoded)
+        XCTAssertEqual(LastStopRecord.decode(data), starting)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["v", "event", "code", "minute"], "an event, a number and the minute only")
+        XCTAssertNil(LastStopRecord.decode(Data(repeating: 0x20, count: 300)))
+
+        var f = facts()
+        f.lastStop = starting
+        let row = row(DiagnosticsDocument.make(f), 3, "上次结束")
+        XCTAssertEqual(row?.mark, .warn)
+        XCTAssertTrue(row?.value.hasPrefix("启动中被 iOS 结束") == true)
+        f.tunnelRunning = true
+        XCTAssertNil(self.row(DiagnosticsDocument.make(f), 3, "上次结束"))
+    }
 }

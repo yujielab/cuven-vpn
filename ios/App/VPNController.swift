@@ -315,6 +315,7 @@ final class VPNController: ObservableObject {
                 // No tunnel of this app can be running, so no mailbox item is in use (SPEC8-mailbox).
                 KeychainMailboxStore.removeAll()
                 SessionTicketKeychain.removeAll()
+                LastStopKeychain.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -1024,6 +1025,7 @@ final class VPNController: ObservableObject {
         for reference in references { KeychainCredential.remove(reference: reference) }
         KeychainMailboxStore.removeAll()
         SessionTicketKeychain.removeAll()
+        LastStopKeychain.removeAll()
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
