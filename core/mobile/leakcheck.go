@@ -39,6 +39,7 @@ type LeakCheck struct {
 	capped     context.Context    // the transition's context: done before FinishTransition means the cap hit
 	done       chan [][]leakcheck.Result
 	closed     bool
+	netChanged bool // NetworkChanged since the control: no pass any more
 }
 
 // leakCheckConfig is NewLeakCheck's JSON. interfaceName and interfaceIndex name the physical interface (iOS binds
@@ -173,25 +174,21 @@ func (r leakReport) json() string {
 func (c *LeakCheck) Control() string {
 	quiet()
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.cancel != nil { // closed, or a transition is judged against the current control
 		c.mu.Unlock()
 		return leakReport{Phase: "control"}.json()
 	}
 	cfg := c.snapshotLocked()
 	c.mu.Unlock()
-	// The interface's addresses now: later rounds count only while it keeps one of them.
-	var addrs []netip.Addr
-	if cfg.Link != nil {
-		addrs = cfg.Link()
-	}
-	results := leakcheck.Round(context.Background(), c.dialer, cfg)
+	// The interface's addresses now: later rounds count only while it keeps them (leakcheck.Control).
+	results, addrs := leakcheck.Control(context.Background(), c.dialer, cfg)
 	clear(cfg.RelayKey)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed || c.cancel != nil {
 		return leakReport{Phase: "control"}.json()
 	}
-	c.control, c.cfg.LinkAddrs = results, addrs
+	c.control, c.cfg.LinkAddrs, c.netChanged = results, addrs, false
 	return leakReport{Phase: "control", Results: results}.json()
 }
 
@@ -208,7 +205,17 @@ func (c *LeakCheck) Test() (string, error) {
 	c.mu.Unlock()
 	round := leakcheck.Round(context.Background(), c.dialer, cfg)
 	clear(cfg.RelayKey)
-	return leakReport{Phase: "test", Results: round, Verdicts: leakcheck.Judge(control, round)}.json(), nil
+	c.mu.Lock()
+	closed, changed := c.closed, c.netChanged
+	c.mu.Unlock()
+	if closed {
+		return "", errLeakState
+	}
+	verdicts := leakcheck.Judge(control, round)
+	if changed {
+		verdicts = leakcheck.NoPass(verdicts)
+	}
+	return leakReport{Phase: "test", Results: round, Verdicts: verdicts}.json(), nil
 }
 
 // StartTransition starts a round every half second (rounds overlap: a silent probe takes its whole timeout) while the app drives the transition ("reconnect" or
@@ -266,13 +273,27 @@ func (c *LeakCheck) FinishTransition() (string, error) {
 	rounds := <-done // the rounds in flight finish first
 	abort()
 	c.mu.Lock()
-	closed := c.closed
+	closed, changed := c.closed, c.netChanged
 	c.mu.Unlock()
 	if closed {
 		return "", errLeakState
 	}
-	return leakReport{Phase: string(t), Capped: capped,
-		Verdicts: leakcheck.JudgeTransition(t, capped, control, rounds...)}.json(), nil
+	verdicts := leakcheck.JudgeTransition(t, capped, control, rounds...)
+	if changed {
+		verdicts = leakcheck.NoPass(verdicts)
+	}
+	return leakReport{Phase: string(t), Capped: capped, Verdicts: verdicts}.json(), nil
+}
+
+// NetworkChanged tells the check the physical network changed (the app's path monitor saw the physical interface
+// or its network change; not the tunnel's own interface): from now on no verdict is a pass, until a new Control on
+// the new network. The address check catches most changes by itself; this catches the rest (the same lease on
+// another network).
+func (c *LeakCheck) NetworkChanged() {
+	quiet()
+	c.mu.Lock()
+	c.netChanged = true
+	c.mu.Unlock()
 }
 
 // Close ends the check: a transition in progress stops, its rounds in flight cancelled, and the readings and the

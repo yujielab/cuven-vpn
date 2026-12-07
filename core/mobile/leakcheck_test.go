@@ -282,4 +282,28 @@ func TestLeakCheckLinkChange(t *testing.T) {
 	if !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) || !strings.Contains(test, `"probe":"lan","outcome":"leak"`) {
 		t.Fatal("another network:", test)
 	}
+	// Back on the control's addresses, but the app saw the network change (the same lease elsewhere): no pass
+	// until a new control.
+	mu.Lock()
+	addrs = []netip.Addr{netip.MustParseAddr("192.0.2.10")}
+	mu.Unlock()
+	c.NetworkChanged()
+	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"undetermined"`) || !strings.Contains(test, `"probe":"lan","outcome":"leak"`) {
+		t.Fatal("after NetworkChanged:", test)
+	}
+	if err := c.StartTransition("reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	if control := c.Control(); strings.Contains(control, "results") {
+		t.Fatal("a control during a transition:", control)
+	}
+	if out, _ := c.FinishTransition(); !strings.Contains(out, `"probe":"dns4","outcome":"undetermined"`) {
+		t.Fatal("a transition after NetworkChanged:", out)
+	}
+	answer.Store(true)
+	c.Control() // a new control on this network clears it
+	answer.Store(false)
+	if test, _ := c.Test(); !strings.Contains(test, `"probe":"dns4","outcome":"no_leak_observed"`) {
+		t.Fatal("after a new control:", test)
+	}
 }

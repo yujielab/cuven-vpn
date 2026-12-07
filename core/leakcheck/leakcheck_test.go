@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -416,20 +417,26 @@ func TestLeakLink(t *testing.T) {
 	dnsPort = fakeResolver(t, false)
 	t.Cleanup(func() { dnsPort = 53 })
 	a, b := netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("192.0.2.11")
+	v6a, v6b := netip.MustParseAddr("2001:db8::10"), netip.MustParseAddr("2001:db8::11")
+	var mu sync.Mutex
 	var addrs []netip.Addr
+	set := func(as ...netip.Addr) { mu.Lock(); addrs = as; mu.Unlock() }
 	cfg := Config{Gateway: netip.MustParseAddr("127.0.0.1"), GatewayPort: uint16(gateway.Addr().(*net.TCPAddr).Port),
-		Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: 200 * time.Millisecond, LinkAddrs: []netip.Addr{a},
-		Link: func() []netip.Addr { return addrs }}
+		Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: 300 * time.Millisecond, LinkAddrs: []netip.Addr{a, v6a},
+		Link: func() []netip.Addr { mu.Lock(); defer mu.Unlock(); return slices.Clone(addrs) }}
 	for _, tc := range []struct {
 		name  string
 		addrs []netip.Addr
 		err   bool
 	}{
-		{"same address", []netip.Addr{b, a}, false},
-		{"another address", []netip.Addr{b}, true},
+		{"same addresses", []netip.Addr{v6a, a}, false},
+		{"an IPv6 temporary address rotated in", []netip.Addr{a, v6a, v6b}, false},
+		{"another IPv4 address too (a second network)", []netip.Addr{a, b, v6a}, true},
+		{"another IPv4 address", []netip.Addr{b, v6a}, true},
+		{"the same IPv4 lease, other IPv6", []netip.Addr{a, v6b}, true},
 		{"down", nil, true},
 	} {
-		addrs = tc.addrs
+		set(tc.addrs...)
 		r := Round(t.Context(), PlainDialer, cfg)
 		if r[0].Probe != DNS4 || r[0].Err != tc.err || r[0].Answered {
 			t.Errorf("%s: silence read %+v", tc.name, r[0])
@@ -438,15 +445,51 @@ func TestLeakLink(t *testing.T) {
 			t.Errorf("%s: an accepted connection read %+v", tc.name, r[1])
 		}
 	}
+	// A change during the round (polled), even when it is back by the end: a flap.
+	set(a, v6a)
+	time.AfterFunc(120*time.Millisecond, func() { set(b) })
+	time.AfterFunc(240*time.Millisecond, func() { set(a, v6a) })
+	if r := Round(t.Context(), PlainDialer, cfg); !r[0].Err {
+		t.Errorf("a flap during the round: %+v", r[0])
+	}
+	// A reading through the tunnel while the link changed is no pass either.
+	set(b)
+	inside := cfg
+	inside.TunnelAddrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+	if r := Round(t.Context(), PlainDialer, inside); !r[1].Err || r[1].Inside {
+		t.Errorf("inside on a changed link: %+v", r[1])
+	}
 	// No control yet (LinkAddrs nil): only up counts.
-	cfg.LinkAddrs, addrs = nil, []netip.Addr{b}
+	cfg.LinkAddrs = nil
 	if r := Round(t.Context(), PlainDialer, cfg); r[0].Err {
 		t.Errorf("no control: %+v", r[0])
+	}
+	// Control: no address at the start, or a change during it, and every reading is an error (answered or not).
+	set()
+	if r, got := Control(t.Context(), PlainDialer, cfg); got != nil || !r[0].Err || !r[1].Err {
+		t.Errorf("a control without an address: %+v %v", r, got)
+	}
+	set(a, v6a)
+	time.AfterFunc(120*time.Millisecond, func() { set(b, v6b) })
+	if r, _ := Control(t.Context(), PlainDialer, cfg); !r[1].Err || r[1].Answered {
+		t.Errorf("a control across a change: %+v", r)
+	}
+	set(a, v6a)
+	if r, got := Control(t.Context(), PlainDialer, cfg); r[1].Err || !r[1].Answered || !slices.Equal(got, []netip.Addr{a, v6a}) {
+		t.Errorf("a control: %+v %v", r, got)
+	}
+	if !sameLink([]netip.Addr{v6a}, []netip.Addr{v6a}) || sameLink([]netip.Addr{v6a}, []netip.Addr{a, v6a}) {
+		t.Error("IPv6-only links")
 	}
 	if runtime.GOOS == "linux" {
 		lo := InterfaceLink("lo", 0)()
 		if !slices.Contains(lo, netip.MustParseAddr("127.0.0.1")) {
 			t.Fatalf("lo: %v", lo)
+		}
+		for _, x := range lo {
+			if x.IsLinkLocalUnicast() {
+				t.Fatalf("a link-local address counted: %v", lo)
+			}
 		}
 		if InterfaceLink("nosuchif0", 0)() != nil {
 			t.Fatal("a missing interface has addresses")

@@ -33,6 +33,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -76,11 +77,12 @@ type Config struct {
 	// TunnelAddrs are the tunnel's own addresses: a probe socket that got one of them as its local address went
 	// into the tunnel (the OS rerouted the bound socket), so an answer on it is not a leak.
 	TunnelAddrs []netip.Addr
-	// Link returns the bound interface's current addresses (InterfaceLink), nil when it is gone or down; LinkAddrs
-	// are its addresses when the control ran. A round counts only while the interface is up and still has one of
-	// them, before and after: otherwise (the interface died, or the device moved to another network) silence says
-	// nothing about the path traffic now takes, and every probe not answered is an error. Nil Link: no check
-	// (tests, the lab).
+	// Link returns the bound interface's current addresses (InterfaceLink: link-local ones left out, they are the
+	// same on every network), nil when it is gone or down; LinkAddrs are its addresses when the control ran
+	// (Control). A round counts only while the interface keeps them, checked before, every 100 ms during and after
+	// the round: the same IPv4 addresses, and one of the IPv6 ones (temporary addresses rotate). Otherwise (the
+	// interface died, flapped, or the device moved to another network) silence says nothing about the path traffic
+	// now takes, and every probe not answered is an error. Nil Link: no check (tests, the lab).
 	Link      func() []netip.Addr
 	LinkAddrs []netip.Addr
 }
@@ -106,7 +108,7 @@ func InterfaceLink(ifname string, ifindex int) func() []netip.Addr {
 		var out []netip.Addr
 		for _, a := range addrs {
 			if n, ok := a.(*net.IPNet); ok {
-				if ip, ok := netip.AddrFromSlice(n.IP); ok {
+				if ip, ok := netip.AddrFromSlice(n.IP); ok && !ip.Unmap().IsLinkLocalUnicast() {
 					out = append(out, ip.Unmap().WithZone(""))
 				}
 			}
@@ -115,25 +117,71 @@ func InterfaceLink(ifname string, ifindex int) func() []netip.Addr {
 	}
 }
 
-// linkHolds reports whether the bound interface is up and, once the control has run, still has one of its
-// addresses.
+// linkHolds reports whether the bound interface is up with an address and, once the control has run, still has its
+// addresses: the same IPv4 ones, and one of its IPv6 ones.
 func (c Config) linkHolds() bool {
 	if c.Link == nil {
 		return true
 	}
-	now := c.Link()
+	return sameLink(c.LinkAddrs, c.Link())
+}
+
+// sameLink reports whether now (non-empty) still is the network of then (nil: any).
+func sameLink(then, now []netip.Addr) bool {
 	if len(now) == 0 {
 		return false
 	}
-	if c.LinkAddrs == nil {
+	if then == nil {
 		return true
 	}
-	for _, a := range now {
-		if slices.Contains(c.LinkAddrs, a) {
+	family := func(as []netip.Addr, v4 bool) []netip.Addr {
+		var out []netip.Addr
+		for _, a := range as {
+			if a.Is4() == v4 {
+				out = append(out, a)
+			}
+		}
+		slices.SortFunc(out, func(x, y netip.Addr) int { return x.Compare(y) })
+		return out
+	}
+	then4, now4 := family(then, true), family(now, true)
+	if !slices.Equal(then4, now4) {
+		return false
+	}
+	then6, now6 := family(then, false), family(now, false)
+	if len(then6) == 0 {
+		return len(then4) > 0
+	}
+	for _, a := range now6 {
+		if slices.Contains(then6, a) {
 			return true
 		}
 	}
 	return false
+}
+
+// Control runs the positive controls (with the tunnel off) and returns them with the interface's addresses for
+// Config.LinkAddrs. Without an address at the start, or with the addresses changing during the round, every
+// reading is an error: the control would vouch for a network it did not probe.
+func Control(ctx context.Context, d Dialer, cfg Config) ([]Result, []netip.Addr) {
+	cfg.LinkAddrs = nil
+	if cfg.Link != nil {
+		cfg.LinkAddrs = cfg.Link()
+		if len(cfg.LinkAddrs) == 0 {
+			out := make([]Result, 0, len(cfg.Probes()))
+			for _, p := range cfg.Probes() {
+				out = append(out, Result{Probe: p, Err: true})
+			}
+			return out, nil
+		}
+	}
+	out := Round(ctx, d, cfg)
+	if cfg.LinkAddrs != nil && !cfg.linkHolds() {
+		for i := range out {
+			out[i] = Result{Probe: out[i].Probe, Err: true}
+		}
+	}
+	return out, cfg.LinkAddrs
 }
 
 // Result is one probe's reading.
@@ -212,11 +260,32 @@ func (c Config) Probes() []Probe {
 }
 
 // Round runs every probe of cfg once, in parallel, and returns their results in Probes order. If the bound interface
-// did not hold (Config.Link) before and after, every reading but a leak is an error.
+// did not hold (Config.Link) before, during and after, every reading but a leak is an error.
 func Round(ctx context.Context, d Dialer, cfg Config) []Result {
 	probes := cfg.Probes()
 	out := make([]Result, len(probes))
-	held := cfg.linkHolds()
+	var stale atomic.Bool
+	stale.Store(!cfg.linkHolds())
+	finished := make(chan struct{})
+	var poll sync.WaitGroup
+	if cfg.Link != nil {
+		poll.Add(1)
+		go func() { // a flap during the round: the probes may have met a dead link and read silence
+			defer poll.Done()
+			tick := time.NewTicker(100 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-finished:
+					return
+				case <-tick.C:
+					if !cfg.linkHolds() {
+						stale.Store(true)
+					}
+				}
+			}
+		}()
+	}
 	var wg sync.WaitGroup
 	for i, p := range probes {
 		wg.Add(1)
@@ -226,7 +295,9 @@ func Round(ctx context.Context, d Dialer, cfg Config) []Result {
 		}()
 	}
 	wg.Wait()
-	if !held || !cfg.linkHolds() {
+	close(finished)
+	poll.Wait()
+	if stale.Load() || !cfg.linkHolds() {
 		for i := range out {
 			if !out[i].Answered || out[i].Refused || out[i].Inside {
 				out[i] = Result{Probe: out[i].Probe, Err: true} // the link changed: nothing but a leak counts

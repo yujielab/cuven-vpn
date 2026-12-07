@@ -137,10 +137,15 @@ func JudgeTransition(t Transition, capped bool, control []Result, rounds ...[]Re
 	if t != NetworkChange && !capped {
 		return out
 	}
-	for i := range out {
-		if out[i].Outcome == NoLeakObserved {
-			out[i].Outcome, out[i].Text = Undetermined, Undetermined.Text()
+	return NoPass(out)
+}
+
+// NoPass turns every 「本次检查未发现泄漏」 into 「无法判断」 (the check can no longer vouch for the path); a leak stays.
+func NoPass(v []Verdict) []Verdict {
+	for i := range v {
+		if v[i].Outcome == NoLeakObserved {
+			v[i].Outcome, v[i].Text = Undetermined, Undetermined.Text()
 		}
 	}
-	return out
+	return v
 }
