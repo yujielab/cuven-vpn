@@ -298,7 +298,16 @@ final class VPNController: ObservableObject {
         defer { busy = false }
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
-            let cuven = managers.filter(Self.isCuven)
+            var cuven = managers.filter(Self.isCuven)
+            // A re-signed install: iOS hands this app's configuration back without its provider and
+            // profile (a plain NEVPNProtocol). The one whose credential reference is the keychain
+            // mirror's is adopted, with the mirror's values, so exactly one configuration is kept.
+            var mirrorValues: [String: Any]?
+            if cuven.isEmpty, let mirror = ConfigurationMirrorKeychain.read(),
+               let stripped = managers.first(where: { $0.protocolConfiguration?.passwordReference == mirror.credential }) {
+                cuven = [stripped]
+                mirrorValues = mirror.values
+            }
             let chosen = ConfigurationChoice.preferred(cuven.map(Self.choiceCandidate))
             let existing = chosen.map { cuven[$0] }
             manager = existing ?? NETunnelProviderManager()
@@ -332,11 +341,13 @@ final class VPNController: ObservableObject {
                     // Tried again at the next launch.
                 }
             }
-            if let configuration = existing?.protocolConfiguration as? NETunnelProviderProtocol,
-               let values = configuration.providerConfiguration,
+            if let existing,
+               let values = (existing.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+                    .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues,
                let data = values[TunnelConfiguration.profileKey] as? Data,
                let profile = try? VPNProfile.decode(data) {
-                if let reference = Self.credentialReference(in: configuration) {
+                if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
+                    .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
                     enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
                 }
                 let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data
@@ -358,7 +369,7 @@ final class VPNController: ObservableObject {
                 automaticFallback = savedAutomaticFallback
                 apply(profile)
                 refreshCredential()
-                autoConnectPaused = profile.connectsOnDemand && existing?.isOnDemandEnabled == false
+                autoConnectPaused = profile.connectsOnDemand && existing.isOnDemandEnabled == false
                 providerNotificationsRevision = (values[TunnelConfiguration.notificationsKey] as? Data)
                     .flatMap(NotificationPreferences.decode)?.revision ?? 0
                 providerExemptionsRevision = (values[TunnelConfiguration.exemptionsKey] as? Data)
@@ -1231,7 +1242,9 @@ final class VPNController: ObservableObject {
             ConfigurationMirrorKeychain.write(ConfigurationMirror(
                 profile: profileData, credential: primary.reference,
                 alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data,
-                alternateCredential: alternate?.reference, automaticFallback: fallback), accessGroup: group)
+                alternateCredential: alternate?.reference, automaticFallback: fallback,
+                notifications: providerConfiguration[TunnelConfiguration.notificationsKey] as? Data,
+                trackers: providerConfiguration[TunnelConfiguration.trackersKey] as? Data), accessGroup: group)
         }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))

@@ -288,7 +288,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let values = start.values
         let credential = start.credential
         // 诊断's 「上次结束」: 「启动中」 until the start ends, so a start iOS ends silently stays so.
-        lastStop = KeychainCredential.accessGroup(reference: credential).map(LastStopKeychain.init)
+        lastStop = KeychainCredential.accessGroup(reference: credential).map { LastStopKeychain(accessGroup: $0) }
+        lastStop?.fromMirror = start.fromMirror
         lastStop?.write(LastStopRecord(event: .starting, at: Date()))
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
