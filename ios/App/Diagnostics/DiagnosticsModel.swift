@@ -131,7 +131,15 @@ final class DiagnosticsModel {
         await SigningState.shared.load()
         guard let app = SigningState.shared.app else { return }
         let ping = await sendPing(vpn)
-        let snapshot = await readSnapshot(vpn)
+        var snapshot = await readSnapshot(vpn)
+        // A re-signed install: iOS refuses the messages, so one snapshot through the mailbox
+        // (revisions and the mirror binding; the same reply 监控 reads).
+        var mailboxDelivered = false
+        if snapshot == nil, vpn.configurationFromMirror, vpn.status == .connected {
+            snapshot = await readSnapshotByMailbox(vpn)
+            mailboxDelivered = snapshot != nil
+        }
+        let lastStop = vpn.credentialAccessGroup().flatMap { LastStopKeychain(accessGroup: $0).read() }
         let (connection, configurations) = await vpn.diagnosticsConnection()
         let facts = DiagnosticsFacts(
             app: app, appex: SigningState.shared.appex, credentialGroup: vpn.credentialAccessGroup(),
@@ -151,10 +159,14 @@ final class DiagnosticsModel {
                 KeyExchangeRows.rows(transport: $0.transport, carrier: $0.carrier, tlsGroup: $0.keyExchange)
             },
             dnsPath: snapshot?.protection.dnsPathValue,
-            lastStop: vpn.credentialAccessGroup().flatMap { LastStopKeychain(accessGroup: $0).read() },
+            lastStop: lastStop,
             corePanic: snapshot?.corePanic,
             corePanicMinute: snapshot?.corePanicMinute,
-            tunnelRunning: vpn.status == .connected || vpn.status == .connecting || vpn.status == .reasserting
+            tunnelRunning: vpn.status == .connected || vpn.status == .connecting || vpn.status == .reasserting,
+            reSigned: vpn.configurationFromMirror || lastStop?.fromMirror == true,
+            mirrorKeyBound: vpn.adoptedMirror?.mailboxKey != nil,
+            running: snapshot?.running,
+            mailboxDelivered: mailboxDelivered
         )
         document = DiagnosticsDocument.make(facts)
     }
@@ -166,6 +178,26 @@ final class DiagnosticsModel {
               let data = await vpn.providerRequest(TunnelStatsSnapshot.messageData, timeout: .seconds(2)).data,
               let snapshot = try? JSONDecoder().decode(TunnelStatsSnapshot.self, from: data) else { return nil }
         return snapshot
+    }
+
+    /// One snapshot through the statistics mailbox (K from the bound keychain mirror), for 诊断 on a
+    /// re-signed install: a request with the doorbell, then reads for up to about 3 s; both items are
+    /// deleted afterwards. nil when none came.
+    private func readSnapshotByMailbox(_ vpn: VPNController) async -> TunnelStatsSnapshot? {
+        guard let key = vpn.mailboxKey, !vpn.mailboxKeyAwaitsReconnect,
+              let client = vpn.credentialAccessGroup().flatMap({ StatsMailboxClient(key: key, accessGroup: $0) })
+        else { return nil }
+        defer { client.end() }
+        for attempt in 0..<7 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            let exchange = await client.exchange(now: Date())
+            MailboxLog.shared.record(exchange, at: Date())
+            if case .accepted(let envelope) = exchange.read,
+               case .snapshot(let snapshot) = StatsReply.classify(.reply(envelope.stats)) {
+                return snapshot
+            }
+        }
+        return nil
     }
 
     /// `cuven.ping` once, only while connected: iOS answers nil to a tunnel that is down. Without a
