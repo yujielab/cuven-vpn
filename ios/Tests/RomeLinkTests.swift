@@ -40,6 +40,13 @@ final class RomeLinkTests: XCTestCase {
         XCTAssertEqual(decoded.summary.carriersTitle, "仅 TCP")
         let named = try RomeLink.summary(#"{"name":"东京\u202e","hosts":1,"port":443,"sni":"","pinned":true,"carriers":"q"}"#)
         XCTAssertNil(named.name, "a name a profile cannot hold is dropped, not shown")
+        // Defence in depth beside mobilerome's own stripping: C0 controls and DEL never reach a card.
+        for name in ["tokyo\n1", "\u{1B}[31mred", "a\u{7F}b", "a\u{0}b", "a\tb"] {
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: [
+                "name": name, "hosts": 1, "port": 443, "sni": "", "pinned": true, "carriers": "q",
+            ] as [String: Any]), as: UTF8.self)
+            XCTAssertNil(try RomeLink.summary(json).name, name.debugDescription)
+        }
     }
 
     func testEveryFailureIsTheFixedMessage() {

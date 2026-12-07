@@ -39,7 +39,8 @@ enum RomeLink {
             entrances: wire.hosts, sni: wire.sni.isEmpty ? nil : wire.sni, pinned: wire.pinned, carriers: wire.carriers
         ).validated()
         // A display name a profile cannot hold (VPNProfile.isName: ASCII letters, digits, ".", "_",
-        // "-") is dropped, not a reason to refuse the link; the card then shows a placeholder.
+        // "-"; so never a C0 control, DEL or a bidi control, whatever mobilerome strips) is dropped,
+        // not a reason to refuse the link; the card then shows a placeholder.
         return Decoded(name: VPNProfile.isName(wire.name) ? wire.name : nil, port: wire.port, summary: summary)
     }
 }
