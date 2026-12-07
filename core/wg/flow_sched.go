@@ -1,0 +1,230 @@
+package wg
+
+import (
+	"encoding/binary"
+	"hash/maphash"
+	"sync"
+	"time"
+
+	"golang.zx2c4.com/wireguard/tun"
+
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+)
+
+// Flow-start scheduling (DESIGN19 REL-4 part 1, Config.FlowFairQueue; the app's default is on): page-load latency
+// is the time to a new flow's first byte, and on the uplink a new flow's SYN, ClientHello and request used to wait in
+// the carrier's send queue behind a bulk upload (an iCloud backup, a video call), or be dropped there by CoDel or a
+// full queue and cost the inner TCP a 1 s initial RTO.
+//
+// The tagger classifies every inner packet as wireguard-go reads it from the TUN (flow: a keyed hash of its 5-tuple;
+// start: a TCP SYN, a QUIC Initial, a DNS query, or one of a flow's first schedEarly packets) and matches them in
+// order to the transport messages the bind sends, as LOSSY-E's duplicator does (flow_dup.go: wireguard-go keeps one
+// peer's messages in order, and a transport message's length follows from its plaintext's). The carrier's send queue
+// gets each envelope's sendq.Tag:
+//
+//   - every carrier: flow starts are exempt from CoDel and from the full-queue drop (up to sendq.PrioLimit);
+//   - the HTTPS/3 carrier additionally runs the queue in fair mode (FQ-CoDel over the inner flows, flow starts
+//     first), so a new flow never waits behind a bulk one. TCP carriers stay in order (envelope v4 is strict there).
+//
+// No address or port is kept: the hashes are keyed per tunnel, and the early-packet table holds hashes and counts.
+
+const (
+	// schedEarly is how many of a flow's first packets count as its start: the SYN or Initial, the handshake's
+	// last ACK, the ClientHello and the first request.
+	schedEarly = 4
+	// schedTable bounds the early-packet table; it is cleared when full (a long flow then gets schedEarly packets of
+	// priority again, which costs nothing).
+	schedTable = 4096
+	// schedHandshakeFlow is the flow key of WireGuard handshake messages.
+	schedHandshakeFlow = 1
+)
+
+// schedEntry is one inner packet read by wireguard-go: its transport message length and its tag.
+type schedEntry struct {
+	wireLen uint16
+	tag     sendq.Tag
+	at      int64
+}
+
+// flowTagger tags the transport messages the bind sends with their inner flow. A nil one tags nothing.
+type flowTagger struct {
+	mtu  int
+	seed maphash.Seed
+	now  func() time.Time
+
+	mu    sync.Mutex
+	queue [dupQueue]schedEntry
+	head  int
+	count int
+	early map[uint64]uint8
+}
+
+func newFlowTagger(mtu int) *flowTagger {
+	return &flowTagger{mtu: mtu, seed: maphash.MakeSeed(), now: time.Now, early: make(map[uint64]uint8)}
+}
+
+// noteInner records a packet wireguard-go read from the TUN.
+func (g *flowTagger) noteInner(packet []byte) {
+	if g == nil {
+		return
+	}
+	padded := (len(packet) + 15) &^ 15
+	if g.mtu > 0 && padded > g.mtu {
+		padded = g.mtu
+	}
+	flow, ok := g.flowKey(packet)
+	start := flowStartPacket(packet)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ok {
+		n := g.early[flow]
+		if n < schedEarly {
+			if len(g.early) >= schedTable {
+				clear(g.early)
+			}
+			g.early[flow] = n + 1
+			start = true
+		}
+	}
+	entry := schedEntry{wireLen: uint16(min(padded+wgTransportExtra, 0xffff)), tag: sendq.Tag{Flow: flow, Start: start},
+		at: g.now().UnixNano()}
+	if g.count == dupQueue {
+		g.head = (g.head + 1) % dupQueue
+		g.count--
+	}
+	g.queue[(g.head+g.count)%dupQueue] = entry
+	g.count++
+}
+
+// tags returns the tag of each message the bind is about to send.
+func (g *flowTagger) tags(messages [][]byte) []sendq.Tag {
+	if g == nil {
+		return nil
+	}
+	out := make([]sendq.Tag, len(messages))
+	now := g.now().UnixNano()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, msg := range messages {
+		if len(msg) < 4 {
+			continue
+		}
+		switch binary.LittleEndian.Uint32(msg[:4]) {
+		case wgTypeInitiation, wgTypeResponse:
+			out[i] = sendq.Tag{Flow: schedHandshakeFlow, Start: true}
+		case wgTypeTransport:
+			if len(msg) > wgTransportExtra {
+				out[i] = g.match(len(msg), now)
+			}
+		}
+	}
+	return out
+}
+
+// match pops the queue up to the entry for a transport message of n bytes (flow_dup.go's match).
+func (g *flowTagger) match(n int, now int64) sendq.Tag {
+	for g.count > 0 && now-g.queue[g.head].at > int64(dupStale) {
+		g.head = (g.head + 1) % dupQueue
+		g.count--
+	}
+	for skipped := 0; g.count > 0 && skipped <= dupResync; skipped++ {
+		entry := g.queue[g.head]
+		g.head = (g.head + 1) % dupQueue
+		g.count--
+		if int(entry.wireLen) == n {
+			return entry.tag
+		}
+	}
+	return sendq.Tag{}
+}
+
+// flowKey returns the keyed hash of an inner packet's flow (protocol, addresses, and ports for TCP and UDP first
+// fragments), never 0 or schedHandshakeFlow.
+func (g *flowTagger) flowKey(p []byte) (uint64, bool) {
+	if len(p) < 1 {
+		return 0, false
+	}
+	var h maphash.Hash
+	h.SetSeed(g.seed)
+	var proto byte
+	var l4 []byte
+	switch p[0] >> 4 {
+	case 4:
+		if len(p) < 20 {
+			return 0, false
+		}
+		ihl := int(p[0]&0x0f) * 4
+		if ihl < 20 || len(p) < ihl {
+			return 0, false
+		}
+		proto = p[9]
+		_, _ = h.Write(p[12:20])
+		if binary.BigEndian.Uint16(p[6:8])&0x1fff == 0 {
+			l4 = p[ihl:]
+		}
+	case 6:
+		if len(p) < 40 {
+			return 0, false
+		}
+		proto = p[6]
+		_, _ = h.Write(p[8:40])
+		l4 = p[40:]
+	default:
+		return 0, false
+	}
+	_ = h.WriteByte(proto)
+	if (proto == 6 || proto == 17) && len(l4) >= 4 {
+		_, _ = h.Write(l4[:4])
+	}
+	key := h.Sum64()
+	if key <= schedHandshakeFlow {
+		key += 2
+	}
+	return key, true
+}
+
+// reset forgets everything queued (the device closed).
+func (g *flowTagger) reset() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.head, g.count = 0, 0
+	clear(g.early)
+	g.mu.Unlock()
+}
+
+// schedTUN is the tunnel's TUN as wireguard-go reads it with Config.FlowFairQueue on.
+type schedTUN struct {
+	tun.Device
+	tagger *flowTagger
+}
+
+func (t schedTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error) {
+	n, err := t.Device.Read(buffers, sizes, offset)
+	for i := range n {
+		t.tagger.noteInner(buffers[i][offset : offset+sizes[i]])
+	}
+	return n, err
+}
+
+// withFlowScheduling wraps the TUN wireguard-go reads with a tagger and gives it to the bind when on.
+func withFlowScheduling(on bool, mtu int, m *carrierManager, device tun.Device, bind *relayBind) tun.Device {
+	if !on {
+		return device
+	}
+	g := newFlowTagger(mtu)
+	bind.tagger = g
+	m.flowFair = true
+	return schedTUN{Device: device, tagger: g}
+}
+
+// taggedWriter is a carrier whose send queue takes each data envelope's inner-flow tag.
+type taggedWriter interface {
+	writeTagged(envelope []byte, eligible bool, tag sendq.Tag) error
+}
+
+// fairQueuer is a carrier whose send queue may reorder data by inner flow (the HTTPS/3 datagram carrier).
+type fairQueuer interface {
+	setFairQueue(on bool)
+}
