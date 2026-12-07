@@ -16,8 +16,9 @@ func init() {
 		name: "fec",
 		bits: []cuventransport.NegBit{cuventransport.NegFEC},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("fec", false, "with -https3: loss repair for clients that ask for it (NEG fec): SeqData "+
-				"and Repair envelopes, repairs sized to the measured loss, bounded retransmission")
+			on := fs.Bool("fec", true, // Solomon push: on by default
+				"with -https3: loss repair for clients that ask for it (NEG fec): SeqData "+
+					"and Repair envelopes, repairs sized to the measured loss, bounded retransmission")
 			sessions := fs.Int("fec-max-sessions", 0, "with -fec: sessions holding loss-repair memory at once "+
 				"(about 0.5 MB each at most; 0: a quarter of -max-peers)")
 			return func(n *cuventransport.Negotiation, https bool) error {
