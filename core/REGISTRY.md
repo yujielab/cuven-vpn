@@ -210,6 +210,8 @@ carriers: raw UDP has no exporter.
 | `cuven/wireguard-envelope/v4/` | HKDF info prefix of the v4 per-direction keys (`client-to-server`, `server-to-client`) | `cuventransport/envelope_v4.go` | landed |
 | `cuven/v4/epoch` | HKDF info prefix of a v4 AES-GCM subkey, followed by the 64-bit epoch (counter >> 23) | `cuventransport/envelope_v4.go` | landed |
 | `cuven/h2-auth/v4` | HMAC domain of the TCP carrier v4 bearer (r ‖ HMAC) | `cuventransport/envelope_v4.go` | landed |
+| `cuven/rome/tickets/v1` | SHA-256 domain of the Rome ticket export's link digest (hosts, port, SNI, pin, key ID) | `romeclient/tickets.go` | landed |
+| `cuven/rome/tickets/v1 export` | HKDF info of the Rome ticket export's sealing key (secret = the link's seed, salt = the link digest; AES-256-GCM) | `romeclient/tickets.go` | landed |
 | `EXPORTER-Cuven-Enroll-Authorization` | TLS exporter of enrollment authorization | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Hello` | TLS exporter of the enrollment hello | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |

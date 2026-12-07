@@ -60,7 +60,8 @@ func init() {
 	hotOwnedReceive.Store(true)
 	hotTUNPool.Store(true)
 	hotBatchWake.Store(true)
-	hotLargeBatch.Store(true)
+	// Off: wire measured 64 no better than 8 (claude/r16-wire); packetBatchSize / SetPacketBatchSize rules then.
+	hotLargeBatch.Store(false)
 	hotDirectDatagrams.Store(true)
 	hotFewerClocks.Store(true)
 }
@@ -72,7 +73,7 @@ type HotPath struct {
 
 // DefaultHotPath is every switch at its default.
 func DefaultHotPath() HotPath {
-	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true, LargeBatch: true, DirectDatagrams: true, FewerClocks: true}
+	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true, LargeBatch: false, DirectDatagrams: true, FewerClocks: true}
 }
 
 // SetHotPath sets the client hot-path switches; HotPath{} is the former path everywhere (the control arm).

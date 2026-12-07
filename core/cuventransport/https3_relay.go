@@ -1273,7 +1273,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	var capsules sync.WaitGroup
 	capsules.Go(func() {
 		defer cancel()
-		parser := http3.NewCapsuleParser(c.stream)
+		parser := http3.NewCapsuleParser(CapsuleReader(c.stream))
 		var scratch [MaxDatagramSize]byte
 		for {
 			packet, err := ReadConnectUDPCapsule(parser, scratch[:])
@@ -1333,6 +1333,10 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	c.queue.PushData(envelope) // Dropped when full.
 	return nil
 }
+
+// full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
+// under overload, Solomon push). A drop it reports is counted as a queue overflow.
+func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 // sendCover queues envelope behind any data; it reports false when the cover
 // queue is full. The connection keeps envelope.

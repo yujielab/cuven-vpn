@@ -536,6 +536,12 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 	if ac == nil {
 		return 0, 0, errNoCarrier
 	}
+	// Solomon push (CPU per GB): a Data envelope the carrier's full queue would drop is not sealed; nothing is sent.
+	if kind == cuventransport.Data && SkipSealWhenFull {
+		if f, ok := ac.conn.(interface{ full() bool }); ok && f.full() {
+			return 0, 0, nil
+		}
+	}
 	limit := ac.conn.maxEnvelope()
 	// DESIGN19 option C (split.go): a Data message too large for the datagram room goes as two Split envelopes;
 	// either way the bookkeeping below runs (the idle tracker, the watchdog, the throttle window).

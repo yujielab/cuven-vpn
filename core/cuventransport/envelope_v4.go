@@ -73,6 +73,8 @@ type v4State struct {
 	seen     bool
 	window   [v4Window / 64]uint64
 	failures int // consecutive failed opens
+	// openNonce is openV4's nonce buffer (bytes 0–3 stay zero).
+	openNonce [v4NonceSize]byte
 }
 
 type v4Epoch struct {
@@ -241,9 +243,9 @@ func (c *Codec) openV4(direction Direction, dst, packet []byte) (Kind, []byte, e
 	if err != nil {
 		return 0, nil, err
 	}
-	var nonce [v4NonceSize]byte
+	nonce := s.openNonce[:] // under s.mu; a stack array would escape through the AEAD interface
 	binary.BigEndian.PutUint64(nonce[4:], n)
-	out, err := a.Open(dst, nonce[:], packet[v4CounterSize:], nil)
+	out, err := a.Open(dst, nonce, packet[v4CounterSize:], nil)
 	if err != nil {
 		s.failures++
 		return 0, nil, errFrame

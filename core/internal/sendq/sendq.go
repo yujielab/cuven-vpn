@@ -153,6 +153,18 @@ func (q *Queue) Release() {
 	q.signal()
 }
 
+// DataFull reports whether PushData would drop now (the data queue is at its limit). A sender that does work per
+// item (sealing) checks it first and skips the work; the drop is counted as an overflow either way.
+func (q *Queue) DataFull() bool {
+	q.mu.Lock()
+	full := len(q.data) >= q.dataLimit
+	q.mu.Unlock()
+	if full {
+		q.overflow.Add(1)
+	}
+	return full
+}
+
 // PushCover queues a cover item. It reports false when the cover queue is full.
 func (q *Queue) PushCover(cover []byte) bool {
 	q.mu.Lock()

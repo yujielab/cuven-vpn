@@ -427,7 +427,7 @@ func firstFlightPad() int {
 func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 	defer c.Close()
 	defer body.Close()
-	parser := http3.NewCapsuleParser(body)
+	parser := http3.NewCapsuleParser(cuventransport.CapsuleReader(body))
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
 		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
@@ -484,6 +484,9 @@ func (c *tcpCarrier) readPacket() ([]byte, error) {
 		return nil, net.ErrClosed
 	}
 }
+
+// full reports whether a data envelope would be dropped now (SkipSealWhenFull).
+func (c *tcpCarrier) full() bool { return c.queue.DataFull() }
 
 func (c *tcpCarrier) writePacket(envelope []byte) error {
 	if c.ctx.Err() != nil {

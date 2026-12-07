@@ -587,7 +587,7 @@ func (s *https3Carrier) receiveDatagrams() {
 
 func (s *https3Carrier) receiveCapsules() {
 	defer s.Close()
-	parser := http3.NewCapsuleParser(s.stream)
+	parser := http3.NewCapsuleParser(cuventransport.CapsuleReader(s.stream))
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
 		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
@@ -690,6 +690,13 @@ func (s *https3Carrier) sendSealed(buf []byte, bypass bool) {
 		s.count(cuventransport.SentCapsule, err)
 	}
 }
+
+// full reports whether a data envelope would be dropped now (carrierManager skips sealing it, SkipSealWhenFull).
+func (s *https3Carrier) full() bool { return s.queue.DataFull() }
+
+// SkipSealWhenFull (Solomon push, on by default): the client does not seal a Data envelope that its HTTPS/3 send
+// queue would drop, so a flood beyond the path costs no AEAD work.
+var SkipSealWhenFull = true
 
 func (s *https3Carrier) push(envelope []byte, eligible bool) error {
 	if s.ctx.Err() != nil {
