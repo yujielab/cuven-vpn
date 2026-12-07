@@ -484,6 +484,12 @@ func (r *udpRelay) handle(now time.Time, remote netip.AddrPort, packet, dst []by
 		r.acknowledge(codec, payload, remote)
 		return
 	}
+	if kind != Data {
+		// Only Data carries WireGuard messages to the upstream: every other
+		// kind (Split and the kinds still reserved) is dropped by rule, not
+		// because its payload happens not to read as a WireGuard message.
+		return
+	}
 	if !isWireGuardFrame(payload) || r.replaysSession(payload) {
 		return
 	}
@@ -532,6 +538,9 @@ func (r *udpRelay) handleSession(now time.Time, remote netip.AddrPort, peer *rel
 			return
 		}
 		r.acknowledge(peer.codec, payload, remote)
+		return
+	}
+	if kind != Data { // only Data reaches the upstream; see handle
 		return
 	}
 	if !isWireGuardFrame(payload) {

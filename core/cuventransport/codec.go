@@ -293,9 +293,13 @@ func validPayload(direction Direction, kind Kind, size int) bool {
 	case PQAck:
 		return direction == ServerToClient && size == PQAckSize
 	default:
-		return false
+		return kind != 0 && kind == testValidKind && size > 0 && size <= MaxPayloadSize
 	}
 }
+
+// testValidKind, set only by tests, is one more kind validPayload accepts in
+// both directions: a stand-in for the next kind a lane enables.
+var testValidKind Kind
 
 // v3Only reports whether kind exists only in version 3 envelopes.
 func v3Only(kind Kind) bool { return kind == Cover || kind == PQInit || kind == PQAck }

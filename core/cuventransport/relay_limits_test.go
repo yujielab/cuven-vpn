@@ -1022,3 +1022,25 @@ func TestRelayDropsSplit(t *testing.T) {
 		t.Fatal("a Split envelope started a session")
 	}
 }
+
+// TestRelayForwardsOnlyData (lead): the raw relay forwards only Data to the
+// upstream. A kind a lane enables later (here a test stand-in, kind 200),
+// whose payload is a well-formed WireGuard initiation, is dropped both in a
+// session and from a new address, and starts no session.
+func TestRelayForwardsOnlyData(t *testing.T) {
+	const kind Kind = 200
+	testValidKind = kind
+	t.Cleanup(func() { testValidKind = 0 })
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize)})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	client, other := localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, client, codec, now, 1, wireGuardData(9))
+	for i, from := range []*net.UDPConn{client, other} {
+		r.deliver(now, socketAddr(from), encode(t, codec, kind, handshakeInitiation(byte(i))))
+	}
+	expectSilence(t, upstream, "the raw relay forwarded a non-Data kind")
+	if r.peers[socketAddr(other)] != nil {
+		t.Fatal("a non-Data envelope started a session")
+	}
+}
