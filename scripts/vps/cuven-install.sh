@@ -1153,8 +1153,16 @@ install_relay_binary() {
     mkdir -p "${RELAY_BIN%/*}"
     temporary=$(mktemp "${RELAY_BIN%/*}/.cuven-wg-relay.XXXXXX")
     if cat "$WORK/cuven-wg-relay" >"$temporary" && chmod 0755 "$temporary" && chown root:root "$temporary" &&
-        "$temporary" -generate-key >/dev/null 2>&1 && mv -f "$temporary" "$RELAY_BIN"; then
-        return 0
+        "$temporary" -generate-key >/dev/null 2>&1; then
+        # The opt-ins are checked on the new binary before it replaces the old
+        # one, so a refusal leaves the server as it was.
+        if ! check_relay_features "$temporary"; then
+            rm -f "$temporary"
+            exit 1
+        fi
+        if mv -f "$temporary" "$RELAY_BIN"; then
+            return 0
+        fi
     fi
     rm -f "$temporary"
     die "the cuven-wg-relay binary does not run on this machine ($ARCH)"
@@ -1697,23 +1705,26 @@ setup_dns_token() {
     [[ -s $DNS_TOKEN ]] || die "$DNS_TOKEN is missing; pass --dns-token-file"
 }
 
-# check_relay_features refuses, before the settings change, an opt-in the
-# installed relay build cannot run (rather than dropping it silently).
+# check_relay_features fails, with a message, when the relay binary given
+# cannot run an opt-in that is on (rather than dropping it silently).
 check_relay_features() {
-    if ((TCP_TERM)) && ! relay_has_flag tcp-termination; then
-        die "this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
+    if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
+        log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
+        return 1
     fi
-    if ((EARLY_DATA)) && ! relay_has_flag early-data; then
-        die "this relay build has no -early-data; update it or pass --no-early-data"
+    if ((EARLY_DATA)) && ! relay_has_flag early-data "$1"; then
+        log "error: this relay build has no -early-data; update it or pass --no-early-data"
+        return 1
     fi
 }
 
-# relay_has_flag reports whether the installed relay binary knows -NAME. The
+# relay_has_flag reports whether the relay binary (the installed one, or the
+# second argument) knows -NAME. The
 # help text is captured first: grep -q closing the pipe early would make the
 # relay die of SIGPIPE, which pipefail reports as a failure.
 relay_has_flag() {
     local help
-    help=$("$RELAY_BIN" -h 2>&1 || true)
+    help=$("${2:-$RELAY_BIN}" -h 2>&1 || true)
     grep -q -- "^  -$1\b" <<<"$help"
 }
 
@@ -1893,6 +1904,12 @@ EOF
             warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
         fi
     fi
+    # TCP-TERM's own-address egress block and -exit-address read the host's
+    # addresses over netlink; without it the relay cannot see them.
+    local netlink=''
+    if ((TCP_TERM)) || [[ -n $EXIT_ADDRESS ]]; then
+        netlink=' AF_NETLINK'
+    fi
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
 [Unit]
@@ -1929,7 +1946,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$netlink
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -2141,7 +2158,6 @@ main() {
 
     fingerprint_advice
     install_relay_binary
-    check_relay_features
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
     record_release_seq
     create_user

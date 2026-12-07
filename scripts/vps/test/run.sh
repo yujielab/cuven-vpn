@@ -1010,6 +1010,8 @@ test_tcp_term_early_data() {
     expect_grep 'no forward secrecy' "$env/err"
     expect_grep '^tcp_termination=1$' "$settings"
     expect_grep '^early_data=1$' "$settings"
+    # TCP-TERM's egress check reads the host's addresses over netlink.
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK$' "$unit"
     expect_status 0 ctl status
     expect_grep '^tcp termination \(experimental\): on$' "$env/out"
     expect_grep '^0-RTT for 快速恢复连接 \(experimental\): on$' "$env/out"
@@ -1018,6 +1020,7 @@ test_tcp_term_early_data() {
     expect_grep ' -early-data( |$)' "$unit"
     expect_status 0 install_cuven --no-tcp-termination
     expect_no_grep 'tcp-termination' "$unit"
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$unit"
     expect_grep ' -early-data( |$)' "$unit"
     expect_status 0 install_cuven --no-early-data
     expect_no_grep 'early-data' "$unit"
@@ -1035,9 +1038,18 @@ fi
 exec "$relay" "\$@"
 WRAP
     chmod 755 "$env/relay-noterm"
+    # The refusal comes before the new binary replaces the old one: binary,
+    # unit, settings and release_seq are all unchanged.
+    local seq
+    seq=$(grep '^release_seq=' "$settings")
+    cp "$unit" "$env/unit-before"
     expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" --cuvenctl "$vps/cuvenctl" --yes --tcp-termination
     expect_grep 'no -tcp-termination' "$env/err"
     expect_grep '^tcp_termination=0$' "$settings"
+    expect_grep "^$seq\$" "$settings"
+    cmp -s "$relay" "$root/usr/local/bin/cuven-wg-relay" || fail "a refused run replaced the relay binary"
+    cmp -s "$env/unit-before" "$unit" || fail "a refused run changed the unit"
+    [[ -z $(find "$root/usr/local/bin" -name '.cuven-wg-relay.*') ]] || fail "a refused run left its temporary binary"
     expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" --cuvenctl "$vps/cuvenctl" --yes --early-data
     expect_grep 'no -early-data' "$env/err"
 }
@@ -1087,12 +1099,15 @@ test_exit_address() {
     expect_status 0 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20 --single-device
     expect_grep '^exit_address=203\.0\.113\.20$' "$root/etc/cuven/cuven.conf"
     expect_grep '-exit-address 203\.0\.113\.20' "$root/etc/systemd/system/cuven-relay.service"
+    # -exit-address reads the host's addresses over netlink.
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK$' "$root/etc/systemd/system/cuven-relay.service"
     : >"$STUB_LOG"
     expect_status 0 ctl firewall-up
     expect_grep '^iptables -w -t nat -A CUVEN-POSTROUTING -s 10\.66\.66\.0/24 -o eth0 -j SNAT --to-source 203\.0\.113\.20 --random-fully$' "$STUB_LOG"
     expect_status 0 install_cuven --no-exit-address
     expect_grep '^exit_address=$' "$root/etc/cuven/cuven.conf"
     expect_no_grep '-exit-address' "$root/etc/systemd/system/cuven-relay.service"
+    expect_grep '^RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$' "$root/etc/systemd/system/cuven-relay.service"
     : >"$STUB_LOG"
     expect_status 0 ctl firewall-up
     expect_grep '^iptables -w -t nat -A CUVEN-POSTROUTING -s 10\.66\.66\.0/24 -o eth0 -j MASQUERADE --random-fully$' "$STUB_LOG"
