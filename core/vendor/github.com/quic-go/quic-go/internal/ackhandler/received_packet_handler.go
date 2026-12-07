@@ -3,6 +3,7 @@ package ackhandler
 import (
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
@@ -26,6 +27,16 @@ func NewReceivedPacketHandler(logger utils.Logger) *ReceivedPacketHandler {
 		lowest1RTTPacket: protocol.InvalidPacketNumber,
 	}
 }
+
+// Decimate makes the handler acknowledge 1-RTT packets as Chromium does after
+// the first ackDecimationAfter: every ackDecimationEvery ack-eliciting packets
+// or after a quarter of minRTT's value (at most MaxAckDelay). Cuven: patch 28.
+func (h *ReceivedPacketHandler) Decimate(minRTT func() time.Duration) {
+	h.appDataPackets.decimateRTT = minRTT
+}
+
+// Decimating reports whether Decimate was called. Cuven: patch 28.
+func (h *ReceivedPacketHandler) Decimating() bool { return h.appDataPackets.decimateRTT != nil }
 
 // CountMissing makes the handler count gaps in the peer's 1-RTT packet
 // numbers in missing. Cuven.

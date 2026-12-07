@@ -7,6 +7,7 @@ import (
 	icc "github.com/quic-go/quic-go/internal/congestion"
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/utils"
 )
 
 // exRecorder is an icc.SendAlgorithmEx that records the ACK events it gets.
@@ -63,6 +64,29 @@ func TestBuiltinSkipsSpuriousOfSkipped(t *testing.T) {
 		b.OnSpuriousLoss(8)
 		if len(rec.spurious) != 1 || rec.spurious[0] != 8 {
 			t.Fatalf("with ACK events %v: forwarded spurious losses %v, want [8]", withEx, rec.spurious)
+		}
+	}
+}
+
+// BBRv1BDPProbe (patch 29) installs the 0.75 PROBE_RTT gain on the sender it starts, and on the one a migration
+// starts again; BBRv1 keeps the minimum window (gain 0).
+func TestBDPProbeInstallsGain(t *testing.T) {
+	type gainer interface{ ProbeRTTGain() float64 }
+	for _, c := range []struct {
+		name string
+		ctrl Controller
+		want float64
+	}{{"BBRv1", BBRv1(), 0}, {"BBRv1BDPProbe", BBRv1BDPProbe(), 0.75}} {
+		b := c.ctrl.(*builtin)
+		for start := range 2 {
+			b.Start(State{Now: time.Now(), RTT: utils.NewRTTStats(), MaxDatagramSize: 1200})
+			g, ok := b.s.(gainer)
+			if !ok {
+				t.Fatalf("%s: the sender is %T, not BBR", c.name, b.s)
+			}
+			if got := g.ProbeRTTGain(); got != c.want {
+				t.Fatalf("%s, start %d: PROBE_RTT gain %v, want %v", c.name, start+1, got, c.want)
+			}
 		}
 	}
 }

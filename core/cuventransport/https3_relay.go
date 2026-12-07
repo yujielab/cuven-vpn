@@ -191,6 +191,17 @@ type HTTPS3Options struct {
 	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port has its
 	// own mode, MirageQUIC.
 	Mirage MirageMode
+	// DatagramMark (DESIGN19, 实验性; off by default until clients send the mark): the QUIC port offers DATAGRAM
+	// frames only to a connection whose ClientHello carries a valid, first-seen Mirage token in client_random (the
+	// PROBE-A one-shot cache); every other connection, a prober's included, gets transport parameters without
+	// max_datagram_frame_size, as the persona's reference server sends. A client without the mark cannot use the QUIC
+	// carrier and falls back to TCP.
+	DatagramMark bool
+	// datagramMark is DatagramMark's router (newHTTPSRelay).
+	datagramMark *mirageRouter
+	// datagramTickets stamps the session tickets of marked connections, so a token-less 0-RTT resumption of one is
+	// marked too (newHTTPSRelay; bound in serve). Nil: only a token marks.
+	datagramTickets *markTickets
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
 	// MirageOrigin is DESIGN19 PROBE-1's Mirage 直通 (实验性, an operator opt-in, off by default; D-20): with Mirage
@@ -218,6 +229,10 @@ type HTTPS3Options struct {
 	FirstFlightPadding bool
 	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
 	MirageReport func(MirageCoverage)
+	// Rome serves Cuven Rome (ROME-v1) on both ports, between the Solomon carrier and the website; nil: none. With
+	// it the relay allows the persona reference's stream limits (QUIC 100/100, HTTP/2 250), and a Rome-authorized
+	// QUIC connection may grow its receive windows to romeStreamWindow and romeConnectionWindow.
+	Rome *RomeServer
 }
 
 // applyHTTPSDefaults fills in and checks opts.
@@ -269,7 +284,7 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // budget, and they never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
-	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy}
+	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -284,8 +299,10 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	// ListenEarly: the relay's HTTP/3 SETTINGS go out with its first flight
 	// (0.5-RTT), so a client can send its request one round trip earlier.
 	// 0-RTT stays off (Allow0RTT is false) unless EarlyData (REL-1b,
-	// early_relay.go), and a connection's slot is only promoted once the
-	// handshake has validated its address (serve) or an early request passed.
+	// early_relay.go) or Rome accepts early ticket logins (-rome-0rtt). A
+	// connection's slot is only promoted once the handshake has validated its
+	// address (serve) or an early request passed, and with 0-RTT accepted every
+	// request but CONNECT-UDP and Rome's waits for the handshake (awaitHandshake).
 	quicConfig := https3QUICConfig(cfg, opts)
 	if opts.EarlyData {
 		relay.early = newEarlyDataWindow(opts.EarlyWindow)
@@ -295,7 +312,16 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		}
 		quicConfig.Allow0RTT = true
 	}
+	relay.allow0RTT = quicConfig.Allow0RTT
+	if relay.early == nil && relay.allow0RTT {
+		// -rome-0rtt without -early-data: Solomon's verified early form is still served, after the handshake, once
+		// per nonce (romeNonces; no ticket hooks, the listener's tickets are Rome's).
+		relay.romeNonces = newEarlyData()
+	}
 	listenTLS := http3.ConfigureTLSConfig(quicTLS)
+	if t := opts.datagramTickets; t != nil {
+		t.bind(listenTLS, quicTLS)
+	}
 	quicListener, err := transport.ListenEarly(listenTLS, quicConfig)
 	if err != nil {
 		return err
@@ -310,7 +336,9 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
-			return ctx
+			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
+			// before (rome_server.go).
+			return context.WithValue(ctx, quicConnKey{}, conn)
 		},
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
@@ -361,7 +389,15 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
 	}
-	if opts.SpeedTest {
+	if router := opts.datagramMark; router != nil {
+		config.ServerHelloTap = datagramMarkTap(router.check, opts.datagramTickets)
+	}
+	if opts.Rome != nil {
+		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
+		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
+		config.Allow0RTT = opts.Rome.opts.EarlyData
+	}
+	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a
 		// connection that carries an authorized speed test upload: every
 		// other connection, the decoy's visitors and probers included, keeps
@@ -370,6 +406,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// option adds nothing an unauthenticated peer can measure.
 		config.MaxStreamReceiveWindow = max(carrierStreamWindow, speedReceiveWindow)
 		config.MaxConnectionReceiveWindow = max(carrierConnectionWindow, speedReceiveWindow)
+		if opts.Rome != nil {
+			config.MaxStreamReceiveWindow = max(config.MaxStreamReceiveWindow, romeStreamWindow)
+			config.MaxConnectionReceiveWindow = max(config.MaxConnectionReceiveWindow, romeConnectionWindow)
+		}
 	}
 	return config
 }
@@ -504,6 +544,10 @@ type https3Slot struct {
 	raised     atomic.Uint64
 	budgetFull atomic.Bool
 	closed     atomic.Bool // Set by release, before it returns raised.
+	// rome is the connection's Rome state (rome_server.go), created on its first Rome-shaped request.
+	rome atomic.Pointer[romeConn]
+	// romeWindows is set once the connection carries a Rome session: its windows may grow to the Rome limits.
+	romeWindows atomic.Bool
 }
 
 // allowWindowIncrease is quic-go's AllowConnectionWindowIncrease for the
@@ -531,8 +575,10 @@ func allowStreamWindowIncrease(conn *quic.Conn, size uint64) bool {
 	switch {
 	case slot == nil:
 		return false
-	case slot.speedUpload.Load():
-		return size <= speedReceiveWindow
+	case slot.speedUpload.Load() && size <= speedReceiveWindow:
+		return true
+	case slot.romeWindows.Load() && size <= romeStreamWindow:
+		return true
 	case slot.carrier.Load():
 		return size <= carrierStreamWindow
 	}
@@ -554,6 +600,9 @@ func (s *https3Slot) growWindow(delta uint64) bool {
 	}
 	if s.speedUpload.Load() {
 		limit = max(limit, speedReceiveWindow-https3InitialConnectionWindow)
+	}
+	if s.romeWindows.Load() {
+		limit = max(limit, romeConnectionWindow-https3InitialConnectionWindow)
 	}
 	for {
 		grown := s.window.Load()
@@ -1066,24 +1115,33 @@ type https3Relay struct {
 	hub    *relayHub
 	routes RouteHandler // May be nil.
 	decoy  http.Handler
-	early  *earlyData // REL-1b (early_relay.go); nil: 0-RTT is off.
+	early  *earlyData  // REL-1b (early_relay.go); nil: CONNECT-UDP takes no 0-RTT.
+	rome   *RomeServer // May be nil.
+	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
+	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
+	allow0RTT bool
 	// earlyInitiation: HTTPS3Options.EarlyInitiation.
 	earlyInitiation bool
+	// romeNonces: on a listener that takes 0-RTT only for Rome (-rome-0rtt), the single-use nonces of Solomon's early
+	// form, which is served once the handshake completes (serveConnectUDP).
+	romeNonces *earlyData
 }
 
 // serveHTTP serves one HTTP/3 request: an authorized CONNECT-UDP request,
 // then an authorized speed test request, then the relay's routes, then the
 // decoy.
 func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot); slot != nil {
+	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+	if slot != nil {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) {
+	if h.serveConnectUDP(w, r) || h.rome.serveH3(w, r, slot) {
 		return
 	}
-	// REL-1b: with 0-RTT accepted, any other request (the speed test, the routes, enrollment, the decoy) may be a
-	// replayed one; it is served only once the handshake has completed, which costs a genuine client nothing.
+	// REL-1b: with 0-RTT accepted, any other request (TCP-TERM, the speed test, the routes, enrollment, the decoy)
+	// may be a replayed one; it is served only once the handshake has completed, which costs a genuine client
+	// nothing. Rome checks its own early requests (rome_server.go: a ticket logs in once).
 	if !h.awaitHandshake(r) {
 		return
 	}
@@ -1143,21 +1201,57 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// REL-1b: the early form (early_relay.go) only with -early-data; otherwise
 	// it is a wrong key like any other.
 	bearer := r.Header.Get("Authorization")
-	early := h.early != nil && IsHTTPS3EarlyAuthorization(bearer)
 	var nonce [EarlyNonceSize]byte
-	if early {
+	romeEarly := false
+	if h.early == nil && h.allow0RTT && IsHTTPS3EarlyAuthorization(bearer) {
+		// The listener takes 0-RTT for Rome (-rome-0rtt) but has no -early-data. A verified early form that does not
+		// verify is a wrong key like any other. One that does waits for the handshake before any answer, as the decoy
+		// does (Rome's own early logins do not wait: a ticket logs in once, rome_server.go): without -early-data's single-use tickets a replayed 0-RTT flight is accepted
+		// again, but it never completes the handshake, so it gets no answer and no count, and no replay can tell a
+		// verified early form from any other request. A genuine one, sent in this connection's 0-RTT, is then
+		// served with its nonce admitted once, as on an -early-data relay (no extra round trip for 快速恢复连接);
+		// anything else gets 425 and the client redoes it in 1-RTT.
+		n, err := VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader))
+		if err != nil {
+			return false
+		}
+		if !h.awaitHandshake(r) {
+			return true
+		}
+		slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+		if h.romeNonces == nil || slot == nil || slot.earlyConn == nil ||
+			!slot.earlyConn.ConnectionState().Used0RTT || !h.romeNonces.admitNonce(n) {
+			earlyTooEarly.Add(1)
+			h.hub.counters.tooEarly()
+			http.Error(w, "too early", http.StatusTooEarly)
+			return true
+		}
+		nonce, romeEarly = n, true
+	}
+	early := romeEarly || h.early != nil && IsHTTPS3EarlyAuthorization(bearer)
+	if early && !romeEarly {
 		var err error
 		if nonce, err = VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader)); err != nil {
 			return false
 		}
-	} else if authorization, err := HTTPS3Authorization(key, *r.TLS); err != nil ||
-		!hmac.Equal([]byte(authorization), []byte(bearer)) {
-		return false
+	} else if !early {
+		if authorization, err := HTTPS3Authorization(key, *r.TLS); err != nil ||
+			!hmac.Equal([]byte(authorization), []byte(bearer)) {
+			return false
+		}
 	}
 	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
 	var conn *quic.Conn
 	if slot != nil {
 		switch {
+		case romeEarly:
+			// Checked above, after the handshake.
+			if !slot.promoteEarly() {
+				earlyTooEarly.Add(1)
+				h.hub.counters.tooEarly()
+				http.Error(w, "too early", http.StatusTooEarly)
+				return true
+			}
 		case early:
 			// REL-1b: only on a connection whose 0-RTT was accepted, and only
 			// once per nonce; then promoted without waiting for the handshake.
@@ -1252,6 +1346,17 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
+	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
+		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
+		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
+		trm := h.hub.tcpTerm.newSession(ctx, bearer)
+		slot.trm.Store(trm)
+		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
+		if !early {
+			// The loss-tolerant downlink controller, also before the 200, so the session's first downlink bytes use it.
+			h.hub.applyTrmDownlink(conn, granted)
+		}
+	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
@@ -1277,15 +1382,10 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	var trmDone <-chan struct{} // LOSSY-5: an early session's TCP-TERM controller installed (or given up)
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
-		// refuses a change before), and this session's CONNECT streams, on this connection only, while it runs.
+		// refuses a change before); the session's CONNECT streams were set up before the 200.
 		if early {
 			trmDone = h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
-		} else {
-			h.hub.applyTrmDownlink(conn, granted)
 		}
-		trm := h.hub.tcpTerm.newSession(ctx, bearer)
-		slot.trm.Store(trm)
-		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 	}
 	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
 	h.hub.applyGuardDownlink(ctx, conn, granted, early)

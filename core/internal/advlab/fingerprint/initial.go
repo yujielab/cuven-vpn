@@ -79,6 +79,7 @@ type Packet struct {
 	DCID, SCID []byte
 	Token      []byte
 	Number     uint64
+	NumberLen  int    // bytes the packet number takes on the wire (1–4)
 	Size       int    // bytes on the wire, header included
 	Payload    []byte // the decrypted frames
 }
@@ -170,6 +171,7 @@ func openInitial(d, keyDCID []byte) (Packet, []byte, error) {
 	hp.Encrypt(mask[:], packet[pnOffset+4:pnOffset+20])
 	packet[0] ^= mask[0] & 0x0f
 	pnLen := int(packet[0]&3) + 1
+	p.NumberLen = pnLen
 	for i := 0; i < pnLen; i++ {
 		packet[pnOffset+i] ^= mask[1+i]
 		p.Number = p.Number<<8 | uint64(packet[pnOffset+i])

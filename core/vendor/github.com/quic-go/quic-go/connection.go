@@ -174,9 +174,11 @@ type Conn struct {
 	connStats utils.ConnectionStats
 	bypass    ccBypass // Cuven: patch 15
 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
-	// loop; ccSetAt is when it last installed a controller (run loop only).
-	ccRequests chan ccRequest
-	ccSetAt    monotime.Time
+	// loop; ccSetAt is when it last installed a controller that spends the
+	// interval, ccInstalled whether any was installed (run loop only).
+	ccRequests  chan ccRequest
+	ccSetAt     monotime.Time
+	ccInstalled bool
 	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
 	resumeRequests chan resumeRequest
 
@@ -390,7 +392,17 @@ var newConnection = func(
 			if d.NoDatagrams { // Cuven: patch 32
 				s.cuvenNoDatagrams.Store(true)
 			}
-			return handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}, err
+			choice := handshake.ServerChoice{Config: d.TLSConfig, Driver: d.Driver, NoDatagrams: d.NoDatagrams}
+			if onResume := d.DatagramsOnResume; onResume != nil && d.NoDatagrams && d.Driver == nil { // Cuven: patch 34
+				choice.DatagramsOnResume = func(extra [][]byte) bool {
+					if !onResume(extra) {
+						return false
+					}
+					s.cuvenNoDatagrams.Store(false)
+					return true
+				}
+			}
+			return choice, err
 		}
 	}
 	var newDriver func() (handshake.ServerTLSDriver, error)
@@ -559,6 +571,11 @@ var newClientConnection = func(
 	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
 	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
 	packer.initialPlan = s.config.InitialPlan             // Cuven: patch 9
+	// Cuven: patch 30.
+	if n := s.config.InitialPacketNumberLength; n != 0 {
+		packer.firstInitialPN = protocol.PacketNumber(s.config.InitialPacketNumber)
+		packer.firstInitialPNLen = protocol.PacketNumberLen(n)
+	}
 	if s.config.InitialLayout != nil || s.config.DisableClientHelloScrambling || s.config.InitialPlan != nil {
 		// Cuven: patch 9, the layout replaces upstream's ClientHello scrambling.
 		s.cryptoStreamManager.initialStream.scramble = false
@@ -620,6 +637,10 @@ func (c *Conn) preSetup(r *pathReceiver) {
 
 	c.receivedPacketHandler = *ackhandler.NewReceivedPacketHandler(c.logger)
 	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
+	// Cuven: patch 28.
+	if c.config.AckDecimation {
+		c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
+	}
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
 	c.bypass.enabled = c.config.DatagramCCBypass // Cuven: patch 15
@@ -762,7 +783,7 @@ runLoop:
 
 		select { // Cuven: patch 19
 		case req := <-c.ccRequests:
-			req.result <- c.setCongestionControl(req.c, now)
+			req.result <- c.setCongestionControl(req.c, req.initial, now)
 		default:
 		}
 		select { // Cuven: LOSSY-5
@@ -3594,8 +3615,9 @@ var (
 var CongestionControlInterval = 10 * time.Second
 
 type ccRequest struct {
-	c      congestion.Controller
-	result chan error
+	c       congestion.Controller
+	initial bool
+	result  chan error
 }
 
 // SetCongestionControl makes the connection send with c from now on (Cuven: patch 19). It is allowed once the
@@ -3609,10 +3631,21 @@ type ccRequest struct {
 // (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
 // another callback): it waits for the run loop.
 func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
+	return c.requestCongestionControl(ctrl, false)
+}
+
+// SetInitialCongestionControl is SetCongestionControl for a connection's first controller, chosen as its application
+// starts using it (Cuven: patch 19): it does not spend CongestionControlInterval, so a SetCongestionControl may follow
+// at once. It is refused with ErrCongestionControlTooSoon once any controller was installed on the connection.
+func (c *Conn) SetInitialCongestionControl(ctrl congestion.Controller) error {
+	return c.requestCongestionControl(ctrl, true)
+}
+
+func (c *Conn) requestCongestionControl(ctrl congestion.Controller, initial bool) error {
 	if ctrl == nil {
 		return errors.New("quic: nil congestion controller")
 	}
-	req := ccRequest{c: ctrl, result: make(chan error, 1)}
+	req := ccRequest{c: ctrl, initial: initial, result: make(chan error, 1)}
 	select {
 	case c.ccRequests <- req:
 	case <-c.ctx.Done():
@@ -3659,17 +3692,20 @@ func (c *Conn) ArmCarefulResume(cwnd uint64, rtt time.Duration) {
 	}
 }
 
-func (c *Conn) setCongestionControl(ctrl congestion.Controller, now monotime.Time) error {
+func (c *Conn) setCongestionControl(ctrl congestion.Controller, initial bool, now monotime.Time) error {
 	if !c.handshakeConfirmed {
 		return ErrHandshakeNotConfirmed
 	}
-	if !c.ccSetAt.IsZero() && now.Sub(c.ccSetAt) < CongestionControlInterval {
+	if initial && c.ccInstalled || !initial && !c.ccSetAt.IsZero() && now.Sub(c.ccSetAt) < CongestionControlInterval {
 		return ErrCongestionControlTooSoon
 	}
 	if err := c.sentPacketHandler.SetCongestionControl(ctrl, now); err != nil {
 		return ErrCongestionControlStart
 	}
-	c.ccSetAt = now
+	c.ccInstalled = true
+	if !initial {
+		c.ccSetAt = now
+	}
 	return nil
 }
 

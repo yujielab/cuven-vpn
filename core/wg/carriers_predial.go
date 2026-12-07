@@ -426,6 +426,11 @@ func (m *carrierManager) handleSuspect(ctx context.Context, s *supervisor) {
 	if !suspectPredial.Load() || s.pre != nil {
 		return
 	}
+	if s.throttle.trial != nil {
+		// The throttle controller's TCP A/B owns the carrier: a speculative dial would add a carrier the A/B does
+		// not budget (one TCP dial per A/B) and measure against it. A real stall still pre-dials (handleStall).
+		return
+	}
 	now := time.Now()
 	if !s.suspectAt.IsZero() && now.Sub(s.suspectAt) < suspectPredialEvery && now.Sub(s.suspectAt) >= 0 {
 		return

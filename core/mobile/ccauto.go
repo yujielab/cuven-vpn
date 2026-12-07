@@ -118,10 +118,10 @@ type ccReporter interface {
 const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
 
 // ccLossyLong is L, the controller 自动 picks on a lossy, long path: a three-way switch (lead decision), set by name
-// with SetLossyUploader: "bbr1" (the default: shape measured BBRv1 ahead of BBRv3 at 3 % loss, n=10, and it is what
-// TUIC and Hysteria ship), "losstol" (r17-losscc's loss-tolerant controller, once it registers its value in
-// ccLossTol) or "bbr3". shield's composed lossy A/B decides between bbr1 and losstol for the final default.
-var ccLossyLong = tunnelCCBBR1
+// with SetLossyUploader: "losstol" (the default: r17-losscc's loss-tolerant controller, BBRv1 with the random-loss
+// compensation; shield's interleaved A/B, n=3: identical to BBRv1 at 0 % loss, equal within the run-to-run spread at
+// 1–3 %, the 1 %/200 ms mean slightly lower, ahead at 10 %), "bbr1" (BBRv1, what TUIC and Hysteria ship) or "bbr3".
+var ccLossyLong = int64(wg.TunnelCCLossTol)
 
 // ccLossTol is r17-losscc's loss-tolerant controller as a wg.TunnelCC value; -1 until it registers one (then
 // SetLossyUploader("losstol") selects it).
@@ -192,11 +192,20 @@ func (w ccWindow) lossyLong() bool {
 	return w.SRTT >= ccLongRTT && w.lossy()
 }
 
-// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (SRTT ≥
-// 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
+// lossTolerant reports whether the window wants a loss-tolerant controller (Solomon push): lossy, or long (base delay
+// ≥ 80 ms, where NewReno's recovery is slow even without loss). Such a window is not clean either, so a long, clean
 // path does not swing back to NewReno every switch interval.
 func (w ccWindow) lossTolerant() bool {
-	return w.lossy() || w.SRTT >= ccLongRTT
+	return w.lossy() || w.long()
+}
+
+// long reports a long path: the base delay (MinRTT) at least 80 ms. A queue inflates SRTT but not MinRTT, so a
+// bloated short path stays clean and keeps the clean pick (BBRv3, for bufferbloat); without a MinRTT, SRTT decides.
+func (w ccWindow) long() bool {
+	if w.MinRTT > 0 {
+		return w.MinRTT >= ccLongRTT
+	}
+	return w.SRTT >= ccLongRTT
 }
 
 // lossy reports loss ≥ 2 % with ≥ 10 lost packets in either direction.
@@ -320,7 +329,7 @@ func (a *ccAuto) choice(network string) int64 {
 	if n, ok := a.networks[network]; ok {
 		return n.choice
 	}
-	return tunnelCCNewReno
+	return ccClean // a network 自动 has no window of yet starts on the clean pick, as network() creates it
 }
 
 // switchCount returns how many times 自动 changed its choice.

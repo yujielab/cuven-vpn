@@ -44,9 +44,22 @@ type Session struct {
 	stats    Stats
 	err      error
 
-	nextFlow  atomic.Uint64
-	reconnect chan ReconnectReason
-	check     chan struct{}
+	nextFlow    atomic.Uint64
+	reconnect   chan ReconnectReason
+	ended       bool // end ran (under mu): install refuses
+	check       chan struct{}
+	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
+	retry       time.Duration // the next re-attach delay; 0: retryBase
+	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
+	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
+	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
+	// maxSendBufferTotal.
+	resumeBytes atomic.Int64
+	// windowLimit is the largest receive window a stream may grow to (S1, resume.go): 0 until the server's
+	// SETTINGS give RESUME_BUFFER.
+	windowLimit atomic.Uint64
+	// settingsSeen is set once the server's SETTINGS arrived: until then no stream window grows.
+	settingsSeen atomic.Bool
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -54,6 +67,8 @@ type flowHandle interface {
 	acked(received uint64)
 	reattach(a *attachment, resumed bool)
 	active() bool
+	// abort ends the flow with err (the session ended): Read and Write return it, its stream is reset.
+	abort(err error)
 }
 
 // New returns a session for cfg; Start connects it.
@@ -63,8 +78,10 @@ func New(cfg Config) *Session {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{cfg: cfg, key: cfg.Link.PrivateKey(), ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1)}
+		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1),
+		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
+	s.cfg.streamWindow = s.streamWindow // S1: resume.go
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -89,7 +106,9 @@ func (s *Session) Start(ctx context.Context) error {
 		s.end(err)
 		return err
 	}
-	s.install(a)
+	if !s.install(a) {
+		return ErrSessionEnded // closed while Start attached (review G); install closed the connection
+	}
 	crash.Go("romeclient.run", func() { s.run(a) })
 	return nil
 }
@@ -99,20 +118,37 @@ func (s *Session) Start(ctx context.Context) error {
 // the login retried once with the key on a new connection.
 func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
 	ticket, early, _ := s.tickets.Take()
-	if s.cfg.HighSecurity {
+	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
 		early = nil
 	}
-	a, err := s.attachWith(ctx, ticket, early, wantNew)
+	onlyT := false
+	a, err := s.attachWith(ctx, ticket, early, wantNew, false)
+	if errors.Is(err, errUnheard) {
+		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
+		onlyT = true
+		ticket, _, _ = s.tickets.Take()
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, true)
+	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
-		a, err = s.attachWith(ctx, nil, nil, wantNew)
+		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT)
 	}
 	return a, err
 }
 
-func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew bool) (*attachment, error) {
+// errUnheard is an early carrier Q whose server sent nothing within T's head start.
+var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
+
+func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
+	onlyT bool) (*attachment, error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	c, err := dialRace(dctx, &s.cfg, s.tickets.TLSCache(), early)
+	cfg := &s.cfg
+	if onlyT {
+		t := s.cfg
+		t.Order = []CarrierKind{CarrierT}
+		cfg = &t
+	}
+	c, err := dialRace(dctx, cfg, s.tickets.TLSCache(), early)
 	if err != nil {
 		if ticket != nil {
 			s.tickets.Put(*ticket) // never seen by the server: usable again (spec §5.2)
@@ -122,10 +158,17 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	var auth rome.Authorization
 	sentEarly := false
 	if ticket != nil {
-		select {
-		case <-c.HandshakeComplete():
-		default:
-			sentEarly = early != nil
+		if h, ok := c.(interface{ Handshaking() bool }); ok {
+			// The transport itself (review E): HandshakeComplete closes only after the PQ check, on a background
+			// goroutine, so it lags a handshake that already completed; the request would then go out marked early,
+			// without the exporter binding, on a 1-RTT connection.
+			sentEarly = early != nil && h.Handshaking()
+		} else {
+			select {
+			case <-c.HandshakeComplete():
+			default:
+				sentEarly = early != nil
+			}
 		}
 		if !sentEarly {
 			if err := waitHandshake(dctx, c); err != nil {
@@ -149,17 +192,43 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		_ = c.Close()
 		return nil, err
 	}
-	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{})}
+	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
+	// The session request goes out only now, after dialRace returned the connection: never on a connection that
+	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
 	ctrl, err := c.Open(dctx, s.sessionRequest(c, a.auth, wantNew))
 	if err != nil {
 		_ = c.Close()
 		return nil, err
 	}
 	a.ctrl = ctrl
+	crash.Go("romeclient.writeControl", a.writeControl)
 	a.pong.Store(s.cfg.Now().UnixNano())
-	rsp, err := ctrl.Response(dctx)
+	rctx, rcancel := context.WithCancel(dctx)
+	defer rcancel()
+	var unheard atomic.Bool
+	if h, ok := c.(heardCarrier); ok && sentEarly {
+		// The early login went out at once; a server silent past T's head start (a UDP black hole) gives way to T
+		// (fix-check D). Its ticket goes back: the server never answered, and it enforces single use itself.
+		go func() {
+			t := time.NewTimer(headStart(s.cfg.Network))
+			defer t.Stop()
+			select {
+			case <-h.Heard():
+			case <-rctx.Done():
+			case <-t.C:
+				unheard.Store(true)
+				_ = c.Close()
+				rcancel()
+			}
+		}()
+	}
+	rsp, err := ctrl.Response(rctx)
 	if err != nil {
 		_ = c.Close()
+		if unheard.Load() {
+			s.tickets.Put(*ticket)
+			return nil, errUnheard
+		}
 		if sentEarly && errors.Is(err, quic.Err0RTTRejected) {
 			s.tickets.Put(*ticket) // rejected by TLS, never seen by Rome: usable again (spec §5.2)
 		}
@@ -168,6 +237,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	if rsp.StatusCode != http.StatusOK {
 		_ = c.Close()
 		return nil, fmt.Errorf("%w: HTTP %d %s", ErrRefused, rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
+	}
+	if sentEarly {
+		// A 0-RTT attachment is used for nothing more until its handshake is verified (X25519MLKEM768). A failure
+		// closes it and the ticket stays spent: the server has seen it (R1, fail closed).
+		if err := waitHandshake(dctx, c); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
 	}
 	a.resumed = rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.early = sentEarly && c.Early()
@@ -230,9 +307,26 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 	return r
 }
 
-// install makes a the current attachment and moves the flows to it.
-func (s *Session) install(a *attachment) {
+// install makes a the current attachment and moves the flows to it. It reports false, and closes a, when the
+// session ended meanwhile (review G: a Close during an attach must not leak the new connection).
+func (s *Session) install(a *attachment) bool {
+	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
+	if s.ended || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		a.kill()
+		return false
+	}
+	// A Reconnect queued while re-attaching was for the connection that is already gone: it must not tear down
+	// this one (review I).
+	select {
+	case <-s.reconnect:
+	default:
+	}
+	if a.goaway.Load() {
+		// ...but one this attachment's own GOAWAY queued before install stands (fix-check I).
+		s.requestReconnect(ReconnectGoAway)
+	}
 	s.att = a
 	s.gen++
 	a.gen = s.gen
@@ -250,17 +344,29 @@ func (s *Session) install(a *attachment) {
 		f.reattach(a, a.resumed)
 	}
 	s.udp.attach(a)
+	return true
 }
 
 // current waits for an attachment newer than gen (0: any) and returns it.
-func (s *Session) current(after uint64) (*attachment, error) {
+func (s *Session) current(ctx context.Context, after uint64) (*attachment, error) {
+	// The caller's context ends the wait too (review K): a tunnel open timeout or eviction frees a flow waiting
+	// for an attachment while the session is detached.
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
+	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
 		s.cond.Wait()
 	}
 	if s.ctx.Err() != nil {
 		return nil, ErrSessionEnded
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return s.att, nil
 }
@@ -279,37 +385,160 @@ func (s *Session) run(a *attachment) {
 		s.stats.Reconnections++
 		s.mu.Unlock()
 		s.udp.detach()
-		a.kill()
-		if reason == ReconnectGoAway && a.retryAfter > 0 {
-			if !s.sleep(a.retryAfter) {
-				return
-			}
+		// The old connection is not closed yet: a clean close ends the session on the server (spec §8.2), which
+		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
+		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
+		old := a
+		// The backoff covers the whole cycle, not only failed attaches (R3 MAJOR): an attachment that dies before
+		// it proved the path (a middlebox killing the flow after the 200, a GOAWAY on every login, DPI tearing down
+		// after N bytes) is followed by a wait, so a path that lets the login through and then kills it never turns
+		// into a login per RTT. A proven attachment starts the backoff over; a path change skips it (rate-limited).
+		if reason == ReconnectGoAway {
+			// The server ended the session (GOAWAY 0 or 4): nothing to resume, so the old connection closes now, as
+			// the server expects (it closes it itself about 1 s after the GOAWAY).
+			old.kill()
+		}
+		if wait := time.Duration(a.retryAfter.Load()); reason == ReconnectGoAway && wait > 0 && !s.sleepUnlessPathChange(wait) {
+			old.kill()
+			return
+		}
+		bypass := s.takePathBypass()
+		if a.proven(s.cfg.Now()) {
+			s.resetBackoff()
+		} else if !bypass && !s.backoff() {
+			old.kill()
+			return
 		}
 		for {
 			next, err := s.attach(s.ctx, false)
 			if err == nil {
-				s.install(next)
+				if !s.install(next) {
+					old.kill()
+					return
+				}
+				old.kill()
 				a = next
 				break
 			}
 			if errors.Is(err, ErrRefused) {
+				old.kill()
 				s.end(err) // a refused login resumes nothing: the engine reports it and reconnects or stops
 				return
 			}
-			if !s.sleep(500 * time.Millisecond) {
+			if !s.backoff() {
+				old.kill()
 				return
 			}
 		}
 	}
 }
 
-func (s *Session) sleep(d time.Duration) bool {
+// Re-attach backoff (R3): a fast-failing path (RST, ICMP, a quick refusal, or a login that succeeds and then dies)
+// must not turn into a burst of handshakes, which DESIGN20 §4 warns several censors key on: 0.5 s doubling to 30 s,
+// each ×U[0.75, 1.25]. Only an attachment that lived healthyAfter starts it over (R3: traffic carried for a while
+// proves nothing, since a rule that kills the flow after N seconds would reset it every time); so does a
+// Reconnect for a path change, at most once per pathResetEvery, which also ends the current wait at once.
+var (
+	retryBase      = 500 * time.Millisecond
+	retryMax       = 30 * time.Second
+	healthyAfter   = 30 * time.Second // an attachment that lived this long proved the path
+	pathResetEvery = 10 * time.Second
+)
+
+// nextBackoff returns the next re-attach delay and doubles the one after it.
+func (s *Session) nextBackoff() time.Duration {
+	s.mu.Lock()
+	d := s.retry
+	if d == 0 {
+		d = retryBase
+	}
+	s.retry = min(2*d, retryMax)
+	s.mu.Unlock()
+	return time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
+}
+
+// takePathBypass reports (once) whether a path change asked for the next re-attach to skip the backoff.
+func (s *Session) takePathBypass() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.pathBypass
+	s.pathBypass = false
+	if b {
+		select { // its wake-up is used up too
+		case <-s.pathChanged:
+		default:
+		}
+	}
+	return b
+}
+
+// backoff waits the next re-attach delay; false when the session ended.
+func (s *Session) backoff() bool {
+	d := s.nextBackoff()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 	select {
 	case <-s.ctx.Done():
 		return false
-	case <-time.After(d):
+	case <-timer.C:
+		return true
+	case <-s.pathChanged:
+		s.takePathBypass() // this path change is used up: the next death waits again
 		return true
 	}
+}
+
+func (s *Session) resetBackoff() {
+	s.mu.Lock()
+	s.retry = 0
+	s.mu.Unlock()
+}
+
+// pathChange starts the backoff over for a path change, at most once per pathResetEvery (an engine reporting a
+// flurry of changes gets the backoff after the first); false when rate-limited.
+func (s *Session) pathChange() bool {
+	now := s.cfg.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.pathReset.IsZero() && now.Sub(s.pathReset) < pathResetEvery {
+		return false
+	}
+	s.pathReset, s.retry, s.pathBypass = now, 0, true
+	return true
+}
+
+func randomFraction() float64 {
+	n, err := rand.Int(rand.Reader, big.NewInt(1<<30))
+	if err != nil {
+		return 0.5
+	}
+	return float64(n.Int64()) / (1 << 30)
+}
+
+// maxRetryAfter caps GOAWAY 4's retry_after.
+const maxRetryAfter = 5 * time.Minute
+
+// retryAfterDelay is a retry_after in milliseconds as a wait, at most maxRetryAfter (compared before multiplying:
+// a varint up to 2^62 ms overflows a Duration).
+func retryAfterDelay(ms uint64) time.Duration {
+	if ms >= uint64(maxRetryAfter/time.Millisecond) {
+		return maxRetryAfter
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// sleepUnlessPathChange waits d, or less when a path change comes (the new path is not the server's maintenance
+// window's business; its bypass stays for takePathBypass). False when the session ended.
+func (s *Session) sleepUnlessPathChange(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-s.ctx.Done():
+		return false
+	case <-t.C:
+	case <-s.pathChanged:
+	}
+	return true
 }
 
 // readCapsules reads the server's capsules until the session stream ends.
@@ -321,6 +550,9 @@ func (s *Session) readCapsules(a *attachment) {
 		if err != nil {
 			return
 		}
+		// Anything received on the session stream proves the path (R3: on carrier T a PONG can wait behind a
+		// bloated upload queue; the server's FLOW_ACKs and other capsules keep coming meanwhile).
+		a.pong.Store(s.cfg.Now().UnixNano())
 		switch typ {
 		case rome.CapsuleSettings:
 			set, err := rome.ParseSettings(value)
@@ -330,6 +562,8 @@ func (s *Session) readCapsules(a *attachment) {
 			s.mu.Lock()
 			s.settings = set
 			s.mu.Unlock()
+			s.windowLimit.Store(streamWindowLimit(set))
+			s.settingsSeen.Store(true)
 			s.tickets.Remember(set, a.c.ServerH3Settings())
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)
@@ -344,13 +578,21 @@ func (s *Session) readCapsules(a *attachment) {
 			if err != nil {
 				return
 			}
+			type flowAck struct {
+				f        flowHandle
+				received uint64
+			}
+			var due []flowAck
 			s.mu.Lock()
 			for _, ack := range acks {
 				if f := s.flows[ack.FlowID]; f != nil {
-					f.acked(ack.Received)
+					due = append(due, flowAck{f, ack.Received})
 				}
 			}
 			s.mu.Unlock()
+			for _, d := range due { // outside s.mu: an ack can finish a flow, which removes it (review O)
+				d.f.acked(d.received)
+			}
 		case rome.CapsuleGoAway:
 			reason, retry, err := rome.ParseGoAway(value)
 			if err != nil {
@@ -364,10 +606,11 @@ func (s *Session) readCapsules(a *attachment) {
 				// A resumed session replaced this connection's: this one is the old one.
 				return
 			case rome.GoAwayMaintenance:
-				a.retryAfter = time.Duration(retry) * time.Millisecond
-				s.requestReconnect(ReconnectGoAway)
+				// Capped: a server's (or a forger's) retry_after must not park the client for days.
+				a.retryAfter.Store(int64(retryAfterDelay(retry)))
+				a.requestReconnect(ReconnectGoAway)
 			default:
-				s.requestReconnect(ReconnectGoAway)
+				a.requestReconnect(ReconnectGoAway)
 			}
 		case rome.CapsuleUDPStatus, rome.CapsuleUDPClose:
 			s.udp.capsule(typ, value)
@@ -432,7 +675,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			if checkSince.IsZero() {
 				checkSince = now
 				pingID++
-				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
 			continue
 		case <-ticker.C:
@@ -457,19 +700,26 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 			}
 			if ticks%pingTicks == 0 {
 				pingID++
-				_ = a.sendRaw(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
+				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
 			continue
 		}
 		wasActive = false
 		if now.After(idleUntil) {
-			_ = a.sendRaw(rome.AppendCapsule(nil, rome.CapsulePadding, randomPadding(64)))
+			a.post(rome.AppendCapsule(nil, rome.CapsulePadding, randomPadding(64)))
 			idleUntil = now.Add(idleKeepalive())
 		}
 	}
 }
 
+// udpActiveWindow: a UDP payload sent this recently makes the session active (pings and the dead-path rule), so a
+// UDP-only session (QUIC browsing, calls, video) is watched as a TCP one is (R3).
+const udpActiveWindow = time.Second
+
 func (s *Session) active() bool {
+	if u, ok := s.udp.(interface{ lastSend() time.Time }); ok && s.cfg.Now().Sub(u.lastSend()) < udpActiveWindow {
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, f := range s.flows {
@@ -500,6 +750,13 @@ func randomPadding(max int) []byte {
 	return b
 }
 
+// requestReconnect is s.requestReconnect for the server's GOAWAY on a, remembered on a: install's drain of stale
+// requests keeps it.
+func (a *attachment) requestReconnect(r ReconnectReason) {
+	a.goaway.Store(true)
+	a.s.requestReconnect(r)
+}
+
 // requestReconnect asks run to move to a new connection.
 func (s *Session) requestReconnect(r ReconnectReason) {
 	select {
@@ -518,7 +775,15 @@ func (s *Session) Check() {
 }
 
 // Reconnect moves the session to a new connection (spec §8.2): the engine's path change, wake and dead-path checks.
-func (s *Session) Reconnect(reason ReconnectReason) { s.requestReconnect(reason) }
+func (s *Session) Reconnect(reason ReconnectReason) {
+	if reason == ReconnectPathChange && s.pathChange() {
+		select {
+		case s.pathChanged <- struct{}{}:
+		default:
+		}
+	}
+	s.requestReconnect(reason)
+}
 
 // OpenUDP returns a UDP session for one local socket (D1).
 func (s *Session) OpenUDP() (tunnel.UDPSession, error) { return s.udp.open() }
@@ -553,18 +818,56 @@ func (s *Session) Close() error {
 	return nil
 }
 
+// closeGrace bounds how long Close waits for the server to end the session stream.
+const closeGrace = 500 * time.Millisecond
+
+// endHook runs in end between taking the attachment and cancelling the session (a test seam; nil otherwise).
+var endHook func()
+
 func (s *Session) end(err error) {
 	s.once.Do(func() {
 		s.mu.Lock()
 		s.err = err
+		s.ended = true // install refuses from here on, before the cancel below (fix-check G)
 		a := s.att
 		s.att = nil
+		flows := make([]flowHandle, 0, len(s.flows))
+		for _, f := range s.flows {
+			flows = append(flows, f)
+		}
 		s.mu.Unlock()
+		if endHook != nil {
+			endHook()
+		}
+		// A flow parked for a resume would otherwise wait for good (R3): every flow ends with the session.
+		for _, f := range flows {
+			f.abort(ErrSessionEnded)
+		}
 		s.cancel()
 		s.cond.Broadcast()
 		s.udp.close()
 		if a != nil {
-			_ = a.ctrl.CloseWrite()
+			// A clean close ends the session on the server (spec §8.2): the session stream's FIN, then the
+			// server's. Killing the connection at once could reach the server first, which then keeps the session
+			// for its resume grace, counted against the user's sessions (a 429 on the next start). Close waits for
+			// the server's end of the stream (readCapsules then kills a), at most closeGrace; an end from
+			// readCapsules itself (GOAWAY) does not wait.
+			// The FIN goes after any control write in progress (the stream is not safe for both at once), off this
+			// goroutine: a write blocked on a dead path must not hold Close past closeGrace (kill ends it).
+			go func() {
+				a.wmu.Lock()
+				defer a.wmu.Unlock()
+				_ = a.ctrl.CloseWrite()
+			}()
+			if err == nil {
+				t := time.NewTimer(closeGrace)
+				select {
+				case <-a.dead:
+				case <-a.c.Done():
+				case <-t.C:
+				}
+				t.Stop()
+			}
 			a.kill()
 		}
 		close(s.done)
@@ -580,11 +883,20 @@ type attachment struct {
 	resumed    bool
 	early      bool
 	gen        uint64
-	retryAfter time.Duration
-	wmu        sync.Mutex // session stream writes
+	goaway     atomic.Bool  // the server sent GOAWAY on this attachment (a reconnect it asked for)
+	retryAfter atomic.Int64 // GOAWAY 4's retry_after (ns): written by readCapsules, read by run
+	wmu        sync.Mutex   // session stream writes
+	ctrlq      chan []byte  // control capsules for writeControl (post)
 	dead       chan struct{}
 	once       sync.Once
 	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	installed  atomic.Int64 // unix nanoseconds of the install; 0 before
+}
+
+// proven reports whether a proved its path: it lived healthyAfter.
+func (a *attachment) proven(now time.Time) bool {
+	inst := a.installed.Load()
+	return inst != 0 && now.Sub(time.Unix(0, inst)) >= healthyAfter
 }
 
 func (a *attachment) kill() {
@@ -603,6 +915,40 @@ func (a *attachment) isDead() bool {
 	}
 }
 
+// ctrlQueue bounds the control capsules supervise has queued for the session stream.
+const ctrlQueue = 64
+
+// post queues a control capsule (FLOW_ACK, PING, PADDING) for writeControl and never blocks (review B): a write
+// stuck on a full TCP buffer or a blackholed path must not hold supervise, which watches the dead-path rule,
+// Reconnect and Check. A full queue drops the capsule: acks are cumulative, and pings and padding can be lost.
+func (a *attachment) post(b []byte) bool {
+	if a.isDead() {
+		return false
+	}
+	select {
+	case a.ctrlq <- b:
+		return true
+	default:
+		return false
+	}
+}
+
+// writeControl writes the posted capsules until a dies (killing the connection ends a blocked write).
+func (a *attachment) writeControl() {
+	for {
+		select {
+		case <-a.dead:
+			return
+		case <-a.c.Done():
+			return
+		case b := <-a.ctrlq:
+			if a.sendRaw(b) != nil {
+				return
+			}
+		}
+	}
+}
+
 func (a *attachment) sendRaw(b []byte) error {
 	a.wmu.Lock()
 	defer a.wmu.Unlock()
@@ -617,7 +963,21 @@ func (a *attachment) sendRaw(b []byte) error {
 func (a *attachment) Kind() CarrierKind { return a.c.Kind() }
 
 func (a *attachment) SendCapsule(typ uint64, value []byte) error {
-	return a.sendRaw(rome.AppendCapsule(nil, typ, value))
+	select {
+	case a.ctrlq <- rome.AppendCapsule(nil, typ, value):
+		return nil
+	case <-a.dead:
+	case <-a.c.Done():
+	}
+	return errDetached
+}
+
+func (a *attachment) PostCapsules(cs []Capsule) bool {
+	var b []byte
+	for _, c := range cs {
+		b = rome.AppendCapsule(b, c.Type, c.Value)
+	}
+	return len(b) == 0 || a.post(b)
 }
 
 func (a *attachment) SendDatagram(payload []byte) error {
@@ -632,7 +992,19 @@ func (a *attachment) SendDatagram(payload []byte) error {
 
 func (a *attachment) MaxDatagramPayload() int { return a.ctrl.MaxDatagramPayload() }
 
-func (a *attachment) NextFlowID() uint64 { return a.s.nextFlow.Add(1) }
+// NextFlowID returns the session's next flow ID, or 0 once the IDs are spent: flow IDs are never reused and those
+// above rome.MaxFlowID are reserved (spec §6.1), so the session ends there and the engine starts a new one.
+func (a *attachment) NextFlowID() uint64 {
+	id := a.s.nextFlow.Add(1)
+	if id > rome.MaxFlowID {
+		// Off the caller's goroutine: callers hold their own locks (the UDP mux's), which ending the session takes.
+		go a.s.end(errFlowIDsSpent)
+		return 0
+	}
+	return id
+}
+
+var errFlowIDsSpent = errors.New("romeclient: the session's flow IDs are spent")
 
 func (a *attachment) Resumed() bool { return a.resumed }
 

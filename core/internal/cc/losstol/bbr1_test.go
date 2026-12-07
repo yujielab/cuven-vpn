@@ -63,3 +63,30 @@ func TestBBR1Compensates(t *testing.T) {
 		}
 	}
 }
+
+// selfPacedStub is stubCC that paces itself with a sentinel deadline and budget, and allows sending below 50 000 bytes
+// whatever its Window says (as BBRv1's recovery window can).
+type selfPacedStub struct{ stubCC }
+
+var stubDeadline = time.Unix(4242, 0)
+
+func (selfPacedStub) TimeUntilSend() time.Time       { return stubDeadline }
+func (selfPacedStub) HasPacingBudget(time.Time) bool { return false }
+func (selfPacedStub) CanSend(n int) bool             { return n < 50_000 }
+
+// Until random loss is detected, BBR1 is its inner BBRv1 exactly: CanSend, Window, PacingRate and self-pacing
+// (shield's decision run: tunnels that did not come up with losstol, one at 0 % loss).
+func TestBBR1IsBBRv1UntilLoss(t *testing.T) {
+	b := &BBR1{cfg: Config{}.withDefaults(), inner: selfPacedStub{}}
+	rtt := &simRTT{latest: 80 * time.Millisecond, min: 80 * time.Millisecond, smoothed: 80 * time.Millisecond}
+	now := time.Unix(1000, 0)
+	b.Start(congestion.State{Now: now, RTT: rtt, MaxDatagramSize: 1200})
+	if b.CanSend(60_000) || !b.CanSend(40_000) || b.Window() != 100_000 || b.PacingRate() != 1e6 ||
+		!b.TimeUntilSend().Equal(stubDeadline) || b.HasPacingBudget(now) {
+		t.Fatal("at floor 0 BBR1 differs from its inner controller")
+	}
+	b.SetAmbientLoss(0.05)
+	if !b.CanSend(60_000) || b.PacingRate() <= 1e6 || b.TimeUntilSend().Equal(stubDeadline) {
+		t.Fatal("with 5 % ambient loss BBR1 does not compensate")
+	}
+}

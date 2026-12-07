@@ -219,6 +219,15 @@ type Config struct {
 	// CONNECTION_REFUSED at accept, a full queue, a foreign server) now costs the handshake timeout instead of
 	// failing fast. Servers ignore it.
 	IgnoreUnauthenticatedClose bool
+
+	// Cuven: patch 28. AckDecimation makes this side acknowledge as Chromium
+	// does once a connection carries bulk data: after the first 100
+	// ack-eliciting packets, every 10 of them or after a quarter of the
+	// minimum RTT (never later than max_ack_delay), instead of every 2.
+	// Missing packets and ECN-CE marks are still acknowledged at once. Fewer
+	// acknowledgements cost the peer less to receive and this side less to
+	// send; the advertised max_ack_delay does not change.
+	AckDecimation bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.
@@ -254,6 +263,11 @@ type Config struct {
 	// packet (0–16; upstream: 0). quic-go numbers all spaces from one
 	// counter, so later packets follow it (patch 9).
 	InitialPacketNumber int
+	// Cuven: InitialPacketNumberLength is the length in bytes (1–4) of the
+	// packet number of a client's first Initial packet; 0 keeps upstream's
+	// (2). Later packets keep upstream's. Chromium 158 sends its first
+	// Initial with a 1-byte packet number and the second with 2 (patch 30).
+	InitialPacketNumberLength int
 	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
 	// of each Initial packet: split into fragments, sent in another order,
 	// with PING frames between them (patch 9). It is asked with the data's
@@ -362,6 +376,11 @@ type ServerHelloDecision struct {
 	// Driver, if set, runs this connection's TLS instead of crypto/tls
 	// (patch 16); TLSConfig is then unused.
 	Driver ServerTLSDriver
+	// DatagramsOnResume (patch 34), with NoDatagrams: called with the Extra
+	// of the session crypto/tls resumes (the identity whose binder it then
+	// checks, aborting on a bad one), before the transport parameters are
+	// written; true offers datagrams after all, as if NoDatagrams were false.
+	DatagramsOnResume func(extra [][]byte) bool
 }
 
 // Cuven: InitialItem is one frame of a planned Initial packet (Config.InitialPlan, patch 9).

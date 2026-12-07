@@ -81,10 +81,16 @@ func (c Class) Throttled() bool { return c == Policed }
 
 // Labelled is a window with its ground truth.
 type Labelled struct {
-	Cell   string
+	Cell string
+	// Run tells runs of one cell apart (the Sim's seed). Consecutive windows of one cell and run are one sequence;
+	// records written before runs were recorded have Run 0, so their sequences split by cell alone.
+	Run    uint64
 	Class  Class
 	Window Window
 }
+
+// SameRun reports whether l continues the run of prev (the next window of one sequence).
+func (l Labelled) SameRun(prev Labelled) bool { return l.Cell == prev.Cell && l.Run == prev.Run }
 
 // Score is a rule's result on labelled windows.
 type Score struct {

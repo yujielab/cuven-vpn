@@ -161,8 +161,12 @@ type packetPacker struct {
 	// Cuven: initialPlan is Config.InitialPlan (patch 9); planQueue holds
 	// the planned Initial payloads not sent yet, planned that it ran.
 	initialPlan func(int, int) [][]InitialItem
-	planQueue   []payload
-	planned     bool
+	// Cuven: patch 30, the packet number length of a client's first Initial
+	// packet (firstInitialPN); 0 keeps upstream's.
+	firstInitialPN    protocol.PacketNumber
+	firstInitialPNLen protocol.PacketNumberLen
+	planQueue         []payload
+	planned           bool
 	// Cuven: handshakePolicy is Config.HandshakeSizePolicy (patch 13).
 	handshakePolicy PacketSizePolicy
 }
@@ -1342,6 +1346,10 @@ func (p *packetPacker) PackPathProbePacket(connID protocol.ConnectionID, frames 
 
 func (p *packetPacker) getLongHeader(encLevel protocol.EncryptionLevel, v protocol.Version) *wire.ExtendedHeader {
 	pn, pnLen := p.pnManager.PeekPacketNumber(encLevel.PacketNumberSpace())
+	// Cuven: patch 30.
+	if p.firstInitialPNLen != 0 && encLevel == protocol.EncryptionInitial && pn == p.firstInitialPN && p.perspective == protocol.PerspectiveClient {
+		pnLen = p.firstInitialPNLen
+	}
 	hdr := &wire.ExtendedHeader{
 		PacketNumber:    pn,
 		PacketNumberLen: pnLen,

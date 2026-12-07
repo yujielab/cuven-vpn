@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -197,6 +198,106 @@ func TestCarrierTRefuses(t *testing.T) {
 		cfg.Link.Pin = make([]byte, 32)
 		if _, err := dialCarrier(ctx, cfg, CarrierT, good.addr, nil, nil); err == nil {
 			t.Fatalf("persona %v: dialed past a wrong pin", persona)
+		}
+	}
+}
+
+// A stream outlives the context it was opened with (agile's regression test for 539c116a): x/net/http2 resets a
+// stream when its request's context ends, so before the fix the write or the read got RST_STREAM CANCEL.
+func TestCarrierTStreamOutlivesOpenContext(t *testing.T) {
+	s := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519MLKEM768})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, err := dialCarrier(ctx, s.config(false), CarrierT, s.addr, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	openCtx, openCancel := context.WithCancel(ctx)
+	str, err := c.Open(openCtx, connectRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rsp, err := str.Response(ctx); err != nil || rsp.StatusCode != http.StatusOK {
+		t.Fatalf("response %v, %v", rsp, err)
+	}
+	openCancel()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := str.Write([]byte("after")); err != nil {
+		t.Fatalf("write after the open's context ended: %v", err)
+	}
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(str, got); err != nil || string(got) != "after" {
+		t.Fatalf("echo after the open's context ended: %q, %v", got, err)
+	}
+}
+
+// Review A/B: Reset never blocks its caller, even on a live stream whose response arrived (closing the response body
+// with a live request context waits on the stream in x/net/http2). Flows reset old-connection streams from install
+// and end(); a blocked Reset there stalls the session.
+func TestCarrierTResetDoesNotBlock(t *testing.T) {
+	s := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519MLKEM768})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c, err := dialCarrier(ctx, s.config(false), CarrierT, s.addr, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	str, err := c.Open(ctx, connectRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rsp, err := str.Response(ctx); err != nil || rsp.StatusCode != http.StatusOK {
+		t.Fatalf("response %v, %v", rsp, err)
+	}
+	done := make(chan struct{})
+	go func() { str.Reset(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Reset blocked its caller")
+	}
+	if _, err := str.Write([]byte("x")); err == nil {
+		t.Fatal("a write after Reset succeeded")
+	}
+}
+
+// keyRecorder is a session cache that records the keys it is asked for.
+type keyRecorder struct {
+	tls.ClientSessionCache
+	mu   sync.Mutex
+	keys []string
+}
+
+func (k *keyRecorder) Get(key string) (*tls.ClientSessionState, bool) {
+	k.mu.Lock()
+	k.keys = append(k.keys, key)
+	k.mu.Unlock()
+	return k.ClientSessionCache.Get(key)
+}
+
+// Review P: carrier T keeps its TLS sessions under its own key, so a T session never replaces carrier Q's
+// 0-RTT-capable one for the same SNI.
+func TestCarrierTSessionKeySeparate(t *testing.T) {
+	s := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519MLKEM768})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	rec := &keyRecorder{ClientSessionCache: tls.NewLRUClientSessionCache(4)}
+	cfg := s.config(false)
+	c, err := dialCarrier(ctx, cfg, CarrierT, s.addr, rec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.keys) == 0 {
+		t.Fatal("carrier T did not consult the session cache")
+	}
+	for _, k := range rec.keys {
+		if k == cfg.Link.SNI || k == strings.ToLower(cfg.Link.SNI) {
+			t.Fatalf("carrier T uses carrier Q's session key %q", k)
 		}
 	}
 }

@@ -12,15 +12,20 @@
 // core/chrometls compiles a valid spec into a ClientHello.
 package persona
 
-// GrammarVersion is the only grammar this core reads.
-const GrammarVersion = 1
+// GrammarVersion is the newest grammar this core reads. Grammar 1 is the same
+// without initial.firstPacketNumberLength, initial.chaos.head and
+// initial.chaos.splits; this core reads all three, and refuses them in a
+// grammar-1 spec. A core that reads
+// only grammar 1 refuses a grammar-2 spec by its version.
+const GrammarVersion = 2
 
 // MaxSize bounds an encoded spec (the module's inflated cap is 64 KiB).
 const MaxSize = 64 << 10
 
 // Spec is one persona.
 type Spec struct {
-	// Grammar is GrammarVersion.
+	// Grammar is 1 or GrammarVersion; a spec that uses grammar 2's fields
+	// says 2.
 	Grammar int `json:"grammar"`
 	// Name names the population the persona wears, such as "chrome-desktop".
 	Name string `json:"name"`
@@ -193,7 +198,10 @@ type Initial struct {
 	DCIDLength int `json:"dcidLength"` // 8–20
 	// FirstPacketNumber is the packet number of the client's first Initial (0–16; Chromium 158 sends 1).
 	FirstPacketNumber int `json:"firstPacketNumber,omitempty"`
-	SCIDLength        int `json:"scidLength"` // 0 or 8
+	// FirstPacketNumberLength is the length in bytes (1–4) of the first Initial's packet number; 0 keeps quic-go's
+	// (2). Chromium 158 sends 1, then 2 (quic-go patch 30).
+	FirstPacketNumberLength int `json:"firstPacketNumberLength,omitempty"`
+	SCIDLength              int `json:"scidLength"` // 0 or 8
 	// PacketSize is the size of every Initial datagram, 1200–1452.
 	PacketSize int `json:"packetSize"`
 	// Fragments bounds the CRYPTO frames the ClientHello is split into
@@ -218,6 +226,21 @@ type Chaos struct {
 	Pings         Range `json:"pings"`         // PINGs per packet
 	Paddings      Range `json:"paddings"`      // PADDING runs per packet, besides the fill
 	PaddingLength Range `json:"paddingLength"` // bytes per PADDING run
+	// Head, when set, lays a two-packet flight out as Chromium does: the
+	// first packet carries the hello's first Head bytes and its tail, ⌊n/2⌋
+	// − 2 of the hello's n bytes together, the second packet the middle;
+	// each packet's bytes are cut into its pieces in random order. Without it
+	// the pieces go to random packets.
+	Head Range `json:"head,omitempty"`
+	// Splits, when set (with Head), lays each packet out as Chromium's chaos
+	// protection does (QUICHE's QuicChaosProtector, as the captures show it):
+	// the packet's ranges are cut Splits times, each time a random piece at a
+	// random point (a 1-byte piece drawn is not cut, and that cut is lost),
+	// Pings PINGs are added, then each frame in turn takes a PADDING run of a
+	// random length up to what is left of the packet, possibly none, what is
+	// left after the last is one more run, and the packet's frames are
+	// shuffled. Pieces, Paddings and PaddingLength are then not used.
+	Splits Range `json:"splits,omitempty"`
 }
 
 // H2 is the HTTP/2 first flight (DESIGN14 P5b, h2lite).

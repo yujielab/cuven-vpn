@@ -52,14 +52,24 @@ func (u *raceUpstream) Exchange(ctx context.Context, query, buf []byte) ([]byte,
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan raceResult, len(ups))
+	// A losing upstream may still be reading its query after the race returned and the caller reused its buffer
+	// (a pooled job's): the race asks with a copy of its own, zeroed by the last goroutine to finish.
+	own := append([]byte(nil), query...)
 	var mu sync.Mutex
 	done := false
+	running := 0
 	launch := func(i int) {
 		up := ups[i]
+		mu.Lock()
+		running++
+		mu.Unlock()
 		go func() {
-			a, err := up.Exchange(cctx, query, nil)
+			a, err := up.Exchange(cctx, own, nil)
 			mu.Lock()
 			defer mu.Unlock()
+			if running--; running == 0 && done {
+				clear(own)
+			}
 			if done {
 				clear(a)
 				return
@@ -83,6 +93,9 @@ func (u *raceUpstream) Exchange(ctx context.Context, query, buf []byte) ([]byte,
 	finish := func(a []byte, err error) ([]byte, error) {
 		mu.Lock()
 		done = true
+		if running == 0 {
+			clear(own)
+		}
 		mu.Unlock()
 		cancel()
 		for {

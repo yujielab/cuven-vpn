@@ -97,6 +97,9 @@ type resolverConfig struct {
 	// NoCache turns off the resolver's answer cache (prefetch, serve-stale); it is on by default, and off in 高安全模式
 	// (no name kept in memory beyond its query there).
 	NoCache bool `json:"noCache"`
+	// NoPrewarm stops the DoH connection being dialed on attach and after a network change (it then dials on the
+	// first query, as before the Solomon push).
+	NoPrewarm bool `json:"noPrewarm"`
 	// Steer arms C8's decision (实验性 「让应用的 DNS 也经过拦截」); the shield's gate consults it.
 	Steer bool `json:"steer"`
 	// Spread lists further presets for 分散解析 (实验性; 标准 and 智能模式): with "doh", each registrable domain always
@@ -398,7 +401,7 @@ func (r *Resolver) Attach(e *Engine) {
 	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
 	// The DoH connection is dialed now, not on the first query: the first lookup after connecting skips the TCP and
 	// TLS handshakes through the tunnel (Solomon push).
-	if e != nil && r.doh != nil {
+	if e != nil && r.doh != nil && !r.cfg.NoPrewarm {
 		r.doh.Prewarm()
 	}
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
@@ -518,8 +521,10 @@ func (r *Resolver) NetworkChanged() {
 	}
 	if c := r.discovered.Load(); c != nil {
 		c.Reset()
-		c.Prewarm()
-	} else if r.doh != nil {
+		if !r.cfg.NoPrewarm {
+			c.Prewarm()
+		}
+	} else if r.doh != nil && !r.cfg.NoPrewarm {
 		r.doh.Prewarm() // the next query finds a connection on the new network
 	}
 	for _, c := range r.spread {
