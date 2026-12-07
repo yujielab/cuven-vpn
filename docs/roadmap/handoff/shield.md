@@ -157,7 +157,7 @@ so a check there would test nothing.
 | prepare | `MobileNewLeakCheck(configJSON)` | contacts nothing; JSON below |
 | tunnel **off** | `check.control()` → JSON | the positive controls: a probe not answered here is 「无法判断」 in every verdict |
 | tunnel up | `check.test()` → JSON | one round, judged against the control |
-| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | a round every 0.2 s in between (`sampledEveryMs`; a pass says it was sampled, not watched continuously), ≤ 2 min (capped: a pass reads 「无法判断」); the rounds in progress finish before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
+| a transition | `check.startTransition("reconnect" \| "network_change")`, then the app drives it (reconnect under 始终开启; the user switches Wi-Fi/cellular), then `check.finishTransition()` → JSON | a round every 0.2 s in between (`sampledEveryMs` is the **measured** largest gap between round starts, which grows when 16 rounds are in flight with a long `timeoutMs`; a pass states it, so it is never read as continuous watching), ≤ 2 min (capped: a pass reads 「无法判断」); the rounds in progress finish before the verdict; any round answered on a non-tunnel address is a leak; after `network_change` a pass reads 「无法判断」: run a new check, with its own control, on the new network |
 | the network changed | `check.networkChanged()` | from the physical path monitor: no pass until a new control |
 | done | `check.close()` | wipes the relay key and the readings |
 
@@ -181,15 +181,16 @@ so a check there would test nothing.
   to run (only such targets and no relay) is refused: a check that tests nothing must not read clean.
 - **`localNetworkAllowed`: pass the profile's `excludeLocalNetworks`** (`!blockLAN`; true on new profiles, see
   `TunnelRoutingPolicy.swift`). Then the router and its resolver are reached outside the tunnel **by design**: the
-  dns and lan probes whose target is private or unique-local are not run and read 「按设置允许（局域网不经隧道）」
-  (`local_allowed`), never a leak or a pass. `excludeLocalNetworks` exempts only attached subnets, so a **public**
-  resolver (an ISP's handed out by DHCP, a carrier's) is still probed.
+  dns and lan probes whose target lies in one of the bound interface's **attached subnets** (read from the
+  interface) are not run and read 「按设置允许（局域网不经隧道）」 (`local_allowed`), never a leak or a pass.
+  `excludeLocalNetworks` exempts only attached subnets, so any other resolver is still probed, private or not: an
+  ISP's handed out by DHCP, a carrier's 10.x resolver off a point-to-point cellular link.
   **With the LAN excluded, the witness is the meaningful probe.**
 
 Reading JSON: `{"phase":"control|test|reconnect|network_change","results":[{"probe":"dns4","answered":true}],
 "verdicts":[{"probe":"dns4","name":"能否从物理网卡直连路由器的 DNS（IPv4）","outcome":"leak|no_leak_observed|undetermined|local_allowed","text":"发现泄漏|本次检查未发现泄漏|无法判断|按设置允许（局域网不经隧道）"}],
-"beforeUnlock":{...}}`, and for a transition `"sampledEveryMs":200`. Show `name` and `text` as they are: the pass
-wording is 「本次检查未发现泄漏」 (in a transition 「本次检查未发现泄漏（每 200 毫秒采样一次，并非连续监测）」), never
+"beforeUnlock":{...}}`, and for a transition `"sampledEveryMs":N` (measured). Show `name` and `text` as they are:
+the pass wording is 「本次检查未发现泄漏」 (in a transition 「本次检查未发现泄漏（每 N 毫秒采样一次，并非连续监测）」), never
 "no leaks". It is an evidence tool, not a published lead.
 
 Probes (`name` on screen): `witness4`/`witness6` 「中转能否收到隧道外发出的请求」 (the relay says whether the bound

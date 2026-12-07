@@ -559,7 +559,10 @@ func TestLeakInterfaceState(t *testing.T) {
 func TestLeakLocalNetworkAllowed(t *testing.T) {
 	cfg := Config{Relay4: netip.MustParseAddrPort("192.0.2.1:443"), RelayKey: make([]byte, 32),
 		Resolver4: netip.MustParseAddr("192.168.1.1"), Resolver6: netip.MustParseAddr("fd00::53"),
-		Gateway: netip.MustParseAddr("192.168.1.1"), LocalNetworkAllowed: true}
+		Gateway: netip.MustParseAddr("192.168.1.1"), LocalNetworkAllowed: true,
+		Prefixes: func() []netip.Prefix {
+			return []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("fd00::/64")}
+		}}
 	if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4}) {
 		t.Fatalf("probes %v", p)
 	}
@@ -572,10 +575,18 @@ func TestLeakLocalNetworkAllowed(t *testing.T) {
 			t.Errorf("%+v", v)
 		}
 	}
-	// A public resolver (an ISP's from DHCP, a carrier's) is not the local network: still probed.
-	cfg.Resolver4 = netip.MustParseAddr("203.0.113.53")
-	if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4, DNS4}) || len(cfg.Allowed()) != 2 {
-		t.Fatalf("a public resolver: probes %v, allowed %+v", p, cfg.Allowed())
+	// A resolver off the attached subnets (an ISP's from DHCP, a carrier's 10.x one off a point-to-point cellular
+	// link) is not exempt: still probed, private or not (R5's case: 10.0.0.53 with the interface on 192.168.1.5/24).
+	for _, r := range []string{"203.0.113.53", "10.0.0.53"} {
+		cfg.Resolver4 = netip.MustParseAddr(r)
+		if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4, DNS4}) || len(cfg.Allowed()) != 2 {
+			t.Fatalf("%s: probes %v, allowed %+v", r, p, cfg.Allowed())
+		}
+	}
+	// Without the interface's subnets, nothing but link-local is exempt.
+	cfg.Prefixes = nil
+	if p := cfg.Probes(); len(p) != 4 {
+		t.Fatalf("no prefixes: probes %v", p)
 	}
 	cfg.LocalNetworkAllowed = false
 	if len(cfg.Probes()) != 4 || cfg.Allowed() != nil {
@@ -674,3 +685,55 @@ func (w writeFailConn) Write([]byte) (int, error) {
 	return 0, &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendto", w.err)}
 }
 func (w writeFailConn) Read(b []byte) (int, error) { n, _, err := w.UDPConn.ReadFrom(b); return n, err }
+
+// attached: the interface's subnets, IPv4 in either mask form; a point-to-point /32 exempts nothing but itself, and
+// allowedTarget ignores it.
+func TestLeakAttached(t *testing.T) {
+	got := attached([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("192.168.1.5"), Mask: net.CIDRMask(120, 128)}, // a 16-byte IPv4 mask
+		&net.IPNet{IP: net.ParseIP("10.20.30.40").To4(), Mask: net.CIDRMask(32, 32)},
+		&net.IPNet{IP: net.ParseIP("2001:db8:1::5"), Mask: net.CIDRMask(64, 128)},
+		&net.IPAddr{IP: net.ParseIP("192.0.2.1")},
+	})
+	want := []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("10.20.30.40/32"),
+		netip.MustParsePrefix("2001:db8:1::/64")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%v", got)
+	}
+	cfg := Config{LocalNetworkAllowed: true, Prefixes: func() []netip.Prefix { return got }}
+	for a, want := range map[string]bool{"192.168.1.1": true, "10.20.30.40": false, "10.20.30.41": false,
+		"2001:db8:1::53": true, "2001:db8:2::53": false, "::ffff:192.168.1.1": true} {
+		if cfg.allowedTarget(netip.MustParseAddr(a)) != want {
+			t.Errorf("%s: %v", a, !want)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		if p := InterfacePrefixes("lo", 0)(); !slices.Contains(p, netip.MustParsePrefix("127.0.0.0/8")) {
+			t.Fatalf("lo: %v", p)
+		}
+	}
+}
+
+// DuringGap measures how coarsely a transition was sampled: about the interval normally, much more when the cap on
+// rounds in flight makes ticks skip (a long timeout).
+func TestLeakDuringGap(t *testing.T) {
+	silent, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+	defer silent.Close()
+	dnsPort = uint16(silent.LocalAddr().(*net.UDPAddr).Port)
+	t.Cleanup(func() { dnsPort = 53 })
+	cfg := Config{Resolver4: netip.MustParseAddr("127.0.0.1"), Timeout: 100 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, gap := DuringGap(ctx, t.Context(), PlainDialer, cfg, 50*time.Millisecond)
+	if gap < 50*time.Millisecond || gap > 200*time.Millisecond {
+		t.Fatalf("gap %v at a 50 ms interval", gap)
+	}
+	// 16 rounds of 1 s each fill the cap in 160 ms; the next can start only when the first ends.
+	cfg.Timeout = time.Second
+	ctx, cancel = context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	_, gap = DuringGap(ctx, t.Context(), PlainDialer, cfg, 10*time.Millisecond)
+	if gap < 500*time.Millisecond {
+		t.Fatalf("gap %v with the cap reached", gap)
+	}
+}
