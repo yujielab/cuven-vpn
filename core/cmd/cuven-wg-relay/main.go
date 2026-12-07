@@ -131,6 +131,7 @@ type relayOptions struct {
 	acmeEmail        string
 	acmeDirectory    string
 	acmeDirectorySet bool
+	wildcard         wildcardOptions // C17/I19, acme_wildcard.go
 
 	generateCert bool
 	persona      personaOptions
@@ -251,6 +252,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
 	opts.persona.register(flags)
+	opts.wildcard.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
 	opts.operator.register(flags)
@@ -429,6 +431,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	if err := checkACMEOptions(opts); err != nil {
 		return err
 	}
+	if err := opts.wildcard.check(opts); err != nil {
+		return err
+	}
 	if err := opts.mirage.check(opts.tcpDecoy); err != nil {
 		return err
 	}
@@ -438,7 +443,14 @@ func run(ctx context.Context, opts relayOptions) error {
 
 	var quicTLS, tcpTLS *tls.Config
 	var certificates *acmeCertificates
-	if opts.https3 {
+	var wildcard *wildcardCertificates
+	if opts.https3 && opts.wildcard.domain != "" {
+		var err error
+		if wildcard, err = newWildcardCertificates(opts, os.Getenv(stateDirectory), os.Getenv(credentialsDirs)); err != nil {
+			return err
+		}
+		quicTLS, tcpTLS = wildcard.tlsConfigs()
+	} else if opts.https3 {
 		var err error
 		quicTLS, tcpTLS, certificates, err = serverTLSConfigs(opts, os.Getenv(stateDirectory))
 		if err != nil {
@@ -568,6 +580,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if wildcard != nil {
+		go wildcard.run(ctx) // DNS-01 needs no listener
+	}
 	if tcp != nil && certificates != nil {
 		// The listeners are bound, so the CA can reach the TLS-ALPN-01
 		// responder while the certificate is requested.
