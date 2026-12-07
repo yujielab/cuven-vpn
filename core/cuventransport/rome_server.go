@@ -97,6 +97,9 @@ const (
 // RomeServer is the Rome server. It is safe for concurrent use.
 type RomeServer struct {
 	opts    RomeOptions
+	// keyMu guards keyEpoch, the last keySince a reload gave (ApplyUsers): each later one is at least a second on.
+	keyMu    sync.Mutex
+	keyEpoch time.Time
 	users   atomic.Pointer[romeUsers]
 	tickets *rome.TicketSealer
 	used    *rome.UsedTickets
@@ -204,7 +207,15 @@ func (s *RomeServer) LoadUsers() (*RomeUsers, string, error) {
 func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 	users := loaded.users
 	old := s.users.Load()
-	now := s.now()
+	// keySince is strictly increasing in whole seconds, the unit tickets carry: a ticket of a key replaced again
+	// within the second (issued at the earlier keySince + 1 s by issueTicket) is refused by the next one.
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	since := s.now()
+	if !s.keyEpoch.IsZero() && since.Unix() <= s.keyEpoch.Unix() {
+		since = time.Unix(s.keyEpoch.Unix()+1, 0)
+	}
+	changed := false
 	for id, u := range users.byID {
 		prev := old.lookup(id)
 		if prev != nil && prev.rate == u.rate {
@@ -216,8 +227,12 @@ func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 		case prev != nil && prev.public.Equal(u.public):
 			u.keySince = prev.keySince
 		case old != nil:
-			u.keySince = now // a new user, or a new key: tickets issued until now are refused
+			u.keySince = since // a new user, or a new key: tickets issued until now are refused
+			changed = true
 		}
+	}
+	if changed {
+		s.keyEpoch = since
 	}
 	s.users.Store(users)
 	type ending struct {
