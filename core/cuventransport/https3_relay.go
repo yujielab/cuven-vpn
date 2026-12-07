@@ -20,6 +20,8 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 const (
@@ -317,11 +319,22 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 	}
+	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
+	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
+	var inner interface {
+		PacketSize(size, max int, ackOnly bool) int
+	}
+	if profile.RelayWire() {
+		inner = profile.NewWirePolicy(profile.Active(), false, 0)
+	}
+	switch {
+	case !opts.NoFullPad:
+		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
+	case inner != nil:
+		config.PacketSizePolicy = inner
+	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
-	}
-	if !opts.NoFullPad { // DESIGN19 R17
-		config.PacketSizePolicy = NewFullPadPolicy(nil, nil)
 	}
 	if opts.SpeedTest {
 		// Windows may grow up to speedReceiveWindow, but only on a

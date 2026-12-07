@@ -221,6 +221,7 @@ func client(args []string) (err error) {
 	direction := fs.String("direction", "down", "down or up")
 	lossRepair := fs.Bool("lossrepair", false, "Solomon: turn on the client's loss repair (shield's LOSSY-1)")
 	trm := fs.Bool("trm", false, "Solomon: ask for TCP-TERM and dial the host bulk server")
+	trmBBR3 := fs.Bool("trm-bbr3", false, "Solomon with -trm: upload with BBRv3 (lab), not BBRv1")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -264,7 +265,7 @@ func client(args []string) (err error) {
 		if *carrier == "tcp" {
 			c = wg.CarrierTCP
 		}
-		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level, LossRepair: *lossRepair, TCPTermination: *trm})
+		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level, LossRepair: *lossRepair, TCPTermination: *trm, TCPTermBBR3: *trmBBR3})
 	}
 	if err != nil {
 		return flagged("tunnel did not come up", err)
@@ -403,6 +404,7 @@ type rowSpec struct {
 	split                                 bool // the relay offers Split envelopes (-split-envelopes)
 	fec                                   bool // loss repair: the relay's -fec and the client's lossrepair
 	trm                                   bool // TCP-TERM: the relay terminates the inner TCP itself
+	trmBBR3                               bool // TCP-TERM's upload on BBRv3 (lab)
 	notRun                                string
 }
 
@@ -505,11 +507,16 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			r.fec = v == "1"
 		case k == "trm" && base == "solomon" && (v == "0" || v == "1"):
 			r.trm = v == "1"
+		case k == "upcc" && base == "solomon" && v == "bbr3":
+			r.trmBBR3 = true
 		case k == "ref" && v == "1":
 			r.reference = true
 		default:
 			return rowSpec{}, fmt.Errorf("row %q: bad parameter %q", tok, kv)
 		}
+	}
+	if r.trmBBR3 && !r.trm {
+		return rowSpec{}, fmt.Errorf("row %q: upcc=bbr3 needs trm=1", tok)
 	}
 	if r.clamp >= r.mtu {
 		return rowSpec{}, fmt.Errorf("row %q: clamp=%d must be below the tunnel MTU %d", tok, r.clamp, r.mtu)
@@ -523,6 +530,9 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
 		if r.trm {
 			r.mode += ", TCP termination on (trm)"
+			if r.trmBBR3 {
+				r.mode += ", upload BBRv3 (lab)"
+			}
 		} else if strings.Contains(params, "trm=0") {
 			r.mode += ", TCP termination off"
 		}
@@ -544,6 +554,9 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		}
 		if r.trm {
 			r.clientArgs = append(r.clientArgs, "-trm")
+			if r.trmBBR3 {
+				r.clientArgs = append(r.clientArgs, "-trm-bbr3")
+			}
 		}
 	} else {
 		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
@@ -875,6 +888,10 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		var carrier netpath.Counters
 		if fieldlab.ReadJSON(dir, fieldlab.ClientCarrierFile, &carrier) {
 			stats.ClientCarrier = &carrier
+		}
+		var ucc fieldlab.ClientUplinkCC
+		if fieldlab.ReadJSON(dir, fieldlab.ClientUplinkCCFile, &ucc) {
+			stats.ClientUplinkCC = &ucc
 		}
 		var relay map[string]uint64
 		if fieldlab.ReadJSON(dir, fieldlab.RelayCountersFile, &relay) {

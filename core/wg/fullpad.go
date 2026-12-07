@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 // DESIGN19 R17, the client half (cuventransport.FullPadPolicy): the HTTP/3 carrier's quic-go pads each ack-eliciting
@@ -36,13 +37,14 @@ func fullPadActive() bool {
 	return fullPad.Load() && (fullPadStandard.Load() || fullPadAllModes.Load())
 }
 
-// carrierPacketPolicy is the HTTP/3 carrier's quic PacketSizePolicy: full-size padding over wire shaping (if on).
+// carrierPacketPolicy is the HTTP/3 carrier's quic PacketSizePolicy: near-full packets go to the path's maximum here;
+// every other packet goes to wire shaping (if on: shaping/profile.WirePolicy, which replaced cuventransport.WirePolicy).
 func carrierPacketPolicy() *cuventransport.FullPadPolicy {
 	var inner interface {
 		PacketSize(size, max int, ackOnly bool) int
 	}
 	if WireShaping() {
-		inner = cuventransport.NewWirePolicy()
+		inner = profile.NewWirePolicy(profile.Active(), true, 0) // shape's profile sizes for every other packet
 	}
 	return cuventransport.NewFullPadPolicy(inner, fullPadActive)
 }
