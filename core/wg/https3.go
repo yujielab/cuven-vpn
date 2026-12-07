@@ -219,6 +219,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		MaxIdleTimeout:                 opts.idleTimeout,
 		KeepAlivePeriod:                opts.keepAlive,
 		TokenStore:                     opts.tokenStore,
+		// quic-go patch 25: a forged Version Negotiation or Initial CONNECTION_CLOSE does not abort the dial.
+		IgnoreUnauthenticatedClose: true,
 	}
 	// D15-I14: quic-go patch 15 is armed on every HTTP/3 carrier; it only
 	// acts on datagrams sent with SendDatagramBypass, which the writer uses

@@ -1736,7 +1736,8 @@ func (c *Conn) handleRetryPacket(hdr *wire.Header, data []byte, rcvTime monotime
 
 func (c *Conn) handleVersionNegotiationPacket(p receivedPacket) error {
 	if c.perspective == protocol.PerspectiveServer || // servers never receive version negotiation packets
-		c.receivedFirstPacket || c.receivedRetry || c.versionNegotiated { // ignore version negotiation packets received after any other packet
+		c.receivedFirstPacket || c.receivedRetry || c.versionNegotiated || // ignore version negotiation packets received after any other packet
+		c.config.IgnoreUnauthenticatedClose { // Cuven: patch 25. Unauthenticated: never aborts the handshake.
 		if c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.PacketDropped{
 				Header:  qlog.PacketHeader{PacketNumber: protocol.InvalidPacketNumber, PacketType: qlog.PacketTypeVersionNegotiation},
@@ -2095,6 +2096,12 @@ func (c *Conn) handleFrame(
 	case *wire.CryptoFrame:
 		err = c.handleCryptoFrame(frame, encLevel, rcvTime)
 	case *wire.ConnectionCloseFrame:
+		// Cuven: patch 25. A CONNECTION_CLOSE in an Initial packet is unauthenticated; with
+		// IgnoreUnauthenticatedClose a client ignores it and waits for the handshake or its timeout.
+		if encLevel == protocol.EncryptionInitial && c.perspective == protocol.PerspectiveClient && c.config.IgnoreUnauthenticatedClose {
+			c.logger.Debugf("Ignoring a CONNECTION_CLOSE in an Initial packet")
+			break
+		}
 		err = c.handleConnectionCloseFrame(frame)
 	case *wire.ResetStreamFrame:
 		err = c.streamsMap.HandleResetStreamFrame(frame, rcvTime)
