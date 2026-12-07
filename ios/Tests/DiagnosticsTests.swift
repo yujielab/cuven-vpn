@@ -497,6 +497,56 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(row(nil))
     }
 
+    /// hs's capsule counters: one 诊断 line with counts only, on HTTPS/3 with the counters known, in the
+    /// copy too; nothing on TCP or raw UDP, nor while uncounted. No mark.
+    func testHTTP3PacketsLine() throws {
+        var live = CoreStatsValues()
+        live.datagramsSent = 38_120
+        live.capsulesSent = 1_234
+        live.capsuleDrops = 5
+        let packets = try XCTUnwrap(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: live))
+        var base = facts()
+        base.http3Packets = packets
+        let document = DiagnosticsDocument.make(base)
+        let row = try XCTUnwrap(document.sections.flatMap(\.rows).first { $0.key == "HTTP/3 报文（本次连接）" })
+        XCTAssertEqual(row.value, "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5")
+        XCTAssertNil(row.mark, "no mark until there is device data")
+        XCTAssertTrue(document.text.contains("HTTP/3 报文（本次连接）：数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5"),
+                      "the counts are the tunnel session's, across reconnects")
+
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "tcp", live: live), "TCP carrier: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "udp", live: live), "raw UDP: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: nil, live: live), "reconnecting: no line")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: CoreStatsValues()), "uncounted: no line")
+        XCTAssertNil(DiagnosticsDocument.make(facts()).sections.flatMap(\.rows).first { $0.key.hasPrefix("HTTP/3 报文") })
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(.init(carrier: "https3", live: {
+            var none = CoreStatsValues(); none.datagramsSent = 0; none.capsulesSent = 0; none.capsuleDrops = 0; return none
+        }())!), "数据报 0 · 数据流 0（0.0%）· 丢弃 0")
+        XCTAssertEqual(DiagnosticsFacts.grouped(1_234_567), "1,234,567")
+
+        // hs's split envelopes (option C): each part appears only when counted and above zero.
+        var split = live
+        split.splitPiecesSent = 0
+        split.splitPiecesReceived = 0
+        split.splitIncomplete = 0
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5", "zero: no split parts")
+        split.splitPiecesSent = 2_400
+        split.splitPiecesReceived = 1_802
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分 发出 2,400 / 收到 1,802")
+        split.splitIncomplete = 3
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: split))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分 发出 2,400 / 收到 1,802 · 拆分未拼合 3")
+        var onlyIncomplete = split
+        onlyIncomplete.splitPiecesSent = 0
+        onlyIncomplete.splitPiecesReceived = 0
+        XCTAssertEqual(DiagnosticsFacts.http3PacketsText(try XCTUnwrap(.init(carrier: "https3", live: onlyIncomplete))),
+                       "数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5 · 拆分未拼合 3", "incomplete alone shows alone")
+        XCTAssertNil(TunnelStatsSnapshot.HTTP3Packets(carrier: "https3", live: live)?.splitSent,
+                     "a core before option C: not counted, no split part")
+    }
+
     func testRevisionRowsWithoutATunnel() {
         func revisionRows(_ revisions: DiagnosticsFacts.Revisions) -> [DiagnosticsDocument.Row] {
             var base = facts()

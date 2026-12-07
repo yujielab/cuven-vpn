@@ -88,8 +88,19 @@ func TestReservedKindsAreRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, kind := range []Kind{DataReport, SeqData, Repair} {
+		for _, kind := range []Kind{DataReport, SeqData, Repair, Split} {
 			for _, direction := range []Direction{ClientToServer, ServerToClient} {
+				if kind == Split && version == Version3 {
+					// Landed (DESIGN19 option C, hs): a v3 kind now, refused only by v1 and v2.
+					packet, err := codec.Seal(direction, kind, AppendSplit(nil, 1, 0, []byte("payload")))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, _, err := codec.Open(direction, packet); err != nil || got != Split {
+						t.Fatalf("Split round trip: %v, %v", got, err)
+					}
+					continue
+				}
 				if _, err := codec.Seal(direction, kind, []byte("payload")); err == nil {
 					t.Fatalf("version %d sealed reserved kind %d", version, kind)
 				}

@@ -79,6 +79,31 @@ func TestConnectUDPDoesNotBlockOnCapsuleFlowControl(t *testing.T) {
 	}
 }
 
+// SendConnectUDPPath reports each way an envelope can go, so carriers count
+// capsules and the capsules flow control dropped (hs throughput spec A).
+func TestConnectUDPReportsPath(t *testing.T) {
+	small, full := bytes.Repeat([]byte{0x39}, 900), bytes.Repeat([]byte{0x39}, MaxDatagramSize)
+	for _, tc := range []struct {
+		name     string
+		envelope []byte
+		blocked  bool
+		want     SendPath
+	}{
+		{"datagram", small, false, SentDatagram},
+		{"datagram, stream blocked", small, true, SentDatagram},
+		{"capsule", full, false, SentCapsule},
+		{"capsule dropped", full, true, DroppedCapsule},
+	} {
+		stream := &sizedDatagramWriter{limit: 1200, blocked: tc.blocked}
+		if path, err := SendConnectUDPPath(stream, tc.envelope); err != nil || path != tc.want {
+			t.Errorf("%s: %v, %v; want %v", tc.name, path, err, tc.want)
+		}
+	}
+	if _, err := SendConnectUDPPath(&sizedDatagramWriter{limit: 1200}, nil); err == nil {
+		t.Error("an empty envelope was sent")
+	}
+}
+
 func TestConnectUDPPathForKey(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	path := ConnectUDPPathForKey(key)

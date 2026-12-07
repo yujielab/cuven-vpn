@@ -127,7 +127,8 @@ net/http's 4 KiB slack). A restart resets them.
   carriers).
 - `carrier_refused`: authorized carrier requests the relay refused: 409 (a second stream on a connection), 503
   (relay busy), a failed join or a codec error (both carriers).
-- `carrier_sessions`: authorized sessions started (a session can start and never relay).
+- `carrier_sessions`: authorized sessions started (a session can start and never relay). A TCP session counts once its
+  200 is flushed; a stream the client cancels before then is neither a session nor refused.
 
 **Procedure.**
 1. Arms: A is the relay as it runs today; B is A plus the one feature under test. Nothing else changes between
@@ -251,3 +252,75 @@ all, 5 min idle, never evicting).
 - QUIC is not covered: the UDP port is the relay's own, and the demultiplexer is later work.
 - Cost: every TCP connection, a device's included, opens one connection to the origin. Nothing new is persisted or
   logged; the logs name no addresses.
+
+## DESIGN19 PROBE-6 — the blocking lab (core/internal/fieldlab/probe)
+
+Lab only (tags fieldlab and advlab). It contains:
+- a censor engine that plugs into the field lab's bridge as a packet filter (`Censor.Filter`);
+- the probe-suite additions (additions.go);
+- profiles with their published basis and every departure stated (rules.go).
+
+**First results, without the bridge (shapes_test.go).** These two lines always go together.
+
+- **Lab conformance prober, synthetic flights.** It probes four shapes after a TLS flow and after a QUIC flow:
+  - bare IP + pin with no decoy;
+  - own domain with decoy and persona;
+  - Mirage strict;
+  - Mirage origin.
+
+  All 8 verdicts: "answers like a web server to a fresh hello". The replayed hellos are built by the test, not a real
+  Solomon client's flight. So this says nothing about replay resistance.
+- **Real client flights, replayed (TestSolomonRealFlights).** The real client core (fieldlab.SolomonClient,
+  core/wg.Open) connects over the TCP carrier and over HTTPS/3 to three shapes: no decoy, decoy with persona, and
+  Mirage compat. Its genuine first flights are captured and replayed through the same prober and FlightReplay.
+  - Result: 6 of 6 answer as a TLS or HTTP/3 server.
+  - The TCP flight is a 3.8–4.2 KB ClientHello naming the relay.
+  - The QUIC ClientHello spans three 1280-byte Initials, because of the post-quantum key share. A censor that reads
+    only the first datagram (as Zohaib et al. found the GFW to be) decrypts the Initial but reads no SNI.
+  - A stock QUIC server stays silent on a repeat of an Initial whose connection ID it holds, so the replayed
+    Initial is recorded but not judged.
+  - Not yet covered: 0-RTT flights. The first connection holds no ticket, and REL-1b's early data is not on dev.
+  - Mirage strict is absent because today's client core sends no Mirage token (no caller sets chrometls'
+    ClientRandom): strict refuses its TCP carrier with a 404.
+- **Upper bound (ReferenceProber, advlab's suite against a plain Go HTTPS + HTTP/3 file server).** It tells every
+  shape apart: persona 72 TCP and 26 QUIC differences, no persona 34 and 9, Mirage strict 73 and 26. The persona
+  answers as its Caddy reference by design, so its fair upper bound needs Caddy as the reference.
+
+**Triage of the no-persona differences.** All 43 fall into the three classes advlab's
+TestRelayProbeParity/stock already lists, each with its reason:
+
+1. **Alt-Svc lifetime: `ma=86400` against quic-go's `ma=2592000`, 11 fields.** Kept as it is: the persona-off mode is
+   defined as "everything a prober sees equals the relay before the persona" (TestServerPersonaOff, captures in
+   testdata/persona/off*.json). It is a compatibility mode for operators who opt out, not a claim to be a stock Go
+   server. The default (persona on) sends 2592000, the reference's value. Changing it is one line
+   (persona.go:72) plus recapturing off*.json. That is the lead's call, because it breaks that contract.
+2. **The static decoy's POST (405 with Allow) and CONNECT (an empty 404), 31 fields.** net/http.FileServer serves
+   the file for any method; the decoy refuses, as common static file servers do. Acceptable: the reference is not
+   the target. The persona answers as its Caddy reference.
+3. **QUIC DATAGRAM offered on every connection, 1 field.** A residual. The transport parameter is sent in the
+   handshake, before any authorization, so it cannot be enabled for authorized connections only. Listed in
+   advlab's known differences as a finding.
+
+## TCP carrier window (R4's relay-surface audit, lead)
+
+**The client's download window is now 4 MiB.** `TCPCarrierWindow` was 8 MiB; it is the largest buffer a relay can
+fill in the iOS extension. The relay's own receive window is unchanged at 8 MiB (`relayCarrierWindow`). It is
+announced to every connection when the persona is off, which the off*.json captures pin, and it does not count
+against the extension's memory.
+
+**Measured:** wg perf harness, TCP carrier, downstream W2 on a warmed-up carrier, 50 ms bottleneck queue, three
+runs each, both ends at the same window. Goodput in Mbit/s, median, with the range in brackets:
+
+| Path | 8 MiB | 4 MiB | 2 MiB |
+|---|---|---|---|
+| 20 Mbit/s, 80 ms | 16.45 (16.1–16.5) | 16.42 (16.1–16.5) | 16.40 (16.4–16.5) |
+| 20 Mbit/s, 200 ms | 2.92 (2.8–14.4) | 3.03 (3.0–9.6) | 2.99 (2.9–7.5) |
+| 100 Mbit/s, 80 ms | 56.4 (54.8–63.5) | 75.6 (59.7–76.7) | 75.0 (73.4–76.0) |
+| 100 Mbit/s, 200 ms | 26.6 (24.9–29.9) | 29.6 (27.3–46.7) | 46.2 (25.2–50.7) |
+
+- No smaller window lowered goodput on any path. The 20 Mbit/s, 200 ms path is bimodal at every window, so
+  something other than the window limits it there (likely the harness or the inner TCP over the 50 ms queue).
+- 2 MiB is under the 100 Mbit/s × 200 ms bandwidth-delay product (2.5 MB), which would cap that path near
+  84 Mbit/s. The harness reached about 50 Mbit/s at most there, so the measurement cannot tell 2 MiB from 4 MiB.
+  I chose 4 MiB to keep that margin.
+- n = 3 per cell; this is a sizing check, not a scorecard row.

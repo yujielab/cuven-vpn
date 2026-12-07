@@ -37,6 +37,26 @@ type supervisor struct {
 	arbiter arbiter
 	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
 	rot rotationState
+	// storm carries the reconnect backoff across recoveries while carriers die young (recover).
+	storm stormState
+}
+
+// stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
+// it at once, or an on-path attacker resetting the TCP carrier, made the client reconnect at full handshake speed
+// forever, since each recovery started again at the first, immediate attempt and every race succeeded. A recovery
+// after a young death continues the previous one's backoff (250 ms … 4 s), so a sustained storm is held to one
+// handshake per about 4 s. A death is young when the carrier lived less than max(1 s, 4 × SRTT), or carried no inner
+// data: neither an inner packet this client sent nor one wireguard-go authenticated (an envelope a relay injects
+// does not count). A carrier that carried traffic for longer (a merely flaky link) restarts the backoff at the
+// immediate first attempt. A relay that kills each carrier after a second while the user's traffic flows looks the
+// same as a flaky link and gets about one handshake per second plus the handshake time; with no traffic, one per
+// about 4 s.
+// health.stormHealthy without a recovery also restarts it (carriers installed meanwhile by an upgrade, a rotation or
+// the throttle controller replaced the storm's one without dying). The outage budget counts only time without a working carrier (the waits and races),
+// never a carrier's life, so neither a storm nor a flaky link fails the tunnel through it (R4's second review).
+type stormState struct {
+	attempt int   // the next recovery's first attempt index
+	at      int64 // wall-clock Unix nanoseconds of the storm's latest recovery
 }
 
 func timerC(t *time.Timer) <-chan time.Time {
@@ -91,6 +111,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
 			m.networkSwitched(s)
+		case <-m.redialCh:
+			m.redialAfterSleep(ctx, s)
 		case <-m.throttle:
 			m.armWindow(s)
 		case <-timerC(s.throttle.windowTimer):
@@ -167,6 +189,15 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 	if !m.pathUsable() {
 		return
 	}
+	if m.idle.wakePending.Load() && !m.idle.asleep.Load() {
+		// The wake redial that found no network: redial now if the carrier is still the one from before the sleep;
+		// one installed or validated since is kept, and this network change is handled as usual.
+		m.idle.wakePending.Store(false)
+		if m.staleAfterSleep() {
+			m.redialAfterSleep(ctx, s)
+			return
+		}
+	}
 	hint := m.currentHint()
 	if s.upgradedOn != hint.Key() {
 		m.endProbation(s)
@@ -200,7 +231,13 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 // released instead).
 func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
 	ac.migrateCalls++
-	return ac.conn.migrate(ctx, hint)
+	err := ac.conn.migrate(ctx, hint)
+	if err == nil && ac.conn.kind() == CarrierHTTPS3 {
+		// The relay validated the new path (QUIC path validation), so it still holds the session. A UDP socket
+		// swap proves nothing: it is not marked fresh.
+		m.freshAt.Store(time.Now().UnixNano())
+	}
+	return err
 }
 
 // recover races for a new carrier, keeping the current one while it lives,
@@ -208,10 +245,30 @@ func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint ne
 // path is usable; the tunnel then fails.
 func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 	budget := m.health.outage
+	now := time.Now().UnixNano()
+	installed := m.installedAt.Load()
+	lived := time.Duration(now - installed)
+	young := lived >= 0 && (lived < max(time.Second, 4*time.Duration(m.lastSRTT.Load())) || !m.carriedInnerSince(installed))
+	if since := time.Duration(now - s.storm.at); installed == 0 || !young || since >= m.health.stormHealthy || since < 0 {
+		s.storm = stormState{}
+	}
 	var online time.Duration
+	first := s.storm.attempt
 	mark := time.Now()
 	lastErr := errRelayClosed
-	for attempt := 0; ctx.Err() == nil; attempt++ {
+	if first > 0 {
+		// The storm goes on: wait the backoff step reached before racing again.
+		timer := time.NewTimer(jitter(reconnectBackoff[min(first, len(reconnectBackoff)-1)]))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-m.netCh: // A real network change: race now, still within the storm.
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	for attempt := first; ctx.Err() == nil; attempt++ {
 		now := time.Now()
 		if m.pathUsable() {
 			online += now.Sub(mark)
@@ -237,6 +294,7 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 		interrupted := raceCtx.Err() != nil && ctx.Err() == nil && time.Since(mark) < budget-online
 		cancel()
 		if err == nil {
+			s.storm = stormState{attempt: attempt + 1, at: time.Now().UnixNano()}
 			m.install(ac, swapReconnect)
 			s.arbiter.record(time.Now(), remedyReturn, causeForced, m.currentHint().Key())
 			// Stalls reported meanwhile were about the old carrier.
@@ -273,6 +331,13 @@ func (m *carrierManager) recover(ctx context.Context, s *supervisor) {
 		}
 		timer.Stop()
 	}
+}
+
+// carriedInnerSince reports whether inner data crossed after at (Unix nanoseconds): an inner packet this client
+// sent, or one wireguard-go authenticated and delivered. A relay can inject envelopes the receive path counts as
+// inner before authentication; those do not count here.
+func (m *carrierManager) carriedInnerSince(at int64) bool {
+	return m.idle.lastSent.Load() > at || (m.innerReceived != nil && m.innerReceived() > at)
 }
 
 func drain(ch chan struct{}) {
@@ -411,4 +476,28 @@ func (m *carrierManager) healthy(s *supervisor) {
 		m.caches.memory.setImpaired(s.upgradedOn, false)
 		m.caches.memory.clearVerdicts(s.upgradedOn)
 	}
+}
+
+// redialAfterSleep replaces the carrier at once after a sleep longer than the idle timeout (DESIGN19 REL-B): the
+// relay has likely dropped the session by then, so the stall watchdog, its probe and the wait for it would only
+// delay the redial. It checks again here: a carrier installed since the sleep began (the watchdog or a reconnect
+// that came with the wake), or migrated with the relay's validation, is kept, so one wake never reconnects twice. The new
+// carrier gets switchDwell before the throttle controller acts, as after any path change.
+func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
+	if !m.pathUsable() {
+		// No network on wake: the redial waits for one (handleNetwork), rather than leave a stale carrier to be
+		// migrated (a UDP socket swap proves nothing) and found dead by the watchdog later.
+		m.idle.wakePending.Store(true)
+		return
+	}
+	m.idle.wakePending.Store(false)
+	if !m.staleAfterSleep() {
+		return
+	}
+	m.idle.wakeRedials.Add(1)
+	if ac := m.current.Load(); ac != nil && m.current.CompareAndSwap(ac, nil) {
+		m.retire(ac, 0)
+	}
+	m.pathChanged(s)
+	m.recover(ctx, s)
 }

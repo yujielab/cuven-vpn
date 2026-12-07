@@ -244,3 +244,95 @@ func TestSessionOutageEnds(t *testing.T) {
 		t.Fatalf("carrier %q after the end", session.Carrier())
 	}
 }
+
+// TestSessionReconnectStormBacksOff (R4's hostile-relay audit): with every connection closed as soon as it is
+// installed, the session reconnected at full handshake speed; the backoff now carries across reconnects while
+// connections die young, and the outage budget runs out.
+func TestSessionReconnectStormBacksOff(t *testing.T) {
+	server := startSessionServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	session, err := DialSession(ctx, server.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	stop := make(chan struct{})
+	go func() {
+		var last *Client
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if c := session.client.Load(); c != nil && c != last {
+				last = c
+				_ = c.Close()
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	time.Sleep(3 * time.Second)
+	close(stop)
+	n := session.reconnects.Load()
+	t.Logf("%d reconnects in 3 s of a storm", n)
+	if n > 10 || n < 2 {
+		t.Fatalf("%d reconnects in 3 s of a storm, want 2..10", n)
+	}
+}
+
+// TestSessionFlakyLinkSurvives (R4's second review): every connection dies 3 s after it is installed while carrying
+// the user's traffic, as on a bad cellular link; the session must survive 30 s, reconnecting at once each time (no storm backoff, no outage spent
+// by the connections' lives).
+func TestSessionFlakyLinkSurvives(t *testing.T) {
+	if testing.Short() {
+		t.Skip("30 s")
+	}
+	server := startSessionServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	session, err := DialSession(ctx, server.config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	const life = 3 * time.Second
+	start := time.Now()
+	var last *Client
+	var since, gapStart time.Time
+	var worst time.Duration
+	kills := 0
+	var udp *UDPSession
+	for time.Since(start) < 30*time.Second {
+		// The user's traffic: a datagram every 5 ms (a UDP session ends with its connection; open another).
+		if udp == nil {
+			udp, _ = session.OpenUDP()
+		}
+		if udp != nil && udp.Send([]byte("flaky"), "192.0.2.1:443") != nil {
+			udp = nil
+		}
+		select {
+		case <-session.Done():
+			t.Fatalf("session ended after %v, %d kills", time.Since(start).Round(time.Second), kills)
+		default:
+		}
+		c := session.client.Load()
+		if c != nil && c != last {
+			if !gapStart.IsZero() {
+				worst = max(worst, time.Since(gapStart))
+			}
+			last, since = c, time.Now()
+		}
+		if c != nil && c == last && time.Since(since) >= life {
+			_ = c.Close()
+			kills++
+			gapStart, since = time.Now(), time.Now().Add(time.Hour)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("%d kills, %d reconnects, worst gap %v", kills, session.reconnects.Load(), worst)
+	if worst >= 150*time.Millisecond {
+		t.Fatalf("a gap of %v without a connection", worst)
+	}
+}

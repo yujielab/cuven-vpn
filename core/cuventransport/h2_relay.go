@@ -29,7 +29,7 @@ const (
 )
 
 // tcpHTTP2Config returns the HTTP/2 settings of the relay's TCP port. With
-// the carrier, every connection grants TCPCarrierWindow per stream and per
+// the carrier, every connection grants relayCarrierWindow per stream and per
 // connection, so a carrier's uploads are not capped at the Go default of
 // 1 MiB per round trip. A connection holds at most that much unread, and an
 // unauthenticated one far less: the carrier's handler reads continuously,
@@ -40,8 +40,8 @@ const (
 func tcpHTTP2Config(carrier bool) *http.HTTP2Config {
 	config := &http.HTTP2Config{MaxConcurrentStreams: decoyMaxStreams}
 	if carrier {
-		config.MaxReceiveBufferPerConnection = TCPCarrierWindow
-		config.MaxReceiveBufferPerStream = TCPCarrierWindow
+		config.MaxReceiveBufferPerConnection = relayCarrierWindow
+		config.MaxReceiveBufferPerStream = relayCarrierWindow
 	}
 	return config
 }
@@ -119,7 +119,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	defer leave()
 	// Announce, then raise (h2lite's server): the carrier's windows grow only now that it is authorized.
 	if raiser, ok := w.(interface{ RaiseReceiveWindow(stream, conn uint32) }); ok {
-		raiser.RaiseReceiveWindow(TCPCarrierWindow, TCPCarrierWindow)
+		raiser.RaiseReceiveWindow(relayCarrierWindow, relayCarrierWindow)
 	}
 	controller := http.NewResponseController(w)
 	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {

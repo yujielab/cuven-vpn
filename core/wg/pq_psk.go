@@ -50,6 +50,10 @@ func pqBits(cfg Config) cuventransport.NegSet {
 	if cfg.HTTPS3 {
 		bits = bits.With(cuventransport.NegPQR).With(cuventransport.NegPQI)
 	}
+	// LOSSY-E (flow_dup.go): the relay's copies toward this client only when its own switch is on.
+	if cfg.HTTPS3 && cfg.FlowDuplication {
+		bits = bits.With(cuventransport.NegDup)
+	}
 	return bits
 }
 

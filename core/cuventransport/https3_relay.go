@@ -148,7 +148,7 @@ type HTTPS3Options struct {
 	// none. TCP only: the QUIC port is not covered.
 	MirageOrigin *TwinOptions
 	// H2liteRelay serves HTTP/2 on the TCP port with h2lite instead of net/http's server (D14-P5b relay, 实验性):
-	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to TCPCarrierWindow for an authorized
+	// the reference server's SETTINGS (1 MiB windows) for everyone, raised to relayCarrierWindow for an authorized
 	// carrier only (announce, then raise).
 	H2liteRelay bool
 	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
@@ -974,7 +974,18 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	}
 }
 
-func (c *h3EnvelopeConn) maxEnvelope() int { return c.writer.maxEnvelope(time.Now()) }
+// maxEnvelope is the largest envelope that goes as one QUIC DATAGRAM now: the live room (patch 20) when the
+// connection reports one, else MaxDatagramSize, and never above what a refusal taught the writer. With the live room
+// a split session splits from the first full-size packet instead of sending capsules until the first refusal.
+func (c *h3EnvelopeConn) maxEnvelope() int {
+	room := c.writer.maxEnvelope(time.Now())
+	if c.conn != nil {
+		if live := c.conn.MaxDatagramPayload() - c.writer.prefix; live > 0 {
+			room = min(room, live)
+		}
+	}
+	return room
+}
 
 func (c *h3EnvelopeConn) busy() bool {
 	if c.queue.Waiting() {

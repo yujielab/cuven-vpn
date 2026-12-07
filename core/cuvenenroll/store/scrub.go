@@ -10,9 +10,10 @@ import (
 // keeps, per peer, the time of its latest handshake and its transfer counters until the interface goes down. The
 // scrub removes every peer that cannot have a live session and adds it back from the configuration, which zeroes
 // both. A peer whose latest handshake is older than scrubAfter has no live Cuven session: the client keeps the
-// session alive with a keepalive every 25 s (or the obfuscation's own), so WireGuard hands a new handshake at least
-// every two minutes, and the client declares its tunnel dead after 200 s without one (wg/tunnel.go), so a live
-// session's handshake age at the relay stays under about 235 s, below scrubAfter. A plain WireGuard client without
+// session alive with a keepalive every 25 s (or the obfuscation's own), so WireGuard usually handshakes about every
+// 2 minutes (as responder, wireguard-go rekeys after 165–180 s; about 205 s plus an RTT when a keepalive is lost),
+// and the client reconnects past 200 s without one (wg/tunnel.go staleAfter), so a live session's handshake age at
+// the relay stays at most about 235 s, below the 5-minute scrubAfter. A plain WireGuard client without
 // keepalives can be scrubbed while idle: the relay then cannot reach it until it sends again (its next packet
 // costs one ordinary handshake).
 // A peer with a rotation within pqStaleAfter is left alone, as revertStale leaves it: its device may still be

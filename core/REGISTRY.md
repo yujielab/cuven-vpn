@@ -40,7 +40,7 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 |---|---|---|---|---|
 | 0 | — | never assigned: DESIGN15's `pad` was dropped, padding is `shp` or `wsh` | — | reserved |
 | 1 | `morph` | D15-I2a morphed first flight | WP-OPEN | reserved |
-| 2 | `cw` | D15-I2b WireGuard initiation coalesced with the carrier request | WP-OPEN | reserved |
+| 2 | `cw` | D15-I2b / D19 REL-1a WireGuard initiation coalesced with the carrier request (握手合并): asked by `wg/opening.go` (`openingScheduler.bits`, while the 实验性 switch is on and not with `pqr`; 高安全模式 refuses the switch); offered by the relay by default (`cmd/cuven-wg-relay/flags_open.go`, `-coalesced-handshake`, on). A first contact coalesces too: relays from before NEG handle it as today (`wg/oldrelay_test.go`) | WP-OPEN | landed |
 | 3 | `cmr` | D15 cover-machine runtime (`cm=` stays the digest) | WP-CMR | reserved |
 | 4 | `pqr` | D15-I12b post-quantum PSK rotation (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 5 | `boot` | D14-R1 (D15-I4) QUIC handshake hiding bootstrap | X11 | reserved |
@@ -55,7 +55,9 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 14 | `bb3` | D17-E4 downlink BBRv3 for this session. Side: client landed (asked by `wg/tunnel_cc.go`); the relay grants nothing yet. That needs `bbr3.GatePassed` (false: E6 gate not met), `bbr3Available` and a `DownlinkSwitch` that installs it | WP-CC | landed |
 | 15 | `pqi` | D19-PRIV-1 PQ pre-shared key rotation inside the carrier connection, padded to `pqpsk.PaddedSize` (relay `-pq-psk-rotation`) | WP-PQ | landed |
 | 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
-| 17–63 | — | — | — | free |
+| 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (off by default), HTTPS/3 only | WP-LOSSY | landed |
+| 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only, never together with `fec` in version 1 | hs (carrier), wire (envelope) | landed |
+| 19–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -91,15 +93,19 @@ semantics are otherwise unchanged.
 | 5 | `PQInit` | client → relay, version 3 only, in two fragments: index byte (0, 1) + 608 B each (1216 B: X25519 + ML-KEM-768 key), sealed unpadded at 656 B so each fits 1232 B; the relay answers once per complete round (D15-I12a). Exception (lead, 2026-12-02): sent inline before the WireGuard handshake on raw UDP, which has no DPI-resistance goal, until WP-OPEN's opening scheduler lands; then it moves there | WP-PQ | landed |
 | 6 | `PQAck` | relay → client, exactly 1136 B (16 B echo of SHA-256(PQInit), X25519, ML-KEM-768 ciphertext), version 3 only, sealed unpadded (1183 B, fits 1232 B) | WP-PQ | landed |
 | 7 | `DataReport` | both: a Data envelope whose padding holds one TLV, only after `prs` (replaces D12-U3c's flag in padding) | N10 | reserved |
-| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: a Data envelope whose payload starts with a big-endian u32 sequence number per direction (set at seal time); its padding may hold one SeqData TLV (D19-LOSSY-1) | WP-LOSSY | reserved |
+| 8 | `SeqData` | both, version 3 only, HTTPS/3 only, after `fec`: payload `seq u32 | tlvLen u8 | TLVs | WireGuard message` (big endian; seq per direction, set at seal time; the message may be empty when only a TLV is sent; `cuventransport/seqdata.go`) (D19-LOSSY-1) | WP-LOSSY | reserved |
 | 9 | `Repair` | both, version 3 only, HTTPS/3 only, after `fec`: one repair symbol of `core/internal/fec` with its header, at most the path's envelope payload (≤ 1405 B) (D19-LOSSY-1) | WP-LOSSY | reserved |
+| 10 | `Split` | both, version 3 only, HTTPS/3 only, after `spl`: payload `id u16 | index u8 | count u8 | piece` (big endian; id per direction and session, wrapping; count 2; index 0 or 1; piece ≥ 1 B; piece 0 is as much as fits the room after sealing (`SplitPiece(room)`), piece 1 the remainder; `cuventransport/split.go`). Only when a sealed Data envelope would exceed the DATAGRAM room; each piece padded per the normal policy with the room as its maximum size, so padding cannot undo the split, and never sent unpadded. Never for Cover, PQInit/PQAck, DataReport, SeqData or Repair. Reassembly in memory per session: at most 32 pending ids, each expires after max(2·srtt, 200 ms) capped at 1 s or goes oldest-first when full; a repeated (id, index) is dropped; an incomplete pair is a lost packet (`SplitsIncomplete`), never retransmitted (D19 option C) | hs (carrier), wire (envelope) | landed |
 
 DataReport TLVs (constants: `cuventransport/path_report.go`): type 1 is the 27-byte big-endian path report of D12-U3c
 (N10, reserved until `prs` is granted). New TLV types are added here before first use.
 
-SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands): type 1 is a NACK, a big-endian u32 first sequence
-number and a u32 mask of the 32 sequence numbers from it that the receiver still misses after repair, for the
-bounded retransmission. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
+SeqData TLVs (D19-LOSSY-1, WP-LOSSY, reserved until `fec` lands; in the payload's TLV area, not in the padding,
+which stays random): type 1, length 8, is a NACK, a big-endian u32 first sequence number and a u32 mask of the 32
+sequence numbers from it that the receiver still misses after repair, for the bounded retransmission; type 2,
+length 2, is the loss report, a big-endian u16 in basis points (at most 10000) of what the sender of the TLV
+receives, sent every 50 ms so the other side sets its repair level (shield's controller). Each type at most once;
+unknown types are skipped. LOSSY-1 stores nothing: codec, ARQ and window state live in memory per session and are
 dropped with it (storage check: no file, no log line per packet). Its repair and retransmitted bytes are tagged FEC
 in the data report (§11.3) and charged to the outer congestion window.
 
@@ -151,7 +157,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | landed |
 | 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
-| 22–99 | — | — | free |
+| 22 | receive-window raise and unsent bytes (`ReceiveStream.RaiseReceiveWindow`, `SendStream.UnsentBytes`; hs throughput spec A) | X2 | landed |
+| 23–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -321,7 +328,7 @@ against its allotment. Memory in MiB only.
 | DESIGN14 | 0.75 | — | — |
 | DESIGN15 | 0.75 | — | — |
 | total steady | 4.0 | — | — |
-| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on) |
+| peak | 8.0 | — | KTX import, P6 overlap, two-stack transitions, the resolver's bounded worst case (≤ 2.10), pending dial-first connects (≤ 0.65 at the 96 cap, only with 连接前先确认目标 on); the TCP carrier's download window, the largest buffer a relay can fill, is 4 MiB (`TCPCarrierWindow`, 8 MiB before; 2, 4 and 8 MiB measured equal in goodput, handoff edge.md), so R4's worst case during a QUIC/TCP overlap (≈ 11.5 MiB at 8 MiB) falls by 4 MiB; the HTTPS/3 carrier's receive windows, raised after the 200 (hs A, patch 22: 2 MiB stream / 2.5 MiB connection, auto-tuned to at most 4 / 5 MiB), add up to 5 MiB per carrier, 10 MiB with two overlapping (was 2 MiB), so +8 MiB: ≈ 15.5 MiB in theory for the overlap. In practice what can be held is about the relay's congestion window (0.2–0.4 MiB at 20 Mbit/s, 80 ms) plus the capsule backlog bound (handoff hs.md, HTTPS/3 throughput); not measured on a device |
 | W0 contracts | 0 | 0 (no new state: empty slots, constants) | — |
 | W1 safety | 0 | 0 steady (no new state); `ReadMemory` 56 B in 2 allocations per 监控 reply, garbage at once | — |
 
@@ -350,7 +357,21 @@ it is read on the device in 诊断 › 扩展资源 (footprint, ledger peak, hea
 One report tags every non-payload byte by source: U1, U5, U6, morph, CMR, P5, P8; the 混淆强度 hint shows its total.
 FEC (D19-LOSSY-1, reserved: repair symbols and bounded retransmissions) is its own tag, outside the 混淆 caps: it is
 charged to the outer congestion window, shown on its own, and a FOCI cell must show offered bytes do not rise under
-injected loss.
+injected loss. DUP (D19-LOSSY-E: the copies of flow-start messages, both directions) is another tag outside the 混淆
+caps, capped at 3 % of the bytes sent plus 16 KiB in each direction; counted by `wg.Tunnel.FlowDuplicates` and
+`FlowDuplicateBytes` (client; the copies are sealed outside the 混淆 layer, which neither holds nor counts them) and
+`cuventransport.FlowDupCopies` (relay). Copies go 8–15 ms after their originals and the burst-tail gap is 4–8 ms, both
+drawn uniformly per copy or burst, and each copy gets its own envelope padding. The remaining tell: a second datagram
+of about the original's size within 8–15 ms after handshakes, flow starts, burst ends and (relay) the first data after
+50 ms of downstream silence. The client sends no copy while its 混淆 level 2 delay line holds data, since a copy sealed
+outside the delay line could leave before its delayed original (the relay's delay line takes a message before the
+duplicator sees it, so the relay copies only what it sends undelayed). LOSSY-E stays off and 实验性 until a classifier
+cell shows it is no worse.
+Split (`spl`, D19 option C, reserved) adds no bytes beyond a second envelope's overhead and padding per split
+message (not tagged: it is payload). Its tell: a full-size piece followed by a short one, each padded per policy,
+sent back to back about once per full-size packet, only when a sealed Data envelope exceeds the room (paths under
+about 1446 B, and during PMTUD). The padding blurs the short piece's size but not the pairing or the timing; the
+same class of tell as datagram size today. Nothing is stored; `SplitsIncomplete` is an in-memory counter.
 Caps over today: 关闭 0, 平衡 ≤ +4 %, 强 ≤ +12 %. U1 keeps its own β budget (theorem precondition P1), sized inside
 the cap. Low Data Mode turns off U1/U5/U6 identity, morph, new machines, P6, P8 and hop probing.
 

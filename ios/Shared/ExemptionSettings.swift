@@ -333,9 +333,11 @@ extension TunnelConfiguration {
 /// number that refuses older module data, not data about the user; clearing it would weaken that.
 /// Until the next configuration starts (or the app is removed), the old values stay.
 enum ExtensionErasure {
-    /// The extension's record of the last generations it started with, newest last, at most
-    /// `remembered`: two configurations that both start (a duplicate the app has not removed yet)
-    /// do not clear each other's copies at every switch. Only a generation never seen clears.
+    /// The extension's record of the generations it started with, most recently started last, at
+    /// most `remembered`: two configurations that both start (a duplicate the app has not removed
+    /// yet) do not clear each other's copies at every switch. Only a generation never seen clears.
+    /// A known one moves to the end when it starts (least recently used is dropped first), so one in
+    /// daily use is never evicted by a fifth.
     static let generationStorageKey = "ConfigurationGeneration"
     static let remembered = 4
 
@@ -361,9 +363,15 @@ enum ExtensionErasure {
     @discardableResult
     static func apply(generation: String?, defaults: UserDefaults = .standard,
                       readable: () -> Bool = preferencesReadable) -> Bool {
-        guard generation?.isEmpty == false, readable() else { return false }
+        guard let generation, !generation.isEmpty, readable() else { return false }
         let known = recorded(in: defaults)
-        guard clears(generation: generation, recorded: known), let generation else { return false }
+        guard clears(generation: generation, recorded: known) else {
+            // Known: move it to the end, writing only when it is not already there.
+            if known.last != generation {
+                defaults.set(known.filter { $0 != generation } + [generation], forKey: generationStorageKey)
+            }
+            return false
+        }
         for key in clearedKeys { defaults.removeObject(forKey: key) }
         defaults.set(Array((known + [generation]).suffix(remembered)), forKey: generationStorageKey)
         return true
