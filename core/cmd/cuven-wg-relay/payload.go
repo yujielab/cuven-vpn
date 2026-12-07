@@ -31,11 +31,11 @@ type payloadOptions struct {
 }
 
 func (o *payloadOptions) register(flags *flag.FlagSet) {
-	flags.StringVar(&o.host, "payload-host", "", "with -client-payload, the relay's public IPv4 or IPv6 address")
-	flags.IntVar(&o.port, "payload-port", 443, "with -client-payload, the relay's UDP port")
-	flags.StringVar(&o.serverName, "payload-sni", "", "with -client-payload, the TLS server name of a CA-signed relay certificate")
-	flags.StringVar(&o.pin, "payload-pin", "", "with -client-payload, the relay certificate pin that -print-pin prints")
-	flags.StringVar(&o.name, "payload-name", "", "with -client-payload, an optional display name of up to 32 characters from A-Z a-z 0-9 . _ -")
+	flags.StringVar(&o.host, "payload-host", "", "with -client-payload, the relay's public IPv4 or IPv6 address; with -rome-new-user, up to 8 addresses separated by commas")
+	flags.IntVar(&o.port, "payload-port", 443, "with -client-payload, the relay's UDP port; with -rome-new-user, its UDP and TCP port")
+	flags.StringVar(&o.serverName, "payload-sni", "", "with -client-payload or -rome-new-user, the TLS server name of a CA-signed relay certificate")
+	flags.StringVar(&o.pin, "payload-pin", "", "with -client-payload or -rome-new-user, the relay certificate pin that -print-pin prints")
+	flags.StringVar(&o.name, "payload-name", "", "with -client-payload, an optional display name of up to 32 characters from A-Z a-z 0-9 . _ -; with -rome-new-user, the required display name of up to 64 characters")
 	flags.Var(&o.addresses, "payload-address", "with -client-payload, a client tunnel address ip/prefix (repeatable, at most one IPv4 and one IPv6)")
 	flags.StringVar(&o.serverPublicKey, "payload-server-public-key", "", "with -client-payload, the server's WireGuard public key")
 	flags.StringVar(&o.privateKeyFile, "payload-private-key-file", "", "with -client-payload, a file holding the client's WireGuard private key")

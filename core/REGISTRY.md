@@ -166,7 +166,10 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 25 | `Config.IgnoreUnauthenticatedClose` (Version Negotiation and Initial-level CONNECTION_CLOSE ignored by the client; owner plan A8) | hs | landed |
 | 26 | HyStart++ (RFC 9406) in the NewReno sender's slow start | hs | landed |
 | 27 | `Conn.RaiseMaxIncomingStreams` (TCP-TERM, raised after authorization) | hs | landed |
-| 28–99 | — | — | free |
+| 28 | ACK decimation as Chromium's (`Config.AckDecimation`; Cuven Rome's client) | lead | landed |
+| 29 | BBRv1 with PROBE_RTT at 0.75 of the BDP (`congestion.BBRv1BDPProbe`; Cuven Rome's default sender `bbrq`) | lead | landed |
+| 30 | first Initial's packet number length (`Config.InitialPacketNumberLength`; Chromium 158 sends 1 byte) | lead | landed |
+| 31–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -212,6 +215,12 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-Enroll-Authorization` | TLS exporter of enrollment authorization | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Hello` | TLS exporter of the enrollment hello | `cuvenenroll/derive.go` | landed |
 | `EXPORTER-Cuven-Enroll-Proof` | TLS exporter of the enrollment proof | `cuvenenroll/derive.go` | landed |
+| `EXPORTER-Cuven-Rome-Authorization` | TLS exporter of a Rome type 1 authorization (ROME-v1 §5.2) | `rome/rome.go` | landed |
+| `EXPORTER-Cuven-Rome-Ticket` | TLS exporter of a Rome type 2 authorization sent after the handshake | `rome/rome.go` | landed |
+| `cuven/rome/1` | Rome exporter context and its prefix | `rome/rome.go` | landed |
+| `cuven/rome/authorization/v1` | Prefix of the message a Rome type 1 authorization signs | `rome/rome.go` | landed |
+| `cuven/rome/ticket-auth/v1` | Prefix of the HMAC input of a Rome type 2 authorization | `rome/rome.go` | landed |
+| `cuven/rome/ticket/v1` | AEAD additional data of a sealed Rome ticket | `rome/rome.go` | landed |
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |

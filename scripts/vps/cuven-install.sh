@@ -49,6 +49,7 @@ export PATH LC_ALL=C
     WG_CONF=$WG_DIR/wg-cuven.conf
     CODES=$CONF_DIR/codes
     ENROLL_KEYS=$CONF_DIR/enroll-keys
+    ROME_USERS=$CONF_DIR/rome-users
     REVOKED=$CONF_DIR/revoked
     LOCK_FILE=$CONF_DIR/lock
     TXN_DIR=$CONF_DIR/.txn
@@ -102,6 +103,10 @@ valid_expires() {
 }
 
 valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (($1 <= 65535)); }
+
+# valid_turbo_mbps accepts the Rome turbo cap in Mbit/s: 0 (no turbo) to
+# 100000, as cuven-wg-relay -rome-turbo-max-mbps takes it.
+valid_turbo_mbps() { [[ $1 =~ ^(0|[1-9][0-9]{0,5})$ ]] && (($1 <= 100000)); }
 
 valid_ipv4() {
     local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -247,7 +252,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_0RTT=1 S_ROME_TURBO=0
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
@@ -259,7 +264,8 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data | rome | rome_0rtt) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
@@ -302,6 +308,9 @@ load_settings() {
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
+        rome) S_ROME=$value ;;
+        rome_0rtt) S_ROME_0RTT=$value ;;
+        rome_turbo_mbps) S_ROME_TURBO=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
@@ -370,6 +379,15 @@ count_codes() {
         return 0
     }
     awk -F '\t' '$0 !~ /^#/ && NF >= 7 { n++ } END { print n + 0 }' "$CODES"
+}
+
+# count_rome_users prints the number of users in the Rome users file.
+count_rome_users() {
+    [[ -f $ROME_USERS ]] || {
+        printf '0\n'
+        return 0
+    }
+    awk '{ sub(/#.*/, ""); if ($0 ~ /[^ \t\r]/) n++ } END { print n + 0 }' "$ROME_USERS"
 }
 
 # name_taken succeeds when a client, a code or the code of a device has the
@@ -605,6 +623,19 @@ Options:
                     (cuven-wg-relay -server-persona=false); only if a client
                     misbehaves with the persona
   --server-persona  back to the persona (the default)
+  --rome            also serve Cuven Rome, a proxy protocol for Cuven's Rome
+                    client, on the same ports with the same certificate and
+                    decoy. When Rome has no user yet, the run adds one named
+                    home and prints its link; add more with cuvenctl rome add
+  --no-rome         stop serving Cuven Rome (its users are kept)
+  --rome-turbo-mbps N
+                    the highest 极速模式 (turbo, a fixed-rate sender)
+                    downlink a Rome user may be granted, 0 to 100000 Mbit/s;
+                    0, the default, offers no turbo. A user also needs its own
+                    cap (cuvenctl rome add NAME --turbo MBPS). Turbo is unfair
+                    to other traffic on the path and easier to detect
+  --no-rome-0rtt    Rome: refuse ticket logins in QUIC 0-RTT data
+  --rome-0rtt       Rome: accept them, each ticket once (the default)
   --version vX.Y.Z  release to download (default: this installer's release)
   --binary PATH     install this cuven-wg-relay binary instead of downloading
                     (built with Go 1.24 or later for --pq-psk in the carrier)
@@ -626,6 +657,7 @@ OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
 OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -654,14 +686,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -683,12 +715,13 @@ parse_args() {
         --exit-address) OPT_EXIT_ADDRESS=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
+        --rome-turbo-mbps) OPT_ROME_TURBO=$value ;;
         --wildcard-domain) OPT_WILDCARD_DOMAIN=${value,,} ;;
         --dns-provider) OPT_DNS_PROVIDER=${value,,} ;;
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -712,6 +745,10 @@ parse_args() {
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
             --no-wildcard) OPT_NO_WILDCARD=1 ;;
+            --rome) OPT_ROME=1 ;;
+            --no-rome) OPT_NO_ROME=1 ;;
+            --rome-0rtt) OPT_ROME_0RTT=1 ;;
+            --no-rome-0rtt) OPT_NO_ROME_0RTT=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -729,6 +766,10 @@ parse_args() {
     fi
     check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
+    ((OPT_ROME == 0 || OPT_NO_ROME == 0)) || usage_error "--rome and --no-rome cannot be combined"
+    ((OPT_ROME_0RTT == 0 || OPT_NO_ROME_0RTT == 0)) || usage_error "--rome-0rtt and --no-rome-0rtt cannot be combined"
+    [[ -z $OPT_ROME_TURBO ]] || valid_turbo_mbps "$OPT_ROME_TURBO" ||
+        usage_error "--rome-turbo-mbps must be a number from 0 to 100000"
     if [[ -n $OPT_QUIC_CC ]]; then
         ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
         [[ $OPT_QUIC_CC =~ ^(newreno|bbr1|bbr3)$ ]] || usage_error "--quic-cc must be newreno, bbr1 or bbr3"
@@ -1026,6 +1067,11 @@ resolve_options() {
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
     ((OPT_PERSONA == 0)) || NO_PERSONA=0
+    ROME=$S_ROME ROME_0RTT=$S_ROME_0RTT ROME_TURBO=${OPT_ROME_TURBO:-$S_ROME_TURBO}
+    ((OPT_ROME == 0)) || ROME=1
+    ((OPT_NO_ROME == 0)) || ROME=0
+    ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
+    ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
@@ -1359,6 +1405,15 @@ setup_directories() {
             write_file "$REVOKED" 0600 root:root || die "could not create $REVOKED"
     fi
     [[ -f $LOCK_FILE ]] || write_file "$LOCK_FILE" 0600 root:root </dev/null || die "could not create $LOCK_FILE"
+    if ((ROME)) && [[ ! -f $ROME_USERS ]]; then
+        printf '# Cuven Rome users, managed by cuvenctl: <key ID> <public key> [options] # <name>\n' |
+            write_file "$ROME_USERS" 0640 "root:$RELAY_USER" || die "could not create $ROME_USERS"
+    fi
+    if [[ -f $ROME_USERS ]]; then
+        # Whoever can write it can add users: only root does; the relay reads it through its group.
+        chown "root:$RELAY_USER" "$ROME_USERS"
+        chmod 0640 "$ROME_USERS"
+    fi
     chown root:root "$CLIENTS" "$CODES" "$REVOKED" "$LOCK_FILE"
     chmod 0600 "$CLIENTS" "$CODES" "$REVOKED" "$LOCK_FILE"
 }
@@ -1386,6 +1441,7 @@ write_settings() {
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
+        printf 'rome=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_0RTT" "$ROME_TURBO"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1904,6 +1960,12 @@ EOF
             warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
         fi
     fi
+    # Cuven Rome (DESIGN20) on the same ports; check_rome_feature made sure the build has it.
+    if ((ROME)); then
+        arguments+=" -rome-users /etc/cuven/rome-users"
+        ((ROME_0RTT == 0)) || arguments+=" -rome-0rtt"
+        ((ROME_TURBO == 0)) || arguments+=" -rome-turbo-max-mbps $ROME_TURBO"
+    fi
     # TCP-TERM's own-address egress block and -exit-address read the host's
     # addresses over netlink; without it the relay cannot see them.
     local netlink=''
@@ -2104,12 +2166,35 @@ open_firewall() {
 }
 
 start_relay() {
-    if (($(count_relay_keys) + $(count_codes) == 0)); then
+    local rome_users=0
+    ((ROME == 0)) || rome_users=$(count_rome_users)
+    if (($(count_relay_keys) + $(count_codes) + rome_users == 0)); then
         return 0
     fi
     systemctl enable "$RELAY_UNIT" >/dev/null 2>&1 || die "could not enable $RELAY_UNIT"
     systemctl restart "$RELAY_UNIT" || die "$RELAY_UNIT failed to start; see: journalctl -u $RELAY_UNIT"
     wait_for_relay "$PORT" || die "$RELAY_UNIT is not listening on UDP $PORT; see: journalctl -u $RELAY_UNIT"
+}
+
+# check_rome_feature runs once the relay binary is installed and before the
+# configuration changes: Cuven Rome needs a relay build that has it. Asked for
+# now, an older build is refused; stored from an earlier run, Rome is turned
+# off until an update brings it back.
+check_rome_feature() {
+    ((ROME)) || return 0
+    if ! relay_has_flag rome-users; then
+        ((OPT_ROME == 0)) || die "this relay build has no Cuven Rome (-rome-users); install a release that has it"
+        warn "this relay build has no Cuven Rome, so Rome is turned off; run cuven-install.sh --rome after an update"
+        ROME=0
+    fi
+}
+
+# add_first_rome_user adds a Rome user named home and prints its link when
+# Rome is on and has no user yet.
+add_first_rome_user() {
+    ((ROME)) || return 0
+    (($(count_rome_users) == 0)) || return 0
+    "$CTL_BIN" rome add home || die "could not add the Rome user home"
 }
 
 # add_first_code adds the first multi-device code, or with --single-device
@@ -2158,6 +2243,7 @@ main() {
 
     fingerprint_advice
     install_relay_binary
+    check_rome_feature
     install_file "$WORK/cuvenctl" "$CTL_BIN" 0755
     record_release_seq
     create_user
@@ -2177,6 +2263,7 @@ main() {
     restore_psks
     start_relay
     add_first_code
+    add_first_rome_user
 
     local certificate="a self-signed certificate"
     [[ -z $DOMAIN ]] || certificate="a Let's Encrypt certificate for $DOMAIN"
@@ -2215,6 +2302,12 @@ main() {
     fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."
+    fi
+    if ((ROME)); then
+        local turbo="no turbo" early="0-RTT logins accepted"
+        ((ROME_TURBO == 0)) || turbo="turbo up to $ROME_TURBO Mbit/s per user"
+        ((ROME_0RTT)) || early="no 0-RTT"
+        log "Cuven Rome: on the same ports, $(count_rome_users) user(s), $turbo, $early. Users: cuvenctl rome add NAME | rome list | rome remove NAME; --no-rome turns it off."
     fi
     if [[ -n $R2_HOST ]]; then
         log "R2 host for endpoint bulletins (experimental): $R2_HOST. The app keeps loading modules from GitHub."

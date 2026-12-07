@@ -28,7 +28,7 @@ func TestDecodeIsStrict(t *testing.T) {
 	for name, data := range map[string]string{
 		"unknown field": strings.Replace(string(good), `"grammar": 1,`, `"grammar": 1, "script": "x",`, 1),
 		"trailing":      string(good) + "{}",
-		"grammar 2":     strings.Replace(string(good), `"grammar": 1`, `"grammar": 2`, 1),
+		"grammar 3":     strings.Replace(string(good), `"grammar": 1`, `"grammar": 3`, 1),
 		"too large":     string(good) + strings.Repeat(" ", MaxSize),
 		"not json":      "persona",
 		"duplicate key": strings.Replace(string(good), `"grammar": 1,`, `"grammar": 1, "name": "x",`, 1),
@@ -118,9 +118,25 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 			s.Transport.Order = append(s.Transport.Order, 0x3128)
 			s.Transport.Opaque = []Opaque{{ID: 0x3128, Value: strings.Repeat("00", 65)}}
 		},
-		"grease length 17":      func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
-		"DCID 4":                func(s *Spec) { s.Initial.DCIDLength = 4 },
-		"SCID 4":                func(s *Spec) { s.Initial.SCIDLength = 4 },
+		"grease length 17":    func(s *Spec) { s.Transport.GreaseLength = [2]int{0, 17} },
+		"DCID 4":              func(s *Spec) { s.Initial.DCIDLength = 4 },
+		"SCID 4":              func(s *Spec) { s.Initial.SCIDLength = 4 },
+		"first PN 5 bytes":    func(s *Spec) { s.Grammar = 2; s.Initial.FirstPacketNumberLength = 5 },
+		"first PN, grammar 1": func(s *Spec) { s.Initial.FirstPacketNumberLength = 1 },
+		"splits without head": func(s *Spec) {
+			s.Grammar = 2
+			s.Initial.Chaos = &Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10},
+				Paddings: [2]int{1, 7}, PaddingLength: [2]int{1, 162}, Splits: [2]int{2, 10}}
+		},
+		"splits 17": func(s *Spec) {
+			s.Grammar = 2
+			s.Initial.Chaos = &Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10},
+				Paddings: [2]int{1, 7}, PaddingLength: [2]int{1, 162}, Head: [2]int{55, 86}, Splits: [2]int{2, 17}}
+		},
+		"splits, grammar 1": func(s *Spec) {
+			s.Initial.Chaos = &Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10},
+				Paddings: [2]int{1, 7}, PaddingLength: [2]int{1, 162}, Head: [2]int{55, 86}, Splits: [2]int{2, 10}}
+		},
 		"initial 1100":          func(s *Spec) { s.Initial.PacketSize = 1100 },
 		"zero fragments":        func(s *Spec) { s.Initial.Fragments = [2]int{0, 1} },
 		"push enabled":          func(s *Spec) { s.H2.Settings = append(s.H2.Settings[:1:1], Setting{ID: 2, Value: 1}) },

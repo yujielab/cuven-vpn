@@ -370,9 +370,9 @@ func upgradeWhenConfirmed(ctx context.Context, conn *quic.Conn, key []byte, stre
 
 // awaitHandshake holds a request that is not an early CONNECT-UDP until its connection's handshake has completed,
 // so no handler but the early session's acts on 0-RTT data that could be replayed. It reports false when the
-// connection or the request ended first. Without -early-data there is no 0-RTT and it returns at once.
+// connection or the request ended first. When the listener takes no 0-RTT (neither -early-data nor -rome-0rtt) it returns at once.
 func (h *https3Relay) awaitHandshake(r *http.Request) bool {
-	if h.early == nil {
+	if !h.allow0RTT {
 		return true
 	}
 	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
