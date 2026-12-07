@@ -29,8 +29,14 @@ const (
 type item struct {
 	data []byte
 	at   time.Time
-	mark bool // the pusher's mark (PushDataMarked)
+	tag  uint8 // the pusher's tag (PushDataTag); bit 0 is PushDataMarked's mark
 }
+
+// ReuseBacking (client hot path, COST-1) makes a queue reuse its data array once it drains, instead of letting it
+// go and allocating a new one on the next push; off is the former behaviour. Read per push.
+var ReuseBacking atomic.Bool
+
+func init() { ReuseBacking.Store(true) }
 
 // Queue holds what waits for one writer: up to dataLimit data items and
 // coverLimit cover items (capsules or envelopes; the queue does not look into
@@ -40,6 +46,8 @@ type item struct {
 type Queue struct {
 	mu          sync.Mutex
 	data        []item
+	base        []item // the data array's start (ReuseBacking)
+	holds       atomic.Int32
 	cover       [][]byte
 	dataBytes   int
 	dataLimit   int
@@ -97,17 +105,52 @@ func (q *Queue) PushData(data []byte) bool { return q.PushDataMarked(data, false
 // (the HTTP/3 carrier marks the envelopes that may use the datagram
 // congestion-control bypass).
 func (q *Queue) PushDataMarked(data []byte, mark bool) bool {
+	var tag uint8
+	if mark {
+		tag = 1
+	}
+	return q.PushDataTag(data, tag)
+}
+
+// PushDataTag is PushData with a tag that PopTag returns with the item; bit 0 is PushDataMarked's mark, the other
+// bits are the pusher's.
+func (q *Queue) PushDataTag(data []byte, tag uint8) bool {
 	q.mu.Lock()
 	if len(q.data) >= q.dataLimit {
 		q.mu.Unlock()
 		q.overflow.Add(1)
 		return false
 	}
-	q.data = append(q.data, item{data: data, at: q.now(), mark: mark})
+	it := item{data: data, at: q.now(), tag: tag}
+	if ReuseBacking.Load() && q.base != nil && len(q.data) < cap(q.base)/2 && len(q.data) == cap(q.data) {
+		// The array's free room is all in front of the queue: move the queue back to its start.
+		n := copy(q.base[:len(q.data)], q.data)
+		clear(q.base[n:cap(q.base)])
+		q.data = q.base[:n]
+	} else if len(q.data) == 0 && ReuseBacking.Load() && q.base != nil {
+		q.data = q.base[:0]
+	}
+	grow := len(q.data) == cap(q.data)
+	q.data = append(q.data, it)
+	if grow {
+		q.base = q.data[:0]
+	}
 	q.dataBytes += len(data)
 	q.mu.Unlock()
-	q.signal()
+	if q.holds.Load() == 0 {
+		q.signal()
+	}
 	return true
+}
+
+// Hold makes pushes skip the writer's wake until the matching Release, which wakes it once (COST-3 stage A: one
+// wake per burst). Holds nest and may come from several goroutines.
+func (q *Queue) Hold() { q.holds.Add(1) }
+
+// Release ends a Hold and wakes the writer.
+func (q *Queue) Release() {
+	q.holds.Add(-1)
+	q.signal()
 }
 
 // PushCover queues a cover item. It reports false when the cover queue is full.
@@ -119,7 +162,9 @@ func (q *Queue) PushCover(cover []byte) bool {
 	}
 	q.cover = append(q.cover, cover)
 	q.mu.Unlock()
-	q.signal()
+	if q.holds.Load() == 0 {
+		q.signal()
+	}
 	return true
 }
 
@@ -182,28 +227,34 @@ func (q *Queue) Pop(done <-chan struct{}) (data []byte, cover, ok bool) {
 
 // PopMarked is Pop that also returns a data item's mark (PushDataMarked).
 func (q *Queue) PopMarked(done <-chan struct{}) (data []byte, cover, mark, ok bool) {
+	data, cover, tag, ok := q.PopTag(done)
+	return data, cover, tag&1 != 0, ok
+}
+
+// PopTag is Pop that also returns a data item's tag (PushDataTag).
+func (q *Queue) PopTag(done <-chan struct{}) (data []byte, cover bool, tag uint8, ok bool) {
 	for {
 		select {
 		case <-done:
-			return nil, false, false, false
+			return nil, false, 0, false
 		default:
 		}
 		q.mu.Lock()
 		if d, got := q.dequeueLocked(q.now()); got {
 			q.writingData = true
 			q.mu.Unlock()
-			return d.data, false, d.mark, true
+			return d.data, false, d.tag, true
 		}
 		if len(q.cover) > 0 {
 			c := popFront(&q.cover)
 			q.mu.Unlock()
-			return c, true, false, true
+			return c, true, 0, true
 		}
 		q.mu.Unlock()
 		select {
 		case <-q.wake:
 		case <-done:
-			return nil, false, false, false
+			return nil, false, 0, false
 		}
 	}
 }
