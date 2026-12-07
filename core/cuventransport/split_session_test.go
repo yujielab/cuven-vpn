@@ -500,3 +500,36 @@ func TestRelayOversizedEnvelopeKeepsPadding(t *testing.T) {
 		t.Fatalf("split sent envelopes of %v bytes", conn.sent)
 	}
 }
+
+// SplitAdaptive splits while the room is new or changed within SplitSettle, and stops (the capsule path) once the
+// same room has lasted that long; a change splits again. Other shapes always split.
+func TestSplitGate(t *testing.T) {
+	t.Cleanup(func() { SetSplitShape(SplitRoom) })
+	now := time.Now()
+	var always SplitGate
+	if !always.Split(1200, now, 0) || !always.Split(1200, now.Add(time.Hour), 0) {
+		t.Fatal("SplitRoom gated")
+	}
+	SetSplitShape(SplitAdaptive)
+	var g SplitGate
+	srtt := 80 * time.Millisecond
+	settle := SplitSettle(srtt)
+	if settle != 2*time.Second || SplitSettle(time.Second) != 10*time.Second {
+		t.Fatalf("SplitSettle %v", settle)
+	}
+	for _, c := range []struct {
+		room  int
+		after time.Duration
+		want  bool
+	}{
+		{1243, 0, true},
+		{1243, settle - time.Millisecond, true},
+		{1243, settle, false}, // a lasting low room: capsules
+		{1334, settle, true},  // PMTUD stepped: split again
+		{1334, 2 * settle, false},
+	} {
+		if got := g.Split(c.room, now.Add(c.after), srtt); got != c.want {
+			t.Fatalf("room %d after %v: split %v, want %v", c.room, c.after, got, c.want)
+		}
+	}
+}

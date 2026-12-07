@@ -38,8 +38,14 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 		controller = NegBB3
 	}
 	if DownlinkSwitch != nil && switchDownlink(conn, controller) == nil {
+		if controller == NegBB3 {
+			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBBR3 })
+		} else {
+			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBreaker })
+		}
 		return granted, headers
 	}
+	h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkWithdrawn })
 	granted.bits &^= downlinkCC
 	headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	return granted, headers

@@ -156,8 +156,8 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | 选项 | 作用 |
 | --- | --- |
 | `--domain 域名` | 向 Let's Encrypt 申请该域名的证书，二维码携带域名、不含指纹。域名须已解析到本机，TCP 和 UDP 443 须可从公网访问。验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。使用即表示接受 CA 的服务条款 |
-| 不带 `--domain` | 在 `/etc/cuven/tls` 生成自签名证书，二维码携带证书指纹、不含域名 |
-| `--no-domain` | 把使用 `--domain` 的安装改回自签名证书 |
+| 两者都不带 | 首次安装默认使用自己的域名：脚本在终端询问域名，留空并确认后才使用裸 IP；带 `--yes` 或没有终端时拒绝运行（退出码 2），须给出 `--domain` 或 `--no-domain`。再次运行沿用上次的选择 |
+| `--no-domain` | 备用方案：使用裸 IP，在 `/etc/cuven/tls` 生成自签名证书，二维码携带证书指纹、不含域名。可以完全正常使用，但客户端不发送服务器名称，服务器更容易被识别，脚本会给出警告。也用于把使用 `--domain` 的安装改回自签名证书 |
 | `--host IP` | 写入二维码的公网 IPv4 或 IPv6 地址。默认取默认路由网卡的地址；该地址是私有或 CGNAT 地址等找不到公网地址的情况下，才查询 api.ipify.org 或 api64.ipify.org |
 | `--port 端口` | 中继端口，默认 443，不能是 WireGuard 使用的 51820；使用 `--domain` 时必须是 443 |
 | `--name 名称` | 第一个多设备二维码的名称，默认 `home`，1–24 个 `A-Z a-z 0-9 _ -` 字符；与 `--single-device` 同用时是第一个客户端的名称，默认 `iphone`，1–32 个 `A-Z a-z 0-9 . _ -` 字符 |
@@ -633,7 +633,7 @@ Hysteria 2 模式下可在[实验性功能](#实验性功能)中开启「连接�
 
 在 Linux 上，中继为 `-tcp-decoy` 的 TCP 端口选用 BBR（见「网络调优」），不可用时静默使用系统默认值。`-bbr`（实验性，需要 `-https3`）让 HTTP/3 发送使用 BBR 代替 NewReno，等同于 `-quic-cc bbr1`，与其他 `-quic-cc` 值同用时报错。一键部署用 `--quic-bbr` 开启，写入的是 `-quic-cc bbr1`；中继版本没有 `-quic-cc` 时才写入 `-bbr`。
 
-`-quic-cc`（实验性，需要 `-https3`）选择中继 HTTP/3 发送的拥塞控制：`newreno`（默认）、`bbr1`（BBR，与 `-bbr` 相同）或 `bbr3`。它作用于没有获得下行控制器的会话，目前是全部 HTTPS/3 会话。BBRv3 尚未通过门槛，也尚未接入中继，用 `bbr3` 时中继拒绝启动。`-tunnel-cc-allow`（实验性，需要 `-https3`，默认 `breaker,bbr3`）列出客户端可为单个会话请求的下行控制器：`none`、`breaker`（断路器）、`bbr3` 或 `breaker,bbr3`。只有 HTTPS/3 会话能获得下行控制器，TCP 备用通道始终使用内核的拥塞控制，同时请求两种的会话一种也得不到。中继只提供它能执行的控制器：目前断路器尚未接入中继，BBRv3 尚未通过门槛也尚未接入，切换单个会话控制器的接口也没有接上，所以这个参数现在没有效果，中继不向任何会话授予下行控制器。一键部署用 `--quic-cc` 和 `--tunnel-cc-allow` 写入这两个参数：`--quic-cc` 不能与 `--quic-bbr` 或 `--no-quic-bbr` 同用，`--quic-cc bbr3` 被拒绝，`--tunnel-cc-allow default` 恢复中继的默认值。
+`-quic-cc`（实验性，需要 `-https3`）选择中继 HTTP/3 发送的拥塞控制：`newreno`（默认）、`bbr1`（BBR，与 `-bbr` 相同）或 `bbr3`。它作用于没有获得下行控制器的会话，目前是全部 HTTPS/3 会话。整个中继的发送方式还不能是 BBRv3，用 `bbr3` 时中继拒绝启动。`-tunnel-cc-allow`（实验性，需要 `-https3`，默认 `breaker,bbr3`）列出客户端可为单个会话请求的下行控制器：`none`、`breaker`（断路器）、`bbr3` 或 `breaker,bbr3`。只有 HTTPS/3 会话能获得下行控制器，TCP 备用通道始终使用内核的拥塞控制，同时请求两种的会话一种也得不到。中继只提供它能执行的控制器：目前断路器尚未接入中继；BBRv3 可以按会话安装，但尚未通过门槛，只有同时加上 `-bbr3-experimental`（实验性，需要 `-https3`，用于有丢包路径的实验）时中继才向请求它的会话提供 BBRv3，没有这个参数时中继不向任何会话授予下行控制器。安装失败的会话收回授权、继续使用中继的默认发送方式；运营计数器分别统计安装了 BBRv3、断路器和收回授权的会话（`carrier_downlink_bbr3`、`carrier_downlink_breaker`、`carrier_downlink_withdrawn`）。一键部署用 `--quic-cc` 和 `--tunnel-cc-allow` 写入这两个参数：`--quic-cc` 不能与 `--quic-bbr` 或 `--no-quic-bbr` 同用，`--quic-cc bbr3` 被拒绝，`--tunnel-cc-allow default` 恢复中继的默认值。
 
 `-acme-domain 域名` 让中继从 ACME CA（默认 Let's Encrypt）申请并自动续期该域名的证书，二维码用 `-payload-sni` 携带域名。它需要 `-https3`，不能与 `-tls-cert`/`-tls-key` 同用，`-tcp-decoy` 须开启且 `-listen` 使用 443 端口：验证使用 TCP 443 上的 TLS-ALPN-01，不需要 80 端口。域名须已解析到本机。`-acme-cache 目录` 默认为 `$STATE_DIRECTORY/acme`（systemd 的 `StateDirectory=`），`-acme-email` 可选，`-acme-directory` 用于其他 CA（须为 https）。中继启动时申请证书，到期前约 30 天自动续期，只为该域名签发，不带 SNI 或使用其他名称的握手失败。此模式下 TCP 伪装站点接受 TLS 1.2 及以上（CA 可能用 TLS 1.2 验证）。使用 `-tls-cert` 时，默认开启的 `-server-persona` 同样让 TCP 端口接受 TLS 1.2，只有 `-server-persona=false` 时只接受 TLS 1.3。TLS 1.2 连接只能到达伪装站点，TCP 备用通道、测速和 HTTP/3 中继仍只用 TLS 1.3。使用即表示接受 CA 的服务条款。
 

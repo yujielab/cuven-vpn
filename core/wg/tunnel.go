@@ -128,6 +128,13 @@ type Config struct {
 	// on a flow's first packet does not see a QUIC Initial there. Browsers never do this, so it is a visible
 	// difference from the QUIC persona, which is why it stays off.
 	InitialJunk bool
+	// TCPTermination (TCP-TERM, DECISIONS #7, 实验性, off by default) terminates the device's new TCP connections at
+	// the client and carries each as an HTTP/3 CONNECT stream to a relay that grants trm (tcpterm.go). Only while
+	// Mode is ModeStandard (the core-side gate, R1): in any other mode trm is never asked for and nothing is split;
+	// Tunnel.SetMode applies a change.
+	TCPTermination bool
+	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
+	Mode Mode
 	// SequentialCarriers (C1/C3) never runs two connection attempts toward the relay at once: the second carrier
 	// starts only after the first failed, and the relay's addresses are tried one after another (AddressRace is
 	// ignored). For networks where parallel attempts toward one destination trip detectors; off races as before.
@@ -456,12 +463,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				policy:       cfg.SizePolicy,
 				hint:         hint,
 				junk:         cfg.InitialJunk,
+				trm:          m.trm.wanted,
 				idleTimeout:  health.quicIdle,
 				keepAlive:    quicKeepAlive,
 				sessionCache: caches.quicTLS,
 				tokenStore:   caches.tokens,
 				persona:      caches.persona,
-				client:       quicFeatures(resolved, features),
+				client:       m.trm.features(quicFeatures(resolved, features)),
 				cc:           resolved.TunnelCC,
 			})
 			if err != nil {
@@ -504,6 +512,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	wgEndpoint := endpoints[0]
 	tun := newMemoryTUN(mtu)
 	m.innerReceived = tun.written.Load
+	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
 	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
@@ -1021,6 +1030,9 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if !validIPPacket(packet) || len(packet) > t.tun.mtu {
 		return tunnel.ErrInvalidPacket
 	}
+	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
+		return nil
+	}
 	return t.tun.inject(packet)
 }
 
@@ -1066,11 +1078,17 @@ func (t *Tunnel) PacketsReceived() uint64 {
 }
 
 func (t *Tunnel) Close() error {
+	t.mgr.trm.reset()
 	t.cancel()
 	t.device.Close()
 	t.mgr.shutdown()
 	return nil
 }
+
+// SetMode tells the tunnel the app's effective protection mode (TCP-TERM's gate): leaving ModeStandard stops
+// splitting new TCP connections at once and resets the terminated ones; carriers connected from then on ask for
+// trm only in ModeStandard.
+func (t *Tunnel) SetMode(m Mode) { t.mgr.trm.setMode(m) }
 
 // NetworkChanged moves the carrier to the path iOS reported. It never
 // blocks. It returns false when the tunnel has closed or failed, or when the

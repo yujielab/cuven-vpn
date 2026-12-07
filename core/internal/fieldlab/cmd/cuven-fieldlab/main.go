@@ -126,6 +126,24 @@ func render(args []string) error {
 	return os.WriteFile(*out, []byte(md), 0o644)
 }
 
+// hostIPv4 is the host's first non-loopback IPv4 address: a TCP-TERM relay
+// dials the bulk server there, which the client's inner stack can route to
+// (it does not route 127/8 out of its NIC).
+func hostIPv4() (netip.Addr, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, a := range addrs {
+		if p, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(p.IP); ok && ip.Unmap().Is4() && !ip.IsLoopback() {
+				return ip.Unmap(), nil
+			}
+		}
+	}
+	return netip.Addr{}, errors.New("no non-loopback IPv4 address for the TCP-TERM bulk server")
+}
+
 // uploadFallback replaces an upload whose in-band result the tunnel did not
 // deliver with the server's out-of-band copy from dir (flagged later by the
 // usual rules), or, when there is none either, with "no data" at 0.
@@ -201,6 +219,8 @@ func client(args []string) (err error) {
 	warmup := fs.Duration("warmup", 3*time.Second, "unmeasured start")
 	span := fs.Duration("span", 10*time.Second, "measured span")
 	direction := fs.String("direction", "down", "down or up")
+	lossRepair := fs.Bool("lossrepair", false, "Solomon: turn on the client's loss repair (shield's LOSSY-1)")
+	trm := fs.Bool("trm", false, "Solomon: ask for TCP-TERM and dial the host bulk server")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -244,17 +264,23 @@ func client(args []string) (err error) {
 		if *carrier == "tcp" {
 			c = wg.CarrierTCP
 		}
-		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level})
+		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level, LossRepair: *lossRepair, TCPTermination: *trm})
 	}
 	if err != nil {
 		return flagged("tunnel did not come up", err)
 	}
 	defer closeFn()
 	defer func() { fieldlab.WriteTCPStats(s.ResultDir, fieldlab.ClientTCPFile, st.TCPStats()) }()
+	target := netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort)
+	if *trm {
+		if target, err = netip.ParseAddrPort(s.HostBulk); err != nil {
+			return err
+		}
+	}
 	var conn net.Conn
 	for attempt := 0; ; attempt++ {
 		dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
-		conn, err = st.Dial(dctx, netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort))
+		conn, err = st.Dial(dctx, target)
 		dcancel()
 		if err == nil || attempt == 5 {
 			break
@@ -375,6 +401,8 @@ type rowSpec struct {
 	mtu                                   int
 	clamp                                 int  // inner TCP MTU at both ends; 0: the tunnel's
 	split                                 bool // the relay offers Split envelopes (-split-envelopes)
+	fec                                   bool // loss repair: the relay's -fec and the client's lossrepair
+	trm                                   bool // TCP-TERM: the relay terminates the inner TCP itself
 	notRun                                string
 }
 
@@ -473,6 +501,10 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			return rowSpec{}, fmt.Errorf("row %q: the TCP carrier needs a TCP path; the UDP proxy shapes only UDP (it waits for the bridge)", tok)
 		case k == "split" && base == "solomon" && (v == "0" || v == "1"):
 			r.split = v == "1"
+		case k == "fec" && base == "solomon" && (v == "0" || v == "1"):
+			r.fec = v == "1"
+		case k == "trm" && base == "solomon" && (v == "0" || v == "1"):
+			r.trm = v == "1"
 		case k == "ref" && v == "1":
 			r.reference = true
 		default:
@@ -489,6 +521,16 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	if base == "solomon" {
 		level := []string{"关闭", "平衡", "强"}[cover]
 		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
+		if r.trm {
+			r.mode += ", TCP termination on (trm)"
+		} else if strings.Contains(params, "trm=0") {
+			r.mode += ", TCP termination off"
+		}
+		if r.fec {
+			r.mode += ", loss repair on (relay -fec, client lossrepair)"
+		} else if strings.Contains(params, "fec=0") {
+			r.mode += ", loss repair off"
+		}
 		if r.split {
 			r.mode += ", split envelopes on (relay -split-envelopes)"
 		} else if strings.Contains(params, "split=0") {
@@ -497,6 +539,12 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
 			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
 		r.clientArgs = []string{"-proto", "solomon", "-carrier", carrier, "-obfuscation", strconv.Itoa(cover)}
+		if r.fec {
+			r.clientArgs = append(r.clientArgs, "-lossrepair")
+		}
+		if r.trm {
+			r.clientArgs = append(r.clientArgs, "-trm")
+		}
 	} else {
 		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
 		r.config = fmt.Sprintf("wireguard-go device, default settings, MTU %d", r.mtu)
@@ -704,7 +752,8 @@ func run(args []string) error {
 	}
 	sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: b.commit, When: time.Now(), Machine: fieldlab.ThisMachine(),
 		Method: fmt.Sprintf("Bulk transfer through the tunnel: a warm-up of max(3 s, 20 × RTT), then goodput over %v counted "+
-			"from the first read after it, by when the bytes are read (upload: by the server, as it receives them). Rows run "+
+			"from the first read after it, by when the bytes are read, leaving out its first second (seconds 2-10 of a 10 s span; "+
+			"a tunnel's warm-up backlog drains into it) (upload: by the server, as it receives them). Rows run "+
 			"interleaved: at each run index every row that still needs runs goes once, in an order rotated by the index, on "+
 			"the same path seed. A run the harness fails (a helper does not start or exits, no data after the warm-up) is "+
 			"rerun and never compared. A run with a gap of %v or more between reads inside the span, or on a clean path a "+
@@ -831,7 +880,9 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		if fieldlab.ReadJSON(dir, fieldlab.RelayCountersFile, &relay) {
 			stats.RelayCounters = relay
 		}
-		stats.ServerTCP = fieldlab.ReadTCPStats(dir, fieldlab.ServerTCPFile)
+		if !r.trm { // under TCP-TERM the server's inner stack carries none of the flow
+			stats.ServerTCP = fieldlab.ReadTCPStats(dir, fieldlab.ServerTCPFile)
+		}
 		stats.ClientTCP = fieldlab.ReadTCPStats(dir, fieldlab.ClientTCPFile)
 		sender, link, mtu := stats.ServerTCP, stats.Down, stats.DownMTU
 		if direction == "up" {
@@ -846,6 +897,20 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
 	s.SplitEnvelopes = r.split
+	s.FEC = r.fec
+	if r.trm {
+		host, err := hostIPv4()
+		if err != nil {
+			return none, stats, err
+		}
+		l, err := net.Listen("tcp4", net.JoinHostPort(host.String(), "0"))
+		if err != nil {
+			return none, stats, err
+		}
+		s.HostBulk = l.Addr().String()
+		l.Close()
+		s.TCPTermination = true
+	}
 	s.ResultDir = dir
 	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")

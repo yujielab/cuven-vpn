@@ -460,19 +460,23 @@ Installs a Cuven Solomon server: kernel WireGuard (interface wg-cuven, UDP
 443, adds a first multi-device code and prints its QR code: every device that
 scans it with Cuven Solomon registers its own keys. Run it as root.
 
-Recommended: a domain and a decoy, --domain NAME with --decoy-dir PATH or
---decoy-url URL. The relay then shows a name and a real certificate, and
-probes see an ordinary website. A bare IP (the default) still works fully, but
-it is easier to identify: clients send no server name and probes get the
-relay's built-in default answer (a plain 404).
+The default is your own domain: --domain NAME, a name that resolves to this
+server, gets a publicly trusted (Let's Encrypt) certificate, so the relay shows
+a name and a real certificate; add --decoy-dir PATH or --decoy-url URL so probes
+see an ordinary website. A first installation asks for the domain on the
+terminal; with --yes or without a terminal it needs --domain NAME or
+--no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
+easier to identify (clients send no server name, the certificate is
+self-signed, and without a decoy probes get the relay's plain 404).
 
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
                     already resolve to this server; the QR code carries the
                     name. Without it the relay uses a self-signed
                     certificate and the QR code carries its pin.
-  --no-domain       switch an installation that uses --domain back to a
-                    self-signed certificate
+  --no-domain       fallback: use the bare IP with a self-signed certificate
+                    (easier to identify); also switches an installation that
+                    uses --domain back to it
   --host IP         public IPv4 or IPv6 address the clients connect to
                     (default: detected)
   --port N          relay port (default 443; not 51820; must be 443 with
@@ -749,6 +753,33 @@ detect_platform() {
     esac
 }
 
+# choose_domain sets DOMAIN for a first installation given neither --domain nor
+# --no-domain: an own domain with a publicly trusted certificate is the default,
+# a bare IP the fallback the operator picks knowingly. It asks on the terminal;
+# with --yes or without a terminal it refuses.
+choose_domain() {
+    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for the bare IP: "
+    if [[ ${ASSUME_YES:-0} == 1 ]] || ! { printf '%s' "$prompt" >/dev/tty; } 2>/dev/null; then
+        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
+    fi
+    while :; do
+        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME or --no-domain"
+        answer=${answer,,}
+        if [[ -z $answer ]]; then
+            if confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
+                DOMAIN=''
+                return
+            fi
+        elif valid_domain "$answer"; then
+            DOMAIN=$answer
+            return
+        else
+            printf 'Not a DNS name such as vpn.example.com.\n' >/dev/tty
+        fi
+        printf '%s' "$prompt" >/dev/tty
+    done
+}
+
 # resolve_options merges the options with a previous installation's settings.
 resolve_options() {
     HAVE_PREVIOUS=0
@@ -764,8 +795,10 @@ resolve_options() {
         DOMAIN=$OPT_DOMAIN
     elif ((OPT_NO_DOMAIN)); then
         DOMAIN=''
-    else
+    elif ((HAVE_PREVIOUS)); then
         DOMAIN=$PREV_DOMAIN
+    else
+        choose_domain
     fi
     if [[ -n $DOMAIN && $PORT != 443 ]]; then
         die "--domain needs port 443: the CA validates the domain with TLS-ALPN-01 on TCP 443"
@@ -1953,9 +1986,9 @@ fingerprint_advice() {
         decoy=1
     fi
     if [[ -z $DOMAIN ]]; then
-        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。推荐使用 --domain 加 --decoy-dir 或 --decoy-url。"
-        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. Recommended: --domain with --decoy-dir or --decoy-url. A bare IP still works fully."
-        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name. Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url。裸 IP 仍可完全正常使用。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."

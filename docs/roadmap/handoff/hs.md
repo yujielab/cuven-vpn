@@ -213,3 +213,24 @@ handshake; an injector that wins the ServerHello race still aborts it. A genuine
 server, a full queue) now costs `quicHandshakeIdle` instead of failing fast. With the carrier race, TCP starts after
 max(300 ms, 3·SRTT), so nothing changes there; a 仅 HTTPS/3 profile waits the full timeout. Cuven's relay never sends
 one: it stays silent before the handshake and refuses only after it, authenticated.
+
+## TCP-TERM client (hs, DECISIONS #7, 实验性, off by default; R1 round 1)
+
+- **Mode gate.** `wg.Config.TCPTermination` with `Config.Mode == ModeStandard` only. `Tunnel.SetMode` leaving 标准
+  stops splitting at once and resets terminated connections.
+- **Routing.** A new TCP connection's SYN goes to a `core/tunnel` netstack (DialFirst); every later segment of that
+  flow follows it.
+  - A flow whose CONNECT stream is open never expires. Its 2 min linger starts when the stream ends or falls back
+    (R1).
+  - TCP to port 53 always stays on WireGuard, for every destination: DNS over TCP keeps the tunnel's path. This is
+    broader than the design's "not the tunnel's DNS address" and deliberate.
+- **Statuses.** 200 splices. 503 re-injects the SYN into WireGuard (`tunnel.ErrFallback`). 403, 502 and anything
+  else reset the app's connection.
+- **Not in slice 1.** The TCP carrier (HTTP/2) CONNECT.
+- **Loss-tolerant outer controller (lead decision).** With `trm` granted in 标准, the HTTPS/3 carrier uploads with
+  BBRv3 where it installs, else BBRv1. It is pinned while `trm` lasts. Leaving 标准 returns to NewReno and the
+  requested controller, retried past patch 19's 10 s rule.
+  - Re-entering 标准 mid-session applies it again only at the next carrier connection (R1 nit).
+  - **Persona (R1, not blocking).** BBR's pacing, ProbeBW's ±25 % gain cycle and ProbeRTT every ~10 s are a
+    recognizable traffic signature. It appears only while `trm` is granted; the classifier cell gets a `trm`-granted
+    arm later.
