@@ -39,6 +39,8 @@ struct StatsSource {
     var shieldWanted = false
     /// The settings revisions the session started with.
     var running: TunnelStatsSnapshot.Running? = nil
+    /// TunnelCrack LocalNet exposure on the current network.
+    var localNetworkExposed = false
 
     func facts(relayCover: Int64?, now: Date = Date()) -> TunnelStatsFacts {
         let phase = SessionClock.phase(ready: ready, routesInstalled: routesInstalled)
@@ -68,7 +70,8 @@ struct StatsSource {
             tunnelCC: tunnelCC,
             wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes),
             experiments: experiments,
-            running: running
+            running: running,
+            localNetworkExposed: localNetworkExposed
         )
     }
 

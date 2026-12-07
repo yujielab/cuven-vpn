@@ -18,22 +18,29 @@ func TestHTTPS3SplitEnvelopes(t *testing.T) {
 		name  string
 		shape cuventransport.SplitShape
 		level cover.Level
+		fec   bool // the push's defaults: the relay grants spl beside fec (FECWithSplit) and the client asks for fec
 	}{
-		{"room", cuventransport.SplitRoom, cover.Balanced},
-		{"room, 混淆 off", cuventransport.SplitRoom, cover.Off},
-		{"equal (lab)", cuventransport.SplitEqual, cover.Balanced},
-		{"off", cuventransport.SplitOff, cover.Balanced},
+		{"room", cuventransport.SplitRoom, cover.Balanced, false},
+		{"room, 混淆 off", cuventransport.SplitRoom, cover.Off, false},
+		{"equal (lab)", cuventransport.SplitEqual, cover.Balanced, false},
+		{"off", cuventransport.SplitOff, cover.Balanced, false},
+		{"room beside fec", cuventransport.SplitRoom, cover.Balanced, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			SetSplitShape(c.shape)
 			t.Cleanup(func() { SetSplitShape(cuventransport.SplitRoom) })
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegSpl)}},
+			offer := cuventransport.NegSetOf(cuventransport.NegSpl)
+			if c.fec {
+				offer = offer.With(cuventransport.NegFEC)
+			}
+			env := itestStart(t, cuventransport.RelayConfig{Negotiation: cuventransport.Negotiation{Offer: offer}},
 				cuventransport.HTTPS3Options{MaxCoverLevel: 2})
 			env.quic.mtu.Store(1300)
 			cfg := env.cfg
 			cfg.Obfuscation = c.level
+			cfg.LossRepair = c.fec
 			cfg.Carriers = []Carrier{CarrierHTTPS3}
 			client := itestOpen(t, ctx, cfg, itestHealth())
 			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
@@ -105,7 +112,7 @@ func TestHTTPS3SplitEnvelopes(t *testing.T) {
 	}
 }
 
-// The client uses spl only on an HTTPS/3 carrier whose relay granted it without fec, and each carrier session gets
+// The client uses spl on an HTTPS/3 carrier whose relay granted it, beside fec too (FECWithSplit), and each carrier session gets
 // its own sender and reassembler, created together (R3: ids sequential per carrier session).
 func TestCarrierSplitGrant(t *testing.T) {
 	granted := func(bits ...cuventransport.NegBit) cuventransport.RelayFeatures {
@@ -117,7 +124,7 @@ func TestCarrierSplitGrant(t *testing.T) {
 		split bool
 	}{
 		{"spl", &https3Carrier{features: granted(cuventransport.NegSpl)}, true},
-		{"spl and fec", &https3Carrier{features: granted(cuventransport.NegSpl, cuventransport.NegFEC)}, false},
+		{"spl and fec", &https3Carrier{features: granted(cuventransport.NegSpl, cuventransport.NegFEC)}, true},
 		{"not granted", &https3Carrier{features: granted()}, false},
 		{"TCP carrier", &tcpCarrier{}, false},
 	} {

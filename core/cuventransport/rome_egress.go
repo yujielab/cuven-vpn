@@ -40,7 +40,8 @@ func (e *romeEgress) dial(d *net.Dialer, ctx context.Context, network, address s
 var errProhibited = errors.New("Rome egress: destination prohibited")
 
 // prohibitedPrefixes are refused besides what netip's predicates cover: shared address space, IETF protocol
-// assignments, benchmarking, documentation, reserved, and the IPv6 discard, documentation and Teredo ranges.
+// assignments, benchmarking, documentation, reserved, and the IPv6 IPv4-compatible (deprecated, RFC 4291 §2.5.5.1:
+// ::127.0.0.1 and the like), discard, documentation and Teredo ranges.
 var prohibitedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -50,6 +51,7 @@ var prohibitedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
 	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
 	netip.MustParsePrefix("2001:db8::/32"),
