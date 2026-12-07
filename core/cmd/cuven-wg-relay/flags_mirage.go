@@ -20,6 +20,8 @@ type mirageOptions struct {
 	twinPrivate, twinProxy bool
 	// origin is PROBE-1's Mirage 直通 (实验性): the TCP port's connections without a token go to this origin.
 	origin string
+	// datagramMark offers QUIC DATAGRAM only to hellos with a Mirage token (实验性, off by default).
+	datagramMark bool
 }
 
 func (m *mirageOptions) register(flags *flag.FlagSet) {
@@ -39,6 +41,13 @@ func (m *mirageOptions) register(flags *flag.FlagSet) {
 		}
 		return nil
 	})
+}
+
+func (m *mirageOptions) registerDatagramMark(flags *flag.FlagSet) {
+	flags.BoolVar(&m.datagramMark, "quic-datagram-mark", false, "with -https3 (experimental): the QUIC port offers "+
+		"DATAGRAM frames only to a ClientHello whose client_random carries a valid, first-seen Mirage device token; "+
+		"probers and other clients see the transport parameters of a plain HTTP/3 server. Clients without the mark "+
+		"cannot use HTTP/3 and fall back to the TCP carrier: turn it on only for apps that send the mark")
 }
 
 func (m *mirageOptions) registerTwin(flags *flag.FlagSet) {

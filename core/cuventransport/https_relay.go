@@ -114,7 +114,7 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 	}
 	var router *mirageRouter
 	var tokens *tokenCache
-	if opts.Mirage != MirageOff || opts.Twin != nil {
+	if opts.Mirage != MirageOff || opts.Twin != nil || opts.DatagramMark {
 		// One token cache for the relay: a hello captured on one address and replayed on the other is a replay.
 		tokens = newTokenCache()
 	}
@@ -122,6 +122,11 @@ func newHTTPSRelay(udp net.PacketConn, tcp net.Listener, quicTLS, tcpTLS *tls.Co
 		router = newMirageRouter(opts.Mirage, cfg.KeyRing, tokens)
 		router.report = opts.MirageReport
 		router.counters = opts.Counters
+	}
+	if opts.DatagramMark {
+		// The QUIC port's own router over the relay's one token cache: a hello replayed from TCP to QUIC is a replay.
+		opts.datagramMark = newMirageRouter(MirageStrict, cfg.KeyRing, tokens)
+		opts.datagramMark.counters = opts.Counters
 	}
 	r := &httpsRelay{
 		mirage: router,

@@ -170,6 +170,14 @@ type HTTPS3Options struct {
 	// Mirage selects D14-P3's mode on the TCP port (mirage_relay.go; EXP, an operator opt-in). The QUIC port is not
 	// covered until the server CRYPTO tap (quic-go patch 10) lands.
 	Mirage MirageMode
+	// DatagramMark (DESIGN19, 实验性; off by default until clients send the mark): the QUIC port offers DATAGRAM
+	// frames only to a connection whose ClientHello carries a valid, first-seen Mirage token in client_random (the
+	// PROBE-A one-shot cache); every other connection, a prober's included, gets transport parameters without
+	// max_datagram_frame_size, as the persona's reference server sends. A client without the mark cannot use the QUIC
+	// carrier and falls back to TCP.
+	DatagramMark bool
+	// datagramMark is DatagramMark's router (newHTTPSRelay).
+	datagramMark *mirageRouter
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
 	// MirageOrigin is DESIGN19 PROBE-1's Mirage 直通 (实验性, an operator opt-in, off by default; D-20): with Mirage
@@ -324,6 +332,11 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
+	}
+	if router := opts.datagramMark; router != nil {
+		config.ServerHelloTap = func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
+			return quic.ServerHelloDecision{NoDatagrams: !router.check(hello)}, nil
+		}
 	}
 	if opts.Rome != nil {
 		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.

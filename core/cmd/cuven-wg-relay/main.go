@@ -267,6 +267,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	opts.rome.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
+	opts.mirage.registerDatagramMark(flags)
 	opts.operator.register(flags)
 
 	flags.BoolVar(&opts.enrollHelper, modeEnrollHelper, false,
@@ -552,6 +553,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		EarlyData:          relayEarlyData, // -early-data (flags_early.go, REL-1b)
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
+		DatagramMark:       opts.mirage.datagramMark,
 		FirstFlightPadding: opts.persona.firstFlightPadding,
 		H2liteRelay:        opts.persona.h2lite,
 		MirageReport:       opts.mirage.report,
