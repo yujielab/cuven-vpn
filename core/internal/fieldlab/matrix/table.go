@@ -34,6 +34,7 @@ func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 	b.WriteString("Each figure: mean [95 % interval]. The mark after a contender's figure is the reference row's paired verdict " +
 		"against it: ▲ the reference leads, ▼ the reference loses, = tie, · not decided (fewer than 10 pairs, or a row failed). " +
 		"⚑k: k runs failed (kept at the penalty value). Lower is better except goodput.\n\n")
+	b.WriteString("A contender appears in the tables of the paths it ran on (a guard row may run on some paths only).\n\n")
 	b.WriteString("| Contender | Version |\n|---|---|\n")
 	for _, r := range rows {
 		fmt.Fprintf(&b, "| %s | %s |\n", r.Name, r.Version)
