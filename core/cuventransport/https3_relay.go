@@ -1259,6 +1259,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 	}
+	// DESIGN19 LOSSY-3/4: a session with no downlink controller of its own sends under the policer/bloat guard.
+	h.hub.applyGuardDownlink(ctx, conn, granted, early)
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }
