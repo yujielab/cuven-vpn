@@ -535,17 +535,18 @@ Cuven Rome users (on a server installed with --rome):
   rome list         list the users
   rome sweep        remove the Rome users of deleted codes and suspend those
                     of codes past their window (cuven-rome-sweep.timer runs
-                    it hourly; code open lets a suspended one connect again)
+                    it every 5 minutes; code open lets a suspended one connect again)
 
   list              list the codes, the clients and the devices
   status [--peers]  show the services, the server settings and the counts;
                     --peers adds each WireGuard peer's handshake time and
                     transfer counters
-  upgrade DIR VERSION
+  upgrade DIR VERSION [--rome | --no-rome]
                     upgrade to a release you downloaded into DIR (its
                     cuven-install.sh, SHA256SUMS and SHA256SUMS.sig): runs the
                     installer only after verifying it and its sequence with
-                    the release keys pinned on this server
+                    the release keys pinned on this server. A server without
+                    Cuven Rome gets it only with --rome
   verify-release DIR VERSION
                     check a downloaded release before using it: DIR holds
                     SHA256SUMS, SHA256SUMS.sig and the assets; the signature
@@ -1632,7 +1633,12 @@ cmd_verify_release() {
 # followed) into a directory only root can open, and every check and the run
 # use those copies: the bytes checked are the bytes signed and the bytes run.
 cmd_upgrade() {
-    (($# == 2)) || usage_error "upgrade takes DIR and VERSION"
+    (($# == 2 || $# == 3)) || usage_error "upgrade takes DIR and VERSION, and optionally --rome or --no-rome"
+    local rome_option=()
+    if (($# == 3)); then
+        [[ $3 == --rome || $3 == --no-rome ]] || usage_error "upgrade takes --rome or --no-rome after DIR and VERSION"
+        rome_option=("$3")
+    fi
     require_root upgrade
     require_installed
     local dir=$1 version=$2 name
@@ -1655,7 +1661,7 @@ cmd_upgrade() {
     # already, so exiting here reads nothing more of a cuvenctl file the
     # installer may have replaced.
     local status=0
-    bash "$SECRETS/cuven-install.sh" --yes || status=$?
+    bash "$SECRETS/cuven-install.sh" --yes "${rome_option[@]}" || status=$?
     exit "$status"
 }
 
