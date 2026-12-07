@@ -63,8 +63,27 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
     /// itself, so the carrier never decides the choice.
     static func options(for code: ProtocolCode?) -> [ProtocolOption] {
         guard let code else { return [] }
-        let choice = concrete(transport: code.transport, https3: code.https3)
-        return [ProtocolOption(choice: choice, title: choice.title, detail: choice.detail, reason: nil)]
+        guard code.both else {
+            let choice = concrete(transport: code.transport, https3: code.https3)
+            return [ProtocolOption(choice: choice, title: choice.title, detail: choice.detail, reason: nil)]
+        }
+        // A 2-in-1 code: both protocols, switchable at any time (智能模式 has no Rome pairing).
+        let solomon = concrete(https3: code.https3)
+        return [
+            ProtocolOption(choice: solomon, title: solomon.title, detail: solomon.detail, reason: nil),
+            ProtocolOption(choice: .cuvenRome, title: ProtocolChoice.cuvenRome.title, detail: ProtocolChoice.cuvenRome.detail,
+                           reason: code.smartMode ? ProfileError.romeSmart.localizedDescription : nil),
+        ]
+    }
+
+    /// The live note of a 2-in-1 row: 「正在使用」, 「切换中…」, or 「进行中的连接正在结束」 while its flows
+    /// drain after a switch away from it; nil otherwise.
+    static func activeNote(for transport: VPNTransport, state: ProtocolSwitch.State?, switching: VPNTransport?) -> String? {
+        if switching == transport { return "切换中…" }
+        guard let state else { return nil }
+        if state.activeTransport == transport { return "正在使用" }
+        if state.drainingTransport == transport { return "进行中的连接正在结束" }
+        return nil
     }
 }
 
@@ -74,6 +93,9 @@ struct ProtocolCode: Equatable {
     var https3: Bool
     /// The code's protocol.
     var transport: VPNTransport = .cuvenWG
+    /// A 2-in-1 code: both protocols.
+    var both = false
+    var smartMode = false
 }
 
 /// A row of the 协议 picker.
@@ -88,36 +110,4 @@ struct ProtocolOption: Identifiable, Equatable {
 
     var id: ProtocolChoice { choice }
     var isEnabled: Bool { reason == nil }
-}
-
-extension VPNController {
-    /// The picker's rows: one for the scanned code.
-    var protocolOptions: [ProtocolOption] {
-        ProtocolChoice.options(for: server.map { ProtocolCode(https3: draftHTTPS3, transport: $0.transport) })
-    }
-
-    /// The selected row.
-    var protocolChoice: ProtocolChoice {
-        ProtocolChoice.concrete(transport: server?.transport ?? .cuvenWG, https3: draftHTTPS3)
-    }
-
-    /// No note: there is one protocol.
-    var protocolPickerNote: String? { nil }
-
-    /// Applies a picker choice to the draft: with one protocol there is nothing to change.
-    func selectProtocol(_ choice: ProtocolChoice) {}
-
-    /// Whether 传输方式 orders the draft's carriers: Cuven Solomon over HTTPS/3, or a Cuven Rome link
-    /// that has both carriers (with one, only that one exists).
-    var transportPreferenceApplies: Bool {
-        if let rome = server?.rome { return rome.carriers == "qt" }
-        return draftHTTPS3
-    }
-
-    /// The draft's effective HTTPS/3 flag: smart mode turns it on for Cuven Solomon. 传输方式 applies
-    /// to Solomon only while it is set.
-    var draftHTTPS3: Bool {
-        guard let server else { return false }
-        return server.transport == .cuvenWG && (server.https3 || smartMode)
-    }
 }

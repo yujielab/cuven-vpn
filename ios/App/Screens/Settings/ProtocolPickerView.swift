@@ -15,7 +15,9 @@ struct ProtocolPickerView: View {
     var body: some View {
         let options = vpn.protocolOptions
         let selected: ProtocolChoice? = vpn.server == nil ? nil : vpn.protocolChoice
-        PanelPage("协议", description: "选择本机与 Cuven Solomon 服务器之间的传输方式。") {
+        PanelPage("协议", description: vpn.server?.hasBothProtocols == true
+                  ? "这台服务器同时支持 Cuven Solomon 和 Cuven Rome，可随时切换。" + ProtocolSwitch.explanation
+                  : "选择本机与服务器之间的传输方式。") {
             if let reason = settingsDraftBlockReason(vpn) {
                 PanelBanner(reason, glyph: .symbol("lock.fill"))
             }
@@ -35,7 +37,7 @@ struct ProtocolPickerView: View {
                             vpn.selectProtocol(option.choice)
                             if changed { userSelections += 1 }
                         }
-                        .disabled(!vpn.canEdit || vpn.server == nil || !option.isEnabled)
+                        .disabled(!(vpn.canEdit || vpn.canSwitchProtocol) || vpn.server == nil || !option.isEnabled)
                     }
                 }
             }

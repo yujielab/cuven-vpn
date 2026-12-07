@@ -137,7 +137,8 @@ struct SettingsView: View {
         return PanelMenuRow(
             "协议",
             value: vpn.server == nil ? "—" : Self.protocolValue(selected),
-            lock: lock,
+            // A 2-in-1 server switches protocol while connected, without a restart.
+            lock: vpn.canSwitchProtocol ? .none : lock,
             changed: changed(.protocolChoice)
         ) {
             ForEach(options) { option in
@@ -154,7 +155,7 @@ struct SettingsView: View {
                         Text(subtitle)
                     }
                 }
-                .disabled(!option.isEnabled || !vpn.canEdit)
+                .disabled(!option.isEnabled || !(vpn.canEdit || vpn.canSwitchProtocol))
             }
             Section {
                 Button {

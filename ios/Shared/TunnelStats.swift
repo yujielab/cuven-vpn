@@ -129,6 +129,9 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// TunnelCrack LocalNet: local traffic leaves outside the tunnel and the current Wi-Fi's "LAN" is
     /// routable (LocalNetworkGuard). Present only while true.
     var localNetworkExposed: Bool? = nil
+    /// The engine's protocol state on a 2-in-1 server (`ProtocolSwitch.State`: active, draining, last
+    /// failed switch); nil for a server with one protocol and from an extension that predates it.
+    var protocolSwitch: ProtocolSwitch.State? = nil
 
     struct Running: Codable, Equatable, Sendable {
         var notifications: UInt64?
@@ -601,6 +604,8 @@ struct TunnelStatsFacts: Equatable, Sendable {
     /// The settings revisions the session started with (`TunnelStatsSnapshot.running`).
     var running: TunnelStatsSnapshot.Running? = nil
     var localNetworkExposed = false
+    /// The engine's protocol state on a 2-in-1 server.
+    var protocolSwitch: ProtocolSwitch.State? = nil
 }
 
 extension TunnelStatsSnapshot {
@@ -680,6 +685,7 @@ extension TunnelStatsSnapshot {
             serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil,
             running: facts.running,
             localNetworkExposed: facts.localNetworkExposed ? true : nil,
+            protocolSwitch: facts.protocolSwitch,
             rome: Rome(live: live)
         )
     }

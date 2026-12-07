@@ -30,6 +30,8 @@ struct CuvenPayload: Equatable, Sendable {
         case presharedKey = "psk"
         case relayKey = "rk"
         case tunnelAddresses = "a"
+        /// A 2-in-1 `wg` code: the same server's whole `ROME1:` link (provisional until wire's spec).
+        case romeLink = "r"
 
         var title: String {
             switch self {
@@ -45,6 +47,7 @@ struct CuvenPayload: Equatable, Sendable {
             case .presharedKey: "预共享密钥"
             case .relayKey: "封装密钥"
             case .tunnelAddresses: "隧道地址"
+            case .romeLink: "Cuven Rome 链接"
             }
         }
     }
@@ -58,13 +61,15 @@ struct CuvenPayload: Equatable, Sendable {
         var fields: Set<Field> {
             switch self {
             case .wireGuard: Set(Field.allCases)
-            case .multiDevice: Set(Field.allCases).subtracting([.presharedKey, .relayKey, .tunnelAddresses])
+            case .multiDevice: Set(Field.allCases).subtracting([.presharedKey, .relayKey, .tunnelAddresses, .romeLink])
             }
         }
     }
 
     static let prefix = "CUVEN1:"
     static let maximumLength = 2048
+    /// A 2-in-1 code carries a ROME1: link (itself at most `RomeLink.maxBytes`) and may be longer.
+    static let maximumLengthWithRome = 4096
 
     let name: String?
     /// Numeric IPv4 or IPv6 address, without brackets or zone.
@@ -80,6 +85,9 @@ struct CuvenPayload: Equatable, Sendable {
     let presharedKey: String?
     let relayKey: String
     let tunnelAddresses: [String]
+    /// The same server's Cuven Rome link (a 2-in-1 code); nil for a Solomon-only code. The core
+    /// checks it again (`RomeLink`); here only its form and size.
+    let romeLink: String?
 
     /// Decodes a `wg` code. Any other kind, a multi-device code included, throws `.unsupportedKind`.
     static func decode(_ text: String) throws -> CuvenPayload {
@@ -101,7 +109,7 @@ struct CuvenPayload: Equatable, Sendable {
     /// The steps both kinds share, up to the key set of the kind.
     private static func decodeFields(_ text: String) throws -> (PayloadFields, Kind) {
         let bytes = Array(text.utf8)
-        guard bytes.count <= maximumLength else { throw CuvenPayloadError.tooLong }
+        guard bytes.count <= maximumLengthWithRome else { throw CuvenPayloadError.tooLong }
         let prefixBytes = Array(prefix.utf8)
         guard bytes.starts(with: prefixBytes) else { throw CuvenPayloadError.notCuven }
         guard let json = decodeBase64URL(bytes[prefixBytes.count...]) else { throw CuvenPayloadError.encoding }
@@ -121,6 +129,8 @@ struct CuvenPayload: Equatable, Sendable {
             throw CuvenPayloadError.unsupportedKind
         }
         guard present.allSatisfy(kind.fields.contains) else { throw CuvenPayloadError.format }
+        // Only a 2-in-1 code may exceed the old bound.
+        guard bytes.count <= maximumLength || present.contains(.romeLink) else { throw CuvenPayloadError.tooLong }
         return (fields, kind)
     }
 
@@ -142,6 +152,15 @@ struct CuvenPayload: Equatable, Sendable {
               (try? WireGuardProfile(tunnelAddresses: addresses, peerPublicKey: peerPublicKey).validated()) != nil
         else { throw CuvenPayloadError.field(.tunnelAddresses) }
         tunnelAddresses = addresses
+
+        switch fields[.romeLink] {
+        case nil:
+            romeLink = nil
+        case .string(let link)? where link.utf8.starts(with: RomeLink.prefix.utf8) && link.utf8.count <= RomeLink.maxBytes:
+            romeLink = link
+        default:
+            throw CuvenPayloadError.field(.romeLink)
+        }
     }
 
     /// Canonical standard base64 (with padding) of 32 bytes that are not all zero.

@@ -207,6 +207,10 @@ struct MonitorConnectionSection: View {
             MonitorUptimeRow(connectedDate: vpn.connectedDate)
             KeyValueRow("协议", value: transportTitle(snapshot))
             MonitorChannelRow(chip: CarrierLabel.chip(snapshot?.carrier) ?? "—", session: snapshot?.session ?? "")
+            if let draining = snapshot?.protocolSwitch?.drainingTransport {
+                // After a switch: flows in progress finish on the old protocol, new ones use the new one.
+                KeyValueRow("进行中的连接", value: "在 \(draining.title) 上完成中")
+            }
             KeyValueRow("延迟", value: TrafficFormat.milliseconds(snapshot?.rttMs),
                         footnote: minimumRTT(snapshot), numericValue: rtt(snapshot))
             ForEach(KeyExchangeRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,

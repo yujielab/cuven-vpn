@@ -18,12 +18,15 @@ struct ServerDetails: Equatable, Sendable {
     /// The address to show: host and port, or for Cuven Rome the number of entrances and the port
     /// (the app never learns Rome's addresses).
     var endpoint: String {
-        if let rome { return "\(rome.entrances) 个入口 · 端口 \(port)" }
+        if let rome, wireGuard == nil { return "\(rome.entrances) 个入口 · 端口 \(port)" }
         return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
     /// The name from the code, or the address when it had none.
     var title: String { name ?? endpoint }
+
+    /// Both Cuven Solomon and Cuven Rome (a 2-in-1 code): the 协议 picker switches between them.
+    var hasBothProtocols: Bool { wireGuard != nil && rome != nil }
 
     /// 「Cuven Solomon · HTTPS/3」, 「Cuven Solomon · UDP（旧版）」, 「Cuven Rome」 or 「Hysteria 2」.
     var protocolTitle: String {
@@ -47,7 +50,7 @@ struct ServerDetails: Equatable, Sendable {
     func defaultProfile() throws -> VPNProfile {
         try VPNProfile(
             host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
-            https3Camouflage: https3, smartMode: transport == .cuvenWG && https3,
+            https3Camouflage: https3, smartMode: transport == .cuvenWG && https3 && !hasBothProtocols,
             certificatePin: certificatePin, name: name, alwaysOn: true
         )
     }
@@ -72,7 +75,7 @@ extension ServerDetails {
     /// How the server is authenticated, for a chip: 「证书指纹」 when pinned, else the TLS
     /// server name or host.
     var certificateTitle: String {
-        if let rome { return rome.pinned ? "证书指纹" : rome.authenticationTitle }
+        if let rome, wireGuard == nil { return rome.pinned ? "证书指纹" : rome.authenticationTitle }
         return certificatePin != nil ? "证书指纹" : (serverName ?? host)
     }
 
@@ -80,7 +83,7 @@ extension ServerDetails {
     /// is checked against. For Cuven Rome the pin stays in the link: the server name, and whether
     /// a pin is checked.
     var certificateDetail: String {
-        if let rome {
+        if let rome, wireGuard == nil {
             guard let sni = rome.sni else { return rome.authenticationTitle }
             return rome.pinned ? sni + "（并校验证书指纹）" : sni
         }
@@ -135,17 +138,22 @@ struct ScannedConfiguration {
 // In an extension, so the memberwise initializer stays.
 extension ScannedConfiguration {
     /// The profile a `wg` code describes.
-    fileprivate init(payload: CuvenPayload) throws {
+    /// A `wg` code; a 2-in-1 code also carries the server's ROME1: link (`romeLink`), which the core
+    /// summarizes: one server with both protocols, Solomon in use. The link joins the Solomon keys in
+    /// the one keychain credential.
+    init(payload: CuvenPayload, summarize: (String) throws -> String = RomeLink.coreSummary) throws {
+        let rome = try payload.romeLink.map { try RomeLink.decode($0, summarize: summarize).summary }
         let server = ServerDetails(
             transport: .cuvenWG, name: payload.name, host: payload.host, port: payload.port,
             serverName: payload.serverName, certificatePin: payload.certificatePin,
             wireGuard: WireGuardProfile(
                 tunnelAddresses: payload.tunnelAddresses, peerPublicKey: payload.peerPublicKey
             ),
-            https3: true
+            https3: true, rome: rome
         )
         let credential = try WireGuardCredential(
-            privateKey: payload.privateKey, relayKey: payload.relayKey, presharedKey: payload.presharedKey
+            privateKey: payload.privateKey, relayKey: payload.relayKey, presharedKey: payload.presharedKey,
+            romeLink: payload.romeLink
         ).encoded()
         _ = try server.defaultProfile()
         self.init(server: server, credential: credential)

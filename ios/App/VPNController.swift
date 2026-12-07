@@ -19,7 +19,10 @@ final class VPNController: ObservableObject {
     static let shared = VPNController()
 
     /// The primary server: from the saved configuration, or from a code scanned since.
-    @Published private(set) var server: ServerDetails?
+    @Published private(set) var server: ServerDetails? {
+        // A new server (a scan, a saved profile) starts on its own protocol.
+        didSet { if server != oldValue { draftTransport = nil } }
+    }
     @Published private(set) var activeTransport: VPNTransport?
     /// The extension did not say which protocol it runs: screens show 「未知」 instead of assuming
     /// the saved one (RESEARCH7-ipc-code §6.3). With one protocol this stays false.
@@ -102,6 +105,12 @@ final class VPNController: ObservableObject {
     /// the per-key syncs cannot patch the configuration, provider messages are refused, and changes
     /// reach the extension only with the next connection (重新连接).
     @Published private(set) var configurationFromMirror = false
+    /// The 协议 picker's choice on a 2-in-1 server; nil: the server's own (`ServerDetails.transport`).
+    @Published var draftTransport: VPNTransport?
+    /// The engine's protocol state on a 2-in-1 server (switch replies and statistics snapshots).
+    @Published private(set) var protocolState: ProtocolSwitch.State?
+    /// A live protocol switch is under way.
+    @Published private(set) var switchingProtocol = false
     /// That mirror (version 2: with K and 例外网络; version 1: without), until the next `load`.
     private(set) var adoptedMirror: ConfigurationMirror?
     /// TunnelCrack LocalNet: the current Wi-Fi or wired network's `LocalNetworkGuard` verdict, which
@@ -163,7 +172,17 @@ final class VPNController: ObservableObject {
     /// The running registration, for `cancelRegistration`.
     private var registrar: DeviceRegistrar?
 
-    var transport: VPNTransport { server?.transport ?? .cuvenWG }
+    /// The draft's protocol: the 协议 picker's choice on a 2-in-1 server, else the server's.
+    var transport: VPNTransport { draftTransport ?? server?.transport ?? .cuvenWG }
+
+    /// Records a saved credential for the profile's protocol, and on a 2-in-1 server for the other
+    /// one too: both use the one keychain item.
+    private func setEnrollment(_ enrollment: Enrollment) {
+        enrollments[enrollment.profile.transport] = enrollment
+        if enrollment.profile.hasBothProtocols {
+            enrollments[enrollment.profile.transport == .rome ? .cuvenWG : .rome] = enrollment
+        }
+    }
 
     /// The server the tunnel uses now, or else the primary server.
     var displayedServer: ServerDetails? {
@@ -184,7 +203,7 @@ final class VPNController: ObservableObject {
     /// 始终开启 is saved, but on-demand is off because iOS turned it off.
     var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
 
-    private var idle: Bool {
+    var idle: Bool {
         loaded && !busy && !reloading && !syncingNotifications && !syncingExemptions && !syncingMailboxKey
             && !syncingTrackers
             && deviceRegistration?.isRunning != true
@@ -363,7 +382,7 @@ final class VPNController: ObservableObject {
                 let profile = migrated ?? loaded
                 if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
                     .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
-                    enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
+                    setEnrollment(Enrollment(profile: profile, reference: reference))
                 }
                 if VPNProfile.containsRemovedSettings(data),
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
@@ -394,6 +413,7 @@ final class VPNController: ObservableObject {
                 await self.syncExemptionsIfNeeded()
                 await self.syncTrackersIfNeeded()
                 await self.syncMailboxKeyIfNeeded()
+                await self.syncTransportIfNeeded()
                 self.startLocalNetworkMonitor()
                 await self.applyLocalNetworkGuardIfNeeded()
             }
@@ -431,6 +451,7 @@ final class VPNController: ObservableObject {
             await self.syncExemptionsIfNeeded()
             await self.syncTrackersIfNeeded()
             await self.syncMailboxKeyIfNeeded()
+            await self.syncTransportIfNeeded()
         }
     }
 
@@ -938,7 +959,7 @@ final class VPNController: ObservableObject {
         let updated = try profile.withAlwaysOn(false)
         let primary = Enrollment(profile: updated, reference: saved.reference)
         try await writeConfiguration(primary: primary, onDemand: false, manager: manager)
-        enrollments[updated.transport] = primary
+        setEnrollment(primary)
         savedProfile = updated
         alwaysOn = false
         autoConnectPaused = updated.connectsOnDemand
@@ -1052,7 +1073,7 @@ final class VPNController: ObservableObject {
         }
         hasCredential = true
         scannedCredential = nil
-        enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
+        setEnrollment(Enrollment(profile: profile, reference: reference))
         savedProfile = profile
         autoConnectPaused = false
         // The saved data no longer carries removed settings.
@@ -1247,7 +1268,7 @@ final class VPNController: ObservableObject {
         guard let server else { throw ProfileError.endpoint }
         let dns = dnsPreset?.values ?? savedCustomDNS ?? DNSPreset.cloudflare.values
         return try VPNProfile(
-            host: server.host, transport: server.transport, wireGuard: server.wireGuard, rome: server.rome,
+            host: server.host, transport: transport, wireGuard: server.wireGuard, rome: server.rome,
             port: server.port,
             serverName: server.serverName, customDNSServers: dns.servers, useCustomDNS: dns.useCustom,
             autoConnect: autoConnect, requirePostQuantum: requirePostQuantum,
@@ -1277,7 +1298,8 @@ final class VPNController: ObservableObject {
         blockLAN = true
         preventBypass = true
         highSecurity = false
-        smartMode = server?.transport == .cuvenWG && server?.https3 == true
+        // A 2-in-1 server starts in 标准: 智能模式 has no Rome pairing, and switching is the point.
+        smartMode = server?.transport == .cuvenWG && server?.https3 == true && server?.hasBothProtocols != true
         experimentalShaping = false
         experiments = []
         // D-11: follows the draft's 防止应用绕过 VPN until the user sets the row.
@@ -1983,6 +2005,61 @@ extension VPNController {
     }
 }
 
+// MARK: - One server, two protocols (ProtocolSwitch)
+
+extension VPNController {
+    /// How long a live switch may take: the engine brings the new protocol up while the old one runs
+    /// and answers once it carries new flows, or fails and stays.
+    static let protocolSwitchTimeout: Duration = .seconds(30)
+
+    /// Asks the running extension to move a 2-in-1 server to `target` without dropping the VPN. On
+    /// success the new protocol is saved as the server's own while the tunnel is down
+    /// (`syncTransportIfNeeded`); a failure keeps the old one and says so.
+    func switchProtocolLive(to target: VPNTransport) async {
+        guard let message = ProtocolSwitch.message(target), tunnelRunning, !switchingProtocol else { return }
+        let previous = savedProfile?.transport
+        switchingProtocol = true
+        defer { switchingProtocol = false }
+        let reply = await sendProviderData(message, timeout: Self.protocolSwitchTimeout)
+        let state = ProtocolSwitch.State.decode(reply: reply)
+        guard state?.ok == true, state?.activeTransport == target else {
+            if let state { protocolState = state }
+            // Still on the old protocol: the picker shows it again.
+            draftTransport = previous == target ? nil : previous
+            notice = ProtocolSwitch.failedNotice
+            return
+        }
+        protocolState = state
+        noteActiveTransport(target)
+        await syncTransportIfNeeded()
+    }
+
+    /// The engine's state from a statistics snapshot (provider message or mailbox).
+    func noteProtocolState(_ state: ProtocolSwitch.State?) {
+        guard let state, tunnelRunning else { return }
+        protocolState = state
+    }
+
+    /// Saves a 2-in-1 server's protocol chosen while connected, once the tunnel is down and nothing
+    /// else is saving, as the other per-key syncs do; in re-sign mode the whole configuration is
+    /// written (`rewriteMirroredConfiguration`).
+    func syncTransportIfNeeded() async {
+        guard let target = draftTransport, let profile = savedProfile, profile.transport != target,
+              profile.hasBothProtocols, idle, let manager, status == .disconnected || status == .invalid,
+              let saved = enrollments[profile.transport], let updated = try? profile.withTransport(target) else { return }
+        do {
+            try await writeConfiguration(primary: Enrollment(profile: updated, reference: saved.reference),
+                                         onDemand: manager.isOnDemandEnabled, manager: manager)
+        } catch {
+            return
+        }
+        setEnrollment(Enrollment(profile: updated, reference: saved.reference))
+        savedProfile = updated
+        apply(updated)
+        try? await manager.loadFromPreferences()
+    }
+}
+
 // MARK: - TunnelCrack LocalNet (LocalNetworkGuard)
 
 extension VPNController {
@@ -2027,7 +2104,7 @@ extension VPNController {
             applyingSettings = false
             return
         }
-        enrollments[profile.transport] = primary
+        setEnrollment(primary)
         try? await manager.loadFromPreferences()
         if running { await restartTunnel(manager) }
     }
@@ -2046,8 +2123,11 @@ extension VPNController {
     /// it was saved; does nothing outside mirror mode.
     @discardableResult
     func rewriteMirroredConfiguration(enablesOnDemand: Bool = false) async -> Bool {
-        guard configurationFromMirror, let manager, let profile = savedProfile,
-              let primary = enrollments[profile.transport] else { return false }
+        guard configurationFromMirror, let manager, let saved = savedProfile,
+              let enrollment = enrollments[saved.transport] else { return false }
+        // A 2-in-1 server's protocol chosen while connected goes with it (messages are refused here).
+        let profile = draftTransport.flatMap { saved.hasBothProtocols ? try? saved.withTransport($0) : nil } ?? saved
+        let primary = Enrollment(profile: profile, reference: enrollment.reference)
         let onDemand = manager.isOnDemandEnabled || enablesOnDemand
         do {
             try await writeConfiguration(primary: primary, onDemand: onDemand, manager: manager)
@@ -2055,6 +2135,11 @@ extension VPNController {
             return false
         }
         if enablesOnDemand { autoConnectPaused = false }
+        if profile != saved {
+            setEnrollment(primary)
+            savedProfile = profile
+            apply(profile)
+        }
         try? await manager.loadFromPreferences()
         return true
     }
@@ -2067,6 +2152,7 @@ extension VPNController {
     var mirroredChangesAwaitReconnect: Bool {
         configurationFromMirror && tunnelRunning && (
             adoptedMirror?.mailboxKey == nil ||
+            (draftTransport != nil && draftTransport != savedProfile?.transport) ||
             notificationPreferences.revision > providerNotificationsRevision ||
                 (exemptionsAllowed && exemptions.revision > providerExemptionsRevision) ||
                 trackerSettings.revision > providerTrackersRevision

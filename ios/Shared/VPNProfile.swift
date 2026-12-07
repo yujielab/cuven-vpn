@@ -153,19 +153,21 @@ struct VPNProfile: Codable, Sendable, Equatable {
         localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
+        // A server may carry both protocols (a 2-in-1 code): `transport` is the one in use, and the
+        // other stays ready for a switch. A Rome-only server's host is `romeHost`.
+        if let rome { _ = try rome.validated() }
         if transport == .rome {
             // The core holds Rome's addresses; the app never sees them (ROME-CLIENT §7). They are always
             // IP addresses (rome.ParseLink refuses a name in "h"), so 高安全模式 needs no lookup check.
             // 智能模式 has no Rome pairing in v1: refused rather than weakened.
-            guard let rome, host == Self.romeHost else { throw ProfileError.rome }
-            _ = try rome.validated()
+            guard rome != nil, wireGuard != nil || host == Self.romeHost else { throw ProfileError.rome }
             if smartMode { throw ProfileError.romeSmart }
         }
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isHost(host), (1...65535).contains(port) else {
             throw ProfileError.endpoint
         }
-        if (highSecurity || smartMode) && !Self.isIP(host) && transport != .rome {
+        if (highSecurity || smartMode) && !Self.isIP(host) && host != Self.romeHost {
             throw ProfileError.numericSecurityEndpoint
         }
         if let serverName, !serverName.isEmpty, !Self.isHost(serverName) {
@@ -179,8 +181,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         if transport == .cuvenWG && wireGuard == nil { throw ProfileError.wireGuard }
         if let name, !Self.isName(name) { throw ProfileError.name }
         self.transport = transport
-        self.wireGuard = transport == .cuvenWG ? wireGuard : nil
-        self.rome = transport == .rome ? rome : nil
+        self.wireGuard = transport == .hy2 ? nil : wireGuard
+        self.rome = transport == .hy2 ? nil : rome
         self.host = host
         self.port = port
         self.serverName = serverName.flatMap { $0.isEmpty ? nil : $0 }
@@ -194,7 +196,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.smartMode = smartMode
         // A Cuven WG code requires the HTTPS/3 carrier, so it stays on in every mode once set;
         // smart mode always uses it.
-        let https3 = transport == .cuvenWG && (smartMode || https3Camouflage)
+        // Kept for Solomon while Rome is in use, so switching back finds the code's carrier.
+        let https3 = self.wireGuard != nil && (smartMode || https3Camouflage)
         self.https3Camouflage = https3
         self.encryptedDNS = try encryptedDNS?.validated()
         let pin = try certificatePin.flatMap(Self.normalizedCertificatePin)
@@ -283,6 +286,24 @@ struct VPNProfile: Codable, Sendable, Equatable {
             localNetworkDefault: localNetworkDefault
         )
     }
+
+    /// This server with `transport` in use (a protocol switch between the two a 2-in-1 code carries);
+    /// every other field unchanged. Throws when the server lacks that protocol, or for Rome in 智能模式.
+    func withTransport(_ transport: VPNTransport) throws -> VPNProfile {
+        try VPNProfile(
+            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
+            customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
+            requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
+            highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
+            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
+            transportPreference: transportPreference, experiments: experiments, trackerBlocking: trackerBlocking,
+            localNetworkDefault: localNetworkDefault
+        )
+    }
+
+    /// Both Cuven Solomon and Cuven Rome are available (a 2-in-1 code).
+    var hasBothProtocols: Bool { wireGuard != nil && rome != nil }
 
     /// 阻止局域网访问's current default (TunnelCrack LocalNet): on.
     static let currentLocalNetworkDefault = 2
@@ -561,11 +582,24 @@ struct WireGuardCredential: Codable, Sendable {
     let privateKey: String
     let relayKey: String
     let presharedKey: String?
+    /// The same server's Cuven Rome link from a 2-in-1 code (its seed and entrances), kept with the
+    /// Solomon keys in one keychain item; nil for a Solomon-only code.
+    var romeLink: String? = nil
+
+    init(privateKey: String, relayKey: String, presharedKey: String?, romeLink: String? = nil) {
+        self.privateKey = privateKey
+        self.relayKey = relayKey
+        self.presharedKey = presharedKey
+        self.romeLink = romeLink
+    }
 
     func encoded() throws -> String {
         guard WireGuardProfile.isKey(privateKey), WireGuardProfile.isKey(relayKey),
               presharedKey.map(WireGuardProfile.isKey) ?? true else {
             throw ProfileError.wireGuard
+        }
+        if let romeLink, !romeLink.utf8.starts(with: "ROME1:".utf8) || romeLink.utf8.count > 2048 {
+            throw ProfileError.rome
         }
         return String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
     }

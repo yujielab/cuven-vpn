@@ -243,6 +243,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             state.async {
                 completionHandler?(self.applyPrivacyControl(control))
             }
+        case .switchProtocol(let transport):
+            state.async {
+                self.switchProtocol(to: transport, reply: completionHandler)
+            }
         case .activeTransport:
             replies.async {
                 guard let source = StatsBoard.shared.current, source.ready else {
@@ -253,6 +257,39 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         case .unknown:
             completionHandler?(nil)
+        }
+    }
+
+    /// `cuven.protocol.switch`: moves the running engine of a 2-in-1 server to `transport`, make-before-
+    /// break (`ProtocolSwitch`). The reply is the engine's state with `ok`; a failed switch stays on the
+    /// old protocol. On success later reconnects start the new protocol; the installed settings stay.
+    /// The configuration is not re-read (re-sign mode reads the mirror only at start).
+    private func switchProtocol(to transport: VPNTransport, reply: ((Data?) -> Void)?) {
+        guard let session, session.ready, let engine = session.engine, let name = ProtocolSwitch.coreName(transport),
+              session.current.switchable, let next = session.current.switched(to: transport) ?? (
+                  session.current.profile.transport == transport ? session.current : nil) else {
+            reply?(ProtocolSwitch.State(active: "", draining: "", lastError: "unavailable", ok: false).encoded)
+            return
+        }
+        worker.async {
+            let failure: String?
+            do {
+                try engine.switchProtocol(name)
+                failure = nil
+            } catch {
+                failure = (error as NSError).localizedDescription
+            }
+            var result = ProtocolSwitch.State.decode(engine.protocolState())
+                ?? ProtocolSwitch.State(active: "", draining: "", lastError: "", ok: nil)
+            result.ok = failure == nil
+            if let failure, result.lastError.isEmpty { result.lastError = String(failure.prefix(200)) }
+            let answer = result.encoded
+            self.state.async {
+                if failure == nil, self.session === session, session.engine === engine {
+                    session.current = next
+                }
+                reply?(answer)
+            }
         }
     }
 
@@ -332,10 +369,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
         // Cuven Rome's resumption state is a separate item of the same kind (ROME-CLIENT §4).
-        session.tickets = KeychainCredential.accessGroup(reference: credential).map { group in
-            profile.transport == .rome ? SessionTicketKeychain.rome(accessGroup: group)
-                : SessionTicketKeychain(accessGroup: group)
-        }
+        // Each protocol's item: the engine may switch between them during the session.
+        let ticketGroup = KeychainCredential.accessGroup(reference: credential)
+        session.tickets = ticketGroup.map { SessionTicketKeychain(accessGroup: $0) }
+        session.romeTickets = ticketGroup.map { SessionTicketKeychain.rome(accessGroup: $0) }
         session.lastStop = lastStop
         // 连接前先确认目标: the 例外网络 layer's direct relay, and Cuven Rome's flows.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
@@ -524,6 +561,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let wakeRedial = session.wakeRedialEnabled
         let dialFirst = session.dialFirst
         let tickets = session.tickets
+        let romeTickets = session.romeTickets
         let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
@@ -533,50 +571,59 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let connected: Bool
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
-                if connection.profile.transport == .rome {
-                    // 传输方式: Rome's carrier order (HTTPS/3 only: Q only; 优先 TCP: T first).
-                    try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                    // 连接前先确认目标 (实验性): a flow is established only once its CONNECT is answered.
-                    engine.setDialFirst(dialFirst)
-                }
-                if connection.profile.transport == .cuvenWG {
-                    // 传输方式: the carrier order; the core applies it only over HTTPS/3.
-                    try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                    // 隧道拥塞控制 (实验性): the engine applies it only over HTTPS/3. Not a reason to fail
-                    // the connection: an engine that refuses keeps NewReno.
-                    try? engine.setTunnelCC(tunnelCC)
-                    // 唤醒后立即重连 (实验性, DESIGN19 REL-B): the core owns the wake redial.
-                    engine.setWakeRedial(wakeRedial)
-                }
+                // Set for both protocols: the engine may switch between them during the session.
+                // 传输方式: the carrier order (Solomon over HTTPS/3; Rome: Q only / T first).
+                try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                // 连接前先确认目标 (实验性): Rome's flows are established only once CONNECT is answered.
+                engine.setDialFirst(dialFirst)
+                // 隧道拥塞控制 (实验性): the engine applies it only over Solomon's HTTPS/3. Not a reason to
+                // fail the connection: an engine that refuses keeps NewReno.
+                try? engine.setTunnelCC(tunnelCC)
+                // 唤醒后立即重连 (实验性, DESIGN19 REL-B): the core owns the wake redial.
+                engine.setWakeRedial(wakeRedial)
+                // Each protocol's resumption state, bound by the core to its own server and key, and
+                // ignored in 高安全模式.
+                engine.setSessionTickets(tickets?.read())
+                engine.setRomeTickets(romeTickets?.read())
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
-                switch connection.auth {
-                case .wireGuard(let keys, let peerPublicKey):
-                    // The core imports them only into the profile they came from, never in 高安全模式.
-                    engine.setSessionTickets(tickets?.read())
+                let profile = connection.profile
+                switch profile.transport {
+                case .rome:
+                    guard let link = connection.romeLink else { throw TunnelFailure.configuration }
+                    try engine.startRome(link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
+                                         highSecurity: profile.strict)
+                    // The other protocol, registered for a switch (never in 智能模式: no Rome pairing).
+                    if let solomon = connection.solomon {
+                        try? engine.setSolomonParams(
+                            profile.endpoint, privateKey: solomon.keys.privateKey, peerPublicKey: solomon.peerPublicKey,
+                            presharedKey: solomon.keys.presharedKey ?? "", transportKey: solomon.keys.relayKey,
+                            mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN, highSecurity: profile.strict,
+                            https3: profile.https3Camouflage, serverName: profile.serverName ?? profile.host,
+                            certificatePin: profile.certificatePin ?? "", shaping: 0
+                        )
+                    }
+                default:
+                    guard let solomon = connection.solomon else { throw TunnelFailure.configuration }
                     try engine.startWireGuard(
                         endpoint,
-                        privateKey: keys.privateKey,
-                        peerPublicKey: peerPublicKey,
-                        presharedKey: keys.presharedKey ?? "",
-                        transportKey: keys.relayKey,
+                        privateKey: solomon.keys.privateKey,
+                        peerPublicKey: solomon.peerPublicKey,
+                        presharedKey: solomon.keys.presharedKey ?? "",
+                        transportKey: solomon.keys.relayKey,
                         mtu: Int64(TunnelConfiguration.mtu),
                         blockLAN: blockLAN,
-                        highSecurity: connection.profile.strict,
-                        https3: connection.profile.https3Camouflage,
-                        serverName: connection.profile.serverName ?? connection.profile.host,
-                        certificatePin: connection.profile.certificatePin ?? "",
-                        shaping: connection.profile.experimentalShaping ? 1 : 0
+                        highSecurity: profile.strict,
+                        https3: profile.https3Camouflage,
+                        serverName: profile.serverName ?? profile.host,
+                        certificatePin: profile.certificatePin ?? "",
+                        shaping: profile.experimentalShaping ? 1 : 0
                     )
-                case .rome(let link):
-                    // Bound to the link by the core; ignored in 高安全模式.
-                    engine.setRomeTickets(tickets?.read())
-                    try engine.startRome(
-                        link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
-                        highSecurity: connection.profile.strict
-                    )
+                    if let link = connection.romeLink, !profile.smartMode {
+                        try? engine.setRomeLink(link, highSecurity: profile.strict)
+                    }
                 }
                 connected = true
             } catch {
@@ -1261,15 +1308,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 }
 
 private struct ConnectionProfile {
-    enum Authentication {
-        case wireGuard(WireGuardCredential, peerPublicKey: String)
-        /// The whole `ROME1:` link (seed and addresses), held in memory for the core only.
-        case rome(link: String)
+    let profile: VPNProfile
+    /// Cuven Solomon's keys and the server's public key, when the server has Solomon.
+    let solomon: (keys: WireGuardCredential, peerPublicKey: String)?
+    /// The whole `ROME1:` link (seed and addresses), held in memory for the core only, when the
+    /// server has Cuven Rome.
+    let romeLink: String?
+    let plan: TunnelNetworkPlan
+
+    /// Both protocols are available, so the engine can switch between them (`SwitchProtocol`).
+    var switchable: Bool { solomon != nil && romeLink != nil }
+
+    /// The same server with `transport` in use after a protocol switch; the installed plan stays.
+    func switched(to transport: VPNTransport) -> ConnectionProfile? {
+        guard transport != profile.transport, let profile = try? profile.withTransport(transport) else { return nil }
+        return ConnectionProfile(profile: profile, solomon: solomon, romeLink: romeLink, plan: plan)
     }
 
-    let profile: VPNProfile
-    let auth: Authentication
-    let plan: TunnelNetworkPlan
+    private init(profile: VPNProfile, solomon: (keys: WireGuardCredential, peerPublicKey: String)?,
+                 romeLink: String?, plan: TunnelNetworkPlan) {
+        self.profile = profile
+        self.solomon = solomon
+        self.romeLink = romeLink
+        self.plan = plan
+    }
 
     init(profile: VPNProfile, reference: Data) throws {
         let secret: String
@@ -1282,18 +1344,23 @@ private struct ConnectionProfile {
             throw TunnelFailure.keychainAccess
         }
         self.profile = profile
+        // The credential is a bare ROME1: link (a Rome-only server) or Solomon's keys, which carry the
+        // Rome link of a 2-in-1 code. The core decodes the link again at start and refuses a bad one.
+        if secret.utf8.starts(with: "ROME1:".utf8) {
+            solomon = nil
+            romeLink = secret
+        } else if let wireGuard = profile.wireGuard, let keys = try? WireGuardCredential.decode(secret) {
+            solomon = (keys, wireGuard.peerPublicKey)
+            romeLink = profile.rome == nil ? nil : keys.romeLink
+        } else {
+            solomon = nil
+            romeLink = nil
+        }
         switch profile.transport {
         case .cuvenWG:
-            guard let wireGuard = profile.wireGuard, let keys = try? WireGuardCredential.decode(secret) else {
-                throw TunnelFailure.configuration
-            }
-            auth = .wireGuard(keys, peerPublicKey: wireGuard.peerPublicKey)
+            guard solomon != nil else { throw TunnelFailure.configuration }
         case .rome:
-            // The core decodes the link again at start and refuses a malformed one.
-            guard profile.rome != nil, secret.utf8.starts(with: "ROME1:".utf8) else {
-                throw TunnelFailure.configuration
-            }
-            auth = .rome(link: secret)
+            guard profile.rome != nil, romeLink != nil else { throw TunnelFailure.configuration }
         case .hy2:
             // Hysteria 2 is no longer supported: such a profile never starts (the app removes it).
             throw TunnelFailure.configuration
@@ -1364,16 +1431,20 @@ private final class Session {
     var experimentsOn: [String] = []
     /// Where TLS session tickets are kept (nil without the credential's access group).
     var tickets: SessionTicketKeychain?
+    /// Where Cuven Rome's resumption state is kept.
+    var romeTickets: SessionTicketKeychain?
     /// 诊断's 「上次结束」 record (nil without the credential's access group).
     var lastStop: LastStopKeychain?
 
-    /// Saves an engine's session tickets (Cuven Solomon) or resumption state (Cuven Rome).
+    /// Saves an engine's session tickets (Cuven Solomon) and resumption state (Cuven Rome), each for
+    /// the protocols this server has; the core exports nothing in 高安全模式 and the item goes.
     var ticketKeeper: ((MobileEngine) -> Void)? {
-        guard let tickets else { return nil }
-        switch current.profile.transport {
-        case .cuvenWG: return { tickets.save($0.sessionTickets()) }
-        case .rome: return { tickets.save($0.romeTickets()) }
-        case .hy2: return nil
+        let solomon = current.solomon != nil ? tickets : nil
+        let rome = current.romeLink != nil ? romeTickets : nil
+        guard solomon != nil || rome != nil else { return nil }
+        return { engine in
+            solomon?.save(engine.sessionTickets())
+            rome?.save(engine.romeTickets())
         }
     }
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
@@ -1598,7 +1669,8 @@ private final class Session {
             shield: shield,
             shieldWanted: shieldWanted,
             running: running,
-            localNetworkExposed: localNetworkExposed
+            localNetworkExposed: localNetworkExposed,
+            switchable: current.switchable
         )
     }
 

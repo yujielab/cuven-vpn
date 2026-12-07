@@ -112,7 +112,7 @@ enum StorageManifest {
 
     static let keychain: [KeychainService] = [
         KeychainService(service: "dev.cuven.vpn.credential", site: .app, title: "连接凭据",
-                        detail: "Cuven Solomon 的 WireGuard 私钥、预共享密钥和封装密钥，或 Cuven Rome 二维码的完整链接（含密钥和入口地址）", holds: .secret,
+                        detail: "Cuven Solomon 的 WireGuard 私钥、预共享密钥和封装密钥，和/或 Cuven Rome 的完整链接（含密钥和入口地址）", holds: .secret,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         KeychainService(service: "dev.cuven.vpn.device-identity", site: .app, title: "设备密钥",
                         detail: "多设备二维码为本机生成的密钥，每个二维码一个", holds: .secret,

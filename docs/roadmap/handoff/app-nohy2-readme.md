@@ -70,3 +70,10 @@ the core (Bypass.RuleCount drops by one) and returns when the profile changes. T
 count: 例外规则 lists the saved rules, and nothing on the page reads RuleCount. So no copy changes there today. If a
 count of rules in effect is ever shown, it must be labelled 「生效中的规则」 beside the saved count.
 README, 例外网络 section, new sentence: 「使用 Cuven Rome 时，覆盖该服务器名称的例外规则（包括其上级域名的规则，例如服务器名称为 relay.example.com 时的 example.com）暂停生效；规则仍保留，更换配置后恢复，以免服务器自身的连接绕过 VPN。」
+
+## One server, two protocols (final IPA)
+
+README, 协议 section, replace the Rome paragraph's first sentence with:
+「同一台服务器可以同时提供 Cuven Solomon 和 Cuven Rome：扫描服务器的二合一二维码（CUVEN1）后，可在「设置 › 协议」中随时切换。切换时不断开 VPN，新的连接立即使用新协议，进行中的连接在原协议上完成；切换失败时继续使用原协议。仍可单独扫描 Cuven Solomon 的二维码或 Cuven Rome 的 ROME1 链接。二合一服务器默认使用标准模式（智能模式不支持 Cuven Rome）。」
+Re-sign mode: 「重签名模式下应用与隧道扩展之间的消息被拒收，协议切换在重新连接后生效。」
+本机保存 › 连接凭据: 「Cuven Solomon 的 WireGuard 私钥、预共享密钥和封装密钥，和/或 Cuven Rome 的完整链接（含密钥和入口地址），保存在同一个钥匙串项中」.
