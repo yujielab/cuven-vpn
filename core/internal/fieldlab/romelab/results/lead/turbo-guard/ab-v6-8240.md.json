@@ -1,0 +1,56 @@
+[
+  {
+    "table": "Bulk goodput, download",
+    "commit": "31ec196b8750cae8df8d5602499b7a78cf55eab9",
+    "settings": {
+      "Runs": 2,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "3000..3001",
+    "binaries": {
+      "cuven-rome-labclient": "6b2419b09e6e99b00e80b19f9deeff19db3ccde9dbf306acc6cf85ace1e91898",
+      "cuven-rome-relay": "7f1019737deb4ca82b059ea9a4272d5a764c9848ab4d5a374d54dbf2bec7a318",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "e01aded781605fcbe605d2b456c5dece8860c87a0c7d514d67ac265e518e43ac"
+    },
+    "cells": [
+      {
+        "Protocol": "rome-turbo",
+        "Path": "clean 100 Mbit/s 20 ms",
+        "N": 1,
+        "Failed": 1,
+        "Unit": "Mbit/s",
+        "Mean": 96.05814062700674,
+        "Lo": null,
+        "Hi": null,
+        "P50": 48.02907031350337,
+        "P95": 91.25523359565639,
+        "Min": 96.05814062700674,
+        "Max": 96.05814062700674,
+        "Errs": [
+          "void: bridge delivery lag p99 ≤ 2.075ms over 334174 packets exceeds 500µs"
+        ],
+        "Void": 1,
+        "LagP99Micros": 250
+      },
+      {
+        "Protocol": "rome-turbo",
+        "Path": "clean 100 Mbit/s 80 ms",
+        "N": 2,
+        "Failed": 0,
+        "Unit": "Mbit/s",
+        "Mean": 95.9766412549,
+        "Lo": 95.52691710875342,
+        "Hi": 96.42636540104658,
+        "P50": 95.9766412549,
+        "P95": 96.00849642029682,
+        "Min": 95.94124662668132,
+        "Max": 96.01203588311868,
+        "Errs": null,
+        "Void": 0,
+        "LagP99Micros": 300
+      }
+    ]
+  }
+]

@@ -569,12 +569,18 @@ loss response (Wang et al., FOCI 2025, found such senders 100 % identifiable). T
     `A_c` the same fraction over that period's rounds without a standing queue (the last value when the period had
     fewer than 32 packets' worth of them);
   - a round ends at the first acknowledgement one SRTT or more after it began; a loss timer's declaration ends none. A
-    round has a standing queue when its lowest RTT sample exceeds the base RTT by more than `max(base/8, 3 ms)`; the
-    base RTT is the lowest RTT sample, renewed by the next sample once it is 10 s old. A round without an RTT sample
-    counts as neither (its bytes go to `A` only, and `C` stays);
+    round has a standing queue when its lowest RTT sample exceeds the base RTT by more than `max(base/8, 6 ms)`. A
+    round without an RTT sample counts as neither (its bytes go to `A` only, and `C` stays);
+  - base RTT: the lowest RTT sample. A sample within `max(base/32, 1 ms)` of it confirms it. When none has for 8 s, a
+    **forced drain** paces at 0.9·`P` for two SRTTs and then sets the base RTT to that drain's lowest sample; a base
+    still unrenewed at 10 s takes the next sample. A queue that never empties would otherwise let the base drift up;
   - queue cap `C`: none at first. After a round with a standing queue, `C = max(0.95·D / max(A_c, 0.8), R/2)`, where `D`
-    is the bytes acknowledged in that round per second; after a round without one, `C` grows by 5 %, and goes once it
-    reaches `R/0.8`;
+    is the mean delivery rate (acknowledged bytes per second) over the current run of rounds with a standing queue,
+    the line's rate while its queue holds. The drain stops just short of empty: as soon as an RTT sample is within
+    `max(base/32, 1 ms)` of the base, `C` returns to `D / max(A_c, 0.8)`. After a round without a standing queue, `C`
+    grows by 5 %, and goes once it reaches `R/0.8`. The guard before this one drained to empty and left the line
+    short until the next round: the field lab measured it 0.65 % under Brutal at 100 Mbit/s and 20 ms, 95.1–95.4
+    against 96.0 Mbit/s, and this one at 96.0–96.1;
   - pacing rate `P = min(R / max(A_c, 0.8), C)`, where `R` is the granted rate: it compensates up to 20 % loss, but
     not the loss of its own queue. Without the cap, a sender asked for slightly more than the line carries (the line
     rate counts packet headers, `R` does not) overflows its queue, raises its rate for the loss, overflows more, and
