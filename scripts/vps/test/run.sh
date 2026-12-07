@@ -31,6 +31,9 @@ relay=$(cd "$(dirname "$relay")" && pwd)/$(basename "$relay")
 
 STUB_REAL_WG=$(command -v wg || true)
 export STUB_REAL_WG
+# The tests below pin the opt-in rules and the unit's other flags with TCP
+# termination's new-install default off; test_tcp_term_default turns it on.
+export CUVEN_TCP_TERM_NEW_DEFAULT=0
 base_path=$PATH
 stub_commands=(systemctl ss wg ip iptables ip6tables getent useradd userdel groupdel ufw firewall-cmd curl
     qrencode chown sysctl modprobe timedatectl apt-get dnf wg-quick)
@@ -989,6 +992,46 @@ test_wildcard() {
     expect_status 0 install_cuven --wildcard-domain example.com --dns-provider cloudflare --dns-token-file "$env/token"
     expect_status 0 ctl uninstall --yes
     [[ ! -e $token ]] || fail "uninstall kept the token"
+}
+
+# test_tcp_term_default: with the new-install default on, a new installation
+# runs -tcp-termination unless --no-tcp-termination is given; a rerun keeps the
+# stored setting; a relay build without the flag drops the default with a
+# warning instead of refusing.
+test_tcp_term_default() {
+    new_env tcp-term-default
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^ExecStart=.* -upstream 127\.0\.0\.1:51820 .* -tcp-termination( |$)' "$unit"
+    expect_grep '^tcp_termination=1$' "$settings"
+    expect_status 0 install_cuven --no-tcp-termination
+    expect_no_grep 'tcp-termination' "$unit"
+    CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven
+    expect_no_grep 'tcp-termination' "$unit"
+    expect_grep '^tcp_termination=0$' "$settings"
+
+    new_env tcp-term-default-opt-out
+    unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven --host 203.0.113.10 --single-device --no-tcp-termination
+    expect_no_grep 'tcp-termination' "$unit"
+    expect_grep '^tcp_termination=0$' "$settings"
+
+    new_env tcp-term-default-old-relay
+    unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    cat >"$env/relay-noterm" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -tcp-termination( |\$)' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-noterm"
+    CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 bash "$vps/cuven-install.sh" --binary "$env/relay-noterm" \
+        --cuvenctl "$vps/cuvenctl" --yes --host 203.0.113.10 --single-device $(fresh_domain)
+    expect_grep 'no -tcp-termination; TCP termination stays off' "$env/err"
+    expect_no_grep 'tcp-termination' "$unit"
+    expect_grep '^tcp_termination=0$' "$settings"
 }
 
 # test_tcp_term_early_data: --tcp-termination and --early-data (实验性, opt-in)
@@ -2261,7 +2304,7 @@ test_installer_lock() {
 tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
-    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_address_detection
+    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
