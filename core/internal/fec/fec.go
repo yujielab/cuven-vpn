@@ -50,7 +50,22 @@ type Config struct {
 	// MaxRepair is the largest repair this session sends, header included (0: MaxRepair). Sources over
 	// MaxRepair − RepairHeaderSize − 2 bytes are not protected.
 	MaxRepair int
+	// NoBudget turns off the decoder's work budget (tests and benchmarks only). The budget bounds what a hostile
+	// (authenticated) peer can make the decoder do per source it sends: every new source earns BudgetRepairs
+	// repairs and BudgetRows kept repairs (or the config's Repairs/Step, if more), the credit is capped at BudgetSlackRepairs and BudgetSlackRows, and a
+	// repair without credit is refused (Refused) before any work. An honest sender stays far inside it: its
+	// heaviest schedule sends 3/8 repairs per source, a forced burst at most 2 per source, and only a repair that
+	// covers a missing source is kept.
+	NoBudget bool
 }
+
+// The decoder's work budget (Config.NoBudget).
+const (
+	BudgetRepairs      = 2   // repairs per new source
+	BudgetRows         = 0.5 // kept repairs (covering a missing source) per new source
+	BudgetSlackRepairs = 64  // repairs before any source, and the most saved up
+	BudgetSlackRows    = 32  // kept repairs likewise (one full set of rows)
+)
 
 func (c Config) maxRepair() int {
 	if c.MaxRepair == 0 {

@@ -486,6 +486,8 @@ func BenchmarkDecode(b *testing.B) {
 // full-window, full-size combination with a fresh id, so each one is reduced against up to 32 kept rows and then
 // eliminated from all of them, and the window slides one seq per repair so evictions (elimination plus a rebuild of
 // the reduced form) run throughout. The figure is the CPU per repair.
+//
+// The budget is off here (it refuses most of this pattern: TestHostileBudget, BenchmarkDecodeHostileBudget).
 func BenchmarkDecodeHostile(b *testing.B) {
 	enc, _ := NewEncoder(defaultCfg)
 	pkt := make([]byte, MaxProtected)
@@ -501,7 +503,9 @@ func BenchmarkDecodeHostile(b *testing.B) {
 	b.SetBytes(int64(len(repairs[0])))
 	b.ResetTimer()
 	for i := 0; i < b.N; {
-		dec, _ := NewDecoder(defaultCfg)
+		cfg := defaultCfg
+		cfg.NoBudget = true
+		dec, _ := NewDecoder(cfg)
 		for _, r := range repairs {
 			if i >= b.N {
 				break
