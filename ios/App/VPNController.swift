@@ -320,6 +320,7 @@ final class VPNController: ObservableObject {
                 KeychainMailboxStore.removeAll()
                 SessionTicketKeychain.removeAll()
                 LastStopKeychain.removeAll()
+                ConfigurationMirrorKeychain.removeAll()
                 do {
                     try KeychainCredential.removeItems { tag in
                         CredentialCleanup.removesAtLaunch(
@@ -1041,6 +1042,7 @@ final class VPNController: ObservableObject {
         KeychainMailboxStore.removeAll()
         SessionTicketKeychain.removeAll()
         LastStopKeychain.removeAll()
+        ConfigurationMirrorKeychain.removeAll()
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
@@ -1223,6 +1225,14 @@ final class VPNController: ObservableObject {
         if let notifications { providerNotificationsRevision = notifications.revision }
         if let writtenExemptions { providerExemptionsRevision = writtenExemptions.revision }
         if let writtenTrackers { providerTrackersRevision = writtenTrackers.revision }
+        // The keychain mirror a re-signed install's extension falls back to (ConfigurationMirror),
+        // in the credential's access group. Best effort: a failure leaves today's behaviour.
+        if let group = KeychainCredential.accessGroup(reference: primary.reference) {
+            ConfigurationMirrorKeychain.write(ConfigurationMirror(
+                profile: profileData, credential: primary.reference,
+                alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data,
+                alternateCredential: alternate?.reference, automaticFallback: fallback), accessGroup: group)
+        }
         // The saved configuration refers to these, and the enrollments still in memory may too.
         let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)

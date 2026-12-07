@@ -761,4 +761,65 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(document.text.hasSuffix("【隧道核心内部错误】\n" + f.corePanic!), "frames go into the copy")
         XCTAssertNil(DiagnosticsDocument.make(facts()).appendix)
     }
+
+    /// The owner's field case: one App ID for app and extension, every configuration 「其他」. 诊断
+    /// names the cause (rule 9) instead of 「配置重复」.
+    func testSharedApplicationIdentifierIsNamed() {
+        let shared = "WJ00000A6.app.example.squash"
+        let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: false,
+                                                   status: "未连接", inUse: false)
+        let f = facts(app: signing(appID: shared), appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared),
+                      configurations: [other, other, other])
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.verdict, .sharedApplicationIdentifier)
+        XCTAssertEqual(document.verdict.rule, 9)
+        XCTAssertEqual(document.verdict.level, .critical)
+        XCTAssertEqual(document.verdict.line,
+                       "签名把应用和隧道扩展设成了同一个 App ID，iOS 不保存 VPN 配置。请重新签名，让隧道扩展使用自己的 App ID。")
+        // A recognised configuration, or distinct App IDs: today's rules.
+        let mine = DiagnosticsFacts.Configuration(isCuven: true, isEnabled: true, isOnDemandEnabled: false,
+                                                  status: "未连接", inUse: true)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(app: signing(appID: shared),
+            appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared), configurations: [mine, other])).verdict,
+                          .sharedApplicationIdentifier)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(configurations: [other, other])).verdict,
+                          .sharedApplicationIdentifier)
+    }
+
+    /// The field bug's Plan B: the extension uses the configuration's own values whenever they carry
+    /// a profile, and the app's keychain mirror only when they do not; the mirror carries no
+    /// mailbox key and no 例外规则.
+    func testStartConfigurationFallsBackToTheMirrorOnly() throws {
+        let mirror = ConfigurationMirror(profile: Data([1]), credential: Data([2]), alternateProfile: Data([3]),
+                                         alternateCredential: Data([4]), automaticFallback: true)
+        var read = 0
+        let own: [String: Any] = [TunnelConfiguration.profileKey: Data([9]), TunnelConfiguration.credentialKey: Data([8])]
+        let fromOwn = try XCTUnwrap(StartConfiguration.resolve(provider: own, passwordReference: Data([7])) {
+            read += 1
+            return mirror
+        })
+        XCTAssertFalse(fromOwn.fromMirror)
+        XCTAssertEqual(fromOwn.credential, Data([7]), "the configuration's passwordReference first")
+        XCTAssertEqual(read, 0, "the mirror is not read when the configuration is whole")
+
+        for stripped in [nil, [TunnelConfiguration.credentialKey: Data([8])] as [String: Any]] {
+            let fromMirror = try XCTUnwrap(StartConfiguration.resolve(provider: stripped, passwordReference: Data([7])) {
+                mirror
+            })
+            XCTAssertTrue(fromMirror.fromMirror)
+            XCTAssertEqual(fromMirror.credential, Data([2]), "the mirror's profile goes with the mirror's credential")
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.profileKey] as? Data, Data([1]))
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.automaticFallbackKey] as? Bool, true)
+            XCTAssertEqual(fromMirror.values[TunnelConfiguration.alternateCredentialKey] as? Data, Data([4]))
+            XCTAssertEqual(Set(fromMirror.values.keys).count, 5, "no generation, mailbox key, 例外规则 or other key")
+        }
+        XCTAssertNil(StartConfiguration.resolve(provider: nil, passwordReference: nil) { nil })
+
+        let data = try XCTUnwrap(mirror.encoded)
+        XCTAssertEqual(ConfigurationMirror.decode(data), mirror)
+        XCTAssertNil(ConfigurationMirror.decode(Data(count: ConfigurationMirror.maxBytes + 1)))
+        var single = mirror
+        single.alternateCredential = nil
+        XCTAssertNil(single.values[TunnelConfiguration.alternateProfileKey], "an alternate only with its credential")
+    }
 }

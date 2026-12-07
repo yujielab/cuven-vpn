@@ -17,6 +17,9 @@ enum DiagnosticsVerdict: Equatable, Sendable {
     case notDelivered
     /// Rule 9: more than one configuration, or the one in use names another extension.
     case configurationConflict
+    /// Rule 9, its cause named: the app and the extension are signed with one App ID, and iOS
+    /// returns every configuration without its provider and profile (all 「其他」).
+    case sharedApplicationIdentifier
     /// No message was tried while the tunnel was up; the fault is a failed gate check, if any.
     case notTested(SignatureFault?)
     /// Rule 10.
@@ -43,14 +46,18 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         var messages: MessageEvidence
         /// C2 > 1 or C3 mismatch; nil while unknown.
         var configurationConflict: Bool?
+        /// The app and the extension share one application-identifier and no configuration is
+        /// recognisable as Cuven Solomon's.
+        var sharedApplicationIdentifier = false
 
         init(appSignatureProblem: String?, passesGate: Bool, allowsProviderIPC: Bool,
-             messages: MessageEvidence, configurationConflict: Bool?) {
+             messages: MessageEvidence, configurationConflict: Bool?, sharedApplicationIdentifier: Bool = false) {
             self.appSignatureProblem = appSignatureProblem
             self.passesGate = passesGate
             self.allowsProviderIPC = allowsProviderIPC
             self.messages = messages
             self.configurationConflict = configurationConflict
+            self.sharedApplicationIdentifier = sharedApplicationIdentifier
         }
 
         var signatureFault: SignatureFault? {
@@ -70,6 +77,10 @@ enum DiagnosticsVerdict: Equatable, Sendable {
     static func make(_ inputs: Inputs) -> DiagnosticsVerdict {
         if let problem = inputs.appSignatureProblem {
             return .signatureUnreadable(problem)
+        }
+        // The cause of everything below it (no tunnel, so no messages either).
+        if inputs.sharedApplicationIdentifier {
+            return .sharedApplicationIdentifier
         }
         let messages = inputs.messages
         let fault = inputs.signatureFault
@@ -105,7 +116,7 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         case .sendRejected: 3
         case .channelNotEstablished: 6
         case .notDelivered: 7
-        case .configurationConflict: 9
+        case .configurationConflict, .sharedApplicationIdentifier: 9
         case .notTested: nil
         case .healthy: 10
         }
@@ -125,6 +136,8 @@ enum DiagnosticsVerdict: Equatable, Sendable {
             return "系统未能建立与扩展的通信通道（签名正常）。请断开 VPN 后重新连接；仍失败时，按 README「诊断」一节的步骤收集 sysdiagnose。"
         case .notDelivered:
             return "系统没有把消息交给扩展（签名正常）。请按 README「诊断」一节的步骤收集 sysdiagnose。"
+        case .sharedApplicationIdentifier:
+            return "签名把应用和隧道扩展设成了同一个 App ID，iOS 不保存 VPN 配置。请重新签名，让隧道扩展使用自己的 App ID。"
         case .configurationConflict:
             return "VPN 配置重复或指向其他扩展。断开 VPN 后点「连接」，应用会重新保存配置并删除多余的配置。"
         case .notTested(.applicationIdentifier):
@@ -142,7 +155,7 @@ enum DiagnosticsVerdict: Equatable, Sendable {
         switch self {
         case .healthy: .ok
         case .notTested(nil): .info
-        case .signatureBlocksMessages: .critical
+        case .signatureBlocksMessages, .sharedApplicationIdentifier: .critical
         default: .warning
         }
     }
