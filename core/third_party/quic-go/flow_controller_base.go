@@ -19,6 +19,9 @@ type receiveFlowController struct {
 	maxReceiveWindowSize protocol.ByteCount
 
 	allowWindowIncrease func(size protocol.ByteCount) bool
+	// Cuven: patch 22. raised forces a window update after raise, whatever
+	// has been consumed.
+	raised bool
 
 	epochStartTime   monotime.Time
 	epochStartOffset protocol.ByteCount
@@ -33,6 +36,9 @@ func (c *receiveFlowController) addBytesRead(n protocol.ByteCount) {
 }
 
 func (c *receiveFlowController) hasWindowUpdate() bool {
+	if c.raised { // Cuven: patch 22
+		return true
+	}
 	bytesRemaining := c.receiveWindow - c.bytesRead
 	// update the window when more than the threshold was consumed
 	return bytesRemaining <= protocol.ByteCount(float64(c.receiveWindowSize)*(1-protocol.WindowUpdateThreshold))
@@ -46,8 +52,27 @@ func (c *receiveFlowController) getWindowUpdate(now monotime.Time) protocol.Byte
 	}
 
 	c.maybeAdjustWindowSize(now)
-	c.receiveWindow = c.bytesRead + c.receiveWindowSize
+	c.raised = false // Cuven: patch 22
+	c.receiveWindow = max(c.receiveWindow, c.bytesRead+c.receiveWindowSize)
 	return c.receiveWindow
+}
+
+// Cuven: patch 22. raise grows the window size to size, at most the maximum
+// window size and only if allowWindowIncrease allows the increase, and makes
+// the next window update grant it at once. It reports whether it grew. It
+// needs the mutex locked.
+func (c *receiveFlowController) raise(size protocol.ByteCount, now monotime.Time) bool {
+	size = min(size, c.maxReceiveWindowSize)
+	if size <= c.receiveWindowSize {
+		return false
+	}
+	if c.allowWindowIncrease != nil && !c.allowWindowIncrease(size-c.receiveWindowSize) {
+		return false
+	}
+	c.receiveWindowSize = size
+	c.raised = true
+	c.startNewAutoTuningEpoch(now)
+	return true
 }
 
 // maybeAdjustWindowSize increases the receiveWindowSize if we're sending updates too often.

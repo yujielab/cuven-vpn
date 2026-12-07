@@ -79,12 +79,35 @@ struct DiagnosticsFacts: Sendable {
     var runtimeProviderIdentifier: String
     /// The runtime identifier came from PlugIns, not from the fallback.
     var providerIdentifierDiscovered: Bool
-    /// `{CFBundleShortVersionString} ({CFBundleVersion})`.
+    /// `{CFBundleShortVersionString} ({CFBundleVersion}) · 提交 {commit}` (`AppVersionText`).
     var appVersion: String
     var now: Date
     var mailbox = MailboxState(keyConfigured: false)
     /// How the saved profile names its server on a TLS carrier (DESIGN19 FP-3); nil without one.
     var serverName: ServerName? = nil
+    /// How the tunnel's HTTPS/3 carriers sent their envelopes over this tunnel session (cumulative
+    /// across reconnects), from one statistics reply; nil on another carrier, while the counters are
+    /// unknown, or with no reply.
+    var http3Packets: TunnelStatsSnapshot.HTTP3Packets? = nil
+
+    /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
+    /// sent either way. No mark: there is no agreed threshold yet.
+    static func http3PacketsText(_ packets: TunnelStatsSnapshot.HTTP3Packets) -> String {
+        let total = packets.datagrams + packets.capsules
+        let share = total > 0 ? (Double(packets.capsules) / Double(total) * 1000).rounded() / 10 : 0
+        return "数据报 \(grouped(packets.datagrams)) · 数据流 \(grouped(packets.capsules))（\(String(format: "%.1f", share))%）· 丢弃 \(grouped(packets.drops))"
+    }
+
+    /// 1234567 → 「1,234,567」, whatever the locale.
+    static func grouped(_ value: Int64) -> String {
+        let digits = String(value.magnitude)
+        var out = ""
+        for (index, digit) in digits.enumerated() {
+            if index > 0, (digits.count - index) % 3 == 0 { out.append(",") }
+            out.append(digit)
+        }
+        return value < 0 ? "-" + out : out
+    }
 
     /// FP-3: a server reached by bare IP with a certificate pin and no TLS server name (SNI) is
     /// easier to identify than one behind a domain; the owner chose to recommend a domain relay and
@@ -103,6 +126,27 @@ struct DiagnosticsFacts: Sendable {
             if let name = profile.serverName, !name.isEmpty { return VPNProfile.isIP(name) ? .bareIP : .domain }
             return VPNProfile.isIP(profile.host) ? .bareIP : .domain
         }
+    }
+}
+
+/// The app's version as 诊断 and its copies show it: 「0.2.1 (123) · 提交 1a2b3c4d5e6f」, with the
+/// commit the build was made from (Info.plist `CuvenCommit`, set by CI; the first 12 hex digits),
+/// or 「提交 未知」 when the key is missing, "unknown" or not a commit. Read from the bundle, never stored.
+enum AppVersionText {
+    static let commitKey = "CuvenCommit"
+
+    static func make(_ info: [String: Any]?) -> String {
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        var text = version
+        if let build = info?["CFBundleVersion"] as? String, !build.isEmpty { text += " (\(build))" }
+        return text + " · 提交 " + commit(info?[commitKey] as? String)
+    }
+
+    /// The first 12 hex digits of `value`, or 「未知」.
+    static func commit(_ value: String?) -> String {
+        guard let value = value?.trimmingCharacters(in: .whitespaces).lowercased(), value.count >= 12,
+              value.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { return "未知" }
+        return String(value.prefix(12))
     }
 }
 
@@ -467,6 +511,9 @@ struct DiagnosticsDocument: Equatable, Sendable {
             rows.append(Row(key: "服务器名称", value: "域名（发送 SNI）", mark: .pass))
         case .notApplicable, nil:
             break
+        }
+        if let packets = facts.http3Packets {
+            rows.append(Row(key: "HTTP/3 报文（本次连接）", value: DiagnosticsFacts.http3PacketsText(packets)))
         }
         rows.append(Row(key: "路由", value: [
             "全部网络 \(onOff(connection.includeAllNetworks))",

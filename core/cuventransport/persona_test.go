@@ -161,7 +161,9 @@ func testServerPersona(t *testing.T, h2lite bool) {
 
 // TestServerPersonaOff: with the persona off, everything a prober sees equals the relay before the persona
 // (testdata/persona/off*.json, captured at aa6d65a with the same production TLS configuration), with and without a
-// decoy directory; in particular TLS 1.2 is refused.
+// decoy directory; in particular TLS 1.2 is refused. One deliberate change since: without a decoy directory every
+// 404 is the stock server's (http.NotFound, DESIGN19 PROBE-2), so off-nodir.json was recaptured, and it differs
+// from the aa6d65a capture only in those 404 answers' bodies, headers and frames.
 func TestServerPersonaOff(t *testing.T) {
 	if os.Getenv("CUVEN_H2LITE_RELAY") == "1" {
 		t.Skip("h2lite's relay server always has the persona's HTTP/2 opening")

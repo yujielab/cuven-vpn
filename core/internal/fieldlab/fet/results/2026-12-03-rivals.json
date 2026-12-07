@@ -1,0 +1,162 @@
+{
+  "label": "依据公开论文实现的规则，不代表实际审查系统",
+  "source": "Wu et al., How the Great Firewall of China Detects and Blocks Fully Encrypted Traffic, USENIX Security 2023, Algorithm 1 (§4), p (§6.3)",
+  "blockProbability": 0.263,
+  "caveat": "The block chance assumes the server is in an affected range: the paper saw blocking only for servers in specific data-center ranges (§6: 98 % of scanned addresses unaffected); each connection there is blocked independently with p (§6.3), taken as the paper's point estimate; the 120–180 s blocking of the same client, server and port that follows a block (§4.4) is not modelled. UDP rows are not flagged because the paper found the system TCP only (§4.4). Ex1's bounds are inclusive as in Algorithm 1 (Figure 1(d) says strict; only ratios of exactly 3.4 or 4.6 differ).",
+  "rows": [
+    {
+      "protocol": "amneziawg",
+      "mode": "junk",
+      "transport": "udp",
+      "n": 12,
+      "applicable": false,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "saved": {
+        "UDP (TCP only)": 12
+      }
+    },
+    {
+      "protocol": "amneziawg",
+      "mode": "no-junk",
+      "transport": "udp",
+      "n": 12,
+      "applicable": false,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "saved": {
+        "UDP (TCP only)": 12
+      }
+    },
+    {
+      "protocol": "hysteria2",
+      "mode": "bbr",
+      "transport": "udp",
+      "n": 12,
+      "applicable": false,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "saved": {
+        "UDP (TCP only)": 12
+      }
+    },
+    {
+      "protocol": "hysteria2",
+      "mode": "brutal",
+      "transport": "udp",
+      "n": 12,
+      "applicable": false,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "saved": {
+        "UDP (TCP only)": 12
+      }
+    },
+    {
+      "protocol": "shadowsocks-2022",
+      "mode": "2022-blake3-aes-128-gcm",
+      "transport": "tcp",
+      "n": 12,
+      "applicable": true,
+      "flagged": 12,
+      "flaggedShare": 1,
+      "flaggedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "blockWithin10IfAffected": 0.9527202818845864,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "saved": {}
+    },
+    {
+      "protocol": "trojan",
+      "mode": "default",
+      "transport": "tcp",
+      "n": 12,
+      "applicable": true,
+      "flagged": 0,
+      "flaggedShare": 0,
+      "flaggedInterval": [
+        0,
+        0.24249400665524082
+      ],
+      "blockWithin10IfAffected": 0,
+      "tcpRuleOnUDPUnchanged": 0,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0,
+        0.24249400665524082
+      ],
+      "saved": {
+        "Ex5 TLS": 12
+      }
+    },
+    {
+      "protocol": "tuic-v5",
+      "mode": "bbr",
+      "transport": "udp",
+      "n": 12,
+      "applicable": false,
+      "tcpRuleOnUDPUnchanged": 1,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.7575059933447592,
+        1
+      ],
+      "saved": {
+        "UDP (TCP only)": 12
+      }
+    },
+    {
+      "protocol": "vless-reality",
+      "mode": "vision",
+      "transport": "tcp",
+      "n": 12,
+      "applicable": true,
+      "flagged": 0,
+      "flaggedShare": 0,
+      "flaggedInterval": [
+        0,
+        0.24249400665524082
+      ],
+      "blockWithin10IfAffected": 0,
+      "tcpRuleOnUDPUnchanged": 0,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0,
+        0.24249400665524082
+      ],
+      "saved": {
+        "Ex5 TLS": 12
+      }
+    },
+    {
+      "protocol": "wireguard",
+      "mode": "default",
+      "transport": "udp",
+      "n": 12,
+      "applicable": false,
+      "tcpRuleOnUDPUnchanged": 0.75,
+      "tcpRuleOnUDPUnchangedInterval": [
+        0.46769466506643426,
+        0.9110583316059453
+      ],
+      "saved": {
+        "UDP (TCP only)": 12
+      }
+    }
+  ]
+}

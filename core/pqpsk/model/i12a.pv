@@ -1,0 +1,95 @@
+(* DESIGN15 I12a (WP-PQ): ProVerif model of the hybrid key schedule of raw UDP envelopes (cuventransport/pq_raw.go).
+
+   Run: proverif i12a.pv. Expected: every query "is true".
+
+   Parties: the client (PQInitiator) and the relay (RespondPQ), both holding the static relay key rk. The network is
+   the attacker: it carries, drops, replays and forges every envelope. PQInit and PQAck travel under the static
+   envelope key (modelled as symmetric encryption under rk). Both derive
+
+     root = HKDF(rk, nil, "cuven/v4")
+     k    = HKDF(root ‖ ss_x25519 ‖ ss_mlkem, SHA-256(PQInit ‖ PQAck), "cuven/v4")
+
+   and the client sends what the session carries under k.
+
+   Phase 1 is the "record now, decrypt later" adversary of DESIGN15 §3.6: it learns rk (a QR, keychain or VPS-disk
+   compromise) and, standing for a quantum computer, every X25519 secret of phase 0 (each session's ephemeral
+   scalars). ML-KEM-768 is an ideal KEM whose decapsulation key never leaves the client. So query 1 holds only
+   because of ML-KEM; the mutant mutants/i12a-no-kem.pv, whose k lacks ss_mlkem, makes it false. *)
+
+free c: channel.
+
+type exponent.
+type G.
+type kemsk.
+type nonce.
+
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ML-KEM as an ideal KEM with implicit rejection, as ML-KEM-768 is: decapsulating a ciphertext that was not made
+   for the key never fails; it yields an unrelated secret. *)
+fun kpk(kemsk): bitstring.
+fun encap_ct(bitstring, nonce): bitstring.
+fun encap_ss(bitstring, nonce): bitstring.
+fun rej(kemsk, bitstring): bitstring.
+fun decap(kemsk, bitstring): bitstring
+reduc forall sk: kemsk, r: nonce; decap(sk, encap_ct(kpk(sk), r)) = encap_ss(kpk(sk), r)
+otherwise forall sk: kemsk, ct: bitstring; decap(sk, ct) = rej(sk, ct).
+
+(* HKDF-SHA256(ikm, salt, info) and SHA-256 as random oracles. *)
+fun hkdf(bitstring, bitstring, bitstring): bitstring.
+fun hash(bitstring): bitstring.
+fun g2b(G): bitstring [data].
+
+(* The envelope codec as authenticated symmetric encryption. *)
+fun senc(bitstring, bitstring): bitstring.
+reduc forall m: bitstring, k: bitstring; sdec(senc(m, k), k) = m.
+
+const label: bitstring.   (* "cuven/v4" *)
+const nosalt: bitstring.  (* HKDF's nil salt *)
+
+free rk: bitstring [private].
+free payload: bitstring [private]. (* What the client sends under k *)
+
+event ClientKey(bitstring, bitstring, bitstring).
+event RelayKey(bitstring, bitstring, bitstring).
+
+(* 1. Forward secrecy: what travels under k stays secret after the attacker learns rk and every X25519 secret. *)
+query attacker(payload).
+(* 2. The client uses a key only when the relay derived the same key from the same PQInit and PQAck: before the
+   compromise only a holder of rk can seal either envelope. *)
+query i: bitstring, a: bitstring, k: bitstring; event(ClientKey(i, a, k)) ==> event(RelayKey(i, a, k)).
+
+let Client =
+  new x: exponent;
+  new dk: kemsk;
+  let init = (g2b(exp(g, x)), kpk(dk)) in
+  out(c, senc(init, rk));
+  in(c, sealed: bitstring);
+  let (echo: bitstring, gy: G, ct: bitstring) = sdec(sealed, rk) in
+  if echo = hash(init) then
+  let ack = (echo, g2b(gy), ct) in
+  let root = hkdf(rk, nosalt, label) in
+  let k = hkdf((root, g2b(exp(gy, x)), decap(dk, ct)), hash((init, ack)), label) in
+  event ClientKey(init, ack, k);
+  out(c, senc(payload, k));
+  (* A quantum recorder later breaks X25519: this session's scalar. *)
+  phase 1; out(c, x).
+
+let Relay =
+  in(c, sealed: bitstring);
+  let (g2b(gx: G), ek: bitstring) = sdec(sealed, rk) in
+  let init = (g2b(gx), ek) in
+  new y: exponent;
+  new r: nonce;
+  let ct = encap_ct(ek, r) in
+  let ack = (hash(init), g2b(exp(g, y)), ct) in
+  let root = hkdf(rk, nosalt, label) in
+  let k = hkdf((root, g2b(exp(gx, y)), encap_ss(ek, r)), hash((init, ack)), label) in
+  event RelayKey(init, ack, k);
+  out(c, senc((hash(init), exp(g, y), ct), rk));
+  phase 1; out(c, y).
+
+process
+  (!Client) | (!Relay) | (phase 1; out(c, rk))

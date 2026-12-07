@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math/big"
 	"net/netip"
 	"os"
@@ -23,9 +24,8 @@ import (
 )
 
 const (
-	certificateLifetime  = 10 // years
-	maxCertificateSize   = 1 << 20
-	selfSignedCommonName = "localhost"
+	certificateLifetime = 10 // years: the pin in every QR code must outlive the install
+	maxCertificateSize  = 1 << 20
 )
 
 // generateCertificate writes a new self-signed ECDSA P-256 certificate to
@@ -51,6 +51,11 @@ func generateCertificate(opts relayOptions, w io.Writer) error {
 	template, err := certificateTemplate(opts.certIPs, opts.certDNSNames, time.Now())
 	if err != nil {
 		return err
+	}
+	if len(opts.certIPs) == 0 && len(opts.certDNSNames) == 0 {
+		// The installer always names the server's address; by hand, without a name, the certificate has an empty
+		// subject and no subjectAltName (RFC 5280 wants a critical SAN with an empty subject), a rare shape.
+		log.Print(noNamesWarning)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -78,6 +83,11 @@ func generateCertificate(opts relayOptions, w io.Writer) error {
 	return err
 }
 
+// noNamesWarning is logged by -generate-cert without -cert-ip or -cert-dns.
+const noNamesWarning = "warning: -generate-cert without -cert-ip or -cert-dns makes a certificate with an empty " +
+	"subject and no subjectAltName, which is rare among real servers; pass the server's address with -cert-ip " +
+	"(the installer does)"
+
 func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certificate, error) {
 	serial, err := randomSerial()
 	if err != nil {
@@ -85,7 +95,7 @@ func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certifica
 	}
 	template := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: selfSignedCommonName},
+		Subject:               pkix.Name{CommonName: commonName(ips, dnsNames)},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.AddDate(certificateLifetime, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -97,6 +107,7 @@ func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certifica
 		if err != nil || addr.Zone() != "" {
 			return nil, fmt.Errorf("-cert-ip %q is not an IP address", value)
 		}
+		addr = addr.Unmap() // ::ffff:203.0.113.5 is 203.0.113.5, in the CN and the SAN alike
 		template.IPAddresses = append(template.IPAddresses, addr.AsSlice())
 	}
 	for _, name := range dnsNames {
@@ -106,6 +117,24 @@ func certificateTemplate(ips, dnsNames []string, now time.Time) (*x509.Certifica
 		template.DNSNames = append(template.DNSNames, name)
 	}
 	return template, nil
+}
+
+// commonName is a new certificate's subject CN (DESIGN19 PROBE-2): the first -cert-dns name, else the first -cert-ip
+// address, else none (an empty subject), as the common self-signed one-liners make it. It used to be "localhost",
+// a one-rule tell of the default install. Certificates already on disk are never regenerated (their pins are in
+// every QR code); only -generate-cert uses this. A bare-IP self-signed certificate has no real server to match: this
+// removes the tell, it does not claim parity with WebPKI (FP-3's domain path does).
+func commonName(ips, dnsNames []string) string {
+	if len(dnsNames) > 0 {
+		return dnsNames[0]
+	}
+	if len(ips) > 0 {
+		if addr, err := netip.ParseAddr(ips[0]); err == nil {
+			return addr.Unmap().String() // as in the SAN
+		}
+		return ips[0]
+	}
+	return ""
 }
 
 // randomSerial returns a random nonzero 128-bit serial number.

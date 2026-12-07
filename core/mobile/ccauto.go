@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -311,6 +312,12 @@ var autoFeeds atomic.Int64
 // throttleViewer is implemented by *wg.Tunnel: the throttle controller's latest windows (agile, DESIGN17 E5).
 type throttleViewer interface{ ThrottleView() wg.ThrottleView }
 
+// innerWaiter is implemented by *wg.Tunnel (agile, COST-5a): WaitInner blocks while the tunnel is idle (asleep, or
+// no inner packet for a while) and returns at the next inner packet, or zero when ctx ends.
+type innerWaiter interface {
+	WaitInner(ctx context.Context) time.Time
+}
+
 // uplinkController is implemented by *wg.Tunnel (hs, patch 19): the current HTTPS/3 carrier's upload controller
 // and its mid-connection switch. 自动 rate-limits itself (one change per 10 minutes per network, except back to
 // NewReno under a policer); the fork also refuses a change within 10 s of the last.
@@ -348,12 +355,26 @@ func syncUplink(tunnel any, want int64) {
 //     (syncUplink), so a network change or a reconnect moves it too.
 //
 // The download controller follows at the next carrier connection the arbiter makes for its own reasons (the
-// chooser), never by a reconnect of 自动's.
+// chooser), never by a reconnect of 自动's. An idle tunnel closes no windows and moves no controller, so the feed
+// does not poll it (WaitInner): no timer wakes the phone while nothing is sent, and the first inner packet resumes
+// the polls.
 func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 	autoFeeds.Add(1)
 	defer autoFeeds.Add(-1)
 	ticker := time.NewTicker(ccPollInterval)
 	defer ticker.Stop()
+	ctx, cancel := context.WithCancel(live.ctx)
+	defer cancel()
+	if live.closed != nil {
+		go func() {
+			select {
+			case <-live.closed:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	waiter, _ := live.tunnel.(innerWaiter)
 	var seen uint64 // the tunnel is new: every window it closes is this session's
 	for {
 		select {
@@ -362,6 +383,9 @@ func (e *Engine) feedAuto(live *session, viewer throttleViewer) {
 		case <-live.closed: // the tunnel ended before Stop; a nil channel never fires
 			return
 		case <-ticker.C:
+		}
+		if waiter != nil && waiter.WaitInner(ctx).IsZero() && ctx.Err() != nil {
+			return
 		}
 		v := viewer.ThrottleView()
 		key, now := ccNetworkKey(), time.Now()
@@ -397,6 +421,10 @@ type ccSnapshot struct {
 	upload, download string
 	// fallbacks counts controllers replaced by NewReno this session, over every carrier connection.
 	fallbacks int64
+	// bbr3Unavailable: BBRv3 was asked for and NewReno sends instead (not passed its gate).
+	bbr3Unavailable bool
+	// requested is the upload controller asked for (自动 resolved), as ccName spells it.
+	requested string
 }
 
 // watchCC keeps live.cc current while the session runs (HTTPS/3 sessions whose tunnel reports its controllers).
@@ -421,6 +449,8 @@ func watchCC(live *session, reporter ccReporter) {
 			}
 			last = st.CCFallbacks
 			snap.upload, snap.fallbacks = ccName(int64(st.InEffect)), clamp(base+last)
+			snap.bbr3Unavailable = st.BBR3Unavailable
+			snap.requested = ccName(int64(st.Requested))
 			switch granted := reporter.RelayGranted(); {
 			case granted.Has(cuventransport.NegBB3):
 				snap.download = "bbr3"

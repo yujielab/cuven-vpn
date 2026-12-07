@@ -9,7 +9,9 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"os"
@@ -84,7 +86,13 @@ func TestGenerateCertificate(t *testing.T) {
 	if certificate.SerialNumber.Sign() <= 0 || certificate.SerialNumber.BitLen() > 128 {
 		t.Fatalf("serial number %v is not a positive 128-bit number", certificate.SerialNumber)
 	}
-	if certificate.Subject.CommonName != "localhost" || certificate.Issuer.CommonName != "localhost" {
+	// A second certificate gets another serial: they are random, not fixed.
+	second, _, _ := generateFiles(t, "-cert-ip", "203.0.113.10")
+	if readCertificate(t, second).SerialNumber.Cmp(certificate.SerialNumber) == 0 {
+		t.Fatal("two certificates share a serial number")
+	}
+	// The subject CN is the first -cert-dns name (DESIGN19 PROBE-2: never "localhost").
+	if certificate.Subject.CommonName != "relay.example.com" || certificate.Issuer.CommonName != "relay.example.com" {
 		t.Fatalf("subject %v, issuer %v", certificate.Subject, certificate.Issuer)
 	}
 	if got := certificate.NotBefore; got.Before(before.Add(-time.Hour-time.Minute)) || got.After(before.Add(-time.Hour+time.Minute)) {
@@ -294,5 +302,77 @@ func TestRandomSerial(t *testing.T) {
 			t.Fatalf("serial %v", serial)
 		}
 		seen[serial.String()] = true
+	}
+}
+
+// TestCertificateCommonName: the first -cert-dns name, else the first -cert-ip address, else an empty subject;
+// never "localhost".
+func TestCertificateCommonName(t *testing.T) {
+	for _, c := range []struct {
+		ips, names []string
+		want       string
+	}{
+		{[]string{"203.0.113.10"}, []string{"relay.example.com", "b.example.com"}, "relay.example.com"},
+		{[]string{"203.0.113.10", "2001:db8::10"}, nil, "203.0.113.10"},
+		{nil, nil, ""},
+	} {
+		template, err := certificateTemplate(c.ips, c.names, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if template.Subject.CommonName != c.want || strings.Contains(template.Subject.String(), "localhost") {
+			t.Errorf("%v %v: subject %q, want CN %q", c.ips, c.names, template.Subject.String(), c.want)
+		}
+	}
+}
+
+// TestCertificateWithoutNames: with neither -cert-ip nor -cert-dns the certificate has an empty subject and no
+// names, and a TLS client that checks only the pin (as Cuven clients do) still completes a handshake with it.
+func TestCertificateWithoutNames(t *testing.T) {
+	certPath, keyPath, out := generateFiles(t)
+	certificate := readCertificate(t, certPath)
+	if certificate.Subject.String() != "" || len(certificate.DNSNames)+len(certificate.IPAddresses) != 0 {
+		t.Fatalf("subject %q, names %v %v", certificate.Subject.String(), certificate.DNSNames, certificate.IPAddresses)
+	}
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := strings.TrimSpace(out)
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	go tls.Server(server, &tls.Config{Certificates: []tls.Certificate{pair}}).Handshake()
+	err = tls.Client(client, &tls.Config{InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
+		digest := sha256.Sum256(s.PeerCertificates[0].Raw)
+		if hex.EncodeToString(digest[:]) != pin {
+			return errors.New("pin mismatch")
+		}
+		return nil
+	}}).Handshake()
+	if err != nil {
+		t.Fatalf("pinned handshake: %v", err)
+	}
+}
+
+// TestGenerateCertificateNoNamesWarns: -generate-cert without names warns on the log; with -cert-ip it is silent.
+// An IPv4-mapped -cert-ip names the IPv4 address in both the CN and the SAN.
+func TestGenerateCertificateNoNamesWarns(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	generateFiles(t)
+	if !strings.Contains(logged.String(), "warning: -generate-cert without -cert-ip or -cert-dns") {
+		t.Fatalf("no warning: %q", logged.String())
+	}
+	logged.Reset()
+	cert, _, _ := generateFiles(t, "-cert-ip", "::ffff:203.0.113.5")
+	if logged.Len() != 0 {
+		t.Fatalf("a warning with -cert-ip: %q", logged.String())
+	}
+	certificate := readCertificate(t, cert)
+	if certificate.Subject.CommonName != "203.0.113.5" || len(certificate.IPAddresses) != 1 ||
+		certificate.IPAddresses[0].String() != "203.0.113.5" {
+		t.Fatalf("CN %q, SAN %v", certificate.Subject.CommonName, certificate.IPAddresses)
 	}
 }

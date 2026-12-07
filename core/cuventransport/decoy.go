@@ -54,7 +54,7 @@ var (
 // relay-wide: about 64 bodies of decoyBodyLimit. Tests shrink it.
 //
 // It keeps unauthenticated memory bounded on a TCP port with the carrier,
-// whose HTTP/2 connections grant TCPCarrierWindow (8 MiB): the server
+// whose HTTP/2 connections grant relayCarrierWindow (8 MiB): the server
 // buffers a request body until its handler reads it, so a decoy that waited
 // for its origin with the body unread let each of the 512 connections hold
 // 8 MiB, 4 GiB in all, where Go's default window allowed 512 MiB. So the
@@ -71,9 +71,20 @@ var discardLog = log.New(io.Discard, "", 0)
 
 // newDecoyHandler returns the handler for every request that is not an
 // authorized CONNECT-UDP request: a reverse proxy to opts.DecoyURL, static
-// files from opts.DecoyDir, or an empty 404 response. The returned function
-// releases the static file root.
+// files from opts.DecoyDir, or, without either (the default install), the
+// stock Go server's answer for a path it does not serve: http.NotFound's
+// 19-byte text/plain 404 with nosniff, for every method (DESIGN19 PROBE-2:
+// an empty 404 was a Cuven-specific answer). The returned function releases
+// the static file root.
 func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
+	h, release, err := newDecoy(opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return countDecoy(h, opts.Counters), release, nil
+}
+
+func newDecoy(opts HTTPS3Options) (http.Handler, func(), error) {
 	var handler http.Handler
 	release := func() {}
 	switch {
@@ -105,12 +116,10 @@ func newDecoyHandler(opts HTTPS3Options) (http.Handler, func(), error) {
 			files.ServeHTTP(w, r)
 		})
 	default:
-		handler = dropBody(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		})
+		return dropBody(http.NotFound), release, nil
 	}
-	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); other decoys and the
-	// persona off keep the empty 404.
+	// The persona's static decoy answers CONNECT itself, as the reference does (a 308 to "/"); the other decoys keep
+	// the empty 404 for it.
 	personaConnect := opts.DecoyURL == "" && opts.DecoyDir != "" && !opts.NoServerPersona
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect && !personaConnect {
@@ -700,6 +709,9 @@ func (c *limitConn) Read(p []byte) (int, error) {
 	if len(c.prefix) > 0 {
 		n := copy(p, c.prefix)
 		c.prefix = c.prefix[n:]
+		if len(c.prefix) == 0 {
+			c.prefix = nil // the peek's buffer (up to one TLS record) is not kept for the connection's life
+		}
 		return n, nil
 	}
 	return c.Conn.Read(p)

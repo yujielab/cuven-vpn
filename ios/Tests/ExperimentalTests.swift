@@ -219,6 +219,14 @@ final class ExperimentalTests: XCTestCase {
         XCTAssertNil((object?["a"] as? [String: Any])?["solomonWakes"], "absent for other runs")
     }
 
+    /// 提前安装隧道设置's arm B holds traffic while connecting: 对比测试 says so.
+    func testEarlySettingsRunSaysArmBHoldsTraffic() {
+        let run = ComparisonRun(feature: Self.feature("early-settings"))
+        XCTAssertEqual(run.armNote, "B 组：此组在连接建立前会暂停网络")
+        XCTAssertTrue(run.report(appVersion: "1").contains("此组在连接建立前会暂停网络"))
+        XCTAssertNil(ComparisonRun(feature: Self.feature("f")).armNote)
+    }
+
     func testAnUnendedConnectionIsClosedByTheNextStart() {
         var run = ComparisonRun(feature: Self.feature("f"))
         _ = run.start(at: t0)

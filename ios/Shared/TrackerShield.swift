@@ -269,6 +269,21 @@ struct PrivacyReport: Codable, Equatable, Sendable {
         case v, state, strict, version, gates, categories, byService, uncheckedECH, ownDNS, pauseSeconds, revision
     }
 
+    /// An empty report in `state` (version 1, no counts).
+    init(state: State) {
+        v = 1
+        self.state = state
+        strict = false
+        version = 0
+        gates = [:]
+        categories = [:]
+        byService = []
+        uncheckedECH = 0
+        ownDNS = 0
+        pauseSeconds = 0
+        revision = 0
+    }
+
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         v = try c.decode(Int.self, forKey: .v)
@@ -315,7 +330,7 @@ struct PrivacyReport: Codable, Equatable, Sendable {
 
     /// The report of a session whose shield could not start although 追踪器拦截 is on: nothing is
     /// blocked, which the card shows as a fault.
-    static let unavailable = decode(Data(#"{"v":1,"state":"fault"}"#.utf8))!
+    static let unavailable = PrivacyReport(state: .fault)
 }
 
 /// How the extension starts the session's shield (`MobileNewShield`, handoff/shield.md §1).

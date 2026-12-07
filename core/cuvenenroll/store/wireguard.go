@@ -205,6 +205,20 @@ func (w execWireGuard) PresharedKeys(ctx context.Context) (map[string][]byte, er
 	return keys, nil
 }
 
+// RemovePeer runs "wg set wg-cuven peer PEER remove" (DESIGN19 PRIV-2's scrub; a sync adds it back).
+func (w execWireGuard) RemovePeer(ctx context.Context, peer string) error {
+	if w.path == "" {
+		return errNoWireGuard
+	}
+	if !validKeyText(peer) {
+		return errors.New("invalid peer key")
+	}
+	if err := w.command(ctx, "set", InterfaceName, "peer", peer, "remove").Run(); err != nil {
+		return errors.New("wg set failed")
+	}
+	return nil
+}
+
 // SetPresharedKey runs "wg set wg-cuven peer PEER preshared-key /proc/self/fd/3" with the key on an inherited
 // pipe, as SyncConf does: no key touches the disk or a command line. A nil key is removed (/dev/null).
 func (w execWireGuard) SetPresharedKey(ctx context.Context, peer string, psk []byte) error {

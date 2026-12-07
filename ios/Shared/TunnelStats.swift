@@ -97,6 +97,26 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// Wakes of the session while it ran Cuven Solomon with a usable path, and how many of them
     /// redialled (唤醒后立即重连's 对比测试, DESIGN19 REL-B); nil from an extension that predates it.
     var wakes: Wakes? = nil
+    /// How the tunnel's HTTPS/3 carriers sent their envelopes: cumulative over every HTTPS/3 carrier
+    /// this tunnel session has had (the counts survive reconnects and a fallback to TCP and back).
+    /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
+    /// and from an extension that predates it.
+    var http3Packets: HTTP3Packets? = nil
+
+    struct HTTP3Packets: Codable, Equatable, Sendable {
+        let datagrams: Int64
+        let capsules: Int64
+        let drops: Int64
+
+        /// From the engine's cumulative counters, only while on HTTPS/3 and only when all are counted.
+        init?(carrier: String?, live: CoreStatsValues?) {
+            guard carrier == "https3", let live, live.datagramsSent >= 0, live.capsulesSent >= 0,
+                  live.capsuleDrops >= 0 else { return nil }
+            datagrams = live.datagramsSent
+            capsules = live.capsulesSent
+            drops = live.capsuleDrops
+        }
+    }
 
     struct Wakes: Codable, Equatable, Sendable {
         let solomon: Int64
@@ -117,6 +137,11 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
         var switches: Int64?
         /// Falls back to NewReno after a controller broke an invariant (`ccFallbacks`).
         var fallbacks: Int64?
+        /// BBRv3 was chosen and NewReno uploads instead: BBRv3 has not passed its gate. nil when not
+        /// so, and from an extension that predates it.
+        var bbr3Unavailable: Bool?
+        /// The upload controller asked for, 自动 resolved: "newreno" | "breaker" | "bbr3"; nil unknown.
+        var requested: String?
 
         /// nil for mode 0 (NewReno): nothing experimental to show.
         init?(mode: Int64, live: CoreStatsValues?) {
@@ -126,6 +151,8 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
             download = live.flatMap { Self.known($0.tunnelCCDownload, ["newreno", "breaker", "bbr3", "none"]) }
             switches = live.flatMap { $0.tunnelCCAutoSwitches >= 0 ? $0.tunnelCCAutoSwitches : nil }
             fallbacks = live.flatMap { $0.tunnelCCFallbacks >= 0 ? $0.tunnelCCFallbacks : nil }
+            bbr3Unavailable = live?.tunnelCCBBR3Unavailable == true ? true : nil
+            requested = live.flatMap { Self.known($0.tunnelCCRequested, ["newreno", "breaker", "bbr3"]) }
         }
 
         private static func known(_ value: String, _ names: Set<String>) -> String? {
@@ -320,6 +347,12 @@ struct CoreStatsValues: Equatable, Sendable {
     /// changes (-1 unless 自动) and the fallbacks to NewReno (-1 unknown).
     var tunnelCCUpload = "", tunnelCCDownload = ""
     var tunnelCCAutoSwitches: Int64 = -1, tunnelCCFallbacks: Int64 = -1
+    var tunnelCCBBR3Unavailable = false
+    var tunnelCCRequested = ""
+    /// Envelopes the tunnel's HTTPS/3 carriers sent as QUIC DATAGRAMs, sent as DATAGRAM capsules on the
+    /// request stream, and dropped for want of the relay's receive window, cumulative for the tunnel
+    /// session; -1 when not counted.
+    var datagramsSent: Int64 = -1, capsulesSent: Int64 = -1, capsuleDrops: Int64 = -1
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -528,7 +561,8 @@ extension TunnelStatsSnapshot {
             memory: memory,
             tunnelCC: TunnelCC(mode: facts.tunnelCC, live: live),
             privacy: privacy,
-            wakes: facts.wakes
+            wakes: facts.wakes,
+            http3Packets: HTTP3Packets(carrier: carrier, live: live)
         )
     }
 }

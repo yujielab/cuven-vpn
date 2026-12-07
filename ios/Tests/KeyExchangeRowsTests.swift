@@ -29,11 +29,14 @@ final class KeyExchangeRowsTests: XCTestCase {
 
     /// 后量子前向安全, once wired: raw UDP's envelope exchange and WireGuard's rotated preshared key.
     func testPostQuantumForwardSecrecyRows() {
-        let udp = KeyExchangeRows.rows(transport: "cuvenWG", carrier: "udp", tlsGroup: nil, pqForward: true)
+        // A raw-UDP-only profile: the envelope exchange, no PSK rotation.
+        let udp = KeyExchangeRows.rows(transport: "cuvenWG", carrier: "udp", tlsGroup: nil, pqEnvelope: true)
         XCTAssertEqual(udp[1].value, "X25519 + ML-KEM-768（混合后量子，每次连接）")
-        XCTAssertEqual(udp[2].value, "X25519（Noise IK）+ 预共享密钥每 2 小时以 ML-KEM-768 更换")
-        let https3 = KeyExchangeRows.rows(transport: "cuvenWG", carrier: "https3", tlsGroup: "X25519", pqForward: true)
+        XCTAssertEqual(udp[2].value, "X25519（Noise IK）", "no rotation ran: the switch alone claims nothing")
+        // An HTTPS/3 profile with the relay's pqr grant, once a rotation ran.
+        let https3 = KeyExchangeRows.rows(transport: "cuvenWG", carrier: "https3", tlsGroup: "X25519", pskRotated: true)
         XCTAssertEqual(https3[1].value, "无独立交换（由服务器码中的密钥和 TLS 会话共同派生）")
+        XCTAssertEqual(https3[2].value, "X25519（Noise IK）+ 预共享密钥每次连接及每 2 小时以 ML-KEM-768 更换")
     }
 
     func testHysteria2AndUnknownTransports() {
