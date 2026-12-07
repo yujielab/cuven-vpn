@@ -264,7 +264,10 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	}
 	// From here the session's envelopes are bound to the TLS session: the exporter-bound codec, as on the 1-RTT
 	// path (Codec.Upgrade); no envelope has been opened yet (the carrier only queues them).
-	session, err := cuventransport.NewHTTPS3CodecSession(p.opts.relayKey, cuventransport.TLSSessionFromQUIC(state), carrier.stream.StreamID())
+	session, err := sessionCodecV4(p.opts.relayKey, state, carrier.stream.StreamID(), carrier.features)
+	if err == nil && session == nil {
+		session, err = cuventransport.NewHTTPS3CodecSession(p.opts.relayKey, cuventransport.TLSSessionFromQUIC(state), carrier.stream.StreamID())
+	}
 	if err == nil {
 		err = codec.Upgrade(session)
 	}

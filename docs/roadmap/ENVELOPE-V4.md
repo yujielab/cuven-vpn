@@ -212,8 +212,9 @@ code.
   stricter than the WireGuard inside (R3). Below the window, or a repeat inside it, the envelope is dropped. Tests:
   FEC-recovered sources (LOSSY-1, which arrive late) and Split pieces (two envelopes, possibly reordered) pass at
   reorder distances up to the window; a repeat is dropped.
-- **TCP:** in order and reliable, so the receiver requires exactly the previous counter plus one; any other value
-  fails, and there is no window.
+- **TCP:** in order, so the receiver requires each counter to exceed the highest so far; a repeat or an older
+  counter is a replay, dropped and not counted as a failure. Gaps are allowed: both TCP senders seal before
+  queueing, and a full queue drops sealed envelopes (R3). There is no window.
 - **Desync rule (R3):** after 1024 consecutive failed opens on one stream (a decode gone wrong after a gap, or
   garbage), the receiver closes the request, and the carrier opens a new one with a fresh key and counter.
   - A failed open is an envelope that fails authentication under every key currently valid for the stream.
@@ -234,6 +235,17 @@ code.
 - No downgrade is therefore possible, by key, not by arrival order. A reordered early datagram opens under the early
   key while that key is open (as in v3), and none can be opened as v3 under the exporter-bound key (R1).
 - The grant is bound to the authenticated request, so an on-path party cannot force v3 without breaking QUIC or TLS.
+- **The single, bounded exception (lead, option A).** The client seals its request flight (the probe and, with
+  握手合并, the initiation) before it reads the response that grants ev4. So the relay accepts at most 2 envelopes
+  under the v3 exporter-bound key of the same request, only as capsules on the request stream, and only before the
+  first v4 envelope has opened.
+  - A third v3 envelope, any v3 envelope after the first v4 one, and any v3 datagram are refused.
+  - The v3 and v4 keys are distinct derivations, so no key or nonce is shared.
+  - "Before the response" is enforced by stream order: the client writes v4 only after it reads the response, so
+    any v3 capsule after the first v4 one comes after the response.
+  - A relay that did not grant ev4 has no allowance and opens v3 as always.
+  - Tests: `TestV4RequestFlight` (two accepted, the third refused, v3 after v4 refused, a v3 datagram refused, an old
+    relay unaffected).
 
 ### 4.5 Relay key lookup
 
@@ -314,7 +326,7 @@ alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 |---|---|
 | Inner layout | TLS 1.3 inner plaintext, a constant 21 B (R1) |
 | Counter width | 4 bytes plus the desync rule (R3, lead) |
-| Window | HTTPS/3: at least 8192, WireGuard's size (lead, between R1's bounded window and R3's no window); TCP: strict +1 |
+| Window | HTTPS/3: at least 8192, WireGuard's size (lead, between R1's bounded window and R3's no window); TCP: strictly increasing, gaps allowed |
 | TCP key | exporter `EXPORTER-Cuven-H2-WireGuard-v4` with the stream ID as context; one stream per connection as a second layer (R1, R3) |
 | Transition | the early key keeps v3; the exporter-bound key opens v4 only (R1) |
 | Grant | one NEG bit 19 `ev4`, granted per carrier kind (`-envelope-v4=h3,tcp`) (lead) |
@@ -326,6 +338,10 @@ alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
 | Desync detail (R3) | what counts as a failed open; reset on success; 1 s to 60 s backoff, counted |
 | Empty or all-zero plaintext (R3) | malformed, refused, not a failed open |
 | Call sites (R1) | the full list in §3, including the ledger's envelopeOverhead and shield's MaxRepair; wireGuardMTU fixed |
+
+Synthetic traffic models stay v3 (lead): `modules/kind_shaper.go` and `shaping/train` use v3's overhead only to
+generate synthetic v3 traffic for module acceptance and the lab trainer, never to seal. The runtime size policy gets
+minWire from the codec. They change when v4 becomes a default candidate; that is shape's decision.
 
 Order of work once R1 and R3 agree:
 
