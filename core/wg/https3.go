@@ -156,7 +156,8 @@ type https3Carrier struct {
 	// (CoDel); set with the connection (the perf harness has none).
 	srtt func() time.Duration
 	// capsules counts envelopes sent as DATAGRAM capsules, and capsuleDrops
-	// those dropped because the relay's receive window had no room.
+	// those dropped: no room in the relay's receive window, or over the unsent backlog bound
+	// (TryWriteAll's ErrWouldBlock either way, which SendConnectUDPPath reports as DroppedCapsule).
 	capsules, capsuleDrops atomic.Uint64
 	// datagrams counts data envelopes handed to quic-go as DATAGRAMs (or
 	// refused by it for another reason than size).
