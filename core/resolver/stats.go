@@ -43,13 +43,17 @@ type Stats struct {
 	Adopted uint64
 	// Rebind counts public names answered with private addresses only (局域网重绑定防护), blocked or not.
 	Rebind uint64
-	// 快速解析: CacheHits fresh answers from the cache, StaleServed expired ones served while refreshed, Prefetches
-	// background refreshes, Coalesced queries that joined one in flight, RaceWins races won by an upstream other than
-	// the primary, Siblings A/AAAA fetches for the other family.
-	CacheHits, StaleServed, Prefetches, Coalesced, RaceWins, Siblings uint64
 	// LatencyP50Ms and LatencyP95Ms are the upstream's answer times this session, in milliseconds (bucket upper
 	// bounds; -1 before the first answer).
 	LatencyP50Ms, LatencyP95Ms int64
+	// CacheHits counts queries answered from the answer cache (StaleServed of them, or after an upstream failure,
+	// with an expired answer); Prefetches background refreshes started.
+	CacheHits, StaleServed, Prefetches uint64
+	// Coalesced counts queries answered with an identical query's upstream answer (no query of their own).
+	Coalesced uint64
+	// RaceWins counts races won by an upstream other than the one in use; Siblings A/AAAA fetches of the other
+	// family started for a missed question.
+	RaceWins, Siblings uint64
 }
 
 // Stats returns the resolver's counts.
@@ -62,9 +66,8 @@ func (r *Resolver) Stats() Stats {
 		Truncated: s.truncated.Load(), OPTPassed: s.optPassed.Load(), QueueFull: s.queueFull.Load(),
 		Faults: s.faults.Load(), Faulted: r.faulted.Load(),
 		TCPConns: s.tcpConns.Load(), TCPRefused: s.tcpRefused.Load(), TCPQueries: s.tcpQueries.Load(), Probes: s.probes.Load(), Rebind: s.rebind.Load(), Adopted: s.adopted.Load(),
-		CacheHits: s.cacheHits.Load(), StaleServed: s.staleServed.Load(), Prefetches: s.prefetches.Load(),
-		Coalesced: s.coalesced.Load(), RaceWins: s.raceWins.Load(), Siblings: s.siblings.Load(),
 		LatencyP50Ms: s.latency.quantile(0.50), LatencyP95Ms: s.latency.quantile(0.95),
+		CacheHits: s.cacheHits.Load(), StaleServed: s.staleServed.Load(), Prefetches: s.prefetches.Load(), Coalesced: s.coalesced.Load(), RaceWins: s.raceWins.Load(), Siblings: s.siblings.Load(),
 	}
 }
 

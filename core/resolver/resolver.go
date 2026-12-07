@@ -12,7 +12,9 @@
 //     moves the resolver to a reported fault in which it drops every such packet; the engine's packet policy drops
 //     the addresses too, so a missing resolver cannot leak a query past the relay either (TestNoResolverEgress).
 //   - I8 name hygiene: a name is decoded only into a fixed slot, zeroed after the verdict; query and answer buffers
-//     are zeroed when the answer has been handed on. There is no cache and nothing is kept per name.
+//     are zeroed when the answer has been handed on. The answer cache (cache.go, on unless Config.DisableCache)
+//     keeps answers per name in memory only, until their TTL and stale windows end, the upstream changes or the
+//     resolver closes, and zeroes them when dropped.
 //   - Fidelity (edns.go): the client sees its own ID and EDNS state; otherwise the server's answer.
 package resolver
 
@@ -77,21 +79,14 @@ type Config struct {
 	// Rebind is the 局域网重绑定防护 mode: the zero value counts private-only answers; RebindBlock (实验性, only
 	// where the device may reach its LAN) answers them with no data.
 	Rebind RebindMode
-
-	// Fast turns on 快速解析 (fast.go): the answer cache with serve-stale, prefetch, coalescing, the parallel race
-	// and A/AAAA sibling fetches. core/mobile turns it on by default.
-	Fast bool
-	// Race are further upstreams asked in parallel with Upstream when Fast (not with 分散解析); the first good
-	// answer wins. RaceHedge delays them (0: at once).
+	// DisableCache turns off the answer cache with prefetch and serve-stale (cache.go); the zero value keeps it on.
+	DisableCache bool
+	// Race are further upstreams asked in parallel with the upstream in use (fast.go; not with 分散解析); the
+	// first good answer wins. RaceHedge delays them (0: at once).
 	Race      []Upstream
 	RaceHedge time.Duration
-	// FallbackHedge, when positive and Fast, starts the plain Fallback that long after the encrypted upstreams
-	// instead of only after they all failed.
-	FallbackHedge time.Duration
-	// CacheEntries bounds the cache (0: 2048); StaleFor is how long past its TTL an answer is still served (0: 6 h;
-	// negative: never).
-	CacheEntries int
-	StaleFor     time.Duration
+	// Siblings turns on the A/AAAA sibling fetch (fast.go; with the cache only). core/mobile turns it on.
+	Siblings bool
 }
 
 const (
@@ -121,8 +116,6 @@ type Resolver struct {
 	sem    chan struct{}
 	out    chan []byte
 	tcp    *terminator
-	// fc is 快速解析's state, nil when off.
-	fc *fastCache
 
 	// queued counts the bytes waiting in out.
 	queued atomic.Int64
@@ -133,7 +126,24 @@ type Resolver struct {
 	mu     sync.RWMutex
 	closed atomic.Bool
 	stats  counters
+	// cache is the answer cache, or nil (Config.DisableCache).
+	cache *answerCache
+	// racer is the parallel race over the upstream in use and Config.Race, or nil.
+	racer *raceUpstream
+	// inflight holds the queries waiting on an identical one already upstream (with the cache only).
+	inflightMu sync.Mutex
+	inflight   map[string][]waiter
 }
+
+// waiter is a query answered with another's upstream answer.
+type waiter struct {
+	j     *job
+	limit int
+	to    replier
+}
+
+// maxWaiters bounds the queries waiting on one upstream query.
+const maxWaiters = 16
 
 type filterSlot struct{ f Filter }
 
@@ -152,6 +162,9 @@ func (r *Resolver) upstream() *upstreamSlot { return r.up.Load() }
 func (r *Resolver) SetUpstream(up Upstream, encrypted bool, fallback Upstream) {
 	if up != nil {
 		r.up.Store(&upstreamSlot{up: up, encrypted: encrypted, fallback: fallback})
+		if r.cache != nil {
+			r.cache.clear() // another provider's answers are not this one's
+		}
 	}
 }
 
@@ -166,10 +179,7 @@ func (r *Resolver) fallbackFor(j *job) Upstream {
 
 // upstreamFor returns the upstream of a query: its 分散解析 provider when spreading, else the upstream in use.
 func (r *Resolver) upstreamFor(j *job) Upstream {
-	if len(r.cfg.Spread) > 1 {
-		return r.cfg.Spread[j.shard]
-	}
-	return r.upstream().up
+	return r.upstreamForShard(j.shard)
 }
 
 // Encrypted reports whether the upstream in use is encrypted.
@@ -194,10 +204,11 @@ func New(cfg Config) (*Resolver, error) {
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.up.Store(&upstreamSlot{up: cfg.Upstream, encrypted: cfg.Encrypted, fallback: cfg.Fallback})
 	r.tcp = newTerminator(r)
-	if cfg.Fast {
-		r.fc = newFastCache(&cfg)
-		r.wg.Add(1)
-		go r.sweep()
+	if len(cfg.Race) > 0 && len(cfg.Spread) <= 1 {
+		r.racer = &raceUpstream{r: r}
+	}
+	if !cfg.DisableCache {
+		r.cache = newAnswerCache(nil)
 	}
 	if cfg.Filter != nil {
 		r.SetFilter(cfg.Filter)
@@ -301,6 +312,11 @@ type job struct {
 	query  []byte
 	answer []byte
 	out    []byte
+	// key is the query's cache key ("" without a cache); cached marks an answer replayed from the cache; lead marks
+	// the upstream query identical ones wait on.
+	key    string
+	cached bool
+	lead   bool
 }
 
 // jobs pools the per-query state. A waiting query holds only its message and the prepared query; the answer and the
@@ -317,6 +333,7 @@ func (j *job) release() {
 	j.m.q.name.wipe()
 	j.am.q.name.wipe()
 	j.answer, j.out = nil, nil
+	j.key, j.cached, j.lead = "", false, false
 	if cap(j.msg) > 4096 {
 		j.msg = make([]byte, 0, 512) // a rare large query does not pin its buffer in the pool
 	}
@@ -374,8 +391,27 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		j.release()
 		return true
 	}
-	if r.fc != nil {
-		return r.fastResolve(j, limit, to)
+	if r.cache != nil {
+		j.key = cacheKey(j.msg, &j.m)
+		if hit, state, refresh := r.cache.lookup(j.key); state != cacheMiss {
+			r.stats.cacheHits.Add(1)
+			if state == cacheStale {
+				r.stats.staleServed.Add(1)
+			}
+			if refresh != nil {
+				r.refresh(refresh)
+			}
+			j.cached = true
+			func() {
+				defer r.recoverFault()
+				r.answer(j, limit, to, hit, nil)
+			}()
+			j.release()
+			return true
+		}
+		if r.join(j, limit, to) {
+			return true // answered with the identical query's answer
+		}
 	}
 	select {
 	case r.sem <- struct{}{}:
@@ -383,6 +419,12 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 		r.stats.busy.Add(1)
 		j.release()
 		return false
+	}
+	if j.key != "" {
+		r.lead(j)
+		if r.cfg.Siblings {
+			r.sibling(j)
+		}
 	}
 	if async, ok := r.upstreamFor(j).(AsyncUpstream); ok {
 		r.startAsync(async, j, limit, to)
@@ -392,6 +434,9 @@ func (r *Resolver) resolve(msg []byte, limit int, to replier) (answering bool) {
 	if r.closed.Load() {
 		r.mu.RUnlock()
 		<-r.sem
+		if j.lead {
+			r.answerWaiters(j, nil, errClosed) // closed: they are abandoned
+		}
 		j.release()
 		return false
 	}
@@ -476,6 +521,97 @@ func (r *Resolver) exchange(j *job, limit int, to replier) {
 	r.answer(j, limit, to, answer, err)
 }
 
+// join parks j behind an identical query already upstream and reports whether it did.
+func (r *Resolver) join(j *job, limit int, to replier) bool {
+	r.inflightMu.Lock()
+	defer r.inflightMu.Unlock()
+	ws, ok := r.inflight[j.key]
+	if !ok || len(ws) >= maxWaiters {
+		return false
+	}
+	r.inflight[j.key] = append(ws, waiter{j: j, limit: limit, to: to})
+	r.stats.coalesced.Add(1)
+	return true
+}
+
+// lead makes j the query identical ones wait on, unless one already is.
+func (r *Resolver) lead(j *job) {
+	r.inflightMu.Lock()
+	defer r.inflightMu.Unlock()
+	if r.inflight == nil {
+		r.inflight = map[string][]waiter{}
+	}
+	if _, ok := r.inflight[j.key]; !ok {
+		r.inflight[j.key] = nil
+		j.lead = true
+	}
+}
+
+// answerWaiters answers the queries waiting on j with copies of its upstream answer (or its failure).
+func (r *Resolver) answerWaiters(j *job, answer []byte, err error) {
+	r.inflightMu.Lock()
+	ws := r.inflight[j.key]
+	delete(r.inflight, j.key)
+	r.inflightMu.Unlock()
+	j.lead = false
+	for _, w := range ws {
+		func() {
+			defer w.j.release()
+			defer r.recoverFault()
+			var a []byte
+			if answer != nil {
+				a = append([]byte(nil), answer...)
+			}
+			w.j.query = append(w.j.query[:0], j.query...)
+			w.j.cached = true // the leader stores it
+			r.answer(w.j, w.limit, w.to, a, err)
+		}()
+	}
+}
+
+// refresh asks the upstream again for a cached question in the background (prefetch, or a stale entry answered),
+// within the in-flight limit, and stores the answer.
+func (r *Resolver) refresh(job *refreshJob) {
+	r.mu.RLock()
+	if r.closed.Load() {
+		r.mu.RUnlock()
+		r.cache.done(job.key)
+		return
+	}
+	select {
+	case r.sem <- struct{}{}:
+	default:
+		r.mu.RUnlock()
+		r.cache.done(job.key) // busy: the next hit tries again
+		return
+	}
+	r.wg.Add(1)
+	r.mu.RUnlock()
+	r.stats.prefetches.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer func() { <-r.sem }()
+		defer r.cache.done(job.key)
+		defer r.recoverFault()
+		up := r.upstreamForShard(job.shard)
+		ctx, cancel := context.WithTimeout(r.ctx, exchangeTimeout)
+		defer cancel()
+		answer, err := up.Exchange(ctx, job.query, nil)
+		if err != nil {
+			r.stats.upstreamFailures.Add(1)
+			return
+		}
+		var qm, am message
+		if parse(job.query, &qm) != nil || parse(answer, &am) != nil || !sameQuestion(job.query, &qm, answer, &am) {
+			return
+		}
+		qm.q.name.wipe()
+		am.q.name.wipe()
+		r.cache.store(job.key, answer, job.query, job.shard)
+		clear(answer)
+	}()
+}
+
 // startAsync asks an asynchronous upstream; the answer completes the query from the upstream's goroutine, and only
 // a failure that needs the plain fallback takes a goroutine of its own.
 func (r *Resolver) startAsync(up AsyncUpstream, j *job, limit int, to replier) {
@@ -525,12 +661,26 @@ func (r *Resolver) answerSafe(j *job, limit int, to replier, answer []byte, err 
 // answer turns the upstream's answer (or failure) into the client's answer.
 func (r *Resolver) answer(j *job, limit int, to replier, answer []byte, err error) {
 	j.answer = answer
+	if j.lead {
+		r.answerWaiters(j, answer, err)
+	}
 	if r.closed.Load() {
 		abandon(to)
 		return
 	}
+	if err != nil && r.cache != nil && j.key != "" && r.ctx.Err() == nil {
+		if stale := r.cache.stale(j.key); stale != nil {
+			// RFC 8767: the last answer, with a short TTL, rather than SERVFAIL or silence.
+			r.stats.staleServed.Add(1)
+			answer, err, j.cached = stale, nil, true
+			j.answer = answer
+		}
+	}
 	if err == nil {
 		err = parse(answer, &j.am)
+		if err == nil && r.cache != nil && j.key != "" && !j.cached && sameQuestion(j.msg, &j.m, answer, &j.am) {
+			r.cache.store(j.key, answer, j.query, j.shard)
+		}
 	}
 	if err == nil && j.am.h.rcode == rcodeNoError && r.cfg.Rebind != RebindOff && privateOnly(answer, &j.am) &&
 		!rebindAllowed(j.am.q.name.bytes()) {
@@ -672,10 +822,10 @@ func (r *Resolver) Close() {
 	}
 	r.cancel()
 	r.wg.Wait()
-	if r.fc != nil {
-		r.fc.flush()
-	}
 	r.tcp.close()
+	if r.cache != nil {
+		r.cache.clear()
+	}
 	for {
 		select {
 		case p := <-r.out:
