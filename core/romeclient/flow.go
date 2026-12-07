@@ -326,7 +326,7 @@ func (f *flow) Read(b []byte) (int, error) {
 				continue
 			}
 			if due > 0 {
-				_ = a.sendRaw(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: due}}))
+				a.post(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: due}}))
 			}
 			return n, nil
 		}
@@ -423,7 +423,7 @@ func (f *flow) finishIfDone() {
 		return
 	}
 	if a != nil {
-		_ = a.sendRaw(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: final}}))
+		a.post(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: f.id, Received: final}}))
 	}
 	f.cnd.Broadcast()
 	f.buf.Release()
@@ -528,6 +528,6 @@ func (s *Session) sendAcks(a *attachment) {
 	}
 	s.mu.Unlock()
 	if len(acks) > 0 {
-		_ = a.sendRaw(rome.AppendFlowAcks(nil, acks))
+		a.post(rome.AppendFlowAcks(nil, acks)) // never blocks supervise (review B)
 	}
 }
