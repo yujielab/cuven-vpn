@@ -41,6 +41,9 @@ const (
 	// DefaultActive is how recent a flow's last ACK must be for the next one to be held.
 	DefaultActive = 50 * time.Millisecond
 
+	// DefaultSegment is the inner segment size the byte target counts in (inner MTU 1280 minus 40).
+	DefaultSegment = 1240
+
 	holdFlows = 32  // flows tracked at once
 	holdBytes = 128 // largest pure ACK held (IPv6 + TCP with timestamps is 72 B)
 )
@@ -52,8 +55,10 @@ type holdEntry struct {
 	last    int64  // when the flow's last pure ACK arrived, unix nanoseconds
 	lastAck uint32 // its acknowledgment number
 	held    bool
-	merged  int   // ACKs folded into the held one, itself included
-	due     int64 // when the held ACK must leave
+	merged  int    // ACKs folded into the held one, itself included
+	sentAck uint32 // the acknowledgment number the flow last sent
+	target  uint32 // bytes the next sent ACK should cover, drawn per sent ACK
+	due     int64  // when the held ACK must leave
 	buf     [holdBytes]byte
 	n       int
 	l4      int
@@ -64,6 +69,8 @@ type Holder struct {
 	hold     time.Duration
 	maxMerge int
 	active   time.Duration
+	segment  uint32
+	rng      uint64
 	now      func() time.Time
 	// write sends a packet into the tunnel. It is called with the Holder's lock held, from Shape's caller or from the
 	// timer, so packets of one flow leave in order and a held buffer is never reused while it is being written.
@@ -88,7 +95,8 @@ func NewHolder(hold time.Duration, maxMerge int, write func([]byte) error) *Hold
 	if maxMerge < 2 {
 		maxMerge = DefaultMaxMerge
 	}
-	h := &Holder{hold: hold, maxMerge: maxMerge, active: DefaultActive, now: time.Now, write: write}
+	h := &Holder{hold: hold, maxMerge: maxMerge, active: DefaultActive, segment: DefaultSegment, now: time.Now,
+		write: write, rng: uint64(time.Now().UnixNano()) | 1}
 	h.timer = time.AfterFunc(time.Hour, h.expire)
 	h.timer.Stop()
 	return h
@@ -110,6 +118,26 @@ func (h *Holder) Close() {
 	h.flushAll()
 }
 
+// SetSegment sets the segment size the byte target counts in (the inner MSS); values below 500 are ignored.
+func (h *Holder) SetSegment(bytes int) {
+	if bytes >= 500 {
+		h.mu.Lock()
+		h.segment = uint32(bytes)
+		h.mu.Unlock()
+	}
+}
+
+// Write is Shape for one packet, without allocating.
+func (h *Holder) Write(packet []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.examined++
+	now := h.now().UnixNano()
+	err := h.one(packet, now, h.write)
+	h.arm(now)
+	return err
+}
+
 // Shape sends packets through write, in order, holding and merging pure ACKs as described above. It stops at, and
 // returns, the first error write returns other than one skip reports as skippable; sent counts the packets written.
 func (h *Holder) Shape(packets [][]byte, skip func(error) bool) (sent int, err error) {
@@ -128,33 +156,56 @@ func (h *Holder) Shape(packets [][]byte, skip func(error) bool) (sent int, err e
 	}
 	h.examined += uint64(len(packets))
 	for _, packet := range packets {
-		if h.closed {
-			if err = out(packet); err != nil {
-				return sent, err
-			}
-			continue
-		}
-		class, l4 := classify(packet)
-		switch class {
-		case classOther:
-			err = out(packet)
-		case classBarrier:
-			h.flushAll()
-			err = out(packet)
-		case classFlow:
-			if i := h.find(packet, l4); i >= 0 {
-				h.release(i)
-			}
-			err = out(packet)
-		case classAck:
-			err = h.ack(packet, l4, now, out)
-		}
-		if err != nil {
+		if err = h.one(packet, now, out); err != nil {
 			return sent, err
 		}
 	}
 	h.arm(now)
 	return sent, nil
+}
+
+// one handles one packet.
+func (h *Holder) one(packet []byte, now int64, out func([]byte) error) error {
+	if h.closed {
+		return out(packet)
+	}
+	class, l4 := classify(packet)
+	switch class {
+	case classBarrier:
+		h.flushAll()
+	case classFlow:
+		if i := h.find(packet, l4); i >= 0 {
+			h.release(i)
+			// A segment with ACK set reports its acknowledgment number too.
+			if tcp := packet[l4:]; len(tcp) >= 14 && tcp[13]&0x10 != 0 {
+				e := &h.entries[i]
+				if a := binary.BigEndian.Uint32(tcp[8:12]); int32(a-e.sentAck) > 0 {
+					e.sentAck = a
+				}
+			}
+		}
+	case classAck:
+		return h.ack(packet, l4, now, out)
+	}
+	return out(packet)
+}
+
+// draw returns the bytes the next sent ACK of a flow should cover: 2 segments with probability 0.7, 3 with 0.3 (a
+// mean of 2.3 segments per ACK, the plain HTTP/3 profile's 0.44 ACKs per full-size data packet).
+func (h *Holder) draw() uint32 {
+	h.rng ^= h.rng << 13
+	h.rng ^= h.rng >> 7
+	h.rng ^= h.rng << 17
+	if h.rng%10 < 3 {
+		return 3 * h.segment
+	}
+	return 2 * h.segment
+}
+
+// sent records that the flow's ACK with acknowledgment number a left.
+func (h *Holder) sent(e *holdEntry, a uint32) {
+	e.sentAck = a
+	e.target = h.draw()
 }
 
 // ack handles one pure ACK.
@@ -168,29 +219,37 @@ func (h *Holder) ack(packet []byte, l4 int, now int64, out func([]byte) error) e
 		}
 		e := &h.entries[i]
 		e.last, e.lastAck = now, current.ack
+		h.sent(e, current.ack)
 		return out(packet) // a new or quiet flow: no hold
 	}
 	e := &h.entries[i]
 	quiet := now-e.last > int64(h.active)
 	duplicate := current.ack == e.lastAck
 	e.last, e.lastAck = now, current.ack
+	// covered: this ACK reaches the flow's byte target, so it leaves now.
+	covered := uint32(current.ack-e.sentAck) >= e.target && int32(current.ack-e.sentAck) > 0
 	if e.held {
 		heldAck := ack{packet: e.buf[:e.n], l4: e.l4}
 		heldAck.seq = binary.BigEndian.Uint32(e.buf[e.l4+4:])
 		heldAck.ack = binary.BigEndian.Uint32(e.buf[e.l4+8:])
-		if !duplicate && e.merged < h.maxMerge && supersedes(&current, &heldAck) {
-			// Replace the held ACK; keep its deadline, so no acknowledgment waits longer than hold.
+		if !duplicate && supersedes(&current, &heldAck) {
+			// The held ACK says nothing this one does not.
 			h.merged++
 			e.merged++
-			if e.merged >= h.maxMerge {
+			if covered || e.merged >= h.maxMerge {
 				e.held = false
+				h.sent(e, current.ack)
 				return out(packet)
 			}
+			// Keep the held ACK's deadline, so no acknowledgment waits longer than hold.
 			return h.store(e, packet, l4)
 		}
 		h.release(i)
 	}
-	if quiet || duplicate || len(packet) > holdBytes {
+	if quiet || duplicate || covered || len(packet) > holdBytes {
+		if !duplicate {
+			h.sent(e, current.ack)
+		}
 		return out(packet)
 	}
 	e.merged = 1
@@ -218,6 +277,7 @@ func (h *Holder) release(i int) {
 		return
 	}
 	e.held = false
+	h.sent(e, binary.BigEndian.Uint32(e.buf[e.l4+8:]))
 	_ = h.write(e.buf[:e.n])
 }
 

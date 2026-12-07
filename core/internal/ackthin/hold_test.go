@@ -23,6 +23,7 @@ func newHoldRig(maxMerge int) *holdRig {
 		return nil
 	})
 	r.h.now = func() time.Time { return r.clock }
+	r.h.SetSegment(1 << 20) // no byte target unless a test sets one
 	return r
 }
 
@@ -93,5 +94,25 @@ func TestHoldDuplicateAndDataFlush(t *testing.T) {
 	r.send(build(data)) // flushes 3000 first
 	if got := r.got(); !equalU32(got, []uint32{1000, 2000, 2000, 3000, 0}) {
 		t.Fatalf("sent %v", got)
+	}
+}
+
+func TestHoldByteTarget(t *testing.T) {
+	r := newHoldRig(8)
+	defer r.h.Close()
+	r.h.SetSegment(1000) // target 2000 or 3000 bytes
+	r.send(build(pure(10000)))
+	for a := uint32(11000); a <= 30000; a += 1000 {
+		r.send(build(pure(a)))
+	}
+	got := r.got()
+	// 20 ACKs after the first, one per 2 or 3: between 7 and 10 sent, each covering 2000 or 3000 bytes.
+	if len(got) < 7 || len(got) > 11 {
+		t.Fatalf("sent %v", got)
+	}
+	for i := 1; i < len(got); i++ {
+		if d := got[i] - got[i-1]; d != 2000 && d != 3000 {
+			t.Fatalf("sent %v: step %d", got, d)
+		}
 	}
 }

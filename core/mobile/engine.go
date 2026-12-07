@@ -198,9 +198,6 @@ type session struct {
 	// ackthin, when set, thins the device's pure TCP acknowledgments before they are encrypted (DESIGN14 P7, X8);
 	// nil sends every packet.
 	ackthin *ackthin.Thinner
-	// ackhold, when set, holds and merges the device's pure TCP ACKs across batches (确认包整形,
-	// experimental_ackshape.go); it sends what it is given through the tunnel itself. nil sends at once.
-	ackhold *ackthin.Holder
 	// shaper is the provable size shaper of mode 1, for Stats; nil otherwise.
 	shaper shaperStatsSource
 	// cc is the tunnel's controllers for Stats (watchCC); nil when the tunnel does not report them.
@@ -663,7 +660,6 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	if ackThinning.Load() && carrier != carrierHY2 {
 		live.ackthin = &ackthin.Thinner{}
 	}
-	live.ackhold = e.newACKShape(live, carrier, policy)
 	var count uint64
 	if connection, ok := transport.(liveTransport); ok {
 		live.received, live.closed = connection.PacketsReceived, connection.Done()
@@ -786,10 +782,6 @@ func (e *Engine) writeFrom(live *session, packets [][]byte, origin packetOrigin)
 	live.flows.outbound(allowed)
 	if live.ackthin != nil {
 		allowed = live.ackthin.Thin(allowed)
-	}
-	if live.ackhold != nil {
-		_, err := live.ackhold.Shape(allowed, ackShapeSkippable)
-		return err
 	}
 	var sent, sentBytes int64
 	for _, packet := range allowed {
@@ -1051,9 +1043,6 @@ func (s *session) admit(packet []byte) bool {
 }
 
 func (s *session) close() {
-	if s.ackhold != nil {
-		s.ackhold.Close()
-	}
 	if s.transport != nil {
 		_ = s.transport.Close()
 	}
