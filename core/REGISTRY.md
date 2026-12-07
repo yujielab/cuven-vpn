@@ -229,8 +229,6 @@ carriers: raw UDP has no exporter.
 | `cuven/rome/authorization/v1` | Prefix of the message a Rome type 1 authorization signs | `rome/rome.go` | landed |
 | `cuven/rome/ticket-auth/v1` | Prefix of the HMAC input of a Rome type 2 authorization | `rome/rome.go` | landed |
 | `cuven/rome/ticket/v1` | AEAD additional data of a sealed Rome ticket | `rome/rome.go` | landed |
-| `cuven/rome/tickets/v1` | SHA-256 domain of the Rome ticket export's link digest (hosts, port, SNI, pin, key ID) | `romeclient/tickets.go` | landed |
-| `cuven/rome/tickets/v1 export` | HKDF info of the Rome ticket export's sealing key (secret = the link's seed, salt = the link digest; AES-256-GCM) | `romeclient/tickets.go` | landed |
 | `EXPORTER-Cuven-Test` | tests only | `chrometls/chrometls_test.go` | landed |
 | `cuven/shape` | HKDF info of D12-U6's shared trajectory seed (HTTPS carriers only) | N5, N10 | reserved |
 | `cuven/mirage/v1` | HKDF info of D14-P3's `k_dev` | `mirage/token.go` | landed |
