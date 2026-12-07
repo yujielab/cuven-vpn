@@ -2,6 +2,7 @@ package cuventransport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -62,7 +63,9 @@ func dialOrigin(ctx context.Context, origin string, client net.Conn, proxyProtoc
 func (d *originDial) run(ctx context.Context, origin string, onFail func()) {
 	defer close(d.done)
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", origin)
-	failed := err != nil && ctx.Err() == nil
+	// A dial counts as failed unless it was discarded (cancelled): its own timeout (a blackholed origin, SYNs
+	// dropped) counts too, so the route goes down instead of making each visitor wait twinDialTimeout.
+	failed := err != nil && !errors.Is(ctx.Err(), context.Canceled)
 	d.cancel()
 	if failed && onFail != nil {
 		onFail()

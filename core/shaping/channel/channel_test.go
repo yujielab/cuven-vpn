@@ -26,7 +26,7 @@ func TestBuiltinParses(t *testing.T) {
 	if err != nil || !bytes.Equal(again, data) {
 		t.Fatalf("re-encode differs: %v", err)
 	}
-	if f.BetaBP != 594 || len(f.Tables) != 8 {
+	if f.BetaBP != 595 || len(f.Tables) != 8 {
 		t.Fatalf("beta %d, %d tables", f.BetaBP, len(f.Tables))
 	}
 	if len(data) > MaxFileSize {

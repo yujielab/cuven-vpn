@@ -194,3 +194,22 @@ G1, G2/G2+, G7, G9/G9+, RS1 shadow figures on a device, and LEDGER. The resolver
   - The tunnel's own round trip is not modelled (the pipe is in-process), so times are the origin's share.
 - **Not run here.** The same grid on a device or in the A7b lab with a real Hysteria 2 server, and real ICMP and
   filtering, against plain NAT within 1 ms at the median. TTFB in the device harness.
+
+## 8. Lab finding: wireguard-go's UDP GSO on a link smaller than its segment size (possible upstream report; nothing filed)
+
+Found on the speed bridge's access-1400 cell (`core/internal/fieldlab/speed`), where the client's own link has a
+1400 B MTU and wireguard-go runs at MTU 1420, so it sends 1480 B datagrams:
+
+- **Kernel:** on a 1400 B link, a plain 1480 B UDP send succeeds (the kernel fragments it locally). A `UDP_SEGMENT`
+  (GSO) send of 1480 B segments fails whole with `EMSGSIZE`; at MTU 1500 both succeed. Reproduced in a scratch netns
+  with a TUN, and by R5 with strace (33 `sendmmsg` calls failing with `EMSGSIZE`).
+- **wireguard-go** (vendored `conn/bind_std.go` Send, `conn/errors_linux.go` `errShouldDisableUDPGSO`): it turns
+  GSO off only on `EIO`. On `EMSGSIZE` it keeps GSO on and loses the whole batch; only uncoalesced single
+  datagrams get through. Upload crawled at 0.46 Mbit/s with nothing oversize reaching the path.
+- **Scope:** Linux senders using UDP GSO with a segment size above their own link's MTU. Not iOS (no UDP GSO), so not
+  the app. quic-go caps its GSO segment at its probed packet size. A candidate upstream report: treat `EMSGSIZE` on a
+  GSO send like `EIO` (disable GSO and retry), or split the batch.
+- **Lab fix:** wireguard-go client rows now use `fieldlab.NoOffloadBind` (one plain socket, one datagram per call, no
+  GSO or GRO, as on iOS), and the Solomon client runs with `QUIC_GO_DISABLE_GSO=true`. Servers keep Linux defaults.
+  With the bind, the same upload reaches the bridge as locally made fragments (≈ 890 Mbit/s on an unshaped 20 ms
+  path).

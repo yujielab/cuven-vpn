@@ -22,8 +22,9 @@ const newFlowGap = 500 * time.Millisecond
 //
 // It calls the real planners (cover.PlanEpisode, cover.PlanBlunt,
 // cover.Events, cover.AGF, cover.DataLen with cover.Sizes) on the workload's
-// timeline. Like the client, it ignores WireGuard keepalives (they start no
-// episode and feed no size histogram), starts an episode on real data in
+// timeline. Like the client, it ignores WireGuard keepalives and handshake
+// messages (types 1-3; decision (b): they are not real data, so they start
+// no episode and feed no size histogram), starts an episode on real data in
 // either direction after IdleGap, and charges the level's credit (Alpha per
 // real byte, C0 to Cmax). It is an approximation, and differs from the
 // client in these ways: credit is charged and earned on unpadded bytes, not
@@ -86,8 +87,8 @@ func WithCover(workload Trace, level cover.Level, seed uint64) Trace {
 		}
 		now := at(pkt.Time)
 		credit = min(credit+float64(p.Alpha*float64(pkt.Size+envelopeOverhead)), float64(p.Cmax))
-		if pkt.Size == wgKeepalive {
-			continue // the client ignores keepalives
+		if notRealData(pkt.Size) {
+			continue // the client ignores keepalives and handshakes
 		}
 		if pkt.Time-lastReal >= p.IdleGap && pkt.Time-lastEpisode >= p.EpisodeSpacing {
 			e := cover.PlanEpisode(r, p)
@@ -164,4 +165,18 @@ func LabPrior(seed uint64, packets int, dir cuventransport.Direction) map[int]fl
 		}
 	}
 	return out
+}
+
+// notRealData reports whether a WireGuard UDP payload of size bytes is a
+// keepalive or a handshake message (initiation 148, response 92, cookie reply
+// 64): transport messages are 32 plus a multiple of 16 bytes, so 148 and 92
+// are never data; 64 is also a transport message with at most 32 inner
+// bytes, smaller than any real IPv4 TCP or UDP packet but a bare header, and
+// counted as the cookie reply.
+func notRealData(size int) bool {
+	switch size {
+	case wgKeepalive, wgInitiation, wgResponse, wgCookieReply:
+		return true
+	}
+	return false
 }

@@ -1211,12 +1211,21 @@ firewall_family() {
     "$command" -w -A CUVEN-FORWARD -o "$WG_IF" -j DROP
     "$command" -w -I FORWARD -j CUVEN-FORWARD
     "$command" -w -t nat -N CUVEN-POSTROUTING
-    if [[ -n $egress ]]; then
-        "$command" -w -t nat -A CUVEN-POSTROUTING -s "$subnet" -o "$egress" -j MASQUERADE
-    else
-        "$command" -w -t nat -A CUVEN-POSTROUTING -s "$subnet" ! -o "$WG_IF" -j MASQUERADE
-    fi
+    # Random source ports for the clients' flows (A11): with --random-fully the
+    # kernel picks each mapping's port at random instead of keeping the
+    # client's, so ports seen outside follow no device. Older iptables lacks
+    # the option: plain MASQUERADE then.
+    local out=(-o "$egress")
+    [[ -n $egress ]] || out=('!' -o "$WG_IF")
+    "$command" -w -t nat -A CUVEN-POSTROUTING -s "$subnet" "${out[@]}" -j MASQUERADE --random-fully 2>/dev/null ||
+        "$command" -w -t nat -A CUVEN-POSTROUTING -s "$subnet" "${out[@]}" -j MASQUERADE
     "$command" -w -t nat -I POSTROUTING -j CUVEN-POSTROUTING
+    # Strict reverse-path filtering on wg-cuven (A11): a packet from a client
+    # whose source does not route back through the tunnel is dropped. The
+    # interface exists only now, so it is set here rather than in sysctl.d.
+    if [[ $command == iptables ]]; then
+        printf '1\n' 2>/dev/null >"$ROOT/proc/sys/net/ipv4/conf/$WG_IF/rp_filter" || true
+    fi
 }
 
 # firewall_hop sets up or removes DESIGN15 I8's endpoint hopping (installer

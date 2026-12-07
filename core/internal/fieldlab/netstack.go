@@ -4,11 +4,13 @@ package fieldlab
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -188,6 +190,41 @@ func (t *stackTUN) Close() error {
 // TCPStats are the stack's TCP counters (diagnostics).
 type TCPStats struct {
 	SegmentsSent, Retransmits, FastRetransmit, Timeouts, SACKRecovery uint64
+}
+
+// ServerTCPFile and ClientTCPFile are where the helpers write their inner
+// stack's TCP counters in the run's result directory.
+const (
+	ServerTCPFile = "server-tcp.json"
+	ClientTCPFile = "client-tcp.json"
+)
+
+// WriteTCPStats writes st to dir/name ("" dir: nothing).
+func WriteTCPStats(dir, name string, st TCPStats) {
+	if dir == "" {
+		return
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, name+".part")
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, filepath.Join(dir, name))
+	}
+}
+
+// ReadTCPStats reads dir/name; nil when absent.
+func ReadTCPStats(dir, name string) *TCPStats {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return nil
+	}
+	var st TCPStats
+	if json.Unmarshal(b, &st) != nil {
+		return nil
+	}
+	return &st
 }
 
 // TCPStats returns the stack's TCP counters.

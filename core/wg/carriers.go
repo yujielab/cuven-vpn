@@ -81,6 +81,9 @@ type activeCarrier struct {
 	// installed is when install made the carrier current, written before
 	// the carrier is published (CarrierLimits' age).
 	installed time.Time
+	// path is the path the carrier was dialed on or last migrated to, written before the carrier is published and
+	// then only by the supervisor (handleNetwork's debounce).
+	path netpath.Hint
 }
 
 type carrierTotals struct{ packets, sent, received, capsules, capsuleDrops, datagrams uint64 }
@@ -149,7 +152,9 @@ type carrierManager struct {
 	paddingReceived atomic.Int64
 	reconnects      atomic.Int64
 	migrations      atomic.Int64
-	fallbacks       atomic.Int64
+	// pathDebounced counts network changes handleNetwork dropped because the path ended where the carrier is (A1).
+	pathDebounced atomic.Int64
+	fallbacks     atomic.Int64
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64

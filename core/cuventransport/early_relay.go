@@ -302,8 +302,8 @@ func (g *earlyGate) admit(ctx context.Context, envelope []byte) bool {
 }
 
 // earlySessions and earlyTooEarly count, process-wide, the early requests that started a session and those
-// answered 425 (a seen nonce or a full cache). TODO(edge, PROBE-E): carrier_sessions should count an early session
-// when its handshake completes (counters.go is not on dev yet).
+// answered 425 (a seen nonce or a full cache). The operator counters (PROBE-E, counters.go) count an early session in
+// carrier_sessions once its handshake completes, and a 425 in carrier_refused.
 var earlySessions, earlyTooEarly atomic.Int64
 
 // earlyTicketCacheFull counts tickets admitted for early data while the single-use ticket set was full.
