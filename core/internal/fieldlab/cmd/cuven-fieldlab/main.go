@@ -201,6 +201,7 @@ func client(args []string) (err error) {
 	warmup := fs.Duration("warmup", 3*time.Second, "unmeasured start")
 	span := fs.Duration("span", 10*time.Second, "measured span")
 	direction := fs.String("direction", "down", "down or up")
+	lossRepair := fs.Bool("lossrepair", false, "Solomon: turn on the client's loss repair (shield's LOSSY-1)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -244,7 +245,7 @@ func client(args []string) (err error) {
 		if *carrier == "tcp" {
 			c = wg.CarrierTCP
 		}
-		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level})
+		st, closeFn, err = fieldlab.SolomonClient(ctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{c}, Obfuscation: *level, LossRepair: *lossRepair})
 	}
 	if err != nil {
 		return flagged("tunnel did not come up", err)
@@ -375,6 +376,7 @@ type rowSpec struct {
 	mtu                                   int
 	clamp                                 int  // inner TCP MTU at both ends; 0: the tunnel's
 	split                                 bool // the relay offers Split envelopes (-split-envelopes)
+	fec                                   bool // loss repair: the relay's -fec and the client's lossrepair
 	notRun                                string
 }
 
@@ -473,6 +475,8 @@ func rowFor(b build, tok string) (rowSpec, error) {
 			return rowSpec{}, fmt.Errorf("row %q: the TCP carrier needs a TCP path; the UDP proxy shapes only UDP (it waits for the bridge)", tok)
 		case k == "split" && base == "solomon" && (v == "0" || v == "1"):
 			r.split = v == "1"
+		case k == "fec" && base == "solomon" && (v == "0" || v == "1"):
+			r.fec = v == "1"
 		case k == "ref" && v == "1":
 			r.reference = true
 		default:
@@ -489,6 +493,11 @@ func rowFor(b build, tok string) (rowSpec, error) {
 	if base == "solomon" {
 		level := []string{"关闭", "平衡", "强"}[cover]
 		r.mode = fmt.Sprintf("标准, HTTPS/3, cover %s, inner MTU %d", level, r.mtu)
+		if r.fec {
+			r.mode += ", loss repair on (relay -fec, client lossrepair)"
+		} else if strings.Contains(params, "fec=0") {
+			r.mode += ", loss repair off"
+		}
 		if r.split {
 			r.mode += ", split envelopes on (relay -split-envelopes)"
 		} else if strings.Contains(params, "split=0") {
@@ -497,6 +506,9 @@ func rowFor(b build, tok string) (rowSpec, error) {
 		r.config = fmt.Sprintf("core/wg.Open: %s carrier, cover level %d %s, default bucket padding, inner MTU %d; "+
 			"relay = cuventransport.ServeHTTPSRelay", carrier, cover, level, r.mtu)
 		r.clientArgs = []string{"-proto", "solomon", "-carrier", carrier, "-obfuscation", strconv.Itoa(cover)}
+		if r.fec {
+			r.clientArgs = append(r.clientArgs, "-lossrepair")
+		}
 	} else {
 		r.mode = fmt.Sprintf("userspace, MTU %d", r.mtu)
 		r.config = fmt.Sprintf("wireguard-go device, default settings, MTU %d", r.mtu)
@@ -846,6 +858,7 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu
 	s.SplitEnvelopes = r.split
+	s.FEC = r.fec
 	s.ResultDir = dir
 	s.ClampMTU = r.clamp
 	setup := filepath.Join(dir, "setup.json")
