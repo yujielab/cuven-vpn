@@ -19,6 +19,9 @@ type relayBind struct {
 	// carrier is up for the next request flight (DESIGN15-I2b, off unless
 	// its switch is on).
 	opening *openingScheduler
+	// tagger, when set, tags each message with its inner flow for the carrier's send queue (flow_sched.go,
+	// Config.FlowFairQueue).
+	tagger *flowTagger
 
 	mu     sync.Mutex
 	closed chan struct{} // nil while the bind is closed
@@ -94,6 +97,6 @@ func (b *relayBind) Send(buffers [][]byte, endpoint conn.Endpoint) error {
 			b.opening.hold(msg)
 		}
 	}
-	b.mgr.sendWireGuard(buffers)
+	b.mgr.sendWireGuardTagged(buffers, b.tagger.tags(buffers))
 	return nil
 }

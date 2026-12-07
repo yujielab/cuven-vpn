@@ -482,13 +482,19 @@ func (c *tcpCarrier) readPacket() ([]byte, error) {
 }
 
 func (c *tcpCarrier) writePacket(envelope []byte) error {
+	return c.writeTagged(envelope, false, sendq.Tag{})
+}
+
+// writeTagged is writePacket with the envelope's inner-flow tag (flow_sched.go): in order, so only the flow-start
+// drop exemption applies.
+func (c *tcpCarrier) writeTagged(envelope []byte, _ bool, tag sendq.Tag) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven TCP carrier: invalid envelope size")
 	}
-	c.queue.PushData(appendTCPCapsule(envelope)) // Dropped when full.
+	c.queue.PushDataTagged(appendTCPCapsule(envelope), false, tag) // Dropped when full.
 	return nil
 }
 

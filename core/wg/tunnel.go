@@ -148,6 +148,11 @@ type Config struct {
 	// The app must not set it in 高安全 or 智能. It sends nothing while the
 	// 混淆 level 2 delay line holds data (copies bypass the delay line).
 	FlowDuplication bool
+	// FlowFairQueue (DESIGN19 REL-4 part 1, flow_sched.go; the app's default is on) tags each uplink envelope with
+	// its inner flow: flow starts (SYN, QUIC Initial, DNS, a flow's first packets, WireGuard handshakes) are never
+	// dropped by the send queue's CoDel or a full queue, and on the HTTPS/3 carrier the queue is FQ-CoDel over the
+	// inner flows, flow starts first, so a new flow never waits behind a bulk upload. Off, the queue is one FIFO.
+	FlowFairQueue bool
 	// EnvelopeV4 (ENVELOPE-V4, 实验性, off by default) asks an HTTPS/3 relay for the version 4 envelope (NEG
 	// ev4): 21 B of overhead per packet instead of 47 B, under a per-request key. A client without hardware AES
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
@@ -523,6 +528,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
 	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
+	devTUN = withFlowScheduling(cfg.FlowFairQueue, mtu, m, devTUN, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false

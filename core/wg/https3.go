@@ -605,14 +605,26 @@ type bypassEligibleWriter interface {
 
 func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.push(envelope, true) }
 
+// writeTagged is writePacket with the envelope's inner-flow tag (flow_sched.go).
+func (s *https3Carrier) writeTagged(envelope []byte, eligible bool, tag sendq.Tag) error {
+	return s.pushTagged(envelope, eligible, tag)
+}
+
+// setFairQueue runs the send queue in fair mode (flow_sched.go): datagrams may be reordered.
+func (s *https3Carrier) setFairQueue(on bool) { s.queue.SetFair(on) }
+
 func (s *https3Carrier) push(envelope []byte, eligible bool) error {
+	return s.pushTagged(envelope, eligible, sendq.Tag{})
+}
+
+func (s *https3Carrier) pushTagged(envelope []byte, eligible bool, tag sendq.Tag) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
 	}
-	s.queue.PushDataMarked(envelope, eligible) // Dropped when full.
+	s.queue.PushDataTagged(envelope, eligible, tag) // Dropped when full (a flow start only past sendq.PrioLimit).
 	return nil
 }
 
