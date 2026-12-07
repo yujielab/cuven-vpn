@@ -551,10 +551,6 @@ func (l *fecSlots) Release() { <-l.ch }
 
 // ambientLocked feeds the port's FECLossObserver, if any, one smoothed loss fraction per fecLossBatch judged.
 func (s *FECSession) ambientLocked(r SeqLoss) {
-	obs, ok := s.port.(FECLossObserver)
-	if !ok {
-		return
-	}
 	if !s.lossHave {
 		s.lossLast, s.lossHave = [2]uint32{r.Lost, r.Judged}, true
 		return
@@ -573,5 +569,15 @@ func (s *FECSession) ambientLocked(r SeqLoss) {
 	frac := float64(s.lossLost) / float64(s.lossJudge)
 	s.lossLost, s.lossJudge = 0, 0
 	s.lossEWMA = 0.75*s.lossEWMA + 0.25*frac
-	obs.AmbientLoss(s.lossEWMA)
+	if obs, ok := s.port.(FECLossObserver); ok {
+		obs.AmbientLoss(s.lossEWMA)
+	}
+}
+
+// LossRate is the path loss the peer measured on what this side sends, before repair: a fraction smoothed over
+// batches of at least fecLossBatch judged seqs (the figure FECLossObserver gets). 0 before the first batch.
+func (s *FECSession) LossRate() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lossEWMA
 }
