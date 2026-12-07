@@ -541,3 +541,14 @@ func TestClientExitFlag(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+
+func FuzzClientExitFlag(f *testing.F) {
+	f.Add([]byte(TunnelMarker + "\npanic: x\n"))
+	f.Add([]byte("fatal error: y"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		flag := ClientExitFlag(b)
+		if flag != "" && !strings.HasPrefix(flag, "client ") {
+			t.Fatalf("%q", flag)
+		}
+	})
+}

@@ -15,6 +15,8 @@ for p in clean deep-queue blackhole-1400 fragment-1400 loss-3; do
 	cp "$out/$p/scorecard.json" "$out/$p.json"
 	echo "$p done" >> "$out/status.txt"
 done
-"$bin" render ${title:+-title "$title"} -out "$out/scorecard.md" \
+titleArgs=()
+if [ -n "$title" ]; then titleArgs=(-title "$title"); fi
+"$bin" render "${titleArgs[@]}" -out "$out/scorecard.md" \
 	"$out/clean.json" "$out/deep-queue.json" "$out/blackhole-1400.json" "$out/fragment-1400.json" "$out/loss-3.json"
 echo done >> "$out/status.txt"

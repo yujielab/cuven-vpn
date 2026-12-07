@@ -43,3 +43,17 @@ func TestRowFor(t *testing.T) {
 		}
 	}
 }
+
+func FuzzRowFor(f *testing.F) {
+	f.Add("solomon:mtu=1340,cover=2,wireguard")
+	f.Add("wireguard:mtu=1420,clamp=1300")
+	b := build{commit: "c", deps: map[string]string{}}
+	f.Fuzz(func(t *testing.T, list string) {
+		for _, tok := range rowTokens(list) {
+			r, err := rowFor(b, tok)
+			if err == nil && r.clamp != 0 && r.clamp >= r.mtu {
+				t.Fatalf("%q: clamp %d >= mtu %d", tok, r.clamp, r.mtu)
+			}
+		}
+	})
+}
