@@ -60,3 +60,37 @@ func TestRomeServersJoinTheExemptionServerSet(t *testing.T) {
 		bypass.Close()
 	}
 }
+
+// Attach and StartRome race (lock order: Bypass.mu → Engine.rome.mu, released → the director's; StartRome calls
+// SetServers outside Engine.rome.mu). Under -race, and the set ends up the engine's either way.
+func TestRomeServersAttachRacesStart(t *testing.T) {
+	saved := dialRomeSession
+	dialRomeSession = func(context.Context, romeclient.Config) (*romeclient.Session, error) {
+		return nil, errors.New("no relay in this test")
+	}
+	t.Cleanup(func() { dialRomeSession = saved })
+	l := rome.Link{Name: "test", Hosts: []netip.Addr{netip.MustParseAddr("93.184.216.34")}, Port: 443,
+		SNI: "relay.ok-site.com"}
+	l.Seed[0] = 1
+	link, err := l.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		bypass, err := NewBypass(`{"resolver":"198.19.255.9","upstream":["1.1.1.1"],"ipv4":true,"mtu":1280}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = bypass.SetRules(`{"v":1,"enabled":true,"revision":1,"rules":[{"domain":"ok-site.com"}]}`)
+		engine := NewEngine()
+		done := make(chan struct{})
+		go func() { defer close(done); _ = engine.StartRome(link, 1380, false, false) }()
+		bypass.Attach(engine)
+		<-done
+		if n := bypass.RuleCount(); n != 0 {
+			t.Fatalf("%d rules in effect, want 0 (the relay's name is covered)", n)
+		}
+		engine.Stop()
+		bypass.Close()
+	}
+}

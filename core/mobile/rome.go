@@ -43,20 +43,29 @@ type romeState struct {
 	hosts    []string
 	addrs    []netip.Addr
 	director *exempt.Director
+	// pushMu orders pushServers calls, so the last state read is the last one set (Attach and StartRome race).
+	pushMu sync.Mutex
 }
 
-// servers returns the running Rome link's server set; none for the other transports.
-func (e *Engine) servers() ([]string, []netip.Addr) {
-	e.rome.mu.Lock()
-	defer e.rome.mu.Unlock()
-	return e.rome.hosts, e.rome.addrs
-}
-
-// attachedTo records the exemption layer e carries packets for (Bypass.Attach), or nil.
+// attachedTo records the exemption layer e carries packets for (Bypass.Attach), or nil, and hands it e's servers.
 func (e *Engine) attachedTo(d *exempt.Director) {
 	e.rome.mu.Lock()
-	defer e.rome.mu.Unlock()
 	e.rome.director = d
+	e.rome.mu.Unlock()
+	e.pushServers()
+}
+
+// pushServers sets the attached exemption layer's server set to e's (none for the other transports). SetServers
+// runs outside e.rome.mu (it closes direct flows); pushMu keeps the pushes in order.
+func (e *Engine) pushServers() {
+	e.rome.pushMu.Lock()
+	defer e.rome.pushMu.Unlock()
+	e.rome.mu.Lock()
+	director, hosts, addrs := e.rome.director, e.rome.hosts, e.rome.addrs
+	e.rome.mu.Unlock()
+	if director != nil {
+		director.SetServers(hosts, addrs)
+	}
 }
 
 // StartRome starts the engine on a Cuven Rome session for link (a ROME1: link; its seed stays in memory only).
@@ -85,9 +94,6 @@ func (e *Engine) StartRome(link string, mtu int64, blockLAN, highSecurity bool) 
 	if l.SNI != "" {
 		e.rome.hosts = []string{l.SNI}
 	}
-	if e.rome.director != nil {
-		e.rome.director.SetServers(e.rome.hosts, e.rome.addrs)
-	}
 	pending := e.rome.pending
 	e.rome.pending = nil
 	e.rome.store = nil
@@ -97,6 +103,7 @@ func (e *Engine) StartRome(link string, mtu int64, blockLAN, highSecurity bool) 
 		cfg.Tickets, e.rome.store = store, store
 	}
 	e.rome.mu.Unlock()
+	e.pushServers()
 	policy := packetPolicy{blockPlainDNS: highSecurity}
 	options := tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN, DialFirst: cfg.DialFirst}
 	return e.startCarrier(carrierRome, mtu, policy, nil, func(ctx context.Context) (packetTunnel, io.Closer, error) {
