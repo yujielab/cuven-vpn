@@ -62,13 +62,29 @@ Pure Go, fixed memory, no allocation per packet.
     those seqs is ≥ the ceiling of level j − 1. One loss more or less never moves it (R3: the per-seq EWMA's
     hysteresis band was narrower than one loss).
   - Down, only after 3 s at the current level and never in a report that stepped up, and on evidence too: to the
-    lowest level j such that the Wilson 99 % **upper** bound of the loss **since the level was entered** is under
-    70 % of level j's ceiling. (A point estimate flapped at the 0.1 % band, where 3 s holds only a few losses.)
+    lowest level j such that the Wilson 99 % **upper** bound of the loss over the **most recent min(seqs since the
+    level was entered, 16,384) judged seqs** is under 70 % of level j's ceiling. (A point estimate flapped at the
+    0.1 % band, where 3 s holds only a few losses. The window slides, so a long lossy spell does not hold the level
+    after it ends: 3 % for 4 minutes then clean, off again after about 14 s; with the window fixed at the level's
+    start it stayed at level 2 for all 2 clean minutes. `TestAdaptAfterLossySpell`.) The ingress keeps the reports
+    covering the last 16,384 judged seqs (about 180 at 20 Mbit/s); the step-up's 2048 window is read from the same
+    ring.
+  - **Low Data Mode changes** (`NWPath.isConstrained` flips): swap the level table and keep the level index (the
+    tables have the same shapes); the next report re-evaluates; the dwell and the level's start are not reset. Wire
+    tests this in its controller.
   - Until 2048 seqs have been judged, the window is everything judged so far.
   - The totals are u32 on the wire: compare and subtract them wrapping (`int32(judged − last) > 0` is newer).
   - By design the Wilson rule is a level late rather than oscillating: uniform loss of about 0.1 % stays off, about
     1.5–2.2 % at level 1, and stepping down takes several seconds of clean evidence (from level 1 on a clean path:
     about 9,500 judged seqs).
+- **Effective turn-on** (the up rule needs the Wilson 99 % lower bound over 2048 judged seqs past the off band's
+  ceiling: at least 6 losses in a window for 0.1 %, 13 for 0.3 %, so windows that happen to run high): about
+  0.12–0.15 % uniform loss by default and about 0.5–0.6 % in Low Data Mode. Near those values a run is on for part of
+  the minute and then stays on (at that loss the last 16,384 seqs hold too many losses to step down, which is right),
+  so the time at level 1 varies by seed: per seed,
+  60 s at 80 ms, CUBIC: 0.10 % on for 0, 26 and 20 s; 0.12 % 18, 60, 54 s; 0.15 % 56–60 s (10.5–11.2 % overhead,
+  16.6–17.4 Mbit/s); Low Data Mode 0.30 % 0 s (3.7–4.5 Mbit/s); 0.40 % 20–34 s; 0.60 % 51–60 s. One switch per run
+  at most. Simulation figures, not for the README.
 - R3's probe, now (20 Mbit/s, 80 ms, CUBIC, 60 s, 3 seeds; level changes per minute, then mean overhead and
   goodput): 0.02 % 0 0 0 (0 %, 16.5); 0.05 % 0 0 0 (0 %, 10.8); 0.10 % 0 1 1 (4 %, 8.8); 0.15 % 1 1 1 (11 %, 17.0);
   0.2–0.4 % 1 (11 %, 16.3–17.0); 1–1.2 % 1; 1.5–3.5 % 2; 4–4.5 % 2–3; 8 % 3–4. Was 6–80. `TestAdaptStable` (the
