@@ -17,9 +17,7 @@ func TestRomeIDs(t *testing.T) {
 		if s.has(id) {
 			t.Fatalf("%d present before it was added", id)
 		}
-		if !s.add(id) {
-			t.Fatalf("add(%d) refused", id)
-		}
+		s.add(id)
 		if !s.has(id) {
 			t.Fatalf("%d missing after add", id)
 		}
@@ -31,43 +29,49 @@ func TestRomeIDs(t *testing.T) {
 		t.Fatal("an ID outside the range is present")
 	}
 
-	// Sparse IDs, 1, 5, 9, ...: each starts a range.
+	// Sparse IDs, 1, 5, 9, ...: each starts a range, up to the bound.
 	var sparse romeIDs
 	for i := range romeMaxIDRanges {
-		if !sparse.add(uint64(4*i + 1)) {
-			t.Fatalf("sparse ID %d refused before the bound", i)
-		}
+		sparse.add(uint64(4*i + 1))
 	}
-	if sparse.add(3) {
-		t.Fatal("an ID opening a new gap below the highest range was added past the bound")
+	if len(sparse.r) != romeMaxIDRanges {
+		t.Fatalf("%d ranges, want %d", len(sparse.r), romeMaxIDRanges)
 	}
-	// Fix-check IMPORTANT 2: above the highest range an ID extends it, so upward numbering never stops working.
+	// Fix-check 2, item 2: at the bound the lowest gap closes (2–4 count as used) and the new ID gets its own range,
+	// so the IDs just below the highest one, perhaps still in flight, stay free.
 	top := uint64(4*romeMaxIDRanges + 100)
-	if !sparse.add(top) || !sparse.has(top) || !sparse.has(top-50) || len(sparse.r) != romeMaxIDRanges {
-		t.Fatalf("an ID above the highest range at the bound: has %v, %d ranges", sparse.has(top), len(sparse.r))
+	sparse.add(top)
+	if len(sparse.r) != romeMaxIDRanges || !sparse.has(3) || sparse.r[0] != [2]uint64{1, 5} || !sparse.has(top) {
+		t.Fatalf("at the bound: %d ranges, first %v, has(3) %v", len(sparse.r), sparse.r[0], sparse.has(3))
 	}
-	if !sparse.add(2) { // joins a range: allowed at the bound
-		t.Fatal("an ID that joins a range was refused at the bound")
+	if sparse.has(top-1) || sparse.has(4*romeMaxIDRanges-2) {
+		t.Fatal("IDs just below the highest one were taken")
 	}
-	if !sparse.add(3) || !sparse.add(4) || !sparse.has(1) || !sparse.has(3) || !sparse.has(5) || len(sparse.r) != romeMaxIDRanges-1 {
-		t.Fatalf("joined: %d ranges", len(sparse.r))
+	// An ID in the gap closed next is recorded without a range of its own.
+	sparse.add(7)
+	if !sparse.has(7) || sparse.r[0] != [2]uint64{1, 9} || len(sparse.r) != romeMaxIDRanges-1 {
+		t.Fatalf("an ID in the lowest gap: first %v, %d ranges", sparse.r[0], len(sparse.r))
 	}
 }
 
-// The session refuses a reused flow ID with 400, and past the range bound only an ID that would open a gap below
-// its highest range (429); upward IDs keep working after any number of gaps (fix-check IMPORTANT 2).
+// The session refuses a reused flow ID with 400 and never refuses an ID for the range bound; a late upward ID just
+// below the highest stays free (fix-check 2, item 2).
 func TestRomeFlowIDBound(t *testing.T) {
 	s := &romeSession{user: &romeUser{flows: 1 << 30}}
 	for i := range romeMaxIDRanges + 100 { // every other ID lost with a dying connection: a gap each
-		if e := s.acquireFlow(uint64(2*i + 1)); e != "" {
+		if e := s.acquireFlow(uint64(2*i + 3)); e != "" {
 			t.Fatalf("flow %d: %s", i, e)
 		}
 	}
-	if e := s.acquireFlow(1); e != rome.ErrRequest {
+	if e := s.acquireFlow(3); e != rome.ErrRequest {
 		t.Fatalf("reused ID: %q, want %q", e, rome.ErrRequest)
 	}
-	if e := s.acquireFlow(2); e != "" {
-		t.Fatalf("an ID joining a range at the bound: %q", e)
+	high := uint64(2*(romeMaxIDRanges+100) + 1)
+	if e := s.acquireFlow(high - 1); e != "" {
+		t.Fatalf("a late ID just below the highest: %q", e)
+	}
+	if e := s.acquireFlow(4); e != rome.ErrRequest { // between 3 and 5: a gap closed at the bound
+		t.Fatalf("an ID in a closed low gap: %q, want %q", e, rome.ErrRequest)
 	}
 }
 

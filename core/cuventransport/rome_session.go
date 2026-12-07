@@ -392,17 +392,34 @@ func (s *romeSession) acquireFlow(id uint64) string {
 
 // acquireFlowLocked is acquireFlow with s.mu held.
 func (s *romeSession) acquireFlowLocked(id uint64) string {
-	if id != 0 && s.ids.has(id) {
-		return rome.ErrRequest
-	}
 	// The ID is used even when the flow limit refuses it (§6.1), so a refusal leaves no gap in the ranges.
-	if id != 0 && !s.ids.add(id) {
-		return rome.ErrLimit
+	if errType := s.useIDLocked(id); errType != "" {
+		return errType
 	}
 	if s.flows >= s.user.flows {
 		return rome.ErrLimit
 	}
 	s.flows++
+	return ""
+}
+
+// useID records id (when set) as used by a request that names it but fails before acquireFlow (a malformed
+// authority), so that request leaves no gap either.
+func (s *romeSession) useID(id uint64) {
+	s.mu.Lock()
+	_ = s.useIDLocked(id)
+	s.mu.Unlock()
+}
+
+// useIDLocked records id (when set) as used; a reused one is ErrRequest. s.mu is held.
+func (s *romeSession) useIDLocked(id uint64) string {
+	if id == 0 {
+		return ""
+	}
+	if s.ids.has(id) {
+		return rome.ErrRequest
+	}
+	s.ids.add(id)
 	return ""
 }
 
@@ -693,6 +710,7 @@ func (s *romeSession) openUDP(o rome.UDPOpen) {
 	}
 	a, err := rome.ParseAuthority(o.Authority)
 	if err != nil {
+		s.useID(o.FlowID) // named, so used (§6.1)
 		status(http.StatusBadRequest, rome.ErrRequest)
 		return
 	}
