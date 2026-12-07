@@ -675,4 +675,15 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(shown?.mark, .warn)
         XCTAssertEqual(shown?.value, "可能已被封锁")
     }
+
+    /// 路由 names device communication once the configuration is read.
+    func testRoutingRowNamesDeviceCommunication() {
+        var f = facts()
+        f.connection.deviceCommunication = true
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "路由")?.value,
+                       "全部网络 开 · 强制路由 关 · 按需连接 开 · 设备通信 经隧道")
+        f.connection.deviceCommunication = false
+        XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "路由")?.value,
+                       "全部网络 开 · 强制路由 关 · 按需连接 开 · 设备通信 可绕过")
+    }
 }

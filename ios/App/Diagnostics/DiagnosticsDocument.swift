@@ -44,6 +44,8 @@ struct DiagnosticsFacts: Sendable {
         var includeAllNetworks: Bool?
         var enforceRoutes: Bool?
         var onDemand: Bool?
+        /// The configuration routes device communication (AirPlay, CarPlay) through the tunnel.
+        var deviceCommunication: Bool? = nil
     }
 
     /// Block D: the statistics mailbox in this app process.
@@ -534,7 +536,7 @@ struct DiagnosticsDocument: Equatable, Sendable {
             "全部网络 \(onOff(connection.includeAllNetworks))",
             "强制路由 \(onOff(connection.enforceRoutes))",
             "按需连接 \(onOff(connection.onDemand))",
-        ].joined(separator: " · ")))
+        ].joined(separator: " · ") + (connection.deviceCommunication.map { " · 设备通信 \($0 ? "经隧道" : "可绕过")" } ?? "")))
         rows.append(Row(key: "应用版本", value: facts.appVersion))
         let appexBuild = facts.appex?.build
         let sameBuild = appexBuild != nil && appexBuild == facts.app.build && facts.appex?.commit == facts.app.commit
