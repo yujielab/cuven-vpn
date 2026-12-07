@@ -653,7 +653,9 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
 - Send random-length `rome-pad` values; do not send device, version or network information in any field.
 - Prefer carrier Q; fall back to carrier T when QUIC fails; resume (§8.2) rather than start over after a network
   change that QUIC migration could not survive.
-- Make its first flight a current browser's (§4.4): hello, groups, transport parameters and Initial layout.
+- Make its first flight a current browser's (§4.4): hello, groups, transport parameters, connection ID lengths
+  (Chromium's client SCID is empty, so each connection has a socket of its own), packet number lengths and Initial
+  layout.
 - Acknowledge as current Chromium does once a download is under way (ACK decimation): after the first 100
   ack-eliciting packets, every 10 of them or after a quarter of the minimum RTT, never later than `max_ack_delay`, and
   missing packets at once. The field lab measured, at 100 Mbit/s with the same BBR sender, against Hysteria 2:
