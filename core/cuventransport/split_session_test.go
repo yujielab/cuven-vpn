@@ -462,3 +462,41 @@ func FuzzSplitReassembler(f *testing.F) {
 		}
 	})
 }
+
+type roomConn struct {
+	perfH3Conn
+	room int
+	sent []int
+}
+
+func (c *roomConn) send(envelope []byte) error { c.sent = append(c.sent, len(envelope)); return nil }
+func (c *roomConn) maxEnvelope() int           { return c.room }
+
+// A relay session without spl pads an envelope too large for the datagram room as usual on the fallback path, not
+// at its exact length, now that the room is the live one (as the client does); one with spl splits it instead.
+func TestRelayOversizedEnvelopeKeepsPadding(t *testing.T) {
+	codec, err := NewCodecVersion(bytes.Repeat([]byte{9}, KeySize), Version3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec = codec.WithSizePolicy(fullPolicy{})
+	conn := &roomConn{room: 1200}
+	plain := &hubSession{conn: conn, codec: codec}
+	if err := plain.sendData(make([]byte, 1200)); err != nil {
+		t.Fatal(err)
+	}
+	if err := plain.sendData(make([]byte, 1000)); err != nil {
+		t.Fatal(err)
+	}
+	if len(conn.sent) != 2 || conn.sent[0] != MaxDatagramSize || conn.sent[1] != 1200 {
+		t.Fatalf("sent envelopes of %v bytes", conn.sent)
+	}
+	conn.sent = nil
+	split := &hubSession{conn: conn, codec: codec, split: new(SplitSender)}
+	if err := split.sendData(make([]byte, 1200)); err != nil {
+		t.Fatal(err)
+	}
+	if len(conn.sent) != 2 || conn.sent[0] != 1200 || conn.sent[1] > 1200 {
+		t.Fatalf("split sent envelopes of %v bytes", conn.sent)
+	}
+}

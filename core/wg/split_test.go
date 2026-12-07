@@ -127,6 +127,7 @@ func TestCarrierSplitGrant(t *testing.T) {
 			t.Errorf("%s: sender %v, reassembler %v, want %v", c.name, ac.splitOut != nil, ac.splitIn != nil, c.split)
 		}
 	}
+	t.Cleanup(func() { SetSplitShape(cuventransport.SplitRoom) })
 	SetSplitShape(cuventransport.SplitOff)
 	off := &activeCarrier{conn: &https3Carrier{features: granted(cuventransport.NegSpl)}}
 	newCarrierSplit(off)
