@@ -17,6 +17,12 @@ func NewReno() Controller { return &builtin{bbr: false} }
 // BBRv1 is the fork's BBRv1 (Config.CongestionControlBBR) as a Controller.
 func BBRv1() Controller { return &builtin{bbr: true} }
 
+// BBRv1BDPProbe is BBRv1 whose PROBE_RTT keeps 0.75 of the estimated BDP in
+// flight instead of 4 packets, as QUICHE's BBRv1 does with
+// probe_rtt_based_on_bdp (Cuven: patch 29). PROBE_RTT then costs a quarter of
+// the line for about 200 ms every 10 s instead of nearly all of it.
+func BBRv1BDPProbe() Controller { return &builtin{bbr: true, probeRttGain: 0.75} }
+
 // builtinSender is what the built-in senders implement beside icc.SendAlgorithm.
 type builtinSender interface {
 	icc.SendAlgorithm
@@ -25,9 +31,10 @@ type builtinSender interface {
 
 // builtin adapts one of the fork's own senders. Start makes a new one, so a path migration starts it afresh.
 type builtin struct {
-	bbr bool
-	s   builtinSender
-	ex  icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+	bbr          bool
+	probeRttGain float64 // BBRv1BDPProbe
+	s            builtinSender
+	ex           icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
 	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
 	// their spurious reports are not forwarded either: the sender run directly hears of neither.
 	skipped []int64
@@ -44,6 +51,7 @@ func (b *builtin) Start(st State) {
 	if b.bbr {
 		s := bbr.NewBbrSender(fixedClock(monotime.FromTime(st.Now)), size, bbr.ProfileStandard)
 		s.SetRTTStatsProvider(rtt)
+		s.SetProbeRTTGain(b.probeRttGain)
 		b.s, b.ex = s, s
 		return
 	}
@@ -69,7 +77,19 @@ func (b *builtin) OnPacketAcked(pn int64, priorInFlight int) {
 	b.s.OnPacketAcked(protocol.PacketNumber(pn), protocol.ByteCount(priorInFlight))
 }
 
+// Resume arms careful resume (Resumer) on the fork's own sender: NewReno's patch 12, BBRv1's LOSSY-5.
+func (b *builtin) Resume(cwnd int, rtt time.Duration) {
+	if cr, ok := b.s.(icc.CarefulResumer); ok && cwnd > 0 {
+		cr.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+	}
+}
+
 func (b *builtin) OnAckEvent(e AckEvent) {
+	if cr, ok := b.s.(icc.CarefulResumer); ok { // PipeSize of careful resume: what was delivered after the jump
+		for _, p := range e.Acked {
+			cr.CarefulResumeAcked(protocol.PacketNumber(p.PacketNumber), protocol.ByteCount(p.Bytes))
+		}
+	}
 	// NoCongestion losses are skipped; the abandoned ones, which alone may be reported spurious, are remembered as
 	// the ack handler does, so their spurious reports are skipped too, whichever sender this is (NewReno takes no
 	// ACK events, but hears spurious losses).

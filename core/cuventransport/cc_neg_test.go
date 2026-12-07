@@ -12,7 +12,7 @@ import (
 // for exactly one of them, a relay offering it, and HTTPS/3; old relays never read the bits, and old clients never
 // get them.
 func TestDownlinkCCMatrix(t *testing.T) {
-	tcc, bb3 := NegSetOf(NegTCC), NegSetOf(NegBB3)
+	tcc, bb3, bb1 := NegSetOf(NegTCC), NegSetOf(NegBB3), NegSetOf(NegBB1)
 	sid := [SessionIDSize]byte(bytes.Repeat([]byte{4}, SessionIDSize))
 	clients := []struct {
 		name   string
@@ -21,7 +21,10 @@ func TestDownlinkCCMatrix(t *testing.T) {
 	}{
 		{"asks tcc", ClientFeatures{SessionID: sid, Bits: tcc}.Header(), tcc},
 		{"asks bb3", ClientFeatures{SessionID: sid, Bits: bb3}.Header(), bb3},
+		{"asks bb1", ClientFeatures{SessionID: sid, Bits: bb1}.Header(), bb1},
 		{"asks both", ClientFeatures{SessionID: sid, Bits: tcc | bb3}.Header(), 0},
+		{"asks bb1 and bb3", ClientFeatures{SessionID: sid, Bits: bb1 | bb3}.Header(), 0},
+		{"asks all three", ClientFeatures{SessionID: sid, Bits: tcc | bb3 | bb1}.Header(), 0},
 		{"asks nothing", ClientFeatures{SessionID: sid}.Header(), 0},
 		{"old client", "v=1, sid=" + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, SessionIDSize)) +
 			", cover=0", 0},
@@ -31,6 +34,8 @@ func TestDownlinkCCMatrix(t *testing.T) {
 		offer NegSet
 	}{
 		{"offers both", tcc | bb3},
+		{"offers all three", tcc | bb3 | bb1},
+		{"offers bb1", bb1},
 		{"offers tcc", tcc},
 		{"offers bb3", bb3},
 		{"offers none", 0},

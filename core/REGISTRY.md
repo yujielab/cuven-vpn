@@ -60,7 +60,8 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 19 | `ev4` | ENVELOPE-V4: the version 4 envelope (counter 4, AEAD(payload \| kind \| zeros), tag 16: a constant 21 B) under the per-request exporter-bound key, on HTTPS/3 and TCP; asked by the client, granted per carrier kind (relay `-envelope-v4=h3,tcp`); the early key of 快速恢复连接 stays v3 (`docs/roadmap/ENVELOPE-V4.md`) | wire | reserved |
 | 20 | `e4c` | ENVELOPE-V4 §4.1a: with `ev4`, the client lacks hardware AES and asks for ChaCha20-Poly1305 instead of AES-256-GCM; the relay echoes it with `ev4` only, and the choice is part of the v4 key derivation, so a mismatch fails at derivation | wire | reserved |
 | 21 | `trm` | TCP-TERM (DECISIONS #7, docs/roadmap/TCP-TERM.md): the relay terminates the client's TCP connections on CONNECT streams of the same connection and dials their destinations; asked only in 标准模式 (never 高安全 or 智能), offered with the relay's `-tcp-termination` (实验性, off by default) and only with a loopback WireGuard upstream; Side: relay landed (slice 1, HTTPS/3 only); client pending | edge (relay), hs (client) | landed |
-| 22–63 | — | — | — | free |
+| 22 | `bb1` | Solomon push (lead 2026-12-07): the relay runs BBRv1 (the fork's `internal/congestion/bbr`) as this HTTPS/3 session's downlink controller, through patch 19 like `tcc`/`bb3`; asked by the client's 自动 on a lossy or long path (`mobile/ccauto.go`), offered unless `-tunnel-cc-allow` leaves out `bbr1`; withdrawn when the switch fails | wire | landed |
+| 23–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -147,7 +148,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 4 | BBRv1 congestion control (`CongestionControlBBR`) | — | landed |
 | 5 | `PacketsMissing` | — | landed |
 | 6 | path-migration data race | — | landed |
-| 7 | client TLS driver | X2 | landed |
+| 7 | client TLS driver; extension: a `ClientSessionStoringDriver`'s tickets land in crypto/tls's cache (PROBE-1, hs) | X2 | landed |
 | 8 | transport-parameter program (`active_connection_id_limit` allows hop churn) | X2 | landed |
 | 9 | CID and Initial shape (its empty-SCID test includes hopping; partial: the empty client SCID waits for WP-HOP) | X2 | landed |
 | 10 | server CRYPTO tap | X2 | landed |
@@ -168,7 +169,13 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 25 | `Config.IgnoreUnauthenticatedClose` (Version Negotiation and Initial-level CONNECTION_CLOSE ignored by the client; owner plan A8) | hs | landed |
 | 26 | HyStart++ (RFC 9406) in the NewReno sender's slow start | hs | landed |
 | 27 | `Conn.RaiseMaxIncomingStreams` (TCP-TERM, raised after authorization) | hs | landed |
-| 28–99 | — | — | free |
+| 28 | ACK decimation as Chromium's (`Config.AckDecimation`; Cuven Rome's client) | lead | landed |
+| 29 | BBRv1 with PROBE_RTT at 0.75 of the BDP (`congestion.BBRv1BDPProbe`; Cuven Rome's default sender `bbrq`) | lead | landed |
+| 30 | first Initial's packet number length (`Config.InitialPacketNumberLength`; Chromium 158 sends 1 byte) | lead | landed |
+| 31 | `Conn.SendDatagramOwned`, http3 datagrams without the second copy (COST-1) | r17-clientalloc (Hook) | landed |
+| 32 | per-connection DATAGRAM under the ClientHello tap's `ServerChoice.NoDatagrams` (`Conn.DatagramsEnabledLocally`, http3 SETTINGS_H3_DATAGRAM = 0; edge's DATAGRAM mark) | hs (Hook) | landed |
+| 34 | the ClientHello tap's `DatagramsOnResume`: DATAGRAM decided on the session crypto/tls resumes, before its binder check aborts a bad one (edge's DATAGRAM mark; 33 is parked on claude/r16-hs) | edge | landed |
+| 35–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -111,6 +112,28 @@ type inboundItem struct {
 	buf  *[cuventransport.MaxDatagramSize]byte
 	n    int
 	from *activeCarrier
+	// owned, when set, is the envelope itself (H3, hotpath.go): a slice the carrier gave away, used in place of
+	// buf, which is then nil.
+	owned []byte
+}
+
+// ownedReader is a carrier whose readPacket returns a slice it never touches again, so the pump may pass it on
+// without copying it (H3).
+type ownedReader interface{ readsOwned() bool }
+
+// envelope is the item's envelope bytes.
+func (item inboundItem) envelope() []byte {
+	if item.buf == nil {
+		return item.owned
+	}
+	return item.buf[:item.n]
+}
+
+// release returns the item's pooled buffer, if any.
+func (item inboundItem) release() {
+	if item.buf != nil {
+		envelopeBuffers.Put(item.buf)
+	}
 }
 
 var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.MaxDatagramSize]byte) }}
@@ -119,6 +142,11 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// flowFair runs the HTTPS/3 carrier's send queue in fair mode (flow_sched.go, Config.FlowFairQueue).
+	flowFair bool
+	// recentCopies remembers the latest received transport messages, so the relay's LOSSY-E copies are not taken
+	// for inner activity (flow_dup.go).
+	recentCopies dupSeen
 	// trm is TCP-TERM's state (tcpterm.go), nil when off.
 	trm *tcpTerm
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
@@ -195,6 +223,9 @@ type carrierManager struct {
 	// innerReceived reads when wireguard-go last delivered an authenticated packet (memoryTUN.written); nil in
 	// tests without a TUN.
 	innerReceived func() int64
+	// starts is the flow tagger (flow_sched.go): it tags each envelope with its inner flow and whether it starts a
+	// flow (REL-4 part 1); nil in tests without a TUN.
+	starts *flowTagger
 
 	retiredMu sync.Mutex
 	retired   carrierTotals
@@ -230,6 +261,8 @@ type carrierManager struct {
 	shadow throttleShadow
 	// throttleView is the throttle controller's latest windows (carriers_throttle.go, DESIGN17 E5).
 	throttleView atomic.Pointer[ThrottleView]
+	// pref is the mid-session carrier preference (carrier_switch.go, R17).
+	pref carrierPref
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -253,6 +286,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
 	}
+	m.pref.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)
@@ -277,8 +311,17 @@ func (m *carrierManager) setCarriers(carriers []Carrier) {
 // Config.Carriers, except that 优先 TCP behaves as 自动 while the relay does
 // not offer TCP.
 func (m *carrierManager) preferredCarrier(now time.Time) Carrier {
-	if m.preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
+	preferred := m.preferredKind()
+	if preferred == CarrierTCP && m.allowed[CarrierHTTPS3] && m.caches.memory.tcpUnsupported(now) {
 		return CarrierHTTPS3
+	}
+	return preferred
+}
+
+// preferredKind is the carrier a SetCarrierPreference pinned (R17), else the first of Config.Carriers.
+func (m *carrierManager) preferredKind() Carrier {
+	if p := m.pref.pinnedCarrier(); p != CarrierNone && m.allowed[p] {
+		return p
 	}
 	return m.preferred
 }
@@ -356,25 +399,54 @@ func (m *carrierManager) rtt() (time.Duration, time.Duration) {
 
 // pump moves one carrier's envelopes to the sink until the carrier closes.
 func (m *carrierManager) pump(ac *activeCarrier) {
+	owned := false
+	if r, ok := ac.conn.(ownedReader); ok && hotOwnedReceive.Load() {
+		owned = r.readsOwned()
+	}
+	if d, ok := ac.conn.(directDeliverer); ok && hotDirectDatagrams.Load() {
+		// H7 (hotpath.go): the carrier's datagram reader hands envelopes to the sink itself, one goroutine hop
+		// fewer; this pump keeps whatever still comes through readPacket.
+		d.setDeliver(func(envelope []byte) bool { return m.forward(ac, envelope, owned) })
+	}
 	for {
 		envelope, err := ac.conn.readPacket()
 		if err != nil {
 			return
 		}
-		if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
-			continue
+		if !m.forward(ac, envelope, owned) {
+			return
 		}
+	}
+}
+
+// directDeliverer is a carrier whose reader can hand envelopes to the manager directly (H7). deliver reports false
+// once the carrier or the manager is closing.
+type directDeliverer interface {
+	setDeliver(deliver func(envelope []byte) bool)
+}
+
+// forward hands one envelope from ac to the bind's sink, as it is when owned (H3) or copied into a pooled buffer.
+// It reports false once the manager or the carrier is closing.
+func (m *carrierManager) forward(ac *activeCarrier, envelope []byte, owned bool) bool {
+	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return true
+	}
+	var item inboundItem
+	if owned {
+		item = inboundItem{owned: envelope, n: len(envelope), from: ac}
+	} else {
 		buf := envelopeBuffers.Get().(*[cuventransport.MaxDatagramSize]byte)
-		n := copy(buf[:], envelope)
-		select {
-		case m.sink <- inboundItem{buf: buf, n: n, from: ac}:
-		case <-m.closing:
-			envelopeBuffers.Put(buf)
-			return
-		case <-ac.conn.done():
-			envelopeBuffers.Put(buf)
-			return
-		}
+		item = inboundItem{buf: buf, n: copy(buf[:], envelope), from: ac}
+	}
+	select {
+	case m.sink <- item:
+		return true
+	case <-m.closing:
+		item.release()
+		return false
+	case <-ac.conn.done():
+		item.release()
+		return false
 	}
 }
 
@@ -425,8 +497,8 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 // length; other kinds are handled here.
 func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	wire := item.n
-	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.buf[:item.n])
-	envelopeBuffers.Put(item.buf)
+	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.envelope())
+	item.release()
 	if err != nil {
 		if item.from.codec.Desynced(cuventransport.ServerToClient) && item.from.desynced.CompareAndSwap(false, true) {
 			// ENVELOPE-V4 §4.3: close this request once; the manager reconnects (with its backoff) on a fresh key.
@@ -469,7 +541,8 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	switch kind {
 	case cuventransport.Data:
-		if isWireGuardTransportData(payload) {
+		if isWireGuardTransportData(payload) && !m.recentCopies.repeat(payload) {
+			// The relay's LOSSY-E copy of a message already received is not inner activity (it would end Sleep).
 			m.idle.noteInner(time.Now())
 		}
 		m.obf.receivedData(ledgerWire(item.from, wire, padded), payload)
@@ -516,11 +589,28 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 // sendFramed is send that also returns the framing in wire: envelopeOverhead for one envelope, splitFraming for a
 // Split pair. wire - len(payload) - framing is the padding.
 func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind, payload []byte) (wire, framing int, err error) {
+	return m.sendFramedTagged(ac, kind, payload, sendq.Tag{})
+}
+
+// sendFramedTagged is sendFramed with the payload's inner-flow tag for the carrier's send queue (flow_sched.go).
+func (m *carrierManager) sendFramedTagged(ac *activeCarrier, kind cuventransport.Kind, payload []byte, tag sendq.Tag) (wire, framing int, err error) {
+	return m.sendFramedAs(ac, kind, payload, tag, false)
+}
+
+// sendCopy sends a LOSSY-E copy of a WireGuard message (flow_dup.go). A copy is not inner activity: it never ends the
+// local idle (Sleep) nor arms a throttle window, as its original already did.
+func (m *carrierManager) sendCopy(ac *activeCarrier, message []byte) (int, error) {
+	wire, _, err := m.sendFramedAs(ac, cuventransport.Data, message, sendq.Tag{}, true)
+	return wire, err
+}
+
+// sendFramedAs is sendFramedTagged; copied marks a LOSSY-E copy (sendCopy).
+func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kind, payload []byte, tag sendq.Tag, copied bool) (wire, framing int, err error) {
 	if ac == nil {
 		return 0, 0, errNoCarrier
 	}
 	// Solomon push (CPU per GB): a Data envelope the carrier's full queue would drop is not sealed; nothing is sent.
-	if kind == cuventransport.Data && SkipSealWhenFull {
+	if kind == cuventransport.Data && SkipSealWhenFull && !tag.Start { // a flow start is admitted past a full queue
 		if f, ok := ac.conn.(interface{ full() bool }); ok && f.full() {
 			return 0, 0, nil
 		}
@@ -543,6 +633,20 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 			// pad it as usual rather than reveal its exact length there.
 			limit = cuventransport.MaxDatagramSize
 		}
+		eligible := kind == cuventransport.Data && isWireGuardTransportData(payload)
+		if sw, ok := ac.conn.(sealedWriter); ok && kind == cuventransport.Data {
+			if headroom := sw.sealHeadroom(); headroom >= 0 {
+				// H1/H6 (hotpath.go): sealed once, with the carrier's framing room in front; nothing copies it after.
+				buf, err := ac.codec.SealLimitHeadroom(headroom, cuventransport.ClientToServer, kind, payload, limit)
+				if err != nil {
+					return 0, 0, err
+				}
+				if err := sw.writeSealed(buf, headroom, eligible, tag); err != nil {
+					return 0, 0, err
+				}
+				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead(), copied)
+			}
+		}
 		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
 		if err != nil {
 			return 0, 0, err
@@ -553,14 +657,23 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
 		write := ac.conn.writePacket
-		if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
+		if w, ok := ac.conn.(bypassEligibleWriter); ok && eligible {
 			write = w.writeBypassEligible
+		}
+		if w, ok := ac.conn.(taggedWriter); ok && tag != (sendq.Tag{}) {
+			write = func(envelope []byte) error { return w.writeTagged(envelope, eligible, tag) }
 		}
 		if err := write(envelope); err != nil {
 			return 0, 0, err
 		}
 		wire, framing = len(envelope), ac.codec.Overhead()
 	}
+	return m.sentFramed(kind, payload, wire, framing, copied)
+}
+
+// sentFramed is sendFramed's bookkeeping after a send: the idle tracker, the watchdog, the throttle window. A copy
+// (copied) is not inner activity.
+func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int, copied bool) (int, int, error) {
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
@@ -568,7 +681,7 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		m.watchdog.NoteSend()
 	}
 	// Local idle (COST-5a): while no inner packet crosses, no throttle window is armed.
-	active := m.idle.noteSend(now, kind == cuventransport.Data && isWireGuardTransportData(payload))
+	active := m.idle.noteSend(now, !copied && kind == cuventransport.Data && isWireGuardTransportData(payload))
 	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}
@@ -589,19 +702,37 @@ func isWireGuardKeepalive(message []byte) bool {
 
 // sendWireGuard sends WireGuard messages from the bind on the current
 // carrier; without one they are dropped.
-func (m *carrierManager) sendWireGuard(buffers [][]byte) {
-	for _, data := range buffers {
+func (m *carrierManager) sendWireGuard(buffers [][]byte) { m.sendWireGuardTagged(buffers, nil) }
+
+// sendWireGuardTagged is sendWireGuard with each message's inner-flow tag (flow_sched.go); tags may be nil.
+func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag) {
+	if len(buffers) > 1 && hotBatchWake.Load() {
+		// H5 (COST-3 stage A): one writer wake for the whole batch. Never waits for a batch to fill: the bind
+		// hands over what wireguard-go has now.
+		if ac := m.current.Load(); ac != nil {
+			if bw, ok := ac.conn.(batchWriter); ok && bw.holdWake() {
+				defer bw.releaseWake()
+			}
+		}
+	}
+	for i, data := range buffers {
 		if m.obf.holdData(data) {
 			continue
 		}
-		m.sendData(data)
+		var tag sendq.Tag
+		if i < len(tags) {
+			tag = tags[i]
+		}
+		m.sendDataTagged(data, tag)
 	}
 }
 
 // sendData implements coverLink: it seals payload with the carrier current
 // at the call and drops it without one.
-func (m *carrierManager) sendData(payload []byte) {
-	wire, framing, err := m.sendFramed(m.current.Load(), cuventransport.Data, payload)
+func (m *carrierManager) sendData(payload []byte) { m.sendDataTagged(payload, sendq.Tag{}) }
+
+func (m *carrierManager) sendDataTagged(payload []byte, tag sendq.Tag) {
+	wire, framing, err := m.sendFramedTagged(m.current.Load(), cuventransport.Data, payload, tag)
 	if err != nil {
 		return
 	}
@@ -761,6 +892,9 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		m.shadow.drop()
 	}
 	ac.installed = time.Now()
+	if q, ok := ac.conn.(fairQueuer); ok {
+		q.setFairQueue(m.flowFair)
+	}
 	old := m.current.Swap(ac)
 	if m.isClosed() && m.current.CompareAndSwap(ac, nil) {
 		// shutdown ran meanwhile and missed the new carrier.
@@ -777,6 +911,8 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		m.obf.carrierUp(false)
 	case swapReconnect, swapTrial:
 		m.reconnects.Add(1)
+		m.obf.carrierUp(true)
+	case swapPreference:
 		m.obf.carrierUp(true)
 	}
 	if reason != swapFirst && previous == CarrierHTTPS3 && kind == CarrierTCP {
@@ -860,6 +996,7 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	}
 	if old.Key() != h.Key() {
 		m.caches.memory.setImpaired(h.Key(), false)
+		m.recallChoice(h.Key())
 	}
 	if cancel := m.raceCancel.Load(); cancel != nil {
 		(*cancel)()

@@ -111,11 +111,16 @@ const (
 var _ CarefulResumer = &renoSender{}
 
 // SetCarefulResume arms careful resume with a previous connection's window
-// and RTT. It must be called before the first packet is acknowledged; values
-// that would not raise the window are ignored.
+// and RTT. Values that would not raise the window are ignored. Armed late
+// (Conn.ArmCarefulResume, LOSSY-5: the relay learns who the client is only
+// after authorization), it is refused once the sender left slow start or cut
+// back: congestion on this path already spoke.
 func (c *renoSender) SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration) {
 	cwnd = min(cwnd, c.maxCongestionWindow())
 	if rtt <= 0 || cwnd/2 <= c.congestionWindow {
+		return
+	}
+	if c.largestSentAtLastCutback != protocol.InvalidPacketNumber || !c.inSlowStart() {
 		return
 	}
 	c.cr = carefulResume{phase: crReconnaissance, cwnd: cwnd, rtt: rtt}

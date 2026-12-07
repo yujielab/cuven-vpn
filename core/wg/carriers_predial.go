@@ -426,6 +426,11 @@ func (m *carrierManager) handleSuspect(ctx context.Context, s *supervisor) {
 	if !suspectPredial.Load() || s.pre != nil {
 		return
 	}
+	if s.throttle.trial != nil {
+		// The throttle controller's TCP A/B owns the carrier: a speculative dial would add a carrier the A/B does
+		// not budget (one TCP dial per A/B) and measure against it. A real stall still pre-dials (handleStall).
+		return
+	}
 	now := time.Now()
 	if !s.suspectAt.IsZero() && now.Sub(s.suspectAt) < suspectPredialEvery && now.Sub(s.suspectAt) >= 0 {
 		return
@@ -472,7 +477,7 @@ func (m *carrierManager) migrationBudget(ctx context.Context, p *predial, pathCh
 }
 
 // PathAtRisk tells the tunnel the OS sees its path degrading before traffic stalls (iOS NWPathMonitor: the current
-// interface left availableInterfaces, the path became satisfiable-only, or another interface became preferred but
+// interface left availableInterfaces, the path became requires-connection, or another interface became preferred but
 // is not primary yet). The tunnel pre-dials a replacement (QUIC phase 1, and TCP when the network calls for it) and
 // keeps it ready for the stall or path change that may follow; nothing is swapped on the hint alone. It never blocks
 // and returns false once the tunnel has closed.

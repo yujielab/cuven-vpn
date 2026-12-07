@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ type fakeStream struct {
 	downR    *io.PipeReader
 	downW    *io.PipeWriter
 	response chan *http.Response
+	// Write and CloseWrite must not overlap (http3's request stream is not safe for that): overlapped records it.
+	writing, overlapped atomic.Bool
 }
 
 func newFakeStream(req *http.Request) *fakeStream {
@@ -33,9 +36,21 @@ func newFakeStream(req *http.Request) *fakeStream {
 	return s
 }
 
-func (s *fakeStream) Read(b []byte) (int, error)  { return s.downR.Read(b) }
-func (s *fakeStream) Write(b []byte) (int, error) { return s.upW.Write(b) }
-func (s *fakeStream) CloseWrite() error           { return s.upW.Close() }
+func (s *fakeStream) Read(b []byte) (int, error) { return s.downR.Read(b) }
+func (s *fakeStream) Write(b []byte) (int, error) {
+	if s.writing.Swap(true) {
+		s.overlapped.Store(true)
+	}
+	defer s.writing.Store(false)
+	return s.upW.Write(b)
+}
+func (s *fakeStream) CloseWrite() error {
+	if s.writing.Swap(true) {
+		s.overlapped.Store(true)
+	}
+	defer s.writing.Store(false)
+	return s.upW.Close()
+}
 func (s *fakeStream) Reset() {
 	s.upW.CloseWithError(errFlowFailed)
 	s.downW.CloseWithError(errFlowFailed)
@@ -195,6 +210,46 @@ func TestSessionKeyLoginTicketsGoAway(t *testing.T) {
 	}
 }
 
+// GOAWAY 4 (maintenance; edge sends it when a reload changes the user's limits): the server ended the session, so the
+// client closes the old connection at once (the server closes it about 1 s later otherwise) and logs in again after
+// retry_after.
+func TestSessionGoAwayMaintenanceClosesAndRetriesAfter(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	sent := time.Now()
+	if _, err := ctrl.downW.Write(rome.AppendGoAway(nil, rome.GoAwayMaintenance, 300)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-first.Done():
+		if d := time.Since(sent); d > 200*time.Millisecond {
+			t.Fatalf("the old connection closed %v after the GOAWAY", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the client kept the connection the server ended")
+	}
+	select {
+	case c := <-second.opened:
+		if d := time.Since(sent); d < 300*time.Millisecond {
+			t.Fatalf("logged in again %v after the GOAWAY, before its retry_after", d)
+		}
+		answer(c, http.StatusOK)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no login after the GOAWAY")
+	}
+}
+
 // R1: a ticket the server refuses (spent before a restart) is dropped and the login is retried with the key.
 func TestSessionSpentTicketRetriesWithKey(t *testing.T) {
 	link, _ := testLink(t)
@@ -256,5 +311,349 @@ func TestSessionCheckReconnectsWithoutPong(t *testing.T) {
 		answer(ctrl2, http.StatusOK)
 	case <-time.After(6 * time.Second):
 		t.Fatal("no reconnect after an unanswered check")
+	}
+}
+
+// earlyCarrier is a fakeCarrier whose handshake is still running (a 0-RTT flight) and may end without the PQ group.
+type earlyCarrier struct {
+	*fakeCarrier
+	verified chan struct{}
+}
+
+func (c *earlyCarrier) HandshakeComplete() <-chan struct{} { return c.verified }
+
+// earlyTickets hands out one ticket with 0-RTT allowed.
+type earlyTickets struct{ recordingTickets }
+
+func (e *earlyTickets) Take() (*rome.TicketCapsule, *EarlyState, bool) {
+	t, _, ok := e.recordingTickets.Take()
+	if !ok {
+		return nil, nil, false
+	}
+	return t, &EarlyState{}, true
+}
+
+// R1: a 0-RTT (resumed) connection whose handshake ends without X25519MLKEM768 is closed by the carrier and never
+// used: attach fails after the server's answer, and the ticket is not put back (the server saw it).
+func TestSessionEarlyFailsClosedWithoutPQ(t *testing.T) {
+	link, _ := testLink(t)
+	c := &earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}
+	saved := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) { return c, nil }
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	a, _ := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization"))
+	if a.Type != rome.AuthTicket || !a.Early() {
+		t.Fatalf("not an early ticket login: %+v", a)
+	}
+	answer(ctrl, http.StatusOK)
+	_ = c.Close() // the handshake completed with a classical group: the carrier closes the connection
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Fatal("a connection without the PQ group was used")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("attach did not fail")
+	}
+	if store.puts() != 0 {
+		t.Fatal("the spent ticket was put back")
+	}
+}
+
+// R1: without AllowEarly (高安全, 智能, persona) a ticket is used only after the handshake, never in 0-RTT.
+func TestSessionNoEarlyWithoutAllowEarly(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	var gotEarly *EarlyState
+	saved := dialRace
+	dialRace = func(_ context.Context, _ *Config, _ tls.ClientSessionCache, early *EarlyState) (Carrier, error) {
+		gotEarly = early
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	ctrl := <-c.opened
+	if gotEarly != nil {
+		t.Fatal("dialed for 0-RTT without AllowEarly")
+	}
+	if a, _ := rome.ParseAuthorization(ctrl.req.Header.Get("Authorization")); a.Type != rome.AuthTicket || a.Early() {
+		t.Fatalf("want a 1-RTT ticket login, got %+v", a)
+	}
+	answer(ctrl, http.StatusOK)
+}
+
+// requirePQ accepts only X25519MLKEM768 (spec §4.3).
+func TestRequirePQ(t *testing.T) {
+	if requirePQ(tls.ConnectionState{CurveID: tls.X25519MLKEM768}) != nil {
+		t.Fatal("PQ refused")
+	}
+	for _, c := range []tls.CurveID{0, tls.X25519, tls.CurveP256} {
+		if requirePQ(tls.ConnectionState{CurveID: c}) == nil {
+			t.Fatalf("group %v accepted", c)
+		}
+	}
+}
+
+// R3 (a): re-attaching backs off exponentially: five fast-failing attaches wait at least ¾ of 1+2+4+8+16 bases.
+func TestSessionReattachBacksOff(t *testing.T) {
+	saved := retryBase
+	retryBase = 10 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	first, last := newFakeCarrier(), newFakeCarrier()
+	var mu sync.Mutex
+	calls := 0
+	var lostAt, sixthAt time.Time
+	savedRace := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		switch {
+		case calls == 1:
+			return first, nil
+		case calls <= 6:
+			return nil, errors.New("refused at once")
+		default:
+			sixthAt = time.Now()
+			return last, nil
+		}
+	}
+	t.Cleanup(func() { dialRace = savedRace })
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	lostAt = time.Now()
+	_ = first.Close()
+	select {
+	case c := <-last.opened:
+		answer(c, http.StatusOK)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no re-attach")
+	}
+	mu.Lock()
+	waited := sixthAt.Sub(lostAt)
+	mu.Unlock()
+	if min := time.Duration(0.75 * float64(10+20+40+80+160) * float64(time.Millisecond)); waited < min {
+		t.Fatalf("five failures took %v, want at least %v (backoff)", waited, min)
+	}
+}
+
+// R3 MAJOR: the backoff covers the whole cycle. A path that lets every login through and kills the connection 10 ms
+// later never turns into a login per RTT: five such cycles take at least the backoff's first four waits. A path
+// change skips the wait once; a flurry of them (rate-limited) does not.
+func TestSessionBacksOffAttachmentsThatDieAtOnce(t *testing.T) {
+	saved := retryBase
+	retryBase = 20 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	var mu sync.Mutex
+	var dials []time.Time
+	savedRace := dialRace
+	carriers := make(chan *fakeCarrier, 16)
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		c := newFakeCarrier()
+		mu.Lock()
+		dials = append(dials, time.Now())
+		mu.Unlock()
+		carriers <- c
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = savedRace })
+	s := New(Config{Link: link})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	cycle := func() (closed time.Time) {
+		t.Helper()
+		select {
+		case c := <-carriers:
+			ctrl := <-c.opened
+			answer(ctrl, http.StatusOK)
+			go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+			time.Sleep(10 * time.Millisecond)
+			closed = time.Now()
+			_ = c.Close()
+		case <-time.After(5 * time.Second):
+			t.Fatal("no re-attach")
+		}
+		return closed
+	}
+	dialsAt := func(i int) time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return dials[i]
+	}
+	for range 6 {
+		cycle()
+	}
+	if waited, min := dialsAt(5).Sub(dialsAt(0)), time.Duration(0.75*float64(20+40+80+160)*float64(time.Millisecond)); waited < min {
+		t.Fatalf("five cycles took %v, want at least %v (backoff)", waited, min)
+	}
+	// A path change skips the wait once and starts the backoff over.
+	cycle() // the 7th attachment, re-attached after ≥ 240 ms
+	time.Sleep(5 * time.Millisecond)
+	s.Reconnect(ReconnectPathChange) // ends that wait at once
+	cycle()
+	if gap := dialsAt(7).Sub(dialsAt(6)); gap > 200*time.Millisecond {
+		t.Fatalf("a path change left the backoff waiting %v", gap)
+	}
+	// The backoff grows again; a second path change within pathResetEvery neither skips nor resets it.
+	for range 4 {
+		cycle()
+	}
+	closed := cycle() // the 13th dies; its backoff is ≥ 0.75 × 640 ms
+	s.Reconnect(ReconnectPathChange)
+	cycle()
+	if gap := dialsAt(13).Sub(closed); gap < time.Duration(0.75*320*float64(time.Millisecond)) {
+		t.Fatalf("a second path change within %v cut the backoff to %v", pathResetEvery, gap)
+	}
+}
+
+// R3: traffic carried for a while proves nothing. A path that answers PONGs for 3.5 s and then kills the connection,
+// every time, never resets the backoff: five such cycles wait at least its first four delays on top of their
+// lifetimes. Only an attachment that lived healthyAfter (30 s) starts the backoff over.
+func TestSessionPongsDoNotResetBackoff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("five 3.5 s lifetimes")
+	}
+	const lifetime = 3500 * time.Millisecond
+	saved := retryBase
+	retryBase = 100 * time.Millisecond
+	t.Cleanup(func() { retryBase = saved })
+	link, _ := testLink(t)
+	var mu sync.Mutex
+	var dials []time.Time
+	carriers := make(chan *fakeCarrier, 16)
+	savedRace := dialRace
+	dialRace = func(context.Context, *Config, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+		c := newFakeCarrier()
+		mu.Lock()
+		dials = append(dials, time.Now())
+		mu.Unlock()
+		carriers <- c
+		return c, nil
+	}
+	t.Cleanup(func() { dialRace = savedRace })
+	s := New(Config{Link: link})
+	defer s.Close()
+	go func() { _ = s.Start(context.Background()) }()
+	var lived time.Duration
+	for range 6 {
+		select {
+		case c := <-carriers:
+			ctrl := <-c.opened
+			answer(ctrl, http.StatusOK)
+			go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+			start := time.Now()
+			for id := uint64(1); time.Since(start) < lifetime; id++ { // PONGs all along, as for an active flow
+				_, _ = ctrl.downW.Write(rome.AppendPing(nil, rome.CapsulePong, id, nil))
+				time.Sleep(250 * time.Millisecond)
+			}
+			lived += time.Since(start)
+			_ = c.Close()
+		case <-time.After(10 * time.Second):
+			t.Fatal("no re-attach")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	waited := dials[5].Sub(dials[0]) - lived + lifetime // the sixth is still alive
+	if min := time.Duration(0.75 * float64(100+200+400+800) * float64(time.Millisecond)); waited < min {
+		t.Fatalf("five cycles waited %v besides their lifetimes, want at least %v (backoff)", waited, min)
+	}
+}
+
+// R3 (b): a UDP-only session is watched like a TCP one: the server stops answering → a reconnect within ~3–4 s.
+func TestSessionUDPOnlyDeadPath(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }() // the server reads but never answers (no PONG)
+	udp, err := s.OpenUDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(200 * time.Millisecond):
+				_ = udp.Send([]byte("q"), "198.51.100.53:443")
+			}
+		}
+	}()
+	select {
+	case c := <-second.opened:
+		answer(c, http.StatusOK)
+	case <-time.After(6 * time.Second):
+		t.Fatal("a UDP-only session never noticed the dead path")
+	}
+}
+
+// R3 (c): Close ends a flow parked for a resume: Read and Write return an error instead of waiting for good.
+func TestSessionCloseFailsParkedFlow(t *testing.T) {
+	link, _ := testLink(t)
+	first, second := newFakeCarrier(), newFakeCarrier()
+	withFakeDial(t, first, second)
+	s := New(Config{Link: link})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	ctrl := <-first.opened
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }()
+	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	str := <-first.opened
+	answer(str, http.StatusOK)
+	go func() { _, _ = io.Copy(io.Discard, str.upR) }()
+	_ = first.Close() // lost: the flow waits for a resume that the second connection never answers
+	<-second.opened
+	read := make(chan error, 1)
+	go func() { _, err := conn.Read(make([]byte, 8)); read <- err }()
+	time.Sleep(100 * time.Millisecond)
+	_ = s.Close()
+	select {
+	case err := <-read:
+		if err == nil {
+			t.Fatal("Read returned no error after Close")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a flow parked for a resume outlived Close")
+	}
+	if _, err := conn.Write([]byte("x")); err == nil {
+		t.Fatal("Write succeeded after Close")
 	}
 }

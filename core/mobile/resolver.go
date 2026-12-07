@@ -50,6 +50,8 @@ type Resolver struct {
 	budget *doh.Budget
 	// spread are the further DoH clients of 分散解析.
 	spread []*doh.Client
+	// race are 快速解析's further DoH clients asked in parallel with the profile's provider.
+	race []*doh.Client
 	// steering is C8's decision when the switch is on.
 	steering *resolver.Steering
 	// discovered is the DoH client RFC 9462 discovery verified; discovering is set once discovery started.
@@ -92,6 +94,12 @@ type resolverConfig struct {
 	ProbeZone string `json:"probeZone"`
 	// RebindBlock turns 局域网重绑定防护 from counting to blocking (实验性; 标准 with LAN allowed only).
 	RebindBlock bool `json:"rebindBlock"`
+	// NoCache turns off the resolver's answer cache (prefetch, serve-stale); it is on by default, and off in 高安全模式
+	// (no name kept in memory beyond its query there).
+	NoCache bool `json:"noCache"`
+	// NoPrewarm stops the DoH connection being dialed on attach and after a network change (it then dials on the
+	// first query, as before the Solomon push).
+	NoPrewarm bool `json:"noPrewarm"`
 	// Steer arms C8's decision (实验性 「让应用的 DNS 也经过拦截」); the shield's gate consults it.
 	Steer bool `json:"steer"`
 	// Spread lists further presets for 分散解析 (实验性; 标准 and 智能模式): with "doh", each registrable domain always
@@ -102,6 +110,14 @@ type resolverConfig struct {
 	Accept bool `json:"accept"`
 	// Discover asks a custom plain server for a designated DoH resolver (RFC 9462, verified; 标准, no "doh").
 	Discover bool `json:"discover"`
+	// NoRace turns off the parallel race. Race lists further DoH presets raced against the profile's provider
+	// (标准 and 智能模式, not with spread); absent, one more connection to the profile's own provider, so one stalled
+	// connection never holds a query. RaceHedgeMs delays the further upstreams (absent: 0, at once).
+	NoRace      bool           `json:"noRace"`
+	Race        []spreadPreset `json:"race"`
+	RaceHedgeMs *int           `json:"raceHedgeMs"`
+	// NoSiblings turns off the A/AAAA sibling fetch (happy eyeballs; with the cache only).
+	NoSiblings bool `json:"noSiblings"`
 }
 
 // resolverRootCAs replaces the system's trust store for DoH in tests; nil (the system's) otherwise.
@@ -175,6 +191,9 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		for _, c := range r.spread {
 			c.Close()
 		}
+		for _, c := range r.race {
+			c.Close()
+		}
 		r.stack.Close()
 		return nil, errResolverConfig
 	}
@@ -206,7 +225,7 @@ func NewResolver(configJSON string) (*Resolver, error) {
 				addrs = append(addrs, a)
 			}
 		}
-		rc := resolver.Config{Addresses: addrs, Strict: strict}
+		rc := resolver.Config{Addresses: addrs, Strict: strict, DisableCache: cfg.NoCache || cfg.Mode == "high"}
 		if cfg.RebindBlock {
 			if strict {
 				return fail()
@@ -277,6 +296,38 @@ func NewResolver(configJSON string) (*Resolver, error) {
 		default:
 			return fail()
 		}
+		if !cfg.NoRace && r.doh != nil && len(cfg.Spread) == 0 {
+			if v := cfg.RaceHedgeMs; v != nil {
+				rc.RaceHedge = time.Duration(max(*v, 0)) * time.Millisecond
+			}
+			presets := cfg.Race
+			if presets == nil {
+				presets = []spreadPreset{{DoH: cfg.DoH, Bootstrap: cfg.Bootstrap}}
+			} else if cfg.Mode == "high" || len(presets) > 3 {
+				return fail() // other providers would see 高安全模式's names
+			}
+			budget := r.budget.Child(dohBudget / 2)
+			for _, p := range presets {
+				var boot []netip.Addr
+				for _, s := range p.Bootstrap {
+					a, err := netip.ParseAddr(s)
+					if err != nil {
+						return fail()
+					}
+					boot = append(boot, a)
+				}
+				c, err := doh.New(doh.Config{URL: p.DoH, Bootstrap: boot, Stack: r.stack, RootCAs: resolverRootCAs, Budget: budget})
+				if err != nil {
+					return fail()
+				}
+				r.race = append(r.race, c)
+				rc.Race = append(rc.Race, c)
+				if r.steering != nil {
+					r.steering.NeverRefuse(c.Endpoint().Host)
+				}
+			}
+		}
+		rc.Siblings = !cfg.NoSiblings
 		if r.res, err = resolver.New(rc); err != nil {
 			return fail()
 		}
@@ -348,6 +399,11 @@ func (r *Resolver) Attach(e *Engine) {
 	// Discovery starts only once the composer diverts the client stack's replies to the resolver: started before
 	// it, a fast answer to its one DDR query reached the device instead and discovery timed out (4 s) with no
 	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
+	// The DoH connection is dialed now, not on the first query: the first lookup after connecting skips the TCP and
+	// TLS handshakes through the tunnel (Solomon push).
+	if e != nil && r.doh != nil && !r.cfg.NoPrewarm {
+		r.doh.Prewarm()
+	}
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
 		crash.Go("mobile/resolver:351 r.discover", func() { r.discover() })
 	}
@@ -465,8 +521,16 @@ func (r *Resolver) NetworkChanged() {
 	}
 	if c := r.discovered.Load(); c != nil {
 		c.Reset()
+		if !r.cfg.NoPrewarm {
+			c.Prewarm()
+		}
+	} else if r.doh != nil && !r.cfg.NoPrewarm {
+		r.doh.Prewarm() // the next query finds a connection on the new network
 	}
 	for _, c := range r.spread {
+		c.Reset()
+	}
+	for _, c := range r.race {
 		c.Reset()
 	}
 	if r.steering != nil {
@@ -544,6 +608,9 @@ func (r *Resolver) Close() {
 		c.Close()
 	}
 	for _, c := range r.spread {
+		c.Close()
+	}
+	for _, c := range r.race {
 		c.Close()
 	}
 	r.stack.Close()

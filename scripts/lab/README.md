@@ -1,0 +1,167 @@
+# Competitive matrix: the final run
+
+`matrix.sh` runs the final competitive matrix in one command: Solomon in each app mode against Hysteria 2, TUIC v5,
+WireGuard, NaiveProxy and VLESS+REALITY. The code is in `core/internal/fieldlab/matrix` (runner),
+`core/internal/fieldlab/speed/matrix.go` (paths and cells) and `core/internal/fieldlab/cmd/cuven-matrix`.
+
+## The final run
+
+Run it as root in a session container with nothing else using the lab. Two lab processes on one host collide on the
+bridge's namespace names, and other load voids bulk runs.
+
+```sh
+git fetch origin <final-sha> && git checkout <final-sha>   # the final Solomon build (the lead names the sha)
+sudo scripts/lab/matrix.sh /tmp/matrix-final 2>&1 | tee /tmp/matrix-final.log
+# matrix.sh first runs core/wg's paced per-role cost cell (TestPerfCostCell, ~12 min) when the checkout has it, and
+# merges it as OUT/cost-cell.json with -extra; MATRIX_COST=0 skips it. Another harness's scorecard: -extra FILE.json
+```
+
+The defaults are the final configuration:
+
+- n = 10 kept runs per cell, run cap 30
+- inner TCP cubic
+- 20 s bulk window after a warm-up of max(5 s, 20 RTT)
+- 10 s reconnect outage
+- 10 pages per page run
+- every path class, every measure, the default rows below
+
+The output goes to `/tmp/matrix-final/`:
+
+- `MATRIX.md` is the table. It is rewritten after each path, so an interrupted run keeps what it measured.
+- `matrix-<path>.md` and `matrix-<path>.json` are the full scorecards: every run, the machine, the binary hashes and
+  the method.
+
+### Duration
+
+These figures are estimates from the smoke run on a 4-CPU container, scaled up.
+
+| Unit | Time |
+|---|---|
+| One contender, one run, all measures, clean path | about 100 s (upload 28 s, download and cost 28 s, reconnect 18 s, page 20–25 s, connect 4 s) |
+| One path class (11 rows × 10 runs) | about 3 h clean; 5–6 h at 10 % loss and 300 ms, where page loads are slower |
+| Whole matrix (9 classes) | about 30–40 h on 4 CPUs, plus reruns of void runs |
+
+### Three hosts (the planned final run)
+
+Run one lab per container, all on the same final sha, with the same flags apart from `-paths`. The split balances
+the estimated hours (loss10 ≈ 6 h, rtt300 ≈ 5 h, loss3 ≈ 4 h, loss1, rtt150, policed and bloated ≈ 3.5 h each,
+clean and udpblock ≈ 3 h each):
+
+```sh
+# host A, ≈ 12.5 h
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-a -paths loss10,clean,loss1 \
+  -add-solomon "标准-trmBBRv1=obf:1,transport:0,relay:-trm-cc=bbr1,losstol:0"
+# host B, ≈ 12 h
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-b -paths rtt300,loss3,udpblock \
+  -add-solomon "标准-trmBBRv1=obf:1,transport:0,relay:-trm-cc=bbr1,losstol:0"
+# host C, ≈ 10.5 h, plus core/wg's paced cost cell (~12 min), which only this host runs
+sudo scripts/lab/matrix.sh /tmp/m-c -paths rtt150,policed,bloated
+```
+
+**The guard row, 标准-trmBBRv1, runs on hosts A and B only**, which together cover loss1, loss3 and loss10. It is 标准
+with the relay's TCP-TERM downlink on BBRv1 (`-trm-cc=bbr1`) and the client's `wg.LossTolerantCC` off. It validates
+the loss-tolerant default at n=10 on the lossy paths. Hosts A and B run it on every path in their lists (clean on A; rtt300 and
+udpblock on B), which adds about 1 h each: A ≈ 13.5 h, B ≈ 13 h.
+
+Each host hands in its results through git, because the hosts are separate containers. Copy `settings.json`,
+`matrix-*.json`, `MATRIX.md` and `cost-cell.json` (host C only) from its OUT directory into
+`core/internal/fieldlab/results/matrix-final/<a|b|c>/`, commit them to the host's own branch and push. If a run
+dies (a reclaimed container), rerun the same command into the same OUT directory: it resumes, keeping every finished
+path and every finished measure of the path it was on (`matrix-<path>.partial.json`), and loses at most the measure
+in progress. OUT survives only as long as the container does. If the container itself is gone, hand in what was
+committed and rerun the missing paths with `-paths`.
+
+Then fetch the three result directories onto one machine. Each one holds `settings.json`, `matrix-<path>.json` and
+`cost-cell.json` if present; the binaries are not needed. Merge them with no lab and no root:
+
+```sh
+cd core && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -merge /tmp/m-a,/tmp/m-b,/tmp/m-c -out /tmp/matrix-final
+```
+
+`-merge` refuses directories that ran with different measurement settings; rows may differ, as with the guard row. A
+path class found in two directories is joined cell by cell. That covers a measure added later (shield's UDP cells), or
+rival rows run on another host. Rows line up by name, a row that did not run on one side gives way to the side where
+it ran, and a row that ran in both is refused.
+It marks the table when the runs measured different commits, and lists any path class missing from all of them.
+The merged `MATRIX.md` lists path classes in the usual order, followed by the cost cell.
+
+### Rows
+
+| Row | Source | Note |
+|---|---|---|
+| Solomon 标准 (reference) | this checkout: `mobile.Engine` against `cuven-wg-relay` | obf 1 (平衡), transport 0 (自动) |
+| Solomon 高安全 | this checkout | highSecurity on |
+| Solomon 强混淆 | this checkout | obf 2 |
+| Solomon 优先TCP | this checkout | transport 1 |
+| Solomon 自动CC | this checkout | tunnel CC 3 (自动) |
+| Solomon 标准-trmBBRv1 (guard, hosts A and B) | this checkout | 标准 + relay `-trm-cc=bbr1` + client LossTolerantCC off |
+| hysteria2-brutal, hysteria2-bbr | hysteria app/v2.14.0 (commit c2b181e0) | Brutal states the line rate |
+| tuic-v5 | sing-box v1.14.7 | |
+| wireguard | wireguard-go v0.0.0-20261024220952-b3bc704ef0ee, wg from apt | the rival binary with its Linux offloads |
+| vless-reality-vision | xray-core v1.260327.0 | dest = the lab HTTPS site (`speed/site.go`) |
+| naive | caddy v2.11.9 + forwardproxy (server); naive client: release asset | **not run** unless NAIVE_URL and NAIVE_SHA256 are set (see below) |
+
+**NaiveProxy shows "not run" by default.** Its client is a Chromium build that exists only as a GitHub release
+asset. GitHub release downloads return 403 in this environment, and `versions.txt` has no pin for it. To include it,
+take the `naiveproxy-*-linux-x64.tar.xz` asset of one release from a machine that can download it, then run:
+
+```sh
+NAIVE_URL=<asset url> NAIVE_SHA256=<its sha256> scripts/lab/build-rivals.sh   # as root: sudo -E, or build into FIELDLAB_BIN
+```
+
+Add the pin to `versions.txt` too. Every other rival is built from its source pin by `build-rivals.sh`, which checks
+each module's go.sum h1 hash, and the hysteria tag's commit, against `versions.txt` before building.
+
+### Path classes
+
+Every class is 20 Mbit/s each way at 80 ms RTT unless stated otherwise.
+
+| Key | Path |
+|---|---|
+| `clean` | 20 Mbit/s, 80 ms |
+| `loss1`, `loss3`, `loss10` | 1, 3 and 10 % random loss both ways |
+| `rtt150`, `rtt300` | clean at 150 and 300 ms RTT |
+| `policed` | a 10 Mbit/s token-bucket policer (30 KB burst) on a 50 Mbit/s line |
+| `bloated` | a 1 s drop-tail FIFO |
+| `udpblock` | every UDP packet dropped; TCP passes |
+
+### Measures
+
+| Measure | What it records |
+|---|---|
+| `down`, `up` | bulk goodput. `down` comes from the cost cell. |
+| `connect` | cold (client launch to first inner byte, no session state), its wire and launch parts, and warm |
+| `reconnect` | a running tunnel; every packet dropped for the outage; then the time from the path's return to the first response byte of a new inner connection (attempts every 100 ms) |
+| `page` | the run's p50 and p95 over 10 different 50-host pages |
+| `cost` | client and server CPU-s per GB of download goodput, and peak RSS (VmHWM), from the row's processes in each namespace. The harness's origin, driver and site, and the bridge, are excluded. |
+
+## Reading the table
+
+Each figure is the mean and its 95 % Student-t interval. Each contender's figure is followed by 标准's paired
+verdict against that contender:
+
+- ▲: 标准 leads
+- ▼: 标准 loses
+- =: tie
+- ·: not decided
+
+A lead needs at least 10 pairs, a paired interval that excludes zero and an effect of 5 % or more, in both the
+clean-only and the all-runs analyses. A row that fails on a path is kept at the penalty value and flagged (⚑), not
+dropped; on `udpblock` that applies to the UDP-only protocols.
+
+A cell is marked "NOT COMPARABLE ON THIS HOST" when void rates differ between rows. That cell is not published.
+
+**Smoke (`-smoke`, n=1) and quick (`-quick`, n=3) tables are wiring checks and A/B aids. Never publish them as
+results.**
+
+## Quick A/B (tracks choosing between two approaches)
+
+This runs n=3 on one path and takes a few minutes. Each Solomon row is
+`Label=obf:N,transport:N,cc:N,hs:0|1,fq:0|1,losstol:0|1,shaping:N,ref:0|1`. Add `relay:-flag=value` and `env:KEY=VALUE` as many
+times as needed to pass a track's switch.
+
+```sh
+sudo scripts/lab/matrix.sh /tmp/ab -quick -paths loss3 -rivals "" \
+  -solomon "A=obf:1,ref:1;B=obf:1,relay:-split-envelopes,env:CUVEN_X=1"
+sudo scripts/lab/matrix.sh /tmp/ab -quick -paths loss3 -rivals hysteria2-bbr -solomon "标准=obf:1,ref:1"
+```

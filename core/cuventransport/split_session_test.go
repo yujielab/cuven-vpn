@@ -346,31 +346,39 @@ func splitPieces(payload []byte) (first, second []byte) {
 	return payload[:half], payload[half:]
 }
 
-// The relay grants spl only on HTTPS/3, and never beside fec (REGISTRY §1): a client asking for both gets fec. fec
+// The relay grants spl only on HTTPS/3 and only when asked; beside fec only with FECWithSplit (the push's default;
+// off, the v1 rule: a client asking for both gets fec). fec
 // is HTTPS/3 only and never beside ev4.
 func TestSplitGrant(t *testing.T) {
 	sid := [SessionIDSize]byte(bytes.Repeat([]byte{6}, SessionIDSize))
 	h := newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegSpl, NegFEC, NegEV4),
 		EnvelopeV4: EnvelopeV4Kinds{H3: true}}}, HTTPS3Options{}, true)
+	saved := FECWithSplit
+	t.Cleanup(func() { FECWithSplit = saved })
 	for _, c := range []struct {
-		name string
-		asks NegSet
-		quic bool
-		want NegSet
+		name     string
+		asks     NegSet
+		quic     bool
+		want     NegSet
+		splitOff bool // FECWithSplit off: the v1 rule, fec wins
 	}{
-		{"HTTPS/3", NegSetOf(NegSpl), true, NegSetOf(NegSpl)},
-		{"TCP", NegSetOf(NegSpl), false, 0},
-		{"with fec", NegSetOf(NegSpl, NegFEC), true, NegSetOf(NegFEC)},
+		{"HTTPS/3", NegSetOf(NegSpl), true, NegSetOf(NegSpl), false},
+		{"TCP", NegSetOf(NegSpl), false, 0, false},
+		// FECWithSplit (the Solomon push's default): spl beside fec.
+		{"with fec", NegSetOf(NegSpl, NegFEC), true, NegSetOf(NegSpl, NegFEC), false},
+		{"with fec, FECWithSplit off", NegSetOf(NegSpl, NegFEC), true, NegSetOf(NegFEC), true},
 		// LOSSY-1: fec only on HTTPS/3, never on the TCP carrier, and never beside ev4 (bit 19).
-		{"fec over TCP", NegSetOf(NegFEC), false, 0},
-		{"fec over HTTPS/3", NegSetOf(NegFEC), true, NegSetOf(NegFEC)},
-		{"fec with ev4", NegSetOf(NegFEC, NegEV4), true, NegSetOf(NegEV4)},
+		{"fec over TCP", NegSetOf(NegFEC), false, 0, false},
+		// spl only when the client asks for it, whatever FECWithSplit says.
+		{"fec over HTTPS/3", NegSetOf(NegFEC), true, NegSetOf(NegFEC), false},
+		{"fec with ev4", NegSetOf(NegFEC, NegEV4), true, NegSetOf(NegEV4), false},
 		// A fec dropped for ev4 leaves spl to the session.
-		{"spl, fec and ev4", NegSetOf(NegSpl, NegFEC, NegEV4), true, NegSetOf(NegSpl, NegEV4)},
+		{"spl, fec and ev4", NegSetOf(NegSpl, NegFEC, NegEV4), true, NegSetOf(NegSpl, NegEV4), false},
 		// An ev4 the operator does not grant on this carrier costs the session nothing (TCP: fec is HTTPS/3 only
 		// anyway; the second hub has ev4 on no carrier).
-		{"ev4 off on this carrier", NegSetOf(NegFEC, NegEV4), true, NegSetOf(NegFEC)},
+		{"ev4 off on this carrier", NegSetOf(NegFEC, NegEV4), true, NegSetOf(NegFEC), false},
 	} {
+		FECWithSplit = !c.splitOff
 		h := h
 		if c.name == "ev4 off on this carrier" {
 			h = newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegSpl, NegFEC, NegEV4)}}, HTTPS3Options{}, true)

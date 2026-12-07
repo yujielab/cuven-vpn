@@ -110,10 +110,12 @@ const (
 // Engine owns one VPN session and its packet pipeline.
 // Create a new engine for each connection attempt.
 type Engine struct {
-	mu     sync.Mutex
-	state  engineState
-	cancel context.CancelFunc
-	live   *session
+	mu sync.Mutex
+	// gcArmHeld: this engine holds the default GC arm (battery.go) until its Stop.
+	gcArmHeld atomic.Bool
+	state     engineState
+	cancel    context.CancelFunc
+	live      *session
 	// payload counts inner packets for Stats; final is the last session's
 	// carrier counters, kept at Stop.
 	payload payloadCounters
@@ -130,6 +132,9 @@ type Engine struct {
 	auto     ccAuto
 	// autoOn is set when a start runs 自动 (not in 高安全模式).
 	autoOn atomic.Bool
+	// smart is 智能's carrier engine (smart.go); smartHigh is the latest start's 高安全模式.
+	smart     smartState
+	smartHigh atomic.Bool
 	// wakeRedial is the 唤醒后立即重连 switch (SetWakeRedial, DESIGN19 REL-B): off by default.
 	wakeRedial atomic.Bool
 	// inbound, when set by an attached Bypass, rewrites delivered packets in place (replies to forwarded DNS).
@@ -293,7 +298,19 @@ type packetTunnel interface {
 // transport preference 0 (automatic) until SetTransportPreference.
 func NewEngine() *Engine {
 	quiet()
-	return &Engine{level: cover.Balanced, tunnelCC: pushTunnelCC()}
+	return &Engine{level: cover.Balanced, tunnelCC: newEngineTunnelCC()}
+}
+
+// defaultTunnelCC is a new engine's congestion control (the switch: tunnelCCNewReno restores the old default).
+var defaultTunnelCC = tunnelCCAuto
+
+// newEngineTunnelCC merges the two switches (merge r16-shield × r16-decide): defaultTunnelCC, unless the Solomon
+// push's pushAutoCC is off (NewReno).
+func newEngineTunnelCC() int64 {
+	if pushTunnelCC() == tunnelCCNewReno {
+		return tunnelCCNewReno
+	}
+	return defaultTunnelCC
 }
 
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
@@ -492,6 +509,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
 	applyShaperCost(sizePolicy)
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
+	flowFair := flowFairQueue.Load()
 	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
@@ -514,9 +532,13 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
 			Mode:           termMode,
+			// Page-load latency (flowstart_switch.go): flow-start priority, on by default.
+			FlowFairQueue: flowFair,
 			// Solomon push (push_defaults.go): loss repair and flow-start duplication in 标准.
 			LossRepair:      lossRepair,
 			FlowDuplication: flowDup,
+			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
+			NoACKShape: !ackShapeOn(highSecurity),
 		}, int(mtu))
 		return stack, nil, err
 	})
@@ -644,6 +666,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 
 	// Set once, so a limit the host app chose later is not overwritten.
 	memoryLimitOnce.Do(func() { debug.SetMemoryLimit(memoryLimit) })
+	e.holdDefaultGCArm() // COST-B by default (battery.go)
 
 	stack, transport, err := open(ctx)
 	if err != nil {
@@ -696,6 +719,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	if reporter, ok := stack.(ccReporter); ok && carrier == carrierHTTPS3 {
 		crash.Go("mobile/engine:691 watchCC", func() { watchCC(live, reporter) })
 	}
+	e.startSmart(live, stack, e.smartHigh.Load())
 	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
 		crash.Go("mobile/engine:694 e.feedAuto", func() { e.feedAuto(live, viewer) })
 	}
@@ -788,8 +812,13 @@ func (e *Engine) writeFrom(live *session, packets [][]byte, origin packetOrigin)
 		allowed = live.ackthin.Thin(allowed)
 	}
 	var sent, sentBytes int64
+	write := live.tunnel.WritePacket
+	if p, ok := live.tunnel.(priorityWriter); ok && origin != originDevice {
+		// The core's resolver and forwarded DNS: every packet rides the uplink's flow-start lane (flowstart_switch.go).
+		write = p.WritePriorityPacket
+	}
 	for _, packet := range allowed {
-		if err := live.tunnel.WritePacket(packet); err != nil {
+		if err := write(packet); err != nil {
 			if !errors.Is(err, tunnel.ErrInvalidPacket) {
 				e.payload.addSent(sent, sentBytes)
 				return err
@@ -868,9 +897,18 @@ func (e *Engine) ReadBatch() ([]byte, error) {
 		batch = binary.BigEndian.AppendUint16(batch, uint16(len(packet)))
 		batch = append(batch, packet...)
 	}
+	// The packets are copied into the batch: their buffers go back to the tunnel's pool (core/wg H4).
+	if r, ok := live.tunnel.(packetReleaser); ok {
+		for _, packet := range packets[:count] {
+			r.ReleasePacket(packet)
+		}
+	}
 	e.payload.addReceived(int64(count), int64(size-count*packetHeaderLen))
 	return batch, nil
 }
+
+// packetReleaser is a tunnel whose read packets can be handed back for reuse once copied (core/wg Tunnel).
+type packetReleaser interface{ ReleasePacket([]byte) }
 
 // deliver runs the inbound slots in the order ROADMAP16 decision 7 fixes and reports whether packet goes to the
 // device:
@@ -914,6 +952,7 @@ func (e *Engine) Stop() {
 	e.state = engineStopped
 	e.mu.Unlock()
 	untrackEngine(e)
+	e.releaseDefaultGCArm()
 
 	if cancel != nil {
 		cancel()

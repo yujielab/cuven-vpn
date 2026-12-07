@@ -34,7 +34,7 @@ func startSession(t *testing.T, cfg Config, c *fakeCarrier) (*Session, *fakeStre
 func TestFlowDataAndHalfClose(t *testing.T) {
 	link, _ := testLink(t)
 	c := newFakeCarrier()
-	s, _ := startSession(t, Config{Link: link}, c)
+	s, ctrl := startSession(t, Config{Link: link}, c)
 	conn, err := s.OpenTCP(context.Background(), "198.51.100.9:443")
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +64,11 @@ func TestFlowDataAndHalfClose(t *testing.T) {
 	if b := <-up; !bytes.Equal(b, []byte("hello")) {
 		t.Fatalf("uplink %q", b)
 	}
+	// The flow ends once the server acknowledged the uplink (review O), as a server's ROME_FLOW_ACK does.
+	fh, _ := strconv.ParseUint(str.req.Header[rome.HeaderFlow][0], 10, 64)
+	if _, err := ctrl.downW.Write(rome.AppendFlowAcks(nil, []rome.FlowAck{{FlowID: fh, Received: 5}})); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for s.Stats().ActiveFlows != 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -83,8 +88,13 @@ func TestFlowDialFirstRefused(t *testing.T) {
 	str := <-c.opened
 	str.response <- &http.Response{StatusCode: http.StatusForbidden,
 		Header: http.Header{"Proxy-Status": {rome.ProxyStatus(rome.ErrProhibited)}}}
+	start := time.Now()
 	if err := <-errs; err == nil {
 		t.Fatal("a refused flow opened")
+	}
+	// R3: a refusal on a live connection resets at once, without connLostGrace's wait.
+	if d := time.Since(start); d > connLostGrace/5 {
+		t.Fatalf("the refusal took %v", d)
 	}
 	if n := s.Stats().ActiveFlows; n != 0 {
 		t.Fatalf("%d flows left", n)
@@ -93,6 +103,9 @@ func TestFlowDialFirstRefused(t *testing.T) {
 
 // R2 with the stub resume buffer (S1 pending): a lost connection resets the flow and counts it lost.
 func TestFlowResetOnLossWithoutResumeBuffer(t *testing.T) {
+	saved := newResumeBuffer // S1 installs the real buffer: pin the stub here
+	newResumeBuffer = func(*Session) resumeBuffer { return &noResume{} }
+	t.Cleanup(func() { newResumeBuffer = saved })
 	link, _ := testLink(t)
 	c, next := newFakeCarrier(), newFakeCarrier()
 	withFakeDial(t, c, next)
@@ -127,5 +140,21 @@ func TestFlowResetOnLossWithoutResumeBuffer(t *testing.T) {
 	}
 	if st := s.Stats(); st.FlowsLost != 1 || st.Resumed != 1 {
 		t.Fatalf("stats %+v", st)
+	}
+}
+
+// Flow IDs above rome.MaxFlowID are reserved: the session ends instead of handing one out (R3 NIT).
+func TestFlowIDsSpentEndSession(t *testing.T) {
+	link, _ := testLink(t)
+	c := newFakeCarrier()
+	s, _ := startSession(t, Config{Link: link}, c)
+	s.nextFlow.Store(rome.MaxFlowID)
+	if _, err := s.OpenTCP(context.Background(), "198.51.100.9:443"); err == nil {
+		t.Fatal("a flow opened past MaxFlowID")
+	}
+	select {
+	case <-s.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the session did not end")
 	}
 }

@@ -109,6 +109,12 @@ The cost is memory.
 Proposed client caps, to be measured with `扩展资源` before they are fixed:
 - **Send buffer:** 256 KiB per flow (upload in flight), at most 4 MiB for all flows together. A flow over either cap
   keeps sending and stops being resumable.
+  - **Resumable again** once the server has acknowledged every byte not kept. A sustained upload whose bandwidth-delay
+    product exceeds 256 KiB therefore stays non-resumable until it pauses for about a round trip. This is by design
+    (spec §6.5 lets a client keep less), not a bug. There is no early "re-keep" past the cap: with a bandwidth-delay
+    product above 256 KiB, the bytes in flight alone exceed the cap, so the flow would overflow again at once (R3).
+  - **Receive window:** with no `RESUME_BUFFER` in the server's SETTINGS (nothing is resumable), every flow gets the
+    full 2 MiB window.
 - **Receive window per resumable flow:** at most three quarters of the server's `RESUME_BUFFER` (spec §6.5), and at
   most 2 MiB, so one flow's download is never capped below about 200 Mbit/s at 80 ms.
 - **UDP:** kept across a resume (the same flow ID, `flags` bit 1). Datagrams sent meanwhile are lost, as the spec
@@ -118,6 +124,15 @@ Triggers for a resume:
 - the engine's existing ones (path change, wake, dead-path probe);
 - a dead session: no `ROME_PONG` for about 3 s while flows are active (spec §5.5);
 - `ROME_GOAWAY` reason 4 after its `retry_after_ms`.
+
+Liveness on carrier T (R3): a PONG can wait behind a bloated upload queue on TCP, so the 3 s rule could fire
+under heavy upload. Every capsule received on the session stream counts as liveness, including the server's
+FLOW_ACKs, which keep coming during an upload. Re-attaching backs off from 0.5 s, doubling to 30 s with jitter, so a
+fast-failing path does not turn into a handshake burst. The backoff covers the whole cycle (R3): an attachment that
+dies before it proved the path is followed by the next wait too, so a path that lets the login through and then kills
+the connection never turns into a login per RTT. Only an attachment that lived 30 s starts the backoff over:
+traffic it carried proves nothing, since a rule that kills the flow after N seconds would reset it every time. A path change also restarts it and skips the next wait, at most
+once per 10 s.
 
 QUIC connection migration stays on for the cases it covers. Rome's resumption is the layer above it.
 
@@ -134,7 +149,7 @@ QUIC connection migration stays on for the cases it covers. Rome's resumption is
     owner accepts that cellular cost; carrier T then covers the failure.
   - Carrier T uses the TLS persona (`chrometls`, stage A), with ALPN `h2, http/1.1` as the spec asks.
 - **Controller.** The server already sends with `bbrq`. The client's upload uses the same controller (`ccFor("bbrq")`
-  from the lab client, quic-go patch 23); Rome does not use the Solomon `隧道拥塞控制` picker.
+  from the lab client, quic-go patch 29, congestion.BBRv1BDPProbe); Rome does not use the Solomon `隧道拥塞控制` picker.
 
 ## 7. The link and the QR code
 

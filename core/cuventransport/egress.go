@@ -116,8 +116,8 @@ func (p *egressPolicy) isOwn(addr netip.Addr) bool {
 var interfaceAddrs = net.InterfaceAddrs
 
 // errHostAddresses says why the host's addresses cannot be read under the installer's sandbox.
-var errHostAddresses = errors.New("cannot read this host's addresses: the relay needs AF_NETLINK for -tcp-termination " +
-	"and -exit-address (systemd RestrictAddressFamilies must include AF_NETLINK)")
+var errHostAddresses = errors.New("cannot read this host's addresses: the relay needs AF_NETLINK for -tcp-termination, " +
+	"-exit-address and -rome-users (systemd RestrictAddressFamilies must include AF_NETLINK)")
 
 // HostAddresses lists the host's interface addresses. It fails when they cannot be read (net.InterfaceAddrs needs
 // AF_NETLINK, which a sandbox may forbid) or when there are none: callers must then fail closed.

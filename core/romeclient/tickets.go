@@ -88,8 +88,12 @@ type ticketStore struct {
 	seal   cipher.AEAD // keyed from the link's seed (exportKeyLabel)
 	tls    *tlsSessions
 
-	mu       sync.Mutex
-	tickets  []storedTicket // oldest first, at most maxRomeTickets
+	mu      sync.Mutex
+	tickets []storedTicket // oldest first, at most maxRomeTickets
+	// taken is the ticket Take handed out last and its absolute expiry: put back unsent, it keeps that expiry (the
+	// Take→Put gap, a whole dial attempt, must not extend it; review L).
+	taken    []byte
+	takenExp time.Time
 	settings rome.Settings
 	h3       *http3.Settings
 }
@@ -134,7 +138,8 @@ func (s *ticketStore) Take() (*rome.TicketCapsule, *EarlyState, bool) {
 			early = &EarlyState{Settings: cloneH3(s.h3)}
 		}
 		c := t.capsule
-		// The remaining lifetime: a ticket the session puts back unsent (spec §5.2) keeps its expiry.
+		s.taken, s.takenExp = c.Ticket, t.expires
+		// The remaining lifetime: a ticket the session puts back unsent (spec §5.2) keeps its expiry (taken).
 		c.Lifetime = uint64(t.expires.Sub(now) / time.Second)
 		if c.Lifetime == 0 {
 			c.Lifetime = 1
@@ -157,7 +162,12 @@ func (s *ticketStore) Put(t rome.TicketCapsule) {
 		// One backing array for the store's life: append never moves secrets to a new one and leaves the old behind.
 		s.tickets = append(make([]storedTicket, 0, maxRomeTickets+1), s.tickets...)
 	}
-	s.tickets = append(s.tickets, storedTicket{capsule: t, expires: ticketNow().Add(lifetime)})
+	expires := ticketNow().Add(lifetime)
+	if s.taken != nil && slices.Equal(s.taken, t.Ticket) && s.takenExp.Before(expires) {
+		expires = s.takenExp // put back unsent: its absolute expiry, not a fresh one (review L)
+	}
+	s.taken = nil
+	s.tickets = append(s.tickets, storedTicket{capsule: t, expires: expires})
 	for len(s.tickets) > maxRomeTickets {
 		// Shift in place, so the dropped secret is overwritten and the freed slot zeroed (never left unreachable).
 		copy(s.tickets, s.tickets[1:])

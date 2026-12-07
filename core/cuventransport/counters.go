@@ -45,6 +45,9 @@ type RelayCounters struct {
 	CarrierCCBBR1 atomic.Uint64
 	// CarrierCCBBR3 counts the same with BBRv3 (TrmBBR3: the gate passed or -bbr3-experimental). Descriptive.
 	CarrierCCBBR3 atomic.Uint64
+	// CCTrmLossTol counts the same with the loss-tolerant controller (TrmLossTolerant: -trm-cc losstol).
+	// Descriptive.
+	CCTrmLossTol atomic.Uint64
 	// CarrierTooEarly counts early (0-RTT) carrier requests answered 425, which the client redoes in 1-RTT: a nonce
 	// already admitted, or no room without eviction. Descriptive, not part of the A/B decision: whoever captured a
 	// device's early flight can drive it, so it is kept out of CarrierRefused (R2).
@@ -67,6 +70,8 @@ type RelayCounters struct {
 	// tcc, bb3) the relay installed; CarrierDownlinkWithdrawn those whose grant it withdrew because the switch failed
 	// (the session keeps the relay-wide sender), so a withdrawn grant cannot hide in a lab's result.
 	CarrierDownlinkBreaker, CarrierDownlinkBBR3, CarrierDownlinkWithdrawn atomic.Uint64
+	// CarrierDownlinkBBR1 counts HTTPS/3 sessions granted bb1 whose switch to BBRv1 took (Solomon push).
+	CarrierDownlinkBBR1 atomic.Uint64
 }
 
 // Snapshot returns the counters by name, for the operator endpoint.
@@ -88,6 +93,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_tcp_dial_failed":       c.CarrierTCPDialFailed.Load(),
 		"carrier_cc_bbr1":               c.CarrierCCBBR1.Load(),
 		"carrier_cc_bbr3":               c.CarrierCCBBR3.Load(),
+		"cc_trm_losstol":                c.CCTrmLossTol.Load(),
 		"carrier_window_budget_full":    c.CarrierWindowBudgetFull.Load(),
 		"carrier_too_early":             c.CarrierTooEarly.Load(),
 		"mirage_valid":                  c.MirageValid.Load(),
@@ -99,6 +105,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"mirage_quic_refused":           c.MirageQUICRefused.Load(),
 		"carrier_downlink_breaker":      c.CarrierDownlinkBreaker.Load(),
 		"carrier_downlink_bbr3":         c.CarrierDownlinkBBR3.Load(),
+		"carrier_downlink_bbr1":         c.CarrierDownlinkBBR1.Load(),
 		"carrier_downlink_withdrawn":    c.CarrierDownlinkWithdrawn.Load(),
 		// LOSSY-1 (fec_session.go), process-wide like FlowDupCopies: the operator A/B of -fec.
 		"fec_repairs_sent":     FECRelayCounters.RepairsSent.Load(),

@@ -128,6 +128,9 @@ func TestRaceQuicFirst(t *testing.T) {
 	if !d.earlies[CarrierQ] {
 		t.Fatal("0-RTT state not passed to Q")
 	}
+	if r, ok := LastRace(); !ok || r.Winner != CarrierQ || r.TStarted || r.Entrance != 0 || r.QUICSkipped || r.Up <= 0 {
+		t.Fatalf("report %+v (%v)", r, ok)
+	}
 }
 
 // TestRaceHeadStart: Q hangs; T starts after the head start (max(300 ms, 3·RTT) × U[0.75, 1.25]) and wins, the
@@ -252,6 +255,12 @@ func TestRaceBlockedNetwork(t *testing.T) {
 	if dials := d.record(); len(dials) != 1 || dials[0].kind != CarrierT {
 		t.Fatalf("dials %+v, want T alone", dials)
 	}
+	if r, _ := LastRace(); r.Winner != CarrierT || !r.TStarted || r.TStart > 50*time.Millisecond || !r.QUICSkipped {
+		t.Fatalf("report %+v", r)
+	}
+	if !QUICBlockedOn(cfg.Network) {
+		t.Fatal("QUICBlockedOn false on the marked network")
+	}
 
 	// T fails there: Q is tried after it, and a Q connection clears the memory.
 	d.plan = map[dialKey]dialAnswer{
@@ -278,6 +287,9 @@ func TestRaceAddressesInOrder(t *testing.T) {
 	c, err := raceOnce(t, raceConfig(raceA, raceB), nil)
 	if err != nil || c.(*raceCarrier).addr != raceB {
 		t.Fatalf("got %v, %v", c, err)
+	}
+	if r, _ := LastRace(); r.Entrance != 1 || !r.TStarted {
+		t.Fatalf("report %+v, want entrance 1 with T dialed (on A)", r)
 	}
 	dials := d.record()
 	if len(dials) != 3 || dials[0].addr != raceA || dials[1].addr != raceA || dials[2].addr != raceB {

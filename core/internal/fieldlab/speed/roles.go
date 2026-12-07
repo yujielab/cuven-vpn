@@ -66,6 +66,8 @@ func RunRole() {
 		err = serveWG(os.Getenv("FIELDLAB_SPEED_SPEC"))
 	case "solomon":
 		err = serveSolomon(os.Getenv("FIELDLAB_SPEED_SPEC"))
+	case "site":
+		err = serveSite(os.Getenv("FIELDLAB_SPEED_SPEC"))
 	default:
 		err = fmt.Errorf("unknown role %q", role)
 	}
