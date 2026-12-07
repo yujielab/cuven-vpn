@@ -25,10 +25,11 @@ const (
 	fastResumeFirst = "开启后的第一次连接只记下服务器的设置，之后的连接才节省这次往返。"
 	// A seen nonce (425), a full nonce cache, a relay restart or an aged ticket: the request is redone in 1-RTT.
 	fastResumeRejected = "服务器不接受时（例如服务器重启过或超过 10 分钟），按普通方式重新发送请求，省不了这次往返。"
-	// connectEarly closes a connection whose handshake misses the race's head start (max(300 ms, 3 × the relay's last
-	// smoothed RTT), keyed by relay, not network); the race then uses TCP and marks the network QUIC-impaired.
-	fastResumeSlowHandshake = "如果握手没能在约 300 毫秒（或上次往返时间的 3 倍）内完成，本次改用 TCP 通道，" +
-		"这个网络之后也会先用 TCP；在延迟高或刚换网络时可能比现在更慢。"
+	// A resumed handshake slower than its early bound (3 × the RTT last measured to this relay on this network, at least
+	// 300 ms; on a network without a sample, the race's normal head start) fails with errEarlyLate: the early state is
+	// forgotten and the race reruns cold, the ordinary way (QUIC, TCP after the head start where the profile allows
+	// it), learning nothing, so it never makes TCP the default (hs 2235de11, Hook f97cbf8b, fe53dbfd, R3's fix).
+	fastResumeSlowHandshake = "如果握手比平常慢，本次会改用普通方式重新连接，这次省不了往返；不会因此改成先用 TCP。"
 )
 
 // setFastResume is the switch, process-wide and in memory only, read at each HTTPS/3 dial (hs's wg.SetFastResume).
