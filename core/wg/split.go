@@ -40,6 +40,13 @@ func (m *carrierManager) sendSplit(ac *activeCarrier, kind cuventransport.Kind, 
 	if ac.splitOut == nil || kind != cuventransport.Data || len(payload)+envelopeOverhead <= room {
 		return 0, false, nil
 	}
+	var srtt time.Duration
+	if c, ok := ac.conn.(*https3Carrier); ok && c.srtt != nil {
+		srtt = c.srtt()
+	}
+	if !ac.splitGate.Split(room, time.Now(), srtt) { // SplitAdaptive: a lasting low room takes the capsule path
+		return 0, false, nil
+	}
 	first, second, ok, err := cuventransport.SealSplitPair(ac.codec, cuventransport.ClientToServer, ac.splitOut, payload, room)
 	if err != nil || !ok {
 		return 0, false, err
