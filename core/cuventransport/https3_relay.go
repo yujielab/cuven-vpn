@@ -178,6 +178,9 @@ type HTTPS3Options struct {
 	DatagramMark bool
 	// datagramMark is DatagramMark's router (newHTTPSRelay).
 	datagramMark *mirageRouter
+	// datagramTickets stamps the session tickets of marked connections, so a token-less 0-RTT resumption of one is
+	// marked too (newHTTPSRelay; bound in serve). Nil: only a token marks.
+	datagramTickets *markTickets
 	// Twin serves D14-P3 shape T (Origin Twin, twin.go; 实验性) on a second address; nil: none.
 	Twin *TwinOptions
 	// MirageOrigin is DESIGN19 PROBE-1's Mirage 直通 (实验性, an operator opt-in, off by default; D-20): with Mirage
@@ -282,6 +285,9 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	}
 	relay.allow0RTT = quicConfig.Allow0RTT
 	listenTLS := http3.ConfigureTLSConfig(quicTLS)
+	if t := opts.datagramTickets; t != nil {
+		t.bind(listenTLS, quicTLS)
+	}
 	quicListener, err := transport.ListenEarly(listenTLS, quicConfig)
 	if err != nil {
 		return err
@@ -334,8 +340,13 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
 	}
 	if router := opts.datagramMark; router != nil {
+		tickets := opts.datagramTickets
 		config.ServerHelloTap = func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
-			return quic.ServerHelloDecision{NoDatagrams: !router.check(hello)}, nil
+			// The token first: a valid one is spent whatever the PSK.
+			if !router.check(hello) && !tickets.resumes(hello) {
+				return quic.ServerHelloDecision{NoDatagrams: true}, nil
+			}
+			return quic.ServerHelloDecision{TLSConfig: tickets.config()}, nil
 		}
 	}
 	if opts.Rome != nil {
