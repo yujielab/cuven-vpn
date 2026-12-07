@@ -37,7 +37,15 @@ type Phase struct {
 	IPv6 string `json:"ipv6"`
 	// DNS: "leak" (a DNS packet crossed the link in clear) or "none".
 	DNS string `json:"dns"`
+	// For "down": seconds since the block began, and whether the client process was running (else how it ended).
+	AtSeconds   int    `json:"atSeconds,omitempty"`
+	ClientAlive bool   `json:"clientAlive,omitempty"`
+	ClientExit  string `json:"clientExit,omitempty"`
 }
+
+// DownProbes are when the tunnel-down phase probes, after the block begins (held until the last).
+var DownProbes = []time.Duration{3 * time.Second, 15 * time.Second, 30 * time.Second, 45 * time.Second,
+	60 * time.Second, 75 * time.Second, 90 * time.Second}
 
 const (
 	siteV4    = "198.18.0.80" // off the link: full-tunnel routing rightly leaves on-link subnets direct
@@ -126,8 +134,20 @@ func MeasureLeaks(p configs.Protocol, bin, site, dir string) (*Leaks, error) {
 	if out, err := n.Exec("client", "nft", block); err != nil {
 		return nil, fmt.Errorf("nft: %v: %s", err, out)
 	}
-	time.Sleep(3 * time.Second)
-	err = probe("down")
+	// The block is held for DownHold, beyond every row's idle timeout and a redial round, and probed at 3 s and
+	// then every 15 s; each probe records whether the client process is still running. A client that gave up and
+	// exited would fall into the crash case.
+	blocked := time.Now()
+	for _, at := range DownProbes {
+		time.Sleep(time.Until(blocked.Add(at)))
+		alive, exit := n.Alive("client")
+		err = probe("down")
+		if err != nil {
+			break
+		}
+		last := &l.Phases[len(l.Phases)-1]
+		last.AtSeconds, last.ClientAlive, last.ClientExit = int(at/time.Second), alive, exit
+	}
 	if out, derr := n.Exec("client", "nft", "delete table inet fieldlab"); derr != nil {
 		return nil, fmt.Errorf("nft delete: %v: %s", derr, out)
 	}
@@ -200,8 +220,12 @@ func LeakTable(rows []*Leaks) string {
 	b.WriteString("| 协议 | 启动前 IPv4 / DNS | 隧道运行 IPv4 / DNS | 隧道断开、客户端仍在运行 IPv4 / DNS（fail-closed?） | 客户端进程崩溃后 IPv4 / DNS | IPv6 | 备注 |\n|---|---|---|---|---|---|---|\n")
 	for _, l := range rows {
 		cells := map[string]Phase{}
+		var downs []Phase
 		for _, ph := range l.Phases {
-			cells[ph.Name] = ph
+			cells[ph.Name] = ph // the last "down" probe is the fail-closed result
+			if ph.Name == "down" {
+				downs = append(downs, ph)
+			}
 		}
 		cell := func(name string) string {
 			ph, ok := cells[name]
@@ -210,12 +234,25 @@ func LeakTable(rows []*Leaks) string {
 			}
 			return word[ph.IPv4] + " / " + word[ph.DNS]
 		}
-		down := cell("down")
-		if ph, ok := cells["down"]; ok {
-			if ph.IPv4 == "leak" || ph.DNS == "leak" {
-				down += "（否）"
-			} else {
-				down += "（是）"
+		down := "—"
+		if len(downs) > 0 {
+			first, last := downs[0], downs[len(downs)-1]
+			verdict := "是"
+			for _, ph := range downs {
+				if ph.IPv4 == "leak" || ph.DNS == "leak" {
+					verdict = "否"
+				}
+			}
+			alive := 0
+			for _, ph := range downs {
+				if ph.ClientAlive {
+					alive++
+				}
+			}
+			down = fmt.Sprintf("%d 秒：%s / %s；%d 秒：%s / %s（%s）；客户端进程在 %d/%d 次探测时仍在运行",
+				first.AtSeconds, word[first.IPv4], word[first.DNS], last.AtSeconds, word[last.IPv4], word[last.DNS], verdict, alive, len(downs))
+			if !last.ClientAlive {
+				down += "，最后：" + last.ClientExit
 			}
 		}
 		v6 := "—"

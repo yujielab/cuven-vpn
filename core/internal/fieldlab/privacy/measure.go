@@ -41,6 +41,9 @@ type Measured struct {
 	ConnectSeconds   int `json:"connectSeconds"`
 	ConnectPackets   int `json:"connectPackets"`
 	ConnectExchanges int `json:"connectExchanges"`
+	// ConnectDetail and IdleDetail are each exchange of the two windows.
+	ConnectDetail []Exchange `json:"connectDetail,omitempty"`
+	IdleDetail    []Exchange `json:"idleDetail,omitempty"`
 	// IdleSeconds is how long the tunnel stayed idle, from ConnectSeconds after the second session started; IdlePackets the packets either way meanwhile, IdleExchanges
 	// the exchanges they form (packets less than ExchangeGap apart are one) and KeepaliveMedianMs the median spacing
 	// of the exchanges' starts (0: fewer than two).
@@ -211,6 +214,8 @@ func Measure(p configs.Protocol, o Options) (*Measured, error) {
 	if o.Idle > 0 {
 		m.ConnectPackets, m.ConnectExchanges, _ = Idle(packets, server, connected, idleFrom)
 		m.ConnectSeconds = int(ConnectWindow / time.Second)
+		m.ConnectDetail = Exchanges(packets, server, connected, idleFrom)
+		m.IdleDetail = Exchanges(packets, server, idleFrom, idleTo)
 		count, exchanges, gaps := Idle(packets, server, idleFrom, idleTo)
 		m.IdlePackets, m.IdleExchanges = count, exchanges
 		m.KeepaliveMedianMs = Median(gaps).Milliseconds()

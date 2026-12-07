@@ -51,3 +51,19 @@ func TestIdle(t *testing.T) {
 		}
 	}
 }
+
+func TestExchanges(t *testing.T) {
+	server := netip.MustParseAddrPort("10.200.0.1:443")
+	client := netip.MustParseAddrPort("10.200.0.2:40000")
+	t0 := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	packets := []Packet{
+		{Time: t0.Add(time.Second), Src: client, Dst: server, Payload: make([]byte, 100)},
+		{Time: t0.Add(time.Second + 20*time.Millisecond), Src: server, Dst: client, Payload: make([]byte, 30)},
+		{Time: t0.Add(5 * time.Second), Src: client, Dst: server, Payload: make([]byte, 7)},
+	}
+	got := Exchanges(packets, server, t0, t0.Add(time.Minute))
+	want := []Exchange{{StartMs: 1000, Packets: 2, Up: 1, Down: 1, UpBytes: 100, DownBytes: 30}, {StartMs: 5000, Packets: 1, Up: 1, UpBytes: 7}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}

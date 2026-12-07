@@ -22,7 +22,7 @@ type Net struct {
 	Bin   string
 	names map[string]string
 	devs  map[string]string
-	procs map[string]*exec.Cmd
+	procs map[string]*proc
 	order []string
 }
 
@@ -31,7 +31,7 @@ var netSeq atomic.Uint32
 // NewNet creates the two namespaces and the link: the server at lab.ServerIP/24, the client at lab.ClientIP/24.
 func NewNet(lab Lab, bin string) (*Net, error) {
 	id := fmt.Sprintf("%d%d", os.Getpid()%10000, netSeq.Add(1))
-	n := &Net{Lab: lab, Bin: bin, procs: map[string]*exec.Cmd{},
+	n := &Net{Lab: lab, Bin: bin, procs: map[string]*proc{},
 		names: map[string]string{"server": "fls" + id, "client": "flc" + id},
 		devs:  map[string]string{"server": "vs" + id, "client": "vc" + id}}
 	steps := [][]string{
@@ -112,7 +112,9 @@ func (n *Net) Start(side, label string, c Command, dir string, env ...string) er
 		log.Close()
 		return fmt.Errorf("start %s: %w", c.Binary, err)
 	}
-	n.procs[label] = cmd
+	p := &proc{cmd: cmd, done: make(chan struct{})}
+	go func() { p.err = cmd.Wait(); close(p.done) }()
+	n.procs[label] = p
 	n.order = append(n.order, label)
 	return nil
 }
@@ -120,31 +122,53 @@ func (n *Net) Start(side, label string, c Command, dir string, env ...string) er
 // Kill ends process label with SIGKILL, as a crash would: no clean-up runs (ip netns exec replaced itself with
 // the daemon, so the process is the daemon).
 func (n *Net) Kill(label string) {
-	cmd := n.procs[label]
-	if cmd == nil || cmd.Process == nil {
+	p := n.procs[label]
+	if p == nil {
 		return
 	}
 	delete(n.procs, label)
-	cmd.Process.Kill()
-	cmd.Wait()
+	p.cmd.Process.Kill()
+	<-p.done
 }
 
 // Stop stops process label (SIGTERM, then SIGKILL after a second) and waits for it.
 func (n *Net) Stop(label string) {
-	cmd := n.procs[label]
-	if cmd == nil || cmd.Process == nil {
+	p := n.procs[label]
+	if p == nil {
 		return
 	}
 	delete(n.procs, label)
-	cmd.Process.Signal(os.Interrupt)
-	done := make(chan struct{})
-	go func() { cmd.Wait(); close(done) }()
+	p.cmd.Process.Signal(os.Interrupt)
 	select {
-	case <-done:
+	case <-p.done:
 	case <-time.After(time.Second):
-		cmd.Process.Kill()
-		<-done
+		p.cmd.Process.Kill()
+		<-p.done
 	}
+}
+
+// Alive reports whether process label is still running, or else how it ended.
+func (n *Net) Alive(label string) (alive bool, exit string) {
+	p := n.procs[label]
+	if p == nil {
+		return false, "not started or already stopped"
+	}
+	select {
+	case <-p.done:
+		if p.err == nil {
+			return false, "exited with status 0"
+		}
+		return false, p.err.Error()
+	default:
+		return true, ""
+	}
+}
+
+// proc is a process started by Start.
+type proc struct {
+	cmd  *exec.Cmd
+	done chan struct{} // closed when it has exited
+	err  error         // its Wait result, once done
 }
 
 // RunSide runs a Side as process label: Pre, the daemon (working directory dir), the wait for Ready, then Setup.

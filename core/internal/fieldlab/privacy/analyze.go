@@ -288,6 +288,41 @@ func StableBytes(a, b []byte) (same, prefix int) {
 	return same, prefix
 }
 
+// Exchange is one burst of packets between client and server (see ExchangeGap).
+type Exchange struct {
+	StartMs   int64 `json:"startMs"` // since the window began
+	Packets   int   `json:"packets"`
+	Up        int   `json:"up"`   // client to server
+	Down      int   `json:"down"` // server to client
+	UpBytes   int   `json:"upBytes"`
+	DownBytes int   `json:"downBytes"` // transport payload bytes
+}
+
+// Exchanges lists the exchanges between client and server in [from, to).
+func Exchanges(packets []Packet, server netip.AddrPort, from, to time.Time) []Exchange {
+	var out []Exchange
+	var last time.Time
+	for _, p := range packets {
+		if (p.Dst != server && p.Src != server) || p.Time.Before(from) || !p.Time.Before(to) {
+			continue
+		}
+		if last.IsZero() || p.Time.Sub(last) >= ExchangeGap {
+			out = append(out, Exchange{StartMs: p.Time.Sub(from).Milliseconds()})
+		}
+		e := &out[len(out)-1]
+		e.Packets++
+		if p.Dst == server {
+			e.Up++
+			e.UpBytes += len(p.Payload)
+		} else {
+			e.Down++
+			e.DownBytes += len(p.Payload)
+		}
+		last = p.Time
+	}
+	return out
+}
+
 // ExchangeGap is the silence that separates two idle exchanges: packets closer than this (a QUIC PING and the
 // peer's ACK, a keepalive and its reply) are one exchange.
 const ExchangeGap = 500 * time.Millisecond
