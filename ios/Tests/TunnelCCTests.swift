@@ -220,7 +220,7 @@ final class TunnelCCTests: XCTestCase {
             reads += 1
             return unanswered ? nil : Self.snapshot(carrier: carrier)
         }
-        let saved = try VPNProfile(host: "203.0.113.1")
+        let saved = try VPNProfile(host: "203.0.113.1", transport: .hy2)
         recorder.begin(bbr3, saved: saved)
         XCTAssertEqual(recorder.experimentsForAppStart(saved: saved), "")
         recorder.connected(since: clock)
@@ -252,7 +252,7 @@ final class TunnelCCTests: XCTestCase {
         // A saved choice of the same picker means arm A is not NewReno: the run pauses.
         recorder.ended(requestedByApp: true)
         clock += 1
-        XCTAssertNil(recorder.experimentsForAppStart(saved: try VPNProfile(host: "203.0.113.1",
+        XCTAssertNil(recorder.experimentsForAppStart(saved: try VPNProfile(host: "203.0.113.1", transport: .hy2,
                                                                          experiments: ["tunnel-cc-auto"])))
         XCTAssertTrue(recorder.paused)
     }

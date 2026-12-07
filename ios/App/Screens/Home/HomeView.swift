@@ -104,7 +104,7 @@ struct HomeView: View {
                 ServerSummaryCard(server: server)
             } else if vpn.loaded {
                 // The QR code is the only way in; say what it holds.
-                PanelFootnote("支持 CUVEN1 二维码和 hysteria2:// 链接，也可以从照片或截图识别。Cuven Solomon 没有账号和文本输入；二维码含连接密钥，请像密码一样保管。")
+                PanelFootnote("支持 Cuven Solomon（CUVEN1）和 Cuven Rome（ROME1）二维码，也可以从照片或截图识别。Cuven 没有账号和文本输入；二维码含连接密钥，请像密码一样保管。")
             }
         }
     }

@@ -32,6 +32,7 @@ public func MobilemodulesRollback(_ id_: String?, _ error: UnsafeMutablePointer<
 public func MobilemodulesHistory() -> String { "[]" }
 public func MobilemodulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
 public func MobilemodulesSourceDefault() -> String { "" }
+public func MobileromeLinkSummary(_ link: String?, _ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
 
 // SPEC11 §5: core/mobilespeed (the relay segment of the speed test), as gobind spells it:
 // - (nullable MobilespeedRelaySpeedTest*)MobilespeedNewRelaySpeedTest(void);

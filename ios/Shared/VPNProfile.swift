@@ -57,6 +57,9 @@ enum TunnelConfiguration {
 struct VPNProfile: Codable, Sendable, Equatable {
     let transport: VPNTransport
     let wireGuard: WireGuardProfile?
+    /// Cuven Rome: the link's secret-free summary. The link itself (seed, addresses) is the
+    /// credential in the keychain; `host` is `romeHost`.
+    let rome: RomeSummary?
     let host: String
     let port: Int
     let serverName: String?
@@ -118,10 +121,15 @@ struct VPNProfile: Codable, Sendable, Equatable {
 
     static let defaultDNSServers = ["1.1.1.1", "2606:4700:4700::1111"]
 
+    /// The `host` of every Cuven Rome profile: the reserved `.invalid` name, which never resolves.
+    /// The link's real entrances stay in the keychain credential and the core.
+    static let romeHost = "rome.invalid"
+
     init(
         host: String,
-        transport: VPNTransport = .hy2,
+        transport: VPNTransport = .cuvenWG,
         wireGuard: WireGuardProfile? = nil,
+        rome: RomeSummary? = nil,
         port: Int = 443,
         serverName: String? = nil,
         customDNSServers: [String] = Self.defaultDNSServers,
@@ -145,11 +153,21 @@ struct VPNProfile: Codable, Sendable, Equatable {
         localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
+        if transport == .rome {
+            // The core holds Rome's addresses; the app never sees them (ROME-CLIENT §7). They are always
+            // IP addresses (rome.ParseLink refuses a name in "h"), so 高安全模式 needs no lookup check.
+            // 智能模式 has no Rome pairing in v1: refused rather than weakened.
+            guard let rome, host == Self.romeHost else { throw ProfileError.rome }
+            _ = try rome.validated()
+            if smartMode { throw ProfileError.romeSmart }
+        }
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isHost(host), (1...65535).contains(port) else {
             throw ProfileError.endpoint
         }
-        if (highSecurity || smartMode) && !Self.isIP(host) { throw ProfileError.numericSecurityEndpoint }
+        if (highSecurity || smartMode) && !Self.isIP(host) && transport != .rome {
+            throw ProfileError.numericSecurityEndpoint
+        }
         if let serverName, !serverName.isEmpty, !Self.isHost(serverName) {
             throw ProfileError.serverName
         }
@@ -162,6 +180,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         if let name, !Self.isName(name) { throw ProfileError.name }
         self.transport = transport
         self.wireGuard = transport == .cuvenWG ? wireGuard : nil
+        self.rome = transport == .rome ? rome : nil
         self.host = host
         self.port = port
         self.serverName = serverName.flatMap { $0.isEmpty ? nil : $0 }
@@ -210,7 +229,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case transport, wireGuard, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
+        case transport, wireGuard, rome, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
         case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
         case transportPreference, experiments, trackerBlocking, localNetworkDefault
@@ -222,6 +241,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
             host: saved.decode(String.self, forKey: .host),
             transport: saved.decode(VPNTransport.self, forKey: .transport),
             wireGuard: saved.decodeIfPresent(WireGuardProfile.self, forKey: .wireGuard)?.validated(),
+            rome: saved.decodeIfPresent(RomeSummary.self, forKey: .rome),
             port: saved.decode(Int.self, forKey: .port),
             serverName: saved.decodeIfPresent(String.self, forKey: .serverName),
             customDNSServers: saved.decode([String].self, forKey: .customDNSServers),
@@ -253,7 +273,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// This profile with 始终开启 set to `alwaysOn` and every other field unchanged.
     func withAlwaysOn(_ alwaysOn: Bool) throws -> VPNProfile {
         try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
+            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
@@ -322,43 +342,6 @@ struct VPNProfile: Codable, Sendable, Equatable {
             throw ProfileError.certificatePin
         }
         return digits
-    }
-
-    static func importURI(_ text: String) throws -> (profile: Self, credential: String) {
-        guard let components = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "hysteria2" || scheme == "hy2",
-              let host = components.host,
-              components.path.isEmpty || components.path == "/" else {
-            throw ProfileError.uri
-        }
-        var serverName: String?
-        var certificatePin: String?
-        var visited = Set<String>()
-        for item in components.queryItems ?? [] {
-            guard visited.insert(item.name).inserted else { throw ProfileError.uri }
-            switch item.name {
-            case "sni":
-                guard let value = item.value, !value.isEmpty else { throw ProfileError.serverName }
-                serverName = value
-            case "pinSHA256":
-                guard let value = item.value, let pin = try Self.normalizedCertificatePin(value) else {
-                    throw ProfileError.certificatePin
-                }
-                certificatePin = pin
-            case "insecure" where item.value == "0":
-                break
-            default:
-                throw ProfileError.unsupportedURI
-            }
-        }
-        guard let user = components.user else { throw ProfileError.credential }
-        let credential = components.password.map { user + ":" + $0 } ?? user
-        try validateCredential(credential)
-        let profile = try Self(
-            host: host, port: components.port ?? 443, serverName: serverName, certificatePin: certificatePin
-        )
-        return (profile, credential)
     }
 
     static func validateCredential(_ credential: String) throws {
@@ -476,6 +459,7 @@ enum TransportPreference: String, Codable, Sendable, CaseIterable, Identifiable 
 enum VPNTransport: String, Codable, Sendable, CaseIterable, Identifiable {
     case hy2
     case cuvenWG
+    case rome
 
     var id: Self { self }
 
@@ -483,15 +467,48 @@ enum VPNTransport: String, Codable, Sendable, CaseIterable, Identifiable {
         switch self {
         case .hy2: "Hysteria 2"
         case .cuvenWG: "Cuven Solomon"
+        case .rome: "Cuven Rome"
         }
     }
 
     var defaultPort: Int {
         switch self {
-        case .hy2: 443
+        case .hy2, .rome: 443
         case .cuvenWG: 51821
         }
     }
+}
+
+/// What the app knows of a Cuven Rome link: the core's secret-free summary (`MobileromeLinkSummary`,
+/// core/mobilerome), without the seed, the key ID, the pin's value or the addresses.
+struct RomeSummary: Codable, Sendable, Equatable {
+    /// The number of entrance addresses.
+    let entrances: Int
+    /// The TLS server name, or nil when the link authenticates by its pin only.
+    let sni: String?
+    let pinned: Bool
+    /// "q" (HTTP/3), "t" (HTTP/2 over TCP) or "qt".
+    let carriers: String
+
+    func validated() throws -> Self {
+        guard (1...64).contains(entrances), ["q", "t", "qt"].contains(carriers),
+              sni.map({ !$0.isEmpty && VPNProfile.isHost($0) }) ?? pinned else {
+            throw ProfileError.rome
+        }
+        return self
+    }
+
+    /// 「HTTP/3 和 TCP」, 「仅 HTTP/3」 or 「仅 TCP」.
+    var carriersTitle: String {
+        switch carriers {
+        case "q": "仅 HTTP/3"
+        case "t": "仅 TCP"
+        default: "HTTP/3 和 TCP"
+        }
+    }
+
+    /// The server name, or 「仅证书指纹」.
+    var authenticationTitle: String { sni ?? "仅证书指纹" }
 }
 
 struct WireGuardProfile: Codable, Sendable, Equatable {
@@ -579,13 +596,19 @@ enum AutoConnect: String, Codable, Sendable, CaseIterable, Identifiable {
 }
 
 enum ProfileError: LocalizedError {
+    /// The scan error for an HY2 link, and the one-time notice when an HY2 configuration is removed.
+    static let hysteriaRemovedText = "Hysteria 2 已不再支持，请扫描 Cuven Solomon 或 Cuven Rome 的二维码"
+
     case endpoint
     case serverName
     case dns
-    case uri
-    case unsupportedURI
+    /// A `hysteria2://` or `hy2://` link: Hysteria 2 is no longer supported.
+    case hysteriaRemoved
     case credential
     case wireGuard
+    /// A ROME1: link the core refused, or a Rome profile without its summary. Never the link's text.
+    case rome
+    case romeSmart
     case numericSecurityEndpoint
     case encryptedDNS
     case certificatePin
@@ -596,13 +619,14 @@ enum ProfileError: LocalizedError {
         case .endpoint: "服务器地址或端口无效。"
         case .serverName: "TLS 服务器名称无效。"
         case .dns: "DNS 设置无效。"
-        case .uri: "HY2 链接无效。"
-        case .unsupportedURI: "此 HY2 链接含有 Cuven Solomon 不支持的参数，例如混淆、端口跳跃或跳过证书校验。"
+        case .hysteriaRemoved: Self.hysteriaRemovedText
         case .credential: "连接凭据无效。"
         case .numericSecurityEndpoint: "智能模式和高安全模式要求服务器地址是 IP。请关闭这两个模式，或改用含服务器 IP 的二维码。"
         case .encryptedDNS: "加密 DNS 设置无效。"
         case .certificatePin: "证书 SHA-256 指纹无效。"
         case .wireGuard: "Cuven Solomon 密钥或隧道地址无效。"
+        case .rome: "Cuven Rome 二维码无效。"
+        case .romeSmart: "Cuven Rome 暂不支持智能模式。"
         case .name: "配置名称无效。"
         }
     }

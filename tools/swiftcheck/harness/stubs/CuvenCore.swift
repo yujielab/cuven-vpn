@@ -1,7 +1,7 @@
 import Foundation
 open class MobileEngine {
     public init() {}
-    open func start(_ address: String?, auth: String?, serverName: String?, certificatePin: String?, receiveBytesPerSecond: Int64, mtu: Int64, requirePostQuantum: Bool, blockLAN: Bool, highSecurity: Bool) throws {}
+    open func startRome(_ link: String?, mtu: Int64, blockLAN: Bool, highSecurity: Bool) throws {}
     open func startWireGuard(_ endpoint: String?, privateKey: String?, peerPublicKey: String?, presharedKey: String?, transportKey: String?, mtu: Int64, blockLAN: Bool, highSecurity: Bool, https3: Bool, serverName: String?, certificatePin: String?, shaping: Int64) throws {}
     open func writeBatch(_ batch: Data?) throws {}
     open func readBatch() throws -> Data { Data() }
@@ -19,12 +19,15 @@ open class MobileEngine {
     open func wake() -> Bool { false }
     open func setSessionTickets(_ data: Data?) {}
     open func sessionTickets() -> Data? { nil }
+    open func setRomeTickets(_ data: Data?) {}
+    open func romeTickets() -> Data? { nil }
     open func setShield(_ s: MobileShield?) {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
 public func MobileSetNetworkIdentity(_ identity: String?) {}
 public func MobileLastPanic() -> String { "" }
+public func MobileRomeLinkSummary(_ link: String?, _ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
 open class MobileStats {
     public init() {}
     open var payloadBytesSent: Int64 = 0
@@ -49,6 +52,11 @@ open class MobileStats {
     open var tunnelCCDownload: String = ""
     open var tunnelCCAutoSwitches: Int64 = -1
     open var tunnelCCFallbacks: Int64 = -1
+    open var romeCarrier: String = ""
+    open var romeEarly: Bool = false
+    open var romeResumed: Int64 = 0
+    open var romeFlowsResumed: Int64 = 0
+    open var romeFlowsLost: Int64 = 0
     open var tunnelCCBBR3Unavailable: Bool = false
     open var tunnelCCRequested: String = ""
     open var datagramsSent: Int64 = -1

@@ -117,7 +117,7 @@ final class ExemptionDeliveryTests: XCTestCase {
             NotificationPreferencesStore(defaults: defaults).save(NotificationPreferences())
             _ = TerminalNoticeGate(defaults: defaults).admit(key: "startFailed.credential", interval: 60)
             AlertBudgetStore(defaults: defaults).save([Date().timeIntervalSince1970])
-            AdaptiveTransportSelector(defaults: defaults).record(success: true, for: .hy2)
+            defaults.set(["cuvenWG": [1.0, 0.0]], forKey: LegacyTransportOutcomes.storageKey)
         }
         fill()
         defaults.set(7, forKey: ModuleSeqFloor.key)

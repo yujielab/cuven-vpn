@@ -25,7 +25,7 @@ struct ProtocolPickerView: View {
                     ForEach(options) { option in
                         PanelOptionRow(
                             Self.title(option.choice),
-                            badge: option.choice == .automatic ? .recommended : nil,
+                            badge: nil,
                             detail: option.detail,
                             note: option.activeNote,
                             reason: option.reason,
@@ -39,23 +39,10 @@ struct ProtocolPickerView: View {
                     }
                 }
             }
-            if showsAddAlternate {
-                PanelSection(footnote: vpn.alternateScanBlockReason ?? Self.alternateHint) {
-                    Button {
-                        router.scan(.alternate)
-                    } label: {
-                        PanelPillLabel("添加另一种协议", systemImage: "qrcode.viewfinder")
-                    }
-                    .buttonStyle(PanelButtonStyle(kind: .grey, height: PanelMetrics.largePillHeight, fullWidth: true))
-                    .disabled(!vpn.canScanAlternate)
-                    .accessibilityHint(vpn.alternateScanBlockReason ?? Self.alternateHint)
-                }
-            }
         }
         .sensoryFeedback(.selection, trigger: userSelections)
     }
 
-    private static let alternateHint = "扫描另一种协议的二维码，连接受阻时可自动切换。"
 
     /// The option's title without 「（推荐）」, which shows as a badge (VISUAL11 §3.3).
     static func title(_ choice: ProtocolChoice) -> String {
@@ -70,11 +57,6 @@ struct ProtocolPickerView: View {
         return text
     }
 
-    /// Only one protocol is saved, so 自动 has nothing to switch to yet.
-    private var showsAddAlternate: Bool {
-        guard vpn.server != nil else { return false }
-        return Set(vpn.savedServers.map(\.transport)).count < 2
-    }
 }
 
 /// Why the VPN draft cannot change now: the controller's reason, or the missing server.

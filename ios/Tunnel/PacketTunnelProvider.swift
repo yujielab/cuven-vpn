@@ -27,8 +27,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// Answers `cuven.stats.v1` and `cuven.active-transport` from `StatsBoard`, so the app's
     /// requests never wait behind packet work or a reconnect on the state queue.
     private let replies = DispatchQueue(label: "dev.cuven.vpn.replies", qos: .userInitiated)
-    /// Stores only per-transport outcome counts in the extension's own defaults.
-    private let selector = AdaptiveTransportSelector()
     /// The running session. Used on the state queue only; `StatsBoard` mirrors it for replies.
     private var session: Session? {
         didSet {
@@ -66,6 +64,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ExtensionErasure.apply(generation: (self.protocolConfiguration as? NETunnelProviderProtocol)?
                 .providerConfiguration?[TunnelConfiguration.generationKey] as? String)
             self.notices.loadPreferences(from: self.protocolConfiguration)
+            // Smart mode's protocol counts of earlier versions (Hysteria 2 pairing) are not used.
+            LegacyTransportOutcomes.remove()
             do {
                 try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
                 self.startMailbox()
@@ -309,7 +309,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
         let experiments = ExperimentalStart.coreArguments(
             profile: profile, option: experimentsOption,
-            fallback: values[TunnelConfiguration.automaticFallbackKey] as? Bool == true)
+            fallback: false)
         let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
@@ -320,37 +320,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             includeDeviceCommunication: DeviceCommunication.included(in: configuration) ?? false
         )
         guard routing.satisfies(profile) else { throw TunnelFailure.strictRouting }
-        var primary = try ConnectionProfile(profile: profile, reference: credential)
-        var alternate: ConnectionProfile?
-        if values[TunnelConfiguration.automaticFallbackKey] as? Bool == true,
-           let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data,
-           let reference = values[TunnelConfiguration.alternateCredentialKey] as? Data,
-           let alternateProfile = try? VPNProfile.decode(alternateData),
-           profile.allowsFallback(to: alternateProfile),
-           // A configuration saved before both profiles shared one routing policy starts without fallback.
-           routing.satisfies(alternateProfile) {
-            alternate = try? ConnectionProfile(profile: alternateProfile, reference: reference)
-        }
-        // Smart mode only pairs with smart mode, so both profiles share the same strict policy.
-        let adaptive = profile.smartMode && alternate != nil
-        if adaptive, let other = alternate,
-           selector.choose(from: [primary.profile.transport, other.profile.transport]) == other.profile.transport {
-            alternate = primary
-            primary = other
-        }
-        let session = Session(
-            primary: primary, alternate: alternate, adaptive: adaptive, alwaysOn: profile.alwaysOn,
-            routing: routing, completion: completionHandler
-        )
+        // One profile: Hysteria 2, and with it automatic fallback between protocols, is no longer
+        // supported. An alternate an earlier version saved is ignored.
+        let primary = try ConnectionProfile(profile: profile, reference: credential)
+        let session = Session(primary: primary, alwaysOn: profile.alwaysOn, routing: routing,
+                              completion: completionHandler)
         // 隧道拥塞控制: the choice the core accepted for this session's connections.
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
         // 对比测试 counts a connection only while the feature under test was on (ComparisonRun).
         session.experimentsOn = experimentsOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
-        session.tickets = KeychainCredential.accessGroup(reference: credential).map(SessionTicketKeychain.init)
+        // Cuven Rome's resumption state is a separate item of the same kind (ROME-CLIENT §4).
+        session.tickets = KeychainCredential.accessGroup(reference: credential).map { group in
+            profile.transport == .rome ? SessionTicketKeychain.rome(accessGroup: group)
+                : SessionTicketKeychain(accessGroup: group)
+        }
         session.lastStop = lastStop
-        // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
+        // 连接前先确认目标: the 例外网络 layer's direct relay, and Cuven Rome's flows.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
@@ -401,16 +388,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// system's other queries through the tunnel; without them the session runs as before.
     private static func makeBypass(for session: Session, settings: ExemptionSettings) -> Session.Exemptions? {
         guard settings.enabled,
-              ExemptionGate.allows(primary: session.current.profile, alternate: session.alternate?.profile) else {
+              ExemptionGate.allows(primary: session.current.profile, alternate: nil) else {
             return nil
         }
-        let plans = [session.current.plan] + (session.alternate.map { [$0.plan] } ?? [])
-        guard plans.allSatisfy({ $0.ipv4 != nil }) else { return nil }
+        guard session.current.plan.ipv4 != nil else { return nil }
         let upstream = session.current.plan.dnsServers
         guard upstream.contains(where: { !$0.contains(":") }) else { return nil }
         var generator = SystemRandomNumberGenerator()
         let resolver = ExemptionGate.randomResolverAddress(using: &generator)
-        let hosts = [session.current.profile.host] + (session.alternate.map { [$0.profile.host] } ?? [])
+        let hosts = [session.current.profile.host]
         let config: [String: Any] = [
             "session": session.id.uuidString,
             "resolver": resolver,
@@ -466,7 +452,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func resolve(_ session: Session) {
         let profile = session.current.profile
         session.lookup &+= 1
-        if profile.strict {
+        // Cuven Rome's entrances are in the link, which only the core reads; it tries them itself.
+        if profile.strict || profile.transport == .rome {
             session.endpoints = [profile.endpoint]
             connect(session)
             return
@@ -490,27 +477,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func resolutionFailed(_ session: Session) {
         guard session.routesInstalled else {
-            tryFallback(session, failure: .resolution)
+            failStart(session, failure: .resolution)
             return
         }
         notices.send(.connectionLost)
         markBlocking(session)
         session.failedReconnects += 1
-        if session.retriesBothProfiles {
-            session.swapProfiles()
-        }
         scheduleReconnect(session)
-    }
-
-    /// Startup only: try the other profile once before reporting the failure.
-    private func tryFallback(_ session: Session, failure: TunnelFailure) {
-        guard session.hasStartupFallback else {
-            failStart(session, failure: failure)
-            return
-        }
-        session.fallbackUsed = true
-        session.swapProfiles()
-        resolve(session)
     }
 
     private func connect(_ session: Session) {
@@ -530,11 +503,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         session.engine = engine
         if StartPipeline.preinstalls(enabled: session.earlySettingsEnabled, routesInstalled: session.routesInstalled,
-                                     hasAlternate: session.alternate != nil, state: session.earlySettings) {
+                                     hasAlternate: false, state: session.earlySettings) {
             preinstallSettings(session)
         }
         if let limit = StartPipeline.attemptLimit(routesInstalled: session.routesInstalled,
-                                                  hasStartupFallback: session.hasStartupFallback,
+                                                  hasStartupFallback: false,
                                                   endpointsLeft: session.nextEndpoint < session.endpoints.count) {
             let deadline = DispatchWorkItem { [weak self, weak session, weak engine] in
                 guard let self, let session, let engine, self.session === session, session.engine === engine else {
@@ -548,8 +521,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let connection = session.current
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
-        let dialFirst = session.dialFirst
         let wakeRedial = session.wakeRedialEnabled
+        let dialFirst = session.dialFirst
         let tickets = session.tickets
         let shield = session.shield
         let path = session.path
@@ -560,6 +533,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let connected: Bool
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
+                if connection.profile.transport == .rome {
+                    // 传输方式: Rome's carrier order (HTTPS/3 only: Q only; 优先 TCP: T first).
+                    try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
+                    // 连接前先确认目标 (实验性): a flow is established only once its CONNECT is answered.
+                    engine.setDialFirst(dialFirst)
+                }
                 if connection.profile.transport == .cuvenWG {
                     // 传输方式: the carrier order; the core applies it only over HTTPS/3.
                     try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
@@ -574,20 +553,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 switch connection.auth {
-                case .hy2(let password):
-                    // 连接前先确认目标 (实验性): from this start; off unless the core accepted it.
-                    engine.setDialFirst(dialFirst)
-                    try engine.start(
-                        endpoint,
-                        auth: password,
-                        serverName: connection.profile.serverName ?? connection.profile.host,
-                        certificatePin: connection.profile.certificatePin ?? "",
-                        receiveBytesPerSecond: 0,
-                        mtu: Int64(TunnelConfiguration.mtu),
-                        requirePostQuantum: connection.profile.requirePostQuantum,
-                        blockLAN: blockLAN,
-                        highSecurity: connection.profile.strict
-                    )
                 case .wireGuard(let keys, let peerPublicKey):
                     // The core imports them only into the profile they came from, never in 高安全模式.
                     engine.setSessionTickets(tickets?.read())
@@ -605,6 +570,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         certificatePin: connection.profile.certificatePin ?? "",
                         shaping: connection.profile.experimentalShaping ? 1 : 0
                     )
+                case .rome(let link):
+                    // Bound to the link by the core; ignored in 高安全模式.
+                    engine.setRomeTickets(tickets?.read())
+                    try engine.startRome(
+                        link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
+                        highSecurity: connection.profile.strict
+                    )
                 }
                 connected = true
             } catch {
@@ -620,9 +592,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // Reuse the address that worked, and alternate addresses if reconnect fails.
                 session.nextEndpoint -= 1
                 session.endpointsConnected = true
-                if session.adaptive {
-                    self.selector.record(success: true, for: connection.profile.transport)
-                }
                 switch StartPipeline.next(early: session.earlySettings,
                                           settingsCurrent: session.appliedSettings.isCurrent(for: connection.profile.transport),
                                           routesInstalled: session.routesInstalled) {
@@ -783,11 +752,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func activate(_ session: Session, engine: MobileEngine) {
-        if !session.adaptive {
-            // Normal fallback only applies until the first connection; release the unused
-            // profile's secrets.
-            session.alternate = nil
-        }
         session.ready = true
         session.exemptions?.bypass.attach(engine)
         session.statistics.connected()
@@ -927,8 +891,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// configuration applied. nil when it cannot start: the tunnel then runs without blocking, and
     /// the app's report shows no shield.
     private static func makeShield(for session: Session, profile: VPNProfile, trackers: Data?) -> MobileShield? {
-        let profiles = [session.current.profile] + (session.alternate.map { [$0.profile] } ?? [])
-        var hosts: [String?] = profiles.flatMap { [$0.host, $0.serverName] }
+        var hosts: [String?] = [session.current.profile.host, session.current.profile.serverName]
         hosts.append(session.current.plan.dnsOverHTTPSURL?.host)
         hosts.append(URL(string: MobileModulesSourceDefault())?.host)
         hosts.append(ShieldStart.speedTestHost)
@@ -977,17 +940,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func connectionFailed(_ session: Session, reason: FailureReason) {
         let wasReady = session.ready
-        let transport = session.current.profile.transport
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
-        if reason == .attempt && session.adaptive {
-            selector.record(success: false, for: transport)
-        }
         guard session.routesInstalled else {
             if session.nextEndpoint < session.endpoints.count {
                 connect(session)
             } else {
-                tryFallback(session, failure: .connection)
+                failStart(session, failure: .connection)
             }
             return
         }
@@ -1016,14 +975,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Every address of the current profile failed, and none of them has connected. They may be
     /// wrong, for example a captive portal's answer, so the next attempt looks the server up
-    /// again. Normal fallback that 始终开启 kept past a failed start tries the other profile
-    /// instead, which also looks it up afresh.
+    /// again.
     private func addressesFailed(_ session: Session) {
-        if session.retriesBothProfiles {
-            session.swapProfiles()
-        } else {
-            session.forgetEndpoints()
-        }
+        session.forgetEndpoints()
     }
 
     /// Watches the physical path from the start of the session. Until the routes are installed an
@@ -1203,27 +1157,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self, let session, self.session === session else { return }
             session.pendingRetry = nil
             session.reconnectAttempts = min(session.reconnectAttempts + 1, 5)
-            if session.adaptive && session.failedReconnects >= 3 {
-                self.switchTransport(session)
-            } else {
-                self.connect(session)
-            }
+            self.connect(session)
         }
         session.pendingRetry = retry
         state.asyncAfter(deadline: .now() + .seconds(delay), execute: retry)
-    }
-
-    /// Smart mode: after three failed reconnects try the other transport. The routes stay installed;
-    /// its addresses and DNS replace the current ones once it connects.
-    private func switchTransport(_ session: Session) {
-        guard session.alternate != nil else {
-            connect(session)
-            return
-        }
-        session.swapProfiles()
-        session.statistics.transportSwitches += 1
-        session.failedReconnects = 0
-        resolve(session)
     }
 
     /// Reports a failed start. Once routes are installed the tunnel is never torn down from here.
@@ -1265,14 +1202,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startFailClosed(_ session: Session) {
         let engine = session.takeEngine()
         worker.async { engine?.stop() }
-        if !session.adaptive && session.fallbackUsed {
-            // Retry from the primary profile. Normal fallback keeps both profiles until one
-            // connects, and the retries alternate between them (see addressesFailed).
-            session.swapProfiles()
-        } else {
-            // The addresses that failed may be wrong, for example a captive portal's answer.
-            session.forgetEndpoints()
-        }
+        // The addresses that failed may be wrong, for example a captive portal's answer.
+        session.forgetEndpoints()
         let transport = session.current.profile.transport
         // 提前安装隧道设置: never a second install beside a pending early one (REL-5).
         session.awaitingSettings = nil
@@ -1331,8 +1262,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
 private struct ConnectionProfile {
     enum Authentication {
-        case hy2(String)
         case wireGuard(WireGuardCredential, peerPublicKey: String)
+        /// The whole `ROME1:` link (seed and addresses), held in memory for the core only.
+        case rome(link: String)
     }
 
     let profile: VPNProfile
@@ -1351,13 +1283,20 @@ private struct ConnectionProfile {
         }
         self.profile = profile
         switch profile.transport {
-        case .hy2:
-            auth = .hy2(secret)
         case .cuvenWG:
             guard let wireGuard = profile.wireGuard, let keys = try? WireGuardCredential.decode(secret) else {
                 throw TunnelFailure.configuration
             }
             auth = .wireGuard(keys, peerPublicKey: wireGuard.peerPublicKey)
+        case .rome:
+            // The core decodes the link again at start and refuses a malformed one.
+            guard profile.rome != nil, secret.utf8.starts(with: "ROME1:".utf8) else {
+                throw TunnelFailure.configuration
+            }
+            auth = .rome(link: secret)
+        case .hy2:
+            // Hysteria 2 is no longer supported: such a profile never starts (the app removes it).
+            throw TunnelFailure.configuration
         }
         // Built once per tunnel start, so placeholder addresses are new for every start.
         plan = try TunnelNetworkPlan(profile: profile)
@@ -1412,10 +1351,8 @@ private final class Session {
 
     let id = UUID()
     let blockLAN: Bool
-    let endpointLimit: Int
-    /// Both profiles use smart mode: the transport is chosen adaptively and may change while the
-    /// routes stay installed.
-    let adaptive: Bool
+    /// Addresses of the server tried per lookup.
+    let endpointLimit = 3
     /// The saved profile has 始终开启 on: a start that fails for a network or server reason keeps
     /// the tunnel up with traffic blocked and retries.
     let alwaysOn: Bool
@@ -1430,11 +1367,14 @@ private final class Session {
     /// 诊断's 「上次结束」 record (nil without the credential's access group).
     var lastStop: LastStopKeychain?
 
-    /// Saves an engine's session tickets: only for a Cuven Solomon connection, so a Hysteria 2
-    /// engine (no export) never removes them.
+    /// Saves an engine's session tickets (Cuven Solomon) or resumption state (Cuven Rome).
     var ticketKeeper: ((MobileEngine) -> Void)? {
-        guard let tickets, current.profile.transport == .cuvenWG else { return nil }
-        return { tickets.save($0.sessionTickets()) }
+        guard let tickets else { return nil }
+        switch current.profile.transport {
+        case .cuvenWG: return { tickets.save($0.sessionTickets()) }
+        case .rome: return { tickets.save($0.romeTickets()) }
+        case .hy2: return nil
+        }
     }
     /// 连接前先确认目标 (实验性), as the core accepted it for this session.
     var dialFirst = false
@@ -1450,8 +1390,6 @@ private final class Session {
     var current: ConnectionProfile {
         didSet { publishStats() }
     }
-    var alternate: ConnectionProfile?
-    var fallbackUsed = false
     private var completion: ((Error?) -> Void)?
     var engine: MobileEngine? {
         didSet { publishStats() }
@@ -1520,41 +1458,13 @@ private final class Session {
         return now >= last + .seconds(confirming ? 2 : 30)
     }
 
-    var hasStartupFallback: Bool {
-        !routesInstalled && !fallbackUsed && alternate != nil
-    }
-
-    /// 始终开启 kept a failed start up in normal mode with fallback. Until a profile connects,
-    /// the retries alternate between both, as repeated starts would. activate() then drops the
-    /// other one.
-    var retriesBothProfiles: Bool {
-        routesInstalled && !adaptive && alternate != nil
-    }
-
-    init(
-        primary: ConnectionProfile,
-        alternate: ConnectionProfile?,
-        adaptive: Bool,
-        alwaysOn: Bool,
-        routing: TunnelRoutingPolicy,
-        completion: @escaping (Error?) -> Void
-    ) {
+    init(primary: ConnectionProfile, alwaysOn: Bool, routing: TunnelRoutingPolicy,
+         completion: @escaping (Error?) -> Void) {
         current = primary
-        self.alternate = alternate
-        self.adaptive = adaptive
         self.alwaysOn = alwaysOn
         self.routing = routing
-        // Either profile may carry traffic, so the stricter LAN policy applies to both.
-        blockLAN = primary.profile.blocksLAN || alternate?.profile.blocksLAN == true
-        endpointLimit = alternate == nil ? 3 : 2
+        blockLAN = primary.profile.blocksLAN
         self.completion = completion
-    }
-
-    func swapProfiles() {
-        guard let next = alternate else { return }
-        alternate = current
-        current = next
-        forgetEndpoints()
     }
 
     /// The next connection looks the current profile's server up again.

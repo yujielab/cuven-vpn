@@ -74,7 +74,7 @@ enum StorageManifest {
         DefaultsKey(name: "StatusNoticeAlerts", site: .tunnel, title: "提醒次数",
                     detail: "最近一小时内的提醒时间，最多 4 个", holds: .setting),
         DefaultsKey(name: "AdaptiveTransportOutcomes", site: .tunnel, title: "传输方式记录",
-                    detail: "两种传输方式的成功和失败次数，不含地址或时间", holds: .setting),
+                    detail: "早期版本智能模式记录的两种协议的成功和失败次数，不含地址或时间；此版本不再记录，扩展启动时删除", holds: .setting),
         DefaultsKey(name: "ConfigurationGeneration", site: .tunnel, title: "配置编号（扩展）",
                     detail: "扩展最近启动过的配置的随机编号（最多 4 个）；配置换新（如删除后重新添加）时，先清除扩展保存的例外规则、通知偏好、通知记录、提醒次数和传输方式记录", holds: .setting),
         DefaultsKey(name: "moduleSeqFloor", site: .tunnel, title: "模块索引序号（扩展）",
@@ -112,7 +112,7 @@ enum StorageManifest {
 
     static let keychain: [KeychainService] = [
         KeychainService(service: "dev.cuven.vpn.credential", site: .app, title: "连接凭据",
-                        detail: "HY2 凭据，或 WireGuard 私钥、预共享密钥和封装密钥", holds: .secret,
+                        detail: "Cuven Solomon 的 WireGuard 私钥、预共享密钥和封装密钥，或 Cuven Rome 二维码的完整链接（含密钥和入口地址）", holds: .secret,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         KeychainService(service: "dev.cuven.vpn.device-identity", site: .app, title: "设备密钥",
                         detail: "多设备二维码为本机生成的密钥，每个二维码一个", holds: .secret,
@@ -126,6 +126,10 @@ enum StorageManifest {
         // SessionTicketKeychain: written by the tunnel extension in the credential's group (DECISIONS.md #7).
         KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",
                         detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
+                        holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
+        // SessionTicketKeychain.rome: written by the tunnel extension in the credential's group (ROME-CLIENT §4).
+        KeychainService(service: "dev.cuven.vpn.rome-tickets", site: .app, title: "Cuven Rome 恢复票据",
+                        detail: "Cuven Rome 用于下次快速恢复连接的票据和 TLS 会话状态，以二维码中的密钥加密，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // ConfigurationMirrorKeychain: written by the app on every save, read by the extension only
         // when iOS starts it with a configuration that lost its providerConfiguration.
@@ -232,7 +236,7 @@ enum StorageManifest {
 
     static let configuration: [ConfigurationKey] = [
         ConfigurationKey(name: "Profile", group: "服务器配置",
-                         detail: "地址、端口和证书指纹（来自二维码），以及你设置的各项开关", holds: .server),
+                         detail: "地址、端口和证书指纹（来自二维码；Cuven Rome 只有入口数量、端口和服务器名称，地址留在钥匙串的凭据中），以及你设置的各项开关", holds: .server),
         ConfigurationKey(name: "AlternateProfile", group: "服务器配置",
                          detail: "地址、端口和证书指纹（来自二维码），以及你设置的各项开关", holds: .server),
         ConfigurationKey(name: "Credential", group: "凭据引用",

@@ -8,19 +8,31 @@ import Security
 /// password in the credential's access group, readable after the first unlock, on this device only,
 /// never synchronized. The core binds the bytes to the profile's relay, pin and key, so a changed
 /// profile imports nothing and the next save replaces them; 删除配置和密钥 removes the item.
+///
+/// Cuven Rome's resumption state (`MobileEngine.romeTickets`, ROME-CLIENT §4: at most two Rome
+/// tickets, the TLS session state and the server's SETTINGS) is a second item of the same kind under
+/// `romeService`. The core seals it with a key derived from the link's seed and binds it to the
+/// link, so the bytes alone are useless and a changed link imports nothing.
 struct SessionTicketKeychain: Sendable {
     static let service = "dev.cuven.vpn.session-tickets"
+    static let romeService = "dev.cuven.vpn.rome-tickets"
     static let account = "cuven"
     /// The core's bound (wg.MaxTicketExport) plus the profile key; anything larger is never kept.
     static let maxBytes = (16 << 10) + 32
 
     let accessGroup: String
+    var service: String = SessionTicketKeychain.service
+
+    /// The Cuven Rome item in `accessGroup`.
+    static func rome(accessGroup: String) -> Self {
+        Self(accessGroup: accessGroup, service: romeService)
+    }
 
     /// The item's attributes. Never synchronized; accessibility is set when it is added.
     var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: Self.account,
             kSecAttrAccessGroup as String: accessGroup,
             kSecAttrSynchronizable as String: false,
@@ -61,11 +73,16 @@ struct SessionTicketKeychain: Sendable {
 
     /// What 删除配置和密钥 and a launch without any configuration delete: the item in every access
     /// group this process can reach.
-    static var removalQuery: [String: Any] {
+    static var removalQuery: [String: Any] { removalQuery(service: service) }
+
+    static func removalQuery(service: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
     }
 
+    /// Removes both items, Solomon's and Rome's, in every access group.
     static func removeAll() {
-        SecItemDelete(removalQuery as CFDictionary)
+        for service in [service, romeService] {
+            SecItemDelete(removalQuery(service: service) as CFDictionary)
+        }
     }
 }
