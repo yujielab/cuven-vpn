@@ -544,5 +544,10 @@ func watchCC(live *session, reporter ccReporter) {
 			return
 		case <-ticker.C:
 		}
+		// 本地空闲休眠 (battery.go): an idle tunnel changes no controller, so the watcher sleeps until the next inner
+		// packet instead of waking every ccPollInterval.
+		if !live.waitActive() {
+			return
+		}
 	}
 }

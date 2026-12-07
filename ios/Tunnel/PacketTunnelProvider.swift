@@ -123,6 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Engine.Sleep only stores two atomics: called here, so the system's sleep never waits
             // behind a blocking start or connect on the worker queue.
             _ = self.session?.engine?.sleep()
+            self.mailbox.setAsleep(true)
             completionHandler()
             self.keepTickets(self.session)
         }
@@ -133,6 +134,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// replaces a carrier the relay has likely dropped: the core owns that redial, DESIGN19 REL-B);
     /// otherwise today's check runs.
     override func wake() {
+        mailbox.setAsleep(false)
         state.async {
             guard let session = self.session else { return }
             // A path change during sleep may not have reached the monitor's handler yet. One it

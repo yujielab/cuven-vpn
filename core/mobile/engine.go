@@ -110,10 +110,12 @@ const (
 // Engine owns one VPN session and its packet pipeline.
 // Create a new engine for each connection attempt.
 type Engine struct {
-	mu     sync.Mutex
-	state  engineState
-	cancel context.CancelFunc
-	live   *session
+	mu sync.Mutex
+	// gcArmHeld: this engine holds the default GC arm (battery.go) until its Stop.
+	gcArmHeld atomic.Bool
+	state     engineState
+	cancel    context.CancelFunc
+	live      *session
 	// payload counts inner packets for Stats; final is the last session's
 	// carrier counters, kept at Stop.
 	payload payloadCounters
@@ -661,6 +663,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 
 	// Set once, so a limit the host app chose later is not overwritten.
 	memoryLimitOnce.Do(func() { debug.SetMemoryLimit(memoryLimit) })
+	e.holdDefaultGCArm() // COST-B by default (battery.go)
 
 	stack, transport, err := open(ctx)
 	if err != nil {
@@ -941,6 +944,7 @@ func (e *Engine) Stop() {
 	e.state = engineStopped
 	e.mu.Unlock()
 	untrackEngine(e)
+	e.releaseDefaultGCArm()
 
 	if cancel != nil {
 		cancel()
