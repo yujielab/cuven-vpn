@@ -307,6 +307,8 @@ func (p relayFECPort) SendFEC(kind Kind, payload []byte) bool {
 
 func (p relayFECPort) Room() int { return p.h3.maxEnvelope() }
 
+func (relayFECPort) NoteFEC(int) {} // the relay keeps no data report; FECRelayCounters count the bytes
+
 func (p relayFECPort) RTT() (time.Duration, time.Duration) {
 	stats := p.h3.conn.ConnectionStats()
 	return stats.SmoothedRTT, stats.MinRTT
