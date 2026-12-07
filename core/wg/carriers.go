@@ -112,6 +112,8 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// trm is TCP-TERM's state (tcpterm.go), nil when off.
+	trm *tcpTerm
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
 	addressRace  bool
 	endpointSpec string
