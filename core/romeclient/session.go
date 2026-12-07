@@ -860,10 +860,15 @@ const ctrlQueue = 64
 // post queues a control capsule (FLOW_ACK, PING, PADDING) for writeControl and never blocks (review B): a write
 // stuck on a full TCP buffer or a blackholed path must not hold supervise, which watches the dead-path rule,
 // Reconnect and Check. A full queue drops the capsule: acks are cumulative, and pings and padding can be lost.
-func (a *attachment) post(b []byte) {
+func (a *attachment) post(b []byte) bool {
+	if a.isDead() {
+		return false
+	}
 	select {
 	case a.ctrlq <- b:
+		return true
 	default:
+		return false
 	}
 }
 
@@ -897,7 +902,21 @@ func (a *attachment) sendRaw(b []byte) error {
 func (a *attachment) Kind() CarrierKind { return a.c.Kind() }
 
 func (a *attachment) SendCapsule(typ uint64, value []byte) error {
-	return a.sendRaw(rome.AppendCapsule(nil, typ, value))
+	select {
+	case a.ctrlq <- rome.AppendCapsule(nil, typ, value):
+		return nil
+	case <-a.dead:
+	case <-a.c.Done():
+	}
+	return errDetached
+}
+
+func (a *attachment) PostCapsules(cs []Capsule) bool {
+	var b []byte
+	for _, c := range cs {
+		b = rome.AppendCapsule(b, c.Type, c.Value)
+	}
+	return len(b) == 0 || a.post(b)
 }
 
 func (a *attachment) SendDatagram(payload []byte) error {
