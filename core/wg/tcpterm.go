@@ -264,6 +264,9 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	}
 	switch response.StatusCode {
 	case http.StatusOK:
+		// The download direction never waits on receive-window auto-tuning (the persona's small start), as the
+		// CONNECT-UDP stream (patch 22): a window stuck near its start caps a stream at a few Mbit/s.
+		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
 		return newTermConn(stream, c, func() { t.linger(key) }), nil
 	case http.StatusServiceUnavailable:
