@@ -31,8 +31,6 @@ type memoryTUN struct {
 	// written is when wireguard-go last delivered a packet (wall-clock Unix nanoseconds): one it authenticated and
 	// decrypted, which no relay can forge. The reconnect storm guard reads it (carriers_supervise.go).
 	written atomic.Int64
-	// starts notes flow-start packets for the send queue's exemption (flowstart.go, REL-4 part 1).
-	starts *flowStartTracker
 }
 
 var _ tun.Device = (*memoryTUN)(nil)
@@ -44,7 +42,6 @@ func newMemoryTUN(mtu int) *memoryTUN {
 		egress:  make(chan []byte, packetQueueSize),
 		done:    make(chan struct{}),
 		events:  make(chan tun.Event),
-		starts:  newFlowStartTracker(mtu),
 	}
 }
 
@@ -95,7 +92,6 @@ func (t *memoryTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 			return index, io.ErrShortBuffer
 		}
 		sizes[index] = copy(buffer[offset:], packet)
-		t.starts.note(packet)
 		if index == len(buffers)-1 {
 			return len(buffers), nil
 		}

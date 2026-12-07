@@ -30,13 +30,7 @@ type item struct {
 	data []byte
 	at   time.Time
 	mark bool // the pusher's mark (PushDataMarked)
-	// keep is a flow-start item (PushDataKeep, DESIGN19 REL-4 part 1): CoDel never drops it, and a full queue
-	// still takes it into KeepReserve extra places.
-	keep bool
 }
-
-// KeepReserve is how many flow-start items a full queue still admits beyond its data limit.
-const KeepReserve = 32
 
 // Queue holds what waits for one writer: up to dataLimit data items and
 // coverLimit cover items (capsules or envelopes; the queue does not look into
@@ -102,20 +96,14 @@ func (q *Queue) PushData(data []byte) bool { return q.PushDataMarked(data, false
 // PushDataMarked is PushData with a mark that PopMarked returns with the item
 // (the HTTP/3 carrier marks the envelopes that may use the datagram
 // congestion-control bypass).
-func (q *Queue) PushDataMarked(data []byte, mark bool) bool { return q.PushDataKeep(data, mark, false) }
-
-// PushDataKeep is PushDataMarked for an item that may be a flow-start packet (keep): an inner SYN, a DNS query, a
-// QUIC Initial or a WireGuard handshake (DESIGN19 REL-4 part 1). Losing one costs the flow a whole retransmission
-// timeout (1 s for a SYN) rather than a fast retransmit, so CoDel passes it and a full queue admits it into
-// KeepReserve extra places.
-func (q *Queue) PushDataKeep(data []byte, mark, keep bool) bool {
+func (q *Queue) PushDataMarked(data []byte, mark bool) bool {
 	q.mu.Lock()
-	if len(q.data) >= q.dataLimit && (!keep || len(q.data) >= q.dataLimit+KeepReserve) {
+	if len(q.data) >= q.dataLimit {
 		q.mu.Unlock()
 		q.overflow.Add(1)
 		return false
 	}
-	q.data = append(q.data, item{data: data, at: q.now(), mark: mark, keep: keep})
+	q.data = append(q.data, item{data: data, at: q.now(), mark: mark})
 	q.dataBytes += len(data)
 	q.mu.Unlock()
 	q.signal()
@@ -233,10 +221,6 @@ func (q *Queue) dequeueLocked(now time.Time) (item, bool) {
 			q.dropping = false
 		}
 		for q.dropping && !now.Before(q.dropNext) {
-			if data.keep {
-				// A flow-start item is never dropped (REL-4 part 1); the next drop waits for the next item.
-				return data, true
-			}
 			q.codel.Add(1)
 			q.count++
 			data, okToDrop, got = q.doDequeueLocked(now)
@@ -252,7 +236,7 @@ func (q *Queue) dequeueLocked(now time.Time) (item, bool) {
 		}
 		return data, true
 	}
-	if okToDrop && !data.keep {
+	if okToDrop {
 		q.codel.Add(1)
 		data, _, got = q.doDequeueLocked(now)
 		q.dropping = true
