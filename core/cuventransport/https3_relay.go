@@ -111,10 +111,12 @@ type HTTPS3Options struct {
 	// MaxConnectionsPerIP limits the unauthorized QUIC connections of one
 	// IPv4 address or IPv6 /64 (PROBE-D: authorized carriers are not limited
 	// per address, so devices behind one carrier-grade NAT address are bound
-	// only by the totals and the per-key session cap). It is at most a quarter
-	// of the unauthorized room (32 + min(64, MaxPeers/8)), below the global
-	// Retry threshold, so one address can neither trigger Retry nor reach the
-	// room shared by all; zero selects that quarter. Over it, a validated
+	// only by the totals and the per-key session cap). It is at most just under
+	// a quarter of the unauthorized room (32 + min(64, MaxPeers/8)), so one
+	// address's connections and as many handshakes in flight stay below the
+	// global Retry threshold (half the room) while the relay has room for
+	// carriers, and never reach the room shared by all; zero selects that
+	// bound. Over it, a validated
 	// newcomer takes the place of the address's own oldest idle unauthorized
 	// connection; as many handshakes that have not validated their address
 	// yet may be in flight. Unauthorized connections are also limited to four
@@ -369,11 +371,13 @@ func (a *https3Admission) reserveWindow(n uint64) bool {
 // newHTTPS3Admission returns the admission of a relay with budget = MaxPeers
 // + preAuthBudget connections.
 // perIP bounds one address's unauthorized connections, at most (and when zero
-// or less, exactly) a quarter of the unauthorized room (PROBE-D).
+// or less, exactly) (room/2 − 1)/2, just under a quarter of the unauthorized
+// room: one address's validated connections and as many handshakes in flight
+// stay below the Retry threshold of half the room (PROBE-D).
 func newHTTPS3Admission(budget, perIP int) *https3Admission {
 	maxPeers := max(0, budget-preAuthBudget)
 	preAuthCap := preAuthBudget + min(64, maxPeers/8)
-	share := max(1, preAuthCap/4)
+	share := max(1, (preAuthCap/2-1)/2)
 	if perIP > 0 {
 		share = min(perIP, share)
 	}
@@ -531,8 +535,10 @@ func (a *https3Admission) unauthorizedLocked() int { return a.total - a.authoriz
 
 // requireRetry is called for Initial packets without a valid token. Retry is
 // required under global load (PROBE-D): once half the room left for
-// unauthorized connections is used, which one address's share (perIP, at most
-// a quarter of that room) never reaches alone. It is also required of an
+// unauthorized connections is used, which one address (its share, perIP, plus
+// as many handshakes in flight, under half the room) never reaches alone,
+// unless authorized carriers fill nearly all of the budget (then the room left
+// is small, and Retry is the load response it is meant to be). It is also required of an
 // address whose handshakes that have not validated their address yet fill its
 // share: a burst of parallel handshakes, or Initials spoofed with the
 // address, which must not keep its real handshakes out (they validate through

@@ -366,16 +366,20 @@ sent QUIC Retry from the 11th connection and CONNECTION_REFUSED from the 17th, a
 from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every one.
 
 **Changed** (the lead's decisions 1–4 and the CGNAT decision):
-- QUIC: one address's unauthorized connections are bounded by its share, min(-max-peers-per-ip, a quarter of the
-  unauthorized room) — 16 at the installer's settings (-max-peers 512, room 96). Over it, a validated newcomer takes
+- QUIC: one address's unauthorized connections are bounded by its share, min(-max-peers-per-ip, (room/2 − 1)/2),
+  just under a quarter of the unauthorized room so that the share plus as many handshakes in flight stay below the
+  Retry threshold (the review's M1) — 16 at the installer's settings (-max-peers 512, room 96; 15 at -max-peers 256). Over it, a validated newcomer takes
   the place of the address's own oldest idle unauthorized connection, at any age, closed with H3_NO_ERROR (as an
   idle close); another address's connections only after preAuthEvictAfter (1 s); authorized ones never.
-- Retry on global load only, at half the unauthorized room, which one address's share never reaches; and for an
+- Retry on global load only, at half the unauthorized room, which one address never reaches alone while carriers
+  leave room (TestShareAndBurstBelowRetry at every -max-peers); and for an
   address whose in-flight unvalidated handshakes fill its share (a parallel burst, or Initials spoofed with the
   address: refusing would let a spoofer keep the address's real handshakes out).
 - An early (0-RTT) request's promotion never evicts (R4): with no room it gets 425 and redoes in 1-RTT.
 - TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
-  address's own oldest idle connection is closed.
+  address's own oldest idle connection is closed. Shape T's twin address keeps the 1 s guard for an address's own
+  connections too (newTwinAdmission): they leave the admission when spliced, and a newcomer evicting one still on its
+  way to the origin cut the splices short (TestTwinBoundsSplicesPerAddress failed 6 of 16 stressed runs without it).
 - CGNAT: authorized carriers are not counted per address on QUIC or TCP; they are bounded by -max-peers, the budget
   and -max-sessions-per-key. 70 devices with distinct keys behind one address all connect over both carriers at the
   installer's settings (TestCGNATDevices). The raw UDP relay's per-IP session cap (relay.go, wire's) is unchanged:
@@ -389,12 +393,21 @@ address, never triggers Retry, never keeps a carrier out), TestManyAddressFlood 
 unauthorized room and the budget hold under 2000 addresses; carriers still admitted).
 
 **Residual tells** (what a prober can still find):
-- one address keeps at most 16 unauthorized QUIC connections (the share) and 64 TCP connections; beyond that its
+- one address keeps at most its share of unauthorized QUIC connections (16 at the installer's settings) and 64 TCP connections; beyond that its
   oldest are closed as idle ones are (QUIC H3_NO_ERROR; TCP without the GOAWAY Go's own idle close sends);
 - a burst of more than the share of parallel QUIC handshakes from one address meets Retry;
-- Retry under global load (half the unauthorized room);
+- Retry under global load (half the unauthorized room), which includes a relay whose budget is nearly all
+  authorized carriers (then even one address's share can reach half of the little room left);
 - an idle unauthenticated connection is closed at the HTTP idle timeout (60 s), a busy one at the pre-auth maximum
-  age (1 h ± 10 %): the long cell TestHoldCell (CUVEN_HOLD_CELL=75m) measures both against stock quic-go.
+  age (1 h ± 10 %): the long cell TestHoldCell (CUVEN_HOLD_CELL=75m) measures both against stock quic-go;
+- behind one shared address (CGNAT), another user of the address can evict a device's connection in the moment
+  between its handshake and its CONNECT if it is the address's oldest idle one (own-address eviction has no age
+  guard); the device reconnects;
+- a /24 (or /48) filled by other addresses: a newcomer there evicts a neighbour's connection served at least 1 s (the
+  network limit, 4 × share, as before); one IPv6 subscriber spread over several /64s of its /48 can reach the global
+  Retry threshold;
+- a burst of parallel handshakes from one address over a real RTT: Retry-validated connections that are not served
+  yet cannot be evicted, so a burst larger than the share can meet a refusal (loopback showed none).
 
 ## Open items
 

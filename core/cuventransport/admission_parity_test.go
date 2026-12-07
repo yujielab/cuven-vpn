@@ -58,7 +58,7 @@ func TestCGNATDevices(t *testing.T) {
 func TestSingleAddressBounds(t *testing.T) {
 	setPreAuthEvictAfter(t, time.Hour) // other addresses' connections are never old enough: only own ones may go
 	a := newHTTPS3Admission(512+preAuthBudget, 16)
-	if a.perIP != 16 || newHTTPS3Admission(64+preAuthBudget, 0).perIP != 10 || newHTTPS3Admission(64+preAuthBudget, 1000).perIP != 10 {
+	if a.perIP != 16 || newHTTPS3Admission(64+preAuthBudget, 0).perIP != 9 || newHTTPS3Admission(64+preAuthBudget, 1000).perIP != 9 {
 		t.Fatalf("share %d", a.perIP)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -106,6 +106,35 @@ func TestSingleAddressBounds(t *testing.T) {
 	}
 	cancel()
 	waitAdmissionEmpty(t, a)
+}
+
+// TestShareAndBurstBelowRetry (PROBE-D gate, the review's M1): one address holding its whole share and as many
+// handshakes in flight does not trigger Retry for another address, at every -max-peers, while the relay has room
+// for carriers.
+func TestShareAndBurstBelowRetry(t *testing.T) {
+	for _, maxPeers := range []int{1, 64, 128, 256, 512, 1024} {
+		a := newHTTPS3Admission(maxPeers+preAuthBudget, 0)
+		ctx, cancel := context.WithCancel(t.Context())
+		prober := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 1}
+		for range a.perIP {
+			slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: prober, AddrVerified: true})
+			if err != nil {
+				t.Fatalf("max-peers %d: a validated connection within the share refused", maxPeers)
+			}
+			slotCtx.Value(https3SlotKey{}).(*https3Slot).serve(nil, time.Now(), func() {}, true)
+		}
+		for range a.perIP {
+			if _, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: prober}); err != nil {
+				t.Fatalf("max-peers %d: a handshake in flight within the share refused", maxPeers)
+			}
+		}
+		if a.requireRetry(&net.UDPAddr{IP: net.IPv4(198, 51, 100, 1), Port: 1}) {
+			t.Fatalf("max-peers %d (room %d, share %d): one address's share and its burst triggered Retry for others",
+				maxPeers, a.preAuthCap, a.perIP)
+		}
+		cancel()
+		waitAdmissionEmpty(t, a)
+	}
 }
 
 // TestManyAddressFlood (PROBE-D gate, DoS): unauthorized connections from many addresses engage Retry at half the

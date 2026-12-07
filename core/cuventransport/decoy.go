@@ -518,6 +518,10 @@ type tcpAdmission struct {
 	holds     holdCounts         // HoldConnection.
 	slots     map[*tcpSlot]struct{}
 	exempt    func(bucket netip.Addr) bool // Chain mode's upstream relays skip the per-address limits (WP-CHAIN).
+	// guardOwn keeps an address's own connections from eviction until preAuthEvictAfter, as another address's are.
+	// Shape T's twin address sets it: its connections leave the admission when spliced, and a newcomer must not
+	// evict one of the address's connections still on its way to the origin.
+	guardOwn bool
 }
 
 func newTCPAdmission(total, perIP int) *tcpAdmission {
@@ -537,6 +541,13 @@ func newTCPAdmission(total, perIP int) *tcpAdmission {
 func newDecoyAdmission() *tcpAdmission {
 	a := newTCPAdmission(decoyMaxConnections, decoyMaxConnectionsIP)
 	a.perPrefix = decoyMaxConnectionsPrefix
+	return a
+}
+
+// newTwinAdmission is newDecoyAdmission for shape T's twin address, with guardOwn.
+func newTwinAdmission() *tcpAdmission {
+	a := newDecoyAdmission()
+	a.guardOwn = true
 	return a
 }
 
@@ -595,7 +606,7 @@ func (a *tcpAdmission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr) 
 	for s := range a.slots {
 		// An address's own connections may be evicted at any age (PROBE-D: a newcomer replaces the address's oldest
 		// rather than being refused); another address's only after preAuthEvictAfter, so churn cannot displace them.
-		young := now.Sub(s.accepted) < preAuthEvictAfter && s.bucket != bucket
+		young := now.Sub(s.accepted) < preAuthEvictAfter && (s.bucket != bucket || a.guardOwn)
 		if s.authorized || s.held.heldLocked(now) || young || !inTheWay(s) {
 			continue
 		}
