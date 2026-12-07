@@ -97,6 +97,19 @@ final class ExperimentalTests: XCTestCase {
                        ["hy2", "high"])
     }
 
+    func testDefaultOnSwitchesSaveOnlyTheirOff() throws {
+        let json = #"[{"id":"tcp-term","title":"TCP 加速","detail":"","info":"","memory":"","section":"连接","requires":["cuven"],"relayBit":-1,"failsClosed":false,"comparable":true,"profile":false,"defaultOn":true}]"#
+        let feature = try XCTUnwrap(ExperimentalCatalog.decode(json).first)
+        XCTAssertEqual(feature.defaultOn, true)
+        XCTAssertTrue(ExperimentalCatalog.isOn(feature, in: []), "absent means on")
+        XCTAssertTrue(ExperimentalCatalog.isOn(feature, in: ["tcp-term"]), "a bare id still means on")
+        let off = ExperimentalCatalog.setting(false, feature, in: ["tcp-term", "other"])
+        XCTAssertEqual(off, ["-tcp-term", "other"])
+        XCTAssertFalse(ExperimentalCatalog.isOn(feature, in: off))
+        XCTAssertEqual(ExperimentalCatalog.setting(true, feature, in: off), ["other"])
+        XCTAssertEqual(VPNProfile.experimentIDs(Array(off)), ["-tcp-term", "other"], "the profile keeps the off marker")
+    }
+
     func testOnCountSkipsUnknownAndUnavailableIDs() {
         typealias C = ExperimentalCatalog.Configuration
         let features = [Self.feature("shaping", requires: ["cuven", "smart"], profile: true),
