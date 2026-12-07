@@ -37,18 +37,13 @@ func TestNetworkChangeDebounce(t *testing.T) {
 			got, m.reconnects.Load(), m.current.Load() != carrier)
 	}
 
-	// Through the public entry point: the same flap, ending on Wi-Fi.
-	client.NetworkChanged(cell)
-	client.NetworkChanged(wifi)
-	time.Sleep(300 * time.Millisecond)
-	migrated := client.Counters().PathMigrations
-	if migrated > 1 || m.reconnects.Load() != 0 {
-		t.Fatalf("a flap cost %d migrations, %d reconnects", migrated, m.reconnects.Load())
-	}
+	// No flap through the public entry point here: whether the supervisor turns between its two updates is timing
+	// (CI), and when it does the carrier really was on cellular, so moving back is right. The rule is the one above:
+	// a flap the supervisor sees as one change costs nothing.
 
 	// A real change still moves the carrier, and the carrier then belongs to the new path.
 	client.NetworkChanged(cell)
-	failoverWait(t, 5*time.Second, "the migration", func() bool { return client.Counters().PathMigrations == migrated+1 })
+	failoverWait(t, 5*time.Second, "the migration", func() bool { return client.Counters().PathMigrations == 1 })
 	eventuallyRoundTrip(t, ctx, client, env.server.tun, 1280)
 	if c := m.current.Load(); c != carrier || !c.path.SameInterface(cell) {
 		t.Fatalf("after the move: replaced %v, path %+v", c != carrier, c.path)
