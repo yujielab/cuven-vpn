@@ -301,6 +301,28 @@ func TestBulkTables(t *testing.T) {
 	}
 }
 
+// TestFairQueueRPM is FQ-TUNNEL U's gate: working latency under a bulk upload (and, as a control, a download) for
+// Solomon HTTPS/3 with the fair queue off (the reference) and on, against WireGuard at MTU 1280.
+func TestFairQueueRPM(t *testing.T) {
+	requireLab(t)
+	relay, err := BuildRelay(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocols := []Protocol{Solomon{Carrier: "https3", Relay: relay}, Solomon{Carrier: "https3", Relay: relay, FairQueue: true},
+		BareWireGuard{MTU: 1280}}
+	for _, set := range settings() {
+		sc := scorecard(t, set)
+		for _, path := range keep(RPMPaths()) {
+			for _, c := range []fieldlab.Cell{RPMUpCell(path, protocols, set), RPMCell(path, protocols, set)} {
+				logCell(t, c)
+				sc.Cells = append(sc.Cells, c)
+			}
+		}
+		writeScorecard(t, sc, "speed-fq-rpm-"+set.Sender)
+	}
+}
+
 // TestBridgeHooks checks the Filter hook (a reset answers the client's SYN, so connect fails at once), Path.MTU
 // (an oversize packet is dropped and counted) and the source check (a direct session's requests come from the
 // client namespace, and a wrong Via is refused).
