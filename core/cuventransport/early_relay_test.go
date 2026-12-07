@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"encoding/binary"
 	"net"
 	"net/http"
 	"net/url"
@@ -468,52 +467,47 @@ func TestOnceCache(t *testing.T) {
 
 func TestEarlyTicketAdmission(t *testing.T) {
 	e := newEarlyData()
-	clock := e.start.Add(time.Hour) // monotonic, as time.Now is
-	e.now = func() time.Time { return clock }
-	stamp := func(at time.Time, id byte) *tls.SessionState {
-		x := append([]byte(nil), earlyStampPrefix...)
-		x = binary.BigEndian.AppendUint64(x, uint64(at.Sub(e.start)))
-		x = append(x, make([]byte, 16)...)
-		x[len(x)-16] = id
-		return &tls.SessionState{Extra: [][]byte{[]byte("quic-go"), x}, EarlyData: true}
+	mono := e.start.Add(time.Hour) // monotonic, as time.Now is
+	e.now = func() time.Time { return mono }
+	clock := e.clock()
+	ticket := func(at time.Time, id byte) (time.Time, [16]byte) {
+		return at.Truncate(time.Second), [16]byte{id}
 	}
-	if !e.admitTicket(stamp(clock.Add(-time.Minute), 1)) {
+	if !e.admitTicketAt(ticket(clock.Add(-time.Minute), 1)) {
 		t.Fatal("a fresh ticket refused")
 	}
-	if e.admitTicket(stamp(clock.Add(-time.Minute), 1)) {
+	if e.admitTicketAt(ticket(clock.Add(-time.Minute), 1)) {
 		t.Fatal("a ticket admitted twice")
 	}
-	if e.admitTicket(stamp(clock.Add(-earlyWindow-time.Second), 2)) {
+	if e.admitTicketAt(ticket(clock.Add(-earlyWindow-time.Second), 2)) {
 		t.Fatal("an old ticket admitted")
 	}
-	if e.admitTicket(stamp(clock.Add(time.Minute), 3)) {
+	if e.admitTicketAt(ticket(clock.Add(time.Minute), 3)) {
 		t.Fatal("a ticket from the future admitted")
 	}
-	if e.admitTicket(&tls.SessionState{EarlyData: true}) {
-		t.Fatal("a ticket without the relay's stamp admitted")
-	}
-	// A wall-clock step back changes nothing: the stamp and the age are monotonic durations since start. A ticket
-	// issued 15 minutes ago (monotonic) is old however the wall clock moved.
-	if e.admitTicket(stamp(clock.Add(-15*time.Minute), 4)) {
+	if e.admitTicketAt(ticket(clock.Add(-15*time.Minute), 4)) {
 		t.Fatal("a 15-minute-old ticket admitted")
 	}
-	// The issued stamp is written from the same monotonic clock.
+	// The ticket's issue time is TLS's createdAt, written with the relay's clock (start plus monotonic time), so a
+	// wall-clock step cannot make an old ticket look young; no stamp is added to the ticket.
 	cfg := &tls.Config{}
 	if err := e.configure(cfg); err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Time == nil || !cfg.Time().Equal(e.clock()) {
+		t.Fatal("tickets are not issued with the relay's monotonic clock")
 	}
 	ss := &tls.SessionState{}
 	if _, err := cfg.WrapSession(tls.ConnectionState{}, ss); err != nil {
 		t.Fatal(err)
 	}
-	var got []byte
-	for _, x := range ss.Extra {
-		if rest, ok := bytes.CutPrefix(x, earlyStampPrefix); ok {
-			got = rest
-		}
+	if len(ss.Extra) != 0 {
+		t.Fatalf("the ticket carries %d extra entries (a stamp makes 0-RTT relays' tickets longer)", len(ss.Extra))
 	}
-	if got == nil || binary.BigEndian.Uint64(got) != uint64(clock.Sub(e.start)) {
-		t.Fatal("the ticket stamp is not the monotonic time since start")
+	// The single-use ID is a hash of the sealed ticket: two tickets, two IDs; the same ticket, the same ID.
+	got, err := cfg.GetConfigForClient(&tls.ClientHelloInfo{})
+	if err != nil || got.Time == nil || !got.Time().Equal(e.clock()) {
+		t.Fatal("a per-connection configuration does not use the relay's clock")
 	}
 }
 
@@ -745,21 +739,15 @@ func TestEarlyTicketSetFullAndRotation(t *testing.T) {
 	e := newEarlyData()
 	clock := e.start.Add(time.Hour)
 	e.now = func() time.Time { return clock }
-	stamp := func(id byte) *tls.SessionState {
-		x := append([]byte(nil), earlyStampPrefix...)
-		x = binary.BigEndian.AppendUint64(x, uint64(clock.Sub(e.start)))
-		x = append(x, make([]byte, 16)...)
-		x[len(x)-16] = id
-		return &tls.SessionState{Extra: [][]byte{x}, EarlyData: true}
-	}
+	stamp := func(id byte) (time.Time, [16]byte) { return e.clock().Truncate(time.Second), [16]byte{id} }
 	e.tickets = newOnceCache[[16]byte](2)
-	e.admitTicket(stamp(1))
-	e.admitTicket(stamp(2))
+	e.admitTicketAt(stamp(1))
+	e.admitTicketAt(stamp(2))
 	full := earlyTicketCacheFull.Load()
-	if !e.admitTicket(stamp(3)) || earlyTicketCacheFull.Load() != full+1 {
+	if !e.admitTicketAt(stamp(3)) || earlyTicketCacheFull.Load() != full+1 {
 		t.Fatal("a full ticket set refused early data or did not count it")
 	}
-	if e.admitTicket(stamp(1)) {
+	if e.admitTicketAt(stamp(1)) {
 		t.Fatal("a ticket in the set admitted twice")
 	}
 	cfg := &tls.Config{}
