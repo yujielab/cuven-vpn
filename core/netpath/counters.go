@@ -10,7 +10,8 @@ type Counters struct {
 	CarrierFallbacks                       int64 // swaps from HTTPS/3 to TCP
 	// CapsulesSent counts envelopes the HTTPS/3 carrier sent as DATAGRAM
 	// capsules (too large for a QUIC datagram now), and CapsuleDrops those
-	// dropped because the relay's receive window had no room.
+	// dropped (no room in the relay's receive window, or over the sender's unsent
+	// backlog bound).
 	CapsulesSent, CapsuleDrops int64
 	// DatagramsSent counts the HTTPS/3 carrier's data envelopes sent as QUIC
 	// DATAGRAMs: CapsulesSent/(CapsulesSent+DatagramsSent) is the capsule share.
