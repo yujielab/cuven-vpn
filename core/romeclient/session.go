@@ -46,6 +46,7 @@ type Session struct {
 
 	nextFlow    atomic.Uint64
 	reconnect   chan ReconnectReason
+	ended       bool // end ran (under mu): install refuses
 	check       chan struct{}
 	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
 	retry       time.Duration // the next re-attach delay; 0: retryBase
@@ -271,7 +272,7 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 func (s *Session) install(a *attachment) bool {
 	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
-	if s.ctx.Err() != nil {
+	if s.ended || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		a.kill()
 		return false
@@ -760,10 +761,14 @@ func (s *Session) Close() error {
 // closeGrace bounds how long Close waits for the server to end the session stream.
 const closeGrace = 500 * time.Millisecond
 
+// endHook runs in end between taking the attachment and cancelling the session (a test seam; nil otherwise).
+var endHook func()
+
 func (s *Session) end(err error) {
 	s.once.Do(func() {
 		s.mu.Lock()
 		s.err = err
+		s.ended = true // install refuses from here on, before the cancel below (fix-check G)
 		a := s.att
 		s.att = nil
 		flows := make([]flowHandle, 0, len(s.flows))
@@ -771,6 +776,9 @@ func (s *Session) end(err error) {
 			flows = append(flows, f)
 		}
 		s.mu.Unlock()
+		if endHook != nil {
+			endHook()
+		}
 		// A flow parked for a resume would otherwise wait for good (R3): every flow ends with the session.
 		for _, f := range flows {
 			f.abort(ErrSessionEnded)

@@ -36,7 +36,7 @@ func newFakeStream(req *http.Request) *fakeStream {
 	return s
 }
 
-func (s *fakeStream) Read(b []byte) (int, error)  { return s.downR.Read(b) }
+func (s *fakeStream) Read(b []byte) (int, error) { return s.downR.Read(b) }
 func (s *fakeStream) Write(b []byte) (int, error) {
 	if s.writing.Swap(true) {
 		s.overlapped.Store(true)

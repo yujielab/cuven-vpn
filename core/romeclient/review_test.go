@@ -521,3 +521,24 @@ func TestRaceEarlyQWaitsForServer(t *testing.T) {
 		_ = c.Close()
 	}
 }
+
+// Fix-check G: an install in end's window (after end took the attachment, before it cancelled the session) is
+// refused and its connection closed, not published and leaked.
+func TestInstallDuringEndRefused(t *testing.T) {
+	link, _ := testLink(t)
+	s := New(Config{Link: link})
+	c := newFakeCarrier()
+	a := &attachment{s: s, c: c, dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
+	installed := true
+	endHook = func() { installed = s.install(a) }
+	t.Cleanup(func() { endHook = nil })
+	_ = s.Close()
+	if installed {
+		t.Fatal("install in end's window published the attachment")
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the attachment installed in end's window was leaked")
+	}
+}
