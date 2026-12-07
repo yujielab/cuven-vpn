@@ -47,7 +47,7 @@ func (m *mirageOptions) register(flags *flag.FlagSet) {
 	flags.Func("mirage", "with -https3 and the TCP decoy, Mirage on the TCP port (experimental): off (default); "+
 		"compat checks ClientHellos for device tokens and only counts which keys were seen; strict sends TCP "+
 		"connections without a token to the decoy and the enrollment routes only (old apps cannot connect over "+
-		"TCP; offer it only once compat shows every key covered). Without -mirage, -mirage-origin selects strict",
+		"TCP; offer it only once compat shows every key covered). Without -mirage, -mirage-origin selects compat",
 		func(value string) (err error) {
 			m.modeSet = true
 			m.mode, err = parseMirageMode("-mirage", value)
@@ -90,8 +90,8 @@ func (m *mirageOptions) registerTwin(flags *flag.FlagSet) {
 		"whose certificate must cover the -acme-domain. The origin must be a public address: a loopback or private "+
 		"origin (also 100.64.0.0/10, CGNAT or Tailscale) would see every visitor arrive from this relay's address (bypassing localhost-only pages and "+
 		"per-address limits) unless -twin-origin-private is given")
-	flags.StringVar(&m.origin, "mirage-origin", "", "Mirage pass-through (experimental; turns -mirage strict unless "+
-		"-mirage is given): connections to the TCP port without a device token (replays included) are spliced to "+
+	flags.StringVar(&m.origin, "mirage-origin", "", "Mirage pass-through (experimental; with -mirage strict; alone it selects "+
+		"-mirage compat, which only counts tokens): connections to the TCP port without a device token (replays included) are spliced to "+
 		"this host:port, a real web server, instead of the decoy-only server. Its certificate must satisfy "+
 		"-mirage-origin-cert; while it does not, those connections get the decoy-only server. Every TCP connection opens a connection to it when "+
 		"accepted. -twin-origin-private and -twin-proxy-protocol apply to it too. Experimental: a prober close to "+
@@ -131,8 +131,8 @@ func (m *mirageOptions) mirageOrigin(acmeDomain string, tcpTLS *tls.Config) (*cu
 	if m.origin == "" {
 		return nil, nil
 	}
-	if m.mode != cuventransport.MirageStrict {
-		return nil, errors.New("-mirage-origin needs -mirage strict")
+	if m.mode == cuventransport.MirageOff {
+		return nil, errors.New("-mirage-origin needs -mirage compat or strict")
 	}
 	if host, port, err := net.SplitHostPort(m.origin); err != nil || host == "" || port == "" {
 		return nil, fmt.Errorf("-mirage-origin %q is not host:port", m.origin)
@@ -142,6 +142,11 @@ func (m *mirageOptions) mirageOrigin(acmeDomain string, tcpTLS *tls.Config) (*cu
 		if leaf, err := x509.ParseCertificate(tcpTLS.Certificates[0].Certificate[0]); err == nil && len(leaf.DNSNames) > 0 {
 			domain = leaf.DNSNames[0]
 		}
+	}
+	if m.mode != cuventransport.MirageStrict {
+		log.Printf("Mirage origin %s: -mirage compat counts device tokens only; pass -mirage strict to splice "+
+			"connections without one to the origin", m.origin)
+		return nil, nil
 	}
 	if domain == "" && m.originCert != cuventransport.OriginCertAny {
 		return nil, errors.New("-mirage-origin needs a domain relay (-acme-domain, or a -tls-cert that names a DNS " +
@@ -181,7 +186,9 @@ func (m *mirageOptions) quicMode() (cuventransport.MirageMode, string, error) {
 // check validates the mode against the other options: Mirage works on the TCP port only.
 func (m *mirageOptions) check(tcpDecoy bool) error {
 	if m.origin != "" && !m.modeSet {
-		m.mode = cuventransport.MirageStrict // PROBE-1: an origin turns the pass-through on
+		// PROBE-1: an origin alone selects compat (count tokens, splice nothing): apps that send no token must keep
+		// the TCP carrier. The installer passes -mirage strict once the installed apps send tokens.
+		m.mode = cuventransport.MirageCompat
 	}
 	if m.mode != cuventransport.MirageOff && !tcpDecoy {
 		return errors.New("-mirage requires the TCP decoy")
