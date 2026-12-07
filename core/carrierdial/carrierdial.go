@@ -80,7 +80,8 @@ func Dial(ctx context.Context, t Target) (*Conn, error) {
 	if err != nil {
 		return fail(err)
 	}
-	client, err := chrometls.NewHTTP2ClientConn(uconn)
+	// Relay to relay: no extension memory limit, so the relay's own window (lead's decision on R2's finding).
+	client, err := chrometls.NewHTTP2ClientConnWindow(uconn, cuventransport.HostTCPWindow)
 	if err != nil {
 		return fail(err)
 	}

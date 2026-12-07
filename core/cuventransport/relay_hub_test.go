@@ -251,10 +251,17 @@ func TestHTTPS3MigrationMovesAdmission(t *testing.T) {
 		}
 	}
 	send(1)
+	// Authorized connections are not counted per address (PROBE-D, CGNAT): the slot's address moves.
 	admitted := func(ip string) int {
 		f.relay.admission.mu.Lock()
 		defer f.relay.admission.mu.Unlock()
-		return f.relay.admission.validated[netip.MustParseAddr(ip)]
+		n := 0
+		for slot := range f.relay.admission.slots {
+			if slot.authorized && slot.bucket == netip.MustParseAddr(ip) {
+				n++
+			}
+		}
+		return n
 	}
 	if admitted("127.0.0.1") != 1 || admitted("127.0.0.2") != 0 {
 		t.Fatal("admission before the migration is wrong")
