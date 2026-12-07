@@ -1,0 +1,415 @@
+//go:build fieldlab && advlab && tcpterm && linux
+
+// Package classcell is the classifier cell for ENVELOPE-V4 §6 and DESIGN19 §2.3: is Solomon with the version 4
+// envelope (B) or with TCP-TERM granted (C) more separable from ordinary traffic than today's version 3 (A)?
+// Every arm runs the same seeded browse+bulk workload on fieldlab's runner (in-process ServeWireGuard and
+// SolomonClient, the HTTPS/3 carrier, fieldlab.UDPProxy on a clean 20 Mbit/s, 80 ms path, inner MTU 1280); the
+// baseline class (H) is plain HTTP/3 (quic-go's http3) with the same workload over the same path. A tcpdump on the
+// client's side of the proxy is reduced to an advlab trace (capture.ReadPcap: sizes, directions, times, classes
+// only). The battery (advlab/classify: CUMUL features, L2 logistic and AdaBoost stumps, stratified 5-fold, 500
+// bootstrap resamples of the out-of-fold AUC) scores each arm against H, and B and C against A.
+package classcell
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/capture"
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/classify"
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"github.com/yujielab/cuven-vpn/core/wg"
+)
+
+// Arms.
+const (
+	ArmV3  = "solomon-v3"  // A: today's default
+	ArmV4  = "solomon-v4"  // B: the version 4 envelope
+	ArmTrm = "solomon-trm" // C: version 3 with TCP-TERM granted
+	ArmH3  = "plain-h3"    // H: plain HTTP/3 browsing, the baseline class
+)
+
+// cleanPath is shape's clean gate path: 20 Mbit/s and 40 ms each way, a drop-tail queue of one BDP, MTU 1500.
+var cleanPath = fieldlab.Path{Name: "clean: 20 Mbit/s, 80ms RTT, drop-tail queue = 1 BDP, path MTU 1500",
+	Up:   emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, QueueBytes: 200_000},
+	Down: emulate.Config{RateBps: 20e6, Delay: 40 * time.Millisecond, QueueBytes: 200_000}, MTU: fieldlab.DefaultMTU}
+
+// fetcher opens one response stream of the given duration (the server sends as fast as the path allows for that
+// long): the same primitive for every arm, so the workloads match.
+type fetcher func(ctx context.Context, d time.Duration) error
+
+// workload is the seeded browse+bulk sequence: 4 page loads of 3–6 parallel responses of 50–400 ms each with
+// 0.3–1.5 s of think time after each, then a 2 s bulk download.
+func workload(ctx context.Context, seed uint64, fetch fetcher) error {
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	for range 4 {
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for range 3 + rng.IntN(4) {
+			d := time.Duration(50+rng.IntN(351)) * time.Millisecond
+			wg.Add(1)
+			go func() { defer wg.Done(); errs <- fetch(ctx, d) }()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+		time.Sleep(time.Duration(300+rng.IntN(1201)) * time.Millisecond)
+	}
+	return fetch(ctx, 2*time.Second)
+}
+
+func hostIPv4() (netip.Addr, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, a := range addrs {
+		if p, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(p.IP); ok && ip.Unmap().Is4() && !ip.IsLoopback() {
+				return ip.Unmap(), nil
+			}
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("no non-loopback IPv4 address for the TCP-TERM bulk server")
+}
+
+func freePort(network string) (uint16, error) {
+	if network == "udp" {
+		c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		defer c.Close()
+		return uint16(c.LocalAddr().(*net.UDPAddr).Port), nil
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	return uint16(l.Addr().(*net.TCPAddr).Port), nil
+}
+
+// captureOn starts tcpdump on loopback for UDP port; stop ends it and returns the pcap path.
+func captureOn(dir string, port uint16) (stop func() string, err error) {
+	pcap := filepath.Join(dir, "client.pcap")
+	cmd := exec.Command("tcpdump", "-i", "lo", "--immediate-mode", "-U", "-s", "256", "-w", pcap, "udp", "port", strconv.Itoa(int(port)))
+	stderr := &strings.Builder{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	for range 100 {
+		if strings.Contains(stderr.String(), "listening") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	return func() string {
+		time.Sleep(200 * time.Millisecond)
+		cmd.Process.Signal(os.Interrupt)
+		cmd.Wait()
+		return pcap
+	}, nil
+}
+
+// runSolomon runs one Solomon trace of arm and returns the proxy's front port (the observer's server port).
+func runSolomon(ctx context.Context, arm string, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+	s, err := fieldlab.NewWGSetup()
+	if err != nil {
+		return "", 0, err
+	}
+	if s.WGPort, err = freePort("udp"); err != nil {
+		return "", 0, err
+	}
+	if s.RelayPort, err = freePort("udp"); err != nil {
+		return "", 0, err
+	}
+	if s.RelayTCPPort, err = freePort("tcp"); err != nil {
+		return "", 0, err
+	}
+	s.InnerMTU, s.ResultDir = 1280, dir
+	s.EnvelopeV4 = arm == ArmV4
+	if arm == ArmTrm {
+		// As shape's runner: the relay's egress refuses loopback, so the bulk server is on a host address.
+		host, err := hostIPv4()
+		if err != nil {
+			return "", 0, err
+		}
+		l, err := net.Listen("tcp4", net.JoinHostPort(host.String(), "0"))
+		if err != nil {
+			return "", 0, err
+		}
+		s.TCPTermination, s.HostBulk = true, l.Addr().String()
+		l.Close()
+	}
+	proxy, err := fieldlab.NewUDPProxy(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.RelayPort), cleanPath, seed)
+	if err != nil {
+		return "", 0, err
+	}
+	defer proxy.Close()
+	s.Endpoint = proxy.Addr().String()
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ready, served := make(chan struct{}), make(chan error, 1)
+	go func() { served <- fieldlab.ServeWireGuard(sctx, s, true, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-served:
+		return "", 0, fmt.Errorf("server: %w", err)
+	case <-time.After(10 * time.Second):
+		return "", 0, fmt.Errorf("server not ready")
+	}
+	stop, err := record(proxy.Addr().Port())
+	if err != nil {
+		return "", 0, err
+	}
+	st, closeClient, err := fieldlab.SolomonClient(sctx, s, fieldlab.SolomonOptions{Carriers: []wg.Carrier{wg.CarrierHTTPS3},
+		Obfuscation: 1, TCPTermination: arm == ArmTrm})
+	if err != nil {
+		stop()
+		return "", 0, fmt.Errorf("client: %w", err)
+	}
+	target := netip.AddrPortFrom(fieldlab.ServerInner, fieldlab.BulkPort)
+	if arm == ArmTrm {
+		target = netip.MustParseAddrPort(s.HostBulk)
+	}
+	err = workload(sctx, seed, func(ctx context.Context, d time.Duration) error {
+		var c net.Conn
+		var err error
+		for attempt := 0; attempt < 6; attempt++ { // as shape's runner: the first dial can race the handshake
+			dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
+			c, err = st.Dial(dctx, target)
+			dcancel()
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		_, err = fieldlab.Download(c, 0, d)
+		return err
+	})
+	closeClient()
+	return stop(), proxy.Addr().Port(), err
+}
+
+// runH3 runs one plain HTTP/3 trace: quic-go's http3 server on loopback behind the proxy, the same workload as
+// timed response streams (GET /stream?ms=D).
+func runH3(ctx context.Context, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+	s, err := fieldlab.NewWGSetup() // only for its certificate
+	if err != nil {
+		return "", 0, err
+	}
+	cert, err := tls.X509KeyPair([]byte(s.CertPEM), []byte(s.KeyPEM))
+	if err != nil {
+		return "", 0, err
+	}
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return "", 0, err
+	}
+	chunk := make([]byte, 16<<10)
+	srv := &http3.Server{TLSConfig: http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
+			end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+			for time.Now().Before(end) {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		})}
+	go srv.Serve(udp)
+	defer srv.Close()
+	proxy, err := fieldlab.NewUDPProxy(udp.LocalAddr().(*net.UDPAddr).AddrPort(), cleanPath, seed)
+	if err != nil {
+		return "", 0, err
+	}
+	defer proxy.Close()
+	stop, err := record(proxy.Addr().Port())
+	if err != nil {
+		return "", 0, err
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM([]byte(s.CertPEM))
+	tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: s.ServerName}}
+	defer tr.Close()
+	client := &http.Client{Transport: tr}
+	url := "https://" + proxy.Addr().String() + "/stream?ms="
+	err = workload(ctx, seed, func(ctx context.Context, d time.Duration) error {
+		req, _ := http.NewRequestWithContext(ctx, "GET", url+strconv.Itoa(int(d/time.Millisecond)), nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = io.Copy(io.Discard, resp.Body)
+		return err
+	})
+	return stop(), proxy.Addr().Port(), err
+}
+
+// TestCaptureArm captures CLASSCELL_N (default 200) traces of CLASSCELL_ARM into CLASSCELL_OUT/<arm>/ (root,
+// tcpdump). Seeds are 1..N, the same for every arm, so the workloads match trace by trace.
+func TestCaptureArm(t *testing.T) {
+	arm, out := os.Getenv("CLASSCELL_ARM"), os.Getenv("CLASSCELL_OUT")
+	if arm == "" || out == "" || os.Geteuid() != 0 {
+		t.Skip("set CLASSCELL_ARM and CLASSCELL_OUT and run as root")
+	}
+	n := 200
+	if v, err := strconv.Atoi(os.Getenv("CLASSCELL_N")); err == nil && v > 0 {
+		n = v
+	}
+	first := 1
+	if v, err := strconv.Atoi(os.Getenv("CLASSCELL_FIRST")); err == nil && v > 0 {
+		first = v
+	}
+	dir := filepath.Join(out, arm)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failed := 0
+	for i := first; i < first+n; i++ {
+		seed := uint64(i)
+		name := filepath.Join(dir, fmt.Sprintf("%04d.jsonl", i))
+		if _, err := os.Stat(name); err == nil {
+			continue // resumable
+		}
+		work, err := os.MkdirTemp("", "classcell-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		var pcap string
+		var port uint16
+		if arm == ArmH3 {
+			pcap, port, err = runH3(ctx, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
+		} else {
+			pcap, port, err = runSolomon(ctx, arm, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
+		}
+		cancel()
+		if err != nil {
+			failed++
+			t.Logf("%s %d: %v", arm, i, err)
+			os.RemoveAll(work)
+			continue
+		}
+		f, err := os.Open(pcap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := capture.ReadPcap(f, port, trace.Meta{Name: fmt.Sprintf("%s/%04d", arm, i), Label: arm, Source: trace.SourceInProcess, Seed: seed})
+		f.Close()
+		os.RemoveAll(work)
+		if err != nil {
+			failed++
+			t.Logf("%s %d: %v", arm, i, err)
+			continue
+		}
+		w, err := os.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := trace.Write(w, tr); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		up, down := tr.Bytes()
+		t.Logf("%s %d: %d records, %v, %d B up, %d B down", arm, i, len(tr.Records), tr.Duration().Round(time.Millisecond), up, down)
+	}
+	if failed > n/10 {
+		t.Errorf("%d of %d traces failed", failed, n)
+	}
+}
+
+func load(t *testing.T, dir string) []*trace.Trace {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	slices.Sort(files)
+	var out []*trace.Trace
+	for _, f := range files {
+		r, err := os.Open(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr, err := trace.Read(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, tr)
+	}
+	return out
+}
+
+// TestClassify scores the captured arms (CLASSCELL_OUT) with the battery: the oracle first (two halves of one
+// synthetic model ≈ 0.5, two models ≈ 1), then each arm against plain HTTP/3, then B and C against A.
+func TestClassify(t *testing.T) {
+	out := os.Getenv("CLASSCELL_OUT")
+	if out == "" {
+		t.Skip("set CLASSCELL_OUT")
+	}
+	const folds, boot, seed = 5, 500, 20261207
+	var b strings.Builder
+	b.WriteString("| comparison | n (pos / neg) | logistic AUC [95 % CI] | AdaBoost stumps AUC [95 % CI] |\n|---|---|---|---|\n")
+	row := func(name string, pos, neg []*trace.Trace) {
+		samples := classify.Samples(classify.CUMUL, pos, neg)
+		cells := []string{name, fmt.Sprintf("%d / %d", len(pos), len(neg))}
+		for _, model := range []string{"logistic", "stumps"} {
+			r, err := classify.CrossValidate(samples, classify.Battery[model], folds, boot, seed)
+			if err != nil {
+				cells = append(cells, "—: "+err.Error())
+				continue
+			}
+			cells = append(cells, fmt.Sprintf("%.3f [%.3f, %.3f]", r.AUC, r.Lo, r.Hi))
+		}
+		fmt.Fprintf(&b, "| %s |\n", strings.Join(cells, " | "))
+	}
+	browse := classify.Synthesize(classify.SynthBrowse, 400, seed)
+	row("oracle: synthetic browse vs synthetic browse (same model)", browse[:200], browse[200:])
+	row("oracle: synthetic browse vs synthetic tunnel", browse[:200], classify.Synthesize(classify.SynthTunnel, 200, seed+1))
+	arms := map[string][]*trace.Trace{}
+	for _, a := range []string{ArmV3, ArmV4, ArmTrm, ArmH3} {
+		arms[a] = load(t, filepath.Join(out, a))
+	}
+	for _, a := range []string{ArmV3, ArmV4, ArmTrm} {
+		if len(arms[a]) > 0 && len(arms[ArmH3]) > 0 {
+			row(a+" vs "+ArmH3, arms[a], arms[ArmH3])
+		}
+	}
+	for _, a := range []string{ArmV4, ArmTrm} {
+		if len(arms[a]) > 0 && len(arms[ArmV3]) > 0 {
+			row(a+" vs "+ArmV3, arms[a], arms[ArmV3])
+		}
+	}
+	t.Log("\n" + b.String())
+	if err := os.WriteFile(filepath.Join(out, "classcell.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
