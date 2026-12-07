@@ -361,10 +361,8 @@ func (c *rawConn) sendDatagram(streamID quic.StreamID, b []byte, bypass bool) er
 			},
 		})
 	}
-	if bypass { // Cuven: patch 15
-		return c.conn.SendDatagramBypass(data)
-	}
-	return c.conn.SendDatagram(data)
+	// Cuven: patch 28: data is this call's own buffer, so quic-go takes it rather than copying it again.
+	return c.conn.SendDatagramOwned(data, bypass)
 }
 
 func (c *rawConn) receiveDatagrams() error {
