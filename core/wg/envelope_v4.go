@@ -2,6 +2,7 @@ package wg
 
 import (
 	"runtime"
+	"slices"
 
 	"github.com/quic-go/quic-go"
 	"golang.org/x/sys/cpu"
@@ -77,9 +78,14 @@ func (t *Tunnel) EnvelopeV4Desyncs() uint64 {
 // grant memory knows them: such a relay is ENVELOPE-V4-aware and accepts the TCP carrier's r-form bearer.
 var processEV4 = newGrantMemory()
 
-// noteEV4 records a relay that granted ev4 on an authorized carrier.
-func noteEV4(relay string, f cuventransport.RelayFeatures) {
+// noteEV4 records what an authorized carrier learned of relay: known when it granted ev4; forgotten when the carrier
+// asked ev4 and the relay's negotiation header left it out (R3: a relay rolled back to a build without ENVELOPE-V4,
+// or no longer offering it, must not keep getting the r-form). A response without the header changes nothing.
+func noteEV4(relay string, f cuventransport.RelayFeatures, asked bool) {
 	if !f.Granted(cuventransport.NegEV4) {
+		if asked && f.Present && f.X.Present {
+			forgetEV4(relay)
+		}
 		return
 	}
 	g := processEV4
@@ -93,6 +99,29 @@ func noteEV4(relay string, f cuventransport.RelayFeatures) {
 		g.order = append(g.order, relay)
 	}
 	g.granted[relay] = true
+}
+
+// forgetEV4 drops relay from processEV4: its next TCP carrier asks no ev4 and sends the v3 bearer.
+func forgetEV4(relay string) {
+	g := processEV4
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, known := g.granted[relay]; !known {
+		return
+	}
+	delete(g.granted, relay)
+	g.order = slices.DeleteFunc(g.order, func(r string) bool { return r == relay })
+}
+
+// askedEV4 reports whether pending's request asks ev4.
+func askedEV4(pending pendingCarrier) bool {
+	switch p := pending.(type) {
+	case *https3Pending:
+		return p.opts.client.Bits.Has(cuventransport.NegEV4)
+	case tcpPending:
+		return p.carrier.opts.client.Bits.Has(cuventransport.NegEV4)
+	}
+	return false
 }
 
 // tcpFeatures is what the TCP carrier asks relay for: client without ev4 and e4c unless relay is known to have
