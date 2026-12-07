@@ -361,8 +361,10 @@ knows it (from the device's DNS query or the TLS server name): the server's reso
 the content network's location for the server's position, which is faster than an address resolved on the device.
 Flow IDs are chosen by the client, unique within the session (TCP and UDP flows share one space), never reused,
 and at most 2^32−1; larger values are reserved. A client SHOULD number its flows upward: a server keeps the IDs a
-session used as ranges and MAY refuse an ID that leaves a new gap once it keeps many (429 `connection_limit_reached`); IDs used in
-increasing order, even arriving out of order, never meet that bound.
+session used as ranges, counting an ID as used once a request names it, even when the request is refused. Once it
+keeps many ranges, a server MAY treat every ID below a new upward ID as used, and MAY refuse an ID that would open a new
+gap below its highest used ID (429 `connection_limit_reached`). Upward IDs, even arriving out of order or with gaps
+left by lost requests, are therefore never refused for this reason.
 
 ### 6.2 Optimistic data
 

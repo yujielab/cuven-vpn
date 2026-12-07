@@ -382,7 +382,7 @@ func (s *romeSession) controlStream() *romeControl {
 	return s.control
 }
 
-// acquireFlow counts a new flow against the session's limit and, with id, reserves the ID. It returns a Proxy-Status
+// acquireFlow reserves id (when set), then counts a new flow against the session's limit. It returns a Proxy-Status
 // error type when the flow may not open.
 func (s *romeSession) acquireFlow(id uint64) string {
 	s.mu.Lock()
@@ -390,10 +390,11 @@ func (s *romeSession) acquireFlow(id uint64) string {
 	if id != 0 && s.ids.has(id) {
 		return rome.ErrRequest
 	}
-	if s.flows >= s.user.flows {
+	// The ID is used even when the flow limit refuses it (§6.1), so a refusal leaves no gap in the ranges.
+	if id != 0 && !s.ids.add(id) {
 		return rome.ErrLimit
 	}
-	if id != 0 && !s.ids.add(id) {
+	if s.flows >= s.user.flows {
 		return rome.ErrLimit
 	}
 	s.flows++
