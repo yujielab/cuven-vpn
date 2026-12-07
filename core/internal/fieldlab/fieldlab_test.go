@@ -279,9 +279,12 @@ func TestFlag(t *testing.T) {
 	if at := Summarize([]float64{7, 10, 10, 10, 10, 10, 10, 10, 10, 10}); at.Median != 10 || 7 != SlowFraction*at.Median || at.SlowShare() != 0 {
 		t.Fatalf("a run at exactly 70 %% of the median counted slow: %v", at.SlowShare())
 	}
+	if bi := Summarize([]float64{9, 9, 9, 9, 9, 9, 17, 17, 14.99, 15}); bi.FastShare() != 0.3 {
+		t.Fatalf("fast share %v (15 counts, 14.99 does not)", bi.FastShare())
+	}
 	ten := row(true, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{ten}}}}).Markdown()
-	if !strings.Contains(md, "5.50 (3.25 – 7.75; 1.90 – 9.10); 30 % < 70 % of median") {
+	if !strings.Contains(md, "5.50 (3.25 – 7.75; 1.90 – 9.10); 30 % < 70 % of median, 0 % ≥ 15 Mbit/s") {
 		t.Fatalf("rendered row:\n%s", md)
 	}
 }
@@ -293,7 +296,8 @@ func TestUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	go ServeBulk(l)
+	dir := t.TempDir()
+	go ServeBulkTo(l, dir)
 	for _, f := range []func(net.Conn, time.Duration, time.Duration) (Transfer, error){Upload, Download} {
 		c, err := net.Dial("tcp", l.Addr().String())
 		if err != nil {
@@ -305,6 +309,14 @@ func TestUpload(t *testing.T) {
 			t.Fatalf("%+v %v", tr, err)
 		}
 	}
+	// The upload's out-of-band copy is the server's own measurement.
+	oob, ok := ReadUploadResult(dir)
+	if !ok || oob.Bytes == 0 || len(oob.Intervals) != 5 {
+		t.Fatalf("out-of-band result %+v %v", oob, ok)
+	}
+	if _, ok := ReadUploadResult(t.TempDir()); ok {
+		t.Fatal("a result from an empty directory")
+	}
 }
 
 func TestMarkdownLabels(t *testing.T) {
@@ -315,7 +327,7 @@ func TestMarkdownLabels(t *testing.T) {
 	cell.Finish()
 	sc := Scorecard{Label: Label, Commit: "abc", Machine: m, Cells: []Cell{cell, cell}}
 	md := sc.Markdown()
-	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR; p10 – p90); slow runs"} {
+	for _, want := range []string{"`abc`", "CPUs", "GOMAXPROCS", "kernel", "load", "not run: why", "kind-x", "kept / flagged / failed", "Median (IQR; p10 – p90); slow, fast runs"} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, md)
 		}
@@ -571,4 +583,48 @@ func FuzzClientExitFlag(f *testing.F) {
 			t.Fatalf("%q", flag)
 		}
 	})
+}
+
+// TestInnerRTO: runs whose bulk sender's inner TCP had an RTO are kept,
+// listed as "inner RTO (lab stand-in)", and counted in the row's share;
+// rows without counters show no share.
+func TestInnerRTO(t *testing.T) {
+	r := row(true, 17, 8.5, 17, 17)
+	for i := range r.Runs {
+		st := &RunStats{ServerTCP: &TCPStats{}}
+		if i == 1 {
+			st.ServerTCP.Timeouts, st.SenderRTOs = 1, 1
+		}
+		r.Runs[i].Stats = st
+	}
+	r.Finish()
+	if share, ok := r.InnerRTOShare(); !ok || share != 0.25 || r.Summary.N != 4 {
+		t.Fatalf("share %v %v n %d", share, ok, r.Summary.N)
+	}
+	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{r}, HigherIsBetter: true}}}).Markdown()
+	for _, want := range []string{"25 % inner RTO", "run 1 (seed 2): inner RTO (lab stand-in), kept at 8.50"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	lossy := row(false, 17, 8.8, 17)
+	for i := range lossy.Runs {
+		lossy.Runs[i].Stats = &RunStats{ClientTCP: &TCPStats{}, SenderRetransmits: 15, SenderPathDrops: 15}
+	}
+	lossy.Runs[1].Stats.SenderPathDrops = 0
+	md2 := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{lossy}, HigherIsBetter: true}}}).Markdown()
+	for _, want := range []string{"33 % in-tunnel loss", "run 1 (seed 2): in-tunnel loss, kept at 8.80: the bulk sender retransmitted 15 inner segments, the path dropped 0"} {
+		if !strings.Contains(md2, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, md2)
+		}
+	}
+	plain := row(true, 1, 2)
+	if _, ok := plain.InnerRTOShare(); ok {
+		t.Fatal("a share without counters")
+	}
+	dir := t.TempDir()
+	WriteTCPStats(dir, ServerTCPFile, TCPStats{Timeouts: 3})
+	if got := ReadTCPStats(dir, ServerTCPFile); got == nil || got.Timeouts != 3 || ReadTCPStats(dir, ClientTCPFile) != nil {
+		t.Fatalf("%+v", got)
+	}
 }
