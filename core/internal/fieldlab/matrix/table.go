@@ -102,6 +102,9 @@ func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 			}
 			b.WriteString("\n")
 		}
+		if lines := sessionLines(sc); len(lines) > 0 {
+			b.WriteString("\nSolomon sessions (the client's report per run, over every cell of this path): " + strings.Join(lines, "; ") + "\n")
+		}
 		var notes []string
 		for _, c := range sc.Cells {
 			if i := strings.Index(c.Note, speed.NotComparable); i >= 0 {
@@ -216,4 +219,45 @@ func hashFile(path string) string {
 	h := sha256.New()
 	_, _ = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sessionLines summarises the rows' Run.Session reports on one path: per row, how many runs had a 0-RTT session and
+// which carriers and granted sets appeared, so a controller result can be told from a resume artefact.
+func sessionLines(sc *fieldlab.Scorecard) []string {
+	type agg struct {
+		runs, early int
+		seen        []string
+	}
+	by := map[string]*agg{}
+	var order []string
+	for _, c := range sc.Cells {
+		for _, r := range c.Rows {
+			for _, run := range r.Runs {
+				if run.Session == "" {
+					continue
+				}
+				a := by[r.Protocol]
+				if a == nil {
+					a = &agg{}
+					by[r.Protocol] = a
+					order = append(order, r.Protocol)
+				}
+				a.runs++
+				if strings.Contains(run.Session, "early=true") {
+					a.early++
+				}
+				for _, f := range strings.Fields(run.Session) {
+					if (strings.HasPrefix(f, "carrier=") || strings.HasPrefix(f, "granted=")) && !slices.Contains(a.seen, f) {
+						a.seen = append(a.seen, f)
+					}
+				}
+			}
+		}
+	}
+	var out []string
+	for _, p := range order {
+		a := by[p]
+		out = append(out, fmt.Sprintf("%s: 0-RTT in %d of %d runs, %s", p, a.early, a.runs, strings.Join(a.seen, " ")))
+	}
+	return out
 }

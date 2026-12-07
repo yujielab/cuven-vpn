@@ -181,7 +181,7 @@ func copyRuns(src, dst *fieldlab.Cell, extra map[[2]int]fieldlab.Run) {
 	for k := range src.Rows {
 		for _, r := range src.Rows[k].Runs {
 			run := extra[[2]int{k, r.Index}]
-			run.Index, run.Seed = r.Index, r.Seed
+			run.Index, run.Seed, run.Session = r.Index, r.Seed, r.Session
 			if r.Harness != "" { // a rerun index stays a rerun in every derived cell
 				run = fieldlab.Run{Index: r.Index, Seed: r.Seed, Harness: r.Harness}
 			}
@@ -439,9 +439,9 @@ func RetryInPlace(k int) {
 	}
 	runCell = func(c *fieldlab.Cell, n, maxRuns int, seed func(int) uint64, m fieldlab.Measure) {
 		fieldlab.RunCell(c, n, maxRuns, seed, func(row, i int, s uint64) fieldlab.Run {
-			run := m(row, i, s)
+			run := withCarrierState(func() fieldlab.Run { return m(row, i, s) })
 			for try := 0; try < k && run.Harness != ""; try++ {
-				run = m(row, i, s)
+				run = withCarrierState(func() fieldlab.Run { return m(row, i, s) })
 			}
 			return run
 		})
