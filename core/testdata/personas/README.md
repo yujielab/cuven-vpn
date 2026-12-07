@@ -35,8 +35,9 @@ interval; features are what a passive observer reads from the first flight):
   Chromium's head-and-tail layout with its chaos protection, `splits`; GREASE transport-parameter length 0–15), each
   run drawing fresh persona flights:
   - dialed on a socket of its own with an empty client SCID, as Chromium does (chrometls `OwnSocket`, as Cuven Rome's
-    client dials): hello 0.39–0.60, transport parameters 0.48–0.57, Initial packetization 0.45–0.54 over five runs,
-    within the noise of this N;
+    client dials): hello 0.48–0.58, transport parameters 0.49–0.57, Initial packetization 0.35–0.57 over five runs at
+    c0cb3ab, within the noise of this N (before c0cb3ab the first packet's share of the hello, n/2 − 0..4 against
+    Chromium's ⌊n/2⌋ − 2, separated it; no feature covered it then);
   - with quic-go's 8-byte client SCID on a shared socket (netpath): hello about 0.85, transport parameters and Initial
     packetization 1.00 (the SCID, and initial_source_connection_id's length).
 

@@ -142,8 +142,8 @@ and updated with that browser's releases:
     (`core/testdata/personas/chromium-158-quic-flights.jsonl`):
     - the ClientHello spans two Initial packets of 1250 bytes; the first carries a 1-byte packet number (number 1),
       the second a 2-byte one, and the client's source connection ID is empty;
-    - the first packet carries the hello's first 55–86 bytes and its last 759–796 bytes, the second one contiguous
-      middle range;
+    - the first packet carries the hello's first 55–86 bytes and its last 759–796 bytes, ⌊n/2⌋ − 2 of its n bytes
+      together, the second one contiguous middle range;
     - in each packet, as QUICHE's chaos protection does: its ranges are cut 2–10 times at random points, 2–10 PING
       frames are added, each frame in turn takes a PADDING run of a random length up to what is left of the packet,
       the rest is one more run, and the frames are shuffled.
@@ -154,9 +154,12 @@ and updated with that browser's releases:
   The reference persona, `chromium-158-loopback` in `core/chrometls`, reproduces this when the connection has a
   socket of its own and an empty source connection ID, as the lab client dials it (`-persona`). The repository's
   passive oracle (`TestP2Oracle`: a logistic classifier per feature group, 60 flights a side) does not tell that
-  first flight from Chromium's. Over five runs it measured AUC 0.39–0.60 on the hello, 0.48–0.57 on transport
-  parameters and 0.45–0.54 on Initial packetization. The same persona with quic-go's 8-byte connection ID scores
-  1.00 on the last two. Sixty flights rule out only coarse differences. DESIGN14 asks for AUC ≤ 0.55 with 2000
+  first flight from Chromium's. Over five runs it measured AUC 0.48–0.58 on the hello, 0.49–0.57 on transport
+  parameters and 0.35–0.57 on Initial packetization (`core/internal/fieldlab/romelab/results/lead/firstflight/`).
+  The same persona with quic-go's 8-byte connection ID scores 1.00 on the last two. The oracle sees only its
+  features: an independent review found the first packet's share of the hello, which none covered and which the
+  persona then got wrong, so a match on these features is not a match on everything. Sixty flights rule out only
+  coarse differences. DESIGN14 asks for AUC ≤ 0.55 with 2000
   flights a side before a persona stops being experimental, and `core/testdata/personas/README.md` keeps it
   experimental. A client takes its first flight from the browser's own captures.
 - **Not to be used:**
