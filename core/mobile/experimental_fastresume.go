@@ -1,7 +1,7 @@
 package mobile
 
 // 快速恢复连接 (hs track, DESIGN19; QUIC 0-RTT on the HTTPS/3 carrier): reconnecting to the same server, the client
-// sends its connect request before the handshake completes. The relay accepts it only with -early-data (实验性, off),
+// sends its connect request before the handshake completes. The relay accepts it only with -early-data (on by default for a new install),
 // once, and not after a restart; a replayed request opens no session. Tickets and the relay's remembered settings
 // are also kept in the keychain (DECISIONS.md #7, tickets.go, ios SessionTicketKeychain), so the first connect after
 // the extension restarts can send 0-RTT too. With QUIC 握手伪装 on it has no effect: the persona's TLS stack never
@@ -51,7 +51,7 @@ func init() {
 		Title:  "快速恢复连接",
 		Detail: "再次连接同一服务器时，在握手完成前就发送连接请求",
 		Info: fastResumeWhen + fastResumeFirst + "被重放的请求不会转发任何数据。" + fastResumeRejected +
-			"需要服务器开启 -early-data（实验性，默认关闭），否则和现在一样。" + fastResumeSlowHandshake +
+			"需要服务器开启 -early-data（新安装的服务器默认开启），否则和现在一样。" + fastResumeSlowHandshake +
 			"开启 QUIC 握手伪装时不生效。" + fastResumeForwardSecrecy + fastResumeRestart + fastResumeMeasured + "下次连接时生效。",
 		Memory:     fastResumeMemory,
 		Section:    experimentSectionConnection,
@@ -59,7 +59,10 @@ func init() {
 		Excludes:   []string{experimentHighSecurity, experimentNeedsSmart},
 		Locked:     "高安全模式和智能模式下不可用",
 		RelayBit:   experimentNoRelayBit,
-		Comparable: true,
+		// 标准 default (DESIGN19 REL-1b, owner-approved): on unless the configuration saves "fast-resume-off";
+		// never in 高安全 or 智能 (Excludes). 对比测试 cannot arm it while it is on by default.
+		DefaultOn:  true,
+		Comparable: false,
 		order:      90,
 		apply:      &setFastResume,
 	})

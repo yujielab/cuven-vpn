@@ -53,6 +53,10 @@ type experiment struct {
 	// each other choice has an id of its own ("<feature id>-<choice>"), which the configuration saves and
 	// 对比测试's arm adds like a switch's id. At most one choice of a picker is on.
 	Choices []experimentChoice `json:"choices"`
+	// DefaultOn marks a switch that is on unless the saved configuration names its opt-out id (ID +
+	// experimentOptOut). Requirements and exclusions still apply (a default-on 标准 feature stays off in 高安全模式
+	// and 智能模式). The app shows the row on until the user turns it off, which saves the opt-out id.
+	DefaultOn bool `json:"defaultOn"`
 
 	// order places the row on the page (ascending).
 	order int
@@ -103,6 +107,9 @@ type experimentChoice struct {
 	// out of the candidates and ExperimentalSet refuses it as an arm; the user may still choose it.
 	Armable bool `json:"armable"`
 }
+
+// experimentOptOut is the suffix of a default-on switch's opt-out id ("fast-resume-off").
+const experimentOptOut = "-off"
 
 // experimentNoRelayBit marks a feature the relay does not take part in.
 const experimentNoRelayBit = -1
@@ -227,7 +234,7 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			}
 			continue
 		}
-		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable)
+		wanted := fromSaved[e.ID] || (e.DefaultOn && !fromSaved[e.ID+experimentOptOut]) || (fromArm[e.ID] && armable)
 		enabled := wanted && experimentMeets(e, met)
 		if e.apply != nil {
 			(*e.apply)(enabled)

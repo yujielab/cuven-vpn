@@ -991,8 +991,8 @@ test_wildcard() {
     [[ ! -e $token ]] || fail "uninstall kept the token"
 }
 
-# test_tcp_term_early_data: --tcp-termination and --early-data (实验性, opt-in)
-# pass their relay flags, are kept on rerun, are cleared by their --no- forms,
+# test_tcp_term_early_data: --tcp-termination (实验性, opt-in) and --early-data
+# (on by default for a new install) pass their relay flags, are kept on rerun, are cleared by their --no- forms,
 # show in cuvenctl status, and are refused by a relay build without them.
 test_tcp_term_early_data() {
     new_env tcp-term
@@ -1000,8 +1000,11 @@ test_tcp_term_early_data() {
     expect_status 2 install_cuven --tcp-termination --no-tcp-termination
     expect_status 2 install_cuven --early-data --no-early-data
     expect_status 0 install_cuven --host 203.0.113.10 --single-device
-    expect_no_grep 'tcp-termination|early-data' "$unit"
+    # A new install accepts 0-RTT by default (REL-1b); tcp termination stays opt-in.
+    expect_no_grep 'tcp-termination' "$unit"
+    expect_grep ' -early-data( |$)' "$unit"
     expect_grep '^tcp_termination=0$' "$settings"
+    expect_grep '^early_data=1$' "$settings"
     expect_status 0 install_cuven --tcp-termination --early-data
     expect_grep '^ExecStart=.* -upstream 127\.0\.0\.1:51820 .* -tcp-termination( |$)' "$unit"
     expect_grep ' -early-data( |$)' "$unit"
