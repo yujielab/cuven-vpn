@@ -178,23 +178,58 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 	}
 	var errs []error
 	qFailed := false
-	for pending > 0 || second != nil {
+	// An early (0-RTT) Q returns before the server answered (review D): it wins only once the server is heard, and
+	// T keeps racing meanwhile, so a UDP black hole costs a head start, not the dial (and the session's ticket).
+	var prov Carrier
+	var heard, provDone <-chan struct{}
+	dropProv := func() {
+		prov, heard, provDone = nil, nil, nil
+	}
+	for pending > 0 || second != nil || prov != nil {
 		select {
 		case <-raceCtx.Done():
 			abandon(legs, pending)
+			if prov != nil {
+				_ = prov.Close()
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			return nil, errors.Join(append(errs, raceCtx.Err())...)
 		case <-second:
 			startSecond()
+		case <-heard:
+			if isDone(prov) {
+				continue // provDone takes it
+			}
+			c := prov
+			cancel()
+			abandon(legs, pending)
+			remember(cfg, c, false)
+			return c, nil
+		case <-provDone:
+			errs = append(errs, errors.New("romeclient: carrier Q closed before the server answered"))
+			qFailed = true
+			dropProv()
+			startSecond()
 		case l := <-legs:
 			pending--
 			if l.err != nil {
 				errs = append(errs, l.err)
 				qFailed = qFailed || l.kind == CarrierQ && !isCancel(l.err)
-				startSecond() // the first failed before its head start ran out
+				if prov == nil {
+					startSecond() // the first failed before its head start ran out
+				}
 				continue
+			}
+			if h, ok := l.c.(heardCarrier); ok && l.kind == CarrierQ && h.Handshaking() {
+				prov, heard, provDone = l.c, h.Heard(), l.c.Done()
+				continue
+			}
+			if prov != nil {
+				// T won while the early Q was unanswered: Q is judged by its handshake (settleEarly).
+				go settleEarly(cfg, carrierMemory, prov)
+				dropProv()
 			}
 			if l.kind == CarrierT && pending > 0 && contains(kinds, CarrierQ) {
 				// Q is still dialing: QUIC is judged by what it does within quicGrace (R3), not by losing.
@@ -210,6 +245,34 @@ func raceAddr(ctx context.Context, cfg *Config, kinds []CarrierKind, addr netip.
 		}
 	}
 	return nil, errors.Join(errs...)
+}
+
+// heardCarrier is an early carrier Q: Handshaking while its 0-RTT dial waits for the server, Heard once it answered.
+type heardCarrier interface {
+	Handshaking() bool
+	Heard() <-chan struct{}
+}
+
+func isDone(c Carrier) bool {
+	select {
+	case <-c.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// settleEarly judges an early Q that lost the race by its handshake, then closes it: done clears the network's
+// QUIC mark, a connection that dies first sets it. No timer: a slow path (a 0-RTT handshake over a 1.2 s RTT) is
+// not a blocked one; the handshake's own idle timeout ends a silent one.
+func settleEarly(cfg *Config, mem *netpath.CarrierMemory, c Carrier) {
+	defer c.Close()
+	select {
+	case <-c.HandshakeComplete():
+		rememberIn(mem, cfg, c, false)
+	case <-c.Done():
+		mem.SetQUICBlocked(cfg.Network, true, cfg.now())
+	}
 }
 
 // quicGrace is how long a Q dial still running when T won may take to show QUIC works before the network is
@@ -229,6 +292,12 @@ func settleQUIC(cfg *Config, mem *netpath.CarrierMemory, legs <-chan leg, n int,
 			n--
 			switch {
 			case l.c != nil:
+				if h, ok := l.c.(heardCarrier); ok && h.Handshaking() {
+					// An early Q: its return proves nothing yet (review D), its handshake does.
+					decided = true
+					go settleEarly(cfg, mem, l.c)
+					continue
+				}
 				_ = l.c.Close()
 				if !decided {
 					rememberIn(mem, cfg, l.c, false)
@@ -285,17 +354,13 @@ func remember(cfg *Config, c Carrier, quicBlocked bool) {
 func rememberIn(mem *netpath.CarrierMemory, cfg *Config, c Carrier, quicBlocked bool) {
 	if h, ok := c.(interface{ Handshaking() bool }); ok && !quicBlocked && c.Kind() == CarrierQ && h.Handshaking() {
 		// A 0-RTT carrier Q returns once it has early keys, before the server answered (review D): QUIC is judged
-		// by its handshake, within quicGrace, not by the early return. A handshake that never completes marks QUIC
-		// blocked, so the next attach starts with carrier T instead of paying for another early ticket.
+		// by its handshake, not by the early return. Done clears the mark; a connection that dies before it sets it,
+		// so the next attach starts with carrier T. No timer: a slow handshake is not a blocked one.
 		go func() {
-			grace := time.NewTimer(quicGrace)
-			defer grace.Stop()
 			select {
 			case <-c.HandshakeComplete():
 				rememberIn(mem, cfg, c, false)
 			case <-c.Done():
-				mem.SetQUICBlocked(cfg.Network, true, cfg.now())
-			case <-grace.C:
 				mem.SetQUICBlocked(cfg.Network, true, cfg.now())
 			}
 		}()

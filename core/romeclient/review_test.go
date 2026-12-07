@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"io"
 	"net/http"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -372,11 +373,20 @@ func TestEarlyQRememberedAfterHandshake(t *testing.T) {
 		t.Fatal("the completed handshake did not clear the QUIC-blocked mark")
 	}
 
+	// Fix-check D: a slow handshake (past quicGrace) is not a blocked one; a connection that dies before it is.
 	stuck := earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}
 	rememberIn(mem, cfg, stuck, false)
 	time.Sleep(quicGrace + 300*time.Millisecond)
+	if mem.QUICBlocked(cfg.Network, now) {
+		t.Fatal("an early Q still in a slow handshake marked QUIC blocked")
+	}
+	_ = stuck.Close()
+	deadline = time.Now().Add(time.Second)
+	for !mem.QUICBlocked(cfg.Network, now) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if !mem.QUICBlocked(cfg.Network, now) {
-		t.Fatal("an early Q whose handshake never completed did not mark QUIC blocked")
+		t.Fatal("an early Q that died before its handshake did not mark QUIC blocked")
 	}
 }
 
@@ -453,5 +463,61 @@ func TestCloseFinDoesNotOverlapControlWrite(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if ctrl.overlapped.Load() {
 		t.Fatal("Close's CloseWrite ran during a control write")
+	}
+}
+
+// heardQ is an early carrier Q whose server is heard when heard closes.
+type heardQ struct {
+	earlyQ
+	heard chan struct{}
+}
+
+func (q heardQ) Heard() <-chan struct{} { return q.heard }
+
+// Fix-check D: an early Q that the server never answers (a UDP black hole) does not win the race: T still starts
+// after its head start and wins. An early Q the server answers within the head start wins, and T never dials.
+func TestRaceEarlyQWaitsForServer(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		saved, savedMemory := dialers, carrierMemory
+		carrierMemory = &netpath.CarrierMemory{}
+		var mu sync.Mutex
+		var q heardQ
+		tDialed := false
+		dialers = map[CarrierKind]DialFunc{
+			CarrierQ: func(context.Context, *Config, CarrierKind, netip.AddrPort, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				q = heardQ{earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}, make(chan struct{})}
+				if answered {
+					go func() { time.Sleep(50 * time.Millisecond); close(q.heard) }()
+				}
+				return q, nil
+			},
+			CarrierT: func(context.Context, *Config, CarrierKind, netip.AddrPort, tls.ClientSessionCache, *EarlyState) (Carrier, error) {
+				mu.Lock()
+				tDialed = true
+				mu.Unlock()
+				time.Sleep(20 * time.Millisecond)
+				return &raceCarrier{fakeCarrier: *newFakeCarrier(), kind: CarrierT}, nil
+			},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		c, err := dialRace(ctx, raceConfig(raceA), nil, &EarlyState{})
+		cancel()
+		dialers, carrierMemory = saved, savedMemory
+		if err != nil {
+			t.Fatalf("answered %v: %v", answered, err)
+		}
+		want := CarrierT
+		if answered {
+			want = CarrierQ
+		}
+		mu.Lock()
+		td := tDialed
+		mu.Unlock()
+		if c.Kind() != want || answered == td {
+			t.Fatalf("answered %v: winner %v (want %v), T dialed %v", answered, c.Kind(), want, td)
+		}
+		_ = c.Close()
 	}
 }
