@@ -43,6 +43,9 @@ open class MobileStats {
     open var tunnelCCFallbacks: Int64 = -1
     open var tunnelCCBBR3Unavailable: Bool = false
     open var tunnelCCRequested: String = ""
+    open var splitPiecesSent: Int64 = -1
+    open var splitPiecesReceived: Int64 = -1
+    open var splitIncomplete: Int64 = -1
 }
 extension MobileEngine {
     public func stats() -> MobileStats? { MobileStats() }
