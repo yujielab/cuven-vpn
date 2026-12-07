@@ -113,9 +113,15 @@ type ccReporter interface {
 	CarrierLimits() wg.CarrierLimits
 }
 
+// tunnelCCBBR1 is BBRv1 (quic-go's BBR, as TUIC and Hysteria ship it): 自动's loss-tolerant upload controller. Not a
+// SetTunnelCC value; the download stays the relay's.
+const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
+
 // ccLossyLong is L, the controller 自动 picks on a lossy, long path: whichever of BBRv3 and 断路器 wins E6's lossy-long
 // cells. Until wire's table (docs/roadmap/handoff/wire.md) sets it, it is 断路器, which needs no relay gate.
-var ccLossyLong = tunnelCCBreaker
+// The Solomon push sets it to BBRv1: shape measured BBRv1 ahead of BBRv3 at 3 % loss (n=10), BBRv3 has not passed
+// its gate, and NewReno-based 断路器 halves its window on every random loss. tunnelCCBreaker restores the old choice.
+var ccLossyLong = tunnelCCBBR1
 
 // The rule's thresholds (DESIGN17 E5).
 const (
