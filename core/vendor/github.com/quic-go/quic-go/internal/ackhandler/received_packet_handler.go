@@ -35,6 +35,9 @@ func (h *ReceivedPacketHandler) Decimate(minRTT func() time.Duration) {
 	h.appDataPackets.decimateRTT = minRTT
 }
 
+// Decimating reports whether Decimate was called. Cuven: patch 28.
+func (h *ReceivedPacketHandler) Decimating() bool { return h.appDataPackets.decimateRTT != nil }
+
 // CountMissing makes the handler count gaps in the peer's 1-RTT packet
 // numbers in missing. Cuven.
 func (h *ReceivedPacketHandler) CountMissing(missing *atomic.Int64) {
