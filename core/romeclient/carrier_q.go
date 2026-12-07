@@ -107,18 +107,25 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 	}
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
-	if cfg.Persona && early == nil {
+	if cfg.Persona {
 		// The QUIC persona (review F; ROME-CLIENT §6): chrometls's driver sends the persona's ClientHello and
-		// transport parameters. It never resumes nor sends 0-RTT (AllowEarly is off with the persona). An error is
-		// final: never a stock QUIC hello instead (DESIGN14 §3), the race falls back to carrier T.
-		pq, n, err := chrometls.ActiveQUICConfig(qc, l.Pin, chrometls.QUICOptions{})
+		// transport parameters, applied here from Config.Persona alone (fix-check F: not chrometls's process-wide
+		// switch, which nothing turns on). It never sends 0-RTT: an early state is dropped and the ticket login
+		// goes after the handshake (AllowEarly is off with the persona anyway). An error is final: never a stock
+		// QUIC hello instead (DESIGN14 §3), the race falls back to carrier T.
+		early = nil
+		p, err := chrometls.Persona()
+		if err != nil {
+			return nil, err
+		}
+		pq, err := chrometls.QUICPersonaConfig(qc, chrometls.QUICOptions{Pin: l.Pin, Persona: p})
 		if err != nil {
 			return nil, err
 		}
 		// The persona's Initial size (1280 in builtin.json) would drop the handshake on a 1280-byte path MTU: capped
 		// at 1200, as wg's HTTPS/3 carrier does (a stated persona residual).
 		pq.InitialPacketSize = min(pq.InitialPacketSize, quicInitialPacketSize)
-		qc, scid = pq, n
+		qc, scid = pq, p.Initial.SCIDLength
 	}
 	sock, err := net.ListenUDP("udp", nil)
 	if err != nil {

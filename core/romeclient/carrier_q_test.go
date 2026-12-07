@@ -13,7 +13,9 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ type qServer struct {
 	pin    []byte
 	mu     sync.Mutex
 	hellos [][]byte
+	delay  atomic.Int64 // holds the server's answer to each ClientHello this long (ns)
 }
 
 func startQServer(t *testing.T, curves []tls.CurveID) *qServer {
@@ -57,6 +60,7 @@ func startQServerEarly(t *testing.T, curves []tls.CurveID, allow0RTT bool) *qSer
 		s.mu.Lock()
 		s.hellos = append(s.hellos, append([]byte(nil), hello...))
 		s.mu.Unlock()
+		time.Sleep(time.Duration(s.delay.Load()))
 		return quic.ServerHelloDecision{}, nil
 	}
 	ln, err := quic.ListenAddrEarly("127.0.0.1:0", conf, &quic.Config{EnableDatagrams: true, ServerHelloTap: tap,
@@ -115,43 +119,54 @@ func helloHasALPS(hello []byte) bool {
 	return false
 }
 
-// Review F and Q: with Config.Persona and the QUIC persona on, carrier Q sends the persona's ClientHello (not
-// crypto/tls's), still requires X25519MLKEM768, and its exporter works (with a driver, crypto/tls's would panic).
-// Against a real QUIC listener.
+// Review F and Q: with Config.Persona, carrier Q sends the persona's ClientHello (not crypto/tls's) without
+// chrometls's process-wide switch (fix-check F), also when handed an early state (the persona never sends 0-RTT),
+// still requires X25519MLKEM768, and its exporter works (with a driver, crypto/tls's would panic). Against a real
+// QUIC listener.
 func TestCarrierQPersona(t *testing.T) {
+	chrometls.SetQUICPersona(false)
 	s := startQServer(t, []tls.CurveID{tls.X25519MLKEM768})
-	for _, persona := range []bool{false, true} {
-		chrometls.SetQUICPersona(persona)
+	for _, c := range []struct {
+		persona bool
+		early   *EarlyState
+	}{{false, nil}, {true, nil}, {true, &EarlyState{Settings: &http3.Settings{EnableDatagrams: true}}}} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		c, err := dialCarrier(ctx, s.config(persona), CarrierQ, s.addr, nil, nil)
+		conn, err := dialCarrier(ctx, s.config(c.persona), CarrierQ, s.addr, nil, c.early)
 		cancel()
 		if err != nil {
-			chrometls.SetQUICPersona(false)
-			t.Fatalf("persona %v: %v", persona, err)
+			t.Fatalf("persona %v, early %v: %v", c.persona, c.early != nil, err)
 		}
-		<-c.HandshakeComplete()
-		if _, err := c.Exporter()("EXPORTER-test", nil, 32); err != nil {
-			t.Errorf("persona %v: exporter: %v", persona, err)
+		<-conn.HandshakeComplete()
+		if _, err := conn.Exporter()("EXPORTER-test", nil, 32); err != nil {
+			t.Errorf("persona %v: exporter: %v", c.persona, err)
 		}
-		_ = c.Close()
+		if conn.Early() {
+			t.Errorf("persona %v: 0-RTT used", c.persona)
+		}
+		_ = conn.Close()
 		s.mu.Lock()
 		hello := s.hellos[len(s.hellos)-1]
 		s.mu.Unlock()
-		if got := helloHasALPS(hello); got != persona {
-			t.Errorf("persona %v: the ClientHello offers ALPS (Chrome's): %v", persona, got)
+		if got := helloHasALPS(hello); got != c.persona {
+			t.Errorf("persona %v, early %v: the ClientHello offers ALPS (Chrome's): %v", c.persona, c.early != nil, got)
 		}
 	}
-	chrometls.SetQUICPersona(false)
 }
 
 // Review Q: carrier Q refuses a server that completes the handshake with a classical group.
+// With the persona's hello (which offers X25519 too, as Chrome does) the handshake completes with X25519, so only
+// requirePQ refuses it (fix-check Q: the stock hello offers only X25519MLKEM768 and fails before requirePQ runs).
 func TestCarrierQRequiresPQ(t *testing.T) {
 	s := startQServer(t, []tls.CurveID{tls.X25519})
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if c, err := dialCarrier(ctx, s.config(false), CarrierQ, s.addr, nil, nil); err == nil {
+	c, err := dialCarrier(ctx, s.config(true), CarrierQ, s.addr, nil, nil)
+	if err == nil {
 		_ = c.Close()
 		t.Fatal("carrier Q accepted a classical key exchange")
+	}
+	if !strings.Contains(err.Error(), "X25519MLKEM768") {
+		t.Fatalf("the persona dial failed before the key exchange check: %v", err)
 	}
 }
 
@@ -169,13 +184,14 @@ func TestCarrierQEarly(t *testing.T) {
 	<-first.HandshakeComplete()
 	time.Sleep(100 * time.Millisecond) // the session ticket arrives after the handshake
 	_ = first.Close()
+	s.delay.Store(int64(300 * time.Millisecond)) // the server answers late: the early dial returns before it
 	c, err := dialCarrier(ctx, s.config(false), CarrierQ, s.addr, cache, &EarlyState{Settings: &http3.Settings{EnableDatagrams: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
 	if h, ok := c.(interface{ Handshaking() bool }); !ok || !h.Handshaking() {
-		t.Log("the early dial's handshake had already completed when it returned (loopback is fast)")
+		t.Fatal("an early dial returned before the server answered, but not Handshaking")
 	}
 	select {
 	case <-c.HandshakeComplete():
