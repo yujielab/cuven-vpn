@@ -388,16 +388,17 @@ from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every 
   lifetime (quic-go skips Retry for a valid token, and checks only address, version and age), so a token-validated
   Initial is an unfinished handshake until HTTP/3 serves it, like any other: counted per address (validated ones
   apart from unvalidated ones, so spoofed Initials never keep an address's validated handshakes out), in the total
-  and among the unauthorized, never among the served connections, and it evicts no served connection at
-  admission (except, as before, at the global room limit: a validated newcomer takes the place of a served
-  unauthorized connection served for 1 s, or of its own address's). Its place among the served is made when its
-  handshake completes. Once HTTP/3 has accepted it (0.5-RTT), an unfinished handshake stalled for
+  and among the unauthorized, never among the served connections, and admission evicts no served connection for
+  it. Its place among the served is made when its handshake completes: a handshake admitted within the budget has
+  its place; only an overflow slot (admitted beyond a full room) takes a served connection's place then, counted
+  without the other overflow slots, so handshakes that are never accepted cost nothing to those that complete
+  (TestOverflowCostsNoInBudgetHandshake). Once HTTP/3 has accepted it (0.5-RTT), an unfinished handshake stalled for
   max(3 s, HandshakeIdleTimeout/2) (counted from its first Initial, so a Retry and a retransmitted first flight are
   included; the lead's decision: a live handshake on a satellite or congested mobile path takes 1.5–3 s) can be
   closed by a validated newcomer: of its own address over the share, of any address at the room limit; a live
   handshake never is (TestUnfinishedHandshakes (a)–(d); TestSlowHandshakeIsNotStalled: a 600 ms RTT handshake with
-  its first Initial lost took 0.8 s). The per-address limit is checked first, so a refused newcomer has closed
-  nothing, and admission never evicts a served connection: at a full room a validated newcomer closes a stalled
+  its first Initial lost took 0.8 s). Admission decides before it closes anything (counting the stalled handshakes it
+  would need), so a refused newcomer has closed nothing, and admission never evicts a served connection: at a full room a validated newcomer closes a stalled
   handshake or enters a small overflow (at most the share, so at most budget + share connections in all) and takes a
   served unauthorized connection's place (or a stalled handshake's) when its handshake completes, so only a newcomer
   that finishes its handshake displaces anyone (TestAdmissionRefusesBeforeClosing). Spoofed Initials meet Retry at

@@ -995,13 +995,16 @@ func TestEarlyDoesNotEvict(t *testing.T) {
 	}
 	time.Sleep(2 * preAuthEvictAfter)
 
-	conn, h3 := dialEarly(t, localSocket(t), relayAddr, earlyClientTLS(cert, cache))
+	// The client's reads are held until its request is written (as TestEarlyReplayCell's), so on loopback the
+	// handshake cannot complete, and its promotion run, before the early request (a 200 under load otherwise).
+	recorder := &flightRecorder{PacketConn: localSocket(t), held: make(chan struct{})}
+	conn, h3 := dialEarly(t, recorder, relayAddr, earlyClientTLS(cert, cache))
 	if !conn.ConnectionState().Offered0RTT {
 		t.Fatal("no 0-RTT keys")
 	}
 	var nonce [EarlyNonceSize]byte
 	rand.Read(nonce[:])
-	if _, status, _ := earlyRequest(t, conn, h3, key, nonce); status != http.StatusTooEarly {
+	if _, status, _ := earlyRequestWritten(t, conn, h3, key, nonce, true, recorder.release); status != http.StatusTooEarly {
 		t.Fatalf("an early request with no room got HTTP %d, want 425", status)
 	}
 	// The no-room 425 is descriptive, as the repeated nonce's (R2): carrier_too_early, not carrier_refused.

@@ -622,3 +622,75 @@ func TestTCPPerAddressAdmission(t *testing.T) {
 		}
 	}
 }
+
+// TestOverflowCostsNoInBudgetHandshake (the second re-review): a handshake admitted within the budget completes
+// into its own place while the overflow is full of handshakes HTTP/3 never accepts: it evicts no served visitor and
+// is not refused. And a newcomer the full room refuses closes nothing, not even its address's stalled handshake.
+func TestOverflowCostsNoInBudgetHandshake(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(64+preAuthBudget, 16) // room 40, share 9, overflow 9
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted, aborted := map[*https3Slot]bool{}, map[*https3Slot]bool{}
+	admit := func(ip net.IP, verified bool) *https3Slot {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: ip, Port: 1}, AddrVerified: verified})
+		if err != nil {
+			return nil
+		}
+		return slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	}
+	old := stalledHandshakeAfter + time.Minute
+	// One in-budget handshake in flight, then served visitors (old enough to evict) fill the rest of the room.
+	inBudget := admit(net.IPv4(192, 0, 2, 1), true)
+	var visitors []*https3Slot
+	for i := 0; ; i++ {
+		v := admit(net.IPv4(198, 51, byte(i), 1), false)
+		if v == nil {
+			break
+		}
+		if !v.serve(nil, time.Now().Add(-old), func() { evicted[v] = true }, true) {
+			t.Fatal("visitor refused")
+		}
+		visitors = append(visitors, v)
+	}
+	// The overflow fills with handshakes that are never accepted.
+	for i := range a.overflowCap {
+		if admit(net.IPv4(203, 0, byte(i), 1), true) == nil {
+			t.Fatal("overflow refused below its cap")
+		}
+	}
+	if !inBudget.serve(nil, time.Now(), func() {}, true) {
+		t.Fatal("the in-budget handshake was refused because of the overflow")
+	}
+	for _, v := range visitors {
+		if evicted[v] {
+			t.Fatal("the in-budget handshake evicted a visitor because of the overflow")
+		}
+	}
+	// V over its share with a stalled handshake of its own, in a full room whose overflow is full and with no other
+	// stalled handshake: refused, and V's stalled handshake stays.
+	victim := net.IPv4(192, 0, 2, 9)
+	a.mu.Lock()
+	a.verifiedPending[addrBucket(&net.UDPAddr{IP: victim})] = a.perIP - 1 // as if V had a share less one in flight
+	a.mu.Unlock()
+	mine := &https3Slot{admission: a, bucket: addrBucket(&net.UDPAddr{IP: victim}), verified: true,
+		started: time.Now().Add(-old)}
+	mine.abort = func() { aborted[mine] = true }
+	a.mu.Lock()
+	a.slots[mine] = struct{}{}
+	a.verifiedPending[mine.bucket]++
+	a.total++
+	a.mu.Unlock()
+	if admit(victim, true) != nil || aborted[mine] {
+		t.Fatal("a newcomer refused at a full room closed its address's stalled handshake")
+	}
+	a.mu.Lock()
+	mine.releaseLocked()
+	a.verifiedPending[mine.bucket] -= a.perIP - 1
+	if a.verifiedPending[mine.bucket] == 0 {
+		delete(a.verifiedPending, mine.bucket)
+	}
+	a.mu.Unlock()
+	cancel()
+	waitAdmissionEmpty(t, a)
+}

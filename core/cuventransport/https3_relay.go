@@ -589,26 +589,37 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	// is checked first, so a refused newcomer has closed nothing.
 	now := time.Now()
 	verified := info.AddrVerified
-	if verified {
-		if a.verifiedPending[bucket] >= a.perIP &&
-			!a.closeStalledLocked(now, func(s *https3Slot) bool { return s.bucket == bucket }) {
-			return nil, errHTTPS3Busy
-		}
-	} else if a.pending[bucket] >= a.perIP {
+	own := func(s *https3Slot) bool { return s.bucket == bucket }
+	anySlot := func(*https3Slot) bool { return true }
+	// Decide first, close after: a refused newcomer has closed nothing.
+	overShare := verified && a.verifiedPending[bucket] >= a.perIP
+	if !verified && a.pending[bucket] >= a.perIP {
 		return nil, errHTTPS3Busy
 	}
-	overflow := false
-	if a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap {
-		switch {
-		case !verified:
-			return nil, errHTTPS3Busy
-		case a.closeStalledLocked(now, func(*https3Slot) bool { return true }):
-		case a.overflow < a.overflowCap:
-			overflow = true
-			a.overflow++
-		default:
-			return nil, errHTTPS3Busy
-		}
+	full := a.total >= a.budget || a.unauthorizedLocked() >= a.preAuthCap
+	if full && !verified {
+		return nil, errHTTPS3Busy // an unvalidated newcomer (spoofable) closes nothing and never overflows
+	}
+	stalledOwn, stalledAny := a.countStalledLocked(now, own, 1), a.countStalledLocked(now, anySlot, 2)
+	// Closing the address's own stalled handshake (over its share) frees a place; the room is then full only if it
+	// still is, and needs a place no other stalled handshake gives: the overflow.
+	freed := btoi(overShare)
+	full = a.total-freed >= a.budget || a.unauthorizedLocked()-freed >= a.preAuthCap
+	overflow := full && stalledAny <= freed
+	switch {
+	case overShare && stalledOwn == 0:
+		return nil, errHTTPS3Busy
+	case overflow && a.overflow >= a.overflowCap:
+		return nil, errHTTPS3Busy
+	}
+	if overShare {
+		a.closeStalledLocked(now, own)
+	}
+	if full && !overflow {
+		a.closeStalledLocked(now, anySlot)
+	}
+	if overflow {
+		a.overflow++
 	}
 	if verified {
 		a.verifiedPending[bucket]++
@@ -620,6 +631,24 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	a.slots[slot] = struct{}{}
 	context.AfterFunc(ctx, slot.release)
 	return context.WithValue(ctx, https3SlotKey{}, slot), nil
+}
+
+// countStalledLocked counts, up to limit, the unfinished handshakes closeStalledLocked could close for match.
+func (a *https3Admission) countStalledLocked(now time.Time, match func(*https3Slot) bool, limit int) int {
+	n := 0
+	for s := range a.slots {
+		if n < limit && !s.validated && s.abort != nil && now.Sub(s.started) >= stalledHandshakeAfter && match(s) {
+			n++
+		}
+	}
+	return n
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // closeStalledLocked closes the oldest unfinished handshake for which match holds that HTTP/3 has accepted (so it can
@@ -809,7 +838,9 @@ func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func(), mayEvic
 		// that its handshake is complete, the newcomer takes a served unauthorized connection's place, or closes a
 		// stalled handshake, if the room is still over (another may have left meanwhile). The relay thus holds at
 		// most the budget plus overflowCap connections.
-		if a.total > a.budget || a.unauthorizedLocked() > a.preAuthCap {
+		// Only an overflow slot, and with the overflow left out: a handshake admitted within the budget has its
+		// place, and other overflow slots (perhaps never accepted) must not make it pay for theirs.
+		if s.overflow && (a.total-a.overflow >= a.budget || a.unauthorizedLocked()-a.overflow >= a.preAuthCap) {
 			other := func(o *https3Slot) bool { return o != s }
 			if !mayEvict || !(a.evictLocked(now, s.bucket, other) || a.closeStalledLocked(now, other)) {
 				return false

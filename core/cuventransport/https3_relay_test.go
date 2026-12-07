@@ -663,13 +663,16 @@ func waitAdmissionEmpty(t *testing.T, a *https3Admission) {
 	for {
 		a.mu.Lock()
 		total, pending, validated, preAuth, slots := a.total, len(a.pending), len(a.validated), len(a.preAuth), len(a.slots)
+		verifiedPending, overflow, authorized := len(a.verifiedPending), a.overflow, a.authorized
 		a.mu.Unlock()
-		if total == 0 && pending == 0 && validated == 0 && preAuth == 0 && slots == 0 {
+		if total == 0 && pending == 0 && validated == 0 && preAuth == 0 && slots == 0 &&
+			verifiedPending == 0 && overflow == 0 && authorized == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("slots not released: total %d, pending %d, validated %d, pre-auth %d, slots %d",
-				total, pending, validated, preAuth, slots)
+			t.Fatalf("slots not released: total %d, pending %d, verified pending %d, validated %d, pre-auth %d, "+
+				"overflow %d, authorized %d, slots %d", total, pending, verifiedPending, validated, preAuth, overflow,
+				authorized, slots)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
