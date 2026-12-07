@@ -187,7 +187,7 @@ type https3Carrier struct {
 	sealed bool
 	// qsid is the request stream's quarter stream ID, the CONNECT-UDP datagram prefix.
 	qsid uint64
-	// owned sends a sealed buffer: the connection's SendDatagramOwned (quic-go patch 28).
+	// owned sends a sealed buffer: the connection's SendDatagramOwned (quic-go patch 31).
 	owned ownedDatagramSender
 	// deliver, once the manager sets it (H7), takes received datagram envelopes instead of incoming.
 	deliver atomic.Pointer[func([]byte) bool]
@@ -196,7 +196,7 @@ type https3Carrier struct {
 // setDeliver makes the carrier a directDeliverer (H7).
 func (s *https3Carrier) setDeliver(deliver func([]byte) bool) { s.deliver.Store(&deliver) }
 
-// ownedDatagramSender is quic-go patch 28's SendDatagramOwned.
+// ownedDatagramSender is quic-go patch 31's SendDatagramOwned.
 type ownedDatagramSender interface {
 	SendDatagramOwned(p []byte, bypass bool) error
 }
@@ -664,7 +664,7 @@ func (s *https3Carrier) holdWake() bool {
 func (s *https3Carrier) releaseWake() { s.queue.Release() }
 
 // sendSealed sends one sealed buffer (H1): the CONNECT-UDP prefix is written into its room and quic-go takes the
-// buffer (patch 28). A datagram too large for the path teaches the limiter the limit and goes as a capsule, as
+// buffer (patch 31). A datagram too large for the path teaches the limiter the limit and goes as a capsule, as
 // SendConnectUDPPath sends it.
 func (s *https3Carrier) sendSealed(buf []byte, bypass bool) {
 	prefix := s.writer.prefix

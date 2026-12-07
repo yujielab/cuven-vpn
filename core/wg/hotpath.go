@@ -8,7 +8,7 @@ import "sync/atomic"
 // (or per packet where noted), so flipping one affects new carriers and tunnels.
 var (
 	// hotSealedDatagram (H1): the HTTPS/3 carrier's data envelopes are sealed with room for the CONNECT-UDP
-	// prefix in front and handed to quic-go as they are (quic-go patch 28): one allocation per packet and no copy
+	// prefix in front and handed to quic-go as they are (quic-go patch 31): one allocation per packet and no copy
 	// after the seal, instead of the seal's buffer, the writer's framing copy, http3's prefix copy and quic-go's
 	// frame copy.
 	hotSealedDatagram atomic.Bool

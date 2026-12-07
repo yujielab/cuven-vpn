@@ -71,7 +71,7 @@ type perfDatagramSink struct{ datagrams atomic.Uint64 }
 
 func (s *perfDatagramSink) SendDatagram([]byte) error { s.datagrams.Add(1); return nil }
 
-// SendDatagramOwned stands in for quic-go patch 28 (hot path H1).
+// SendDatagramOwned stands in for quic-go patch 31 (hot path H1).
 func (s *perfDatagramSink) SendDatagramOwned([]byte, bool) error { s.datagrams.Add(1); return nil }
 func (s *perfDatagramSink) TryWriteAll([]byte) error             { return nil }
 

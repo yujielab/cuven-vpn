@@ -3328,7 +3328,7 @@ func (c *Conn) SendDatagram(p []byte) error { return c.sendDatagram(p, false) }
 
 func (c *Conn) sendDatagram(p []byte, bypass bool) error { return c.sendDatagramCopy(p, bypass, true) }
 
-// Cuven: patch 28. SendDatagramOwned is SendDatagram (SendDatagramBypass when bypass is set) that takes p instead of
+// Cuven: patch 31. SendDatagramOwned is SendDatagram (SendDatagramBypass when bypass is set) that takes p instead of
 // copying it: after a nil error the caller must not touch p; on an error p is not kept. It saves one allocation and one copy
 // per datagram on the tunnel's hot path.
 func (c *Conn) SendDatagramOwned(p []byte, bypass bool) error {
@@ -3356,7 +3356,7 @@ func (c *Conn) sendDatagramCopy(p []byte, bypass, copyData bool) error {
 		f.Data = make([]byte, len(p))
 		copy(f.Data, p)
 	} else {
-		f.Data = p // Cuven: patch 28
+		f.Data = p // Cuven: patch 31
 	}
 	f.Bypass = bypass // Cuven: patch 15
 	return c.datagramQueue.Add(f)
