@@ -305,6 +305,9 @@ type SolomonOptions struct {
 	LossRepair bool
 	// TCPTermination asks the relay for TCP-TERM (标准 only).
 	TCPTermination bool
+	// TCPTermBBR3 puts TCP-TERM's upload on BBRv3 instead of production's
+	// BBRv1 (wg.LabTCPTermUplinkBBR3).
+	TCPTermBBR3 bool
 }
 
 // SolomonClient opens Solomon's client core (core/wg.Open, what the app
@@ -334,7 +337,7 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		return nil, nil, err
 	}
 	if o.TCPTermination {
-		if err := applyClientTCPTerm(&cfg); err != nil {
+		if err := applyClientTCPTerm(&cfg, o.TCPTermBBR3); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -360,9 +363,8 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 	return st, func() {
 		// The carrier's counters (capsules, datagrams, Split pieces), out of band.
 		writeJSON(s.ResultDir, ClientCarrierFile, tunnel.Counters())
-		if s.BBR3 {
-			cc, ok := tunnel.UplinkCC()
-			fmt.Fprintf(os.Stderr, "client uplink CC: %+v (ok %v)\n", cc, ok)
+		if cc, ok := tunnel.UplinkCC(); ok {
+			writeJSON(s.ResultDir, ClientUplinkCCFile, uplinkCC(cc))
 		}
 		cancel()
 		st.Close()
@@ -374,9 +376,41 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 // writes its carrier counters (netpath.Counters) and the relay its operator
 // counters, in the run's result directory.
 const (
-	ClientCarrierFile = "client-carrier.json"
-	RelayCountersFile = "relay-counters.json"
+	ClientCarrierFile  = "client-carrier.json"
+	ClientUplinkCCFile = "client-uplink-cc.json"
+	RelayCountersFile  = "relay-counters.json"
 )
+
+// ClientUplinkCC is the Solomon client's upload controller at the end of a
+// run (wg.UplinkCCStatus): which one was sending, and whether TCP-TERM pinned
+// it. The relay's counters only cover its download controller.
+type ClientUplinkCC struct {
+	Requested       string `json:"requested"`
+	InEffect        string `json:"inEffect"`
+	TCPTermination  bool   `json:"tcpTermination,omitempty"`
+	BBR3Unavailable bool   `json:"bbr3Unavailable,omitempty"`
+	CCFallbacks     uint64 `json:"ccFallbacks,omitempty"`
+}
+
+func uplinkCC(st wg.UplinkCCStatus) ClientUplinkCC {
+	return ClientUplinkCC{tunnelCCName(st.Requested), tunnelCCName(st.InEffect), st.TCPTermination, st.BBR3Unavailable, st.CCFallbacks}
+}
+
+func tunnelCCName(c wg.TunnelCC) string {
+	switch c {
+	case wg.TunnelCCNewReno:
+		return "NewReno"
+	case wg.TunnelCCBreaker:
+		return "breaker"
+	case wg.TunnelCCBBR3:
+		return "BBRv3"
+	case wg.TunnelCCAuto:
+		return "auto"
+	case wg.TunnelCCBBR1:
+		return "BBRv1"
+	}
+	return fmt.Sprintf("cc%d", int(c))
+}
 
 // writeJSON writes v to dir/name atomically ("" dir: nothing).
 func writeJSON(dir, name string, v any) {

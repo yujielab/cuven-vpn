@@ -532,7 +532,7 @@ func TestFlowDuplicationCoalescing(t *testing.T) {
 		switch {
 		case round == 0 && coalesced == 0:
 			t.Fatal("the first tunnel did not coalesce its initiation")
-		case round == 1 && resumed && coalesced != 0:
+		case round == 1 && resumed && coalesced != 0 && !EarlyInitiation():
 			t.Fatalf("%d coalesced flights in a 0-RTT opening", coalesced)
 		}
 		if took > 3*time.Second {

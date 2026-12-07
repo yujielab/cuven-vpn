@@ -70,7 +70,10 @@ func (c *perfDiscard) Close() error          { return nil }
 type perfDatagramSink struct{ datagrams atomic.Uint64 }
 
 func (s *perfDatagramSink) SendDatagram([]byte) error { s.datagrams.Add(1); return nil }
-func (s *perfDatagramSink) TryWriteAll([]byte) error  { return nil }
+
+// SendDatagramOwned stands in for quic-go patch 31 (hot path H1).
+func (s *perfDatagramSink) SendDatagramOwned([]byte, bool) error { s.datagrams.Add(1); return nil }
+func (s *perfDatagramSink) TryWriteAll([]byte) error             { return nil }
 
 func perfManager(tb testing.TB, conn carrierConn) (*carrierManager, *activeCarrier) {
 	tb.Helper()
@@ -91,10 +94,19 @@ type perfQueued struct {
 
 func (c perfQueued) writePacket(envelope []byte) error { return c.carrier.writePacket(envelope) }
 func (c perfQueued) maxEnvelope() int                  { return c.carrier.maxEnvelope() }
+func (c perfQueued) sealHeadroom() int                 { return c.carrier.sealHeadroom() }
+func (c perfQueued) writeSealed(buf []byte, headroom int, eligible bool, tag sendq.Tag) error {
+	return c.carrier.writeSealed(buf, headroom, eligible, tag)
+}
 
 // perfHTTPS3Writer is the HTTPS/3 carrier's send queue and writer goroutine
 // in front of a perfDatagramSink.
 func perfHTTPS3Writer(tb testing.TB) (perfQueued, *perfDatagramSink) {
+	return perfHTTPS3WriterSealed(tb, false)
+}
+
+// perfHTTPS3WriterSealed is perfHTTPS3Writer with hot path H1 (sealed buffers to SendDatagramOwned) on or off.
+func perfHTTPS3WriterSealed(tb testing.TB, sealed bool) (perfQueued, *perfDatagramSink) {
 	tb.Helper()
 	sink := &perfDatagramSink{}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -103,6 +115,9 @@ func perfHTTPS3Writer(tb testing.TB) (perfQueued, *perfDatagramSink) {
 		queue:  sendq.New(quicDataQueue, quicCoverQueue),
 		ctx:    ctx, cancel: cancel,
 		srtt: func() time.Duration { return 20 * time.Millisecond }, // no QUIC connection here
+	}
+	if sealed {
+		carrier.sealed, carrier.owned = true, sink
 	}
 	done := make(chan struct{})
 	go func() {
@@ -189,6 +204,16 @@ func BenchmarkPerfManagerSend(b *testing.B) {
 		}
 		b.ReportMetric(float64(sink.datagrams.Load())/float64(b.N), "written/op")
 	})
+	b.Run("https3-sealed", func(b *testing.B) {
+		carrier, sink := perfHTTPS3WriterSealed(b, true)
+		m, _ := perfManager(b, carrier)
+		b.SetBytes(int64(len(message)))
+		b.ReportAllocs()
+		for b.Loop() {
+			m.sendWireGuard([][]byte{message})
+		}
+		b.ReportMetric(float64(sink.datagrams.Load())/float64(b.N), "written/op")
+	})
 	b.Run("tcp-capsule", func(b *testing.B) {
 		b.ReportAllocs()
 		envelope := make([]byte, 1343)
@@ -250,6 +275,14 @@ func TestPerfAllocs(t *testing.T) {
 	r["manager_send_https3_queue"] = testing.AllocsPerRun(1000, func() {
 		m3.sendWireGuard([][]byte{message})
 		for carrier.carrier.queue.Waiting() {
+			runtime.Gosched()
+		}
+	})
+	sealedCarrier, _ := perfHTTPS3WriterSealed(t, true)
+	ms, _ := perfManager(t, sealedCarrier)
+	r["manager_send_https3_sealed"] = testing.AllocsPerRun(1000, func() {
+		ms.sendWireGuard([][]byte{message})
+		for sealedCarrier.carrier.queue.Waiting() {
 			runtime.Gosched()
 		}
 	})

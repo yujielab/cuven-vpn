@@ -1,0 +1,361 @@
+//go:build fieldlab && advlab && linux
+
+// Package matrix is the final competitive matrix: Solomon in each app mode against Hysteria 2, TUIC v5, WireGuard,
+// NaiveProxy and VLESS+REALITY on every path class of speed.MatrixPaths, with goodput both ways, cold, warm and
+// re-connect time, page-load p50 and p95, CPU per GB and memory, n runs per cell with Student-t 95 % intervals, and
+// one Markdown table at the end. It only assembles what fieldlab already has: dns's speed cells and bridge
+// (core/internal/fieldlab/speed), tlab's rival configurations (configs, configs/speedrows) and the pinned versions
+// (versions.txt).
+//
+// Run it with scripts/lab/matrix.sh (builds the pinned rivals, then the command below as root):
+//
+//	cd core && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -bin DIR -out OUT
+package matrix
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs/speedrows"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
+)
+
+// DefaultSolomon is the Solomon rows: every app default the final build can ship, one row each. The reference row
+// (标准, the app's defaults) is the one every rival is compared with. Format: Label=key:value,... with keys obf
+// (0 off, 1 平衡, 2 强), transport (0 自动, 1 优先 TCP, 2 仅 HTTPS/3), cc (0 NewReno, 1 断路器, 2 BBRv3, 3 自动),
+// hs (高安全: 1), fq (公平排队: 1), shaping, ref (1: the reference), relay (one cuven-wg-relay flag, -flag=value; repeatable) and env
+// (KEY=VALUE for the client engine and the relay; repeatable). Rows are separated by ";". relay and env make every
+// track's switch selectable per row, e.g. "A=obf:1,ref:1;B=obf:1,relay:-split-envelopes,env:CUVEN_X=1".
+const DefaultSolomon = "标准=obf:1,transport:0,cc:0,ref:1;" +
+	"高安全=obf:1,transport:0,hs:1;" +
+	"强混淆=obf:2,transport:0;" +
+	"优先TCP=obf:1,transport:1;" +
+	"自动CC=obf:1,transport:0,cc:3"
+
+// DefaultRivals are the rivals' configs names (versions.txt pins their builds): Hysteria 2 with Brutal stating the
+// line rate and with BBR, TUIC v5, WireGuard (the pinned wireguard-go), NaiveProxy and VLESS+REALITY+Vision.
+var DefaultRivals = []string{string(configs.Hysteria2Brutal), string(configs.Hysteria2BBR), string(configs.TUIC),
+	string(configs.WireGuard), string(configs.Naive), string(configs.VLESSReality)}
+
+// Measures are the matrix's measure groups, in table order.
+var Measures = []string{"down", "up", "connect", "reconnect", "page", "cost"}
+
+// Options is one matrix run.
+type Options struct {
+	// Bin is the directory of the pinned rival binaries (scripts/lab/build-rivals.sh).
+	Bin string
+	// Out is where each path's scorecard (Markdown and JSON) and MATRIX.md go.
+	Out string
+	// Solomon is the Solomon rows (DefaultSolomon's format); Rivals the rival names; Paths and Measures the keys to
+	// run (speed.MatrixPaths keys; Measures).
+	Solomon  string
+	Rivals   []string
+	Paths    []string
+	Measures []string
+	// N is the kept runs per cell (≥ fieldlab.MinRuns to publish); MaxRuns caps reruns (0: 3N).
+	N, MaxRuns int
+	// Sender is the inner TCP's congestion control (the harness sockets): cubic by default.
+	Sender string
+	// Measure is the bulk window; Outage the reconnect outage; PageLoads the pages per page-distribution run.
+	Measure, Outage time.Duration
+	PageLoads       int
+	// Relay is a prebuilt cuven-wg-relay (empty: built from this checkout into a temporary directory).
+	Relay string
+	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
+	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
+	Extra []string
+	// Log receives progress lines.
+	Log func(format string, args ...any)
+}
+
+func (o *Options) defaults() {
+	if o.Solomon == "" {
+		o.Solomon = DefaultSolomon
+	}
+	if o.Rivals == nil {
+		o.Rivals = DefaultRivals
+	}
+	if len(o.Measures) == 0 {
+		o.Measures = Measures
+	}
+	if o.N <= 0 {
+		o.N = fieldlab.MinRuns
+	}
+	if o.MaxRuns <= 0 {
+		o.MaxRuns = 3 * o.N
+	}
+	if o.Sender == "" {
+		o.Sender = "cubic"
+	}
+	if o.Measure <= 0 {
+		o.Measure = 20 * time.Second
+	}
+	if o.Log == nil {
+		o.Log = func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	}
+}
+
+// ParseSolomon parses DefaultSolomon's format.
+func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
+	var out []speed.Protocol
+	for _, item := range strings.Split(spec, ";") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		label, kv, ok := strings.Cut(item, "=")
+		if !ok {
+			return nil, fmt.Errorf("solomon row %q: want Label=key:value,...", item)
+		}
+		m := &speed.SolomonMode{Label: label}
+		for _, f := range strings.Split(kv, ",") {
+			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
+			switch k {
+			case "relay": // one relay flag per key, -flag=value form
+				m.RelayArgs = append(m.RelayArgs, v)
+				continue
+			case "env": // KEY=VALUE for the client engine and the relay
+				if !strings.Contains(v, "=") {
+					return nil, fmt.Errorf("solomon row %q: env:%s wants KEY=VALUE", label, v)
+				}
+				m.Env = append(m.Env, v)
+				continue
+			}
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("solomon row %q: %s: %v", label, k, err)
+			}
+			switch k {
+			case "obf":
+				m.Obfuscation = n
+			case "transport":
+				m.Transport = n
+			case "cc":
+				m.TunnelCC = n
+			case "hs":
+				m.HighSecurity = n != 0
+			case "fq":
+				m.FairQueue = n != 0
+			case "shaping":
+				m.Shaping = n
+			case "ref":
+				m.Reference = n != 0
+			default:
+				return nil, fmt.Errorf("solomon row %q: unknown key %q", label, k)
+			}
+		}
+		m.Note = "Solomon mode " + label
+		out = append(out, speed.Solomon{Carrier: "mode", Relay: relay, Mode: m})
+	}
+	return out, nil
+}
+
+// Contenders are the Solomon rows, then the rivals whose binaries are in bin (a missing one is logged and left out:
+// the table says "not built").
+func Contenders(o Options) ([]speed.Protocol, []string, error) {
+	relay := o.Relay
+	if relay == "" {
+		dir, err := os.MkdirTemp("", "matrix-relay-")
+		if err != nil {
+			return nil, nil, err
+		}
+		if relay, err = speed.BuildRelay(dir); err != nil {
+			return nil, nil, err
+		}
+	}
+	rows, err := ParseSolomon(o.Solomon, relay)
+	if err != nil {
+		return nil, nil, err
+	}
+	var missing []string
+	for _, name := range o.Rivals {
+		p, scale := name, 1
+		if base, s, ok := strings.Cut(name, "*"); ok {
+			p = base
+			scale, _ = strconv.Atoi(s)
+		}
+		if err := speedrows.Available(configs.Protocol(p), o.Bin); err != nil {
+			missing = append(missing, fmt.Sprintf("%s: %v", name, err))
+			continue
+		}
+		rows = append(rows, speedrows.Rival{Protocol: configs.Protocol(p), Bin: o.Bin, Scale: scale})
+	}
+	return rows, missing, nil
+}
+
+// Run runs the matrix and writes one scorecard per path class and MATRIX.md (the table) to o.Out.
+func Run(o Options) error {
+	o.defaults()
+	if o.Outage > 0 {
+		speed.Outage = o.Outage
+	}
+	if o.PageLoads > 0 {
+		speed.PageLoads = o.PageLoads
+	}
+	rows, missing, err := Contenders(o)
+	if err != nil {
+		return err
+	}
+	for _, m := range missing {
+		o.Log("rival not run: %s", m)
+	}
+	if err := os.MkdirAll(o.Out, 0o755); err != nil {
+		return err
+	}
+	set := speed.Settings{N: o.N, MaxRuns: o.MaxRuns, Sender: o.Sender, Measure: o.Measure}
+	var names []string
+	for _, r := range rows {
+		names = append(names, r.Name())
+	}
+	o.Log("contenders: %s", strings.Join(names, ", "))
+	var cards []*fieldlab.Scorecard
+	var extra []*fieldlab.Scorecard
+	for _, f := range o.Extra {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		var sc fieldlab.Scorecard
+		if err := json.Unmarshal(data, &sc); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+		// One card per path, so each renders as its own table.
+		byPath := map[string]*fieldlab.Scorecard{}
+		for _, c := range sc.Cells {
+			if byPath[c.Path] == nil {
+				cp := sc
+				cp.Cells = nil
+				byPath[c.Path] = &cp
+				extra = append(extra, byPath[c.Path])
+			}
+			c.Finish()
+			byPath[c.Path].Cells = append(byPath[c.Path].Cells, c)
+		}
+	}
+	writeTable := func() error {
+		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(append(slices.Clone(cards), extra...), rows, o)), 0o644)
+	}
+	for _, mp := range speed.MatrixPaths() {
+		if len(o.Paths) > 0 && !slices.Contains(o.Paths, mp.Key) {
+			continue
+		}
+		sc := newScorecard(o, missing)
+		configs.ResetExecuted()
+		add := func(cs ...fieldlab.Cell) {
+			for _, c := range cs {
+				for _, r := range c.Rows {
+					o.Log("%s | %s: mean %.3f [%.3f, %.3f] n=%d %s", c.Name, r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N, r.NotRun)
+				}
+				sc.Cells = append(sc.Cells, c)
+			}
+		}
+		for _, m := range o.Measures {
+			start := time.Now()
+			switch m {
+			case "down":
+				if !slices.Contains(o.Measures, "cost") { // cost carries the download goodput itself
+					add(speed.BulkCell(mp.Path, rows, false, set))
+				}
+			case "up":
+				add(speed.BulkCell(mp.Path, rows, true, set))
+			case "connect":
+				add(speed.ConnectCells(mp.Path, rows, set)...)
+			case "reconnect":
+				add(speed.ReconnectCell(mp.Path, rows, set))
+			case "page":
+				add(speed.PageDistCells(mp.Path, rows, set)...)
+			case "cost":
+				add(speed.CostCells(mp.Path, rows, set)...)
+			default:
+				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
+			}
+			o.Log("%s / %s done in %v", mp.Key, m, time.Since(start).Round(time.Second))
+		}
+		sc.Machine.EndLoad()
+		stamp(sc, rows)
+		if err := write(o.Out, "matrix-"+mp.Key, sc); err != nil {
+			return err
+		}
+		cards = append(cards, sc)
+		// The table is rewritten after every path, so an interrupted run keeps what it measured.
+		if err := writeTable(); err != nil {
+			return err
+		}
+	}
+	return writeTable()
+}
+
+func newScorecard(o Options, missing []string) *fieldlab.Scorecard {
+	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	sc := &fieldlab.Scorecard{Label: fieldlab.Label, Commit: strings.TrimSpace(string(commit)), When: time.Now(),
+		Machine: fieldlab.ThisMachine(), Method: Method}
+	if o.N < fieldlab.MinRuns {
+		sc.Diagnostics = append(sc.Diagnostics, fmt.Sprintf("n=%d < %d: smoke run, not for publication", o.N, fieldlab.MinRuns))
+	}
+	for _, m := range missing {
+		sc.Diagnostics = append(sc.Diagnostics, "rival not run: "+m)
+	}
+	return sc
+}
+
+// Method is the matrix's method statement, before the speed cells' own (each scorecard carries both).
+const Method = "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network " +
+	"namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, " +
+	"policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. " +
+	"Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; " +
+	"rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. " +
+	"Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the " +
+	"first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). " +
+	"Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's " +
+	"return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: " +
+	"per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the " +
+	"run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes " +
+	"in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, " +
+	"the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after " +
+	"the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference " +
+	"row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the " +
+	"all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value " +
+	"and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so."
+
+// stamp fills each row's Harness and Binary hashes (as speedrows' tables do) and appends the executed rival hashes.
+func stamp(sc *fieldlab.Scorecard, rows []speed.Protocol) {
+	self, _ := os.Executable()
+	h := hashFile(self)
+	bins := map[string]string{}
+	for _, p := range rows {
+		if r, ok := p.(speedrows.Rival); ok {
+			bins[p.Name()] = r.Binary()
+		}
+	}
+	for i := range sc.Cells {
+		for j := range sc.Cells[i].Rows {
+			row := &sc.Cells[i].Rows[j]
+			row.Harness = h
+			if b, ok := bins[row.Protocol]; ok {
+				row.Binary = b
+			} else {
+				row.Binary = h
+			}
+		}
+		if k := strings.Index(sc.Cells[i].Note, speed.NotComparable); k >= 0 {
+			sc.Diagnostics = append(sc.Diagnostics, sc.Cells[i].Name+": "+sc.Cells[i].Note[k:])
+		}
+	}
+	sc.Method += " Executed rival binaries (SHA-256): " + strings.Join(configs.HashLines(configs.ExecutedHashes()), "; ") + "."
+}
+
+func write(dir, name string, sc *fieldlab.Scorecard) error {
+	if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(sc.Markdown()), 0o644); err != nil {
+		return err
+	}
+	return sc.WriteJSON(filepath.Join(dir, name+".json"))
+}

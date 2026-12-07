@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
@@ -23,7 +24,17 @@ var newBBR3 func() congestion.Controller
 
 // setCongestionControl is quic-go patch 19's Conn.SetCongestionControl; tests refuse it as a client that has not
 // yet confirmed its handshake does.
-var setCongestionControl = func(c *quic.Conn, ctrl congestion.Controller) error { return c.SetCongestionControl(ctrl) }
+// Every controller it installs is wrapped in the policer- and bufferbloat-aware guard (police.Wrap; DESIGN19 LOSSY-3/4)
+// while police.Enabled (SetPolicerPacing, off by default).
+var setCongestionControl = func(c *quic.Conn, ctrl congestion.Controller) error {
+	return c.SetCongestionControl(police.Wrap(ctrl))
+}
+
+// SetPolicerPacing is the process-wide switch of the policer- and bufferbloat-aware pacing guard around the upload
+// controller (DESIGN19 LOSSY-3/4; default off, parked: see police.SetEnabled). Carrier connections made afterwards read it. With it on, a carrier
+// that would send with quic-go's own NewReno installs patch 19's NewReno under the guard at connect, which takes patch
+// 19's one change per 10 s.
+func SetPolicerPacing(on bool) { police.SetEnabled(on) }
 
 // ErrUplinkCCUnsupported: the current carrier has no controller of its own to change (TCP rides the kernel's, raw
 // UDP has none), or there is no carrier.
@@ -70,6 +81,8 @@ type uplinkCC struct {
 	termFallbacks uint64
 	// reapply: TCP-TERM's controller was left but the requested controller is not applied yet (patch 19 refused it).
 	reapply bool
+	// guarded: a patch 19 controller (wrapped by police.Wrap while it is on) replaced quic-go's own NewReno.
+	guarded bool
 	// lt is the loss-tolerant controller TCP-TERM installed (nil otherwise), fed by setAmbientLoss.
 	lt losstol.AmbientLossSetter
 }
@@ -137,8 +150,9 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		s.cc.err = err
 		return err
 	}
-	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.bbr1, s.cc.lossTol, s.cc.err = kind, before, false, false, false, nil
+	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.bbr1, s.cc.lossTol, s.cc.err, s.cc.guarded = kind, before, false, false, false, nil, true
 	s.cc.lt, _ = ctrl.(losstol.AmbientLossSetter)
+	s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	s.setDatagramBypass(false)
 	return nil
 }
@@ -223,6 +237,7 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.cc.fallbacks = before
+		s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	case wantLT && !s.cc.lossTol:
 		before := s.conn.ConnectionStats().CCFallbacks
 		ctrl := losstol.NewQUIC()
@@ -231,16 +246,31 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 		}
 		s.cc.fallbacks = before
 		s.cc.lt, _ = ctrl.(losstol.AmbientLossSetter)
+		s.resume.rearm(s.conn)
 	case wantBBR1 && !s.cc.bbr1:
 		// BBRv1 (quic-go's own BBR, the controller TUIC and Hysteria ship): tolerant of random loss, where NewReno
 		// halves its window on every loss.
 		if err := setCongestionControl(s.conn, congestion.BBRv1()); err != nil {
 			return err
 		}
+		s.resume.rearm(s.conn)
 	case !wantBBR3 && !wantBBR1 && !wantLT && (s.cc.bbr3 || s.cc.bbr1 || s.cc.lossTol):
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
 		}
+		s.resume.rearm(s.conn)
+	case !wantBBR3 && !s.cc.guarded && police.Enabled():
+		// quic-go's own NewReno has no guard: patch 19's NewReno goes in under it. Only a handshake not yet confirmed
+		// is returned (applyAtConnect retries it); any other refusal leaves the unguarded NewReno sending.
+		if err := setCongestionControl(s.conn, congestion.NewReno()); errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+			return err
+		} else if err == nil {
+			s.cc.guarded = true
+			s.resume.rearm(s.conn)
+		}
+	}
+	if wantBBR3 || s.cc.bbr3 {
+		s.cc.guarded = true
 	}
 	if !wantLT {
 		s.cc.lt = nil

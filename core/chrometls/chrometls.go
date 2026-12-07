@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	utls "github.com/refraction-networking/utls"
 	"github.com/yujielab/cuven-vpn/core/chrometls/persona"
@@ -129,8 +130,36 @@ func Client(ctx context.Context, conn net.Conn, o Options) (*utls.UConn, error) 
 	return client, nil
 }
 
-// builtinPersona is the built-in persona, parsed once.
-var builtinPersona = sync.OnceValues(persona.Builtin)
+// The built-in personas, parsed once.
+var (
+	builtinDesktop = sync.OnceValues(persona.Builtin)
+	builtinIPhone  = sync.OnceValues(persona.BuiltinIOS)
+)
+
+// iphonePersona selects the iPhone built-in (DESIGN19 FP-3) instead of the
+// desktop-Chrome one for handshakes without an installed persona. Off by
+// default (core/mobile row iPhone 握手外观): the grammar cannot express all of
+// Safari's values, so it matches no real client exactly until FP-0 shows it
+// wins, while the desktop one is byte-identical to Chrome 133.
+var iphonePersona atomic.Bool
+
+// SetIPhonePersona makes later handshakes without an installed persona (see
+// UsePersona) use the iPhone built-in (on) or the desktop-Chrome one (off).
+func SetIPhonePersona(on bool) { iphonePersona.Store(on) }
+
+// builtinPersona is the built-in persona later handshakes use.
+func builtinPersona() (*persona.Spec, error) {
+	if !iphonePersona.Load() {
+		return builtinDesktop()
+	}
+	p, err := builtinIPhone()
+	if err != nil {
+		// The iPhone persona must never break the carrier: the desktop one
+		// is the one every release before FP-3 shipped.
+		return builtinDesktop()
+	}
+	return p, nil
+}
 
 // Session returns what the Cuven exporters need.
 func Session(c *utls.UConn) cuventransport.TLSSession {

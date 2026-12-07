@@ -480,9 +480,11 @@ func (s *Server) newRawServerConn(conn *quic.Conn) (*RawServerConn, *quic.SendSt
 			panic("http3: ConnContext returned nil")
 		}
 	}
+	// Cuven: patch 32, per connection: a connection whose ClientHello tap chose NoDatagrams offers no H3_DATAGRAM.
+	datagrams := s.EnableDatagrams && conn.DatagramsEnabledLocally()
 	hconn := newRawServerConn(
 		conn,
-		s.EnableDatagrams,
+		datagrams,
 		s.IdleTimeout,
 		qlogger,
 		s.Logger,
@@ -495,17 +497,20 @@ func (s *Server) newRawServerConn(conn *quic.Conn) (*RawServerConn, *quic.SendSt
 
 	// open the control stream and send a SETTINGS frame, it's also used to send a GOAWAY frame later
 	// when the server is gracefully closed
-	ctrlStr, err := hconn.openControlStream(s.settings())
+	ctrlStr, err := hconn.openControlStream(s.settingsFor(datagrams))
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening the control stream failed: %w", err)
 	}
 	return hconn, ctrlStr, nil
 }
 
-func (s *Server) settings() *settings {
+func (s *Server) settings() *settings { return s.settingsFor(s.EnableDatagrams) }
+
+// settingsFor is settings with SETTINGS_H3_DATAGRAM set to datagrams (Cuven: patch 32, per connection).
+func (s *Server) settingsFor(datagrams bool) *settings {
 	return &settings{
 		MaxFieldSectionSize: int64(s.maxHeaderBytes()),
-		Datagram:            s.EnableDatagrams,
+		Datagram:            datagrams,
 		ExtendedConnect:     true,
 		Other:               s.AdditionalSettings,
 	}

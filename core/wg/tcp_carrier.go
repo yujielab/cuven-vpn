@@ -116,6 +116,9 @@ type tcpCarrier struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	closed sync.Once
+	// sealed is H6 (hotpath.go) for this carrier: data envelopes come sealed with the capsule header's room in
+	// front, so the capsule is the sealed buffer.
+	sealed bool
 
 	mu     sync.Mutex // Guards client and closeBody.
 	client io.Closer  // *h2lite.ClientConn or x/net's *http2.ClientConn
@@ -153,9 +156,21 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 		return nil, &tcpStageError{stage: "TCP connection", err: err}
 	}
 	counter := &countingConn{Conn: conn}
-	client, err := chrometls.Client(ctx, counter, chrometls.Options{
+	tlsOptions := chrometls.Options{
 		ServerName: serverName, RootCAs: o.roots, Pin: o.pin, SessionCache: o.sessionCache,
-	})
+		ClientRandom: mirageClientRandom(o.relayKey), // PROBE-1 (mirage_token.go)
+	}
+	client, err := chrometls.Client(ctx, counter, tlsOptions)
+	if err != nil && tlsOptions.ClientRandom != nil && errors.Is(err, chrometls.ErrClientRandom) {
+		// The hello could not carry the token (a persona uTLS cannot re-marshal): once more without it, as before.
+		conn.Close()
+		if conn, err = netpath.DialTCP(ctx, o.endpoint, o.hint); err != nil {
+			return nil, &tcpStageError{stage: "TCP connection", err: err}
+		}
+		counter = &countingConn{Conn: conn}
+		tlsOptions.ClientRandom = nil
+		client, err = chrometls.Client(ctx, counter, tlsOptions)
+	}
 	if err != nil {
 		return nil, &tcpStageError{stage: "TLS handshake", err: err}
 	}
@@ -164,6 +179,7 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 		opts: o, tcp: conn, counter: counter, tls: client, keyExchange: chrometls.KeyExchange(client),
 		ctx: carrierCtx, cancel: cancel,
 		incoming: make(chan []byte, tcpReceiveQueue), queue: sendq.New(tcpDataQueue, tcpCoverQueue),
+		sealed: hotSealedCapsule.Load(),
 	}, nil
 }
 
@@ -423,7 +439,7 @@ func firstFlightPad() int {
 func (c *tcpCarrier) readLoop(body io.ReadCloser) {
 	defer c.Close()
 	defer body.Close()
-	parser := http3.NewCapsuleParser(body)
+	parser := http3.NewCapsuleParser(cuventransport.CapsuleReader(body))
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
 		envelope, err := cuventransport.ReadConnectUDPCapsule(parser, scratch[:])
@@ -481,19 +497,23 @@ func (c *tcpCarrier) readPacket() ([]byte, error) {
 	}
 }
 
-func (c *tcpCarrier) writePacket(envelope []byte) error { return c.write(envelope, false) }
+// full reports whether a data envelope would be dropped now (SkipSealWhenFull).
+func (c *tcpCarrier) full() bool { return c.queue.DataFull() }
 
-// writeKeep implements keepWriter (REL-4 part 1).
-func (c *tcpCarrier) writeKeep(envelope []byte, _ bool) error { return c.write(envelope, true) }
+func (c *tcpCarrier) writePacket(envelope []byte) error {
+	return c.writeTagged(envelope, false, sendq.Tag{})
+}
 
-func (c *tcpCarrier) write(envelope []byte, keep bool) error {
+// writeTagged is writePacket with the envelope's inner-flow tag (flow_sched.go): in order, so only the flow-start
+// drop exemption applies.
+func (c *tcpCarrier) writeTagged(envelope []byte, _ bool, tag sendq.Tag) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven TCP carrier: invalid envelope size")
 	}
-	c.queue.PushDataKeep(appendTCPCapsule(envelope), false, keep) // Dropped when full (a flow-start one into KeepReserve).
+	c.queue.PushDataTagged(appendTCPCapsule(envelope), false, tag) // Dropped when full.
 	return nil
 }
 
@@ -503,6 +523,42 @@ func (c *tcpCarrier) writeCover(envelope []byte) bool {
 	}
 	return c.queue.PushCover(appendTCPCapsule(envelope))
 }
+
+// tcpCapsuleHeadroom is the most a DATAGRAM capsule header takes in front of an envelope: type 0, a two-byte
+// length (an envelope is at most MaxDatagramSize, below 16384) and context ID 0.
+const tcpCapsuleHeadroom = 4
+
+// sealHeadroom and writeSealed make the carrier a sealedWriter (H6).
+func (c *tcpCarrier) sealHeadroom() int {
+	if !c.sealed {
+		return -1
+	}
+	return tcpCapsuleHeadroom
+}
+
+func (c *tcpCarrier) writeSealed(buf []byte, headroom int, _ bool, tag sendq.Tag) error {
+	if c.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	n := len(buf) - headroom
+	if headroom != tcpCapsuleHeadroom || n <= 0 || n > cuventransport.MaxDatagramSize {
+		return errors.New("Cuven TCP carrier: invalid envelope size")
+	}
+	start := headroom - 2 - quicvarint.Len(uint64(1+n))
+	header := quicvarint.Append(buf[start:start], 0) // DATAGRAM.
+	header = quicvarint.Append(header, uint64(1+n))
+	_ = append(header, 0)                           // Context ID.
+	c.queue.PushDataTagged(buf[start:], false, tag) // Dropped when full (a flow start only past sendq.PrioLimit).
+	return nil
+}
+
+// holdWake and releaseWake make the carrier a batchWriter (H5).
+func (c *tcpCarrier) holdWake() bool {
+	c.queue.Hold()
+	return true
+}
+
+func (c *tcpCarrier) releaseWake() { c.queue.Release() }
 
 // appendTCPCapsule frames envelope as an RFC 9297 DATAGRAM capsule (type 0,
 // length, context ID 0), the framing of the TCP carrier.
@@ -710,3 +766,6 @@ func (c *tcpCarrier) sideRoundTrip(ctx context.Context, path, authorization stri
 		return 0, nil, net.ErrClosed
 	}
 }
+
+// readsOwned makes the carrier an ownedReader (H3): readLoop clones each capsule's envelope.
+func (c *tcpCarrier) readsOwned() bool { return true }

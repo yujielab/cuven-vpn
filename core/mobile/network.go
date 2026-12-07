@@ -150,6 +150,30 @@ func (e *Engine) NetworkChanged(available bool, interfaceName string, interfaceI
 	return false
 }
 
+// pathRisky is implemented by transports that can pre-dial on an OS path-risk hint: *wg.Tunnel (DESIGN19 REL-2).
+type pathRisky interface {
+	PathAtRisk() bool
+}
+
+// PathAtRisk tells a running Cuven Solomon engine that NWPathMonitor sees its path degrading while the interface in
+// use is unchanged (the path turned requires-connection, or the set of available interfaces changed, as when Wi-Fi
+// Assist brings up cellular). The core pre-dials a replacement carrier and keeps it ready for the stall or path
+// change that may follow; it never swaps on the hint alone. It never blocks and returns false when no running engine
+// takes the hint (Hysteria 2 ignores it).
+func (e *Engine) PathAtRisk() bool {
+	live := e.current()
+	if live == nil || !live.running() {
+		return false
+	}
+	if t, ok := live.transport.(pathRisky); ok {
+		return t.PathAtRisk()
+	}
+	if t, ok := live.tunnel.(pathRisky); ok {
+		return t.PathAtRisk()
+	}
+	return false
+}
+
 // parseHint validates NetworkChanged's arguments: names over 32 bytes and
 // indexes outside [0, 1<<31) count as unknown, types outside 0..3 as other.
 func parseHint(available bool, name string, index, kind, flags int64) netpath.Hint {
