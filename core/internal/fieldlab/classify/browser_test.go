@@ -35,7 +35,7 @@ const pageBytes = 40 << 10
 const browserScript = `
 const { chromium } = require('playwright');
 (async () => {
-  const [url, origin, spki, mode, name] = process.argv.slice(2);
+  const [url, origin, spki, mode, name, hold] = process.argv.slice(2);
   const browser = await chromium.launch({ args: [
     ...(mode === 'tcp' ? ['--disable-quic'] : ['--enable-quic', '--origin-to-force-quic-on=' + origin]),
     '--ignore-certificate-errors-spki-list=' + spki, '--disable-background-networking',
@@ -44,6 +44,7 @@ const { chromium } = require('playwright');
   const resp = await page.goto(url, { waitUntil: 'load', timeout: 15000 });
   const proto = await page.evaluate(() => performance.getEntriesByType('navigation')[0].nextHopProtocol);
   const version = browser.version();
+  if (+hold > 0) await page.waitForTimeout(+hold); // the page stays open, idle
   await browser.close();
   console.log(resp.status(), proto, version);
 })().catch(e => { console.error(e); process.exit(1); });
@@ -132,10 +133,10 @@ func browserTrace(name string, tcp bool, cert tls.Certificate, delay time.Durati
 	if tcp {
 		mode, label, proto = "tcp", "chromium-h2", "HTTP/2 on TLS/TCP"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+labPath.hold)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", script, "https://"+relayName+":"+port+"/", relayName+":"+port,
-		base64.StdEncoding.EncodeToString(spki[:]), mode, relayName)
+		base64.StdEncoding.EncodeToString(spki[:]), mode, relayName, fmt.Sprint(labPath.hold.Milliseconds()))
 	cmd.Dir = dir
 	cmd.Env = append(noProxyEnv(), "NODE_PATH="+nodePath())
 	out, err := cmd.CombinedOutput()
@@ -219,6 +220,7 @@ type labPathSettings struct {
 	mtu   int                               // path MTU in IPv4 packet bytes on the UDP relays (0: none)
 	mss   int                               // inner TCP MSS (0: 1200)
 	bytes int                               // the page and the inner transfer (0: pageBytes)
+	hold  time.Duration                     // after the page or transfer, how long the client stays open, idle
 	relay func(*cuventransport.RelayConfig) // changes Solomon's relay configuration
 	// beforeClose sees the tunnel after the transfer, before it closes (a cell's check of its counters).
 	beforeClose func(*wg.Tunnel) error

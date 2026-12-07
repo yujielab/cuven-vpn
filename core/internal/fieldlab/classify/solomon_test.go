@@ -156,6 +156,7 @@ func solomonCapture(name, label string, carrier wg.Carrier, level cover.Level, d
 	if r := sim.TCPTransfer(client, srv, sim.TCPOptions{Bytes: int64(labPath.workload()), MSS: mss, CC: sim.Reno, Deadline: 30 * time.Second}); r.Partial {
 		return nil, 0, fmt.Errorf("%s: the inner transfer did not complete", name)
 	}
+	time.Sleep(labPath.hold) // idle, the tunnel open
 	if labPath.beforeClose != nil {
 		if err := labPath.beforeClose(stack.Client); err != nil {
 			return nil, 0, fmt.Errorf("%s: %w", name, err)
