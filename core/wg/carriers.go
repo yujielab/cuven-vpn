@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,7 +114,14 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // implements coverLink.
 type carrierManager struct {
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
-	addressRace  bool
+	addressRace bool
+	// sequentialCarriers starts a carrier only after the one before it failed (Config.SequentialCarriers): no two
+	// legs toward the relay at once.
+	sequentialCarriers bool
+	// attempts caps the carrier races per minute (connectAny), whoever asks: a reconnect storm, an upgrade, a redial.
+	attempts attemptLimiter
+	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
+	ipBlocked    atomic.Bool
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
@@ -891,4 +899,123 @@ func jitter(d time.Duration) time.Duration {
 	_, _ = rand.Read(random[:])
 	f := 0.75 + 0.5*float64(binary.LittleEndian.Uint64(random[:])>>11)/float64(1<<53)
 	return time.Duration(float64(d) * f)
+}
+
+// maxAttemptsPerMinute caps the failed carrier races a tunnel starts in any minute (C1/C3/I11: no retry storms).
+// The reconnect backoff (0, 250 ms … 4 s, jittered) reaches six races in about 8 s; past that, and whatever resets
+// the backoff (a flapping network, an upgrade, a redial), the next race waits until the oldest failure of the minute
+// ages out. A race that connects gives its slot back: connections that die young are the storm guard's (recover).
+const maxAttemptsPerMinute = 6
+
+// attemptLimiter is a sliding one-minute window of race start times.
+type attemptLimiter struct {
+	mu     sync.Mutex
+	starts []time.Time
+}
+
+// reserve records a race starting at now, or reports how long to wait before one may start (and records nothing).
+func (l *attemptLimiter) reserve(now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keep := l.starts[:0]
+	for _, t := range l.starts {
+		if now.Sub(t) < time.Minute {
+			keep = append(keep, t)
+		}
+	}
+	l.starts = keep
+	if len(l.starts) >= maxAttemptsPerMinute {
+		return time.Minute - now.Sub(l.starts[0])
+	}
+	l.starts = append(l.starts, now)
+	return 0
+}
+
+// refund takes back the race that started at start (it connected).
+func (l *attemptLimiter) refund(start time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if i := slices.Index(l.starts, start); i >= 0 {
+		l.starts = slices.Delete(l.starts, i, i+1)
+	}
+}
+
+// wait blocks until a race may start and records it, returning its start (for refund), or returns ctx's error.
+func (l *attemptLimiter) wait(ctx context.Context) (time.Time, error) {
+	for {
+		now := time.Now()
+		d := l.reserve(now)
+		if d <= 0 {
+			return now, nil
+		}
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return time.Time{}, ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// noteStall applies the IP-freeze rule to a confirmed stall of ac (handleStall): a young connection that received a
+// freeze's worth of bytes counts as a freeze on the relay address; a sustained one clears the address's record.
+func (m *carrierManager) noteStall(ac *activeCarrier, now time.Time) {
+	addr := m.currentEndpoint().Addr()
+	network := ac.path.Key()
+	st := ac.conn.stats()
+	age := now.Sub(ac.installed)
+	switch {
+	case age >= 0 && age < freezeWithin && st.bytesReceived >= freezeMinBytes && st.bytesReceived <= freezeMaxBytes:
+		if m.caches.memory.noteFreeze(network, addr, ac.conn.kind(), now) {
+			m.ipBlocked.Store(true)
+		}
+	case age >= sustainedAge && st.bytesReceived >= sustainedBytes:
+		m.caches.memory.clearFreezes(network, addr)
+		m.ipBlocked.Store(false)
+	}
+}
+
+// ServerIPLikelyBlocked reports whether the relay's current address froze repeatedly on this network (the IP-freeze
+// rule): two carriers, or three times within 10 minutes. The mark lasts an hour unless a sustained connection to the
+// address clears it first, and a carrier that is now carrying a sustained flow clears it here. For the app's
+// diagnosis: "the server's IP is likely blocked on this network".
+func (t *Tunnel) ServerIPLikelyBlocked() bool {
+	if t == nil || t.mgr == nil {
+		return false
+	}
+	m := t.mgr
+	if ac := m.current.Load(); ac != nil {
+		if st := ac.conn.stats(); time.Since(ac.installed) >= sustainedAge && st.bytesReceived >= sustainedBytes {
+			m.caches.memory.clearFreezes(ac.path.Key(), m.currentEndpoint().Addr())
+			m.ipBlocked.Store(false)
+			return false
+		}
+	}
+	if !m.ipBlocked.Load() {
+		return false
+	}
+	ac := m.current.Load()
+	network := m.currentHint().Key()
+	if ac != nil {
+		network = ac.path.Key()
+	}
+	return m.caches.memory.blocked(network, m.currentEndpoint().Addr(), time.Now())
+}
+
+// freezeOrder puts the addresses that froze recently on network last, so the next race tries the relay's other
+// addresses first (stable otherwise).
+func (m *carrierManager) freezeOrder(network string, candidates []netip.AddrPort) []netip.AddrPort {
+	now := time.Now()
+	slices.SortStableFunc(candidates, func(a, b netip.AddrPort) int {
+		fa, fb := m.caches.memory.frozen(network, a.Addr(), now), m.caches.memory.frozen(network, b.Addr(), now)
+		switch {
+		case fa == fb:
+			return 0
+		case fb:
+			return -1
+		}
+		return 1
+	})
+	return candidates
 }

@@ -36,6 +36,10 @@ type RelayCounters struct {
 	// CarrierSendqOverflow and CarrierSendqCoDel count downstream envelopes the relay's send queue dropped
 	// (internal/sendq) because it was full and because CoDel dropped them, on both carriers. Descriptive.
 	CarrierSendqOverflow, CarrierSendqCoDel atomic.Uint64
+	// CarrierTCPStreams counts TCP connections the relay terminated (TCP-TERM, 标准模式, CONNECT streams spliced to
+	// their destination); CarrierTCPRefused those refused (403 egress policy, 503 limits); CarrierTCPDialFailed those
+	// whose destination refused or did not answer (502). Descriptive; no destination is kept.
+	CarrierTCPStreams, CarrierTCPRefused, CarrierTCPDialFailed atomic.Uint64
 	// CarrierTooEarly counts early (0-RTT) carrier requests answered 425, which the client redoes in 1-RTT: a nonce
 	// already admitted, or no room without eviction. Descriptive, not part of the A/B decision: whoever captured a
 	// device's early flight can drive it, so it is kept out of CarrierRefused (R2).
@@ -71,6 +75,9 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_split_incomplete":      c.CarrierSplitIncomplete.Load(),
 		"carrier_sendq_overflow":        c.CarrierSendqOverflow.Load(),
 		"carrier_sendq_codel":           c.CarrierSendqCoDel.Load(),
+		"carrier_tcp_streams":           c.CarrierTCPStreams.Load(),
+		"carrier_tcp_refused":           c.CarrierTCPRefused.Load(),
+		"carrier_tcp_dial_failed":       c.CarrierTCPDialFailed.Load(),
 		"carrier_window_budget_full":    c.CarrierWindowBudgetFull.Load(),
 		"carrier_too_early":             c.CarrierTooEarly.Load(),
 		"mirage_valid":                  c.MirageValid.Load(),

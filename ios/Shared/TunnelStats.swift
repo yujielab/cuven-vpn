@@ -106,6 +106,13 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     /// Counts only. nil while the current carrier is not HTTPS/3, while the core does not count them,
     /// and from an extension that predates it.
     var http3Packets: HTTP3Packets? = nil
+    /// The core's IP-freeze mark (Stats.ServerIPLikelyBlocked): connections to the relay's address were
+    /// repeatedly cut after a little data on this network. Present only while true; it clears after a
+    /// sustained connection, at the latest after an hour.
+    var serverIPLikelyBlocked: Bool? = nil
+
+    /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
+    static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
 
     struct HTTP3Packets: Codable, Equatable, Sendable {
         let datagrams: Int64
@@ -372,6 +379,8 @@ struct CoreStatsValues: Equatable, Sendable {
     /// received, and pairs the reassembler gave up on (receive side; each is one lost inner packet);
     /// cumulative for the tunnel session, -1 when not counted. Split pieces are not in datagramsSent.
     var splitPiecesSent: Int64 = -1, splitPiecesReceived: Int64 = -1, splitIncomplete: Int64 = -1
+    /// Stats.ServerIPLikelyBlocked (decide's IP-freeze rule); false when the core does not report it.
+    var serverIPLikelyBlocked = false
 }
 
 /// Totals of the engines a tunnel session has retired.
@@ -584,7 +593,8 @@ extension TunnelStatsSnapshot {
             privacy: privacy,
             wakes: facts.wakes,
             experiments: facts.experiments,
-            http3Packets: HTTP3Packets(carrier: carrier, live: live)
+            http3Packets: HTTP3Packets(carrier: carrier, live: live),
+            serverIPLikelyBlocked: live?.serverIPLikelyBlocked == true ? true : nil
         )
     }
 }

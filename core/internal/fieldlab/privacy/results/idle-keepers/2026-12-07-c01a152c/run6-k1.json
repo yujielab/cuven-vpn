@@ -1,0 +1,455 @@
+{
+  "commit": "c01a152c97bc593159deda9ec59fb95d6610a7be+dirty",
+  "binaries": {
+    "cuven-wg-relay": "0a9e6e624d46017667cb3db68e322560aed449c1b71ead1946477aadba966b14",
+    "fieldlab-site": "7db7d70f726463b461804e0faa3ed913e7807a83e8c7f305ff547b0744e2382a",
+    "privacy.test (app engine roles)": "1aa6f8aeef47006f262d40e33a8ec191a637966d88996ad477bf67a7042c0436"
+  },
+  "rows": [
+    {
+      "protocol": "solomon-https3",
+      "logLevel": "default",
+      "serverLogs": {
+        "bytes": 791,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "clientLogs": {
+        "bytes": 12,
+        "clientAddress": false,
+        "destination": false,
+        "urlPath": false
+      },
+      "filesWritten": null,
+      "hellos": [
+        {
+          "sni": "",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        },
+        {
+          "sni": "",
+          "alpn": [
+            "h3"
+          ],
+          "groups": [
+            4588,
+            4587,
+            4589,
+            29,
+            23,
+            24,
+            25
+          ],
+          "keyShares": [
+            4588,
+            29
+          ],
+          "postQuantum": true,
+          "sessionIdLen": 0,
+          "resumption": false,
+          "quic": true
+        }
+      ],
+      "serverGroups": [
+        4588,
+        4588
+      ],
+      "stableSame": 9,
+      "stablePrefix": 5,
+      "firstSize": [
+        1280,
+        1280
+      ],
+      "connectSeconds": 60,
+      "connectPackets": 239,
+      "connectExchanges": 9,
+      "connectDetail": [
+        {
+          "startMs": 6,
+          "endMs": 4014,
+          "packets": 219,
+          "up": 88,
+          "down": 131,
+          "upBytes": 30487,
+          "downBytes": 99432
+        },
+        {
+          "startMs": 10424,
+          "endMs": 10449,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 34,
+          "downBytes": 126
+        },
+        {
+          "startMs": 20859,
+          "endMs": 20884,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 23707,
+          "endMs": 23733,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 187,
+          "downBytes": 164
+        },
+        {
+          "startMs": 31782,
+          "endMs": 31807,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 33177,
+          "endMs": 33203,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 38160,
+          "endMs": 38186,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 48527,
+          "endMs": 48553,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 53568,
+          "endMs": 53594,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 188,
+          "downBytes": 165
+        }
+      ],
+      "idleDetail": [
+        {
+          "startMs": 4405,
+          "endMs": 4431,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 218,
+          "downBytes": 38
+        },
+        {
+          "startMs": 13117,
+          "endMs": 13143,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 25309,
+          "endMs": 25334,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 156,
+          "downBytes": 164
+        },
+        {
+          "startMs": 33619,
+          "endMs": 33645,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 51585,
+          "endMs": 51611,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 73045,
+          "endMs": 73048,
+          "packets": 6,
+          "up": 3,
+          "down": 3,
+          "upBytes": 671,
+          "downBytes": 385
+        },
+        {
+          "startMs": 91562,
+          "endMs": 91588,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 196
+        },
+        {
+          "startMs": 109883,
+          "endMs": 109908,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 135180,
+          "endMs": 135205,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 164
+        },
+        {
+          "startMs": 161160,
+          "endMs": 161185,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 184039,
+          "endMs": 184065,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 164
+        },
+        {
+          "startMs": 207323,
+          "endMs": 207350,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 539,
+          "downBytes": 323
+        },
+        {
+          "startMs": 226601,
+          "endMs": 226627,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 257,
+          "downBytes": 196
+        },
+        {
+          "startMs": 250991,
+          "endMs": 251017,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 270622,
+          "endMs": 270648,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 288,
+          "downBytes": 164
+        },
+        {
+          "startMs": 288660,
+          "endMs": 288686,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 154,
+          "downBytes": 38
+        },
+        {
+          "startMs": 313759,
+          "endMs": 313785,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 195
+        },
+        {
+          "startMs": 338947,
+          "endMs": 338974,
+          "packets": 8,
+          "up": 4,
+          "down": 4,
+          "upBytes": 660,
+          "downBytes": 423
+        },
+        {
+          "startMs": 361429,
+          "endMs": 361455,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 383738,
+          "endMs": 383764,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 256,
+          "downBytes": 196
+        },
+        {
+          "startMs": 402906,
+          "endMs": 402932,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 257,
+          "downBytes": 164
+        },
+        {
+          "startMs": 421720,
+          "endMs": 421745,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 444254,
+          "endMs": 444280,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 256,
+          "downBytes": 164
+        },
+        {
+          "startMs": 462911,
+          "endMs": 462938,
+          "packets": 7,
+          "up": 4,
+          "down": 3,
+          "upBytes": 592,
+          "downBytes": 361
+        },
+        {
+          "startMs": 485770,
+          "endMs": 485795,
+          "packets": 4,
+          "up": 3,
+          "down": 1,
+          "upBytes": 278,
+          "downBytes": 136
+        },
+        {
+          "startMs": 504178,
+          "endMs": 504203,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 524157,
+          "endMs": 524183,
+          "packets": 5,
+          "up": 3,
+          "down": 2,
+          "upBytes": 278,
+          "downBytes": 195
+        },
+        {
+          "startMs": 547196,
+          "endMs": 547222,
+          "packets": 2,
+          "up": 1,
+          "down": 1,
+          "upBytes": 122,
+          "downBytes": 38
+        },
+        {
+          "startMs": 565329,
+          "endMs": 565355,
+          "packets": 4,
+          "up": 2,
+          "down": 2,
+          "upBytes": 289,
+          "downBytes": 164
+        },
+        {
+          "startMs": 588245,
+          "endMs": 588246,
+          "packets": 6,
+          "up": 3,
+          "down": 3,
+          "upBytes": 831,
+          "downBytes": 449
+        }
+      ],
+      "idleSeconds": 600,
+      "idlePackets": 110,
+      "idleExchanges": 30,
+      "keepaliveMedianMs": 19979,
+      "notes": [
+        "IP 模式（安装脚本默认：自签名证书，二维码携带指纹）",
+        "客户端日志和写入磁盘两栏仅引擎（iOS 应用的日志和存储不在此测量）：the client here is the Go engine (mobile.Engine) in dns's test role, not the iOS app and its extension; what the app stores is stated in README 隐私说明 and PrivacyView, and enforced by StorageManifest and the privacy gate",
+        "relay at installer defaults: traffic obfuscation (cover) up to level 2, at most 32 Mbit/s of cover in total; the app at 流量混淆 平衡 (level 1)",
+        "cuven-wg-relay has no debug log level: default only"
+      ],
+      "engineOnly": true,
+      "sniMode": "IP 模式；推荐的 --domain 安装会像其他协议一样明文发送域名（见 --domain 行）"
+    }
+  ]
+}

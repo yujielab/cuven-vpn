@@ -586,11 +586,9 @@ struct SettingsView: View {
     }
 
     /// 「{CFBundleShortVersionString} ({CFBundleVersion})」.
+    /// 「0.2.1 (123) · 提交 1a2b3c4d5e6f」, as 诊断 shows it (`AppVersionText`).
     private static var versionText: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
-        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return version }
-        return "\(version) (\(build))"
+        AppVersionText.make(Bundle.main.infoDictionary)
     }
 
     // MARK: Pushes

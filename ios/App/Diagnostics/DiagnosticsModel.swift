@@ -131,7 +131,7 @@ final class DiagnosticsModel {
         await SigningState.shared.load()
         guard let app = SigningState.shared.app else { return }
         let ping = await sendPing(vpn)
-        let http3Packets = await readHTTP3Packets(vpn)
+        let snapshot = await readSnapshot(vpn)
         let (connection, configurations) = await vpn.diagnosticsConnection()
         let facts = DiagnosticsFacts(
             app: app, appex: SigningState.shared.appex, credentialGroup: vpn.credentialAccessGroup(),
@@ -145,18 +145,19 @@ final class DiagnosticsModel {
                 tally: MailboxLog.shared.tally
             ),
             serverName: vpn.configuredProfile.map(DiagnosticsFacts.ServerName.of),
-            http3Packets: http3Packets
+            http3Packets: snapshot?.http3Packets,
+            serverIPLikelyBlocked: snapshot?.serverIPLikelyBlocked == true
         )
         document = DiagnosticsDocument.make(facts)
     }
 
-    /// The HTTPS/3 carrier's packet counts from one `cuven.stats.v1` reply, only while connected;
-    /// nil without a reply or on another carrier. Nothing is kept.
-    private func readHTTP3Packets(_ vpn: VPNController) async -> TunnelStatsSnapshot.HTTP3Packets? {
+    /// One `cuven.stats.v1` reply (the HTTPS/3 packet counts and the IP-freeze mark), only while
+    /// connected; nil without a reply. Nothing is kept.
+    private func readSnapshot(_ vpn: VPNController) async -> TunnelStatsSnapshot? {
         guard vpn.status == .connected,
               let data = await vpn.providerRequest(TunnelStatsSnapshot.messageData, timeout: .seconds(2)).data,
               let snapshot = try? JSONDecoder().decode(TunnelStatsSnapshot.self, from: data) else { return nil }
-        return snapshot.http3Packets
+        return snapshot
     }
 
     /// `cuven.ping` once, only while connected: iOS answers nil to a tunnel that is down. Without a

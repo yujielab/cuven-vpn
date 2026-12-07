@@ -102,6 +102,10 @@ type Stats struct {
 	// The HTTPS/3 carrier's envelopes sent as QUIC DATAGRAMs, as DATAGRAM capsules on the request stream, and dropped
 	// for want of the relay's receive window (netpath.Counters); -1 when not counted. Counts only (诊断's HTTP/3 报文).
 	DatagramsSent, CapsulesSent, CapsuleDrops int64
+	// ServerIPLikelyBlocked: the relay's address froze repeatedly on this network (the IP-freeze rule: connections
+	// cut after their first ~16–20 KB, on two carriers or three times in 10 minutes). Cleared by a sustained
+	// connection to it, else after an hour. For 诊断 and the connection card (app).
+	ServerIPLikelyBlocked bool
 	// Split envelope pieces sent and received (hs's option C, two pieces per split message; not in DatagramsSent), and
 	// pairs the receiver gave up on; cumulative for the tunnel session, -1 when not counted. Counts only (诊断).
 	SplitPiecesSent, SplitPiecesReceived, SplitIncomplete int64
@@ -143,6 +147,7 @@ func (e *Engine) Stats() *Stats {
 	stats.SplitPiecesSent, stats.SplitPiecesReceived, stats.SplitIncomplete = c.SplitPiecesSent, c.SplitPiecesReceived, c.SplitIncomplete
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	stats.IdlePacketsSent = wire.idleSent
+	stats.ServerIPLikelyBlocked = wire.ipBlocked
 	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
 	stats.IdleKeeperRamps = wire.idleRamps
 	wire.shaper.fill(stats)
@@ -255,6 +260,8 @@ type wireTotals struct {
 	ccRequested          string
 	// idleSent is IdlePacketsSent (-1 unknown), from idleSource.
 	idleSent int64
+	// ipBlocked is the tunnel's IP-freeze mark (ServerIPLikelyBlocked).
+	ipBlocked bool
 	// wakes and wakeRedials are Wakes and WakeRedials (-1 unknown), from wakeSource.
 	wakes, wakeRedials int64
 	// idleRamps is IdleKeeperRamps (-1 unknown), from rampSource.
@@ -331,6 +338,9 @@ func (s *session) wireSnapshot() wireTotals {
 	totals.idleSent = -1
 	if source, ok := s.tunnel.(idleSource); ok {
 		totals.idleSent = source.IdlePacketsSent()
+	}
+	if b, ok := s.tunnel.(interface{ ServerIPLikelyBlocked() bool }); ok {
+		totals.ipBlocked = b.ServerIPLikelyBlocked()
 	}
 	totals.wakes, totals.wakeRedials = -1, -1
 	if source, ok := s.tunnel.(wakeSource); ok {

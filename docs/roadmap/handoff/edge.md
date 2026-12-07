@@ -404,7 +404,11 @@ from the 33rd; stock quic-go's HTTP/3 server and a Go TLS server accepted every 
   that finishes its handshake displaces anyone (TestAdmissionRefusesBeforeClosing). Spoofed Initials meet Retry at
   half the room left, so they never fill the budget's last places (TestSpoofedHandshakesKeepNoCarrierOut, MaxPeers −
   1 carriers). Evicted and closed QUIC connections close as quic-go's HTTP/3 idle close: H3_NO_ERROR and the reason
-  "idle timeout" (TestAdmissionParity asserts it).
+  "idle timeout" (TestAdmissionParity asserts it). An overflow slot never takes another overflow handshake's place
+  (that frees none in the room), and a newcomer that closes one takes its place in the overflow
+  (TestOverflowNeverPaysWithOverflow). Residual (R3): in a full room any validated newcomer may close an unserved
+  handshake of 3 s or more, so genuinely slow honest handshakes (high loss, satellite) are the exposed ones; under
+  such an attack the honest share of the room follows the honest clients' Initial rate against the attacker's.
 - TCP: 64 unauthorized connections per address (was 32), the /24 bound 128 and the total 512 unchanged; over it the
   address's own oldest idle connection is closed. Shape T's twin address keeps the 1 s guard for an address's own
   connections too (newTwinAdmission): they leave the admission when spliced, and a newcomer evicting one still on its

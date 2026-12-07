@@ -9,24 +9,29 @@ struct BundleSigning: Equatable, Sendable {
     var bundleIdentifier: String?
     /// `CFBundleVersion` (C5).
     var build: String?
+    /// Info.plist `CuvenCommit`: the commit CI built it from.
+    var commit: String?
     var signature: CodeSignature
     var profile: ProvisioningProfile.Reading
 
     init(bundleIdentifier: String?, build: String?, signature: CodeSignature, profile: ProvisioningProfile.Reading) {
         self.bundleIdentifier = bundleIdentifier
         self.build = build
+        self.commit = nil
         self.signature = signature
         self.profile = profile
     }
 
     /// Reads the bundle's executable and embedded.mobileprovision. Call it off the main actor.
     static func read(_ bundle: Bundle) -> BundleSigning {
-        BundleSigning(
+        var reading = BundleSigning(
             bundleIdentifier: bundle.bundleIdentifier,
             build: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
             signature: CodeSignature.read(contentsOf: bundle.executableURL),
             profile: ProvisioningProfile.read(contentsOf: bundle.bundleURL.appendingPathComponent("embedded.mobileprovision"))
         )
+        reading.commit = bundle.object(forInfoDictionaryKey: AppVersionText.commitKey) as? String
+        return reading
     }
 
     var applicationIdentifier: String? { signature.entitlements?.applicationIdentifier }

@@ -405,6 +405,8 @@ type https3SlotKey struct{}
 type https3Slot struct {
 	admission *https3Admission
 	claimed   atomic.Bool
+	// trm is the connection's carrier session's TCP-TERM streams while a session granted trm runs (tcp_term.go).
+	trm atomic.Pointer[tcpTermSession]
 	// active counts the requests HTTP/3 is handling on the connection.
 	active atomic.Int32
 	// Guarded by admission.mu.
@@ -608,6 +610,11 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	if full && !verified {
 		return nil, errHTTPS3Busy // an unvalidated newcomer (spoofable) closes nothing and never overflows
 	}
+	if !verified || !(overShare || full) {
+		// Nothing to close (an unvalidated newcomer closes nothing): no scan of the slots under the mutex for an
+		// Initial whose address may be spoofed (R3).
+		return a.admitLocked(ctx, bucket, prefix, now, verified, false), nil
+	}
 	stalledOwn, stalledAny := a.countStalledLocked(now, own, 1), a.countStalledLocked(now, anySlot, 2)
 	// Closing the address's own stalled handshake (over its share) frees a place; the room is then full only if it
 	// still is, and needs a place no other stalled handshake gives: the overflow.
@@ -628,6 +635,11 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	if full && !overflow && a.closeStalledLocked(now, anySlot) == closedOverflow {
 		overflow = true
 	}
+	return a.admitLocked(ctx, bucket, prefix, now, verified, overflow), nil
+}
+
+// admitLocked adds the newcomer's slot as an unfinished handshake and returns its connection's context.
+func (a *https3Admission) admitLocked(ctx context.Context, bucket, prefix netip.Addr, now time.Time, verified, overflow bool) context.Context {
 	if overflow {
 		a.overflow++
 	}
@@ -645,7 +657,7 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	// HTTP/3 never accepts (a ClientHello split over Initials, only the first sent).
 	connCtx, cancel := context.WithCancelCause(context.WithValue(ctx, https3SlotKey{}, slot))
 	slot.abort = func() { cancel(errStalledHandshake) }
-	return connCtx, nil
+	return connCtx
 }
 
 // countStalledLocked counts, up to limit, the unfinished handshakes closeStalledLocked could close for match.
@@ -1020,6 +1032,9 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.awaitHandshake(r) {
 		return
 	}
+	if h.serveConnectTCP(w, r) {
+		return
+	}
 	if h.hub.speed.serve(w, r) {
 		return
 	}
@@ -1033,6 +1048,24 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.decoy.ServeHTTP(w, r)
+}
+
+// serveConnectTCP handles a TCP-TERM CONNECT stream (tcp_term.go) and reports whether it did: only on a connection
+// whose carrier session was granted trm, with that session's authorization; anything else is the decoy's.
+func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bool {
+	if !isConnectTCP(r) {
+		return false
+	}
+	slot, _ := r.Context().Value(https3SlotKey{}).(*https3Slot)
+	if slot == nil {
+		return false
+	}
+	trm := slot.trm.Load()
+	if trm == nil || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(trm.authorization)) {
+		return false
+	}
+	trm.serveConnectTCP(w, r, w.(http3.HTTPStreamer).HTTPStream())
+	return true
 }
 
 // serveConnectUDP handles an authorized CONNECT-UDP request and reports
@@ -1185,6 +1218,12 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		}()
 	} else {
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+	}
+	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
+		// TCP-TERM: this session's CONNECT streams, on this connection only, while the session runs.
+		trm := h.hub.tcpTerm.newSession(ctx, bearer)
+		slot.trm.Store(trm)
+		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 	}
 	h.hub.runSession(ctx, cancel, carrier, codec, granted)
 	return true

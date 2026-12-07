@@ -157,6 +157,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if !m.confirmStall(ctx, ac) {
 		return
 	}
+	m.noteStall(ac, time.Now()) // the IP-freeze rule
 	if ac.conn.kind() == CarrierHTTPS3 {
 		if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
 			m.migrations.Add(1)
