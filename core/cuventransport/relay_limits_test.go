@@ -407,14 +407,16 @@ func TestRelayCGNATDevices(t *testing.T) {
 }
 
 // confirmDevice opens a session from client under codec with its own
-// WireGuard index and has the upstream answer with frame.
+// WireGuard index and has the upstream answer with frame. It returns the
+// session's upstream address.
 func confirmDevice(t *testing.T, r *udpRelay, upstream, client *net.UDPConn, codec *Codec, now time.Time,
-	index uint32, frame []byte) {
+	index uint32, frame []byte) netip.AddrPort {
 	t.Helper()
 	r.deliver(now, socketAddr(client), encode(t, codec, Data, transportData(index, 0)))
 	_, peer := read(t, upstream)
 	write(t, upstream, peer, frame)
 	read(t, client)
+	return peer
 }
 
 // cookieReply is a WireGuard cookie reply (type 3, 64 bytes).
@@ -659,5 +661,64 @@ func TestRelayCookieSessionWaitsForRetry(t *testing.T) {
 	r.sweep(now.Add(cookiePeerTTL))
 	if r.peers[socketAddr(cookie)] != nil {
 		t.Fatal("the cookie-answered session outlived cookiePeerTTL")
+	}
+}
+
+// TestRelaySettleEndsLeastRecentlyAnswered (R1): on a shared key at its cap,
+// a rebinding device's new session ends the key's session WireGuard answered
+// least recently (the device's abandoned one), not another device that
+// connected first and is still answered.
+func TestRelaySettleEndsLeastRecentlyAnswered(t *testing.T) {
+	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 2})
+	codec := testVersionCodec(t, 7, Version3)
+	now := time.Now()
+	b, a, rebound := localSocket(t), localSocket(t), localSocket(t)
+	bUp := confirmDevice(t, r, upstream, b, codec, now, 1, wireGuardData(9))
+	confirmDevice(t, r, upstream, a, codec, now.Add(time.Millisecond), 2, wireGuardData(9))
+	confirmDevice(t, r, upstream, rebound, codec, now.Add(2*time.Millisecond), 3, wireGuardData(9))
+	time.Sleep(2 * time.Millisecond)          // distinct answer times
+	write(t, upstream, bUp, wireGuardData(8)) // WireGuard keeps answering B; A was abandoned
+	read(t, b)
+	sendData(t, r, upstream, rebound, codec, now.Add(3*time.Millisecond), 3, 1)
+	if r.peers[socketAddr(a)] != nil || r.peers[socketAddr(b)] == nil || r.peers[socketAddr(rebound)] == nil {
+		t.Fatalf("a=%v b=%v rebound=%v: the active device's session was ended", r.peers[socketAddr(a)] != nil,
+			r.peers[socketAddr(b)] != nil, r.peers[socketAddr(rebound)] != nil)
+	}
+}
+
+// TestRelayOverCapSlotPerKey (R1): a replay feed of one key's envelopes from
+// many addresses holds at most that key's one over-cap slot. It cannot starve
+// another key's rebinding, and the key's real client takes the slot back on
+// its next packet and settles once WireGuard answers it.
+func TestRelayOverCapSlotPerKey(t *testing.T) {
+	keyA, keyB := bytes.Repeat([]byte{1}, KeySize), bytes.Repeat([]byte{2}, KeySize)
+	r, upstream := newTestRelay(t, RelayConfig{Keys: [][]byte{keyA, keyB}, MaxPeers: 64, MaxSessionsPerKey: 1})
+	codecA, codecB := testVersionCodec(t, 1, Version3), testVersionCodec(t, 2, Version3)
+	now := time.Now()
+	a, b := localSocket(t), localSocket(t)
+	confirmDevice(t, r, upstream, a, codecA, now, 1, wireGuardData(9))
+	confirmDevice(t, r, upstream, b, codecB, now, 2, wireGuardData(9))
+	// A feed of key A newcomers that WireGuard never answers.
+	for i := range 12 {
+		now = now.Add(time.Millisecond)
+		r.deliver(now, socketAddr(localSocket(t)), encode(t, codecA, Data, transportData(uint32(100+i), 0)))
+		read(t, upstream)
+		if r.overKey != 1 {
+			t.Fatalf("after %d replays: %d over-cap sessions, want 1", i+1, r.overKey)
+		}
+	}
+	// Key B's device rebinds meanwhile and settles.
+	reboundB := localSocket(t)
+	confirmDevice(t, r, upstream, reboundB, codecB, now.Add(time.Millisecond), 200, wireGuardData(9))
+	sendData(t, r, upstream, reboundB, codecB, now.Add(2*time.Millisecond), 200, 1)
+	if r.peers[socketAddr(b)] != nil || r.peers[socketAddr(reboundB)] == nil {
+		t.Fatal("key B's rebinding was starved by key A's replay feed")
+	}
+	// Key A's real client takes its key's slot from the feed and settles.
+	reboundA := localSocket(t)
+	confirmDevice(t, r, upstream, reboundA, codecA, now.Add(3*time.Millisecond), 300, wireGuardData(9))
+	sendData(t, r, upstream, reboundA, codecA, now.Add(4*time.Millisecond), 300, 1)
+	if r.peers[socketAddr(a)] != nil || r.peers[socketAddr(reboundA)] == nil || r.overKey != 0 {
+		t.Fatalf("key A's real client did not win its slot: %d over-cap", r.overKey)
 	}
 }

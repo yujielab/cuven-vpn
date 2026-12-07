@@ -336,8 +336,8 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 		if !eligible(ac) {
 			return 0, false
 		}
-		if dupSendHook != nil {
-			dupSendHook(message, ac)
+		if hook := dupSendHook.Load(); hook != nil {
+			(*hook)(message, ac)
 		}
 		wire, err := m.send(ac, cuventransport.Data, message)
 		return wire, err == nil
@@ -346,7 +346,7 @@ func withFlowDuplication(on bool, mtu int, m *carrierManager, t *memoryTUN, b *r
 }
 
 // dupSendHook, set only by tests, sees each copy and the carrier it is sent on.
-var dupSendHook func(message []byte, ac *activeCarrier)
+var dupSendHook atomic.Pointer[func(message []byte, ac *activeCarrier)]
 
 // handshakeComplete reports whether an HTTPS/3 carrier's QUIC handshake has completed. Before it (快速恢复连接's
 // 0-RTT) no copy is sent: a copy must never travel as 0-RTT data. Defence in depth: today a carrier is installed

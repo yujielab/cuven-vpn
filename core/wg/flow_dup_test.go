@@ -499,7 +499,7 @@ func TestFlowDuplicationCoalescing(t *testing.T) {
 	processGrants = &grantMemory{granted: map[string]struct{}{}}
 	var mu sync.Mutex
 	var early, sent int
-	dupSendHook = func(_ []byte, ac *activeCarrier) {
+	hook := func(_ []byte, ac *activeCarrier) {
 		h3, ok := ac.conn.(*https3Carrier)
 		mu.Lock()
 		defer mu.Unlock()
@@ -508,7 +508,8 @@ func TestFlowDuplicationCoalescing(t *testing.T) {
 			early++
 		}
 	}
-	t.Cleanup(func() { EnableCoalescing(false); processGrants = saved; dupSendHook = nil })
+	dupSendHook.Store(&hook)
+	t.Cleanup(func() { EnableCoalescing(false); processGrants = saved; dupSendHook.Store(nil) })
 	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegCW)}
 	env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{EarlyData: true})
 	cfg := env.cfg
