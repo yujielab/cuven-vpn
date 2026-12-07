@@ -686,4 +686,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(row(DiagnosticsDocument.make(f), 3, "路由")?.value,
                        "全部网络 开 · 强制路由 关 · 按需连接 开 · 设备通信 可绕过")
     }
+
+    /// F7: 诊断 carries 监控's key-exchange rows while connected, none otherwise.
+    func testKeyExchangeRowsWhileConnected() {
+        XCTAssertNil(row(DiagnosticsDocument.make(facts()), 3, "密钥交换 · TLS"))
+        var f = facts()
+        f.keyExchange = KeyExchangeRows.rows(transport: "cuvenWG", carrier: "https3", tlsGroup: "X25519MLKEM768")
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(row(document, 3, "密钥交换 · TLS")?.value, "X25519MLKEM768（混合后量子）")
+        XCTAssertEqual(row(document, 3, "密钥交换 · WireGuard")?.value, "X25519（Noise IK）")
+        XCTAssertNotNil(row(document, 3, "密钥交换 · 信封"))
+        XCTAssertTrue(document.text.contains("密钥交换 · TLS：X25519MLKEM768（混合后量子）"))
+    }
 }

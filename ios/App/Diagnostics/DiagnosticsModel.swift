@@ -146,7 +146,10 @@ final class DiagnosticsModel {
             ),
             serverName: vpn.configuredProfile.map(DiagnosticsFacts.ServerName.of),
             http3Packets: snapshot?.http3Packets,
-            serverIPLikelyBlocked: snapshot?.serverIPLikelyBlocked == true
+            serverIPLikelyBlocked: snapshot?.serverIPLikelyBlocked == true,
+            keyExchange: snapshot.map {
+                KeyExchangeRows.rows(transport: $0.transport, carrier: $0.carrier, tlsGroup: $0.keyExchange)
+            }
         )
         document = DiagnosticsDocument.make(facts)
     }
