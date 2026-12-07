@@ -24,7 +24,7 @@ import (
 func main() {
 	speed.RunRole() // the origin, driver, wg and solomon roles re-execute this binary
 	var o matrix.Options
-	var rivals, paths, measures string
+	var rivals, paths, measures, extra string
 	quick := flag.Bool("quick", false, "quick A/B: n=3, one path (first of -paths, default clean), 10 s windows, 5 pages, 5 s outage; pick the pair with -solomon/-rivals")
 	smoke := flag.Bool("smoke", false, "smoke run: n=1, the clean path, 5 s windows, 3 pages (wiring check, never a result)")
 	flag.StringVar(&o.Bin, "bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
@@ -40,6 +40,7 @@ func main() {
 	flag.DurationVar(&o.Outage, "outage", 10*time.Second, "reconnect cell's path outage")
 	flag.IntVar(&o.PageLoads, "pages", 10, "pages per page-distribution run")
 	flag.StringVar(&o.Relay, "relay", "", "prebuilt cuven-wg-relay (empty: build from this checkout)")
+	flag.StringVar(&extra, "extra", "", "comma-separated scorecard JSON files from other harnesses (e.g. core/wg's cost cell) to add to MATRIX.md")
 	flag.Parse()
 	split := func(s string) []string {
 		var out []string
@@ -50,7 +51,7 @@ func main() {
 		}
 		return out
 	}
-	o.Rivals, o.Paths, o.Measures = split(rivals), split(paths), split(measures)
+	o.Rivals, o.Paths, o.Measures, o.Extra = split(rivals), split(paths), split(measures), split(extra)
 	if o.Rivals == nil {
 		o.Rivals = []string{}
 	}

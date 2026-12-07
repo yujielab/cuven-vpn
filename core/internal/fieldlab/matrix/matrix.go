@@ -13,6 +13,7 @@
 package matrix
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -69,6 +70,9 @@ type Options struct {
 	PageLoads       int
 	// Relay is a prebuilt cuven-wg-relay (empty: built from this checkout into a temporary directory).
 	Relay string
+	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
+	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
+	Extra []string
 	// Log receives progress lines.
 	Log func(format string, args ...any)
 }
@@ -212,6 +216,32 @@ func Run(o Options) error {
 	}
 	o.Log("contenders: %s", strings.Join(names, ", "))
 	var cards []*fieldlab.Scorecard
+	var extra []*fieldlab.Scorecard
+	for _, f := range o.Extra {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		var sc fieldlab.Scorecard
+		if err := json.Unmarshal(data, &sc); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+		// One card per path, so each renders as its own table.
+		byPath := map[string]*fieldlab.Scorecard{}
+		for _, c := range sc.Cells {
+			if byPath[c.Path] == nil {
+				cp := sc
+				cp.Cells = nil
+				byPath[c.Path] = &cp
+				extra = append(extra, byPath[c.Path])
+			}
+			c.Finish()
+			byPath[c.Path].Cells = append(byPath[c.Path].Cells, c)
+		}
+	}
+	writeTable := func() error {
+		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(append(slices.Clone(cards), extra...), rows, o)), 0o644)
+	}
 	for _, mp := range speed.MatrixPaths() {
 		if len(o.Paths) > 0 && !slices.Contains(o.Paths, mp.Key) {
 			continue
@@ -255,11 +285,11 @@ func Run(o Options) error {
 		}
 		cards = append(cards, sc)
 		// The table is rewritten after every path, so an interrupted run keeps what it measured.
-		if err := os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(cards, rows, o)), 0o644); err != nil {
+		if err := writeTable(); err != nil {
 			return err
 		}
 	}
-	return nil
+	return writeTable()
 }
 
 func newScorecard(o Options, missing []string) *fieldlab.Scorecard {
