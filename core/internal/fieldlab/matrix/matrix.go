@@ -108,6 +108,9 @@ func (o *Options) defaults() {
 // ParseSolomon parses DefaultSolomon's format.
 func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 	var out []speed.Protocol
+	if strings.TrimSpace(spec) == "none" { // rival rows only (joined by -merge with another host's Solomon rows)
+		return nil, nil
+	}
 	for _, item := range strings.Split(spec, ";") {
 		item = strings.TrimSpace(item)
 		if item == "" {
