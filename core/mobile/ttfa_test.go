@@ -228,6 +228,25 @@ func TestSwitchRedialsDoH(t *testing.T) {
 	}
 }
 
+// TestSwitchDuringDial: a switch while a DoH dial through the old relay is still in flight (the race's second
+// connection, dialing since the last query). The reset cancels that dial; it used to complete afterwards and leave a
+// dead connection that held the next query for the dial or exchange timeout (about 1 in 7 switches).
+func TestSwitchDuringDial(t *testing.T) {
+	rtt := 60 * time.Millisecond
+	for i := range 25 {
+		rig := newTTFARig(t, rtt, ttfaConfig[:len(ttfaConfig)-1]+`,"plain":"192.0.2.53","coldPlain":true}`)
+		rig.connect(false)
+		rig.ask(5 * time.Second)
+		rig.connect(true)
+		time.Sleep(5 * rtt)
+		if d, ok := rig.ask(5 * time.Second); !ok || d > 10*rtt {
+			t.Fatalf("switch %d: answer ok=%v after %v (RTT %v)", i, ok, d, rtt)
+		}
+		rig.res.Close()
+		rig.engine.Stop()
+	}
+}
+
 // TestAttachBeforeStartPrewarms: a resolver attached while the engine still handshakes dials DoH as soon as the
 // engine runs, so the first query does not wait for a TCP retransmission of a SYN sent into a stopped engine.
 func TestAttachBeforeStartPrewarms(t *testing.T) {
