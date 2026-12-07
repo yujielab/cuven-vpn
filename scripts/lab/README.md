@@ -41,14 +41,31 @@ These figures are estimates from the smoke run on a 4-CPU container, scaled up.
 | One path class (11 rows × 10 runs) | about 3 h clean; 5–6 h at 10 % loss and 300 ms, where page loads are slower |
 | Whole matrix (9 classes) | about 30–40 h on 4 CPUs, plus reruns of void runs |
 
-To finish sooner, split the path classes across hosts, one lab per host. Give each host its own `-paths` list and
-pass every host's JSON to one run with `-extra`, or read the per-path scorecards side by side:
+### Three hosts (the planned final run)
+
+Run one lab per container, all on the same final sha, with the same flags apart from `-paths`. The split balances
+the estimated hours (loss10 ≈ 6 h, rtt300 ≈ 5 h, loss3 ≈ 4 h, loss1, rtt150, policed and bloated ≈ 3.5 h each,
+clean and udpblock ≈ 3 h each):
 
 ```sh
-sudo scripts/lab/matrix.sh /tmp/m-a -paths clean,loss1,loss3
-sudo scripts/lab/matrix.sh /tmp/m-b -paths loss10,rtt150,rtt300
-sudo scripts/lab/matrix.sh /tmp/m-c -paths policed,bloated,udpblock
+# host A, ≈ 12.5 h
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-a -paths loss10,clean,loss1
+# host B, ≈ 12 h
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/m-b -paths rtt300,loss3,udpblock
+# host C, ≈ 10.5 h, plus core/wg's paced cost cell (~12 min), which only this host runs
+sudo scripts/lab/matrix.sh /tmp/m-c -paths rtt150,policed,bloated
 ```
+
+Then copy the three OUT directories to one machine. Each one holds `settings.json`, `matrix-<path>.json` and
+`cost-cell.json` if present; the binaries are not needed. Merge them with no lab and no root:
+
+```sh
+cd core && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -merge /tmp/m-a,/tmp/m-b,/tmp/m-c -out /tmp/matrix-final
+```
+
+`-merge` refuses directories that ran with different settings or rows, or that contain the same path class twice.
+It marks the table when the runs measured different commits, and lists any path class missing from all of them.
+The merged `MATRIX.md` lists path classes in the usual order, followed by the cost cell.
 
 ### Rows
 
@@ -70,7 +87,7 @@ asset. GitHub release downloads return 403 in this environment, and `versions.tx
 take the `naiveproxy-*-linux-x64.tar.xz` asset of one release from a machine that can download it, then run:
 
 ```sh
-NAIVE_URL=<asset url> NAIVE_SHA256=<its sha256> scripts/lab/build-rivals.sh
+NAIVE_URL=<asset url> NAIVE_SHA256=<its sha256> scripts/lab/build-rivals.sh   # as root: sudo -E, or build into FIELDLAB_BIN
 ```
 
 Add the pin to `versions.txt` too. Every other rival is built from its source pin by `build-rivals.sh`, which checks
