@@ -43,6 +43,9 @@ type supervisor struct {
 	// the next recover; preMigrationFailed says a QUIC migration on the new path failed before it.
 	pre                *predial
 	preMigrationFailed bool
+	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
+	preTimer  *time.Timer
+	suspectAt time.Time
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -112,6 +115,11 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleStall(ctx, s)
 		case <-m.checkCh:
 			m.handleStall(ctx, s)
+		case <-m.suspectCh:
+			m.handleSuspect(ctx, s)
+		case <-timerC(s.preTimer):
+			s.preTimer = nil
+			s.dropPredial()
 		case <-m.netCh:
 			m.handleNetwork(ctx, s)
 		case <-m.switchCh:
@@ -159,9 +167,9 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac == nil || !m.pathUsable() {
 		return
 	}
-	// REL-2 / PROBE-4: pre-dial a replacement beside the probe (carriers_predial.go).
-	s.dropPredial()
-	pre := m.startPredial(ctx, m.currentHint(), false, false)
+	// REL-2 / PROBE-4: pre-dial a replacement beside the probe, or keep the one suspicion started
+	// (carriers_predial.go).
+	pre := m.predialForStall(ctx, s)
 	if !m.confirmStall(ctx, ac) {
 		pre.discard()
 		return
@@ -170,7 +178,10 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac.conn.kind() == CarrierHTTPS3 {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
 		if !(pre.ready() && predialSkipMigrate.Load()) {
-			if err := m.migrate(ctx, ac, m.currentHint()); err == nil {
+			mctx, cancel := m.migrationBudget(ctx, pre)
+			err := m.migrate(mctx, ac, m.currentHint())
+			cancel()
+			if err == nil {
 				pre.discard()
 				m.migrations.Add(1)
 				// The throttle windows measured the stalled path.
@@ -249,7 +260,10 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		if kind == CarrierHTTPS3 && !ac.path.SameInterface(hint) {
 			pre = m.startPredial(ctx, hint, true, true)
 		}
-		if err := m.migrate(ctx, ac, hint); err == nil {
+		mctx, cancel := m.migrationBudget(ctx, pre)
+		err := m.migrate(mctx, ac, hint)
+		cancel()
+		if err == nil {
 			pre.discard()
 			m.migrations.Add(1)
 			m.pathChanged(s)

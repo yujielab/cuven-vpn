@@ -209,7 +209,9 @@ type carrierManager struct {
 	// redialCh: Tunnel.Wake after a sleep longer than the idle timeout (DESIGN19 REL-B).
 	redialCh chan struct{}
 	checkCh  chan struct{}
-	throttle chan struct{}
+	// suspectCh: the watchdog's early suspicion or an OS path-risk hint (carriers_predial.go).
+	suspectCh chan struct{}
+	throttle  chan struct{}
 	sendSeen atomic.Bool
 	watchdog *netpath.Watchdog
 	// peerKeepalive is Peer.SendKeepalive once the peer is configured.
@@ -241,11 +243,13 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		switchCh:     make(chan struct{}, 1),
 		redialCh:     make(chan struct{}, 1),
 		checkCh:      make(chan struct{}, 1),
+		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
 	}
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
+	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)
 	// The throttle shadow's candidate: a throttle module's classifier when one is in use.
 	if p := activeThrottle.Load(); p != nil {
 		m.shadow.classifier = p.Classifier
