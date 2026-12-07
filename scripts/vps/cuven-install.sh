@@ -1741,7 +1741,7 @@ check_relay_features() {
 relay_has_flag() {
     local help
     help=$("${2:-$RELAY_BIN}" -h 2>&1 || true)
-    grep -q -- "^  -$1\b" <<<"$help"
+    grep -qE -- "^  -$1( |$)" <<<"$help"
 }
 
 # setup_decoy copies --decoy-dir to $DECOY_DEST, readable by the relay, or
