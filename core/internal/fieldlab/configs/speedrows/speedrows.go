@@ -332,3 +332,15 @@ func Available(p configs.Protocol, bin string) error {
 	}
 	return nil
 }
+
+// NoUDP implements speed.UDPless: NaiveProxy carries TCP only (its client offers SOCKS5 CONNECT, no UDP
+// ASSOCIATE), so the UDP cells report its row as not run. VLESS+REALITY's xray client enables SOCKS5 UDP
+// ("udp": true; VLESS carries it as UDP-over-TCP, XUDP), so it is measured like the others.
+func (r Rival) NoUDP() string {
+	if r.Protocol == configs.Naive {
+		return "NaiveProxy carries TCP only (SOCKS5 CONNECT, no UDP ASSOCIATE)"
+	}
+	return ""
+}
+
+var _ speed.UDPless = Rival{}

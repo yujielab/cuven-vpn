@@ -113,7 +113,7 @@ func TestIntegrationDownstreamShaping(t *testing.T) {
 // TestIntegrationTunnelCC: Config.TunnelCC asks an HTTPS/3 relay for the downlink controller (E4); 自动 resolves
 // through CCChooser at the carrier connection; the TCP carrier never gets one; NewReno asks for nothing.
 func TestIntegrationTunnelCC(t *testing.T) {
-	cc := cuventransport.NegSetOf(cuventransport.NegTCC, cuventransport.NegBB3)
+	cc := cuventransport.NegSetOf(cuventransport.NegTCC, cuventransport.NegBB3, cuventransport.NegBB1)
 	offer := cuventransport.Negotiation{Offer: cc}
 	var chosen atomic.Int32
 	for _, test := range []struct {
@@ -127,8 +127,9 @@ func TestIntegrationTunnelCC(t *testing.T) {
 		{"bbr3", CarrierHTTPS3, TunnelCCBBR3, nil, cuventransport.NegSetOf(cuventransport.NegBB3)},
 		{"newreno", CarrierHTTPS3, TunnelCCNewReno, nil, 0},
 		{"auto without chooser", CarrierHTTPS3, TunnelCCAuto, nil, 0},
+		// 自动 uploads with its pick and downloads with its own download controller (BBRv1, bb1), whatever it picked.
 		{"auto choosing bbr3", CarrierHTTPS3, TunnelCCAuto, func() TunnelCC { chosen.Add(1); return TunnelCCBBR3 },
-			cuventransport.NegSetOf(cuventransport.NegBB3)},
+			cuventransport.NegSetOf(cuventransport.NegBB1)},
 		{"tcp carrier", CarrierTCP, TunnelCCBBR3, nil, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
