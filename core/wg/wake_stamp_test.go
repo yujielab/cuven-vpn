@@ -120,3 +120,37 @@ func TestRedialAfterSleepChecksAgain(t *testing.T) {
 	}
 	client.Wake(false)
 }
+
+// TestWakeCounts (for 对比测试, app's request): Wakes counts every Wake that ended a Sleep; WakeRedials only the
+// redials the supervisor performed, not a wake whose carrier was spared or whose switch was off.
+func TestWakeCounts(t *testing.T) {
+	var none *Tunnel
+	if w, r := none.WakeCounts(); w != -1 || r != -1 {
+		t.Fatalf("nil tunnel: %d, %d", w, r)
+	}
+	client, _, ctx := openWake(t, true)
+	m := client.mgr
+	if w, r := client.WakeCounts(); w != 0 || r != 0 {
+		t.Fatalf("after open: %d wakes, %d redials", w, r)
+	}
+	client.Wake(true) // not asleep: no wake
+	sleepPast(client)
+	client.Wake(false) // a wake, the switch off: no redial
+	sleepPast(client)
+	if err := m.migrate(ctx, m.current.Load(), m.currentHint()); err != nil { // fresh: spared
+		t.Fatal(err)
+	}
+	client.Wake(true)
+	sleepPast(client)
+	before := m.reconnects.Load()
+	client.Wake(true) // stale: redialled
+	for m.reconnects.Load() == before {
+		if ctx.Err() != nil {
+			t.Fatal("no redial")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if w, r := client.WakeCounts(); w != 3 || r != 1 {
+		t.Fatalf("%d wakes, %d redials, want 3 and 1", w, r)
+	}
+}
