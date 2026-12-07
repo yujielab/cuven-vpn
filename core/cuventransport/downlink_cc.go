@@ -18,7 +18,7 @@ import (
 // the relay is not running. Sessions that asked for nothing are not touched. Only HTTPS/3 sessions are granted a
 // downlink controller at all (negotiateCarrier).
 
-// DownlinkSwitch applies controller (NegTCC or NegBB3) to an authorized session's connection. Contract: it is all or
+// DownlinkSwitch applies controller (NegTCC, NegBB3 or NegBB1) to an authorized session's connection. Contract: it is all or
 // nothing. When it returns an error or panics, the connection must still run the controller it had before the call
 // (patch 19's Conn.SetCongestionControl promises the same; third_party/quic-go/CUVEN.md row 19), because the relay
 // then withdraws the grant and the session goes on with that controller. cuven-wg-relay sets it
@@ -34,13 +34,19 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 		return granted, headers
 	}
 	controller := NegTCC
-	if want.Has(NegBB3) {
+	switch {
+	case want.Has(NegBB3):
 		controller = NegBB3
+	case want.Has(NegBB1):
+		controller = NegBB1
 	}
 	if DownlinkSwitch != nil && switchDownlink(conn, controller) == nil {
-		if controller == NegBB3 {
+		switch controller {
+		case NegBB3:
 			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBBR3 })
-		} else {
+		case NegBB1:
+			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBBR1 })
+		default:
 			h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierDownlinkBreaker })
 		}
 		return granted, headers

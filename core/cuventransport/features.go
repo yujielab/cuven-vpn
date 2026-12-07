@@ -81,6 +81,7 @@ const (
 	NegEV4   NegBit = 19 // ENVELOPE-V4: the 21 B envelope on the HTTPS carriers, granted per carrier kind
 	NegE4C   NegBit = 20 // ENVELOPE-V4 §4.1a: with ev4, ChaCha20-Poly1305 instead of AES-256-GCM (client lacks hardware AES)
 	NegTrm   NegBit = 21 // TCP-TERM (DECISIONS #7): the relay terminates TCP on CONNECT streams, 标准模式 only
+	NegBB1   NegBit = 22 // Solomon push: the relay sends this session's downlink with BBRv1 (lossy or long paths)
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -89,7 +90,7 @@ const (
 var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
-	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm",
+	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.

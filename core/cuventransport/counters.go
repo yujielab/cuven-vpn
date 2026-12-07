@@ -64,6 +64,8 @@ type RelayCounters struct {
 	// tcc, bb3) the relay installed; CarrierDownlinkWithdrawn those whose grant it withdrew because the switch failed
 	// (the session keeps the relay-wide sender), so a withdrawn grant cannot hide in a lab's result.
 	CarrierDownlinkBreaker, CarrierDownlinkBBR3, CarrierDownlinkWithdrawn atomic.Uint64
+	// CarrierDownlinkBBR1 counts HTTPS/3 sessions granted bb1 whose switch to BBRv1 took (Solomon push).
+	CarrierDownlinkBBR1 atomic.Uint64
 }
 
 // Snapshot returns the counters by name, for the operator endpoint.
@@ -94,6 +96,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"twin_refused":                  c.TwinRefused.Load(),
 		"carrier_downlink_breaker":      c.CarrierDownlinkBreaker.Load(),
 		"carrier_downlink_bbr3":         c.CarrierDownlinkBBR3.Load(),
+		"carrier_downlink_bbr1":         c.CarrierDownlinkBBR1.Load(),
 		"carrier_downlink_withdrawn":    c.CarrierDownlinkWithdrawn.Load(),
 	}
 }

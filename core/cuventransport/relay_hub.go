@@ -212,7 +212,7 @@ func (h *relayHub) negotiateTCP(value string) (ClientFeatures, bool, grant, rela
 }
 
 // downlinkCC are the positions that choose the session's downlink controller (DESIGN17 E4).
-var downlinkCC = NegSetOf(NegTCC, NegBB3)
+var downlinkCC = NegSetOf(NegTCC, NegBB3, NegBB1)
 
 func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bool, grant, relayHeaders) {
 	client, ok := ParseClientFeatures(value)
