@@ -34,6 +34,7 @@ export PATH LC_ALL=C
     TLS_DIR=$CONF_DIR/tls
     TLS_CERT=$TLS_DIR/cert.pem
     TLS_KEY=$TLS_DIR/key.pem
+    DNS_TOKEN=$CONF_DIR/dns-token
     WG_DIR=$ROOT/etc/wireguard
     WG_CONF=$WG_DIR/wg-cuven.conf
     CODES=$CONF_DIR/codes
@@ -208,6 +209,7 @@ load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
     S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0
+    S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -228,6 +230,9 @@ load_settings() {
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
         release_seq) [[ $value =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "$SETTINGS: invalid release_seq" ;;
         tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
+        wildcard_domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid wildcard_domain" ;;
+        wildcard_label) [[ -z $value ]] || valid_wildcard_label "$value" || die "$SETTINGS: invalid wildcard_label" ;;
+        wildcard_mode) [[ $value =~ ^(|dns|cert)$ ]] || die "$SETTINGS: invalid wildcard_mode" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
         case $key in
@@ -251,10 +256,29 @@ load_settings() {
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
+        wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
+        wildcard_label) S_WILDCARD_LABEL=$value ;;
+        wildcard_mode) S_WILDCARD_MODE=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
     [[ -n $S_HOST && -n $S_PORT ]] || die "$SETTINGS lacks host or port"
+    [[ -z $S_WILDCARD_DOMAIN || ( -n $S_WILDCARD_LABEL && -n $S_WILDCARD_MODE ) ]] ||
+        die "$SETTINGS: wildcard_domain needs wildcard_label and wildcard_mode"
+}
+
+# valid_wildcard_label accepts the relay's random server-name label (C17/I19):
+# a lowercase letter, then 7 to 11 lowercase letters or digits.
+valid_wildcard_label() { [[ $1 =~ ^[a-z][a-z0-9]{7,11}$ ]]; }
+
+# server_name prints the name clients send (SNI): the random label under the
+# wildcard domain, else the --domain name, else nothing.
+server_name() {
+    if [[ -n $S_WILDCARD_DOMAIN ]]; then
+        printf '%s\n' "$S_WILDCARD_LABEL.$S_WILDCARD_DOMAIN"
+    elif [[ -n $S_DOMAIN ]]; then
+        printf '%s\n' "$S_DOMAIN"
+    fi
 }
 
 # write_file atomically replaces path with standard input, owned by owner
@@ -486,8 +510,8 @@ admin() {
 server_arguments() {
     local pin
     printf '%s\n' -host "$S_HOST" -port "$S_PORT"
-    if [[ -n $S_DOMAIN ]]; then
-        printf '%s\n' -sni "$S_DOMAIN"
+    if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
+        printf '%s\n' -sni "$(server_name)"
     else
         pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
         printf '%s\n' -pin "$pin"
@@ -686,8 +710,8 @@ cmd_add_client() {
         payload_arguments+=(-payload-address "$ipv6/128")
     fi
     server_key=$(wg show "$WG_IF" public-key) || die "could not read the server's WireGuard public key"
-    if [[ -n $S_DOMAIN ]]; then
-        payload_arguments+=(-payload-sni "$S_DOMAIN")
+    if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
+        payload_arguments+=(-payload-sni "$(server_name)")
     else
         pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT") || die "could not read the certificate pin of $TLS_CERT"
         payload_arguments+=(-payload-pin "$pin")
@@ -1031,7 +1055,10 @@ cmd_status() {
     printf 'enrollment helper (%s): %s\n' "$ENROLL_UNIT" "$(systemctl is-active "$ENROLL_UNIT" 2>/dev/null || true)"
     printf 'WireGuard (%s): %s\n' "$WG_UNIT" "$(systemctl is-active "$WG_UNIT" 2>/dev/null || true)"
     printf 'server address: %s, UDP and TCP port %s\n' "$S_HOST" "$S_PORT"
-    if [[ -n $S_DOMAIN ]]; then
+    if [[ -n $S_WILDCARD_DOMAIN ]]; then
+        printf 'certificate: wildcard for *.%s (%s; QR codes carry the name %s)\n' "$S_WILDCARD_DOMAIN" \
+            "$([[ $S_WILDCARD_MODE == dns ]] && printf 'DNS-01 through Cloudflare' || printf 'your files')" "$(server_name)"
+    elif [[ -n $S_DOMAIN ]]; then
         printf "certificate: Let's Encrypt for %s (QR codes carry the name)\n" "$S_DOMAIN"
     else
         pin=$("$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT" 2>/dev/null || printf 'unreadable')
@@ -1369,7 +1396,7 @@ cmd_uninstall() {
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl reset-failed "$RELAY_UNIT" "$WG_UNIT" >/dev/null 2>&1 || true
 
-    for file in "$WG_CONF" "$RELAY_KEYS" "$TLS_KEY" "$CLIENTS"; do
+    for file in "$WG_CONF" "$RELAY_KEYS" "$TLS_KEY" "$DNS_TOKEN" "$CLIENTS"; do
         remove_secret_file "$file"
     done
     if [[ -d $STATE_DIR ]]; then
