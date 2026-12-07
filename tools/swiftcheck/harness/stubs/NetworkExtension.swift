@@ -21,6 +21,7 @@ open class NEVPNProtocol {
     public init() {}
     open var serverAddress: String?
     open var passwordReference: Data?
+    open var username: String?
     open var includeAllNetworks = false
     open var enforceRoutes = false
     open var excludeLocalNetworks = false
