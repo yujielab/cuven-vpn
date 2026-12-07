@@ -193,11 +193,19 @@ func (s *RomeServer) LoadUsers() (*RomeUsers, string, error) {
 func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 	users := loaded.users
 	old := s.users.Load()
+	now := s.now()
 	for id, u := range users.byID {
-		if prev := old.lookup(id); prev != nil && prev.rate == u.rate {
+		prev := old.lookup(id)
+		if prev != nil && prev.rate == u.rate {
 			u.limiter = prev.limiter
 		} else {
 			u.limiter = newByteLimiter(u.rate)
+		}
+		switch {
+		case prev != nil && prev.public.Equal(u.public):
+			u.keySince = prev.keySince
+		case old != nil:
+			u.keySince = now // a new user, or a new key: tickets issued until now are refused
 		}
 	}
 	s.users.Store(users)
@@ -427,8 +435,10 @@ func (s *RomeServer) authorize(rc *romeConn, r *http.Request) int {
 		if !a.Early() {
 			tagExport = export
 		}
-		if user == nil || user.disabled || !rome.VerifyTicketTag(&a, t.Secret[:], tagExport, serverName) ||
-			!s.used.Use(t.ID, t.Expires) {
+		// A ticket issued before the user's key changed (or before the user was added again) was the earlier key's:
+		// refused, so a stolen key's holder cannot keep access by chaining tickets. Seconds, as a ticket carries them.
+		if user == nil || user.disabled || (!user.keySince.IsZero() && t.Issued.Unix() <= user.keySince.Unix()) ||
+			!rome.VerifyTicketTag(&a, t.Secret[:], tagExport, serverName) || !s.used.Use(t.ID, t.Expires) {
 			return 0
 		}
 		if old := s.session(t.SessionID, user); old != nil {
@@ -498,6 +508,12 @@ func (s *RomeServer) confirmEarly(rc *romeConn, session *romeSession) {
 func (s *RomeServer) newSession(user *romeUser, rc *romeConn) (*romeSession, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The user was looked up before verification: a reload may have removed or disabled it, or changed its key, since.
+	// ApplyUsers stores the users before it looks for their sessions under s.mu, so a session added here either sees
+	// the new users or is found by that look.
+	if u := s.users.Load().lookup(user.id); u == nil || u.disabled || !u.public.Equal(user.public) {
+		return nil, 0
+	}
 	if s.perUser[user.id] >= user.sessions {
 		return nil, http.StatusTooManyRequests
 	}

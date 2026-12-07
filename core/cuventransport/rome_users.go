@@ -44,6 +44,10 @@ type romeUser struct {
 	// limiter is the user's downlink limit across its sessions; nil without one. Reloads keep a user's limiter
 	// when the rate is unchanged.
 	limiter *byteLimiter
+	// keySince is when this public key took effect for the key ID in this process (a reload that added the user or
+	// changed its key); tickets issued until then were the earlier key's and are refused. Zero for the users of the
+	// first load: no ticket of this process is older.
+	keySince time.Time
 }
 
 type romeUsers struct {
