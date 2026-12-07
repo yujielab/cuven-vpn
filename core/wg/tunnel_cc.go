@@ -13,12 +13,12 @@ const (
 	TunnelCCBreaker                 // 「断路器（实验性）」: NewReno with patch 15; asks for tcc
 	TunnelCCBBR3                    // 「BBRv3（实验性）」: asks for bb3
 	TunnelCCAuto                    // 「自动（实验性）」: Config.CCChooser picks one of the above per carrier connection
-	// TunnelCCBBR1 is only reported (UplinkCCStatus.InEffect), never asked for: BBRv1 (quic-go's
-	// internal/congestion/bbr), TCP-TERM's loss-tolerant outer controller until BBRv3 installs.
+	// TunnelCCBBR1 is BBRv1 (quic-go's internal/congestion/bbr): TCP-TERM's loss-tolerant outer controller until
+	// BBRv3 installs, and 自动's loss-tolerant upload controller (asked for, upload only: no NEG bit for downlink).
 	TunnelCCBBR1
 	// TunnelCCLossTol is the loss-tolerant controller (core/internal/cc/losstol): TCP-TERM's outer controller in 标准
-	// while LossTolerantCC is on (the default), and 自动's upload pick where FEC measures random loss (r17). Asked
-	// for, it uploads with losstol and asks the relay for BBRv3 downlink (bb3; no losstol NEG bit yet).
+	// while LossTolerantCC is on (the default), and 自动's lossy-long uploader with SetLossyUploader("losstol") (r17).
+	// Asked for, upload only: no NEG bit for downlink, as TunnelCCBBR1.
 	TunnelCCLossTol
 )
 
@@ -32,7 +32,7 @@ func resolveTunnelCC(cfg Config) TunnelCC {
 			cc = cfg.CCChooser()
 		}
 	}
-	if cc > TunnelCCBBR3 && cc != TunnelCCLossTol {
+	if cc == TunnelCCAuto || (cc > TunnelCCBBR1 && cc != TunnelCCLossTol) {
 		return TunnelCCNewReno
 	}
 	return cc
@@ -43,7 +43,7 @@ func downlinkCCBits(cc TunnelCC) cuventransport.NegSet {
 	switch cc {
 	case TunnelCCBreaker:
 		return cuventransport.NegSetOf(cuventransport.NegTCC)
-	case TunnelCCBBR3, TunnelCCLossTol:
+	case TunnelCCBBR3:
 		return cuventransport.NegSetOf(cuventransport.NegBB3)
 	}
 	return 0

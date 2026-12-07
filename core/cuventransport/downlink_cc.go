@@ -60,7 +60,7 @@ var TrmBBR3 func() bool
 
 // TrmLossTolerant reports whether sessions granted trm (and not moved to BBRv3 by TrmBBR3) get the loss-tolerant
 // controller (core/internal/cc/losstol) rather than BBRv1: cuven-wg-relay sets it from -trm-cc (default losstol).
-// Nil: BBRv1. Set it before the relay starts.
+// Nil: BBRv1, or BBRv3 under TrmBBR3. It takes precedence over TrmBBR3. Set it before the relay starts.
 var TrmLossTolerant func() bool
 
 // trmController is the loss-tolerant downlink controller of a session granted trm (TCP-TERM, the lead's decision on
@@ -69,11 +69,13 @@ var TrmLossTolerant func() bool
 // controller it is. Only trm sessions get it, and only when they were granted no downlink controller of their own
 // (tcc, bb3).
 func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
-	if TrmBBR3 != nil && TrmBBR3() {
-		return ResumedBBR3(conn), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
-	}
+	// The loss-tolerant controller first: -trm-cc losstol is the trm downlink's own switch, while TrmBBR3 follows the
+	// relay-wide BBRv3 rule (-bbr3-experimental), which may be on for bb3 grants. -trm-cc bbr1 hands it back.
 	if TrmLossTolerant != nil && TrmLossTolerant() {
 		return losstol.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
+	}
+	if TrmBBR3 != nil && TrmBBR3() {
+		return ResumedBBR3(conn), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
 	}
 	return congestion.BBRv1(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
 }

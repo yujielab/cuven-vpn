@@ -106,6 +106,10 @@ type Stats struct {
 	// cut after their first ~16–20 KB, on two carriers or three times in 10 minutes). Cleared by a sustained
 	// connection to it, else after an hour. For 诊断 and the connection card (app).
 	ServerIPLikelyBlocked bool
+	// AutoCarrier and AutoReason are 智能's live carrier choice ("tcp", "quic", "profile"; "" when the engine is off)
+	// and why ("policed UDP", "tcp-better verdict", "server IP likely blocked"; "" when nothing forced it). For 诊断
+	// and 监控 (app).
+	AutoCarrier, AutoReason string
 	// Split envelope pieces sent and received (hs's option C, two pieces per split message; not in DatagramsSent), and
 	// pairs the receiver gave up on; cumulative for the tunnel session, -1 when not counted. Counts only (诊断).
 	SplitPiecesSent, SplitPiecesReceived, SplitIncomplete int64
@@ -154,6 +158,7 @@ func (e *Engine) Stats() *Stats {
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	stats.IdlePacketsSent = wire.idleSent
 	stats.ServerIPLikelyBlocked = wire.ipBlocked
+	stats.AutoCarrier, stats.AutoReason = e.smart.shown()
 	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
 	stats.IdleKeeperRamps = wire.idleRamps
 	wire.shaper.fill(stats)

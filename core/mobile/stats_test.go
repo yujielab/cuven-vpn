@@ -154,6 +154,9 @@ func TestStatsWireSource(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return test.stack, nil })
 			engine := NewEngine()
+			if err := engine.SetTunnelCC(tunnelCCNewReno); err != nil { // 自动 is not chosen (it is the default now)
+				t.Fatal(err)
+			}
 			if err := engine.StartWireGuard("relay.example:443", "private", "public", "", "relay", 1280,
 				false, false, test.https3, "relay.example", "", 0); err != nil {
 				t.Fatal(err)

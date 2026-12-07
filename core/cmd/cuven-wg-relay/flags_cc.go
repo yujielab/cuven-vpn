@@ -71,8 +71,9 @@ func (o *ccOptions) register(fs *flag.FlagSet) {
 		"with -https3, experimental: offer BBRv3 (NEG bb3) to sessions that ask for it although its gate has not passed (lossy-path labs); "+
 			"with -tcp-termination it also moves every trm session's downlink from BBRv1 to BBRv3")
 	fs.StringVar(&o.trmCC, "trm-cc", "losstol",
-		"with -tcp-termination, experimental: the downlink controller of trm sessions (标准模式) where BBRv3 is not "+
-			"allowed: losstol (loss-tolerant: learns the path's random loss and does not back off for it) or bbr1")
+		"with -tcp-termination, experimental: the downlink controller of trm sessions (标准模式): losstol "+
+			"(loss-tolerant: learns the path's random loss and does not back off for it; takes precedence over "+
+			"-bbr3-experimental) or bbr1 (BBRv3 instead where -bbr3-experimental or the gate allows it)")
 }
 
 // parseAllow parses -tunnel-cc-allow.
