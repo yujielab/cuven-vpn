@@ -271,6 +271,19 @@ func TestFlag(t *testing.T) {
 		math.Abs(got.P10-2.9) > 1e-9 || got.P90 != 10 {
 		t.Fatalf("slow share %v p10 %v p90 %v", got.SlowShare(), got.P10, got.P90)
 	}
+	// R2's mutants: distinct values pin p10/p90; a value exactly at 0.7 x
+	// median is not slow; the rendered row shows (q1 - q3; p10 - p90).
+	if got := Summarize([]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}); math.Abs(got.P10-1.9) > 1e-9 || math.Abs(got.P90-9.1) > 1e-9 {
+		t.Fatalf("p10 %v p90 %v", got.P10, got.P90)
+	}
+	if at := Summarize([]float64{7, 10, 10, 10, 10, 10, 10, 10, 10, 10}); at.Median != 10 || 7 != SlowFraction*at.Median || at.SlowShare() != 0 {
+		t.Fatalf("a run at exactly 70 %% of the median counted slow: %v", at.SlowShare())
+	}
+	ten := row(true, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{ten}}}}).Markdown()
+	if !strings.Contains(md, "5.50 (3.25 – 7.75; 1.90 – 9.10); 30 % < 70 % of median") {
+		t.Fatalf("rendered row:\n%s", md)
+	}
 }
 
 // TestUpload: the server measures an upload and returns its Transfer.
