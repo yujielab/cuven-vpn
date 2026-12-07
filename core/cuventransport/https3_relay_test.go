@@ -581,7 +581,7 @@ func TestHTTPS3PreAuthCap(t *testing.T) {
 			return nil
 		}
 		slot := slotCtx.Value(https3SlotKey{}).(*https3Slot)
-		if verified && !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if verified && !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 		return slot
@@ -674,7 +674,7 @@ func TestHTTPS3AdmissionEviction(t *testing.T) {
 	}
 	serve := func(slot *https3Slot, age time.Duration) {
 		t.Helper()
-		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 	}
@@ -791,7 +791,7 @@ func TestHTTPS3EvictionPrefersIdleConnections(t *testing.T) {
 	}
 	serve := func(slot *https3Slot, age time.Duration) {
 		t.Helper()
-		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }) {
+		if !slot.serve(nil, time.Now().Add(-age), func() { evicted[slot] = true }, true) {
 			t.Fatal("served connection refused")
 		}
 	}

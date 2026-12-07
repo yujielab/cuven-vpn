@@ -537,7 +537,7 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if info.AddrVerified {
-		if !a.makeRoomLocked(time.Now(), bucket, prefix, true) {
+		if !a.makeRoomLocked(time.Now(), bucket, prefix, true, true) {
 			return nil, errHTTPS3Busy
 		}
 		a.validated[bucket]++
@@ -566,8 +566,9 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 // frees room in its network, in the total and among the unauthorized
 // connections, and one from the same network also frees room in the total
 // and among the unauthorized. countTotal is false when the connection is
-// already counted in the total and among the unauthorized.
-func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr, countTotal bool) bool {
+// already counted in the total and among the unauthorized. With !mayEvict
+// it only reports whether the connection fits without an eviction.
+func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Addr, countTotal, mayEvict bool) bool {
 	var inTheWay func(*https3Slot) bool
 	switch {
 	case a.validated[bucket] >= a.perIP:
@@ -580,6 +581,9 @@ func (a *https3Admission) makeRoomLocked(now time.Time, bucket, prefix netip.Add
 		inTheWay = func(*https3Slot) bool { return true }
 	default:
 		return true
+	}
+	if !mayEvict {
+		return false
 	}
 	var oldest, oldestIdle *https3Slot
 	for s := range a.slots {
@@ -617,26 +621,42 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
 		return
 	}
-	run := sync.OnceValue(func() bool { return a.promote(conn, slot, maxAge) })
+	// Promotion happens once. An early attempt (REL-1b, before the handshake has validated the address) never
+	// evicts another connection (R4), and when it finds no room it is not final: the client redoes its request in
+	// 1-RTT, and the promotion after the handshake may evict as usual.
+	var mu sync.Mutex
+	var done, promoted bool
+	attempt := func(mayEvict bool) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			promoted = a.promote(conn, slot, maxAge, mayEvict)
+			done = promoted || mayEvict
+		}
+		return promoted
+	}
 	slot.promote = func() bool {
 		select {
 		case <-conn.HandshakeComplete():
 		case <-conn.Context().Done():
 			return false
 		}
-		return run()
+		return attempt(true)
 	}
-	slot.promoteEarly, slot.earlyConn = run, conn
+	slot.promoteEarly, slot.earlyConn = func() bool { return attempt(false) }, conn
 	go slot.promote()
 }
 
 // promote records that HTTP/3 serves conn, whose handshake has validated its
 // address, and arms the pre-auth maximum age, a backstop for connections kept
 // busy with decoy requests.
-func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time.Duration) bool {
+// With !mayEvict (an early request) it evicts no other connection, and when there is no room it leaves conn open.
+func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time.Duration, mayEvict bool) bool {
 	evict := func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "") }
-	if !slot.serve(conn, time.Now(), evict) {
-		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
+	if !slot.serve(conn, time.Now(), evict, mayEvict) {
+		if mayEvict {
+			_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
+		}
 		return false
 	}
 	age := time.Duration(float64(maxAge) * (0.9 + 0.2*rand.Float64()))
@@ -673,7 +693,7 @@ func (a *https3Admission) promote(conn *quic.Conn, slot *https3Slot, maxAge time
 
 // serve records that HTTP/3 serves the slot's connection, whose handshake
 // has validated its address. evict closes the connection without waiting.
-func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func()) bool {
+func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func(), mayEvict bool) bool {
 	a := s.admission
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -681,7 +701,7 @@ func (s *https3Slot) serve(conn *quic.Conn, now time.Time, evict func()) bool {
 		return false
 	}
 	if !s.validated {
-		if !a.makeRoomLocked(now, s.bucket, s.prefix, false) {
+		if !a.makeRoomLocked(now, s.bucket, s.prefix, false, mayEvict) {
 			return false
 		}
 		decrement(a.pending, s.bucket)
@@ -881,7 +901,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 				http.Error(w, "too early", http.StatusTooEarly)
 				return true
 			}
-			slot.promoteEarly()
+			if !slot.promoteEarly() {
+				// No room without evicting another connection (R4): redo in 1-RTT, after the handshake.
+				earlyTooEarly.Add(1)
+				h.hub.counters.refused()
+				http.Error(w, "too early", http.StatusTooEarly)
+				return true
+			}
 		case slot.promote != nil:
 			slot.promote()
 		}

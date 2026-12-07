@@ -900,3 +900,124 @@ func TestEarlyGateFirstEnvelopeData(t *testing.T) {
 	}
 	<-done
 }
+
+// TestEarlyPromotionDoesNotEvict (R4): promotion for an early request (before the handshake has validated the
+// client's address) never evicts another connection; with no room it fails without closing anything, and is not
+// final: the promotion after the handshake may evict as usual.
+func TestEarlyPromotionDoesNotEvict(t *testing.T) {
+	setPreAuthEvictAfter(t, time.Second)
+	a := newHTTPS3Admission(64+preAuthBudget, 1) // one per IP: four fill a /24
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	evicted := make(map[*https3Slot]bool)
+	for i := 2; i <= 5; i++ {
+		slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: net.IPv4(10, 0, 0, byte(i)), Port: 1}, AddrVerified: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		slot := slotCtx.Value(https3SlotKey{}).(*https3Slot)
+		if !slot.serve(nil, time.Now().Add(-time.Minute), func() { evicted[slot] = true }, true) {
+			t.Fatal("served connection refused")
+		}
+	}
+	// An unvalidated connection from the same /24 (pending until promoted).
+	slotCtx, err := a.connContext(ctx, &quic.ClientInfo{RemoteAddr: &net.UDPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := slotCtx.Value(https3SlotKey{}).(*https3Slot)
+	if early.serve(nil, time.Now(), func() {}, false) {
+		t.Fatal("an early promotion found room in a full /24")
+	}
+	if len(evicted) != 0 || early.released {
+		t.Fatalf("an early promotion evicted %d connections (released itself: %v)", len(evicted), early.released)
+	}
+	if !early.serve(nil, time.Now(), func() {}, true) || len(evicted) != 1 {
+		t.Fatalf("the promotion after the handshake: evicted %d", len(evicted))
+	}
+}
+
+// TestEarlyDoesNotEvict (R4), end to end: an early request whose network has no room without evicting is answered
+// 425; the client's 1-RTT redo then succeeds (the promotion after the handshake evicts as usual).
+func TestEarlyDoesNotEvict(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	cert := newTestCertificate(t)
+	upstream := localSocket(t)
+	listener := localSocket(t)
+	relayAddr := listener.LocalAddr().(*net.UDPAddr)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		// One connection per IP, so four fill the loopback /24 (prefixConnectionFactor).
+		done <- ServeHTTPS3Relay(ctx, listener, cert.server, RelayConfig{Key: key, Upstream: socketAddr(upstream)},
+			HTTPS3Options{EarlyData: true, MaxConnectionsPerIP: 1})
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+
+	// A cold connection gets a ticket, then goes.
+	cache := tls.NewLRUClientSessionCache(4)
+	{
+		transport := &quic.Transport{Conn: localSocket(t)}
+		dialCtx, dialCancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(dialCtx, relayAddr, earlyClientTLS(cert, cache), &quic.Config{EnableDatagrams: true})
+		dialCancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, codec := authorize(t, newH3Client(t, conn), key)
+		exchangeProbe(t, stream, codec)
+		awaitClientTicket(t, cache, nil)
+		conn.CloseWithError(0, "")
+		transport.Close()
+	}
+	time.Sleep(time.Second) // the relay releases the cold connection's slot
+
+	// Four validated, unauthorized connections from other addresses in the same /24, old enough to be evicted.
+	var visitors []*quic.Conn
+	for i := 2; i <= 5; i++ {
+		socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, byte(i))})
+		if err != nil {
+			t.Skipf("no loopback address 127.0.0.%d: %v", i, err)
+		}
+		transport := &quic.Transport{Conn: socket}
+		t.Cleanup(func() { transport.Close() })
+		dialCtx, dialCancel := context.WithTimeout(t.Context(), 3*time.Second)
+		conn, err := transport.Dial(dialCtx, relayAddr, cert.client(http3.NextProtoH3), &quic.Config{EnableDatagrams: true})
+		dialCancel()
+		if err != nil {
+			t.Fatalf("visitor %d: %v", i, err)
+		}
+		visitors = append(visitors, conn)
+	}
+	time.Sleep(2 * preAuthEvictAfter)
+
+	conn, h3 := dialEarly(t, localSocket(t), relayAddr, earlyClientTLS(cert, cache))
+	if !conn.ConnectionState().Offered0RTT {
+		t.Fatal("no 0-RTT keys")
+	}
+	var nonce [EarlyNonceSize]byte
+	rand.Read(nonce[:])
+	if _, status, _ := earlyRequest(t, conn, h3, key, nonce); status != http.StatusTooEarly {
+		t.Fatalf("an early request with no room got HTTP %d, want 425", status)
+	}
+	// The 1-RTT redo, after the handshake (whose promotion may evict: on loopback it follows within microseconds,
+	// so the early path's own non-eviction is pinned by TestEarlyPromotionDoesNotEvict).
+	<-conn.HandshakeComplete()
+	authorization, err := HTTPS3Authorization(key, conn.ConnectionState().TLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := connectUDP(t, &h3Client{conn: conn, http: h3}, ConnectUDPPathForKey(key), authorization); status != http.StatusOK {
+		t.Fatalf("the 1-RTT redo got HTTP %d", status)
+	}
+	time.Sleep(100 * time.Millisecond)
+	evicted := 0
+	for _, v := range visitors {
+		if v.Context().Err() != nil {
+			evicted++
+		}
+	}
+	if evicted != 1 {
+		t.Fatalf("the 1-RTT redo evicted %d visitors, want 1", evicted)
+	}
+}
