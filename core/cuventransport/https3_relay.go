@@ -1129,6 +1129,18 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// REL-1b: the early form (early_relay.go) only with -early-data; otherwise
 	// it is a wrong key like any other.
 	bearer := r.Header.Get("Authorization")
+	if h.early == nil && h.allow0RTT && IsHTTPS3EarlyAuthorization(bearer) {
+		// The listener takes 0-RTT for Rome (-rome-0rtt) but CONNECT-UDP has no early form (no -early-data): a
+		// client with 快速恢复连接 redoes a verified early request in 1-RTT on 425, as when the nonce was used.
+		// An early form that does not verify is a wrong key like any other.
+		if _, err := VerifyHTTPS3EarlyAuthorization(key, bearer, r.Header.Get(ClientHeader)); err != nil {
+			return false
+		}
+		earlyTooEarly.Add(1)
+		h.hub.counters.tooEarly()
+		http.Error(w, "too early", http.StatusTooEarly)
+		return true
+	}
 	early := h.early != nil && IsHTTPS3EarlyAuthorization(bearer)
 	var nonce [EarlyNonceSize]byte
 	if early {
