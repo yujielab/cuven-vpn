@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -671,3 +672,78 @@ func TestAutoFeedBBR3FallBack(t *testing.T) {
 	stack.mu.Unlock()
 	waitUntil(t, func() bool { return engine.auto.choice(ccNetworkKey()) == tunnelCCBreaker })
 }
+
+// waitingTunnel is a viewTunnel that can be idle, as wg's WaitInner reports it, and counts the feed's polls.
+type waitingTunnel struct {
+	viewTunnel
+	polls atomic.Int64
+	imu   sync.Mutex
+	idle  bool
+	wake  chan struct{}
+}
+
+func (v *waitingTunnel) ThrottleView() wg.ThrottleView {
+	v.polls.Add(1)
+	return v.viewTunnel.ThrottleView()
+}
+
+func (v *waitingTunnel) setIdle(idle bool) {
+	v.imu.Lock()
+	defer v.imu.Unlock()
+	v.idle = idle
+	if !idle {
+		close(v.wake)
+		v.wake = make(chan struct{})
+	}
+}
+
+func (v *waitingTunnel) WaitInner(ctx context.Context) time.Time {
+	for {
+		v.imu.Lock()
+		idle, wake := v.idle, v.wake
+		v.imu.Unlock()
+		if !idle {
+			return time.Now()
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return time.Time{}
+		}
+	}
+}
+
+// An idle tunnel is not polled: the feed waits for its next inner packet, which resumes the polls; Stop ends a
+// waiting feed.
+func TestAutoFeedWaitsWhileIdle(t *testing.T) {
+	resetHint(t)
+	restore := ccPollInterval
+	ccPollInterval = time.Millisecond
+	t.Cleanup(func() { ccPollInterval = restore })
+	stack := &waitingTunnel{wake: make(chan struct{})}
+	hookWireGuard(t, func(context.Context, wg.Config, int) (packetTunnel, error) { return stack, nil })
+	before := autoFeeds.Load()
+	engine := NewEngine()
+	if err := engine.SetTunnelCC(tunnelCCAuto); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.StartWireGuard("192.0.2.1:51820", "", "", "", "", 1280, false, false, true, "", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { return stack.polls.Load() > 3 })
+	stack.setIdle(true)
+	time.Sleep(20 * time.Millisecond) // a poll under way when it went idle ends
+	idleAt := stack.polls.Load()
+	time.Sleep(100 * time.Millisecond)
+	if got := stack.polls.Load(); got != idleAt {
+		t.Fatalf("%d polls while idle", got-idleAt)
+	}
+	stack.setIdle(false) // an inner packet
+	waitUntil(t, func() bool { return stack.polls.Load() > idleAt+3 })
+	stack.setIdle(true)
+	time.Sleep(20 * time.Millisecond)
+	engine.Stop()
+	waitUntil(t, func() bool { return autoFeeds.Load() == before })
+}
+
+var _ innerWaiter = (*waitingTunnel)(nil)

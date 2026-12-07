@@ -279,11 +279,54 @@ final class TrackerShieldTests: XCTestCase {
         XCTAssertEqual(protocols.count, 256)
         XCTAssertEqual(ShieldReading.step(.success(Data([0xff, 0xff, 0x01])), current: true, mtu: 1280), .skip,
                        "garbage is dropped and the loop goes on")
-        XCTAssertEqual(ShieldReading.step(.success(batch(257)), current: true, mtu: 1280), .skip)
+        guard case .deliver(let capped, _) = ShieldReading.step(.success(batch(257)), current: true, mtu: 1280) else {
+            return XCTFail("an over-long batch delivers what fits")
+        }
+        XCTAssertEqual(capped.count, 256)
         XCTAssertEqual(ShieldReading.step(.success(Data()), current: true, mtu: 1280), .skip)
         struct Closed: Error {}
         XCTAssertEqual(ShieldReading.step(.failure(Closed()), current: true, mtu: 1280), .stop)
         XCTAssertEqual(ShieldReading.step(.success(batch(1)), current: false, mtu: 1280), .stop)
+    }
+
+    /// The fault report is built without decoding (nothing on the fault path can trap) and equals
+    /// the shield's own fault JSON.
+    func testUnavailableReportIsTheFaultJSON() throws {
+        XCTAssertEqual(PrivacyReport.unavailable, try XCTUnwrap(PrivacyReport.decode(Data(#"{"v":1,"state":"fault"}"#.utf8))))
+        XCTAssertEqual(PrivacyReport.unavailable.state, .fault)
+    }
+
+    /// The 例外网络 layer's reader (64 packets a batch): a batch the whole-batch decoder refuses loses
+    /// only its bad packets, and the next batch is delivered (the reader used to stop for good).
+    func testBypassReaderSurvivesABadPacket() throws {
+        var good = Data(repeating: 0, count: 40)
+        good[0] = 0x45
+        var v6 = Data(repeating: 0, count: 60)
+        v6[0] = 0x60
+        func frame(_ packet: Data) -> Data { Data([UInt8(packet.count >> 8), UInt8(packet.count & 0xff)]) + packet }
+        let unknownVersion = Data([0x15]) + Data(repeating: 0, count: 39)
+        let oversize = Data([0x45]) + Data(repeating: 0, count: 1400)
+        let mixed = frame(good) + Data([0, 0]) + frame(unknownVersion) + frame(oversize) + frame(v6)
+        XCTAssertNil(PacketBatch.decode(mixed, mtu: 1280), "the whole-batch decoder refuses it")
+        guard case .deliver(let packets, let protocols) = ShieldReading.step(.success(mixed), current: true, mtu: 1280,
+                                                                            maxPackets: PacketBatch.maxPackets) else {
+            return XCTFail("the good packets are delivered")
+        }
+        XCTAssertEqual(packets, [good, v6])
+        XCTAssertEqual(protocols.count, 2)
+        // Garbage, then a good batch: the loop goes on and delivers it.
+        XCTAssertEqual(ShieldReading.step(.success(Data([0xff, 0xff, 0x01])), current: true, mtu: 1280,
+                                          maxPackets: PacketBatch.maxPackets), .skip)
+        guard case .deliver(let next, _) = ShieldReading.step(.success(batch(3)), current: true, mtu: 1280,
+                                                              maxPackets: PacketBatch.maxPackets) else {
+            return XCTFail("the next batch is delivered")
+        }
+        XCTAssertEqual(next.count, 3)
+        guard case .deliver(let limited, _) = ShieldReading.step(.success(batch(65)), current: true, mtu: 1280,
+                                                                 maxPackets: PacketBatch.maxPackets) else {
+            return XCTFail("64 of 65")
+        }
+        XCTAssertEqual(limited.count, 64)
     }
 
     /// A configuration save keeps the remembered 放行 (and the other settings carried next to the

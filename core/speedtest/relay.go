@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -402,6 +403,9 @@ func (c *relayConn) Ping(ctx context.Context) (float64, error) {
 }
 
 func (c *relayConn) Download(ctx context.Context, n int64, count func(int64)) error {
+	if n < 0 || n == math.MaxInt64 { // left+1 below must not overflow
+		return &Error{Code: ErrProtocol}
+	}
 	request := c.request(ctx, http.MethodGet, cuventransport.SpeedDownRoute, "bytes="+strconv.FormatInt(n, 10), nil, 0)
 	response, err := c.rt.RoundTrip(request)
 	if err != nil {
@@ -414,12 +418,21 @@ func (c *relayConn) Download(ctx context.Context, n int64, count func(int64)) er
 	if response.StatusCode != http.StatusOK {
 		return &Error{Code: ErrProtocol}
 	}
+	// The relay sends exactly n bytes. Each read asks for at most one byte
+	// more than is left, so a relay that sends more is stopped at its first
+	// extra byte, and count never sees more than n in all.
 	buffer := make([]byte, readChunk)
-	var received int64
+	left := n
 	for {
-		read, err := response.Body.Read(buffer)
+		read, err := response.Body.Read(buffer[:min(int64(len(buffer)), left+1)])
+		if int64(read) > left {
+			if left > 0 {
+				count(left)
+			}
+			return &Error{Code: ErrProtocol}
+		}
 		if read > 0 {
-			received += int64(read)
+			left -= int64(read)
 			count(int64(read))
 		}
 		if errors.Is(err, io.EOF) {
@@ -429,7 +442,7 @@ func (c *relayConn) Download(ctx context.Context, n int64, count func(int64)) er
 			return requestError(ctx, err)
 		}
 	}
-	if received != n {
+	if left != 0 {
 		return &Error{Code: ErrProtocol}
 	}
 	return nil

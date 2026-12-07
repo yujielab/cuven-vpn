@@ -20,6 +20,7 @@ type pqWG struct {
 	*fakeWG
 	psks       map[string][]byte
 	handshakes map[string]time.Time
+	transfer   map[string]uint64 // bytes per peer, for PRIV-2's residue test
 }
 
 func (w *pqWG) SyncConf(ctx context.Context, stripped []byte) error {
@@ -38,8 +39,15 @@ func (w *pqWG) SyncConf(ctx context.Context, stripped []byte) error {
 	return nil
 }
 
+// LatestHandshakes lists every peer on the interface, as wg show does: its time from handshakes, zero for none.
 func (w *pqWG) LatestHandshakes(context.Context) (map[string]time.Time, error) {
-	return w.handshakes, nil
+	w.fakeWG.mu.Lock()
+	defer w.fakeWG.mu.Unlock()
+	out := map[string]time.Time{}
+	for peer := range w.fakeWG.peers {
+		out[peer] = w.handshakes[peer]
+	}
+	return out, nil
 }
 
 func (w *pqWG) PresharedKeys(context.Context) (map[string][]byte, error) {
@@ -48,6 +56,17 @@ func (w *pqWG) PresharedKeys(context.Context) (map[string][]byte, error) {
 		keys[peer] = bytes.Clone(key)
 	}
 	return keys, nil
+}
+
+// RemovePeer drops the peer's kernel state: its key, handshake time and transfer counter.
+func (w *pqWG) RemovePeer(_ context.Context, peer string) error {
+	w.fakeWG.mu.Lock()
+	delete(w.fakeWG.peers, peer)
+	w.fakeWG.mu.Unlock()
+	delete(w.psks, peer)
+	delete(w.handshakes, peer)
+	delete(w.transfer, peer)
+	return nil
 }
 
 func (w *pqWG) SetPresharedKey(_ context.Context, peer string, psk []byte) error {
@@ -67,7 +86,8 @@ type pqFixture struct {
 func newPQFixture(t *testing.T) *pqFixture {
 	t.Helper()
 	f := &pqFixture{fixture: newFixture(t), peers: map[string]*ecdh.PrivateKey{}, static: map[string][]byte{}}
-	f.wg = &pqWG{fakeWG: f.fixture.wg, psks: map[string][]byte{}, handshakes: map[string]time.Time{}}
+	f.wg = &pqWG{fakeWG: f.fixture.wg, psks: map[string][]byte{}, handshakes: map[string]time.Time{},
+		transfer: map[string]uint64{}}
 	f.s = Open(Paths{Root: f.root}, f.wg, func() time.Time { return f.now })
 	if err := os.MkdirAll(filepath.Join(f.root, "run"), 0o700); err != nil {
 		t.Fatal(err)

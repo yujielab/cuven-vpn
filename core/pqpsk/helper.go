@@ -27,6 +27,10 @@ const HelperFramePrefix = `{"pq":"`
 // idempotent and only ever restores configured keys.
 const RevertAllLine = `{"pq-revert-all":true}` + "\n"
 
+// PeerScrubLine asks the helper to clear the handshake time and transfer counters of every WireGuard peer without
+// a live session (DESIGN19 PRIV-2): the relay sends it periodically when started with -peer-scrub.
+const PeerScrubLine = `{"peer-scrub":true}` + "\n"
+
 // maxFrame bounds a line, "\n" included, as the enrollment helper does.
 const maxFrame = 4096
 
@@ -125,7 +129,13 @@ func (h UnixHelper) PQ(ctx context.Context, body, ekm []byte) ([]byte, error) {
 }
 
 // RevertAll sends RevertAllLine and waits for the answer.
-func (h UnixHelper) RevertAll(ctx context.Context) error {
+func (h UnixHelper) RevertAll(ctx context.Context) error { return h.sendLine(ctx, RevertAllLine) }
+
+// PeerScrub sends PeerScrubLine and waits for the answer.
+func (h UnixHelper) PeerScrub(ctx context.Context) error { return h.sendLine(ctx, PeerScrubLine) }
+
+// sendLine sends one fixed request line and reads the answer.
+func (h UnixHelper) sendLine(ctx context.Context, line string) error {
 	ctx, cancel := context.WithTimeout(ctx, h.Timeout)
 	defer cancel()
 	var dialer net.Dialer
@@ -137,7 +147,7 @@ func (h UnixHelper) RevertAll(ctx context.Context) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	if _, err := conn.Write([]byte(RevertAllLine)); err != nil {
+	if _, err := conn.Write([]byte(line)); err != nil {
 		return ErrUnavailable
 	}
 	answer, err := bufio.NewReaderSize(conn, maxFrame).ReadSlice('\n')
