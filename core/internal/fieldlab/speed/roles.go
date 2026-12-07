@@ -38,6 +38,15 @@ const (
 	OriginBulk  = 18100
 )
 
+// exitConnectFailed is a client role's exit status when the protocol itself failed to connect across the path (its
+// handshake timed out or was refused): the orchestrator classifies it as the row's failure, not the harness's.
+const exitConnectFailed = 3
+
+// connectFailed marks a role error as the protocol failing to connect.
+type connectFailed struct{ error }
+
+func (c connectFailed) Unwrap() error { return c.error }
+
 // roleEnv names the role the test binary runs when re-executed inside a namespace.
 const roleEnv = "FIELDLAB_SPEED_ROLE"
 
@@ -62,6 +71,10 @@ func RunRole() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fieldlab speed:", err)
+		var c connectFailed
+		if errors.As(err, &c) {
+			os.Exit(exitConnectFailed)
+		}
 		os.Exit(1)
 	}
 	os.Exit(0)
