@@ -433,6 +433,9 @@ func TestUDPProxyMTU(t *testing.T) {
 	if up.Oversize != 1 || up.MaxSize != 1401 || down.Oversize != 0 || down.MaxSize != 1400 {
 		t.Fatalf("up %+v down %+v", up, down)
 	}
+	if _, err := NewUDPProxy(echo.LocalAddr().(*net.UDPAddr).AddrPort(), Path{MTU: 1400, ClientLink: true}, 1); err == nil {
+		t.Fatal("the UDP proxy accepted a ClientLink path")
+	}
 	if (Path{}).mtu() != DefaultMTU {
 		t.Fatal("default MTU")
 	}

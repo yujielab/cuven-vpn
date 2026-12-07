@@ -114,4 +114,6 @@ Addendum 2026-12-06, second (frozen rule added by the lead's decision on R4's re
   marker, is a flagged run at 0 ("client crashed: …"), not a harness failure.
 - 1400-byte models, one name each across labs (proposed to dns 2026-12-07; lead's rule: no cross-lab 1400 statement
   until agreed): blackhole-1400 and fragment-1400 are shape's (UDP proxy); access-1400 "1400 B access link (client
-  kernel knows it; downstream > 1400 B dropped, no ICMP)" is dns's (bridge). A 1400 statement names its model.
+  kernel knows it; downstream > 1400 B dropped, no ICMP)" is dns's (bridge). A 1400 statement names its model. Agreed
+  with dns 2026-12-07. `Path.ClientLink` (additive) marks the access model; the UDP proxy refuses it, and on dns's
+  bridge MTU alone means the black hole both ways and MTU + Fragment the fragmenting model, as `Path` documents.
