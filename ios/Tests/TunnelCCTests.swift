@@ -135,6 +135,7 @@ final class TunnelCCTests: XCTestCase {
         "profile":false}]
         """)[0]
         XCTAssertNil(ComparisonRun(feature: persona).carrierOnly)
+        XCTAssertEqual(TunnelCCLine.name("bbr1"), "BBRv1", "TCP 加速's (TCP-TERM) upload controller")
 
         // Up on the TCP carrier: nothing counts, and the connection leaves the table.
         XCTAssertEqual(run.start(at: t0), .a)

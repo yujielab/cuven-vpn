@@ -14,6 +14,7 @@ enum TunnelCCLine {
         case "newreno": "NewReno"
         case "breaker": "断路器"
         case "bbr3": "BBRv3"
+        case "bbr1": "BBRv1"
         default: nil
         }
     }
