@@ -68,3 +68,28 @@ func TestLinkSummary(t *testing.T) {
 		}
 	}
 }
+
+// TestLinkSummaryName: the name keeps its text, including non-ASCII, without C0/C1 controls, DEL or bidi controls,
+// and is "" when nothing else is left.
+func TestLinkSummaryName(t *testing.T) {
+	for name, want := range map[string]string{
+		"home\n\x1b[31mred\u202Eevil\x7f":                               "home[31mredevil",
+		"家\u200e\u200f\u202a\u202b\u202c\u202d\u2066\u2067\u2068\u2069": "家",
+		"\u0085\u009fcafé\t":                                            "café",
+		"\n\u202e\x1b":                                                  "",
+	} {
+		l := rome.Link{Name: name, Hosts: []netip.Addr{netip.MustParseAddr("192.0.2.1")}, Port: 443, SNI: "cdn.example.com"}
+		text, err := l.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := LinkSummary(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Name string }
+		if err := json.Unmarshal([]byte(out), &got); err != nil || got.Name != want {
+			t.Fatalf("name %q: summary %s, want name %q", name, out, want)
+		}
+	}
+}
