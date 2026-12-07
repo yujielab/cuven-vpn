@@ -15,6 +15,7 @@ var _ carrierSwitcher = (*wg.Tunnel)(nil)
 // current network. It never blocks; it returns false when no Solomon tunnel runs, the name is unknown or the profile
 // does not allow that carrier.
 func (e *Engine) SetCarrierPreference(kind string) bool {
+	quiet()
 	k, ok := wg.ParseCarrierKind(kind)
 	if !ok {
 		return false
@@ -25,6 +26,7 @@ func (e *Engine) SetCarrierPreference(kind string) bool {
 
 // CarrierPreference returns the running Solomon tunnel's carrier preference ("auto", "quic" or "h2"), "" when none runs.
 func (e *Engine) CarrierPreference() string {
+	quiet()
 	if s := e.switcher(); s != nil {
 		return s.CarrierKindPreference().String()
 	}
@@ -47,6 +49,7 @@ func (e *Engine) switcher() carrierSwitcher {
 
 // SetCarrierSwitch sets the R17 switches: make-before-break (default on) and per-network memory (default on).
 func SetCarrierSwitch(makeBeforeBreak, remember bool) {
+	quiet()
 	wg.SetCarrierSwitchMakeBeforeBreak(makeBeforeBreak)
 	wg.SetCarrierSwitchRemember(remember)
 }
