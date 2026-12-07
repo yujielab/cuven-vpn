@@ -59,7 +59,7 @@ congestion control; and the relay's own TCP to the destination runs on the serve
   - A browser's connection also opens many request streams, so an observer sees no new shape. Stream sizes and
     timings follow the app's TCP, which the WireGuard path's envelopes already reveal in aggregate.
 - **TCP carrier (HTTP/2).** The same CONNECT, on an HTTP/2 stream.
-- **Stream limit (fork patch 24, hs).** The persona sends `initial_max_streams_bidi` 16, and an unauthenticated
+- **Stream limit (fork patch 27, hs).** The persona sends `initial_max_streams_bidi` 16, and an unauthenticated
   connection must keep it (P4b). Authorization raises the connection's concurrent stream limit to 128 through a
   `Conn.RaiseMaxIncomingStreams`, in the same way as patch 22's window raise. HTTP/2 already allows 250.
 
@@ -107,7 +107,7 @@ congestion control; and the relay's own TCP to the destination runs on the serve
 
 1. **Relay:** `trm` NEG bit (REGISTRY Hook); CONNECT on authorized HTTP/3 and HTTP/2 carrier connections; the dial and
    egress policy; bounds; counters. Unit tests plus a relay-side race test. Flag off.
-2. **Fork patch 24** (hs): per-connection raise of the stream limit after authorization, with the persona test
+2. **Fork patch 27** (hs): per-connection raise of the stream limit after authorization, with the persona test
    unchanged for unauthenticated connections.
 3. **Client** (hs): the netstack branch with split at SYN, DialFirst and fallback, gated to 标准模式.
 4. **Lab gate** (n=3): sim and fieldlab, 1 % and 3 % loss, 20 Mbit/s, 80 ms, against WireGuard and Hysteria 2:
