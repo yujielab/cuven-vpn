@@ -75,7 +75,6 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.StartRome":          func() { _ = NewEngine().StartRome("not a link", 1280, false, false) },
 		"Engine.SetRomeTickets":     func() { engine.SetRomeTickets(nil) },
 		"Engine.RomeTickets":        func() { _ = engine.RomeTickets() },
-		"RomeLinkSummary":           func() { _, _ = RomeLinkSummary("") },
 		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
 		"GCArmStats":                func() { _ = GCArmStats() },
 		"LastPanic":                 func() { _ = LastPanic() },

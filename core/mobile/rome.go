@@ -2,8 +2,6 @@ package mobile
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -15,40 +13,9 @@ import (
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
 
-// Cuven Rome (ROME-CLIENT §8, task H1): the gomobile surface the app and the tunnel extension use. Rome takes the
-// place the Hysteria 2 engine had (DECISIONS #8): core/tunnel's netstack over a romeclient.Session's relay.
-// RomeLinkSummary is wire's (W1).
-
-// RomeLinkSummary decodes a ROME1: link and returns a JSON summary without any secret: {"name", "hosts" (count),
-// "port", "sni" ("" when none), "pinned", "carriers" ("q", "t" or "qt")}. It returns an error for a malformed link.
-func RomeLinkSummary(link string) (string, error) {
-	quiet()
-	l, err := rome.ParseLink(link)
-	if err != nil {
-		// A fixed message: ParseLink's can quote a key name taken from the link (wire, R1).
-		return "", errRomeLink
-	}
-	clear(l.Seed[:])
-	carriers := ""
-	if l.Carriers == 0 || l.Carriers&rome.CarrierQUIC != 0 {
-		carriers += "q"
-	}
-	if l.Carriers == 0 || l.Carriers&rome.CarrierTCP != 0 {
-		carriers += "t"
-	}
-	// Only these fields: never the seed, the key ID, the pin's value or the addresses.
-	out, err := json.Marshal(struct {
-		Name     string `json:"name"`
-		Hosts    int    `json:"hosts"`
-		Port     uint16 `json:"port"`
-		SNI      string `json:"sni"`
-		Pinned   bool   `json:"pinned"`
-		Carriers string `json:"carriers"`
-	}{l.Name, len(l.Hosts), l.Port, l.SNI, l.Pin != nil, carriers})
-	return string(out), err
-}
-
-var errRomeLink = errors.New("not a valid ROME1: link")
+// Cuven Rome (ROME-CLIENT §8, task H1): the gomobile surface the tunnel extension uses. Rome takes the place the
+// Hysteria 2 engine had (DECISIONS #8): core/tunnel's netstack over a romeclient.Session's relay. The app reads link
+// summaries through core/mobilerome (CuvenEnroll), wire's.
 
 // carrierRome is Stats.Carrier while a Rome session runs.
 const carrierRome = "rome"
