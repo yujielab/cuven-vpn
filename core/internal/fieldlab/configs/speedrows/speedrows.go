@@ -8,6 +8,7 @@ package speedrows
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
 )
@@ -31,6 +33,60 @@ type Rival struct {
 	Scale int
 	// LogDir, when set, keeps each run's render and process output.
 	LogDir string
+}
+
+// Version is the rival's source pin (versions.txt).
+func (r Rival) Version() string {
+	name := map[configs.Protocol]string{configs.WireGuard: "wireguard-go", configs.AmneziaWG: "amneziawg-go",
+		configs.Hysteria2Brutal: "hysteria", configs.Hysteria2BBR: "hysteria", configs.TUIC: "sing-box",
+		configs.Trojan: "sing-box", configs.Shadowsocks2022: "sing-box", configs.VLESSReality: "xray",
+		configs.Naive: "caddy"}[r.Protocol]
+	sources, err := fieldlab.Sources()
+	if err != nil {
+		return name
+	}
+	for _, s := range sources {
+		if s.Name == name {
+			return s.Name + " " + s.Version + " (" + s.Hash + ", built from source)"
+		}
+	}
+	return name
+}
+
+// Crossing is the congestion controller that carries the rival's traffic across the lossy path.
+func (r Rival) Crossing(sender, nsDefault string) string {
+	switch r.Protocol {
+	case configs.WireGuard, configs.AmneziaWG:
+		return "the inner TCP's " + sender + " (WireGuard has no congestion control of its own)"
+	case configs.Hysteria2Brutal:
+		return "Brutal (QUIC, fixed send rate) over the proxied TCP's " + sender + " (which ends at each proxy end)"
+	case configs.Hysteria2BBR:
+		return "Hysteria's BBR (QUIC)"
+	case configs.TUIC:
+		return "BBR (QUIC, congestion_control bbr)"
+	}
+	return "the proxy's own outer TCP: the namespaces' default " + nsDefault + " (the driver's " + sender + " ends at the SOCKS proxy)"
+}
+
+// Binary is the SHA-256 of the binary carrying the rival's traffic (its client), as configs resolves it.
+func (r Rival) Binary() string {
+	name := map[configs.Protocol]string{configs.WireGuard: "wireguard", configs.AmneziaWG: "amneziawg-go",
+		configs.Hysteria2Brutal: "hysteria", configs.Hysteria2BBR: "hysteria", configs.TUIC: "sing-box",
+		configs.Trojan: "sing-box", configs.Shadowsocks2022: "sing-box", configs.VLESSReality: "xray",
+		configs.Naive: "naive"}[r.Protocol]
+	p, err := configs.Resolve(r.Bin, name)
+	if err != nil {
+		return ""
+	}
+	return fileSHA256(p)
+}
+
+func fileSHA256(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func (r Rival) Name() string {
@@ -58,7 +114,12 @@ func (r Rival) Config() string {
 	for _, d := range s.Docs {
 		docs = append(docs, fmt.Sprintf("%s (%s): %s", d.URL, d.Version, d.Recommends))
 	}
-	return s.Label + ". " + strings.Join(docs, " ") + " Lab: " + strings.Join(s.Notes, " ")
+	lab2 := "Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients)."
+	if r.Protocol == configs.WireGuard || r.Protocol == configs.AmneziaWG {
+		lab2 = "The client is the pinned external binary, so its own Linux UDP GSO/GRO stays on (fieldlab.NoOffloadBind applies " +
+			"only to the runner's own wireguard-go); this departs from the cells' no-client-offload rule."
+	}
+	return s.Label + ". " + strings.Join(docs, " ") + " Lab: " + strings.Join(append(s.Notes, lab2), " ")
 }
 
 // proc is one running process of a rival.
@@ -88,6 +149,10 @@ func env(home string, extra []string) []string {
 	return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, extra...)
 }
 
+// clientEnv is added to every client process: no client-side GSO/GRO, as on iOS (dns's rule for every row). The
+// QUIC clients (Hysteria's and sing-box's quic-go forks) read QUIC_GO_DISABLE_GSO; other clients ignore it.
+var clientEnv = []string{"QUIC_GO_DISABLE_GSO=true"}
+
 // resolve is configs.Resolve: a pinned binary missing from Bin fails the run (no fallback to PATH).
 func (r Rival) resolve(name string) string {
 	p, err := configs.Resolve(r.Bin, name)
@@ -101,6 +166,9 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // side runs one Side in ns: Pre, the daemon, the wait for Ready, then Setup.
 func (r Rival) side(b *speed.Bridge, ns, label, dir string, s configs.Side) (*proc, error) {
+	if label == "client" {
+		s.Daemon.Env = append(append([]string(nil), s.Daemon.Env...), clientEnv...)
+	}
 	run := func(c configs.Command) error {
 		cmd := b.Command(ns, r.resolve(c.Binary), c.Args...)
 		cmd.Env = env(dir, c.Env)
@@ -176,7 +244,7 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	lab := configs.DefaultLab(dir)
 	lab.ServerIP, lab.ClientIP = speed.ServerAddr.String(), speed.ClientAddr.String()
 	scale := max(r.Scale, 1)
-	lab.UpMbps, lab.DownMbps = scale*b.Path.UpMbps(), scale*b.Path.DownMbps()
+	lab.UpMbps, lab.DownMbps = scale*speed.UpMbps(b.Path), scale*speed.DownMbps(b.Path)
 	setup, err := configs.Render(r.Protocol, lab)
 	if err != nil {
 		return speed.Session{}, err
