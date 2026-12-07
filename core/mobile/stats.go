@@ -101,6 +101,10 @@ type Stats struct {
 	// Split envelope pieces sent and received (hs's option C, two pieces per split message; not in DatagramsSent), and
 	// pairs the receiver gave up on; cumulative for the tunnel session, -1 when not counted. Counts only (诊断).
 	SplitPiecesSent, SplitPiecesReceived, SplitIncomplete int64
+	// 隧道丢包修复 (LOSSY-1, NEG fec; 实验性): repair envelopes and bytes sent, retransmissions, messages recovered,
+	// repairs refused by the decoder's budget, and the current upload repair level (0: off); -1 when not counted.
+	// Counts only (诊断).
+	FECRepairsSent, FECRepairBytes, FECRetransmits, FECRecovered, FECOverBudget, FECLevel int64
 	// TunnelCCRequested is the upload controller asked for, 自动 resolved ("newreno", "breaker", "bbr3"; "" as
 	// TunnelCCUpload).
 	TunnelCCRequested string
@@ -137,6 +141,8 @@ func (e *Engine) Stats() *Stats {
 	stats.CarrierReconnects, stats.PathMigrations, stats.CarrierFallbacks = c.CarrierReconnects, c.PathMigrations, c.CarrierFallbacks
 	stats.DatagramsSent, stats.CapsulesSent, stats.CapsuleDrops = c.DatagramsSent, c.CapsulesSent, c.CapsuleDrops
 	stats.SplitPiecesSent, stats.SplitPiecesReceived, stats.SplitIncomplete = c.SplitPiecesSent, c.SplitPiecesReceived, c.SplitIncomplete
+	stats.FECRepairsSent, stats.FECRepairBytes, stats.FECRetransmits = c.FECRepairsSent, c.FECRepairBytes, c.FECRetransmits
+	stats.FECRecovered, stats.FECOverBudget, stats.FECLevel = c.FECRecovered, c.FECOverBudget, c.FECLevel
 	stats.ThrottleRuleAgree, stats.ThrottleRuleDiffer, stats.ThrottleCandidateEarlier = wire.shadowAgree, wire.shadowDiffer, wire.shadowEarlier
 	stats.IdlePacketsSent = wire.idleSent
 	stats.Wakes, stats.WakeRedials = wire.wakes, wire.wakeRedials
@@ -307,6 +313,7 @@ var uncounted = netpath.Counters{
 	CarrierReconnects: -1, PathMigrations: -1, CarrierFallbacks: -1,
 	DatagramsSent: -1, CapsulesSent: -1, CapsuleDrops: -1,
 	SplitPiecesSent: -1, SplitPiecesReceived: -1, SplitIncomplete: -1,
+	FECRepairsSent: -1, FECRepairBytes: -1, FECRetransmits: -1, FECRecovered: -1, FECOverBudget: -1, FECLevel: -1,
 }
 
 // wireSnapshot reads the session's carrier counters. It never blocks.

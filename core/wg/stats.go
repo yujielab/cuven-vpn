@@ -39,6 +39,7 @@ func (t *Tunnel) Counters() netpath.Counters {
 	}
 	coverSent, coverReceived := t.obf.coverBytes()
 	capsules, capsuleDrops, datagrams := t.mgr.capsuleTotals()
+	f := t.FEC()
 	return netpath.Counters{
 		PaddingBytesSent:     t.mgr.paddingSent.Load(),
 		PaddingBytesReceived: t.mgr.paddingReceived.Load(),
@@ -53,6 +54,12 @@ func (t *Tunnel) Counters() netpath.Counters {
 		SplitPiecesSent:      t.mgr.splitSent.Load(),
 		SplitPiecesReceived:  t.mgr.splitReceived.Load(),
 		SplitIncomplete:      t.mgr.splitIncomplete.Load(),
+		FECRepairsSent:       int64(f.RepairsSent),
+		FECRepairBytes:       int64(f.RepairBytes),
+		FECRetransmits:       int64(f.Retransmits),
+		FECRecovered:         int64(f.Recovered),
+		FECOverBudget:        int64(f.OverBudget),
+		FECLevel:             int64(f.Level),
 	}
 }
 
