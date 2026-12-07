@@ -119,7 +119,9 @@ type carrierManager struct {
 	// legs toward the relay at once.
 	sequentialCarriers bool
 	// attempts caps the carrier races per minute (connectAny), whoever asks: a reconnect storm, an upgrade, a redial.
-	attempts     attemptLimiter
+	attempts attemptLimiter
+	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
+	ipBlocked    atomic.Bool
 	endpointSpec string
 	allowed      [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
@@ -952,4 +954,66 @@ func (l *attemptLimiter) wait(ctx context.Context) (time.Time, error) {
 		case <-t.C:
 		}
 	}
+}
+
+// noteStall applies the IP-freeze rule to a confirmed stall of ac (handleStall): a young connection that received a
+// freeze's worth of bytes counts as a freeze on the relay address; a sustained one clears the address's record.
+func (m *carrierManager) noteStall(ac *activeCarrier, now time.Time) {
+	addr := m.currentEndpoint().Addr()
+	network := ac.path.Key()
+	st := ac.conn.stats()
+	age := now.Sub(ac.installed)
+	switch {
+	case age >= 0 && age < freezeWithin && st.bytesReceived >= freezeMinBytes && st.bytesReceived <= freezeMaxBytes:
+		if m.caches.memory.noteFreeze(network, addr, ac.conn.kind(), now) {
+			m.ipBlocked.Store(true)
+		}
+	case age >= sustainedAge && st.bytesReceived >= sustainedBytes:
+		m.caches.memory.clearFreezes(network, addr)
+		m.ipBlocked.Store(false)
+	}
+}
+
+// ServerIPLikelyBlocked reports whether the relay's current address froze repeatedly on this network (the IP-freeze
+// rule): two carriers, or three times within 10 minutes. The mark lasts an hour unless a sustained connection to the
+// address clears it first, and a carrier that is now carrying a sustained flow clears it here. For the app's
+// diagnosis: "the server's IP is likely blocked on this network".
+func (t *Tunnel) ServerIPLikelyBlocked() bool {
+	if t == nil || t.mgr == nil {
+		return false
+	}
+	m := t.mgr
+	if ac := m.current.Load(); ac != nil {
+		if st := ac.conn.stats(); time.Since(ac.installed) >= sustainedAge && st.bytesReceived >= sustainedBytes {
+			m.caches.memory.clearFreezes(ac.path.Key(), m.currentEndpoint().Addr())
+			m.ipBlocked.Store(false)
+			return false
+		}
+	}
+	if !m.ipBlocked.Load() {
+		return false
+	}
+	ac := m.current.Load()
+	network := m.currentHint().Key()
+	if ac != nil {
+		network = ac.path.Key()
+	}
+	return m.caches.memory.blocked(network, m.currentEndpoint().Addr(), time.Now())
+}
+
+// freezeOrder puts the addresses that froze recently on network last, so the next race tries the relay's other
+// addresses first (stable otherwise).
+func (m *carrierManager) freezeOrder(network string, candidates []netip.AddrPort) []netip.AddrPort {
+	now := time.Now()
+	slices.SortStableFunc(candidates, func(a, b netip.AddrPort) int {
+		fa, fb := m.caches.memory.frozen(network, a.Addr(), now), m.caches.memory.frozen(network, b.Addr(), now)
+		switch {
+		case fa == fb:
+			return 0
+		case fb:
+			return -1
+		}
+		return 1
+	})
+	return candidates
 }
