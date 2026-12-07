@@ -324,10 +324,8 @@ type Tunnel struct {
 	obf *clientObfuscation
 	// flowStart pads new inner TCP connections' first data packets (flowstart.go).
 	flowStart flowStart
-	// ackThin holds every other pure ACK briefly (ackthin.go).
-	ackThin ackThin
-	cancel  context.CancelFunc
-	health  healthConfig
+	cancel    context.CancelFunc
+	health    healthConfig
 	// failure records why the tunnel closed itself.
 	failure atomic.Pointer[error]
 }
@@ -1050,13 +1048,7 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
 		return nil
 	}
-	var err error
-	for _, p := range t.ackThin.filter(packet, t.tun.inject) { // ackthin.go
-		if e := t.tun.inject(t.flowStart.pad(p, t.tun.mtu)); e != nil { // flowstart.go
-			err = e
-		}
-	}
-	return err
+	return t.tun.inject(t.flowStart.pad(packet, t.tun.mtu)) // flowstart.go
 }
 
 func (t *Tunnel) ReadPacket(ctx context.Context) ([]byte, error) {
