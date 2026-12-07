@@ -54,6 +54,9 @@ func TestCoalesceNeedsNoRelayGrant(t *testing.T) {
 		if wg.CoalescesWithoutGrant() && strings.Contains(e.Info, "需要服务器支持") {
 			t.Error("info claims server support")
 		}
+		if !strings.Contains(e.Info, coalesceRelayOff) {
+			t.Error("info does not say a relay can turn it off for later connections")
+		}
 		return
 	}
 	t.Fatal("握手合并 not in the catalogue")
