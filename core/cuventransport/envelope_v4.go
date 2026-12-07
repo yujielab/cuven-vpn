@@ -120,10 +120,16 @@ func (s *v4State) aead(n uint64) (cipher.AEAD, error) {
 }
 
 // newV4Codec makes a version 4 codec from derived, the per-(session, request) key material.
+// The AEAD choice is part of the HKDF info, so two ends that disagree on it derive different keys and fail at the
+// first envelope instead of decrypting under different ciphers (R3).
 func newV4Codec(derived []byte, chacha, strict bool) (*Codec, error) {
 	c := &Codec{version: Version4}
+	aead := "aes-256-gcm/"
+	if chacha {
+		aead = "chacha20-poly1305/"
+	}
 	for direction, label := range []string{"client-to-server", "server-to-client"} {
-		base, err := hkdf.Key(sha256.New, derived, nil, "cuven/wireguard-envelope/v4/"+label, KeySize)
+		base, err := hkdf.Key(sha256.New, derived, nil, "cuven/wireguard-envelope/v4/"+aead+label, KeySize)
 		if err != nil {
 			return nil, err
 		}
@@ -351,8 +357,10 @@ func h2V4MAC(key []byte, s TLSSession, r [v4RequestValueSize]byte) ([]byte, erro
 }
 
 // V4Requests is the set of request values r one TLS connection has used for v4 (relay side). It holds at most
-// V4RequestsPerConnection and never evicts; it is not safe for concurrent use without the caller's lock.
+// V4RequestsPerConnection and never evicts. It is safe for concurrent use: the relay serves a connection's streams
+// in parallel, and two requests with the same r must not both pass.
 type V4Requests struct {
+	mu   sync.Mutex
 	used [][v4RequestValueSize]byte
 }
 
@@ -379,15 +387,18 @@ func NewHTTPS2CodecV4(key []byte, s TLSSession, bearer string, used *V4Requests,
 	if !hmac.Equal(want, raw[v4RequestValueSize:]) {
 		return nil, errV4Request
 	}
+	used.mu.Lock()
+	refused := len(used.used) >= V4RequestsPerConnection
 	for _, u := range used.used {
-		if u == r {
-			return nil, errV4Request
-		}
+		refused = refused || u == r
 	}
-	if len(used.used) >= V4RequestsPerConnection {
+	if !refused {
+		used.used = append(used.used, r)
+	}
+	used.mu.Unlock()
+	if refused {
 		return nil, errV4Request
 	}
-	used.used = append(used.used, r)
 	material, err := exportHTTPS2KeyContext(s, "EXPORTER-Cuven-H2-WireGuard-v4", r[:])
 	if err != nil {
 		return nil, err

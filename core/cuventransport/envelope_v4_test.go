@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -279,6 +280,61 @@ func TestSplitPieceBoundaries(t *testing.T) {
 		first, _, ok := SplitPieces(make([]byte, room-o+1), c.SplitPiece(room))
 		if !ok || len(first) != room-o-SplitHeader {
 			t.Fatalf("overhead %d: piece 0 %d B", o, len(first))
+		}
+	}
+}
+
+// TestV4EpochSubkeysDiffer (R3): the AEADs either side of an epoch boundary differ, so AES-GCM never runs past 2^23
+// envelopes under one key.
+func TestV4EpochSubkeysDiffer(t *testing.T) {
+	s := v4Pair(t, false).v4[0]
+	var nonce [v4NonceSize]byte
+	seal := func(n uint64) []byte {
+		a, err := s.aead(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.Seal(nil, nonce[:], []byte("same"), nil)
+	}
+	if bytes.Equal(seal(1<<v4EpochBits-1), seal(1<<v4EpochBits)) {
+		t.Fatal("counters 2^23-1 and 2^23 use the same AES-GCM key")
+	}
+	if !bytes.Equal(seal(0), seal(1<<v4EpochBits-1)) {
+		t.Fatal("one epoch used two keys")
+	}
+}
+
+// TestV4AEADBoundIntoKey (R3): a codec derived for ChaCha20-Poly1305 does not open an AES-GCM one's envelopes of the
+// same request: the choice is in the key derivation.
+func TestV4AEADBoundIntoKey(t *testing.T) {
+	aes, chacha := v4Pair(t, false), v4Pair(t, true)
+	if aes.v4[0].base == chacha.v4[0].base {
+		t.Fatal("the AEAD choice is not part of the key")
+	}
+}
+
+// TestV4RequestsConcurrent (R3): two concurrent requests with the same r on one connection: exactly one passes.
+func TestV4RequestsConcurrent(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	session := v4Session("s", h2Protocol)
+	bearer, _ := HTTPS2AuthorizationV4(key, session)
+	for range 50 {
+		used := &V4Requests{}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		passed := 0
+		for range 2 {
+			wg.Go(func() {
+				if _, err := NewHTTPS2CodecV4(key, session, bearer, used, false); err == nil {
+					mu.Lock()
+					passed++
+					mu.Unlock()
+				}
+			})
+		}
+		wg.Wait()
+		if passed != 1 {
+			t.Fatalf("%d of two concurrent same-r requests passed", passed)
 		}
 	}
 }
