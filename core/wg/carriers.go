@@ -145,9 +145,11 @@ type carrierManager struct {
 	lastAct         atomic.Int64
 	paddingSent     atomic.Int64
 	paddingReceived atomic.Int64
-	reconnects      atomic.Int64
-	migrations      atomic.Int64
-	fallbacks       atomic.Int64
+	// v4Desyncs counts carriers closed because a version 4 codec desynced (ENVELOPE-V4 §4.3).
+	v4Desyncs  atomic.Uint64
+	reconnects atomic.Int64
+	migrations atomic.Int64
+	fallbacks  atomic.Int64
 	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
 	// reassemblers gave up on, across carrier swaps (netpath.Counters).
 	splitSent, splitReceived, splitIncomplete atomic.Int64
@@ -386,6 +388,11 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.buf[:item.n])
 	envelopeBuffers.Put(item.buf)
 	if err != nil {
+		if item.from.codec.Desynced(cuventransport.ServerToClient) {
+			// ENVELOPE-V4 §4.3: close this request; the manager reconnects (with its backoff) on a fresh key.
+			m.v4Desyncs.Add(1)
+			_ = item.from.conn.Close()
+		}
 		return 0, false
 	}
 	m.envelopes.Add(1)
