@@ -148,20 +148,33 @@ func renderHysteria(lab Lab, brutal bool) (*Setup, error) {
 		return nil, err
 	}
 	password := randomHex(16)
+	auth := fmt.Sprintf("auth:\n  type: password\n  password: %s\n", password)
+	clientAuth := password
+	if lab.HysteriaUsers > 0 {
+		auth = "auth:\n  type: userpass\n  userpass:\n"
+		for i := 1; i <= lab.HysteriaUsers; i++ {
+			auth += fmt.Sprintf("    user%d: %s%d\n", i, password, i)
+		}
+		clientAuth = "user1:" + password + "1"
+	}
+	extra := ""
+	if lab.HysteriaServerUpMbps > 0 {
+		extra += fmt.Sprintf("bandwidth:\n  up: %d mbps\n  down: 1 gbps\n", lab.HysteriaServerUpMbps)
+	}
+	if lab.HysteriaStatsPort > 0 {
+		extra += fmt.Sprintf("trafficStats:\n  listen: 127.0.0.1:%d\n  secret: %s\n", lab.HysteriaStatsPort, lab.HysteriaStatsSecret)
+	}
 	server, err := lab.write("hy-server.yaml", fmt.Sprintf(`listen: %s
 tls:
   cert: %s
   key: %s
-auth:
-  type: password
-  password: %s
-masquerade:
+%s%smasquerade:
   type: proxy
   proxy:
     url: https://%s/
     rewriteHost: true
     insecure: true
-`, lab.serverAddr(), cert, key, password, net.JoinHostPort(lab.ServerIP, fmt.Sprint(lab.SitePort))))
+`, lab.serverAddr(), cert, key, auth, extra, net.JoinHostPort(lab.ServerIP, fmt.Sprint(lab.SitePort))))
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +189,7 @@ tls:
   ca: %s
 %ssocks5:
   listen: %s
-`, lab.serverAddr(), password, lab.ServerName, ca, bandwidth, lab.socks()))
+`, lab.serverAddr(), clientAuth, lab.ServerName, ca, bandwidth, lab.socks()))
 	if err != nil {
 		return nil, err
 	}

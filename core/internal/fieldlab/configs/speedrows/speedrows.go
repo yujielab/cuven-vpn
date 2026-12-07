@@ -31,6 +31,8 @@ type Rival struct {
 	Scale int
 	// LogDir, when set, keeps each run's render and process output.
 	LogDir string
+	// Lab, when set, adjusts the rendered lab before Render (the limits cells' Hysteria 2 controls).
+	Lab func(*configs.Lab)
 }
 
 func (r Rival) Name() string {
@@ -177,6 +179,9 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	lab.ServerIP, lab.ClientIP = speed.ServerAddr.String(), speed.ClientAddr.String()
 	scale := max(r.Scale, 1)
 	lab.UpMbps, lab.DownMbps = scale*b.Path.UpMbps(), scale*b.Path.DownMbps()
+	if r.Lab != nil {
+		r.Lab(&lab)
+	}
 	setup, err := configs.Render(r.Protocol, lab)
 	if err != nil {
 		return speed.Session{}, err
