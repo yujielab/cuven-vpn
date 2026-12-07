@@ -548,7 +548,7 @@ var newClientConnection = func(
 	packer.initialLayout = s.config.InitialLayout         // Cuven: patch 9
 	packer.handshakePolicy = s.config.HandshakeSizePolicy // Cuven: patch 13
 	packer.initialPlan = s.config.InitialPlan             // Cuven: patch 9
-	// Cuven: patch 24.
+	// Cuven: patch 30.
 	if n := s.config.InitialPacketNumberLength; n != 0 {
 		packer.firstInitialPN = protocol.PacketNumber(s.config.InitialPacketNumber)
 		packer.firstInitialPNLen = protocol.PacketNumberLen(n)
@@ -613,7 +613,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 
 	c.receivedPacketHandler = *ackhandler.NewReceivedPacketHandler(c.logger)
 	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
-	// Cuven: patch 22.
+	// Cuven: patch 28.
 	if c.config.AckDecimation {
 		c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
 	}

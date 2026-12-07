@@ -136,9 +136,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 19 | congestion-controller interface, `Conn.SetCongestionControl` (D17-E1) | X2 | landed |
 | 20 | `Conn.MaxDatagramPayload` (D17-E2) | X2 | landed |
 | 21 | early Extended CONNECT on 0-RTT (`http3.Transport.RememberedSettings`, `ConnectionState.Offered0RTT`; REL-1b C1) | X2 | landed |
-| 22 | ACK decimation as Chromium's (`Config.AckDecimation`; Cuven Rome's client) | lead | landed |
-| 23 | BBRv1 with PROBE_RTT at 0.75 of the BDP (`congestion.BBRv1BDPProbe`; Cuven Rome's default sender `bbrq`) | lead | landed |
-| 24 | first Initial's packet number length (`Config.InitialPacketNumberLength`; Chromium 158 sends 1 byte) | lead | landed |
+| 28 | ACK decimation as Chromium's (`Config.AckDecimation`; Cuven Rome's client) | lead | landed |
+| 29 | BBRv1 with PROBE_RTT at 0.75 of the BDP (`congestion.BBRv1BDPProbe`; Cuven Rome's default sender `bbrq`) | lead | landed |
+| 30 | first Initial's packet number length (`Config.InitialPacketNumberLength`; Chromium 158 sends 1 byte) | lead | landed |
 | 25–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters

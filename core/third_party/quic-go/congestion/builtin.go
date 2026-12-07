@@ -19,7 +19,7 @@ func BBRv1() Controller { return &builtin{bbr: true} }
 
 // BBRv1BDPProbe is BBRv1 whose PROBE_RTT keeps 0.75 of the estimated BDP in
 // flight instead of 4 packets, as QUICHE's BBRv1 does with
-// probe_rtt_based_on_bdp (Cuven: patch 23). PROBE_RTT then costs a quarter of
+// probe_rtt_based_on_bdp (Cuven: patch 29). PROBE_RTT then costs a quarter of
 // the line for about 200 ms every 10 s instead of nearly all of it.
 func BBRv1BDPProbe() Controller { return &builtin{bbr: true, probeRttGain: 0.75} }
 

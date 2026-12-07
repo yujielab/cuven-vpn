@@ -198,7 +198,7 @@ type Initial struct {
 	// FirstPacketNumber is the packet number of the client's first Initial (0–16; Chromium 158 sends 1).
 	FirstPacketNumber int `json:"firstPacketNumber,omitempty"`
 	// FirstPacketNumberLength is the length in bytes (1–4) of the first Initial's packet number; 0 keeps quic-go's
-	// (2). Chromium 158 sends 1, then 2 (quic-go patch 24).
+	// (2). Chromium 158 sends 1, then 2 (quic-go patch 30).
 	FirstPacketNumberLength int `json:"firstPacketNumberLength,omitempty"`
 	SCIDLength              int `json:"scidLength"` // 0 or 8
 	// PacketSize is the size of every Initial datagram, 1200–1452.

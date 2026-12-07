@@ -82,7 +82,7 @@ const MaxAckDelay = 25 * time.Millisecond
 // number of ack-eliciting packets received before sending an ACK
 const packetsBeforeAck = 2
 
-// Cuven: patch 22, ACK decimation as Chromium's QUICHE does it.
+// Cuven: patch 28, ACK decimation as Chromium's QUICHE does it.
 const (
 	ackDecimationAfter = 100 // ack-eliciting packets before decimation starts
 	ackDecimationEvery = 10  // then an ACK every this many
@@ -108,7 +108,7 @@ type appDataReceivedPacketTracker struct {
 	ackElicitingPacketsReceivedSinceLastAck int
 	ackAlarm                                monotime.Time
 
-	// Cuven: patch 22. decimateRTT, when set, turns ACK decimation on; it
+	// Cuven: patch 28. decimateRTT, when set, turns ACK decimation on; it
 	// returns the minimum RTT (0 before a sample). ackElicitingReceived counts
 	// ack-eliciting packets up to ackDecimationAfter.
 	decimateRTT          func() time.Duration
@@ -171,7 +171,7 @@ func (h *appDataReceivedPacketTracker) ReceivedPacket(pn protocol.PacketNumber, 
 	return nil
 }
 
-// decimating reports whether ACK decimation is on and has started (patch 22).
+// decimating reports whether ACK decimation is on and has started (patch 28).
 func (h *appDataReceivedPacketTracker) decimating() bool {
 	return h.decimateRTT != nil && h.ackElicitingReceived >= ackDecimationAfter
 }

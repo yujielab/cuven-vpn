@@ -100,7 +100,7 @@ func dialQ(ctx context.Context, l *rome.Link, addr string, cache tls.ClientSessi
 		return nil, err
 	}
 	// No transport keepalive: the client keeps the path alive itself (supervise), less often when idle.
-	// ACK decimation as Chromium's (quic-go patch 22): a fifth of the ACKs once a download is under way.
+	// ACK decimation as Chromium's (quic-go patch 28): a fifth of the ACKs once a download is under way.
 	config := &quic.Config{EnableDatagrams: true, MaxIdleTimeout: 30 * time.Second, AckDecimation: true,
 		MaxStreamReceiveWindow: uint64(streamWindow), MaxConnectionReceiveWindow: 32 << 20, CongestionControlBBR: bbr}
 	tc := tlsConfig(l, http3.NextProtoH3, cache)

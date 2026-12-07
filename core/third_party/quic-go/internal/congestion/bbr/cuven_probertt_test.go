@@ -12,7 +12,7 @@ type testClock struct{ now monotime.Time }
 func (c *testClock) Now() monotime.Time { return c.now }
 
 // probeRttSender is a sender in PROBE_BW at 20 Mbit/s with a minimum RTT of 80 ms, set at start, and PROBE_RTT
-// at 0.75 of the BDP (Cuven: patch 23).
+// at 0.75 of the BDP (Cuven: patch 29).
 func probeRttSender(t *testing.T) (*bbrSender, *testClock) {
 	t.Helper()
 	clock := &testClock{now: monotime.Now()}

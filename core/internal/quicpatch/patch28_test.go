@@ -86,7 +86,7 @@ func sentFor(t *testing.T, server net.Addr, n int, decimate bool) int64 {
 	return cc.sent.Load() - before
 }
 
-// TestAckDecimationTransfer (patch 22): a download with AckDecimation completes and costs the client no more
+// TestAckDecimationTransfer (patch 28): a download with AckDecimation completes and costs the client no more
 // datagrams. On loopback packets arrive in batches and quic-go acknowledges once per batch either way; the rule itself
 // is tested in internal/ackhandler, its effect on a paced path in the field lab.
 func TestAckDecimationTransfer(t *testing.T) {

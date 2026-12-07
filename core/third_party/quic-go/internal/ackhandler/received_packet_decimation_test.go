@@ -41,7 +41,7 @@ func acksFor(n int, gap, minRTT time.Duration) (first, rest int) {
 	return first, rest
 }
 
-// TestAckDecimation (Cuven: patch 22): after the first 100 ack-eliciting packets a decimating receiver acknowledges
+// TestAckDecimation (Cuven: patch 28): after the first 100 ack-eliciting packets a decimating receiver acknowledges
 // every 10, and before that, or without decimation, every 2.
 func TestAckDecimation(t *testing.T) {
 	first, rest := acksFor(300, time.Millisecond, 0)

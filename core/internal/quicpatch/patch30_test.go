@@ -7,7 +7,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// TestInitialPacketNumberLength (patch 24): a client asked for a 1-byte first packet number sends its first Initial
+// TestInitialPacketNumberLength (patch 30): a client asked for a 1-byte first packet number sends its first Initial
 // with one, as Chromium 158 does, and its later Initial packets with quic-go's 2; the planned first flight still fits
 // (the second packet has a byte less room than the plan was asked with) and the handshake completes. 0 keeps 2.
 func TestInitialPacketNumberLength(t *testing.T) {

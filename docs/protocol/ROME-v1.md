@@ -526,7 +526,7 @@ BBR-family controller, which does not cut its rate for random loss the way a los
 
 The reference server runs `bbrq` on Rome's connections by default. `bbrq` is BBRv1 (ported from Hysteria 2 v2.14.0,
 whose default it is) except in PROBE_RTT: it first keeps 0.75 of the BDP at the minimum RTT that expired in flight instead of the 4-packet
-minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 23; QUICHE sizes it from the RTT
+minimum window, as QUICHE's BBRv1 does with `probe_rtt_based_on_bdp` (quic-go patch 29; QUICHE sizes it from the RTT
 sample that expired the minimum, which carries the standing queue). If that finds no RTT within 1.125 times the
 minimum that expired (a standing queue the gentle window did not drain, as when several flows share a bottleneck),
 PROBE_RTT continues at the minimum window, as BBRv1's does, before it renews the minimum RTT. Plain

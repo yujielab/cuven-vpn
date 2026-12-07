@@ -39,7 +39,7 @@ type RomeOptions struct {
 	// its connection lives stops being resumable and keeps its speed; a detached flow stops reading its destination.
 	ResumeSessionBuffer, ResumeTotalBuffer int
 	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbrq" (BBRv1 whose PROBE_RTT keeps
-	// 0.75 of the BDP in flight, as QUICHE's does; quic-go patch 23), "bbr1" (the fork's BBRv1 as ported from
+	// 0.75 of the BDP in flight, as QUICHE's does; quic-go patch 29), "bbr1" (the fork's BBRv1 as ported from
 	// Hysteria 2, whose default it is) or "newreno"; "" selects bbrq. Cuven Solomon's connections keep the relay's
 	// -quic-cc.
 	QUICSender string

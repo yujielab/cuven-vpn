@@ -30,7 +30,7 @@ func NewReceivedPacketHandler(logger utils.Logger) *ReceivedPacketHandler {
 
 // Decimate makes the handler acknowledge 1-RTT packets as Chromium does after
 // the first ackDecimationAfter: every ackDecimationEvery ack-eliciting packets
-// or after a quarter of minRTT's value (at most MaxAckDelay). Cuven: patch 22.
+// or after a quarter of minRTT's value (at most MaxAckDelay). Cuven: patch 28.
 func (h *ReceivedPacketHandler) Decimate(minRTT func() time.Duration) {
 	h.appDataPackets.decimateRTT = minRTT
 }

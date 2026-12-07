@@ -59,7 +59,7 @@ func validateConfig(config *Config) error {
 	if n := config.InitialPacketNumber; n < 0 || n > 16 {
 		return fmt.Errorf("invalid initial packet number: %d", n)
 	}
-	// Cuven: patch 24.
+	// Cuven: patch 30.
 	if n := config.InitialPacketNumberLength; n < 0 || n > 4 {
 		return fmt.Errorf("invalid initial packet number length: %d", n)
 	}
@@ -138,7 +138,7 @@ func populateConfig(config *Config) *Config {
 		EnableDatagrams:                      config.EnableDatagrams,
 		DatagramCCBypass:                     config.DatagramCCBypass, // Cuven: patch 15
 		CongestionControlBBR:                 config.CongestionControlBBR,
-		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 22
+		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.

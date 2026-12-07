@@ -503,7 +503,7 @@ var errSCID = errors.New("chrometls: the persona's zero-length client connection
 // applied, all or nothing (DESIGN14 P2): the TLS driver (patch 7), the
 // transport-parameter program and windows (patch 8), the Initial's DCID
 // length, size and CRYPTO layout (patch 9), the first packet number's length
-// (patch 24). The client SCID stays the 8 bytes netpath uses unless the
+// (patch 30). The client SCID stays the 8 bytes netpath uses unless the
 // connection has a socket of its own (OwnSocket): a persona asking for an
 // empty SCID is refused otherwise.
 func QUICPersonaConfig(base *quic.Config, o QUICOptions) (*quic.Config, error) {

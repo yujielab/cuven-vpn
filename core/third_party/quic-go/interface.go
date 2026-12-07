@@ -210,7 +210,7 @@ type Config struct {
 	// called nothing on the wire changes; the caller decides per datagram,
 	// after negotiation.
 	DatagramCCBypass bool
-	// Cuven: patch 22. AckDecimation makes this side acknowledge as Chromium
+	// Cuven: patch 28. AckDecimation makes this side acknowledge as Chromium
 	// does once a connection carries bulk data: after the first 100
 	// ack-eliciting packets, every 10 of them or after a quarter of the
 	// minimum RTT (never later than max_ack_delay), instead of every 2.
@@ -256,7 +256,7 @@ type Config struct {
 	// Cuven: InitialPacketNumberLength is the length in bytes (1–4) of the
 	// packet number of a client's first Initial packet; 0 keeps upstream's
 	// (2). Later packets keep upstream's. Chromium 158 sends its first
-	// Initial with a 1-byte packet number and the second with 2 (patch 24).
+	// Initial with a 1-byte packet number and the second with 2 (patch 30).
 	InitialPacketNumberLength int
 	// Cuven: InitialLayout, if set on a client, lays out the new CRYPTO data
 	// of each Initial packet: split into fragments, sent in another order,
