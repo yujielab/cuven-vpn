@@ -18,7 +18,6 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
-	"github.com/yujielab/cuven-vpn/core/hy2"
 	"github.com/yujielab/cuven-vpn/core/internal/ackthin"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/shaping"
@@ -68,7 +67,6 @@ var (
 	errEngineUsed       = errors.New("packet engine has already been used")
 	errEngineInactive   = errors.New("packet engine is inactive")
 	errInvalidBatch     = errors.New("invalid packet batch")
-	errInvalidRate      = errors.New("HY2 receive rate must be nonnegative")
 	errInvalidMTU       = errors.New("tunnel MTU must be between 1280 and 9000")
 	errInvalidPin       = errors.New("certificate pin must be a SHA-256 fingerprint of 64 hexadecimal characters")
 	errInvalidShaping   = errors.New("unknown traffic shaping mode")
@@ -78,8 +76,7 @@ var (
 
 // These hooks let tests observe the transport configuration without a server.
 var (
-	dialHY2Session = hy2.DialSession
-	openWireGuard  = func(ctx context.Context, cfg wg.Config, mtu int) (packetTunnel, error) {
+	openWireGuard = func(ctx context.Context, cfg wg.Config, mtu int) (packetTunnel, error) {
 		t, err := wg.Open(ctx, cfg, mtu)
 		if err != nil {
 			return nil, err
@@ -140,8 +137,10 @@ type Engine struct {
 	// resolverAddrs are the shield resolver's addresses the system's DNS settings name (SetResolverAddresses,
 	// mobile/resolver.go); every session's packet policy drops them (DESIGN13 I7). Guarded by mu.
 	resolverAddrs resolverAddresses
-	// dialFirst is SetDialFirst (mobile/dialfirst.go, D17-A2b): it applies from the next Hysteria 2 session.
+	// dialFirst is SetDialFirst (mobile/dialfirst.go, D17-A2b): it applies from the next Cuven Rome session.
 	dialFirst atomic.Bool
+	// rome is the Cuven Rome state (rome.go).
+	rome romeState
 	// prior is what the start prior (DESIGN12 U4) needs at CarrierPriorRecord: the network the WireGuard session
 	// started on, its caches and its start.
 	prior startPrior
@@ -381,75 +380,6 @@ func preferredCarriers(preference int64, https3 bool) []wg.Carrier {
 	}
 }
 
-// hy2TunnelOptions are the next Hysteria 2 session's packet pipeline options; DialFirst is SetDialFirst's (D17-A2b).
-func (e *Engine) hy2TunnelOptions(mtu int64, blockLAN bool) tunnel.Options {
-	return tunnel.Options{MTU: uint32(mtu), BlockLAN: blockLAN, DialFirst: e.dialFirst.Load()}
-}
-
-// Start establishes the Hysteria 2 transport and initializes the IP stack.
-// Stop may be called concurrently to cancel startup. The address includes the
-// server port. certificatePin is empty or the SHA-256 fingerprint of the
-// server's leaf certificate as 64 hexadecimal characters; colons and spaces
-// are ignored. A pin alone authenticates the server: chain and host name are
-// then not checked. Without one, the certificate must be trusted and valid
-// for serverName.
-// highSecurity rejects plaintext DNS. Destinations that tunnel.IsAlwaysBlocked
-// reports are dropped in every mode, and blockLAN rejects the rest of the
-// local ranges.
-func (e *Engine) Start(address, auth, serverName, certificatePin string, receiveBytesPerSecond, mtu int64, requirePostQuantum, blockLAN, highSecurity bool) error {
-	quiet()
-	if receiveBytesPerSecond < 0 {
-		return errInvalidRate
-	}
-	pin, err := parseCertificatePin(certificatePin)
-	if err != nil {
-		return err
-	}
-	policy := packetPolicy{blockPlainDNS: highSecurity}
-	level := e.obfuscationLevel()
-	options := e.hy2TunnelOptions(mtu, blockLAN)
-	caches := cachesFor("cuven/hy2", []byte(address), []byte(serverName), pin, secretDigest(auth))
-	return e.startCarrier(carrierHY2, mtu, policy, nil, func(ctx context.Context) (packetTunnel, io.Closer, error) {
-		session, err := dialHY2Session(ctx, hy2.Config{
-			Address:               address,
-			Auth:                  auth,
-			ServerName:            serverName,
-			CertificatePin:        pin,
-			ReceiveBytesPerSecond: uint64(receiveBytesPerSecond),
-			RequirePostQuantum:    requirePostQuantum,
-			Hint:                  currentHint(),
-			SessionCache:          caches.tls,
-			TokenStore:            caches.tokens,
-			Obfuscation:           level,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if !session.UDPEnabled() {
-			_ = session.Close()
-			return nil, nil, errors.New("the Hysteria 2 server must allow UDP for tunnel DNS")
-		}
-		// The IP stack rejects local destinations itself, with a reset or
-		// an unreachable error instead of a silent drop.
-		stack, err := tunnel.OpenRelay(ctx, tunnel.Relay{
-			OpenTCP: session.OpenTCP,
-			OpenUDP: func() (tunnel.UDPSession, error) {
-				udp, err := session.OpenUDP()
-				if err != nil {
-					return nil, err
-				}
-				return udp, nil
-			},
-			Done: session.Done(),
-		}, options)
-		if err != nil {
-			_ = session.Close()
-			return nil, nil, err
-		}
-		return stack, session, nil
-	})
-}
-
 // StartWireGuard connects to the Cuven relay with version 3 envelopes and
 // awaits the peer handshake. Keys are 32 bytes encoded as padded base64. An
 // empty PSK omits it. HTTPS/3 authenticates the relay by its certificate:
@@ -650,14 +580,14 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	live.attachWireStats(carrier)
 	// Burst blunting watches the inner flows of Cuven WG only; it times
 	// SYN to SYN-ACK at the strong level.
-	if observer, ok := stack.(flowObserver); ok && carrier != carrierHY2 {
+	if observer, ok := stack.(flowObserver); ok && carrier != carrierRome {
 		level := e.obfuscationLevel()
 		live.flows = newFlowDetector(level, level == cover.Strong, observer)
 	}
 	if policy.filterInbound {
 		live.inbound = newInboundFilter(maxTrackedFlows)
 	}
-	if ackThinning.Load() && carrier != carrierHY2 {
+	if ackThinning.Load() && carrier != carrierRome {
 		live.ackthin = &ackthin.Thinner{}
 	}
 	var count uint64

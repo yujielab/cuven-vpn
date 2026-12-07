@@ -48,11 +48,11 @@ func TestACKThinningOffByDefault(t *testing.T) {
 	}
 }
 
-// TestACKThinningSwitch: with the switch on, a session on a WireGuard carrier thins ACKs and an HY2 session does not.
+// TestACKThinningSwitch: with the switch on, a session on a WireGuard carrier thins ACKs and a Cuven Rome session does not.
 func TestACKThinningSwitch(t *testing.T) {
 	ackThinning.Store(true)
 	t.Cleanup(func() { ackThinning.Store(false) })
-	for carrier, want := range map[string]bool{carrierUDP: true, carrierHTTPS3: true, carrierHY2: false} {
+	for carrier, want := range map[string]bool{carrierUDP: true, carrierHTTPS3: true, carrierRome: false} {
 		engine, tun := NewEngine(), &loggingTunnel{queueTunnel: newQueueTunnel(), log: &slotLog{}}
 		open := func(context.Context) (packetTunnel, io.Closer, error) { return tun, nil, nil }
 		if err := engine.startCarrier(carrier, 1280, packetPolicy{}, nil, open); err != nil {
