@@ -107,6 +107,7 @@ func (s *https3Carrier) applyTCPTermCC() error {
 		return err
 	}
 	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.err = kind, before, false, nil
+	s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	s.setDatagramBypass(false)
 	return nil
 }
@@ -189,10 +190,12 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 			return err
 		}
 		s.cc.fallbacks = before
+		s.resume.rearm(s.conn) // LOSSY-5: patch 19 restarted the controller
 	case !wantBBR3 && s.cc.bbr3:
 		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
 			return err
 		}
+		s.resume.rearm(s.conn)
 	}
 	s.cc.bbr3 = wantBBR3
 	s.setDatagramBypass(cc == TunnelCCBreaker && granted)
