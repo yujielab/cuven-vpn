@@ -67,7 +67,10 @@ extension CoreStatsValues {
             tunnelCCAutoSwitches: stats.tunnelCCAutoSwitches,
             tunnelCCFallbacks: stats.tunnelCCFallbacks,
             tunnelCCBBR3Unavailable: stats.tunnelCCBBR3Unavailable,
-            tunnelCCRequested: stats.tunnelCCRequested
+            tunnelCCRequested: stats.tunnelCCRequested,
+            splitPiecesSent: stats.splitPiecesSent,
+            splitPiecesReceived: stats.splitPiecesReceived,
+            splitIncomplete: stats.splitIncomplete
         )
     }
 }
