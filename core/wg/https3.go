@@ -238,9 +238,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// acts on datagrams sent with SendDatagramBypass, which the writer uses
 	// only when setDatagramBypass is on and the relay granted tcc.
 	quicConfig.DatagramCCBypass = true
-	if WireShaping() { // DESIGN14 P5a, experimental: see wireshape.go
-		quicConfig.PacketSizePolicy = cuventransport.NewWirePolicy()
-	}
+	// DESIGN14 P5a wire shaping (experimental, wireshape.go) under DESIGN19 R17's full-size padding (fullpad.go).
+	quicConfig.PacketSizePolicy = carrierPacketPolicy()
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
 	// to a stock QUIC handshake; the TCP carrier remains.
@@ -418,7 +417,7 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
 	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	codec = codec.WithSizePolicy(p.opts.policy)
+	codec = codec.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
@@ -501,7 +500,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 		}
 		if v4 != nil {
-			codec = v4.WithSizePolicy(p.opts.policy)
+			codec = v4.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 		}
 	}
 	carrier.writer.room = connection.MaxDatagramPayload
@@ -615,6 +614,13 @@ type bypassEligibleWriter interface {
 }
 
 func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.push(envelope, true) }
+
+// full reports whether a data envelope would be dropped now (carrierManager skips sealing it, SkipSealWhenFull).
+func (s *https3Carrier) full() bool { return s.queue.DataFull() }
+
+// SkipSealWhenFull (Solomon push, on by default): the client does not seal a Data envelope that its HTTPS/3 send
+// queue would drop, so a flood beyond the path costs no AEAD work.
+var SkipSealWhenFull = true
 
 func (s *https3Carrier) push(envelope []byte, eligible bool) error {
 	if s.ctx.Err() != nil {

@@ -493,6 +493,9 @@ func (c *tcpCarrier) readPacket() ([]byte, error) {
 	}
 }
 
+// full reports whether a data envelope would be dropped now (SkipSealWhenFull).
+func (c *tcpCarrier) full() bool { return c.queue.DataFull() }
+
 func (c *tcpCarrier) writePacket(envelope []byte) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed

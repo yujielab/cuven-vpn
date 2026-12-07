@@ -67,12 +67,19 @@ type v4State struct {
 
 	next atomic.Uint64 // the next counter to seal
 
+	// Sender fast path (V4FastPath): the epoch AEAD the last seal used, read without the mutex, and the following
+	// epoch's AEAD derived ahead of the 2^23 boundary so the boundary costs a pointer swap, not an HKDF.
+	sendCur  atomic.Pointer[v4Epoch]
+	sendNext atomic.Pointer[v4Epoch]
+
 	mu       sync.Mutex
 	epochs   [2]v4Epoch // the current and previous subkey, for reordering across an epoch boundary
 	highest  uint64     // the highest authenticated counter, valid once seen
 	seen     bool
 	window   [v4Window / 64]uint64
 	failures int // consecutive failed opens
+	// openNonce is openV4's nonce buffer (bytes 0–3 stay zero).
+	openNonce [v4NonceSize]byte
 }
 
 type v4Epoch struct {
@@ -92,22 +99,7 @@ func (s *v4State) aead(n uint64) (cipher.AEAD, error) {
 			return e.aead, nil
 		}
 	}
-	var info [8]byte
-	binary.BigEndian.PutUint64(info[:], epoch)
-	sub, err := hkdf.Key(sha256.New, s.base[:], nil, "cuven/v4/epoch"+string(info[:]), KeySize)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(sub)
-	var a cipher.AEAD
-	if s.chacha {
-		a, err = chacha20poly1305.New(sub)
-	} else {
-		var block cipher.Block
-		if block, err = aes.NewCipher(sub); err == nil {
-			a, err = cipher.NewGCM(block)
-		}
-	}
+	a, err := s.derive(epoch)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +110,88 @@ func (s *v4State) aead(n uint64) (cipher.AEAD, error) {
 	}
 	s.epochs[slot] = v4Epoch{n: epoch, aead: a, ok: true}
 	return a, nil
+}
+
+// derive builds the AEAD of one epoch from the HKDF subkey. It reads only s.base and s.chacha, which never change, so
+// it needs no lock. The AEADs are the stdlib AES-GCM (hardware AES assembly on amd64 and arm64) and x/crypto
+// ChaCha20-Poly1305 (assembly on amd64 and arm64); both are safe for concurrent use.
+func (s *v4State) derive(epoch uint64) (cipher.AEAD, error) {
+	var info [8]byte
+	binary.BigEndian.PutUint64(info[:], epoch)
+	sub, err := hkdf.Key(sha256.New, s.base[:], nil, "cuven/v4/epoch"+string(info[:]), KeySize)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(sub)
+	if s.chacha {
+		return chacha20poly1305.New(sub)
+	}
+	block, err := aes.NewCipher(sub)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// epochOf is the epoch of counter n.
+func (s *v4State) epochOf(n uint64) uint64 {
+	if s.chacha {
+		return 0 // ChaCha20-Poly1305 has no practical confidentiality limit
+	}
+	return n >> v4EpochBits
+}
+
+// sealAEAD is the sender's AEAD for counter n (V4FastPath). The common case is one atomic load and a compare; an
+// epoch change promotes the precomputed next epoch and derives the one after it. Counters are taken in order from
+// s.next, but goroutines may arrive out of order across a boundary, so a miss on an older epoch falls back to the
+// locked cache, which keeps the previous epoch too.
+func (s *v4State) sealAEAD(n uint64) (cipher.AEAD, error) {
+	epoch := s.epochOf(n)
+	if e := s.sendCur.Load(); e != nil && e.n == epoch {
+		return e.aead, nil
+	}
+	if e := s.sendNext.Load(); e != nil && e.n == epoch {
+		s.sendCur.Store(e)
+		s.prepareNext(epoch + 1)
+		return e.aead, nil
+	}
+	s.mu.Lock()
+	a, err := s.aead(n)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if cur := s.sendCur.Load(); cur == nil || cur.n < epoch {
+		s.sendCur.Store(&v4Epoch{n: epoch, aead: a, ok: true})
+		s.prepareNext(epoch + 1)
+	}
+	return a, nil
+}
+
+// prepareNext derives the AEAD of epoch ahead of time, once, off the sealing goroutine (AES-GCM only).
+func (s *v4State) prepareNext(epoch uint64) {
+	if s.chacha {
+		return
+	}
+	if e := s.sendNext.Load(); e != nil && e.n >= epoch {
+		return
+	}
+	go func() {
+		a, err := s.derive(epoch)
+		if err != nil {
+			return // sealAEAD derives it on demand instead
+		}
+		next := &v4Epoch{n: epoch, aead: a, ok: true}
+		for {
+			old := s.sendNext.Load()
+			if old != nil && old.n >= epoch {
+				return
+			}
+			if s.sendNext.CompareAndSwap(old, next) {
+				return
+			}
+		}
+	}()
 }
 
 // newV4Codec makes a version 4 codec from derived, the per-(session, request) key material.
@@ -177,27 +251,126 @@ func (c *Codec) sealV4Size(direction Direction, kind Kind, payload []byte, size 
 	if n >= v4MaxCounter {
 		return nil, errV4Exhausted
 	}
+	if V4FastPath {
+		return sealV4Fast(s, n, kind, payload, size)
+	}
 	s.mu.Lock()
 	a, err := s.aead(n)
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	packet := make([]byte, v4CounterSize, size)
-	binary.BigEndian.PutUint32(packet, uint32(n))
-	plain := make([]byte, size-v4CounterSize-a.Overhead())
+	// One allocation (CPU per GB): the plaintext is built where its ciphertext goes and sealed in place (an exact
+	// overlap, which AEAD.Seal allows), and the nonce rides past the envelope's end, so it does not escape on its
+	// own through the AEAD interface.
+	buf := make([]byte, size+v4NonceSize)
+	nonce := buf[size:]
+	binary.BigEndian.PutUint64(nonce[4:], n)
+	binary.BigEndian.PutUint32(buf, uint32(n))
+	plain := buf[v4CounterSize : size-a.Overhead()]
 	copy(plain, payload)
 	plain[len(payload)] = byte(kind) // the rest stays zero: padding
-	var nonce [v4NonceSize]byte
+	packet := a.Seal(buf[:v4CounterSize], nonce, plain, nil)
+	return packet[:size:size], nil
+}
+
+// V4FastPath selects the envelope v4 crypto fast path: a lock-free epoch AEAD for sealing with the next epoch
+// derived ahead, sealing in place in the one output buffer (no plaintext copy or second allocation), and opening
+// with the AEAD outside the state mutex (the window check and mark stay under it). The wire format is the same
+// either way. false is the previous path, kept as the A/B control arm.
+var V4FastPath = true
+
+// sealV4Fast is sealV4Size's body on the fast path: one allocation, the plaintext built where the ciphertext goes.
+func sealV4Fast(s *v4State, n uint64, kind Kind, payload []byte, size int) ([]byte, error) {
+	a, err := s.sealAEAD(n)
+	if err != nil {
+		return nil, err
+	}
+	plainEnd := size - a.Overhead()
+	// The nonce lives in the buffer's spare capacity past the envelope, so it does not escape into a second
+	// allocation through the interface call; Seal writes only packet[:size].
+	buf := make([]byte, size+v4NonceSize) // zeroed: the padding and the nonce's leading zeros
+	packet, nonce := buf[:size], buf[size:]
+	binary.BigEndian.PutUint32(packet, uint32(n))
+	copy(packet[v4CounterSize:], payload)
+	packet[v4CounterSize+len(payload)] = byte(kind)
 	binary.BigEndian.PutUint64(nonce[4:], n)
-	packet = a.Seal(packet, nonce[:], plain, nil)
-	clear(plain)
-	return packet, nil
+	// In place: the ciphertext overwrites the plaintext exactly (dst = packet[:4], plaintext = packet[4:plainEnd]).
+	out := a.Seal(packet[:v4CounterSize], nonce, packet[v4CounterSize:plainEnd], nil)
+	return out[:size:size], nil
+}
+
+// openV4Fast is openV4 with the AEAD outside the mutex: decode and the window check under the lock, the open
+// without it (concurrent opens of one direction run in parallel), then the window check again and the mark under
+// the lock, since the window may have moved meanwhile.
+func (c *Codec) openV4Fast(direction Direction, dst, packet []byte) (Kind, []byte, error) {
+	s := c.v4[direction]
+	if len(packet) < v4CounterSize+16 || len(packet) > MaxDatagramSize {
+		return 0, nil, errFrame
+	}
+	s.mu.Lock()
+	n := s.decode(binary.BigEndian.Uint32(packet))
+	if s.stale(n) {
+		s.mu.Unlock()
+		return 0, nil, ErrV4Replay
+	}
+	a, err := s.aead(n)
+	s.mu.Unlock()
+	if err != nil {
+		return 0, nil, err
+	}
+	nonce := v4Nonces.Get().(*[v4NonceSize]byte) // pooled: a stack nonce escapes through the interface call
+	binary.BigEndian.PutUint64(nonce[4:], n)
+	out, err := a.Open(dst, nonce[:], packet[v4CounterSize:], nil)
+	v4Nonces.Put(nonce)
+	s.mu.Lock()
+	if err != nil {
+		s.failures++
+		s.mu.Unlock()
+		return 0, nil, errFrame
+	}
+	s.failures = 0
+	if s.stale(n) || !s.mark(n) {
+		s.mu.Unlock()
+		clear(out[len(dst):])
+		return 0, nil, ErrV4Replay
+	}
+	s.mu.Unlock()
+	plain := out[len(dst):]
+	end := len(plain)
+	for end > 0 && plain[end-1] == 0 {
+		end--
+	}
+	if end == 0 {
+		return 0, nil, ErrV4Malformed
+	}
+	kind := Kind(plain[end-1])
+	size := end - 1
+	if !validPayload(direction, kind, size) {
+		clear(plain)
+		return 0, nil, errFrame
+	}
+	clear(plain[size:])
+	return kind, out[:len(dst)+size], nil
+}
+
+var v4Nonces = sync.Pool{New: func() any { return new([v4NonceSize]byte) }} // first 4 bytes stay zero
+
+// stale reports whether counter n is a replay before opening: at or below the highest on an in-order (TCP) state,
+// or below the window. Called with s.mu held.
+func (s *v4State) stale(n uint64) bool {
+	if !s.seen {
+		return false
+	}
+	return (s.strict && n <= s.highest) || n+v4Window <= s.highest
 }
 
 // openV4 opens one envelope. A window drop (ErrV4Replay) or a malformed plaintext (ErrV4Malformed) is not a failed
 // open; any other error is, and V4DesyncFailures of them in a row make Desynced true.
 func (c *Codec) openV4(direction Direction, dst, packet []byte) (Kind, []byte, error) {
+	if V4FastPath {
+		return c.openV4Fast(direction, dst, packet)
+	}
 	s := c.v4[direction]
 	if len(packet) < v4CounterSize+16 || len(packet) > MaxDatagramSize { // an empty plaintext is malformed, below
 		return 0, nil, errFrame
@@ -217,9 +390,9 @@ func (c *Codec) openV4(direction Direction, dst, packet []byte) (Kind, []byte, e
 	if err != nil {
 		return 0, nil, err
 	}
-	var nonce [v4NonceSize]byte
+	nonce := s.openNonce[:] // under s.mu; a stack array would escape through the AEAD interface
 	binary.BigEndian.PutUint64(nonce[4:], n)
-	out, err := a.Open(dst, nonce[:], packet[v4CounterSize:], nil)
+	out, err := a.Open(dst, nonce, packet[v4CounterSize:], nil)
 	if err != nil {
 		s.failures++
 		return 0, nil, errFrame

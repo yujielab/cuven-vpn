@@ -32,7 +32,7 @@ func downlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
 }
 
 // newDownlinkBBR3 makes a session's BBRv3 (agile's patch-19 adapter); tests replace it.
-var newDownlinkBBR3 = bbr3.NewQUIC
+var newDownlinkBBR3 = cuventransport.ResumedBBR3 // LOSSY-5 careful resume (cuventransport/careful_resume.go)
 
 // installDownlink is downlinkSwitch with its two switches as parameters: breaker (the bypass is wired) and bbr3
 // (bbr3Allowed holds).
@@ -47,7 +47,7 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		if !bbr3 {
 			return errBBR3NotInstallable
 		}
-		return conn.SetCongestionControl(police.Wrap(newDownlinkBBR3()))
+		return conn.SetCongestionControl(newDownlinkBBR3(conn)) // BBRv3: shield's PolicerModel, not police.Wrap
 	}
 	return fmt.Errorf("no downlink controller for NEG position %d", controller)
 }

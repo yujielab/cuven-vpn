@@ -144,16 +144,14 @@ struct ExperimentalView: View {
             }
         }
         return Binding(
-            get: { vpn.experiments.contains(feature.id) },
-            set: { isOn in
-                if isOn { vpn.experiments.insert(feature.id) } else { vpn.experiments.remove(feature.id) }
-            }
+            get: { feature.isOn(in: vpn.experiments) },
+            set: { isOn in vpn.experiments = feature.setting(isOn, in: vpn.experiments) }
         )
     }
 
     private func changed(_ feature: ExperimentalFeature) -> Bool {
         if feature.profile { return feature.id == "shaping" && vpn.settingsChanges.contains(.shaping) }
         if feature.isPicker { return feature.choiceIDs.contains(where: changedIDs.contains) }
-        return changedIDs.contains(feature.id)
+        return changedIDs.contains(feature.id) || changedIDs.contains(feature.optOutID)
     }
 }
