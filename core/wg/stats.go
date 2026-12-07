@@ -50,6 +50,9 @@ func (t *Tunnel) Counters() netpath.Counters {
 		CapsulesSent:         clampCounter(capsules),
 		CapsuleDrops:         clampCounter(capsuleDrops),
 		DatagramsSent:        clampCounter(datagrams),
+		SplitPiecesSent:      t.mgr.splitSent.Load(),
+		SplitPiecesReceived:  t.mgr.splitReceived.Load(),
+		SplitIncomplete:      t.mgr.splitIncomplete.Load(),
 	}
 }
 

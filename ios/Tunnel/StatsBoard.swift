@@ -60,7 +60,7 @@ struct StatsSource {
             obfuscation: effectiveObfuscation.rawValue,
             relayCover: relayCover.flatMap { $0 >= 0 ? $0 : nil },
             tunnelCC: tunnelCC,
-            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes, redials: statistics.wakeRedials)
+            wakes: TunnelStatsSnapshot.Wakes(solomon: statistics.solomonWakes)
         )
     }
 

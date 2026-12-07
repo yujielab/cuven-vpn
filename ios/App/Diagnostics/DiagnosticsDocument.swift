@@ -95,7 +95,12 @@ struct DiagnosticsFacts: Sendable {
     static func http3PacketsText(_ packets: TunnelStatsSnapshot.HTTP3Packets) -> String {
         let total = packets.datagrams + packets.capsules
         let share = total > 0 ? (Double(packets.capsules) / Double(total) * 1000).rounded() / 10 : 0
-        return "数据报 \(grouped(packets.datagrams)) · 数据流 \(grouped(packets.capsules))（\(String(format: "%.1f", share))%）· 丢弃 \(grouped(packets.drops))"
+        var text = "数据报 \(grouped(packets.datagrams)) · 数据流 \(grouped(packets.capsules))（\(String(format: "%.1f", share))%）· 丢弃 \(grouped(packets.drops))"
+        // hs's split envelopes (option C): shown only once some were sent, received or left incomplete.
+        let sent = packets.splitSent ?? 0, received = packets.splitReceived ?? 0
+        if sent > 0 || received > 0 { text += " · 拆分 发出 \(grouped(sent)) / 收到 \(grouped(received))" }
+        if let incomplete = packets.splitIncomplete, incomplete > 0 { text += " · 拆分未拼合 \(grouped(incomplete))" }
+        return text
     }
 
     /// 1234567 → 「1,234,567」, whatever the locale.

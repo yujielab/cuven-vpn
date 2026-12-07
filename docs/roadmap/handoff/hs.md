@@ -164,3 +164,43 @@ DATAGRAM capsules. A slow-start burst of downstream capsules overflowed the clie
   - `TestHTTPS3PaddingFitsRoom`: at 强, 50 padded 1000-byte round trips send no capsule; on dev, the first one goes
     as a capsule.
   - `TestConnectUDPReportsPath`.
+
+## HTTPS/3 throughput: option C, Split envelopes (hs, DESIGN19; envelope by wire, kind Split 10, NEG `spl` 18)
+
+What it does: on an HTTPS/3 carrier, a Data message too large for the current QUIC DATAGRAM room goes as two Split
+envelopes, one DATAGRAM each, instead of a DATAGRAM capsule on the reliable request stream. A loss stays one plain
+loss: no head-of-line delay behind it and no stream flow control. Shape (b): piece 0 fills the room and piece 1
+holds the rest; both are padded by policy.
+
+- **Negotiation.** The client asks for `spl` on HTTPS/3 unless the lab shape is `SplitOff`. The relay grants it only
+  with `-split-envelopes` (default **off**), only on QUIC, and never beside `fec`. The client uses it only on an
+  HTTPS/3 carrier whose relay granted `spl` without `fec`. Older relays and clients ignore the bit, so the capsule
+  path stays as before (backward compatible).
+- **Sender and reassembler** (`cuventransport/split_session.go`). Both are per carrier session (per relay session at
+  the relay), so the ids are sequential. Reassembler (R1/R3):
+  - a 1024-id window in serial arithmetic, and a far piece costs only itself;
+  - candidate confirmation before the window moves: 1 piece ahead, or 8 back plus 1 s of silence;
+  - a ring of the 8 most recent completed ids;
+  - expiry of min(max(2·srtt, 200 ms), 1 s), at most 32 pending, and len(piece 0) ≥ len(piece 1).
+
+  Replay protection is QUIC's packet numbers; there is no envelope replay window.
+- **Relay sizing.** `h3EnvelopeConn.maxEnvelope` takes the live room (`MaxDatagramPayload` less the prefix), never
+  above what a refusal taught the writer. Without it, downstream envelopes went as capsules until the first refusal,
+  and again every 30 s. The same as item B on the client.
+- **Accounting.**
+  - A pair's framing (two envelopes, two Split headers, `splitFraming`) is not padding.
+  - Received padding is counted per piece.
+  - The 混淆 layer is told the wire bytes of every piece since the last completed message.
+  - Counters: `SplitPiecesSent`, `SplitPiecesReceived` and `SplitIncomplete` in `netpath.Counters` / `mobile.Stats`
+    (app: 诊断).
+- **Lab switch.** `wg.SetSplitShape` / `cuventransport.SetSplitShape`: `SplitRoom` (default), `SplitOff` (the capsule
+  path) or `SplitEqual` (equal halves). For decide's classifier arms; the app never sets it.
+- **Flip.** Turning `-split-envelopes` on by default is a separate one-line commit (README/help, installer, VPS-suite
+  assertion) for the lead to take or hold.
+- **Tests:**
+  - `TestHTTPS3SplitEnvelopes`: 1300-byte path, 60 full-size packets each way, as Split pairs only, no capsules, no
+    incomplete; arms room, room with 混淆 off, equal and off.
+  - `TestCarrierSplitGrant`: the grant rules, including a TCP carrier and `SplitOff`.
+  - `TestSplitPaddingAccounting`.
+  - The reassembler tests and `FuzzSplitReassembler` (60 s).
+- **Not run here:** device and field (VPS) runs; the post-wiring fieldlab measurement follows the READY.

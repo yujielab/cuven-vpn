@@ -33,6 +33,7 @@ import (
 //	GET  <prefix>/speed/ping          204 and no body
 //	GET  <prefix>/speed/down?bytes=N  200 and N bytes of a ChaCha20 keystream
 //	POST <prefix>/speed/up            200 and the decimal count of body bytes received
+//	GET  <prefix>/speed/witness?n=…   200 and the leak self-check's witness answer (leak_witness.go)
 //
 // Every authorized answer carries Server-Timing "cuven;dur=<ms>" (the
 // relay's own time on the request until its answer's header: for an upload
@@ -174,6 +175,8 @@ func (s *speedService) serve(w http.ResponseWriter, r *http.Request) bool {
 			slot.speedUpload.Store(true)
 		}
 		s.up(ctx, w, r, quota, start)
+	case SpeedWitnessRoute:
+		s.witness(w, r, start)
 	}
 	return true
 }
@@ -192,6 +195,7 @@ func (s *speedService) route(r *http.Request) (*keyEntry, string) {
 	case route == SpeedPingRoute && r.Method == http.MethodGet && noQuery:
 	case route == SpeedDownRoute && r.Method == http.MethodGet:
 	case route == SpeedUpRoute && r.Method == http.MethodPost && noQuery && !isCarrierShaped(r):
+	case route == SpeedWitnessRoute && r.Method == http.MethodGet: // leak_witness.go; its query is checked after authorization
 	default:
 		return nil, ""
 	}
