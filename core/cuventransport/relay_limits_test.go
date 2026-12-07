@@ -498,3 +498,35 @@ func TestRelayMaxSessionsPerKey(t *testing.T) {
 		}
 	}
 }
+
+// TestRelayKeyCapFreesSlotWhenFull (R1): with MaxPeers filled by confirmed
+// sessions, a device of a key at MaxSessionsPerKey that comes back from a new
+// address (NAT rebinding) is admitted at once: its old session ends and frees
+// the slot, and no other key's session is touched.
+func TestRelayKeyCapFreesSlotWhenFull(t *testing.T) {
+	const peers = 4
+	keys := make([][]byte, peers)
+	codecs := make([]*Codec, peers)
+	for i := range keys {
+		keys[i] = bytes.Repeat([]byte{byte(i + 1)}, KeySize)
+		codecs[i] = testVersionCodec(t, byte(i+1), Version3)
+	}
+	r, upstream := newTestRelay(t, RelayConfig{Keys: keys, MaxPeers: peers, MaxSessionsPerKey: 1})
+	now := time.Now()
+	devices := make([]*net.UDPConn, peers)
+	for i := range devices {
+		now = now.Add(time.Millisecond)
+		devices[i] = localSocket(t)
+		confirmDevice(t, r, upstream, devices[i], codecs[i], now, uint32(10+i), wireGuardData(9))
+	}
+	rebound := localSocket(t)
+	confirmDevice(t, r, upstream, rebound, codecs[0], now.Add(time.Millisecond), 99, wireGuardData(9))
+	if r.peers[socketAddr(devices[0])] != nil || r.peers[socketAddr(rebound)] == nil || len(r.peers) != peers {
+		t.Fatalf("the rebound device was not admitted in its old session's place: %d sessions", len(r.peers))
+	}
+	for i := 1; i < peers; i++ {
+		if r.peers[socketAddr(devices[i])] == nil {
+			t.Fatalf("key %d's session was ended", i)
+		}
+	}
+}
