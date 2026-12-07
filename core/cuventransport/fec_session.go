@@ -88,8 +88,12 @@ type FECSession struct {
 	ring      []fecRingEntry // fecRingSize while allocated
 	offSince  time.Duration
 	pendSince time.Duration // when the first source since the last burst was added
-	held      bool          // holds a limiter slot
-	capped    bool          // the limiter refused: repairs stay off
+	// forceCredit bounds the time bound's forced repairs to twice the level's own ratio per source (at a low
+	// packet rate every source would otherwise get a burst of two: 200 % overhead, which on a lossy path QUIC's own
+	// congestion control turns into more loss than repair recovers).
+	forceCredit float64
+	held        bool // holds a limiter slot
+	capped      bool // the limiter refused: repairs stay off
 	// receiver
 	judge       *fec.LossJudge
 	dec         *fec.Decoder
@@ -190,6 +194,9 @@ func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 	e.seq, e.at, e.used = seq, now, len(msg) <= len(e.msg)
 	e.n = copy(e.msg[:], msg)
 	s.enc.SetMaxRepair(max(fec.MinRepair, min(s.port.Room()-v3Overhead, fec.MaxRepair)))
+	if _, l := s.ctl.Level(); l.Step > 0 {
+		s.forceCredit = min(s.forceCredit+2*float64(l.Repairs)/float64(l.Step), 2)
+	}
 	s.repairsLocked(s.enc.Add(seq, msg))
 	s.armLocked(now)
 }
@@ -417,8 +424,9 @@ func (s *FECSession) tick() {
 	}
 	if s.enc != nil && s.enc.Pending() > 0 {
 		_, minRTT := s.port.RTT()
-		if now-s.pendSince >= max(minRTT/8, fecMinForce) {
-			s.repairsLocked(s.enc.ForceBurst(2))
+		if n := min(2, int(s.forceCredit)); n > 0 && now-s.pendSince >= max(minRTT/8, fecMinForce) {
+			s.forceCredit -= float64(n)
+			s.repairsLocked(s.enc.ForceBurst(n))
 		}
 	}
 	// TLVs that waited a whole tick without data to ride on go alone.
