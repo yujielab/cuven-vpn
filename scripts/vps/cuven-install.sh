@@ -626,7 +626,9 @@ Options:
                     that start flows to clients that ask for it (their own
                     switch), within 3 % of the bytes sent; helps page loads
                     on lossy networks (DESIGN19 LOSSY-E, not yet measured)
-  --no-flow-duplication  turn it off (the default)
+                    On by default for a new installation; an existing one
+                    keeps its setting
+  --no-flow-duplication  turn it off
   --tcp-termination the relay terminates the TCP connections of clients that
                     ask for it (标准模式 only) and dials their destinations
                     itself. The relay then sees each one's destination
@@ -1191,6 +1193,9 @@ resolve_options() {
     ((OPT_PEER_SCRUB == 0)) || PEER_SCRUB=1
     ((OPT_NO_PEER_SCRUB == 0)) || PEER_SCRUB=0
     FLOW_DUP=$S_FLOW_DUP
+    # LOSSY-E: a new install duplicates by default (only for clients that ask,
+    # NEG dup); an existing install keeps its saved choice.
+    ((HAVE_PREVIOUS || OPT_NO_FLOW_DUP)) || FLOW_DUP=1
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
     TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
@@ -2207,8 +2212,9 @@ write_unit() {
     elif relay_has_flag early-data; then
         arguments+=" -early-data=false"
     fi
-    # The relay's -flow-duplication defaults on in newer builds, so "off" (the
-    # installer's default) is passed explicitly to any build that has the flag.
+    # The relay's -flow-duplication defaults on in newer builds, so "off"
+    # (--no-flow-duplication, or an existing install's saved off) is passed
+    # explicitly to any build that has the flag.
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
