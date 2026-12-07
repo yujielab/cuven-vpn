@@ -350,3 +350,12 @@ loss is detected, and the relay wraps it like BBRv1. **No run failed** (the hand
   10 %/200 ms.
 - **The lead's rule** (≥ BBRv1 in every cell, above it beyond the spread in the lossy cells) is met at 10 % only. The
   1 %/200 ms cell is the judgment call.
+
+## Follow-up (after the release): repairs on clean paths
+
+shield's UDP cells (2026-12-07, lab Hook 2cb54adc's relay counters): on the clean 20 Mbit/s 80 ms path an inner HTTP/3
+download through Solomon made the relay send 2-7 MB of fec repairs per session (fec_repairs_sent 1.7-5.5k). The loss it
+repaired is the inner QUIC's own congestion loss at the bottleneck, which the egress judges like random loss. Turning
+fec off did not raise the clean download (14.5 against 14.7 Mbit/s, n=3), so it is waste rather than the cap, but it
+costs data and battery. Candidate: count a report's loss toward the level only while the carrier shows no standing
+queue (srtt − minRTT under a small bound), as losstol learns its floor from queue-free rounds.
