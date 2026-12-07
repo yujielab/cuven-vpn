@@ -61,6 +61,11 @@ func honestStream(n int) (items []hostileItem) {
 
 // perPacket feeds items to a fresh decoder (cfg) rounds times and returns the decoder's CPU per packet offered,
 // refused ones included, with the decoder of the last round.
+// workPerPacket is the decoder's elimination work (Decoder.work, bytes) per packet offered: the logical cost.
+func workPerPacket(dec *Decoder, items []hostileItem) float64 {
+	return float64(dec.work) / float64(len(items))
+}
+
 func perPacket(cfg Config, items []hostileItem, rounds int) (time.Duration, *Decoder) {
 	var dec *Decoder
 	start := time.Now()
@@ -78,30 +83,35 @@ func perPacket(cfg Config, items []hostileItem, rounds int) (time.Duration, *Dec
 }
 
 // TestHostileBudget: under the work budget (on by default) a hostile peer's packets cost the decoder about what an
-// honest stream's do (here within 3×, measured up to 2.4×, against up to 7× without the budget), and the honest
-// stream at 10 % loss is never refused. The patterns: R3's (a source every 1–16 seqs, 4 full repairs after each)
+// honest stream's do (elimination work within 3×, measured up to 2.5×, against up to 7× without the budget), and the
+// honest stream at 10 % loss is never refused. The patterns: R3's (a source every 1–16 seqs, 4 full repairs after each)
 // and the first review's (a source every 2 or 4 seqs, 1–2 full repairs after each, all kept).
 func TestHostileBudget(t *testing.T) {
 	honestItems := honestStream(4096)
-	honest, dec := perPacket(defaultCfg, honestItems, 3)
-	if dec.Refused != 0 || dec.OverBudget != 0 || dec.Inconsistent != 0 {
-		t.Fatalf("honest stream: refused %d, over budget %d, inconsistent %d", dec.Refused, dec.OverBudget, dec.Inconsistent)
+	honest, honestDec := perPacket(defaultCfg, honestItems, 3)
+	if honestDec.Refused != 0 || honestDec.OverBudget != 0 || honestDec.Inconsistent != 0 {
+		t.Fatalf("honest stream: refused %d, over budget %d, inconsistent %d", honestDec.Refused, honestDec.OverBudget, honestDec.Inconsistent)
 	}
 	hostileCfg := Config{Window: 32, Step: 8, Repairs: 3}
 	for _, pat := range []struct{ slide, k int }{{1, 4}, {2, 4}, {4, 4}, {8, 4}, {16, 4}, {2, 1}, {2, 2}, {4, 1}} {
 		slide := pat.slide
 		items := hostileStream(slide, pat.k, 1024)
 		with, dec := perPacket(hostileCfg, items, 1)
-		without := time.Duration(0)
-		if !testing.Short() {
-			noBudget := hostileCfg
-			noBudget.NoBudget = true
-			without, _ = perPacket(noBudget, items, 1)
+		noBudget := hostileCfg
+		noBudget.NoBudget = true
+		without, free := perPacket(noBudget, items, 1)
+		w, wFree, wHonest := workPerPacket(dec, items), workPerPacket(free, items), workPerPacket(honestDec, honestItems)
+		t.Logf("slide %2d, %d repairs per source: work per packet %.0f with the budget (%d of %d repairs over it), "+
+			"%.0f without, honest %.0f; time %v with, %v without, honest %v",
+			slide, pat.k, w, dec.OverBudget, 1024*pat.k, wFree, wHonest, with, without, honest)
+		// Logical work, not wall-clock: the bound holds on a loaded or race-instrumented machine (wall-clock
+		// failed 86 of 300 runs with four busy CPUs). The budget keeps a hostile peer within 3× an honest stream's
+		// elimination work (measured up to 2.5×) and never above what the same pattern costs without it.
+		if w > 3*wHonest {
+			t.Errorf("slide %d, %d repairs: %.0f work per packet under the budget, honest %.0f", slide, pat.k, w, wHonest)
 		}
-		t.Logf("slide %2d, %d repairs per source: %v per packet with the budget (%d of %d repairs over it), %v without; honest %v",
-			slide, pat.k, with, dec.OverBudget, 1024*pat.k, without, honest)
-		if !raceEnabled && (with > 3*honest+500*time.Nanosecond || with > 50*time.Microsecond) { // timing is meaningless under -race
-			t.Errorf("slide %d: %v per packet under the budget, honest %v", slide, with, honest)
+		if w > wFree {
+			t.Errorf("slide %d, %d repairs: the budget raised the work (%.0f against %.0f)", slide, pat.k, w, wFree)
 		}
 	}
 }
