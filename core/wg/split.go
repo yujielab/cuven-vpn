@@ -156,9 +156,10 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 		return dst, false // a duplicate piece; a replayed one never gets here (the codec's replay window)
 	}
 	if e.have[1-index] && !splitPair(index, piece, e.pieces[1-index]) {
-		// The u16 id wrapped within the expiry (R1: about 730 Mbit/s of split traffic): a stale half of an earlier
-		// message under the same id. Splitting gives piece 0 the same length as piece 1 or one more, so a pair that
-		// breaks that rule was never one message: the new piece replaces the stale entry instead of joining it.
+		// A stale half of an earlier message under the same id (the id rules above make this rare; this is the second
+		// check). Piece 0 fills the datagram room and piece 1 holds the remainder (lead decision (b)), so piece 0 is
+		// never shorter than piece 1: a pair that breaks that was never one message, and the new piece replaces the
+		// stale entry instead of joining it.
 		r.incomplete++
 		e = &splitEntry{added: now, expires: now.Add(splitExpiry(srtt))}
 		r.pending[id] = e
@@ -176,15 +177,14 @@ func (r *splitReassembler) add(id uint16, index, count int, piece []byte, now ti
 	return append(dst, e.pieces[1]...), true
 }
 
-// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 is
-// as long as piece 1 or one byte longer (SplitPieces).
+// splitPair reports whether piece (at index) and other could be the two pieces of one split message: piece 0 fills
+// the room and piece 1 is the remainder, so piece 0 is at least as long as piece 1.
 func splitPair(index int, piece, other []byte) bool {
 	first, second := piece, other
 	if index == 1 {
 		first, second = other, piece
 	}
-	d := len(first) - len(second)
-	return d == 0 || d == 1
+	return len(first) >= len(second)
 }
 
 func abs(x int) int {

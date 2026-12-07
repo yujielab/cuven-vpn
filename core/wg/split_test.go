@@ -97,12 +97,11 @@ func TestSplitReassembler(t *testing.T) {
 	})
 	// R1: the id wrapped within the expiry; a stale piece 0 and a fresh piece 1 of another length under the same
 	// id are not one message: the fresh piece replaces the stale entry and joins its own piece 0.
-	t.Run("a wrapped id replaces, never joins", func(t *testing.T) {
+	t.Run("a stale half of another shape replaces, never joins", func(t *testing.T) {
 		r := newSplitReassembler()
-		stale0, _ := splitPieces(bytes.Repeat([]byte{1}, 1300))
-		r.add(9, 0, 2, stale0, now, time.Second, nil)
-		fresh := bytes.Repeat([]byte{2}, 600)
-		f0, f1 := splitPieces(fresh)
+		r.add(9, 0, 2, bytes.Repeat([]byte{1}, 300), now, time.Second, nil) // a stale piece 0 shorter than the fresh piece 1
+		fresh := bytes.Repeat([]byte{2}, 1600)
+		f0, f1 := fresh[:1190], fresh[1190:] // piece 0 fills the room (lead decision (b))
 		if _, ok := r.add(9, 1, 2, f1, now, time.Second, nil); ok {
 			t.Fatal("a fresh piece joined a stale half of another length")
 		}
@@ -113,21 +112,22 @@ func TestSplitReassembler(t *testing.T) {
 			t.Fatal("the fresh message after the replacement")
 		}
 	})
-	// R3's case exactly: stale p0 (700 B), new p1 (40 B), new p0 (41 B) → the new 81 B message, incomplete 1.
+	// R3's case, in the shape of decision (b) (piece 0 fills the room): a stale p0 (40 B), then a new p1 (700 B) and
+	// a new p0 (1190 B) → the new 1890 B message, incomplete 1.
 	t.Run("R3: stale p0, new p1, new p0", func(t *testing.T) {
 		r := newSplitReassembler()
-		r.add(7, 0, 2, bytes.Repeat([]byte{0xee}, 700), now, time.Second, nil)
-		msg := make([]byte, 81)
+		r.add(7, 0, 2, bytes.Repeat([]byte{0xee}, 40), now, time.Second, nil)
+		msg := make([]byte, 1890)
 		for i := range msg {
 			msg[i] = byte(i)
 		}
-		p0, p1 := msg[:41], msg[41:]
+		p0, p1 := msg[:1190], msg[1190:]
 		if _, ok := r.add(7, 1, 2, p1, now, time.Second, nil); ok {
 			t.Fatal("p1 joined the stale p0")
 		}
 		got, ok := r.add(7, 0, 2, p0, now, time.Second, nil)
 		if !ok || !bytes.Equal(got, msg) {
-			t.Fatalf("got %v %x, want the new 81-byte message", ok, got)
+			t.Fatalf("got %v, want the new 1890-byte message", ok)
 		}
 		if r.incompleteCount() != 1 {
 			t.Fatalf("incomplete %d, want 1", r.incompleteCount())
