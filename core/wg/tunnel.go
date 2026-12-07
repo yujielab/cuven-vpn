@@ -1213,3 +1213,8 @@ func decodeKey(encoded string) ([32]byte, error) {
 	}
 	return key, nil
 }
+
+// ReleasePacket returns a packet ReadPacket or TryReadPacket returned once the caller is done with it, so its buffer
+// is reused (H4, hotpath.go). The caller must not read packet afterwards. Optional: a packet never released is
+// collected as before.
+func (t *Tunnel) ReleasePacket(packet []byte) { tunRelease(packet) }

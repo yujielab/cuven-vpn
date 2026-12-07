@@ -109,6 +109,28 @@ type inboundItem struct {
 	buf  *[cuventransport.MaxDatagramSize]byte
 	n    int
 	from *activeCarrier
+	// owned, when set, is the envelope itself (H3, hotpath.go): a slice the carrier gave away, used in place of
+	// buf, which is then nil.
+	owned []byte
+}
+
+// ownedReader is a carrier whose readPacket returns a slice it never touches again, so the pump may pass it on
+// without copying it (H3).
+type ownedReader interface{ readsOwned() bool }
+
+// envelope is the item's envelope bytes.
+func (item inboundItem) envelope() []byte {
+	if item.buf == nil {
+		return item.owned
+	}
+	return item.buf[:item.n]
+}
+
+// release returns the item's pooled buffer, if any.
+func (item inboundItem) release() {
+	if item.buf != nil {
+		envelopeBuffers.Put(item.buf)
+	}
 }
 
 var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.MaxDatagramSize]byte) }}
@@ -346,6 +368,10 @@ func (m *carrierManager) rtt() (time.Duration, time.Duration) {
 
 // pump moves one carrier's envelopes to the sink until the carrier closes.
 func (m *carrierManager) pump(ac *activeCarrier) {
+	owned := false
+	if r, ok := ac.conn.(ownedReader); ok && hotOwnedReceive.Load() {
+		owned = r.readsOwned()
+	}
 	for {
 		envelope, err := ac.conn.readPacket()
 		if err != nil {
@@ -354,15 +380,20 @@ func (m *carrierManager) pump(ac *activeCarrier) {
 		if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 			continue
 		}
-		buf := envelopeBuffers.Get().(*[cuventransport.MaxDatagramSize]byte)
-		n := copy(buf[:], envelope)
+		var item inboundItem
+		if owned {
+			item = inboundItem{owned: envelope, n: len(envelope), from: ac}
+		} else {
+			buf := envelopeBuffers.Get().(*[cuventransport.MaxDatagramSize]byte)
+			item = inboundItem{buf: buf, n: copy(buf[:], envelope), from: ac}
+		}
 		select {
-		case m.sink <- inboundItem{buf: buf, n: n, from: ac}:
+		case m.sink <- item:
 		case <-m.closing:
-			envelopeBuffers.Put(buf)
+			item.release()
 			return
 		case <-ac.conn.done():
-			envelopeBuffers.Put(buf)
+			item.release()
 			return
 		}
 	}
@@ -406,8 +437,8 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 // length; other kinds are handled here.
 func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	wire := item.n
-	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.buf[:item.n])
-	envelopeBuffers.Put(item.buf)
+	kind, payload, err := item.from.codec.OpenTo(cuventransport.ServerToClient, dst[:0], item.envelope())
+	item.release()
 	if err != nil {
 		if item.from.codec.Desynced(cuventransport.ServerToClient) && item.from.desynced.CompareAndSwap(false, true) {
 			// ENVELOPE-V4 §4.3: close this request once; the manager reconnects (with its backoff) on a fresh key.
@@ -499,6 +530,20 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 			// pad it as usual rather than reveal its exact length there.
 			limit = cuventransport.MaxDatagramSize
 		}
+		eligible := kind == cuventransport.Data && isWireGuardTransportData(payload)
+		if sw, ok := ac.conn.(sealedWriter); ok && kind == cuventransport.Data {
+			if headroom := sw.sealHeadroom(); headroom >= 0 {
+				// H1/H6 (hotpath.go): sealed once, with the carrier's framing room in front; nothing copies it after.
+				buf, err := ac.codec.SealLimitHeadroom(headroom, cuventransport.ClientToServer, kind, payload, limit)
+				if err != nil {
+					return 0, 0, err
+				}
+				if err := sw.writeSealed(buf, headroom, eligible); err != nil {
+					return 0, 0, err
+				}
+				return m.sentFramed(kind, payload, len(buf)-headroom, ac.codec.Overhead())
+			}
+		}
 		envelope, err := ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, limit)
 		if err != nil {
 			return 0, 0, err
@@ -509,7 +554,7 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
 		write := ac.conn.writePacket
-		if w, ok := ac.conn.(bypassEligibleWriter); ok && kind == cuventransport.Data && isWireGuardTransportData(payload) {
+		if w, ok := ac.conn.(bypassEligibleWriter); ok && eligible {
 			write = w.writeBypassEligible
 		}
 		if err := write(envelope); err != nil {
@@ -517,6 +562,11 @@ func (m *carrierManager) sendFramed(ac *activeCarrier, kind cuventransport.Kind,
 		}
 		wire, framing = len(envelope), ac.codec.Overhead()
 	}
+	return m.sentFramed(kind, payload, wire, framing)
+}
+
+// sentFramed is sendFramed's bookkeeping after a send: the idle tracker, the watchdog, the throttle window.
+func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wire, framing int) (int, int, error) {
 	now := time.Now()
 	m.lastAct.Store(now.UnixNano())
 	if kind != cuventransport.Data || !isWireGuardKeepalive(payload) {
@@ -546,6 +596,15 @@ func isWireGuardKeepalive(message []byte) bool {
 // sendWireGuard sends WireGuard messages from the bind on the current
 // carrier; without one they are dropped.
 func (m *carrierManager) sendWireGuard(buffers [][]byte) {
+	if len(buffers) > 1 && hotBatchWake.Load() {
+		// H5 (COST-3 stage A): one writer wake for the whole batch. Never waits for a batch to fill: the bind
+		// hands over what wireguard-go has now.
+		if ac := m.current.Load(); ac != nil {
+			if bw, ok := ac.conn.(batchWriter); ok && bw.holdWake() {
+				defer bw.releaseWake()
+			}
+		}
+	}
 	for _, data := range buffers {
 		if m.obf.holdData(data) {
 			continue

@@ -1,0 +1,79 @@
+package wg
+
+import "sync/atomic"
+
+// Client hot-path switches (DESIGN19 §2.2 COST-1 / COST-3 stage A). Each one selects an allocation- or copy-free
+// variant of a per-packet step; off is the former path, kept as the A/B control arm. The defaults are the
+// expected winners; the final measurement sets the real ones. A switch is read when a carrier or tunnel is made
+// (or per packet where noted), so flipping one affects new carriers and tunnels.
+var (
+	// hotSealedDatagram (H1): the HTTPS/3 carrier's data envelopes are sealed with room for the CONNECT-UDP
+	// prefix in front and handed to quic-go as they are (quic-go patch 28): one allocation per packet and no copy
+	// after the seal, instead of the seal's buffer, the writer's framing copy, http3's prefix copy and quic-go's
+	// frame copy.
+	hotSealedDatagram atomic.Bool
+	// hotSealedCapsule (H6): the TCP carrier's data envelopes are sealed with room for the DATAGRAM capsule header,
+	// so the capsule is the sealed buffer itself (no second allocation and copy).
+	hotSealedCapsule atomic.Bool
+	// hotOwnedReceive (H3): an envelope the carrier already copied out of its socket buffer (HTTPS/3 datagrams and
+	// capsules, TCP capsules) goes to the bind as it is, without the pump's copy into a pooled buffer.
+	hotOwnedReceive atomic.Bool
+	// hotTUNPool (H4): the in-memory TUN keeps the packets between the app and wireguard-go in pooled buffers
+	// instead of a new slice per packet, in both directions (read per packet).
+	hotTUNPool atomic.Bool
+	// hotBatchWake (H5, COST-3 stage A): a batch of WireGuard messages from the bind wakes the HTTPS/3 or TCP
+	// writer once, after the whole batch is queued, rather than once per message.
+	hotBatchWake atomic.Bool
+)
+
+func init() {
+	hotSealedDatagram.Store(true)
+	hotSealedCapsule.Store(true)
+	hotOwnedReceive.Store(true)
+	hotTUNPool.Store(true)
+	hotBatchWake.Store(true)
+}
+
+// HotPath names the switches for SetHotPath.
+type HotPath struct {
+	SealedDatagram, SealedCapsule, OwnedReceive, TUNPool, BatchWake bool
+}
+
+// DefaultHotPath is every switch at its default.
+func DefaultHotPath() HotPath {
+	return HotPath{SealedDatagram: true, SealedCapsule: true, OwnedReceive: true, TUNPool: true, BatchWake: true}
+}
+
+// SetHotPath sets the client hot-path switches; HotPath{} is the former path everywhere (the control arm).
+func SetHotPath(h HotPath) {
+	hotSealedDatagram.Store(h.SealedDatagram)
+	hotSealedCapsule.Store(h.SealedCapsule)
+	hotOwnedReceive.Store(h.OwnedReceive)
+	hotTUNPool.Store(h.TUNPool)
+	hotBatchWake.Store(h.BatchWake)
+}
+
+// CurrentHotPath reports the switches.
+func CurrentHotPath() HotPath {
+	return HotPath{
+		SealedDatagram: hotSealedDatagram.Load(), SealedCapsule: hotSealedCapsule.Load(),
+		OwnedReceive: hotOwnedReceive.Load(), TUNPool: hotTUNPool.Load(), BatchWake: hotBatchWake.Load(),
+	}
+}
+
+// sealedWriter is a carrier that takes data envelopes sealed with headroom in front (H1, H6).
+type sealedWriter interface {
+	// sealHeadroom is the room the carrier wants in front of the envelope, or -1 when it takes plain envelopes now.
+	sealHeadroom() int
+	// writeSealed queues buf, whose envelope is buf[headroom:]; the carrier keeps buf. eligible is
+	// bypassEligibleWriter's mark.
+	writeSealed(buf []byte, headroom int, eligible bool) error
+}
+
+// batchWriter is a carrier whose writer can be woken once per batch (H5).
+type batchWriter interface {
+	// holdWake makes the carrier's pushes skip the writer's wake until releaseWake; it reports false when the
+	// carrier does not batch now.
+	holdWake() bool
+	releaseWake()
+}

@@ -71,7 +71,7 @@ func (t *memoryTUN) inject(packet []byte) error {
 		return nil
 	}
 	select {
-	case t.ingress <- slices.Clone(packet):
+	case t.ingress <- tunClone(packet):
 		return nil
 	case <-t.done:
 		return net.ErrClosed
@@ -92,6 +92,7 @@ func (t *memoryTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error)
 			return index, io.ErrShortBuffer
 		}
 		sizes[index] = copy(buffer[offset:], packet)
+		tunRelease(packet)
 		if index == len(buffers)-1 {
 			return len(buffers), nil
 		}
@@ -120,7 +121,7 @@ func (t *memoryTUN) Write(buffers [][]byte, offset int) (int, error) {
 			continue
 		}
 		select {
-		case t.egress <- slices.Clone(buffer[offset:]):
+		case t.egress <- tunClone(buffer[offset:]):
 		case <-t.done:
 			return index, os.ErrClosed
 		default:
@@ -144,5 +145,29 @@ func validIPPacket(packet []byte) bool {
 		return len(packet) >= 40 && int(binary.BigEndian.Uint16(packet[4:6]))+40 == len(packet)
 	default:
 		return false
+	}
+}
+
+// tunBufferSize is the size of the TUN's pooled packet buffers (H4, hotpath.go); a longer packet gets a slice of
+// its own. It holds the tunnel's MTU (wireGuardMTU) and is no allocator size class or power of two, so a slice
+// from elsewhere (the TCP-TERM netstack's packets share the egress queue) is never taken for a pooled one.
+const tunBufferSize = 1544
+
+var tunBuffers = sync.Pool{New: func() any { return new([tunBufferSize]byte) }}
+
+// tunClone copies packet into a pooled buffer under H4, or into a new slice.
+func tunClone(packet []byte) []byte {
+	if len(packet) > tunBufferSize || !hotTUNPool.Load() {
+		return slices.Clone(packet)
+	}
+	buf := tunBuffers.Get().(*[tunBufferSize]byte)
+	return buf[:copy(buf[:], packet)]
+}
+
+// tunRelease returns a packet tunClone made to the pool once its holder is done with it. A slice of another
+// capacity is left to the collector. The caller must own packet: nothing may read it afterwards.
+func tunRelease(packet []byte) {
+	if cap(packet) == tunBufferSize {
+		tunBuffers.Put((*[tunBufferSize]byte)(packet[:tunBufferSize]))
 	}
 }
