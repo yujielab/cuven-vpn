@@ -1,0 +1,26 @@
+[
+  {
+    "Row": "rome-bbr",
+    "Run": 0,
+    "Bytes": 250000000,
+    "Seconds": 21.203997586,
+    "Mbit": 94.32183680875845,
+    "ServerCPU": 6.69,
+    "ClientCPU": 8.93,
+    "ServerCPUPerGB": 26.76,
+    "ClientCPUPerGB": 35.72,
+    "ServerPeakRSSMiB": 22.1171875,
+    "ClientPeakRSSMiB": 17.7265625,
+    "Wire": {
+      "UpPackets": 14234,
+      "UpBytes": 1079507,
+      "DownPackets": 193495,
+      "DownBytes": 265379938
+    },
+    "DownOverhead": 1.061519752,
+    "TotalOverhead": 1.06583778,
+    "Void": "0.25 % of packets delivered more than 5ms late (bound 0.1 %)",
+    "Err": "",
+    "LagP99Micros": 375
+  }
+]

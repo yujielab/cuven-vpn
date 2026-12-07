@@ -134,6 +134,7 @@ func populateConfig(config *Config) *Config {
 		EnableDatagrams:                      config.EnableDatagrams,
 		DatagramCCBypass:                     config.DatagramCCBypass, // Cuven: patch 15
 		CongestionControlBBR:                 config.CongestionControlBBR,
+		AckDecimation:                        config.AckDecimation, // Cuven: patch 22
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.

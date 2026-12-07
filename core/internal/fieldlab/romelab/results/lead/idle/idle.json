@@ -1,0 +1,137 @@
+[
+  {
+    "Row": "rome-bbr-pad2-ping10s",
+    "Run": 2,
+    "Seconds": 60.000341369,
+    "UpPackets": 9,
+    "UpBytes": 5291,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "rome-bbr-pad2-ping10s",
+    "Run": 0,
+    "Seconds": 60.00099052,
+    "UpPackets": 9,
+    "UpBytes": 4893,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "rome-bbr",
+    "Run": 1,
+    "Seconds": 60.001552095,
+    "UpPackets": 12,
+    "UpBytes": 6763,
+    "DownPackets": 8,
+    "DownBytes": 5978
+  },
+  {
+    "Row": "rome-bbr-pad2",
+    "Run": 2,
+    "Seconds": 60.000384231,
+    "UpPackets": 12,
+    "UpBytes": 6557,
+    "DownPackets": 8,
+    "DownBytes": 5978
+  },
+  {
+    "Row": "rome-bbr-ping10s",
+    "Run": 1,
+    "Seconds": 60.000310206,
+    "UpPackets": 9,
+    "UpBytes": 5316,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "rome-bbr-pad2",
+    "Run": 1,
+    "Seconds": 60.000251949,
+    "UpPackets": 12,
+    "UpBytes": 6581,
+    "DownPackets": 8,
+    "DownBytes": 5978
+  },
+  {
+    "Row": "rome-bbr-ping10s",
+    "Run": 0,
+    "Seconds": 60.000597951,
+    "UpPackets": 9,
+    "UpBytes": 4887,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "rome-bbr",
+    "Run": 0,
+    "Seconds": 60.000992639,
+    "UpPackets": 12,
+    "UpBytes": 6702,
+    "DownPackets": 8,
+    "DownBytes": 5978
+  },
+  {
+    "Row": "rome-bbr-pad2-ping10s",
+    "Run": 1,
+    "Seconds": 60.000498144,
+    "UpPackets": 9,
+    "UpBytes": 5078,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "rome-bbr-pad2",
+    "Run": 0,
+    "Seconds": 60.000097483,
+    "UpPackets": 12,
+    "UpBytes": 6559,
+    "DownPackets": 8,
+    "DownBytes": 5978
+  },
+  {
+    "Row": "rome-bbr-ping10s",
+    "Run": 2,
+    "Seconds": 60.000655233,
+    "UpPackets": 9,
+    "UpBytes": 5017,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "rome-bbr",
+    "Run": 2,
+    "Seconds": 60.007708482,
+    "UpPackets": 9,
+    "UpBytes": 4858,
+    "DownPackets": 6,
+    "DownBytes": 4454
+  },
+  {
+    "Row": "hysteria2-bbr",
+    "Run": 0,
+    "Seconds": 60.000539713,
+    "UpPackets": 12,
+    "UpBytes": 4845,
+    "DownPackets": 9,
+    "DownBytes": 4697
+  },
+  {
+    "Row": "hysteria2-bbr",
+    "Run": 1,
+    "Seconds": 60.005918788,
+    "UpPackets": 14,
+    "UpBytes": 6283,
+    "DownPackets": 10,
+    "DownBytes": 6090
+  },
+  {
+    "Row": "hysteria2-bbr",
+    "Run": 2,
+    "Seconds": 60.000450933,
+    "UpPackets": 14,
+    "UpBytes": 6282,
+    "DownPackets": 10,
+    "DownBytes": 6090
+  }
+]

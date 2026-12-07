@@ -210,6 +210,14 @@ type Config struct {
 	// called nothing on the wire changes; the caller decides per datagram,
 	// after negotiation.
 	DatagramCCBypass bool
+	// Cuven: patch 22. AckDecimation makes this side acknowledge as Chromium
+	// does once a connection carries bulk data: after the first 100
+	// ack-eliciting packets, every 10 of them or after a quarter of the
+	// minimum RTT (never later than max_ack_delay), instead of every 2.
+	// Missing packets and ECN-CE marks are still acknowledged at once. Fewer
+	// acknowledgements cost the peer less to receive and this side less to
+	// send; the advertised max_ack_delay does not change.
+	AckDecimation bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.

@@ -608,6 +608,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 
 	c.receivedPacketHandler = *ackhandler.NewReceivedPacketHandler(c.logger)
 	c.receivedPacketHandler.CountMissing(&c.connStats.PacketsMissing) // Cuven
+	if c.config.AckDecimation { // Cuven: patch 22
+		c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
+	}
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
 	c.bypass.enabled = c.config.DatagramCCBypass // Cuven: patch 15

@@ -82,6 +82,12 @@ const MaxAckDelay = 25 * time.Millisecond
 // number of ack-eliciting packets received before sending an ACK
 const packetsBeforeAck = 2
 
+// Cuven: patch 22, ACK decimation as Chromium's QUICHE does it.
+const (
+	ackDecimationAfter = 100 // ack-eliciting packets before decimation starts
+	ackDecimationEvery = 10  // then an ACK every this many
+)
+
 // The appDataReceivedPacketTracker tracks packets received in the Application Data packet number space.
 // It waits until at least 2 packets were received before queueing an ACK, or until the max_ack_delay was reached.
 type appDataReceivedPacketTracker struct {
@@ -101,6 +107,12 @@ type appDataReceivedPacketTracker struct {
 
 	ackElicitingPacketsReceivedSinceLastAck int
 	ackAlarm                                monotime.Time
+
+	// Cuven: patch 22. decimateRTT, when set, turns ACK decimation on; it
+	// returns the minimum RTT (0 before a sample). ackElicitingReceived counts
+	// ack-eliciting packets up to ackDecimationAfter.
+	decimateRTT          func() time.Duration
+	ackElicitingReceived int
 
 	logger utils.Logger
 }
@@ -137,6 +149,9 @@ func (h *appDataReceivedPacketTracker) ReceivedPacket(pn protocol.PacketNumber, 
 		return nil
 	}
 	h.ackElicitingPacketsReceivedSinceLastAck++
+	if h.ackElicitingReceived < ackDecimationAfter {
+		h.ackElicitingReceived++
+	}
 	isMissing := h.isMissing(pn)
 	if !h.ackQueued && h.shouldQueueACK(pn, ecn, isMissing) {
 		h.ackQueued = true
@@ -144,12 +159,31 @@ func (h *appDataReceivedPacketTracker) ReceivedPacket(pn protocol.PacketNumber, 
 	}
 	if !h.ackQueued {
 		// No ACK queued, but we'll need to acknowledge the packet after max_ack_delay.
-		h.ackAlarm = rcvTime.Add(MaxAckDelay)
+		// Decimating, the delay runs from the first packet the ACK will cover, as in QUICHE; otherwise from the last.
+		delay := h.ackDelay()
+		if h.ackAlarm.IsZero() || !h.decimating() {
+			h.ackAlarm = rcvTime.Add(delay)
+		}
 		if h.logger.Debug() {
-			h.logger.Debugf("\tSetting ACK timer to max ack delay: %s", MaxAckDelay)
+			h.logger.Debugf("\tSetting ACK timer to %s", delay)
 		}
 	}
 	return nil
+}
+
+// decimating reports whether ACK decimation is on and has started (patch 22).
+func (h *appDataReceivedPacketTracker) decimating() bool {
+	return h.decimateRTT != nil && h.ackElicitingReceived >= ackDecimationAfter
+}
+
+// ackDelay is how long an ack-eliciting packet may wait for its ACK.
+func (h *appDataReceivedPacketTracker) ackDelay() time.Duration {
+	if h.decimating() {
+		if m := h.decimateRTT(); m > 0 {
+			return min(MaxAckDelay, m/4)
+		}
+	}
+	return MaxAckDelay
 }
 
 // IgnoreBelow sets a lower limit for acknowledging packets.
@@ -202,8 +236,12 @@ func (h *appDataReceivedPacketTracker) shouldQueueACK(pn protocol.PacketNumber, 
 		return true
 	}
 
-	// send an ACK every 2 ack-eliciting packets
-	if h.ackElicitingPacketsReceivedSinceLastAck >= packetsBeforeAck {
+	// send an ACK every 2 ack-eliciting packets (every 10 when decimating)
+	threshold := packetsBeforeAck
+	if h.decimating() {
+		threshold = ackDecimationEvery
+	}
+	if h.ackElicitingPacketsReceivedSinceLastAck >= threshold {
 		if h.logger.Debug() {
 			h.logger.Debugf("\tQueueing ACK because packet %d packets were received after the last ACK (using initial threshold: %d).", h.ackElicitingPacketsReceivedSinceLastAck, packetsBeforeAck)
 		}

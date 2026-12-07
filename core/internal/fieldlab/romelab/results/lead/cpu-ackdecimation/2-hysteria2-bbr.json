@@ -1,0 +1,26 @@
+[
+  {
+    "Row": "hysteria2-bbr",
+    "Run": 0,
+    "Bytes": 250000000,
+    "Seconds": 21.408355253,
+    "Mbit": 93.42146915839018,
+    "ServerCPU": 7.58,
+    "ClientCPU": 7.58,
+    "ServerCPUPerGB": 30.32,
+    "ClientCPUPerGB": 30.32,
+    "ServerPeakRSSMiB": 31.07421875,
+    "ClientPeakRSSMiB": 31.2578125,
+    "Wire": {
+      "UpPackets": 35384,
+      "UpBytes": 2607650,
+      "DownPackets": 184753,
+      "DownBytes": 264862390
+    },
+    "DownOverhead": 1.05944956,
+    "TotalOverhead": 1.06988016,
+    "Void": "0.12 % of packets delivered more than 5ms late (bound 0.1 %)",
+    "Err": "",
+    "LagP99Micros": 275
+  }
+]

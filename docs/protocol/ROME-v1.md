@@ -632,6 +632,12 @@ The client is the owner's; these are the parts of its behaviour the protocol's g
 - Prefer carrier Q; fall back to carrier T when QUIC fails; resume (§8.2) rather than start over after a network
   change that QUIC migration could not survive.
 - Make its first flight a current browser's (§4.4): hello, groups, transport parameters and Initial layout.
+- Acknowledge as current Chromium does once a download is under way (ACK decimation): after the first 100
+  ack-eliciting packets, every 10 of them or after a quarter of the minimum RTT, never later than `max_ack_delay`, and
+  missing packets at once. The field lab measured, at 100 Mbit/s with the same BBR sender, against Hysteria 2:
+  - packets up per packet down: 0.072 against 0.193;
+  - the server's CPU per GB: 0.87 of Hysteria 2's, from 1.08 before;
+  - wire bytes both ways per payload byte: 1.070 against 1.077.
 
 ## 12. Registry
 
