@@ -1209,8 +1209,8 @@ func TestAnsweredWindowCoversServerRekey(t *testing.T) {
 }
 
 // TestRelayDoubleMove (R1): a device of a capped key that moves twice in quick
-// succession (A → A' → A'') gets a path each time: A' is answered and waits
-// over the cap, A'' is admitted at once although A and A' are still answered.
+// succession (A → A' → A”) gets a path each time: A' is answered and waits
+// over the cap, A” is admitted at once although A and A' are still answered.
 func TestRelayDoubleMove(t *testing.T) {
 	r, upstream := newTestRelay(t, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize), MaxSessionsPerKey: 1,
 		IdleTimeout: time.Minute})
