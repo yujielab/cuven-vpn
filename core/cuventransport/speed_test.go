@@ -1066,25 +1066,6 @@ func FuzzHostMemory(f *testing.F) {
 	})
 }
 
-// TestPatch22Wired: once quic-go patch 22 is listed in CUVEN.md, the relay's real request stream must have the two
-// methods the relay reaches through interfaces (RaiseReceiveWindow for the raise at authorization, UnsentBytes for
-// the capsule backlog bound); otherwise both would stay silently off.
-func TestPatch22Wired(t *testing.T) {
-	notes, err := os.ReadFile("../third_party/quic-go/CUVEN.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`(?m)^\| 22 \|`).Match(notes) {
-		t.Skip("quic-go patch 22 is not in CUVEN.md yet")
-	}
-	if _, ok := any((*http3.Stream)(nil)).(windowRaiser); !ok {
-		t.Error("patch 22 is listed, but *http3.Stream has no RaiseReceiveWindow(uint64, uint64): the raise at authorization is off")
-	}
-	if _, ok := any((*http3.Stream)(nil)).(unsentStream); !ok {
-		t.Error("patch 22 is listed, but *http3.Stream has no UnsentBytes() int: the capsule backlog bound is off")
-	}
-}
-
 // TestCarrierWindowAutoTune: with quic-go's own growth steps (the raise, then auto-tuning's doublings), a carrier the
 // budget refuses still reaches today's 512 KiB, which needs no budget; one with budget reaches the carrier bound.
 func TestCarrierWindowAutoTune(t *testing.T) {
@@ -1116,11 +1097,8 @@ func TestCarrierWindowAutoTune(t *testing.T) {
 
 // TestCarrierRaisedAtAuthorization: an authorized CONNECT-UDP stream is granted carrierRaiseStream of credit by the
 // time its 200 arrives, and its connection's raise past 512 KiB is taken from the window budget (lead's decision
-// A, quic-go patch 22). Skipped on a quic-go without patch 22.
+// A, quic-go patch 22).
 func TestCarrierRaisedAtAuthorization(t *testing.T) {
-	if _, ok := any((*http3.Stream)(nil)).(windowRaiser); !ok {
-		t.Skip("quic-go patch 22 (RaiseReceiveWindow) is not vendored yet")
-	}
 	key := bytes.Repeat([]byte{7}, KeySize)
 	f := tcpStartRelay(t, RelayConfig{Key: key}, HTTPS3Options{})
 	tracer := &streamCreditTracer{credit: make(map[quic.StreamID]uint64)}

@@ -444,12 +444,11 @@ unauthorized room and the budget hold under 2000 addresses; carriers still admit
   Retry threshold;
 - a burst of parallel handshakes from one address over a real RTT: Retry-validated connections that are not served
   yet count in the address's share, so a burst larger than the share can meet a refusal (loopback showed none);
-- an unfinished handshake that HTTP/3 never accepts (a ClientHello split over Initials, only the first sent) cannot be
-  closed: quic-go gives no handle before the 0.5-RTT accept, and does not watch ConnContext's context. With a valid
-  token, one address's share of them, refreshed every 5–10 s (the handshake idle timeout; up to twice that with
-  keep-alive retransmits), locks that address's validated handshakes out, and room/share addresses (6 at defaults)
-  lock out new handshakes relay-wide while refreshed; the overflow (at most the share) can be held the same way. Asked of hs: a fork
-  patch closing the connection when ConnContext's context is cancelled, after which these become closable too.
+- (resolved by quic-go patch 23) an unfinished handshake that HTTP/3 never accepts (a ClientHello split over
+  Initials, only the first sent) used to be unclosable for its 5–10 s: quic-go gave no handle before the 0.5-RTT
+  accept. Patch 23 (Hook into hs's fork: cancelling ConnContext's context closes the connection, silently before the
+  handshake completes) lets admission close any unfinished handshake from its first Initial, so a token holder's
+  never-accepted handshakes are closed like any other stalled one (after max(3 s, HandshakeIdleTimeout/2)).
 
 ## Open items
 
@@ -463,7 +462,6 @@ unauthorized room and the budget hold under 2000 addresses; carriers still admit
   them to 4 / 5 MiB. What carrier and speed test connections grow past 512 KiB comes out of one budget,
   min(256 MiB, GOMEMLIMIT/4, or host memory/8 without GOMEMLIMIT) (`carrier_window_budget_full`); N unread
   connections hold at most the budget plus
-  N × 512 KiB (TestCarrierWindowBudget). Open: patch 22 is on hs's branch, not yet on dev or in REGISTRY.md; until
-  it is, the raise is called through an interface and is a no-op, and TestCarrierRaisedAtAuthorization skips
-  (it passed with 7a8d57e cherry-picked). Once the patch is on dev the call becomes direct, so a changed
-  signature fails the build. The end-to-end check is hs's TestHTTPS3CapsuleBurst at 0 drops.
+  N × 512 KiB (TestCarrierWindowBudget). Patch 22 is on dev: the raise is a direct call, and a compile-time
+  assertion pins the request stream's RaiseReceiveWindow and UnsentBytes, so a fork without them fails the build
+  (TestCarrierRaisedAtAuthorization runs). The end-to-end check is hs's TestHTTPS3CapsuleBurst at 0 drops.

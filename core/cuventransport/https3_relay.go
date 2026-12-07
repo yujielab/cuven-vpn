@@ -88,6 +88,9 @@ const (
 
 var errHTTPS3Busy = errors.New("HTTPS/3 connection limit reached")
 
+// errStalledHandshake is the cause an unfinished handshake closed as stalled is cancelled with.
+var errStalledHandshake = errors.New("cuventransport: a stalled handshake closed for a newcomer")
+
 // preAuthEvictAfter is how long HTTP/3 serves an unauthorized connection, or
 // the TCP port holds a connection without an authorized carrier stream,
 // before a newcomer may take its slot at a limit. Tests change it.
@@ -413,8 +416,9 @@ type https3Slot struct {
 	conn       *quic.Conn // Set once HTTP/3 serves the connection.
 	served     time.Time
 	evict      func() // Closes conn without waiting; set with it.
-	// started is when the connection's first Initial arrived; abort closes it without waiting, set once HTTP/3 has
-	// accepted it (admission.serve, at 0.5-RTT): an unfinished handshake can then be closed (closeStalledLocked).
+	// started is when the connection's first Initial arrived; abort closes it without waiting (quic-go patch 23:
+	// silently while its handshake is unfinished), set at admission (connContext), so an unfinished handshake can be
+	// closed (closeStalledLocked) whether or not HTTP/3 has accepted it.
 	started time.Time
 	abort   func()
 	// verified is set when the first Initial's address was validated (Retry or a token): until served, the slot
@@ -527,20 +531,24 @@ func (s *https3Slot) growWindow(delta uint64) bool {
 	}
 }
 
-// windowRaiser is the RaiseReceiveWindow of quic-go patch 22, on the request's stream.
+// raiseCarrierWindow raises the receive windows of an authorized CONNECT-UDP stream and its connection to
+// carrierRaiseStream and carrierRaiseConnection, before the 200 (quic-go patch 22). quic-go asks
+// allowStreamWindowIncrease and allowWindowIncrease as auto-tuning does, so the window budget sees the raise, and a
+// refusal leaves that half at today's auto-tune.
+func raiseCarrierWindow(w http.ResponseWriter) {
+	w.(http3.HTTPStreamer).HTTPStream().RaiseReceiveWindow(carrierRaiseStream, carrierRaiseConnection)
+}
+
+// windowRaiser is patch 22's RaiseReceiveWindow (TestPatch22Wired).
 type windowRaiser interface {
 	RaiseReceiveWindow(stream, conn uint64)
 }
 
-// raiseCarrierWindow raises the receive windows of an authorized CONNECT-UDP stream and its connection to
-// carrierRaiseStream and carrierRaiseConnection, before the 200. quic-go asks allowStreamWindowIncrease and
-// allowWindowIncrease as auto-tuning does, so the window budget sees the raise, and a refusal leaves that half at
-// today's auto-tune.
-func raiseCarrierWindow(w http.ResponseWriter) {
-	if r, ok := any(w.(http3.HTTPStreamer).HTTPStream()).(windowRaiser); ok {
-		r.RaiseReceiveWindow(carrierRaiseStream, carrierRaiseConnection)
-	}
-}
+// The request stream has patch 22's methods: a fork without them fails the build, not the bound silently.
+var (
+	_ windowRaiser = (*http3.Stream)(nil)
+	_ unsentStream = (*http3.Stream)(nil)
+)
 
 // unauthorizedLocked returns the number of connections without a session.
 func (a *https3Admission) unauthorizedLocked() int { return a.total - a.authorized }
@@ -630,7 +638,12 @@ func (a *https3Admission) connContext(ctx context.Context, info *quic.ClientInfo
 	slot := &https3Slot{admission: a, bucket: bucket, prefix: prefix, started: now, verified: verified, overflow: overflow}
 	a.slots[slot] = struct{}{}
 	context.AfterFunc(ctx, slot.release)
-	return context.WithValue(ctx, https3SlotKey{}, slot), nil
+	// quic-go patch 23: cancelling the returned context closes the connection, silently while its handshake is
+	// unfinished, so an unfinished handshake can be closed (closeStalledLocked) from its first Initial on, even one
+	// HTTP/3 never accepts (a ClientHello split over Initials, only the first sent).
+	connCtx, cancel := context.WithCancelCause(context.WithValue(ctx, https3SlotKey{}, slot))
+	slot.abort = func() { cancel(errStalledHandshake) }
+	return connCtx, nil
 }
 
 // countStalledLocked counts, up to limit, the unfinished handshakes closeStalledLocked could close for match.
@@ -746,10 +759,6 @@ func (a *https3Admission) serve(conn *quic.Conn, maxAge time.Duration) {
 		_ = conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeExcessiveLoad), "")
 		return
 	}
-	a.mu.Lock()
-	// Closed as quic-go's HTTP/3 idle close does (the same code and reason phrase, PROBE-D).
-	slot.abort = func() { go conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "idle timeout") }
-	a.mu.Unlock()
 	// Promotion happens once. An early attempt (REL-1b, before the handshake has validated the address) never
 	// evicts another connection (R4), and when it finds no room it is not final: the client redoes its request in
 	// 1-RTT, and the promotion after the handshake may evict as usual.
