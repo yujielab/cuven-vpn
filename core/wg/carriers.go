@@ -67,6 +67,8 @@ type activeCarrier struct {
 	// created together when the session's spl grant allows it (newCarrierSplit), nil otherwise.
 	splitOut *cuventransport.SplitSender
 	splitIn  *cuventransport.SplitReassembler
+	// splitGate decides per envelope whether an oversize one splits (SplitAdaptive).
+	splitGate cuventransport.SplitGate
 	// splitWire holds the wire bytes of Split pieces received since the last completed message.
 	splitWire atomic.Int64
 	// retired holds the counters already added to the manager's retired
