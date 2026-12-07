@@ -173,6 +173,12 @@ type RunStats struct {
 	MaxLateness time.Duration `json:"maxLatenessNs"`
 	ServerCPU   time.Duration `json:"serverCPUNs"`
 	ClientCPU   time.Duration `json:"clientCPUNs"`
+	// ServerTCP and ClientTCP are the inner TCP stacks' counters (gVisor, the
+	// lab's stand-in for a device kernel); SenderRTOs is the bulk sender's
+	// Timeouts (the server's for a download, the client's for an upload).
+	ServerTCP  *TCPStats `json:"serverTCP,omitempty"`
+	ClientTCP  *TCPStats `json:"clientTCP,omitempty"`
+	SenderRTOs uint64    `json:"senderRTOs"`
 	// UpMTU and DownMTU are what the path MTU dropped and the largest
 	// packet seen in each direction.
 	UpMTU   MTUStats `json:"upMTU"`
@@ -253,6 +259,26 @@ func (r *Row) FailsOnPath() (bool, string) {
 		return false, ""
 	}
 	return true, fmt.Sprintf("%d/%d runs flagged: %s", flagged, kept, first)
+}
+
+// InnerRTOShare is the share of the row's kept runs, among those with inner
+// TCP counters, whose bulk sender's inner TCP (gVisor, the lab's stand-in)
+// had an RTO; ok is false when no run has counters (runs before 2026-12-07).
+func (r *Row) InnerRTOShare() (share float64, ok bool) {
+	with, rto := 0, 0
+	for _, run := range r.Runs {
+		if !run.Kept() || run.Stats == nil || (run.Stats.ServerTCP == nil && run.Stats.ClientTCP == nil) {
+			continue
+		}
+		with++
+		if run.Stats.SenderRTOs > 0 {
+			rto++
+		}
+	}
+	if with == 0 {
+		return 0, false
+	}
+	return float64(rto) / float64(with), true
 }
 
 // Failed is the number of runs the harness failed.
@@ -704,10 +730,14 @@ func (s *Scorecard) Markdown() string {
 			if r.Summary.N == 0 {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | — | — | — | — | n/a (no kept runs) |\n", r.Protocol, mode, r.Version, counts)
 			} else {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median, %.0f %% ≥ %d Mbit/s | %s | %s |\n",
+				rto := ""
+				if share, ok := r.InnerRTOShare(); ok {
+					rto = fmt.Sprintf(", %.0f %% inner RTO", 100*share)
+				}
+				fmt.Fprintf(&b, "| %s | %s | %s | %s | %.2f | %.2f – %.2f | %.2f (%.2f – %.2f; %.2f – %.2f); %.0f %% < %.0f %% of median, %.0f %% ≥ %d Mbit/s%s | %s | %s |\n",
 					r.Protocol, mode, r.Version, counts, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.Q1,
 					r.Summary.Q3, r.Summary.P10, r.Summary.P90, 100*r.Summary.SlowShare(), 100*SlowFraction,
-					100*r.Summary.FastShare(), FastMbps, paired, verdict)
+					100*r.Summary.FastShare(), FastMbps, rto, paired, verdict)
 			}
 			for _, run := range r.Runs {
 				switch {
@@ -716,11 +746,15 @@ func (s *Scorecard) Markdown() string {
 				case run.Flag != "":
 					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): flagged, kept at %.2f: %s", r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Flag))
 				}
+				if run.Kept() && run.Stats != nil && run.Stats.SenderRTOs > 0 {
+					notes = append(notes, fmt.Sprintf("- %s, %s, run %d (seed %d): inner RTO (lab stand-in), kept at %.2f: the bulk sender's gVisor TCP had %d RTO(s)",
+						r.Protocol, r.Mode, run.Index, run.Seed, run.Value, run.Stats.SenderRTOs))
+				}
 			}
 		}
 		b.WriteString("\n")
 		if len(notes) > 0 {
-			b.WriteString("Failed and flagged runs:\n\n" + strings.Join(notes, "\n") + "\n\n")
+			b.WriteString("Failed, flagged and inner-RTO runs:\n\n" + strings.Join(notes, "\n") + "\n\n")
 		}
 		fmt.Fprintf(&b, "%s\n\n", s.provenance(c))
 	}

@@ -584,3 +584,36 @@ func FuzzClientExitFlag(f *testing.F) {
 		}
 	})
 }
+
+// TestInnerRTO: runs whose bulk sender's inner TCP had an RTO are kept,
+// listed as "inner RTO (lab stand-in)", and counted in the row's share;
+// rows without counters show no share.
+func TestInnerRTO(t *testing.T) {
+	r := row(true, 17, 8.5, 17, 17)
+	for i := range r.Runs {
+		st := &RunStats{ServerTCP: &TCPStats{}}
+		if i == 1 {
+			st.ServerTCP.Timeouts, st.SenderRTOs = 1, 1
+		}
+		r.Runs[i].Stats = st
+	}
+	r.Finish()
+	if share, ok := r.InnerRTOShare(); !ok || share != 0.25 || r.Summary.N != 4 {
+		t.Fatalf("share %v %v n %d", share, ok, r.Summary.N)
+	}
+	md := (&Scorecard{Label: Label, Cells: []Cell{{Rows: []Row{r}, HigherIsBetter: true}}}).Markdown()
+	for _, want := range []string{"25 % inner RTO", "run 1 (seed 2): inner RTO (lab stand-in), kept at 8.50"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	plain := row(true, 1, 2)
+	if _, ok := plain.InnerRTOShare(); ok {
+		t.Fatal("a share without counters")
+	}
+	dir := t.TempDir()
+	WriteTCPStats(dir, ServerTCPFile, TCPStats{Timeouts: 3})
+	if got := ReadTCPStats(dir, ServerTCPFile); got == nil || got.Timeouts != 3 || ReadTCPStats(dir, ClientTCPFile) != nil {
+		t.Fatalf("%+v", got)
+	}
+}

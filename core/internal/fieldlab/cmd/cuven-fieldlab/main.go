@@ -249,6 +249,7 @@ func client(args []string) (err error) {
 		return flagged("tunnel did not come up", err)
 	}
 	defer closeFn()
+	defer func() { fieldlab.WriteTCPStats(s.ResultDir, fieldlab.ClientTCPFile, st.TCPStats()) }()
 	var conn net.Conn
 	for attempt := 0; ; attempt++ {
 		dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
@@ -689,7 +690,9 @@ func run(args []string) error {
 			"pairs; a lead or a loss needs both to show ≥ %d pairs, a 95 %% interval excluding zero, and ≥ %.0f %% relative "+
 			"difference. Mean with a Student-t 95 %% interval, median and IQR. Server and client are separate processes on "+
 			"loopback; fieldlab's userspace proxy (advlab/emulate links) shapes the tunnel's UDP; loopback has no 1500-byte "+
-			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here (a different inner TCP stack "+
+			"path MTU. Inner TCP is gVisor CUBIC with SACK at both ends for every row here: the lab's stand-in, not a "+
+			"device kernel's TCP; a run whose bulk sender's inner TCP had an RTO is marked \"inner RTO (lab stand-in)\" "+
+			"and kept (a different inner TCP stack "+
 			"from the kernel TCP that proxy rows would use). "+clientOffloads+" Upload results are read out of band (the "+
 			"server's file) when the tunnel did not deliver them; each run's JSON says which (resultSource).",
 			*span, fieldlab.MaxStall, 100*fieldlab.MinShareClean, *n, *maxRuns, fieldlab.MinRuns, 100*fieldlab.DefaultMinEffect)}
@@ -793,6 +796,17 @@ func runOnce(self string, r rowSpec, path fieldlab.Path, seed uint64, direction 
 		stats.Up, stats.Down = proxy.Stats()
 		stats.MaxLateness = proxy.MaxLateness()
 		stats.UpMTU, stats.DownMTU = proxy.MTUStats()
+		// The helpers have exited (the server's stop runs first), so their
+		// counter files are complete.
+		stats.ServerTCP = fieldlab.ReadTCPStats(dir, fieldlab.ServerTCPFile)
+		stats.ClientTCP = fieldlab.ReadTCPStats(dir, fieldlab.ClientTCPFile)
+		sender := stats.ServerTCP
+		if direction == "up" {
+			sender = stats.ClientTCP
+		}
+		if sender != nil {
+			stats.SenderRTOs = sender.Timeouts
+		}
 	}()
 	s.Endpoint = proxy.Addr().String()
 	s.InnerMTU = r.mtu

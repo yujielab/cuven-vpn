@@ -184,6 +184,8 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if d, err := time.ParseDuration(os.Getenv("CUVEN_FIELDLAB_CWND")); err == nil && d > 0 {
 		go t.stack.TraceTCP(ctx, d, os.Stderr)
 	}
+	// The inner TCP counters of every run, out of band (lead, 2026-12-07).
+	defer func() { WriteTCPStats(s.ResultDir, ServerTCPFile, t.stack.TCPStats()) }()
 	if os.Getenv("CUVEN_FIELDLAB_TCPSTATS") != "" {
 		defer func() { fmt.Fprintf(os.Stderr, "server inner TCP: %+v\n", t.stack.TCPStats()) }()
 	}
