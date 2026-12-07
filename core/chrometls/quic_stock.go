@@ -210,7 +210,8 @@ type stockDriver struct {
 	*uquicDriver
 	cache tls.ClientSessionCache
 	key   string
-	// pending is the session to emit next and ticket its ticket; stored is the ticket StoreSession will file.
+	// pending is the session to emit next and ticket its ticket; stored is the ticket StoreSession will file. One slot
+	// is enough: quic-go's server sends one ticket per connection (GetSessionTicket); a second would replace the first.
 	pending *tls.SessionState
 	ticket  []byte
 	stored  []byte

@@ -262,6 +262,10 @@ func (p *https3Pending) sendEarly(ctx context.Context, probe []byte, stopCancell
 	state := connection.ConnectionState()
 	if !state.Used0RTT || !state.SupportsDatagrams.Remote {
 		_ = carrier.Close()
+		if !state.SupportsDatagrams.Remote {
+			p.abandon()
+			p.dropUnmarkedTicket() // PROBE-1: the resumed ticket did not carry the mark
+		}
 		return nil, nil, errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 	}
 	// From here the session's envelopes are bound to the TLS session: the exporter-bound codec, as on the 1-RTT

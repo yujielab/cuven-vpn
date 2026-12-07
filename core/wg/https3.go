@@ -140,6 +140,21 @@ type https3Pending struct {
 	// early: the connection has 0-RTT keys and phase 2 sends the request
 	// and the probe as 0-RTT data (快速恢复连接, https3_early.go).
 	early bool
+	// stockTLS: crypto/tls ran this handshake itself (no driver), so it carried no Mirage token; any mark came from
+	// the resumed ticket (PROBE-1, dropUnmarkedTicket).
+	stockTLS bool
+}
+
+// dropUnmarkedTicket forgets the relay's crypto/tls ticket after a driverless dial the relay treated as unmarked (no
+// HTTP/3 datagrams): an old, imported, rejected or no-longer-accepted ticket, or one issued on an unmarked dial,
+// would otherwise keep every later dial unmarked (the token driver runs only without a ticket). The next dial then
+// goes through the driver with the token. Call it after the connection is closed, so crypto/tls files no newer
+// ticket from it. Without the token (off, or no relay key) it does nothing.
+func (p *https3Pending) dropUnmarkedTicket() {
+	if !p.stockTLS || p.opts.sessionCache == nil || p.serverName == "" || mirageClientRandom(p.opts.relayKey) == nil {
+		return
+	}
+	p.opts.sessionCache.Put(p.serverName, nil)
 }
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
@@ -259,6 +274,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// own QUIC hello goes out through a driver that sets client_random to the Mirage token, and the relay's ticket from
 	// that marked connection lands in the cache. Later dials run crypto/tls itself and resume from it (0-RTT with
 	// 快速恢复连接); the relay counts a resumed hello whose ticket it stamped on a marked connection as marked (edge).
+	// A driver dial never sends 0-RTT, so the first dial to a relay (and the one after dropUnmarkedTicket) is 1-RTT.
 	if quicConfig.ClientTLSDriver == nil && !hasTicket(opts.sessionCache, serverName) {
 		if random := mirageClientRandom(opts.relayKey); random != nil {
 			quicConfig.ClientTLSDriver = chrometls.StockQUICDriver(chrometls.QUICOptions{
@@ -294,7 +310,8 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		RememberedSettings:     remembered,
 	}
 	client := transport.NewClientConn(connection)
-	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port}
+	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port,
+		stockTLS: quicConfig.ClientTLSDriver == nil}
 	if remembered != nil && connection.ConnectionState().Offered0RTT {
 		// 快速恢复连接: the request goes out with the probe in phase 2, as
 		// 0-RTT data; nothing has been sent yet.
@@ -324,6 +341,7 @@ func (p *https3Pending) awaitSettings(ctx context.Context) error {
 			!connection.ConnectionState().SupportsDatagrams.Remote {
 			p.abandon()
 			p.opts.persona.early.forget(earlyKey(p.opts, p.serverName))
+			p.dropUnmarkedTicket()
 			return errors.New("Cuven HTTPS/3 relay does not support CONNECT-UDP datagrams")
 		}
 		if FastResume() {
