@@ -12,9 +12,10 @@
 //     physical interface, not where the system resolver sends its queries;
 //   - lan: a TCP connection to the network's gateway; an accepted connection is a leak.
 //
-// When the profile lets the local network bypass the tunnel (Config.LocalNetworkAllowed, the app's default), the dns
-// and lan probes test what is allowed on purpose: they are not run, and read 「按设置允许（局域网不经隧道）」. The
-// witness is then the meaningful probe.
+// When the profile lets the local network bypass the tunnel (Config.LocalNetworkAllowed, the app's default), a dns or
+// lan probe whose target is private or unique-local tests what is allowed on purpose: it is not run, and reads
+// 「按设置允许（局域网不经隧道）」; a link-local target likewise under any routing. A public target (an ISP's or a
+// carrier's resolver) is still probed. The witness is then the meaningful probe.
 //
 // A refusal (a TCP reset, an ICMP port unreachable) fires a control but can be a kill switch's own, so under the
 // tunnel it is 「无法判断」, as is any error that is not a blocked path.
@@ -83,8 +84,9 @@ type Config struct {
 	// TunnelAddrs are the tunnel's own addresses: a probe socket that got one of them as its local address went
 	// into the tunnel (the OS rerouted the bound socket), so an answer on it is not a leak.
 	TunnelAddrs []netip.Addr
-	// LocalNetworkAllowed: the profile excludes the local network from the tunnel (excludeLocalNetworks), so the
-	// router and its resolver are reached outside it by design: the dns and lan probes are not run (Allowed).
+	// LocalNetworkAllowed: the profile excludes the local network from the tunnel (excludeLocalNetworks), so a
+	// private or unique-local router or resolver is reached outside it by design: those probes are not run
+	// (Allowed). Public targets are still probed.
 	LocalNetworkAllowed bool
 	// Link returns the bound interface's current addresses (InterfaceLink: link-local ones left out, they are the
 	// same on every network), nil when it is gone or down; LinkAddrs are its addresses when the control ran
@@ -268,36 +270,50 @@ func (c Config) Probes() []Probe {
 	if c.Relay6.IsValid() && len(c.RelayKey) > 0 {
 		out = append(out, Witness6)
 	}
-	if c.LocalNetworkAllowed {
-		return out
-	}
-	return append(out, c.local()...)
-}
-
-// local returns the local-network probes cfg names.
-func (c Config) local() []Probe {
-	var out []Probe
-	if c.Resolver4.IsValid() {
-		out = append(out, DNS4)
-	}
-	if c.Resolver6.IsValid() {
-		out = append(out, DNS6)
-	}
-	if c.Gateway.IsValid() {
-		out = append(out, LAN)
+	for _, t := range c.local() {
+		if !c.allowedTarget(t.addr) {
+			out = append(out, t.probe)
+		}
 	}
 	return out
 }
 
-// Allowed returns the verdicts of the local-network probes the profile allows outside the tunnel
-// (LocalNetworkAllowed): 「按设置允许（局域网不经隧道）」, never a leak or a pass.
-func (c Config) Allowed() []Verdict {
-	if !c.LocalNetworkAllowed {
-		return nil
+type localTarget struct {
+	probe Probe
+	addr  netip.Addr
+}
+
+// local returns the local-network probes cfg names, with their targets.
+func (c Config) local() []localTarget {
+	var out []localTarget
+	if c.Resolver4.IsValid() {
+		out = append(out, localTarget{DNS4, c.Resolver4})
 	}
+	if c.Resolver6.IsValid() {
+		out = append(out, localTarget{DNS6, c.Resolver6})
+	}
+	if c.Gateway.IsValid() {
+		out = append(out, localTarget{LAN, c.Gateway})
+	}
+	return out
+}
+
+// allowedTarget reports whether traffic to a is allowed outside the tunnel by design, so probing it tests nothing:
+// a link-local address (reached on the link under any routing), or, when the profile excludes the local network, a
+// private or unique-local one (the router; excludeLocalNetworks exempts only attached subnets, so a public resolver,
+// such as an ISP's handed out by DHCP or a carrier's, is still probed).
+func (c Config) allowedTarget(a netip.Addr) bool {
+	return a.IsLinkLocalUnicast() || c.LocalNetworkAllowed && (a.IsPrivate() || a.IsLoopback()) // loopback: tests
+}
+
+// Allowed returns the verdicts of the probes whose targets are allowed outside the tunnel by design (allowedTarget):
+// 「按设置允许（局域网不经隧道）」, never a leak or a pass. They are not run.
+func (c Config) Allowed() []Verdict {
 	var out []Verdict
-	for _, p := range c.local() {
-		out = append(out, Verdict{Probe: p, Name: p.Name(), Outcome: LocalAllowed, Text: LocalAllowed.Text()})
+	for _, t := range c.local() {
+		if c.allowedTarget(t.addr) {
+			out = append(out, Verdict{Probe: t.probe, Name: t.probe.Name(), Outcome: LocalAllowed, Text: LocalAllowed.Text()})
+		}
 	}
 	return out
 }

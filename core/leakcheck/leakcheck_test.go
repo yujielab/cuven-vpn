@@ -558,7 +558,7 @@ func TestLeakInterfaceState(t *testing.T) {
 // and read 「按设置允许（局域网不经隧道）」; the witness still runs.
 func TestLeakLocalNetworkAllowed(t *testing.T) {
 	cfg := Config{Relay4: netip.MustParseAddrPort("192.0.2.1:443"), RelayKey: make([]byte, 32),
-		Resolver4: netip.MustParseAddr("192.168.1.1"), Resolver6: netip.MustParseAddr("2001:db8::53"),
+		Resolver4: netip.MustParseAddr("192.168.1.1"), Resolver6: netip.MustParseAddr("fd00::53"),
 		Gateway: netip.MustParseAddr("192.168.1.1"), LocalNetworkAllowed: true}
 	if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4}) {
 		t.Fatalf("probes %v", p)
@@ -572,9 +572,19 @@ func TestLeakLocalNetworkAllowed(t *testing.T) {
 			t.Errorf("%+v", v)
 		}
 	}
+	// A public resolver (an ISP's from DHCP, a carrier's) is not the local network: still probed.
+	cfg.Resolver4 = netip.MustParseAddr("203.0.113.53")
+	if p := cfg.Probes(); !slices.Equal(p, []Probe{Witness4, DNS4}) || len(cfg.Allowed()) != 2 {
+		t.Fatalf("a public resolver: probes %v, allowed %+v", p, cfg.Allowed())
+	}
 	cfg.LocalNetworkAllowed = false
 	if len(cfg.Probes()) != 4 || cfg.Allowed() != nil {
 		t.Fatal("the LAN in the tunnel: every probe runs")
+	}
+	// A link-local target is reached on the link under any routing: allowed, not probed, either way.
+	cfg.Gateway = netip.MustParseAddr("fe80::1%en0")
+	if p := cfg.Probes(); slices.Contains(p, LAN) || len(cfg.Allowed()) != 1 || cfg.Allowed()[0].Probe != LAN {
+		t.Fatalf("a link-local gateway: probes %v, allowed %+v", p, cfg.Allowed())
 	}
 }
 
@@ -626,3 +636,41 @@ func TestLeakShortWindow(t *testing.T) {
 		t.Fatalf("a 300 ms leak window during a transition: %+v (%d rounds)", v[0], len(rounds))
 	}
 }
+
+// A UDP send that fails with an error that is not a blocked path (the interface's address going away mid-probe) is
+// an error, never silence.
+func TestLeakDNSWriteError(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		problem bool
+	}{{syscall.EADDRNOTAVAIL, true}, {syscall.ENETDOWN, true}, {syscall.ENOBUFS, true}, {syscall.EPERM, false}} {
+		r := Round(t.Context(), writeFailDialer{tc.err}, Config{Resolver4: netip.MustParseAddr("192.0.2.53"), Timeout: 200 * time.Millisecond})
+		if r[0].Answered || r[0].Err != tc.problem {
+			t.Errorf("%v: %+v", tc.err, r[0])
+		}
+	}
+}
+
+// writeFailDialer's UDP sockets fail every write with err (and never hear anything).
+type writeFailDialer struct{ err error }
+
+func (w writeFailDialer) DialTCP(context.Context, netip.AddrPort) (net.Conn, error) {
+	return nil, w.err
+}
+func (w writeFailDialer) DialUDP(ctx context.Context, addr netip.AddrPort) (net.Conn, error) {
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	return writeFailConn{c.(*net.UDPConn), w.err}, nil
+}
+
+type writeFailConn struct {
+	*net.UDPConn
+	err error
+}
+
+func (w writeFailConn) Write([]byte) (int, error) {
+	return 0, &net.OpError{Op: "write", Net: "udp", Err: os.NewSyscallError("sendto", w.err)}
+}
+func (w writeFailConn) Read(b []byte) (int, error) { n, _, err := w.UDPConn.ReadFrom(b); return n, err }
