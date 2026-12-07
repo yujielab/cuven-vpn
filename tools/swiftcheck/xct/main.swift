@@ -319,6 +319,8 @@ XCTMain([
         ("testEarlySettingsRunSaysArmBHoldsTraffic", ExperimentalTests.testEarlySettingsRunSaysArmBHoldsTraffic),
         ("testRedialRowNeedsCompleteCountsInBothArms", ExperimentalTests.testRedialRowNeedsCompleteCountsInBothArms),
         ("testAnOlderRecordDropsItsAppSideRedials", ExperimentalTests.testAnOlderRecordDropsItsAppSideRedials),
+        ("testASolomonRunCountsOnlyOnWireGuardWithTheFeatureOn", ExperimentalTests.testASolomonRunCountsOnlyOnWireGuardWithTheFeatureOn),
+        ("testAnOlderSolomonRecordMarksItsArmsUnchecked", ExperimentalTests.testAnOlderSolomonRecordMarksItsArmsUnchecked),
         ("testAnUnendedConnectionIsClosedByTheNextStart", ExperimentalTests.testAnUnendedConnectionIsClosedByTheNextStart),
         ("testSamplesAreCapped", ExperimentalTests.testSamplesAreCapped),
         ("testCompletionNeedsSixPeriodsPerArmOnTwoDays", ExperimentalTests.testCompletionNeedsSixPeriodsPerArmOnTwoDays),
