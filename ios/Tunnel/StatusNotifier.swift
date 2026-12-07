@@ -46,8 +46,12 @@ final class StatusNotifier {
     /// Loads the newest of the saved configuration's copy and the cache. Before the first unlock
     /// the cache is unreadable and the configuration's copy is used.
     func loadPreferences(from configuration: NEVPNProtocol?) {
-        let saved = ((configuration as? NETunnelProviderProtocol)?
-            .providerConfiguration?[TunnelConfiguration.notificationsKey] as? Data)
+        loadPreferences(values: (configuration as? NETunnelProviderProtocol)?.providerConfiguration)
+    }
+
+    /// The same from a start's configuration values (the keychain mirror's on a re-signed install).
+    func loadPreferences(values: [String: Any]?) {
+        let saved = (values?[TunnelConfiguration.notificationsKey] as? Data)
             .flatMap(NotificationPreferences.decode)
         let cached = cache.load()
         let newest = NotificationPreferences.newest(machine.preferences, saved, cached)
