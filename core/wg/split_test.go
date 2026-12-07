@@ -17,7 +17,13 @@ func TestHTTPS3SplitEnvelopes(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		shape cuventransport.SplitShape
-	}{{"room", cuventransport.SplitRoom}, {"equal (lab)", cuventransport.SplitEqual}, {"off", cuventransport.SplitOff}} {
+		level cover.Level
+	}{
+		{"room", cuventransport.SplitRoom, cover.Balanced},
+		{"room, 混淆 off", cuventransport.SplitRoom, cover.Off},
+		{"equal (lab)", cuventransport.SplitEqual, cover.Balanced},
+		{"off", cuventransport.SplitOff, cover.Balanced},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			SetSplitShape(c.shape)
 			t.Cleanup(func() { SetSplitShape(cuventransport.SplitRoom) })
@@ -27,7 +33,7 @@ func TestHTTPS3SplitEnvelopes(t *testing.T) {
 				cuventransport.HTTPS3Options{MaxCoverLevel: 2})
 			env.quic.mtu.Store(1300)
 			cfg := env.cfg
-			cfg.Obfuscation = cover.Balanced
+			cfg.Obfuscation = c.level
 			cfg.Carriers = []Carrier{CarrierHTTPS3}
 			client := itestOpen(t, ctx, cfg, itestHealth())
 			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
@@ -134,5 +140,57 @@ func TestCarrierSplitGrant(t *testing.T) {
 	a.splitOut.NextID()
 	if a.splitOut == b.splitOut || a.splitIn == b.splitIn || b.splitOut.NextID() != 0 {
 		t.Fatal("carrier sessions share split state")
+	}
+}
+
+type keepingCarrier struct {
+	fixedLimitCarrier
+	packets [][]byte
+}
+
+func (c *keepingCarrier) writePacket(packet []byte) error {
+	c.packets = append(c.packets, append([]byte(nil), packet...))
+	return c.fixedLimitCarrier.writePacket(packet)
+}
+
+// A Split pair's framing (two envelopes, two Split headers) is not padding: the counters hold only the padding, and
+// the 混淆 layer is told every received byte.
+func TestSplitPaddingAccounting(t *testing.T) {
+	codec, err := cuventransport.NewCodecVersion(make32(3), cuventransport.Version3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec = codec.WithSizePolicy(&maxPolicy{})
+	carrier := &keepingCarrier{fixedLimitCarrier: fixedLimitCarrier{limit: 1000}}
+	m := newTestManager()
+	m.current.Store(&activeCarrier{conn: carrier, codec: codec, splitOut: new(cuventransport.SplitSender)})
+	const size = 1200
+	m.sendData(make([]byte, size))
+	if len(carrier.sent) != 2 || carrier.sent[0] != 1000 {
+		t.Fatalf("sent envelopes of %v bytes", carrier.sent)
+	}
+	if got, want := m.paddingSent.Load(), int64(carrier.sent[0]+carrier.sent[1]-size-splitFraming); got != want {
+		t.Fatalf("padding sent %d bytes, want %d", got, want)
+	}
+
+	ids := new(cuventransport.SplitSender)
+	first, second, ok, err := cuventransport.SealSplitPair(codec, cuventransport.ServerToClient, ids, make([]byte, size), 1000)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	from := &activeCarrier{conn: carrier, codec: codec, splitIn: cuventransport.NewSplitReassembler()}
+	dst := make([]byte, cuventransport.SplitMaxMessage)
+	for i, piece := range [][]byte{first, second} {
+		buf := new([cuventransport.MaxDatagramSize]byte)
+		n, ok := m.open(inboundItem{buf: buf, n: copy(buf[:], piece), from: from}, dst)
+		if done := i == 1; ok != done || (done && n != size) {
+			t.Fatalf("piece %d: %d, %v", i, n, ok)
+		}
+	}
+	if got, want := m.paddingReceived.Load(), int64(len(first)+len(second)-size-splitFraming); got != want {
+		t.Fatalf("padding received %d bytes, want %d", got, want)
+	}
+	if from.splitWire.Load() != 0 {
+		t.Fatal("pair bytes left pending")
 	}
 }
