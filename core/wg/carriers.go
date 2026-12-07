@@ -790,6 +790,9 @@ func (m *carrierManager) networkChanged(h netpath.Hint) bool {
 	old := m.currentHint()
 	known := m.hintKnown.Swap(true)
 	m.hint.Store(&h)
+	if ac := m.current.Load(); ac != nil && ac.fec != nil {
+		ac.fec.SetConstrained(h.Constrained()) // LOSSY-1: Low Data Mode goes in the next loss report (fec.go)
+	}
 	if !h.Available {
 		m.watchdog.Pause()
 		return true
