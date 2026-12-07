@@ -57,8 +57,9 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 16 | `fec` | D19-LOSSY-1 loss repair on the HTTPS/3 DATAGRAM path: SeqData and Repair envelopes, the NACK TLV, hybrid ARQ (`core/internal/fec`, shield's codec). HTTPS/3 only; never in 高安全 or 智能 | WP-LOSSY | reserved |
 | 17 | `dup` | D19-LOSSY-E: the relay sends one spaced copy of the flow-start WireGuard messages toward this client (handshakes, the first transport message after 50 ms without data, the burst tail), within 3 % of the bytes plus 16 KiB; asked by `wg.Config.FlowDuplication`, offered with the relay's `-flow-duplication` (off by default), HTTPS/3 only | WP-LOSSY | landed |
 | 18 | `spl` | D19 throughput option C: Split envelopes (kind 10) carry a WireGuard message whose sealed Data envelope would not fit the HTTPS/3 DATAGRAM room, in two pieces, instead of the capsule fallback on the reliable stream; granted by the relay, HTTPS/3 only, never together with `fec` in version 1 | hs (carrier), wire (envelope) | landed |
-| 19 | `trm` | TCP-TERM (DECISIONS #7, docs/roadmap/TCP-TERM.md): the relay terminates the client's TCP connections on CONNECT streams of the same connection and dials their destinations; asked only in 标准模式 (never 高安全 or 智能), offered with the relay's `-tcp-termination` (实验性, off by default) and only with a loopback WireGuard upstream; Side: relay landed (slice 1, HTTPS/3 only); client pending | edge (relay), hs (client) | landed |
-| 20–63 | — | — | — | free |
+| 19–20 | — | taken by wire's `ev4` (19) and `e4c` (20); their rows replace this one when that branch lands | wire | free |
+| 21 | `trm` | TCP-TERM (DECISIONS #7, docs/roadmap/TCP-TERM.md): the relay terminates the client's TCP connections on CONNECT streams of the same connection and dials their destinations; asked only in 标准模式 (never 高安全 or 智能), offered with the relay's `-tcp-termination` (实验性, off by default) and only with a loopback WireGuard upstream; Side: relay landed (slice 1, HTTPS/3 only); client pending | edge (relay), hs (client) | landed |
+| 22–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
