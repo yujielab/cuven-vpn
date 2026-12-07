@@ -775,6 +775,13 @@ func perfStart(t *testing.T, p perfPath) *perfEnv {
 		Obfuscation:   p.level,
 	}
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: env.server.addr, MaxPeersPerIP: 64}
+	// As cuven-wg-relay's default -envelope-v4=h3,tcp (Solomon push); CUVEN_PERF_EV4=0 measures version 3.
+	if os.Getenv("CUVEN_PERF_EV4") != "0" {
+		relayCfg.Negotiation.EnvelopeV4 = cuventransport.EnvelopeV4Kinds{H3: true, TCP: true}
+		relayCfg.Negotiation.Offer = relayCfg.Negotiation.Offer.With(cuventransport.NegEV4).With(cuventransport.NegE4C)
+	} else {
+		SetEnvelopeV4Default(false)
+	}
 	if p.configure != nil {
 		p.configure(&cfg, &relayCfg)
 	}
