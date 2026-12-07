@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,18 @@ func TestCellSeparatesAndControls(t *testing.T) {
 			r.SepLo > r.Separability || r.SepHi < r.Separability || r.Separability < 0.5 {
 			t.Errorf("row %+v", r)
 		}
+	}
+	if strings.Contains(same.Notes, "degenerate") {
+		t.Errorf("non-separable row noted degenerate: %q", same.Notes)
+	}
+	// Perfectly separable traces: every repeat ranks all n/n pairs, and the row says its interval is degenerate.
+	far := synthetic("far", 30, 5000, rng)
+	perfect, err := Cell(a, far, "cumul", "m", "n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perfect.MinAUC != 1 || !strings.Contains(perfect.Notes, "degenerate") || !strings.HasPrefix(perfect.Notes, "n; ") {
+		t.Errorf("perfectly separable row: min AUC %v, notes %q", perfect.MinAUC, perfect.Notes)
 	}
 	if _, err := Cell(a[:5], c, "cumul", "", ""); err == nil {
 		t.Error("too few traces accepted")
