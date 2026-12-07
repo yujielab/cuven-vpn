@@ -116,6 +116,11 @@ type ccReporter interface {
 // cells. Until wire's table (docs/roadmap/handoff/wire.md) sets it, it is 断路器, which needs no relay gate.
 var ccLossyLong = tunnelCCBreaker
 
+// ccClean is the controller 自动 picks on a clean path and starts a new network with. The Solomon push sets it to
+// BBRv3 (push_defaults.go): bufferbloat is not loss, so a clean window can still sit behind a deep FIFO, where
+// BBRv3 measured 4.5× NewReno's working latency for 1.6–4.4 % goodput. Under a policer 自动 still picks NewReno.
+var ccClean = tunnelCCNewReno
+
 // The rule's thresholds (DESIGN17 E5).
 const (
 	ccLossRatio      = 0.02
@@ -192,7 +197,10 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 			want = tunnelCCBreaker // BBRv3 broke an invariant on this network not long ago
 		}
 	case n.clean >= ccCleanWindows:
-		want = tunnelCCNewReno
+		want = ccClean
+		if want == tunnelCCBBR3 && now.Before(n.bbr3Until) {
+			want = tunnelCCNewReno // BBRv3 broke an invariant on this network not long ago
+		}
 	}
 	if want == n.choice {
 		return n.choice, false
@@ -298,7 +306,7 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 			}
 			delete(a.networks, oldest)
 		}
-		n = &ccNetwork{choice: tunnelCCNewReno}
+		n = &ccNetwork{choice: ccClean}
 		a.networks[key] = n
 	}
 	n.seen = now

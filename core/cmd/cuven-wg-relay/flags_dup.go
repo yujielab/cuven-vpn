@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
@@ -15,15 +14,16 @@ func init() {
 		name: "dup",
 		bits: []cuventransport.NegBit{cuventransport.NegDup},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("flow-duplication", false, "with -https3, experimental: send one spaced copy of the "+
-				"WireGuard messages that start flows to clients that ask for it (NEG dup), within 3 % of the bytes "+
-				"sent; installer --flow-duplication")
+			on := fs.Bool("flow-duplication", true, // Solomon push: on by default
+				"with -https3, experimental: send one spaced copy of the "+
+					"WireGuard messages that start flows to clients that ask for it (NEG dup), within 3 % of the bytes "+
+					"sent; installer --flow-duplication")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if !*on {
 					return nil
 				}
 				if !https {
-					return errors.New("-flow-duplication requires -https3")
+					return nil // the default does not apply without -https3
 				}
 				n.Offer = n.Offer.With(cuventransport.NegDup)
 				return nil
