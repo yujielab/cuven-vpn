@@ -464,3 +464,76 @@ func TestTCPTermRaisesStreamWindow(t *testing.T) {
 		t.Fatalf("%d streams raised, want 1 (the spliced one)", n)
 	}
 }
+
+// TestTCPTermUploadNotWindowBound: uploads through CONNECT streams at 80 ms RTT are not held to the persona's starting
+// stream window (shape's stalled trm run: ~33 KB per RTT, 3.3 Mbit/s). Three sequential 2 MiB uploads beside a
+// running download must each pass 10 Mbit/s: a window stuck at 64 KiB gives about 3; a healthy run gives 60 or more.
+func TestTCPTermUploadNotWindowBound(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	via := *f
+	via.addr = newLossyDelayProxy(t, f.addr, 40*time.Millisecond, 0)
+	client := newH3Client(t, via.mustDial(t))
+	authorization, _ := trmSession(t, client, key, NegSetOf(NegTrm))
+	sink, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	got := make(chan int64, 4)
+	go func() {
+		for {
+			c, err := sink.Accept()
+			if err != nil {
+				return
+			}
+			go func() { n, _ := io.Copy(io.Discard, c); got <- n; c.Close() }()
+		}
+	}()
+	source, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	go func() {
+		c, err := source.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		chunk := make([]byte, 32<<10)
+		for {
+			if _, err := c.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	down, status := connectTCP(t, client, source.Addr().String(), authorization)
+	if status != http.StatusOK {
+		t.Fatalf("download CONNECT got %d", status)
+	}
+	go func() { _, _ = io.Copy(io.Discard, down) }()
+	const size = 2 << 20
+	for i := range 3 {
+		stream, status := connectTCP(t, client, sink.Addr().String(), authorization)
+		if status != http.StatusOK {
+			t.Fatalf("upload %d: CONNECT got %d", i, status)
+		}
+		chunk := make([]byte, 16<<10)
+		start := time.Now()
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := stream.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stream.Close()
+		if n := <-got; n != size {
+			t.Fatalf("upload %d: %d bytes arrived", i, n)
+		}
+		if rate := float64(size) * 8 / time.Since(start).Seconds() / 1e6; rate < 10 {
+			t.Fatalf("upload %d: %.1f Mbit/s at 80 ms RTT, held to a small stream window", i, rate)
+		} else {
+			t.Logf("upload %d: %.0f Mbit/s", i, rate)
+		}
+	}
+}
