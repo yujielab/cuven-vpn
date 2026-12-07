@@ -544,7 +544,7 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	switch kind {
 	case cuventransport.Data:
 		if isWireGuardResponse(payload) {
-			m.noteResponse()
+			m.noteResponse(payload)
 		}
 		if isWireGuardTransportData(payload) && !m.recentCopies.repeat(payload) {
 			// The relay's LOSSY-E copy of a message already received is not inner activity (it would end Sleep).
