@@ -59,6 +59,7 @@ XCTMain([
         ("testDNSKeyExchangeRowOnlyForTheSystemsDoH", DiagnosticsTests.testDNSKeyExchangeRowOnlyForTheSystemsDoH),
         ("testLastStopRecord", DiagnosticsTests.testLastStopRecord),
         ("testCorePanicRowAndBound", DiagnosticsTests.testCorePanicRowAndBound),
+        ("testSharedApplicationIdentifierIsNamed", DiagnosticsTests.testSharedApplicationIdentifierIsNamed),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),

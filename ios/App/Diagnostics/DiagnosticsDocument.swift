@@ -291,8 +291,18 @@ struct DiagnosticsDocument: Equatable, Sendable {
             passesGate: facts.app.passesGate,
             allowsProviderIPC: facts.app.allowsProviderIPC,
             messages: facts.ledger.evidence,
-            configurationConflict: configurationConflict(facts)
+            configurationConflict: configurationConflict(facts),
+            sharedApplicationIdentifier: sharedApplicationIdentifier(facts)
         )
+    }
+
+    /// The app and the extension carry one application-identifier, and every configuration iOS
+    /// returns lacks both the provider and the profile (诊断 shows each as 「其他」).
+    static func sharedApplicationIdentifier(_ facts: DiagnosticsFacts) -> Bool {
+        guard let app = facts.app.signature.entitlements?.applicationIdentifier,
+              app == facts.appex?.signature.entitlements?.applicationIdentifier,
+              let configurations = facts.configurations, !configurations.isEmpty else { return false }
+        return configurations.allSatisfy { !$0.isCuven }
     }
 
     /// C2 > 1, or the configuration in use names another extension; nil while unknown.

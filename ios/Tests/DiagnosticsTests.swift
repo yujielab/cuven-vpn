@@ -761,4 +761,28 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(document.text.hasSuffix("【隧道核心内部错误】\n" + f.corePanic!), "frames go into the copy")
         XCTAssertNil(DiagnosticsDocument.make(facts()).appendix)
     }
+
+    /// The owner's field case: one App ID for app and extension, every configuration 「其他」. 诊断
+    /// names the cause (rule 9) instead of 「配置重复」.
+    func testSharedApplicationIdentifierIsNamed() {
+        let shared = "WJ00000A6.app.example.squash"
+        let other = DiagnosticsFacts.Configuration(isCuven: false, isEnabled: true, isOnDemandEnabled: false,
+                                                   status: "未连接", inUse: false)
+        let f = facts(app: signing(appID: shared), appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared),
+                      configurations: [other, other, other])
+        let document = DiagnosticsDocument.make(f)
+        XCTAssertEqual(document.verdict, .sharedApplicationIdentifier)
+        XCTAssertEqual(document.verdict.rule, 9)
+        XCTAssertEqual(document.verdict.level, .critical)
+        XCTAssertEqual(document.verdict.line,
+                       "签名把应用和隧道扩展设成了同一个 App ID，iOS 不保存 VPN 配置。请重新签名，让隧道扩展使用自己的 App ID。")
+        // A recognised configuration, or distinct App IDs: today's rules.
+        let mine = DiagnosticsFacts.Configuration(isCuven: true, isEnabled: true, isOnDemandEnabled: false,
+                                                  status: "未连接", inUse: true)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(app: signing(appID: shared),
+            appex: signing(identifier: "dev.cuven.vpn.tunnel", appID: shared), configurations: [mine, other])).verdict,
+                          .sharedApplicationIdentifier)
+        XCTAssertNotEqual(DiagnosticsDocument.make(facts(configurations: [other, other])).verdict,
+                          .sharedApplicationIdentifier)
+    }
 }
