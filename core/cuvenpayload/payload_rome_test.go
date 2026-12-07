@@ -3,6 +3,7 @@ package cuvenpayload
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -58,6 +59,34 @@ func TestEnrollRomeLinkValid(t *testing.T) {
 	}
 }
 
+func TestWireGuardRomeLink(t *testing.T) {
+	line, golden, _ := readGolden(t)
+	if got, err := Decode(line); err != nil || got.RomeLink != "" {
+		t.Fatalf("golden wg payload: %v", err)
+	}
+	p := golden
+	p.RomeLink = romeLink(t, nil)
+	text, err := Encode(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(text)
+	if err != nil || got.RomeLink != p.RomeLink {
+		t.Fatalf("round trip: %v", err)
+	}
+	if any, err := DecodeAny(text); err != nil || any.(Payload).RomeLink != p.RomeLink {
+		t.Fatalf("DecodeAny: %v", err)
+	}
+	p.RomeLink = p.RomeLink[:len(p.RomeLink)-2]
+	if _, err := Encode(p); err == nil {
+		t.Fatal("Encode accepted an invalid link")
+	}
+	p.RomeLink = romeLink(t, nil)
+	if text := fmt.Sprintf("%v %#v", p, p); strings.Contains(text, strings.TrimPrefix(p.RomeLink, rome.LinkPrefix)[:16]) {
+		t.Fatalf("formatting exposes the Rome link: %s", text)
+	}
+}
+
 func TestEnrollRomeLinkAbsent(t *testing.T) {
 	line, golden, _ := readEnrollGolden(t)
 	got, err := DecodeEnroll(line)
@@ -106,10 +135,13 @@ func TestEnrollRomeLinkInvalid(t *testing.T) {
 			t.Fatalf("%s: EncodeEnroll accepted an invalid link", name)
 		}
 	}
-	// "r" is an enroll key only.
-	wgText := wrap(object(append(goldenFields(t), field{"r", quoted(valid)})))
-	if _, err := Decode(wgText); err == nil || !strings.Contains(err.Error(), `"r" is not allowed`) {
-		t.Fatalf("a wg payload with r: %v", err)
+	// The wg kind validates "r" the same way.
+	for _, raw := range []string{`""`, quoted(body), quoted(valid[:len(valid)-4])} {
+		_, err := Decode(wrap(object(append(goldenFields(t), field{"r", raw}))))
+		var fieldErr *FieldError
+		if !errors.As(err, &fieldErr) || fieldErr.Key != "r" {
+			t.Fatalf("wg %s: got %v, want an error for \"r\"", raw[:min(len(raw), 8)], err)
+		}
 	}
 	// A duplicate "r" is refused like any other key.
 	dup := wrap(object(append(append([]field(nil), base...), field{"r", quoted(valid)}, field{"r", quoted(valid)})))
@@ -188,6 +220,62 @@ func TestEnrollFormattingRedactsRomeLink(t *testing.T) {
 	for _, text := range []string{fmt.Sprintf("%v %+v %#v %s", golden, golden, golden, golden)} {
 		if strings.Contains(text, body[:16]) {
 			t.Fatalf("formatting exposes the Rome link: %s", text)
+		}
+	}
+}
+
+// TestRomeLinkWorstCase builds both kinds with every field at its largest
+// (n 32, the longest SNI and a pin, IPv6, port 65535; a Rome link with 64
+// CJK characters, 8 IPv6 hosts, SNI, pin and server key). A text within
+// MaxLength must encode and decode; a longer one must be refused cleanly by
+// the encoder and the decoder. It logs the sizes.
+func TestRomeLinkWorstCase(t *testing.T) {
+	longName := strings.Repeat(strings.Repeat("a", 62)+".", 5)[:252] + "z"
+	_, enroll, _ := readEnrollGolden(t)
+	_, wg, _ := readGolden(t)
+	for _, hosts := range []int{1, 8} {
+		link := romeLink(t, func(l *rome.Link) {
+			l.Name = strings.Repeat("长", 64)
+			l.Hosts = nil
+			for i := range hosts {
+				l.Hosts = append(l.Hosts, netip.MustParseAddr(fmt.Sprintf("2001:db8:ffff:ffff:ffff:ffff:ffff:fff%d", i)))
+			}
+			l.Port, l.SNI, l.Pin = 65535, longName, bytes.Repeat([]byte{0x6f}, 32)
+			l.ServerKey = bytes.Repeat([]byte{9}, rome.PublicKeySize)
+			l.Carriers = rome.CarrierQUIC
+		})
+		e := enroll
+		e.Name, e.Host, e.Port, e.ServerName, e.RomeLink = strings.Repeat("n", 32), "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", 65535, longName, link
+		w := wg
+		w.Name, w.Host, w.Port, w.ServerName, w.RomeLink = e.Name, e.Host, 65535, longName, link
+		for kind, object := range map[string]any{"enroll": e, "wg": w} {
+			data, err := json.Marshal(object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full := Prefix + base64.RawURLEncoding.EncodeToString(data)
+			var text string
+			if kind == "enroll" {
+				text, err = EncodeEnroll(e)
+			} else {
+				text, err = Encode(w)
+			}
+			t.Logf("%s, Rome link with %d host(s): %d bytes (link %d), MaxLength %d", kind, hosts, len(full), len(link), MaxLength)
+			if len(full) <= MaxLength {
+				if err != nil || text != full {
+					t.Fatalf("%s: a code within MaxLength: %v", kind, err)
+				}
+				if _, err := DecodeAny(text); err != nil {
+					t.Fatalf("%s: %v", kind, err)
+				}
+				continue
+			}
+			if err == nil || !strings.Contains(err.Error(), "longer than") || strings.Contains(err.Error(), "ROME1") {
+				t.Fatalf("%s: Encode of %d bytes: %v", kind, len(full), err)
+			}
+			if _, err := DecodeAny(full); err == nil || !strings.Contains(err.Error(), "longer than") {
+				t.Fatalf("%s: DecodeAny of %d bytes: %v", kind, len(full), err)
+			}
 		}
 	}
 }

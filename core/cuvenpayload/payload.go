@@ -44,9 +44,9 @@ const (
 // The keys each kind allows, in encoder order. allKeys is their union: any
 // other key is unknown to every kind.
 var (
-	wireGuardKeys = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "psk", "rk", "a"}
+	wireGuardKeys = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "psk", "rk", "a", "r"}
 	enrollKeys    = []string{"v", "t", "n", "h", "p", "sni", "pin", "k", "pk", "r"}
-	allKeys       = append(slices.Clone(wireGuardKeys), "r")
+	allKeys       = wireGuardKeys
 )
 
 // ErrInvalid is wrapped by every error that Encode, Decode and Validate return.
@@ -107,13 +107,17 @@ type Payload struct {
 	// Addresses holds one or two tunnel addresses "ip/prefix", at most one
 	// per address family.
 	Addresses []string `json:"a"`
+	// RomeLink is the optional "r", as EnrollPayload.RomeLink: a Cuven Rome
+	// link that the same QR code imports (2-in-1).
+	RomeLink string `json:"r,omitempty"`
 }
 
-// String describes p without its secret keys.
+// String describes p without its secret keys or Rome link.
 func (p Payload) String() string {
-	return fmt.Sprintf("cuvenpayload.Payload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q psk:%s rk:%s a:%q}",
+	return fmt.Sprintf("cuvenpayload.Payload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q psk:%s rk:%s a:%q r:%s}",
 		p.Version, p.Type, p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin,
-		redacted(p.PrivateKey), p.PeerPublicKey, redacted(p.PresharedKey), redacted(p.RelayKey), p.Addresses)
+		redacted(p.PrivateKey), p.PeerPublicKey, redacted(p.PresharedKey), redacted(p.RelayKey), p.Addresses,
+		redacted(p.RomeLink))
 }
 
 // GoString describes p without its secret keys.
@@ -360,12 +364,14 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 			p.RelayKey, err = decodeString(raw)
 		case "a":
 			p.Addresses, err = decodeStrings(raw)
+		case "r":
+			p.RomeLink, err = decodeString(raw)
 		}
 		if err != nil {
 			return Payload{}, fieldError(key, err.Error())
 		}
 	}
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey}
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey, "r": p.RomeLink}
 	if err := checkPresence(fields, wireGuardKeys, optional); err != nil {
 		return Payload{}, err
 	}
@@ -572,6 +578,9 @@ func (p Payload) Validate() error {
 	}
 	if !validAddresses(p.Addresses) {
 		return fieldError("a", "must hold one or two ip/prefix tunnel addresses, at most one per address family")
+	}
+	if p.RomeLink != "" && !ValidRomeLink(p.RomeLink) {
+		return fieldError("r", "must be a valid "+rome.LinkPrefix+" link")
 	}
 	return nil
 }

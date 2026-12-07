@@ -71,10 +71,11 @@ func TestGoldenVector(t *testing.T) {
 	if !bytes.Equal(data, compact) {
 		t.Fatalf("payload JSON differs from compact golden.json:\n got %s\nwant %s", data, compact)
 	}
-	// Every field, optional ones included, is exercised by the vector.
+	// Every field, optional ones included, is exercised by the vector, but
+	// "r" (payload_rome_test.go): the vector is a code from before it.
 	value := reflect.ValueOf(want)
 	for i := range value.NumField() {
-		if value.Field(i).IsZero() {
+		if value.Type().Field(i).Name != "RomeLink" && value.Field(i).IsZero() {
 			t.Fatalf("golden vector leaves %s empty", value.Type().Field(i).Name)
 		}
 	}
@@ -145,8 +146,8 @@ func goldenFields(t testing.TB) []field {
 		}
 		fields = append(fields, field{key.(string), string(raw)})
 	}
-	if len(fields) != reflect.ValueOf(golden).NumField() {
-		t.Fatal("golden.json does not hold every key")
+	if len(fields) != reflect.ValueOf(golden).NumField()-1 {
+		t.Fatal("golden.json does not hold every key but r")
 	}
 	return fields
 }
