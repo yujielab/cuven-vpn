@@ -24,6 +24,16 @@ func TestTunnelUplinkBBR3(t *testing.T) {
 			t.Fatalf("GatePassed %v: %+v (ok %v), want %+v", bbr3.GatePassed, st, ok, want)
 		}
 	})
+	t.Run("experimental", func(t *testing.T) {
+		// EnableExperimentalBBR3: the shipped client (no newBBR3 from the gate) uploads with BBRv3 before the gate.
+		EnableExperimentalBBR3(true)
+		t.Cleanup(func() { EnableExperimentalBBR3(false) })
+		tunnel, _ := openCCTunnel(t, TunnelCCBBR3, nil, nil)
+		st, ok := tunnel.UplinkCC()
+		if !ok || st.InEffect != TunnelCCBBR3 || st.BBR3Unavailable || st.Err != nil {
+			t.Fatalf("%+v (ok %v)", st, ok)
+		}
+	})
 	t.Run("lab", func(t *testing.T) {
 		tunnel, env := openCCTunnel(t, TunnelCCBBR3, nil, bbr3.NewQUIC)
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

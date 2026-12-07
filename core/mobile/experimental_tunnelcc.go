@@ -59,10 +59,13 @@ func tunnelCCInfo() string {
 		auto = tunnelCCAutoAsNewReno
 	}
 	return "只用于 HTTP/3 通道：TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制。\n" + breaker + "\n" + bbr + "\n" + auto + "\n" +
-		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法。都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
+		"目前服务器尚未提供断路器和 BBRv3，下载方向保持服务器默认算法。" + tunnelCCWithTCPTerm + "都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
 }
 
 // tunnelCCBBR3Gated is BBRv3's ⓘ sentence while it has not passed its gate (pinned by TestTunnelCCListedAndHonest).
+// tunnelCCWithTCPTerm: a trm session uploads with BBRv1 and the relay moves its downlink (batch 15 review).
+const tunnelCCWithTCPTerm = "开启「TCP 加速」且服务器支持时，上传改用 BBRv1，下载由服务器改用能容忍丢包的算法，不按这里的选择。"
+
 const tunnelCCBBR3Gated = "BBRv3：BBRv3 尚未通过实验室测试，选择后暂时按 NewReno 运行；通过后才会启用。"
 
 func init() {

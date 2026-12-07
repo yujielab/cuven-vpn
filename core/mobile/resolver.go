@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -348,7 +349,7 @@ func (r *Resolver) Attach(e *Engine) {
 	// it, a fast answer to its one DDR query reached the device instead and discovery timed out (4 s) with no
 	// upgrade (TestDiscoveryKeepsFallback, 2 of 24 stressed runs).
 	if e != nil && r.cfg.Discover && r.res != nil && !r.discovering.Swap(true) {
-		go r.discover()
+		crash.Go("mobile/resolver:351 r.discover", func() { r.discover() })
 	}
 }
 
@@ -601,6 +602,17 @@ type steerer interface {
 	FlowStarted()
 	RefusePort(port uint16) bool
 	RefuseListed(name []byte) bool
+}
+
+// DoHKeyExchange returns the TLS key exchange group of the DoH upstream's last connection, for example
+// "X25519MLKEM768" (诊断's per-layer key exchange, F7); "" when there is no DoH upstream or before its first
+// connection. Also in StatsJSON as doh.KeyExchange.
+func (r *Resolver) DoHKeyExchange() string {
+	quiet()
+	if c := r.dohClient(); c != nil {
+		return c.KeyExchange()
+	}
+	return ""
 }
 
 // dohClient returns the DoH client in use: the configured one, or the one discovery verified.

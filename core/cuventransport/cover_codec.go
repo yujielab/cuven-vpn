@@ -19,14 +19,17 @@ func (c *Codec) SealCover(direction Direction, body []byte, dataLen, maxWire int
 	if direction > ServerToClient {
 		return nil, errDirection
 	}
-	minWire := len(body) + v3Overhead
+	minWire := len(body) + c.Overhead()
 	maxWire = min(maxWire, MaxDatagramSize)
-	if c.version != Version3 || len(body) < 1 || len(body) > MaxCoverBody || maxWire < minWire {
+	if c.version < Version3 || len(body) < 1 || len(body) > MaxCoverBody || maxWire < minWire {
 		return nil, errFrame
 	}
 	// The policy sizes the envelope as Data of max(dataLen, len(body))
 	// bytes, so cover follows the size distribution of real packets.
-	asData := min(max(dataLen, len(body))+v3Overhead, maxWire)
+	asData := min(max(dataLen, len(body))+c.Overhead(), maxWire)
 	size := clampWire(c.sizePolicy().TargetSize(direction, Data, asData, maxWire), minWire, maxWire)
+	if c.version == Version4 {
+		return c.sealV4Size(direction, Cover, body, size)
+	}
 	return c.sealV3Size(direction, Cover, body, size)
 }

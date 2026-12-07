@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -122,6 +123,8 @@ type tcpCarrier struct {
 	closeBody func()
 
 	features atomic.Pointer[cuventransport.RelayFeatures]
+	// bearer is the request's authorization (the r-form one when the client asked ev4).
+	bearer   string
 	incoming chan []byte
 	queue    *sendq.Queue
 	minRTT   atomic.Int64 // Smallest kernel SRTT seen.
@@ -179,6 +182,9 @@ func (c *tcpCarrier) authorizeCoalesced(ctx context.Context, initiation []byte) 
 	ctx, cancel := context.WithTimeout(ctx, tcpAuthorizeTimeout)
 	defer cancel()
 	codec, err := c.request(ctx, initiation)
+	if err == nil {
+		codec, err = c.envelopeV4(codec)
+	}
 	if err != nil {
 		c.Close()
 		return nil, err
@@ -189,9 +195,14 @@ func (c *tcpCarrier) authorizeCoalesced(ctx context.Context, initiation []byte) 
 func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventransport.Codec, error) {
 	session := chrometls.Session(c.tls)
 	authorization, err := cuventransport.HTTPS2Authorization(c.opts.relayKey, session)
+	if c.opts.client.Bits.Has(cuventransport.NegEV4) {
+		// ENVELOPE-V4: the r-form bearer, the only way to a TCP v4 key (envelope_v4.go).
+		authorization, err = cuventransport.HTTPS2AuthorizationV4(c.opts.relayKey, session)
+	}
 	if err != nil {
 		return nil, &tcpStageError{stage: "authorization", err: err}
 	}
+	c.bearer = authorization
 	codec, err := cuventransport.NewHTTPS2Codec(c.opts.relayKey, session)
 	if err != nil {
 		return nil, &tcpStageError{stage: "session key", err: err}
@@ -247,6 +258,7 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 	}
 	results := make(chan result, 1)
 	go func() {
+		defer crash.Guard("wg/tcp_carrier:259")
 		response, err := client.RoundTrip(request)
 		results <- result{response, err}
 	}()
@@ -255,6 +267,7 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 	earlyDone := make(chan struct{})
 	if early != nil {
 		go func() {
+			defer crash.Guard("wg/tcp_carrier:267")
 			defer close(earlyDone)
 			_, _ = bodyWriter.Write(early)
 		}()
@@ -270,6 +283,7 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		response = r.response
 	case <-ctx.Done():
 		go func() {
+			defer crash.Guard("wg/tcp_carrier:282")
 			if r := <-results; r.response != nil {
 				r.response.Body.Close()
 			}
@@ -291,8 +305,9 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
 	c.storeRelayFeatures(response.Header)
-	go c.readLoop(response.Body)
+	crash.Go("wg/tcp_carrier:304 c.readLoop", func() { c.readLoop(response.Body) })
 	go func() {
+		defer crash.Guard("wg/tcp_carrier:305")
 		select {
 		case <-earlyDone:
 		case <-c.ctx.Done():
@@ -346,6 +361,7 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 	earlyDone := make(chan struct{})
 	if early != nil {
 		go func() {
+			defer crash.Guard("wg/tcp_carrier:358")
 			defer close(earlyDone)
 			_, _ = stream.Write(early)
 		}()
@@ -375,8 +391,9 @@ func (c *tcpCarrier) requestH2lite(ctx context.Context, authorization string, co
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
 	c.storeRelayFeatures(response.HTTPHeader())
-	go c.readLoop(stream)
+	crash.Go("wg/tcp_carrier:388 c.readLoop", func() { c.readLoop(stream) })
 	go func() {
+		defer crash.Guard("wg/tcp_carrier:389")
 		select {
 		case <-earlyDone:
 		case <-c.ctx.Done():

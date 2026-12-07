@@ -38,7 +38,7 @@ SOURCES="$R/App/Diagnostics/MessageLedger.swift $R/App/Diagnostics/CodeSignature
 $R/App/Diagnostics/DiagnosticsVerdict.swift $R/App/Diagnostics/DiagnosticsDocument.swift $R/App/Diagnostics/DiagnosticsChecks.swift $R/App/ProviderRequest.swift
 $R/App/ConfigurationChoice.swift $R/App/Screens/Monitor/StatsReadOutcome.swift $R/App/Screens/Monitor/StatsDerivation.swift
 $R/Shared/AppMessageRoute.swift $R/Shared/ExemptionSettings.swift $R/Shared/NotificationPreferences.swift
-$R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift
+$R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift $R/Shared/LastStopRecord.swift $R/Shared/ConfigurationMirror.swift
 $R/Shared/Mailbox.swift $R/Shared/MailboxCipher.swift $R/App/Screens/Monitor/StatsMailbox.swift
 $R/App/ServerConfiguration.swift $R/App/CuvenPayload.swift
 $R/App/Screens/Monitor/TrafficFormat.swift

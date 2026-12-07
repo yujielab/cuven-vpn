@@ -59,6 +59,21 @@ func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counter
 	}
 }
 
+// exitDialer dials destinations from the exit address of the destination's family, when one is set.
+func exitDialer(exits []netip.Addr) func(ctx context.Context, address string) (net.Conn, error) {
+	return func(ctx context.Context, address string) (net.Conn, error) {
+		dialer := net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second}
+		if destination, err := netip.ParseAddrPort(address); err == nil {
+			for _, exit := range exits {
+				if exit.Unmap().Is4() == destination.Addr().Unmap().Is4() {
+					dialer.LocalAddr = &net.TCPAddr{IP: exit.Unmap().AsSlice()}
+				}
+			}
+		}
+		return dialer.DialContext(ctx, "tcp", address)
+	}
+}
+
 // tcpTermSession is one carrier session's set of streams; the carrier session owns it and closes it when it ends.
 type tcpTermSession struct {
 	term          *tcpTermination
@@ -160,12 +175,37 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer dest.Close()
+	if dialedSelf(dest) && !t.egress.exempt(destination.Addr()) {
+		// An own address that appeared between the egress policy's refreshes (docker0, a new IP, DHCP): the kernel
+		// answered from the destination address itself (R1).
+		t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusForbidden)
+		return
+	}
 	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
 		return
 	}
+	// The upload never waits on auto-tuning: the stream's receive window is raised as the carrier stream's is
+	// (patch 22, carrierRaiseStream). Shape saw a rare upload held at the persona's starting window (3.3 Mbit/s at
+	// 80 ms, zero-window persists at the app). The connection's window, raised once for the carrier within the
+	// window budget, still bounds what all streams hold together.
+	raiseConnectWindow(w)
 	splice(ctx, cancel, st, stream, dest, t.now)
+}
+
+// dialedSelf reports whether conn's local and remote IPs are the same: the destination was one of the host's own
+// addresses.
+func dialedSelf(conn net.Conn) bool {
+	local, lok := conn.LocalAddr().(*net.TCPAddr)
+	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
+	if !lok || !rok {
+		return false
+	}
+	l, _ := netip.AddrFromSlice(local.IP)
+	r, _ := netip.AddrFromSlice(remote.IP)
+	return l.Unmap() == r.Unmap()
 }
 
 // refuseConnect answers a CONNECT stream with status and ends it: HTTP/3 sends a CONNECT's response headers only

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -108,8 +109,10 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		// TCP-TERM: only a relay whose WireGuard server is this host (a loopback upstream, no chain) terminates TCP,
 		// so no new party sees a device's connections.
 		if cfg.Upstream.Addr().IsLoopback() && negotiation.Upstream == nil {
-			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), newEgress(),
-				opts.Counters)
+			egress := newEgress()
+			egress.allow = append([]netip.Prefix(nil), cfg.EgressAllow...)
+			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), egress, opts.Counters)
+			tcpTerm.dial = exitDialer(cfg.ExitAddresses)
 		} else {
 			negotiation.Offer &^= NegSetOf(NegTrm)
 		}
@@ -233,6 +236,14 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || granted.bits.Has(NegFEC) {
 			granted.bits &^= NegSetOf(NegSpl)
 		}
+		// ENVELOPE-V4: only on the carrier kinds the operator enabled; e4c (the AEAD choice) only with ev4, and it
+		// is echoed so both ends derive the same key (it is part of the key derivation).
+		if (quic && !h.negotiation.EnvelopeV4.H3) || (!quic && !h.negotiation.EnvelopeV4.TCP) {
+			granted.bits &^= NegSetOf(NegEV4)
+		}
+		if !granted.bits.Has(NegEV4) {
+			granted.bits &^= NegSetOf(NegE4C)
+		}
 		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
 		if !quic {
 			granted.bits &^= NegSetOf(NegTrm)
@@ -241,6 +252,9 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 	}
 	return client, ok, granted, headers
 }
+
+// EnvelopeV4Kinds are the carrier kinds ev4 is granted on.
+type EnvelopeV4Kinds struct{ H3, TCP bool }
 
 // relayExtrasHeader formats the RelayXHeader value of a session granted
 // bits. Items whose position was not granted are dropped. Every item has a
@@ -270,7 +284,7 @@ type envelopeConn interface {
 	// serve runs the carrier's readers and writers until ctx ends or the
 	// carrier fails, offering every envelope from the client to incoming.
 	// It returns only when all of them have stopped.
-	serve(ctx context.Context, incoming chan<- []byte)
+	serve(ctx context.Context, incoming chan<- inbound)
 	// send writes one envelope; QUIC may fall back to a capsule. It drops
 	// the envelope under backpressure. An error ends the session.
 	send(envelope []byte) error
@@ -302,15 +316,28 @@ type hubSession struct {
 	// split numbers this session's Split envelopes (DESIGN19 option C), nil unless spl was granted on HTTPS/3;
 	// created with the session, as the client's reassembler is with its carrier session.
 	split *SplitSender
+	// splitGate and splitRTT decide per envelope whether it splits (SplitAdaptive: only while the room is
+	// transiently low); set with split.
+	splitGate SplitGate
+	splitRTT  func() time.Duration
 }
 
 var _ coverOutput = (*hubSession)(nil)
+
+// srtt is the carrier's smoothed RTT for the split gate, zero when the session has no RTT source (a session built
+// without the HTTPS/3 carrier, as in tests); SplitSettle then waits its 2 s floor.
+func (s *hubSession) srtt() time.Duration {
+	if s.splitRTT == nil {
+		return 0
+	}
+	return s.splitRTT()
+}
 
 func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	room := s.conn.maxEnvelope()
-	if s.split != nil && kind == Data && len(data)+v3Overhead > room {
+	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room && s.splitGate.Split(room, time.Now(), s.srtt()) {
 		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
 		first, second, ok, err := SealSplitPair(s.codec, ServerToClient, s.split, data, room)
 		if err != nil {
@@ -327,7 +354,7 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			return nil
 		}
 	}
-	if len(data)+v3Overhead > room {
+	if len(data)+s.codec.Overhead() > room {
 		// The envelope takes the fallback path whatever its padding, so pad it as usual rather than reveal its exact
 		// length there (as the client does).
 		room = MaxDatagramSize
@@ -349,7 +376,7 @@ func (s *hubSession) sendCover(body []byte, dataLen int) bool {
 	return s.conn.sendCover(envelope)
 }
 
-func (s *hubSession) maxDataLen() int { return max(0, s.conn.maxEnvelope()-v3Overhead) }
+func (s *hubSession) maxDataLen() int { return max(0, s.conn.maxEnvelope()-s.codec.Overhead()) }
 
 func (s *hubSession) busy() bool { return s.conn.busy() }
 
@@ -372,6 +399,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegSpl) {
 		session.split, splits = new(SplitSender), NewSplitReassembler()
 		splitRTT = func() time.Duration { return h3.conn.ConnectionStats().SmoothedRTT }
+		session.splitRTT = splitRTT
 	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
@@ -403,7 +431,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		}
 	}()
 
-	incoming := make(chan []byte, relayIncomingQueue)
+	incoming := make(chan inbound, relayIncomingQueue)
 	workers.Go(func() {
 		defer cancel()
 		conn.serve(ctx, incoming)
@@ -420,9 +448,12 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		select {
 		case <-ctx.Done():
 			return
-		case packet := <-incoming:
-			kind, payload, err := codec.OpenTo(ClientToServer, cleartext[:0], packet)
+		case in := <-incoming:
+			kind, payload, err := codec.openInbound(ClientToServer, cleartext[:0], in)
 			if err != nil {
+				if codec.Desynced(ClientToServer) {
+					return // ENVELOPE-V4 §4.3: the client reopens with a fresh key and counter
+				}
 				continue
 			}
 			switch kind {

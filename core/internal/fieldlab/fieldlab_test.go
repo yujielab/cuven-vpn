@@ -261,7 +261,9 @@ func TestFlag(t *testing.T) {
 	m.add(10, t0.Add(1300*time.Millisecond))
 	m.add(10, t0.Add(1400*time.Millisecond))
 	got := m.finish()
-	if got.LongestGap != 1600*time.Millisecond || got.Bytes != 30 || got.Intervals[13] != 10 {
+	// Goodput leaves out the first second (Settle): the 10 bytes read at
+	// 100 ms are in the intervals but not in Bytes; stalls still span it all.
+	if got.LongestGap != 1600*time.Millisecond || got.Bytes != 20 || got.Seconds != 2 || got.Intervals[1] != 10 || got.Intervals[13] != 10 {
 		t.Fatalf("%+v", got)
 	}
 	if got := Summarize([]float64{1, 2, 3, 4}); got.Median != 2.5 || got.Q1 != 1.75 || got.Q3 != 3.25 {

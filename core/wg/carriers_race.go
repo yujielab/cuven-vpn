@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/netip"
 	"time"
 
@@ -192,6 +193,7 @@ func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.Add
 		started[kind] = true
 		outstanding++
 		go func() {
+			defer crash.Guard("wg/carriers_race:194")
 			dialCtx, cancel := context.WithTimeout(raceCtx, phaseOneTimeout)
 			defer cancel()
 			pending, err := m.dialPhaseOne(dialCtx, kind, endpoint, hint)
@@ -204,6 +206,7 @@ func (m *carrierManager) connectPhaseOne(ctx context.Context, endpoint netip.Add
 			return
 		}
 		go func(n int) {
+			defer crash.Guard("wg/carriers_race:206")
 			for range n {
 				if leg := <-legs; leg.pending != nil {
 					leg.pending.abandon()
@@ -399,6 +402,11 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 	cancel()
 	if err != nil {
 		giveBack()
+		if _, tcp := pending.(tcpPending); tcp && askedEV4(pending) {
+			// A TCP request with the r-form bearer failed: whatever the cause (a relay rolled back to a build
+			// without ENVELOPE-V4 answers the decoy's 404), the next one goes v3 (R3).
+			forgetEV4(relay)
+		}
 		return nil, err
 	}
 	if coalesces && m.opening.coalescing() {
@@ -408,9 +416,10 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 		// older build) records nothing and keeps first-contact coalescing.
 		m.opening.noteFeatures(relay, conn.relayFeatures())
 	}
+	noteEV4(relay, conn.relayFeatures(), askedEV4(pending)) // ENVELOPE-V4 awareness, for the TCP carrier (envelope_v4.go)
 	ac := &activeCarrier{conn: conn, codec: codec}
 	newCarrierSplit(ac) // DESIGN19 option C (split.go)
-	go m.pump(ac)
+	crash.Go("wg/carriers_race:413 m.pump", func() { m.pump(ac) })
 	probeCtx, cancel := context.WithTimeout(ctx, relayTimeout)
 	err = m.awaitProbe(probeCtx, ac, token, ack, sent)
 	cancel()

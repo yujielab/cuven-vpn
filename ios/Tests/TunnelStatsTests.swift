@@ -732,4 +732,14 @@ final class TunnelStatsTests: XCTestCase {
         let decoded = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: JSONEncoder().encode(marked))
         XCTAssertEqual(decoded.serverIPLikelyBlocked, true)
     }
+
+    /// The core's panic report travels only when non-empty, cut to maxCorePanic characters.
+    func testCorePanicIsBoundedAndOmittedWhenEmpty() {
+        var f = facts()
+        f.corePanic = ""
+        XCTAssertNil(TunnelStatsSnapshot.make(facts: f, retired: CoreTotals(), live: nil, uptimeMillis: 1).corePanic)
+        f.corePanic = String(repeating: "x", count: 2000)
+        XCTAssertEqual(TunnelStatsSnapshot.make(facts: f, retired: CoreTotals(), live: nil, uptimeMillis: 1).corePanic?.count,
+                       TunnelStatsSnapshot.maxCorePanic)
+    }
 }

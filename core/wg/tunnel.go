@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net"
 	"net/netip"
 	"slices"
@@ -131,6 +132,13 @@ type Config struct {
 	// on a flow's first packet does not see a QUIC Initial there. Browsers never do this, so it is a visible
 	// difference from the QUIC persona, which is why it stays off.
 	InitialJunk bool
+	// TCPTermination (TCP-TERM, DECISIONS #7, 实验性, off by default) terminates the device's new TCP connections at
+	// the client and carries each as an HTTP/3 CONNECT stream to a relay that grants trm (tcpterm.go). Only while
+	// Mode is ModeStandard (the core-side gate, R1): in any other mode trm is never asked for and nothing is split;
+	// Tunnel.SetMode applies a change.
+	TCPTermination bool
+	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
+	Mode Mode
 	// SequentialCarriers (C1/C3) never runs two connection attempts toward the relay at once: the second carrier
 	// starts only after the first failed, and the relay's addresses are tried one after another (AddressRace is
 	// ignored). For networks where parallel attempts toward one destination trip detectors; off races as before.
@@ -143,6 +151,11 @@ type Config struct {
 	// The app must not set it in 高安全 or 智能. It sends nothing while the
 	// 混淆 level 2 delay line holds data (copies bypass the delay line).
 	FlowDuplication bool
+	// EnvelopeV4 (ENVELOPE-V4, 实验性, off by default) asks an HTTPS/3 relay for the version 4 envelope (NEG
+	// ev4): 21 B of overhead per packet instead of 47 B, under a per-request key. A client without hardware AES
+	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
+	// HTTPS/3 is configured (Config.HTTPS3); it then covers the TCP carrier too, which sends the r-form bearer.
+	EnvelopeV4 bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -459,12 +472,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				policy:       cfg.SizePolicy,
 				hint:         hint,
 				junk:         cfg.InitialJunk,
+				trm:          m.trm.wanted,
 				idleTimeout:  health.quicIdle,
 				keepAlive:    quicKeepAlive,
 				sessionCache: caches.quicTLS,
 				tokenStore:   caches.tokens,
 				persona:      caches.persona,
-				client:       quicFeatures(resolved, features),
+				client:       m.trm.features(quicFeatures(resolved, features)),
 				cc:           resolved.TunnelCC,
 			})
 			if err != nil {
@@ -483,7 +497,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				policy:       cfg.SizePolicy,
 				hint:         hint,
 				sessionCache: caches.utls,
-				client:       features,
+				// ev4 only toward a relay known to know it (envelope_v4.go tcpFeatures).
+				client: tcpFeatures(features, m.relayID+"|"+endpoint.String()),
 			})
 			if err != nil {
 				return nil, err
@@ -510,6 +525,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		tun.enableFQ(m) // FQ-TUNNEL U (fairqueue.go)
 	}
 	m.innerReceived = tun.written.Load
+	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
 	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
@@ -574,7 +590,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		clear(psk)
 		keys.hasPSK = true
 	}
-	go obf.run(lifetime)
+	crash.Go("wg/tunnel:585 obf.run", func() { obf.run(lifetime) })
 	// Adding the peer with a persistent keepalive sends the first
 	// handshake now, over the carrier (when coalescing, it was added before
 	// the dial).
@@ -608,6 +624,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		reverter := *rotator
 		reverter.dh, reverter.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
 		go func() {
+			defer crash.Guard("wg/tunnel:618")
 			defer reverter.clear()
 			select {
 			case <-time.After(pqRevertAfter):
@@ -637,7 +654,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			p.SendKeepalive()
 		}
 	}
-	go func() { defer close(rescued); m.rescueStartup(rescueCtx, dev, initiate) }()
+	go func() {
+		defer crash.Guard("wg/tunnel:648")
+		defer close(rescued)
+		m.rescueStartup(rescueCtx, dev, initiate)
+	}()
 	watch, err := waitForHandshake(starting, dev)
 	stopRescue()
 	<-rescued // The supervisor owns the carrier from here.
@@ -655,13 +676,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if cfg.PQPresharedKeyRotation {
 		periodic := *rotator
 		periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
-		go t.rotatePeriodically(lifetime, &periodic, keys.public)
+		crash.Go("wg/tunnel:666 t.rotatePeriodically", func() { t.rotatePeriodically(lifetime, &periodic, keys.public) })
 	}
-	go m.supervise(lifetime)
-	go t.monitor(lifetime, watch)
+	crash.Go("wg/tunnel:668 m.supervise", func() { m.supervise(lifetime) })
+	crash.Go("wg/tunnel:669 t.monitor", func() { t.monitor(lifetime, watch) })
 	if m.allowed[CarrierUDP] {
 		if interval := t.udpKeepAliveInterval(cfg.Obfuscation); interval != nil {
-			go t.keepAlive(lifetime, interval)
+			crash.Go("wg/tunnel:672 t.keepAlive", func() { t.keepAlive(lifetime, interval) })
 		}
 	}
 	return t, nil
@@ -1027,6 +1048,9 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if !validIPPacket(packet) || len(packet) > t.tun.mtu {
 		return tunnel.ErrInvalidPacket
 	}
+	if t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go)
+		return nil
+	}
 	return t.tun.inject(packet)
 }
 
@@ -1072,11 +1096,17 @@ func (t *Tunnel) PacketsReceived() uint64 {
 }
 
 func (t *Tunnel) Close() error {
+	t.mgr.trm.reset()
 	t.cancel()
 	t.device.Close()
 	t.mgr.shutdown()
 	return nil
 }
+
+// SetMode tells the tunnel the app's effective protection mode (TCP-TERM's gate): leaving ModeStandard stops
+// splitting new TCP connections at once and resets the terminated ones; carriers connected from then on ask for
+// trm only in ModeStandard.
+func (t *Tunnel) SetMode(m Mode) { t.mgr.trm.setMode(m) }
 
 // NetworkChanged moves the carrier to the path iOS reported. It never
 // blocks. It returns false when the tunnel has closed or failed, or when the

@@ -2,6 +2,8 @@ package wg
 
 import (
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +38,9 @@ type UplinkCCStatus struct {
 	CCFallbacks uint64
 	// Err is why the last change did not take effect (nil: it did).
 	Err error
+	// TCPTermination: TCP-TERM's loss-tolerant controller is in place (trm granted in 标准): InEffect is BBRv3 or,
+	// until BBRv3 installs, TunnelCCBBR1, and SetUplinkCC is refused (ErrUplinkCCPinned) while it lasts.
+	TCPTermination bool
 	// Conn identifies the carrier connection the status (CCFallbacks included) belongs to: a process-wide counter,
 	// never 0, new for every HTTPS/3 carrier connection, so totals kept across reconnects can tell connections apart.
 	Conn uint64
@@ -56,6 +61,91 @@ type uplinkCC struct {
 	fallbacks   uint64 // the connection's CCFallbacks just before it was
 	unavailable bool
 	err         error
+	// term is TCP-TERM's loss-tolerant controller in place (TunnelCCBBR3 or TunnelCCBBR1; TunnelCCNewReno: none),
+	// installed when the connection's fallback counter was termFallbacks.
+	term          TunnelCC
+	termFallbacks uint64
+	// reapply: TCP-TERM's controller was left but the requested controller is not applied yet (patch 19 refused it).
+	reapply bool
+}
+
+// ErrUplinkCCPinned: the carrier sends with TCP-TERM's loss-tolerant controller while trm is in use in 标准; the
+// upload controller cannot be changed then (DECISIONS #7, lead 2026-12-07).
+var ErrUplinkCCPinned = errors.New("wg: the upload controller is pinned to TCP-TERM's loss-tolerant controller")
+
+// labTCPTermBBR3 is LabTCPTermUplinkBBR3's switch.
+var labTCPTermBBR3 atomic.Bool
+
+// LabTCPTermUplinkBBR3 is a lab knob (fieldlab, shape): with on, TCP-TERM's upload controller is agile's BBRv3,
+// installed for the trm carrier only (the process-wide BBRv3 gate is not touched), as the reference arm against the
+// shipped BBRv1. Carrier connections installing the controller afterwards read it. Never set by the app.
+func LabTCPTermUplinkBBR3(on bool) { labTCPTermBBR3.Store(on) }
+
+// lossTolerant returns TCP-TERM's outer controller: BBRv1 (quic-go's internal/congestion/bbr). BBRv3 lost to it at
+// 3 % loss (shape, n=10: its 2 % loss threshold caps inflight by design) and has not passed its gate (agile), so the
+// trm carrier never uses it outside the lab knob, and TCP-TERM never touches the BBRv3 gate (batch 15 review).
+func lossTolerant() (congestion.Controller, TunnelCC) {
+	if labTCPTermBBR3.Load() {
+		return bbr3.NewQUIC(), TunnelCCBBR3
+	}
+	return congestion.BBRv1(), TunnelCCBBR1
+}
+
+// applyTCPTermCC installs TCP-TERM's loss-tolerant controller (once; patch 19's 10 s rule applies) while the carrier
+// still wants it (s.trm, checked under cc.mu: a SetMode leaving 标准 and a retry pending since connect serialize
+// here, R1). It returns nil when there is nothing (more) to install.
+func (s *https3Carrier) applyTCPTermCC() error {
+	s.cc.mu.Lock()
+	defer s.cc.mu.Unlock()
+	if s.cc.term != TunnelCCNewReno || s.trm == nil || !s.trm() {
+		return nil
+	}
+	ctrl, kind := lossTolerant()
+	before := s.conn.ConnectionStats().CCFallbacks
+	if err := setCongestionControl(s.conn, ctrl); err != nil {
+		s.cc.err = err
+		return err
+	}
+	s.cc.term, s.cc.termFallbacks, s.cc.bbr3, s.cc.err = kind, before, false, nil
+	s.setDatagramBypass(false)
+	return nil
+}
+
+// dropTCPTermCCRetrying is dropTCPTermCC retried past patch 19's 10 s rule (a change shortly after the install is
+// refused) until it succeeds or the carrier closes: never outside 标准 for longer than that.
+func (s *https3Carrier) dropTCPTermCCRetrying() {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for s.dropTCPTermCC() != nil {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// dropTCPTermCC leaves TCP-TERM's controller (标准 was left): NewReno, then the controller asked for.
+func (s *https3Carrier) dropTCPTermCC() error {
+	s.cc.mu.Lock()
+	defer s.cc.mu.Unlock()
+	if s.cc.term != TunnelCCNewReno {
+		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
+			s.cc.err = err
+			return err
+		}
+		s.cc.term, s.cc.reapply = TunnelCCNewReno, true
+	}
+	if !s.cc.reapply {
+		return nil
+	}
+	// The controller asked for (隧道拥塞控制 or 自动) goes back in; refused (patch 19's 10 s rule), it is retried.
+	err := s.requestLocked(s.cc.requested)
+	if err == nil || errors.Is(err, ErrBreakerNotGranted) {
+		s.cc.reapply = false
+		return nil
+	}
+	return err
 }
 
 // applyUplinkCC makes the carrier send with cc: NewReno (quic-go's own, or patch 19's NewReno after BBRv3),
@@ -74,7 +164,11 @@ func (s *https3Carrier) applyUplinkCC(cc TunnelCC) error {
 // requestLocked records cc as asked for (reported even when refused) and applies it.
 func (s *https3Carrier) requestLocked(cc TunnelCC) error {
 	s.cc.requested = cc
-	s.cc.unavailable = cc == TunnelCCBBR3 && newBBR3 == nil
+	if s.cc.term != TunnelCCNewReno {
+		s.cc.err = ErrUplinkCCPinned
+		return ErrUplinkCCPinned
+	}
+	s.cc.unavailable = cc == TunnelCCBBR3 && uplinkBBR3() == nil
 	err := s.applyLocked(cc)
 	s.cc.err = err
 	return err
@@ -86,11 +180,12 @@ func (s *https3Carrier) requestLocked(cc TunnelCC) error {
 // returned instead and BBRv3 stays, reported as in effect.
 func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 	granted := cc != TunnelCCBreaker || s.features.Granted(cuventransport.NegTCC)
-	wantBBR3 := cc == TunnelCCBBR3 && newBBR3 != nil
+	makeBBR3 := uplinkBBR3()
+	wantBBR3 := cc == TunnelCCBBR3 && makeBBR3 != nil
 	switch {
 	case wantBBR3 && !s.cc.bbr3:
 		before := s.conn.ConnectionStats().CCFallbacks // a fallback from here on, Start included, replaced it
-		if err := setCongestionControl(s.conn, newBBR3()); err != nil {
+		if err := setCongestionControl(s.conn, makeBBR3()); err != nil {
 			return err
 		}
 		s.cc.fallbacks = before
@@ -110,11 +205,38 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 // applyAtConnect applies the connection's controller right after authorization. The client confirms the
 // handshake on HANDSHAKE_DONE or an ACK of its 1-RTT data, which a lost packet can delay past the relay's
 // answer: BBRv3 is then retried until the handshake is confirmed or the carrier closes.
+// With trm (s.trm: granted in 标准, TCP-TERM), the carrier sends with TCP-TERM's loss-tolerant controller instead,
+// retried the same way; each attempt re-checks s.trm.
 func (s *https3Carrier) applyAtConnect(cc TunnelCC) {
+	if s.trm != nil && s.trm() {
+		s.cc.mu.Lock()
+		s.cc.requested = cc
+		s.cc.mu.Unlock()
+		if err := s.applyTCPTermCC(); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+			return
+		}
+		go func() {
+			defer crash.Guard("wg/https3_cc:217")
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-tick.C:
+				}
+				if err := s.applyTCPTermCC(); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+					return
+				}
+			}
+		}()
+		return
+	}
 	if err := s.applyUplinkCC(cc); !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
 		return
 	}
 	go func() {
+		defer crash.Guard("wg/https3_cc:236")
 		tick := time.NewTicker(20 * time.Millisecond)
 		defer tick.Stop()
 		for {
@@ -145,6 +267,8 @@ func (s *https3Carrier) uplinkCCStatus() UplinkCCStatus {
 	st := UplinkCCStatus{Requested: s.cc.requested, BBR3Unavailable: s.cc.unavailable, CCFallbacks: fallbacks, Err: s.cc.err,
 		Conn: s.connID}
 	switch {
+	case s.cc.term != TunnelCCNewReno && fallbacks == s.cc.termFallbacks: // TCP-TERM's, unless a fallback replaced it
+		st.InEffect, st.TCPTermination = s.cc.term, true
 	case s.cc.bbr3 && fallbacks == s.cc.fallbacks: // a fallback since its install replaced it with NewReno
 		st.InEffect = TunnelCCBBR3
 	case s.bypass.Load() && s.bypassing():

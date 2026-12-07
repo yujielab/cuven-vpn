@@ -46,7 +46,15 @@ func TestRowFor(t *testing.T) {
 	if r, err := rowFor(b, "solomon:split=0,ref=1"); err != nil || r.split || !strings.Contains(r.mode, "split envelopes off") {
 		t.Fatalf("split off: %+v %v", r, err)
 	}
-	for _, bad := range []string{"wireguard:split=1", "solomon:split=2", "solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
+	if r, err := rowFor(b, "solomon:fec=1"); err != nil || !r.fec || !slices.Contains(r.clientArgs, "-lossrepair") ||
+		!strings.Contains(r.mode, "loss repair on") {
+		t.Fatalf("fec: %+v %v", r, err)
+	}
+	if r, err := rowFor(b, "solomon:trm=1"); err != nil || !r.trm || !slices.Contains(r.clientArgs, "-trm") ||
+		!strings.Contains(r.mode, "TCP termination on") {
+		t.Fatalf("trm: %+v %v", r, err)
+	}
+	for _, bad := range []string{"wireguard:trm=1", "wireguard:fec=1", "solomon:fec=2", "wireguard:split=1", "solomon:split=2", "solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
 		"solomon:clamp=1280", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1", "solomon:mtu=1300,mtu=1340"} {
 		if _, err := rowFor(b, bad); err == nil {
 			t.Fatalf("%q accepted", bad)

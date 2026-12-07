@@ -14,13 +14,17 @@ enum TunnelCCLine {
         case "newreno": "NewReno"
         case "breaker": "断路器"
         case "bbr3": "BBRv3"
+        case "bbr1": "BBRv1"
+        // TCP 加速's download: the server's loss-tolerant controller (hs 8dc609ef).
+        case "trm": "能容忍丢包（服务器）"
         default: nil
         }
     }
 
-    /// The choice the session runs: 断路器, BBRv3 or 自动.
+    /// The choice the session runs: NewReno (默认), 断路器, BBRv3 or 自动.
     static func choice(_ mode: Int64) -> String {
         switch mode {
+        case 0: "NewReno"
         case 1: "断路器"
         case 2: "BBRv3"
         default: "自动"
@@ -60,6 +64,8 @@ enum TunnelCCLine {
         var parts = ["已选\(choice(stats.mode))"]
         if stats.mode == 3, let switches = stats.switches { parts.append("切换 \(switches) 次") }
         if let fallbacks = stats.fallbacks { parts.append("回退 \(fallbacks) 次") }
+        // TCP 加速 (TCP-TERM) pins the upload controller whatever the choice.
+        if stats.upload == "bbr1" { parts.append("TCP 加速期间固定为 BBRv1") }
         return parts.joined(separator: " · ")
     }
 }

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"net"
 	"net/http"
@@ -93,6 +94,8 @@ func newPersonaCaches() personaCaches {
 }
 
 type https3Options struct {
+	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
+	trm func() bool
 	// junk sends netpath.DialQUICJunk's random datagram before the first Initial (Config.InitialJunk).
 	junk bool
 	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
@@ -152,6 +155,9 @@ type https3Carrier struct {
 	bypass atomic.Bool
 	// cc is the upload controller (https3_cc.go).
 	cc uplinkCC
+	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
+	// the tunnel wants it now (标准); nil without the grant.
+	trm func() bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -210,6 +216,10 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 		tlsConfig.VerifyConnection = verifyCertificatePin(bytes.Clone(opts.pin))
 	}
 	quicConfig := &quic.Config{
+		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
+		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
+		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
+		InitialPacketSize:              quicInitialPacketSize,
 		EnableDatagrams:                true,
 		MaxIncomingStreams:             -1,
 		MaxIncomingUniStreams:          8,
@@ -241,6 +251,9 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if err != nil {
 		return nil, fmt.Errorf("Cuven HTTPS/3 persona: %w", err)
 	}
+	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
+	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
+	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
 	// 快速恢复连接: never with a TLS driver (the persona, stage B), which
 	// never gives 0-RTT keys anyway.
 	var remembered *http3.Settings
@@ -468,6 +481,18 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		ctx:      liveCtx, cancel: cancel, incoming: make(chan []byte, quicReceiveQueue),
 		srtt: func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 	}
+	// ENVELOPE-V4: with ev4 granted, everything after the request flight (sealed above under the v3 exporter-bound
+	// codec, which the relay accepts for at most those envelopes) uses the version 4 codec of this request.
+	if !early {
+		v4, err := sessionCodecV4(p.opts.relayKey, connection.ConnectionState(), stream.StreamID(), carrier.features)
+		if err != nil {
+			cancel()
+			return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
+		}
+		if v4 != nil {
+			codec = v4.WithSizePolicy(p.opts.policy)
+		}
+	}
 	carrier.writer.room = connection.MaxDatagramPayload
 	carrier.writer.backlog = func() int {
 		stats := connection.ConnectionStats()
@@ -483,10 +508,14 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	// The upload controller (DESIGN17 E4/E7). NewReno and 断路器 change no
 	// controller; BBRv3 is installed now, or as soon as the client has
 	// confirmed the handshake (applyAtConnect).
+	// TCP-TERM (DECISIONS #7): with trm granted in 标准, a loss-tolerant controller instead (https3_cc.go).
+	if p.opts.trm != nil && carrier.features.Granted(cuventransport.NegTrm) {
+		carrier.trm = p.opts.trm
+	}
 	carrier.applyAtConnect(p.opts.cc)
-	go carrier.receiveDatagrams()
-	go carrier.receiveCapsules()
-	go carrier.writeLoop()
+	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
+	crash.Go("wg/https3:509 carrier.receiveCapsules", func() { carrier.receiveCapsules() })
+	crash.Go("wg/https3:510 carrier.writeLoop", func() { carrier.writeLoop() })
 	return carrier, codec, nil
 }
 
@@ -511,6 +540,10 @@ func newConnectUDPRequest(opts https3Options, serverName, port, authorization st
 		},
 	}
 }
+
+// quicInitialPacketSize is the client's QUIC Initial size: QUIC's minimum, so the handshake crosses a 1280-byte path
+// MTU (IPv6's minimum; a 464XLAT path to an IPv4 relay).
+const quicInitialPacketSize = 1200
 
 func (s *https3Carrier) receiveDatagrams() {
 	defer s.Close()

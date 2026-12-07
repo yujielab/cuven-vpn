@@ -3,17 +3,25 @@ package cuventransport
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -46,7 +54,7 @@ func TestEgressMatchesForwardRules(t *testing.T) {
 		t.Fatalf("cuvenctl's subnets %v, egress.go's %v", subnets, wireGuardSubnets)
 	}
 	p := newEgressPolicy()
-	p.ownFunc = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("203.0.113.10")} }
+	p.ownFunc = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil }
 	for address, want := range map[string]bool{
 		"93.184.216.34:443": true, "10.0.0.5:80": true, "192.168.1.1:443": true, "[2001:db8::1]:443": true,
 		"169.254.169.254:80": false, "10.66.66.7:22": false, "[fd66:66::2]:80": false, "127.0.0.1:22": false,
@@ -57,6 +65,12 @@ func TestEgressMatchesForwardRules(t *testing.T) {
 		if got := p.allowed(netip.MustParseAddrPort(address)); got != want {
 			t.Errorf("%s: allowed %v, want %v", address, got, want)
 		}
+	}
+	// EgressAllow (tests and the lab) lifts exactly its prefixes.
+	p.allow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	if !p.allowed(netip.MustParseAddrPort("127.0.0.1:8080")) || p.allowed(netip.MustParseAddrPort("[::1]:8080")) ||
+		p.allowed(netip.MustParseAddrPort("169.254.169.254:80")) {
+		t.Fatal("EgressAllow lifted the wrong destinations")
 	}
 }
 
@@ -75,21 +89,16 @@ func equalPrefixes(a, b []netip.Prefix) bool {
 // trmRelay starts a relay offering trm whose egress also allows loopback (the test's destinations).
 func trmRelay(t *testing.T, cfg RelayConfig) *https3Fixture {
 	t.Helper()
-	old := newEgress
-	newEgress = func() *egressPolicy {
-		p := newEgressPolicy()
-		var deny []netip.Prefix
-		for _, prefix := range p.deny {
-			if !prefix.Addr().IsLoopback() {
-				deny = append(deny, prefix)
-			}
-		}
-		p.deny, p.ownFunc = deny, func() []netip.Addr { return nil }
-		return p
-	}
-	t.Cleanup(func() { newEgress = old })
+	f, _ := trmRelayCounters(t, cfg)
+	return f
+}
+
+func trmRelayCounters(t *testing.T, cfg RelayConfig) (*https3Fixture, *RelayCounters) {
+	t.Helper()
+	cfg.EgressAllow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	cfg.Negotiation.Offer = NegSetOf(NegTrm)
-	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: &RelayCounters{}})
+	counters := &RelayCounters{}
+	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: counters}), counters
 }
 
 // trmSession opens an authorized carrier session asking for trm and returns its authorization and whether the
@@ -301,5 +310,316 @@ func TestTCPTermSessionEndClosesStreams(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream outlived its connection")
+	}
+}
+
+// TestTCPTermLeavesFromExitAddress: with an exit address of the destination's family, the relay's dial leaves from it
+// (installer --exit-address); a destination of the other family uses the default.
+func TestTCPTermLeavesFromExitAddress(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	seen := make(chan net.Addr, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			seen <- c.RemoteAddr()
+			c.Close()
+		}
+	}()
+	dial := exitDialer([]netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.2")})
+	c, err := dial(t.Context(), ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if from := (<-seen).(*net.TCPAddr).IP.String(); from != "127.0.0.2" {
+		t.Fatalf("the destination saw %s, want the exit address 127.0.0.2", from)
+	}
+}
+
+// TestTCPTermDownlinkController: a session granted trm runs the loss-tolerant downlink controller (BBRv1 through
+// patch 19, counted in carrier_cc_bbr1); a session without trm keeps the relay-wide one.
+func TestTCPTermDownlinkController(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f, counters := trmRelayCounters(t, RelayConfig{Key: key})
+	if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, 0); granted {
+		t.Fatal("trm granted unasked")
+	}
+	if n := counters.CarrierCCBBR1.Load(); n != 0 {
+		t.Fatalf("a session without trm got BBRv1 (%d)", n)
+	}
+	if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, NegSetOf(NegTrm)); !granted {
+		t.Fatal("trm not granted")
+	}
+	if n := counters.CarrierCCBBR1.Load(); n != 1 {
+		t.Fatalf("carrier_cc_bbr1 %d after a trm session, want 1 (the real switch must succeed)", n)
+	}
+}
+
+// TestApplyTrmDownlink: only trm without a downlink grant of its own (tcc, bb3) is switched; a failed or panicking
+// switch is not counted and leaves the session as it was.
+func TestApplyTrmDownlink(t *testing.T) {
+	old := trmSwitch
+	t.Cleanup(func() { trmSwitch = old })
+	var calls int
+	var result error
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { calls++; return result }
+	h := &relayHub{counters: &RelayCounters{}}
+	conn := &quic.Conn{}
+	for _, c := range []struct {
+		bits NegSet
+		want bool
+	}{{0, false}, {NegSetOf(NegTrm, NegBB3), false}, {NegSetOf(NegTrm, NegTCC), false}, {NegSetOf(NegTrm), true}} {
+		calls = 0
+		if got := h.applyTrmDownlink(conn, grant{bits: c.bits}); got != c.want || (calls == 1) != c.want {
+			t.Fatalf("%v: switched %v (%d calls), want %v", c.bits, got, calls, c.want)
+		}
+	}
+	result = errors.New("refused")
+	if h.applyTrmDownlink(conn, grant{bits: NegSetOf(NegTrm)}) {
+		t.Fatal("a failed switch reported success")
+	}
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { panic("boom") }
+	if h.applyTrmDownlink(conn, grant{bits: NegSetOf(NegTrm)}) {
+		t.Fatal("a panicking switch reported success")
+	}
+	if n := h.counters.CarrierCCBBR1.Load(); n != 1 {
+		t.Fatalf("carrier_cc_bbr1 %d, want 1 (only the successful switch)", n)
+	}
+}
+
+// TestApplyTrmDownlinkWhenConfirmed (R1): a 快速恢复连接 session granted trm gets the controller once its handshake
+// is confirmed, not before; a session that ends first gets nothing.
+func TestApplyTrmDownlinkWhenConfirmed(t *testing.T) {
+	old := trmSwitch
+	t.Cleanup(func() { trmSwitch = old })
+	var calls atomic.Int32
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { calls.Add(1); return nil }
+	h := &relayHub{counters: &RelayCounters{}}
+	confirmed := make(chan struct{})
+	done := h.applyTrmDownlinkWhenConfirmed(t.Context(), &quic.Conn{}, grant{bits: NegSetOf(NegTrm)}, confirmed)
+	time.Sleep(20 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatal("switched before the handshake was confirmed")
+	}
+	close(confirmed)
+	<-done
+	if calls.Load() != 1 || h.counters.CarrierCCBBR1.Load() != 1 {
+		t.Fatalf("after confirmation: %d switches, carrier_cc_bbr1 %d; want 1 and 1", calls.Load(), h.counters.CarrierCCBBR1.Load())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done = h.applyTrmDownlinkWhenConfirmed(ctx, &quic.Conn{}, grant{bits: NegSetOf(NegTrm)}, make(chan struct{}))
+	cancel()
+	<-done
+	if calls.Load() != 1 {
+		t.Fatal("switched a session that ended before confirmation")
+	}
+}
+
+// TestTrmControllerFollowsBBR3: with TrmBBR3 (the relay's -bbr3-experimental, or the gate) a trm session gets BBRv3
+// and counts in carrier_cc_bbr3; without it BBRv1 in carrier_cc_bbr1. End to end, through patch 19.
+func TestTrmControllerFollowsBBR3(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		old := TrmBBR3
+		TrmBBR3 = func() bool { return on }
+		key := bytes.Repeat([]byte{7}, KeySize)
+		f, counters := trmRelayCounters(t, RelayConfig{Key: key})
+		if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, NegSetOf(NegTrm)); !granted {
+			t.Fatal("trm not granted")
+		}
+		bbr1, bbr3 := counters.CarrierCCBBR1.Load(), counters.CarrierCCBBR3.Load()
+		if on && (bbr3 != 1 || bbr1 != 0) || !on && (bbr1 != 1 || bbr3 != 0) {
+			t.Errorf("TrmBBR3 %v: carrier_cc_bbr1 %d, carrier_cc_bbr3 %d", on, bbr1, bbr3)
+		}
+		if c, _ := trmController(); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
+			t.Errorf("TrmBBR3 %v: controller %T", on, c)
+		}
+		TrmBBR3 = old
+	}
+}
+
+// TestTCPTermRaisesStreamWindow: every spliced CONNECT stream gets the carrier's raised receive window right after
+// its 200, so an upload never waits on auto-tuning (shape's stalled run); refused streams get none.
+func TestTCPTermRaisesStreamWindow(t *testing.T) {
+	old := raiseConnectWindow
+	t.Cleanup(func() { raiseConnectWindow = old })
+	var raised atomic.Int32
+	raiseConnectWindow = func(w http.ResponseWriter) { raised.Add(1); old(w) }
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	client := newH3Client(t, f.mustDial(t))
+	authorization, _ := trmSession(t, client, key, NegSetOf(NegTrm))
+	if _, status := connectTCP(t, client, echoServer(t), authorization); status != http.StatusOK {
+		t.Fatalf("CONNECT got %d", status)
+	}
+	if _, status := connectTCP(t, client, "169.254.169.254:80", authorization); status != http.StatusForbidden {
+		t.Fatalf("CONNECT to metadata got %d", status)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for raised.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := raised.Load(); n != 1 {
+		t.Fatalf("%d streams raised, want 1 (the spliced one)", n)
+	}
+}
+
+// TestTCPTermUploadNotWindowBound: uploads through CONNECT streams at 80 ms RTT are not held to the persona's starting
+// stream window (shape's stalled trm run: ~33 KB per RTT, 3.3 Mbit/s). Three sequential 2 MiB uploads beside a
+// running download must each pass 10 Mbit/s: a window stuck at 64 KiB gives about 3; a healthy run gives 60 or more.
+func TestTCPTermUploadNotWindowBound(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	via := *f
+	via.addr = newLossyDelayProxy(t, f.addr, 40*time.Millisecond, 0)
+	client := newH3Client(t, via.mustDial(t))
+	authorization, _ := trmSession(t, client, key, NegSetOf(NegTrm))
+	sink, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	got := make(chan int64, 4)
+	go func() {
+		for {
+			c, err := sink.Accept()
+			if err != nil {
+				return
+			}
+			go func() { n, _ := io.Copy(io.Discard, c); got <- n; c.Close() }()
+		}
+	}()
+	source, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	go func() {
+		c, err := source.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		chunk := make([]byte, 32<<10)
+		for {
+			if _, err := c.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	down, status := connectTCP(t, client, source.Addr().String(), authorization)
+	if status != http.StatusOK {
+		t.Fatalf("download CONNECT got %d", status)
+	}
+	go func() { _, _ = io.Copy(io.Discard, down) }()
+	const size = 2 << 20
+	for i := range 3 {
+		stream, status := connectTCP(t, client, sink.Addr().String(), authorization)
+		if status != http.StatusOK {
+			t.Fatalf("upload %d: CONNECT got %d", i, status)
+		}
+		chunk := make([]byte, 16<<10)
+		start := time.Now()
+		for sent := 0; sent < size; sent += len(chunk) {
+			if _, err := stream.Write(chunk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stream.Close()
+		if n := <-got; n != size {
+			t.Fatalf("upload %d: %d bytes arrived", i, n)
+		}
+		if rate := float64(size) * 8 / time.Since(start).Seconds() / 1e6; rate < 10 {
+			t.Fatalf("upload %d: %.1f Mbit/s at 80 ms RTT, held to a small stream window", i, rate)
+		} else {
+			t.Logf("upload %d: %.0f Mbit/s", i, rate)
+		}
+	}
+}
+
+// TestEgressFailsClosed (batch 15 review): when the host's own addresses cannot be read (the installer's sandbox
+// without AF_NETLINK), every destination is refused, never allowed; once they can be read again, the table applies.
+func TestEgressFailsClosed(t *testing.T) {
+	p := newEgressPolicy()
+	failing := true
+	p.ownFunc = func() ([]netip.Addr, error) {
+		if failing {
+			return nil, errors.New("netlinkrib: address family not supported by protocol")
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+	}
+	for _, address := range []string{"93.184.216.34:443", "203.0.113.10:22", "[2001:db8::1]:443"} {
+		if p.allowed(netip.MustParseAddrPort(address)) {
+			t.Fatalf("%s allowed while the host's addresses cannot be read", address)
+		}
+	}
+	failing = false
+	p.mu.Lock()
+	p.ownAt = time.Time{} // the next check reads again
+	p.mu.Unlock()
+	if !p.allowed(netip.MustParseAddrPort("93.184.216.34:443")) || p.allowed(netip.MustParseAddrPort("203.0.113.10:22")) {
+		t.Fatal("after recovery the table does not apply")
+	}
+}
+
+// TestTCPTermRefusesToStartWithoutHostAddresses: a relay offering trm that cannot read its addresses does not start,
+// and says AF_NETLINK; HostAddresses fails the same way for -exit-address.
+func TestTCPTermRefusesToStartWithoutHostAddresses(t *testing.T) {
+	old := interfaceAddrs
+	t.Cleanup(func() { interfaceAddrs = old })
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, errors.New("address family not supported by protocol") }
+	if _, err := HostAddresses(); err == nil || !strings.Contains(err.Error(), "AF_NETLINK") {
+		t.Fatalf("HostAddresses: %v", err)
+	}
+	cert := newTestCertificate(t)
+	err := ServeHTTPS3Relay(t.Context(), localSocket(t), cert.server, RelayConfig{Key: bytes.Repeat([]byte{7}, KeySize),
+		Upstream: netip.MustParseAddrPort("127.0.0.1:51820"), Negotiation: Negotiation{Offer: NegSetOf(NegTrm)}},
+		HTTPS3Options{})
+	if err == nil || !strings.Contains(err.Error(), "AF_NETLINK") {
+		t.Fatalf("a relay offering trm started without its own addresses: %v", err)
+	}
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
+	if _, err := HostAddresses(); err == nil {
+		t.Fatal("no address at all was accepted")
+	}
+}
+
+// selfConn is a net.Conn whose local and remote addresses are the same IP (a dial that reached an own address the
+// egress policy had not seen yet).
+type selfConn struct{ net.Conn }
+
+func (selfConn) LocalAddr() net.Addr {
+	return &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 40000}
+}
+func (selfConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 22} }
+
+// TestTCPTermRefusesDialedSelf (R1): a dial that lands on one of the host's own addresses, one that appeared between
+// the egress policy's refreshes, is refused with 403 and counted as refused, whatever the table said.
+func TestTCPTermRefusesDialedSelf(t *testing.T) {
+	counters := &RelayCounters{}
+	egress := newEgressPolicy()
+	egress.ownFunc = func() ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("192.0.2.99")}, nil }
+	term := newTCPTermination(4, 1<<40, egress, counters)
+	term.dial = func(context.Context, string) (net.Conn, error) {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		return selfConn{a}, nil
+	}
+	s := term.newSession(t.Context(), "")
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodConnect, "https://relay.test", nil)
+	r.Host = "93.184.216.34:22" // allowed by the table: the host's addresses it knows do not include it
+	s.serveConnectTCP(w, r, nil)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("a dial that reached an own address got %d, want 403", w.Code)
+	}
+	if counters.CarrierTCPRefused.Load() != 1 || counters.CarrierTCPStreams.Load() != 0 {
+		t.Fatalf("refused %d, streams %d", counters.CarrierTCPRefused.Load(), counters.CarrierTCPStreams.Load())
+	}
+	if term.active.Load() != 0 {
+		t.Fatal("the refused stream kept its place")
 	}
 }

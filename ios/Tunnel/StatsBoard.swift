@@ -53,6 +53,8 @@ struct StatsSource {
             alwaysOn: alwaysOn,
             includeAllNetworks: routing.includeAllNetworks,
             systemServices: routing.includeSystemServices,
+            // Unknown (nil) before iOS 17.4, where the flag does not exist.
+            deviceCommunication: DeviceCommunication.supported ? routing.includeDeviceCommunication : nil,
             blockLAN: blockLAN,
             strictInbound: strict && transport == .cuvenWG,
             dnsPath: dnsPath,
@@ -80,12 +82,38 @@ struct StatsSource {
             memory = memory ?? TunnelStatsSnapshot.Memory(footprint: nil, peak: nil, available: nil, goHeap: nil)
             memory?.idlePackets = idle
         }
-        let snapshot = statistics.snapshot(facts: facts(relayCover: relayCover), live: live,
+        var facts = facts(relayCover: relayCover)
+        if let panic = CorePanic.current() {
+            facts.corePanic = panic.report
+            facts.corePanicMinute = panic.minute
+        }
+        let snapshot = statistics.snapshot(facts: facts, live: live,
                                            memory: memory, privacy: privacy)
         guard let data = try? JSONEncoder().encode(snapshot) else {
             return (TunnelStatsUnavailable(TunnelStatsUnavailable.encoding).encoded, live?.carrier)
         }
         return (data, live?.carrier)
+    }
+}
+
+/// hs's MobileLastPanic: the core's last recovered panic report (sanitized, no addresses), read per
+/// reply; nil until the core reports one.
+enum CorePanic {
+    static func read() -> String? {
+        let report = MobileLastPanic()
+        return report.isEmpty ? nil : report
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var seen: (report: String, minute: Int64)?
+
+    /// The report and the minute this process first read it (kept in memory only).
+    static func current(now: Date = Date()) -> (report: String, minute: Int64)? {
+        guard let report = read() else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        if seen?.report != report { seen = (report, Int64(now.timeIntervalSince1970 / 60)) }
+        return seen
     }
 }
 

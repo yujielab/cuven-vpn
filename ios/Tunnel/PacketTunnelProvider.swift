@@ -38,6 +38,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
     private var packetReadPending = false
+    /// 诊断's 「上次结束」 record of the current start; used on the state queue only.
+    private var lastStop: LastStopKeychain?
     /// Status notifications; used on the state queue only.
     private lazy var notices = StatusNotifier(queue: state)
     /// The newest 例外网络 settings the app delivered, for the next start (the app's copy in the saved
@@ -63,6 +65,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
                 self.startMailbox()
             } catch {
+                self.lastStop?.write(LastStopRecord(event: .startFailed, code: (error as NSError).code, at: Date()))
                 self.notices.startFailed(startFailureCategory(error), origin: origin) {
                     completionHandler(error)
                 }
@@ -87,6 +90,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.reasserting = false
             session.cancelMonitoring()
             session.finishStart(TunnelFailure.cancelled)
+            self.lastStop?.write(LastStopRecord(event: .stopped, code: reason.rawValue, at: Date()))
             let keepTickets = session.ticketKeeper
             let engine = session.takeEngine()
             let bypass = session.takeBypass()
@@ -269,12 +273,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func begin(origin: StartOrigin, experimentsOption: String?,
                        completionHandler: @escaping (Error?) -> Void) throws {
-        guard session == nil, let configuration = protocolConfiguration as? NETunnelProviderProtocol,
-              let values = configuration.providerConfiguration,
-              let profileData = values[TunnelConfiguration.profileKey] as? Data,
-              let credential = configuration.passwordReference ?? values[TunnelConfiguration.credentialKey] as? Data else {
+        // A re-signed install can start the extension with a configuration iOS returns without its
+        // providerConfiguration, or as a plain NEVPNProtocol: the app's keychain mirror stands in
+        // (ConfigurationMirror). The routing flags are on NEVPNProtocol either way.
+        let configuration = protocolConfiguration
+        guard session == nil,
+              let start = StartConfiguration.resolve(
+                  provider: (configuration as? NETunnelProviderProtocol)?.providerConfiguration,
+                  passwordReference: configuration.passwordReference,
+                  serverAddress: configuration.serverAddress, username: configuration.username,
+                  mirrors: ConfigurationMirrorKeychain.readAll),
+              let profileData = start.values[TunnelConfiguration.profileKey] as? Data else {
             throw TunnelFailure.configuration
         }
+        let values = start.values
+        let credential = start.credential
+        // 诊断's 「上次结束」: 「启动中」 until the start ends, so a start iOS ends silently stays so.
+        lastStop = KeychainCredential.accessGroup(reference: credential).map { LastStopKeychain(accessGroup: $0) }
+        lastStop?.fromMirror = start.fromMirror
+        lastStop?.write(LastStopRecord(event: .starting, at: Date()))
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
         Self.importModules(credential: credential)
@@ -289,7 +306,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             includeAllNetworks: configuration.includeAllNetworks,
             enforceRoutes: configuration.enforceRoutes,
             excludeLocalNetworks: configuration.excludeLocalNetworks,
-            includeSystemServices: !configuration.excludeAPNs && !configuration.excludeCellularServices
+            includeSystemServices: !configuration.excludeAPNs && !configuration.excludeCellularServices,
+            includeDeviceCommunication: DeviceCommunication.included(in: configuration) ?? false
         )
         guard routing.satisfies(profile) else { throw TunnelFailure.strictRouting }
         var primary = try ConnectionProfile(profile: profile, reference: credential)
@@ -321,6 +339,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
         session.tickets = KeychainCredential.accessGroup(reference: credential).map(SessionTicketKeychain.init)
+        session.lastStop = lastStop
         // 连接前先确认目标: Hysteria 2 starts and the 例外网络 layer's direct relay.
         session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
@@ -496,7 +515,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                      hasAlternate: session.alternate != nil, state: session.earlySettings) {
             preinstallSettings(session)
         }
-        if session.hasStartupFallback || (!session.routesInstalled && session.nextEndpoint < session.endpoints.count) {
+        if let limit = StartPipeline.attemptLimit(routesInstalled: session.routesInstalled,
+                                                  hasStartupFallback: session.hasStartupFallback,
+                                                  endpointsLeft: session.nextEndpoint < session.endpoints.count) {
             let deadline = DispatchWorkItem { [weak self, weak session, weak engine] in
                 guard let self, let session, let engine, self.session === session, session.engine === engine else {
                     return
@@ -504,7 +525,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.connectionFailed(session, reason: .attempt)
             }
             session.attemptDeadline = deadline
-            state.asyncAfter(deadline: .now() + .seconds(8), execute: deadline)
+            state.asyncAfter(deadline: .now() + .seconds(limit), execute: deadline)
         }
         let connection = session.current
         let blockLAN = session.blockLAN
@@ -1358,6 +1379,8 @@ private final class Session {
     var experimentsOn: [String] = []
     /// Where TLS session tickets are kept (nil without the credential's access group).
     var tickets: SessionTicketKeychain?
+    /// 诊断's 「上次结束」 record (nil without the credential's access group).
+    var lastStop: LastStopKeychain?
 
     /// Saves an engine's session tickets: only for a Cuven Solomon connection, so a Hysteria 2
     /// engine (no export) never removes them.
@@ -1509,6 +1532,10 @@ private final class Session {
     func finishStart(_ error: Error?) {
         let callback = completion
         completion = nil
+        if callback != nil {
+            lastStop?.write(error.map { LastStopRecord(event: .startFailed, code: ($0 as NSError).code, at: Date()) }
+                ?? LastStopRecord(event: .connected, at: Date()))
+        }
         callback?(error)
     }
 

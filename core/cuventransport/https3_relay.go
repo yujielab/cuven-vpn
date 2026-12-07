@@ -110,8 +110,9 @@ type HTTPS3Options struct {
 	DecoyURL string
 	// DecoyDir is a directory of static files served when DecoyURL is
 	// empty. Directories are never listed and dot files are hidden. With
-	// neither option every decoy request gets the stock Go server's 404
-	// (http.NotFound), from a server that announces HTTP/3 and has no site.
+	// neither option every decoy request gets the persona's empty 404 (the
+	// reference file server over an empty site, E1), or with NoServerPersona
+	// the stock Go server's 404 (http.NotFound).
 	DecoyDir string
 	// Counters, when set, receives the operator counters (counters.go, DESIGN19 PROBE-E).
 	Counters *RelayCounters
@@ -293,6 +294,10 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 // https3QUICConfig returns the QUIC configuration of the relay's listener.
 func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	config := &quic.Config{
+		// The smallest QUIC allows (RFC 9000 §14.1): the handshake fits a 1280-byte path MTU, IPv6's minimum and
+		// what a cellular 464XLAT path to an IPv4 server leaves (the owner's 5G); PMTUD grows it afterwards. At
+		// quic-go's default 1280 the server's first flight is 1308-1328 B on the wire and such a path drops it.
+		InitialPacketSize:              1200,
 		EnableDatagrams:                true,
 		CongestionControlBBR:           opts.BBRCongestionControl,
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
@@ -537,6 +542,9 @@ func (s *https3Slot) growWindow(delta uint64) bool {
 // carrierRaiseStream and carrierRaiseConnection, before the 200 (quic-go patch 22). quic-go asks
 // allowStreamWindowIncrease and allowWindowIncrease as auto-tuning does, so the window budget sees the raise, and a
 // refusal leaves that half at today's auto-tune.
+// raiseConnectWindow raises a TCP-TERM CONNECT stream's receive window (tcp_term.go); tests replace it.
+var raiseConnectWindow = raiseCarrierWindow
+
 func raiseCarrierWindow(w http.ResponseWriter) {
 	w.(http3.HTTPStreamer).HTTPStream().RaiseReceiveWindow(carrierRaiseStream, carrierRaiseConnection)
 }
@@ -1187,10 +1195,10 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		codec, err = NewHTTPS3EarlyCodec(key, nonce, stream.StreamID())
 		carrier.early = &earlyGate{conn: conn, codec: codec}
 		if err == nil {
-			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec)
+			upgradeWhenConfirmed(ctx, conn, key, stream.StreamID(), codec, grantedV4(granted))
 		}
 	} else {
-		codec, err = NewHTTPS3Codec(key, *r.TLS, stream.StreamID())
+		codec, err = grantedV4(granted).sessionCodecWithFlight(key, TLSSessionFromState(*r.TLS), stream.StreamID())
 	}
 	if err != nil {
 		h.hub.counters.refused()
@@ -1220,7 +1228,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	}
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
-		// TCP-TERM: this session's CONNECT streams, on this connection only, while the session runs.
+		// TCP-TERM: a loss-tolerant downlink controller (an early session's once its handshake is confirmed: patch 19
+		// refuses a change before), and this session's CONNECT streams, on this connection only, while it runs.
+		if early {
+			h.hub.applyTrmDownlinkWhenConfirmed(ctx, conn, granted, conn.HandshakeComplete())
+		} else {
+			h.hub.applyTrmDownlink(conn, granted)
+		}
 		trm := h.hub.tcpTerm.newSession(ctx, bearer)
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
@@ -1250,7 +1264,7 @@ type h3EnvelopeConn struct {
 	closed           sync.Once
 }
 
-func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
+func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var writer sync.WaitGroup
@@ -1271,7 +1285,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 			}
 			c.received()
 			select {
-			case incoming <- bytes.Clone(packet):
+			case incoming <- inbound{packet: bytes.Clone(packet), capsule: true}:
 			case <-ctx.Done():
 				return
 			}
@@ -1289,7 +1303,7 @@ func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- []byte) {
 		c.received()
 		if ok {
 			select {
-			case incoming <- envelope:
+			case incoming <- inbound{packet: envelope}:
 			default:
 			}
 		}

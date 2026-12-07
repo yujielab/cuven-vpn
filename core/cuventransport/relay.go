@@ -55,7 +55,15 @@ type RelayConfig struct {
 	Key      []byte
 	Keys     [][]byte
 	Upstream netip.AddrPort
-	MaxPeers int
+	// ExitAddresses are the host addresses the relay's own connections toward destinations leave from (TCP-TERM's
+	// dials), at most one per family: the exit address of an entry/exit split (installer --exit-address), so
+	// destinations and blocklists see it while clients connect to the entry address. A destination of a family
+	// with none leaves from the default route's address.
+	ExitAddresses []netip.Addr
+	// EgressAllow exempts these prefixes from TCP-TERM's egress table (egress.go), for tests and the lab (a bulk
+	// server on loopback). cmd/cuven-wg-relay never sets it: a deployed relay's egress is always the forward rules.
+	EgressAllow []netip.Prefix
+	MaxPeers    int
 	// MaxPeersPerIP limits concurrent sessions per IPv4 address or IPv6 /64
 	// that WireGuard has not confirmed; confirmed sessions are bounded by
 	// MaxPeers alone, so devices behind one carrier-grade NAT address all
@@ -103,6 +111,9 @@ type Negotiation struct {
 	// Offer holds the positions the relay grants when a client asks for
 	// them. Position 0 must be clear.
 	Offer NegSet
+	// EnvelopeV4 lists the carrier kinds an offered ev4 is granted on (ENVELOPE-V4: HTTPS/3 and TCP ship
+	// separately).
+	EnvelopeV4 EnvelopeV4Kinds
 	// Extras returns the optional RelayXHeader items for one authorized
 	// session that was granted granted (never empty: Extras is not called
 	// for a session granted nothing). Its Present and Granted fields are

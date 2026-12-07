@@ -2,21 +2,28 @@ package mobile
 
 // 快速恢复连接 (hs track, DESIGN19; QUIC 0-RTT on the HTTPS/3 carrier): reconnecting to the same server, the client
 // sends its connect request before the handshake completes. The relay accepts it only with -early-data (实验性, off),
-// once, and not after a restart; a replayed request opens no session. Tickets and the relay's settings live only in
-// memory, so the first connect after the extension restarts is a normal one. With QUIC 握手伪装 on it has no effect:
-// the persona's TLS stack never sends 0-RTT.
+// once, and not after a restart; a replayed request opens no session. Tickets and the relay's remembered settings
+// are also kept in the keychain (DECISIONS.md #7, tickets.go, ios SessionTicketKeychain), so the first connect after
+// the extension restarts can send 0-RTT too. With QUIC 握手伪装 on it has no effect: the persona's TLS stack never
+// sends 0-RTT.
 
 import "github.com/yujielab/cuven-vpn/core/wg"
 
 const experimentFastResume = "fast-resume"
 
-// The row's honest claims, pinned by TestFastResumeClaims. The tickets live in the profile's session caches for the
-// life of the tunnel extension's process (profileCaches), as does the relay's remembered SETTINGS: disconnecting
-// clears nothing. Only the connect request and the probe are early data (no datagram), so no user data is sent
-// without forward secrecy.
+// The row's honest claims, pinned by TestFastResumeClaims. The tickets live in the profile's session caches
+// (profileCaches) and, outside 高安全模式, in one keychain item (AfterFirstUnlockThisDeviceOnly, never synchronized,
+// bound to the profile's relay, pin and key; 删除配置和密钥 removes it): ExportTickets carries the relay's remembered
+// SETTINGS too (ticketKindEarly), so after an extension restart the first connect within the relay's 10 minutes
+// sends 0-RTT (TestReconnectLab: Used0RTT in 6/6). The restored relay has no RTT sample, so that connect's slow
+// handshake bound is the race's normal head start. Only the connect request and the probe are early data (no
+// datagram), so no user data is sent without forward secrecy.
 const (
-	fastResumeMemory         = "恢复凭据只在内存里，不写入存储；隧道扩展进程结束时清除（断开连接不会立即清除）。"
-	fastResumeRestart        = "隧道扩展重新启动后的第一次连接仍是普通连接。"
+	fastResumeMemory  = "恢复凭据和服务器的设置保存在本机钥匙串（只在本设备，不同步，只用于这台服务器和密钥），删除配置和密钥时删除；高安全模式下不保存。"
+	fastResumeRestart = "隧道扩展重新启动后的第一次连接也能节省这次往返（同样要在 10 分钟内）。"
+	// TestReconnectLab (wg, advlab; n=3 on an emulated path): time to the first inner byte 298 ms cold, 216 ms with a
+	// ticket after a restart, clean and 1 % loss alike.
+	fastResumeMeasured       = "实验室 80 ms 往返时延下重连约快 80 毫秒（约一次往返），尚未经过实地测试。"
 	fastResumeForwardSecrecy = "握手完成前发出的连接请求没有前向保密（不含网页或应用数据）。"
 	// The relay admits early data only on a ticket issued within the last 10 minutes (earlyWindow), and quic-go
 	// issues one ticket per connection, at its handshake.
@@ -45,7 +52,7 @@ func init() {
 		Detail: "再次连接同一服务器时，在握手完成前就发送连接请求",
 		Info: fastResumeWhen + fastResumeFirst + "被重放的请求不会转发任何数据。" + fastResumeRejected +
 			"需要服务器开启 -early-data（实验性，默认关闭），否则和现在一样。" + fastResumeSlowHandshake +
-			"开启 QUIC 握手伪装时不生效。" + fastResumeForwardSecrecy + fastResumeRestart + "效果尚未测量。下次连接时生效。",
+			"开启 QUIC 握手伪装时不生效。" + fastResumeForwardSecrecy + fastResumeRestart + fastResumeMeasured + "下次连接时生效。",
 		Memory:     fastResumeMemory,
 		Section:    experimentSectionConnection,
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},

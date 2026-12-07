@@ -100,6 +100,7 @@ type relayOptions struct {
 	upstream      string
 	maxPeers      int
 	maxPeersPerIP int
+	exitAddress   string
 	idle          time.Duration
 	version       int
 	https3        bool
@@ -131,6 +132,7 @@ type relayOptions struct {
 	acmeEmail        string
 	acmeDirectory    string
 	acmeDirectorySet bool
+	wildcard         wildcardOptions // C17/I19, acme_wildcard.go
 
 	generateCert bool
 	persona      personaOptions
@@ -202,6 +204,9 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.StringVar(&opts.listen, "listen", ":51821", "UDP listen address; with -tcp-decoy also the TCP address")
 	flags.StringVar(&opts.upstream, "upstream", "127.0.0.1:51820", "WireGuard loopback UDP endpoint")
 	flags.IntVar(&opts.maxPeers, "max-peers", 0, "maximum concurrent upstream sessions, 1 to 1024; 0 selects 512 with -https3 and 64 without")
+	flags.StringVar(&opts.exitAddress, "exit-address", "", "comma-separated host addresses (at most one IPv4 and one "+
+		"IPv6) that the relay's own connections toward destinations leave from (-tcp-termination's dials): the exit "+
+		"address of an entry/exit split, installer --exit-address; each must be an address of this host")
 	flags.IntVar(&opts.maxPeersPerIP, "max-peers-per-ip", defaultPeersPerIP,
 		"per IPv4 address or IPv6 /64, 1 to 1024: on raw UDP, sessions WireGuard has not answered (answered ones are "+
 			"bounded by -max-peers); with -https3, unauthorized QUIC connections (at most just under a quarter of the "+
@@ -252,6 +257,7 @@ func parseFlags(args []string, output io.Writer) (relayOptions, error) {
 	flags.BoolVar(&opts.clientPayload, modeClientPayload, false, "print a CUVEN1 client QR payload and exit; secrets are read from files")
 	opts.payload.register(flags)
 	opts.persona.register(flags)
+	opts.wildcard.register(flags)
 	opts.mirage.register(flags)
 	opts.mirage.registerTwin(flags)
 	opts.operator.register(flags)
@@ -430,6 +436,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	if err := checkACMEOptions(opts); err != nil {
 		return err
 	}
+	if err := opts.wildcard.check(opts); err != nil {
+		return err
+	}
 	if err := opts.mirage.check(opts.tcpDecoy); err != nil {
 		return err
 	}
@@ -439,7 +448,14 @@ func run(ctx context.Context, opts relayOptions) error {
 
 	var quicTLS, tcpTLS *tls.Config
 	var certificates *acmeCertificates
-	if opts.https3 {
+	var wildcard *wildcardCertificates
+	if opts.https3 && opts.wildcard.domain != "" {
+		var err error
+		if wildcard, err = newWildcardCertificates(opts, os.Getenv(stateDirectory), os.Getenv(credentialsDirs)); err != nil {
+			return err
+		}
+		quicTLS, tcpTLS = wildcard.tlsConfigs()
+	} else if opts.https3 {
 		var err error
 		quicTLS, tcpTLS, certificates, err = serverTLSConfigs(opts, os.Getenv(stateDirectory))
 		if err != nil {
@@ -474,6 +490,10 @@ func run(ctx context.Context, opts relayOptions) error {
 		IdleTimeout: opts.idle, Version: cuventransport.Version(version), MaxSessionsPerKey: opts.maxSessionsPerKey,
 	}
 	if config.Negotiation, err = opts.extensions.apply(opts.https3); err != nil {
+		conn.Close()
+		return err
+	}
+	if config.ExitAddresses, err = parseExitAddresses(opts.exitAddress, hostAddressSet); err != nil {
 		conn.Close()
 		return err
 	}
@@ -569,6 +589,9 @@ func run(ctx context.Context, opts relayOptions) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if wildcard != nil {
+		go wildcard.run(ctx) // DNS-01 needs no listener
+	}
 	if tcp != nil && certificates != nil {
 		// The listeners are bound, so the CA can reach the TLS-ALPN-01
 		// responder while the certificate is requested.
@@ -580,6 +603,8 @@ func run(ctx context.Context, opts relayOptions) error {
 	go reloader.serveHangups(ctx, hangups)
 	// DESIGN17 E4: a session granted a downlink controller gets it through patch 19 (downlink_cc.go).
 	cuventransport.DownlinkSwitch = downlinkSwitch
+	// TCP-TERM: trm sessions get BBRv3 under the same rule as a bb3 grant, else BBRv1 (cuventransport.TrmBBR3).
+	cuventransport.TrmBBR3 = trmBBR3
 	if https3.Counters, err = opts.operator.start(ctx); err != nil {
 		return err
 	}
@@ -613,8 +638,8 @@ func run(ctx context.Context, opts relayOptions) error {
 // (DESIGN14 P4a). It is only a log line: nothing on the wire changes, and the
 // Cuven-Relay header stays frozen (TestRelayHeaderFrozen in cuventransport).
 const noDecoyWarning = "warning: no decoy site is configured (-decoy-url or -decoy-dir): every request that is not an " +
-	"authorized Cuven carrier gets the stock Go server's 404 (http.NotFound) from a server that announces HTTP/3 and " +
-	"has no site, which an active prober can tell " +
+	"authorized Cuven carrier gets a 404 (the persona's empty one, or the stock Go server's with -server-persona=false) " +
+	"from a server that announces HTTP/3 and has no site, which an active prober can tell " +
 	"apart from an ordinary website; proxy a site you control with -decoy-url or serve one with -decoy-dir"
 
 // decoyWarning returns noDecoyWarning for an HTTPS relay with neither

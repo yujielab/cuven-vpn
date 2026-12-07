@@ -21,11 +21,14 @@ open class NEVPNProtocol {
     public init() {}
     open var serverAddress: String?
     open var passwordReference: Data?
+    open var username: String?
     open var includeAllNetworks = false
     open var enforceRoutes = false
     open var excludeLocalNetworks = false
     open var excludeAPNs = true
     open var excludeCellularServices = true
+    @available(iOS 17.4, *)
+    open var excludeDeviceCommunication = true
 }
 open class NETunnelProviderProtocol: NEVPNProtocol {
     open var providerBundleIdentifier: String?

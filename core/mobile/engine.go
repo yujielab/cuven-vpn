@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"io"
 	"net/netip"
 	"runtime/debug"
@@ -490,6 +491,7 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	shaper, _ := sizePolicy.(shaperStatsSource)
 	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
 	applyShaperCost(sizePolicy)
+	termOn, termMode := tcpTermConfig(https3, highSecurity)
 	return e.startCarrier(carrier, mtu, policy, shaper, func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:       endpoint,
@@ -507,6 +509,10 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 			Obfuscation:    level,
 			TunnelCC:       tunnelCC,
 			CCChooser:      ccChooser,
+			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
+			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
+			TCPTermination: termOn,
+			Mode:           termMode,
 		}, int(mtu))
 		return stack, nil, err
 	})
@@ -630,6 +636,7 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	e.cancel = cancel
 	policy.resolver = e.resolverAddrs
 	e.mu.Unlock()
+	trackEngine(e)
 
 	// Set once, so a limit the host app chose later is not overwritten.
 	memoryLimitOnce.Do(func() { debug.SetMemoryLimit(memoryLimit) })
@@ -680,13 +687,13 @@ func (e *Engine) startCarrier(carrier string, mtu int64, policy packetPolicy, sh
 	}
 	e.mu.Unlock()
 	if live.received != nil {
-		go live.sampleReceived(receiveSampleInterval)
+		crash.Go("mobile/engine:688 live.sampleReceived", func() { live.sampleReceived(receiveSampleInterval) })
 	}
 	if reporter, ok := stack.(ccReporter); ok && carrier == carrierHTTPS3 {
-		go watchCC(live, reporter)
+		crash.Go("mobile/engine:691 watchCC", func() { watchCC(live, reporter) })
 	}
 	if viewer, ok := stack.(throttleViewer); ok && carrier == carrierHTTPS3 && e.autoOn.Load() {
-		go e.feedAuto(live, viewer)
+		crash.Go("mobile/engine:694 e.feedAuto", func() { e.feedAuto(live, viewer) })
 	}
 	return nil
 }
@@ -902,6 +909,7 @@ func (e *Engine) Stop() {
 	e.live = nil
 	e.state = engineStopped
 	e.mu.Unlock()
+	untrackEngine(e)
 
 	if cancel != nil {
 		cancel()

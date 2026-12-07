@@ -79,6 +79,14 @@ type WGSetup struct {
 	// SplitEnvelopes makes the relay offer Split envelopes (NEG spl, the
 	// relay's -split-envelopes; DESIGN19 option C); the client asks by default.
 	SplitEnvelopes bool
+	// FEC makes the relay offer loss repair (NEG fec, the relay's -fec;
+	// shield's LOSSY-1); the client asks when its loss repair is on.
+	FEC bool
+	// TCPTermination makes the relay offer TCP-TERM (trm) and the client ask
+	// for it; HostBulk is then the bulk server on a host address the relay
+	// dials itself ("ip:port"), which the client dials through the tunnel.
+	TCPTermination bool
+	HostBulk       string
 	// ClampMTU, when non-zero, is the inner TCP stacks' MTU at both ends,
 	// below the tunnel's: an MSS clamp (the tunnel MTU is unchanged).
 	ClampMTU int
@@ -218,6 +226,24 @@ func ServeWireGuard(ctx context.Context, s *WGSetup, relay bool, ready func()) e
 	if s.SplitEnvelopes {
 		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegSpl)
 	}
+	if s.TCPTermination {
+		bulk, err := netip.ParseAddrPort(s.HostBulk)
+		if err != nil {
+			return fmt.Errorf("fieldlab: host bulk %q: %w", s.HostBulk, err)
+		}
+		if err := applyRelayTCPTerm(&cfg, netip.PrefixFrom(bulk.Addr(), bulk.Addr().BitLen())); err != nil {
+			return err
+		}
+		hl, err := net.Listen("tcp4", bulk.String())
+		if err != nil {
+			return err
+		}
+		defer hl.Close()
+		go ServeBulkTo(hl, s.ResultDir)
+	}
+	if s.FEC {
+		cfg.Negotiation.Offer = cfg.Negotiation.Offer.With(cuventransport.NegFEC) // the relay's -fec
+	}
 	var counters cuventransport.RelayCounters
 	defer func() { writeJSON(s.ResultDir, RelayCountersFile, counters.Snapshot()) }()
 	errc := make(chan error, 1)
@@ -259,6 +285,10 @@ func BareWireGuardClient(s *WGSetup) (*Stack, func(), error) {
 type SolomonOptions struct {
 	Carriers    []wg.Carrier
 	Obfuscation int // cover level: 0 关闭, 1 平衡, 2 强
+	// LossRepair turns on the client's loss repair (shield's LOSSY-1).
+	LossRepair bool
+	// TCPTermination asks the relay for TCP-TERM (标准 only).
+	TCPTermination bool
 }
 
 // SolomonClient opens Solomon's client core (core/wg.Open, what the app
@@ -280,6 +310,14 @@ func SolomonClient(ctx context.Context, s *WGSetup, o SolomonOptions) (*Stack, f
 		Carriers:      o.Carriers,
 	}
 	cfg.Obfuscation = coverLevel(o.Obfuscation)
+	if err := enableLossRepair(o.LossRepair); err != nil {
+		return nil, nil, err
+	}
+	if o.TCPTermination {
+		if err := applyClientTCPTerm(&cfg); err != nil {
+			return nil, nil, err
+		}
+	}
 	tunnel, err := wg.Open(ctx, cfg, s.mtu())
 	if err != nil {
 		return nil, nil, err

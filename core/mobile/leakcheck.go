@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"net/netip"
 	"sync"
 	"time"
@@ -249,6 +250,7 @@ func (c *LeakCheck) StartTransition(kind string) error {
 	c.transition, c.cancel, c.abort, c.done, c.capped = t, cancel, cancelAbort, done, ctx
 	cfg := c.snapshotLocked()
 	go func() {
+		defer crash.Guard("mobile/leakcheck:251")
 		rounds, gap := leakcheck.DuringGap(ctx, abort, c.dialer, cfg, transitionEvery)
 		done <- transitionRounds{rounds, gap}
 		clear(cfg.RelayKey)

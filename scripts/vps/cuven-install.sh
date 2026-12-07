@@ -44,6 +44,7 @@ export PATH LC_ALL=C
     TLS_DIR=$CONF_DIR/tls
     TLS_CERT=$TLS_DIR/cert.pem
     TLS_KEY=$TLS_DIR/key.pem
+    DNS_TOKEN=$CONF_DIR/dns-token
     WG_DIR=$ROOT/etc/wireguard
     WG_CONF=$WG_DIR/wg-cuven.conf
     CODES=$CONF_DIR/codes
@@ -203,6 +204,35 @@ host_ipv6_in_prefix() {
     done < <(ip -o -6 addr show scope global 2>/dev/null || true)
 }
 
+# valid_exit_addresses accepts one or two comma-separated addresses (valid_ip),
+# at most one IPv4 and one IPv6: the exit addresses of an entry/exit split.
+valid_exit_addresses() {
+    local list=$1 address v4=0 v6=0
+    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
+    for address in ${list//,/ }; do
+        if valid_ipv4 "$address"; then
+            ((v4++ == 0)) || return 1
+        elif valid_ipv6 "$address"; then
+            ((v6++ == 0)) || return 1
+        else
+            return 1
+        fi
+    done
+}
+
+# exit_address_for prints the exit address of a family (4 or 6) from the list
+# $1, if any.
+exit_address_for() {
+    local address
+    for address in ${1//,/ }; do
+        case $2 in
+        4) valid_ipv4 "$address" && printf '%s\n' "$address" ;;
+        6) valid_ipv6 "$address" && printf '%s\n' "$address" ;;
+        esac
+    done
+    return 0
+}
+
 # valid_port_range accepts FIRST-LAST, 1024 <= FIRST <= LAST <= 65535, at most
 # 4096 ports, without WireGuard's port.
 valid_port_range() {
@@ -217,7 +247,8 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0
+    S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
     [[ -f $SETTINGS ]] || return 1
     local line key value
     while IFS= read -r line || [[ -n $line ]]; do
@@ -228,16 +259,20 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | early_data) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
         r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
+        exit_address) [[ -z $value ]] || valid_exit_addresses "$value" || die "$SETTINGS: invalid exit_address" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
         release_seq) [[ $value =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "$SETTINGS: invalid release_seq" ;;
         tunnel_cc_allow) [[ $value =~ ^(|none|breaker|bbr3|breaker,bbr3)$ ]] || die "$SETTINGS: invalid tunnel_cc_allow" ;;
+        wildcard_domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid wildcard_domain" ;;
+        wildcard_label) [[ -z $value ]] || valid_wildcard_label "$value" || die "$SETTINGS: invalid wildcard_label" ;;
+        wildcard_mode) [[ $value =~ ^(|dns|cert)$ ]] || die "$SETTINGS: invalid wildcard_mode" ;;
         esac
         # shellcheck disable=SC2034 # Not every script uses every setting.
         case $key in
@@ -261,10 +296,32 @@ load_settings() {
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
+        tcp_termination) S_TCP_TERM=$value ;;
+        early_data) S_EARLY_DATA=$value ;;
+        wildcard_domain) S_WILDCARD_DOMAIN=$value ;;
+        wildcard_label) S_WILDCARD_LABEL=$value ;;
+        wildcard_mode) S_WILDCARD_MODE=$value ;;
+        exit_address) S_EXIT_ADDRESS=$value ;;
         *) warn "$SETTINGS: ignoring unknown setting $key" ;;
         esac
     done <"$SETTINGS"
     [[ -n $S_HOST && -n $S_PORT ]] || die "$SETTINGS lacks host or port"
+    [[ -z $S_WILDCARD_DOMAIN || ( -n $S_WILDCARD_LABEL && -n $S_WILDCARD_MODE ) ]] ||
+        die "$SETTINGS: wildcard_domain needs wildcard_label and wildcard_mode"
+}
+
+# valid_wildcard_label accepts the relay's random server-name label (C17/I19):
+# a lowercase letter, then 7 to 11 lowercase letters or digits.
+valid_wildcard_label() { [[ $1 =~ ^[a-z][a-z0-9]{7,11}$ ]]; }
+
+# server_name prints the name clients send (SNI): the random label under the
+# wildcard domain, else the --domain name, else nothing.
+server_name() {
+    if [[ -n $S_WILDCARD_DOMAIN ]]; then
+        printf '%s\n' "$S_WILDCARD_LABEL.$S_WILDCARD_DOMAIN"
+    elif [[ -n $S_DOMAIN ]]; then
+        printf '%s\n' "$S_DOMAIN"
+    fi
 }
 
 # write_file atomically replaces path with standard input, owned by owner
@@ -429,19 +486,42 @@ Installs a Cuven Solomon server: kernel WireGuard (interface wg-cuven, UDP
 443, adds a first multi-device code and prints its QR code: every device that
 scans it with Cuven Solomon registers its own keys. Run it as root.
 
-Recommended: a domain and a decoy, --domain NAME with --decoy-dir PATH or
---decoy-url URL. The relay then shows a name and a real certificate, and
-probes see an ordinary website. A bare IP (the default) still works fully, but
-it is easier to identify: clients send no server name and probes get the
-relay's built-in default answer (a plain 404).
+The default is your own domain: --domain NAME, a name that resolves to this
+server, gets a publicly trusted (Let's Encrypt) certificate, so the relay shows
+a name and a real certificate; add --decoy-dir PATH or --decoy-url URL so probes
+see an ordinary website. A first installation asks for the domain on the
+terminal; with --yes or without a terminal it needs --domain NAME or
+--no-domain. A bare IP (--no-domain) is the fallback: it works fully, but it is
+easier to identify (clients send no server name, the certificate is
+self-signed, and without a decoy probes get the relay's plain 404).
 
 Options:
   --domain NAME     get a Let's Encrypt certificate for NAME, which must
                     already resolve to this server; the QR code carries the
                     name. Without it the relay uses a self-signed
                     certificate and the QR code carries its pin.
-  --no-domain       switch an installation that uses --domain back to a
-                    self-signed certificate
+  --no-domain       fallback: use the bare IP with a self-signed certificate
+                    (easier to identify); also switches an installation that
+                    uses --domain back to it
+  --wildcard-domain NAME
+                    opt-in instead of --domain: clients send a random name
+                    under NAME (one per relay, 8 to 12 characters), which
+                    certificate transparency logs never show. With
+                    --dns-provider the relay gets a wildcard certificate
+                    for *.NAME through DNS-01 and keeps it renewed; with
+                    --wildcard-cert you supply one
+  --dns-provider P  with --wildcard-domain, the DNS-01 provider: cloudflare
+  --dns-token-file PATH
+                    with --dns-provider, a file holding the provider's API
+                    token, copied to /etc/cuven/dns-token (root, 0600).
+                    Create a token for that one zone with DNS:Edit only:
+                    whoever controls this server can edit the zone's DNS
+  --wildcard-cert PATH, --wildcard-key PATH
+                    with --wildcard-domain, your own certificate chain for
+                    *.NAME and its key (PEM), instead of --dns-provider;
+                    rerun the installer with new files before it expires
+  --no-wildcard     turn --wildcard-domain off: back to a self-signed
+                    certificate, and the DNS token is deleted
   --host IP         public IPv4 or IPv6 address the clients connect to
                     (default: detected)
   --port N          relay port (default 443; not 51820; must be 443 with
@@ -484,6 +564,14 @@ Options:
                     endpoint bulletins (实验性); the app keeps loading modules
                     from GitHub until you switch it
   --no-r2           forget the R2 hostname
+  --exit-address A[,A6]
+                    separate the exit from the entry: clients still connect
+                    to --host, but the tunnel's traffic leaves from A (and
+                    A6 for IPv6), a second address of this server, so
+                    destinations and blocklists see only it. Needs a second
+                    IP from your provider; each must be an address of this
+                    server, not --host
+  --no-exit-address traffic leaves from the entry address again
   --pq-psk          experimental: let clients with 后量子前向安全 rotate
                     their WireGuard pre-shared key with ML-KEM-768 (off by
                     default; it passed its formal model and fault-injection
@@ -500,6 +588,16 @@ Options:
                     switch), within 3 % of the bytes sent; helps page loads
                     on lossy networks (DESIGN19 LOSSY-E, not yet measured)
   --no-flow-duplication  turn it off (the default)
+  --tcp-termination experimental: the relay terminates the TCP connections of
+                    clients that ask for it (标准模式) and dials their
+                    destinations itself. The relay then sees each one's
+                    destination address, port and bytes (in its memory) and
+                    websites see the server's TCP
+  --no-tcp-termination  turn it off (the default)
+  --early-data      experimental: accept 0-RTT for 快速恢复连接 (one round trip
+                    less on reconnects within 10 minutes); the connect request
+                    sent in 0-RTT has no forward secrecy
+  --no-early-data   turn it off (the default)
   --no-pq-psk       turn the rotation off and restore every peer's
                     configured pre-shared key (the default)
   --no-server-persona  escape hatch: the relay answers probes with Go's own
@@ -526,7 +624,8 @@ EOF
 OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME='' OPT_VERSION=''
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
+OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
 # 3908bf6: Formal models (ProVerif), and pq-chaos.sh in the VPS job, Actions
@@ -543,6 +642,7 @@ BBR3_GATE=0
 # server has never installed a signed one; a signed release is always verified.
 RELEASE_SIGNED_REQUIRED=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
+OPT_EXIT_ADDRESS='' OPT_NO_EXIT_ADDRESS=0
 
 parse_args() {
     local option value
@@ -554,14 +654,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -580,9 +680,15 @@ parse_args() {
         --hop-prefix) OPT_HOP_PREFIX=${value,,} ;;
         --hop-ports) OPT_HOP_PORTS=$value ;;
         --r2-host) OPT_R2_HOST=${value,,} ;;
+        --exit-address) OPT_EXIT_ADDRESS=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
-        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --server-persona | --no-server-persona | --yes | -h | --help)
+        --wildcard-domain) OPT_WILDCARD_DOMAIN=${value,,} ;;
+        --dns-provider) OPT_DNS_PROVIDER=${value,,} ;;
+        --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
+        --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
+        --wildcard-key) OPT_WILDCARD_KEY=$value ;;
+        --no-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --no-wildcard | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -592,14 +698,20 @@ parse_args() {
             --no-decoy) OPT_NO_DECOY=1 ;;
             --no-hop) OPT_NO_HOP=1 ;;
             --no-r2) OPT_NO_R2=1 ;;
+            --no-exit-address) OPT_NO_EXIT_ADDRESS=1 ;;
             --pq-psk) OPT_PQ_PSK=1 ;;
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
             --peer-scrub) OPT_PEER_SCRUB=1 ;;
             --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
             --flow-duplication) OPT_FLOW_DUP=1 ;;
             --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
+            --tcp-termination) OPT_TCP_TERM=1 ;;
+            --no-tcp-termination) OPT_NO_TCP_TERM=1 ;;
+            --early-data) OPT_EARLY_DATA=1 ;;
+            --no-early-data) OPT_NO_EARLY_DATA=1 ;;
             --server-persona) OPT_PERSONA=1 ;;
             --no-server-persona) OPT_NO_PERSONA=1 ;;
+            --no-wildcard) OPT_NO_WILDCARD=1 ;;
             --yes) ASSUME_YES=1 ;;
             *)
                 usage
@@ -615,6 +727,7 @@ parse_args() {
         ((OPT_NO_DOMAIN == 0)) || usage_error "--domain and --no-domain cannot be combined"
         valid_domain "$OPT_DOMAIN" || usage_error "--domain must be a DNS name such as vpn.example.com"
     fi
+    check_wildcard_options
     ((OPT_QUIC_BBR == 0 || OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-bbr and --no-quic-bbr cannot be combined"
     if [[ -n $OPT_QUIC_CC ]]; then
         ((OPT_QUIC_BBR == 0 && OPT_NO_QUIC_BBR == 0)) || usage_error "--quic-cc cannot be combined with --quic-bbr or --no-quic-bbr"
@@ -662,6 +775,8 @@ parse_args() {
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
     ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
     ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
+    ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
+    ((OPT_EARLY_DATA == 0 || OPT_NO_EARLY_DATA == 0)) || usage_error "--early-data and --no-early-data cannot be combined"
     ((OPT_PERSONA == 0 || OPT_NO_PERSONA == 0)) || usage_error "--server-persona and --no-server-persona cannot be combined"
     [[ -z $OPT_R2_HOST ]] || valid_domain "$OPT_R2_HOST" || usage_error "--r2-host must be a DNS name"
 }
@@ -707,6 +822,81 @@ detect_platform() {
     esac
 }
 
+# check_wildcard_options validates --wildcard-domain and its companions (C17/I19)
+# before anything changes. The token file is read here only to check its shape.
+check_wildcard_options() {
+    if [[ -z $OPT_WILDCARD_DOMAIN ]]; then
+        [[ -z $OPT_DNS_PROVIDER$OPT_DNS_TOKEN_FILE$OPT_WILDCARD_CERT$OPT_WILDCARD_KEY ]] ||
+            usage_error "--dns-provider, --dns-token-file, --wildcard-cert and --wildcard-key need --wildcard-domain"
+        return 0
+    fi
+    if [[ -n $OPT_DOMAIN ]] || ((OPT_NO_DOMAIN)); then
+        usage_error "--wildcard-domain cannot be combined with --domain or --no-domain"
+    fi
+    ((OPT_NO_WILDCARD == 0)) || usage_error "--wildcard-domain and --no-wildcard cannot be combined"
+    valid_domain "$OPT_WILDCARD_DOMAIN" || usage_error "--wildcard-domain must be a DNS name such as example.com"
+    if [[ -n $OPT_DNS_PROVIDER ]]; then
+        [[ $OPT_DNS_PROVIDER == cloudflare ]] || usage_error "--dns-provider must be cloudflare"
+        [[ -z $OPT_WILDCARD_CERT$OPT_WILDCARD_KEY ]] || usage_error "--dns-provider cannot be combined with --wildcard-cert or --wildcard-key"
+    else
+        [[ -z $OPT_DNS_TOKEN_FILE ]] || usage_error "--dns-token-file needs --dns-provider"
+        [[ -n $OPT_WILDCARD_CERT && -n $OPT_WILDCARD_KEY ]] ||
+            usage_error "--wildcard-domain needs --dns-provider cloudflare, or --wildcard-cert and --wildcard-key"
+    fi
+    if [[ -n $OPT_DNS_TOKEN_FILE ]]; then
+        # One token of the characters Cloudflare uses; its value is never printed.
+        [[ -f $OPT_DNS_TOKEN_FILE && -r $OPT_DNS_TOKEN_FILE ]] || usage_error "--dns-token-file must be a readable file"
+        if (($(wc -l <"$OPT_DNS_TOKEN_FILE") > 1)) || ! grep -qxE '[A-Za-z0-9_.-]{20,256}' "$OPT_DNS_TOKEN_FILE"; then
+            usage_error "--dns-token-file must hold one API token on one line"
+        fi
+    fi
+    local file
+    for file in "$OPT_WILDCARD_CERT" "$OPT_WILDCARD_KEY"; do
+        [[ -z $file || ( -f $file && -r $file ) ]] || usage_error "--wildcard-cert and --wildcard-key must be readable files"
+    done
+}
+
+# new_wildcard_label prints a random server-name label: a letter, then 7 to 11
+# letters or digits (8 to 12 characters).
+new_wildcard_label() {
+    local bytes length letters=abcdefghijklmnopqrstuvwxyz0123456789 label='' i
+    bytes=$(od -An -tu1 -N13 /dev/urandom) || die "could not read /dev/urandom"
+    read -r -a bytes <<<"$bytes"
+    length=$((8 + bytes[0] % 5))
+    label=${letters:bytes[1] % 26:1}
+    for ((i = 2; i <= length; i++)); do
+        label+=${letters:bytes[i] % 36:1}
+    done
+    printf '%s\n' "$label"
+}
+
+# choose_domain sets DOMAIN for a first installation given neither --domain nor
+# --no-domain: an own domain with a publicly trusted certificate is the default,
+# a bare IP the fallback the operator picks knowingly. It asks on the terminal;
+# with --yes or without a terminal it refuses.
+choose_domain() {
+    local answer prompt="Domain name for this server (recommended; it must resolve to this server), or empty for the bare IP: "
+    if [[ ${ASSUME_YES:-0} == 1 ]] || ! { printf '%s' "$prompt" >/dev/tty; } 2>/dev/null; then
+        usage_error "choose how clients reach this server: --domain NAME (recommended: a domain that resolves to this server, with a Let's Encrypt certificate) or --no-domain (fallback: the bare IP with a self-signed certificate; it works, but the server is easier to identify)"
+    fi
+    while :; do
+        read -r answer </dev/tty || die "no answer on the terminal; pass --domain NAME or --no-domain"
+        answer=${answer,,}
+        if [[ -z $answer ]]; then
+            if confirm "Use the bare IP with a self-signed certificate? It works, but the server is easier to identify (no server name, no publicly trusted certificate)."; then
+                DOMAIN=''
+                return
+            fi
+        elif valid_domain "$answer"; then
+            DOMAIN=$answer
+            return
+        else
+            printf 'Not a DNS name such as vpn.example.com.\n' >/dev/tty
+        fi
+        printf '%s' "$prompt" >/dev/tty
+    done
+}
+
 # resolve_options merges the options with a previous installation's settings.
 resolve_options() {
     HAVE_PREVIOUS=0
@@ -722,9 +912,27 @@ resolve_options() {
         DOMAIN=$OPT_DOMAIN
     elif ((OPT_NO_DOMAIN)); then
         DOMAIN=''
+    elif ((HAVE_PREVIOUS)) || [[ -n $OPT_WILDCARD_DOMAIN ]]; then
+        DOMAIN=$PREV_DOMAIN # --wildcard-domain is a choice too; it clears DOMAIN below
     else
-        DOMAIN=$PREV_DOMAIN
+        choose_domain
     fi
+    # --wildcard-domain (C17/I19, opt-in) replaces --domain; --domain or
+    # --no-wildcard turns it off. The label is kept while the domain is.
+    WILDCARD_DOMAIN=$S_WILDCARD_DOMAIN WILDCARD_LABEL=$S_WILDCARD_LABEL WILDCARD_MODE=$S_WILDCARD_MODE
+    if [[ -n $OPT_WILDCARD_DOMAIN ]]; then
+        DOMAIN=''
+        [[ $OPT_WILDCARD_DOMAIN == "$WILDCARD_DOMAIN" ]] || WILDCARD_LABEL=''
+        WILDCARD_DOMAIN=$OPT_WILDCARD_DOMAIN WILDCARD_MODE=cert
+        [[ -z $OPT_DNS_PROVIDER ]] || WILDCARD_MODE=dns
+        [[ -n $WILDCARD_LABEL ]] || WILDCARD_LABEL=$(new_wildcard_label)
+        if [[ $WILDCARD_MODE == dns && -z $OPT_DNS_TOKEN_FILE && ! -s $DNS_TOKEN ]]; then
+            usage_error "--dns-provider needs --dns-token-file (no token is installed yet)"
+        fi
+    elif [[ -n $OPT_DOMAIN ]] || ((OPT_NO_WILDCARD || OPT_NO_DOMAIN)); then
+        WILDCARD_DOMAIN='' WILDCARD_LABEL='' WILDCARD_MODE=''
+    fi
+    PREV_SERVER_NAME=$(server_name)
     if [[ -n $DOMAIN && $PORT != 443 ]]; then
         die "--domain needs port 443: the CA validates the domain with TLS-ALPN-01 on TCP 443"
     fi
@@ -782,6 +990,15 @@ resolve_options() {
         warn "endpoint hopping does not work with --domain $DOMAIN (the relay would refuse to start); endpoint hopping is turned off"
         HOP_PREFIX='' HOP_PORTS=''
     fi
+    # The same holds for the relay's own wildcard certificate (DNS-01); a
+    # wildcard certificate you supply (--wildcard-cert) works with hopping.
+    if [[ $WILDCARD_MODE == dns && -n $HOP_PREFIX$HOP_PORTS ]]; then
+        if [[ -n $OPT_DNS_PROVIDER$OPT_HOP_PREFIX$OPT_HOP_PORTS ]]; then
+            usage_error "endpoint hopping needs a certificate file; use --wildcard-cert instead of --dns-provider or drop --hop-prefix/--hop-ports (--no-hop)"
+        fi
+        warn "endpoint hopping does not work with --dns-provider (the relay would refuse to start); endpoint hopping is turned off"
+        HOP_PREFIX='' HOP_PORTS=''
+    fi
     if [[ -n $OPT_HOP_PREFIX ]]; then
         # Hop addresses drop new TCP and other UDP, so the prefix must not hold
         # an address this host uses for anything else.
@@ -792,6 +1009,19 @@ resolve_options() {
     if [[ -n $HOP_PORTS ]]; then
         local first=${HOP_PORTS%-*} last=${HOP_PORTS#*-}
         ((PORT < first || PORT > last)) || die "--hop-ports $HOP_PORTS contains the relay port $PORT"
+    fi
+    EXIT_ADDRESS=${OPT_EXIT_ADDRESS:-$S_EXIT_ADDRESS}
+    ((OPT_NO_EXIT_ADDRESS == 0)) || EXIT_ADDRESS=''
+    if [[ -n $OPT_EXIT_ADDRESS ]]; then
+        valid_exit_addresses "$OPT_EXIT_ADDRESS" ||
+            usage_error "--exit-address takes one or two addresses, at most one IPv4 and one IPv6, separated by a comma"
+        local exit
+        for exit in ${OPT_EXIT_ADDRESS//,/ }; do
+            [[ $exit != "${OPT_HOST:-$S_HOST}" ]] ||
+                die "--exit-address $exit is the entry address (--host); the exit must be a second address of this server"
+            host_has_address "$exit" ||
+                die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
+        done
     fi
     NO_PERSONA=$S_NO_PERSONA
     ((OPT_NO_PERSONA == 0)) || NO_PERSONA=1
@@ -812,6 +1042,11 @@ resolve_options() {
     FLOW_DUP=$S_FLOW_DUP
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
+    TCP_TERM=$S_TCP_TERM EARLY_DATA=$S_EARLY_DATA
+    ((OPT_TCP_TERM == 0)) || TCP_TERM=1
+    ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
+    ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
+    ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
     R2_HOST=${OPT_R2_HOST:-$S_R2_HOST}
     ((OPT_NO_R2 == 0)) || R2_HOST=''
 
@@ -820,8 +1055,11 @@ resolve_options() {
             confirm "The port changes from $PREV_PORT to $PORT, so the QR codes of the $CLIENTS_BEFORE existing client(s) and device(s) and $CODES_BEFORE code(s) stop working. Continue?" ||
                 die "cancelled"
         fi
-        if [[ $DOMAIN != "$PREV_DOMAIN" ]]; then
-            confirm "The certificate changes (${PREV_DOMAIN:-self-signed} to ${DOMAIN:-self-signed}), so the QR codes of the $CLIENTS_BEFORE existing client(s) and device(s) and $CODES_BEFORE code(s) stop working. Continue?" ||
+        # The QR codes carry the server name, or the self-signed certificate's pin without one.
+        local name
+        name=$(S_DOMAIN=$DOMAIN S_WILDCARD_DOMAIN=$WILDCARD_DOMAIN S_WILDCARD_LABEL=$WILDCARD_LABEL server_name)
+        if [[ $name != "$PREV_SERVER_NAME" ]]; then
+            confirm "The certificate changes (${PREV_SERVER_NAME:-self-signed} to ${name:-self-signed}), so the QR codes of the $CLIENTS_BEFORE existing client(s) and device(s) and $CODES_BEFORE code(s) stop working. Continue?" ||
                 die "cancelled"
         fi
     fi
@@ -915,8 +1153,16 @@ install_relay_binary() {
     mkdir -p "${RELAY_BIN%/*}"
     temporary=$(mktemp "${RELAY_BIN%/*}/.cuven-wg-relay.XXXXXX")
     if cat "$WORK/cuven-wg-relay" >"$temporary" && chmod 0755 "$temporary" && chown root:root "$temporary" &&
-        "$temporary" -generate-key >/dev/null 2>&1 && mv -f "$temporary" "$RELAY_BIN"; then
-        return 0
+        "$temporary" -generate-key >/dev/null 2>&1; then
+        # The opt-ins are checked on the new binary before it replaces the old
+        # one, so a refusal leaves the server as it was.
+        if ! check_relay_features "$temporary"; then
+            rm -f "$temporary"
+            exit 1
+        fi
+        if mv -f "$temporary" "$RELAY_BIN"; then
+            return 0
+        fi
     fi
     rm -f "$temporary"
     die "the cuven-wg-relay binary does not run on this machine ($ARCH)"
@@ -1138,6 +1384,8 @@ write_settings() {
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
+        printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
+        printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
     } | write_file "$SETTINGS" 0600 root:root || die "could not write $SETTINGS"
 }
 
@@ -1382,6 +1630,11 @@ setup_wireguard() {
 
 setup_tls() {
     local resolved
+    if [[ $S_WILDCARD_MODE == cert && $WILDCARD_MODE != cert ]]; then
+        # Your wildcard certificate is not kept as a pinned self-signed one.
+        remove_secret_file "$TLS_KEY"
+        rm -f -- "$TLS_CERT"
+    fi
     if [[ -n $DOMAIN ]]; then
         resolved=$(getent ahosts "$DOMAIN" 2>/dev/null | awk '{ print $1 }' | sort -u | tr '\n' ' ' || true)
         if [[ -z $resolved ]]; then
@@ -1391,8 +1644,13 @@ setup_tls() {
         fi
         return 0
     fi
-    if [[ -s $TLS_CERT && -s $TLS_KEY ]] && "$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT" >/dev/null 2>&1; then
-        log "Keeping the existing self-signed certificate"
+    if [[ $WILDCARD_MODE == dns ]]; then
+        return 0 # the relay gets its certificate with DNS-01
+    fi
+    if [[ -n $OPT_WILDCARD_CERT ]]; then
+        install_wildcard_cert
+    elif [[ -s $TLS_CERT && -s $TLS_KEY ]] && "$RELAY_BIN" -print-pin -tls-cert "$TLS_CERT" >/dev/null 2>&1; then
+        log "Keeping the existing ${WILDCARD_MODE:+wildcard}${WILDCARD_MODE:-self-signed} certificate"
     else
         if [[ -e $TLS_CERT || -e $TLS_KEY ]] && ((CLIENTS_BEFORE > 0)); then
             confirm "The certificate in $TLS_DIR is incomplete; a new one changes the pin, so existing QR codes stop working. Continue?" ||
@@ -1414,12 +1672,59 @@ setup_tls() {
     chmod 0644 "$TLS_CERT"
 }
 
-# relay_has_flag reports whether the installed relay binary knows -NAME. The
+# install_wildcard_cert installs the --wildcard-cert chain and --wildcard-key
+# as the relay's certificate after checking that the relay reads them and, with
+# OpenSSL, that the certificate covers the random name.
+install_wildcard_cert() {
+    "$RELAY_BIN" -print-pin -tls-cert "$OPT_WILDCARD_CERT" >/dev/null 2>&1 ||
+        die "--wildcard-cert is not a PEM certificate the relay reads"
+    if command -v openssl >/dev/null; then
+        openssl x509 -noout -checkhost "$WILDCARD_LABEL.$WILDCARD_DOMAIN" -in "$OPT_WILDCARD_CERT" 2>/dev/null |
+            grep -q 'does match' || die "--wildcard-cert does not cover *.$WILDCARD_DOMAIN"
+    fi
+    remove_secret_file "$TLS_KEY"
+    write_file "$TLS_KEY" 0600 "$RELAY_USER:$RELAY_USER" <"$OPT_WILDCARD_KEY" || die "could not install --wildcard-key"
+    write_file "$TLS_CERT" 0644 root:root <"$OPT_WILDCARD_CERT" || die "could not install --wildcard-cert"
+    log "Installed the wildcard certificate for *.$WILDCARD_DOMAIN; rerun the installer with new files before it expires"
+}
+
+# setup_dns_token installs the --dns-token-file token for the relay's DNS-01
+# (systemd credential dns-token), and deletes it when DNS-01 is off.
+setup_dns_token() {
+    if [[ $WILDCARD_MODE != dns ]]; then
+        if [[ -e $DNS_TOKEN ]]; then
+            remove_secret_file "$DNS_TOKEN"
+            log "Deleted the DNS provider token $DNS_TOKEN"
+        fi
+        return 0
+    fi
+    if [[ -n $OPT_DNS_TOKEN_FILE ]]; then
+        tr -d '\r\n' <"$OPT_DNS_TOKEN_FILE" | write_file "$DNS_TOKEN" 0600 root:root ||
+            die "could not write $DNS_TOKEN"
+    fi
+    [[ -s $DNS_TOKEN ]] || die "$DNS_TOKEN is missing; pass --dns-token-file"
+}
+
+# check_relay_features fails, with a message, when the relay binary given
+# cannot run an opt-in that is on (rather than dropping it silently).
+check_relay_features() {
+    if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
+        log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
+        return 1
+    fi
+    if ((EARLY_DATA)) && ! relay_has_flag early-data "$1"; then
+        log "error: this relay build has no -early-data; update it or pass --no-early-data"
+        return 1
+    fi
+}
+
+# relay_has_flag reports whether the relay binary (the installed one, or the
+# second argument) knows -NAME. The
 # help text is captured first: grep -q closing the pipe early would make the
 # relay die of SIGPIPE, which pipefail reports as a failure.
 relay_has_flag() {
     local help
-    help=$("$RELAY_BIN" -h 2>&1 || true)
+    help=$("${2:-$RELAY_BIN}" -h 2>&1 || true)
     grep -q -- "^  -$1\b" <<<"$help"
 }
 
@@ -1483,9 +1788,15 @@ write_unit() {
     local arguments="-https3 -listen :$PORT -upstream 127.0.0.1:$WG_PORT -tcp-decoy=true -key-file /etc/cuven/relay-keys"
     arguments+=" -enroll-key-file /etc/cuven/enroll-keys -enroll-socket /run/cuven-enroll.sock"
     arguments+=" -max-peers 512 -max-peers-per-ip 16 -max-sessions-per-key 4"
+    local credential=''
     if [[ -n $DOMAIN ]]; then
         # The ACME account and certificates go to $STATE_DIRECTORY/acme.
         arguments+=" -acme-domain $DOMAIN"
+    elif [[ $WILDCARD_MODE == dns ]]; then
+        relay_has_flag acme-wildcard || die "this relay build has no -acme-wildcard; update it or use --wildcard-cert"
+        # The token reaches the relay only as the systemd credential dns-token.
+        arguments+=" -acme-wildcard $WILDCARD_DOMAIN -dns-provider cloudflare"
+        credential="LoadCredential=dns-token:/etc/cuven/dns-token"
     else
         arguments+=" -tls-cert /etc/cuven/tls/cert.pem -tls-key /etc/cuven/tls/key.pem"
     fi
@@ -1539,6 +1850,15 @@ write_unit() {
         fi
     fi
     # Selective duplication (DESIGN19 LOSSY-E, experimental): offered to clients that ask for it.
+    # TCP-TERM and 0-RTT (实验性, opt-in; check_relay_features refused a build
+    # without them). The unit always runs -https3 with the loopback
+    # upstream 127.0.0.1:$WG_PORT that -tcp-termination needs.
+    if ((TCP_TERM)); then
+        [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
+            die "--tcp-termination needs -https3 and a loopback upstream"
+        arguments+=" -tcp-termination"
+    fi
+    ((EARLY_DATA == 0)) || arguments+=" -early-data"
     if ((FLOW_DUP)); then
         if relay_has_flag flow-duplication; then
             arguments+=" -flow-duplication"
@@ -1565,6 +1885,15 @@ EOF
             warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
         fi
     fi
+    # Entry/exit split: the WireGuard path's SNAT is cuvenctl firewall-up's; the
+    # relay's own dials toward destinations (TCP termination) leave from it too.
+    if [[ -n $EXIT_ADDRESS ]]; then
+        if relay_has_flag exit-address; then
+            arguments+=" -exit-address $EXIT_ADDRESS"
+        else
+            warn "this relay build has no -exit-address; the tunnel's forwarded traffic leaves from $EXIT_ADDRESS, the relay's own connections after an update"
+        fi
+    fi
     # Endpoint hopping (R-07, experimental): the system part is cuvenctl
     # firewall-up's; the relay offers it only when its build has the flags.
     if [[ -n $HOP_PREFIX$HOP_PORTS ]]; then
@@ -1574,6 +1903,12 @@ EOF
         else
             warn "this relay build does not offer endpoint hopping yet; the addresses and ports are set up, and clients will hop once a relay update offers it"
         fi
+    fi
+    # TCP-TERM's own-address egress block and -exit-address read the host's
+    # addresses over netlink; without it the relay cannot see them.
+    local netlink=''
+    if ((TCP_TERM)) || [[ -n $EXIT_ADDRESS ]]; then
+        netlink=' AF_NETLINK'
     fi
     write_file "$UNIT_FILE" 0644 root:root <<EOF || die "could not write $UNIT_FILE"
 # Written by cuven-install.sh.
@@ -1595,6 +1930,7 @@ RestartSec=5s
 UMask=0077
 StateDirectory=cuven-relay
 StateDirectoryMode=0700
+$credential
 LimitNOFILE=65536
 LimitCORE=0
 NoNewPrivileges=yes
@@ -1610,7 +1946,7 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX$netlink
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
@@ -1832,6 +2168,7 @@ main() {
     setup_time_sync
     setup_wireguard
     setup_tls
+    setup_dns_token
     setup_decoy
     write_unit
     open_firewall
@@ -1843,6 +2180,11 @@ main() {
 
     local certificate="a self-signed certificate"
     [[ -z $DOMAIN ]] || certificate="a Let's Encrypt certificate for $DOMAIN"
+    if [[ $WILDCARD_MODE == dns ]]; then
+        certificate="a wildcard certificate for *.$WILDCARD_DOMAIN (DNS-01 through Cloudflare); clients send $WILDCARD_LABEL.$WILDCARD_DOMAIN"
+    elif [[ $WILDCARD_MODE == cert ]]; then
+        certificate="your wildcard certificate for *.$WILDCARD_DOMAIN; clients send $WILDCARD_LABEL.$WILDCARD_DOMAIN"
+    fi
     log ""
     log "Cuven Solomon is installed: relay on UDP and TCP $PORT of $HOST with $certificate."
     log "Network tuning ($SYSCTL_FILE): $TUNING."
@@ -1861,6 +2203,16 @@ main() {
     if ((PEER_SCRUB_IN_EFFECT)); then
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
+    if ((TCP_TERM)); then
+        log "TCP termination (experimental): on for clients that ask for it; --no-tcp-termination turns it off."
+        warn "中继会看到经它终结的 TCP 连接的目的地址、端口和字节流（在进程内存中），目的网站看到服务器的 TCP。"
+        warn "the relay sees the destination address, port and bytes of each TCP connection it terminates (in its process memory), and websites see the server's TCP."
+    fi
+    if ((EARLY_DATA)); then
+        log "0-RTT for 快速恢复连接 (experimental): on; --no-early-data turns it off."
+        warn "0-RTT 的连接请求没有前向保密。"
+        warn "the connect request sent in 0-RTT has no forward secrecy."
+    fi
     if ((PQ_PSK)); then
         log "Post-quantum pre-shared key rotation (experimental): on; --no-pq-psk turns it off."
     fi
@@ -1872,6 +2224,9 @@ main() {
     if ((!DECOY_DIR)) && [[ -z $DECOY_URL ]]; then
         warn "没有伪装站点：所有不是 Cuven 授权连接的请求都得到一个普通的 404，服务器还声明 HTTP/3（alt-svc）且不发送 Server 头，主动探测可以把它与普通网站区分开。推荐：--decoy-url（你控制的网站）或 --decoy-dir。"
         warn "no decoy site: every request that is not an authorized Cuven carrier gets a plain 404 from a server that announces HTTP/3 (alt-svc) and sends no Server header, which an active prober can tell apart from an ordinary website. Recommended: --decoy-url URL (a site you control) or --decoy-dir PATH."
+    fi
+    if [[ $WILDCARD_MODE == dns ]]; then
+        warn "the Cloudflare token in $DNS_TOKEN lets whoever controls this server edit the DNS of every zone it covers: give it DNS:Edit on $WILDCARD_DOMAIN only. --no-wildcard deletes it."
     fi
     log "Manage it with: cuvenctl code add NAME | code close NAME | device revoke NAME | add-client NAME | list | status | uninstall"
 }
@@ -1887,15 +2242,26 @@ fingerprint_advice() {
     if ((DECOY_DIR)) || [[ -n $DECOY_URL ]]; then
         decoy=1
     fi
-    if [[ -z $DOMAIN ]]; then
-        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。推荐使用 --domain 加 --decoy-dir 或 --decoy-url。"
-        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. Recommended: --domain with --decoy-dir or --decoy-url. A bare IP still works fully."
-        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name. Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
+    if [[ -z $DOMAIN$WILDCARD_DOMAIN ]]; then
+        warn "没有域名：客户端连接时不发送服务器名称（SNI），证书是自签名并由二维码固定，未设置伪装站点时探测只得到中继的默认回应，因此这台服务器更容易被识别。这是裸 IP 备用方案，默认方式是使用你自己的域名：--domain 加 --decoy-dir 或 --decoy-url。裸 IP 仍可完全正常使用。"
+        warn "no domain: clients send no server name (SNI), the certificate is self-signed and pinned by the QR code, and without a decoy probes get the relay's default answer, so this server is easier to identify. This is the bare-IP fallback; the default is your own domain: --domain NAME with --decoy-dir or --decoy-url. A bare IP still works fully."
+        FINGERPRINT_NOTE="Easier to identify: bare IP without a server name (the fallback; self-signed certificate). Recommended: --domain NAME with --decoy-dir PATH or --decoy-url URL."
     elif ((!decoy)); then
         warn "没有伪装站点：探测只得到中继的默认回应。推荐使用 --decoy-dir 或 --decoy-url。"
         warn "no decoy: probes get the relay's built-in default answer (a plain 404). Recommended: --decoy-dir PATH or --decoy-url URL."
         FINGERPRINT_NOTE="Easier to identify: no decoy site. Recommended: --decoy-dir PATH or --decoy-url URL."
     fi
+}
+
+# host_has_address succeeds when $1 is a global address of an interface of
+# this host.
+host_has_address() {
+    local line fields
+    while IFS= read -r line; do
+        read -r -a fields <<<"$line"
+        [[ ${#fields[@]} -ge 4 && ${fields[3]%/*} == "$1" ]] && return 0
+    done < <(ip -o -4 addr show scope global 2>/dev/null || true; ip -o -6 addr show scope global 2>/dev/null || true)
+    return 1
 }
 
 # warn_other_tunnels warns when other tunnel or proxy software listens on

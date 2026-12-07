@@ -11,8 +11,8 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 )
 
-// errBBR3NotInstallable: BBRv3 has no patch-19 adapter yet (agile's), so a bb3 grant is withdrawn.
-var errBBR3NotInstallable = errors.New("BBRv3 cannot be installed yet")
+// errBBR3NotInstallable: BBRv3 is not allowed on this relay (bbr3Allowed), so a bb3 grant is withdrawn.
+var errBBR3NotInstallable = errors.New("BBRv3 is not allowed on this relay")
 
 // errBreakerNotInstallable: 断路器 is NewReno plus patch 15's datagram bypass, which the relay does not wire yet
 // (the relay-side bypass belongs in cuventransport/https3_relay.go, edge's), so a tcc grant is withdrawn rather than
@@ -27,8 +27,11 @@ var errBreakerNotInstallable = errors.New("the breaker cannot be installed yet")
 // (cuventransport/downlink_cc.go). Which positions are offered at all is flags_cc.go's (breakerAvailable,
 // bbr3Available).
 func downlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
-	return installDownlink(conn, controller, breakerAvailable, bbr3Allowed(bbr3.GatePassed, bbr3Available))
+	return installDownlink(conn, controller, breakerAvailable, bbr3Allowed(bbr3.Allowed(), bbr3Available))
 }
+
+// newDownlinkBBR3 makes a session's BBRv3 (agile's patch-19 adapter); tests replace it.
+var newDownlinkBBR3 = bbr3.NewQUIC
 
 // installDownlink is downlinkSwitch with its two switches as parameters: breaker (the bypass is wired) and bbr3
 // (bbr3Allowed holds).
@@ -43,7 +46,7 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		if !bbr3 {
 			return errBBR3NotInstallable
 		}
-		return errBBR3NotInstallable // until agile's adapter for congestion.Controller lands
+		return conn.SetCongestionControl(newDownlinkBBR3())
 	}
 	return fmt.Errorf("no downlink controller for NEG position %d", controller)
 }

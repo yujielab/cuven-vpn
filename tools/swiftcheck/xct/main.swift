@@ -54,6 +54,14 @@ XCTMain([
         ("testVersionTextCarriesTheCommit", DiagnosticsTests.testVersionTextCarriesTheCommit),
         ("testTheReportAndTheExtensionRowNameTheBuild", DiagnosticsTests.testTheReportAndTheExtensionRowNameTheBuild),
         ("testServerIPRowOnlyWhileMarked", DiagnosticsTests.testServerIPRowOnlyWhileMarked),
+        ("testRoutingRowNamesDeviceCommunication", DiagnosticsTests.testRoutingRowNamesDeviceCommunication),
+        ("testKeyExchangeRowsWhileConnected", DiagnosticsTests.testKeyExchangeRowsWhileConnected),
+        ("testDNSKeyExchangeRowOnlyForTheSystemsDoH", DiagnosticsTests.testDNSKeyExchangeRowOnlyForTheSystemsDoH),
+        ("testLastStopRecord", DiagnosticsTests.testLastStopRecord),
+        ("testCorePanicRowAndBound", DiagnosticsTests.testCorePanicRowAndBound),
+        ("testSharedApplicationIdentifierIsNamed", DiagnosticsTests.testSharedApplicationIdentifierIsNamed),
+        ("testStartConfigurationFallsBackToTheMirrorOnly", DiagnosticsTests.testStartConfigurationFallsBackToTheMirrorOnly),
+        ("testMirrorUseIsShown", DiagnosticsTests.testMirrorUseIsShown),
     ]),
     testCase([
         ("testLiteralMessages", AppMessageRouteTests.testLiteralMessages),
@@ -440,6 +448,7 @@ XCTMain([
         ("testLiveProtection", TunnelStatsTests.testLiveProtection),
         ("testConfiguredProtection", TunnelStatsTests.testConfiguredProtection),
         ("testServerIPMarkIsSentOnlyWhileTrue", TunnelStatsTests.testServerIPMarkIsSentOnlyWhileTrue),
+        ("testCorePanicIsBoundedAndOmittedWhenEmpty", TunnelStatsTests.testCorePanicIsBoundedAndOmittedWhenEmpty),
     ]),
     testCase([
         ("testCuvenSolomonWithCoverFromTheServer", ProtectionStatusTests.testCuvenSolomonWithCoverFromTheServer),
@@ -451,6 +460,7 @@ XCTMain([
         ("testConfiguredDNSRowNamesTheExemptionResolver", ProtectionStatusTests.testConfiguredDNSRowNamesTheExemptionResolver),
         ("testSettingsDNSRowFollowsTheInstalledResolver", ProtectionStatusTests.testSettingsDNSRowFollowsTheInstalledResolver),
         ("testInstallsResolverMirrorsTheExtension", ProtectionStatusTests.testInstallsResolverMirrorsTheExtension),
+        ("testDeviceCommunicationFollowsTheSystemServices", ProtectionStatusTests.testDeviceCommunicationFollowsTheSystemServices),
     ]),
     testCase([
         ("testTheCoverShowsFromDeactivationUntilTheSceneIsActiveAgain", LocalHardeningTests.testTheCoverShowsFromDeactivationUntilTheSceneIsActiveAgain),
@@ -491,6 +501,7 @@ XCTMain([
         ("testAPickerRunCountsOnlyOnHTTP3", TunnelCCTests.testAPickerRunCountsOnlyOnHTTP3),
         ("testAnArmChangesOnlyAfterAnHTTP3Connection", TunnelCCTests.testAnArmChangesOnlyAfterAnHTTP3Connection),
         ("testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice", TunnelCCTests.testSnapshotCarriesTheControllerOnlyForAnExperimentalChoice),
+        ("testTCPTermsBBRv1ReachesTheLine", TunnelCCTests.testTCPTermsBBRv1ReachesTheLine),
         ("testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest", asyncTest(TunnelCCTests.testRecorderReadsTheCarrierWhenUpAndBeforeKeepingASpeedTest)),
     ]),
     testCase([
@@ -522,6 +533,7 @@ XCTMain([
         ("testFailClosedStartUsesOrAwaitsTheEarlyInstall", StartPipelineTests.testFailClosedStartUsesOrAwaitsTheEarlyInstall),
         ("testRowIsLockedWithFallback", StartPipelineTests.testRowIsLockedWithFallback),
         ("testWakeSwitchOffKeepsTodaysRule", StartPipelineTests.testWakeSwitchOffKeepsTodaysRule),
+        ("testEveryStartAttemptIsBounded", StartPipelineTests.testEveryStartAttemptIsBounded),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
