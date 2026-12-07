@@ -72,7 +72,7 @@ func TestRelayCounters(t *testing.T) {
 		"carrier_capsules_sent": 0, "carrier_downlink_bbr3": 0, "carrier_downlink_breaker": 0, "carrier_downlink_withdrawn": 0,
 		"carrier_split_pieces_sent": 0, "carrier_split_pieces_received": 0, "carrier_split_incomplete": 0,
 		"carrier_sendq_overflow": 0, "carrier_sendq_codel": 0, "carrier_tcp_streams": 0, "carrier_tcp_refused": 0,
-		"carrier_tcp_dial_failed": 0, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
+		"carrier_tcp_dial_failed": 0, "carrier_cc_bbr1": 0, "carrier_cc_bbr3": 0, "decoy_requests": 1, "mirage_valid": 1, "mirage_replays": 1,
 		"mirage_misses": 1, "twin_splices": 2, "twin_refused": 0}
 	deadline := time.Now().Add(3 * time.Second)
 	for {

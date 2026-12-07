@@ -3,6 +3,9 @@ package cuventransport
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,9 +14,12 @@ import (
 	"os"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -58,6 +64,12 @@ func TestEgressMatchesForwardRules(t *testing.T) {
 			t.Errorf("%s: allowed %v, want %v", address, got, want)
 		}
 	}
+	// EgressAllow (tests and the lab) lifts exactly its prefixes.
+	p.allow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	if !p.allowed(netip.MustParseAddrPort("127.0.0.1:8080")) || p.allowed(netip.MustParseAddrPort("[::1]:8080")) ||
+		p.allowed(netip.MustParseAddrPort("169.254.169.254:80")) {
+		t.Fatal("EgressAllow lifted the wrong destinations")
+	}
 }
 
 func equalPrefixes(a, b []netip.Prefix) bool {
@@ -75,21 +87,16 @@ func equalPrefixes(a, b []netip.Prefix) bool {
 // trmRelay starts a relay offering trm whose egress also allows loopback (the test's destinations).
 func trmRelay(t *testing.T, cfg RelayConfig) *https3Fixture {
 	t.Helper()
-	old := newEgress
-	newEgress = func() *egressPolicy {
-		p := newEgressPolicy()
-		var deny []netip.Prefix
-		for _, prefix := range p.deny {
-			if !prefix.Addr().IsLoopback() {
-				deny = append(deny, prefix)
-			}
-		}
-		p.deny, p.ownFunc = deny, func() []netip.Addr { return nil }
-		return p
-	}
-	t.Cleanup(func() { newEgress = old })
+	f, _ := trmRelayCounters(t, cfg)
+	return f
+}
+
+func trmRelayCounters(t *testing.T, cfg RelayConfig) (*https3Fixture, *RelayCounters) {
+	t.Helper()
+	cfg.EgressAllow = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	cfg.Negotiation.Offer = NegSetOf(NegTrm)
-	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: &RelayCounters{}})
+	counters := &RelayCounters{}
+	return startHTTPS3Relay(t, cfg, HTTPS3Options{Counters: counters}), counters
 }
 
 // trmSession opens an authorized carrier session asking for trm and returns its authorization and whether the
@@ -301,5 +308,159 @@ func TestTCPTermSessionEndClosesStreams(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream outlived its connection")
+	}
+}
+
+// TestTCPTermLeavesFromExitAddress: with an exit address of the destination's family, the relay's dial leaves from it
+// (installer --exit-address); a destination of the other family uses the default.
+func TestTCPTermLeavesFromExitAddress(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	seen := make(chan net.Addr, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			seen <- c.RemoteAddr()
+			c.Close()
+		}
+	}()
+	dial := exitDialer([]netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.2")})
+	c, err := dial(t.Context(), ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if from := (<-seen).(*net.TCPAddr).IP.String(); from != "127.0.0.2" {
+		t.Fatalf("the destination saw %s, want the exit address 127.0.0.2", from)
+	}
+}
+
+// TestTCPTermDownlinkController: a session granted trm runs the loss-tolerant downlink controller (BBRv1 through
+// patch 19, counted in carrier_cc_bbr1); a session without trm keeps the relay-wide one.
+func TestTCPTermDownlinkController(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f, counters := trmRelayCounters(t, RelayConfig{Key: key})
+	if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, 0); granted {
+		t.Fatal("trm granted unasked")
+	}
+	if n := counters.CarrierCCBBR1.Load(); n != 0 {
+		t.Fatalf("a session without trm got BBRv1 (%d)", n)
+	}
+	if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, NegSetOf(NegTrm)); !granted {
+		t.Fatal("trm not granted")
+	}
+	if n := counters.CarrierCCBBR1.Load(); n != 1 {
+		t.Fatalf("carrier_cc_bbr1 %d after a trm session, want 1 (the real switch must succeed)", n)
+	}
+}
+
+// TestApplyTrmDownlink: only trm without a downlink grant of its own (tcc, bb3) is switched; a failed or panicking
+// switch is not counted and leaves the session as it was.
+func TestApplyTrmDownlink(t *testing.T) {
+	old := trmSwitch
+	t.Cleanup(func() { trmSwitch = old })
+	var calls int
+	var result error
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { calls++; return result }
+	h := &relayHub{counters: &RelayCounters{}}
+	conn := &quic.Conn{}
+	for _, c := range []struct {
+		bits NegSet
+		want bool
+	}{{0, false}, {NegSetOf(NegTrm, NegBB3), false}, {NegSetOf(NegTrm, NegTCC), false}, {NegSetOf(NegTrm), true}} {
+		calls = 0
+		if got := h.applyTrmDownlink(conn, grant{bits: c.bits}); got != c.want || (calls == 1) != c.want {
+			t.Fatalf("%v: switched %v (%d calls), want %v", c.bits, got, calls, c.want)
+		}
+	}
+	result = errors.New("refused")
+	if h.applyTrmDownlink(conn, grant{bits: NegSetOf(NegTrm)}) {
+		t.Fatal("a failed switch reported success")
+	}
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { panic("boom") }
+	if h.applyTrmDownlink(conn, grant{bits: NegSetOf(NegTrm)}) {
+		t.Fatal("a panicking switch reported success")
+	}
+	if n := h.counters.CarrierCCBBR1.Load(); n != 1 {
+		t.Fatalf("carrier_cc_bbr1 %d, want 1 (only the successful switch)", n)
+	}
+}
+
+// TestApplyTrmDownlinkWhenConfirmed (R1): a 快速恢复连接 session granted trm gets the controller once its handshake
+// is confirmed, not before; a session that ends first gets nothing.
+func TestApplyTrmDownlinkWhenConfirmed(t *testing.T) {
+	old := trmSwitch
+	t.Cleanup(func() { trmSwitch = old })
+	var calls atomic.Int32
+	trmSwitch = func(*quic.Conn, congestion.Controller) error { calls.Add(1); return nil }
+	h := &relayHub{counters: &RelayCounters{}}
+	confirmed := make(chan struct{})
+	done := h.applyTrmDownlinkWhenConfirmed(t.Context(), &quic.Conn{}, grant{bits: NegSetOf(NegTrm)}, confirmed)
+	time.Sleep(20 * time.Millisecond)
+	if calls.Load() != 0 {
+		t.Fatal("switched before the handshake was confirmed")
+	}
+	close(confirmed)
+	<-done
+	if calls.Load() != 1 || h.counters.CarrierCCBBR1.Load() != 1 {
+		t.Fatalf("after confirmation: %d switches, carrier_cc_bbr1 %d; want 1 and 1", calls.Load(), h.counters.CarrierCCBBR1.Load())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done = h.applyTrmDownlinkWhenConfirmed(ctx, &quic.Conn{}, grant{bits: NegSetOf(NegTrm)}, make(chan struct{}))
+	cancel()
+	<-done
+	if calls.Load() != 1 {
+		t.Fatal("switched a session that ended before confirmation")
+	}
+}
+
+// TestTrmControllerFollowsBBR3: with TrmBBR3 (the relay's -bbr3-experimental, or the gate) a trm session gets BBRv3
+// and counts in carrier_cc_bbr3; without it BBRv1 in carrier_cc_bbr1. End to end, through patch 19.
+func TestTrmControllerFollowsBBR3(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		old := TrmBBR3
+		TrmBBR3 = func() bool { return on }
+		key := bytes.Repeat([]byte{7}, KeySize)
+		f, counters := trmRelayCounters(t, RelayConfig{Key: key})
+		if _, granted := trmSession(t, newH3Client(t, f.mustDial(t)), key, NegSetOf(NegTrm)); !granted {
+			t.Fatal("trm not granted")
+		}
+		bbr1, bbr3 := counters.CarrierCCBBR1.Load(), counters.CarrierCCBBR3.Load()
+		if on && (bbr3 != 1 || bbr1 != 0) || !on && (bbr1 != 1 || bbr3 != 0) {
+			t.Errorf("TrmBBR3 %v: carrier_cc_bbr1 %d, carrier_cc_bbr3 %d", on, bbr1, bbr3)
+		}
+		if c, _ := trmController(); on != (fmt.Sprintf("%T", c) == fmt.Sprintf("%T", bbr3NewQUICForTest())) {
+			t.Errorf("TrmBBR3 %v: controller %T", on, c)
+		}
+		TrmBBR3 = old
+	}
+}
+
+// TestTCPTermRaisesStreamWindow: every spliced CONNECT stream gets the carrier's raised receive window right after
+// its 200, so an upload never waits on auto-tuning (shape's stalled run); refused streams get none.
+func TestTCPTermRaisesStreamWindow(t *testing.T) {
+	old := raiseConnectWindow
+	t.Cleanup(func() { raiseConnectWindow = old })
+	var raised atomic.Int32
+	raiseConnectWindow = func(w http.ResponseWriter) { raised.Add(1); old(w) }
+	key := bytes.Repeat([]byte{7}, KeySize)
+	f := trmRelay(t, RelayConfig{Key: key})
+	client := newH3Client(t, f.mustDial(t))
+	authorization, _ := trmSession(t, client, key, NegSetOf(NegTrm))
+	if _, status := connectTCP(t, client, echoServer(t), authorization); status != http.StatusOK {
+		t.Fatalf("CONNECT got %d", status)
+	}
+	if _, status := connectTCP(t, client, "169.254.169.254:80", authorization); status != http.StatusForbidden {
+		t.Fatalf("CONNECT to metadata got %d", status)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for raised.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := raised.Load(); n != 1 {
+		t.Fatalf("%d streams raised, want 1 (the spliced one)", n)
 	}
 }

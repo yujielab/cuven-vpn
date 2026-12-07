@@ -229,6 +229,12 @@ ip)
             echo "2: eth0    inet6 2001:db8:1::10/64 scope global dynamic mngtmpaddr \\       valid_lft 86000sec preferred_lft 14000sec"
         fi
         ;;
+    "-o -4 addr show scope global")
+        echo "2: eth0    inet ${STUB_ADDRESS4:-45.76.10.20}/24 brd 45.76.10.255 scope global eth0\\       valid_lft forever preferred_lft forever"
+        for address in ${STUB_EXTRA_ADDRESS4:-}; do
+            echo "2: eth0    inet $address/32 scope global eth0\\       valid_lft forever preferred_lft forever"
+        done
+        ;;
     "-o -6 addr show scope global")
         for address in ${STUB_IPV6_GLOBAL:-}; do
             echo "2: eth0    inet6 $address/64 scope global dynamic \\       valid_lft 86000sec preferred_lft 14000sec"

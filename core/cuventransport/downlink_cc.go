@@ -1,10 +1,14 @@
 package cuventransport
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 )
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
@@ -48,6 +52,66 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 }
 
 var errDownlinkSwitch = errors.New("downlink controller switch panicked")
+
+// TrmBBR3 reports whether sessions granted trm get BBRv3 rather than BBRv1: cuven-wg-relay sets it to bbr3's rule
+// (the gate passed, or the operator's -bbr3-experimental). Nil: BBRv1. Set it before the relay starts.
+var TrmBBR3 func() bool
+
+// trmController is the loss-tolerant downlink controller of a session granted trm (TCP-TERM, the lead's decision on
+// hs's smoke: with BBR both ends, 1-3 % loss stays near Hysteria 2's band where NewReno collapses): BBRv3 (agile's
+// bbr3.NewQUIC) when TrmBBR3 says so, else BBRv1 (the fork's internal/congestion/bbr), and the counter of the
+// controller it is. Only trm sessions get it, and only when they were granted no downlink controller of their own
+// (tcc, bb3).
+func trmController() (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
+	if TrmBBR3 != nil && TrmBBR3() {
+		return bbr3.NewQUIC(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
+	}
+	return congestion.BBRv1(), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
+}
+
+// trmSwitch installs controller on conn (patch 19's Conn.SetCongestionControl); tests replace it.
+var trmSwitch = func(conn *quic.Conn, controller congestion.Controller) error {
+	return conn.SetCongestionControl(controller)
+}
+
+// applyTrmDownlinkWhenConfirmed is applyTrmDownlink for a 快速恢复连接 (0-RTT) session: patch 19 refuses a switch
+// before the handshake is confirmed, so it waits for confirmed (the server's HandshakeComplete) in its own goroutine
+// and switches then, unless ctx (the session) ends first. done is closed when it has finished (tests).
+func (h *relayHub) applyTrmDownlinkWhenConfirmed(ctx context.Context, conn *quic.Conn, granted grant,
+	confirmed <-chan struct{}) (done <-chan struct{}) {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		select {
+		case <-confirmed:
+			h.applyTrmDownlink(conn, granted)
+		case <-ctx.Done():
+		}
+	}()
+	return finished
+}
+
+// applyTrmDownlink gives a session granted trm, and no downlink controller, trmController; it reports whether the
+// switch took. A failed switch (or a panic) leaves the connection's controller as it was: the session keeps trm on
+// the relay-wide controller. Counted per controller in effect (carrier_cc_bbr1, carrier_cc_bbr3).
+func (h *relayHub) applyTrmDownlink(conn *quic.Conn, granted grant) bool {
+	if !granted.bits.Has(NegTrm) || granted.bits&downlinkCC != 0 || conn == nil {
+		return false
+	}
+	controller, counter := trmController()
+	ok := func() (ok bool) {
+		defer func() {
+			if recover() != nil {
+				ok = false
+			}
+		}()
+		return trmSwitch(conn, controller) == nil
+	}()
+	if ok {
+		h.counters.add(counter)
+	}
+	return ok
+}
 
 // switchDownlink calls DownlinkSwitch with a panic counted as a failed switch: the session was already authorized
 // (and exempted from eviction), so a panic left to the HTTP/3 handler's recovery would skip every close and leave the

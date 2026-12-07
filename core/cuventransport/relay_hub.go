@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -108,8 +109,10 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		// TCP-TERM: only a relay whose WireGuard server is this host (a loopback upstream, no chain) terminates TCP,
 		// so no new party sees a device's connections.
 		if cfg.Upstream.Addr().IsLoopback() && negotiation.Upstream == nil {
-			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), newEgress(),
-				opts.Counters)
+			egress := newEgress()
+			egress.allow = append([]netip.Prefix(nil), cfg.EgressAllow...)
+			tcpTerm = newTCPTermination(cfg.MaxPeers, int64(min(carrierWindowBudget(), 1<<62)), egress, opts.Counters)
+			tcpTerm.dial = exitDialer(cfg.ExitAddresses)
 		} else {
 			negotiation.Offer &^= NegSetOf(NegTrm)
 		}

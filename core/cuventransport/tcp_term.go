@@ -59,6 +59,21 @@ func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counter
 	}
 }
 
+// exitDialer dials destinations from the exit address of the destination's family, when one is set.
+func exitDialer(exits []netip.Addr) func(ctx context.Context, address string) (net.Conn, error) {
+	return func(ctx context.Context, address string) (net.Conn, error) {
+		dialer := net.Dialer{Timeout: tcpTermDialTimeout, KeepAlive: 30 * time.Second}
+		if destination, err := netip.ParseAddrPort(address); err == nil {
+			for _, exit := range exits {
+				if exit.Unmap().Is4() == destination.Addr().Unmap().Is4() {
+					dialer.LocalAddr = &net.TCPAddr{IP: exit.Unmap().AsSlice()}
+				}
+			}
+		}
+		return dialer.DialContext(ctx, "tcp", address)
+	}
+}
+
 // tcpTermSession is one carrier session's set of streams; the carrier session owns it and closes it when it ends.
 type tcpTermSession struct {
 	term          *tcpTermination
@@ -165,6 +180,11 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	if http.NewResponseController(w).Flush() != nil {
 		return
 	}
+	// The upload never waits on auto-tuning: the stream's receive window is raised as the carrier stream's is
+	// (patch 22, carrierRaiseStream). Shape saw a rare upload held at the persona's starting window (3.3 Mbit/s at
+	// 80 ms, zero-window persists at the app). The connection's window, raised once for the carrier within the
+	// window budget, still bounds what all streams hold together.
+	raiseConnectWindow(w)
 	splice(ctx, cancel, st, stream, dest, t.now)
 }
 

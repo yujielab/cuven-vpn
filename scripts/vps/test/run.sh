@@ -906,6 +906,30 @@ test_packages() {
     expect_grep '^apt-get install -y -q --no-install-recommends .* wireguard-tools qrencode iptables ca-certificates curl iproute2 openssl$' "$STUB_LOG"
 }
 
+# Entry/exit split: --exit-address must be a second address of this server;
+# the forward path SNATs to it and the relay's own dials leave from it.
+test_exit_address() {
+    new_env exit-address
+    export STUB_EXTRA_ADDRESS4=203.0.113.20
+    expect_status 1 install_cuven --host 203.0.113.10 --exit-address 198.51.100.7 --single-device
+    expect_grep 'is not an address of this server' "$env/err"
+    expect_status 1 install_cuven --host 203.0.113.10 --exit-address 203.0.113.10 --single-device
+    expect_grep 'is the entry address' "$env/err"
+    expect_status 2 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20,203.0.113.21 --single-device
+    expect_status 0 install_cuven --host 203.0.113.10 --exit-address 203.0.113.20 --single-device
+    expect_grep '^exit_address=203\.0\.113\.20$' "$root/etc/cuven/cuven.conf"
+    expect_grep '-exit-address 203\.0\.113\.20' "$root/etc/systemd/system/cuven-relay.service"
+    : >"$STUB_LOG"
+    expect_status 0 ctl firewall-up
+    expect_grep '^iptables -w -t nat -A CUVEN-POSTROUTING -s 10\.66\.66\.0/24 -o eth0 -j SNAT --to-source 203\.0\.113\.20 --random-fully$' "$STUB_LOG"
+    expect_status 0 install_cuven --no-exit-address
+    expect_grep '^exit_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '-exit-address' "$root/etc/systemd/system/cuven-relay.service"
+    : >"$STUB_LOG"
+    expect_status 0 ctl firewall-up
+    expect_grep '^iptables -w -t nat -A CUVEN-POSTROUTING -s 10\.66\.66\.0/24 -o eth0 -j MASQUERADE --random-fully$' "$STUB_LOG"
+}
+
 # S32: other tunnel software on the host is named in a warning; the install goes on.
 test_other_tunnels() {
     new_env other-tunnels
@@ -2055,7 +2079,7 @@ tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
     test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_address_detection
-    test_packages test_port_in_use test_other_tunnels test_firewall test_ufw test_firewalld test_uninstall
+    test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
     test_reload_confirm test_key_file_modes test_txn_recover test_installer_lock
