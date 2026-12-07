@@ -72,3 +72,32 @@ func TestEnvelopeV4FastResume(t *testing.T) {
 		time.Sleep(500 * time.Millisecond) // the session ticket
 	}
 }
+
+// TestEnvelopeV4OverTCP: on the TCP carrier (x/net and h2lite) a client asking ev4 sends the r-form bearer, the
+// relay grants ev4 and derives the request's v4 key from r, and packets flow on the 21 B envelope (the coalesced
+// initiation, when any, under the v3 per-session key the relay accepts for the request flight).
+func TestEnvelopeV4OverTCP(t *testing.T) {
+	offer := cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegEV4, cuventransport.NegE4C),
+		EnvelopeV4: cuventransport.EnvelopeV4Kinds{TCP: true}}
+	for _, h2lite := range []bool{false, true} {
+		t.Run(map[bool]string{false: "x/net", true: "h2lite"}[h2lite], func(t *testing.T) {
+			tcpCarrierH2lite.Store(h2lite)
+			t.Cleanup(func() { tcpCarrierH2lite.Store(false) })
+			env := itestStart(t, cuventransport.RelayConfig{Negotiation: offer}, cuventransport.HTTPS3Options{})
+			cfg := env.cfg
+			cfg.Carriers = []Carrier{CarrierTCP}
+			cfg.EnvelopeV4 = true
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			client := itestOpen(t, ctx, cfg, itestHealth())
+			defer client.Close()
+			assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1200)
+			if !client.RelayGranted().Has(cuventransport.NegEV4) {
+				t.Fatalf("granted %v", client.RelayGranted())
+			}
+			if got := client.mgr.current.Load().codec.Overhead(); got != 21 {
+				t.Fatalf("envelope overhead %d, want 21", got)
+			}
+		})
+	}
+}

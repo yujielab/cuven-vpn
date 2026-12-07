@@ -311,6 +311,16 @@ var earlyTicketCacheFull atomic.Int64
 
 // withdrawDownlinkCC removes a downlink controller grant (as applyDownlinkCC does when the switch fails): an early
 // session gets none in v1.
+// withdraw takes bits back from a grant before the response.
+func (h *relayHub) withdraw(granted grant, headers relayHeaders, bits NegSet) (grant, relayHeaders) {
+	if granted.bits&bits == 0 {
+		return granted, headers
+	}
+	granted.bits &^= bits
+	headers.x = relayExtrasHeader(h.negotiation, granted.bits)
+	return granted, headers
+}
+
 func (h *relayHub) withdrawDownlinkCC(granted grant, headers relayHeaders) (grant, relayHeaders) {
 	if granted.bits&downlinkCC == 0 {
 		return granted, headers

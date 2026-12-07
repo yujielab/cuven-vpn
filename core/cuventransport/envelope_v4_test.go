@@ -445,19 +445,22 @@ func TestV4EarlyGraceNotFailures(t *testing.T) {
 	}
 }
 
-// TestNegotiateEV4NotOnTCP (R3): on the TCP carrier ev4 and e4c are never granted, whatever the client asks.
-func TestNegotiateEV4NotOnTCP(t *testing.T) {
+// TestNegotiateEV4ByKind (R3): ev4 is granted only on the carrier kinds the relay lists, and e4c never without ev4,
+// whatever the client asks.
+func TestNegotiateEV4ByKind(t *testing.T) {
 	sid := [SessionIDSize]byte(bytes.Repeat([]byte{6}, SessionIDSize))
-	h := newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegEV4, NegE4C),
-		EnvelopeV4: EnvelopeV4Kinds{H3: true, TCP: true}}}, HTTPS3Options{}, true)
-	for _, asks := range []NegSet{NegSetOf(NegE4C), NegSetOf(NegEV4, NegE4C), NegSetOf(NegEV4)} {
-		_, _, granted, _ := h.negotiateTCP(ClientFeatures{SessionID: sid, Bits: asks}.Header())
-		if granted.bits.Has(NegEV4) || granted.bits.Has(NegE4C) {
-			t.Fatalf("TCP asked %v granted %v", asks, granted.bits)
-		}
-		_, _, granted, _ = h.negotiate(ClientFeatures{SessionID: sid, Bits: asks}.Header())
-		if granted.bits.Has(NegE4C) && !granted.bits.Has(NegEV4) {
-			t.Fatalf("HTTP/3 asked %v granted e4c without ev4", asks)
+	for _, kinds := range []EnvelopeV4Kinds{{H3: true}, {TCP: true}, {H3: true, TCP: true}} {
+		h := newRelayHub(nil, RelayConfig{Negotiation: Negotiation{Offer: NegSetOf(NegEV4, NegE4C), EnvelopeV4: kinds}},
+			HTTPS3Options{}, true)
+		for _, asks := range []NegSet{NegSetOf(NegE4C), NegSetOf(NegEV4, NegE4C), NegSetOf(NegEV4)} {
+			for _, quic := range []bool{true, false} {
+				_, _, granted, _ := h.negotiateCarrier(ClientFeatures{SessionID: sid, Bits: asks}.Header(), quic)
+				on := (quic && kinds.H3) || (!quic && kinds.TCP)
+				wantEV4 := on && asks.Has(NegEV4)
+				if granted.bits.Has(NegEV4) != wantEV4 || granted.bits.Has(NegE4C) != (wantEV4 && asks.Has(NegE4C)) {
+					t.Fatalf("kinds %+v quic %v asked %v granted %v", kinds, quic, asks, granted.bits)
+				}
+			}
 		}
 	}
 }

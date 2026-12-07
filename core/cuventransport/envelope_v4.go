@@ -371,21 +371,15 @@ type V4Requests struct {
 // consumes nothing. The client passes its own bearer and its own set. Side requests on the per-session bearer
 // (HTTPS2Authorization) never reach it.
 func NewHTTPS2CodecV4(key []byte, s TLSSession, bearer string, used *V4Requests, chacha bool) (*Codec, error) {
-	token, ok := strings.CutPrefix(bearer, "Bearer ")
-	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(v4RequestValueSize+sha256.Size) {
+	r, mac, ok := parseH2V4Bearer(bearer)
+	if !ok {
 		return nil, errV4Request
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || len(raw) != v4RequestValueSize+sha256.Size {
-		return nil, errV4Request
-	}
-	var r [v4RequestValueSize]byte
-	copy(r[:], raw)
 	want, err := h2V4MAC(key, s, r)
 	if err != nil {
 		return nil, err
 	}
-	if !hmac.Equal(want, raw[v4RequestValueSize:]) {
+	if !hmac.Equal(want, mac) {
 		return nil, errV4Request
 	}
 	used.mu.Lock()
@@ -520,4 +514,45 @@ func (c *Codec) forgiveFailure(direction Direction) {
 	s.mu.Lock()
 	s.failures = max(s.failures-1, 0)
 	s.mu.Unlock()
+}
+
+// verifyH2V4Bearer reports whether bearer is a valid r-form v4 bearer of key for session; it consumes nothing.
+func verifyH2V4Bearer(key []byte, s TLSSession, bearer string) bool {
+	r, mac, ok := parseH2V4Bearer(bearer)
+	if !ok {
+		return false
+	}
+	want, err := h2V4MAC(key, s, r)
+	return err == nil && hmac.Equal(want, mac)
+}
+
+func parseH2V4Bearer(bearer string) (r [v4RequestValueSize]byte, mac []byte, ok bool) {
+	token, ok := strings.CutPrefix(bearer, "Bearer ")
+	if !ok || len(token) != base64.RawURLEncoding.EncodedLen(v4RequestValueSize+sha256.Size) {
+		return r, nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != v4RequestValueSize+sha256.Size {
+		return r, nil, false
+	}
+	copy(r[:], raw)
+	return r, raw[v4RequestValueSize:], true
+}
+
+// h2SessionCodec is the TCP carrier's codec of one request: version 4 (through NewHTTPS2CodecV4, the only entry)
+// when ev4 was granted, with the request flight's allowance under the v3 per-session key; else version 3.
+func h2SessionCodec(key []byte, s TLSSession, bearer string, used *V4Requests, v envelopeV4) (*Codec, error) {
+	if !v.on {
+		return NewHTTPS2Codec(key, s)
+	}
+	c, err := NewHTTPS2CodecV4(key, s, bearer, used, v.chacha)
+	if err != nil {
+		return nil, err
+	}
+	v3, err := NewHTTPS2Codec(key, s)
+	if err != nil {
+		return nil, err
+	}
+	c.flight = &v4Flight{v3: v3, left: v4FlightEnvelopes}
+	return c, nil
 }

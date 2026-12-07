@@ -6,6 +6,8 @@ import (
 	"github.com/quic-go/quic-go"
 	"golang.org/x/sys/cpu"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls"
+
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
@@ -45,4 +47,19 @@ func ledgerWire(ac *activeCarrier, wire int, padded bool) int {
 		return wire
 	}
 	return wire - ac.codec.Overhead() + coverOverhead
+}
+
+// envelopeV4 replaces the TCP carrier's v3 codec with its request's version 4 codec when the relay granted ev4; the
+// request flight (the coalesced initiation) went under the v3 key, which the relay accepts for it.
+func (c *tcpCarrier) envelopeV4(codec *cuventransport.Codec) (*cuventransport.Codec, error) {
+	features := c.features.Load()
+	if features == nil || !features.Granted(cuventransport.NegEV4) {
+		return codec, nil
+	}
+	v4, err := cuventransport.NewHTTPS2CodecV4(c.opts.relayKey, chrometls.Session(c.tls), c.bearer,
+		&cuventransport.V4Requests{}, features.Granted(cuventransport.NegE4C))
+	if err != nil {
+		return nil, &tcpStageError{stage: "session key", err: err}
+	}
+	return v4.WithSizePolicy(c.opts.policy), nil
 }
