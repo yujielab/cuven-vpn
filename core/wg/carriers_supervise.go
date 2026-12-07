@@ -291,6 +291,7 @@ func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint ne
 	err := ac.conn.migrate(ctx, hint)
 	if err == nil {
 		ac.path = hint
+		m.carrierMoved() // a pending handshake initiation may have gone out on the old path
 	}
 	if err == nil && ac.conn.kind() == CarrierHTTPS3 {
 		// The relay validated the new path (QUIC path validation), so it still holds the session. A UDP socket
