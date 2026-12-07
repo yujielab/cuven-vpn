@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
@@ -84,5 +85,34 @@ func readTicket(t *testing.T, session io.Reader) rome.TicketCapsule {
 			}
 			return ticket
 		}
+	}
+}
+
+// A reload that changes a user's limits ends its live sessions (they hold the limits from their start); one that
+// keeps them keeps the sessions.
+func TestRomeReloadLimitsEndSessions(t *testing.T) {
+	u := newRomeUserKey(t)
+	f := startRomeRelay(t, RomeOptions{AllowPrivate: true}, u.line("flows=10"))
+	c := f.dialQ(t)
+	openSessionQ(t, c, u)
+	if _, err := f.server.ReloadUsers(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := f.server.Sessions(); n != 1 {
+		t.Fatalf("a reload without changes left %d sessions, want 1", n)
+	}
+	if err := os.WriteFile(f.server.opts.UsersFile, []byte(u.line("flows=2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.server.ReloadUsers(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(romeGoAwayWait + 2*time.Second)
+	for f.server.Sessions() != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := f.server.Sessions(); n != 0 {
+		t.Fatalf("%d sessions kept their old limits after the reload", n)
 	}
 }

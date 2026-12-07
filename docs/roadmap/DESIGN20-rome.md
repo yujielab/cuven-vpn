@@ -133,8 +133,10 @@ server (256 MiB); finished flows release their slot and destination at once; the
 above Hysteria 2's (resume bytes kept in the buffers they were read into). The owner's own privacy measure is
 ROME-v1 §4.4: the client's first flight is a current browser's (hello, groups, transport parameters, Initial layout);
 the server's conformance test dials it with the Chromium 158 persona, and the lab client has `-persona`. That persona
-is still experimental and separable from Chromium (AUC 1.00 on transport parameters and on Initial packetization,
-`core/testdata/personas/README.md`), so the test shows only that the server takes such a flight. Still open in P1: fair sharing between users at a saturated uplink (§10.4 SHOULD; today each session is its own congested
+is still experimental: with its own socket and an empty source connection ID the repository's passive oracle measured
+AUC 0.35–0.58 per feature group at 60 flights a side (ROME-v1 §4.4), which rules out only coarse differences;
+DESIGN14's gate (AUC ≤ 0.55 at 2000 flights a side) has not been run (`core/testdata/personas/README.md`). The test
+shows only that the server takes such a flight. Still open in P1: fair sharing between users at a saturated uplink (§10.4 SHOULD; today each session is its own congested
 connection, so a user's share grows with its sessions, at most `sessions=`, default 4, and operators can cap users with
 `rate=`); the measurements of §7 on a real server and network; and the owner's client.
 

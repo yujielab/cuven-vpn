@@ -753,6 +753,9 @@ func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
 // minimum window before it renews the minimum RTT.
 func (b *bbrSender) SetProbeRTTGain(gain float64) { b.probeRttGain = gain }
 
+// ProbeRTTGain returns the gain SetProbeRTTGain set (Cuven: patch 29).
+func (b *bbrSender) ProbeRTTGain() float64 { return b.probeRttGain }
+
 func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Duration) bool {
 	// Do not expire min_rtt if none was ever available.
 	minRttExpired := b.minRtt != 0 && now.After(b.minRttTimestamp.Add(minRttExpiry))

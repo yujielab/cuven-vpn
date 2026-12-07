@@ -317,7 +317,7 @@ func newDecoyProxy(raw string) (http.Handler, error) {
 			stripCarrierHeaders(r.Out.Header)
 			// A request that arrived in 0-RTT data (Rome's -rome-0rtt lets the listener accept it) can be replayed:
 			// tell the origin, as the persona reference does, so it can answer 425 (RFC 8470).
-			r.Out.Header.Del("Early-Data")
+			// A client's own Early-Data passes as it came (RFC 8470 §5.2: an intermediary does not remove it).
 			if r.In.TLS != nil && !r.In.TLS.HandshakeComplete {
 				r.Out.Header.Set("Early-Data", "1")
 			}
@@ -357,7 +357,16 @@ func stripCarrierHeaders(header http.Header) {
 	}
 	header.Del("Authorization")
 	header.Del(http3.CapsuleProtocolHeader)
+	// Rome's own fields (rome-session, rome-resume, rome-flow, rome-pad, ...) never reach the origin (ROME-v1 §10.1).
+	for name := range header {
+		if len(name) >= len(romeHeaderPrefix) && strings.EqualFold(name[:len(romeHeaderPrefix)], romeHeaderPrefix) {
+			delete(header, name)
+		}
+	}
 }
+
+// romeHeaderPrefix starts every Rome header field name.
+const romeHeaderPrefix = "rome-"
 
 // emptyFS is a site with no files.
 type emptyFS struct{}

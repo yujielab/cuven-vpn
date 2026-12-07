@@ -240,8 +240,9 @@ func (s *Spec) Validate() error {
 	if s.Grammar != 1 && s.Grammar != GrammarVersion {
 		return errorf("指纹参数语法版本 %d 不受支持", s.Grammar)
 	}
-	if s.Grammar == 1 && (s.Initial.FirstPacketNumberLength != 0 || s.Initial.Chaos != nil && s.Initial.Chaos.Splits != (Range{})) {
-		return errorf("语法版本 1 没有 firstPacketNumberLength 和 chaos splits，请写 grammar 2")
+	if s.Grammar == 1 && (s.Initial.FirstPacketNumberLength != 0 || s.Initial.Chaos != nil &&
+		(s.Initial.Chaos.Splits != (Range{}) || s.Initial.Chaos.Head != (Range{}))) {
+		return errorf("语法版本 1 没有 firstPacketNumberLength、chaos head 和 chaos splits，请写 grammar 2")
 	}
 	if !namePattern.MatchString(s.Name) {
 		return errorf("name 无效")

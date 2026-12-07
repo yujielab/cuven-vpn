@@ -332,7 +332,7 @@ func TestTCPDecoyStalledOriginMemory(t *testing.T) {
 }
 
 // A request that arrived in 0-RTT data reaches the origin with Early-Data: 1 (RFC 8470), as the persona reference
-// forwards it; a client's own Early-Data header never passes.
+// forwards it; a client's own Early-Data header passes unchanged (§5.2: an intermediary does not remove it).
 func TestDecoyProxyEarlyData(t *testing.T) {
 	seen := make(chan string, 1)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -351,7 +351,7 @@ func TestDecoyProxyEarlyData(t *testing.T) {
 		{false, "", "1"},
 		{false, "1", "1"},
 		{true, "", ""},
-		{true, "1", ""},
+		{true, "1", "1"},
 	} {
 		request := httptest.NewRequest(http.MethodGet, "/", nil)
 		request.TLS = &tls.ConnectionState{HandshakeComplete: test.handshakeComplete}
@@ -364,5 +364,32 @@ func TestDecoyProxyEarlyData(t *testing.T) {
 			t.Fatalf("handshake complete %t, client header %q: origin saw %q, HTTP %d", test.handshakeComplete,
 				test.clientHeader, got, recorder.Code)
 		}
+	}
+}
+
+// Rome's own header fields never reach the decoy origin (ROME-v1 §10.1), like Cuven's and the authorization.
+func TestDecoyProxyStripsRomeHeaders(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen <- r.Header.Clone() }))
+	defer origin.Close()
+	proxy, err := newDecoyProxy(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.TLS = &tls.ConnectionState{HandshakeComplete: true}
+	for _, name := range []string{"Rome-Session", "rome-resume", "Rome-Flow", "rome-pad", "Rome-Future"} {
+		request.Header.Set(name, "?1")
+	}
+	request.Header.Set("Romeo", "kept")
+	proxy.ServeHTTP(httptest.NewRecorder(), request)
+	got := <-seen
+	for name := range got {
+		if strings.HasPrefix(strings.ToLower(name), "rome-") {
+			t.Errorf("the origin saw %s", name)
+		}
+	}
+	if got.Get("Romeo") != "kept" {
+		t.Error("a field that only starts like Rome's was removed")
 	}
 }

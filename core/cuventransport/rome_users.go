@@ -227,3 +227,8 @@ func (l *byteLimiter) wait(n int, done <-chan struct{}) bool {
 		}
 	}
 }
+
+// sameLimits reports whether u has o's per-user limits (sessions, flows, rate and turbo).
+func (u *romeUser) sameLimits(o *romeUser) bool {
+	return u.sessions == o.sessions && u.flows == o.flows && u.rate == o.rate && u.turbo == o.turbo
+}

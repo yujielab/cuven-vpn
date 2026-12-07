@@ -195,7 +195,7 @@ func (s *RomeServer) LoadUsers() (*RomeUsers, string, error) {
 }
 
 // ApplyUsers puts loaded users in use and returns their number. Sessions of users that were removed or disabled, or
-// whose public key changed, end within romeGoAwayWait (after their ROME_GOAWAY, or without it when the client does
+// whose public key or limits changed, end within romeGoAwayWait (after their ROME_GOAWAY, or without it when the client does
 // not read), and their tickets stop working.
 func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 	users := loaded.users
@@ -219,7 +219,10 @@ func (s *RomeServer) ApplyUsers(loaded *RomeUsers) int {
 	var ended []*romeSession
 	s.mu.Lock()
 	for _, sess := range s.sessions {
-		if u := users.lookup(sess.user.id); u == nil || u.disabled || !u.public.Equal(sess.user.public) {
+		// A session holds its user's limits from its start: one whose limits changed ends too, and its client logs in
+		// again (a ticket of the same key still works) under the new ones.
+		if u := users.lookup(sess.user.id); u == nil || u.disabled || !u.public.Equal(sess.user.public) ||
+			!u.sameLimits(sess.user) {
 			ended = append(ended, sess)
 		}
 	}

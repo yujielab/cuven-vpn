@@ -634,7 +634,8 @@ func (exitConn) RemoteAddr() net.Addr { return &net.TCPAddr{IP: net.ParseIP("203
 
 // TestTCPTermBoundExitRefusesOwnAddress (lead's nit on 18ae09b3): with dials bound to an exit address, a dial that
 // reached another own address (the entry) is refused although local != remote; a host whose addresses cannot be read
-// then refuses too, and an outside destination is spliced.
+// then refuses too. A destination outside the host, through a bound exit, is spliced in
+// TestTCPTermLeavesFromExitAddress.
 func TestTCPTermBoundExitRefusesOwnAddress(t *testing.T) {
 	for _, c := range []struct {
 		name   string

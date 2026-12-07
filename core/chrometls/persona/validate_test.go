@@ -137,6 +137,10 @@ func TestValidateRefusesWeakerBounds(t *testing.T) {
 			s.Initial.Chaos = &Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10},
 				Paddings: [2]int{1, 7}, PaddingLength: [2]int{1, 162}, Head: [2]int{55, 86}, Splits: [2]int{2, 10}}
 		},
+		"head, grammar 1": func(s *Spec) {
+			s.Initial.Chaos = &Chaos{Packets: [2]int{2, 2}, Pieces: [2]int{3, 12}, Pings: [2]int{2, 10},
+				Paddings: [2]int{1, 7}, PaddingLength: [2]int{1, 162}, Head: [2]int{55, 86}}
+		},
 		"initial 1100":          func(s *Spec) { s.Initial.PacketSize = 1100 },
 		"zero fragments":        func(s *Spec) { s.Initial.Fragments = [2]int{0, 1} },
 		"push enabled":          func(s *Spec) { s.H2.Settings = append(s.H2.Settings[:1:1], Setting{ID: 2, Value: 1}) },
