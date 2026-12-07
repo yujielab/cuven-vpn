@@ -10,6 +10,11 @@ above WireGuard are the v3 envelope (47 B), the CONNECT-UDP prefix (2 B: quarter
 DATAGRAM frame (3 B) and the QUIC short header with its AEAD tag (about 23 B). That 5.6 % floor is now most of the
 clean-path gap. The envelope is the only part we own outright, so it is where to save.
 
+Reference numbers (hs): Solomon's fixed cost per packet is about 175 B: inner TCP/IP 40, WireGuard 32, Solomon 75
+(envelope 47, prefix 2, DATAGRAM 3, QUIC about 23) and outer UDP/IP 28. Payload efficiency at inner MTU 1280 is
+87.6 % (1240 of 1415 B), against 93.2 % for WireGuard at MTU 1420 (1380 of 1480 B). Raising the inner MTU is ruled out
+(at most +0.4 %, and a persona cost), so the per-packet overhead is the lever.
+
 ## 2. What the 47 B of v3 do, and which still need doing inside QUIC or TLS
 
 v3 (`core/cuventransport/envelope_v3.go`): `nonce 24 | AEAD(kind 1 | timestamp 4 | length 2 | payload | padding) |
@@ -150,6 +155,14 @@ At inner MTU 1280, full-size packets, hs's figures:
 | v4, unpadded | 21 B | 1389 B | +49 B, +3.66 % | +1.87 % |
 | v4, padded | 23 B | 1391 B | +51 B, +3.81 % | +1.73 % |
 | v4, 3-byte counter, unpadded | 20 B | 1388 B | +48 B, +3.58 % | +1.95 % |
+| hs's minimal alternative: 12-byte random nonce, 3-byte metadata | 31 B | 1399 B | +59 B, +4.40 % | +1.14 % |
+
+Payload efficiency at inner MTU 1280 (1240 B of TCP payload per packet): v3 87.6 %; v4 89.3 % unpadded (89.1 %
+padded); the minimal alternative 88.6 %; WireGuard at MTU 1420 93.2 %.
+
+The minimal alternative is the fallback if R3 prefers to keep stateless random nonces. Under a per-stream key, a
+96-bit random nonce stays far inside its collision bound (2^48 envelopes per key). It drops the timestamp and the
+24-byte XChaCha nonce but keeps a nonce on every envelope, so it saves 16 B, against v4's 26 B.
 
 - The remaining 49 B are the CONNECT-UDP prefix (2), the DATAGRAM frame (3) and QUIC itself (about 23 + IP/UDP),
   which an HTTP/3 look requires.
