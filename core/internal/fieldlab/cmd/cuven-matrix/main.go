@@ -7,6 +7,7 @@
 //
 //	cuven-matrix -bin DIR -out OUT [-n 10] [-paths clean,loss1,...] [-measures down,up,connect,reconnect,page,cost]
 //	cuven-matrix -smoke -bin DIR -out OUT   # n=1, clean path, short windows: checks the wiring only
+//	cuven-matrix -merge OUT1,OUT2,OUT3 -out FINAL   # one table from runs split by -paths across hosts
 //	cuven-matrix -quick -paths loss3 -rivals "" -solomon "A=obf:1,ref:1;B=obf:1,relay:-flag=x,env:K=V"  # fast A/B
 package main
 
@@ -24,7 +25,7 @@ import (
 func main() {
 	speed.RunRole() // the origin, driver, wg and solomon roles re-execute this binary
 	var o matrix.Options
-	var rivals, paths, measures, extra string
+	var rivals, paths, measures, extra, merge string
 	quick := flag.Bool("quick", false, "quick A/B: n=3, one path (first of -paths, default clean), 10 s windows, 5 pages, 5 s outage; pick the pair with -solomon/-rivals")
 	smoke := flag.Bool("smoke", false, "smoke run: n=1, the clean path, 5 s windows, 3 pages (wiring check, never a result)")
 	flag.StringVar(&o.Bin, "bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
@@ -41,6 +42,7 @@ func main() {
 	flag.IntVar(&o.PageLoads, "pages", 10, "pages per page-distribution run")
 	flag.StringVar(&o.Relay, "relay", "", "prebuilt cuven-wg-relay (empty: build from this checkout)")
 	flag.StringVar(&extra, "extra", "", "comma-separated scorecard JSON files from other harnesses (e.g. core/wg's cost cell) to add to MATRIX.md")
+	flag.StringVar(&merge, "merge", "", "comma-separated OUT directories of runs split by -paths: combine them into -out/MATRIX.md and exit (no lab, no root)")
 	flag.Parse()
 	split := func(s string) []string {
 		var out []string
@@ -60,6 +62,14 @@ func main() {
 		if len(o.Paths) == 0 {
 			o.Paths = []string{"clean"}
 		}
+	}
+	if merge != "" {
+		if err := matrix.Merge(split(merge), o.Out, o.Extra); err != nil {
+			fmt.Fprintln(os.Stderr, "cuven-matrix:", err)
+			os.Exit(1)
+		}
+		fmt.Println(o.Out + "/MATRIX.md")
+		return
 	}
 	if *quick {
 		o.N, o.MaxRuns, o.Measure, o.PageLoads, o.Outage = 3, 6, 10*time.Second, 5, 5*time.Second

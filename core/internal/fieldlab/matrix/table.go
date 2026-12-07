@@ -19,14 +19,14 @@ import (
 // Table renders the matrix: one table per path class (contenders down, measures across, each figure the mean and
 // its 95 % interval, with the reference's paired verdict against that row), then the scoreboard (the reference's
 // leads, ties and losses against each contender over every cell).
-func Table(cards []*fieldlab.Scorecard, rows []speed.Protocol, o Options) string {
+func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Competitive matrix — %s\n\n", fieldlab.Label)
 	if len(cards) > 0 {
 		sc := cards[0]
 		fmt.Fprintf(&b, "Commit %s, %s, %d CPUs (%s), kernel %s. n = %d kept runs per cell (cap %d), inner TCP %s, bulk window %v, reconnect outage %v, %d pages per page run.\n\n",
 			sc.Commit, sc.When.Format(time.RFC3339), sc.Machine.CPUs, sc.Machine.CPUModel, sc.Machine.Kernel,
-			o.N, o.MaxRuns, o.Sender, o.Measure, speed.Outage, speed.PageLoads)
+			o.N, o.MaxRuns, o.Sender, o.Measure, o.Outage, o.PageLoads)
 	}
 	if o.N < fieldlab.MinRuns {
 		fmt.Fprintf(&b, "**Smoke run (n = %d < %d): no figure here is a result.**\n\n", o.N, fieldlab.MinRuns)
@@ -36,11 +36,7 @@ func Table(cards []*fieldlab.Scorecard, rows []speed.Protocol, o Options) string
 		"⚑k: k runs failed (kept at the penalty value). Lower is better except goodput.\n\n")
 	b.WriteString("| Contender | Version |\n|---|---|\n")
 	for _, r := range rows {
-		v := ""
-		if x, ok := r.(speed.Versioner); ok {
-			v = x.Version()
-		}
-		fmt.Fprintf(&b, "| %s | %s |\n", r.Name(), v)
+		fmt.Fprintf(&b, "| %s | %s |\n", r.Name, r.Version)
 	}
 	b.WriteString("\n")
 	type tally struct{ lead, tie, loss, open int }
@@ -117,6 +113,22 @@ func Table(cards []*fieldlab.Scorecard, rows []speed.Protocol, o Options) string
 }
 
 // column is the cell's measure: its name before the path.
+// Contender is a row as the table's header lists it.
+type Contender struct{ Name, Version string }
+
+// contenders lists ps for the table.
+func contenders(ps []speed.Protocol) []Contender {
+	var out []Contender
+	for _, p := range ps {
+		c := Contender{Name: p.Name()}
+		if x, ok := p.(speed.Versioner); ok {
+			c.Version = x.Version()
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 func column(c fieldlab.Cell) string {
 	if i := strings.Index(c.Name, ", "+c.Path); i > 0 {
 		return c.Name[:i]

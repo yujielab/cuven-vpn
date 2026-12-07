@@ -14,6 +14,7 @@ package matrix
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -201,6 +202,7 @@ func Run(o Options) error {
 	if o.PageLoads > 0 {
 		speed.PageLoads = o.PageLoads
 	}
+	o.Outage, o.PageLoads = speed.Outage, speed.PageLoads
 	rows, missing, err := Contenders(o)
 	if err != nil {
 		return err
@@ -217,32 +219,16 @@ func Run(o Options) error {
 		names = append(names, r.Name())
 	}
 	o.Log("contenders: %s", strings.Join(names, ", "))
+	if err := writeSettings(o); err != nil {
+		return err
+	}
 	var cards []*fieldlab.Scorecard
-	var extra []*fieldlab.Scorecard
-	for _, f := range o.Extra {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		var sc fieldlab.Scorecard
-		if err := json.Unmarshal(data, &sc); err != nil {
-			return fmt.Errorf("%s: %w", f, err)
-		}
-		// One card per path, so each renders as its own table.
-		byPath := map[string]*fieldlab.Scorecard{}
-		for _, c := range sc.Cells {
-			if byPath[c.Path] == nil {
-				cp := sc
-				cp.Cells = nil
-				byPath[c.Path] = &cp
-				extra = append(extra, byPath[c.Path])
-			}
-			c.Finish()
-			byPath[c.Path].Cells = append(byPath[c.Path].Cells, c)
-		}
+	extra, err := readExtra(o.Extra)
+	if err != nil {
+		return err
 	}
 	writeTable := func() error {
-		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(append(slices.Clone(cards), extra...), rows, o)), 0o644)
+		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(append(slices.Clone(cards), extra...), contenders(rows), o)), 0o644)
 	}
 	for _, mp := range speed.MatrixPaths() {
 		if len(o.Paths) > 0 && !slices.Contains(o.Paths, mp.Key) {
@@ -292,6 +278,127 @@ func Run(o Options) error {
 		}
 	}
 	return writeTable()
+}
+
+// readExtra reads other harnesses' scorecards, split into one card per cell path so each renders as its own table.
+func readExtra(files []string) ([]*fieldlab.Scorecard, error) {
+	var extra []*fieldlab.Scorecard
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		var sc fieldlab.Scorecard
+		if err := json.Unmarshal(data, &sc); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		byPath := map[string]*fieldlab.Scorecard{}
+		for _, c := range sc.Cells {
+			if byPath[c.Path] == nil {
+				cp := sc
+				cp.Cells = nil
+				byPath[c.Path] = &cp
+				extra = append(extra, byPath[c.Path])
+			}
+			c.Finish()
+			byPath[c.Path].Cells = append(byPath[c.Path].Cells, c)
+		}
+	}
+	return extra, nil
+}
+
+// settings is what a run's table header states, saved as OUT/settings.json for Merge.
+type settings struct {
+	N, MaxRuns, PageLoads int
+	Sender                string
+	Measure, Outage       time.Duration
+	Solomon               string
+	Rivals                []string
+}
+
+func writeSettings(o Options) error {
+	data, _ := json.MarshalIndent(settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals}, "", "  ")
+	return os.WriteFile(filepath.Join(o.Out, "settings.json"), data, 0o644)
+}
+
+// Merge combines the OUT directories of runs split by -paths (one lab per host) into one MATRIX.md in out: every
+// matrix-<path>.json in path-class order, then each directory's cost-cell.json and any extra files. The runs must
+// share their settings and rows (a mismatch is refused: their figures would not be comparable).
+func Merge(dirs []string, out string, extraFiles []string) error {
+	var first *settings
+	byKey := map[string]*fieldlab.Scorecard{}
+	var rows []Contender
+	for _, d := range dirs {
+		data, err := os.ReadFile(filepath.Join(d, "settings.json"))
+		if err != nil {
+			return fmt.Errorf("%s: %w", d, err)
+		}
+		var s settings
+		if err := json.Unmarshal(data, &s); err != nil {
+			return fmt.Errorf("%s/settings.json: %w", d, err)
+		}
+		if first == nil {
+			first = &s
+		} else if fmt.Sprint(s) != fmt.Sprint(*first) {
+			return fmt.Errorf("%s ran with other settings (%+v) than %s (%+v)", d, s, dirs[0], *first)
+		}
+		for _, mp := range speed.MatrixPaths() {
+			data, err := os.ReadFile(filepath.Join(d, "matrix-"+mp.Key+".json"))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if byKey[mp.Key] != nil {
+				return fmt.Errorf("path %s is in more than one directory", mp.Key)
+			}
+			var sc fieldlab.Scorecard
+			if err := json.Unmarshal(data, &sc); err != nil {
+				return fmt.Errorf("%s/matrix-%s.json: %w", d, mp.Key, err)
+			}
+			byKey[mp.Key] = &sc
+			if rows == nil && len(sc.Cells) > 0 {
+				for _, r := range sc.Cells[0].Rows {
+					rows = append(rows, Contender{Name: r.Protocol, Version: r.Version})
+				}
+			}
+		}
+		if _, err := os.Stat(filepath.Join(d, "cost-cell.json")); err == nil {
+			extraFiles = append(extraFiles, filepath.Join(d, "cost-cell.json"))
+		}
+	}
+	if first == nil {
+		return fmt.Errorf("no directories to merge")
+	}
+	var cards []*fieldlab.Scorecard
+	var missing, commits []string
+	for _, mp := range speed.MatrixPaths() {
+		if sc := byKey[mp.Key]; sc != nil {
+			cards = append(cards, sc)
+			if !slices.Contains(commits, sc.Commit) {
+				commits = append(commits, sc.Commit)
+			}
+		} else {
+			missing = append(missing, mp.Key)
+		}
+	}
+	extra, err := readExtra(extraFiles)
+	if err != nil {
+		return err
+	}
+	o := Options{N: first.N, MaxRuns: first.MaxRuns, PageLoads: first.PageLoads, Sender: first.Sender,
+		Measure: first.Measure, Outage: first.Outage}
+	table := Table(append(cards, extra...), rows, o)
+	if len(commits) > 1 {
+		table = fmt.Sprintf("**The merged runs measured different commits (%s): not one build's matrix.**\n\n", strings.Join(commits, ", ")) + table
+	}
+	if len(missing) > 0 {
+		table = fmt.Sprintf("**Path classes not measured: %s.**\n\n", strings.Join(missing, ", ")) + table
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, "MATRIX.md"), []byte(table), 0o644)
 }
 
 func newScorecard(o Options, missing []string) *fieldlab.Scorecard {
