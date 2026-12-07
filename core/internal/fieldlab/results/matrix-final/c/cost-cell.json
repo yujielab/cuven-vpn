@@ -1,0 +1,2281 @@
+{
+  "cells": [
+    {
+      "name": "client CPU per GB, paced 50 % up, loopback in-process",
+      "metric": "client CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 662 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 9.966563556764655
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 9.50326983781496
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 9.609678748123294
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 9.294388978401173
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 9.440838753362957
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 9.403061489318823
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 9.609748372730389
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 9.747271170842776
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 9.843447251285154
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 10.037829818965994
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 6.912761201384585
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 6.620191144305688
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 7.039749764953066
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 7.1614045262638175
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 6.728653396830197
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 6.982380775137407
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 6.659338845057083
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 7.1215581733724305
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 7.064949062640126
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 6.874664088336534
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.11388657303116
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.3082597558333457
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 2.7928358292893103
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 2.5293570237357477
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 2.4167018934470006
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.357655511051324
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 2.3444716719077565
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 2.4409492729526288
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 2.3561956336190173
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.49346707175751
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "client CPU per GB, paced 50 % down, loopback in-process",
+      "metric": "client CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 369 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 8.806516861574638
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 9.517908197017785
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 9.621557730989075
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 8.792959849532954
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 8.547426810611404
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 7.453524849405763
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 9.595039381359381
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 8.853131405526623
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 9.254130703277623
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 10.13299682264117
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 6.898347075475964
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 8.996999962017417
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 7.856274028851806
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 8.668192131224624
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 7.029984527168802
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 8.25420384455415
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 7.466998166232641
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 7.477579144056146
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 8.089689062542396
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 8.405257726886273
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.8695536132812505
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 4.00247150943055
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.957650501378905
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.351975218869836
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 2.7287889114926633
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 4.062794545865546
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.9469315209232083
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.2774498987488245
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.157266784212668
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.782079728031392
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "client CPU per GB, paced 80 % up, loopback in-process",
+      "metric": "client CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 1059 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 7.877615371274124
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 9.121019868317426
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 9.385995903158667
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 8.552204214944469
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 8.372004723040883
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 8.08501399466324
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 7.8041561792090315
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 8.493143754387637
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 8.531165474400794
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 8.341975402830917
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 6.558888768814158
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 6.5880975006691544
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 6.779778443653036
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 6.002005017853433
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 6.073500745316974
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 5.749909316453304
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 6.103106363332893
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 5.999696051143969
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 6.550458823862831
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 5.958549823504036
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.78993066041895
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.4529117800074323
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 2.7221651627368004
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 2.7304092073028654
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 2.686563862863554
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.3534574339009313
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 2.3674999414221194
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 2.482158566660369
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 2.566024567171135
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.802654144425865
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "client CPU per GB, paced 80 % down, loopback in-process",
+      "metric": "client CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 590 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 8.515087755228908
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 9.19214641121284
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 9.732885554764406
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 7.4269816820992896
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 9.367658075088718
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 8.468600117546002
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 8.867959113823895
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 9.572746951946607
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 9.24781201229712
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 9.645767342556173
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 8.05434652737736
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 6.730581596798265
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 7.9612060834181095
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 7.908899641698596
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 8.607680433541855
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 8.081118807751649
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 7.955538826534648
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 7.939214878863401
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 8.399924083680874
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 8.684985598842664
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.430336451091442
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.5846339594918395
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.32699822618664
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.757697635516976
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.248387243014691
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.0902335938515444
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.00418789409737
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.5087071077517544
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.2010163973709047
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.721211879531827
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "relay CPU per GB, paced 50 % up, loopback in-process",
+      "metric": "relay CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 662 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 5.981652073855765
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 5.710640686830211
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 5.978954257731024
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 5.649356660268134
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 6.626400030228832
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 5.539649189842805
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 5.856507026983455
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 6.154650471496267
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 6.316893663945167
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 6.520530959182953
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 5.560852231308353
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 5.509299587755637
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 6.027375630696676
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 5.1152889473312975
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 5.632412112782523
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 5.0318371564823785
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 4.715370170188325
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 5.105494523543221
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 5.7907859736098315
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 5.146657490311104
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "relay CPU per GB, paced 50 % down, loopback in-process",
+      "metric": "relay CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 369 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 7.71865301315968
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 8.45247071227699
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 8.634271022357284
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 8.542244089375977
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 8.068310956798495
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 7.899621099473598
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 8.552100317460319
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 8.582117180266206
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 8.038941824035886
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 7.864961432252813
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 7.589789788812011
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 7.963941510440689
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 7.657883268665491
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 8.227436598576713
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 7.648623167643442
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 7.120903546176241
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 7.062382501446761
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 7.361347344620505
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 7.502381426310314
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 7.477404601942803
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "relay CPU per GB, paced 80 % up, loopback in-process",
+      "metric": "relay CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 1059 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 5.352738649095155
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 5.881728457927733
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 5.8447390218443385
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 5.417859794309698
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 5.760853152472353
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 5.453699514524875
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 5.041092503559235
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 5.122938070233954
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 5.7579798307568675
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 5.480326882370538
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 5.18363789785251
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 5.474382111378772
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 4.933855572664268
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 5.398451440554686
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 5.218992180311919
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 4.939982030327365
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 5.310140034893462
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 4.999746708866739
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 5.103392877678586
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 4.906058312629303
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "relay CPU per GB, paced 80 % down, loopback in-process",
+      "metric": "relay CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 590 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 7.465553683829805
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 8.446549368147396
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 8.462914741351055
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 6.1262108785854
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 7.457148861915418
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 6.99976397215064
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 7.367701835650504
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 7.963796883847889
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 7.591335795017857
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 7.422101713459017
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 7.065216251172993
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 6.08222281689504
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 6.4509772894766595
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 7.028925916381268
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 7.0750934296257375
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 7.341670027070865
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 6.972857287534049
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 6.475619562698857
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 6.494678145096577
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 7.228882186733576
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 0
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wgserver CPU per GB, paced 50 % up, loopback in-process",
+      "metric": "wgserver CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 662 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.419311142346155
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.4975504506819433
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.6758827544511954
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.485395865640886
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.8564935662968676
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.2359439439742044
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.544727936642283
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.342196734128934
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.381128694688036
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.282812267787233
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.4158233313683106
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.7390984084746965
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.590178641715918
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.5103083784246754
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.619486306347167
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.7220518287261557
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.588865245911551
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.4067742248823594
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.984136819778016
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.5681001093623226
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.754748112423084
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.5106612270810342
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.308292106973861
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.365914795165183
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.3042905891955625
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.4401588206546654
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.1381255059667787
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.3196910124248014
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.0578568334920466
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.962717333252718
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wgserver CPU per GB, paced 50 % down, loopback in-process",
+      "metric": "wgserver CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 369 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.954298745534301
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.658002029134905
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.7516894870125177
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.1518552586604454
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.986243892294617
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.029737034424124
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.735618099760322
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.9387400933159733
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 4.374679968887925
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.420343690040237
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.8270550210283543
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.869273469166283
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 4.166205924117035
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.6729627648319454
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.6180987012517187
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.9665510443226824
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.34727503978588
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.758161536791839
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.467009596165152
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.7477989001646135
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.7860785988136576
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.742810423334961
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 2.6450628979610293
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 2.842814427320744
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 2.401334241100894
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.2571080790270805
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 2.905101880239846
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 2.369026285528314
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 2.82766201003662
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.5710689776765125
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wgserver CPU per GB, paced 80 % up, loopback in-process",
+      "metric": "wgserver CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 1059 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.609925200812745
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.8594749973222444
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.2692794721426184
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.1288552000960816
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.030023801607093
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.7404976532743586
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.035555161204975
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.2518539781769675
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.190834084369436
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.0182292872325354
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.0678673266578502
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.2857374408388837
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.4696513210969315
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.1239486073063683
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.299052052534299
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.107593346245296
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.193740247781368
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.2327907688916184
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.3194146319651097
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.23543686671642
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.4333700147375583
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.8351096612059026
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 2.6971337590689246
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 2.925438437655476
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.1803742883344523
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.488642977466155
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 2.7779459118308423
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 2.562413115435481
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 2.6134337974946624
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.673796482410478
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wgserver CPU per GB, paced 80 % down, loopback in-process",
+      "metric": "wgserver CPU seconds per GB of delivered inner traffic",
+      "unit": "CPU-s/GB",
+      "higherIsBetter": false,
+      "path": "loopback in-process",
+      "pathKind": "one process on loopback, 1280 B inner UDP paced at a fixed rate; role shares from a 1 kHz CPU profile scaled by getrusage",
+      "note": "offered 590 Mbit/s inner",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.1287996857851703
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 3.557563036057421
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.5004237502684252
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 2.8323235220296445
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.2663544607942856
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.816113436412134
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.2060292505934216
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 2.8839671046459716
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 2.9267800646503006
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.866057918531579
+            }
+          ]
+        },
+        {
+          "key": "Solomon TCP carrier",
+          "protocol": "Solomon TCP carrier",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 3.4518627955092773
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.9021773843440517
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 3.2204878874194645
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 3.6719891175838955
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 3.5060552008634676
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 3.4437186031659914
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 3.4707475546211835
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 3.358898602422167
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 3.105235093072933
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 3.614441092236576
+            }
+          ]
+        },
+        {
+          "key": "wireguard-go (bare)",
+          "protocol": "wireguard-go (bare)",
+          "mode": "",
+          "version": "",
+          "config": "",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 0,
+              "value": 2.3980094934490905
+            },
+            {
+              "index": 1,
+              "seed": 0,
+              "value": 2.4816696640896967
+            },
+            {
+              "index": 2,
+              "seed": 0,
+              "value": 2.604199890337861
+            },
+            {
+              "index": 3,
+              "seed": 0,
+              "value": 2.269823136217731
+            },
+            {
+              "index": 4,
+              "seed": 0,
+              "value": 2.3371234942653483
+            },
+            {
+              "index": 5,
+              "seed": 0,
+              "value": 2.8344901246079517
+            },
+            {
+              "index": 6,
+              "seed": 0,
+              "value": 2.439571018620553
+            },
+            {
+              "index": 7,
+              "seed": 0,
+              "value": 2.3964368437108092
+            },
+            {
+              "index": 8,
+              "seed": 0,
+              "value": 2.4290671052259767
+            },
+            {
+              "index": 9,
+              "seed": 0,
+              "value": 2.2616946451682183
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "label": "paced cost cell (TestPerfCostCell)",
+  "machine": {
+    "cpus": 4,
+    "go": "go1.26.11",
+    "gomaxprocs": 4,
+    "os": "linux"
+  },
+  "method": "wg.TestPerfCostCell: calibrate by flood, then the same paced inner load on every path, runs interleaved across paths",
+  "when": "2026-12-07T16:04:12.256494279Z"
+}
