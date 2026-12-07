@@ -63,6 +63,10 @@ type carrierDialers struct {
 type activeCarrier struct {
 	conn  carrierConn
 	codec *cuventransport.Codec
+	// splitOut and splitIn are this carrier session's Split envelope sender and reassembler (DESIGN19 option C),
+	// created together when the session's spl grant allows it (newCarrierSplit), nil otherwise.
+	splitOut *cuventransport.SplitSender
+	splitIn  *cuventransport.SplitReassembler
 	// retired holds the counters already added to the manager's retired
 	// totals when the carrier was replaced.
 	retired carrierTotals
@@ -142,9 +146,12 @@ type carrierManager struct {
 	reconnects      atomic.Int64
 	migrations      atomic.Int64
 	fallbacks       atomic.Int64
-	coverLevel      atomic.Uint32
-	curve           atomic.Uint32
-	lastSRTT        atomic.Int64
+	// splitSent, splitReceived and splitIncomplete count Split envelope pieces sent and received and pairs the
+	// reassemblers gave up on, across carrier swaps (netpath.Counters).
+	splitSent, splitReceived, splitIncomplete atomic.Int64
+	coverLevel                                atomic.Uint32
+	curve                                     atomic.Uint32
+	lastSRTT                                  atomic.Int64
 	// changedAt is when a carrier was last installed or the path under the
 	// current one last changed (Unix nanoseconds); the throttle controller
 	// waits health.switchDwell after it.
@@ -384,6 +391,14 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 		udp.envelopes.Add(1)
 	}
 	m.lastAct.Store(time.Now().UnixNano())
+	if kind == cuventransport.Split { // DESIGN19 option C (split.go): a completed pair is one Data message
+		n, ok := m.openSplit(item.from, payload, dst)
+		if !ok {
+			return 0, false
+		}
+		// The pair's padding is not separated per piece here: count the message as an unpadded envelope.
+		payload, kind, wire = dst[:n], cuventransport.Data, n+envelopeOverhead
+	}
 	switch kind {
 	case cuventransport.Data:
 		if isWireGuardTransportData(payload) {
@@ -428,6 +443,16 @@ func (m *carrierManager) send(ac *activeCarrier, kind cuventransport.Kind, paylo
 		return 0, errNoCarrier
 	}
 	limit := ac.conn.maxEnvelope()
+	if n, sent, err := m.sendSplit(ac, kind, payload, limit); sent { // DESIGN19 option C (split.go)
+		if err != nil {
+			return 0, err
+		}
+		m.lastAct.Store(time.Now().UnixNano())
+		m.watchdog.NoteSend()
+		return n, nil
+	} else if err != nil {
+		return 0, err
+	}
 	if len(payload)+envelopeOverhead > limit {
 		// The envelope takes the fallback path whatever its padding, so
 		// pad it as usual rather than reveal its exact length there.

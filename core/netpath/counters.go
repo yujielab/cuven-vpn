@@ -16,4 +16,7 @@ type Counters struct {
 	// DatagramsSent counts the HTTPS/3 carrier's data envelopes sent as QUIC
 	// DATAGRAMs: CapsulesSent/(CapsulesSent+DatagramsSent) is the capsule share.
 	DatagramsSent int64
+	// SplitPiecesSent and SplitPiecesReceived count Split envelope pieces (DESIGN19 option C: a message too large for
+	// a QUIC datagram sent as two datagrams), and SplitIncomplete the pairs given up on receipt (a half missing).
+	SplitPiecesSent, SplitPiecesReceived, SplitIncomplete int64
 }
