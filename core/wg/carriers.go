@@ -783,6 +783,13 @@ func (m *carrierManager) shutdown() {
 		if ac := m.current.Swap(nil); ac != nil {
 			m.retire(ac, 0)
 		}
+		// Drop Peer.SendKeepalive: it holds the *device.Peer, whose queues
+		// carry wireguard-go finalizers bound to the device. The device
+		// reaches this manager through its bind, so keeping the Peer here
+		// makes each finalizer's object reachable from its own fn: the
+		// finalizers never run and the device, this manager and the Tunnel
+		// are never freed (TestTunnelCollectedAfterClose).
+		m.peerKeepalive.Store(nil)
 	})
 }
 
