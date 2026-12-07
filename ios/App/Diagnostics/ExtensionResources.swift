@@ -99,6 +99,12 @@ struct ExtensionResources: Equatable, Sendable {
             key: "空闲时发出的包", value: memory.idlePackets.map { "\($0) 个" } ?? "—",
             footnote: "本次连接中没有网页或应用流量时，通道仍发出的包（保活、掩护流量和探测）"
         ))
+        if let wakeups = memory.wakeups {
+            rows.append(DiagnosticsDocument.Row(
+                key: "唤醒次数", value: "\(wakeups) 次" + (memory.idleWakeups.map { "（深度空闲 \($0) 次）" } ?? ""),
+                footnote: "扩展进程启动以来 CPU 被唤醒的次数（含定时器）；括号内是从深度空闲状态唤醒的次数，最耗电。只在读取时计算，不保存"
+            ))
+        }
         return rows
     }
 
