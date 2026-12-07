@@ -213,6 +213,11 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || client.Bits&downlinkCC == downlinkCC {
 			granted.bits &^= downlinkCC
 		}
+		// DESIGN19 option C: Split envelopes only on HTTPS/3 (the DATAGRAM room), and never with fec in v1 (fec
+		// wins; REGISTRY §1): a client asking for both gets at most one.
+		if !quic || granted.bits.Has(NegFEC) {
+			granted.bits &^= NegSetOf(NegSpl)
+		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
 	return client, ok, granted, headers
@@ -273,6 +278,9 @@ type hubSession struct {
 	granted NegSet
 	// sendMu serializes sends, so QUIC capsule fallbacks never interleave.
 	sendMu sync.Mutex
+	// split numbers this session's Split envelopes (DESIGN19 option C), nil unless spl was granted on HTTPS/3;
+	// created with the session, as the client's reassembler is with its carrier session.
+	split *SplitSender
 }
 
 var _ coverOutput = (*hubSession)(nil)
@@ -280,7 +288,26 @@ var _ coverOutput = (*hubSession)(nil)
 func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	packet, err := s.codec.SealLimit(ServerToClient, kind, data, s.conn.maxEnvelope())
+	room := s.conn.maxEnvelope()
+	if s.split != nil && kind == Data && len(data)+v3Overhead > room {
+		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
+		first, second, ok, err := SealSplitPair(s.codec, ServerToClient, s.split, data, room)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if err := s.conn.send(first); err != nil {
+				return err
+			}
+			return s.conn.send(second)
+		}
+	}
+	if len(data)+v3Overhead > room {
+		// The envelope takes the fallback path whatever its padding, so pad it as usual rather than reveal its exact
+		// length there (as the client does).
+		room = MaxDatagramSize
+	}
+	packet, err := s.codec.SealLimit(ServerToClient, kind, data, room)
 	if err != nil {
 		return err
 	}
@@ -315,6 +342,12 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		}
 	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits}
+	var splits *SplitReassembler
+	var splitRTT func() time.Duration
+	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegSpl) {
+		session.split, splits = new(SplitSender), NewSplitReassembler()
+		splitRTT = func() time.Duration { return h3.conn.ConnectionStats().SmoothedRTT }
+	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
@@ -345,6 +378,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	}
 
 	var cleartext [MaxDatagramSize]byte
+	var splitBuf [SplitMaxMessage]byte
 	activity := time.AfterFunc(https3RequestTimeout, cancel)
 	defer activity.Stop()
 	for {
@@ -368,6 +402,19 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 				rc.request(payload)
 				continue
 			case Data:
+			case Split:
+				if splits == nil {
+					continue
+				}
+				id, index, piece, err := ParseSplit(payload)
+				if err != nil {
+					continue
+				}
+				joined, ok := splits.Add(id, int(index), SplitCount, piece, time.Now(), splitRTT(), splitBuf[:0])
+				if !ok {
+					continue
+				}
+				payload = joined
 			default:
 				continue
 			}
