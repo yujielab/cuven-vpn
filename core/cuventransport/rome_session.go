@@ -78,6 +78,7 @@ type romeSession struct {
 	detachedAt  time.Time       // When the grace began.
 	sweepTimer  *time.Timer     // After a resume: closes the TCP flows not re-requested (§8.2).
 	flows       int             // Open flows, TCP and UDP.
+	lingering   int             // Finished TCP flows kept for their last acknowledgement (releaseSlot).
 	ids         map[uint64]bool // Flow IDs used in the session.
 	udp         map[uint64]*romeUDP
 	early       map[uint64]*romeEarlyUDP // Datagrams read before their flow's ROME_UDP_OPEN (romeUDPEarlyWait).

@@ -425,8 +425,13 @@ func (f *romeTCPFlow) maybeDone() {
 		return
 	}
 	if first {
+		if !f.sess.releaseSlot(f) {
+			// The session already keeps as many finished flows as it may have open ones: this one is not kept for
+			// a resume, so lingering flows (each holding at least one pooled buffer) stay bounded in real memory.
+			f.end(false)
+			return
+		}
 		_ = f.dest.Close() // nothing more to read or write
-		f.sess.releaseSlot(f)
 	}
 }
 
@@ -695,18 +700,27 @@ func (s *romeSession) removeTCP(f *romeTCPFlow) {
 		if !f.slotFreed {
 			f.slotFreed = true
 			s.flows--
+		} else {
+			s.lingering-- // releaseSlot moved it from the open flows to the lingering ones
 		}
 	}
 	s.mu.Unlock()
 }
 
 // releaseSlot frees a finished flow's slot of the session's flow limit while the flow waits for its last
-// acknowledgement; its ID stays taken.
-func (s *romeSession) releaseSlot(f *romeTCPFlow) {
+// acknowledgement; its ID stays taken. Lingering flows are bounded like open ones (the user's flow limit): it reports
+// false, freeing nothing, when the session already keeps that many, and the caller then ends the flow.
+func (s *romeSession) releaseSlot(f *romeTCPFlow) bool {
 	s.mu.Lock()
-	if s.tcp[f.id] == f && !f.slotFreed {
-		f.slotFreed = true
-		s.flows--
+	defer s.mu.Unlock()
+	if s.tcp[f.id] != f || f.slotFreed {
+		return true
 	}
-	s.mu.Unlock()
+	if s.lingering >= s.user.flows {
+		return false
+	}
+	f.slotFreed = true
+	s.flows--
+	s.lingering++
+	return true
 }
