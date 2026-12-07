@@ -314,6 +314,11 @@ func (s *Session) run(a *attachment) {
 		// it proved the path (a middlebox killing the flow after the 200, a GOAWAY on every login, DPI tearing down
 		// after N bytes) is followed by a wait, so a path that lets the login through and then kills it never turns
 		// into a login per RTT. A proven attachment starts the backoff over; a path change skips it (rate-limited).
+		if reason == ReconnectGoAway {
+			// The server ended the session (GOAWAY 0 or 4): nothing to resume, so the old connection closes now, as
+			// the server expects (it closes it itself about 1 s after the GOAWAY).
+			old.kill()
+		}
 		if reason == ReconnectGoAway && a.retryAfter > 0 && !s.sleep(a.retryAfter) {
 			old.kill()
 			return
