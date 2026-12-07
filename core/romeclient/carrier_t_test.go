@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,12 @@ func TestCarrierTRefuses(t *testing.T) {
 	classic := startH2Server(t, []string{"h2"}, []tls.CurveID{tls.X25519})
 	if _, err := dialCarrier(ctx, classic.config(false), CarrierT, classic.addr, nil, nil); err == nil {
 		t.Fatal("dialed a server without X25519MLKEM768")
+	}
+	// The persona's Chrome hello also offers X25519, so the handshake completes: dialT's own check must refuse it
+	// (R3: the only guard on this path).
+	if _, err := dialCarrier(ctx, classic.config(true), CarrierT, classic.addr, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "X25519MLKEM768") {
+		t.Fatalf("persona against an X25519-only server: %v", err)
 	}
 	h1 := startH2Server(t, []string{"http/1.1"}, []tls.CurveID{tls.X25519MLKEM768})
 	if _, err := dialCarrier(ctx, h1.config(false), CarrierT, h1.addr, nil, nil); err == nil {

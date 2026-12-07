@@ -150,8 +150,75 @@ func TestRaceHeadStart(t *testing.T) {
 	if d.earlies[CarrierT] {
 		t.Fatal("0-RTT state passed to T")
 	}
-	if !carrierMemory.QUICBlocked(cfg.Network, time.Now()) {
-		t.Fatal("QUIC not remembered as blocked")
+	// Q, still dialing, gets quicGrace before the network is marked.
+	if carrierMemory.QUICBlocked(cfg.Network, time.Now()) {
+		t.Fatal("QUIC marked blocked before its grace ran out")
+	}
+	waitFor(t, quicGrace+time.Second, func() bool { return carrierMemory.QUICBlocked(cfg.Network, time.Now()) })
+}
+
+// TestRaceSlowQuicNotBlocked (R3): T wins the race, but Q connects 600 ms in (within quicGrace of T's win): QUIC
+// works on this network, so it is not marked blocked, and the late Q connection is closed.
+func TestRaceSlowQuicNotBlocked(t *testing.T) {
+	d := &dialScript{plan: map[dialKey]dialAnswer{
+		{CarrierQ, raceA}: {delay: 600 * time.Millisecond},
+		{CarrierT, raceA}: {delay: 5 * time.Millisecond},
+	}}
+	d.install(t)
+	cfg := raceConfig(raceA)
+	c, err := raceOnce(t, cfg, nil)
+	if err != nil || c.Kind() != CarrierT {
+		t.Fatalf("got %v, %v", c, err)
+	}
+	waitFor(t, 2*time.Second, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.closed) == 1 && d.closed[0].kind == CarrierQ
+	})
+	if carrierMemory.QUICBlocked(cfg.Network, time.Now()) {
+		t.Fatal("a QUIC that connected within the grace marked the network blocked")
+	}
+}
+
+// TestRaceAddressBudget (R3): a silent first address gets only its share of the dial, so the second is dialed in
+// time and wins.
+func TestRaceAddressBudget(t *testing.T) {
+	d := &dialScript{plan: map[dialKey]dialAnswer{{CarrierQ, raceB}: {delay: 5 * time.Millisecond}}}
+	d.install(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*minAddressBudget)
+	defer cancel()
+	c, err := dialRace(ctx, raceConfig(raceA, raceB), nil, nil)
+	if err != nil || c.(*raceCarrier).addr != raceB {
+		t.Fatalf("got %v, %v", c, err)
+	}
+	dials := d.record()
+	last := dials[len(dials)-1]
+	if last.addr != raceB || last.at > minAddressBudget+500*time.Millisecond {
+		t.Fatalf("B dialed at %v (%+v), want after A's budget of about %v", last.at, last, minAddressBudget)
+	}
+}
+
+// TestHeadStartCapped (R3): a slow remembered RTT stretches the head start to maxHeadStart at most.
+func TestHeadStartCapped(t *testing.T) {
+	saved := carrierMemory
+	carrierMemory = &netpath.CarrierMemory{}
+	t.Cleanup(func() { carrierMemory = saved })
+	carrierMemory.SetRTT("1/en0", 5*time.Second)
+	for range 100 {
+		if h := headStart("1/en0"); h > maxHeadStart {
+			t.Fatalf("head start %v over %v", h, maxHeadStart)
+		}
+	}
+}
+
+func waitFor(t *testing.T, limit time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
