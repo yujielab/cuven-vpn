@@ -388,6 +388,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		tickets := opts.datagramTickets
 		config.ServerHelloTap = func(_ *quic.ClientInfo, hello []byte) (quic.ServerHelloDecision, error) {
 			// The token first: a valid one is spent whatever the PSK.
+			if datagramMarkNoStamp.Load() { // the lab's A/B arm only
+				return quic.ServerHelloDecision{NoDatagrams: !router.check(hello)}, nil
+			}
 			marked := router.check(hello) || tickets.resumes(hello)
 			return quic.ServerHelloDecision{NoDatagrams: !marked, TLSConfig: tickets.config(marked)}, nil
 		}

@@ -25,6 +25,10 @@ var datagramMarkStamp = []byte{0xd6}
 // (1 byte), value 16383 (2 bytes).
 const datagramTicketParamSize = 4
 
+// datagramMarkNoStamp, set only by the lab (SetDatagramMarkStampForLab, fieldlab and advlab tags), makes the tap
+// decide DATAGRAM from the token alone and serve the listener's own configuration: no stamp or filler in tickets.
+var datagramMarkNoStamp atomic.Bool
+
 // maxMarkIdentities caps the PSK identities the tap tries to open; Chrome offers one.
 const maxMarkIdentities = 4
 
