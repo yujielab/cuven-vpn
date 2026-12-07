@@ -29,9 +29,31 @@ func TestRowFor(t *testing.T) {
 	if r, err := rowFor(b, "solomon"); err != nil || !r.reference {
 		t.Fatalf("plain key: %+v %v", r, err)
 	}
-	for _, bad := range []string{"solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1"} {
+	if r, err := rowFor(b, "solomon:clamp=1200"); err != nil || r.clamp != 1200 || r.mtu != 1280 ||
+		!strings.HasSuffix(r.mode, ", inner TCP MTU 1200 (MSS clamp)") || !strings.Contains(r.config, "MSS clamp") {
+		t.Fatalf("clamp: %+v %v", r, err)
+	}
+	if r, err := rowFor(b, "wireguard:mtu=1420,clamp=1300"); err != nil || r.clamp != 1300 {
+		t.Fatalf("wireguard clamp: %+v %v", r, err)
+	}
+	for _, bad := range []string{"solomon:carrier=tcp", "solomon:bogus=1", "solomon:mtu=100", "solomon:mtu=1373", "solomon:mtu=1240",
+		"solomon:clamp=1280", "nothing", "wireguard:cover=1", "hysteria-bbr:mtu=1"} {
 		if _, err := rowFor(b, bad); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
 	}
+}
+
+func FuzzRowFor(f *testing.F) {
+	f.Add("solomon:mtu=1340,cover=2,wireguard")
+	f.Add("wireguard:mtu=1420,clamp=1300")
+	b := build{commit: "c", deps: map[string]string{}}
+	f.Fuzz(func(t *testing.T, list string) {
+		for _, tok := range rowTokens(list) {
+			r, err := rowFor(b, tok)
+			if err == nil && r.clamp != 0 && r.clamp >= r.mtu {
+				t.Fatalf("%q: clamp %d >= mtu %d", tok, r.clamp, r.mtu)
+			}
+		}
+	})
 }
