@@ -35,3 +35,11 @@ Answers given by the owner through the question dialog. They are binding for eve
 6. **R-01.** The bootstrap module signing key is
    `scratchpad/module-keys/cuven-module-6b9d4cb2d0b9e093.key`. Hand it to the owner after stage 11 merges, with
    instructions to keep it offline. The key is never committed.
+7. **Owner decisions on the improvement plan** (「Solomon 协议：改进方案、想法与预测 完整合集」 §1.5, 2026-12-07).
+   - **TCP termination: allowed in 标准模式 only.** In standard mode the relay may terminate TCP per connection (the
+     QUIC proxies' model), to match Hysteria 2 / TUIC under loss. Every other mode keeps the rule that the relay does
+     not terminate TCP. This replaces DESIGN19's "不终结 TCP" for standard mode only; the loss repair (LOSSY-1) stays
+     for every mode.
+   - **0-RTT session tickets: allowed.** Session tickets may be stored in the device keychain (this device only, never
+     synced) for 0-RTT cold connects, and are erased with 删除配置和密钥.
+   - **Smart mode preferring Hysteria 2 on lossy paths: deferred** until LOSSY-1's 1 % / 3 % lab numbers are in.

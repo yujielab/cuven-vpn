@@ -380,11 +380,15 @@ func (m *carrierManager) finish(ctx context.Context, pending pendingCarrier, end
 		giveBack()
 		return nil, err
 	}
-	if coalesces {
-		// A relay that sends no negotiation header (an older build) grants nothing.
-		m.opening.grant(relay, conn.relayFeatures().Granted(cuventransport.NegCW))
+	if coalesces && m.opening.coalescing() {
+		// Only a tunnel that asked for cw learns the answer (review: one with 握手合并 off, or with the PQ rotation,
+		// asks for nothing and would record every relay as refusing). Granted, or left out by the operator's
+		// -coalesced-handshake off; a relay without the negotiation header (an
+		// older build) records nothing and keeps first-contact coalescing.
+		m.opening.noteFeatures(relay, conn.relayFeatures())
 	}
 	ac := &activeCarrier{conn: conn, codec: codec}
+	newCarrierSplit(ac) // DESIGN19 option C (split.go)
 	go m.pump(ac)
 	probeCtx, cancel := context.WithTimeout(ctx, relayTimeout)
 	err = m.awaitProbe(probeCtx, ac, token, ack, sent)

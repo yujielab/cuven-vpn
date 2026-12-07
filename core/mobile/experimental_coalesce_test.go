@@ -54,6 +54,10 @@ func TestCoalesceNeedsNoRelayGrant(t *testing.T) {
 		if wg.CoalescesWithoutGrant() && strings.Contains(e.Info, "需要服务器支持") {
 			t.Error("info claims server support")
 		}
+		if !strings.Contains(e.Info, "之后（隧道扩展重新启动前）连接该服务器不再合并") || e.Memory != coalesceMemory ||
+			!strings.Contains(e.Memory, "已确认支持或不接受的服务器（最多 16 个）") {
+			t.Error("info or memory does not say a relay can turn it off until the extension restarts")
+		}
 		return
 	}
 	t.Fatal("握手合并 not in the catalogue")

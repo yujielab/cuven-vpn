@@ -56,7 +56,7 @@ func TestOldRelayMatrix(t *testing.T) {
 				openOnce := func(coalesce bool) time.Duration {
 					t.Helper()
 					EnableCoalescing(coalesce)
-					processGrants = &grantMemory{granted: map[string]struct{}{}} // every open is a first contact
+					processGrants = newGrantMemory() // every open is a first contact
 					spaceOpens()
 					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 					defer cancel()

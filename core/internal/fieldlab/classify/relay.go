@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
@@ -22,6 +23,12 @@ type Relay struct {
 	backend *net.UDPAddr
 	delay   time.Duration
 	toBack  chan queued
+
+	// mtu, when set (SetPathMTU), is the path MTU in IPv4 packet bytes: a datagram whose packet (payload + 28) is
+	// bigger is dropped without ICMP, in either direction, and counted in oversize; it is not recorded (it never
+	// crosses the path).
+	mtu      atomic.Int64
+	oversize atomic.Int64
 
 	mu      sync.Mutex
 	client  *net.UDPAddr            // the client of the current recording; datagrams from any other source are not relayed
@@ -71,6 +78,22 @@ func (r *Relay) dialBackend() error {
 	return nil
 }
 
+// SetPathMTU makes the relay a path of mtu bytes (IPv4 packets) that drops bigger datagrams silently, as a PMTU black
+// hole does; 0 removes the limit.
+func (r *Relay) SetPathMTU(mtu int) { r.mtu.Store(int64(mtu)) }
+
+// Oversize counts the datagrams the path MTU dropped.
+func (r *Relay) Oversize() int64 { return r.oversize.Load() }
+
+// fits reports whether a datagram of n payload bytes crosses the path, counting it when it does not.
+func (r *Relay) fits(n int) bool {
+	if mtu := r.mtu.Load(); mtu > 0 && int64(n)+28 > mtu {
+		r.oversize.Add(1)
+		return false
+	}
+	return true
+}
+
 // Addr is the address the client dials.
 func (r *Relay) Addr() string { return r.conn.LocalAddr().String() }
 
@@ -112,6 +135,10 @@ func (r *Relay) fromClient() {
 			r.mu.Unlock()
 			continue // a straggler from a connection before Reset
 		}
+		if !r.fits(n) {
+			r.mu.Unlock()
+			continue
+		}
 		r.recordLocked(trace.Up, buf[:n])
 		r.mu.Unlock()
 		r.toBack <- queued{data: append([]byte(nil), buf[:n]...), due: time.Now().Add(r.delay)}
@@ -138,6 +165,9 @@ func (r *Relay) fromBackend(up *net.UDPConn, toClient chan<- queued) {
 				continue
 			}
 			return
+		}
+		if !r.fits(n) {
+			continue
 		}
 		r.mu.Lock()
 		current := r.up == up

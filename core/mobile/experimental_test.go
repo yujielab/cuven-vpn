@@ -610,12 +610,12 @@ func TestWakeRedialClaims(t *testing.T) {
 		}
 	}
 	for _, want := range []string{wakeRedialWhen, wakeRedialKeeps, wakeRedialCost, "HTTP/3 通道 30 秒", "按服务器的默认设置 60 秒计",
-		"换通道本身不会多一次 WireGuard 握手", "唤醒时没有可用网络则不换通道，网络恢复后按现在的方式恢复连接。", "效果尚未在设备上测量"} {
+		"换通道本身不会多一次 WireGuard 握手", "唤醒时没有可用网络，则在网络恢复后立即更换通道。", "效果尚未在设备上测量"} {
 		if !strings.Contains(info, want) {
 			t.Errorf("info lacks %q", want)
 		}
 	}
-	for _, wrong := range []string{"超过 30 秒没有收到服务器的任何数据", "含 WireGuard 握手", "完整重连", "Hysteria 2 现在也按同样的规则重连", "不重新握手", "没有可用网络时不会尝试"} {
+	for _, wrong := range []string{"超过 30 秒没有收到服务器的任何数据", "含 WireGuard 握手", "完整重连", "Hysteria 2 现在也按同样的规则重连", "不重新握手", "没有可用网络时不会尝试", "网络恢复后按现在的方式恢复连接"} {
 		if strings.Contains(info, wrong) {
 			t.Errorf("info still claims %q", wrong)
 		}
