@@ -1,0 +1,55 @@
+package romelab
+
+// Scratch (tlab): Rome T1 bulk tables through dns's void-rerunning speed.BulkCell. ROMELAB_ROWS, CUVEN_FIELDLAB_PATHS,
+// CUVEN_FIELDLAB_RUNS (N, default 10), T1_MAXRUNS (default 2N), T1_OUT (directory).
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
+)
+
+func TestT1Bulk(t *testing.T) {
+	bin := requireLab(t)
+	protocols := rowsFromEnv(t, bin)
+	n := 10
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_FIELDLAB_RUNS")); err == nil && v > 0 {
+		n = v
+	}
+	maxRuns := 2 * n
+	if v, err := strconv.Atoi(os.Getenv("T1_MAXRUNS")); err == nil && v > 0 {
+		maxRuns = v
+	}
+	set := speed.Settings{N: n, MaxRuns: maxRuns, Sender: "cubic", Measure: 30 * time.Second}
+	sc := &fieldlab.Scorecard{Label: fieldlab.Label, When: time.Now(), Machine: fieldlab.ThisMachine()}
+	out := os.Getenv("T1_OUT")
+	for _, up := range []bool{false, true} {
+		if d := os.Getenv("T1_UP"); d != "" && (d == "1") != up {
+			continue
+		}
+		for _, path := range KeepPaths(speed.BulkPaths()) {
+			if strings.Contains(path.Name, "1400 B") && os.Getenv("T1_MTU") != "1" {
+				continue
+			}
+			c := speed.BulkCell(path, protocols, up, set)
+			for _, r := range c.Rows {
+				t.Logf("%s | %s: mean %.3f [%.3f, %.3f] median %.3f n=%d, %d reruns (%d void)", c.Name, r.Protocol,
+					r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.Median, r.Summary.N, r.Failed(), speed.Voids(r))
+			}
+			sc.Cells = append(sc.Cells, c)
+			if out != "" {
+				os.MkdirAll(out, 0o755)
+				os.WriteFile(filepath.Join(out, "t1-bulk.md"), []byte(sc.Markdown()), 0o644)
+				sc.WriteJSON(filepath.Join(out, "t1-bulk.json"))
+			}
+		}
+	}
+	sc.Machine.EndLoad()
+	t.Log("\n" + sc.Markdown())
+}

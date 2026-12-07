@@ -1,0 +1,645 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "",
+  "when": "2026-12-07T18:59:03.02596021Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "kernel": "6.18.44-fc-v1300",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.95,
+    "loadEnd": 0,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk upload (counted at the receiver), 10 % loss [sender set cubic]",
+      "metric": "goodput over 30s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "10 % loss",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "romecore",
+          "protocol": "romecore",
+          "mode": "sender set cubic",
+          "version": "",
+          "config": "Cuven Rome (ROME-v1), relay cuven-wg-relay with -rome-users (fieldlab build), client cuven-rome-labclient (a lab client, not the product's). Carrier Q (HTTP/3); default mode: Rome's QUIC sender is bbrq; the client's own sender (uploads) is NewReno; key login, pinned certificate with server name, post-quantum key exchange required. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace.",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.237486008694912,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 16.850180356930323,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.427043076845095,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 17.000962771014986,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 16.94178275918713,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 17.007684538414388,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "void: 6 bridge stalls (lag \u003e 5ms) in 35.011s, more than the 4 allowed",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 17.229755843276887,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 17.044978976453784,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 17.229831938173163,
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 17.152744563914982,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 17.112245083290567,
+            "sd": 0.1730881071936355,
+            "lo": 16.98843391281569,
+            "hi": 17.236056253765444,
+            "median": 17.098861770184385,
+            "q1": 17.002643212864836,
+            "q3": 17.229812914449095,
+            "p10": 16.932622518961452,
+            "p90": 17.25644171550993,
+            "values": [
+              17.237486008694912,
+              16.850180356930323,
+              17.427043076845095,
+              17.000962771014986,
+              16.94178275918713,
+              17.007684538414388,
+              17.229755843276887,
+              17.044978976453784,
+              17.229831938173163,
+              17.152744563914982
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 17.112245083290567,
+            "sd": 0.1730881071936355,
+            "lo": 16.98843391281569,
+            "hi": 17.236056253765444,
+            "median": 17.098861770184385,
+            "q1": 17.002643212864836,
+            "q3": 17.229812914449095,
+            "p10": 16.932622518961452,
+            "p90": 17.25644171550993,
+            "values": [
+              17.237486008694912,
+              16.850180356930323,
+              17.427043076845095,
+              17.000962771014986,
+              16.94178275918713,
+              17.007684538414388,
+              17.229755843276887,
+              17.044978976453784,
+              17.229831938173163,
+              17.152744563914982
+            ]
+          }
+        },
+        {
+          "key": "romecore-t",
+          "protocol": "romecore-t",
+          "mode": "sender set cubic",
+          "version": "",
+          "config": "Cuven Rome (ROME-v1), relay cuven-wg-relay with -rome-users (fieldlab build), client cuven-rome-labclient (a lab client, not the product's). Carrier Q (HTTP/3); default mode: Rome's QUIC sender is bbrq; the client's own sender (uploads) is NewReno; key login, pinned certificate with server name, post-quantum key exchange required. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace.",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0.4005899983922829,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0.4147998808303798,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.226994083669812,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 17.3296924302195,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0.4006912792150464,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0.4339553709178148,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 17.129400670878706,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0.42597922917749126,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0.3715750884960506,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0.4186214226270574,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 5.455229945442414,
+            "sd": 8.12461805564138,
+            "lo": -0.3563679016872543,
+            "hi": 11.266827792572084,
+            "median": 0.42230032590227434,
+            "q1": 0.4042184296188797,
+            "q3": 12.955539345888482,
+            "p10": 0.39768850740265965,
+            "p90": 17.237263918324782,
+            "values": [
+              0.4005899983922829,
+              0.4147998808303798,
+              17.226994083669812,
+              17.3296924302195,
+              0.4006912792150464,
+              0.4339553709178148,
+              17.129400670878706,
+              0.42597922917749126,
+              0.3715750884960506,
+              0.4186214226270574
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 5.455229945442414,
+            "sd": 8.12461805564138,
+            "lo": -0.3563679016872543,
+            "hi": 11.266827792572084,
+            "median": 0.42230032590227434,
+            "q1": 0.4042184296188797,
+            "q3": 12.955539345888482,
+            "p10": 0.39768850740265965,
+            "p90": 17.237263918324782,
+            "values": [
+              0.4005899983922829,
+              0.4147998808303798,
+              17.226994083669812,
+              17.3296924302195,
+              0.4006912792150464,
+              0.4339553709178148,
+              17.129400670878706,
+              0.42597922917749126,
+              0.3715750884960506,
+              0.4186214226270574
+            ]
+          }
+        },
+        {
+          "key": "rome-newreno",
+          "protocol": "rome-newreno",
+          "mode": "sender set cubic",
+          "version": "",
+          "config": "Cuven Rome (ROME-v1), relay cuven-wg-relay with -rome-users (fieldlab build), client cuven-rome-labclient (a lab client, not the product's). Carrier Q (HTTP/3); default mode: Rome's QUIC sender is newreno; the client's own sender (uploads) is NewReno; key login, pinned certificate with server name, post-quantum key exchange required. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace.",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0.6409180243051412,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0.612441743508757,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0.5993083456328471,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0.5856667263342862,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0.5799178829367834,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0.62936427989323,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0.6325384026738196,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0.6486834183978966,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0.5872706554058083,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0.5964040494737526,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 0.6112513528562322,
+            "sd": 0.0250297949390124,
+            "lo": 0.5933473601533804,
+            "hi": 0.629155345559084,
+            "median": 0.6058750445708021,
+            "q1": 0.5895540039227943,
+            "q3": 0.6317448719786721,
+            "p10": 0.5850918419945359,
+            "p90": 0.6416945637144168,
+            "values": [
+              0.6409180243051412,
+              0.612441743508757,
+              0.5993083456328471,
+              0.5856667263342862,
+              0.5799178829367834,
+              0.62936427989323,
+              0.6325384026738196,
+              0.6486834183978966,
+              0.5872706554058083,
+              0.5964040494737526
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 0.6112513528562322,
+            "sd": 0.0250297949390124,
+            "lo": 0.5933473601533804,
+            "hi": 0.629155345559084,
+            "median": 0.6058750445708021,
+            "q1": 0.5895540039227943,
+            "q3": 0.6317448719786721,
+            "p10": 0.5850918419945359,
+            "p90": 0.6416945637144168,
+            "values": [
+              0.6409180243051412,
+              0.612441743508757,
+              0.5993083456328471,
+              0.5856667263342862,
+              0.5799178829367834,
+              0.62936427989323,
+              0.6325384026738196,
+              0.6486834183978966,
+              0.5872706554058083,
+              0.5964040494737526
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.12298650791295,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 16.698255602262797,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.26806694759491,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 17.242463741920446,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 17.285234335207416,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 16.962564780222,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 17.094615095515906,
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 17.0518071257587,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 17.06970621171739,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 17.090863815090252,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 17.088656416320276,
+            "sd": 0.1718318043160019,
+            "lo": 16.965743888347607,
+            "hi": 17.211568944292946,
+            "median": 17.09273945530308,
+            "q1": 17.056281897248372,
+            "q3": 17.212594433418573,
+            "p10": 16.93613386242608,
+            "p90": 17.26978368635616,
+            "values": [
+              17.12298650791295,
+              16.698255602262797,
+              17.26806694759491,
+              17.242463741920446,
+              17.285234335207416,
+              16.962564780222,
+              17.094615095515906,
+              17.0518071257587,
+              17.06970621171739,
+              17.090863815090252
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 17.088656416320276,
+            "sd": 0.1718318043160019,
+            "lo": 16.965743888347607,
+            "hi": 17.211568944292946,
+            "median": 17.09273945530308,
+            "q1": 17.056281897248372,
+            "q3": 17.212594433418573,
+            "p10": 16.93613386242608,
+            "p90": 17.26978368635616,
+            "values": [
+              17.12298650791295,
+              16.698255602262797,
+              17.26806694759491,
+              17.242463741920446,
+              17.285234335207416,
+              16.962564780222,
+              17.094615095515906,
+              17.0518071257587,
+              17.06970621171739,
+              17.090863815090252
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 19.152330580456802,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 19.112528608949546,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "void: 15 bridge stalls (lag \u003e 5ms) in 35.09s, more than the 4 allowed",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 19.118241383233094,
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 19.1214534928149,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 18.937703149101438,
+              "longestGapNs": 0
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "void: 5 bridge stalls (lag \u003e 5ms) in 35.092s, more than the 4 allowed",
+              "longestGapNs": 0
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 19.142754046330108,
+              "longestGapNs": 0
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 18.903049060122765,
+              "longestGapNs": 0
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 19.467919554172262,
+              "longestGapNs": 0
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 19.17204849861352,
+              "longestGapNs": 0
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 19.163013180411525,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 19.1291041554206,
+            "sd": 0.15154839047130103,
+            "lo": 19.02070049954813,
+            "hi": 19.237507811293067,
+            "median": 19.132103769572502,
+            "q1": 19.113956802520434,
+            "q3": 19.160342530422845,
+            "p10": 18.93423774020357,
+            "p90": 19.201635604169393,
+            "values": [
+              19.152330580456802,
+              19.112528608949546,
+              19.118241383233094,
+              19.1214534928149,
+              18.937703149101438,
+              19.142754046330108,
+              18.903049060122765,
+              19.467919554172262,
+              19.17204849861352,
+              19.163013180411525
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 19.1291041554206,
+            "sd": 0.15154839047130103,
+            "lo": 19.02070049954813,
+            "hi": 19.237507811293067,
+            "median": 19.132103769572502,
+            "q1": 19.113956802520434,
+            "q3": 19.160342530422845,
+            "p10": 18.93423774020357,
+            "p90": 19.201635604169393,
+            "values": [
+              19.152330580456802,
+              19.112528608949546,
+              19.118241383233094,
+              19.1214534928149,
+              18.937703149101438,
+              19.142754046330108,
+              18.903049060122765,
+              19.467919554172262,
+              19.17204849861352,
+              19.163013180411525
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "method": ""
+}
