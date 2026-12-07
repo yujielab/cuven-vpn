@@ -324,11 +324,19 @@ type hubSession struct {
 
 var _ coverOutput = (*hubSession)(nil)
 
+// rtt is the carrier's smoothed RTT for the split gate, 0 when the session has none (no HTTPS/3 stats).
+func (s *hubSession) rtt() time.Duration {
+	if s.splitRTT == nil {
+		return 0
+	}
+	return s.splitRTT()
+}
+
 func (s *hubSession) send(kind Kind, data []byte) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	room := s.conn.maxEnvelope()
-	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room && s.splitGate.Split(room, time.Now(), s.splitRTT()) {
+	if s.split != nil && kind == Data && len(data)+s.codec.Overhead() > room && s.splitGate.Split(room, time.Now(), s.rtt()) {
 		// Too large for one DATAGRAM: two Split envelopes rather than a capsule on the reliable stream.
 		first, second, ok, err := SealSplitPair(s.codec, ServerToClient, s.split, data, room)
 		if err != nil {
