@@ -133,7 +133,9 @@ net/http's 4 KiB slack). A restart resets them.
   counts once its handshake completes; a 425 counts in `carrier_refused`. A TCP session counts once its 200 is
   flushed; a stream the client cancels before then is neither a session nor refused.
 - `carrier_capsule_dropped`: downstream DATAGRAM capsules the relay dropped because the client's stream window had
-  no room (HTTPS/3; an envelope too large for a DATAGRAM goes as a capsule). Descriptive: the throughput lab's
+  no room, or because the capsule would have left more than max(64 KiB, 50 ms at cwnd/srtt) unsent on the stream
+  (the backlog bound, lead decision 3; on once quic-go patch 22 is on dev) (HTTPS/3; an envelope too large for a
+  DATAGRAM goes as a capsule). Descriptive: the throughput lab's
   measure of the PMTUD-phase loss, not an A/B decision metric.
 - `carrier_window_budget_full`: HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
   window growth past today's 512 KiB because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent;

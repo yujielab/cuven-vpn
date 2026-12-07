@@ -22,7 +22,8 @@ type RelayCounters struct {
 	// availability measure of the operator A/B (relayed / (relayed + refused)).
 	CarrierRelayed atomic.Uint64
 	// CarrierCapsuleDropped counts downstream DATAGRAM capsules the relay dropped because the client's stream
-	// window had no room (HTTPS/3 carrier; an envelope too large for a DATAGRAM goes as a capsule on the stream).
+	// window had no room, or because the capsule would have left more than CapsuleBacklog unsent on the stream
+	// (HTTPS/3 carrier; an envelope too large for a DATAGRAM goes as a capsule on the stream).
 	CarrierCapsuleDropped atomic.Uint64
 	// CarrierWindowBudgetFull counts HTTPS/3 connections (carrier sessions or speed test uploads) refused a receive
 	// window growth past today's 512 KiB because the relay's window budget, min(256 MiB, GOMEMLIMIT/4), was spent;

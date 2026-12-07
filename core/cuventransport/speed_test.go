@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"runtime/debug"
 	"strconv"
@@ -967,6 +968,54 @@ func TestCarrierWindowBudgetFromMemoryLimit(t *testing.T) {
 	debug.SetMemoryLimit(math.MaxInt64)
 	if got := carrierWindowBudget(); got != carrierWindowBudgetMax {
 		t.Fatalf("no memory limit: budget %d, want %d", got, carrierWindowBudgetMax)
+	}
+}
+
+// TestPatch22Wired: once quic-go patch 22 is listed in CUVEN.md, the relay's real request stream must have the two
+// methods the relay reaches through interfaces (RaiseReceiveWindow for the raise at authorization, UnsentBytes for
+// the capsule backlog bound); otherwise both would stay silently off.
+func TestPatch22Wired(t *testing.T) {
+	notes, err := os.ReadFile("../third_party/quic-go/CUVEN.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\| 22 \|`).Match(notes) {
+		t.Skip("quic-go patch 22 is not in CUVEN.md yet")
+	}
+	if _, ok := any((*http3.Stream)(nil)).(windowRaiser); !ok {
+		t.Error("patch 22 is listed, but *http3.Stream has no RaiseReceiveWindow(uint64, uint64): the raise at authorization is off")
+	}
+	if _, ok := any((*http3.Stream)(nil)).(unsentStream); !ok {
+		t.Error("patch 22 is listed, but *http3.Stream has no UnsentBytes() int: the capsule backlog bound is off")
+	}
+}
+
+// TestCarrierWindowAutoTune: with quic-go's own growth steps (the raise, then auto-tuning's doublings), a carrier the
+// budget refuses still reaches today's 512 KiB, which needs no budget; one with budget reaches the carrier bound.
+func TestCarrierWindowAutoTune(t *testing.T) {
+	autoTune := func(s *https3Slot) {
+		s.growWindow(carrierRaiseConnection - https3InitialConnectionWindow) // may be refused
+		for {
+			size := s.window.Load() + https3InitialConnectionWindow
+			if !s.growWindow(min(size, carrierConnectionWindow-size)) || size >= carrierConnectionWindow {
+				return
+			}
+		}
+	}
+	a := newHTTPS3Admission(2+preAuthBudget, 2)
+	a.windowBudget = 0
+	refused := &https3Slot{admission: a}
+	refused.carrier.Store(true)
+	autoTune(refused)
+	if got := refused.window.Load() + https3InitialConnectionWindow; got != https3ConnectionWindow {
+		t.Fatalf("a carrier with no budget auto-tuned to %d, want today's %d", got, https3ConnectionWindow)
+	}
+	a.windowBudget = carrierWindowBudgetMax
+	granted := &https3Slot{admission: a}
+	granted.carrier.Store(true)
+	autoTune(granted)
+	if got := granted.window.Load() + https3InitialConnectionWindow; got != carrierConnectionWindow {
+		t.Fatalf("a carrier with budget auto-tuned to %d, want %d", got, carrierConnectionWindow)
 	}
 }
 
