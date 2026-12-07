@@ -12,6 +12,9 @@ import (
 // of a DATAGRAM capsule on the reliable request stream, so a loss stays a plain loss (no head-of-line delay, no flow
 // control). Piece 0 fills the room, piece 1 holds the remainder; both are padded by policy.
 
+// splitFraming is the framing in a Split pair's wire bytes: two envelopes, each with a Split header.
+const splitFraming = cuventransport.SplitCount * (envelopeOverhead + cuventransport.SplitHeader)
+
 // SetSplitShape sets how split envelopes are shaped for carriers connected from now on, process-wide
 // (cuventransport.SetSplitShape): SplitRoom by default, SplitOff to never ask for spl (the capsule path),
 // SplitEqual for equal halves. A lab switch for decide's classifier arms; the app never sets it.
