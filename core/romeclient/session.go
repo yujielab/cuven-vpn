@@ -632,7 +632,18 @@ func (a *attachment) SendDatagram(payload []byte) error {
 
 func (a *attachment) MaxDatagramPayload() int { return a.ctrl.MaxDatagramPayload() }
 
-func (a *attachment) NextFlowID() uint64 { return a.s.nextFlow.Add(1) }
+// NextFlowID returns the session's next flow ID, or 0 once the IDs are spent: flow IDs are never reused and those
+// above rome.MaxFlowID are reserved (spec §6.1), so the session ends there and the engine starts a new one.
+func (a *attachment) NextFlowID() uint64 {
+	id := a.s.nextFlow.Add(1)
+	if id > rome.MaxFlowID {
+		a.s.end(errFlowIDsSpent)
+		return 0
+	}
+	return id
+}
+
+var errFlowIDsSpent = errors.New("romeclient: the session's flow IDs are spent")
 
 func (a *attachment) Resumed() bool { return a.resumed }
 

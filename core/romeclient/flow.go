@@ -56,7 +56,11 @@ func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error)
 	if err != nil {
 		return nil, err
 	}
-	f := &flow{s: s, id: a.NextFlowID(), target: address, buf: newResumeBuffer(s)}
+	id := a.NextFlowID()
+	if id == 0 {
+		return nil, errFlowIDsSpent
+	}
+	f := &flow{s: s, id: id, target: address, buf: newResumeBuffer(s)}
 	f.cnd = sync.NewCond(&f.mu)
 	s.mu.Lock()
 	s.flows[f.id] = f
