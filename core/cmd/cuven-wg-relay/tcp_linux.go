@@ -29,7 +29,16 @@ func listenTCP(ctx context.Context, address string) (net.Listener, error) {
 		})
 		return nil
 	}}
+	config.SetMultipathTCP(false) // C32: no MPTCP, as an ordinary web server (Go 1.24 on listens with it by default)
 	return config.Listen(ctx, "tcp", address)
+}
+
+// listenPlainTCP listens on address with the system's congestion control and without MPTCP (C32), for the relay's
+// other TCP listeners (the twin address, the operator counters).
+func listenPlainTCP(address string) (net.Listener, error) {
+	var config net.ListenConfig
+	config.SetMultipathTCP(false)
+	return config.Listen(context.Background(), "tcp", address)
 }
 
 // congestionControl returns the congestion control of a TCP socket, or "" when

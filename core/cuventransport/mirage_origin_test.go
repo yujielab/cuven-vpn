@@ -467,12 +467,7 @@ func TestSpliceClientReset(t *testing.T) {
 func TestMirageOriginDownAtStart(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
 	cert := newTestCertificate(t)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	down := ln.Addr().String()
-	ln.Close()
+	down := reservedClosedPort(t)
 	origin := mirageOriginOptions(cert, down)
 	f := tcpStartRelayWithCert(t, cert, RelayConfig{Key: key}, HTTPS3Options{Mirage: MirageStrict, MirageOrigin: origin})
 	if origin.active() {
@@ -489,6 +484,28 @@ func TestMirageOriginDownAtStart(t *testing.T) {
 	if err := bad.CheckMirageOrigin(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}); err == nil {
 		t.Fatal("a private origin was accepted")
 	}
+}
+
+// reservedClosedPort returns a loopback address that refuses connections and that no listener can take while the
+// test runs: the local port of an open client connection, whose listener is closed. A closed listener's port alone
+// could be handed by the OS to the next listener (the twin's: CI saw "the origin is the twin address itself").
+func reservedClosedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close(); server.Close() })
+	return client.LocalAddr().String()
 }
 
 // TestOriginDownAfterFailedDial: once an early dial fails, the route is down at once (decoy-only, no early dial), so
