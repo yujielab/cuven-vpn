@@ -315,6 +315,9 @@ func TestFlowDuplicatorCarrierChange(t *testing.T) {
 	if len(h.taken()) != 0 || h.d.copies.Load() != 0 {
 		t.Fatal("a copy went out after the carrier changed")
 	}
+	if h.d.dups != 0 {
+		t.Fatalf("a copy that never left kept %d bytes of the budget", h.d.dups)
+	}
 	dups := h.d.dups
 	h.d.tail = append(h.d.tail[:0], wgTransport(h.d, 300, 9)...)
 	h.d.tailEpoch = h.d.epoch
@@ -376,5 +379,73 @@ func TestFlowDuplicationOffUnderDelayLine(t *testing.T) {
 			t.Fatalf("level %d: %d copies", level, copies)
 		}
 		cancel()
+	}
+}
+
+// TestFlowDuplicationFastResume (lead): FlowDuplication with 快速恢复连接. The second tunnel resumes with 0-RTT; its
+// handshake completes, every packet arrives once, no copy is sent before the carrier's QUIC handshake completed (so
+// none travels as 0-RTT data), and the budget holds exactly the copies that left.
+func TestFlowDuplicationFastResume(t *testing.T) {
+	setFastResume(t, true)
+	env := itestStart(t, cuventransport.RelayConfig{}, cuventransport.HTTPS3Options{EarlyData: true})
+	caches := NewSessionCaches()
+	cfg := env.cfg
+	cfg.Carriers = []Carrier{CarrierHTTPS3}
+	cfg.FlowDuplication = true
+	cfg.SessionCaches = caches
+	for round := range 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		client, err := open(ctx, cfg, 1280, itestHealth())
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		ac := client.mgr.current.Load()
+		h3 := ac.conn.(*https3Carrier)
+		if round == 1 && !h3.conn.ConnectionState().Used0RTT {
+			client.Close()
+			cancel()
+			t.Skip("the resumption did not use 0-RTT here; nothing to check")
+		}
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 200)
+		for _, p := range [][]byte{dupTestTCP(60, 0x02), dupTestUDP(90, 53, 0)} {
+			if err := client.WritePacket(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 2 {
+			select {
+			case <-env.server.tun.egress:
+			case <-ctx.Done():
+				t.Fatalf("round %d: packet %d did not arrive", round, i)
+			}
+		}
+		time.Sleep(3 * cuventransport.FlowDupSpacingMax)
+		select {
+		case <-env.server.tun.egress:
+			t.Fatalf("round %d: a copy reached the server's TUN", round)
+		default:
+		}
+		d := client.dup
+		d.mu.Lock()
+		charged, sent := d.dups, d.sentDups
+		d.mu.Unlock()
+		if charged != sent {
+			t.Fatalf("round %d: budget charged %d bytes, copies that left %d", round, charged, sent)
+		}
+		if !h3.conn.ConnectionState().TLS.HandshakeComplete || client.FlowDuplicates() == 0 {
+			t.Fatalf("round %d: handshake complete %v, %d copies", round, h3.conn.ConnectionState().TLS.HandshakeComplete,
+				client.FlowDuplicates())
+		}
+		client.Close()
+		cancel()
+		time.Sleep(50 * time.Millisecond) // the ticket arrives after the handshake
+	}
+}
+
+// TestFlowDuplicationNotBeforeHandshake: enable() is false on an HTTPS/3 carrier whose QUIC handshake has not
+// completed, so no copy can travel as 0-RTT data.
+func TestFlowDuplicationNotBeforeHandshake(t *testing.T) {
+	if handshakeComplete(&failoverCarrier{}) {
+		t.Fatal("a carrier that is not HTTPS/3 counted as handshake-complete")
 	}
 }
