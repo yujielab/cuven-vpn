@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -185,4 +189,58 @@ func TestTCPTermLossTolerantUplink(t *testing.T) {
 			t.Fatalf("%+v", st)
 		}
 	})
+}
+
+// R1: SetMode leaving 标准 while the loss-tolerant controller still waits for handshake confirmation ends on
+// NewReno: the retry re-checks the mode under the controller lock and installs nothing.
+func TestTCPTermLeaveStandardBeforeConfirmation(t *testing.T) {
+	saved := setCongestionControl
+	var confirmed atomic.Bool
+	setCongestionControl = func(c *quic.Conn, ctrl congestion.Controller) error {
+		if !confirmed.Load() {
+			return quic.ErrHandshakeNotConfirmed
+		}
+		return c.SetCongestionControl(ctrl)
+	}
+	t.Cleanup(func() { setCongestionControl = saved })
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(negTrm), ModeStandard)
+	tunnel.SetMode(ModeSmart)
+	confirmed.Store(true)
+	time.Sleep(300 * time.Millisecond) // well past the 20 ms retries
+	if st, _ := tunnel.UplinkCC(); st.InEffect != TunnelCCNewReno || st.TCPTermination {
+		t.Fatalf("after leaving 标准 before confirmation: %+v", st)
+	}
+}
+
+// R1 minor: leaving 标准 reapplies the requested controller even when patch 19 first refuses it: the drop is
+// retried until the requested controller is in.
+func TestTCPTermDropReappliesRequested(t *testing.T) {
+	tunnel := openTermCCTunnel(t, cuventransport.NegSetOf(negTrm), ModeStandard)
+	waitUplinkCC(t, tunnel, TunnelCCBBR1, 5*time.Second)
+	h3 := tunnel.mgr.current.Load().conn.(*https3Carrier)
+	newBBR3 = func() congestion.Controller { return congestion.BBRv1() } // restored by openTermCCTunnel's cleanup
+	h3.cc.mu.Lock()
+	h3.cc.requested = TunnelCCBBR3 // as 隧道拥塞控制 asked
+	h3.cc.mu.Unlock()
+	saved := setCongestionControl
+	var calls atomic.Int64
+	setCongestionControl = func(*quic.Conn, congestion.Controller) error {
+		if calls.Add(1) == 2 { // NewReno goes in; the requested BBRv3's first apply is refused
+			return errors.New("patch 19: changed within 10 s")
+		}
+		return nil
+	}
+	t.Cleanup(func() { setCongestionControl = saved })
+	if err := h3.dropTCPTermCC(); err == nil {
+		t.Fatal("the refused reapply was not reported")
+	}
+	if err := h3.dropTCPTermCC(); err != nil {
+		t.Fatalf("second drop: %v", err)
+	}
+	h3.cc.mu.Lock()
+	reapply, bbr3 := h3.cc.reapply, h3.cc.bbr3
+	h3.cc.mu.Unlock()
+	if reapply || !bbr3 {
+		t.Fatalf("requested controller not reapplied: reapply %v, bbr3 %v", reapply, bbr3)
+	}
 }

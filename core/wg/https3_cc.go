@@ -63,6 +63,8 @@ type uplinkCC struct {
 	// installed when the connection's fallback counter was termFallbacks.
 	term          TunnelCC
 	termFallbacks uint64
+	// reapply: TCP-TERM's controller was left but the requested controller is not applied yet (patch 19 refused it).
+	reapply bool
 }
 
 // ErrUplinkCCPinned: the carrier sends with TCP-TERM's loss-tolerant controller while trm is in use in 标准; the
@@ -77,11 +79,13 @@ func lossTolerant() (congestion.Controller, TunnelCC) {
 	return congestion.BBRv1(), TunnelCCBBR1
 }
 
-// applyTCPTermCC installs TCP-TERM's loss-tolerant controller (once; patch 19's 10 s rule applies).
+// applyTCPTermCC installs TCP-TERM's loss-tolerant controller (once; patch 19's 10 s rule applies) while the carrier
+// still wants it (s.trm, checked under cc.mu: a SetMode leaving 标准 and a retry pending since connect serialize
+// here, R1). It returns nil when there is nothing (more) to install.
 func (s *https3Carrier) applyTCPTermCC() error {
 	s.cc.mu.Lock()
 	defer s.cc.mu.Unlock()
-	if s.cc.term != TunnelCCNewReno {
+	if s.cc.term != TunnelCCNewReno || s.trm == nil || !s.trm() {
 		return nil
 	}
 	ctrl, kind := lossTolerant()
@@ -113,15 +117,23 @@ func (s *https3Carrier) dropTCPTermCCRetrying() {
 func (s *https3Carrier) dropTCPTermCC() error {
 	s.cc.mu.Lock()
 	defer s.cc.mu.Unlock()
-	if s.cc.term == TunnelCCNewReno {
+	if s.cc.term != TunnelCCNewReno {
+		if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
+			s.cc.err = err
+			return err
+		}
+		s.cc.term, s.cc.reapply = TunnelCCNewReno, true
+	}
+	if !s.cc.reapply {
 		return nil
 	}
-	if err := setCongestionControl(s.conn, congestion.NewReno()); err != nil {
-		s.cc.err = err
-		return err
+	// The controller asked for (隧道拥塞控制 or 自动) goes back in; refused (patch 19's 10 s rule), it is retried.
+	err := s.requestLocked(s.cc.requested)
+	if err == nil || errors.Is(err, ErrBreakerNotGranted) {
+		s.cc.reapply = false
+		return nil
 	}
-	s.cc.term = TunnelCCNewReno
-	return s.requestLocked(s.cc.requested)
+	return err
 }
 
 // applyUplinkCC makes the carrier send with cc: NewReno (quic-go's own, or patch 19's NewReno after BBRv3),
@@ -180,10 +192,10 @@ func (s *https3Carrier) applyLocked(cc TunnelCC) error {
 // applyAtConnect applies the connection's controller right after authorization. The client confirms the
 // handshake on HANDSHAKE_DONE or an ACK of its 1-RTT data, which a lost packet can delay past the relay's
 // answer: BBRv3 is then retried until the handshake is confirmed or the carrier closes.
-// With trm (granted in 标准, TCP-TERM), the carrier sends with TCP-TERM's loss-tolerant controller instead, retried
-// the same way.
-func (s *https3Carrier) applyAtConnect(cc TunnelCC, trm bool) {
-	if trm {
+// With trm (s.trm: granted in 标准, TCP-TERM), the carrier sends with TCP-TERM's loss-tolerant controller instead,
+// retried the same way; each attempt re-checks s.trm.
+func (s *https3Carrier) applyAtConnect(cc TunnelCC) {
+	if s.trm != nil && s.trm() {
 		s.cc.mu.Lock()
 		s.cc.requested = cc
 		s.cc.mu.Unlock()

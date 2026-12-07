@@ -227,3 +227,10 @@ one: it stays silent before the handshake and refuses only after it, authenticat
 - **Statuses.** 200 splices. 503 re-injects the SYN into WireGuard (`tunnel.ErrFallback`). 403, 502 and anything
   else reset the app's connection.
 - **Not in slice 1.** The TCP carrier (HTTP/2) CONNECT.
+- **Loss-tolerant outer controller (lead decision).** With `trm` granted in 标准, the HTTPS/3 carrier uploads with
+  BBRv3 where it installs, else BBRv1. It is pinned while `trm` lasts. Leaving 标准 returns to NewReno and the
+  requested controller, retried past patch 19's 10 s rule.
+  - Re-entering 标准 mid-session applies it again only at the next carrier connection (R1 nit).
+  - **Persona (R1, not blocking).** BBR's pacing, ProbeBW's ±25 % gain cycle and ProbeRTT every ~10 s are a
+    recognizable traffic signature. It appears only while `trm` is granted; the classifier cell gets a `trm`-granted
+    arm later.
