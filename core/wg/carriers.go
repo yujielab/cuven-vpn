@@ -120,6 +120,8 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 type carrierManager struct {
 	// flowFair runs the HTTPS/3 carrier's send queue in fair mode (flow_sched.go, Config.FlowFairQueue).
 	flowFair bool
+	// tagger is the flow tagger (flow_sched.go), nil when Config.FlowFairQueue is off.
+	tagger *flowTagger
 	// trm is TCP-TERM's state (tcpterm.go), nil when off.
 	trm *tcpTerm
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).

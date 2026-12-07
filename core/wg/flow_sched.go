@@ -57,10 +57,12 @@ type flowTagger struct {
 	head  int
 	count int
 	early map[uint64]uint8
+	prio  map[uint64]struct{} // flows whose every packet is a flow start (WritePriorityPacket)
 }
 
 func newFlowTagger(mtu int) *flowTagger {
-	return &flowTagger{mtu: mtu, seed: maphash.MakeSeed(), now: time.Now, early: make(map[uint64]uint8)}
+	return &flowTagger{mtu: mtu, seed: maphash.MakeSeed(), now: time.Now, early: make(map[uint64]uint8),
+		prio: make(map[uint64]struct{})}
 }
 
 // noteInner records a packet wireguard-go read from the TUN.
@@ -76,6 +78,9 @@ func (g *flowTagger) noteInner(packet []byte) {
 	start := flowStartPacket(packet)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if _, p := g.prio[flow]; ok && p {
+		start = true
+	}
 	if ok {
 		n := g.early[flow]
 		if n < schedEarly {
@@ -183,6 +188,36 @@ func (g *flowTagger) flowKey(p []byte) (uint64, bool) {
 	return key, true
 }
 
+// schedPrioFlows bounds the priority flows; the set is cleared when full.
+const schedPrioFlows = 256
+
+// markPriority makes every packet of packet's flow a flow start.
+func (g *flowTagger) markPriority(packet []byte) {
+	if g == nil {
+		return
+	}
+	flow, ok := g.flowKey(packet)
+	if !ok {
+		return
+	}
+	g.mu.Lock()
+	if _, seen := g.prio[flow]; !seen {
+		if len(g.prio) >= schedPrioFlows {
+			clear(g.prio)
+		}
+		g.prio[flow] = struct{}{}
+	}
+	g.mu.Unlock()
+}
+
+// WritePriorityPacket is WritePacket for a packet whose whole flow is latency-critical: the core's own resolver
+// (its DoH connections) and forwarded DNS. With Config.FlowFairQueue on, every packet of its flow rides the send
+// queue's flow-start lane; off, it is WritePacket.
+func (t *Tunnel) WritePriorityPacket(packet []byte) error {
+	t.mgr.tagger.markPriority(packet)
+	return t.WritePacket(packet)
+}
+
 // reset forgets everything queued (the device closed).
 func (g *flowTagger) reset() {
 	if g == nil {
@@ -215,6 +250,7 @@ func withFlowScheduling(on bool, mtu int, m *carrierManager, device tun.Device, 
 	}
 	g := newFlowTagger(mtu)
 	bind.tagger = g
+	m.tagger = g
 	m.flowFair = true
 	return schedTUN{Device: device, tagger: g}
 }
