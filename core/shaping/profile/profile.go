@@ -53,9 +53,9 @@ type Direction struct {
 
 // Burst describes request/response bursts (Profile.BurstGapMs splits them).
 type Burst struct {
-	GapMs        Hist    `json:"gapMs"`
-	UpPerBurst   Hist    `json:"upPerBurst"`
-	DownPerBurst Hist    `json:"downPerBurst"`
+	GapMs        Hist `json:"gapMs"`
+	UpPerBurst   Hist `json:"upPerBurst"`
+	DownPerBurst Hist `json:"downPerBurst"`
 }
 
 // Hist is a histogram as [upper bound, weight] pairs with ascending bounds.
