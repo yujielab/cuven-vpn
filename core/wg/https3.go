@@ -653,7 +653,7 @@ func (s *https3Carrier) sealHeadroom() int {
 	return s.writer.prefix
 }
 
-func (s *https3Carrier) writeSealed(buf []byte, headroom int, eligible bool) error {
+func (s *https3Carrier) writeSealed(buf []byte, headroom int, eligible bool, ftag sendq.Tag) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
@@ -664,7 +664,7 @@ func (s *https3Carrier) writeSealed(buf []byte, headroom int, eligible bool) err
 	if eligible {
 		tag |= 1
 	}
-	s.queue.PushDataTag(buf, tag) // Dropped when full.
+	s.queue.PushDataTagBits(buf, tag, ftag) // Dropped when full (a flow start only past sendq.PrioLimit).
 	return nil
 }
 
@@ -704,6 +704,14 @@ func (s *https3Carrier) sendSealed(buf []byte, bypass bool) {
 	}
 }
 
+// writeTagged is writePacket with the envelope's inner-flow tag (flow_sched.go).
+func (s *https3Carrier) writeTagged(envelope []byte, eligible bool, tag sendq.Tag) error {
+	return s.pushTagged(envelope, eligible, tag)
+}
+
+// setFairQueue runs the send queue in fair mode (flow_sched.go): datagrams may be reordered.
+func (s *https3Carrier) setFairQueue(on bool) { s.queue.SetFair(on) }
+
 // full reports whether a data envelope would be dropped now (carrierManager skips sealing it, SkipSealWhenFull).
 func (s *https3Carrier) full() bool { return s.queue.DataFull() }
 
@@ -712,13 +720,17 @@ func (s *https3Carrier) full() bool { return s.queue.DataFull() }
 var SkipSealWhenFull = true
 
 func (s *https3Carrier) push(envelope []byte, eligible bool) error {
+	return s.pushTagged(envelope, eligible, sendq.Tag{})
+}
+
+func (s *https3Carrier) pushTagged(envelope []byte, eligible bool, tag sendq.Tag) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven HTTPS/3 carrier: invalid envelope size")
 	}
-	s.queue.PushDataMarked(envelope, eligible) // Dropped when full.
+	s.queue.PushDataTagged(envelope, eligible, tag) // Dropped when full (a flow start only past sendq.PrioLimit).
 	return nil
 }
 

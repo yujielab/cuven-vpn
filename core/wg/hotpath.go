@@ -1,6 +1,10 @@
 package wg
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+)
 
 // Client hot-path switches (DESIGN19 §2.2 COST-1 / COST-3 stage A). Each one selects an allocation- or copy-free
 // variant of a per-packet step; off is the former path, kept as the A/B control arm. The defaults are the
@@ -103,8 +107,8 @@ type sealedWriter interface {
 	// sealHeadroom is the room the carrier wants in front of the envelope, or -1 when it takes plain envelopes now.
 	sealHeadroom() int
 	// writeSealed queues buf, whose envelope is buf[headroom:]; the carrier keeps buf. eligible is
-	// bypassEligibleWriter's mark.
-	writeSealed(buf []byte, headroom int, eligible bool) error
+	// bypassEligibleWriter's mark; tag is the envelope's inner-flow tag (flow_sched.go), zero when untagged.
+	writeSealed(buf []byte, headroom int, eligible bool, tag sendq.Tag) error
 }
 
 // batchWriter is a carrier whose writer can be woken once per batch (H5).

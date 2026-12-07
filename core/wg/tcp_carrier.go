@@ -501,13 +501,19 @@ func (c *tcpCarrier) readPacket() ([]byte, error) {
 func (c *tcpCarrier) full() bool { return c.queue.DataFull() }
 
 func (c *tcpCarrier) writePacket(envelope []byte) error {
+	return c.writeTagged(envelope, false, sendq.Tag{})
+}
+
+// writeTagged is writePacket with the envelope's inner-flow tag (flow_sched.go): in order, so only the flow-start
+// drop exemption applies.
+func (c *tcpCarrier) writeTagged(envelope []byte, _ bool, tag sendq.Tag) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed
 	}
 	if len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return errors.New("Cuven TCP carrier: invalid envelope size")
 	}
-	c.queue.PushData(appendTCPCapsule(envelope)) // Dropped when full.
+	c.queue.PushDataTagged(appendTCPCapsule(envelope), false, tag) // Dropped when full.
 	return nil
 }
 
@@ -530,7 +536,7 @@ func (c *tcpCarrier) sealHeadroom() int {
 	return tcpCapsuleHeadroom
 }
 
-func (c *tcpCarrier) writeSealed(buf []byte, headroom int, _ bool) error {
+func (c *tcpCarrier) writeSealed(buf []byte, headroom int, _ bool, tag sendq.Tag) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed
 	}
@@ -541,8 +547,8 @@ func (c *tcpCarrier) writeSealed(buf []byte, headroom int, _ bool) error {
 	start := headroom - 2 - quicvarint.Len(uint64(1+n))
 	header := quicvarint.Append(buf[start:start], 0) // DATAGRAM.
 	header = quicvarint.Append(header, uint64(1+n))
-	_ = append(header, 0)         // Context ID.
-	c.queue.PushData(buf[start:]) // Dropped when full.
+	_ = append(header, 0)                           // Context ID.
+	c.queue.PushDataTagged(buf[start:], false, tag) // Dropped when full (a flow start only past sendq.PrioLimit).
 	return nil
 }
 

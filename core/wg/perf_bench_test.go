@@ -95,8 +95,8 @@ type perfQueued struct {
 func (c perfQueued) writePacket(envelope []byte) error { return c.carrier.writePacket(envelope) }
 func (c perfQueued) maxEnvelope() int                  { return c.carrier.maxEnvelope() }
 func (c perfQueued) sealHeadroom() int                 { return c.carrier.sealHeadroom() }
-func (c perfQueued) writeSealed(buf []byte, headroom int, eligible bool) error {
-	return c.carrier.writeSealed(buf, headroom, eligible)
+func (c perfQueued) writeSealed(buf []byte, headroom int, eligible bool, tag sendq.Tag) error {
+	return c.carrier.writeSealed(buf, headroom, eligible, tag)
 }
 
 // perfHTTPS3Writer is the HTTPS/3 carrier's send queue and writer goroutine

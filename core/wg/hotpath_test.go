@@ -20,7 +20,7 @@ func TestSealedCapsuleMatchesAppend(t *testing.T) {
 		envelope := bytes.Clone(buf[tcpCapsuleHeadroom:])
 		ctx, cancel := context.WithCancel(context.Background())
 		c := &tcpCarrier{ctx: ctx, cancel: cancel, queue: sendq.New(4, 4), sealed: true}
-		if err := c.writeSealed(buf, tcpCapsuleHeadroom, false); err != nil {
+		if err := c.writeSealed(buf, tcpCapsuleHeadroom, false, sendq.Tag{}); err != nil {
 			t.Fatal(err)
 		}
 		got, _, ok := c.queue.Pop(ctx.Done())
