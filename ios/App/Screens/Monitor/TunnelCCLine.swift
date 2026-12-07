@@ -15,6 +15,8 @@ enum TunnelCCLine {
         case "breaker": "断路器"
         case "bbr3": "BBRv3"
         case "bbr1": "BBRv1"
+        // TCP 加速's download: the server's loss-tolerant controller (hs 8dc609ef).
+        case "trm": "能容忍丢包（服务器）"
         default: nil
         }
     }
