@@ -111,7 +111,7 @@ type solomonConfig struct {
 	// HighSecurity and Shaping are StartWireGuard's highSecurity and shaping arguments (both off by default).
 	HighSecurity bool  `json:",omitempty"`
 	Shaping      int64 `json:",omitempty"`
-	FairQueue                       bool // FQ-TUNNEL U (wg.EnableFairQueue)
+	FairQueue    bool  // FQ-TUNNEL U (wg.EnableFairQueue)
 }
 
 func serveSolomon(spec string) error {
