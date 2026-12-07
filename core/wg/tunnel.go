@@ -327,10 +327,12 @@ type Tunnel struct {
 	dup    *flowDuplicator // LOSSY-E, nil when off
 	bind   *relayBind
 	// mgr owns the carriers and replaces them under the device.
-	mgr    *carrierManager
-	obf    *clientObfuscation
-	cancel context.CancelFunc
-	health healthConfig
+	mgr *carrierManager
+	obf *clientObfuscation
+	// flowStart pads new inner TCP connections' first data packets (flowstart.go).
+	flowStart flowStart
+	cancel    context.CancelFunc
+	health    healthConfig
 	// failure records why the tunnel closed itself.
 	failure atomic.Pointer[error]
 }
@@ -1056,7 +1058,7 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 	if t.mgr != nil && t.mgr.trm.route(packet) { // TCP-TERM: a terminated connection's packet (tcpterm.go); bare WireGuard has no manager
 		return nil
 	}
-	return t.tun.inject(packet)
+	return t.tun.inject(t.flowStart.pad(packet, t.tun.mtu)) // flowstart.go
 }
 
 func (t *Tunnel) ReadPacket(ctx context.Context) ([]byte, error) {

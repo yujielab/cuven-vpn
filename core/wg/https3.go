@@ -29,6 +29,8 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/netpath"
+
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 // datagramLimitLifetime is how long a learned QUIC datagram limit is kept
@@ -239,7 +241,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// only when setDatagramBypass is on and the relay granted tcc.
 	quicConfig.DatagramCCBypass = true
 	if WireShaping() { // DESIGN14 P5a, experimental: see wireshape.go
-		quicConfig.PacketSizePolicy = cuventransport.NewWirePolicy()
+		quicConfig.PacketSizePolicy = profile.NewWirePolicy(profile.Active(), true, 0)
 	}
 	// DESIGN14 P2: with the QUIC persona on, the whole persona or nothing. A
 	// persona that cannot be applied fails this carrier, never falling back
@@ -407,7 +409,7 @@ func (p *https3Pending) connect(ctx context.Context, probe, initiation []byte) (
 func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStream, codec *cuventransport.Codec,
 	request *http.Request, probe, initiation []byte, early bool, stopCancellation func() bool) (*https3Carrier, *cuventransport.Codec, error) {
 	connection := p.qc.Conn
-	codec = codec.WithSizePolicy(p.opts.policy)
+	codec = codec.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 	if err := stream.SendRequestHeader(request); err != nil {
 		return nil, nil, fmt.Errorf("Cuven HTTPS/3 CONNECT-UDP request: %w", err)
 	}
@@ -490,7 +492,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 			return nil, nil, fmt.Errorf("Cuven HTTPS/3 session key: %w", err)
 		}
 		if v4 != nil {
-			codec = v4.WithSizePolicy(p.opts.policy)
+			codec = v4.WithSizePolicy(https3EnvelopePolicy(p.opts.policy))
 		}
 	}
 	carrier.writer.room = connection.MaxDatagramPayload

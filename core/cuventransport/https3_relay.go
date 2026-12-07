@@ -20,6 +20,8 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 const (
@@ -312,6 +314,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// authorized session or speed test upload (allowStreamWindowIncrease, allowWindowIncrease).
 		AllowConnectionWindowIncrease: allowWindowIncrease,
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
+	}
+	if profile.RelayWire() { // 2026-12 Solomon push: downstream packet sizes from the flow profile
+		config.PacketSizePolicy = profile.NewWirePolicy(profile.Active(), false, 0)
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
