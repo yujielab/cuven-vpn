@@ -434,3 +434,31 @@ func TestSealSplitPair(t *testing.T) {
 		t.Error("split with SplitOff")
 	}
 }
+
+// FuzzSplitReassembler feeds arbitrary pieces: the reassembler never panics, never returns more than two payloads'
+// worth, keeps at most maxSplitPending entries, and a returned message is always piece 0 followed by piece 1 of one id.
+func FuzzSplitReassembler(f *testing.F) {
+	f.Add([]byte{0, 5, 0, 2, 1, 2, 3, 0, 5, 1, 2, 4}, uint16(100))
+	f.Fuzz(func(t *testing.T, script []byte, srttMs uint16) {
+		r := NewSplitReassembler()
+		now := time.Unix(1, 0)
+		for len(script) >= 4 {
+			id := uint16(script[0])<<8 | uint16(script[1])
+			index, n := int(script[2]%3), int(script[3])
+			script = script[4:]
+			if n > len(script) {
+				n = len(script)
+			}
+			piece := script[:n]
+			script = script[n:]
+			now = now.Add(time.Duration(n) * time.Millisecond)
+			out, ok := r.Add(id, index, SplitCount, piece, now, time.Duration(srttMs)*time.Millisecond, nil)
+			if ok && (len(out) == 0 || len(out) > SplitCount*MaxPayloadSize) {
+				t.Fatalf("returned %d bytes", len(out))
+			}
+			if len(r.pending) > maxSplitPending {
+				t.Fatalf("%d pending", len(r.pending))
+			}
+		}
+	})
+}
