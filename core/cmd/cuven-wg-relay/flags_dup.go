@@ -15,7 +15,7 @@ func init() {
 		name: "dup",
 		bits: []cuventransport.NegBit{cuventransport.NegDup},
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("flow-duplication", false, "with -https3, experimental: send one spaced copy of the "+
+			on := fs.Bool("flow-duplication", true, "with -https3, experimental: send one spaced copy of the "+
 				"WireGuard messages that start flows to clients that ask for it (NEG dup), within 3 % of the bytes "+
 				"sent; installer --flow-duplication")
 			return func(n *cuventransport.Negotiation, https bool) error {

@@ -522,7 +522,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	m.trm = newTCPTerm(cfg, m, tun, relayKey, mtu)
 	bind := newRelayBind(wgEndpoint, m)
 	bind.opening = m.opening
-	devTUN, devBind, dup := withFlowDuplication(cfg.FlowDuplication, mtu, m, tun, bind)
+	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
