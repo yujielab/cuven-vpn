@@ -1,0 +1,62 @@
+[
+  {
+    "table": "RPM under a bulk download",
+    "commit": "88562c3ceec024694ad44a4dcc2d69e09b6658ff",
+    "settings": {
+      "Runs": 5,
+      "Sender": "cubic",
+      "Measure": 30000000000
+    },
+    "seeds": "4000..4004",
+    "binaries": {
+      "cuven-rome-labclient": "156bd5f08a336b18d71877cfb15f0fbed4c2e3f04941e1b8e9e2ecef23f121f6",
+      "cuven-rome-relay": "24868f67342fd2545c74a2881eb0b849b3b254057ae343c210cf7fbe15d1eabf",
+      "hysteria": "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2",
+      "romelab.test (origin and driver roles)": "20688cbeb417b7dfbb3863d43bc0e65ddf46c9024d54f3fb1cfde2b7a6678550"
+    },
+    "cells": [
+      {
+        "Protocol": "rome-turbo",
+        "Path": "bloat 1 s FIFO",
+        "N": 3,
+        "Failed": 2,
+        "Unit": "RPM",
+        "Mean": 658.6011050816713,
+        "Lo": 657.6643375694504,
+        "Hi": 659.5378725938923,
+        "P50": 658.3206385341534,
+        "P95": 658.9143893150177,
+        "Min": 658.3206385341534,
+        "Max": 659.0297566214093,
+        "Errs": [
+          "void: 0.10 % of packets delivered more than 5ms late (bound 0.1 %)",
+          "void: 0.11 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 2,
+        "LagP99Micros": 175,
+        "Note": "download 19.2 Mbit/s"
+      },
+      {
+        "Protocol": "rome-turbo",
+        "Path": "clean 20 Mbit/s 80 ms",
+        "N": 3,
+        "Failed": 2,
+        "Unit": "RPM",
+        "Mean": 660.9086484372319,
+        "Lo": 652.4172281883956,
+        "Hi": 669.4000686860683,
+        "P50": 658.5706382866626,
+        "P95": 663.7298746378233,
+        "Min": 658.5706382866626,
+        "Max": 664.8313553880276,
+        "Errs": [
+          "void: 0.11 % of packets delivered more than 5ms late (bound 0.1 %)",
+          "void: 0.13 % of packets delivered more than 5ms late (bound 0.1 %)"
+        ],
+        "Void": 2,
+        "LagP99Micros": 175,
+        "Note": "download 19.2 Mbit/s"
+      }
+    ]
+  }
+]
