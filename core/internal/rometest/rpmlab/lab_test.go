@@ -180,7 +180,7 @@ func newLabOn(t *testing.T, sender string, queue int, carrier romeclient.Carrier
 	})
 	if carrier == romeclient.CarrierT {
 		a := tcp.Addr().(*net.TCPAddr)
-		l.Port, l.Carriers, l.Hosts = uint16(a.Port), rome.CarrierTCP, []netip.Addr{netip.MustParseAddr(tunPeer)}
+		l.Port, l.Carriers, l.Hosts = uint16(a.Port), rome.CarrierTCP, []netip.Addr{netip.AddrFrom4([4]byte(a.IP.To4()))}
 	} else {
 		l.Port = uint16(p.forward(t, udp.LocalAddr().(*net.UDPAddr)).Port)
 	}
@@ -320,8 +320,8 @@ func measureRPM(t *testing.T, lb *lab, dir string) (rpmResult, error) {
 	if os.Getenv("RPMLAB_SS") != "" && lb.ns != "" {
 		go func() {
 			time.Sleep(labWin / 2)
-			out, _ := exec.Command("ss", "-tinm", "dst", tunPeer).CombinedOutput()
-			peer, _ := exec.Command("ip", "netns", "exec", lb.ns, "ss", "-tinm", "src", tunPeer).CombinedOutput()
+			out, _ := exec.Command("ss", "-tinm", "dst", lb.link.Hosts[0].String()).CombinedOutput()
+			peer, _ := exec.Command("ip", "netns", "exec", lb.ns, "ss", "-tinm", "src", lb.link.Hosts[0].String()).CombinedOutput()
 			t.Logf("client sockets:\n%s\nrelay sockets:\n%s", out, peer)
 		}()
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,10 +24,9 @@ type tunPath struct {
 	peer string // the lab namespace's address
 }
 
-const (
-	tunLocal = "10.77.0.1"
-	tunPeer  = "10.77.0.2"
-)
+// tunNets counts the lab's TUN paths: each gets its own /30 (10.77.n.0/30), so a path that is still up (until its
+// test's cleanup) never shadows the next one's route.
+var tunNets atomic.Int32
 
 func newTunPath(t *testing.T, p *path, peerCC string) *tunPath {
 	t.Helper()
@@ -37,6 +37,8 @@ func newTunPath(t *testing.T, p *path, peerCC string) *tunPath {
 		t.Skip("ip is not installed")
 	}
 	id := rand.IntN(1 << 20)
+	n := tunNets.Add(1) % 250
+	local, peer := fmt.Sprintf("10.77.%d.1", n), fmt.Sprintf("10.77.%d.2", n)
 	ns, a, b := fmt.Sprintf("rpmlab%d", id), fmt.Sprintf("rpa%d", id), fmt.Sprintf("rpb%d", id)
 	run := func(args ...string) {
 		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
@@ -51,9 +53,9 @@ func newTunPath(t *testing.T, p *path, peerCC string) *tunPath {
 		_ = exec.Command("ip", "netns", "del", ns).Run()
 	})
 	run("ip", "link", "set", b, "netns", ns)
-	run("ip", "addr", "add", tunLocal+"/30", "dev", a)
+	run("ip", "addr", "add", local+"/30", "dev", a)
 	run("ip", "link", "set", a, "up")
-	run("ip", "-n", ns, "addr", "add", tunPeer+"/30", "dev", b)
+	run("ip", "-n", ns, "addr", "add", peer+"/30", "dev", b)
 	run("ip", "-n", ns, "link", "set", b, "up")
 	run("ip", "-n", ns, "link", "set", "lo", "up")
 	if peerCC != "" {
@@ -73,7 +75,7 @@ func newTunPath(t *testing.T, p *path, peerCC string) *tunPath {
 	}
 	go carry(fa, fb, p.up, p.upLine)
 	go carry(fb, fa, p.down, p.downLine)
-	return &tunPath{ns: ns, peer: tunPeer}
+	return &tunPath{ns: ns, peer: peer}
 }
 
 func openTun(t *testing.T, name string) *os.File {
