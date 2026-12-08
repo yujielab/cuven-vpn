@@ -1,5 +1,4 @@
 # HANDOFF: R18 Rome track (paused 2026-12-08 ~SGT 14:30)
-
 Branch `claude/r18-fable-rome`; the sha is in the PAUSED line sent to the lead (this commit). Baseline dev 314acd61.
 
 ## State
