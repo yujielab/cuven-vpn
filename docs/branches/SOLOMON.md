@@ -1,6 +1,44 @@
 # Solomon: scope of the `solomon` branch
 
-## Copy bar
+## Owner target (SGT 12/9): every cell leads
+
+This replaces the 12/8 bar below, where a tie counted as met.
+
+- **Every cell must lead, or lead by a wide margin.** No cell may tie or be behind.
+- **Five cells cannot lead, because both sides are already at a physical limit.** Each of them counts as met when two
+  things hold:
+  - Solomon reaches the theoretical limit.
+  - Solomon leads on a secondary metric, and the copy says which metric that is.
+
+  The five cells and their secondary metrics:
+  - Warm connect: both sides take 1 RTT. Secondary: recovery after an outage.
+  - Clean page load: both sides are at the floor of about 0.93 s. Secondary: page load on lossy and high-RTT paths.
+  - Clean bulk TCP: both sides are link-bound. Secondary: queueing delay and CPU at the same throughput.
+  - 3 % loss upload: both sides are at the (1−p) limit. Secondary: queueing delay and wasted wire bytes.
+  - Upload CPU against WireGuard: WireGuard has no obfuscation. Secondary: CPU against the obfuscated rivals.
+- **No cell is dropped or measured differently.**
+
+How the other cells get to a lead:
+
+| Cell | At the pause | Path to a lead |
+|---|---|---|
+| In-tunnel h3, 10 % loss | lead (10.36 vs 0.36) | keep |
+| Real-time UDP loss | lead (0 % vs 18.8 %) | keep |
+| CPU vs HY2 | lead (0.64–0.81×) | keep; the netstack work in Rome's CPU session helps both protocols |
+| Cold connect | behind (278 vs 231 ms) | speculative first flight (177 vs 225 ms, latency track) |
+| Reconnect after an outage | behind (1052 vs 93 ms) | reuse Rome's recovery (recover-keep reaches about 1 RTT) and the outage-exit prototype |
+| Idle wake-ups | behind (486 vs 354/h) | keepers (216) or hibernation (0), after tlab's tell check |
+| Relay IP blocked | behind (single endpoint) | multi-endpoint alternate, 2.4 s vs urltest ≈97 s. Needs a second relay address from the owner |
+| Working latency, bloated upload | tie (517 vs 535 RPM) | low-queue BBRv1 (704 RPM), or Rome's cc-drain |
+| Survives a QUIC or TCP block | tie (both survive) | count time to recover: ≈0.4 s vs ≈97 s |
+| Clean in-tunnel h3 | behind (−14 to −18 %) | cut padding overhead, as Rome's nofullpad did, and fix FEC self-loss. A small lead at best |
+| 高安全/优先TCP under loss | behind (0.7 vs 18.5) | reliable carriage (16.0 at n=3), and more. Uncertain |
+| Passive/active stealth | tie (AUC at ceiling) | must beat VLESS-Reality. Uncertain |
+
+Work on Solomon starts when Rome's improvements are done. The usage rules and the single final lab run apply as for
+Rome.
+
+## Copy bar (12/8, superseded above)
 
 The owner set this bar in SGT 12/8. The copy is 「大幅领先市面上的协议并提供多种尖端安全和最大化隐私保障的私有协议」.
 
