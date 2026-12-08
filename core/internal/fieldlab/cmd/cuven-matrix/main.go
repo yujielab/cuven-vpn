@@ -35,7 +35,7 @@ func main() {
 	flag.StringVar(&o.Out, "out", "matrix-out", "output directory")
 	addSolomon := flag.String("add-solomon", "", "Solomon rows appended to -solomon (same format), e.g. a guard row on some hosts only")
 	flag.StringVar(&o.Solomon, "solomon", matrix.DefaultSolomon, "Solomon rows: Label=obf:N,transport:N,cc:N,hs:0|1,fq:0|1,losstol:0|1,shaping:N,ref:0|1;... (none: rival rows only)")
-	flag.StringVar(&o.Rome, "rome", "", "Cuven Rome rows (matrix.ParseRome): Label=impl:product|lab,carrier:auto|q|t,cc:bbrq|bbr1|newreno,turbo:MBPS|xK,relay:-flag=value,relayenv:K=V,env:K=V,client:ARG,exp:NAME[=V],rexp:…,cexp:…,0rtt:0|1,ref:0|1;... (needs cuven-rome-relay and the client in -bin)")
+	flag.StringVar(&o.Rome, "rome", "", "Cuven Rome rows (matrix.ParseRome): Label=impl:product|lab,carrier:auto|q|t,cc:bbrq|bbr1|newreno|losstol,turbo:MBPS|xK,relay:-flag=value,relayenv:K=V,env:K=V,client:ARG,exp:NAME[=V],rexp:…,cexp:…,0rtt:0|1,ref:0|1;... (needs cuven-rome-relay and the client in -bin)")
 	flag.StringVar(&rivals, "rivals", strings.Join(matrix.DefaultRivals, ","), "rival rows (configs names; name*2 = Brutal at twice the rate); empty for none")
 	flag.StringVar(&paths, "paths", "", "path classes (clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock); empty for all")
 	flag.StringVar(&measures, "measures", "", "measures ("+strings.Join(matrix.Measures, ",")+"; optional: "+strings.Join(matrix.OptionalMeasures, ",")+"); empty for the six default ones")
@@ -49,6 +49,7 @@ func main() {
 	flag.StringVar(&extra, "extra", "", "comma-separated scorecard JSON files from other harnesses (e.g. core/wg's cost cell) to add to MATRIX.md")
 	flag.StringVar(&merge, "merge", "", "comma-separated OUT directories of runs split by -paths: combine them into -out/MATRIX.md and exit (no lab, no root)")
 	flag.BoolVar(&matrix.Supersede, "supersede", false, "with -merge: a row that ran in two directories is taken from the later one (a Solomon re-run on a fixed build)")
+	flag.IntVar(&o.ClientCPUs, "client-cpus", 0, "the cost measure's fair budget: every row's client processes on this many CPUs with GOMAXPROCS set to it (0: unpinned)")
 	flag.DurationVar(&o.StopAfter, "stop-after", 0, "end cleanly at the first row boundary after this long (exit 3, checkpointed; rerun to continue), for sessions whose jobs are capped")
 	flag.Parse()
 	split := func(s string) []string {

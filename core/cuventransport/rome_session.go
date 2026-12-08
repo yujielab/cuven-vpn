@@ -259,7 +259,7 @@ func (s *romeSession) resume(rc *romeConn) bool {
 				}()
 				select {
 				case <-sent:
-				case <-time.After(romeGoAwayWait):
+				case <-time.After(romeReplacedWait()): // romeGoAwayWait, unless recover-swift-relay (rome_recover.go)
 				}
 			}
 			old.close() // also ends a write still blocked on it

@@ -180,10 +180,13 @@ func (e *romeEgress) dialer(addr netip.Addr, tcp bool) *net.Dialer {
 			d.LocalAddr = &net.UDPAddr{IP: e.exit6.AsSlice()}
 		}
 	}
-	d.Control = func(network, address string, _ syscall.RawConn) error {
+	d.Control = func(network, address string, raw syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || !e.allowed(ap.Addr(), ap.Port(), tcp) {
 			return errProhibited
+		}
+		if cc := romeEgressCC(); tcp && cc != "" {
+			romeSetEgressCC(raw, cc)
 		}
 		return nil
 	}

@@ -128,3 +128,21 @@ func TestTables(t *testing.T) {
 	}
 	t.Log("\n" + rec.Text())
 }
+
+// The product row's upload is named after its client switches: BBRv1 without up-cc, romecc's sender with it.
+func TestProductUploadDescription(t *testing.T) {
+	plain := Rome{Product: true}
+	if !strings.Contains(plain.Crossing("cubic", "cubic"), "BBRv1") || !strings.Contains(plain.Config(), "BBRv1 (the fork's") {
+		t.Errorf("default: %s", plain.Crossing("cubic", "cubic"))
+	}
+	up := Rome{Product: true, ClientExp: []string{"pipeline", "up-cc=losstol"}}
+	if c := up.Crossing("cubic", "cubic"); !strings.Contains(c, "losstol (romecc") || strings.Contains(c, "BBRv1") {
+		t.Errorf("up-cc=losstol: %s", c)
+	}
+	if !strings.Contains(up.Config(), "upload: the engine's own sender (losstol (romecc") {
+		t.Errorf("config: %s", up.Config())
+	}
+	if c := (Rome{Product: true, ClientExp: []string{"up-cc"}}).Crossing("cubic", "cubic"); !strings.Contains(c, "bbrq (romecc") {
+		t.Errorf("up-cc: %s", c)
+	}
+}
