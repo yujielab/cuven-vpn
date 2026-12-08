@@ -231,6 +231,7 @@ func (g *stripeGroup) busy() bool {
 // and the reader in the caller's goroutine. unnumbered takes plain DATAGRAM capsules (the request flight).
 func (m *stripeMember) run(unnumbered func(envelope []byte)) {
 	g := m.g
+	setStripeLowat(m.tcp)
 	var writer sync.WaitGroup
 	writer.Go(func() {
 		defer m.close()

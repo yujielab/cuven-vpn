@@ -78,6 +78,10 @@ var (
 	// recovery; the timeout bounds the wait when the member is dead or crawling. Zero waits without a timeout (the
 	// byte bound still applies); negative turns resequencing off (every envelope is delivered as it arrives).
 	StripeHoleTimeout = 1500 * time.Millisecond
+	// StripeLowat, when positive, is TCP_NOTSENT_LOWAT for a striped session's connections: how much unsent data
+	// the kernel holds per connection. The plain carrier's 16 KiB keeps writes cheap on one fast connection; a
+	// connection in loss recovery that holds 16 KiB holds a dozen envelopes the others could have carried.
+	StripeLowat int
 	// StripeNackDelay is how long a hole must last before the receiver asks for its envelopes again on another
 	// member; zero turns repair off. It should exceed the members' ordinary skew and sit near a round trip, where
 	// the kernel's own fast retransmit has had its chance.

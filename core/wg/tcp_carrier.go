@@ -677,6 +677,9 @@ type tcpInfo struct {
 	srtt, rttvar                         time.Duration
 	segmentsIn, segmentsOut, retransmits uint64
 	bytesSent, bytesReceived             uint64
+	// outOfOrder counts segments that arrived ahead of a hole (Linux: packets; Darwin: bytes over a nominal
+	// segment), the receiver's view of loss on the path from the relay (tcp_stripe.go's adaptive rule).
+	outOfOrder uint64
 }
 
 // countingConn counts what the TCP connection reads and writes, for systems

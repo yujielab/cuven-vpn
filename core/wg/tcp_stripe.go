@@ -22,6 +22,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // The client half of TCP carrier striping (cuventransport/stripe.go; R18 robustness, sub-track tcp-stripe). 实验性,
@@ -111,9 +112,10 @@ const (
 	stripeJoinGap = 150 * time.Millisecond
 	// stripeRetry is the wait after a failed or lost connection before the session opens another.
 	stripeRetry = 2 * time.Second
-	// The adaptive rule: a sample every stripeSample; a connection is added when the kernel retransmitted at
-	// least stripeGrowLoss of at least stripeGrowSegments segments in the sample while envelopes waited; all
-	// further connections are retired after stripeShrinkAfter without such a sample.
+	// The adaptive rule: a sample every stripeSample; a connection is added when, of at least stripeGrowSegments
+	// segments in the sample, the kernel retransmitted at least stripeGrowLoss while envelopes waited, or received
+	// at least that share out of order; all further connections are retired after stripeShrinkAfter without such
+	// a sample.
 	stripeSample       = 500 * time.Millisecond
 	stripeGrowLoss     = 0.005
 	stripeGrowSegments = 20
@@ -144,8 +146,9 @@ type stripeLink struct {
 	out   io.WriteCloser
 	done  chan struct{}
 	once  sync.Once
-	// lastOut and lastRetrans are the adaptive rule's previous kernel counters.
-	lastOut, lastRetrans uint64
+	// last is the adaptive rule's previous sample of the kernel's counters.
+	last    tcpInfo
+	sampled bool
 }
 
 // stripeWanted is the member count a new carrier asks for: 0 for none.
@@ -277,6 +280,7 @@ func (l *stripeLink) readLoop() {
 func (l *stripeLink) writeLoop() {
 	defer l.close()
 	s, c := l.s, l.s.c
+	netpath.SetNotSentLowat(l.conn.tcp, cuventransport.StripeLowat)
 	buf := make([]byte, 0, cuventransport.StripeSoloBatch+cuventransport.MaxDatagramSize+cuventransport.StripeCapsuleOverhead)
 	var out []byte
 	pending := func() bool { return s.sender.Pending(l) }
@@ -377,8 +381,9 @@ func (s *tcpStripe) manage() {
 	}
 }
 
-// lossy reports whether the session's connections retransmitted in the last sample while envelopes waited: the
-// path loses packets and one connection's rate is what holds the session back.
+// lossy reports whether the path lost packets in the last sample, in a direction that was in use: toward the
+// relay, the kernel retransmitted a share of what it sent while envelopes waited (one connection's rate is what
+// holds the session back); from the relay, a share of what arrived came ahead of a hole.
 func (s *tcpStripe) lossy() bool {
 	s.mu.Lock()
 	links := make([]*stripeLink, 0, len(s.members))
@@ -386,19 +391,23 @@ func (s *tcpStripe) lossy() bool {
 		links = append(links, l)
 	}
 	s.mu.Unlock()
-	var out, retrans uint64
+	var out, retrans, in, ooo uint64
 	for _, l := range links {
 		info, ok := readTCPInfo(l.conn.tcp)
 		if !ok {
 			continue
 		}
-		if l.lastOut != 0 || l.lastRetrans != 0 {
-			out += info.segmentsOut - l.lastOut
-			retrans += info.retransmits - l.lastRetrans
+		if l.sampled {
+			out += info.segmentsOut - l.last.segmentsOut
+			retrans += info.retransmits - l.last.retransmits
+			in += info.segmentsIn - l.last.segmentsIn
+			ooo += info.outOfOrder - l.last.outOfOrder
 		}
-		l.lastOut, l.lastRetrans = info.segmentsOut, info.retransmits
+		l.last, l.sampled = info, true
 	}
-	return out >= stripeGrowSegments && float64(retrans) >= stripeGrowLoss*float64(out) && s.c.queue.Waiting()
+	up := out >= stripeGrowSegments && float64(retrans) >= stripeGrowLoss*float64(out) && s.c.queue.Waiting()
+	down := in >= stripeGrowSegments && float64(ooo) >= stripeGrowLoss*float64(in)
+	return up || down
 }
 
 // retire closes every joined connection (the path has been clean): each stops taking envelopes, ends its request
