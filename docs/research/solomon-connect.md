@@ -1,0 +1,69 @@
+# Solomon connect: cold connect, the 68 s page stall, warm connect (SGT 2026-12-09)
+
+Branch `solomon-connect`, based on `solomon` 77e508d. Every change is behind a switch that defaults off. No lab run
+was made: the numbers below are in-process (loopback, the wg test forwarder) unless marked as archive.
+
+## Switches for the final row
+
+`标准-connect=obf:1,transport:0,cc:0,env:CUVEN_SPECULATIVE=1,env:CUVEN_SPECULATIVE_GRANTED=1,env:CUVEN_NO_TIMEWAIT=1,relay:-tcp-termination-speculative,relay:-handshake-replay`
+
+| Switch | Side | What it does |
+|---|---|---|
+| `CUVEN_SPECULATIVE=1`, `CUVEN_SPECULATIVE_GRANTED=1` (mobile.SetSpeculativeFirstFlight, SetRelayGrantedSpeculative) | client | The first TCP-TERM streams leave in the same flight as the CONNECT-UDP request. |
+| `-tcp-termination-speculative` (NEG `spc`) | relay | Serves those streams once they verify. |
+| `-handshake-replay` | relay | Answers a resent WireGuard initiation with the response it already relayed. |
+| `CUVEN_NO_TIMEWAIT=1` (tunnel.SetNoTimeWait; app row `no-timewait`) | client | The netstack keeps no TIME_WAIT (the 68 s stall). |
+
+## 1. Cold connect
+
+- **Speculative first flight.** Ported from the archive (f748861f, 0ba492c4). The archive's qcap proposal was left
+  out. Archive lab, n=10, clean 80 ms: 177.4 [176.5, 178.2] ms against TUIC 224.9 (−21 %). At rtt150, 319.3 against
+  365.9.
+- **The 5440 ms connect at 3 % loss: traced and fixed.** The WireGuard response travels as one DATAGRAM. When it is
+  lost, the client's guard resends the *byte-identical* initiation, and the server drops that as a replay. So a lost
+  response always cost WireGuard's 5 s REKEY_TIMEOUT. A lost initiation is covered by the resends. A lost response
+  happens on about 3 % of connects at 3 % loss, which matches 1 in 30.
+  - Reproduced in-process: the first response is dropped before the client.
+    - Without the fix: 5.26 s to first data.
+    - With the relay's `-handshake-replay`: 254–261 ms (n=10). The floor is the guard's 250 ms wait.
+  - At 80 ms RTT, a lost response should now cost about +250 ms, not +5 s.
+  - The loss3 cell had no lead (n=30, interval includes 0) only because of these tails: 标准 had a mean of 520 and a
+    median of 272. Not re-measured.
+- **Pin-only rule.** Speculation now also needs `Config.CertificatePin`. Before the relay's 200, early streams carry
+  destinations and first bytes, and a CA-only configuration could hand them to a mis-issued certificate. The lab
+  rows carry a pin, so the row is unchanged.
+- **Early-window race tests (-race).**
+  - Eight device flows, status reads and the early-window switch race the opening: 8/8 served, all speculative.
+  - The lifecycle calls (network change, sleep and wake, check, mode) race it, and Close then ends it.
+  - The mobile switches race a start's reads.
+- **Opening-classifier tell check** (advlab battery, in-process, n=40 per arm, first 350 ms at the forwarder):
+  - spec vs off: AUC 0.999.
+  - off vs plain H3: 0.999–1.000.
+  - spec vs plain H3: 0.999–1.000.
+  - **Not decidable in-process.** The reference is quic-go fetching the decoy, not Chrome, and obfuscation is off. The
+    baseline is already at the ceiling, so spec cannot be shown to add or remove a tell. Spec only changes which
+    Solomon opening an observer sees. Deciding it needs real browser traces in the lab.
+
+## 2. The 68 s page stall (0e4b288), reviewed
+
+TIME_WAIT 0 is safe across the TUN, for three reasons:
+
+- **The final ACK is still sent.** gVisor sends it while it processes the FIN, before the zero timer fires.
+- **A lost ACK is harmless.** The device's retransmitted FIN gets a RST, which closes a socket the app has already
+  closed.
+- **No stale segment can arrive.** The TUN does not reorder or duplicate. The device is the passive closer, so it
+  cannot reuse the pair before LAST_ACK ends, and everything it sent before its FIN arrives first.
+
+The same argument holds for Rome and Hysteria 2, which share the netstack. TestTCPSameTupleAfterRemoteClose fails
+with the switch off (8 s timeout) and passes with it on (0.9 s per case, including two 300 ms pauses).
+Recommendation: on by default, since it is a bug fix.
+
+## 3. Warm connect (capped cell)
+
+Warm connect takes 1 RTT, with the switch off and on:
+
+- **In-process:** 1.01–1.04 RTT (n=5 per arm, 100 ms RTT). The test fails above 1.5 RTT.
+- **Archive lab, n=10, at 80 ms RTT:** 标准 81.73 ms, spec 81.72, TUIC 81.28.
+- **Archive lab, n=10, at 150 ms RTT:** 标准 151.73 ms, TUIC 151.66.
+
+Solomon is at the limit in every case. Its secondary metric (recovery after an outage) is outside this task.
