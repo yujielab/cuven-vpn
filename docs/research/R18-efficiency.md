@@ -4,18 +4,32 @@ Branch `claude/r18-fable-efficiency`, on dev 314acd61 (Cuven 0.2.1 build 327). T
 
 ## Verdict
 
-**No technique in this area reaches medium-high confidence of a large lead over the best rival.** The best rival for
-every efficiency item is WireGuard, and nothing measured or argued here beats it by a clear margin. What the work
-did produce:
+**No technique in this area reaches medium-high confidence of a large lead over the best rival.** WireGuard is the
+best rival on every efficiency cell, and the best this work shows against it is a tie (idle wake-ups, with a
+prototype whose tell is unmeasured). Against Hysteria 2 the picture is mixed, and one headline gap turned out to be a
+lab artefact.
 
-1. A correction: the lab overstated the CPU gap to WireGuard. Measured faithfully, Solomon's client is about 1.2×
-   WireGuard on download and 2.6–2.7× on upload, and 0.64–0.81× Hysteria 2 (v2.14.0).
-2. One prototype with a large measured effect in the lab (handover stall 0.41 s against 5.0 s for WireGuard), whose
-   field feasibility on iOS is doubtful. It is held at medium-low confidence until one device test is run.
-3. Two ideas dropped with numbers, and one left as argued only.
+Everything below is labelled measured, simulated or argued. All measurements are from one 4-core x86 container.
+None is an iPhone reading.
 
-Everything below is labelled measured, simulated or argued. All measurements are from one 4-core x86 container on
-loopback. None is an iPhone reading.
+### Scoreboard
+
+| Cell | Solomon today | Best rival | Hysteria 2 | Where it stands |
+|---|---|---|---|---|
+| Client CPU-s/GB, download (§1) | 6.67 ± 1.08 | WireGuard 5.42 ± 1.19 | 10.43 ± 0.95 | 1.2× WireGuard (intervals overlap); 0.64× Hysteria 2 |
+| Client CPU-s/GB, upload (§1) | 8.32 ± 0.85 | WireGuard 3.24 ± 0.40 | 10.28 ± 1.52 | 2.6× WireGuard; 0.81× Hysteria 2. No lever found (§8) |
+| In-tunnel HTTP/3 download, clean, Mbit/s (§7) | 14.45 (13.76–15.13) | Hysteria 2 Brutal 17.59 | BBR 16.90 | Behind by 14–18 %. Not CPU-bound. Owned by throughput |
+| In-tunnel HTTP/3 download, 10 % loss, Mbit/s (§7) | 10.36 (7.81–12.91) | Hysteria 2 0.36 | 0.36 | Large lead, holds after the harness fix |
+| Idle wake events per hour (§9) | 486 | WireGuard 0 | 354 | Behind Hysteria 2 today. 216 with the shipped experimental switch; 0 with the hibernation prototype |
+| Handover stall, silent Wi-Fi (§2) | T + 0.16 s | WireGuard T + 0.04 s | not run | Prototype 1.6 s regardless of T; iOS feasibility doubtful |
+
+What changed the picture:
+
+1. Two lab errors, both fixed on this branch. The cost cell's WireGuard row used Linux batching an iPhone lacks
+   (§1). The in-tunnel HTTP/3 download of every proxy row bypassed the proxy, so Hysteria 2's numbers there were
+   the bare line's (§7).
+2. One product bug: the first data datagram on a carrier a few milliseconds old is sometimes lost (§10).
+3. Solomon is behind Hysteria 2 when idle today (§9).
 
 ## 1. CPU per GB: the WireGuard reference row was not iPhone-faithful (measured)
 
@@ -145,13 +159,7 @@ flows by timing; that is the same exposure as a normal Wi-Fi-to-cellular move.
 
 ## 4. Argued only, not surfaced
 
-- **Idle hibernation.** Let the carrier close after about 30 s without inner traffic and resume with 0-RTT on the
-  first packet. Chromium's idle connection timeout is 30 s and it sends keep-alive PINGs only while streams are
-  open (verified in `net/quic/quic_context.h` and QUICHE's `quic_ping_manager.cc`). Hysteria 2 keeps alive every
-  10 s (360 wake-ups/h); Solomon measured 180–534/h; WireGuard's default is none. Resume cost measured on loopback:
-  wake redial p50 11 ms, n=10, so about one round trip in the field. It would tie WireGuard and lead Hysteria 2,
-  but it changes the wire rhythm, which DESIGN19 conflict 8 forbids without a device reading, and inbound packets
-  for idle inner flows would be lost while hibernating. Crosses into the stealth track.
+- **Idle hibernation** was argued here at first; it is now prototyped and measured in §9.
 - **AES-GCM instead of ChaCha20-Poly1305 on arm64.** x/crypto has no arm64 assembly for ChaCha20-Poly1305 (Poly1305
   is generic Go there); Go's AES-GCM has. A published Apple M1 figure is 3747 MB/s against 747 MB/s (gocryptfs
   benchmarks, AES-256-GCM against XChaCha20-Poly1305, Go 1.16). So on an iPhone WireGuard's own cipher is the slow
@@ -159,6 +167,119 @@ flows by timing; that is the same exposure as a normal Wi-Fi-to-cellular move.
   shows, but it is not measured on a phone.
 - **Darwin batch syscalls (`sendmsg_x`, `recvmsg_x`).** Would attack the 18–28 % syscall share. Private API; not
   testable here.
+
+## 7. In-tunnel HTTP/3 download: not CPU-bound, and the rival rows were wrong (measured)
+
+The lab's clean-path gap, Solomon 14.3–14.5 against Hysteria 2's 19.2–19.3 Mbit/s, was unexplained, with CPU
+contention the one hypothesis not excluded.
+
+**CPU is not the limit.** Cell: `TestUDPCells`, "inner QUIC (HTTP/3) download", 20 Mbit/s, 80 ms, n=3 per setup.
+Per-process and per-core CPU sampled from /proc once a second.
+
+- Rows on two cores (the lab's default pinning): those cores are 27–38 % busy on average, 47 % at most. No thread
+  exceeds 9 % of a core. Solomon's client uses about 24 % of a core and the relay about 22 %.
+- Rows squeezed onto one core: Solomon's goodput is unchanged (14.9 against 15.0 Mbit/s). The core is 28–46 % busy.
+
+**The Hysteria 2 rows never crossed Hysteria.** `speed/udp.go` gave quic-go a SOCKS5 wrapper that embeds
+`*net.UDPConn`. quic-go writes with `WriteMsgUDP` on such a connection and skips the wrapper's `WriteTo`, so the
+download went straight to the origin. Evidence: during those runs the hysteria client and server used 0.01 % CPU,
+and both Hysteria rows read exactly 19.20 Mbit/s, the bare line minus headers.
+
+- Fix: 538edd6 (quic-go gets only the `net.PacketConn` methods). Regression tests: 9d8be33
+  (`TestH3DownloadCrossesProxy`, `TestH3DownloadBypassWithoutFix`).
+- Scope: only `speed.H3DownCell`, rows hysteria2-bbr and hysteria2-brutal, on every path. The real-time UDP cells
+  call `WriteTo` themselves. The matrix runner does not use this job. No other wrapper in the fieldlab or advlab
+  trees, on this branch or on claude/r17-matrix, embeds a concrete socket.
+
+**Corrected numbers**, n=10 interleaved, 20 s windows, Hysteria 2 app/v2.14.0, Mbit/s, mean (95 % interval). Stored
+with per-run values in `core/internal/fieldlab/results/rivals/h3-down/`.
+
+| Path | Solomon HTTPS/3 | Hysteria 2 BBR | Hysteria 2 Brutal |
+|---|---|---|---|
+| clean | 14.45 (13.76–15.13) | 16.90 (16.68–17.13) | 17.59 (17.55–17.63) |
+| 10 % loss | 10.36 (7.81–12.91), median 11.28 | 0.36 (0.34–0.39) | 0.36 (0.34–0.38) |
+
+- Clean: Solomon is 14 % behind BBR and 18 % behind Brutal, not 25 %. Paired differences −2.30 and −3.18 Mbit/s,
+  intervals excluding zero.
+- 10 % loss: the lead holds.
+- Solomon's clean runs are bimodal (three of eleven near 13, the rest 14.4–15.4), and one 10 % run collapsed to
+  0.34. Both are for the throughput track.
+- In this cell Hysteria 2's client uses about 23 % of a core at 17 Mbit/s and Solomon's about 24 % at 15, so
+  Solomon spends roughly 18 % more client CPU per Mbit here. The paced cost cell at 20 Mbit/s says the opposite
+  (§8). The two differ in workload (an inner QUIC flow with its ACKs through the full app engine, against a paced
+  one-way flood), and I have not reconciled them.
+
+## 8. Lean QUIC send path: first step measured, a tie (measured)
+
+Prototype a3256a1, default off: quic-go `Config.DirectSend` writes each packet from the connection's run loop
+instead of handing it to the send queue's goroutine. Same packets, order and bytes.
+
+| Offered rate | Arm | client up | client down |
+|---|---|---|---|
+| 1211 / 475 Mbit/s, n=6 | default | 6.53 ± 0.89 | 6.68 ± 0.62 |
+| | direct send | 6.20 ± 0.55 | 6.00 ± 0.56 |
+| | WireGuard, no offload | 2.96 ± 0.52 | 4.89 ± 0.68 |
+| 20 / 20 Mbit/s, n=8 | default | 26.7 ± 3.7 | 21.5 ± 5.6 |
+| | direct send | 26.1 ± 4.2 | 21.3 ± 5.3 |
+| | WireGuard, no offload | 9.7 ± 1.0 | 9.3 ± 1.4 |
+
+A 5–10 % change inside the intervals at high rate and nothing at 20 Mbit/s. Dropped as a tie.
+
+Matching WireGuard on upload is not reachable by this route. At high rate sendmsg (about 2.3) and the three AEAD
+passes (about 1.9) already exceed WireGuard's whole 3.2. At 20 Mbit/s every stack costs about three times more per
+GB because each packet wakes its goroutines alone; Solomon's cost there is spread across quic-go with no single
+function above a few percent of the profile. Hysteria 2 at 20 Mbit/s read 49–56 (n=3), so Solomon is about half of
+it there.
+
+## 9. Idle wake-ups (measured)
+
+`core/wg` `TestIdleWakesLab`: a UDP tap between each client and its server counts datagrams while no inner traffic
+flows. One 600 s window per arm, loopback. A wake event is a client send at least one second after the previous
+one. Radio-on is modelled with a 10 s tail after each packet in either direction.
+
+| Arm | Client datagrams/h | Wake events/h | Radio-on |
+|---|---|---|---|
+| Solomon, cover off (today) | 732 | 486 | 99 % |
+| Solomon 平衡 (today) | 762 | 486 | 92 % |
+| Solomon 平衡 + 闲置时减少心跳 (shipped, experimental, off) | 396 | 216 | 51 % |
+| Solomon + idle hibernation (prototype 34c2bed, off) | 0 | 0 | 0 % |
+| Hysteria 2 v2.14.0 | 372 | 354 | 98 % |
+| WireGuard, no persistent keepalive (the app's default) | 0 | 0 | 0 % |
+| WireGuard, persistent keepalive 25 s | 192 | 144 | 40 % |
+
+- Today Solomon is behind Hysteria 2 when idle.
+- The shipped experimental switch puts it ahead of Hysteria 2 by 39 % in wake events. Its tell is not measured;
+  r18 stealth has been asked.
+- Nothing can beat WireGuard's zero. The hibernation prototype ties it.
+
+**Hibernation prototype** (`core/wg/carriers_hibernate.go`, `EnableHibernation`). After 45 s without an inner
+packet the supervisor closes the carrier the ordinary way and stops the WireGuard keepalives. The first inner packet
+read from the TUN redials; what wireguard-go emits meanwhile is held (up to 32 messages) and sent when the carrier
+is up.
+
+- Resume delay for one packet, loopback, n=10: p50 3 ms, with fresh keys and with expired keys. In the field add
+  the path's round trips: one with 0-RTT.
+- Cost: while hibernated the relay cannot reach the client, so a packet from the far side for an idle inner flow is
+  lost, as with WireGuard without keepalive once the NAT binding expires.
+- Wire: keepalives become silence, and each activity burst after a pause opens a new connection to the relay. That
+  is a new rhythm. Chromium's own idle connection timeout is 30 s and it pings only while streams are open, so the
+  rhythm has a browser counterpart, but nothing here is measured against a classifier. 高安全模式 must refuse it
+  until r18 stealth has a number.
+- It depends on a fix for the bug in §10.
+- Single 600 s windows, one per arm: a direction, not a distribution.
+
+## 10. Bug: the first data datagram on a new carrier can be lost (measured)
+
+Found through the hibernation lab. With a single-packet workload after a redial with expired WireGuard keys, 2 to 3
+of 30 packets never arrive. The trace shows the redial finishing, the held handshake initiation going out 2 ms
+later, the handshake completing, and the client's data message leaving 1 ms after that on the same carrier and never
+reaching the server. With a 30 ms pause between the redial and the first send, 30 of 30 arrive. On a live carrier
+(keys expired, one packet, no redial) 30 of 30 arrive, on HTTPS/3 and on UDP. The initiation-resend guard is not
+involved.
+
+The existing reconnect lab pushes a packet every 10 ms, which hides this. In the field an app's first packet after
+a reconnect would be lost about one time in ten and wait for its own retransmission. Cause not found. Repro:
+`TestHibernateResumeLab/resume-rekey` with `CUVEN_HIB_SETTLE_MS=0` against `30`. Handed to r18 throughput.
 
 ## 5. What would have to hold in the field
 
@@ -175,4 +296,8 @@ CUVEN_PERF=1 CUVEN_PERF_RUNS=6 CUVEN_COST_LOADS=80 CUVEN_PERF_CARRIERS=https3,wg
 CUVEN_PERF=1 CUVEN_PERF_RUNS=10 go test ./wg -run '^TestStandbyHandoverLab$' -count=1 -v -timeout 30m
 CUVEN_PERF=1 CUVEN_PERF_RUNS=5 CUVEN_STANDBY_FALSEPOS=1 CUVEN_STANDBY_ARMS=eager,hedge \
   go test ./wg -run '^TestStandbyHandoverLab$' -count=1 -v
+CUVEN_PERF=1 CUVEN_COST_ARMS=direct CUVEN_PERF_CARRIERS=https3,wg go test ./wg -run '^TestPerfCostCell$' -count=1 -v
+CUVEN_PERF=1 CUVEN_HYSTERIA_BIN=<hysteria> go test ./wg -run '^TestIdleWakesLab$' -count=1 -v -timeout 40m
+CUVEN_PERF=1 CUVEN_HIB_SETTLE_MS=0 go test ./wg -run '^TestHibernateResumeLab$' -count=1 -v
+go test -tags "fieldlab advlab" ./internal/fieldlab/speed -run 'TestH3Download' -count=1 -v
 ```
