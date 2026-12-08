@@ -39,6 +39,10 @@ type Options struct {
 	TurboMaxRate uint64
 	// Configure, if set, changes the server's options last.
 	Configure func(*cuventransport.RomeOptions)
+	// Listen, if set, gives the relay's UDP and TCP sockets (one port number) instead of loopback's, and Host is the
+	// address the links then name (the recovery lab listens inside a network namespace).
+	Listen func(testing.TB) (*net.UDPConn, net.Listener)
+	Host   netip.Addr
 }
 
 // Relay is a running relay. Carrier Q (UDP) and carrier T (TCP) share one port number, so one link reaches both.
@@ -52,6 +56,7 @@ type Relay struct {
 	// Pin is the SHA-256 of the relay's leaf certificate, as a link carries it.
 	Pin []byte
 
+	host  netip.Addr
 	mu    sync.Mutex
 	users string // the users file
 	lines []byte
@@ -80,7 +85,15 @@ func Start(t testing.TB, opts Options) *Relay {
 		t.Fatal(err)
 	}
 	r.Server = server
-	udp, tcp := samePort(t)
+	r.host = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+	var udp *net.UDPConn
+	var tcp net.Listener
+	if opts.Listen != nil {
+		udp, tcp = opts.Listen(t)
+		r.host = opts.Host
+	} else {
+		udp, tcp = samePort(t)
+	}
 	r.Port = uint16(udp.LocalAddr().(*net.UDPAddr).Port)
 	// The relay forwards Cuven Solomon to WireGuard; a closed socket stands in (Rome needs none).
 	upstream, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -113,7 +126,7 @@ func Start(t testing.TB, opts Options) *Relay {
 // 127.0.0.1 on the relay's port, SNI ServerName, the leaf pinned, both carriers.
 func (r *Relay) NewUser(t testing.TB, options string) rome.Link {
 	t.Helper()
-	l := rome.Link{Name: "rometest", Hosts: []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}, Port: r.Port,
+	l := rome.Link{Name: "rometest", Hosts: []netip.Addr{r.host}, Port: r.Port,
 		SNI: ServerName, Pin: r.Pin, Carriers: rome.CarrierQUIC | rome.CarrierTCP}
 	if _, err := rand.Read(l.KeyID[:]); err != nil {
 		t.Fatal(err)
