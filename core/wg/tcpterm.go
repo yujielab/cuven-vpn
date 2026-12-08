@@ -312,9 +312,11 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
+	t.mgr.noteTermSend() // blockhop.go: the request waits for the relay's answer (EnableTermWatch; off by default)
 	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
 		conn.await = func() error {
 			response, err := stream.ReadResponse()
@@ -345,6 +347,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
 		conn.active = t.streamActive()
 		return conn, nil
 	case http.StatusServiceUnavailable:
@@ -454,6 +457,8 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// sent, when set, is told of each write towards the relay (blockhop.go: EnableTermWatch).
+	sent func()
 	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
 	active func()
 }
@@ -482,6 +487,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 }
 
 func (c *termConn) Write(b []byte) (int, error) {
+	if c.sent != nil {
+		c.sent() // blockhop.go: EnableTermWatch
+	}
 	if c.active != nil {
 		c.active()
 	}

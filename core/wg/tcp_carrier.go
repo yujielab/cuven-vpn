@@ -132,6 +132,8 @@ type tcpCarrier struct {
 	queue    *sendq.Queue
 	minRTT   atomic.Int64 // Smallest kernel SRTT seen.
 	received atomic.Uint64
+	// striped is set once the relay granted a striped session (tcp_stripe.go).
+	striped atomic.Bool
 }
 
 var _ carrierConn = (*tcpCarrier)(nil)
@@ -204,6 +206,9 @@ func (c *tcpCarrier) authorizeCoalesced(ctx context.Context, initiation []byte) 
 	if err != nil {
 		c.Close()
 		return nil, err
+	}
+	if c.striped.Load() {
+		codec.StripeRelaxOrder() // a striped session reorders within the resequencer's bounds (tcp_stripe.go)
 	}
 	return codec, nil
 }
