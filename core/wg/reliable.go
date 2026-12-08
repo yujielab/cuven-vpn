@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
 // R18 robustness, a PROPOSAL behind a switch (default off): reliable carriage on the HTTPS/3 carrier
@@ -63,4 +64,20 @@ func fecQueueSize() int {
 		return fecRecoveredOrdered
 	}
 	return fecRecovered
+}
+
+// reliableWriter is a carrier that can send a Data envelope on its reliable request stream (the HTTPS/3 carrier
+// with rc granted).
+type reliableWriter interface {
+	// writeReliable queues envelope for the stream and reports true, or reports false when the carrier is not in
+	// reliable carriage (the caller then writes it as usual).
+	writeReliable(envelope []byte, tag sendq.Tag) bool
+}
+
+func (s *https3Carrier) writeReliable(envelope []byte, tag sendq.Tag) bool {
+	if !s.reliable || s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
+		return false
+	}
+	s.queue.PushDataTagBits(envelope, tagStream, tag) // Dropped when full (a flow start only past sendq.PrioLimit).
+	return true
 }
