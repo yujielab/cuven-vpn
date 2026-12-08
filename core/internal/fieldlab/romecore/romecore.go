@@ -54,6 +54,13 @@ type Client struct {
 	// Transport is Engine.SetTransportPreference: 0 自动 (carrier Q first), 1 prefer TCP (carrier T first), 2
 	// HTTPS/3 only (carrier Q only).
 	Transport int
+	// Env are extra KEY=VALUE variables of the client process (after PATH and HOME; a later entry wins); Args are
+	// appended to its command line (cmd/cuven-romecore-labclient's flags: -high-security, -dial-first, -block-lan,
+	// -tickets FILE, -exp IDS).
+	Env, Args []string
+	// CarrierLog, when set, is a file the client appends its session's carrier and 0-RTT state to at each change
+	// (speed.CarrierStateFile: the matrix records it per run).
+	CarrierLog string
 }
 
 // Running is a started client.
@@ -81,10 +88,15 @@ func (c Client) Start(b *speed.Bridge) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := b.Command(b.ClientNS, filepath.Join(c.Bin, Binary), "-link", c.Link, "-tun", "flrome0",
+	args := []string{"-link", c.Link, "-tun", "flrome0",
 		"-addr", TUNAddr.String(), "-route", netip.PrefixFrom(InnerServer, 32).String(), "-mtu", strconv.Itoa(mtu),
 		"-transport", strconv.Itoa(c.Transport),
-		"-stats", c.StatsFile(), "-ready", ready)
+		"-stats", c.StatsFile(), "-ready", ready}
+	if c.CarrierLog != "" {
+		args = append(args, "-carrier-log", c.CarrierLog)
+	}
+	cmd := b.Command(b.ClientNS, filepath.Join(c.Bin, Binary), append(args, c.Args...)...)
+	cmd.Env = append(cmd.Env, c.Env...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = c.Dir, log, log
 	launched := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -134,6 +146,14 @@ func (r *Running) restart(beforeStart func()) (time.Duration, error) {
 	}
 	*r = *n
 	return r.Ready, nil
+}
+
+// PID is the client's process ID (of ip netns exec, which execs it); 0 once stopped.
+func (r *Running) PID() int {
+	if r.cmd == nil || r.cmd.Process == nil {
+		return 0
+	}
+	return r.cmd.Process.Pid
 }
 
 // PathChange reports a new path to the engine (Engine.NetworkChanged): the session resumes on a new connection.
