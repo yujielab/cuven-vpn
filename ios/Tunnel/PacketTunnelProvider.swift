@@ -596,6 +596,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 engine.setRomeTickets(romeTickets?.read())
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
+                // Multi-pinned-IP: hand the core the relay's alternate addresses (the code's "ha" field) so its
+                // REL-A address race can fail over to them in EVERY mode — including 高安全/智能, where the
+                // endpoints stay numeric. Empty string ⇒ unchanged single-endpoint behaviour. Not a reason to fail
+                // the connection.
+                try? engine.setAlternateEndpoints(connection.profile.alternateEndpointsString)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 let profile = connection.profile
