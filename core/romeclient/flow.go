@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -47,6 +46,10 @@ type flow struct {
 	downEOF  bool
 	failed   error
 	finished bool
+	// R18 experiments (pipeline.go). hello: how many of the uplink's first bytes are a TLS ClientHello (0: none, or
+	// nothing sent yet). fresh: the stream of a restart, whose 200 makes the flow readable as its first stream's does.
+	hello int
+	fresh Stream
 }
 
 // OpenTCP opens a resumable TCP flow to address ("ip:port"; spec §6.1). The request goes out at once; with DialFirst
@@ -61,18 +64,35 @@ func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error)
 	if id == 0 {
 		return nil, errFlowIDsSpent
 	}
-	f := &flow{s: s, id: id, target: address, buf: newResumeBuffer(s)}
+	// att from the start: an install of a itself (it was offered, pipeline.go) must find the flow on it.
+	f := &flow{s: s, id: id, target: address, buf: newResumeBuffer(s), att: a}
 	f.cnd = sync.NewCond(&f.mu)
 	s.mu.Lock()
 	s.flows[f.id] = f
 	s.mu.Unlock()
-	h := http.Header{rome.HeaderPad: {rome.RandomPad(16)}, rome.HeaderFlow: {strconv.FormatUint(f.id, 10)}}
+	h := f.header()
+	if a.wantNew && !a.isReady() {
+		// The server authorizes the connection on whichever request it handles first, and streams are handled side
+		// by side: a flow request that follows the session request closely (pipeline.go) says what that one says, or
+		// the server could resume the ticket's session where a new one was asked for.
+		h.Set(rome.HeaderResume, "?0")
+	}
 	str, err := a.c.Open(ctx, request(address, a.auth, h))
 	if err != nil {
 		s.removeFlow(f.id)
 		return nil, err
 	}
 	f.mu.Lock()
+	if f.failed != nil || f.resumeGen != 0 {
+		// A newer attachment was installed meanwhile: the flow was lost, or a restart or resume owns it now.
+		err := f.failed
+		f.mu.Unlock()
+		str.Reset()
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	}
 	f.str, f.att, f.writable = str, a, true
 	f.mu.Unlock()
 	if s.cfg.DialFirst {
@@ -94,6 +114,21 @@ func (f *flow) activateAsync(str Stream, a *attachment) {
 // activate waits for a flow's response; a refusal fails the flow (the device's connection is reset).
 func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 	rsp, err := str.Response(ctx)
+	if !a.waitReady(ctx) {
+		// The attachment was offered and then given up, not installed (pipeline.go): whatever was answered on it
+		// counts for nothing. The next attachment restarts the flow when that is safe; otherwise it is lost.
+		f.mu.Lock()
+		park := f.restartableLocked() && !f.s.cfg.DialFirst && ctx.Err() == nil
+		f.mu.Unlock()
+		if park {
+			return nil
+		}
+		if err == nil {
+			err = errDetached
+		}
+		f.lose(err)
+		return err
+	}
 	if err == nil && rsp.StatusCode != http.StatusOK {
 		// A refusal on a live connection: the device's connection is reset at once (no connLostGrace wait).
 		err = fmt.Errorf("romeclient: flow refused: HTTP %d %s", rsp.StatusCode, rsp.Header.Get("Proxy-Status"))
@@ -114,7 +149,7 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 	f.mu.Lock()
 	// Only the flow's first stream, before any reattach: a reattach leaves f.str in place until its resume installs
 	// a new one, so f.str == str alone would make the old stream readable again (review C).
-	if f.str == str && f.resumeGen == 0 && f.failed == nil {
+	if f.str == str && (f.resumeGen == 0 || f.fresh == str) && f.failed == nil {
 		f.readable = true
 	}
 	f.mu.Unlock()
@@ -126,8 +161,22 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 // resent from what the server reports. Without a resumed session, or once the flow is not resumable, it is reset.
 func (f *flow) reattach(a *attachment, resumed bool) {
 	f.mu.Lock()
-	if f.failed != nil || f.finished {
+	if f.failed != nil || f.finished || f.att == a {
 		f.mu.Unlock()
+		return // ended, or requested on a itself while it was offered (pipeline.go)
+	}
+	if f.att != nil && !f.att.isReady() {
+		// Requested on an offered attachment that was given up: the server never had the flow as this session's.
+		if !f.restartableLocked() {
+			f.mu.Unlock()
+			f.lose(errors.New("romeclient: flow sent on a refused connection"))
+			return
+		}
+		f.writable, f.readable = false, false
+		f.resumeGen++
+		gen := f.resumeGen
+		f.mu.Unlock()
+		go f.restart(a, gen)
 		return
 	}
 	if !resumed || !f.buf.Resumable() {
@@ -247,12 +296,16 @@ func (f *flow) Write(b []byte) (int, error) {
 	}
 	start := f.buf.Sent(b)
 	f.sent = start + uint64(len(b))
+	if start == 0 {
+		f.hello = rome.ClientHelloLen(b)
+	}
 	f.mu.Unlock()
 	end := start + uint64(len(b))
 	for {
 		f.wmu.Lock()
 		f.mu.Lock()
 		str, ok, wrote, failed, a := f.str, f.writable, f.wrote, f.failed, f.att
+		limit := f.earlyLimitLocked()
 		f.mu.Unlock()
 		if failed != nil {
 			f.wmu.Unlock()
@@ -270,6 +323,34 @@ func (f *flow) Write(b []byte) (int, error) {
 		skip := uint64(0)
 		if wrote > start {
 			skip = wrote - start
+		}
+		if a.holding() && end > limit {
+			// A 0-RTT flight (pipeline.go): only the bytes up to limit go before the attachment is installed.
+			var err error
+			if at := max(wrote, start); limit > at {
+				if _, err = str.Write(b[at-start : limit-start]); err == nil {
+					f.mu.Lock()
+					f.wrote = limit
+					f.mu.Unlock()
+				}
+			}
+			f.wmu.Unlock()
+			if err == nil && !a.waitReady(f.s.ctx) {
+				err = errDetached
+			}
+			if err == nil {
+				continue
+			}
+			// The attachment was given up or died: the next one restarts the flow, or it is lost.
+			f.mu.Lock()
+			park := f.restartableLocked()
+			f.mu.Unlock()
+			if !park {
+				f.lose(err)
+				return 0, err
+			}
+			f.waitStream(str, true)
+			continue
 		}
 		_, err := str.Write(b[skip:])
 		if err == nil {
