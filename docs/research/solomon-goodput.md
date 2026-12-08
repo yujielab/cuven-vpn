@@ -4,12 +4,23 @@ Branch `solomon-goodput`. Every switch is off by default. In-process evidence on
 
 ## Switches (final row)
 
+Final row keys (no commas): `env:CUVEN_R18_LEANWIRE=1 env:CUVEN_R18_CODEL_SHARE=0.25 env:CUVEN_R18_SOLCC=drain+confirm`.
+
 | Switch | Where | What |
 |---|---|---|
-| `env:CUVEN_R18_LEANWIRE=1` | client and relay | Bulk-sized QUIC packets (≥ 1100 B) skip FullPad; bulk Data/SeqData envelopes skip the buckets (`cuventransport/leanwire.go`) |
-| `env:CUVEN_R18_CODEL_SHARE=0.25` | relay | The HTTPS/3 session queue's CoDel target is 0.25·sRTT instead of 5 % (`sendq.Queue.SetTargetShare`) |
-| `env:CUVEN_R18_TRMCC=rome-lowq` | relay | TCP-TERM's loss-tolerant downlink is Rome's losstol (bbrq PROBE_RTT 0.75 BDP), with cc-drain and cc-rttconfirm. It is connection-wide, so the carrier's datagrams use it too (`rome` gives the same flavour without the two switches) |
-| `relay:-quic-ack-decimation=true` | relay | An existing flag (quic-go patch 28). It cuts the relay's ACKs of upstream inner ACKs, about +0.7 % downstream |
+| `CUVEN_R18_LEANWIRE=1` | client and relay | Bulk-sized QUIC packets (≥ 1100 B) skip FullPad, on the client only in 标准; bulk Data/SeqData envelopes skip the buckets (`cuventransport/leanwire.go`) |
+| `CUVEN_R18_CODEL_SHARE=0.25` | relay | The HTTPS/3 session queue's CoDel target is 0.25·sRTT instead of 5 % (`sendq.Queue.SetTargetShare`) |
+| `CUVEN_R18_SOLCC=drain+confirm` | relay (cc's switch, `internal/cc/solcc`) | TCP-TERM's losstol downlink drains to target and confirms the minimum RTT. It is connection-wide, so the carrier's datagrams use it too |
+| `CUVEN_R18_TRMCC=rome[+drain][+rttconfirm]` | relay | Not in the final row. It gives Rome's losstol flavour and measured equal to SOLCC in every cell (n=3, 0/1/3 % loss) |
+
+Relay `-quic-ack-decimation` is left out. Final row against final + ackdec, n=3:
+
+| Cell | Clean | 1 % loss | 3 % loss |
+|---|---|---|---|
+| h3 | 17.51 / 17.61 | 2.02 / 1.95 | 1.03 / 1.08 |
+| Bulk | 19.24 / 19.24 | 19.19 / 19.21 | 19.18 / 19.20 |
+
+All of these differences are within noise.
 
 ## Where the clean h3 gap came from
 
@@ -66,6 +77,31 @@ CoDel share sweep, final row (n=3):
 | 0.25 | 17.62 | 19.3 |
 | 0.5 | 17.65 | 40.2 |
 | 1.0 | 17.65 | 83.1 |
+
+## Larger TUN MTU
+
+Per inner packet, Solomon carries 166 B of overhead:
+
+| Header | Bytes |
+|---|---|
+| Outer IP/UDP | 28 |
+| Outer QUIC | ≈26 |
+| HTTP/3 prefix | 2 |
+| Envelope v4 | 21 |
+| WireGuard | 32 |
+| Inner IP/UDP | 28 |
+| Inner QUIC | 29 |
+
+On a 1500 B path the h3 ceiling is therefore at most about 17.8 for any inner MTU, about the same as HY2's.
+
+- **Measured.** TUN 1376 with patch 41 (1472 B outer packets, fast PMTUD) gives 17.68–17.78, against 17.51–17.62
+  at TUN 1280 (n=3), a gain of 0.9 %.
+- **Largest fit.** The largest inner MTU that fits one outer datagram is 1391 B: 1376 B as a multiple of 16, with
+  margin for an 8 B CID and a 4 B packet number.
+- **Prerequisites.** It needs MaxDatagramSize above 1452 B (wireGuardMTU stops at 1360 today), the relay to accept
+  the larger datagrams, and inner PMTUD.
+- **What it would take to lead by 5 %.** A clean-path lead of 5 % or more needs UDP termination, as Rome does, so
+  that the WireGuard and inner IP/UDP headers are not sent. A larger MTU does not get there.
 
 ## Left
 
