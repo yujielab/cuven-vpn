@@ -252,10 +252,15 @@ func TestPipelineSpentTicketRestartsOnlyHello(t *testing.T) {
 	}
 	str2 := nextStream(t, first)
 	up1, up2 := newTap(t, str1), newTap(t, str2)
+	post := []byte("POST /pay HTTP/1.1\r\n\r\n")
 	go func() { _, _ = tlsFlow.Write(fakeHello()) }()
-	go func() { _, _ = plain.Write([]byte("POST /pay HTTP/1.1\r\n\r\n")) }()
+	go func() { _, _ = plain.Write(post) }()
 	up1.expect(len(fakeHello()))
-	up2.expect(10)
+	up2.expect(len(post))
+	// The flows count what they wrote once their stream's Write returns: until then the plaintext flow looks as if
+	// it had sent nothing (restartable). Wait for that before the refusal, or a loaded machine restarts it too.
+	waitWrote(t, tlsFlow, len(fakeHello()))
+	waitWrote(t, plain, len(post))
 	answer(ctrl, http.StatusNotFound)
 
 	ctrl2 := nextStream(t, second)
@@ -286,6 +291,25 @@ func TestPipelineSpentTicketRestartsOnlyHello(t *testing.T) {
 	}
 	if st := s.Stats(); st.FlowsLost != 1 {
 		t.Fatalf("stats %+v", st)
+	}
+}
+
+// waitWrote waits until the flow c has written n bytes to its stream.
+func waitWrote(t *testing.T, c net.Conn, n int) {
+	t.Helper()
+	f := c.(*flow)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.mu.Lock()
+		wrote := f.wrote
+		f.mu.Unlock()
+		if wrote >= uint64(n) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the flow wrote %d of %d bytes", wrote, n)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -418,10 +442,12 @@ func TestEarlyFlowsRefusedFlight(t *testing.T) {
 			go func() { _, _ = tlsFlow.Write(hello) }()
 			go func() { _, _ = plain.Write([]byte("GET 1\n")) }()
 			up1.expect(len(hello))
+			waitWrote(t, tlsFlow, len(hello))
 			if mode == "early-flows" {
 				up2.quiet(100 * time.Millisecond)
 			} else {
 				up2.expect(6)
+				waitWrote(t, plain, 6) // counted once Write returns: before that it would look restartable
 			}
 			close(ec.verified)
 			answer(ctrl, http.StatusNotFound)

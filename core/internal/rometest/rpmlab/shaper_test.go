@@ -3,6 +3,7 @@ package rpmlab
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -63,6 +64,46 @@ func (b *bottleneck) admit(now time.Time, n int) (time.Time, bool) {
 	b.queued += n
 	b.maxQ = max(b.maxQ, b.queued)
 	return done.Add(b.delay), true
+}
+
+// queueMs is the queue's delay now: the time until its last packet leaves.
+func (b *bottleneck) queueMs(now time.Time) float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if d := b.last.Sub(now); d > 0 {
+		return float64(d) / float64(time.Millisecond)
+	}
+	return 0
+}
+
+// sample records both queues every millisecond until the returned function is called, which gives their medians.
+func (p *path) sample() func() (up, down float64) {
+	stop := make(chan struct{})
+	done := make(chan [2]float64)
+	go func() {
+		var u, d []float64
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case now := <-tick.C:
+				u, d = append(u, p.up.queueMs(now)), append(d, p.down.queueMs(now))
+			case <-stop:
+				done <- [2]float64{medianOf(u), medianOf(d)}
+				return
+			}
+		}
+	}()
+	return func() (float64, float64) { close(stop); r := <-done; return r[0], r[1] }
+}
+
+func medianOf(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := slices.Clone(v)
+	slices.Sort(s)
+	return s[len(s)/2]
 }
 
 // line releases packets at their arrival times, in order (a FIFO with one delay never reorders).
