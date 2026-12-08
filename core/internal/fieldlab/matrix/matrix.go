@@ -785,6 +785,17 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			}
 		}
 	}
+	// core/wg's paced cost cell, from the one directory that ran it, for the copy-bar summary (cuven-copybar).
+	for _, f := range extraFiles {
+		if filepath.Base(f) == "cost-cell.json" && filepath.Dir(f) != filepath.Clean(out) {
+			if data, err := os.ReadFile(f); err == nil {
+				if err := os.WriteFile(filepath.Join(out, "cost-cell.json"), data, 0o644); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
 	if data, err := json.MarshalIndent(first, "", "  "); err == nil {
 		if err := os.WriteFile(filepath.Join(out, "settings.json"), data, 0o644); err != nil {
 			return err
