@@ -4,8 +4,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yujielab/cuven-vpn/core/rome/exp"
-
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
@@ -59,9 +57,6 @@ func (s *RomeServer) applySender(rc *romeConn) {
 	sess := rc.session
 	if sess == nil || rc.quic == nil {
 		return
-	}
-	if rate, burst := exp.TailDup(); burst > 0 { // rome-page's tail-dup (quic-go patch 40), off by default
-		rc.quic.SetTailDuplication(rate, burst)
 	}
 	sess.ccMu.Lock()
 	defer sess.ccMu.Unlock()

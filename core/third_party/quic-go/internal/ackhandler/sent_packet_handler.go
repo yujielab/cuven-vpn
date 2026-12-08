@@ -81,8 +81,6 @@ type sentPacketHandler struct {
 	pns  *packetNumberGenerator
 	hist sentPacketHistory
 
-	tailDup tailDupState // Cuven: patch 40
-
 	handshakePNs *handshakePacketNumbers
 
 	initialPackets   *packetNumberSpace

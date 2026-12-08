@@ -33,7 +33,6 @@ type SendStream struct {
 
 	numOutstandingFrames int64 // outstanding STREAM and RESET_STREAM frames
 	retransmissionQueue  []*wire.StreamFrame
-	cuvenDupOffset       protocol.ByteCount // Cuven: patch 40, stream data below it was duplicated once
 
 	ctx       context.Context
 	ctxCancel context.CancelCauseFunc

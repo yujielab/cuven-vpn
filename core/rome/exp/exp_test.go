@@ -22,17 +22,3 @@ func TestSet(t *testing.T) {
 		t.Fatal("on after clear")
 	}
 }
-
-func TestTailDup(t *testing.T) {
-	t.Cleanup(func() { Set("") })
-	for _, tc := range []struct {
-		set   string
-		rate  float64
-		burst int
-	}{{"", 0, 0}, {"tail-dup", 0.1, 256 << 10}, {"tail-dup=25", 0.25, 256 << 10}, {"tail-dup=0", 0.1, 256 << 10}, {"tail-dup=x", 0.1, 256 << 10}} {
-		Set(tc.set)
-		if r, b := TailDup(); r != tc.rate || b != tc.burst {
-			t.Errorf("%q: %v %v", tc.set, r, b)
-		}
-	}
-}
