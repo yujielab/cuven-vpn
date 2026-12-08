@@ -1,6 +1,7 @@
 package cuventransport
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -25,4 +26,44 @@ func solomonProbeDemand(conn *quic.Conn, enabled, on bool) {
 	if conn != nil && enabled {
 		conn.SetProbeDemand(on)
 	}
+}
+
+// cover-pause-silent (Solomon reconnect track; cuven-wg-relay -cover-pause-silent, HTTPS3Options.CoverPauseSilent, off
+// by default): a session's downstream cover is skipped while the client is silent: everything this connection sent
+// since the client was last heard comes to half the congestion window, or nothing was heard for
+// max(3·SRTT, coverSilenceFloor). Cover is ack-eliciting, so on a live path the client's ACKs keep arriving and the
+// count starts over. Without it cover goes on into an outage (in process, about 20 full-size packets in its first
+// 300 ms) until the congestion window is full of lost packets, and once the path is back nothing more can be sent
+// until a probe is acknowledged: the matrix reconnect cell's second. Cover resumes with the first packet heard from
+// the client.
+const coverSilenceFloor = 500 * time.Millisecond
+
+// coverSilence remembers the client's packet count and this side's bytes sent when the count last moved.
+type coverSilence struct {
+	packets atomic.Uint64
+	sent    atomic.Uint64
+	at      atomic.Int64 // Unix nanoseconds of the last change
+}
+
+func (h *https3Relay) coverSilence() *coverSilence {
+	if !h.coverPauseSilent {
+		return nil
+	}
+	c := &coverSilence{}
+	c.at.Store(time.Now().UnixNano())
+	return c
+}
+
+// silent reports whether the client is silent; a nil receiver never is.
+func (c *coverSilence) silent(stats quic.ConnectionStats, now time.Time) bool {
+	if c == nil {
+		return false
+	}
+	if c.packets.Swap(stats.PacketsReceived) != stats.PacketsReceived {
+		c.sent.Store(stats.BytesSent)
+		c.at.Store(now.UnixNano())
+		return false
+	}
+	return 2*(stats.BytesSent-c.sent.Load()) >= stats.CongestionWindow ||
+		now.Sub(time.Unix(0, c.at.Load())) > max(3*stats.SmoothedRTT, coverSilenceFloor)
 }

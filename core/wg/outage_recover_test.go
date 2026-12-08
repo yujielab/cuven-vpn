@@ -55,3 +55,22 @@ func TestStallTCPLegBlock(t *testing.T) {
 		t.Fatalf("%.0f ms on %s, want at most 1800 on tcp", ms, carrier)
 	}
 }
+
+// TestCoverPauseReconnect: with the relay granting cover and -cover-pause-silent, a tunnel whose path was cut both
+// ways for 5 s answers within about one round trip of the path's return (80 ms path; quic-go's backoff alone, with
+// the cover filling the relay's window: about 1.6 s, TestOutageLab).
+func TestCoverPauseReconnect(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a 5 s outage")
+	}
+	was := testHTTPS3Options
+	t.Cleanup(func() { testHTTPS3Options = was })
+	testHTTPS3Options.MaxCoverLevel = 2
+	testHTTPS3Options.CoverPauseSilent = true
+	t.Setenv("CUVEN_OUTAGE_OBF", "1")
+	ms, wire := outageReconnect(t, 80*time.Millisecond, 5*time.Second)
+	t.Logf("%.0f ms after the path's return; during the outage %s", ms, wire)
+	if ms > 300 {
+		t.Fatalf("%.0f ms after the path's return, want at most 300", ms)
+	}
+}
