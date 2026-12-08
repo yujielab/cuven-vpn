@@ -25,6 +25,7 @@ type simPath struct {
 	owd         time.Duration // one-way delay, each way
 	buffer      int           // the FIFO, bytes
 	loss        float64       // random loss before the bottleneck
+	lossAfter   bool          // the random loss is after the bottleneck instead (a lossy last hop): lost packets use the line
 	policeRate  float64       // a token bucket before the FIFO, bytes per second; 0: none
 	policeBurst float64       // its depth, bytes
 	decimate    bool          // the receiver decimates its ACKs (patch 28)
@@ -261,7 +262,8 @@ func (s *sim) send(f *simFlow) {
 	f.sentPkts++
 	f.lastSend = s.now
 	s.armPTO(f)
-	if f.rng.Float64() < s.path.loss {
+	lost := f.rng.Float64() < s.path.loss
+	if lost && !s.path.lossAfter {
 		return
 	}
 	if s.path.policeRate > 0 {
@@ -285,6 +287,9 @@ func (s *sim) send(f *simFlow) {
 	depart := max(s.lastDepart, s.now) + time.Duration(float64(f.mss)/s.path.rate*float64(time.Second))
 	s.lastDepart = depart
 	s.queue = append(s.queue, simQueued{depart, f.mss})
+	if lost {
+		return
+	}
 	s.push(simEvent{at: depart + s.path.owd, kind: evArrive, f: f, pn: pn})
 }
 
