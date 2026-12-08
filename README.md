@@ -829,6 +829,7 @@ Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的
 | `-rome-turbo-max-mbps N` | 极速模式下行速率的服务器上限，0–100000 Mbit/s；0（默认）不提供极速模式 |
 | `-rome-0rtt` | 接受 QUIC 0-RTT 数据中的票据登录。中继的 QUIC 监听因此接受 0-RTT；Solomon 的 CONNECT-UDP 只在握手完成后受理（「快速恢复连接」在 0-RTT 中发出的请求也在握手完成后直接受理，每个请求随机数只用一次，不再回 425），转发给 `-decoy-url` 源站的 0-RTT 请求带 `Early-Data: 1`（RFC 8470），源站可回 425 |
 | `-rome-quic-cc bbrq\|bbr1\|newreno` | Rome 连接默认模式的拥塞控制：`bbrq`（默认：BBRv1，但在 RTT 探测期保留约 0.75 倍带宽时延积在途，不降到 4 个包，同 QUICHE 的 `probe_rtt_based_on_bdp`）、`bbr1`（BBRv1，移植自 Hysteria 2 v2.14.0，也是它的默认算法）或 `newreno`。连接通过认证时换用，此前的握手报文按中继的 `-quic-cc` 发送；不影响 Cuven Solomon 的会话 |
+| `-rome-exp 名称,名称=值` | Cuven Rome 的实验开关（研究原型，默认全部关闭；`core/rome/exp`）。不写这个参数时行为不变；实验开关未经实地验证，不建议在生产中使用 |
 | `-rome-resume-grace 时长` | 连接断开后会话保留多久等待客户端恢复，默认 `30s`，0 表示不恢复，最多 `2m` |
 | `-rome-resume-buffer-kb N` | 每个 TCP 流为恢复保留的未确认下行数据，64–65536 KiB，默认 8192（8 MiB） |
 | `-rome-resume-session-kb N` | 一个会话所有流合计的恢复缓冲，不小于 `-rome-resume-buffer-kb`，最多 1048576 KiB；默认 0，取 32768（32 MiB）与 `-rome-resume-buffer-kb` 中较大者 |
