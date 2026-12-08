@@ -221,9 +221,9 @@ func TestSolomonBar(t *testing.T) {
 func TestSolomonThresholdsAndLimits(t *testing.T) {
 	o := Solomon()
 	cards := []*fieldlab.Scorecard{{Cells: []fieldlab.Cell{
-		cell("connect, cold, 1 % loss: 20 Mbit/s 80 ms", false, row("Solomon all", 10, 186), row("tuic-v5", 10, 200)),          // 7 %: lead
+		cell("connect, cold, 1 % loss: 20 Mbit/s 80 ms", false, row("Solomon all", 10, 186), row("tuic-v5", 10, 200)),         // 7 %: lead
 		cell("bulk download, 1 % loss: 20 Mbit/s 80 ms", true, row("Solomon all", 10, 19.8), row("hysteria2-bbr", 10, 19.85)), // at the 20 Mbit/s limit
-		cell("connect, cold, 300 ms RTT: 20 Mbit/s clean", false, row("Solomon all", 10, 302), row("tuic-v5", 10, 301)),     // at one RTT
+		cell("connect, cold, 300 ms RTT: 20 Mbit/s clean", false, row("Solomon all", 10, 302), row("tuic-v5", 10, 301)),       // at one RTT
 		cell("bulk download, 3 % loss: 20 Mbit/s 80 ms", true, row("Solomon all", 10, 15.0), row("hysteria2-bbr", 10, 15.1)),  // tie, far from the limit
 		cell("bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms", true,
 			row("Solomon all", 10, 9.9), row("wireguard", 10, 9.95)), // the policer's 10 Mbit/s
