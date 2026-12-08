@@ -82,6 +82,14 @@ const (
 	NegE4C   NegBit = 20 // ENVELOPE-V4 §4.1a: with ev4, ChaCha20-Poly1305 instead of AES-256-GCM (client lacks hardware AES)
 	NegTrm   NegBit = 21 // TCP-TERM (DECISIONS #7): the relay terminates TCP on CONNECT streams, 标准模式 only
 	NegBB1   NegBit = 22 // Solomon push: the relay sends this session's downlink with BBRv1 (lossy or long paths)
+	// NegRC is R18 robustness's PROPOSAL (not assigned by the lead yet; a high position so it cannot collide with a
+	// lane taking the next free one): reliable carriage, the session's envelopes as capsules on the request stream
+	// under a loss-tolerant controller (reliable_carriage.go). HTTPS/3 only.
+	NegRC NegBit = 39
+	// NegOrd is R18 robustness's second PROPOSAL (same caveat): ordered release for LOSSY-1 (fec_order.go), with
+	// fec: both sides release SeqData in sequence order, keep the resend ring at every level, and send under a
+	// loss-tolerant controller. HTTPS/3 only, never with rc.
+	NegOrd NegBit = 38
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -91,6 +99,7 @@ var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
 	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1",
+	NegOrd: "ord", NegRC: "rc",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.

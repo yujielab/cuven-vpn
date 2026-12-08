@@ -276,7 +276,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
-		fecQueue:     make(chan []byte, fecRecovered),
+		fecQueue:     make(chan []byte, fecQueueSize()),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -476,6 +476,11 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 		if count == 0 {
 			select {
 			case item = <-m.sink:
+			case msg := <-m.fecQueue: // a release by the FEC session's timer (ordered repair) with nothing arriving
+				sizes[count] = copy(packets[count], msg)
+				endpoints[count] = endpoint
+				count++
+				continue
 			case <-closed:
 				return 0, net.ErrClosed
 			}
@@ -661,6 +666,12 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 		// envelope whose WireGuard message is transport data with content (type
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
+		// R18 reliable carriage (reliable.go): a Data message longer than ReliableMinMessage rides the request stream
+		// of a carrier granted rc; everything else (bare ACKs, probes, keepalives) stays a DATAGRAM.
+		if rw, ok := ac.conn.(reliableWriter); ok && kind == cuventransport.Data && len(payload) > cuventransport.ReliableMin() &&
+			rw.writeReliable(envelope, tag) {
+			return m.sentFramed(kind, payload, len(envelope), ac.codec.Overhead(), copied)
+		}
 		write := ac.conn.writePacket
 		if w, ok := ac.conn.(bypassEligibleWriter); ok && eligible {
 			write = w.writeBypassEligible

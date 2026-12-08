@@ -93,6 +93,14 @@ func quicFeatures(cfg Config, cc TunnelCC, base cuventransport.ClientFeatures) c
 		// DESIGN19 LOSSY-1 (fec.go); with cuventransport.FECWithSplit the relay grants spl beside it.
 		base.Bits = base.Bits.With(cuventransport.NegFEC)
 	}
+	switch reliableCarriage.Load() {
+	case reliableOn, reliableForce:
+		// R18 reliable carriage (reliable.go): asked for; the carrier uses it only where the relay grants it.
+		base.Bits = base.Bits.With(cuventransport.NegRC)
+	case reliableOrdered:
+		// The second arm: LOSSY-1 with ordered release (a relay without ord grants plain fec, as today).
+		base.Bits = base.Bits.With(cuventransport.NegOrd).With(cuventransport.NegFEC)
+	}
 	if cuventransport.CurrentSplitShape() != cuventransport.SplitOff {
 		// DESIGN19 option C: Split envelopes instead of capsules for envelopes over the DATAGRAM room.
 		base.Bits = base.Bits.With(cuventransport.NegSpl)
