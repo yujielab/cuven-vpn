@@ -32,3 +32,9 @@ DEADLINES (hard)
 - Final: SGT 2026-12-09 21:00 — push your write-up + results + prototype, then send "@parent" <=12 lines: per lead: technique; lead over best rival with n and CI; evidence; cost (CPU, memory, bytes); detectability; risk; prototype sha and switch name; then one line on what you dropped.
 - Do not stop and wait for answers; keep working until the final report is sent. If something blocks you, work around it and say so.
 
+
+COORDINATION NOTES (added by the coordinator; re-read after each fetch)
+- NEG positions (core/REGISTRY.md §1 is binding and the lead has not assigned any to R18): prototypes take HIGH positions so they cannot collide with lanes taking "the next free one". Reserved inside this track: 40 `rc` (coordinator: reliable carriage, 高安全 loss robustness — cuventransport/reliable_carriage.go, wg/reliable.go, relay flag -reliable-carriage); 41–43 tcp-stripe; 44–46 ipblock; 47–49 udp-throttle; 50–52 handover. Mark each as a PROPOSAL in the code comment; do not edit the REGISTRY.md table (the lead assigns).
+- The coordinator owns: cuventransport/reliable_carriage*.go, wg/reliable*.go, cmd/cuven-wg-relay/flags_reliable.go, and small hooks in wg/https3.go (writeLoop, receiveCapsules), cuventransport/https3_relay.go (writeLoop, the handler after negotiate), cuventransport/relay_hub.go (negotiateCarrier), wg/tunnel_cc.go (quicFeatures). If you must touch the same functions, keep the hunk minimal.
+- Lab row switches reach the client engine through env vars read in core/internal/fieldlab/speed/tunnels.go serveSolomon (e.g. CUVEN_R18_RC); add yours next to it, one line each.
+- The container clock is UTC; SGT = UTC+8.
