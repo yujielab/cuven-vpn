@@ -26,8 +26,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/rometest"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
 )
 
@@ -198,10 +200,15 @@ func TestRole(t *testing.T) {
 			}
 		}()
 	}
+	exp.Set(os.Getenv("ROMECOST_EXP")) // client and relay alike, as the lab's rows set both
 	in := bufio.NewScanner(os.Stdin)
 	switch role {
 	case "relay":
-		r := rometest.Start(t, rometest.Options{Resume: true, EarlyData: true})
+		opts := rometest.Options{Resume: true, EarlyData: true}
+		if cc := os.Getenv("ROMECOST_RELAY_CC"); cc != "" { // the relay's -rome-quic-cc (bbrq by default)
+			opts.Configure = func(o *cuventransport.RomeOptions) { o.QUICSender = cc }
+		}
+		r := rometest.Start(t, opts)
 		enc, err := r.NewUser(t, "").Encode()
 		if err != nil {
 			t.Fatal(err)
@@ -318,6 +325,26 @@ func (p *proc) cpu(t *testing.T) time.Duration {
 	u, _ := strconv.ParseInt(f[11], 10, 64)
 	s, _ := strconv.ParseInt(f[12], 10, 64)
 	return time.Duration(u+s) * time.Second / 100 // USER_HZ
+}
+
+// syscalls is the process's read and write system calls so far (/proc/pid/io: syscr, syscw).
+func (p *proc) syscalls(t *testing.T) (r, w int64) {
+	t.Helper()
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/io", p.cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		k, v, _ := strings.Cut(l, ":")
+		n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		switch k {
+		case "syscr":
+			r = n
+		case "syscw":
+			w = n
+		}
+	}
+	return r, w
 }
 
 // mem is the process's peak and current resident memory in MiB (VmHWM, VmRSS).
@@ -527,7 +554,10 @@ func TestCost(t *testing.T) {
 	}
 	delay, _ = time.ParseDuration(os.Getenv("ROMECOST_DELAY"))
 	origin := startOrigin(t)
-	runs := 1
+	runs, scale := 1, int64(1)
+	if n, err := strconv.ParseInt(os.Getenv("ROMECOST_SCALE"), 10, 64); err == nil && n > 0 {
+		scale = n // longer transfers: more profile samples
+	}
 	if n, err := strconv.Atoi(os.Getenv("ROMECOST_RUNS")); err == nil && n > 0 {
 		runs = n
 	}
@@ -553,22 +583,26 @@ func TestCost(t *testing.T) {
 						t.Fatalf("warm-up: %v", err)
 					}
 					s0, c0, w0 := sys.server.cpu(t), sys.client.cpu(t), time.Now()
+					r0, w0s := sys.server.syscalls(t)
+					stopTrace := traceSyscalls(t, sys.server, fmt.Sprintf("%s-%s-%d", name, c.name, run))
 					var bytes int64
 					if c.idle > 0 {
 						time.Sleep(c.idle)
 					} else {
-						j := job{op: c.op, size: c.size, rate: c.rate, flows: c.n, origin: origin}
+						j := job{op: c.op, size: c.size * scale, rate: c.rate, flows: c.n, origin: origin}
 						if err := sys.run(t, j); err != nil {
 							t.Fatalf("%s: %v", c.name, err)
 						}
-						bytes = c.size * int64(c.n)
+						bytes = c.size * scale * int64(c.n)
 					}
 					wall := time.Since(w0)
 					s1, c1 := sys.server.cpu(t), sys.client.cpu(t)
+					r1, w1s := sys.server.syscalls(t)
+					stopTrace()
 					sp, sn := sys.server.mem(t)
 					cp, cn := sys.client.mem(t)
-					line := fmt.Sprintf("run %s %s %d: server peak %.1f MiB (now %.1f), client peak %.1f MiB (now %.1f); server CPU %v, client CPU %v over %v",
-						name, c.name, run, sp, sn, cp, cn, s1-s0, c1-c0, wall.Round(time.Millisecond))
+					line := fmt.Sprintf("run %s %s %d: server peak %.1f MiB (now %.1f), client peak %.1f MiB (now %.1f); server CPU %v, client CPU %v over %v; server syscalls read %d write %d",
+						name, c.name, run, sp, sn, cp, cn, s1-s0, c1-c0, wall.Round(time.Millisecond), r1-r0, w1s-w0s)
 					sums[2], sums[3] = append(sums[2], sp), append(sums[3], cp)
 					sums[4], sums[5] = append(sums[4], (s1-s0).Seconds()), append(sums[5], (c1-c0).Seconds())
 					if bytes > 0 {
@@ -622,7 +656,28 @@ func delayProxy(t *testing.T, port int) int {
 		b  []byte
 	}
 	var client atomic.Pointer[net.UDPAddr]
+	var counts [2][3]atomic.Int64 // [up, down][packets, bytes, largest]
+	var hist [2][4]atomic.Int64   // [up, down][<100, <1000, <1400, ≥1400 bytes]
+	var tiny [2][100]atomic.Int64 // [up, down][size] below 100 bytes
+	t.Cleanup(func() {
+		t.Logf("proxy: up %d packets %d B (largest %d), down %d packets %d B (largest %d)", counts[0][0].Load(),
+			counts[0][1].Load(), counts[0][2].Load(), counts[1][0].Load(), counts[1][1].Load(), counts[1][2].Load())
+		t.Logf("proxy sizes <100/<1000/<1400/≥1400: up %d/%d/%d/%d, down %d/%d/%d/%d", hist[0][0].Load(), hist[0][1].Load(),
+			hist[0][2].Load(), hist[0][3].Load(), hist[1][0].Load(), hist[1][1].Load(), hist[1][2].Load(), hist[1][3].Load())
+		for d, name := range []string{"up", "down"} {
+			var parts []string
+			for n := range tiny[d] {
+				if c := tiny[d][n].Load(); c > 20 {
+					parts = append(parts, fmt.Sprintf("%d B×%d", n, c))
+				}
+			}
+			t.Logf("proxy tiny %s: %s", name, strings.Join(parts, ", "))
+		}
+	})
+	dir := 0
 	pipe := func(read func([]byte) (int, error), write func([]byte) error) {
+		c, h, tn := &counts[dir], &hist[dir], &tiny[dir]
+		dir++
 		q := make(chan pkt, 1<<16)
 		go func() {
 			for p := range q {
@@ -639,6 +694,22 @@ func delayProxy(t *testing.T, port int) int {
 				n, err := read(b)
 				if err != nil {
 					return
+				}
+				c[0].Add(1)
+				c[1].Add(int64(n))
+				switch {
+				case n < 100:
+					h[0].Add(1)
+					tn[n].Add(1)
+				case n < 1000:
+					h[1].Add(1)
+				case n < 1400:
+					h[2].Add(1)
+				default:
+					h[3].Add(1)
+				}
+				if int64(n) > c[2].Load() {
+					c[2].Store(int64(n))
 				}
 				q <- pkt{time.Now().Add(delay), b[:n]}
 			}
@@ -689,4 +760,22 @@ func peakHeap(path string) func() {
 		}
 	}()
 	return func() { close(stop); <-done }
+}
+
+// traceSyscalls counts p's system calls (strace -c -f) into ROMECOST_STRACE/name.strace until the returned func
+// runs; nothing without ROMECOST_STRACE. Tracing slows the process: its CPU figures are then not comparable.
+func traceSyscalls(t *testing.T, p *proc, name string) func() {
+	dir := os.Getenv("ROMECOST_STRACE")
+	if dir == "" {
+		return func() {}
+	}
+	cmd := exec.Command("strace", "-c", "-f", "-p", strconv.Itoa(p.cmd.Process.Pid), "-o", filepath.Join(dir, name+".strace"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	return func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		_ = cmd.Wait()
+	}
 }
