@@ -49,11 +49,12 @@ labels and NEG 41.
 
 ## 2. Sub-sessions (all push to this same branch; briefs in docs/research/r18-robustness/BRIEF-*.md)
 
-- sub tcp-stripe (session_01GV2vmHUoSvENHKy58JcCTH): no reply, branch claude/r18-fable-robustness (stripe.go, NEG 41 pushed)
-- sub ipblock (session_01GV2vmLFueSuJ3X6kWA1Zw1): no reply, branch claude/r18-fable-robustness (n=10 address-block run in flight)
-- sub udp-throttle (session_01GV2vmKFHAe7TLj113PVXN3): no reply, branch claude/r18-fable-robustness
-- sub handover (session_01GV2vmHpQvGjqw296J6nn7K): no reply, branch claude/r18-fable-robustness
-- sub lab-a (session_01GV2vmM5WbWk3kuFb14Z2ck, rc n=10 loss3+clean) and sub lab-b (session_01GV2vmLstMFQAtTVnvgu9Xb, loss10+loss1): no reply, same branch, results/r18-robustness-rc/{a,b}/
+- sub tcp-stripe (session_01GV2vmHUoSvENHKy58JcCTH): no PAUSED line; stripe.go and NEG 41 `stp` pushed; registry rows missing
+- sub ipblock (session_01GV2vmLFueSuJ3X6kWA1Zw1; area moved to r18 stealth by the lead): interim only, prototype aa6d435, cmd/cuven-ipblock. n=10: shipped 标准 recovers in 19.0 s ±0.03; reactive hop 2.17 s ±0.06, download survives 10/10
+- sub udp-throttle: PAUSED e017218, results/r18-robustness-udp-throttle/, write-up r18-robustness/udp-throttle.md, resume via its queue.sh
+- sub handover: PAUSED 9c81269, results/r18-robustness-handover/run1/ (n≈3 only), resume via run1/resume.sh
+- sub lab-a (session_01GV2vmM5WbWk3kuFb14Z2ck, loss3+clean) and lab-b (session_01GV2vmLstMFQAtTVnvgu9Xb, loss10+loss1): no reply; results/r18-robustness-rc/{a,b}/; resume: BRIEF-labworker.md
+- BUGS the subs measured in shipped 标准 (TCP-TERM streams bypass carrierManager's send bookkeeping): the stall watchdog is not armed (path death seen at +12 s, not +0.2 s) and throttle rule R1 never closes a window (0 moves to TCP in 120 s, n=10). Fix switches, off: wg.EnableTermWatch, wg.EnableThrottleStreamArm
 ## 3. On RESUME
 1. Collect lab-a/lab-b n=10 tables; rerun the rc row at the latest commit.
 2. Tells (FOCI cell, advlab classifier, rc under NewReno) and latency (RPM, page, real-time UDP at 3 % loss).
