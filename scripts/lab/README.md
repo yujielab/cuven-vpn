@@ -305,3 +305,21 @@ matrix in all with every row:
 
 Each host also runs its paths' socks cost rows (about 1 h in all), and host 1 runs the paced cost cell (about
 12 min). The estimates are scaled from the 4-CPU smoke run, not measured for this row set.
+
+### Restricted rows and standalone scripts (`final.sh`)
+
+- **Restricted rows** (`EXTRA_ROWS`). An extra Solomon row that runs only some paths and measures, one entry per
+  line: `LABEL|PATHS|MEASURES|KEYS`. An example is the 高安全/优先TCP-under-loss rows on loss1, loss3 and loss10 ×
+  down and up.
+  - `final.sh extra OUT LABEL` runs one entry as its own `cuven-matrix` invocation: that row only, no rivals.
+  - `merge` joins it by row name, and its runs pair with the rivals' by seed, as the socks step does.
+  - The existing rows are unchanged.
+  - One such row on three loss paths × down and up is estimated at about 0.6 h.
+- **Standalone scripts** (`STANDALONE`). Entries of `NAME:HOURS`; the defaults are `final-idle.sh`,
+  `final-block.sh` and `final-tell.sh`, with placeholder hours.
+  - Each script is called as `scripts/lab/NAME OUT` and writes its summary `.json` or `.md` under OUT.
+  - `final.sh standalone OUT NAME` runs one; `check` says whether each script is in the checkout.
+  - `merge` takes every OUT without a `settings.json` as a standalone output and copies its top-level `.json` and
+    `.md` files into `FINAL/standalone/<OUT name>/`.
+- **Plan.** `plan N` schedules all of it: each path, each restricted row and each standalone script is a job, and
+  the longest job goes to the least loaded host first.
