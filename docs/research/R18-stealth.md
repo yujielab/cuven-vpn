@@ -9,12 +9,15 @@ The owner's bar: surface only techniques held at **medium-high confidence or hig
 clear margin over the *best* rival, not a tie. Honesty first; this is a short list, and most of the stealth axes
 turn out to be ties.
 
-**Net verdict (after the lead's re-check and this push): I have NO item that clears the "large lead" bar.** The
-dual-transport item I first flagged as a large lead is corrected to a convenience/latency edge (§2). The only
-genuine non-tie is a **qualified, medium-confidence** active-probing candidate (Solomon-on-domain vs VLESS-Reality
-under a reference-having probe, §1). Passive separability and FET are measured ties/non-leads; the passive-AUC
-"relative lead" push is not runnable in this container and is handed off. This is the honest list the owner asked
-for, not a hype list.
+**Net verdict (after the lead's re-check and this push): I have NO item that clears the "large lead" bar, and no
+reliable measured non-tie.** The dual-transport item I first flagged as a large lead is corrected to a
+convenience/latency edge (§2). The active-probing divergence I found against VLESS-Reality did **not** survive
+hardening (it was reference-stack-dependent — Go references only, §1), so I withdrew it as a candidate; what
+remains there is only a structural/argued distinguisher (SNI authority / SNI→IP), not a demonstrated lead. Passive
+separability and FET are measured ties/non-leads; Solomon already shapes to the exact plain-H3 profile and still
+ties HY2 at the AUC ceiling. Remaining work: tlab's retrained-classifier AUC on my sha (confirms the ceiling), and
+a default-off timing-shaper prototype for tlab to measure (low prior). This is the honest list the owner asked for,
+not a hype list.
 
 Rivals: Hysteria 2 (Brutal, Salamander), NaiveProxy, Xray VLESS-Reality, TUIC, WireGuard, plain HTTP/3.
 
@@ -22,8 +25,8 @@ Rivals: Hysteria 2 (Brutal, Salamander), NaiveProxy, Xray VLESS-Reality, TUIC, W
 
 ## 1. The honest headline
 
-On the **passive-separability** and **FET** axes Solomon has **no lead to take**, and I will not claim one. On
-**active probing** there is one *qualified* candidate (below) — the only non-tie I have, and scoped, not inflated:
+On the **passive-separability**, **FET**, and **active-probing** axes Solomon has **no reliable lead to take**, and
+I will not claim one (the active-probing divergence I found did not survive hardening — see below):
 
 - **Flow separability vs plain HTTP/3 is at the AUC≈1.0 ceiling, tied with Hysteria 2 + Salamander**
   (tlab, measured: `docs/research/2026-12-07-classcell-solomon-vs-h3.md`; logistic and AdaBoost, 5-fold, 500
@@ -43,20 +46,21 @@ On the **passive-separability** and **FET** axes Solomon has **no lead to take**
   AUC(Solomon|H3) vs AUC(HY2+Sal|H3) with throughput/CPU cost per AUC point) is handed to the track with the
   capture rig (tlab). Nested-TLS re-testing (owner's target 3) is contingent on that ceiling dropping, so it is
   not pursued here.
-- **Active-probe resistance is a tie under the standard prober — but breaks Solomon-on-domain's way under a
-  stronger, reference-having one (a qualified lead, medium confidence; NEW, this push).** Under the
-  `ConformanceProber` (replay / byte-changed / random), Solomon, Reality and Naive are all `proxy=false` — a tie.
-  Under the `ReferenceProber` (an upper-bound censor that diffs the server against the real site of the claimed
-  SNI, advlab's 35-probe suite), **VLESS-Reality diverges from the real borrowed site on `tcp.garbage.4096`
-  (REALITY ends with eof, the real site resets) — stable 4/4 runs, judged a proxy; the site-vs-itself control is
-  0/35 every run** (measured, `TestRealityActiveProbeVsReference`; `results/2026-12-08-r18-reality-active-probe.md`).
-  The asymmetry is structural: **Reality impersonates an SNI it does not own, so an independent reference exists
-  and it can be caught; Solomon on an owned domain is authoritative for its own SNI, so no such reference exists**
-  (plus the well-known SNI→IP-correlation leg: Reality's borrowed SNI resolves off-relay, Solomon-on-domain's to
-  the relay). Scope/caveats (why "qualified," not "large"): one probe form; the ReferenceProber blocks on any
-  divergence (aggressive — a real censor faces the reference site's own variance); Reality can shrink it with a
-  faithful dest; applies only to Solomon-on-domain, not bare-IP; upper-bound adversary. This is the first non-tie
-  I have on stealth, and I am not inflating it beyond a reproducible, scoped distinguisher.
+- **Active-probe resistance is a tie, and the one measured divergence did NOT survive hardening (downgraded).**
+  Under the `ConformanceProber` (replay / byte-changed / random), Solomon, Reality and Naive are all `proxy=false`
+  — a tie. Under the stronger `ReferenceProber` (diffs the server against the real site of the claimed SNI,
+  advlab's 35-probe suite), VLESS-Reality first appeared to diverge on `tcp.garbage.4096` (REALITY ends eof, the
+  reference resets). But hardening across reference stacks (n=10 each; `TestRealityActiveProbeMultiStack`,
+  `results/rivals/active-probe/2026-12-08-reality-multistack.md`) shows that divergence is **reference-stack-
+  dependent**: it holds 10/10 against Go references (my site AND caddy) but **vanishes against the non-Go openssl
+  s_server** (0/10; the only differences there are 1/10 noise the control matches). So it is an artefact of the
+  reference being a Go TLS stack that RSTs on garbage, not a reliable REALITY tell — per the lead's criterion
+  (must hold across non-Go references), **it does not qualify, and I do not claim it.** What survives is only
+  **structural/argued**, not a measured probe-divergence: (i) REALITY impersonates an SNI it does not own, so a
+  reference exists at all and it is *in principle* catchable, whereas Solomon-on-a-domain is authoritative for its
+  own SNI; (ii) the **SNI→IP-correlation** leg (`…/2026-12-08-sni-correlation.md`) — REALITY's borrowed SNI
+  resolves off-relay, Solomon-on-domain's to the relay — with REALITY's same-CDN-dest mitigation. Neither is a
+  demonstrated lead; both are deployment-model arguments, Solomon-on-domain only (bare-IP has its own no-SNI tell).
 - **(context for the above)** `TestSolomonRealFlights` (baseline `314acd61`): across every relay form and both
   carriers, a replayed/changed first flight to the relay is judged `proxy=false` and the relay answers as a benign
   TLS / HTTP-3 server. VLESS-Reality (borrows a real site) and
