@@ -104,6 +104,48 @@ All 4 Ps, no RTT. The 20 Mbit/s column is n=1.
 At 20 Mbit/s each packet arrives alone, about 2000 per second. Every wakeup, syscall and lock is paid per packet,
 where at high rates it is shared by a batch.
 
+### At the efficiency track's rates
+
+HY2 v2.14.0's client measured about 10.3–10.4 CPU-s/GB in wg's cost cell. That cell runs at 80 % of a loopback
+flood rate, hundreds of Mbit/s, with GSO off. It is not a 20 Mbit/s number. The rows below use the same client
+layout as above (2 pinned CPUs, GOMAXPROCS=2, no added RTT), n=2.
+
+| Shape | 200 Mbit/s, D / U | 400 Mbit/s, D / U |
+|---|---|---|
+| socks-floor (forwarder only) | 2.8 / 2.8 | 1.2 / 1.4 |
+| socks (Rome's protocol) | 7.6 / 9.9 | 6.1 / 7.3 |
+| floor (TUN layer, no protocol) | 15.3 / 11.2 | 11.8 / 10.0 |
+| tunnel | 23.8 / 21.9 | 17.0 / 15.4 |
+| engine (product client) | 21.4 / 19.1 | 17.1 / 16.0 |
+
+- **Rome's protocol** is at or below HY2's SOCKS client at a comparable rate. HY2 had GSO off; Rome ships with GSO,
+  and Linux uses it here.
+- **The product client** cannot reach 10 by Rome-side changes. The TUN layer alone is 10–15 at these rates, and 34 / 15
+  at 20 Mbit/s.
+
+### The product path at 200 Mbit/s
+
+This is from client-process profiles, engine shape, 384 MiB.
+
+Download, of 5.3 s of CPU:
+
+| Part | Share |
+|---|---|
+| netstack copy loop (copyTCP: the flow's Read, gonet's Write, the TCP sender) | 23 % |
+| QUIC receive (recvmmsg) and run loop | 31 % |
+| the send queue's ACK sendmsg | 10 % (inflated by the zero RTT; at 80 ms the client sends one datagram per 9.4 received) |
+| TUN-side reads and writes | 30 % |
+| futex wakeups | 10 % |
+
+Upload: the TUN read loop and Engine.WriteBatch take 36 %. Inside it, gVisor hands each segment to its TCP processor
+goroutine, a wakeup with a futex call. quic-go's packing and the send queue's sendmsg take 25 %.
+
+romeclient's flow.Write and the HTTP/3 framing take about 2 %.
+
+Per device packet, the product path hops goroutines at each of these points: the TUN reader, the netstack's TCP
+processor, the copy loop, the QUIC run loop, and the send queue. Each hop is a goroutine wakeup that can wake an idle P.
+Cutting hops means changing core/tunnel, core/mobile or gVisor's dispatch, which is shared code.
+
 ## Where the client's CPU goes
 
 These are client-process profiles: 64 MiB at 20 Mbit/s, 80 ms RTT, GOMAXPROCS=2. Flat time is grouped by layer.
