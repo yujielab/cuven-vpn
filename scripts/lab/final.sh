@@ -13,7 +13,10 @@
 #   scripts/lab/final.sh plan HOSTS               # each host's paths and its estimated hours
 #   sudo scripts/lab/final.sh run OUT [PATHS]     # the matrix (PATHS: comma list; default all 9)
 #   sudo scripts/lab/final.sh socks OUT [PATHS]   # Rome's SOCKS lab client in the cost cells (same PATHS as run)
-#   scripts/lab/final.sh merge FINAL OUT [OUT...] # one table and every copy-bar file from all the OUT directories
+#   sudo scripts/lab/final.sh extra OUT LABEL     # one restricted row (EXTRA_ROWS) on its own paths and measures
+#   sudo scripts/lab/final.sh standalone OUT NAME # one standalone script (STANDALONE): scripts/lab/NAME OUT
+#   scripts/lab/final.sh merge FINAL OUT [OUT...] # one table and every copy-bar file from all the OUT directories;
+#                                                 # standalone OUTs (no settings.json): summaries to FINAL/standalone/
 #
 # One host: run OUT, socks OUT-socks, merge FINAL OUT OUT-socks. Several hosts (same commit, same machine type): plan
 # N prints each host's commands; copy every OUT directory to one place and merge them all. A cut run resumes when the
@@ -56,6 +59,21 @@ ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
 #   obf:N transport:N cc:N hs:0|1 fq:0|1 losstol:0|1 shaping:N   the app's mode settings (a later key wins)
 # To be filled from the Solomon sessions' reports (reconnect, connect, cc, goodput, loss, idle).
 SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
+"}
+#
+# Restricted rows: extra Solomon rows that run only some paths and measures (e.g. 高安全/优先TCP under loss), one
+# per line: LABEL|PATHS|MEASURES|KEYS, KEYS as cuven-matrix -solomon takes them (comma-separated; the row is named
+# "Solomon LABEL"). Each runs as its own job (extra OUT LABEL) into its own OUT, joined by merge; its runs pair with
+# the rivals' by seed. Example:
+#   高安全-loss|loss1,loss3,loss10|down,up|obf:1,transport:0,hs:1
+EXTRA_ROWS=${EXTRA_ROWS:-"
+"}
+#
+# Standalone scripts (scripts/lab/NAME, each called as NAME OUT, writing a summary .json or .md under OUT), with
+# their estimated hours: NAME:HOURS, separated by spaces or new lines. plan schedules them onto hosts, merge collects
+# their outputs into FINAL/standalone/. The hours are placeholders until each script's owner states them.
+STANDALONE=${STANDALONE:-"
+  final-idle.sh:1.5 final-block.sh:1.0 final-tell.sh:1.0
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -167,6 +185,36 @@ path_hours() { # path_hours KEY
 	awk -v r="$rows" -v n="$N" -v f="$f" 'BEGIN { printf "%.1f", r * n * 190 * 1.1 / 3600 * f }'
 }
 
+# Seconds of one run of a measure on the clean path, per row (README's Duration; rpm, rpm-up, h3, realtime
+# estimated): their sum over MEASURES is the 190 s path_hours uses.
+measure_secs() {
+	case "$1" in
+	up) echo 28 ;; down | cost) echo 14 ;; reconnect) echo 18 ;; page) echo 22 ;; connect) echo 4 ;;
+	rpm | rpm-up) echo 25 ;; h3 | realtime) echo 20 ;; *) echo 25 ;;
+	esac
+}
+
+path_factor() {
+	case "$1" in
+	loss10) echo 2.0 ;; rtt300) echo 1.67 ;; loss3) echo 1.33 ;; clean | udpblock) echo 1.0 ;; *) echo 1.17 ;;
+	esac
+}
+
+# extra_rows prints EXTRA_ROWS's entries, one per line, without blank lines.
+extra_rows() { grep -v '^[[:space:]]*$' <<<"$EXTRA_ROWS" | sed 's/^[[:space:]]*//' || true; }
+
+# extra_hours LABEL: one restricted row: n × its measures' seconds × 1.1 (void runs), summed over its paths' factors.
+extra_hours() {
+	local line label paths measures keys secs=0 m p f=0
+	line=$(extra_rows | awk -F'|' -v l="$1" '$1 == l')
+	IFS='|' read -r label paths measures keys <<<"$line"
+	for m in ${measures//,/ }; do secs=$((secs + $(measure_secs "$m"))); done
+	for p in ${paths//,/ }; do f=$(awk -v a="$f" -v b="$(path_factor "$p")" 'BEGIN { print a + b }'); done
+	awk -v n="$N" -v s="$secs" -v f="$f" 'BEGIN { printf "%.1f", n * s * 1.1 * f / 3600 }'
+}
+
+standalones() { for t in $STANDALONE; do echo "$t"; done; }
+
 cmd=${1:-}
 shift || true
 case "$cmd" in
@@ -177,31 +225,56 @@ check)
 	echo "solomon rows: $(solomon_spec)"
 	echo "rivals: $RIVALS (no plain-HTTP/3 rival row in the matrix; naive runs only if build-rivals.sh built it)"
 	echo "paths: $ALL_PATHS; measures: $MEASURES; n=$N; client CPUs in the cost cell: $CLIENT_CPUS"
+	while IFS='|' read -r label paths measures keys; do
+		[ -n "$label" ] || continue
+		case "$keys" in *" "*) echo "restricted row $label: KEYS cannot contain spaces" >&2; exit 1 ;; esac
+		echo "restricted row: Solomon $label on $paths × $measures: $label=$keys (≈ $(extra_hours "$label") h)"
+	done < <(extra_rows)
+	for t in $(standalones); do
+		name=${t%%:*}
+		if [ -x "$ROOT/scripts/lab/$name" ]; then state="present"; else state="NOT in this checkout yet"; fi
+		echo "standalone: $name (≈ ${t#*:} h), $state"
+	done
 	;;
 plan)
 	hosts=${1:?plan HOSTS}
-	# Longest path first to the least loaded host (LPT).
-	mapfile -t sorted < <(for p in ${ALL_PATHS//,/ }; do echo "$(path_hours "$p") $p"; done | sort -rn)
-	declare -a load names
-	for ((h = 0; h < hosts; h++)); do load[h]=0; names[h]=""; done
+	# Jobs: each path (its matrix rows and its socks cost row), each restricted row and each standalone script. The
+	# longest goes first to the least loaded host (LPT); host 1 also runs the paced cost cell (≈0.2 h).
+	{
+		for p in ${ALL_PATHS//,/ }; do echo "$(path_hours "$p") path $p"; done
+		while IFS='|' read -r label _; do [ -n "$label" ] && echo "$(extra_hours "$label") extra $label"; done < <(extra_rows)
+		for t in $(standalones); do echo "${t#*:} standalone ${t%%:*}"; done
+	} | sort -rn >"${TMPDIR:-/tmp}/final-plan.$$"
+	declare -a load paths jobs
+	for ((h = 0; h < hosts; h++)); do load[h]=0; paths[h]=""; jobs[h]=""; done
+	load[0]=0.2
 	total=0
-	for line in "${sorted[@]}"; do
-		hrs=${line% *} p=${line#* }
+	while read -r hrs kind name; do
 		best=0
 		for ((h = 1; h < hosts; h++)); do
 			if awk -v a="${load[h]}" -v b="${load[best]}" 'BEGIN { exit !(a < b) }'; then best=$h; fi
 		done
 		load[best]=$(awk -v a="${load[best]}" -v b="$hrs" 'BEGIN { printf "%.1f", a + b }')
-		names[best]+="${names[best]:+,}$p"
 		total=$(awk -v a="$total" -v b="$hrs" 'BEGIN { printf "%.1f", a + b }')
-	done
-	echo "estimated total ≈ ${total} h of matrix ($(($(own_rows) + $(tr ',' '\n' <<<"$RIVALS" | grep -c .))) rows: $FINAL_ROWS and the rivals; n=$N; 9 paths), plus ≈1 h of socks cost runs and ≈0.2 h of the paced cost cell"
+		o="OUT-h$((best + 1))"
+		case "$kind" in
+		path) paths[best]+="${paths[best]:+,}$name" ;;
+		extra) jobs[best]+=" && sudo scripts/lab/final.sh extra $o-x-${name// /_} '$name'" ;;
+		standalone) jobs[best]+=" && sudo scripts/lab/final.sh standalone $o-${name%.sh} $name" ;;
+		esac
+	done <"${TMPDIR:-/tmp}/final-plan.$$"
+	rm -f "${TMPDIR:-/tmp}/final-plan.$$"
+	echo "estimated total ≈ ${total} h ($(($(own_rows) + $(tr ',' '\n' <<<"$RIVALS" | grep -c .))) matrix rows: $FINAL_ROWS and the rivals; n=$N; 9 paths; restricted rows and standalone scripts as listed by check), plus ≈1 h of socks cost runs and ≈0.2 h of the paced cost cell"
 	for ((h = 0; h < hosts; h++)); do
-		wg=""
+		o="OUT-h$((h + 1))" wg="" cmds=""
 		[ "$h" = 0 ] && wg="WG_COST=1 "
-		echo "host $((h + 1)) (≈ ${load[h]} h): sudo ${wg}scripts/lab/final.sh run OUT-h$((h + 1)) ${names[h]} && sudo scripts/lab/final.sh socks OUT-h$((h + 1))-socks ${names[h]}"
+		if [ -n "${paths[h]}" ]; then
+			cmds="sudo ${wg}scripts/lab/final.sh run $o ${paths[h]} && sudo scripts/lab/final.sh socks $o-socks ${paths[h]}"
+		fi
+		cmds="${cmds}${jobs[h]}"
+		echo "host $((h + 1)) (≈ ${load[h]} h): ${cmds# && }"
 	done
-	echo "then: scripts/lab/final.sh merge FINAL OUT-h1 OUT-h1-socks ... (every host's two directories)"
+	echo "then: scripts/lab/final.sh merge FINAL <every OUT directory of every host>"
 	;;
 run)
 	out=${1:?run OUT [PATHS]}
@@ -212,15 +285,45 @@ socks)
 	out=${1:?socks OUT [PATHS]}
 	WG_COST=0 matrix "$out" "" -solomon none -rome "Rome-socks=impl:lab,carrier:auto" -paths "${2:-$ALL_PATHS}" -measures cost
 	;;
+extra)
+	out=${1:?extra OUT LABEL}
+	label=${2:?extra OUT LABEL}
+	line=$(extra_rows | awk -F'|' -v l="$label" '$1 == l')
+	[ -n "$line" ] || { echo "no restricted row $label in EXTRA_ROWS" >&2; exit 2; }
+	IFS='|' read -r label paths measures keys <<<"$line"
+	check_switches
+	WG_COST=0 matrix "$out" "" -rome "" -solomon "$label=$keys" -paths "$paths" -measures "$measures"
+	;;
+standalone)
+	out=${1:?standalone OUT NAME}
+	name=${2:?standalone OUT NAME}
+	[ -x "$ROOT/scripts/lab/$name" ] || { echo "scripts/lab/$name is not in this checkout" >&2; exit 2; }
+	mkdir -p "$out"
+	"$ROOT/scripts/lab/$name" "$out"
+	;;
 merge)
 	final=$(realpath -m "${1:?merge FINAL OUT [OUT...]}")
 	shift
 	[ $# -gt 0 ] || { echo "merge FINAL OUT [OUT...]" >&2; exit 2; }
-	abs=()
-	for d in "$@"; do abs+=("$(realpath -m "$d")"); done
+	abs=() others=()
+	for d in "$@"; do
+		d=$(realpath -m "$d")
+		if [ -f "$d/settings.json" ]; then abs+=("$d"); else others+=("$d"); fi
+	done
+	[ ${#abs[@]} -gt 0 ] || { echo "no matrix directory (with settings.json) among $*" >&2; exit 2; }
 	dirs=$(IFS=,; echo "${abs[*]}")
 	(cd "$ROOT/core" && go run -tags 'fieldlab advlab' ./internal/fieldlab/cmd/cuven-matrix -merge "$dirs" -out "$final")
 	copybar "$final" "$final"
+	# The standalone scripts' outputs: each directory's top-level summaries (.json, .md) into FINAL/standalone/<dir>.
+	for d in "${others[@]}"; do
+		dst="$final/standalone/$(basename "$d")"
+		mkdir -p "$dst"
+		found=0
+		for f in "$d"/*.json "$d"/*.md; do
+			[ -f "$f" ] && cp "$f" "$dst/" && found=1
+		done
+		[ "$found" = 1 ] || echo "warning: $d has no summary .json or .md" >&2
+	done
 	echo "$final: MATRIX.md, COPYBAR.md (Rome), COPYBAR-solomon.md (Solomon), COPYBAR-today.md, COPYBAR-solomon-today.md, COPYBAR-socks.md"
 	;;
 *)
