@@ -30,6 +30,8 @@ var StripeRelayCounters struct {
 	QueueOverflow, QueueCoDel     atomic.Uint64
 	// Resent envelopes went out again on another member; Nacks are repair requests sent; Duplicates arrived twice.
 	Resent, Nacks, Duplicates atomic.Uint64
+	// Hints counts the samples in which the relay reported loss to a client's adaptive rule.
+	Hints atomic.Uint64
 }
 
 // stripeNewest is the relay's newest striped session, for StripeRelayLive.
@@ -104,6 +106,8 @@ type stripeMember struct {
 	stopped sync.Once
 	// gone is closed when a joined connection's request ends (the client closed the connection); nil for the first.
 	gone <-chan struct{}
+	// judge belongs to the group's monitor.
+	judge StripeJudge
 }
 
 func (m *stripeMember) stopWriter() { m.stopped.Do(func() { close(m.stop) }) }
@@ -173,8 +177,51 @@ func (g *stripeGroup) serve(ctx context.Context, incoming chan<- inbound) {
 	close(g.ready)
 	stop := context.AfterFunc(ctx, g.close)
 	defer stop()
+	go g.monitor()
 	g.first.run(deliver)
 	g.close()
+}
+
+// monitor is the relay's half of the adaptive rule: while its sender loses packets that no queue of its own
+// explains, with envelopes waiting or dropped for want of room, it tells the client (StripeSender.Hint), which
+// decides whether to open another connection.
+func (g *stripeGroup) monitor() {
+	ticker := time.NewTicker(StripeSampleEvery)
+	defer ticker.Stop()
+	var waited [stripeLossWindow]bool
+	var lastDrops uint64
+	var evidence StripeEvidence
+	for i := 0; ; i++ {
+		select {
+		case <-ticker.C:
+		case <-g.done:
+			return
+		}
+		g.mu.Lock()
+		members := make([]*stripeMember, 0, len(g.members))
+		for m := range g.members {
+			members = append(members, m)
+		}
+		g.mu.Unlock()
+		var out, retrans uint64
+		for _, m := range members {
+			if s, ok := stripeSample(m.tcp); ok {
+				o, r := m.judge.Add(s)
+				out, retrans = out+o, retrans+r
+			}
+		}
+		overflow, codel := g.queue.Drops()
+		waited[i%len(waited)] = g.queue.Waiting() || overflow+codel != lastDrops
+		lastDrops = overflow + codel
+		demand := false
+		for _, w := range waited {
+			demand = demand || w
+		}
+		if evidence.Note(demand && StripeLossy(out, retrans), time.Now()) {
+			g.sender.Hint()
+			StripeRelayCounters.Hints.Add(1)
+		}
+	}
 }
 
 // close ends the session's every connection. It is idempotent.

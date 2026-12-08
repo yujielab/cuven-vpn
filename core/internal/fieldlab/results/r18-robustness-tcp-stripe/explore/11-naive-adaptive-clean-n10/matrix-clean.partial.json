@@ -1,0 +1,424 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "1a0334d",
+  "when": "2026-12-08T06:58:29.928087825Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "kernel": "6.18.44-fc-v1362",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.48,
+    "loadEnd": 0,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk upload (counted at the receiver), clean: 20 Mbit/s 80 ms [sender set cubic]",
+      "metric": "goodput over 20s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "clean: 20 Mbit/s 80 ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 优先TCP",
+          "protocol": "Solomon 优先TCP",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (1a0334d)",
+          "config": "Solomon mode 优先TCP: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 16.210742398322058,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 16.053884229279962,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 1.3ms over 86967 packets exceeds 500µs",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "void: 5 bridge stalls (lag \u003e 5ms) in 25.097s, more than the 3 allowed",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 800µs over 83395 packets exceeds 500µs",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 16.280433881504432,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 725µs over 83357 packets exceeds 500µs",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0,
+              "harness": "void: 5 bridge stalls (lag \u003e 5ms) in 25.101s, more than the 3 allowed",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 16.045935009556153,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "void: 5 bridge stalls (lag \u003e 5ms) in 25.097s, more than the 3 allowed",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 16.183913673636617,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 0,
+              "harness": "void: 11 bridge stalls (lag \u003e 5ms) in 25.097s, more than the 3 allowed",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 12,
+              "seed": 1592590348,
+              "value": 16.050570940834188,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 13,
+              "seed": 1592590349,
+              "value": 16.098487716790704,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 14,
+              "seed": 1592590350,
+              "value": 16.43645009167102,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 15,
+              "seed": 1592590351,
+              "value": 16.08638825091949,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 16,
+              "seed": 1592590352,
+              "value": 16.432021827979693,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 16.187882802049433,
+            "sd": 0.1511972753238619,
+            "lo": 16.079730301372322,
+            "hi": 16.296035302726544,
+            "median": 16.141200695213662,
+            "q1": 16.062010234689843,
+            "q3": 16.263011010708837,
+            "p10": 16.050107347706383,
+            "p90": 16.432464654348824,
+            "values": [
+              16.210742398322058,
+              16.053884229279962,
+              16.280433881504432,
+              16.045935009556153,
+              16.183913673636617,
+              16.050570940834188,
+              16.098487716790704,
+              16.43645009167102,
+              16.08638825091949,
+              16.432021827979693
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 16.187882802049433,
+            "sd": 0.1511972753238619,
+            "lo": 16.079730301372322,
+            "hi": 16.296035302726544,
+            "median": 16.141200695213662,
+            "q1": 16.062010234689843,
+            "q3": 16.263011010708837,
+            "p10": 16.050107347706383,
+            "p90": 16.432464654348824,
+            "values": [
+              16.210742398322058,
+              16.053884229279962,
+              16.280433881504432,
+              16.045935009556153,
+              16.183913673636617,
+              16.050570940834188,
+              16.098487716790704,
+              16.43645009167102,
+              16.08638825091949,
+              16.432021827979693
+            ]
+          }
+        },
+        {
+          "key": "Solomon 条带A6",
+          "protocol": "Solomon 条带A6",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (8c1b946)",
+          "config": "Solomon mode 条带A6: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=6 CUVEN_TCP_STRIPE_ADAPTIVE=1 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/final-a6.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=6 → wireguard-go",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 15.674286151522638,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 15.537628430687443,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 14.342380922431303,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 16.379852415045832,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 16.450521379203686,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 16.155500673566493,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 15.632575006569878,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 15.798635696557094,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 15.744358968589617,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 650µs over 99052 packets exceeds 500µs",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 0,
+              "harness": "void: 10 bridge stalls (lag \u003e 5ms) in 25.097s, more than the 3 allowed",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            },
+            {
+              "index": 11,
+              "seed": 1592590347,
+              "value": 14.945457135312385,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup+stp |"
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 15.666119677948638,
+            "sd": 0.6392023518682085,
+            "lo": 15.208893629098487,
+            "hi": 16.12334572679879,
+            "median": 15.709322560056128,
+            "q1": 15.561365074658053,
+            "q3": 16.066284429314145,
+            "p10": 14.885149514024276,
+            "p90": 16.386919311461618,
+            "values": [
+              15.674286151522638,
+              15.537628430687443,
+              14.342380922431303,
+              16.379852415045832,
+              16.450521379203686,
+              16.155500673566493,
+              15.632575006569878,
+              15.798635696557094,
+              15.744358968589617,
+              14.945457135312385
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 15.666119677948638,
+            "sd": 0.6392023518682085,
+            "lo": 15.208893629098487,
+            "hi": 16.12334572679879,
+            "median": 15.709322560056128,
+            "q1": 15.561365074658053,
+            "q3": 16.066284429314145,
+            "p10": 14.885149514024276,
+            "p90": 16.386919311461618,
+            "values": [
+              15.674286151522638,
+              15.537628430687443,
+              14.342380922431303,
+              16.379852415045832,
+              16.450521379203686,
+              16.155500673566493,
+              15.632575006569878,
+              15.798635696557094,
+              15.744358968589617,
+              14.945457135312385
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 优先TCP",
+          "other": "Solomon 条带A6",
+          "cleanOnly": {
+            "pairs": 4,
+            "diff": {
+              "n": 4,
+              "mean": 0.36980532357410345,
+              "sd": 0.19479721068010197,
+              "lo": 0.05988296138206123,
+              "hi": 0.6797276857661456,
+              "median": 0.40891591977952757,
+              "q1": 0.25741533270938666,
+              "q3": 0.5213059106442444,
+              "p10": 0.17792605784651824,
+              "p90": 0.5303961123373494,
+              "values": [
+                0.5364562467994194,
+                0.5162557985925194,
+                0.12493320793793927,
+                0.3015760409665358
+              ]
+            },
+            "relative": 0.023438119312534176,
+            "verdict": "n/a (4 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 4,
+            "diff": {
+              "n": 4,
+              "mean": 0.36980532357410345,
+              "sd": 0.19479721068010197,
+              "lo": 0.05988296138206123,
+              "hi": 0.6797276857661456,
+              "median": 0.40891591977952757,
+              "q1": 0.25741533270938666,
+              "q3": 0.5213059106442444,
+              "p10": 0.17792605784651824,
+              "p90": 0.5303961123373494,
+              "values": [
+                0.5364562467994194,
+                0.5162557985925194,
+                0.12493320793793927,
+                0.3015760409665358
+              ]
+            },
+            "relative": 0.023438119312534176,
+            "verdict": "n/a (4 pairs \u003c 10)"
+          },
+          "verdict": "n/a (4 pairs, 4 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    }
+  ],
+  "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so.",
+  "diagnostics": [
+    "partial; measures done: up/Solomon 优先TCP,up/Solomon 条带A6"
+  ]
+}

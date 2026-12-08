@@ -112,14 +112,14 @@ const (
 	stripeJoinGap = 150 * time.Millisecond
 	// stripeRetry is the wait after a failed or lost connection before the session opens another.
 	stripeRetry = 2 * time.Second
-	// The adaptive rule: a sample every stripeSample; a connection is added when, of at least stripeGrowSegments
-	// segments in the sample, the kernel retransmitted at least stripeGrowLoss while envelopes waited, or received
-	// at least that share out of order; all further connections are retired after stripeShrinkAfter without such
-	// a sample.
-	stripeSample       = 500 * time.Millisecond
-	stripeGrowLoss     = 0.005
-	stripeGrowSegments = 20
-	stripeShrinkAfter  = 30 * time.Second
+	// The adaptive rule (cuventransport.StripeJudge holds the judgement and its constants): a sample every
+	// stripeSample; a connection is added, at most one per stripeGrowGap, while this end's sender is lossy with
+	// envelopes waiting or the relay reported the same of its sender within stripeHintFor; all further connections
+	// are retired after stripeShrinkAfter without either.
+	stripeSample      = cuventransport.StripeSampleEvery
+	stripeGrowGap     = 500 * time.Millisecond
+	stripeHintFor     = time.Second
+	stripeShrinkAfter = 30 * time.Second
 )
 
 // tcpStripe is a tcpCarrier's striped session.
@@ -130,6 +130,10 @@ type tcpStripe struct {
 	// refuses more (its -tcp-stripe is not announced). refusals belongs to manage's goroutine.
 	limit    atomic.Int32
 	refusals int
+	// hinted is when the relay last reported loss on its sender (UnixNano).
+	hinted atomic.Int64
+	// evidence is the adaptive rule's memory of this end's lossy samples (manage's goroutine only).
+	evidence cuventransport.StripeEvidence
 	sender   *cuventransport.StripeSender
 	reseq    *cuventransport.Resequencer
 	done     chan struct{}
@@ -154,9 +158,8 @@ type stripeLink struct {
 	stop    chan struct{}
 	stopped sync.Once
 	retired atomic.Bool
-	// last is the adaptive rule's previous sample of the kernel's counters.
-	last    tcpInfo
-	sampled bool
+	// judge is the adaptive rule's view of this connection (manage's goroutine only).
+	judge cuventransport.StripeJudge
 }
 
 // stripeWanted is the member count a new carrier asks for: 0 for none.
@@ -286,6 +289,8 @@ func (l *stripeLink) readLoop() {
 			l.s.sender.Repair(payload)
 		case cuventransport.StripeEnd:
 			return // a retired link: the relay has sent everything it had for it
+		case cuventransport.StripeHint:
+			l.s.hinted.Store(time.Now().UnixNano())
 		case cuventransport.StripePlain:
 			select {
 			case l.s.c.incoming <- bytes.Clone(payload):
@@ -415,12 +420,13 @@ func (s *tcpStripe) manage() {
 			}
 		}
 	}
-	lastLoss := time.Time{}
+	var lastLoss, lastJoin time.Time
 	for wait(stripeSample) {
 		now := time.Now()
 		if s.lossy() {
 			lastLoss = now
-			if s.count.Load() < s.limit.Load() {
+			if s.count.Load() < s.limit.Load() && now.Sub(lastJoin) >= stripeGrowGap {
+				lastJoin = now
 				if !s.join() && !wait(jitter(stripeRetry)) {
 					return
 				}
@@ -434,9 +440,10 @@ func (s *tcpStripe) manage() {
 	}
 }
 
-// lossy reports whether the path lost packets in the last sample, in a direction that was in use: toward the
-// relay, the kernel retransmitted a share of what it sent while envelopes waited (one connection's rate is what
-// holds the session back); from the relay, a share of what arrived came ahead of a hole.
+// lossy reports whether the path lost packets over the last samples, in a direction that was in use, and not by
+// the session's own doing: toward the relay, the kernel retransmitted a share of what it sent, on connections
+// whose round trip stayed near its minimum (cuventransport.StripeJudge), while envelopes waited, so one
+// connection's rate is what holds the session back; from the relay, the relay said the same of its sender.
 func (s *tcpStripe) lossy() bool {
 	s.mu.Lock()
 	links := make([]*stripeLink, 0, len(s.members))
@@ -444,22 +451,17 @@ func (s *tcpStripe) lossy() bool {
 		links = append(links, l)
 	}
 	s.mu.Unlock()
-	var out, retrans, in, ooo uint64
+	var out, retrans uint64
 	for _, l := range links {
 		info, ok := readTCPInfo(l.conn.tcp)
 		if !ok {
 			continue
 		}
-		if l.sampled {
-			out += info.segmentsOut - l.last.segmentsOut
-			retrans += info.retransmits - l.last.retransmits
-			in += info.segmentsIn - l.last.segmentsIn
-			ooo += info.outOfOrder - l.last.outOfOrder
-		}
-		l.last, l.sampled = info, true
+		o, r := l.judge.Add(cuventransport.StripeSample{SRTT: info.srtt, Out: info.segmentsOut, Retrans: info.retransmits})
+		out, retrans = out+o, retrans+r
 	}
-	up := out >= stripeGrowSegments && float64(retrans) >= stripeGrowLoss*float64(out) && s.c.queue.Waiting()
-	down := in >= stripeGrowSegments && float64(ooo) >= stripeGrowLoss*float64(in)
+	up := s.evidence.Note(cuventransport.StripeLossy(out, retrans) && s.c.queue.Waiting(), time.Now())
+	down := time.Since(time.Unix(0, s.hinted.Load())) < stripeHintFor
 	return up || down
 }
 
