@@ -28,8 +28,8 @@ import (
 // The client half of TCP carrier striping (cuventransport/stripe.go; R18 robustness, sub-track tcp-stripe). 实验性,
 // off unless SetTCPStripes is called with 2 or more: a carrier then asks the relay for a striped session, and, when
 // the relay grants one, spreads the session's envelopes over up to that many TLS connections. Everything above the
-// carrier (the codec, the manager, WireGuard) sees one tcpCarrier as before; a relay without striping ignores the
-// request header and the carrier runs unchanged. The h2lite HTTP/2 layer does not stripe.
+// carrier (the codec, the manager, WireGuard) sees one tcpCarrier as before; a relay without striping grants
+// nothing and the carrier runs unchanged. The h2lite HTTP/2 layer does not stripe.
 
 var (
 	tcpStripes        atomic.Int32
@@ -124,14 +124,17 @@ const (
 
 // tcpStripe is a tcpCarrier's striped session.
 type tcpStripe struct {
-	c      *tcpCarrier
-	key    cuventransport.StripeKey
-	limit  int
-	sender *cuventransport.StripeSender
-	reseq  *cuventransport.Resequencer
-	done   chan struct{}
-	once   sync.Once
-	count  atomic.Int32
+	c   *tcpCarrier
+	key cuventransport.StripeKey
+	// limit is the most connections the session opens: the client's wish, lowered to what it has once the relay
+	// refuses more (its -tcp-stripe is not announced). Only manage's goroutine reads and writes it, as refusals.
+	limit    int
+	refusals int
+	sender   *cuventransport.StripeSender
+	reseq    *cuventransport.Resequencer
+	done     chan struct{}
+	once     sync.Once
+	count    atomic.Int32
 
 	mu      sync.Mutex
 	members map[*stripeLink]struct{}
@@ -159,19 +162,26 @@ func stripeWanted() int {
 	return 0
 }
 
-// startStripe starts the striped session the relay granted in header, taking over the carrier's stream (body, out)
-// in place of readLoop and writeLoop. It reports false, having done nothing, when the relay granted none.
-func (c *tcpCarrier) startStripe(header http.Header, body io.ReadCloser, out io.WriteCloser, earlyDone <-chan struct{}) bool {
+// askStripe adds NEG stp to the carrier's request while the switch is on. The positions travel in a fixed-width
+// item, so the request is as long as without it.
+func (c *tcpCarrier) askStripe() {
+	if stripeWanted() > 0 && c.opts.client.Negotiates {
+		c.opts.client.Bits = c.opts.client.Bits.With(cuventransport.NegStp)
+	}
+}
+
+// startStripe starts the striped session the relay granted, taking over the carrier's stream (body, out) in place
+// of readLoop and writeLoop. It reports false, having done nothing, when the relay granted none.
+func (c *tcpCarrier) startStripe(_ http.Header, body io.ReadCloser, out io.WriteCloser, earlyDone <-chan struct{}) bool {
 	wanted := stripeWanted()
-	granted := cuventransport.StripeGrant(header.Get(cuventransport.StripeHeader))
-	if wanted == 0 || granted == 0 {
+	if wanted == 0 || !c.opts.client.Bits.Has(cuventransport.NegStp) || !c.relayFeatures().Granted(cuventransport.NegStp) {
 		return false
 	}
 	key, err := cuventransport.NewStripeKey(c.opts.relayKey, chrometls.Session(c.tls))
 	if err != nil {
 		return false
 	}
-	s := &tcpStripe{c: c, key: key, limit: min(wanted, granted), done: make(chan struct{}),
+	s := &tcpStripe{c: c, key: key, limit: wanted, done: make(chan struct{}),
 		members: map[*stripeLink]struct{}{}}
 	s.reseq = cuventransport.NewResequencer(func(envelope []byte) {
 		select {
@@ -283,16 +293,30 @@ func (l *stripeLink) writeLoop() {
 	netpath.SetNotSentLowat(l.conn.tcp, cuventransport.StripeLowat)
 	buf := make([]byte, 0, cuventransport.StripeSoloBatch+cuventransport.MaxDatagramSize+cuventransport.StripeCapsuleOverhead)
 	var out []byte
-	pending := func() bool { return s.sender.Pending(l) }
+	pending := func() bool {
+		return s.sender.Pending(l) || (l.first && s.count.Load() > 1 && !s.sender.Numbering())
+	}
+	if !l.first {
+		select { // the first connection begins the numbering
+		case <-s.sender.Started():
+		case <-l.done:
+			return
+		}
+	}
 	var rttUpdated time.Time
 	for {
 		limit := cuventransport.StripeBatch
 		if s.count.Load() <= 1 {
 			limit = cuventransport.StripeSoloBatch
+		} else if l.first {
+			s.sender.Begin()
 		}
+		numbering := s.sender.Numbering()
 		buf = buf[:0]
 		if !c.queue.PopSome(l.done, pending, func(capsule []byte, _ bool) bool {
-			if envelope, ok := tcpCapsuleEnvelope(capsule); ok {
+			if !numbering {
+				buf = append(buf, capsule...) // one connection: the plain carrier's capsules
+			} else if envelope, ok := tcpCapsuleEnvelope(capsule); ok {
 				buf = s.sender.Number(buf, envelope, l)
 			}
 			return len(buf) < limit
@@ -442,8 +466,15 @@ func (s *tcpStripe) join() bool {
 	if err != nil {
 		conn.Close()
 		tcpStripeCounters.joinFailed.Add(1)
+		// The relay answered the TLS handshake and then did not admit the connection: after two in a row the
+		// session keeps what it has (the relay's limit, which it does not announce, or a relay that stopped
+		// striping), instead of knocking again and again.
+		if s.refusals++; s.refusals >= 2 {
+			s.limit = int(s.count.Load())
+		}
 		return false
 	}
+	s.refusals = 0
 	l := &stripeLink{s: s, conn: conn, body: body, out: out, done: make(chan struct{})}
 	s.mu.Lock()
 	select {
@@ -459,6 +490,7 @@ func (s *tcpStripe) join() bool {
 	tcpStripeCounters.joined.Add(1)
 	crash.Go("wg/tcp_stripe link.read", l.readLoop)
 	crash.Go("wg/tcp_stripe link.write", l.writeLoop)
+	s.c.queue.Wake() // the first connection's writer begins the numbering
 	return true
 }
 
@@ -472,7 +504,7 @@ func (c *tcpCarrier) joinStripe(ctx context.Context, key cuventransport.StripeKe
 	if err != nil {
 		return nil, nil, &tcpStageError{stage: "authorization", err: err}
 	}
-	join, err := key.JoinHeader(session)
+	join, err := key.JoinHeader(session, len(c.opts.client.Header()))
 	if err != nil {
 		return nil, nil, &tcpStageError{stage: "stripe token", err: err}
 	}
@@ -495,7 +527,7 @@ func (c *tcpCarrier) joinStripe(ctx context.Context, key cuventransport.StripeKe
 			"Authorization":             {authorization},
 			http3.CapsuleProtocolHeader: {cuventransport.ConnectUDPCapsuleValue},
 			"Content-Type":              {"application/octet-stream"},
-			cuventransport.StripeHeader: {join},
+			cuventransport.ClientHeader: {join},
 			"User-Agent":                {""},
 		},
 		Body:          body,
@@ -529,7 +561,7 @@ func (c *tcpCarrier) joinStripe(ctx context.Context, key cuventransport.StripeKe
 	}
 	if response.StatusCode != http.StatusOK ||
 		strings.TrimSpace(response.Header.Get(http3.CapsuleProtocolHeader)) != cuventransport.ConnectUDPCapsuleValue ||
-		strings.TrimSpace(response.Header.Get(cuventransport.StripeHeader)) != "ok" {
+		strings.TrimSpace(response.Header.Get(cuventransport.RelayHeader)) != cuventransport.StripeJoined {
 		response.Body.Close()
 		return nil, nil, fmt.Errorf("%w (HTTP %d)", errStripeRefused, response.StatusCode)
 	}

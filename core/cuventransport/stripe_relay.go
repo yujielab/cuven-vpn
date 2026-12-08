@@ -35,22 +35,18 @@ var StripeRelayCounters struct {
 // stripeGroups holds the relay's striped sessions by stripe id.
 var stripeGroups sync.Map // [16]byte -> *stripeGroup
 
-// stripeGranted is the member count the relay grants a first connection that asked with value: 0 for none.
-func stripeGranted(value string) int {
+// stripeGranted is the member limit of a session whose client asked for stp and was granted bits: 0 for none.
+func stripeGranted(bits NegSet) int {
 	limit := int(TCPStripeMembers.Load())
-	if limit < 2 || value == "" {
+	if limit < 2 || !bits.Has(NegStp) {
 		return 0
 	}
-	n := StripeGrant(value)
-	if n == 0 {
-		return 0
-	}
-	return min(n, limit, StripeMaxMembers)
+	return min(limit, StripeMaxMembers)
 }
 
 // stripeJoinRequested reports whether r is a joining connection's request on a relay that stripes.
 func stripeJoinRequested(r *http.Request) bool {
-	return TCPStripeMembers.Load() > 1 && strings.HasPrefix(r.Header.Get(StripeHeader), "j=")
+	return TCPStripeMembers.Load() > 1 && strings.HasPrefix(r.Header.Get(ClientHeader), stripeJoinPrefix)
 }
 
 // stripeGroup is one striped session: the envelopeConn its hub session runs on.
@@ -122,6 +118,10 @@ func (g *stripeGroup) add(m *stripeMember) bool {
 	g.count.Store(int32(len(g.members)))
 	return true
 }
+
+// pendingFirst is the first connection's extra reason to wake: a second connection joined and the numbering has
+// not begun.
+func (g *stripeGroup) pendingFirst() bool { return g.count.Load() > 1 && !g.sender.Numbering() }
 
 func (g *stripeGroup) remove(m *stripeMember) {
 	g.mu.Lock()
@@ -267,16 +267,30 @@ func (m *stripeMember) writeLoop() {
 	g := m.g
 	buf := make([]byte, 0, StripeSoloBatch+MaxDatagramSize+StripeCapsuleOverhead)
 	var out []byte
-	pending := func() bool { return g.sender.Pending(m) }
+	pending := func() bool { return g.sender.Pending(m) || (m == g.first && g.pendingFirst()) }
+	if m != g.first {
+		select { // the first connection begins the numbering
+		case <-g.sender.Started():
+		case <-m.done:
+			return
+		}
+	}
 	var rttUpdated time.Time
 	for {
 		limit := StripeBatch
 		if g.count.Load() <= 1 {
 			limit = StripeSoloBatch
+		} else if m == g.first {
+			g.sender.Begin()
 		}
+		numbering := g.sender.Numbering()
 		buf = buf[:0]
 		if !g.queue.PopSome(m.done, pending, func(envelope []byte, _ bool) bool {
-			buf = g.sender.Number(buf, envelope, m)
+			if numbering {
+				buf = g.sender.Number(buf, envelope, m)
+			} else {
+				buf = appendDatagramCapsule(buf, envelope) // one connection: the plain carrier's capsules
+			}
 			return len(buf) < limit
 		}) {
 			return
@@ -328,7 +342,7 @@ func (h *relayHub) serveStripeJoin(w http.ResponseWriter, r *http.Request, state
 	}
 	// From here every way out closes the TCP connection, as for a carrier stream.
 	defer state.conn.Close()
-	id, mac, ok := parseStripeJoin(r.Header.Get(StripeHeader))
+	id, mac, ok := parseStripeJoin(r.Header.Get(ClientHeader))
 	if !ok {
 		return refuse(http.StatusConflict)
 	}
@@ -364,13 +378,15 @@ func (h *relayHub) serveStripeJoin(w http.ResponseWriter, r *http.Request, state
 		return true
 	}
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
-	w.Header().Set(StripeHeader, "ok")
+	w.Header().Set(RelayHeader, StripeJoined)
+	setRelayPadding(w.Header(), h.firstFlightPadding)
 	w.WriteHeader(http.StatusOK)
 	if controller.Flush() != nil {
 		g.remove(m)
 		return true
 	}
 	StripeRelayCounters.Joins.Add(1)
+	g.queue.Wake() // the first connection's writer begins the numbering
 	// A plain capsule on a joined connection has no place; drop it.
 	m.run(func([]byte) {})
 	return true
