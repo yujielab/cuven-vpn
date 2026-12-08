@@ -43,6 +43,7 @@ func TestOutageLab(t *testing.T) {
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_OUTAGE_RELAY_CEILING")); err == nil {
 		testHTTPS3Options.ProbeCeiling = time.Duration(v) * time.Millisecond
 	}
+	testHTTPS3Options.CoverPauseSilent = os.Getenv("CUVEN_OUTAGE_COVER_PAUSE") == "1"
 	if v, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil {
 		SetQUICProbeCeiling(time.Duration(v) * time.Millisecond)
 		t.Cleanup(func() { SetQUICProbeCeiling(0) })
@@ -228,6 +229,7 @@ type outagePath struct {
 	mu      sync.Mutex
 	upSent  []time.Time // client packets sent into the outage
 	downCnt int         // relay packets sent into the outage
+	downAt  []time.Time // and when
 }
 
 func startOutagePath(t *testing.T, target string, delay time.Duration) *outagePath {
@@ -283,6 +285,7 @@ func startOutagePath(t *testing.T, target string, delay time.Duration) *outagePa
 						if p.dark.Load() {
 							p.mu.Lock()
 							p.downCnt++
+							p.downAt = append(p.downAt, time.Now())
 							p.mu.Unlock()
 							continue
 						}
@@ -310,7 +313,7 @@ func startOutagePath(t *testing.T, target string, delay time.Duration) *outagePa
 func (p *outagePath) black(on bool) {
 	if on {
 		p.mu.Lock()
-		p.upSent, p.downCnt = nil, 0
+		p.upSent, p.downCnt, p.downAt = nil, 0, nil
 		p.mu.Unlock()
 	}
 	p.dark.Store(on)
@@ -324,5 +327,10 @@ func (p *outagePath) outageWire() string {
 	for i := 1; i < len(p.upSent); i++ {
 		gaps = append(gaps, fmt.Sprint(p.upSent[i].Sub(p.upSent[i-1]).Round(10*time.Millisecond).Milliseconds()))
 	}
-	return fmt.Sprintf("client %d packets (gaps ms: %s), relay %d packets", len(p.upSent), strings.Join(gaps, " "), p.downCnt)
+	var down []string
+	for i := 1; i < len(p.downAt); i++ {
+		down = append(down, fmt.Sprint(p.downAt[i].Sub(p.downAt[i-1]).Round(10*time.Millisecond).Milliseconds()))
+	}
+	return fmt.Sprintf("client %d packets (gaps ms: %s), relay %d packets (gaps ms: %s)", len(p.upSent), strings.Join(gaps, " "),
+		p.downCnt, strings.Join(down, " "))
 }

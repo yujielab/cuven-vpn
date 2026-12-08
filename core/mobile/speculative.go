@@ -55,3 +55,6 @@ func (e *Engine) RelayGrantedSpeculative() bool {
 	}
 	return false
 }
+
+// RelayGrantedSpeculative reports SetRelayGrantedSpeculative's remembered bit (the lab's switch dump).
+func RelayGrantedSpeculative() bool { return relayGrantedSpeculative.Load() }
