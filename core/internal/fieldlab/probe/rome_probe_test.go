@@ -39,12 +39,15 @@ func enrolledRomeUsersFile(t *testing.T) string {
 	return path
 }
 
-// TestRomeCarrierTProbe (R18 stealth, lab only): the lead's requested cell — active probes against the relay's
-// TCP/443 h2 listener while a Rome user is enrolled (opts.Rome = a RomeServer with a one-user file), using the
-// same ConformanceProber forms and the proxy=false criterion as TestSolomonRealFlights, over the same relay
-// shapes. Rome's carrier T is the same core/wg tcpCarrier as Solomon's TCP carrier (ROME-v1 §4.3–4.4: HTTP/2 over
-// TLS 1.3, browser-grade ClientHello), so the captured carrier-T flight is driven by that carrier here; what is
-// Rome-specific is that the relay has Rome enrolled while the probe runs.
+// TestRomeCarrierTProbe (R18 stealth, lab only): active probes against the relay's TCP/443 h2 listener while a
+// Rome user is enrolled (opts.Rome = a RomeServer with a one-user file), using the ConformanceProber forms and the
+// proxy=false criterion, over the three relay shapes.
+//
+// SCOPE / CAVEAT (from the lead's re-check of 85446177): this drives the SHARED core/wg tcpCarrier flight, NOT the
+// real Rome client romeclient/carrier_t.go (x/net/http2 + chrometls), and at a single prober seed. It therefore
+// measures the Rome-ENROLLED RELAY's probe response (which is what probe resistance is a property of), not Rome's
+// own carrier-T flight. Rome's carrier T uses the same chrometls Chrome-hello persona, so the first flight is the
+// same class, but Rome's carrier T is NOT measured here; do not read this as "Rome carrier T measured".
 //
 //	cd core && go test -tags 'fieldlab advlab' ./internal/fieldlab/probe -run '^TestRomeCarrierTProbe$' -count=1 -v
 func TestRomeCarrierTProbe(t *testing.T) {

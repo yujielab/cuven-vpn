@@ -27,8 +27,10 @@ import (
 //
 // It is the Solomon side of the transport-diversity claim: the four UDP-only rivals (Hysteria 2, TUIC, WireGuard,
 // plain HTTP/3) have no non-UDP transport, so under this same block they carry nothing; this cell measures only
-// that Solomon does. The rival side is argued from their measured UDP-only transport (configs/protocols.go, the
-// fet rivals table) plus this verified UDP-only block, not run here (the rival binaries are not in the container).
+// that Solomon does. CAVEAT (lead's re-check): QUICInitialBlock(nil) is a QUIC-Initial PARSER, not a UDP-wide
+// block — non-Initial UDP (HY2+Salamander, WireGuard-shaped UDP) passes it, so this cell does not show the
+// UDP-only rivals carrying 0 under a real UDP block. See TestRival*UnderBlocks for the rival runs (with their own
+// caveats) and docs/research/R18-stealth.md §2 for the corrected, scoped claim.
 //
 //	cd core && go test -tags 'fieldlab advlab' ./internal/fieldlab/probe -run '^TestGFWQUICBroadBlock$' -count=1 -v
 func TestGFWQUICBroadBlock(t *testing.T) {

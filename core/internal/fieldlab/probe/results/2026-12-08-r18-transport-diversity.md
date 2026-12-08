@@ -1,8 +1,16 @@
 # R18 stealth — transport diversity under UDP/QUIC blocking (lab)
 
-Baseline dev `314acd61` (Cuven 0.2.1 build 327). Build tags `fieldlab advlab`, container (no device, no rival
-binaries). The censor is the lab's model of the GFW's published behaviour (Zohaib et al., USENIX Security 2025);
-every figure is this lab's, not a measurement of any real censor.
+Baseline dev `314acd61` (Cuven 0.2.1 build 327). Build tags `fieldlab advlab`, container (no device). Rival
+binaries are built by `scripts/lab/build-rivals.sh` into `FIELDLAB_BIN`. The censor is the lab's model of the
+GFW's published behaviour (Zohaib et al., USENIX Security 2025); every figure is this lab's, not a measurement of
+any real censor.
+
+> **Correction (lead's re-check of 85446177, see docs/research/R18-stealth.md §2):** the "standing QUIC/UDP block"
+> here is `QUICInitialBlock(nil)` — a QUIC-**Initial parser**, not a UDP-wide block; non-Initial UDP (HY2+Salamander,
+> WireGuard-shaped UDP) passes it, and HY2 was run obfs-**off**. The rival-residual outcome and the "≥180 s / ~460×"
+> margin are **argued, not measured**; HY2 port-hopping escapes a 3-tuple residual; NaiveProxy supports `quic://`.
+> The fair best rival is a multi-protocol urltest/fallback client, which survives both blocks. Read the matrix below
+> as a convenience/latency edge, not a large lead; the fair blocking cells are the robustness track's.
 
 ## Solomon, measured
 

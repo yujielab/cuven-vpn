@@ -86,6 +86,13 @@ func socks5Connect(socks string, target netip.AddrPort) (net.Conn, error) {
 // Everything runs on loopback (no netns): the real rival server and client as separate processes, with one of the
 // probe proxies between them (the same gfwProxy / tcpBlockedProxy the Solomon cells use). A zero-value censor is a
 // clean pass-through, the positive control that proves 0 bytes means blocked, not a broken setup.
+//
+// SCOPE / CAVEAT (lead's re-check of 85446177): the "standing QUIC/UDP block" here is QUICInitialBlock(nil), a
+// QUIC-INITIAL PARSER, not a UDP-wide block. HY2 is run with obfs OFF, so it looks like plain QUIC and is parsed;
+// HY2+Salamander (its prescribed mode for QUIC-blocking networks) would PASS this censor, as would WireGuard-shaped
+// UDP. These cells therefore show transport-family behaviour under an Initial parser, NOT a UDP-wide block, and do
+// not by themselves establish a censorship lead. The fair UDP-wide-block / Salamander / urltest comparison is the
+// robustness track's. See docs/research/R18-stealth.md §2.
 
 func rivalBin(t *testing.T, name string) string {
 	t.Helper()
