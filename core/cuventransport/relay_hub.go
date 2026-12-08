@@ -464,6 +464,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 			codec = codec.WithSizePolicy(policy)
 		}
 	}
+	if _, h3 := conn.(*h3EnvelopeConn); h3 && LeanWire() && !granted.bits.Has(NegShp) {
+		codec = codec.WithSizePolicy(LeanEnvelopePolicy{Inner: codec.policy}) // leanwire.go
+	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits, counters: h.counters}
 	var splits *SplitReassembler
 	var splitRTT func() time.Duration

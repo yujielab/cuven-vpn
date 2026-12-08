@@ -3,6 +3,7 @@ package wg
 import (
 	"sync/atomic"
 
+	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
@@ -39,12 +40,15 @@ func fullPadActive() bool {
 
 // carrierPacketPolicy is the HTTP/3 carrier's quic PacketSizePolicy: near-full packets go to the path's maximum here;
 // every other packet goes to wire shaping (if on: shaping/profile.WirePolicy, which replaced cuventransport.WirePolicy).
-func carrierPacketPolicy() *cuventransport.FullPadPolicy {
+func carrierPacketPolicy() quic.PacketSizePolicy {
 	var inner interface {
 		PacketSize(size, max int, ackOnly bool) int
 	}
 	if WireShaping() {
 		inner = profile.NewWirePolicy(profile.Active(), true, 0) // shape's profile sizes for every other packet
+	}
+	if cuventransport.LeanWire() { // solomon-goodput's lean wire (cuventransport/leanwire.go), off by default
+		return cuventransport.NewLeanBulkPolicy(inner)
 	}
 	return cuventransport.NewFullPadPolicy(inner, fullPadActive)
 }

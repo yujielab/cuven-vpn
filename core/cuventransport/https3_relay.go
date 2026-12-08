@@ -397,6 +397,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		if inner != nil {
 			config.PacketSizePolicy = romeBulkKeep{inner}
 		}
+	case LeanWire(): // leanwire.go: Solomon's lean wire, experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = NewLeanBulkPolicy(inner)
+		}
 	case !opts.NoFullPad:
 		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
 	case inner != nil:
