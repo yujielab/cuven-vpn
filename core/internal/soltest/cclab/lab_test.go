@@ -58,9 +58,9 @@ type row struct {
 }
 
 var rows = []row{
-	{name: "std-bbr1", opts: ""},                     // shipped 标准 download (bb1); HY2-bbr's sender
-	{name: "std-losstol", opts: "", lossTol: true},   // shipped 标准 upload
-	{name: "dc-bbr1", opts: "drain,confirm"},         // drain + confirm
+	{name: "std-bbr1", opts: ""},                   // shipped 标准 download (bb1); HY2-bbr's sender
+	{name: "std-losstol", opts: "", lossTol: true}, // shipped 标准 upload
+	{name: "dc-bbr1", opts: "drain,confirm"},       // drain + confirm
 	{name: "dc-losstol", opts: "drain,confirm,ltmax=40,ltpolice", lossTol: true},
 }
 
