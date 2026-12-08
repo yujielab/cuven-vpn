@@ -20,6 +20,7 @@ import (
 //
 // SIMULATED: the model leaves out the stream layer, so a retransmission costs only its line time.
 func TestSimGoodputLimit(t *testing.T) {
+	longSim(t)
 	rows := []simRow{
 		{name: "bbr1 (HY2-bbr)", sender: BBR1},
 		{name: "bbrq", sender: BBRQ},

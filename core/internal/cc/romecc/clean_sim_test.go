@@ -11,6 +11,7 @@ import (
 // 200 ms every 10 s) costs about 3 %, as measured (18.6 of 19.23). cc-rttconfirm skips PROBE_RTT while the path is
 // seen queue-free anyway; cc-drain empties the queue PROBE_BW's probe built. SIMULATED, 3 seeds.
 func TestSimCleanBulk(t *testing.T) {
+	longSim(t)
 	const ceiling = 19.23 // Mbit/s, the goodput session's measured ceiling
 	rows := []simRow{
 		{name: "bbr1 (HY2-bbr)", sender: BBR1},

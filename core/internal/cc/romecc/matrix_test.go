@@ -95,6 +95,7 @@ func simCellOf(r simRow, path simPath, ref float64, dur time.Duration, seeds int
 // (go test -v) and holds what the senders are chosen for. The numbers are SIMULATED (see sim_test.go for what the
 // model leaves out): they rank senders, the lab measures them.
 func TestSimMatrix(t *testing.T) {
+	longSim(t)
 	rows := append(append([]simRow(nil), simRows...), simRow{name: "brutal", brutal: simRate})
 	const dur = 30 * time.Second
 	got := map[string]simCell{}
@@ -156,6 +157,7 @@ func TestSimMatrix(t *testing.T) {
 // learn that loss as the path's (Cuven Solomon's, which learns from every queue-free round, does), and on a short
 // path the senders must hold their goodput.
 func TestSimShallowBuffer(t *testing.T) {
+	longSim(t)
 	rows := append(append([]simRow(nil), simRows...), simRow{name: "brutal", brutal: simRate})
 	const dur = 30 * time.Second
 	shallow := simPath{rate: simRate, owd: simOWD, buffer: simBDP / 10}
@@ -196,6 +198,7 @@ func TestSimShallowBuffer(t *testing.T) {
 // token rate could only save what is sent in vain: 8 % for BBRv1, a third for losstol, whose floor takes the
 // policer's loss for the path's up to its cap, and more than five times the goodput for Brutal told the line's rate.
 func TestSimPolicer(t *testing.T) {
+	longSim(t)
 	const token = 1.25e6
 	path := simPath{rate: 6.25e6, owd: simOWD, buffer: 1 << 22, policeRate: token, policeBurst: 30000}
 	rows := append(append([]simRow(nil), simRows...),
@@ -230,6 +233,7 @@ func TestSimPolicer(t *testing.T) {
 // and against itself with 3 % random loss. losstol has no floor on a clean path, so it shares as its BBRv1 does;
 // Brutal leaves NewReno nothing.
 func TestSimFairness(t *testing.T) {
+	longSim(t)
 	rows := append(append([]simRow(nil), simRows...), simRow{name: "newreno", sender: NewReno}, simRow{name: "brutal", brutal: simRate})
 	const dur = 40 * time.Second
 	share := map[string]float64{}
