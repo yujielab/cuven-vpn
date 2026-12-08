@@ -28,3 +28,37 @@ func TestRomeGoodputSwitches(t *testing.T) {
 		t.Fatalf("switches on: %d %v %v", on.MaxPacketSize, on.FastPMTUD, on.AckDecimation)
 	}
 }
+
+// nofullpad removes the relay's FullPad policy and keeps the policy it wraps; without it the listener pads.
+func TestRomeGoodputNoFullPad(t *testing.T) {
+	t.Cleanup(func() { exp.Set("") })
+	rome := HTTPS3Options{Rome: &RomeServer{}}
+	if _, ok := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy.(*FullPadPolicy); !ok {
+		t.Fatal("no FullPad by default")
+	}
+	exp.Set("nofullpad")
+	if p, ok := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy.(*FullPadPolicy); ok {
+		t.Fatalf("policy %T with nofullpad", p)
+	}
+	inner := profileStub{}
+	c := &quic.Config{PacketSizePolicy: NewFullPadPolicy(inner, nil)}
+	romeGoodputQUIC(c)
+	keep, ok := c.PacketSizePolicy.(romeBulkKeep)
+	if ok && keep.PacketSize(200, 1472, false) != 201 {
+		t.Fatal("a small packet skipped the wire policy")
+	}
+	if !ok || keep.Inner != (profileStub{}) {
+		t.Fatalf("policy %T, want the wrapped one behind romeBulkKeep", c.PacketSizePolicy)
+	}
+	if got := keep.PacketSize(1280, 1472, false); got != 1280 {
+		t.Fatalf("a 1280-byte packet became %d", got)
+	}
+	c = &quic.Config{PacketSizePolicy: NewFullPadPolicy(nil, nil)}
+	if romeGoodputQUIC(c); c.PacketSizePolicy != nil {
+		t.Fatalf("policy %T, want none", c.PacketSizePolicy)
+	}
+}
+
+type profileStub struct{}
+
+func (profileStub) PacketSize(size, _ int, _ bool) int { return size + 1 }
