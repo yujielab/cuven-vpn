@@ -486,7 +486,11 @@ func startHY2(t *testing.T, bin string) *system {
 	_ = os.WriteFile(cc, fmt.Appendf(nil, "server: 127.0.0.1:%d\nauth: romecost\ntls:\n  sni: %s\n  insecure: true\nsocks5:\n  listen: 127.0.0.1:%d\n", front, rometest.ServerName, socks), 0o600)
 	server := startProc(t, "hy2-server", exec.Command(bin, "server", "-c", sc, "--disable-update-check"))
 	time.Sleep(300 * time.Millisecond)
-	client := startProc(t, "hy2-client", exec.Command(bin, "client", "-c", cc, "--disable-update-check"))
+	cbin := bin
+	if b := os.Getenv("HYSTERIA_CLIENT_BIN"); b != "" {
+		cbin = b // e.g. a server built with -tags pprof, whose client would take the same pprof port
+	}
+	client := startProc(t, "hy2-client", exec.Command(cbin, "client", "-c", cc, "--disable-update-check"))
 	proxy := fmt.Sprintf("127.0.0.1:%d", socks)
 	dial := func(ctx context.Context, address string) (net.Conn, error) { return dialSOCKS(ctx, proxy, address) }
 	sys := &system{server: server, client: client, run: func(t *testing.T, j job) error { return j.run(dial) }}
