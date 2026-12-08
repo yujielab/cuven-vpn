@@ -12,6 +12,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 const romeCopyBuffer = 32 << 10
@@ -147,6 +148,9 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 	}
 	if rc.carrier == romeQ {
 		str := w.(http3.HTTPStreamer).HTTPStream()
+		if exp.On(romeCoalesceExp) {
+			str.SetDeferFrameHeaders(true) // coalesce-relay (rome_recover.go; quic-go patch 43)
+		}
 		st.w, st.halfClose = str, true
 		st.end = func(reset bool) {
 			if reset {

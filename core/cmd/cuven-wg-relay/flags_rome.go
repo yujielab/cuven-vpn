@@ -91,6 +91,7 @@ func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
 		return nil, errors.New("-rome-quic-cc must be " + romecc.Names)
 	}
 	exp.Set(o.experiments)
+	cuventransport.RomeProcessExperiments() // gc-relay (rome_cost.go)
 	opts := cuventransport.RomeOptions{
 		ResumeBuffer: o.resumeKB << 10, ResumeSessionBuffer: o.sessionKB << 10, ResumeTotalBuffer: o.totalMB << 20,
 		QUICSender: o.quicSender,

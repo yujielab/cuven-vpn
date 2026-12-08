@@ -62,6 +62,8 @@ type SendStream struct {
 	nextFrame *wire.StreamFrame
 	// set if flow control credit for nextFrame was already consumed
 	nextFrameReserved bool
+	// nextFrameDeferred: nextFrame holds bytes WriteDeferred queued (Cuven: patch 43)
+	nextFrameDeferred bool
 
 	supportsResetStreamAt bool
 	finishedWriting       bool // set once Close() is called
@@ -354,6 +356,49 @@ func (s *SendStream) write(p []byte, limiter func(int) int) (bool /* is newly co
 	return false, bytesWritten, nil
 }
 
+// WriteDeferred queues p, which must fit in one packet's STREAM frame buffer together with what is already
+// queued, without waking the connection's sender: the next Write (or Close) sends it with what follows, so a few
+// bytes written just before a larger write (an HTTP/3 DATA frame header) do not leave in a packet of their own.
+// p that does not fit is written as by Write. Cuven: patch 43.
+func (s *SendStream) WriteDeferred(p []byte) (int, error) {
+	if s.writeDeferred(p) {
+		return len(p), nil
+	}
+	return s.WriteWithLimit(p, nil)
+}
+
+// writeDeferred queues p as WriteDeferred does and reports whether it did.
+func (s *SendStream) writeDeferred(p []byte) bool {
+	s.writeOnce <- struct{}{}
+	defer func() { <-s.writeOnce }()
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.resetErr != nil || s.shutdownErr != nil || s.finishedWriting || len(p) == 0 || s.dataForWriting != nil {
+		return false
+	}
+	s.dataForWriting = p // canBufferStreamFrame counts it
+	fits := s.canBufferStreamFrame()
+	s.dataForWriting = nil
+	if !fits {
+		return false
+	}
+	if s.nextFrame == nil {
+		f := wire.GetStreamFrame()
+		f.Offset = s.writeOffset
+		f.StreamID = s.streamID
+		f.DataLenPresent = true
+		f.Data = f.Data[:len(p)]
+		copy(f.Data, p)
+		s.nextFrame = f
+		s.nextFrameDeferred = true
+	} else {
+		l := len(s.nextFrame.Data)
+		s.nextFrame.Data = s.nextFrame.Data[:l+len(p)]
+		copy(s.nextFrame.Data[l:], p)
+	}
+	return true
+}
+
 func (s *SendStream) canBufferStreamFrame() bool {
 	if s.writeLimiter != nil || s.nextFrameReserved {
 		return false
@@ -445,7 +490,13 @@ func (s *SendStream) popNewStreamFrameForPacket(maxBytes protocol.ByteCount, v p
 		maxDataLen = min(maxDataLen, reliableOffset-s.writeOffset)
 	}
 	if s.nextFrame != nil {
-		maxDataLen = min(maxDataLen, s.nextFrame.MaxDataLen(maxBytes, v), s.nextFrame.DataLen())
+		want := s.nextFrame.DataLen()
+		if s.nextFrameDeferred && !s.nextFrameReserved && len(s.dataForWriting) > 0 {
+			// Cuven: patch 43. The deferred bytes leave with the write after them (appendDataForWriting), within
+			// the frame's buffer; flow control counts both.
+			want = min(want+protocol.ByteCount(len(s.dataForWriting)), protocol.ByteCount(cap(s.nextFrame.Data)))
+		}
+		maxDataLen = min(maxDataLen, s.nextFrame.MaxDataLen(maxBytes, v), want)
 	} else {
 		f := wire.StreamFrame{
 			StreamID:       s.streamID,
@@ -524,12 +575,17 @@ func (s *SendStream) popNewStreamFrame(maxDataLen protocol.ByteCount) (_ *wire.S
 			s.nextFrameReserved = nextFrameReserved
 			return f, true
 		}
+		deferred := s.nextFrameDeferred
+		s.nextFrameDeferred = false
 		if nextFrame.DataLen() > maxDataLen {
 			s.nextFrame = s.newPooledStreamFrame(s.writeOffset+maxDataLen, nextFrame.Data[maxDataLen:])
 			nextFrame.Data = nextFrame.Data[:maxDataLen]
 			s.nextFrameReserved = nextFrameReserved
 		} else {
 			s.signalWrite()
+			if deferred && !nextFrameReserved && len(s.dataForWriting) > 0 {
+				s.appendDataForWriting(nextFrame, maxDataLen) // Cuven: patch 43
+			}
 		}
 		return nextFrame, s.nextFrame != nil || s.dataForWriting != nil
 	}
@@ -585,6 +641,28 @@ func (s *SendStream) popRetransmissionFrame(maxBytes protocol.ByteCount, v proto
 		return ackhandler.StreamFrame{}, hasMore
 	}
 	return ackhandler.StreamFrame{Frame: f, Handler: (*sendStreamAckHandler)(s)}, hasMore
+}
+
+// appendDataForWriting fills f, a frame WriteDeferred queued, up to maxDataLen from the write that followed it, so
+// the deferred bytes leave with the data after them in one STREAM frame (Cuven: patch 43).
+func (s *SendStream) appendDataForWriting(f *wire.StreamFrame, maxDataLen protocol.ByteCount) {
+	l := protocol.ByteCount(len(f.Data))
+	room := min(maxDataLen, protocol.ByteCount(cap(f.Data))) - l
+	if room <= 0 {
+		return
+	}
+	k := min(room, protocol.ByteCount(len(s.dataForWriting)))
+	f.Data = f.Data[:l+k]
+	copy(f.Data[l:], s.dataForWriting[:k])
+	if k == protocol.ByteCount(len(s.dataForWriting)) {
+		s.dataForWriting = nil
+		s.signalWrite()
+		return
+	}
+	s.dataForWriting = s.dataForWriting[k:]
+	if s.canBufferStreamFrame() {
+		s.signalWrite()
+	}
 }
 
 func (s *SendStream) getDataForWriting(f *wire.StreamFrame, maxBytes protocol.ByteCount) {

@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // TCP flows (ROME-v1 §6), lifted from cuven-rome-labclient's flow.go. The lab client pumped a local socket; here
@@ -20,6 +21,21 @@ import (
 // (S1) decision, and the stub keeps nothing, so until S1 lands a lost connection resets the flows.
 
 const ackEvery = 64 << 10 // downlink growth that sends a ROME_FLOW_ACK at once (spec §6.5)
+
+// flowAckEvery is ackEvery, or the experiment ack-every=KiB's value (64 to 16384; off by default): a bulk download
+// sends a ROME_FLOW_ACK (one ack-eliciting packet, which the relay must take, parse and acknowledge) per that much
+// downlink, so a larger value costs the relay less CPU per GB and keeps more unacknowledged bytes in its resume
+// buffer (at most the larger of the value and what arrives in one supervise tick, 250 ms).
+func flowAckEvery() uint64 {
+	v, ok := exp.Value("ack-every")
+	if !ok {
+		return ackEvery
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= 64 && n <= 16384 {
+		return uint64(n) << 10
+	}
+	return ackEvery
+}
 
 var errFlowFailed = errors.New("romeclient: flow reset")
 
@@ -515,7 +531,7 @@ func (f *flow) Read(b []byte) (int, error) {
 			var due uint64
 			if !stale {
 				f.recv += uint64(n)
-				if f.recv-f.ackedOut >= ackEvery {
+				if f.recv-f.ackedOut >= flowAckEvery() {
 					due = f.recv // acknowledged once queued (fix-check B): a full queue leaves it due
 				}
 			}
