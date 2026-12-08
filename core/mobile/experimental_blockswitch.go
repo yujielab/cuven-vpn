@@ -27,7 +27,7 @@ func init() {
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		order:      88,
+		order:      89,
 		apply:      &setBlockSwitch,
 	})
 }
