@@ -169,13 +169,13 @@ func configForProfile(profile Profile) profileConfig {
 			expireAckAggregationStartup:  true,
 		}
 	default:
-		return profileConfig{
+		return r18LowQueue(profileConfig{
 			highGain:                     defaultHighGain,
 			highCwndGain:                 derivedHighCWNDGain,
 			congestionWindowGainConstant: 2.0,
 			numStartupRtts:               roundTripsWithoutGrowthBeforeExitingStartup,
 			bytesLostMultiplier:          2,
-		}
+		})
 	}
 }
 

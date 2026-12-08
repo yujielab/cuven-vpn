@@ -274,7 +274,7 @@ func Run(o Options) error {
 	writeTable := func() error {
 		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(append(slices.Clone(cards), extra...), contenders(rows), o)), 0o644)
 	}
-	for _, mp := range speed.MatrixPaths() {
+	for _, mp := range speed.PathsNamed(o.Paths) {
 		if len(o.Paths) > 0 && !slices.Contains(o.Paths, mp.Key) {
 			continue
 		}
@@ -326,6 +326,10 @@ func Run(o Options) error {
 			case "resume":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell {
 					return append(speed.ResumeCells(mp.Path, ps, false, set), speed.ResumeCells(mp.Path, ps, true, set)...)
+				}
+			case "share":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return append(speed.ShareCells(mp.Path, ps, false, set), speed.ShareCells(mp.Path, ps, true, set)...)
 				}
 			case "rpm":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return []fieldlab.Cell{speed.RPMCell(mp.Path, ps, set)} }

@@ -532,3 +532,87 @@ func ResumeCells(path Path, protocols []Protocol, up bool, set Settings) []field
 	judge(&good, path)
 	return []fieldlab.Cell{stall, good}
 }
+
+// ResearchPaths are extra path classes for R18's throughput research. They are never part of a default run: the
+// matrix adds one only when -paths names it.
+//
+//	loss20, loss30  random loss of 20 and 30 % both ways (past BBRv1's ~20 % tolerance)
+//	ge              the page cells' Gilbert-Elliott bursts (mean burst 4 packets at 50 %, about 1.9 % stationary)
+//	geheavy         long bursts: mean 20 packets at 80 % loss, about 7 % stationary (a fading radio link)
+func ResearchPaths() []MatrixPath {
+	base := func(name string, loss float64, ge *emulate.GilbertElliott) Path {
+		return symmetric(name, MatrixRTT, MatrixRate, loss, ge)
+	}
+	heavy := &emulate.GilbertElliott{PGoodToBad: 0.005, PBadToGood: 0.05, LossBad: 0.8}
+	return []MatrixPath{
+		{"loss20", base("20 % loss: 20 Mbit/s 80 ms", 0.20, nil)},
+		{"loss30", base("30 % loss: 20 Mbit/s 80 ms", 0.30, nil)},
+		{"ge", base("bursty loss (GE, mean burst 4, ~1.9 %): 20 Mbit/s 80 ms", 0, bursty)},
+		{"geheavy", base("long bursts (GE, mean burst 20 at 80 %, ~7 %): 20 Mbit/s 80 ms", 0, heavy)},
+	}
+}
+
+// PathsNamed is MatrixPaths plus the ResearchPaths that names lists.
+func PathsNamed(names []string) []MatrixPath {
+	out := MatrixPaths()
+	for _, r := range ResearchPaths() {
+		if slices.Contains(names, r.Key) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ShareCells measure a row's bulk transfer beside one competing kernel-TCP flow (the set sender, cubic by default)
+// that crosses the same bottleneck outside the row (R18 throughput research: does a controller that keeps a short
+// queue starve beside a loss-based flow that fills it?). Two cells: the row's goodput and its share of the two
+// flows' total, in percent (50 is an even split).
+func ShareCells(path Path, protocols []Protocol, up bool, set Settings) []fieldlab.Cell {
+	dir, kind := "download", "down"
+	if up {
+		dir, kind = "upload", "up"
+	}
+	good := newCell(fmt.Sprintf("bulk %s beside one direct %s flow, %s", dir, set.Sender, path.Name),
+		"the row's goodput while a kernel-TCP flow shares the bottleneck", "Mbit/s", true, path, protocols, set)
+	share := newCell(fmt.Sprintf("share of the bottleneck beside one direct %s flow (%s), %s", set.Sender, dir, path.Name),
+		"the row's goodput over the sum of both flows'", "%", true, path, protocols, set)
+	notRun := preflight(path, protocols, set)
+	prepare(&good, notRun)
+	prepare(&share, notRun)
+	extra := map[[2]int]fieldlab.Run{}
+	runCell(&good, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var mine, pct float64
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			job := Job{Kind: kind, Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute, Sender: set.Sender}
+			type out struct {
+				r   Result
+				err error
+			}
+			other := make(chan out, 1)
+			direct, _ := Direct{}.Start(b)
+			go func() {
+				r, err := Run(b, direct, job)
+				other <- out{r, err}
+			}()
+			r, err := measure(b, s, job)
+			o := <-other
+			if err != nil {
+				return err
+			}
+			if o.err != nil {
+				return harness(fmt.Errorf("the competing flow: %w", o.err))
+			}
+			mine = r.Mbit
+			if sum := r.Mbit + o.r.Mbit; sum > 0 {
+				pct = 100 * r.Mbit / sum
+			}
+			return nil
+		})
+		extra[[2]int{k, i}] = result(pct, err, 0)
+		return result(mine, err, 0)
+	})
+	copyRuns(&good, &share, extra)
+	judge(&good, path)
+	judge(&share, path)
+	return []fieldlab.Cell{good, share}
+}

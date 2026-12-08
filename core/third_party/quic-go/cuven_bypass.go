@@ -1,6 +1,8 @@
 package quic
 
 import (
+	"os"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -90,7 +92,24 @@ func (b *ccBypass) active(now monotime.Time) bool {
 
 // queueing reports whether the path shows a standing queue: srtt ≥ minRTT + max(minRTT/4, 20 ms).
 func (b *ccBypass) queueing() bool {
+	if r18BypassQueue > 0 { // R18 research prototype: a fixed queueing threshold
+		return b.minRTT > 0 && b.srtt >= b.minRTT+r18BypassQueue
+	}
 	return b.minRTT > 0 && b.srtt >= b.minRTT+max(b.minRTT/4, 20*time.Millisecond)
+}
+
+// R18 research prototype (lab only): CUVEN_R18_BYPASS_Q=N replaces the queueing threshold max(minRTT/4, 20 ms) by
+// N ms; CUVEN_R18_BYPASS_FREE=1 removes the bypass's own pacing budget (a transparent tunnel: the inner flows'
+// congestion control and the path's queue decide, as through WireGuard). The breaker stays.
+var (
+	r18BypassQueue time.Duration
+	r18BypassFree  = os.Getenv("CUVEN_R18_BYPASS_FREE") == "1"
+)
+
+func init() {
+	if ms, err := strconv.Atoi(os.Getenv("CUVEN_R18_BYPASS_Q")); err == nil && ms > 0 {
+		r18BypassQueue = time.Duration(ms) * time.Millisecond
+	}
 }
 
 // pacingRate is max(r × delivery rate, 2 Mbit/s) in bytes per second, r 1.0 while the path is queueing, else 1.25.
@@ -143,6 +162,9 @@ func (b *ccBypass) refill(now monotime.Time, packetSize protocol.ByteCount) {
 
 // canSend reports whether the budget covers a packet of size bytes; if not, when it will.
 func (b *ccBypass) canSend(now monotime.Time, size protocol.ByteCount) (bool, monotime.Time) {
+	if r18BypassFree {
+		return true, 0
+	}
 	b.refill(now, size)
 	if b.budget >= float64(size) {
 		return true, 0

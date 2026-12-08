@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"errors"
 	"fmt"
 
@@ -45,6 +46,9 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		return conn.SetCongestionControl(police.Wrap(congestion.NewReno()))
 	case cuventransport.NegBB1:
 		// BBRv1 (the fork's internal/congestion/bbr), as for TCP-TERM sessions: always installable.
+		if os.Getenv("CUVEN_R18_DOWN_BBRQ") == "1" { // R18 research prototype (lab only): patch 29's gentle PROBE_RTT
+			return conn.SetCongestionControl(congestion.BBRv1BDPProbe())
+		}
 		return conn.SetCongestionControl(congestion.BBRv1())
 	case cuventransport.NegBB3:
 		if !bbr3 {

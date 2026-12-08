@@ -9,6 +9,8 @@ package sendq
 
 import (
 	"math"
+	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,6 +115,9 @@ func (q *Queue) SetRTT(rtt time.Duration) {
 	q.mu.Lock()
 	q.interval = interval
 	q.target = max(interval/20, Target)
+	if r18TargetPct > 0 { // R18 research prototype (lab only): the target as a share of the interval
+		q.target = max(interval*time.Duration(r18TargetPct)/100, Target)
+	}
 	q.mu.Unlock()
 }
 
@@ -474,3 +479,10 @@ func (q *Queue) Dequeued() <-chan struct{} { return q.dequeued }
 func (q *Queue) Drops() (overflow, codel uint64) {
 	return q.overflow.Load(), q.codel.Load()
 }
+
+// r18TargetPct is CUVEN_R18_CODEL_TARGET_PCT (lab only, R18 throughput research): CoDel's target as a percentage of
+// its interval (the carrier's smoothed round trip) instead of 5 %. Unset or 0 is the default.
+var r18TargetPct = func() int {
+	n, _ := strconv.Atoi(os.Getenv("CUVEN_R18_CODEL_TARGET_PCT"))
+	return max(n, 0)
+}()

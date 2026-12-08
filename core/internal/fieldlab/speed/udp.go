@@ -310,11 +310,14 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 	defer pc.Close()
 	tr := &quic.Transport{Conn: pc}
 	defer tr.Close()
+	var inner *quic.Conn
 	h3 := &http3.Transport{
 		QUICConfig:      labQUIC(),
 		TLSClientConfig: &tls.Config{ServerName: "origin.lab", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, //nolint:gosec // lab origin
 		Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
-			return tr.DialEarly(ctx, target, tlsCfg, cfg)
+			c, err := tr.DialEarly(ctx, target, tlsCfg, cfg)
+			inner = c
+			return c, err
 		},
 	}
 	defer h3.Close()
@@ -347,6 +350,10 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 		return Result{}, fmt.Errorf("h3 download ended in warm-up: %w", err)
 	}
 	begin, from := time.Now(), countLoad(&count)
+	var st0 quic.ConnectionStats
+	if inner != nil {
+		st0 = inner.ConnectionStats()
+	}
 	select {
 	case <-time.After(job.Measure):
 	case err := <-done:
@@ -354,7 +361,15 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 	}
 	end, to := time.Now(), countLoad(&count)
 	window := end.Sub(begin).Seconds()
-	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6}, nil
+	r := Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6}
+	if inner != nil {
+		// R18 diagnostic: the loss the inner QUIC receiver saw over the window (quic-go patch 5's PacketsMissing).
+		st := inner.ConnectionStats()
+		if p := st.PacketsReceived - st0.PacketsReceived; p > 0 {
+			r.Loss = float64(st.PacketsMissing-st0.PacketsMissing) / float64(p)
+		}
+	}
+	return r, nil
 }
 
 var countMu sync.Mutex

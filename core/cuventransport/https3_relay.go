@@ -362,6 +362,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// quic-go's default 1280 the server's first flight is 1308-1328 B on the wire and such a path drops it.
 		InitialPacketSize:              1200,
 		EnableDatagrams:                true,
+		DatagramCCBypass:               r18RelayBypass, // R18 research prototype (r18_bypass.go); false is upstream
 		CongestionControlBBR:           opts.BBRCongestionControl,
 		AckDecimation:                  opts.AckDecimation, // quic-go patch 28
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
@@ -1539,6 +1540,8 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		if cover {
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
+		} else if r18RelayBypass {
+			_ = SendConnectUDP(r18BypassWriter{c.writer}, envelope)
 		} else {
 			_ = SendConnectUDP(c.writer, envelope)
 		}
