@@ -97,3 +97,157 @@ Design-choice runs so far (n=3 each, 20 s windows, 3 % loss, `explore/06`):
 | 12 | 5.65 [4.82, 6.48] | 11.7 [8.5, 14.9] |
 | 16 | 5.98 [4.93, 7.02] | 11.3 [10.1, 12.5] |
 | 16 (adaptive) | 6.08 [4.40, 7.77] | 11.6 [9.2, 14.0] |
+
+## 5. Why the gain stops where it does
+
+**Upload** scales with connections because each connection adds one Mathis-bound flow. It is sublinear (about
+0.5 Mbit/s per connection at 3 %, against 0.86 for one) because past a few connections the carrier is no longer the
+limit: the one inner TCP flow is. Measured on an 8-connection upload (`explore/logs/04-*`, one-second samples): the
+session's send queue was empty in 9 of 10 samples, so the connections were waiting for the inner flow, not the
+reverse. The inner flow sees no loss but a round trip of about 0.8 s, most of it head-of-line wait: with eight Reno
+connections at 3 % loss one of them is nearly always in recovery or a retransmission timeout, and in-order delivery
+waits for it. The inner CUBIC leaves slow start early (HyStart, at 58–140 packets in the samples) and then grows on
+its time-based curve, so a 25 s transfer spends its first 10–15 s below the carrier's capacity. More connections
+raise the ceiling; they do not shorten that ramp.
+
+**Download** stops at about 11–12 Mbit/s for any connection count from 2 up (7–8 for one). The relay's BBR
+connections have capacity to spare (their bandwidth estimates summed to 32 Mbit/s on a 20 Mbit/s path); the inner
+flow from the origin is the limit, for the same reason plus the relay queue's CoDel, whose interval follows the
+carrier's round trip (100–150 ms) while the inner flow needs its own (300–400 ms) to answer a drop. Loosening it
+and enlarging the resequencer's hold gave +5 to +20 % at n=3 with overlapping intervals (`explore/09`, `10`); not
+adopted.
+
+**Consequence, stated plainly.** A tunnel that carries the app's TCP inside one ordered stream cannot match a proxy
+that terminates it: VLESS with a BBR server downloads at 18.2 Mbit/s here at 3 % loss, Solomon 优先TCP with any
+number of connections at about 12. Striping leads on the upload, where every TCP tool is bound by the phone's
+kernel, and leads on the download only against VLESS on a default (Reno/CUBIC) server. Closing the download gap
+means terminating TCP on the TCP carrier too (TCP-TERM's "the HTTP/2 carrier follows"). `docs/roadmap/TCP-TERM.md`
+sets that aside because "the outer TCP already recovers carrier loss, so the inner TCP sees delay, not loss"; the
+measurements here say the delay alone costs 35–60 % of the line rate at 3 % loss (argued from measured figures; the
+terminated TCP carrier itself was not built in this track). Terminated streams would need exactly the ordered
+striping built here to get past one flow on the upload.
+
+## 6. What did not work (measured, n=3 unless said)
+
+| Variant (8 connections, 3 % loss) | upload | download | reading |
+|---|---|---|---|
+| resequencer, hole timeout 1.5 s (adopted) | 3.35 | 9.6–11.2 | |
+| no resequencer (deliver as it arrives) | 1.38 | 2.7 | the old objection holds: the inner TCP takes reordering as loss |
+| hole timeout 100 ms | 1.29 | 4.7 | releasing early is reordering too |
+| hole timeout 300 ms | 3.34 | 9.3 | equal to 1.5 s within noise |
+| batch of one envelope per write | 3.50 | 10.5 | no gain |
+| per-connection unsent low-water 2 KB (20 s windows) | 3.84 vs 4.00 | 11.8 vs 12.4 | no gain |
+| + repair across connections after 100 ms | 2.92 | 11.9 | a third of all envelopes were sent twice: at 3 % loss a hole older than 100 ms is the normal state, and the copies cost upload capacity |
+| relay CoDel target 50 ms / 500 ms (quick) | 3.95 / 3.98 vs 4.06 | 11.8 / 12.5 vs 11.2 | no upload effect; download within noise |
+
+`explore/01`–`05`, `09`, `10`. The first quick runs (10 s windows) understate everything that depends on the inner
+flow's ramp; the 20 s runs are the ones to read.
+
+One exploration (`explore/08`) measured the plain carrier by mistake: after the move to NEG the engine did not ask
+for striping (a parser-only field was used as the condition). Its four rows are four more n=3 samples of the
+shipped carrier's download at 3 % loss (6.8–8.5 Mbit/s). The fix is in the build the n=10 runs use, and every
+striped row's scorecard shows `stp` among the granted positions.
+
+## 7. Cost
+
+*(CPU per GB and peak RSS from the cost cell: being measured.)*
+
+Bytes: nothing while the session has one connection. With more, 4 bytes per envelope (0.3 % of a full one), one
+TLS handshake per joined connection (resumed from the session cache), and one HTTP/2 request and response.
+
+Memory (argued from the code, to be checked against the cost cell): per joined connection two TLS record buffers,
+the HTTP/2 connection's buffers, a 64 KiB capsule reader and three goroutines, about 150–200 KB; the resequencer
+holds at most 1 MB by its bound (the high-water mark in the 3 % runs was below 100 KB on the upload, and up to
+0.97 MB on a 20 Mbit/s download: the bound is sized for that); the repair ring is empty while repair is off. Six
+connections: about 1 MB over the plain carrier plus up to 1 MB held, inside the Network Extension's budget.
+
+## 8. What an observer sees
+
+Measured with the Adversary Lab's classifiers on TLS records captured by a loopback proxy
+(`TestTCPStripeObserver`, 我们自己的分类器，不代表审查系统; smoke run n=6–8 per arm so far, the n=40 run follows):
+
+- **Fixed N** (connections opened at once): told from the plain carrier with AUC 1.00 on every feature set. The
+  connection count alone does it.
+- **Adaptive, clean path**: one connection, the plain carrier's bytes. The smoke run's AUC against the plain
+  carrier is inside the null's range (plain against plain). Before the move to NEG and the plain-capsules rule the
+  same arm was separable with AUC 1.00 from a 17-byte header and 4 bytes per envelope; both are gone.
+
+Argued, not measured:
+
+- **N parallel TLS connections to one address with one SNI** is what an HTTP/1.1 site looks like to a browser (six
+  per host), what Chrome does to an HTTP/2 host across network partitions and for WebSockets, and what speed tests
+  and multi-part uploaders do. In TLS 1.3 the negotiated ALPN is encrypted, so a passive observer cannot tell that
+  these connections speak h2. An active prober that learns the relay speaks h2 and then sees six long-lived
+  parallel connections to it has a second-order tell. Hence the proposed cap of 6 for the app; 12 and 16 are
+  measured here for the trade-off, not proposed as a default.
+- **When it shows**: only on a path that is losing packets while the device is sending or receiving in bulk, for
+  the duration of that and 30 s more. A censor that wants to flag it has to watch lossy clients, which is where its
+  own measurements are noisiest.
+- **Joined connections** resume the TLS session (as a browser's further connections do), carry one request each,
+  whose length matches the first connection's request within the HPACK coding of random characters, and open at
+  least half a second apart.
+- **Per-connection shape**: a joined connection carries a share of the session's records in 4 KB writes; the plain
+  carrier coalesces up to 16 KB. Under loss both are dominated by the kernel's small windows. Not measured
+  separately.
+- **Mitigations not built**: joined connections to a second address or port of the relay (splits the count per
+  address); a per-network memory of "lossy" so the first seconds of a bulk transfer need not ramp connections one
+  by one; cover on joined connections.
+
+## 9. DESIGN17 §4 rejected striping. What changed.
+
+DESIGN17 §4 (owner decision dd63a5bb): "Striping one device's traffic over several carrier connections … In packet
+mode it reorders inner TCP and adds a multi-connection pattern. I8 and the source-port remedy already address
+per-flow policers."
+
+That entry rejected striping as an accelerator against per-flow policers, for every user, by default. The reason
+to reopen it is narrower and new: on a lossy path where only TCP gets through, the phone's kernel caps one
+connection at about 1 Mbit/s and nothing but the connection count can change that; I8 and the source-port remedy do
+nothing for random loss.
+
+Both objections were tested rather than argued away:
+
+- *It reorders inner TCP.* True of striping without a resequencer: measured 1.4 against 3.3 Mbit/s up and 2.7
+  against about 10 down (§6). With the resequencer the inner flow sees order and delay; no run with the adopted
+  settings gave up on an envelope at 1 or 3 % loss (the counters are in the logs).
+- *It adds a multi-connection pattern.* True of fixed N (AUC 1.00). The adaptive rule keeps a clean path on one
+  connection with today's bytes, and shows the pattern only under measured loss, capped (§8).
+
+The proposal therefore stays inside what PRINCIPLES §4 allows: 实验性, off, negotiated, and inert on a clean path.
+
+## 10. What has to hold in the field
+
+- **The phone's kernel behaves like the lab's Reno at these loss rates.** iOS is CUBIC, which is Reno-like below
+  the rates where its cubic term matters. The CUBIC rows (§4) check this on Linux's CUBIC; an iPhone was not
+  measured.
+- **The loss is random, not a policer or a queue.** Against a per-connection policer more connections also help;
+  against a shared bottleneck with a full queue they take share from other traffic and add loss. The adaptive rule
+  grows on any loss; it cannot tell the two apart. A guard (stop growing when the retransmission rate rises with
+  the connection count) is not built.
+- **TCP_NOTSENT_LOWAT bounds what a stalled connection holds.** On Linux a write blocks at the low-water mark. On
+  Darwin the option gates writability events and Go's writes do not wait for them, so on iOS the bound is the
+  socket's send buffer; a joined connection there should set a small SO_SNDBUF (argued; not measured on Darwin).
+- **The relay sees N connections per striping session**: file descriptors and admission slots scale with it
+  (`-tcp-stripe` is the bound).
+- **h2lite**: the prototype stripes on the x/net HTTP/2 layer only (the default); the h2lite carrier ignores the
+  switch.
+
+## 11. To make it a product
+
+1. The lead assigns the NEG position (the prototype uses 41, `stp`, reserved inside the track; `TestNegBitNames`
+   fails on any named position above 22 until REGISTRY.md assigns it — reported to the coordinator).
+2. An 实验性 switch in `ExperimentalSet` and a `Config` field in place of the process-wide `SetTCPStripes`; a
+   `Stats` field for the connection count.
+3. The SO_SNDBUF rule for Darwin; a device check on a real lossy path.
+4. Decide the cap (6 proposed) and whether the installer turns `-tcp-stripe` on.
+
+## 12. Files and switches
+
+| | |
+|---|---|
+| relay switch | `cuven-wg-relay -tcp-stripe N` (0 off; 2–16) |
+| client switch | `wg.SetTCPStripes(N)`, `wg.SetTCPStripeAdaptive(bool)`; lab `CUVEN_TCP_STRIPE`, `CUVEN_TCP_STRIPE_ADAPTIVE` |
+| lab tuning | `CUVEN_TCP_STRIPE_{HOLE_MS,BATCH,LOWAT,NACK_MS,CODEL_MS,HOLD_KB,LOG}`, `CUVEN_TCP_CLIENT_CC`, `FIELDLAB_VLESS_{SERVER,CLIENT}_CC` |
+| code | `core/cuventransport/stripe.go`, `stripe_relay.go`, `stripe_sockopt_*.go`; `core/wg/tcp_stripe.go`; `core/internal/sendq/popsome.go`; `core/netpath/lowat.go`, `labcc_*.go`; `core/cmd/cuven-wg-relay/flags_stripe.go`, `lab_stripe_fieldlab.go`; `core/internal/fieldlab/speed/stripe_lab.go` |
+| hooks in shared files | `cuventransport/h2_relay.go` (join route, group in place of the plain conn), `cuventransport/features.go` (`NegStp`), `wg/tcp_carrier.go` (ask, start, relaxed order, lab CC), `wg/tcp_info_*.go` (out-of-order counter), `internal/fieldlab/speed/tunnels.go` (one line), `internal/fieldlab/configs/protocols.go` (rival CC), `README.md` (the flag) |
+| tests | `cuventransport/stripe_test.go`, `wg/tcp_stripe_test.go`, `internal/sendq/popsome_test.go`, `wg/tcp_stripe_lab_test.go` (advlab) |
+| results | `core/internal/fieldlab/results/r18-robustness-tcp-stripe/` |
