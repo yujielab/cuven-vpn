@@ -349,6 +349,48 @@ func RunBlockDriver() {
 	os.Exit(0)
 }
 
+// blockDial is dial bounded by ctx all the way: a proxy that holds the SOCKS5 request while its tunnel is dead
+// (Hysteria 2's client does) would otherwise keep an attempt, and with it the driver, past its deadline.
+func blockDial(ctx context.Context, job Job, port int) (net.Conn, error) {
+	if job.Proxy == "" {
+		return dial(ctx, job, port)
+	}
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "tcp", job.Proxy)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	err = socks5(c, netip.AddrPortFrom(job.Target, uint16(port)))
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// blockConnect is connectOnce on blockDial: one inner connection, one request, the first response byte.
+func blockConnect(ctx context.Context, job Job) (time.Time, error) {
+	c, err := blockDial(ctx, job, OriginBase)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	if _, err := io.WriteString(c, "GET 1\n"); err != nil {
+		return time.Time{}, err
+	}
+	var b [1]byte
+	if _, err := io.ReadFull(c, b[:]); err != nil {
+		return time.Time{}, err
+	}
+	return time.Now(), nil
+}
+
 func blockDrive(job BlockJob) BlockResult {
 	blockAt := time.Unix(0, job.BlockAt)
 	origin := blockAt.Add(-blockLead)
@@ -360,7 +402,7 @@ func blockDrive(job BlockJob) BlockResult {
 	base := Job{Proxy: job.Proxy, Target: job.Target, Sender: job.Sender}
 	// download reads one DOWN stream into line until it ends.
 	download := func(line []atomic.Int64) error {
-		c, err := dial(ctx, base, OriginBulk)
+		c, err := blockDial(ctx, base, OriginBulk)
 		if err != nil {
 			return err
 		}
@@ -423,13 +465,13 @@ func blockDrive(job BlockJob) BlockResult {
 			defer probes.Done()
 			actx, cancel := context.WithTimeout(ctx, job.Attempt)
 			defer cancel()
-			res, err := connectOnce(actx, base)
+			at, err := blockConnect(actx, base)
 			if err != nil {
 				return
 			}
 			mu.Lock()
 			ok++
-			if at := time.Unix(0, res.End); first.IsZero() || at.Before(first) {
+			if first.IsZero() || at.Before(first) {
 				first = at
 			}
 			mu.Unlock()
