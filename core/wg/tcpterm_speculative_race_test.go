@@ -153,3 +153,46 @@ func TestSpeculativeEarlyWindowLifecycleRace(t *testing.T) {
 		t.Fatal("a carrier was installed on a closed tunnel")
 	}
 }
+
+// Warm connect stays at one round trip (a capped cell: both sides already take 1 RTT): on a running tunnel, a new
+// device TCP connection's first response byte comes one client-relay round trip after its first byte leaves (the
+// SYN is answered at the device's side, the request rides the CONNECT stream's first flight), with the speculative
+// first flight off and on. Here the round trip is the forwarder's 100 ms and the destination is on loopback.
+func TestWarmConnectOneRTT(t *testing.T) {
+	for _, speculative := range []bool{false, true} {
+		t.Run(fmt.Sprintf("speculative=%v", speculative), func(t *testing.T) {
+			env := specStart(t, cuventransport.NegSetOf(cuventransport.NegTrm, cuventransport.NegSpc))
+			SetSpeculativeFirstFlight(speculative)
+			echo := specEchoServer(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			defer cancel()
+			tunnel := specOpen(t, ctx, env.cfg)
+			device := tunneltest.NewDevice(t, tunnel, netip.MustParseAddr("10.0.0.2"))
+			specEcho(t, ctx, device, echo) // the cold connect's flow
+			awaitCarrier(t, tunnel)
+			const rtt = 2 * specDelay
+			var worst time.Duration
+			for i := range 5 {
+				start := time.Now()
+				conn, err := device.DialTCP(ctx, netip.MustParseAddrPort(echo))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+				if _, err := conn.Write([]byte("warm\n")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+					t.Fatal(err)
+				}
+				took := time.Since(start)
+				_ = conn.Close()
+				worst = max(worst, took)
+				t.Logf("warm connect %d: %v (%.2f RTT)", i, took, float64(took)/float64(rtt))
+			}
+			if worst > rtt*3/2 {
+				t.Fatalf("a warm connect took %v, over 1.5 round trips of %v", worst, rtt)
+			}
+		})
+	}
+}
