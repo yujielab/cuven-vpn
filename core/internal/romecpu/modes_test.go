@@ -82,7 +82,9 @@ func openTunnel(t testing.TB, relay tunnel.Relay) *tunnel.Tunnel {
 	t.Helper()
 	var tun *tunnel.Tunnel
 	var err error
-	inClient(func(ctx context.Context) { tun, err = tunnel.OpenRelay(context.Background(), relay, tunnel.Options{MTU: 1280}) })
+	inClient(func(ctx context.Context) {
+		tun, err = tunnel.OpenRelay(context.Background(), relay, tunnel.Options{MTU: 1280})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +215,9 @@ func (p *enginePipe) pumpOut() {
 	}
 }
 
-// run does one transfer in mode m's dialer under side=device and returns its wall time.
-func run(t testing.TB, dial dialer, origin netip.AddrPort, op byte, size, rate int64) time.Duration {
-	t.Helper()
+// runErr does one transfer in dial under side=device.
+func runErr(dial dialer, origin netip.AddrPort, op byte, size, rate int64) error {
 	var err error
-	start := time.Now()
 	pprof.Do(context.Background(), pprof.Labels("side", "device"), func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
@@ -235,7 +235,14 @@ func run(t testing.TB, dial dialer, origin netip.AddrPort, op byte, size, rate i
 		cancel()
 		wg.Wait()
 	})
-	if err != nil {
+	return err
+}
+
+// run does one transfer in dial under side=device and returns its wall time.
+func run(t testing.TB, dial dialer, origin netip.AddrPort, op byte, size, rate int64) time.Duration {
+	t.Helper()
+	start := time.Now()
+	if err := runErr(dial, origin, op, size, rate); err != nil {
 		t.Fatalf("%c %d bytes: %v", op, size, err)
 	}
 	return time.Since(start)
