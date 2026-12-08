@@ -30,7 +30,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # Per each session's report (lead, 2026-12-08): connect, cc, recovery, goodput, FEC; CPU adds none.
 ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
   pipeline early-flows
-  cc:losstol cc-rttconfirm cc-drain cc-lt-police cexp:up-cc=losstol
+  cc:losstol cc-rttconfirm cc-drain cc-lt-police cc-resume cexp:up-cc=losstol
   recover-keep recover-probe recover-probe-relay recover-fresh recover-retry recover-redial recover-return-q
   pmtu1500 ackdec rexp:nofullpad
   udpfec
