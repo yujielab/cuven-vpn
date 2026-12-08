@@ -346,7 +346,7 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
-			romeProbeDemand(conn, false) // recover-probe-relay: only a Rome session's connection probes at the ceiling
+			romeProbeDemand(conn, false)                        // recover-probe-relay: only a Rome session's connection probes at the ceiling
 			solomonProbeDemand(conn, relay.probeCeiling, false) // and only a Solomon session's with -quic-probe-ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
