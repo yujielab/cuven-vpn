@@ -19,7 +19,8 @@
 //
 // ROMECOST_RUNS (1) repeats each cell in fresh processes and gives the mean and range; ROMECOST_SCALE multiplies
 // every transfer's size; ROMECOST_RELAY_CC sets the relay's QUIC sender (-rome-quic-cc);
-// ROMECOST_EXP is the Rome experiment set of relay and client (core/rome/exp). ROMECOST_SYSTEMS (rome,hy2),
+// ROMECOST_EXP is the Rome experiment set of relay and client (core/rome/exp); ROMECOST_RESUME_SESSION_KB sets the
+// relay's -rome-resume-session-kb. ROMECOST_SYSTEMS (rome,hy2),
 // ROMECOST_CELLS (dl20,dlmax,ul20,ulmax,idle,flows10) and ROMECOST_PROFILE=dir (the Rome relay's and client's CPU
 // and heap profiles) choose what runs.
 package romecost

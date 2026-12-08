@@ -205,8 +205,15 @@ func TestRole(t *testing.T) {
 	switch role {
 	case "relay":
 		opts := rometest.Options{Resume: true, EarlyData: true}
-		if cc := os.Getenv("ROMECOST_RELAY_CC"); cc != "" { // the relay's -rome-quic-cc (bbrq by default)
-			opts.Configure = func(o *cuventransport.RomeOptions) { o.QUICSender = cc }
+		cc := os.Getenv("ROMECOST_RELAY_CC")                                  // the relay's -rome-quic-cc (bbrq by default)
+		sessionKB, _ := strconv.Atoi(os.Getenv("ROMECOST_RESUME_SESSION_KB")) // -rome-resume-session-kb (32768)
+		opts.Configure = func(o *cuventransport.RomeOptions) {
+			if cc != "" {
+				o.QUICSender = cc
+			}
+			if sessionKB > 0 {
+				o.ResumeSessionBuffer = sessionKB << 10
+			}
 		}
 		r := rometest.Start(t, opts)
 		enc, err := r.NewUser(t, "").Encode()
