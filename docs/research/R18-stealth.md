@@ -15,9 +15,10 @@ convenience/latency edge (§2). The active-probing divergence I found against VL
 hardening (it was reference-stack-dependent — Go references only, §1), so I withdrew it as a candidate; what
 remains there is only a structural/argued distinguisher (SNI authority / SNI→IP), not a demonstrated lead. Passive
 separability and FET are measured ties/non-leads; Solomon already shapes to the exact plain-H3 profile and still
-ties HY2 at the AUC ceiling. Remaining work: tlab's retrained-classifier AUC on my sha (confirms the ceiling), and
-a default-off timing-shaper prototype for tlab to measure (low prior). This is the honest list the owner asked for,
-not a hype list.
+ties HY2 at the AUC ceiling. IP-block resilience (§2b) is *behind* the best rival today — the hop mechanism is
+built but the client auto-hop is unwired and the app does not request hopping. Remaining work: tlab's
+retrained-classifier AUC on my sha (confirms the ceiling). This is the honest list the owner asked for, not a hype
+list.
 
 Rivals: Hysteria 2 (Brutal, Salamander), NaiveProxy, Xray VLESS-Reality, TUIC, WireGuard, plain HTTP/3.
 
@@ -45,7 +46,12 @@ I will not claim one (the active-probing divergence I found did not survive hard
   (add a `solomon-trm-h3p+fullpad-tuned` arm, retrain `classify.CrossValidate` on each pair, report
   AUC(Solomon|H3) vs AUC(HY2+Sal|H3) with throughput/CPU cost per AUC point) is handed to the track with the
   capture rig (tlab). Nested-TLS re-testing (owner's target 3) is contingent on that ceiling dropping, so it is
-  not pursued here.
+  not pursued here. **Verdict: no stealth lead available on passive AUC — Solomon is at the ceiling, tied with
+  HY2** (to be confirmed by tlab's retrain on 775c5016 = 314acd61 runtime; tlab also runs a non-saturated
+  burst-window cell, 0.92–0.94, for the relative ranking at the ceiling, folded in when it lands). The timing
+  shaper that might have moved it was **not built**: the only safe timing mechanism (`cover.DelayLine`) clamps
+  every delay to `MaxRelease = 20 ms`, which cannot reproduce browsing's 60 ms–1.5 s gaps, so the cheap version is
+  useless and the unbounded version costs real latency with the same low prior (lead concurred).
 - **Active-probe resistance is a tie, and the one measured divergence did NOT survive hardening (downgraded).**
   Under the `ConformanceProber` (replay / byte-changed / random), Solomon, Reality and Naive are all `proxy=false`
   — a tie. Under the stronger `ReferenceProber` (diffs the server against the real site of the claimed SNI,
@@ -142,6 +148,31 @@ the §2 corrections above: the "QUIC block" there is an Initial-parser, HY2 was 
 outcome is argued, not measured).
 
 **Confidence:** this is a real feature and a modest latency/convenience edge (medium); it is **not** a large lead.
+
+---
+
+## 2b. IP-block resilience (area 2) — NO lead today; the mechanism is built but unwired
+
+When the censor blocks the relay's **IP**, both of Solomon's carriers (to that one IP) die. Solomon has **no
+recovery today**, the same outcome as a single-server rival, because the client **auto-hop is unwired**
+(`core/wg/carriers_throttle.go:692`: "Not wired yet, on purpose… netpath.QUICConn.Hop is wired here. Until then
+端点跳跃 is off"); `netpath.HopAddress` derives only IPv6 /64 addresses (needs a routed /64 + AnyIP on the relay,
+`-hop-prefix`), and the app does not request hopping today. Port hopping (`netpath.HopPort`, Hysteria 2-style)
+stays on one IP, so it does not escape an IP block either.
+
+The hop **mechanism** is built and tested at the netpath level: `netpath.QUICConn.Hop` migrates a live QUIC
+connection to a new address (AddPath → Probe → Switch, `hopRaw` rewriting dest/source), verified by
+`TestQUICConnHop` (a real 127.0.0.1 → 127.0.0.2 hop) and `TestHopDerivation`/`TestHopSecret` (all pass). So a
+**future** lead is possible — but it needs three things that do not exist today: (a) the arbiter wired to trigger
+a hop under an address block, (b) a relay on a routed IPv6 /64, (c) an app that requests hopping.
+
+**Rival comparison:** single-server rivals and HY2 port-hopping all die under an IP block of their address — a tie
+with Solomon today. A **multi-server client group** (sing-box urltest / mihomo fallback across ≥2 server IPs)
+**survives**, so the fair best rival is *ahead* of Solomon on IP-block resilience today. Once Solomon's hopping is
+wired (routed /64 + app), it would tie the 2-server group and beat single-server rivals — and add new tells
+(destination-address churn within the /64, hop cadence) to measure then. Container note: no `ip`/`tc`
+(no netns/netem) and no routed /64, so the end-to-end measurement is not runnable here; details and the mechanism
+evidence are in `results/rivals/ip-block/2026-12-08-ip-block-finding.md`.
 
 ---
 
