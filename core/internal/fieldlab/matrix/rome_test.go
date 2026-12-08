@@ -72,21 +72,35 @@ func TestParseRome(t *testing.T) {
 	}
 }
 
-// scripts/lab/rome-final.sh's rows parse: Rome-all with every switch on its list, today's Rome, and the socks step's
-// lab-client row.
+// scripts/lab/final.sh's rows parse: Rome-all with every switch on its list, today's Rome, the socks step's lab-client
+// row, and "Solomon all" and "Solomon 标准" (a switch list given in the environment, as the lead fills it).
 func TestRomeFinalRows(t *testing.T) {
-	script := filepath.Join("..", "..", "..", "..", "scripts", "lab", "rome-final.sh")
+	script := filepath.Join("..", "..", "..", "..", "scripts", "lab", "final.sh")
 	cmd := exec.Command("bash", script, "check")
-	cmd.Env = append(os.Environ(), "ROME_FINAL_ALLOW_MISSING=1")
+	cmd.Env = append(os.Environ(), "FINAL_ALLOW_MISSING=1", "SOLOMON_ALL_SWITCHES=exp:fast-resume relay:-trm-cc=bbr1 losstol:1 env:CUVEN_X=1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("%s check: %v", script, err)
 	}
-	var spec string
+	var spec, solomon string
 	for _, l := range strings.Split(string(out), "\n") {
-		if s, ok := strings.CutPrefix(l, "rows: "); ok {
+		if s, ok := strings.CutPrefix(l, "rome rows: "); ok {
 			spec = s
 		}
+		if s, ok := strings.CutPrefix(l, "solomon rows: "); ok {
+			solomon = s
+		}
+	}
+	srows, err := ParseSolomon(solomon, "")
+	if err != nil || len(srows) != 2 || srows[0].Name() != "Solomon all" || srows[1].Name() != "Solomon 标准" {
+		t.Fatalf("solomon rows %q: %v", solomon, err)
+	}
+	if m := srows[0].(speed.Solomon).Mode; m.ExperimentsSaved != "fast-resume" || !slices.Contains(m.RelayArgs, "-trm-cc=bbr1") ||
+		m.LossTolerantCC == nil || !*m.LossTolerantCC || !slices.Equal(m.Env, []string{"CUVEN_X=1"}) || m.Obfuscation != 1 || m.Reference {
+		t.Errorf("Solomon all: %+v", m)
+	}
+	if m := srows[1].(speed.Solomon).Mode; m.ExperimentsSaved != "" || m.LossTolerantCC != nil || m.Obfuscation != 1 {
+		t.Errorf("Solomon: %+v", m)
 	}
 	bin := t.TempDir()
 	for _, n := range []string{"cuven-rome-relay", "cuven-romecore-labclient", "cuven-rome-labclient"} {

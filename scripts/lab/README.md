@@ -210,7 +210,10 @@ sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-full -n 10 -paths clean,loss1
   -solomon none -rome "Rome=carrier:auto,ref:1" -rivals hysteria2-bbr,hysteria2-brutal -measures $M -stop-after 100m
 ```
 
-## The final Cuven Rome run (`rome-final.sh`)
+## The final Cuven Rome run (`rome-final.sh`, now `final.sh`)
+
+`rome-final.sh` now runs `final.sh`, which covers both protocols (next section). What follows still holds for the
+Rome rows.
 
 The owner allows one final Rome lab run. `scripts/lab/rome-final.sh` runs it: "Rome-all" (every final switch),
 "Rome" (today's defaults), `hysteria2-bbr` and `hysteria2-brutal` on the 9 paths, n=10, every measure (`rpm`,
@@ -249,3 +252,44 @@ scripts/lab/rome-final.sh plan 3                 # each host's PATHS for a run s
   A row that fails on the path loses. The bar is met when no cell is behind and a clear lead holds in a majority
   of the cells both rows ran. Every comparable cell counts (the owner's rule): the resource cells (CPU and peak
   memory per side, launch to ready) are in the tally and are listed in a section of their own.
+
+## The final run, both protocols (`final.sh`)
+
+The owner allows one final run, and it covers both protocols. `scripts/lab/final.sh` takes the same commands as
+`rome-final.sh` (`check`, `plan`, `run`, `socks`, `merge`) and adds the Solomon rows:
+
+- **Rows.**
+  - "Rome-all" and "Rome", as above.
+  - "Solomon all": today's 标准 (`obf:1,transport:0,cc:0`) plus `SOLOMON_ALL_SWITCHES`, the second editable list. It
+    takes `cuven-matrix -solomon` keys; `check` refuses an `exp:` id or a `relay:` flag that this checkout lacks.
+  - "Solomon 标准": today's defaults.
+- **Rivals.** Solomon's six: `hysteria2-bbr`, `hysteria2-brutal`, `tuic-v5`, `wireguard`, `vless-reality-vision` and
+  `naive`. Naive shows as "not built" when `build-rivals.sh` has no binary for it. The matrix has no plain-HTTP/3
+  rival row; HTTP/3 is the `h3` measure.
+- **Scope.** All 9 paths, n=10, every measure.
+- **Paced CPU cell.** `WG_COST=1` on one host also runs core/wg's paced CPU cost cell (Solomon's upload CPU against
+  WireGuard, about 12 min). `merge` copies its `cost-cell.json` into FINAL.
+- **Verdicts.** `merge` writes:
+  - `COPYBAR.md` and `COPYBAR-today.md`: Rome's bar, as above.
+  - `COPYBAR-solomon.md`: `cuven-copybar -bar solomon`, "Solomon all" against the best of the six rivals.
+  - `COPYBAR-solomon-today.md`: the same for "Solomon 标准".
+  - `COPYBAR-socks.md`: Rome-socks in the cost cells.
+- **Solomon's bar** (docs/branches/SOLOMON.md, owner 12/9). Every cell must lead; a tie, or a lead under 10 %,
+  fails. There are five exceptions, the capped cells: warm connect, clean page load, clean bulk TCP, 3 % loss upload,
+  and upload CPU against WireGuard. When one of them is not a lead, it is marked "at limit + secondary metric".
+  `COPYBAR-solomon.md` lists each capped cell with its secondary metric. A person confirms that the cell is at the
+  limit and that the secondary metric's own cells lead.
+
+`plan N` gives each host's paths (longest first, to the least loaded host) and its estimated hours. The estimate is
+10 rows × n=10 × about 190 s per run of every measure on the clean path, plus 10 % for void runs, scaled per path as
+in the Duration section (loss10 2.0×, rtt300 1.67×, loss3 1.33×, the others 1.0–1.17×). It comes to about 68 h of
+matrix in all:
+
+| Hosts | Estimated hours per host |
+|---|---|
+| 3 | 24.2, 22.3, 21.3 |
+| 4 | 17.4, 16.5, 14.5, 19.4 |
+| 6 | 11.6, 9.7, 7.7, 13.6, 12.6, 12.6 |
+
+Each host also runs its paths' socks cost rows (about 1 h in all), and host 1 runs the paced cost cell (about
+12 min). The estimates are scaled from the 4-CPU smoke run, not measured for this row set.
