@@ -33,36 +33,28 @@ inner round trip.
 | hysteria2-bbr | 18.9 | 18.5 |
 | wireguard | 0.79 | 0.70 |
 
-Reading: rc is about 20× 高安全 and WireGuard (the only rival that also never terminates TCP), and about
-13–15 % behind Hysteria 2. **Not a lead claim yet: n=3.** The rest of the gap is the inner CUBIC's saw-tooth
-against the tunnel queue, which a terminating proxy does not have.
+Reading: rc is about 20× 高安全 and WireGuard (the only rival that also never terminates TCP) and 13–15 % behind
+Hysteria 2 (the inner CUBIC's saw-tooth against the tunnel queue). **Not a lead claim yet: n=3.**
 
 Promises touched: (a) "relay never sees inner TCP": kept. (b) "no experimental features": rc is new and would
 have to graduate. (c) DESIGN19's "高安全 stays on NewReno": rc replaces it with a loss-tolerant sender, a FOCI
 loss-response tell (not measured yet). Wire: one NEG position; capsule vs DATAGRAM frames are inside QUIC
 encryption, but packet sizes follow stream packing (classifier not run yet).
 
-Tried and dropped: an app-limited signal for BBRv1 as a fork patch (no gain once the queue rule was right;
-without a STARTUP guard it pinned pacing at 2.9×); plain FEC + tolerant CC without ordering (0.64).
-Known open: ord's slow start (inner retransmits in the first second, ssthresh ≈ 16); rc under NewReno (the
-variant without the FOCI tell) not measured; latency cells (RPM, page, real-time UDP) and clean-path regression
-not measured. Idea not built: a client-side receive-window governor to remove the inner saw-tooth.
+Dropped: a BBRv1 app-limited fork patch (no gain once the queue rule was right); FEC + tolerant CC without
+ordering (0.64). Open: ord's slow start; rc under NewReno (no FOCI tell) unmeasured; latency cells and clean-path
+regression unmeasured. State: prototype pinned for the n=10 runs at 9429b37; the small-message rule is in the
+commit adding this file. Touched packages' tests pass; internal/registry fails only on tcp-stripe's unregistered
+labels and NEG 41.
 
-State: committed prototype fa70051 (pinned for the n=10 runs at 9429b37). The small-message rule and its tests
-are in the commit that adds this file. Tests of the touched packages pass (cuventransport, wg, relay, losstol,
-sendq); internal/registry fails only on the tcp-stripe sub-session's unregistered labels and NEG 41.
+## 2. Sub-sessions (all push to this same branch; briefs in docs/research/r18-robustness/BRIEF-*.md)
 
-## 2. Sub-sessions (all push to this branch; briefs in docs/research/r18-robustness/BRIEF-*.md)
-
-- sub tcp-stripe (session_01GV2vmHUoSvENHKy58JcCTH): no reply, branch claude/r18-fable-robustness (code pushed:
-  cuventransport/stripe.go, NEG 41 `stp`; its registry rows are missing).
-- sub ipblock (session_01GV2vmLFueSuJ3X6kWA1Zw1): no reply, branch claude/r18-fable-robustness (was running an
-  n=10 address-block campaign).
-- sub udp-throttle (session_01GV2vmKFHAe7TLj113PVXN3): no reply, branch claude/r18-fable-robustness.
-- sub handover (session_01GV2vmHpQvGjqw296J6nn7K): no reply, branch claude/r18-fable-robustness.
-- sub lab-a (session_01GV2vmM5WbWk3kuFb14Z2ck; rc n=10 on loss3, clean): no reply, branch
-  claude/r18-fable-robustness; results would land in core/internal/fieldlab/results/r18-robustness-rc/a/.
-- sub lab-b (session_01GV2vmLstMFQAtTVnvgu9Xb; rc n=10 on loss10, loss1): no reply, same branch, …/rc/b/.
+- sub tcp-stripe (session_01GV2vmHUoSvENHKy58JcCTH): no reply, branch claude/r18-fable-robustness (stripe.go, NEG 41 pushed)
+- sub ipblock (session_01GV2vmLFueSuJ3X6kWA1Zw1): no reply, branch claude/r18-fable-robustness (n=10 address-block run in flight)
+- sub udp-throttle (session_01GV2vmKFHAe7TLj113PVXN3): no reply, branch claude/r18-fable-robustness
+- sub handover (session_01GV2vmHpQvGjqw296J6nn7K): no reply, branch claude/r18-fable-robustness
+- sub lab-a (session_01GV2vmM5WbWk3kuFb14Z2ck, rc n=10 loss3+clean): no reply, same branch, results/r18-robustness-rc/a/
+- sub lab-b (session_01GV2vmLstMFQAtTVnvgu9Xb, rc n=10 loss10+loss1): no reply, same branch, results/r18-robustness-rc/b/
 
 ## 3. On RESUME
 
