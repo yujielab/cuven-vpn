@@ -157,11 +157,13 @@ func (r Rome) Crossing(sender, nsDefault string) string {
 	up := "the client's QUIC NewReno"
 	switch {
 	case r.Product:
-		up = "the client's QUIC BBRv1 (romeclient's fixed sender)"
+		up = "the client's QUIC " + r.productUpload()
 	case r.TurboUp:
 		up = "the client's turbo (fixed rate)"
+	case r.ClientBBR && r.RomeCC == "bbr1":
+		up = "the client's QUIC BBRv1 (-cc bbr)"
 	case r.ClientBBR:
-		up = "the client's QUIC BBRv1"
+		up = "the client's QUIC bbrq (BBRv1 with PROBE_RTT at 0.75 of the BDP, -cc bbrq)"
 	}
 	tcp := "the carrier's TCP (download: the relay's; upload: the client namespace's default " + nsDefault + ")"
 	how := "carrier Q: download " + down + ", upload " + up
@@ -187,6 +189,23 @@ func (r Rome) turboMbps(b *speed.Bridge) int {
 // transport is the product engine's SetTransportPreference for Carrier.
 func (r Rome) transport() int {
 	return map[string]int{"": 0, "auto": 0, "t": 1, "q": 2}[r.Carrier]
+}
+
+// productUpload names the product client's uplink sender on carrier Q: the fork's BBRv1 (quic-go's
+// CongestionControlBBR) unless the row's client switches name up-cc (romeclient/upcc.go), which gives the uplink
+// romecc's sender (up-cc alone: bbrq).
+func (r Rome) productUpload() string {
+	for _, e := range r.ClientExp {
+		name, v, _ := strings.Cut(e, "=")
+		if name != "up-cc" {
+			continue
+		}
+		if v == "" {
+			v = "bbrq"
+		}
+		return v + " (romecc, client switch up-cc)"
+	}
+	return "BBRv1 (the fork's, romeclient's default without up-cc)"
 }
 
 func (r Rome) romeCC() string {
@@ -243,9 +262,9 @@ func (r Rome) productConfig() string {
 		}
 		turbo = "the relay offers turbo up to " + rate + ", which the product client never asks for (romeclient sends no ROME_CC): default mode all the same"
 	}
-	return fmt.Sprintf("Cuven Rome (ROME-v1), the product client: the app's mobile.Engine (StartRome) fed from a kernel TUN device at MTU 1280 (%s, a lab runner around the engine; client args [%s], env [%s]); relay cuven-wg-relay with -rome-users (fieldlab build), relay args [%s], env [%s]. SetTransportPreference %s. Rome experiments (core/rome/exp): relay -rome-exp [%s], client CUVEN_ROME_EXP [%s]. Download: the relay's Rome sender %s (-rome-quic-cc); upload: the engine's own sender (BBRv1 on carrier Q, the kernel's TCP on carrier T); %s. Key login, pinned certificate with server name, post-quantum key exchange required; the relay accepts 0-RTT ticket logins (-rome-0rtt)%s. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace, at %v.",
+	return fmt.Sprintf("Cuven Rome (ROME-v1), the product client: the app's mobile.Engine (StartRome) fed from a kernel TUN device at MTU 1280 (%s, a lab runner around the engine; client args [%s], env [%s]); relay cuven-wg-relay with -rome-users (fieldlab build), relay args [%s], env [%s]. SetTransportPreference %s. Rome experiments (core/rome/exp): relay -rome-exp [%s], client CUVEN_ROME_EXP [%s]. Download: the relay's Rome sender %s (-rome-quic-cc); upload: the engine's own sender (%s on carrier Q, the kernel's TCP on carrier T); %s. Key login, pinned certificate with server name, post-quantum key exchange required; the relay accepts 0-RTT ticket logins (-rome-0rtt)%s. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace, at %v.",
 		romecore.Binary, strings.Join(r.ClientArgs, " "), strings.Join(append([]string{"QUIC_GO_DISABLE_GSO=true"}, r.ClientEnv...), " "),
-		strings.Join(r.RelayArgs, " "), strings.Join(r.RelayEnv, " "), carrier, strings.Join(r.RelayExp, ","), strings.Join(r.ClientExp, ","), r.romeCC(), turbo,
+		strings.Join(r.RelayArgs, " "), strings.Join(r.RelayEnv, " "), carrier, strings.Join(r.RelayExp, ","), strings.Join(r.ClientExp, ","), r.romeCC(), r.productUpload(), turbo,
 		map[bool]string{true: "; a restarted client keeps its resumption state (tickets), as the app does in the keychain"}[r.ZeroRTT], romecore.InnerServer)
 }
 

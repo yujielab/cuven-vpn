@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs/speedrows"
@@ -84,6 +85,9 @@ type Options struct {
 	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
 	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
 	Extra []string
+	// ClientCPUs, when above 0, runs the cost measure with every row's client processes on that many CPUs and
+	// GOMAXPROCS (speed.ClientCPUs): the fair cost cell, the same budget for every row (rome-final).
+	ClientCPUs int
 	// StopAfter, when set, ends the run cleanly at the first row boundary after this long (checkpointed; the same
 	// command resumes it): a session whose jobs are capped runs the matrix as fresh jobs that each end in time.
 	StopAfter time.Duration
@@ -253,7 +257,7 @@ func ParseRome(spec, bin, keep string) ([]speed.Protocol, error) {
 				}
 				r.Carrier = v
 			case "cc":
-				if v != "bbrq" && v != "bbr1" && v != "newreno" {
+				if !romecc.Valid(v) { // bbrq, bbr1, newreno or losstol (-rome-quic-cc)
 					return nil, bad()
 				}
 				r.RomeCC = v
@@ -301,7 +305,7 @@ func ParseRome(spec, bin, keep string) ([]speed.Protocol, error) {
 			}
 		}
 		if !r.Product {
-			// The lab client as romelab's rome-bbr and rome-turbo rows run it: its own uplink sender is BBRv1 (bbrq),
+			// The lab client as romelab's rome-bbr and rome-turbo rows run it: its own uplink sender is bbrq (BBRv1 with PROBE_RTT at 0.75 of the BDP),
 			// turbo both ways; and no client-side GSO, as every row's client.
 			r.ClientBBR, r.TurboUp = true, r.Turbo
 			if r.Carrier == "" {
@@ -469,7 +473,17 @@ func Run(o Options) error {
 			case "page":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.PageDistCells(mp.Path, ps, set) }
 			case "cost":
-				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.CostCells(mp.Path, ps, set) }
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					speed.ClientCPUs = o.ClientCPUs // the fair cost cell: the clients' budget, for this measure only
+					defer func() { speed.ClientCPUs = 0 }()
+					cs := speed.CostCells(mp.Path, ps, set)
+					if o.ClientCPUs > 0 {
+						for i := range cs {
+							cs[i].Note = strings.TrimSpace(cs[i].Note + fmt.Sprintf(" Every row's client processes ran on %d CPUs (taskset) with GOMAXPROCS=%d.", o.ClientCPUs, o.ClientCPUs))
+						}
+					}
+					return cs
+				}
 			case "rpm":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell {
 					return []fieldlab.Cell{speed.RPMCell(mp.Path, ps, set)}
@@ -579,6 +593,7 @@ type settings struct {
 	Solomon               string
 	Rivals                []string
 	Rome                  string `json:",omitempty"`
+	ClientCPUs            int    `json:",omitempty"`
 }
 
 // cellOf reports whether the cell named name belongs to measure m.
@@ -653,7 +668,7 @@ func readCard(path string) (*fieldlab.Scorecard, error) {
 }
 
 func currentSettings(o Options) settings {
-	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals, o.Rome}
+	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals, o.Rome, o.ClientCPUs}
 }
 
 func writeSettings(o Options) error {
@@ -760,6 +775,20 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
+	}
+	// The merged scorecards too, one per path, and the shared settings: a merged OUT reads as one run's (the copy-bar
+	// summary, cuven-copybar, takes it).
+	for _, mp := range speed.MatrixPaths() {
+		if sc := byKey[mp.Key]; sc != nil {
+			if err := sc.WriteJSON(filepath.Join(out, "matrix-"+mp.Key+".json")); err != nil {
+				return err
+			}
+		}
+	}
+	if data, err := json.MarshalIndent(first, "", "  "); err == nil {
+		if err := os.WriteFile(filepath.Join(out, "settings.json"), data, 0o644); err != nil {
+			return err
+		}
 	}
 	return os.WriteFile(filepath.Join(out, "MATRIX.md"), []byte(table), 0o644)
 }
