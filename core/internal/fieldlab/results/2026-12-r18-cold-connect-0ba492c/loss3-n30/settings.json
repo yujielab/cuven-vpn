@@ -1,0 +1,12 @@
+{
+  "N": 30,
+  "MaxRuns": 90,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 20000000000,
+  "Outage": 10000000000,
+  "Solomon": "标准=obf:1,transport:0,cc:0,ref:1;标准-spec=obf:1,transport:0,cc:0,env:CUVEN_SPECULATIVE=1,env:CUVEN_SPECULATIVE_GRANTED=1,relay:-tcp-termination-speculative",
+  "Rivals": [
+    "tuic-v5"
+  ]
+}

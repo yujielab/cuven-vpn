@@ -1,0 +1,24 @@
+speculative first flight false, 20 openings, first 350ms, 100 ms round trip:
+    0- 50 ms: client→relay  2 datagrams  2400 B | relay→client  0 datagrams     0 B (medians)
+   50-100 ms: client→relay  0 datagrams     0 B | relay→client  3 datagrams  3482 B (medians)
+  100-150 ms: client→relay  3 datagrams  2179 B | relay→client  0 datagrams     0 B (medians)
+  150-200 ms: client→relay  0 datagrams     0 B | relay→client  5 datagrams  4271 B (medians)
+  200-250 ms: client→relay  5 datagrams  1593 B | relay→client  0 datagrams     0 B (medians)
+  250-300 ms: client→relay  0 datagrams     0 B | relay→client  4 datagrams  2137 B (medians)
+  300-350 ms: client→relay  2 datagrams    63 B | relay→client  0 datagrams     0 B (medians)
+  client→relay in the window: 12 datagrams, 6219 B (medians)
+  first client datagram sizes, 1 of 20 openings: 1200 1200 1200 36 913 67 45 162 127 944 28 32
+  first client datagram sizes, 1 of 20 openings: 1200 1200 1200 36 1056 68 28 39 128 158 1172 28
+  first client datagram sizes, 1 of 20 openings: 1200 1200 1200 40 956 125 36 136 110 600 28 36
+speculative first flight true, 20 openings, first 350ms, 100 ms round trip:
+    0- 50 ms: client→relay  2 datagrams  2400 B | relay→client  0 datagrams     0 B (medians)
+   50-100 ms: client→relay  0 datagrams     0 B | relay→client  3 datagrams  3442 B (medians)
+  100-150 ms: client→relay  5 datagrams  3246 B | relay→client  0 datagrams     0 B (medians)
+  150-200 ms: client→relay  0 datagrams     0 B | relay→client  7 datagrams  5809 B (medians)
+  200-250 ms: client→relay  5 datagrams   363 B | relay→client  0 datagrams     0 B (medians)
+  250-300 ms: client→relay  0 datagrams     0 B | relay→client  2 datagrams    65 B (medians)
+  300-350 ms: client→relay  0 datagrams     0 B | relay→client  0 datagrams     0 B (medians)
+  client→relay in the window: 12 datagrams, 6060 B (medians)
+  first client datagram sizes, 1 of 20 openings: 1200 1200 1200 40 519 175 898 72 28 35 31 28
+  first client datagram sizes, 1 of 20 openings: 1200 1200 1200 53 790 486 574 102 28 65 139 29
+  first client datagram sizes, 1 of 20 openings: 1200 1200 1200 35 1013 168 1084 180 28 40 28 109
