@@ -26,8 +26,12 @@ func ticketLink() rome.Link {
 	return l
 }
 
+// ticketBody is ticket n's body: 16 distinctive bytes, so a test that looks for it in sealed bytes cannot match
+// ciphertext by chance (a 2-byte body did, about 1 run in 200: CI run 47904536295).
+func ticketBody(n byte) []byte { return append([]byte("rome-test-ticket"), n) }
+
 func ticket(n byte, lifetime uint64) rome.TicketCapsule {
-	return rome.TicketCapsule{Secret: [32]byte{n}, Lifetime: lifetime, Ticket: []byte{'t', n}}
+	return rome.TicketCapsule{Secret: [32]byte{n}, Lifetime: lifetime, Ticket: ticketBody(n)}
 }
 
 func setClock(t *testing.T, now time.Time) *time.Time {
@@ -63,7 +67,7 @@ func TestTicketStoreSingleUse(t *testing.T) {
 	s.Put(ticket(9, 0))                       // no lifetime: ignored
 	for _, want := range []byte{3, 2} {
 		got, _, ok := s.Take()
-		if !ok || got.Secret[0] != want || !bytes.Equal(got.Ticket, []byte{'t', want}) {
+		if !ok || got.Secret[0] != want || !bytes.Equal(got.Ticket, ticketBody(want)) {
 			t.Fatalf("Take = %v %v, want ticket %d", got, ok, want)
 		}
 	}
@@ -210,7 +214,7 @@ func TestTicketStoreExportImport(t *testing.T) {
 		}
 	}
 	// Neither a ticket's secret nor its body appears in the clear.
-	if bytes.Contains(data, []byte{2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) || bytes.Contains(data, []byte{'t', 2}) {
+	if bytes.Contains(data, []byte{2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) || bytes.Contains(data, ticketBody(2)) {
 		t.Fatal("the export holds a ticket in the clear")
 	}
 	// The name is not bound (renaming a profile keeps its tickets).

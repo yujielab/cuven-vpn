@@ -121,7 +121,19 @@ const tunnelCCBBR1 = int64(wg.TunnelCCBBR1)
 // with SetLossyUploader: "losstol" (the default: r17-losscc's loss-tolerant controller, BBRv1 with the random-loss
 // compensation; shield's interleaved A/B, n=3: identical to BBRv1 at 0 % loss, equal within the run-to-run spread at
 // 1–3 %, the 1 %/200 ms mean slightly lower, ahead at 10 %), "bbr1" (BBRv1, what TUIC and Hysteria ship) or "bbr3".
-var ccLossyLong = int64(wg.TunnelCCLossTol)
+//
+// ccLossyLong, ccClean and ccUnseenLossTolerant are read by 自动's feed goroutine while SetLossyUploader (and the
+// tests) set them: atomics, read through their accessors.
+var ccLossyLongV = newAtomicInt64(int64(wg.TunnelCCLossTol))
+
+// ccLossyLong is the current lossy-long pick.
+func ccLossyLong() int64 { return ccLossyLongV.Load() }
+
+func newAtomicInt64(v int64) *atomic.Int64 {
+	var a atomic.Int64
+	a.Store(v)
+	return &a
+}
 
 // ccLossTol is r17-losscc's loss-tolerant controller as a wg.TunnelCC value; -1 until it registers one (then
 // SetLossyUploader("losstol") selects it).
@@ -133,14 +145,14 @@ func SetLossyUploader(name string) bool {
 	quiet()
 	switch name {
 	case "bbr1":
-		ccLossyLong = tunnelCCBBR1
+		ccLossyLongV.Store(tunnelCCBBR1)
 	case "bbr3":
-		ccLossyLong = tunnelCCBBR3
+		ccLossyLongV.Store(tunnelCCBBR3)
 	case "losstol":
 		if ccLossTol < 0 {
 			return false
 		}
-		ccLossyLong = ccLossTol
+		ccLossyLongV.Store(ccLossTol)
 	default:
 		return false
 	}
@@ -150,7 +162,10 @@ func SetLossyUploader(name string) bool {
 // ccClean is the controller 自动 picks on a clean path and starts a new network with. The Solomon push sets it to
 // BBRv3 (push_defaults.go): bufferbloat is not loss, so a clean window can still sit behind a deep FIFO, where
 // BBRv3 measured 4.5× NewReno's working latency for 1.6–4.4 % goodput. Under a policer 自动 still picks NewReno.
-var ccClean = tunnelCCNewReno
+var ccCleanV = newAtomicInt64(tunnelCCNewReno)
+
+// ccClean is the current clean pick.
+func ccClean() int64 { return ccCleanV.Load() }
 
 // The rule's thresholds (DESIGN17 E5).
 const (
@@ -256,12 +271,12 @@ func (a *ccAuto) observe(network string, w ccWindow, now time.Time) (choice int6
 	case w.Policed:
 		want = tunnelCCNewReno
 	case n.lossyLong():
-		want = ccLossyLong
+		want = ccLossyLong()
 		if want == tunnelCCBBR3 && now.Before(n.bbr3Until) {
 			want = tunnelCCBreaker // BBRv3 broke an invariant on this network not long ago
 		}
 	case n.clean >= ccCleanWindows:
-		want = ccClean
+		want = ccClean()
 		if want == tunnelCCBBR3 && now.Before(n.bbr3Until) {
 			want = tunnelCCNewReno // BBRv3 broke an invariant on this network not long ago
 		}
@@ -347,14 +362,17 @@ func (a *ccAuto) choice(network string) int64 {
 // On by default: shield's UDP cells, n=3, 80 ms, with fec: 2 Mbit/s real-time round-trip loss 0.00 against 76 % at
 // 10 % loss (HTTP/3 download 10.7 against 7.0 Mbit/s), unchanged at 0 %, behind a 1 s FIFO and at 3 % (loss, jitter
 // and download within the run spread).
-var ccUnseenLossTolerant = true
+var ccUnseenLossTolerantV = func() *atomic.Bool { var b atomic.Bool; b.Store(true); return &b }()
+
+// ccUnseenLossTolerant is the switch's current value.
+func ccUnseenLossTolerant() bool { return ccUnseenLossTolerantV.Load() }
 
 // ccStart is the controller a network 自动 has not seen starts on.
 func ccStart() int64 {
-	if ccUnseenLossTolerant {
-		return ccLossyLong
+	if ccUnseenLossTolerant() {
+		return ccLossyLong()
 	}
-	return ccClean
+	return ccClean()
 }
 
 // switchCount returns how many times 自动 changed its choice.
@@ -392,7 +410,7 @@ func (a *ccAuto) network(key string, now time.Time) *ccNetwork {
 			}
 			delete(a.networks, oldest)
 		}
-		n = &ccNetwork{choice: ccStart(), provisional: ccUnseenLossTolerant}
+		n = &ccNetwork{choice: ccStart(), provisional: ccUnseenLossTolerant()}
 		a.networks[key] = n
 	}
 	n.seen = now

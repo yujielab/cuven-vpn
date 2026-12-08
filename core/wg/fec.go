@@ -6,6 +6,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
 // DESIGN19 LOSSY-1 on the client (cuventransport/fec_session.go holds the logic; handoff/shield-lossy1.md is the
@@ -45,6 +46,20 @@ type clientFECPort struct {
 func (p clientFECPort) SendFEC(kind cuventransport.Kind, payload []byte) error {
 	if err := p.c.ctx.Err(); err != nil {
 		return err
+	}
+	if fecSealed.Load() {
+		if headroom := p.c.sealHeadroom(); headroom >= 0 {
+			// H1 for LOSSY-1: sealed once with the CONNECT-UDP prefix's room, handed to quic-go without a copy
+			// (SendDatagramOwned), as plain Data is; the same envelope and the same queue rules as below.
+			buf, err := p.ac.codec.SealLimitHeadroom(headroom, cuventransport.ClientToServer, kind, payload, p.c.maxEnvelope())
+			if err != nil {
+				return err
+			}
+			if !p.c.queue.PushDataTagBits(buf, tagSealed, sendq.Tag{}) {
+				return cuventransport.ErrFECRefused
+			}
+			return nil
+		}
 	}
 	envelope, err := p.ac.codec.SealLimit(cuventransport.ClientToServer, kind, payload, p.c.maxEnvelope())
 	if err != nil {
@@ -90,19 +105,17 @@ func (m *carrierManager) openFEC(ac *activeCarrier, kind cuventransport.Kind, pa
 	if ac.fec == nil {
 		return 0, false
 	}
-	n, got := 0, false
-	ac.fec.Receive(kind, payload, func(msg []byte) {
-		if !got && len(msg) <= len(dst) {
-			n, got = copy(dst, msg), true
-			return
-		}
-		select {
-		case m.fecQueue <- msg:
-		default:
-			m.fecCounters.LocalDrops.Add(1) // receive is behind: like a full socket buffer
-		}
-	})
+	n, got, _ := ac.fec.ReceiveInto(kind, payload, dst, m.queueFEC)
 	return n, got
+}
+
+// queueFEC hands a message openFEC did not return to receive through m.fecQueue.
+func (m *carrierManager) queueFEC(msg []byte) {
+	select {
+	case m.fecQueue <- msg:
+	default:
+		m.fecCounters.LocalDrops.Add(1) // receive is behind: like a full socket buffer
+	}
 }
 
 // FECStats are the client's LOSSY-1 counters (all carriers of the tunnel).
@@ -128,6 +141,16 @@ func (t *Tunnel) FEC() FECStats {
 	}
 	return s
 }
+
+// fecSealed (hot path, on by default; SetFECSealed): LOSSY-1's SeqData and Repair envelopes take H1's sealed
+// datagram path when the carrier has it (hotpath.go), instead of a second copy into the CONNECT-UDP frame and a third
+// in quic-go. Off, they take the queued path as before. Nothing changes on the wire.
+var fecSealed atomic.Bool
+
+func init() { fecSealed.Store(true) }
+
+// SetFECSealed sets fecSealed (a lab switch: the app never sets it).
+func SetFECSealed(on bool) { fecSealed.Store(on) }
 
 // lossRepair is the app's 实验性 switch (EnableLossRepair): tunnels connecting afterwards ask for fec as if
 // Config.LossRepair were set.

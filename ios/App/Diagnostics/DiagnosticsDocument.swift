@@ -96,6 +96,9 @@ struct DiagnosticsFacts: Sendable {
     /// 监控's key-exchange rows (TLS group, envelope, WireGuard) from the same reply; nil while not
     /// connected or without a reply.
     var keyExchange: [KeyExchangeRows.Row]? = nil
+    /// 监控's Cuven Rome rows (carrier, 0-RTT, resumption counters) from the same reply; empty for
+    /// other transports.
+    var rome: [RomeSessionRows.Row] = []
     /// How the system's DNS leaves the device, from the same reply.
     var dnsPath: TunnelDNSPath? = nil
     /// The extension's record of how the last start or session ended (LastStopRecord), with whether a
@@ -118,6 +121,8 @@ struct DiagnosticsFacts: Sendable {
     var mailboxDelivered = false
     /// TunnelCrack LocalNet: the running tunnel lets local traffic bypass on a routable "LAN".
     var localNetworkExposed = false
+    /// A 2-in-1 server's protocol state from the same reply; nil for one protocol or without a reply.
+    var protocolSwitch: ProtocolSwitch.State? = nil
 
     /// 「数据报 38,120 · 数据流 1,234（3.1%）· 丢弃 5」: counts only. The stream share is of the envelopes
     /// sent either way. No mark: there is no agreed threshold yet.
@@ -631,6 +636,18 @@ struct DiagnosticsDocument: Equatable, Sendable {
         if facts.dnsPath == .osDoH {
             rows.append(Row(key: "DNS 密钥交换", value: "由 iOS 决定（不可见）"))
         }
+        if let state = facts.protocolSwitch {
+            let active = state.activeTransport?.title ?? "—"
+            if state.otherReady == false {
+                rows.append(Row(key: "协议切换", value: "当前 \(active) · 另一协议暂不可用", mark: .warn,
+                                footnote: ProtocolSwitch.unavailableReason))
+            } else if let draining = state.drainingTransport {
+                rows.append(Row(key: "协议切换", value: "当前 \(active) · \(draining.title) 上的连接正在结束"))
+            } else {
+                rows.append(Row(key: "协议切换", value: "当前 \(active) · 可切换", mark: .pass,
+                                footnote: state.lastError.isEmpty ? nil : "上次切换未完成"))
+            }
+        }
         if facts.localNetworkExposed {
             rows.append(Row(key: "局域网", value: "使用公网地址，局域网流量可能绕过 VPN", mark: .warn,
                             footnote: "当前网络把公网地址段当作局域网。应用打开时会改为让局域网流量也经过 VPN，并重新连接一次"))
@@ -641,6 +658,9 @@ struct DiagnosticsDocument: Equatable, Sendable {
         }
         if let packets = facts.http3Packets {
             rows.append(Row(key: "HTTP/3 报文（本次连接）", value: DiagnosticsFacts.http3PacketsText(packets)))
+        }
+        for row in facts.rome {
+            rows.append(Row(key: row.title, value: row.value, footnote: row.footnote))
         }
         rows.append(Row(key: "路由", value: [
             "全部网络 \(onOff(connection.includeAllNetworks))",

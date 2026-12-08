@@ -8,8 +8,6 @@ import UserNotifications
 enum ScanRole: String, Identifiable {
     /// The server Cuven Solomon connects to.
     case primary
-    /// The other protocol's server, for automatic fallback.
-    case alternate
 
     var id: Self { self }
 }
@@ -21,14 +19,16 @@ final class VPNController: ObservableObject {
     static let shared = VPNController()
 
     /// The primary server: from the saved configuration, or from a code scanned since.
-    @Published private(set) var server: ServerDetails?
+    @Published private(set) var server: ServerDetails? {
+        // A new server (a scan, a saved profile) starts on its own protocol.
+        didSet { if server != oldValue { draftTransport = nil } }
+    }
     @Published private(set) var activeTransport: VPNTransport?
-    /// Connected with automatic fallback saved, and the extension did not say which protocol it
-    /// runs: screens show 「未知」 instead of assuming the primary (RESEARCH7-ipc-code §6.3).
+    /// The extension did not say which protocol it runs: screens show 「未知」 instead of assuming
+    /// the saved one (RESEARCH7-ipc-code §6.3). With one protocol this stays false.
     @Published private(set) var activeTransportUnknown = false
     /// nil keeps DNS settings saved by an earlier version that match no preset.
     @Published var dnsPreset: DNSPreset? = .cloudflare
-    @Published var automaticFallback = false
     /// 始终开启 in the draft. New profiles from a scan start with it on.
     @Published var alwaysOn = true
     @Published var autoConnect = AutoConnect.off
@@ -105,6 +105,12 @@ final class VPNController: ObservableObject {
     /// the per-key syncs cannot patch the configuration, provider messages are refused, and changes
     /// reach the extension only with the next connection (重新连接).
     @Published private(set) var configurationFromMirror = false
+    /// The 协议 picker's choice on a 2-in-1 server; nil: the server's own (`ServerDetails.transport`).
+    @Published var draftTransport: VPNTransport?
+    /// The engine's protocol state on a 2-in-1 server (switch replies and statistics snapshots).
+    @Published private(set) var protocolState: ProtocolSwitch.State?
+    /// A live protocol switch is under way.
+    @Published private(set) var switchingProtocol = false
     /// That mirror (version 2: with K and 例外网络; version 1: without), until the next `load`.
     private(set) var adoptedMirror: ConfigurationMirror?
     /// TunnelCrack LocalNet: the current Wi-Fi or wired network's `LocalNetworkGuard` verdict, which
@@ -135,7 +141,6 @@ final class VPNController: ObservableObject {
             ExperimentalCore.apply(savedProfile)
         }
     }
-    private var savedAutomaticFallback = false
     private var enrollments: [VPNTransport: Enrollment] = [:]
     private var connectionRequested = false
     /// DNS settings of a saved profile that match no preset.
@@ -167,18 +172,22 @@ final class VPNController: ObservableObject {
     /// The running registration, for `cancelRegistration`.
     private var registrar: DeviceRegistrar?
 
-    var transport: VPNTransport { server?.transport ?? .cuvenWG }
+    /// The draft's protocol: the 协议 picker's choice on a 2-in-1 server, else the server's.
+    var transport: VPNTransport { draftTransport ?? server?.transport ?? .cuvenWG }
+
+    /// Records a saved credential for the profile's protocol, and on a 2-in-1 server for the other
+    /// one too: both use the one keychain item.
+    private func setEnrollment(_ enrollment: Enrollment) {
+        enrollments[enrollment.profile.transport] = enrollment
+        if enrollment.profile.hasBothProtocols {
+            enrollments[enrollment.profile.transport == .rome ? .cuvenWG : .rome] = enrollment
+        }
+    }
 
     /// The server the tunnel uses now, or else the primary server.
     var displayedServer: ServerDetails? {
         guard let activeTransport, let enrollment = enrollments[activeTransport] else { return server }
         return ServerDetails(profile: enrollment.profile)
-    }
-
-    /// The saved server of the other protocol, which automatic fallback can use.
-    var alternateServer: ServerDetails? {
-        let other = enrollments.values.first(where: { $0.profile.transport != transport })
-        return other.map { ServerDetails(profile: $0.profile) }
     }
 
     var hasSavedCustomDNS: Bool { savedCustomDNS != nil }
@@ -194,7 +203,7 @@ final class VPNController: ObservableObject {
     /// 始终开启 is saved, but on-demand is off because iOS turned it off.
     var alwaysOnPaused: Bool { savedAlwaysOn && autoConnectPaused }
 
-    private var idle: Bool {
+    var idle: Bool {
         loaded && !busy && !reloading && !syncingNotifications && !syncingExemptions && !syncingMailboxKey
             && !syncingTrackers
             && deviceRegistration?.isRunning != true
@@ -230,20 +239,10 @@ final class VPNController: ObservableObject {
         canEdit && server != nil && (hasCredential || hasNewCredential)
     }
 
-    /// An alternate is saved next to a saved primary, so a newly scanned primary is saved first.
-    var canScanAlternate: Bool {
-        canEdit && savedProfile != nil && scannedCredential == nil
-    }
-
     /// High-security or smart mode is selected in the draft.
     var strict: Bool { highSecurity || smartMode }
 
     var hasSavedConfiguration: Bool { savedProfile != nil || !enrollments.isEmpty }
-
-    var hasAlternateTransport: Bool {
-        guard let draft = try? draftProfile(), let alternate = alternateEnrollment(for: draft) else { return false }
-        return draft.allowsFallback(to: alternate.profile)
-    }
 
     /// The draft's next connection would install the 例外网络 layer's plain resolver instead of DNS
     /// over HTTPS (D13-TRUTH), as the extension decides it.
@@ -252,25 +251,21 @@ final class VPNController: ObservableObject {
         return ExemptionGate.installsResolver(enabled: exemptions.enabled, profile: draft)
     }
 
-    private var wantsFallback: Bool {
-        automaticFallback && hasAlternateTransport
-    }
-
     var canSave: Bool {
         guard canStart else { return false }
         return hasNewCredential || (try? draftProfile()) != savedProfile ||
-            wantsFallback != savedAutomaticFallback || autoConnectPaused
+            autoConnectPaused
     }
 
     /// A scanned primary code waits to be saved.
     var hasNewCredential: Bool { scannedCredential != nil }
 
     /// The draft differs from what is saved: a scanned code, changed switches or a changed
-    /// fallback choice. A paused auto-connect alone is not an unsaved change.
+    /// setting. A paused auto-connect alone is not an unsaved change.
     var hasUnsavedChanges: Bool {
         if hasNewCredential { return true }
         guard server != nil else { return false }
-        return (try? draftProfile()) != savedProfile || wantsFallback != savedAutomaticFallback
+        return (try? draftProfile()) != savedProfile
     }
 
     /// The saved servers, primary first.
@@ -287,8 +282,6 @@ final class VPNController: ObservableObject {
 
     /// The saved primary profile, read-only, for the protection rows shown while disconnected.
     var configuredProfile: VPNProfile? { savedProfile }
-    /// Automatic fallback as saved (a second profile is configured).
-    var configuredAutomaticFallback: Bool { savedAutomaticFallback }
 
     /// 追踪器拦截 in the draft: the user's choice, or D-11's default (on where 防止应用绕过 VPN is
     /// in force, as `VPNProfile` decides it).
@@ -364,9 +357,34 @@ final class VPNController: ObservableObject {
                     // Tried again at the next launch.
                 }
             }
-            if let existing,
-               let values = (existing.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
-                    .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues,
+            var existingValues = existing.flatMap {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+                    .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues
+            }
+            // A Cuven Solomon alternate an earlier version saved behind a Hysteria 2 primary: loaded as
+            // the primary below and saved as it, and the Hysteria 2 primary's keychain items go then.
+            var promotedReference: Data?
+            var hysteriaReferences: [Data] = []
+            // Hysteria 2 is no longer supported: its configuration and keys go, once, with a notice,
+            // unless a Cuven Solomon alternate takes its place.
+            if let existing, let values = existingValues, HysteriaMigration.removes(values) {
+                if let promoted = HysteriaMigration.promotedAlternate(values) {
+                    existingValues = promoted.values
+                    promotedReference = promoted.reference
+                    hysteriaReferences = (Self.credentialReferences(of: existing)
+                        + [values[TunnelConfiguration.credentialKey] as? Data].compactMap { $0 })
+                        .filter { $0 != promoted.reference }
+                } else {
+                    await removeHysteriaConfiguration(existing)
+                }
+            } else if let existingValues {
+                // An alternate an earlier version saved for automatic fallback (Hysteria 2) is not used:
+                // its key goes now, and the next save writes the configuration without it.
+                if let reference = HysteriaMigration.alternateCredential(existingValues) {
+                    KeychainCredential.remove(reference: reference)
+                }
+            }
+            if let existing, manager === existing, let values = existingValues,
                let data = values[TunnelConfiguration.profileKey] as? Data,
                let loaded = try? VPNProfile.decode(data) {
                 // TunnelCrack LocalNet: a profile saved under the old default that allowed the local
@@ -375,27 +393,21 @@ final class VPNController: ObservableObject {
                 let migrated = try? loaded.migratingLocalNetworkDefault()
                 if migrated != nil { notice = Self.localNetworkDefaultNotice }
                 let profile = migrated ?? loaded
-                if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
+                // A promoted alternate's key, not the Hysteria 2 primary's the configuration still names.
+                // The enrollment keeps the profile as saved, so `applyLocalNetworkGuardIfNeeded` sees a
+                // migrated one differ from it and saves the migration (else it never would without
+                // all-network routing, and the notice came back at every launch).
+                if let reference = promotedReference ?? (existing.protocolConfiguration as? NETunnelProviderProtocol)
                     .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
-                    enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
+                    setEnrollment(Enrollment(profile: loaded, reference: reference))
                 }
-                let alternateData = values[TunnelConfiguration.alternateProfileKey] as? Data
-                if let alternateData,
-                   let reference = values[TunnelConfiguration.alternateCredentialKey] as? Data,
-                   let alternateProfile = try? VPNProfile.decode(alternateData),
-                   alternateProfile.transport != profile.transport {
-                    enrollments[alternateProfile.transport] = Enrollment(profile: alternateProfile, reference: reference)
-                }
-                if VPNProfile.containsRemovedSettings(data) ||
-                    alternateData.map(VPNProfile.containsRemovedSettings) == true,
+                if VPNProfile.containsRemovedSettings(data),
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
                     notice = "早期版本的「阻止应用 UDP」设置已移除。应用 UDP（包括 WebRTC）现在经 VPN 隧道传输，目标站点看到的是 VPN 出口地址。"
                 }
                 // A restored 对比测试 run may adopt only the configuration read here.
                 ComparisonRecorder.shared.adoptLoaded(profile)
                 savedProfile = profile
-                savedAutomaticFallback = values[TunnelConfiguration.automaticFallbackKey] as? Bool ?? false
-                automaticFallback = savedAutomaticFallback
                 apply(profile)
                 refreshCredential()
                 autoConnectPaused = profile.connectsOnDemand && existing.isOnDemandEnabled == false
@@ -405,6 +417,27 @@ final class VPNController: ObservableObject {
                     .flatMap(ExemptionSettings.decode)?.revision ?? 0
                 providerTrackersRevision = (values[TunnelConfiguration.trackersKey] as? Data)
                     .flatMap(TrackerSettings.decode)?.revision ?? 0
+            }
+            // The promoted Cuven Solomon alternate is saved as the primary now: the extension still
+            // reads the Hysteria 2 configuration, which it cannot start. The Hysteria 2 keys go only
+            // once that save succeeded; a failed save is tried again at the next launch, nothing lost.
+            if let promotedReference, let existing, manager === existing {
+                if let profile = savedProfile {
+                    do {
+                        let primary = Enrollment(profile: profile, reference: promotedReference)
+                        try await writeConfiguration(primary: primary, onDemand: existing.isOnDemandEnabled,
+                                                     manager: existing)
+                        setEnrollment(primary)
+                        for reference in Set(hysteriaReferences) { KeychainCredential.remove(reference: reference) }
+                        try? await existing.loadFromPreferences()
+                        notice = [HysteriaMigration.promotedText, notice].compactMap { $0 }.joined(separator: "\n")
+                    } catch {
+                        // Tried again at the next launch.
+                    }
+                } else {
+                    // The alternate does not decode either: removed as an Hysteria 2 configuration is.
+                    await removeHysteriaConfiguration(existing)
+                }
             }
             // No configuration of this app was read (none exists, or it is unreadable): a restored
             // 对比测试 run belongs to none and ends.
@@ -418,6 +451,7 @@ final class VPNController: ObservableObject {
                 await self.syncExemptionsIfNeeded()
                 await self.syncTrackersIfNeeded()
                 await self.syncMailboxKeyIfNeeded()
+                await self.syncTransportIfNeeded()
                 self.startLocalNetworkMonitor()
                 await self.applyLocalNetworkGuardIfNeeded()
             }
@@ -455,6 +489,7 @@ final class VPNController: ObservableObject {
             await self.syncExemptionsIfNeeded()
             await self.syncTrackersIfNeeded()
             await self.syncMailboxKeyIfNeeded()
+            await self.syncTransportIfNeeded()
         }
     }
 
@@ -551,8 +586,7 @@ final class VPNController: ObservableObject {
     }
 
     /// Asks the running extension which protocol it uses. The outcome goes to 诊断 like every
-    /// provider message; without an answer, and with automatic fallback saved, the protocol is
-    /// unknown rather than assumed to be the primary's.
+    /// provider message; without an answer the protocol is the saved one (there is one profile).
     ///
     /// The extension also answers nil on purpose while its session is not ready, which with
     /// 例外网络 rules can last through a reconnect that iOS still reports as connected. So the
@@ -579,7 +613,7 @@ final class VPNController: ObservableObject {
                     noteActiveTransport(transport)
                     return
                 }
-                activeTransportUnknown = savedAutomaticFallback && enrollments.count > 1
+                activeTransportUnknown = false
             }
         }
     }
@@ -621,13 +655,8 @@ final class VPNController: ObservableObject {
         } catch {
             return error.localizedDescription
         }
-        switch role {
-        case .primary:
-            usePrimary(scanned)
-            return nil
-        case .alternate:
-            return await saveAlternate(scanned)
-        }
+        usePrimary(scanned)
+        return nil
     }
 
     /// Cancels a running registration. The server may still complete it; scanning the same code
@@ -648,15 +677,6 @@ final class VPNController: ObservableObject {
     private func registerDevice(_ code: MultiDeviceCode, role: ScanRole) async -> String? {
         // Before any network call: registering takes a device slot, so it never runs for a code
         // that could not be saved.
-        if role == .alternate {
-            guard manager != nil, let primaryProfile = savedProfile, enrollments[primaryProfile.transport] != nil,
-                  scannedCredential == nil else {
-                return "请先保存主服务器，再扫描备用服务器。"
-            }
-            guard primaryProfile.transport != .cuvenWG else {
-                return "备用服务器需要使用另一种协议。主服务器使用 \(primaryProfile.transport.title)。"
-            }
-        }
         let registrar = DeviceRegistrar()
         self.registrar = registrar
         deviceRegistration = .registering(codeName: code.name)
@@ -674,20 +694,13 @@ final class VPNController: ObservableObject {
         }
         let device = result.configuration.server.displayName
         // A rescan that changes nothing leaves the draft alone: no save and no restart.
-        if role == .primary, isSavedPrimary(result.configuration) {
+        if isSavedPrimary(result.configuration) {
             deviceRegistration = .registered(device: device, unchanged: true)
             return nil
         }
         deviceRegistration = .registered(device: device, unchanged: false)
-        switch role {
-        case .primary:
-            usePrimary(result.configuration)
-            return nil
-        case .alternate:
-            guard let message = await saveAlternate(result.configuration) else { return nil }
-            deviceRegistration = .failed(message: message)
-            return message
-        }
+        usePrimary(result.configuration)
+        return nil
     }
 
     /// The saved Cuven Solomon primary, shown in the draft without a pending scan, is this
@@ -730,64 +743,6 @@ final class VPNController: ObservableObject {
         }
     }
 
-    /// Saves a scanned code as the other protocol's profile next to the saved primary. It takes
-    /// the primary's switches where its server allows them.
-    private func saveAlternate(_ scanned: ScannedConfiguration) async -> String? {
-        guard let manager, let primaryProfile = savedProfile, let primary = enrollments[primaryProfile.transport],
-              scannedCredential == nil else {
-            return "请先保存主服务器，再扫描备用服务器。"
-        }
-        guard scanned.server.transport != primaryProfile.transport else {
-            return "备用服务器需要使用另一种协议。主服务器使用 \(primaryProfile.transport.title)。"
-        }
-        busy = true
-        // Only an always-on configuration can be changed while the tunnel runs (canEdit).
-        let restarts = tunnelRunning && primaryProfile.alwaysOn
-        // The restart keeps on-demand on, as a save does, so iOS blocks traffic meanwhile and
-        // starts the tunnel again if the app cannot. This also ends a pause iOS made.
-        let onDemand = primaryProfile.connectsOnDemand && (restarts || !autoConnectPaused)
-        // A save itself might make iOS stop the running tunnel.
-        if restarts { await announceStop() }
-        do {
-            let profile = try scanned.server.defaultProfile().withSwitches(of: primaryProfile)
-            let previousReference = enrollments[profile.transport]?.reference
-            let reference = try KeychainCredential.store(scanned.credential)
-            let alternate = Enrollment(profile: profile, reference: reference)
-            let fallback = savedAutomaticFallback && primaryProfile.allowsFallback(to: profile)
-            do {
-                try await writeConfiguration(
-                    primary: primary, alternate: alternate, fallback: fallback, onDemand: onDemand,
-                    manager: manager
-                )
-            } catch {
-                KeychainCredential.remove(reference: reference)
-                throw error
-            }
-            if let previousReference { KeychainCredential.remove(reference: previousReference) }
-            enrollments[profile.transport] = alternate
-            savedAutomaticFallback = fallback
-            if onDemand { autoConnectPaused = false }
-            error = nil
-            try await manager.loadFromPreferences()
-        } catch {
-            busy = false
-            refreshStatus()
-            return error.localizedDescription
-        }
-        guard restarts else {
-            busy = false
-            return nil
-        }
-        // The code is saved, so the scanner closes now. The restart runs on, still busy, while the
-        // main screen shows its progress and reports a failure.
-        applyingSettings = true
-        Task {
-            await self.restartTunnel(manager)
-            self.busy = false
-        }
-        return nil
-    }
-
     func save(connect: Bool) async {
         guard canStart, let manager else { return }
         busy = true
@@ -812,7 +767,7 @@ final class VPNController: ObservableObject {
             // removes duplicate configurations (诊断 rule 9 tells the user to connect for this).
             // A configuration from before the mailbox gets its key K when 连接 starts it (SPEC8-mailbox),
             // and a strict one from before F7 its device communication flag (iOS 17.4 or later).
-            if profile != savedProfile || hasNewCredential || wantsFallback != savedAutomaticFallback ||
+            if profile != savedProfile || hasNewCredential ||
                 autoConnectPaused || !manager.isEnabled || !Self.namesRuntimeExtension(manager) ||
                 !duplicateConfigurations.isEmpty || (!wasRunning && Self.mailboxKey(in: manager) == nil) ||
                 (!wasRunning && Self.needsDeviceCommunicationSave(manager)) {
@@ -843,8 +798,7 @@ final class VPNController: ObservableObject {
     }
 
     /// The relay segment of 测速 (SPEC11 §5) for the tunnel running now, or nil when there is none:
-    /// only a connected Cuven Solomon tunnel on its HTTPS relay has one (the primary or the
-    /// automatic-fallback server, whichever runs). The relay key stays in the keychain until the
+    /// only a connected Cuven Solomon tunnel on its HTTPS relay has one. The relay key stays in the keychain until the
     /// segment starts; it is read then, passed to the core once and never logged.
     func relaySpeedRequest() -> RelaySegmentRequest? {
         // A running protocol the controller does not know is never assumed to be the primary.
@@ -893,10 +847,7 @@ final class VPNController: ObservableObject {
         do {
             // iOS changed the configuration, so the copy in memory may be stale.
             try await manager.loadFromPreferences()
-            try await writeConfiguration(
-                primary: primary, alternate: alternateEnrollment(for: profile),
-                fallback: savedAutomaticFallback, onDemand: profile.connectsOnDemand, manager: manager
-            )
+            try await writeConfiguration(primary: primary, onDemand: profile.connectsOnDemand, manager: manager)
             autoConnectPaused = false
             // 始终开启已暂停 no longer holds.
             Self.removeStatusNotification()
@@ -1045,13 +996,8 @@ final class VPNController: ObservableObject {
         try await manager.loadFromPreferences()
         let updated = try profile.withAlwaysOn(false)
         let primary = Enrollment(profile: updated, reference: saved.reference)
-        let alternate = alternateEnrollment(for: updated)
-        try await writeConfiguration(
-            primary: primary, alternate: alternate, fallback: savedAutomaticFallback, onDemand: false,
-            manager: manager
-        )
-        enrollments[updated.transport] = primary
-        if let alternate { enrollments[alternate.profile.transport] = alternate }
+        try await writeConfiguration(primary: primary, onDemand: false, manager: manager)
+        setEnrollment(primary)
         savedProfile = updated
         alwaysOn = false
         autoConnectPaused = updated.connectsOnDemand
@@ -1122,8 +1068,6 @@ final class VPNController: ObservableObject {
         TrackerSettingsStore().remove()
         providerTrackersRevision = 0
         savedProfile = nil
-        savedAutomaticFallback = false
-        automaticFallback = false
         autoConnectPaused = false
         hasCredential = false
         connectionRequested = false
@@ -1140,8 +1084,6 @@ final class VPNController: ObservableObject {
 
     private func persist(_ profile: VPNProfile, manager: NETunnelProviderManager) async throws {
         let previousReference = enrollments[profile.transport]?.reference
-        let alternate = alternateEnrollment(for: profile)
-        let fallback = automaticFallback && alternate.map { profile.allowsFallback(to: $0.profile) } == true
         let reference: Data
         if let scannedCredential {
             reference = try KeychainCredential.store(scannedCredential)
@@ -1157,8 +1099,8 @@ final class VPNController: ObservableObject {
         }
         do {
             try await writeConfiguration(
-                primary: Enrollment(profile: profile, reference: reference), alternate: alternate,
-                fallback: fallback, onDemand: profile.connectsOnDemand, manager: manager
+                primary: Enrollment(profile: profile, reference: reference), onDemand: profile.connectsOnDemand,
+                manager: manager
             )
         } catch {
             if reference != previousReference { KeychainCredential.remove(reference: reference) }
@@ -1169,11 +1111,8 @@ final class VPNController: ObservableObject {
         }
         hasCredential = true
         scannedCredential = nil
-        enrollments[profile.transport] = Enrollment(profile: profile, reference: reference)
-        if let alternate { enrollments[alternate.profile.transport] = alternate }
+        setEnrollment(Enrollment(profile: profile, reference: reference))
         savedProfile = profile
-        savedAutomaticFallback = fallback
-        automaticFallback = fallback
         autoConnectPaused = false
         // The saved data no longer carries removed settings.
         notice = nil
@@ -1184,19 +1123,13 @@ final class VPNController: ObservableObject {
     /// Writes the system VPN configuration. On failure the manager is restored; the caller
     /// removes any credential it stored for this save.
     private func writeConfiguration(
-        primary: Enrollment, alternate: Enrollment?, fallback: Bool, onDemand: Bool,
-        manager: NETunnelProviderManager
+        primary: Enrollment, onDemand: Bool, manager: NETunnelProviderManager
     ) async throws {
         let profileData = try JSONEncoder().encode(primary.profile)
         var providerConfiguration: [String: Any] = [
             TunnelConfiguration.profileKey: profileData,
-            TunnelConfiguration.automaticFallbackKey: fallback,
             TunnelConfiguration.credentialKey: primary.reference
         ]
-        if let alternate {
-            providerConfiguration[TunnelConfiguration.alternateProfileKey] = try JSONEncoder().encode(alternate.profile)
-            providerConfiguration[TunnelConfiguration.alternateCredentialKey] = alternate.reference
-        }
         // Notification preferences, 例外网络 settings and the remembered 放行 travel next to the
         // profile (ConfigurationCarry).
         let carried = ConfigurationCarry.values(notifications: notificationPreferences, exemptions: exemptions,
@@ -1226,11 +1159,7 @@ final class VPNController: ObservableObject {
             providerConfiguration[TunnelConfiguration.mailboxKeyCreatedKey] = mailboxKeyCreated
         }
 
-        // With fallback the tunnel may carry traffic over either profile, so it gets the stricter
-        // routing of the two.
-        var policyProfiles = [primary.profile]
-        if fallback, let alternate { policyProfiles.append(alternate.profile) }
-        let routing = TunnelRoutingPolicy(profiles: policyProfiles, localNetwork: localNetworkVerdict)
+        let routing = TunnelRoutingPolicy(profiles: [primary.profile], localNetwork: localNetworkVerdict)
 
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = TunnelConfiguration.providerBundleIdentifier
@@ -1241,8 +1170,7 @@ final class VPNController: ObservableObject {
         // to this configuration by a digest of all of them (ConfigurationMirror.bound).
         let mirror = ConfigurationMirror(
             profile: profileData, credential: primary.reference,
-            alternateProfile: providerConfiguration[TunnelConfiguration.alternateProfileKey] as? Data,
-            alternateCredential: alternate?.reference, automaticFallback: fallback,
+            alternateProfile: nil, alternateCredential: nil, automaticFallback: false,
             notifications: providerConfiguration[TunnelConfiguration.notificationsKey] as? Data,
             trackers: providerConfiguration[TunnelConfiguration.trackersKey] as? Data,
             mailboxKey: mailboxKey, mailboxKeyCreated: mailboxKeyCreated,
@@ -1293,7 +1221,7 @@ final class VPNController: ObservableObject {
             adoptedMirror = mirror
         }
         // The saved configuration refers to these, and the enrollments still in memory may too.
-        let inUse = Set([primary.reference] + (alternate.map { [$0.reference] } ?? []) + enrollments.values.map(\.reference))
+        let inUse = Set([primary.reference] + enrollments.values.map(\.reference))
         await removeDuplicateConfigurations(keeping: inUse)
     }
 
@@ -1322,8 +1250,20 @@ final class VPNController: ObservableObject {
         }
     }
 
+    /// Removes a Hysteria 2 configuration an earlier version saved, with the keychain items it refers
+    /// to and the copies made for it, and says so once (the configuration is gone afterwards).
+    private func removeHysteriaConfiguration(_ configuration: NETunnelProviderManager) async {
+        for reference in Self.credentialReferences(of: configuration) { KeychainCredential.remove(reference: reference) }
+        try? await configuration.removeFromPreferences()
+        ConfigurationMirrorKeychain.removeAll()
+        SessionTicketKeychain.removeAll()
+        manager = NETunnelProviderManager()
+        duplicateConfigurations.removeAll { $0 === configuration }
+        notice = ProfileError.hysteriaRemovedText
+    }
+
     /// Every credential reference a configuration holds: the primary's (persistent reference and
-    /// providerConfiguration copy) and the alternate's.
+    /// providerConfiguration copy), and the automatic-fallback alternate an earlier version saved.
     nonisolated private static func credentialReferences(of manager: NETunnelProviderManager) -> [Data] {
         guard let configuration = manager.protocolConfiguration as? NETunnelProviderProtocol else { return [] }
         let values = configuration.providerConfiguration
@@ -1332,16 +1272,6 @@ final class VPNController: ObservableObject {
             values?[TunnelConfiguration.credentialKey] as? Data,
             values?[TunnelConfiguration.alternateCredentialKey] as? Data,
         ].compactMap { $0 }
-    }
-
-    /// The saved profile of the other protocol, with `primary`'s switches where its server
-    /// allows them; otherwise as it was saved.
-    private func alternateEnrollment(for primary: VPNProfile) -> Enrollment? {
-        guard let saved = enrollments.values.first(where: { $0.profile.transport != primary.transport }) else {
-            return nil
-        }
-        guard let aligned = try? saved.profile.withSwitches(of: primary) else { return saved }
-        return Enrollment(profile: aligned, reference: saved.reference)
     }
 
     /// A configuration of Cuven Solomon: it names this app's extension, or it holds a saved profile.
@@ -1376,7 +1306,8 @@ final class VPNController: ObservableObject {
         guard let server else { throw ProfileError.endpoint }
         let dns = dnsPreset?.values ?? savedCustomDNS ?? DNSPreset.cloudflare.values
         return try VPNProfile(
-            host: server.host, transport: server.transport, wireGuard: server.wireGuard, port: server.port,
+            host: server.host, transport: transport, wireGuard: server.wireGuard, rome: server.rome,
+            port: server.port,
             serverName: server.serverName, customDNSServers: dns.servers, useCustomDNS: dns.useCustom,
             autoConnect: autoConnect, requirePostQuantum: requirePostQuantum,
             blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
@@ -1405,7 +1336,8 @@ final class VPNController: ObservableObject {
         blockLAN = true
         preventBypass = true
         highSecurity = false
-        smartMode = server?.transport == .cuvenWG && server?.https3 == true
+        // A 2-in-1 server starts in 标准: 智能模式 has no Rome pairing, and switching is the point.
+        smartMode = server?.transport == .cuvenWG && server?.https3 == true && server?.hasBothProtocols != true
         experimentalShaping = false
         experiments = []
         // D-11: follows the draft's 防止应用绕过 VPN until the user sets the row.
@@ -1441,26 +1373,7 @@ final class VPNController: ObservableObject {
 
     // MARK: Draft editing (DESIGN-UI §5.6)
 
-    /// Makes the saved server of `transport` the draft primary, with the switches saved for it,
-    /// as a newly scanned code of another protocol would. No credential changes: on save, its
-    /// keychain item is kept and the former primary becomes the alternate.
-    func selectPrimary(_ transport: VPNTransport) {
-        guard canEdit, !hasNewCredential, transport != server?.transport,
-              let enrollment = enrollments[transport] else { return }
-        applySwitches(enrollment.profile)
-        // While the tunnel runs only an always-on configuration can be saved.
-        if tunnelRunning { alwaysOn = true }
-        server = ServerDetails(profile: enrollment.profile)
-        refreshCredential()
-        do {
-            _ = try draftProfile()
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    /// Drops unsaved edits: the saved profile and fallback choice again, or an empty draft when
+    /// Drops unsaved edits: the saved profile again, or an empty draft when
     /// nothing is saved. A scanned code that was not saved is forgotten.
     func discardDraft() {
         // Re-checked here: the discard confirmation can be answered after a save, reload or
@@ -1470,59 +1383,11 @@ final class VPNController: ObservableObject {
         error = nil
         if let savedProfile {
             apply(savedProfile)
-            automaticFallback = savedAutomaticFallback
         } else {
             server = nil
-            automaticFallback = false
             resetSwitches(for: nil)
         }
         refreshCredential()
-    }
-
-    /// Removes the saved alternate: saves the configuration without it (fallback off), deletes its
-    /// keychain item, and restarts a running always-on tunnel, as saving an alternate does.
-    /// Returns nil, or a message.
-    func removeAlternate() async -> String? {
-        guard canEdit, !hasNewCredential, let manager, let primaryProfile = savedProfile,
-              let primary = enrollments[primaryProfile.transport],
-              let alternate = enrollments.values.first(where: { $0.profile.transport != primaryProfile.transport })
-        else {
-            return "现在不能移除备用服务器。"
-        }
-        guard server?.transport == primaryProfile.transport else {
-            return "先保存或放弃未保存的更改。"
-        }
-        busy = true
-        // Only an always-on configuration can be changed while the tunnel runs (canEdit).
-        let restarts = tunnelRunning && primaryProfile.alwaysOn
-        let onDemand = primaryProfile.connectsOnDemand && (restarts || !autoConnectPaused)
-        if restarts { await announceStop() }
-        do {
-            // iOS may have changed the configuration, so the copy in memory may be stale.
-            try await manager.loadFromPreferences()
-            try await writeConfiguration(
-                primary: primary, alternate: nil, fallback: false, onDemand: onDemand, manager: manager
-            )
-        } catch {
-            busy = false
-            refreshStatus()
-            return "无法移除备用服务器。\(error.localizedDescription)"
-        }
-        // The configuration no longer refers to the item, so it can go.
-        KeychainCredential.remove(reference: alternate.reference)
-        enrollments[alternate.profile.transport] = nil
-        savedAutomaticFallback = false
-        automaticFallback = false
-        if onDemand { autoConnectPaused = false }
-        error = nil
-        try? await manager.loadFromPreferences()
-        if restarts {
-            await restartTunnel(manager)
-        } else {
-            refreshStatus()
-        }
-        busy = false
-        return nil
     }
 
     // MARK: Provider messages
@@ -1842,7 +1707,10 @@ extension VPNController {
     /// The VPN servers' host names; no rule may cover them.
     var exemptionServerHosts: [String] {
         var hosts: [String] = []
-        for host in [savedProfile?.host, server?.host] + enrollments.values.map(\.profile.host) {
+        // Rome's SNI too (its entrances are IPs, which rules cannot name; the placeholder host is not a name).
+        let profiles = [savedProfile] + enrollments.values.map(\.profile)
+        let names = [server?.host, server?.rome?.sni] + profiles.flatMap { [$0?.host, $0?.rome?.sni] }
+        for host in names where host != VPNProfile.romeHost {
             if let host, !hosts.contains(host) { hosts.append(host) }
         }
         return hosts
@@ -1852,7 +1720,7 @@ extension VPNController {
     /// saved configuration the draft's mode decides.
     var exemptionsAllowed: Bool {
         guard let savedProfile else { return smartMode || !highSecurity }
-        return ExemptionGate.allows(primary: savedProfile, alternate: alternateEnrollment(for: savedProfile)?.profile)
+        return ExemptionGate.allows(primary: savedProfile, alternate: nil)
     }
 
     /// Rules carry traffic now: the switch is on, there are rules, and the configuration allows them.
@@ -2178,6 +2046,66 @@ extension VPNController {
     }
 }
 
+// MARK: - One server, two protocols (ProtocolSwitch)
+
+extension VPNController {
+    /// How long a live switch may take: the engine brings the new protocol up while the old one runs
+    /// and answers once it carries new flows, or fails and stays.
+    static let protocolSwitchTimeout: Duration = .seconds(30)
+
+    /// Shows a one-line notice in the app's banner.
+    func showNotice(_ text: String) {
+        notice = text
+    }
+
+    /// Asks the running extension to move a 2-in-1 server to `target` without dropping the VPN. On
+    /// success the new protocol is saved as the server's own while the tunnel is down
+    /// (`syncTransportIfNeeded`); a failure keeps the old one and says so.
+    func switchProtocolLive(to target: VPNTransport) async {
+        guard let message = ProtocolSwitch.message(target), tunnelRunning, !switchingProtocol else { return }
+        let previous = savedProfile?.transport
+        switchingProtocol = true
+        defer { switchingProtocol = false }
+        let reply = await sendProviderData(message, timeout: Self.protocolSwitchTimeout)
+        let state = ProtocolSwitch.State.decode(reply: reply)
+        guard state?.ok == true, state?.activeTransport == target else {
+            if let state { protocolState = state }
+            // Still on the old protocol: the picker shows it again.
+            draftTransport = previous == target ? nil : previous
+            notice = ProtocolSwitch.failedNotice
+            return
+        }
+        protocolState = state
+        noteActiveTransport(target)
+        await syncTransportIfNeeded()
+    }
+
+    /// The engine's state from a statistics snapshot (provider message or mailbox).
+    func noteProtocolState(_ state: ProtocolSwitch.State?) {
+        guard let state, tunnelRunning else { return }
+        protocolState = state
+    }
+
+    /// Saves a 2-in-1 server's protocol chosen while connected, once the tunnel is down and nothing
+    /// else is saving, as the other per-key syncs do; in re-sign mode the whole configuration is
+    /// written (`rewriteMirroredConfiguration`).
+    func syncTransportIfNeeded() async {
+        guard let target = draftTransport, let profile = savedProfile, profile.transport != target,
+              profile.hasBothProtocols, idle, let manager, status == .disconnected || status == .invalid,
+              let saved = enrollments[profile.transport], let updated = try? profile.withTransport(target) else { return }
+        do {
+            try await writeConfiguration(primary: Enrollment(profile: updated, reference: saved.reference),
+                                         onDemand: manager.isOnDemandEnabled, manager: manager)
+        } catch {
+            return
+        }
+        setEnrollment(Enrollment(profile: updated, reference: saved.reference))
+        savedProfile = updated
+        apply(updated)
+        try? await manager.loadFromPreferences()
+    }
+}
+
 // MARK: - TunnelCrack LocalNet (LocalNetworkGuard)
 
 extension VPNController {
@@ -2206,12 +2134,13 @@ extension VPNController {
         // `load` moved the saved profile to the new 阻止局域网访问 default: saved with it now.
         let migrating = saved.profile != profile
         let primary = Enrollment(profile: profile, reference: saved.reference)
-        let alternate = alternateEnrollment(for: profile)
-        var profiles = [profile]
-        if savedAutomaticFallback, let alternate { profiles.append(alternate.profile) }
-        let wanted = TunnelRoutingPolicy(profiles: profiles, localNetwork: localNetworkVerdict).excludeLocalNetworks
+        let wanted = TunnelRoutingPolicy(profiles: [profile], localNetwork: localNetworkVerdict).excludeLocalNetworks
         guard migrating || (configured.includeAllNetworks && configured.excludeLocalNetworks != wanted) else { return }
         let running = tunnelRunning
+        // Without all-network routing, traffic would leave outside the tunnel while it restarts (as
+        // saving while connected is refused then): the migration waits until the tunnel is down. This
+        // runs again on network changes and when the app returns to the foreground.
+        if running && !configured.includeAllNetworks { return }
         busy = true
         defer { busy = false }
         if running {
@@ -2220,13 +2149,12 @@ extension VPNController {
         }
         do {
             try await manager.loadFromPreferences()
-            try await writeConfiguration(primary: primary, alternate: alternate, fallback: savedAutomaticFallback,
-                                         onDemand: manager.isOnDemandEnabled, manager: manager)
+            try await writeConfiguration(primary: primary, onDemand: manager.isOnDemandEnabled, manager: manager)
         } catch {
             applyingSettings = false
             return
         }
-        enrollments[profile.transport] = primary
+        setEnrollment(primary)
         try? await manager.loadFromPreferences()
         if running { await restartTunnel(manager) }
     }
@@ -2245,18 +2173,23 @@ extension VPNController {
     /// it was saved; does nothing outside mirror mode.
     @discardableResult
     func rewriteMirroredConfiguration(enablesOnDemand: Bool = false) async -> Bool {
-        guard configurationFromMirror, let manager, let profile = savedProfile,
-              let primary = enrollments[profile.transport] else { return false }
+        guard configurationFromMirror, let manager, let saved = savedProfile,
+              let enrollment = enrollments[saved.transport] else { return false }
+        // A 2-in-1 server's protocol chosen while connected goes with it (messages are refused here).
+        let profile = draftTransport.flatMap { saved.hasBothProtocols ? try? saved.withTransport($0) : nil } ?? saved
+        let primary = Enrollment(profile: profile, reference: enrollment.reference)
         let onDemand = manager.isOnDemandEnabled || enablesOnDemand
         do {
-            try await writeConfiguration(
-                primary: primary, alternate: alternateEnrollment(for: profile), fallback: savedAutomaticFallback,
-                onDemand: onDemand, manager: manager
-            )
+            try await writeConfiguration(primary: primary, onDemand: onDemand, manager: manager)
         } catch {
             return false
         }
         if enablesOnDemand { autoConnectPaused = false }
+        if profile != saved {
+            setEnrollment(primary)
+            savedProfile = profile
+            apply(profile)
+        }
         try? await manager.loadFromPreferences()
         return true
     }
@@ -2269,6 +2202,7 @@ extension VPNController {
     var mirroredChangesAwaitReconnect: Bool {
         configurationFromMirror && tunnelRunning && (
             adoptedMirror?.mailboxKey == nil ||
+            (draftTransport != nil && draftTransport != savedProfile?.transport) ||
             notificationPreferences.revision > providerNotificationsRevision ||
                 (exemptionsAllowed && exemptions.revision > providerExemptionsRevision) ||
                 trackerSettings.revision > providerTrackersRevision

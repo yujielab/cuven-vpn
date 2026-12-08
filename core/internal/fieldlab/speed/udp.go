@@ -400,13 +400,20 @@ func H3DownCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	prepare(&c, udpNotRun(protocols, preflight(path, protocols, set)))
 	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
+		var relayCPU, clientCPU time.Duration
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
 			job := Job{Kind: "h3-down", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute}
+			cpu := windowCPU(job.Warm, job.Measure) // the relay's and the client's CPU over the measured window
 			r, err := measure(b, s, job)
 			v = r.Mbit
+			relayCPU, clientCPU = cpu()
 			return err
 		})
-		return result(v, err, 0)
+		run := result(v, err, 0)
+		if err == nil {
+			run.Stats = &fieldlab.RunStats{ServerCPU: relayCPU, ClientCPU: clientCPU}
+		}
+		return run
 	})
 	judge(&c, path)
 	return c

@@ -343,7 +343,7 @@ enum ExtensionErasure {
 
     static let clearedKeys = [
         ExemptionSettingsStore.storageKey, NotificationPreferencesStore.storageKey, TerminalNoticeGate.storageKey,
-        AlertBudgetStore.storageKey, AdaptiveTransportSelector.storageKey,
+        AlertBudgetStore.storageKey, LegacyTransportOutcomes.storageKey,
     ]
 
     /// Whether a start with `generation` (the configuration's) clears, given the ones recorded.

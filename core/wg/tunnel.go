@@ -170,6 +170,9 @@ type Config struct {
 	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
 	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
 	LossRepair bool
+	// QUICAckDecimation makes the HTTPS/3 carrier acknowledge the relay's bulk downstream every 10 packets or a
+	// quarter RTT instead of every 2 (quic-go patch 28; SetQUICAckDecimation turns it on for every tunnel).
+	QUICAckDecimation bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -481,24 +484,25 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			resolved := cfg
 			resolved.TunnelCC = resolveTunnelCC(cfg)
 			pending, err := dialHTTPS3(ctx, https3Options{
-				headStart:    m.headStart,
-				endpoint:     endpoint,
-				authority:    cfg.Endpoint,
-				serverName:   cfg.ServerName,
-				roots:        cfg.RootCAs,
-				pin:          cfg.CertificatePin,
-				relayKey:     relayKey,
-				policy:       cfg.SizePolicy,
-				hint:         hint,
-				junk:         cfg.InitialJunk,
-				trm:          m.trm.wanted,
-				idleTimeout:  health.quicIdle,
-				keepAlive:    quicKeepAlive,
-				sessionCache: caches.quicTLS,
-				tokenStore:   caches.tokens,
-				persona:      caches.persona,
-				client:       m.trm.features(quicFeatures(cfg, resolved.TunnelCC, features)),
-				cc:           resolved.TunnelCC,
+				headStart:     m.headStart,
+				endpoint:      endpoint,
+				authority:     cfg.Endpoint,
+				serverName:    cfg.ServerName,
+				roots:         cfg.RootCAs,
+				pin:           cfg.CertificatePin,
+				relayKey:      relayKey,
+				policy:        cfg.SizePolicy,
+				hint:          hint,
+				junk:          cfg.InitialJunk,
+				ackDecimation: carrierAckDecimation(cfg),
+				trm:           m.trm.wanted,
+				idleTimeout:   health.quicIdle,
+				keepAlive:     quicKeepAlive,
+				sessionCache:  caches.quicTLS,
+				tokenStore:    caches.tokens,
+				persona:       caches.persona,
+				client:        m.trm.features(quicFeatures(cfg, resolved.TunnelCC, features)),
+				cc:            resolved.TunnelCC,
 			})
 			if err != nil {
 				return nil, err
