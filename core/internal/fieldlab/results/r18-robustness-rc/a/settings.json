@@ -1,0 +1,16 @@
+{
+  "N": 10,
+  "MaxRuns": 30,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 20000000000,
+  "Outage": 10000000000,
+  "Solomon": "高安全-rc=obf:1,transport:0,hs:1,ref:1,env:CUVEN_R18_RC=1,relay:-reliable-carriage=on;高安全=obf:1,transport:0,hs:1;标准=obf:1,transport:0,cc:0",
+  "Rivals": [
+    "wireguard",
+    "hysteria2-bbr",
+    "hysteria2-brutal",
+    "tuic-v5",
+    "vless-reality-vision"
+  ]
+}

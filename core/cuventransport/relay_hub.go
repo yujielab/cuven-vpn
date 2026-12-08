@@ -447,6 +447,13 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	if err != nil {
 		return err
 	}
+	// R18 reliable carriage: a Data message longer than ReliableMinMessage rides the request stream of a session
+	// granted rc; everything else stays a DATAGRAM (reliable_carriage.go).
+	if kind == Data && len(data) > ReliableMin() {
+		if r, ok := s.conn.(interface{ sendStream([]byte) bool }); ok && r.sendStream(packet) {
+			return nil
+		}
+	}
 	return s.conn.send(packet)
 }
 

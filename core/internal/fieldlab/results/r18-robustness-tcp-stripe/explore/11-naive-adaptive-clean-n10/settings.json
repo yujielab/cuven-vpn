@@ -1,0 +1,12 @@
+{
+  "N": 10,
+  "MaxRuns": 30,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 20000000000,
+  "Outage": 10000000000,
+  "Solomon": "优先TCP=obf:1,transport:1,ref:1;条带A6=obf:1,transport:1,relay:-tcp-stripe=6,env:CUVEN_TCP_STRIPE=6,env:CUVEN_TCP_STRIPE_ADAPTIVE=1,env:CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/final-a6.log;条带A12=obf:1,transport:1,relay:-tcp-stripe=12,env:CUVEN_TCP_STRIPE=12,env:CUVEN_TCP_STRIPE_ADAPTIVE=1,env:CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/final-a12.log",
+  "Rivals": [
+    "vless-reality-vision"
+  ]
+}

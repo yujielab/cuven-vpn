@@ -24,6 +24,9 @@ func init() {
 	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_LOWAT")); err == nil && b > 0 {
 		cuventransport.StripeLowat = b
 	}
+	if kb, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_HOLD_KB")); err == nil && kb > 0 {
+		cuventransport.StripeHoldBytes = kb << 10
+	}
 	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_NACK_MS")); err == nil && ms > 0 {
 		cuventransport.StripeNackDelay = time.Duration(ms) * time.Millisecond
 	}
@@ -38,9 +41,10 @@ func init() {
 				if err != nil {
 					return
 				}
-				fmt.Fprintf(f, "%s sessions %d joins %d refused %d held %d skipped %d late %d overflow %d codel %d resent %d nacks %d dups %d\n", time.Now().Format("15:04:05"),
-					c.Sessions.Load(), c.Joins.Load(), c.JoinsRefused.Load(), c.Held.Load(), c.Skipped.Load(), c.Late.Load(),
-					c.QueueOverflow.Load(), c.QueueCoDel.Load(), c.Resent.Load(), c.Nacks.Load(), c.Duplicates.Load())
+				members, overflow, codel, reseq, resent, nacks := cuventransport.StripeRelayLive()
+				fmt.Fprintf(f, "%s sessions %d joins %d refused %d | live: members %d overflow %d codel %d held %d skipped %d late %d dups %d maxheld %d resent %d nacks %d\n",
+					time.Now().Format("15:04:05"), c.Sessions.Load(), c.Joins.Load(), c.JoinsRefused.Load(), members, overflow, codel,
+					reseq.Held, reseq.Skipped, reseq.Late, reseq.Duplicates, reseq.MaxHeldBytes, resent, nacks)
 				f.Close()
 			}
 		}()

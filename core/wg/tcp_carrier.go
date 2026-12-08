@@ -157,6 +157,7 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 	if err != nil {
 		return nil, &tcpStageError{stage: "TCP connection", err: err}
 	}
+	netpath.ApplyLabCongestion(conn) // a no-op outside lab rows (netpath/labcc_linux.go)
 	counter := &countingConn{Conn: conn}
 	tlsOptions := chrometls.Options{
 		ServerName: serverName, RootCAs: o.roots, Pin: o.pin, SessionCache: o.sessionCache,
@@ -675,9 +676,6 @@ type tcpInfo struct {
 	srtt, rttvar                         time.Duration
 	segmentsIn, segmentsOut, retransmits uint64
 	bytesSent, bytesReceived             uint64
-	// outOfOrder counts segments that arrived ahead of a hole (Linux: packets; Darwin: bytes over a nominal
-	// segment), the receiver's view of loss on the path from the relay (tcp_stripe.go's adaptive rule).
-	outOfOrder uint64
 }
 
 // countingConn counts what the TCP connection reads and writes, for systems

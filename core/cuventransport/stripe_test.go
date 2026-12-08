@@ -94,6 +94,7 @@ func TestStripeReader(t *testing.T) {
 	stream = append(stream, 1, 2, 3)
 	stream = AppendStripeCapsule(stream, 0xfffffffe, big)
 	stream = AppendStripeNack(stream, []uint32{5, 0xffffffff})
+	stream = AppendStripeEnd(stream)
 	if n := len(AppendStripeCapsule(nil, 1, big)) - len(big); n != StripeCapsuleOverhead {
 		t.Fatalf("capsule overhead %d, want %d", n, StripeCapsuleOverhead)
 	}
@@ -104,7 +105,7 @@ func TestStripeReader(t *testing.T) {
 		seq     uint32
 		kind    StripeKind
 	}{{[]byte("first"), 7, StripeNumbered}, {[]byte("plain"), 0, StripePlain}, {big, 0xfffffffe, StripeNumbered},
-		{[]byte{0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff}, 0, StripeNack}} {
+		{[]byte{0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff}, 0, StripeNack}, {nil, 0, StripeEnd}} {
 		payload, seq, kind, err := r.Next(scratch[:])
 		if err != nil || !bytes.Equal(payload, want.payload) || seq != want.seq || kind != want.kind {
 			t.Fatalf("capsule %d: %d bytes, seq %d, kind %v, %v", i, len(payload), seq, kind, err)
@@ -538,5 +539,120 @@ func TestStripeSenderRepairs(t *testing.T) {
 	}
 	if resent, nacks := s.Counts(); resent != 2 || nacks != 1 {
 		t.Fatalf("counts %d %d", resent, nacks)
+	}
+}
+
+// TestStripeJudge: the adaptive rule's reading of one connection. Retransmissions with the round trip near its
+// minimum are the path's loss; retransmissions after the round trip rose are the connection filling its own
+// bottleneck and do not count; the window forgets after stripeLossWindow samples.
+func TestStripeJudge(t *testing.T) {
+	sample := func(ms int, out, retrans uint64) StripeSample {
+		return StripeSample{SRTT: time.Duration(ms) * time.Millisecond, Out: out, Retrans: retrans}
+	}
+	var random StripeJudge
+	var out, retrans uint64
+	for i, ms := range []int{80, 95, 99, 84, 127} { // 3 % loss at 80 ms: the round trip stays within 1.5 x 80 + 10
+		out, retrans = random.Add(sample(ms, uint64(100*(i+1)), uint64(3*(i+1))))
+	}
+	if out != 400 || retrans != 12 || !StripeLossy(out, retrans) {
+		t.Fatalf("random loss: %d sent, %d retransmitted in the window", out, retrans)
+	}
+	var queued StripeJudge
+	for i, ms := range []int{80, 120, 150, 158, 90} { // a drop-tail queue filled, then the loss
+		out, retrans = queued.Add(sample(ms, uint64(1000*(i+1)), uint64(10*i)))
+	}
+	if out != 4000 || retrans != 0 || StripeLossy(out, retrans) {
+		t.Fatalf("congestion loss counted: %d sent, %d retransmitted", out, retrans)
+	}
+	// Four quiet samples later the queue has left the window, and loss counts again.
+	for i := range 4 {
+		out, retrans = queued.Add(sample(82, uint64(5000+1000*(i+1)), uint64(40+20*(i+1))))
+	}
+	if out != 4000 || retrans != 80 || !StripeLossy(out, retrans) {
+		t.Fatalf("after the queue left the window: %d sent, %d retransmitted", out, retrans)
+	}
+	// The slack covers a short path's jitter; the rule needs traffic and a share of loss.
+	var short StripeJudge
+	short.Add(sample(5, 0, 0))
+	if _, retrans = short.Add(sample(17, 100, 5)); retrans != 5 {
+		t.Fatal("a 5 ms path's jitter read as a queue")
+	}
+	if _, retrans = short.Add(sample(30, 200, 9)); retrans != 0 {
+		t.Fatal("a 5 ms path at 30 ms not read as a queue")
+	}
+	for _, c := range []struct {
+		out, retrans uint64
+		want         bool
+	}{{19, 19, false}, {20, 1, true}, {1000, 4, false}, {1000, 5, true}, {0, 0, false}} {
+		if StripeLossy(c.out, c.retrans) != c.want {
+			t.Fatalf("StripeLossy(%d, %d) = %v", c.out, c.retrans, !c.want)
+		}
+	}
+}
+
+// TestStripeHint: the relay's loss report is one empty capsule, queued once however often the rule fires before a
+// writer takes it.
+func TestStripeHint(t *testing.T) {
+	s := NewStripeSender(func() {})
+	s.Hint()
+	s.Hint()
+	wire := s.Control(nil, new(int))
+	r := NewStripeReader(bytes.NewReader(wire))
+	var scratch [MaxDatagramSize]byte
+	if _, _, kind, err := r.Next(scratch[:]); err != nil || kind != StripeHint {
+		t.Fatalf("first capsule: kind %v, %v", kind, err)
+	}
+	if _, _, _, err := r.Next(scratch[:]); err != io.EOF {
+		t.Fatalf("a second hint was queued: %v", err)
+	}
+	s.Hint()
+	if len(s.Control(nil, new(int))) != len(wire) {
+		t.Fatal("no hint after the first was taken")
+	}
+}
+
+// TestStripeEvidence: one burst of lossy samples (a connection's own overshoot) is not a lossy path; lossy samples
+// that keep coming for a second and a half are, and the verdict ends with them.
+func TestStripeEvidence(t *testing.T) {
+	start := time.Unix(1000, 0)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	var burst StripeEvidence
+	for ms := 0; ms <= 1250; ms += 250 { // six lossy samples in a row: 1.25 s
+		if burst.Note(true, at(ms)) {
+			t.Fatalf("a burst of %d ms counted as a lossy path", ms)
+		}
+	}
+	for ms := 1500; ms <= 6000; ms += 250 {
+		if burst.Note(false, at(ms)) {
+			t.Fatal("a verdict without a lossy sample")
+		}
+	}
+	if burst.Note(true, at(6250)) || burst.Note(true, at(6500)) {
+		t.Fatal("the burst was remembered past the window")
+	}
+	var random StripeEvidence // 1 % loss on a slow connection: a lossy sample now and then
+	verdicts := 0
+	for ms := 0; ms <= 5000; ms += 250 {
+		lossy := ms%750 == 0
+		if random.Note(lossy, at(ms)) {
+			if ms < 1500 {
+				t.Fatalf("a verdict after %d ms", ms)
+			}
+			verdicts++
+		}
+	}
+	if verdicts < 4 {
+		t.Fatalf("%d verdicts in 5 s of steady loss", verdicts)
+	}
+}
+
+// TestStripeDemand: envelopes waiting at any of the last four samples count as demand.
+func TestStripeDemand(t *testing.T) {
+	var d StripeDemand
+	for i, c := range []struct{ waiting, want bool }{{false, false}, {true, true}, {false, true}, {false, true},
+		{false, true}, {false, false}, {false, false}, {true, true}} {
+		if got := d.Note(c.waiting); got != c.want {
+			t.Fatalf("sample %d: demand %v, want %v", i, got, c.want)
+		}
 	}
 }

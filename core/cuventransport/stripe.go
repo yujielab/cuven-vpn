@@ -47,6 +47,13 @@ import (
 //     envelopes, sends them again under their numbers on another member. A member stuck in a kernel
 //     retransmission timeout then costs the session about a round trip, not the timeout. The receiver drops the
 //     copy that arrives second.
+//   - Retiring a connection loses nothing: the client stops taking envelopes for it and ends its request body; the
+//     relay, at the body's end, stops too and sends a capsule of type stripeEndCapsule as its last; the client
+//     closes the connection when that arrives.
+//   - The adaptive rule (the client decides when to open connections) needs each sender's view of its own loss:
+//     the client judges its kernel's counters (StripeJudge), and the relay judges its own and sends a capsule of
+//     type stripeHintCapsule while its sender loses packets without a queue to blame. Nothing is sent on a path
+//     without such loss.
 //   - The scheduler is the pull of the writers: each member has one writer that takes a small batch from the shared
 //     queue whenever its connection accepts more. A member whose kernel is in loss recovery does not come back for
 //     more, so the others carry on (work conserving); TCP_NOTSENT_LOWAT keeps what a stalled member holds small.
@@ -63,6 +70,16 @@ const (
 	StripeSoloBatch = 16 << 10
 	// stripeNackCapsule is the capsule type of a repair request: 32-bit sequence numbers.
 	stripeNackCapsule = 0x3d
+	// stripeEndCapsule is the last capsule a member sends on a connection that is being retired: everything it had
+	// to send on it has been sent, so the other side may close the connection without losing an envelope.
+	stripeEndCapsule = 0x3e
+	// stripeHintCapsule is the relay's word to the client that its sender sees loss that is not its own queue's
+	// (StripeJudge) while it has data to send: the client's adaptive rule then opens a further connection, as it
+	// does for loss it sees on its own sender.
+	stripeHintCapsule = 0x3f
+	// StripeStall is how long one write to a joined connection may block before the connection is given up (its
+	// kernel has made no progress for that long); the client then opens another.
+	StripeStall = 10 * time.Second
 	// stripeWindow is the resequencer's reach in envelopes (a power of two).
 	stripeWindow = 4096
 	// stripeRing is how many sent envelopes a sender keeps for repair (a power of two; at most about 0.75 MB).
@@ -201,7 +218,132 @@ const (
 	StripeNumbered
 	// StripeNack is a repair request: the payload is its sequence numbers (ParseStripeNack).
 	StripeNack
+	// StripeEnd is the sender's last capsule on a connection it retires.
+	StripeEnd
+	// StripeHint is the relay's report of loss on its sender that more connections would help with.
+	StripeHint
 )
+
+// The adaptive rule's constants (both ends judge their own sender with them).
+const (
+	// StripeSampleEvery is how often a sender reads its connections' kernel counters.
+	StripeSampleEvery = 250 * time.Millisecond
+	// stripeLossWindow is how many samples a judgement looks back over.
+	stripeLossWindow = 4
+	// stripeGrowLoss and stripeGrowSegments: the path is lossy when at least this share of at least this many
+	// segments sent in the window were retransmissions.
+	stripeGrowLoss     = 0.005
+	stripeGrowSegments = 20
+	// stripeQueueRatio and stripeQueueSlack: a connection whose smoothed round trip rose above its minimum by more
+	// than this in the window had a queue on its path, and its retransmissions do not count.
+	stripeQueueRatio = 1.5
+	stripeQueueSlack = 10 * time.Millisecond
+)
+
+// StripeDemand remembers whether a sender had envelopes waiting at any of the last samples: with several
+// connections the queue is empty at most instants although the carrier is what holds the session back.
+type StripeDemand struct {
+	waited [stripeLossWindow]bool
+	next   int
+}
+
+// Note records one sample and reports whether any sample of the window had envelopes waiting.
+func (d *StripeDemand) Note(waiting bool) bool {
+	d.waited[d.next%len(d.waited)] = waiting
+	d.next++
+	for _, w := range d.waited {
+		if w {
+			return true
+		}
+	}
+	return false
+}
+
+// StripeSample is one reading of a connection's kernel counters by its sender.
+type StripeSample struct {
+	SRTT         time.Duration
+	Out, Retrans uint64 // cumulative segments sent and retransmitted
+}
+
+// StripeJudge keeps one connection's recent samples for the adaptive rule. Retransmissions count as the path's loss
+// only while the connection's smoothed round trip stays near its minimum: loss that comes with a standing queue is
+// the connection filling its own bottleneck, which more connections do not help (TCP Veno's distinction). A path
+// whose round trip jitters by more than the allowance is read as congested, and the session keeps one connection,
+// as today.
+type StripeJudge struct {
+	samples []StripeSample
+	min     time.Duration
+}
+
+// Add records a sample and returns the segments sent in the window and how many of them were retransmissions that
+// count (none while the window saw a queue).
+func (j *StripeJudge) Add(s StripeSample) (out, retrans uint64) {
+	if s.SRTT > 0 && (j.min == 0 || s.SRTT < j.min) {
+		j.min = s.SRTT
+	}
+	j.samples = append(j.samples, s)
+	if len(j.samples) > stripeLossWindow+1 {
+		j.samples = j.samples[1:]
+	}
+	first := j.samples[0]
+	out = s.Out - first.Out
+	if !j.queued() {
+		retrans = s.Retrans - first.Retrans
+	}
+	return out, retrans
+}
+
+func (j *StripeJudge) queued() bool {
+	limit := time.Duration(float64(j.min)*stripeQueueRatio) + stripeQueueSlack
+	for _, s := range j.samples {
+		if s.SRTT > limit {
+			return true
+		}
+	}
+	return false
+}
+
+// StripeLossy is the rule on a window's totals over a session's connections.
+func StripeLossy(out, retrans uint64) bool {
+	return out >= stripeGrowSegments && float64(retrans) >= stripeGrowLoss*float64(out)
+}
+
+// StripeEvidence turns a sender's lossy samples into the adaptive rule's verdict. Random loss keeps coming; a
+// connection's own overshoot (the end of slow start, a probe into a full queue) is one burst whose
+// retransmissions are over within a round trip or two. The path counts as lossy only while lossy samples within
+// the last stripeEvidenceWindow span at least stripeEvidenceSpan and number at least stripeEvidenceHits.
+type StripeEvidence struct {
+	hits []time.Time
+}
+
+const (
+	stripeEvidenceWindow = 3 * time.Second
+	stripeEvidenceSpan   = 1500 * time.Millisecond
+	stripeEvidenceHits   = 3
+)
+
+// Note records one sample's reading (lossy, by StripeLossy) and returns the verdict.
+func (e *StripeEvidence) Note(lossy bool, now time.Time) bool {
+	for len(e.hits) > 0 && now.Sub(e.hits[0]) > stripeEvidenceWindow {
+		e.hits = e.hits[1:]
+	}
+	if lossy {
+		e.hits = append(e.hits, now)
+	}
+	return lossy && len(e.hits) >= stripeEvidenceHits && now.Sub(e.hits[0]) >= stripeEvidenceSpan
+}
+
+// AppendStripeHint appends the relay's loss report.
+func AppendStripeHint(dst []byte) []byte {
+	dst = quicvarint.Append(dst, stripeHintCapsule)
+	return quicvarint.Append(dst, 0)
+}
+
+// AppendStripeEnd appends the capsule that ends a retiring connection's direction.
+func AppendStripeEnd(dst []byte) []byte {
+	dst = quicvarint.Append(dst, stripeEndCapsule)
+	return quicvarint.Append(dst, 0)
+}
 
 // AppendStripeNack appends a repair request for seqs (at most stripeNackMax of them).
 func AppendStripeNack(dst []byte, seqs []uint32) []byte {
@@ -256,6 +398,14 @@ func (s *StripeReader) Next(scratch []byte) (payload []byte, seq uint32, kind St
 			}
 			_, err := io.ReadFull(s.r, scratch[:n-4])
 			return scratch[:n-4], binary.BigEndian.Uint32(head[:]), StripeNumbered, err
+		case stripeEndCapsule:
+			if n == 0 {
+				return nil, 0, StripeEnd, nil
+			}
+		case stripeHintCapsule:
+			if n == 0 {
+				return nil, 0, StripeHint, nil
+			}
 		case stripeNackCapsule:
 			if n == 0 || n%4 != 0 || n > 4*stripeNackMax || n > len(scratch) {
 				return nil, 0, 0, errFrame
@@ -534,12 +684,13 @@ type StripeSender struct {
 	started chan struct{}
 	begin   sync.Once
 
-	mu     sync.Mutex
-	seq    uint32
-	ring   [stripeRing]stripeSent
-	ctl    []stripeControl
-	resent uint64
-	nacks  uint64
+	mu      sync.Mutex
+	seq     uint32
+	ring    [stripeRing]stripeSent
+	ctl     []stripeControl
+	hinting bool // a hint capsule waits in ctl
+	resent  uint64
+	nacks   uint64
 }
 
 type stripeSent struct {
@@ -553,6 +704,7 @@ type stripeControl struct {
 	capsule []byte
 	avoid   any // the member that must not carry it, while another may
 	since   time.Time
+	hint    bool
 }
 
 // NewStripeSender returns a sender whose control work wake announces.
@@ -622,6 +774,19 @@ func (s *StripeSender) Request(seqs []uint32) {
 	s.wake()
 }
 
+// Hint queues the relay's loss report for the client, unless one already waits.
+func (s *StripeSender) Hint() {
+	s.mu.Lock()
+	if s.hinting || len(s.ctl) >= 2*stripeNackMax {
+		s.mu.Unlock()
+		return
+	}
+	s.hinting = true
+	s.ctl = append(s.ctl, stripeControl{capsule: AppendStripeHint(nil), since: time.Now(), hint: true})
+	s.mu.Unlock()
+	s.wake()
+}
+
 // Pending reports whether control capsules wait that member may carry.
 func (s *StripeSender) Pending(member any) bool {
 	s.mu.Lock()
@@ -655,6 +820,9 @@ func (s *StripeSender) Control(buf []byte, member any) []byte {
 	for i := range s.ctl {
 		if s.ctl[i].eligible(member, now) {
 			buf = append(buf, s.ctl[i].capsule...)
+			if s.ctl[i].hint {
+				s.hinting = false
+			}
 		} else {
 			rest = append(rest, s.ctl[i])
 		}

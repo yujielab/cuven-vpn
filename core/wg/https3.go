@@ -252,6 +252,10 @@ type ownedDatagramSender interface {
 // tagSealed marks a queued data item that is a whole sealed buffer (H1): the prefix's room, then the envelope.
 const tagSealed = 2
 
+// tagStream marks a queued data envelope that rides the reliable request stream (R18 reliable carriage: a Data
+// message longer than cuventransport.ReliableMinMessage on a carrier granted rc).
+const tagStream = 4
+
 var _ carrierConn = (*https3Carrier)(nil)
 
 // https3ClientQUICConfig is the carrier's QUIC configuration before the persona and careful resume adjust it.
@@ -882,7 +886,7 @@ func (s *https3Carrier) writeLoop() {
 			// more than 32 bytes). Keepalives, handshakes, probes, cover,
 			// capsules and stream frames stay under the congestion window.
 			s.count(cuventransport.SendConnectUDPPath(bypassWriter{s.writer}, envelope))
-		case s.reliable:
+		case tag&tagStream != 0:
 			// R18 reliable carriage (reliable.go): the envelope goes as a capsule on the request stream.
 			if cuventransport.SendReliable(s.stream, envelope, s.reliableBacklog, s.ctx.Done(), &capsule) {
 				s.capsules.Add(1)

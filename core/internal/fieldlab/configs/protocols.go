@@ -381,6 +381,11 @@ func renderReality(lab Lab) (*Setup, error) {
 		stream := server["inbounds"].([]any)[0].(map[string]any)["streamSettings"].(map[string]any)
 		stream["sockopt"] = map[string]any{"tcpcongestion": cc}
 	}
+	// FIELDLAB_VLESS_CLIENT_CC does the same for the Xray client's sockets (cubic: a phone's kernel).
+	if cc := os.Getenv("FIELDLAB_VLESS_CLIENT_CC"); cc != "" {
+		stream := client["outbounds"].([]any)[0].(map[string]any)["streamSettings"].(map[string]any)
+		stream["sockopt"] = map[string]any{"tcpcongestion": cc}
+	}
 	if lab.LogLevel == "debug" { // the examples' level; Xray's default is warning
 		server["log"] = map[string]any{"loglevel": "debug"}
 		client["log"] = map[string]any{"loglevel": "debug"}

@@ -1,0 +1,338 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "7b534e0",
+  "when": "2026-12-08T04:20:58.446656274Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "kernel": "6.18.44-fc-v1362",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 3.76,
+    "loadEnd": 0.22,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk upload (counted at the receiver), 3 % loss: 20 Mbit/s 80 ms [sender set cubic]",
+      "metric": "goodput over 10s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "3 % loss: 20 Mbit/s 80 ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 优先TCP",
+          "protocol": "Solomon 优先TCP",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (7b534e0)",
+          "config": "Solomon mode 优先TCP: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "b99dc057f05981dbfb2c179ac2706125b7a45204722a6dfac0ea599d1323a009",
+          "binarySHA256": "b99dc057f05981dbfb2c179ac2706125b7a45204722a6dfac0ea599d1323a009",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0.6552537140863358,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0.8526348411818216,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0.8074486060419301,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 0.7717790537700292,
+            "sd": 0.10341211269880085,
+            "lo": 0.5148683909889983,
+            "hi": 1.0286897165510602,
+            "median": 0.8074486060419301,
+            "q1": 0.7313511600641329,
+            "q3": 0.8300417236118759,
+            "p10": 0.6856926924774547,
+            "p90": 0.8435975941538434,
+            "values": [
+              0.6552537140863358,
+              0.8526348411818216,
+              0.8074486060419301
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 0.7717790537700292,
+            "sd": 0.10341211269880085,
+            "lo": 0.5148683909889983,
+            "hi": 1.0286897165510602,
+            "median": 0.8074486060419301,
+            "q1": 0.7313511600641329,
+            "q3": 0.8300417236118759,
+            "p10": 0.6856926924774547,
+            "p90": 0.8435975941538434,
+            "values": [
+              0.6552537140863358,
+              0.8526348411818216,
+              0.8074486060419301
+            ]
+          }
+        },
+        {
+          "key": "vless-reality-vision",
+          "protocol": "vless-reality-vision",
+          "mode": "the proxy's own outer TCP: the namespaces' default reno (the driver's cubic ends at the SOCKS proxy)",
+          "version": "xray v1.260327.0 (h1:g4TzxMwyPrxslZh6uD+FiG3lXKTrnNO+b4ky2OhogHE=, built from source)",
+          "config": "VLESS + REALITY, Vision (Xray-core), fingerprint chrome, dest = the lab site. https://github.com/XTLS/Xray-examples/tree/167cded/VLESS-TCP-XTLS-Vision-REALITY (Xray-core v1.260327.0 (Xray 26.3.27); XTLS/Xray-examples 167cded): flow xtls-rprx-vision; dest 'A website that support TLS1.3 and h2'; client fingerprint chrome; shortIds include an empty one and a hex one. Lab: dest is the lab site (TLS 1.3 and h2, test certificate) in place of a real website; REALITY needs no certificate of its own. The examples set loglevel debug; the speed cells run at Xray's default (warning), the privacy rows at both. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "b99dc057f05981dbfb2c179ac2706125b7a45204722a6dfac0ea599d1323a009",
+          "binarySHA256": "07c0adc2a14c75f7a4fa13791bf457f503558b4b4624f8119d70028ba9f1e337",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0.7142883509433454,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 1.425ms over 2368 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0.9305706827663581,
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 1.1140569485416707,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 0.9196386607504582,
+            "sd": 0.20010838247172463,
+            "lo": 0.4225017603702483,
+            "hi": 1.416775561130668,
+            "median": 0.9305706827663581,
+            "q1": 0.8224295168548518,
+            "q3": 1.0223138156540144,
+            "p10": 0.757544817307948,
+            "p90": 1.0773596953866083,
+            "values": [
+              0.7142883509433454,
+              0.9305706827663581,
+              1.1140569485416707
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 0.9196386607504582,
+            "sd": 0.20010838247172463,
+            "lo": 0.4225017603702483,
+            "hi": 1.416775561130668,
+            "median": 0.9305706827663581,
+            "q1": 0.8224295168548518,
+            "q3": 1.0223138156540144,
+            "p10": 0.757544817307948,
+            "p90": 1.0773596953866083,
+            "values": [
+              0.7142883509433454,
+              0.9305706827663581,
+              1.1140569485416707
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bulk download, 3 % loss: 20 Mbit/s 80 ms [sender set cubic]",
+      "metric": "goodput over 10s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "3 % loss: 20 Mbit/s 80 ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 优先TCP",
+          "protocol": "Solomon 优先TCP",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (e27f316)",
+          "config": "Solomon mode 优先TCP: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "b99dc057f05981dbfb2c179ac2706125b7a45204722a6dfac0ea599d1323a009",
+          "binarySHA256": "b99dc057f05981dbfb2c179ac2706125b7a45204722a6dfac0ea599d1323a009",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 7.661820867698987,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 7.140921684006656,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 7.643625243310177,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 7.482122598338607,
+            "sd": 0.29562868288182703,
+            "lo": 6.747680965979092,
+            "hi": 8.216564230698122,
+            "median": 7.643625243310177,
+            "q1": 7.392273463658416,
+            "q3": 7.652723055504582,
+            "p10": 7.2414623958673605,
+            "p90": 7.658181742821225,
+            "values": [
+              7.661820867698987,
+              7.140921684006656,
+              7.643625243310177
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 7.482122598338607,
+            "sd": 0.29562868288182703,
+            "lo": 6.747680965979092,
+            "hi": 8.216564230698122,
+            "median": 7.643625243310177,
+            "q1": 7.392273463658416,
+            "q3": 7.652723055504582,
+            "p10": 7.2414623958673605,
+            "p90": 7.658181742821225,
+            "values": [
+              7.661820867698987,
+              7.140921684006656,
+              7.643625243310177
+            ]
+          }
+        },
+        {
+          "key": "vless-reality-vision",
+          "protocol": "vless-reality-vision",
+          "mode": "the proxy's own outer TCP: the namespaces' default reno (the driver's cubic ends at the SOCKS proxy)",
+          "version": "xray v1.260327.0 (h1:g4TzxMwyPrxslZh6uD+FiG3lXKTrnNO+b4ky2OhogHE=, built from source)",
+          "config": "VLESS + REALITY, Vision (Xray-core), fingerprint chrome, dest = the lab site. https://github.com/XTLS/Xray-examples/tree/167cded/VLESS-TCP-XTLS-Vision-REALITY (Xray-core v1.260327.0 (Xray 26.3.27); XTLS/Xray-examples 167cded): flow xtls-rprx-vision; dest 'A website that support TLS1.3 and h2'; client fingerprint chrome; shortIds include an empty one and a hex one. Lab: dest is the lab site (TLS 1.3 and h2, test certificate) in place of a real website; REALITY needs no certificate of its own. The examples set loglevel debug; the speed cells run at Xray's default (warning), the privacy rows at both. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "b99dc057f05981dbfb2c179ac2706125b7a45204722a6dfac0ea599d1323a009",
+          "binarySHA256": "07c0adc2a14c75f7a4fa13791bf457f503558b4b4624f8119d70028ba9f1e337",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 2.35ms over 1532 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 2.375ms over 1980 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 725µs over 2264 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0,
+              "harness": "void: bridge delivery lag p99 ≤ 650µs over 1499 packets exceeds 500µs",
+              "longestGapNs": 0
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0.8846877675306644,
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0.8445428628342473,
+              "longestGapNs": 0
+            }
+          ],
+          "capped": true,
+          "summary": {
+            "n": 2,
+            "mean": 0.8646153151824558,
+            "sd": 0.028386734340924192,
+            "lo": 0.6095747356461182,
+            "hi": 1.1196558947187936,
+            "median": 0.8646153151824558,
+            "q1": 0.8545790890083516,
+            "q3": 0.8746515413565601,
+            "p10": 0.848557353303889,
+            "p90": 0.8806732770610226,
+            "values": [
+              0.8846877675306644,
+              0.8445428628342473
+            ]
+          },
+          "cleanSummary": {
+            "n": 2,
+            "mean": 0.8646153151824558,
+            "sd": 0.028386734340924192,
+            "lo": 0.6095747356461182,
+            "hi": 1.1196558947187936,
+            "median": 0.8646153151824558,
+            "q1": 0.8545790890083516,
+            "q3": 0.8746515413565601,
+            "p10": 0.848557353303889,
+            "p90": 0.8806732770610226,
+            "values": [
+              0.8846877675306644,
+              0.8445428628342473
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so. Executed rival binaries (SHA-256): xray sha256 07c0adc2a14c75f7a4fa13791bf457f503558b4b4624f8119d70028ba9f1e337.",
+  "diagnostics": [
+    "n=3 \u003c 10: smoke run, not for publication"
+  ]
+}
