@@ -165,6 +165,12 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
+	// R18 udp-throttle (wg/throttle_fast.go): arm the throttle windows from TCP 加速's streams; the fast path.
+	wg.EnableThrottleStreamArm(os.Getenv("CUVEN_R18_THROTTLE_ARM") == "1")
+	wg.EnableFastThrottle(os.Getenv("CUVEN_R18_THROTTLE_FAST") == "1")
+	if p := os.Getenv("CUVEN_R18_THROTTLE_TRACE"); p != "" {
+		wg.SetThrottleFastTrace(p)
+	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}

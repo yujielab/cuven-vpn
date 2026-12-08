@@ -166,7 +166,11 @@ type carrierManager struct {
 	dial      carrierDialers
 	caches    *SessionCaches
 	health    healthConfig
-	obf       *clientObfuscation
+	// fast are the fast throttle path's parameters (throttle_fast.go).
+	fast fastParams
+	// fastOverride turns the fast path on for this manager alone (tests).
+	fastOverride bool
+	obf          *clientObfuscation
 	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
 	// its grant memory.
 	opening *openingScheduler
@@ -287,6 +291,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
+		fast:         fastDefaults,
 	}
 	m.pref.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)

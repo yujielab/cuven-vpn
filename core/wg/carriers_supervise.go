@@ -33,6 +33,8 @@ type supervisor struct {
 	upgradedOn   string
 
 	throttle throttleState
+	// fast is the policer-signature path to the TCP A/B (throttle_fast.go; off by default).
+	fast fastState
 	// arbiter decides and budgets every carrier change (carriers_throttle.go).
 	arbiter arbiter
 	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
@@ -91,6 +93,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
+		stopTimer(&s.fast.timer)
 		if m.pref.gap != nil {
 			m.pref.gap.Stop()
 		}
@@ -137,6 +140,8 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.closeWindow(ctx, s)
 		case <-timerC(s.throttle.trialTimer):
 			m.endTrial(ctx, s)
+		case <-timerC(s.fast.timer):
+			m.fastTick(ctx, s)
 		case <-timerC(s.upgradeTimer):
 			m.tryUpgrade(ctx, s)
 		case <-timerC(s.healthyTimer):
