@@ -1,0 +1,3366 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "9d8be33",
+  "when": "2026-12-08T04:15:57.508452067Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor",
+    "kernel": "6.18.44-fc-v1362",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.3,
+    "loadEnd": 0.31,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "inner QUIC (HTTP/3) download, 0 % loss, 80ms [sender set cubic]",
+      "metric": "goodput of an HTTP/3 bulk download through the row",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "0 % loss, 80ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "the outer QUIC NewReno (client and relay, the defaults) over the inner TCP's cubic",
+          "version": "this checkout (9d8be33)",
+          "config": "app defaults (标准, 流量混淆 平衡, MTU 1280), 传输方式 仅 HTTPS/3 (2); relay: cuven-wg-relay -https3 (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "binarySHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 13.065693538779833,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4350000000,
+                "clientCPUNs": 4620000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 15.400751145056995,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5460000000,
+                "clientCPUNs": 6120000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 15.031285096328475,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4400000000,
+                "clientCPUNs": 4760000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 15.319582412760036,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4370000000,
+                "clientCPUNs": 4710000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 14.832880095194925,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4720000000,
+                "clientCPUNs": 5210000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 12.82517743103955,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5010000000,
+                "clientCPUNs": 5570000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 14.926994217569725,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4330000000,
+                "clientCPUNs": 4660000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 14.841395734034894,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4460000000,
+                "clientCPUNs": 5090000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 15.400459011901964,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4630000000,
+                "clientCPUNs": 5120000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 14.357768368709907,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4650000000,
+                "clientCPUNs": 5500000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 12.9117879332213,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4720000000,
+                "clientCPUNs": 5380000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            }
+          ],
+          "summary": {
+            "n": 11,
+            "mean": 14.446706816781601,
+            "sd": 1.017816966856051,
+            "lo": 13.762970685775874,
+            "hi": 15.130442947787328,
+            "median": 14.841395734034894,
+            "q1": 13.711730953744869,
+            "q3": 15.175433754544255,
+            "p10": 12.9117879332213,
+            "p90": 15.400459011901964,
+            "values": [
+              13.065693538779833,
+              15.400751145056995,
+              15.031285096328475,
+              15.319582412760036,
+              14.832880095194925,
+              12.82517743103955,
+              14.926994217569725,
+              14.841395734034894,
+              15.400459011901964,
+              14.357768368709907,
+              12.9117879332213
+            ]
+          },
+          "cleanSummary": {
+            "n": 11,
+            "mean": 14.446706816781601,
+            "sd": 1.017816966856051,
+            "lo": 13.762970685775874,
+            "hi": 15.130442947787328,
+            "median": 14.841395734034894,
+            "q1": 13.711730953744869,
+            "q3": 15.175433754544255,
+            "p10": 12.9117879332213,
+            "p90": 15.400459011901964,
+            "values": [
+              13.065693538779833,
+              15.400751145056995,
+              15.031285096328475,
+              15.319582412760036,
+              14.832880095194925,
+              12.82517743103955,
+              14.926994217569725,
+              14.841395734034894,
+              15.400459011901964,
+              14.357768368709907,
+              12.9117879332213
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "binarySHA256": "4d0e564af39298ff092868127ccadc1ac21ba4e86dcf98d3b61162d13d282766",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 16.881032564004418,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 16.994135383377447,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.05441980119949,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 16.980311394926307,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 17.12771619313879,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 17.03419404675617,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 16.97418163549666,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 16.985636901225643,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 16.973233883548133,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 16.028090338780594,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 16.903295214245368,
+            "sd": 0.31405891247526724,
+            "lo": 16.678646610813995,
+            "hi": 17.12794381767674,
+            "median": 16.982974148075975,
+            "q1": 16.973470821535265,
+            "q3": 17.02417938091149,
+            "p10": 16.795738341482036,
+            "p90": 17.06174944039342,
+            "values": [
+              16.881032564004418,
+              16.994135383377447,
+              17.05441980119949,
+              16.980311394926307,
+              17.12771619313879,
+              17.03419404675617,
+              16.97418163549666,
+              16.985636901225643,
+              16.973233883548133,
+              16.028090338780594
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 16.903295214245368,
+            "sd": 0.31405891247526724,
+            "lo": 16.678646610813995,
+            "hi": 17.12794381767674,
+            "median": 16.982974148075975,
+            "q1": 16.973470821535265,
+            "q3": 17.02417938091149,
+            "p10": 16.795738341482036,
+            "p90": 17.06174944039342,
+            "values": [
+              16.881032564004418,
+              16.994135383377447,
+              17.05441980119949,
+              16.980311394926307,
+              17.12771619313879,
+              17.03419404675617,
+              16.97418163549666,
+              16.985636901225643,
+              16.973233883548133,
+              16.028090338780594
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "binarySHA256": "4d0e564af39298ff092868127ccadc1ac21ba4e86dcf98d3b61162d13d282766",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.60619091487181,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 17.60533711574815,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.425601564609376,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 17.60542571939139,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0,
+              "harness": "void: 4 bridge stalls (lag \u003e 5ms) in 25.183s, more than the 3 allowed",
+              "longestGapNs": 0
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 17.60514105573219,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 17.60690691846606,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 17.60724005825202,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 17.607446818742243,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 17.60468643751217,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 10,
+              "seed": 1592590346,
+              "value": 17.607067724599833,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 17.588104432792527,
+            "sd": 0.05710608519275567,
+            "lo": 17.547256038506006,
+            "hi": 17.628952827079047,
+            "median": 17.6058083171316,
+            "q1": 17.605190070736178,
+            "q3": 17.60702752306639,
+            "p10": 17.586777950221894,
+            "p90": 17.607260734301043,
+            "values": [
+              17.60619091487181,
+              17.60533711574815,
+              17.425601564609376,
+              17.60542571939139,
+              17.60514105573219,
+              17.60690691846606,
+              17.60724005825202,
+              17.607446818742243,
+              17.60468643751217,
+              17.607067724599833
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 17.588104432792527,
+            "sd": 0.05710608519275567,
+            "lo": 17.547256038506006,
+            "hi": 17.628952827079047,
+            "median": 17.6058083171316,
+            "q1": 17.605190070736178,
+            "q3": 17.60702752306639,
+            "p10": 17.586777950221894,
+            "p90": 17.607260734301043,
+            "values": [
+              17.60619091487181,
+              17.60533711574815,
+              17.425601564609376,
+              17.60542571939139,
+              17.60514105573219,
+              17.60690691846606,
+              17.60724005825202,
+              17.607446818742243,
+              17.60468643751217,
+              17.607067724599833
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon HTTPS/3",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": -2.3030965091077347,
+              "sd": 0.9391888383972089,
+              "lo": -2.9749050536937176,
+              "hi": -1.6312879645217517,
+              "median": -2.0351610613989752,
+              "q1": -2.257187365255587,
+              "q3": -1.6631272291423747,
+              "p10": -3.8547067842737883,
+              "p90": -1.5913233016530235,
+              "values": [
+                -3.815339025224585,
+                -1.5933842383204517,
+                -2.0231347048710155,
+                -1.6607289821662707,
+                -2.2948360979438664,
+                -4.209016615716619,
+                -2.047187417926935,
+                -2.1442411671907493,
+                -1.5727748716461694,
+                -1.6703219700706864
+              ]
+            },
+            "relative": -0.1362513332410348,
+            "verdict": "loss"
+          },
+          "all": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": -2.3030965091077347,
+              "sd": 0.9391888383972089,
+              "lo": -2.9749050536937176,
+              "hi": -1.6312879645217517,
+              "median": -2.0351610613989752,
+              "q1": -2.257187365255587,
+              "q3": -1.6631272291423747,
+              "p10": -3.8547067842737883,
+              "p90": -1.5913233016530235,
+              "values": [
+                -3.815339025224585,
+                -1.5933842383204517,
+                -2.0231347048710155,
+                -1.6607289821662707,
+                -2.2948360979438664,
+                -4.209016615716619,
+                -2.047187417926935,
+                -2.1442411671907493,
+                -1.5727748716461694,
+                -1.6703219700706864
+              ]
+            },
+            "relative": -0.1362513332410348,
+            "verdict": "loss"
+          },
+          "verdict": "loss",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon HTTPS/3",
+          "other": "hysteria2-brutal",
+          "cleanOnly": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": -3.1800149438522567,
+              "sd": 1.0774455322134484,
+              "lo": -3.9507194979036706,
+              "hi": -2.4093103898008428,
+              "median": -2.722878512556731,
+              "q1": -4.2171025492695495,
+              "q3": -2.3129615970437416,
+              "p10": -4.703748174709944,
+              "p90": -2.2067476232253673,
+              "values": [
+                -4.540497376091977,
+                -2.204585970691154,
+                -2.394316468280902,
+                -2.285843306631355,
+                -4.779963624692639,
+                -2.6799127008963346,
+                -2.7658443242171273,
+                -2.2069878068402797,
+                -3.2469180688022643,
+                -4.695279791378534
+              ]
+            },
+            "relative": -0.18080487047388735,
+            "verdict": "loss"
+          },
+          "all": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": -3.1800149438522567,
+              "sd": 1.0774455322134484,
+              "lo": -3.9507194979036706,
+              "hi": -2.4093103898008428,
+              "median": -2.722878512556731,
+              "q1": -4.2171025492695495,
+              "q3": -2.3129615970437416,
+              "p10": -4.703748174709944,
+              "p90": -2.2067476232253673,
+              "values": [
+                -4.540497376091977,
+                -2.204585970691154,
+                -2.394316468280902,
+                -2.285843306631355,
+                -4.779963624692639,
+                -2.6799127008963346,
+                -2.7658443242171273,
+                -2.2069878068402797,
+                -3.2469180688022643,
+                -4.695279791378534
+              ]
+            },
+            "relative": -0.18080487047388735,
+            "verdict": "loss"
+          },
+          "verdict": "loss",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "inner QUIC (HTTP/3) download, 10 % loss, 80ms [sender set cubic]",
+      "metric": "goodput of an HTTP/3 bulk download through the row",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "10 % loss, 80ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon HTTPS/3",
+          "protocol": "Solomon HTTPS/3",
+          "mode": "the outer QUIC NewReno (client and relay, the defaults) over the inner TCP's cubic",
+          "version": "this checkout (a3256a1)",
+          "config": "app defaults (标准, 流量混淆 平衡, MTU 1280), 传输方式 仅 HTTPS/3 (2); relay: cuven-wg-relay -https3 (installer defaults: NewReno, TCP carrier on, cover level ≤ 2) → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "binarySHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 11.68563977147226,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5590000000,
+                "clientCPUNs": 5830000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0.3388375526420085,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 530000000,
+                "clientCPUNs": 560000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 11.169118043086531,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4320000000,
+                "clientCPUNs": 4250000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 11.274525543835312,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4300000000,
+                "clientCPUNs": 4150000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 11.902284603392083,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5450000000,
+                "clientCPUNs": 5660000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 12.328642635636822,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5560000000,
+                "clientCPUNs": 5980000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 12.144438588373667,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5050000000,
+                "clientCPUNs": 5380000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 11.285858601400047,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 4450000000,
+                "clientCPUNs": 4360000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 10.574962435076053,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5010000000,
+                "clientCPUNs": 5020000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 10.877000559030353,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 5340000000,
+                "clientCPUNs": 5400000000,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 10.358130833394513,
+            "sd": 3.563411924872111,
+            "lo": 7.80919660298556,
+            "hi": 12.907065063803467,
+            "median": 11.28019207261768,
+            "q1": 10.950029930044398,
+            "q3": 11.848123395412127,
+            "p10": 9.551349946832648,
+            "p90": 12.162858993099983,
+            "values": [
+              11.68563977147226,
+              0.3388375526420085,
+              11.169118043086531,
+              11.274525543835312,
+              11.902284603392083,
+              12.328642635636822,
+              12.144438588373667,
+              11.285858601400047,
+              10.574962435076053,
+              10.877000559030353
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 10.358130833394513,
+            "sd": 3.563411924872111,
+            "lo": 7.80919660298556,
+            "hi": 12.907065063803467,
+            "median": 11.28019207261768,
+            "q1": 10.950029930044398,
+            "q3": 11.848123395412127,
+            "p10": 9.551349946832648,
+            "p90": 12.162858993099983,
+            "values": [
+              11.68563977147226,
+              0.3388375526420085,
+              11.169118043086531,
+              11.274525543835312,
+              11.902284603392083,
+              12.328642635636822,
+              12.144438588373667,
+              11.285858601400047,
+              10.574962435076053,
+              10.877000559030353
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "binarySHA256": "4d0e564af39298ff092868127ccadc1ac21ba4e86dcf98d3b61162d13d282766",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0.3246842878305594,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0.3074127580524575,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0.4072433092299123,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0.36754597427710406,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0.39826865806569645,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0.35289289565789805,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0.3625087817348627,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0.3976974477690562,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0.3664268420109221,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0.3300144203681484,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 0.3614695374996617,
+            "sd": 0.033603449049668416,
+            "lo": 0.3374327482234466,
+            "hi": 0.3855063267758768,
+            "median": 0.3644678118728924,
+            "q1": 0.3357340391905858,
+            "q3": 0.39015957939606816,
+            "p10": 0.32295713485274924,
+            "p90": 0.399166123182118,
+            "values": [
+              0.3246842878305594,
+              0.3074127580524575,
+              0.4072433092299123,
+              0.36754597427710406,
+              0.39826865806569645,
+              0.35289289565789805,
+              0.3625087817348627,
+              0.3976974477690562,
+              0.3664268420109221,
+              0.3300144203681484
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 0.3614695374996617,
+            "sd": 0.033603449049668416,
+            "lo": 0.3374327482234466,
+            "hi": 0.3855063267758768,
+            "median": 0.3644678118728924,
+            "q1": 0.3357340391905858,
+            "q3": 0.39015957939606816,
+            "p10": 0.32295713485274924,
+            "p90": 0.399166123182118,
+            "values": [
+              0.3246842878305594,
+              0.3074127580524575,
+              0.4072433092299123,
+              0.36754597427710406,
+              0.39826865806569645,
+              0.35289289565789805,
+              0.3625087817348627,
+              0.3976974477690562,
+              0.3664268420109221,
+              0.3300144203681484
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-brutal",
+          "protocol": "hysteria2-brutal",
+          "mode": "Brutal (QUIC, fixed send rate) over the proxied TCP's cubic (which ends at each proxy end)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, Brutal at 20/20 Mbit/s = the emulated path rate (best case for Brutal); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: Brutal (the client states the path's real up and down rates). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "794e03416364d64fa2760c10f4711af580ca158f2e16a52356f82f965d2bd2cf",
+          "binarySHA256": "4d0e564af39298ff092868127ccadc1ac21ba4e86dcf98d3b61162d13d282766",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0.3585459645148968,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 0.3213165723122042,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 0.35824816721430053,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 0.40615064968861725,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 4,
+              "seed": 1592590340,
+              "value": 0.36756564226708305,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 5,
+              "seed": 1592590341,
+              "value": 0.34733795393419414,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 6,
+              "seed": 1592590342,
+              "value": 0.355145209908152,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 7,
+              "seed": 1592590343,
+              "value": 0.38108960253948093,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 8,
+              "seed": 1592590344,
+              "value": 0.34498011207500123,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            },
+            {
+              "index": 9,
+              "seed": 1592590345,
+              "value": 0.35178913568616105,
+              "longestGapNs": 0,
+              "stats": {
+                "up": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "down": {
+                  "Sent": 0,
+                  "Delivered": 0,
+                  "Blackout": 0,
+                  "Blocked": 0,
+                  "Loss": 0,
+                  "Policer": 0,
+                  "Queue": 0,
+                  "BytesDelivered": 0
+                },
+                "maxLatenessNs": 0,
+                "serverCPUNs": 0,
+                "clientCPUNs": 0,
+                "senderRTOs": 0,
+                "senderRetransmits": 0,
+                "senderPathDrops": 0,
+                "upMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                },
+                "downMTU": {
+                  "Oversize": 0,
+                  "Fragmented": 0,
+                  "MaxSize": 0
+                }
+              }
+            }
+          ],
+          "summary": {
+            "n": 10,
+            "mean": 0.3592169010140091,
+            "sd": 0.022618239304439028,
+            "lo": 0.34303791143599816,
+            "hi": 0.37539589059202005,
+            "median": 0.35669668856122627,
+            "q1": 0.3484507493721859,
+            "q3": 0.3653107228290365,
+            "p10": 0.3426137580987215,
+            "p90": 0.38359570725439457,
+            "values": [
+              0.3585459645148968,
+              0.3213165723122042,
+              0.35824816721430053,
+              0.40615064968861725,
+              0.36756564226708305,
+              0.34733795393419414,
+              0.355145209908152,
+              0.38108960253948093,
+              0.34498011207500123,
+              0.35178913568616105
+            ]
+          },
+          "cleanSummary": {
+            "n": 10,
+            "mean": 0.3592169010140091,
+            "sd": 0.022618239304439028,
+            "lo": 0.34303791143599816,
+            "hi": 0.37539589059202005,
+            "median": 0.35669668856122627,
+            "q1": 0.3484507493721859,
+            "q3": 0.3653107228290365,
+            "p10": 0.3426137580987215,
+            "p90": 0.38359570725439457,
+            "values": [
+              0.3585459645148968,
+              0.3213165723122042,
+              0.35824816721430053,
+              0.40615064968861725,
+              0.36756564226708305,
+              0.34733795393419414,
+              0.355145209908152,
+              0.38108960253948093,
+              0.34498011207500123,
+              0.35178913568616105
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon HTTPS/3",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": 9.996661295894853,
+              "sd": 3.544950728908589,
+              "lo": 7.460932492003463,
+              "hi": 12.532390099786243,
+              "median": 10.8975703615946,
+              "q1": 10.600708287460808,
+              "q3": 11.468250829905216,
+              "p10": 9.190824513217573,
+              "p90": 11.801311799972815,
+              "values": [
+                11.360955483641701,
+                0.031424794589551,
+                10.761874733856619,
+                10.906979569558208,
+                11.504015945326387,
+                11.975749739978923,
+                11.781929806638804,
+                10.88816115363099,
+                10.20853559306513,
+                10.546986138662206
+              ]
+            },
+            "relative": 27.65561204698808,
+            "verdict": "lead"
+          },
+          "all": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": 9.996661295894853,
+              "sd": 3.544950728908589,
+              "lo": 7.460932492003463,
+              "hi": 12.532390099786243,
+              "median": 10.8975703615946,
+              "q1": 10.600708287460808,
+              "q3": 11.468250829905216,
+              "p10": 9.190824513217573,
+              "p90": 11.801311799972815,
+              "values": [
+                11.360955483641701,
+                0.031424794589551,
+                10.761874733856619,
+                10.906979569558208,
+                11.504015945326387,
+                11.975749739978923,
+                11.781929806638804,
+                10.88816115363099,
+                10.20853559306513,
+                10.546986138662206
+              ]
+            },
+            "relative": 27.65561204698808,
+            "verdict": "lead"
+          },
+          "verdict": "lead",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon HTTPS/3",
+          "other": "hysteria2-brutal",
+          "cleanOnly": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": 9.998913932380505,
+              "sd": 3.5504692278716257,
+              "lo": 7.459237706410523,
+              "hi": 12.538590158350488,
+              "median": 10.88657194650363,
+              "q1": 10.596626036476202,
+              "q3": 11.48281267258309,
+              "p10": 9.208736188733926,
+              "p90": 11.808494508789227,
+              "values": [
+                11.327093806957363,
+                0.017520980329804314,
+                10.81086987587223,
+                10.868374894146694,
+                11.534718961125,
+                11.981304681702628,
+                11.789293378465516,
+                10.904768998860566,
+                10.229982323001051,
+                10.525211423344192
+              ]
+            },
+            "relative": 27.83531037697627,
+            "verdict": "lead"
+          },
+          "all": {
+            "pairs": 10,
+            "diff": {
+              "n": 10,
+              "mean": 9.998913932380505,
+              "sd": 3.5504692278716257,
+              "lo": 7.459237706410523,
+              "hi": 12.538590158350488,
+              "median": 10.88657194650363,
+              "q1": 10.596626036476202,
+              "q3": 11.48281267258309,
+              "p10": 9.208736188733926,
+              "p90": 11.808494508789227,
+              "values": [
+                11.327093806957363,
+                0.017520980329804314,
+                10.81086987587223,
+                10.868374894146694,
+                11.534718961125,
+                11.981304681702628,
+                11.789293378465516,
+                10.904768998860566,
+                10.229982323001051,
+                10.525211423344192
+              ]
+            },
+            "relative": 27.83531037697627,
+            "verdict": "lead"
+          },
+          "verdict": "lead",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    }
+  ],
+  "method": "dns's speed cells (core/internal/fieldlab/speed: fresh bridge, origin and session per run; rows paired by run index and seed; clean-path preflight per row, a row that does not connect there is not run; void rules and the NOT COMPARABLE judgement as in speed_test.go) over tlab's rivals (core/internal/fieldlab/configs, each configured as its documentation recommends, cited per row) beside dns's rows, all on tlab's container. Rivals' clients run with QUIC_GO_DISABLE_GSO=true. The wireguard-go and amneziawg-go rivals are the rival binary with its own Linux offloads (not iOS-like), as shipped on Linux, unpatched; the iOS-like WireGuard reference for parity is dns's WireGuard row (vendored wireguard-go with fieldlab.NewNoOffloadBind). Row.Binary is the SHA-256 of the binary carrying the row's traffic (the rival's client; the runner itself for dns's rows), Row.Harness that of this test binary; every executed rival binary is listed at the end. Executed rival binaries (SHA-256): hysteria sha256 4d0e564af39298ff092868127ccadc1ac21ba4e86dcf98d3b61162d13d282766.",
+  "diagnostics": [
+    "CUVEN_FIELDLAB_PATHS=0 % loss, 80ms",
+    "CUVEN_FIELDLAB_SECONDS=20"
+  ]
+}
