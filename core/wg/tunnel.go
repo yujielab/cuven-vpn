@@ -676,11 +676,26 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			// the lookup finds nothing. shutdown also clears this.
 			public := keys.public
 			keepalive := func() {
+				if m.hib.on.Load() {
+					return // R18 prototype: nothing is sent while hibernated
+				}
 				if p := dev.LookupPeer(public); p != nil {
 					p.SendKeepalive()
 				}
 			}
 			m.peerKeepalive.Store(&keepalive)
+			// R18 prototype (carriers_hibernate.go): wireguard-go's own persistent keepalive stops while hibernated.
+			setKeepalive := func(seconds int) {
+				if seconds < 0 {
+					seconds = persistentKeepalive
+				}
+				if dev.LookupPeer(public) == nil {
+					return
+				}
+				_ = dev.IpcSet("public_key=" + hex.EncodeToString(public[:]) + "\nupdate_only=true\npersistent_keepalive_interval=" +
+					strconv.Itoa(seconds) + "\n")
+			}
+			m.hib.setKeepalive.Store(&setKeepalive)
 			if obf.ownsKeepalives() {
 				peer.SendKeepalive()
 			}

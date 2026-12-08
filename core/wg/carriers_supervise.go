@@ -46,6 +46,8 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
+	// hibTimer is the next idle-hibernation check (carriers_hibernate.go, R18 prototype).
+	hibTimer *time.Timer
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -91,6 +93,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
+		stopTimer(&s.hibTimer)
 		if m.pref.gap != nil {
 			m.pref.gap.Stop()
 		}
@@ -120,6 +123,10 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleStall(ctx, s)
 		case <-m.suspectCh:
 			m.handleSuspect(ctx, s)
+		case <-m.hibernateTimer(s, ac):
+			m.hibernate(s)
+		case <-m.hib.wakeCh:
+			m.hibernateResume(ctx, s)
 		case <-timerC(s.preTimer):
 			s.preTimer = nil
 			s.dropPredial()
@@ -243,6 +250,9 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 		m.endProbation(s)
 	}
 	s.dropPredial()
+	if ac == nil && m.hib.on.Load() {
+		return // hibernated: the next inner packet redials on the current path
+	}
 	if ac == nil {
 		m.recover(ctx, s)
 		return
@@ -552,7 +562,7 @@ func (m *carrierManager) redialAfterSleep(ctx context.Context, s *supervisor) {
 		return
 	}
 	m.idle.wakePending.Store(false)
-	if !m.staleAfterSleep() {
+	if !m.staleAfterSleep() || m.hib.on.Load() {
 		return
 	}
 	m.idle.wakeRedials.Add(1)
