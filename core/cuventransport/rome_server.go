@@ -649,6 +649,9 @@ func (s *RomeServer) settings(user *romeUser) rome.Settings {
 		set[rome.SettingResumeGraceMS] = uint64(s.opts.ResumeGrace / time.Millisecond)
 		set[rome.SettingResumeBuffer] = uint64(s.opts.ResumeBuffer)
 	}
+	if romeFECOffered() {
+		set[rome.SettingUDPFEC] = 1
+	}
 	return set
 }
 
