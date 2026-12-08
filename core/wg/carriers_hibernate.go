@@ -1,0 +1,174 @@
+package wg
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+)
+
+// Idle hibernation (R18 efficiency research; prototype, DEFAULT OFF, no gomobile entry).
+//
+// Today an idle tunnel keeps its carrier with keepalives: several hundred datagrams an hour leave the phone with no
+// app traffic, each a radio wake-up. WireGuard's default sends nothing while idle. With hibernation the tunnel
+// does the same: after hibernateAfter without an inner packet the supervisor closes the carrier (the ordinary
+// close of a carrier: QUIC's CONNECTION_CLOSE or TCP's FIN, as when a browser closes a tab's connection), stops
+// the WireGuard keepalives and sends nothing. The first inner packet the TUN hands over redials at once (the usual
+// race: 0-RTT where a ticket allows it), and what wireguard-go emits meanwhile (the data, or a handshake initiation
+// when its keys expired) is held, at most hibernateHold messages, and sent as the carrier comes up.
+//
+// What it gives up: while hibernated the relay cannot reach the client, so a packet for an idle inner flow from the
+// far side is lost (as with WireGuard without persistent keepalive behind NAT once the binding expires), and the
+// first packet after the pause waits for the redial (about one round trip with 0-RTT, the handshake otherwise).
+//
+// Wire: the idle rhythm changes from keepalives to silence, and a connection per activity burst appears. That is a
+// new rhythm; r18 stealth owns its measurement. 高安全模式 must refuse it until that exists.
+
+var (
+	hibernation atomic.Bool
+	// hibernateAfter is the idle time before the carrier is closed. A variable for the lab.
+	hibernateAfter = 45 * time.Second
+	// hibernateSettle delays the held messages after the redial (lab only, 0 by default).
+	hibernateSettle time.Duration
+)
+
+// EnableHibernation turns idle hibernation on or off (default off). Read by the supervisor as it goes idle.
+func EnableHibernation(on bool) { hibernation.Store(on) }
+
+// hibernateHold bounds the messages held while the carrier comes back.
+const hibernateHold = 32
+
+// HibernationStats counts hibernations and wakes, process-wide.
+type HibernationStats struct{ Slept, Woken, Held, Dropped uint64 }
+
+var hibernateCounters struct{ slept, woken, held, dropped atomic.Uint64 }
+
+// ReadHibernationStats returns the counters.
+func ReadHibernationStats() HibernationStats {
+	return HibernationStats{hibernateCounters.slept.Load(), hibernateCounters.woken.Load(),
+		hibernateCounters.held.Load(), hibernateCounters.dropped.Load()}
+}
+
+// hibernateState is the manager's side.
+type hibernateState struct {
+	on     atomic.Bool
+	wakeCh chan struct{}
+	mu     sync.Mutex
+	held   [][]byte
+	// setKeepalive sets wireguard-go's persistent keepalive (seconds; negative restores the configured one). Set by
+	// the tunnel once the peer is configured.
+	setKeepalive atomic.Pointer[func(seconds int)]
+}
+
+// hibernateWake is called for every inner packet the TUN hands to wireguard-go.
+func (m *carrierManager) hibernateWake() {
+	if m.hib.on.Load() {
+		dbg("%p inner packet while hibernated", m)
+		post(m.hib.wakeCh)
+	}
+}
+
+// hibernateHoldMessage takes a WireGuard message sent while hibernated: keepalives are dropped, data and
+// initiations are held for the carrier. It reports whether the tunnel is hibernated.
+func (m *carrierManager) hibernateHoldMessage(data []byte) bool {
+	if !m.hib.on.Load() {
+		return false
+	}
+	dbg("%p hold len=%d type=%d", m, len(data), data[0])
+	if isWireGuardKeepalive(data) {
+		hibernateCounters.dropped.Add(1)
+		return true
+	}
+	m.hib.mu.Lock()
+	if len(m.hib.held) < hibernateHold {
+		m.hib.held = append(m.hib.held, append([]byte(nil), data...))
+		hibernateCounters.held.Add(1)
+	} else {
+		hibernateCounters.dropped.Add(1)
+	}
+	m.hib.mu.Unlock()
+	post(m.hib.wakeCh) // a message with content: the tunnel is wanted
+	return true
+}
+
+// hibernateTimer returns the supervisor's timer to the next hibernation check, or nil.
+func (m *carrierManager) hibernateTimer(s *supervisor, ac *activeCarrier) <-chan time.Time {
+	if !hibernation.Load() || ac == nil || m.hib.on.Load() || m.allowed[CarrierUDP] {
+		stopTimer(&s.hibTimer)
+		return nil
+	}
+	if s.hibTimer == nil {
+		wait := hibernateAfter - time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load())
+		s.hibTimer = time.NewTimer(max(wait, time.Second))
+	}
+	return s.hibTimer.C
+}
+
+// hibernate closes the carrier if the tunnel has been idle for hibernateAfter.
+func (m *carrierManager) hibernate(s *supervisor) {
+	s.hibTimer = nil
+	ac := m.current.Load()
+	if ac == nil || !hibernation.Load() || s.throttle.trial != nil {
+		return
+	}
+	if time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load()) < hibernateAfter {
+		return // the next loop turn arms the timer for the rest
+	}
+	m.hib.on.Store(true)
+	dbg("%p hibernate", m)
+	if f := m.hib.setKeepalive.Load(); f != nil {
+		(*f)(0)
+	}
+	dbg("%p hibernate: keepalive off done", m)
+	m.watchdog.Pause()
+	s.dropPredial()
+	if m.current.CompareAndSwap(ac, nil) {
+		m.retire(ac, 0)
+	}
+	hibernateCounters.slept.Add(1)
+}
+
+// hibernateResume redials after the first inner packet and sends what was held.
+func (m *carrierManager) hibernateResume(ctx context.Context, s *supervisor) {
+	if !m.hib.on.Load() {
+		return
+	}
+	hibernateCounters.woken.Add(1)
+	dbg("%p resume", m)
+	if m.pathUsable() {
+		m.watchdog.Resume()
+	}
+	m.recover(ctx, s)
+	if hibernateSettle > 0 {
+		time.Sleep(hibernateSettle) // lab knob: is a carrier a few milliseconds old losing its first datagrams?
+	}
+	m.hib.on.Store(false)
+	if f := m.hib.setKeepalive.Load(); f != nil {
+		(*f)(-1)
+	}
+	m.hib.mu.Lock()
+	held := m.hib.held
+	m.hib.held = nil
+	m.hib.mu.Unlock()
+	for _, data := range held {
+		if isWireGuardInitiation(data) {
+			m.sendInitiation(data, sendq.Tag{})
+			continue
+		}
+		m.sendData(data)
+	}
+	drain(m.hib.wakeCh)
+}
+
+// hibDebug traces hibernation events to stderr (CUVEN_HIB_DEBUG, lab only).
+var hibDebug = os.Getenv("CUVEN_HIB_DEBUG") != ""
+
+func dbg(format string, args ...any) {
+	if hibDebug {
+		fmt.Fprintf(os.Stderr, time.Now().Format("05.000 ")+format+"\n", args...)
+	}
+}

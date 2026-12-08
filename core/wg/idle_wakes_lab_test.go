@@ -3,6 +3,7 @@ package wg
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,6 +142,8 @@ func (p *idleTap) window(from, to time.Time, tail time.Duration) (up, down, wake
 //	solomon-balanced  Solomon HTTPS/3, cover 平衡, today's defaults
 //	solomon-keepers   the same with 闲置时减少心跳 (EnableIdleKeepers; a process-wide switch, so it runs in a second
 //	                  window on its own)
+//	solomon-hibernate Solomon HTTPS/3, cover off, idle hibernation (EnableHibernation, R18 prototype; its own
+//	                  window, which starts once the tunnel has hibernated)
 //	wg                bare wireguard-go, no persistent keepalive (the WireGuard app's default)
 //	wg-ka25           bare wireguard-go, persistent keepalive 25 s (the value its documentation suggests behind NAT)
 //	hysteria2         the hysteria binary (CUVEN_HYSTERIA_BIN), defaults (keepAlivePeriod 10 s)
@@ -152,19 +156,25 @@ func TestIdleWakesLab(t *testing.T) {
 		measure = time.Duration(v) * time.Second
 	}
 	const settle = 20 * time.Second
-	arms := []string{"solomon-off", "solomon-balanced", "wg", "wg-ka25", "hysteria2", "solomon-keepers"}
+	arms := []string{"solomon-off", "solomon-balanced", "wg", "wg-ka25", "hysteria2", "solomon-keepers", "solomon-hibernate"}
 	if v := os.Getenv("CUVEN_IDLE_ARMS"); v != "" {
 		arms = strings.Split(v, ",")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*(measure+settle)+2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*(measure+settle)+4*time.Minute)
 	defer cancel()
 	var table strings.Builder
 	fmt.Fprintf(&table, "idle window %v after %v settle, loopback\n", measure, settle)
 	table.WriteString("| arm | client datagrams/h | relay datagrams/h | wake events/h | radio-on, 10 s tail |\n|---|---|---|---|---|\n")
-	phase := func(names []string, keepers bool) {
-		was := idleKeepers.Load()
+	phase := func(names []string, keepers, hibernate bool) {
+		was, wasHib := idleKeepers.Load(), hibernation.Load()
 		EnableIdleKeepers(keepers)
+		EnableHibernation(hibernate)
 		defer EnableIdleKeepers(was)
+		defer EnableHibernation(wasHib)
+		settle := settle
+		if hibernate {
+			settle = hibernateAfter + 15*time.Second // the window starts once the tunnel has hibernated
+		}
 		taps := map[string]*idleTap{}
 		for _, arm := range names {
 			if tap := startIdleArm(t, ctx, arm); tap != nil {
@@ -186,31 +196,38 @@ func TestIdleWakesLab(t *testing.T) {
 				float64(wakes)*perHour, 100*radio.Seconds()/measure.Seconds())
 		}
 	}
-	var first, second []string
+	var first, second, third []string
 	for _, arm := range arms {
-		if arm == "solomon-keepers" {
+		switch arm {
+		case "solomon-keepers":
 			second = append(second, arm)
-		} else {
+		case "solomon-hibernate":
+			third = append(third, arm)
+		default:
 			first = append(first, arm)
 		}
 	}
 	if len(first) > 0 {
-		phase(first, false)
+		phase(first, false, false)
 	}
 	if len(second) > 0 {
-		phase(second, true)
+		phase(second, true, false)
+	}
+	if len(third) > 0 {
+		phase(third, false, true)
+		t.Logf("hibernation: %+v", ReadHibernationStats())
 	}
 	t.Log("\n" + table.String())
 }
 
 func startIdleArm(t *testing.T, ctx context.Context, arm string) *idleTap {
 	switch arm {
-	case "solomon-off", "solomon-balanced", "solomon-keepers":
+	case "solomon-off", "solomon-balanced", "solomon-keepers", "solomon-hibernate":
 		env := newTestEnv(t, true, 0)
 		tap := startIdleTap(t, env.relayAddr)
 		cfg := env.cfg
 		cfg.Endpoint = tap.addr.String()
-		if arm != "solomon-off" {
+		if arm != "solomon-off" && arm != "solomon-hibernate" {
 			cfg.Obfuscation = cover.Balanced
 		}
 		client, err := Open(ctx, cfg, 1280)
@@ -284,4 +301,97 @@ func startIdleArm(t *testing.T, ctx context.Context, arm string) *idleTap {
 	}
 	t.Fatalf("unknown arm %q", arm)
 	return nil
+}
+
+// TestHibernateResumeLab measures what the first packet after a hibernation pays (R18 prototype): the tunnel
+// hibernates, the app writes ONE inner packet, and the time until that packet reaches the server's TUN is the resume
+// delay (the redial plus the held message's delivery). Then a round trip in both directions must work. Loopback, so
+// the figure is the mechanism's own time; in the field add the path's round trips (one with 0-RTT). n =
+// CUVEN_PERF_RUNS (default 10); the "-rekey" case expires WireGuard's keypairs first, so the held message is a
+// handshake initiation.
+func TestHibernateResumeLab(t *testing.T) {
+	perfRequire(t)
+	n := 10
+	if os.Getenv(perfRunsEnv) != "" {
+		n = perfRuns()
+	}
+	if v := os.Getenv("CUVEN_INIT_RESEND"); v != "" {
+		wasResend := initiationResend.Load()
+		EnableInitiationResend(v == "1")
+		t.Cleanup(func() { EnableInitiationResend(wasResend) })
+	}
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_HIB_SETTLE_MS")); err == nil {
+		hibernateSettle = time.Duration(v) * time.Millisecond
+		t.Cleanup(func() { hibernateSettle = 0 })
+	}
+	was, wasAfter := hibernation.Load(), hibernateAfter
+	EnableHibernation(true)
+	hibernateAfter = 2 * time.Second
+	t.Cleanup(func() { EnableHibernation(was); hibernateAfter = wasAfter })
+	var table strings.Builder
+	table.WriteString("| case | n | p50 ms | p95 ms | max ms |\n|---|---|---|---|---|\n")
+	for _, c := range []string{"resume", "resume-rekey"} {
+		var samples []time.Duration
+		for run := range n {
+			t.Run(fmt.Sprintf("%s/run%d", c, run+1), func(t *testing.T) {
+				env := newTestEnv(t, true, 0)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				client, err := Open(ctx, env.cfg, 1280)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
+				for !client.mgr.hib.on.Load() {
+					select {
+					case <-ctx.Done():
+						t.Fatal("the tunnel did not hibernate")
+					case <-time.After(50 * time.Millisecond):
+					}
+				}
+				if got := client.Carrier(); got != "" {
+					t.Fatalf("hibernated with carrier %q", got)
+				}
+				if c == "resume-rekey" {
+					public, _ := base64.StdEncoding.DecodeString(env.cfg.PeerPublicKey)
+					var key device.NoisePublicKey
+					copy(key[:], public)
+					time.Sleep(3 * device.HandshakeInitationRate)
+					client.device.LookupPeer(key).ExpireCurrentKeypairs()
+				}
+				drainEgress(env)
+				reconnectSequence++
+				packet := itestNumberedPacket(itestClient, itestServer, reconnectSequence)
+				start := time.Now()
+				perfPush(client.tun, packet, ctx.Done()) // through the TUN, as an app's packet arrives: ONE packet
+				for {
+					select {
+					case got := <-env.server.tun.egress:
+						if len(got) >= itestNumbered && binary.BigEndian.Uint64(got[itestNumbered-8:]) == reconnectSequence {
+							samples = append(samples, time.Since(start))
+							assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
+							return
+						}
+					case <-ctx.Done():
+						var dump strings.Builder
+						_ = pprof.Lookup("goroutine").WriteTo(&dump, 1)
+						for _, g := range strings.Split(dump.String(), "\n\n") {
+							if strings.Contains(g, "supervise") || strings.Contains(g, "hibernate") {
+								t.Log(g)
+							}
+						}
+						t.Logf("hib on=%v stats=%+v carrier=%q", client.mgr.hib.on.Load(), ReadHibernationStats(), client.Carrier())
+						t.Fatal("the first packet after hibernation never arrived")
+					}
+				}
+			})
+		}
+		if len(samples) > 0 {
+			p50, p95, worst, _ := reconnectQuantiles(samples)
+			fmt.Fprintf(&table, "| %s | %d | %.0f | %.0f | %.0f |\n", c, len(samples), ms(p50), ms(p95), ms(worst))
+			t.Logf("%s samples (ms): %v", c, reconnectMillis(samples))
+		}
+	}
+	t.Logf("\n%s\nhibernation: %+v", table.String(), ReadHibernationStats())
 }
