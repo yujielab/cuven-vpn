@@ -463,6 +463,8 @@ type itestForwarder struct {
 	delay   atomic.Int64 // time.Duration in each direction; 0 forwards at once.
 	mtu     atomic.Int64 // drops UDP payloads larger than this in each direction; 0 drops none.
 	loss    atomic.Int64 // drops this many datagrams per million at random, in each direction (LOSSY-1's test)
+	// observe, when set, sees each datagram the forwarder accepts as it arrives: its direction and size.
+	observe atomic.Pointer[func(up bool, size int)]
 	delayed chan itestDelayed
 	done    chan struct{}
 	mu      sync.Mutex
@@ -541,6 +543,9 @@ func (f *itestForwarder) run() {
 		if err != nil || f.blocked.Load() || f.tooLarge(n) {
 			continue
 		}
+		if observe := f.observe.Load(); observe != nil {
+			(*observe)(true, n)
+		}
 		if upstream := f.flow(client); upstream != nil {
 			f.send(buf[:n], func(packet []byte) { _, _ = upstream.Write(packet) })
 		}
@@ -570,6 +575,9 @@ func (f *itestForwarder) flow(client netip.AddrPort) *net.UDPConn {
 			}
 			if err != nil || f.blocked.Load() || f.tooLarge(n) {
 				continue
+			}
+			if observe := f.observe.Load(); observe != nil {
+				(*observe)(false, n)
 			}
 			f.send(buf[:n], func(packet []byte) { _, _ = f.front.WriteToUDPAddrPort(packet, client) })
 		}

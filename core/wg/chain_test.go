@@ -1,10 +1,12 @@
 package wg
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +43,11 @@ func TestChainMode(t *testing.T) {
 			<-bDone
 		}
 	})
+	// upstreams are A's carriers to B. "B gone" closes them as well as B's listeners: B's serve returns before every
+	// session handler it started has unwound, and under heavy parallel load one of them could still forward a packet
+	// that A wrote after the stop (the flake this guards against). A vanished B can do neither.
+	var upMu sync.Mutex
+	var upstreams []io.Closer
 	pin := sha256.Sum256(bLeaf)
 	target := carrierdial.Target{Addr: bListener.Addr().(*net.TCPAddr).AddrPort(), Pin: pin[:], RelayKey: bKey}
 
@@ -48,8 +55,16 @@ func TestChainMode(t *testing.T) {
 	// which must stay silent.
 	a := itestStart(t, cuventransport.RelayConfig{
 		Negotiation: cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegCH),
-			Extras:   func(cuventransport.NegSet) cuventransport.RelayExtras { return cuventransport.RelayExtras{Hops: 2} },
-			Upstream: func(ctx context.Context) (io.ReadWriteCloser, error) { return carrierdial.Dial(ctx, target) }},
+			Extras: func(cuventransport.NegSet) cuventransport.RelayExtras { return cuventransport.RelayExtras{Hops: 2} },
+			Upstream: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				up, err := carrierdial.Dial(ctx, target)
+				if err == nil {
+					upMu.Lock()
+					upstreams = append(upstreams, up)
+					upMu.Unlock()
+				}
+				return up, err
+			}},
 	}, cuventransport.HTTPS3Options{})
 	// The device keeps its WireGuard keys for B's server and its relay key for A.
 	cfg := b.cfg
@@ -74,11 +89,31 @@ func TestChainMode(t *testing.T) {
 	stopB()
 	<-bDone
 	stopped = true
-	_ = client.WritePacket(makeTestPacket(itestClient, itestServer, 64))
-	select {
-	case <-b.server.tun.egress:
-		t.Fatal("a packet reached WireGuard with the next relay down")
-	case <-time.After(2 * time.Second):
+	upMu.Lock()
+	for _, up := range upstreams {
+		_ = up.Close()
+	}
+	upMu.Unlock()
+	// Only the probe counts: anything the round trip left queued at B's WireGuard is drained first.
+	for drained := false; !drained; {
+		select {
+		case <-b.server.tun.egress:
+		default:
+			drained = true
+		}
+	}
+	probe := itestNumberedPacket(itestClient, itestServer, 0xc4a1)
+	_ = client.WritePacket(probe)
+	deadline := time.After(2 * time.Second)
+	for waiting := true; waiting; {
+		select {
+		case got := <-b.server.tun.egress:
+			if bytes.Equal(got, probe) {
+				t.Fatal("a packet reached WireGuard with the next relay down")
+			}
+		case <-deadline:
+			waiting = false
+		}
 	}
 	if last, err := lastHandshake(a.server.dev); err != nil || last != 0 {
 		t.Fatal("relay A fell back to its own WireGuard")

@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
 // DESIGN17 E4, the relay's hook: a session granted a downlink controller (NEG tcc: 断路器; bb3: BBRv3) gets it on its
@@ -42,6 +44,15 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 	case want.Has(NegBB1):
 		controller = NegBB1
 	}
+	if controller == NegBB1 && bb1TrmLossTol(granted, h.tcpTerm != nil) {
+		// The relay's -trm-cc losstol downlink rather than plain BBRv1 (the shipped 标准 client asks bb1, which used to
+		// override it: 1.9 Mbit/s at 30 % loss). The grant stays: losstol is BBRv1 that pays the random loss back.
+		noCC := granted
+		noCC.bits &^= downlinkCC
+		if h.applyTrmDownlink(conn, noCC) { // counted in cc_trm_losstol
+			return granted, headers
+		}
+	}
 	if DownlinkSwitch != nil && switchDownlink(conn, controller) == nil {
 		switch controller {
 		case NegBB3:
@@ -57,6 +68,21 @@ func (h *relayHub) applyDownlinkCC(conn *quic.Conn, granted grant, headers relay
 	granted.bits &^= downlinkCC
 	headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	return granted, headers
+}
+
+// DownLossTolForBB1 (relay env CUVEN_R18_DOWN_LOSSTOL=1, off by default) makes a trm session's bb1 grant get the
+// trm downlink's loss-tolerant controller (TrmLossTolerant, -trm-cc losstol) instead of plain BBRv1. Read when a
+// session's downlink controller is installed.
+var DownLossTolForBB1 = func() *atomic.Bool {
+	var b atomic.Bool
+	b.Store(os.Getenv("CUVEN_R18_DOWN_LOSSTOL") == "1")
+	return &b
+}()
+
+// bb1TrmLossTol reports whether a bb1 grant gets the loss-tolerant controller: the switch is on, the session was
+// granted trm on a relay serving TCP-TERM (tcpTerm), and the relay's trm downlink is the loss-tolerant one.
+func bb1TrmLossTol(granted grant, tcpTerm bool) bool {
+	return DownLossTolForBB1.Load() && tcpTerm && granted.bits.Has(NegTrm) && TrmLossTolerant != nil && TrmLossTolerant()
 }
 
 var errDownlinkSwitch = errors.New("downlink controller switch panicked")
@@ -83,13 +109,13 @@ func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters)
 			return police.Wrap(trmRomeController()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
 		}
 		// Guarded like the BBRv1 arm (police.Wrap), so the two arms differ only in the controller.
-		return police.Wrap(losstol.NewQUIC()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
+		return police.Wrap(solcc.LossTol()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
 	}
 	if TrmBBR3 != nil && TrmBBR3() {
 		// BBRv3 owns its policer model (shield's bbr3.PolicerModel); police.Wrap leaves BBRv3 unwrapped anyway.
 		return ResumedBBR3(conn), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR3 }
 	}
-	return police.Wrap(congestion.BBRv1()), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
+	return police.Wrap(solcc.BBRv1()), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
 }
 
 // trmSwitch installs controller on conn (patch 19's Conn.SetCongestionControl); tests replace it.
