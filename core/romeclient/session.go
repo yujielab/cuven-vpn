@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
 
@@ -50,8 +52,12 @@ type Session struct {
 	check       chan struct{}
 	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
 	retry       time.Duration // the next re-attach delay; 0: retryBase
+	retrySince  time.Time     // when this series of re-attach delays began (recover-retry)
+	waiting     atomic.Int32  // opens waiting for an attachment (recover.go: demand)
 	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
 	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
+	qSeen       atomic.Bool   // carrier Q carried the session on this network (recover-return-q, recover.go)
+	returned    *attachment   // a Q attachment returnToQ made, for run to install (under mu)
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
 	resumeBytes atomic.Int64
@@ -60,6 +66,13 @@ type Session struct {
 	windowLimit atomic.Uint64
 	// settingsSeen is set once the server's SETTINGS arrived: until then no stream window grows.
 	settingsSeen atomic.Bool
+
+	// R18 experiments (pipeline.go), read once in New; all off without their switches.
+	pipeline   bool        // flows follow a session request that is sent, not yet answered (1-RTT keys)
+	earlyFlows earlyMode   // flows follow the session request in a 0-RTT flight
+	pre        *attachment // mu: the attachment offered before its session request was answered
+	offered    chan struct{}
+	offerOnce  sync.Once
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -82,11 +95,22 @@ func New(cfg Config) *Session {
 		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	s.cfg.streamWindow = s.streamWindow // S1: resume.go
+	s.cfg.demand = s.demand             // recover.go
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
 	}
 	s.udp = newUDPMux(s)
+	s.offered = make(chan struct{})
+	if !cfg.HighSecurity { // 高安全模式: nothing before the session's 200, with or without the switches
+		s.pipeline = exp.On(expPipeline)
+		if v, on := exp.Value(expEarlyFlows); on && cfg.AllowEarly {
+			s.earlyFlows = earlySafe
+			if v == "any" {
+				s.earlyFlows = earlyAny
+			}
+		}
+	}
 	return s
 }
 
@@ -101,7 +125,10 @@ var (
 // Start dials, sends the session request and waits for its 200 (spec §5). Flows opened meanwhile wait for the
 // attachment; with pipelining (R2) they follow the session request at once.
 func (s *Session) Start(ctx context.Context) error {
-	a, err := s.attach(ctx, false)
+	if s.pipeline || s.earlyFlows != earlyOff {
+		return s.startOffering(ctx)
+	}
+	a, err := s.attach(ctx, startFresh, nil)
 	if err != nil {
 		s.end(err)
 		return err
@@ -113,24 +140,37 @@ func (s *Session) Start(ctx context.Context) error {
 	return nil
 }
 
+// startFresh is what Start's attach asks for: always a new session. A Session that was never installed has no flow
+// to resume, and a ticket it starts with may name an earlier process's session (the keychain's tickets after an
+// exit without a clean close, within the resume grace): resuming that one would restart its flow IDs at 1, which the
+// server refuses as reused (HTTP 400). rome-resume: ?0 (spec §8.2) also makes the server end the stale session.
+// Re-attaches (run) resume.
+const startFresh = true
+
 // attach opens a connection and a session on it: with a ticket a type 2 request (resuming the session when the ticket
 // names a living one), otherwise a type 1 login. A spent ticket (any non-200 answer to a type 2 request) is dropped and
 // the login retried once with the key on a new connection.
-func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
+//
+// gate is recover-keep's standby attach (recover.go; nil otherwise): never in 0-RTT, and its session request waits
+// for the gate.
+func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (*attachment, error) {
 	ticket, early, _ := s.tickets.Take()
-	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
+	if s.cfg.HighSecurity || !s.cfg.AllowEarly || gate != nil {
 		early = nil
 	}
-	onlyT := false
-	a, err := s.attachWith(ctx, ticket, early, wantNew, false)
+	only := CarrierKind(0)
+	a, err := s.attachWith(ctx, ticket, early, wantNew, 0, gate)
 	if errors.Is(err, errUnheard) {
-		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
-		onlyT = true
+		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now, when
+		// the order has it. A Q-only order dials Q again without 0-RTT instead: T is never dialed against it.
+		if slices.Contains(carrierOrder(&s.cfg), CarrierT) {
+			only = CarrierT
+		}
 		ticket, _, _ = s.tickets.Take()
-		a, err = s.attachWith(ctx, ticket, nil, wantNew, true)
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, only, gate)
 	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
-		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT)
+		a, err = s.attachWith(ctx, nil, nil, wantNew, only, gate)
 	}
 	return a, err
 }
@@ -138,14 +178,20 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
 // errUnheard is an early carrier Q whose server sent nothing within T's head start.
 var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
 
-func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
-	onlyT bool) (*attachment, error) {
+func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew bool,
+	only CarrierKind, gate *standbyGate) (att *attachment, err error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	var offer *attachment
+	defer func() {
+		if err != nil && offer != nil {
+			s.withdraw(offer) // flows that followed the request restart on the next attachment, or fail (pipeline.go)
+		}
+	}()
 	cfg := &s.cfg
-	if onlyT {
+	if only != 0 { // this carrier alone
 		t := s.cfg
-		t.Order = []CarrierKind{CarrierT}
+		t.Order = []CarrierKind{only}
 		cfg = &t
 	}
 	c, err := dialRace(dctx, cfg, s.tickets.TLSCache(), early)
@@ -192,6 +238,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		_ = c.Close()
 		return nil, err
 	}
+	if gate != nil && !gate.commit() {
+		// The connection the session has answered first (recover-keep): nothing of the session goes on this one.
+		_ = c.Close()
+		if ticket != nil {
+			s.tickets.Put(*ticket)
+		}
+		return nil, errStoodDown
+	}
 	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
 	// The session request goes out only now, after dialRace returned the connection: never on a connection that
 	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
@@ -203,6 +257,13 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	a.ctrl = ctrl
 	crash.Go("romeclient.writeControl", a.writeControl)
 	a.pong.Store(s.cfg.Now().UnixNano())
+	if s.offers(sentEarly) {
+		// The session request is written: flows may follow it now (spec §5.4), in the 0-RTT flight too (§8.3) within
+		// what is safe to send twice (pipeline.go).
+		a.hold, a.ready, a.wantNew = sentEarly, make(chan struct{}), wantNew
+		offer = a
+		s.offer(a)
+	}
 	rctx, rcancel := context.WithCancel(dctx)
 	defer rcancel()
 	var unheard atomic.Bool
@@ -312,6 +373,9 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 func (s *Session) install(a *attachment) bool {
 	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
+	if s.pre == a {
+		s.pre = nil
+	}
 	if s.ended || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		a.kill()
@@ -331,6 +395,7 @@ func (s *Session) install(a *attachment) bool {
 	s.gen++
 	a.gen = s.gen
 	s.stats.Carrier, s.stats.Early = a.c.Kind(), a.early
+	s.noteCarrier(a) // recover-return-q (recover.go)
 	if a.resumed {
 		s.stats.Resumed++
 	}
@@ -344,6 +409,11 @@ func (s *Session) install(a *attachment) bool {
 		f.reattach(a, a.resumed)
 	}
 	s.udp.attach(a)
+	if a.ready != nil {
+		// The session's 200 and the verified handshake: flows requested on a while it was offered (pipeline.go) may
+		// be read and send anything, and UDP waiting for it goes.
+		close(a.ready)
+	}
 	return true
 }
 
@@ -357,9 +427,14 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 		s.mu.Unlock()
 	})
 	defer stop()
+	s.waiting.Add(1)
+	defer s.waiting.Add(-1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
+		if after == 0 && s.att == nil && s.pre != nil {
+			return s.pre, nil // offered: its session request is on its way (pipeline.go)
+		}
 		s.cond.Wait()
 	}
 	if s.ctx.Err() != nil {
@@ -376,15 +451,49 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 func (s *Session) run(a *attachment) {
 	for {
 		reason := s.supervise(a)
+		returned := s.takeReturned() // recover-return-q (recover.go): a Q attachment that replaced a
 		if s.ctx.Err() != nil {
+			if returned != nil {
+				returned.kill()
+			}
 			return
 		}
-		s.mu.Lock()
-		s.att = nil
-		s.stats.Carrier = 0
-		s.stats.Reconnections++
-		s.mu.Unlock()
-		s.udp.detach()
+		if returned != nil {
+			if reason == reconnectReturnQ || reason == ReconnectDeadPath { // T dies on the server's GOAWAY 3
+				if !s.install(returned) {
+					a.kill()
+					return
+				}
+				a.kill()
+				a = returned
+				continue
+			}
+			returned.kill() // a path change or a GOAWAY: attach as usual
+		}
+		if reason == ReconnectPathChange {
+			s.qSeen.Store(false) // a new network has not shown that QUIC works
+		}
+		detached := false
+		if reason == ReconnectDeadPath && s.keeps(a) {
+			// recover-keep (recover.go): the silent connection stays the session's while another is attached.
+			next, ok := s.standby(a)
+			if !ok {
+				return
+			}
+			if next != nil {
+				a = next
+				continue
+			}
+			detached = true // a died meanwhile and nothing replaced it: attach as usual
+		}
+		if !detached {
+			s.mu.Lock()
+			s.att = nil
+			s.stats.Carrier = 0
+			s.stats.Reconnections++
+			s.mu.Unlock()
+			s.udp.detach()
+		}
 		// The old connection is not closed yet: a clean close ends the session on the server (spec §8.2), which
 		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
 		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
@@ -410,7 +519,7 @@ func (s *Session) run(a *attachment) {
 			return
 		}
 		for {
-			next, err := s.attach(s.ctx, false)
+			next, err := s.attach(s.ctx, false, nil)
 			if err == nil {
 				if !s.install(next) {
 					old.kill()
@@ -451,9 +560,12 @@ func (s *Session) nextBackoff() time.Duration {
 	d := s.retry
 	if d == 0 {
 		d = retryBase
+		s.retrySince = s.cfg.Now()
 	}
 	s.retry = min(2*d, retryMax)
+	since := s.retrySince
 	s.mu.Unlock()
+	d = s.retryCap(d, since) // recover-retry (recover.go); d unchanged without it
 	return time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
 }
 
@@ -659,11 +771,15 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
 	var pingID, ticks uint64
 	wasActive := false
-	var checkSince time.Time // a Check's PING is out: the path is dead without a PONG within deadAfter
+	var checkSince time.Time               // a Check's PING is out: the path is dead without a PONG within deadAfter
+	returned, stopReturn := s.returnToQ(a) // recover-return-q (recover.go): nil without it
+	defer stopReturn()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return 0
+		case <-returned:
+			return reconnectReturnQ
 		case <-a.dead:
 			return ReconnectDeadPath
 		case <-a.c.Done():
@@ -690,6 +806,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 		}
 		s.sendAcks(a)
 		ticks++
+		a.setDemand(s.demand()) // recover-probe (recover.go); nothing without it
 		if s.active() {
 			if !wasActive {
 				a.pong.Store(now.UnixNano()) // count from when the flow became active
@@ -831,6 +948,10 @@ func (s *Session) end(err error) {
 		s.ended = true // install refuses from here on, before the cancel below (fix-check G)
 		a := s.att
 		s.att = nil
+		if p := s.pre; p != nil {
+			s.pre = nil
+			defer p.kill() // an offered attachment (pipeline.go) ends with the session
+		}
 		flows := make([]flowHandle, 0, len(s.flows))
 		for _, f := range s.flows {
 			flows = append(flows, f)
@@ -889,8 +1010,16 @@ type attachment struct {
 	ctrlq      chan []byte  // control capsules for writeControl (post)
 	dead       chan struct{}
 	once       sync.Once
-	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
-	installed  atomic.Int64 // unix nanoseconds of the install; 0 before
+	// ready, of an attachment offered before its session request was answered (pipeline.go; nil otherwise), closes
+	// when it is installed: the request was answered 200 and the handshake is verified. Flow requests go on it
+	// meanwhile; with hold (its request went in 0-RTT) only with what is safe to send twice. refused: it was given
+	// up before it was installed.
+	ready     chan struct{}
+	hold      bool
+	wantNew   bool // its session request asked for a new session (rome-resume: ?0)
+	refused   atomic.Bool
+	pong      atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	installed atomic.Int64 // unix nanoseconds of the install; 0 before
 }
 
 // proven reports whether a proved its path: it lived healthyAfter.
