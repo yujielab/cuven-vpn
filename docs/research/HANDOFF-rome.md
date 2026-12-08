@@ -37,8 +37,11 @@ Branch `claude/r18-fable-rome`; the sha is in the PAUSED line sent to the lead (
 5. losstol's loss probe falsely resets the floor about 9 % of the time at 3 % loss (simulated).
 6. cc.patch and recovery.patch BOTH call their fork change "patch 36": renumber one when merging.
 7. The cc and udp worktree commits carry the wrong trailer; only the diffs are kept here, so re-commit with the right one.
-8. recovery: its agent's final report had not arrived at the pause; see `recovery.commits.txt` (PTO ceiling fork patch,
-   switches recover-probe/keep/fresh/retry/redial, relay recover-probe-relay/recover-swift-relay, a `recoverylab` test).
+8. recovery (in-process kernel-path emulation `recoverylab`, n=3, 80 ms): reconnect after a 10 s outage Q 1642 ms →
+   83 ms with `recover-keep` (+`recover-probe`,`recover-probe-relay`: 3 s blackout stall 3.3–4.3 s → 3.1 s, no
+   reconnection); carrier T 1317 → 546 ms at best. Cost: about 5 small probes/s for ≤15 s under demand. Existing
+   suites NOT re-run after the change. Bugs: the early-unheard fallback dials T even when the order is Q-only
+   (`romeclient/session.go:126-131`); after any outage the session stays on carrier T.
 
 ## Next 3 steps
 1. Quiet host, baseline scoreboard n=10: the full command below. This gives the per-cell Rome-vs-HY2 table nobody has.
