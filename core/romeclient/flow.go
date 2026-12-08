@@ -49,9 +49,9 @@ type flow struct {
 	finished bool
 	answered bool // a 200 arrived on one of the flow's streams (recover-fresh)
 	// R18 experiments (pipeline.go). hello: how many of the uplink's first bytes are a TLS ClientHello (0: none, or
-	// nothing sent yet). fresh: the stream of a restart, whose 200 makes the flow readable as its first stream's does.
-	hello int
-	fresh Stream
+	// nothing sent yet). restartStr: the stream of a restart, whose 200 makes the flow readable as its first stream's does.
+	hello      int
+	restartStr Stream
 }
 
 // OpenTCP opens a resumable TCP flow to address ("ip:port"; spec §6.1). The request goes out at once; with DialFirst
@@ -152,7 +152,7 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 	f.answered = true
 	// Only the flow's first stream, before any reattach: a reattach leaves f.str in place until its resume installs
 	// a new one, so f.str == str alone would make the old stream readable again (review C).
-	if f.str == str && (f.resumeGen == 0 || f.fresh == str) && f.failed == nil {
+	if f.str == str && (f.resumeGen == 0 || f.restartStr == str) && f.failed == nil {
 		f.readable = true
 	}
 	f.mu.Unlock()

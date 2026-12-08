@@ -182,6 +182,8 @@ type Conn struct {
 	ccRequests  chan ccRequest
 	ccSetAt     monotime.Time
 	ccInstalled bool
+	// Cuven: patch 36. ackDecimateReq carries EnableAckDecimation to the run loop.
+	ackDecimateReq atomic.Bool
 	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
 	resumeRequests chan resumeRequest
 
@@ -792,6 +794,12 @@ runLoop:
 		case req := <-c.ccRequests:
 			req.result <- c.setCongestionControl(req.c, req.initial, now)
 		default:
+		}
+		if c.ackDecimateReq.Load() { // Cuven: patch 36
+			if !c.receivedPacketHandler.Decimating() {
+				c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
+			}
+			c.ackDecimateReq.Store(false) // after the change: whoever sees it cleared may read the handler
 		}
 		select { // Cuven: LOSSY-5
 		case req := <-c.resumeRequests:
@@ -3664,6 +3672,14 @@ func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 // at once. It is refused with ErrCongestionControlTooSoon once any controller was installed on the connection.
 func (c *Conn) SetInitialCongestionControl(ctrl congestion.Controller) error {
 	return c.requestCongestionControl(ctrl, true)
+}
+
+// EnableAckDecimation turns Config.AckDecimation on for this connection alone, from its next run loop pass on
+// (Cuven: patch 36): a listener whose Config leaves it off can decimate the ACKs of the connections it chooses once
+// it knows what they are. It cannot be turned off again.
+func (c *Conn) EnableAckDecimation() {
+	c.ackDecimateReq.Store(true)
+	c.scheduleSending()
 }
 
 func (c *Conn) requestCongestionControl(ctrl congestion.Controller, initial bool) error {

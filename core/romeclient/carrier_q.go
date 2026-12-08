@@ -27,7 +27,7 @@ import (
 // possible with it, spec §4.4), no transport keepalive (the session keeps the path, spec §5.5).
 //
 // Until edge's server port (E0) brings the spec branch's fork patches (ACK decimation, BBRv1 with the gentle
-// PROBE_RTT), the uplink sends with the fork's BBRv1.
+// PROBE_RTT), the uplink sends with the fork's BBRv1; the experiment up-cc gives it the downlink's choice (upcc.go).
 
 const (
 	quicInitialPacketSize = 1200
@@ -147,6 +147,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
+	installUpCC(conn)
 	verified := make(chan struct{})
 	if early == nil {
 		// Dial returns after the handshake: check the group before anything else.
