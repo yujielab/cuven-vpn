@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/yujielab/cuven-vpn/core/h3profile"
@@ -80,7 +81,60 @@ type fetcher func(ctx context.Context, d time.Duration) error
 // workload is the seeded browse+bulk sequence: 4 page loads of 3–6 parallel responses of 50–400 ms each with
 // 0.3–1.5 s of think time after each, then a 2 s bulk download.
 func workload(ctx context.Context, seed uint64, fetch fetcher) error {
-	return workloadPages(ctx, seed, fetch, nil)
+	return runWorkload(ctx, seed, fetch, nil)
+}
+
+// Idle mode (the idle-rhythm cell, R18 efficiency's request): an arm name ending in "-idle" runs idleWorkload
+// instead of the browse+bulk workload. "-keepers" before it turns on 闲置时减少心跳 (wg.EnableIdleKeepers), "-hib"
+// turns on idle hibernation (R18 prototype, built with the tag hibernate) with cover off, as its lab runs it. Process-
+// wide switches, one arm per process. The plain-h3 idle arm keeps quic-go's PING every 15 s, which emulates Chromium
+// holding an HTTP/3 connection with one open stream.
+var (
+	idleMode   bool
+	coverLevel = 1 // 平衡
+)
+
+// idleGaps are the idle periods after each page load: two of 90–110 s (past hibernation's 45 s and a ~120 s rekey
+// within the trace) and a final 60 s.
+func idleGaps(rng *rand.Rand) []time.Duration {
+	return []time.Duration{90*time.Second + time.Duration(rng.IntN(20001))*time.Millisecond,
+		90*time.Second + time.Duration(rng.IntN(20001))*time.Millisecond, 60 * time.Second}
+}
+
+// idleWorkload: three page loads (as workloadPages', 3–6 parallel responses of 50–400 ms), each followed by an idle
+// period with the client open and no application traffic.
+func idleWorkload(ctx context.Context, seed uint64, fetch fetcher) error {
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	for _, gap := range idleGaps(rng) {
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for range 3 + rng.IntN(4) {
+			d := time.Duration(50+rng.IntN(351)) * time.Millisecond
+			wg.Add(1)
+			go func() { defer wg.Done(); errs <- fetch(ctx, d) }()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+		select {
+		case <-time.After(gap):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// runWorkload is the arm's workload: idleWorkload in idle mode, else workloadPages.
+func runWorkload(ctx context.Context, seed uint64, fetch fetcher, newPage func()) error {
+	if idleMode {
+		return idleWorkload(ctx, seed, fetch)
+	}
+	return workloadPages(ctx, seed, fetch, newPage)
 }
 
 // workloadPages is workload with newPage called before every page load and before the bulk download.
@@ -242,7 +296,7 @@ func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, re
 	}
 	s.InnerMTU, s.ResultDir = 1280, dir
 	s.EnvelopeV4 = arm == ArmV4
-	opts := fieldlab.SolomonOptions{Carriers: []wg.Carrier{wg.CarrierHTTPS3}, Obfuscation: 1, TCPTermination: arm == ArmTrm}
+	opts := fieldlab.SolomonOptions{Carriers: []wg.Carrier{wg.CarrierHTTPS3}, Obfuscation: coverLevel, TCPTermination: arm == ArmTrm}
 	if profile {
 		s.RelayShaper = h3profile.Shaper{}
 		opts.SizePolicy, opts.DownstreamShaping = h3profile.Policy{}, true
@@ -336,7 +390,7 @@ func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, re
 		if nested {
 			newPage = tr.CloseIdleConnections
 		}
-		err = workloadPages(sctx, seed, func(ctx context.Context, d time.Duration) error {
+		err = runWorkload(sctx, seed, func(ctx context.Context, d time.Duration) error {
 			req, _ := http.NewRequestWithContext(ctx, "GET", url+strconv.Itoa(int(d/time.Millisecond)), nil)
 			resp, err := client.Do(req)
 			if err != nil {
@@ -403,6 +457,9 @@ func runH3(ctx context.Context, nested bool, seed uint64, dir string, record fun
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM([]byte(s.CertPEM))
 	tr := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: s.ServerName}}
+	if idleMode {
+		tr.QUICConfig = &quic.Config{KeepAlivePeriod: 15 * time.Second}
+	}
 	defer tr.Close()
 	client := &http.Client{Transport: tr}
 	url := "https://" + proxy.Addr().String() + "/stream?ms="
@@ -410,7 +467,7 @@ func runH3(ctx context.Context, nested bool, seed uint64, dir string, record fun
 	if nested {
 		newPage = tr.CloseIdleConnections
 	}
-	err = workloadPages(ctx, seed, func(ctx context.Context, d time.Duration) error {
+	err = runWorkload(ctx, seed, func(ctx context.Context, d time.Duration) error {
 		req, _ := http.NewRequestWithContext(ctx, "GET", url+strconv.Itoa(int(d/time.Millisecond)), nil)
 		resp, err := client.Do(req)
 		if err != nil {
@@ -528,7 +585,7 @@ func runHysteria(ctx context.Context, nested bool, seed uint64, dir string, reco
 	if nested {
 		newPage = tr.CloseIdleConnections
 	}
-	err = workloadPages(ctx, seed, func(ctx context.Context, d time.Duration) error {
+	err = runWorkload(ctx, seed, func(ctx context.Context, d time.Duration) error {
 		req, _ := http.NewRequestWithContext(ctx, "GET", target+strconv.Itoa(int(d/time.Millisecond)), nil)
 		resp, err := hc.Do(req)
 		if err != nil {
@@ -558,6 +615,19 @@ func TestCaptureArm(t *testing.T) {
 		first = v
 	}
 	dir := filepath.Join(out, arm)
+	run := arm
+	run, idleMode = strings.CutSuffix(run, "-idle")
+	if r, ok := strings.CutSuffix(run, "-keepers"); ok {
+		run = r
+		wg.EnableIdleKeepers(true)
+	}
+	if r, ok := strings.CutSuffix(run, "-hib"); ok {
+		run = r
+		if !enableHibernation() {
+			t.Skip("-hib needs the build tag hibernate (R18 efficiency's prototype)")
+		}
+		coverLevel = 0
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -572,17 +642,21 @@ func TestCaptureArm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		limit := time.Minute
+		if idleMode {
+			limit = 6 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		appBytes.Store(0)
 		cpu0 := cpuNow()
 		var pcap string
 		var port uint16
-		if b, nested := nestedArm(arm); b == ArmH3 {
+		if b, nested := nestedArm(run); b == ArmH3 {
 			pcap, port, err = runH3(ctx, nested, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		} else if b == ArmHySal {
 			pcap, port, err = runHysteria(ctx, nested, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		} else {
-			pcap, port, err = runSolomon(ctx, arm, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
+			pcap, port, err = runSolomon(ctx, run, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		}
 		cancel()
 		cpu := cpuNow() - cpu0
@@ -816,6 +890,215 @@ func TestNested(t *testing.T) {
 	}
 	t.Log("\n" + b.String())
 	if err := os.WriteFile(filepath.Join(out, "nested.md"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// idleFeatures summarises a trace's idle rhythm: the gaps of at least idleGapMin between consecutive records
+// (either direction), binned at the keepalive cadences that matter (Chromium 15 s, Hysteria 2 10 s, WireGuard 25 s,
+// the idle keepers' 18–26 s); their count, median and the up share of the records that end them; the mean size of
+// those records; and the carrier handshakes after the first one (QUIC long-header records after a gap, up and down),
+// which is where hibernation's reconnects and 0-RTT show.
+const idleGapMin = time.Second
+
+var idleBins = []time.Duration{3 * time.Second, 6 * time.Second, 9 * time.Second, 11 * time.Second, 14 * time.Second,
+	16 * time.Second, 19 * time.Second, 23 * time.Second, 27 * time.Second, 35 * time.Second, 50 * time.Second}
+
+func idleFeatures(tr *trace.Trace) []float64 {
+	recs := tr.Records
+	hist := make([]float64, len(idleBins)+1)
+	var gaps []float64
+	var upEnd, sizeEnd, longUp, longDown float64
+	for i := 1; i < len(recs); i++ {
+		g := recs[i].T - recs[i-1].T
+		if g < idleGapMin {
+			continue
+		}
+		gaps = append(gaps, g.Seconds())
+		k := 0
+		for k < len(idleBins) && g >= idleBins[k] {
+			k++
+		}
+		hist[k]++
+		if recs[i].Dir == trace.Up {
+			upEnd++
+		}
+		sizeEnd += float64(recs[i].Size)
+		// A handshake after an idle gap: the next 6 records' long headers.
+		for j := i; j < i+6 && j < len(recs); j++ {
+			if recs[j].Class == trace.ClassQUICLong {
+				if recs[j].Dir == trace.Up {
+					longUp++
+				} else {
+					longDown++
+				}
+			}
+		}
+	}
+	n := float64(len(gaps))
+	x := []float64{n}
+	for _, h := range hist {
+		x = append(x, h/max(n, 1))
+	}
+	med := 0.0
+	if len(gaps) > 0 {
+		slices.Sort(gaps)
+		med = gaps[len(gaps)/2]
+	}
+	return append(x, med, upEnd/max(n, 1), sizeEnd/max(n, 1), longUp, longDown)
+}
+
+// onsetWindows are the first nestedK records after a silence of at least 5 s: how an activity burst starts after
+// idle (a redial with 0-RTT, or traffic on a kept carrier).
+func onsetWindows(tr *trace.Trace) [][]float64 {
+	recs := tr.Records
+	var out [][]float64
+	for i := 1; i+nestedK <= len(recs); i++ {
+		if recs[i].T-recs[i-1].T < 5*time.Second {
+			continue
+		}
+		x := make([]float64, 0, 3*nestedK)
+		for j := i; j < i+nestedK; j++ {
+			sz := float64(recs[j].Size)
+			if recs[j].Dir == trace.Down {
+				sz = -sz
+			}
+			long := 0.0
+			if recs[j].Class == trace.ClassQUICLong {
+				long = 1
+			}
+			gap := 0.0
+			if j > i {
+				gap = math.Log1p(float64(recs[j].T-recs[j-1].T) / float64(time.Millisecond))
+			}
+			x = append(x, sz, gap, long)
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// TestIdle scores the idle arms (CLASSCELL_IDLE_ARMS, comma-separated; the first is the browser-like baseline):
+// every other arm against the baseline, and the pairs in CLASSCELL_IDLE_PAIRS ("a:b,c:d"), on the idle-rhythm
+// features (per trace) and on the burst-onset windows (per window), retrained per pair: L2 logistic and AdaBoost
+// stumps, stratified 5-fold out-of-fold AUC, 500 bootstrap resamples. Writes idle.md.
+func TestIdle(t *testing.T) {
+	out := os.Getenv("CLASSCELL_OUT")
+	names := strings.Split(os.Getenv("CLASSCELL_IDLE_ARMS"), ",")
+	if out == "" || len(names) < 2 {
+		t.Skip("set CLASSCELL_OUT and CLASSCELL_IDLE_ARMS")
+	}
+	const folds, boot, seed = 5, 500, 20261208
+	arms := map[string][]*trace.Trace{}
+	for _, a := range names {
+		arms[a] = load(t, filepath.Join(out, a))
+	}
+	score := func(pos, neg [][]float64) []string {
+		var samples []classify.Sample
+		for _, x := range pos {
+			samples = append(samples, classify.Sample{X: x, Y: 1})
+		}
+		for _, x := range neg {
+			samples = append(samples, classify.Sample{X: x, Y: 0})
+		}
+		var cells []string
+		for _, model := range []string{"logistic", "stumps"} {
+			r, err := classify.CrossValidate(samples, classify.Battery[model], folds, boot, seed)
+			if err != nil {
+				cells = append(cells, "—")
+				continue
+			}
+			cells = append(cells, fmt.Sprintf("%.3f [%.3f, %.3f]", r.AUC, r.Lo, r.Hi))
+		}
+		return cells
+	}
+	feats := func(trs []*trace.Trace) (f, w [][]float64) {
+		for _, tr := range trs {
+			f = append(f, idleFeatures(tr))
+			w = append(w, onsetWindows(tr)...)
+		}
+		return
+	}
+	var b strings.Builder
+	b.WriteString("| comparison | traces | idle-rhythm logistic | idle-rhythm stumps | onset windows | onset logistic | onset stumps |\n|---|---|---|---|---|---|---|\n")
+	pairs := [][2]string{}
+	for _, a := range names[1:] {
+		pairs = append(pairs, [2]string{a, names[0]})
+	}
+	for _, p := range strings.Split(os.Getenv("CLASSCELL_IDLE_PAIRS"), ",") {
+		if a, c, ok := strings.Cut(p, ":"); ok {
+			pairs = append(pairs, [2]string{a, c})
+		}
+	}
+	for _, p := range pairs {
+		if len(arms[p[0]]) == 0 || len(arms[p[1]]) == 0 {
+			continue
+		}
+		pf, pw := feats(arms[p[0]])
+		nf, nw := feats(arms[p[1]])
+		cells := []string{p[0] + " vs " + p[1], fmt.Sprintf("%d / %d", len(pf), len(nf))}
+		cells = append(cells, score(pf, nf)...)
+		cells = append(cells, fmt.Sprintf("%d / %d", len(pw), len(nw)))
+		cells = append(cells, score(pw, nw)...)
+		fmt.Fprintf(&b, "| %s |\n", strings.Join(cells, " | "))
+	}
+	// Per arm (medians): wake events per hour of idle (client sends at least 1 s after the previous client send,
+	// counted inside the idle periods: records after the first 1 s gap of each period), idle records per minute,
+	// handshakes after idle (long-header client records following a ≥ 5 s silence) per trace.
+	b.WriteString("\n| arm | traces | client wakes / idle hour | idle records / min | client long-header records after a ≥ 5 s silence |\n|---|---|---|---|---|\n")
+	for _, a := range names {
+		var wakes, rate, hs []float64
+		for _, tr := range arms[a] {
+			recs := tr.Records
+			var idle time.Duration
+			var nIdle, nWake float64
+			var lastUp time.Duration = -1
+			inIdle := false
+			var long float64
+			for i := 1; i < len(recs); i++ {
+				g := recs[i].T - recs[i-1].T
+				if g >= 5*time.Second {
+					for j := i; j < i+6 && j < len(recs); j++ {
+						if recs[j].Dir == trace.Up && recs[j].Class == trace.ClassQUICLong {
+							long++
+						}
+					}
+				}
+				if g >= idleGapMin {
+					inIdle = true
+				} else if g < 50*time.Millisecond && recs[i].Size > 300 {
+					inIdle = false // activity resumed
+				}
+				if inIdle {
+					idle += g
+					nIdle++
+					if recs[i].Dir == trace.Up {
+						if lastUp < 0 || recs[i].T-lastUp >= time.Second {
+							nWake++
+						}
+					}
+				}
+				if recs[i].Dir == trace.Up {
+					lastUp = recs[i].T
+				}
+			}
+			if idle > 0 {
+				wakes = append(wakes, nWake/idle.Hours())
+				rate = append(rate, nIdle/idle.Minutes())
+			}
+			hs = append(hs, long)
+		}
+		med := func(v []float64) float64 {
+			if len(v) == 0 {
+				return math.NaN()
+			}
+			slices.Sort(v)
+			return v[len(v)/2]
+		}
+		fmt.Fprintf(&b, "| %s | %d | %.0f | %.2f | %.1f |\n", a, len(arms[a]), med(wakes), med(rate), med(hs))
+	}
+	t.Log("\n" + b.String())
+	if err := os.WriteFile(filepath.Join(out, "idle.md"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
