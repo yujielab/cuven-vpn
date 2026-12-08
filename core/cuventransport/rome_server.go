@@ -21,6 +21,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -46,7 +47,7 @@ type RomeOptions struct {
 	ResumeSessionBuffer, ResumeTotalBuffer int
 	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbrq" (BBRv1 whose PROBE_RTT keeps
 	// 0.75 of the BDP in flight, as QUICHE's does; quic-go patch 29), "bbr1" (the fork's BBRv1 as ported from
-	// Hysteria 2, whose default it is) or "newreno"; "" selects bbrq. Cuven Solomon's connections keep the relay's
+	// Hysteria 2, whose default it is), "newreno" or "losstol" (romecc's loss-tolerant bbrq); "" selects bbrq. Cuven Solomon's connections keep the relay's
 	// -quic-cc.
 	QUICSender string
 	// finishLinger is how long a finished flow waits for its last ROME_FLOW_ACK while its connection lives; zero
@@ -138,12 +139,10 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 	if opts.ResumeSessionBuffer < opts.ResumeBuffer || opts.ResumeTotalBuffer < opts.ResumeSessionBuffer {
 		return nil, errors.New("Rome resume buffers must grow from flow to session to server")
 	}
-	switch opts.QUICSender {
-	case "":
-		opts.QUICSender = "bbrq"
-	case "bbrq", "bbr1", "newreno":
-	default:
-		return nil, errors.New("Rome QUIC sender must be bbrq, bbr1 or newreno")
+	if opts.QUICSender == "" {
+		opts.QUICSender = romecc.BBRQ
+	} else if !romecc.Valid(opts.QUICSender) {
+		return nil, errors.New("Rome QUIC sender must be " + romecc.Names)
 	}
 	if opts.finishLinger <= 0 {
 		opts.finishLinger = romeFinishLinger

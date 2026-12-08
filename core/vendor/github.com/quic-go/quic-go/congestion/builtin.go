@@ -23,6 +23,29 @@ func BBRv1() Controller { return &builtin{bbr: true} }
 // the line for about 200 ms every 10 s instead of nearly all of it.
 func BBRv1BDPProbe() Controller { return &builtin{bbr: true, probeRttGain: 0.75} }
 
+// BBROptions are BBRv1's variants (Cuven: patches 29 and 36); the zero value is BBRv1().
+type BBROptions struct {
+	// ProbeRTTGain, when above 0, is the share of the estimated BDP PROBE_RTT keeps in flight (BBRv1BDPProbe: 0.75).
+	ProbeRTTGain float64
+	// MinRTTConfirm: an RTT sample within max(1/32 of the minimum RTT, 1 ms) of the minimum renews its timestamp, so
+	// PROBE_RTT is skipped while the path's queue is seen (nearly) empty anyway. The minimum itself only ever falls.
+	MinRTTConfirm bool
+	// DrainToTarget keeps PROBE_BW's low gain until the bytes in flight are down to the estimated BDP.
+	DrainToTarget bool
+}
+
+// BBRv1With is BBRv1 with o (Cuven: patch 36).
+func BBRv1With(o BBROptions) Controller {
+	return &builtin{bbr: true, probeRttGain: o.ProbeRTTGain, rttConfirm: o.MinRTTConfirm, drainToTarget: o.DrainToTarget}
+}
+
+// BBRPhaser is implemented by the BBRv1 controllers (Cuven: patch 36): startup is true until the sender has left
+// STARTUP and DRAIN, probeRTT in PROBE_RTT, and pacingGain is the gain now applied (1.25 in PROBE_BW's probe, 0.75
+// in its drain). It is read on the connection's run loop, like every Controller method.
+type BBRPhaser interface {
+	BBRPhase() (startup, probeRTT bool, pacingGain float64)
+}
+
 // builtinSender is what the built-in senders implement beside icc.SendAlgorithm.
 type builtinSender interface {
 	icc.SendAlgorithm
@@ -33,6 +56,8 @@ type builtinSender interface {
 type builtin struct {
 	bbr          bool
 	probeRttGain float64 // BBRv1BDPProbe
+	// Cuven: patch 36 (BBROptions).
+	rttConfirm, drainToTarget bool
 	s            builtinSender
 	ex           icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
 	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
@@ -52,6 +77,10 @@ func (b *builtin) Start(st State) {
 		s := bbr.NewBbrSender(fixedClock(monotime.FromTime(st.Now)), size, bbr.ProfileStandard)
 		s.SetRTTStatsProvider(rtt)
 		s.SetProbeRTTGain(b.probeRttGain)
+		s.SetMinRTTConfirm(b.rttConfirm) // Cuven: patch 36
+		if b.drainToTarget {
+			s.SetDrainToTarget(true)
+		}
 		b.s, b.ex = s, s
 		return
 	}
@@ -145,4 +174,14 @@ func (b *builtin) ExcludesBypass() bool { return !b.bbr }
 func (b *builtin) TimeUntilSend() time.Time { return b.s.TimeUntilSend().ToTime() }
 func (b *builtin) HasPacingBudget(now time.Time) bool {
 	return b.s.HasPacingBudget(monotime.FromTime(now))
+}
+
+// BBRPhase implements BBRPhaser (Cuven: patch 36); NewReno, and a controller not started yet, report no phase.
+func (b *builtin) BBRPhase() (startup, probeRTT bool, pacingGain float64) {
+	if p, ok := b.s.(interface {
+		Phase() (bool, bool, float64)
+	}); ok {
+		return p.Phase()
+	}
+	return false, false, 1
 }
