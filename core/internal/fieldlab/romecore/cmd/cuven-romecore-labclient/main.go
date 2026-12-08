@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/pprof"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -47,10 +48,34 @@ func main() {
 	flag.StringVar(&opts.exp, "exp", "", "make the app's 实验性功能 call before the start (mobile.ExperimentalSet with condition rome): \"app\" for the defaults, or the saved ids, comma-separated; empty: no call")
 	flag.StringVar(&opts.carrierLog, "carrier-log", "", "file the session's carrier and 0-RTT state is appended to at each change")
 	flag.Parse()
-	if err := run(*linkFile, *tunName, *addr, *route, *mtu, *transport, *stats, *ready); err != nil {
+	stopProfile := startCPUProfile()
+	err := run(*linkFile, *tunName, *addr, *route, *mtu, *transport, *stats, *ready)
+	stopProfile()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "cuven-romecore-labclient:", err)
 		os.Exit(1)
 	}
+}
+
+// startCPUProfile writes a CPU profile of this run to $CUVEN_LAB_CPUPROFILE.<pid> (diagnosis only; a matrix row passes
+// it with env:CUVEN_LAB_CPUPROFILE=<path>). It returns the function that ends and writes it; without the variable, a
+// no-op.
+func startCPUProfile() func() {
+	path := os.Getenv("CUVEN_LAB_CPUPROFILE")
+	if path == "" {
+		return func() {}
+	}
+	f, err := os.Create(fmt.Sprintf("%s.%d", path, os.Getpid()))
+	if err == nil {
+		if err = pprof.StartCPUProfile(f); err != nil {
+			_ = f.Close()
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cuven-romecore-labclient: cpu profile:", err)
+		return func() {}
+	}
+	return func() { pprof.StopCPUProfile(); _ = f.Close() }
 }
 
 // opts are the optional settings (all off by default: the engine as StartRome leaves it).
