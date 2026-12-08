@@ -257,6 +257,10 @@ type Result struct {
 	// Who is the requester's address as the origin saw it (job "who").
 	Who string `json:"who,omitempty"`
 	Err string `json:"err,omitempty"`
+	// Series is the bytes per 500 ms of a "series" download and Reconnects how often its connection was redialled
+	// (throttle.go).
+	Series     []int64 `json:"series,omitempty"`
+	Reconnects int     `json:"reconnects,omitempty"`
 }
 
 func drive(spec string) error {
@@ -283,6 +287,8 @@ func drive(spec string) error {
 		r, err = realtime(ctx, job)
 	case "h3-down":
 		r, err = h3Download(ctx, job)
+	case "series": // throttle.go
+		r, err = series(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}
