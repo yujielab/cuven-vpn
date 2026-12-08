@@ -28,3 +28,14 @@ the lab-only TCP-TERM egress exemption), is c4a50ce1's own.
 Solomon rows run with the installer's default relay flags (-tcp-decoy=true -tcp-termination -early-data
 -flow-duplication) and the app's ExperimentalSet call. Each run records the carrier, 0-RTT and the granted
 controllers in Run.Session; 标准 rows should show trm granted.
+
+## Footnote: WireGuard client CPU per GB is optimistic for WireGuard
+
+The WireGuard client rows run with Linux batching that iOS wireguard-go does not use (BatchSize 1 on iOS):
+- the core/wg paced cost cell (TestPerfCostCell, cost-cell.json): its WireGuard client used conn.NewDefaultBind(),
+  which batches with sendmmsg/GSO/GRO. The test-only fix is on claude/r18-fable-efficiency;
+- the matrix's netns "wireguard" rival row: the pinned wireguard-go binary keeps its Linux offloads (unpatched, as
+  shipped on Linux; see speedrows' row Config).
+Solomon's client rows run without GSO, as on iOS. So every WireGuard client CPU-s/GB figure here is lower (better
+for WireGuard) than an iOS client would show, and compares Solomon against a WireGuard client with an advantage.
+Throughput, connect, reconnect and page-load rows are unaffected. Nothing was re-run for this.
