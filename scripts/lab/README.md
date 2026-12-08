@@ -209,3 +209,42 @@ sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-ab -quick -paths loss3 -solom
 sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-full -n 10 -paths clean,loss1,loss3,loss10,rtt300,bloated \
   -solomon none -rome "Rome=carrier:auto,ref:1" -rivals hysteria2-bbr,hysteria2-brutal -measures $M -stop-after 100m
 ```
+
+## The final Cuven Rome run (`rome-final.sh`)
+
+The owner allows one final Rome lab run. `scripts/lab/rome-final.sh` runs it: "Rome-all" (every final switch),
+"Rome" (today's defaults), `hysteria2-bbr` and `hysteria2-brutal` on the 9 paths, n=10, every measure (`rpm`,
+`rpm-up`, `h3` and `realtime` included). The switches are one variable, `ROME_ALL_SWITCHES`, at the top of the
+script. `check` refuses a name this checkout lacks, because an unknown switch is ignored at run time; set
+`ROME_FINAL_ALLOW_MISSING=1` to run without it.
+
+```sh
+scripts/lab/rome-final.sh check                  # switches and rows
+sudo scripts/lab/rome-final.sh run OUT           # the matrix (optional PATHS: comma list)
+sudo scripts/lab/rome-final.sh socks OUT-socks   # Rome's SOCKS lab client in the cost cells
+scripts/lab/rome-final.sh merge FINAL OUT OUT-socks
+scripts/lab/rome-final.sh plan 3                 # each host's PATHS for a run split across three hosts
+```
+
+- **Fair cost cell.** During the cost measure, every row's client processes run on `CLIENT_CPUS` CPUs (default 2:
+  taskset, the last ones of the rows' CPUs) with `GOMAXPROCS` set to the same number (`cuven-matrix -client-cpus`).
+  The harness's driver is not pinned to them. Runs with different budgets do not merge.
+- **SOCKS against SOCKS.** The socks step adds "Rome-socks" (`cuven-rome-labclient`) to the cost cells only. It
+  pairs by seed with the Hysteria 2 rows, whose client is a SOCKS proxy too. Rome's product row carries the TUN and
+  netstack cost that Hysteria 2's SOCKS client does not.
+- **Merge.** `cuven-matrix -merge` now also writes the merged `matrix-<path>.json` and `settings.json`, so a merged
+  directory reads like one run's.
+- **Copy bar.** `merge` runs `cuven-copybar` (core/internal/fieldlab/copybar) and writes three files:
+  - `COPYBAR.md`: Rome-all against the better Hysteria 2 row in each cell, and against Rome.
+  - `COPYBAR-today.md`: today's Rome against the same rows.
+  - `COPYBAR-socks.md`: Rome-socks in the cost cells.
+
+  Verdicts are paired by seed over the kept runs:
+  - **lead:** ≥ 10 % better, with a 95 % interval that excludes 0.
+  - **lead <10 %:** 5–10 % better, with the interval excluding 0.
+  - **tie:** within 5 %, or the interval includes 0.
+  - **behind:** ≥ 5 % worse, with the interval excluding 0.
+  - **n/a:** fewer than 10 pairs.
+
+  A row that fails on the path loses. The speed bar is met when no cell is behind and a clear lead holds in a
+  majority of the cells both rows ran.
