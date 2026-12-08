@@ -33,6 +33,10 @@ only. Times are SGT.
   | 4–8 % | 8, 2 | 16, 3 |
   | over 8 % | 8, 3 | 8, 2 |
 
+- **Split share.** A sender that splits more than 30 % of its payloads (smoothed over about 64) switches to
+  `RomeFECLevelsSplit`, which is Rome's table with the default's (8,3) above 8 %. It switches back below 10 %. A split
+  payload is lost when any piece is: at 10 %, n=3, the PMTUD origin got 8.7 Mbit/s on Rome's table and 10.7 on the
+  default's.
 - **Loss gate.** A side sends plain payloads (no envelope, repair or report), exactly as without udpfec, until its own
   QUIC connection has lost at least 3 packets that are at least 0.1 % of those sent. QUIC's own count needs nothing
   from the peer.
@@ -89,7 +93,44 @@ drop-tail queue, random loss each way.
 - Real-time is 250 packets/s of 1000 B echoed; loss means no echo within 1 s.
 - Default is today's Rome. Rome-all is rome-final.sh's merged switches with `cc:losstol`.
 
-Pending: the n=3 run of rome-fec@e0c27b84 (default, udpfec and Rome-all; clean, 1, 3 and 10 %).
+n=3 each, mean (range). From the run of rome-fec@e0c27b84; the 10 % udpfec rows marked † are after the
+split-share table switch (next commit), also n=3.
+
+Inner QUIC download, Mbit/s:
+
+| Origin, loss | Default | udpfec | Rome-all | Limit at the schedule in force |
+|---|---|---|---|---|
+| 1200 B, clean | 17.92 | 17.91 | 17.98 | 17.9 |
+| 1200 B, 1 % | 2.51 | 15.66 (14.90–16.05) | 16.12 | 16.7 |
+| 1200 B, 3 % | 1.13 | 14.80 (13.81–15.30) | 15.49 | 15.4 |
+| 1200 B, 10 % | 0.52 | 12.07 (11.45–12.50) † | 11.28 (10.44–11.76) | 12.9 |
+| PMTUD, clean | 18.42 | 18.44 | 17.99 | 18.4 |
+| PMTUD, 1 % | 5.60 | 13.60 (13.18–14.32) | 13.87 | 17.1 |
+| PMTUD, 3 % | 3.66 | 14.86 (14.35–15.18) | 14.51 | 15.9 |
+| PMTUD, 10 % | 1.60 | 9.86 (9.04–11.28) † | 9.08 (7.59–11.86) | 12.0 |
+
+- Rome-all's 10 % rows predate the table switch.
+- The PMTUD clean Rome-all cell (17.99) differs through cc losstol, not udpfec.
+
+Real-time, % of packets with no echo within 1 s:
+
+| Loss | Default | udpfec | Rome-all |
+|---|---|---|---|
+| clean | 0 | 0 | 0 |
+| 1 % | 1.67 | 0.12 | 0.13 |
+| 3 % | 5.62 | 0.17 | 0.15 |
+| 10 % | 19.36 | 0.17 | 0.17 |
+
+- With udpfec, every missing echo falls in the run's first quarter: the gate's onset. Steady state is 0.
+- Wire bytes per app byte at 10 % are 1.50, against 1.11 without udpfec.
+
+The limit (owner's definition) is (1 − p) × the loss-free goodput ÷ (1 + the repair overhead of the level in
+force). The overheads are 6.25 % at 1 %, 12.5 % at 3 %, and 25 % (1200 B) or 37.5 % (split payloads) at 10 %.
+
+- The 1200 B origin is within 6 % of it at 1 % and 3 %, and at 94 % of it at 10 %.
+- The PMTUD origin, whose payloads are split, is at 80–93 %.
+- Below the limit the inner sender still sees residual loss: the resends of what repair missed arrive a round trip
+  late.
 
 The limit (owner's definition) is (1 − p) × the loss-free goodput, minus the least FEC overhead.
 
