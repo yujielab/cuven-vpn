@@ -98,8 +98,12 @@ func exitDialer(exits []netip.Addr) func(ctx context.Context, address string) (n
 
 // tcpTermSession is one carrier session's set of streams; the carrier session owns it and closes it when it ends.
 type tcpTermSession struct {
-	term          *tcpTermination
+	term *tcpTermination
+	// authorization is what the session's CONNECT streams must carry: the session's exporter-bound bearer. An
+	// early (0-RTT) session was admitted by the early form, which a CONNECT stream never carries: its bearer is set
+	// once the handshake is confirmed (setAuthorization), and authorized is closed from then on.
 	authorization string
+	authorized    chan struct{}
 	ctx           context.Context
 	mu            sync.Mutex
 	streams       map[*termStream]struct{}
@@ -112,7 +116,54 @@ type termStream struct {
 }
 
 func (t *tcpTermination) newSession(ctx context.Context, authorization string) *tcpTermSession {
-	return &tcpTermSession{term: t, authorization: authorization, ctx: ctx, streams: map[*termStream]struct{}{}}
+	s := t.newPendingSession(ctx)
+	s.setAuthorization(authorization)
+	return s
+}
+
+// newPendingSession is a session whose authorization is not known yet (an early session before its handshake is
+// confirmed): its CONNECT streams wait for setAuthorization (awaitAuthorization).
+func (t *tcpTermination) newPendingSession(ctx context.Context) *tcpTermSession {
+	return &tcpTermSession{term: t, authorized: make(chan struct{}), ctx: ctx, streams: map[*termStream]struct{}{}}
+}
+
+// setAuthorization gives a pending session its bearer, once.
+func (s *tcpTermSession) setAuthorization(authorization string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.authorized:
+	default:
+		s.authorization = authorization
+		close(s.authorized)
+	}
+}
+
+// tcpTermAuthorizationWait bounds a CONNECT stream's wait for an early session's bearer: the stream is 1-RTT data,
+// so the handshake is complete when it arrives and the wait is the bearer's computation.
+const tcpTermAuthorizationWait = 2 * time.Second
+
+// awaitAuthorization returns the session's bearer; ok is false when it is still unknown after
+// tcpTermAuthorizationWait or the session or request ended first.
+func (s *tcpTermSession) awaitAuthorization(ctx context.Context) (authorization string, ok bool) {
+	select {
+	case <-s.authorized:
+	default:
+		timer := time.NewTimer(tcpTermAuthorizationWait)
+		defer timer.Stop()
+		select {
+		case <-s.authorized:
+		case <-timer.C:
+			return "", false
+		case <-ctx.Done():
+			return "", false
+		case <-s.ctx.Done():
+			return "", false
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.authorization, true
 }
 
 // close ends every stream of the session.
