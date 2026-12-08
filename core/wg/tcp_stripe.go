@@ -56,6 +56,14 @@ type TCPStripeStats struct {
 	// Resequencer counters of ended sessions plus the newest one's.
 	Held, Skipped, Late uint64
 	MaxHeldBytes        int
+	// Resent, Nacks and Duplicates are the newest session's repair counters: envelopes sent again on another
+	// connection, repair requests sent, and envelopes that arrived twice.
+	Resent, Nacks, Duplicates uint64
+	// QueueOverflow and QueueCoDel are the newest session's send queue drops; Retransmits and SegmentsOut sum its
+	// live connections' kernel counters.
+	QueueOverflow, QueueCoDel, Retransmits, SegmentsOut uint64
+	// Queued is the newest session's send queue length now.
+	Queued int
 }
 
 var tcpStripeCounters struct {
@@ -75,6 +83,18 @@ func ReadTCPStripeStats() TCPStripeStats {
 	}
 	if n := c.newest.Load(); n != nil {
 		s.Members = int(n.count.Load())
+		s.QueueOverflow, s.QueueCoDel = n.c.queue.Drops()
+		s.Queued = n.c.queue.DataQueued()
+		s.Resent, s.Nacks = n.sender.Counts()
+		s.Duplicates = n.reseq.Stats().Duplicates
+		n.mu.Lock()
+		for l := range n.members {
+			if info, ok := readTCPInfo(l.conn.tcp); ok {
+				s.Retransmits += info.retransmits
+				s.SegmentsOut += info.segmentsOut
+			}
+		}
+		n.mu.Unlock()
 		select {
 		case <-n.done:
 		default:
@@ -102,15 +122,14 @@ const (
 
 // tcpStripe is a tcpCarrier's striped session.
 type tcpStripe struct {
-	c     *tcpCarrier
-	key   cuventransport.StripeKey
-	limit int
-	// seq numbers the envelopes sent; written only in PopSome's take, under the queue's lock.
-	seq   uint32
-	reseq *cuventransport.Resequencer
-	done  chan struct{}
-	once  sync.Once
-	count atomic.Int32
+	c      *tcpCarrier
+	key    cuventransport.StripeKey
+	limit  int
+	sender *cuventransport.StripeSender
+	reseq  *cuventransport.Resequencer
+	done   chan struct{}
+	once   sync.Once
+	count  atomic.Int32
 
 	mu      sync.Mutex
 	members map[*stripeLink]struct{}
@@ -157,6 +176,9 @@ func (c *tcpCarrier) startStripe(header http.Header, body io.ReadCloser, out io.
 		default:
 		}
 	}, cuventransport.StripeHoleTimeout, cuventransport.StripeHoldBytes)
+	s.sender = cuventransport.NewStripeSender(c.queue.Wake)
+	s.reseq.SetNack(cuventransport.StripeNackDelay, s.sender.Request)
+	c.striped.Store(true)
 	context.AfterFunc(c.ctx, s.close)
 	first := &stripeLink{s: s, conn: c, first: true, body: body, out: out, done: make(chan struct{})}
 	s.members[first] = struct{}{}
@@ -230,19 +252,22 @@ func (l *stripeLink) readLoop() {
 	reader := cuventransport.NewStripeReader(l.body)
 	var scratch [cuventransport.MaxDatagramSize]byte
 	for {
-		envelope, seq, numbered, err := reader.Next(scratch[:])
+		payload, seq, kind, err := reader.Next(scratch[:])
 		if err != nil {
 			return
 		}
-		if numbered {
-			if l.s.reseq.Push(seq, bytes.Clone(envelope)) != nil {
+		switch kind {
+		case cuventransport.StripeNumbered:
+			if l.s.reseq.Push(seq, bytes.Clone(payload)) != nil {
 				return
 			}
-			continue
-		}
-		select {
-		case l.s.c.incoming <- bytes.Clone(envelope):
-		default:
+		case cuventransport.StripeNack:
+			l.s.sender.Repair(payload)
+		case cuventransport.StripePlain:
+			select {
+			case l.s.c.incoming <- bytes.Clone(payload):
+			default:
+			}
 		}
 	}
 }
@@ -253,6 +278,8 @@ func (l *stripeLink) writeLoop() {
 	defer l.close()
 	s, c := l.s, l.s.c
 	buf := make([]byte, 0, cuventransport.StripeSoloBatch+cuventransport.MaxDatagramSize+cuventransport.StripeCapsuleOverhead)
+	var out []byte
+	pending := func() bool { return s.sender.Pending(l) }
 	var rttUpdated time.Time
 	for {
 		limit := cuventransport.StripeBatch
@@ -260,22 +287,28 @@ func (l *stripeLink) writeLoop() {
 			limit = cuventransport.StripeSoloBatch
 		}
 		buf = buf[:0]
-		if !c.queue.PopSome(l.done, func(capsule []byte, _ bool) bool {
+		if !c.queue.PopSome(l.done, pending, func(capsule []byte, _ bool) bool {
 			if envelope, ok := tcpCapsuleEnvelope(capsule); ok {
-				buf = cuventransport.AppendStripeCapsule(buf, s.seq, envelope)
-				s.seq++
+				buf = s.sender.Number(buf, envelope, l)
 			}
 			return len(buf) < limit
 		}) {
 			return
 		}
+		// Control capsules (repair requests and repaired envelopes) go first.
+		out = append(s.sender.Control(out[:0], l), buf...)
+		if len(out) == 0 {
+			continue
+		}
 		if now := time.Now(); l.first && now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
-			if info, known := c.kernelInfo(); known {
+			if target := cuventransport.StripeCoDelTarget; target > 0 {
+				c.queue.SetCoDel(target, 20*target)
+			} else if info, known := c.kernelInfo(); known {
 				c.queue.SetRTT(info.srtt)
 			}
 		}
-		_, err := l.out.Write(buf)
+		_, err := l.out.Write(out)
 		c.queue.Written()
 		if err != nil {
 			return
