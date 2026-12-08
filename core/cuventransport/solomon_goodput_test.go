@@ -12,7 +12,7 @@ func TestSolomonGoodputSwitches(t *testing.T) {
 	wasPolice, wasRome := police.Enabled(), trmRomeController
 	t.Cleanup(func() {
 		SetRelayCoDelShare(0)
-		SetTrmRomeFlavour(false)
+		SetTrmRomeFlavour(false, false)
 		TrmLossTolerant = nil
 		police.SetEnabled(wasPolice)
 		trmRomeController = wasRome
@@ -44,7 +44,7 @@ func TestSolomonGoodputSwitches(t *testing.T) {
 	if c, _ := trmController(nil); c == sentinel {
 		t.Fatal("Rome's flavour without its switch")
 	}
-	SetTrmRomeFlavour(true)
+	SetTrmRomeFlavour(true, false)
 	if c, _ := trmController(nil); c != sentinel {
 		t.Fatalf("controller %T with the switch on", c)
 	}

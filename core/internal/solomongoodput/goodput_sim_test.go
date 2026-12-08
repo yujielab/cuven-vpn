@@ -17,8 +17,8 @@
 //   - HY2: quic-go's defaults as Hysteria 2 uses them (Initial 1252 B, upstream PMTUD), BBRv1, UDP payloads behind
 //     Hysteria's 24-byte UDP header, fragmented when they do not fit.
 //
-// Run: SOLOMON_GOODPUT_EXP=cc-drain,cc-rttconfirm go test -tags sim -run TestSolomonGoodput -v ./internal/solomongoodput
-// (SOLOMON_GOODPUT_N=n, default 3; SOLOMON_GOODPUT_CELLS=h3,down).
+// Run: go test -tags sim -run TestSolomonGoodput -v ./internal/solomongoodput (SOLOMON_GOODPUT_N=n, default 3;
+// SOLOMON_GOODPUT_CELLS=h3,down; SOLOMON_GOODPUT_EXP sets Rome's experiment set, which romecc reads).
 //
 // The HY2 row's relay has a 208 KiB socket buffer towards the origin, drop-tail; Hysteria's SendDatagram blocks at
 // 32 waiting, as quic-go's does. Without that buffer (SendDatagram straight from the origin's writes, which then
@@ -83,6 +83,7 @@ type row struct {
 	bucketDown     bool              // the relay pads Data envelopes to the default buckets
 	cc             string            // the relay's sender: "losstol", "bbr1" (Config), "" (NewReno)
 	codelShare     float64           // the relay queue's CoDel target as a share of the RTT (0: sendq's 5 %)
+	noSocket       bool              // HY2: SendDatagram straight from the origin's writes (no socket buffer)
 }
 
 func solomonConfigs() (client, server quic.Config) {
@@ -121,7 +122,7 @@ func solomonLean() row {
 	return r
 }
 
-// solomonRomeCC is 标准 with Rome's losstol flavour (romecc: bbrq's PROBE_RTT at 0.75 BDP, phase-aware floor) as the
+// solomonRomeCC is 标准 with Rome's losstol flavour (CUVEN_R18_TRMCC=rome) (romecc: bbrq's PROBE_RTT at 0.75 BDP, phase-aware floor) as the
 // TCP-TERM downlink controller.
 func solomonRomeCC() row {
 	r := solomonShipped()
@@ -130,13 +131,18 @@ func solomonRomeCC() row {
 	return r
 }
 
-// solomonFinal is every solomon-goodput switch: the lean wire, CUVEN_R18_CODEL_SHARE=0.25, CUVEN_R18_TRMCC=rome
-// (connection-wide, so the datagrams ride it too) and the relay's -quic-ack-decimation. The final row also sets
-// -rome-exp=cc-drain,cc-rttconfirm (SOLOMON_GOODPUT_EXP here), which the Rome-flavoured controller reads.
+// solomonFinal is every solomon-goodput switch: the lean wire, CUVEN_R18_CODEL_SHARE=0.25, CUVEN_R18_TRMCC=rome-lowq
+// (connection-wide, so the datagrams ride it too) and the relay's -quic-ack-decimation.
 func solomonFinal() row {
 	r := solomonLean()
 	r.name = "Solomon final (all switches)"
-	r.codelShare, r.cc, r.server.AckDecimation = 0.25, "rome-losstol", true
+	r.codelShare, r.cc, r.server.AckDecimation = 0.25, "rome-lowq", true
+	return r
+}
+
+func hy2NoSocket() row {
+	r := hy2Row()
+	r.name, r.noSocket = "HY2-shape, no socket", true
 	return r
 }
 
@@ -271,6 +277,8 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 		install(t, server, police.Wrap(losstol.NewQUIC()))
 	case "rome-losstol":
 		install(t, server, police.Wrap(romecc.New(romecc.LossTol)))
+	case "rome-lowq": // CUVEN_R18_TRMCC=rome-lowq
+		install(t, server, police.Wrap(romecc.NewLossTolerant(romecc.Options{Drain: true, RTTConfirm: true})))
 	}
 	return client, server
 }
@@ -413,13 +421,17 @@ func newTunnelConn(c *quic.Conn, r row, relay bool, seed uint64) *tunnelConn {
 	d := &tunnelConn{conn: c, r: r, relay: relay, in: make(chan []byte, 4096), ctx: ctx, cancel: cancel,
 		frags: map[uint16][][]byte{}, rng: rand.New(rand.NewPCG(seed, 7))}
 	if relay {
-		if r.solomon {
+		switch {
+		case r.noSocket:
+		case r.solomon:
 			d.queue = sendq.New(1024, 4) // h3DataQueue, h3CoverQueue
 			d.queue.SetTargetShare(r.codelShare)
-		} else {
+		default:
 			d.sock = make(chan []byte, hy2SocketPackets)
 		}
-		go d.writeLoop()
+		if d.queue != nil || d.sock != nil {
+			go d.writeLoop()
+		}
 	}
 	go d.readDatagrams()
 	return d
@@ -644,7 +656,7 @@ func TestSolomonGoodput(t *testing.T) {
 		run  func(*testing.T, row, uint64) result
 		rows []row
 	}{
-		{"h3", h3Down, []row{hy2Row(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal()}},
+		{"h3", h3Down, []row{hy2Row(), hy2NoSocket(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal()}},
 		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal()}},
 	}
 	lean := solomonPrefix + tunMTU + 26

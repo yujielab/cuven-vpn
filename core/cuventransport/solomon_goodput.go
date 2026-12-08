@@ -23,6 +23,9 @@ import (
 //     flavour (internal/cc/romecc's losstol: bbrq's PROBE_RTT at 0.75 BDP, the phase-aware floor) instead of
 //     losstol.NewQUIC. BBRv1's PROBE_RTT costs nearly the whole line for 200 ms every 10 s; on a clean path that is
 //     most of the distance to the per-packet ceiling. Rome's -rome-exp cc switches apply to it too.
+//     CUVEN_R18_TRMCC=rome-lowq is the same with Rome's cc-drain and cc-rttconfirm on for it (a Solomon relay
+//     without Rome never reads -rome-exp): BBRv1's PROBE_BW drains to the target, so a bulk download's standing
+//     queue falls from about 50 ms to 9 ms at 20 Mbit/s and 80 ms in the emulation, at the same goodput.
 
 const (
 	CoDelShareEnv = "CUVEN_R18_CODEL_SHARE"
@@ -30,15 +33,20 @@ const (
 )
 
 var (
-	relayCoDelShare atomic.Uint64 // math.Float64bits; 0: sendq's 5 %
-	trmRome         atomic.Bool
+	relayCoDelShare atomic.Uint64 // the share in millionths; 0: sendq's 5 %
+	trmRome         atomic.Pointer[romecc.Options]
 )
 
 func init() {
 	if v, err := strconv.ParseFloat(os.Getenv(CoDelShareEnv), 64); err == nil {
 		SetRelayCoDelShare(v)
 	}
-	trmRome.Store(os.Getenv(TrmCCEnv) == "rome")
+	switch os.Getenv(TrmCCEnv) {
+	case "rome":
+		SetTrmRomeFlavour(true, false)
+	case "rome-lowq":
+		SetTrmRomeFlavour(true, true)
+	}
 }
 
 // SetRelayCoDelShare sets the HTTPS/3 session queue's CoDel target share for sessions started afterwards; a value
@@ -53,14 +61,26 @@ func SetRelayCoDelShare(share float64) {
 // RelayCoDelShare reports the share (0: sendq's 5 %).
 func RelayCoDelShare() float64 { return float64(relayCoDelShare.Load()) / 1e6 }
 
-// SetTrmRomeFlavour switches a TCP-TERM session's loss-tolerant downlink to Rome's flavour, for sessions granted
-// afterwards.
-func SetTrmRomeFlavour(on bool) { trmRome.Store(on) }
+// SetTrmRomeFlavour switches a TCP-TERM session's loss-tolerant downlink to Rome's flavour (lowQueue: with cc-drain
+// and cc-rttconfirm), for sessions granted afterwards.
+func SetTrmRomeFlavour(on, lowQueue bool) {
+	if !on {
+		trmRome.Store(nil)
+		return
+	}
+	trmRome.Store(&romecc.Options{Drain: lowQueue, RTTConfirm: lowQueue})
+}
 
-func trmRomeFlavour() bool { return trmRome.Load() }
+func trmRomeFlavour() bool { return trmRome.Load() != nil }
 
 // trmRomeController makes the Rome-flavoured controller; tests replace it.
-var trmRomeController = func() congestion.Controller { return romecc.New(romecc.LossTol) }
+var trmRomeController = func() congestion.Controller {
+	o := trmRome.Load()
+	if o == nil {
+		o = &romecc.Options{}
+	}
+	return romecc.NewLossTolerant(*o)
+}
 
 // newH3SessionQueue is an HTTPS/3 session's envelope queue (h3EnvelopeConn.queue).
 func newH3SessionQueue() *sendq.Queue {
