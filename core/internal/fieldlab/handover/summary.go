@@ -15,7 +15,7 @@ var figures = map[string][]struct {
 	key    string
 	higher bool
 }{
-	"down": {{"resume_ms", false}, {"recover_ms", false}, {"goodput_mbit", true}, {"stall_ms", false}, {"survived", true}, {"pre_mbit", true}},
+	"down": {{"resume_ms", false}, {"recover_ms", false}, {"goodput_mbit", true}, {"stall_ms", false}, {"survived", true}, {"pre_mbit", true}, {"early_switches", false}, {"returns", true}},
 	"new":  {{"first_ok_ms", false}, {"outage_ms", false}, {"ok_share", true}, {"p50_ms", false}, {"p95_ms", false}},
 }
 

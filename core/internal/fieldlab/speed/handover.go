@@ -4,6 +4,7 @@ package speed
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -75,6 +76,9 @@ type ClientPaths struct {
 	seed      uint64
 	// FirstDropped counts the first path's packets the events dropped.
 	FirstDropped atomic.Uint64
+	// SecondBytes and SecondPackets count what crossed the bridge with the second path's client address, by
+	// direction (0 up, 1 down), before the emulated link: what a standby path costs on the wire.
+	SecondBytes, SecondPackets [2]atomic.Uint64
 	// police is the degraded first path's rate limit: a token bucket per direction (drop over rate), nil when none.
 	police atomic.Pointer[[2]bucket]
 }
@@ -162,16 +166,21 @@ func interfaceIndex(ns, dev string) (int, error) {
 
 // filter drops the first path's share of packets: those whose client-side address is the first path's.
 func (c *ClientPaths) filter(pkt []byte, up bool, now time.Time) (drop, reset bool) {
-	loss := c.firstLoss.Load()
-	police := c.police.Load()
-	if (loss == 0 && police == nil) || len(pkt) < 20 || pkt[0]>>4 != 4 {
+	if len(pkt) < 20 || pkt[0]>>4 != 4 {
 		return false, false
 	}
 	side := pkt[12:16]
 	if !up {
 		side = pkt[16:20]
 	}
-	if [4]byte(side) != ClientAddr.As4() {
+	if [4]byte(side) == SecondAddr.As4() {
+		c.SecondBytes[dir(up)].Add(uint64(len(pkt)))
+		c.SecondPackets[dir(up)].Add(1)
+		return false, false
+	}
+	loss := c.firstLoss.Load()
+	police := c.police.Load()
+	if (loss == 0 && police == nil) || [4]byte(side) != ClientAddr.As4() {
 		return false, false
 	}
 	if police != nil && !police[dir(up)].pass(len(pkt), now) {
@@ -251,6 +260,12 @@ func handoverBefore(e *mobile.Engine) error {
 	netpath.LabBindInterfaces(true)
 	if mode, _ := strconv.Atoi(os.Getenv(HandoverWarmEnv)); mode != 0 {
 		wg.EnableWarmStandby(mode)
+	}
+	if os.Getenv(HandoverYieldEnv) == "1" {
+		wg.EnableStallYield(true)
+	}
+	if os.Getenv(HandoverOrderedEnv) == "1" {
+		wg.EnableOrderedRetransmit(true)
 	}
 	return handoverCommand(e, "net "+strings.ReplaceAll(spec, ",", " "))
 }
@@ -377,9 +392,37 @@ func timeline(ctx context.Context, job Job) (Result, error) {
 // always); unset or 0 leaves it off.
 const HandoverWarmEnv = "CUVEN_WARM_STANDBY"
 
+// HandoverClientStats is what the "stats" control verb writes: the prototypes' counters and the carrier's moves.
+type HandoverClientStats struct {
+	Warm                              wg.WarmStats
+	Yield                             wg.StallYieldStats
+	Carrier                           string
+	PathMigrations, CarrierReconnects int64
+}
+
+// HandoverYieldEnv turns on wg.EnableStallYield for a handover row's client ("1"); HandoverOrderedEnv
+// wg.EnableOrderedRetransmit (the relay's side is its -ordered-retransmit flag).
+const (
+	HandoverYieldEnv   = "CUVEN_STALL_YIELD"
+	HandoverOrderedEnv = "CUVEN_ORDERED_RETRANSMIT"
+)
+
 // handoverExtra runs the prototypes' control verbs: "standby <dev> <index> <type> <flags>" names the standby path
 // (the warm standby prototype, wg/carriers_warm.go).
 func handoverExtra(e *mobile.Engine, f []string) error {
+	if f[0] == "stats" && len(f) == 2 {
+		// The prototypes' counters and the carrier in use, written to the named file for the runner.
+		st := e.Stats()
+		b, err := json.Marshal(HandoverClientStats{Warm: wg.ReadWarmStats(), Yield: wg.ReadStallYieldStats(),
+			Carrier: st.Carrier, PathMigrations: st.PathMigrations, CarrierReconnects: st.CarrierReconnects})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(f[1]+".tmp", b, 0o644); err != nil {
+			return err
+		}
+		return os.Rename(f[1]+".tmp", f[1])
+	}
 	if f[0] != "standby" || len(f) != 5 {
 		return fmt.Errorf("handover control: unknown verb %q", f[0])
 	}
@@ -442,4 +485,35 @@ func train(ctx context.Context, job Job) (Result, error) {
 		r.Samples[i] = lat[i].Load()
 	}
 	return r, nil
+}
+
+// StallEvent is one bridge stall (an episode of delivery lag above LateLag): when it began, in which direction and
+// how late its first packet was. The handover runner quotes them in a void run's reason, to tell a host stall from
+// something the events caused.
+type StallEvent struct {
+	At  time.Time
+	Up  bool
+	Lag time.Duration
+}
+
+var stallLog struct {
+	mu     sync.Mutex
+	events []StallEvent
+}
+
+func (h *health) noteStall(up bool, d time.Duration) {
+	stallLog.mu.Lock()
+	if len(stallLog.events) < 256 {
+		stallLog.events = append(stallLog.events, StallEvent{At: time.Now(), Up: up, Lag: d})
+	}
+	stallLog.mu.Unlock()
+}
+
+// TakeStalls returns the stalls noted since the last call (process-wide: one bridge runs at a time).
+func TakeStalls() []StallEvent {
+	stallLog.mu.Lock()
+	defer stallLog.mu.Unlock()
+	ev := stallLog.events
+	stallLog.events = nil
+	return ev
 }
