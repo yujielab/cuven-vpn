@@ -561,6 +561,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		EarlyWindow:        relayEarlyWindow,
 		NoFullPad:          !relayFullPad,      // -fullpad (flags_fullpad.go, DESIGN19 R17)
 		AckDecimation:      relayAckDecimation, // -quic-ack-decimation (flags_ackdec.go)
+		ProbeCeiling:       relayProbeCeiling,  // -quic-probe-ceiling (flags_probeceiling.go)
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
 		DatagramMark:       opts.mirage.datagramMark,
