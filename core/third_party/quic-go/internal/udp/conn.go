@@ -133,7 +133,7 @@ func (c *basicConn) ReadPacket() (Packet, error) {
 	buffer := GetPacketBuffer()
 	// The packet size should not exceed protocol.MaxPacketBufferSize bytes.
 	// Larger packets are truncated and will fail decryption.
-	buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
+	buffer.Data = buffer.Data[:ReadSize()] // Cuven: patch 41
 	n, addr, err := c.ReadFrom(buffer.Data)
 	if err != nil {
 		return Packet{}, err

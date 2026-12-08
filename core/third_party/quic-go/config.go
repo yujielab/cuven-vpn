@@ -29,6 +29,14 @@ func (c *Config) initialPacketSize() protocol.ByteCount {
 	return protocol.ByteCount(c.InitialPacketSize)
 }
 
+// Cuven: patch 41. maxPacketSize is the largest UDP payload this side announces and probes up to.
+func (c *Config) maxPacketSize() protocol.ByteCount {
+	if c.MaxPacketSize == 0 {
+		return protocol.MaxPacketBufferSize
+	}
+	return protocol.ByteCount(c.MaxPacketSize)
+}
+
 func validateConfig(config *Config) error {
 	if config == nil {
 		return nil
@@ -51,6 +59,10 @@ func validateConfig(config *Config) error {
 	}
 	if config.InitialPacketSize > protocol.MaxPacketBufferSize {
 		config.InitialPacketSize = protocol.MaxPacketBufferSize
+	}
+	// Cuven: patch 41.
+	if n := config.MaxPacketSize; n != 0 && (n < protocol.MaxPacketBufferSize || n > protocol.MaxPacketBufferCap) {
+		return fmt.Errorf("invalid max packet size: %d", n)
 	}
 	// Cuven: patch 9.
 	if l := config.InitialDestinationConnectionIDLength; l != 0 && (l < protocol.MinConnectionIDLenInitial || l > protocol.MaxConnIDLen) {
@@ -140,6 +152,8 @@ func populateConfig(config *Config) *Config {
 		IgnoreUnauthenticatedClose:           config.IgnoreUnauthenticatedClose, // Cuven: patch 25
 		CongestionControlBBR:                 config.CongestionControlBBR,
 		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
+		MaxPacketSize:                        config.MaxPacketSize,                        // Cuven: patch 41
+		FastPMTUD:                            config.FastPMTUD,                            // Cuven: patch 41
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.
