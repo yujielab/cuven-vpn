@@ -276,7 +276,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
-		fecQueue:     make(chan []byte, fecRecovered),
+		fecQueue:     make(chan []byte, fecQueueSize()),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -476,6 +476,11 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 		if count == 0 {
 			select {
 			case item = <-m.sink:
+			case msg := <-m.fecQueue: // a release by the FEC session's timer (ordered repair) with nothing arriving
+				sizes[count] = copy(packets[count], msg)
+				endpoints[count] = endpoint
+				count++
+				continue
 			case <-closed:
 				return 0, net.ErrClosed
 			}
