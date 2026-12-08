@@ -305,3 +305,34 @@ matrix in all with every row:
 
 Each host also runs its paths' socks cost rows (about 1 h in all), and host 1 runs the paced cost cell (about
 12 min). The estimates are scaled from the 4-CPU smoke run, not measured for this row set.
+
+### Restricted rows and standalone scripts (`final.sh`)
+
+- **Restricted rows** (`EXTRA_ROWS`). An extra Solomon row that runs only some paths and measures, one entry per
+  line: `LABEL|PATHS|MEASURES|KEYS`. An example is the 高安全/优先TCP-under-loss rows on loss1, loss3 and loss10 ×
+  down and up.
+  - `final.sh extra OUT LABEL` runs one entry as its own `cuven-matrix` invocation: that row only, no rivals.
+  - `merge` joins it by row name, and its runs pair with the rivals' by seed, as the socks step does.
+  - The existing rows are unchanged.
+  - One such row on three loss paths × down and up is estimated at about 0.6 h.
+- **Standalone scripts** (`STANDALONE`). Entries of `NAME:HOURS`; the defaults are `final-idle.sh`,
+  `final-block.sh` and `final-tell.sh`, with placeholder hours.
+  - Each script is called as `scripts/lab/NAME OUT` and writes its summary `.json` or `.md` under OUT.
+  - `final.sh standalone OUT NAME` runs one; `check` says whether each script is in the checkout.
+  - `merge` takes every OUT without a `settings.json` as a standalone output and copies its top-level `.json` and
+    `.md` files into `FINAL/standalone/<OUT name>/`.
+- **Plan.** `plan N` schedules all of it: each path, each restricted row and each standalone script is a job, and
+  the longest job goes to the least loaded host first.
+
+## The speculative first flight's tell check (`final-tell.sh`)
+
+The speculative first flight stays off by default until this check decides it. `scripts/lab/final-tell.sh OUT` (as `final.sh standalone OUT final-tell.sh` calls it)
+compares three openings against one in-process relay serving a generated decoy site: Solomon with the switch off,
+Solomon with it on, and headless Chromium loading the site over HTTP/3. It runs at two windows (350 ms and 1 s) and
+scores them with the advlab battery.
+
+- **What it needs:** Go, Chromium (`CUVEN_CHROMIUM`; Playwright's build by default) and a non-loopback IPv4 address.
+  No root (it also runs under `final.sh`'s sudo).
+- **How long it takes:** about 6 minutes at the default `TELL_N=100` (TELL_N, TELL_WINDOWS and TELL_OBF, so final.sh's N never changes it) (0.1 h in `STANDALONE`). It writes `final-tell.md` and `final-tell.json` at the top of OUT.
+- **What counts as a tell:** "spec vs browser" scoring above "off vs browser". If "off vs browser" is already at the
+  ceiling, the result is undecided.

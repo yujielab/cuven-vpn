@@ -77,12 +77,14 @@ func TestParseRome(t *testing.T) {
 func TestRomeFinalRows(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "scripts", "lab", "final.sh")
 	cmd := exec.Command("bash", script, "check")
-	cmd.Env = append(os.Environ(), "FINAL_ALLOW_MISSING=1", "SOLOMON_ALL_SWITCHES=exp:fast-resume relay:-trm-cc=bbr1 losstol:1 env:CUVEN_X=1")
+	cmd.Env = append(os.Environ(), "FINAL_ALLOW_MISSING=1", "SOLOMON_ALL_SWITCHES=exp:fast-resume relay:-trm-cc=bbr1 losstol:1 env:CUVEN_X=1",
+		"EXTRA_ROWS=高安全-loss|loss1,loss3,loss10|down,up|obf:1,transport:0,hs:1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("%s check: %v", script, err)
 	}
 	var spec, solomon string
+	var extra bool
 	for _, l := range strings.Split(string(out), "\n") {
 		if s, ok := strings.CutPrefix(l, "rome rows: "); ok {
 			spec = s
@@ -90,6 +92,19 @@ func TestRomeFinalRows(t *testing.T) {
 		if s, ok := strings.CutPrefix(l, "solomon rows: "); ok {
 			solomon = s
 		}
+		if s, ok := strings.CutPrefix(l, "restricted row: "); ok {
+			// "Solomon LABEL on PATHS × MEASURES: LABEL=KEYS (≈ H h)": the row extra runs.
+			_, spec, _ := strings.Cut(s, ": ")
+			spec, _, _ = strings.Cut(spec, " (")
+			rows, err := ParseSolomon(spec, "")
+			if err != nil || len(rows) != 1 || rows[0].Name() != "Solomon 高安全-loss" || !rows[0].(speed.Solomon).Mode.HighSecurity {
+				t.Errorf("restricted row %q: %v", spec, err)
+			}
+			extra = true
+		}
+	}
+	if !extra {
+		t.Error("check did not list the restricted row")
 	}
 	srows, err := ParseSolomon(solomon, "")
 	if err != nil || len(srows) != 2 || srows[0].Name() != "Solomon all" || srows[1].Name() != "Solomon 标准" {

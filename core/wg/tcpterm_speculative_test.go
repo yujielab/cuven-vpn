@@ -25,6 +25,12 @@ const specDelay = 50 * time.Millisecond
 // app remembers the relay granting spc.
 func specStart(t *testing.T, offer cuventransport.NegSet) *itestEnv {
 	t.Helper()
+	return specStartWith(t, offer, cuventransport.HTTPS3Options{})
+}
+
+// specStartWith is specStart with the relay's HTTPS/3 options (a decoy site, for the tell check).
+func specStartWith(t *testing.T, offer cuventransport.NegSet, opts cuventransport.HTTPS3Options) *itestEnv {
+	t.Helper()
 	allow := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	if own, ok := hostAddr(); ok {
 		allow = append(allow, netip.PrefixFrom(own, 32))
@@ -32,7 +38,7 @@ func specStart(t *testing.T, offer cuventransport.NegSet) *itestEnv {
 	env := itestStart(t, cuventransport.RelayConfig{
 		Negotiation: cuventransport.Negotiation{Offer: offer},
 		EgressAllow: allow,
-	}, cuventransport.HTTPS3Options{})
+	}, opts)
 	env.quic.delay.Store(int64(specDelay))
 	// 握手合并 is the push's default; the tests of this package may leave it off.
 	optimistic, speculative, coalesce := tcpTermOptimistic.Load(), tcpTermSpeculative.Load(), coalescing.Load()
@@ -45,6 +51,7 @@ func specStart(t *testing.T, offer cuventransport.NegSet) *itestEnv {
 		EnableCoalescing(coalesce)
 	})
 	env.cfg.TCPTermination, env.cfg.Mode, env.cfg.RelayGrantedSpeculative = true, ModeStandard, true
+	env.cfg.CertificatePin = env.pin // the pin-only rule (earlyReady)
 	env.cfg.Carriers = []Carrier{CarrierHTTPS3}
 	return env
 }
@@ -237,7 +244,8 @@ func TestEarlyReadyConditions(t *testing.T) {
 	t.Cleanup(func() { SetSpeculativeFirstFlight(saved); SetTCPTermOptimistic(optimistic) })
 	SetSpeculativeFirstFlight(true)
 	SetTCPTermOptimistic(true)
-	good := Config{HTTPS3: true, TCPTermination: true, Mode: ModeStandard, RelayGrantedSpeculative: true}
+	good := Config{HTTPS3: true, TCPTermination: true, Mode: ModeStandard, RelayGrantedSpeculative: true,
+		CertificatePin: make([]byte, 32)}
 	quicFirst := []Carrier{CarrierHTTPS3, CarrierTCP}
 	if !earlyReady(good, quicFirst, true) {
 		t.Fatal("the full set of conditions does not arm the early return")
@@ -255,6 +263,7 @@ func TestEarlyReadyConditions(t *testing.T) {
 		"raw UDP":        {func(c *Config) { c.HTTPS3 = false }, []Carrier{CarrierUDP}, true},
 		"no termination": {func(c *Config) { c.TCPTermination = false }, quicFirst, true},
 		"no app bit":     {func(c *Config) { c.RelayGrantedSpeculative = false }, quicFirst, true},
+		"no pin":         {func(c *Config) { c.CertificatePin = nil }, quicFirst, true},
 	} {
 		cfg := good
 		c.change(&cfg)
