@@ -1,0 +1,2558 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "816ce9d",
+  "when": "2026-12-08T07:04:27.374436349Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "kernel": "6.18.44-fc-v1362",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 1.05,
+    "loadEnd": 0.47,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "page load p50, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "median of 5 page loads (50 hosts, 1–200 KB each) per run",
+      "unit": "s",
+      "higherIsBetter": false,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.838180736,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 2.789104331,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 2.863727111,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 2.830337392666667,
+            "sd": 0.037924640403246015,
+            "lo": 2.736119759475974,
+            "hi": 2.9245550258573596,
+            "median": 2.838180736,
+            "q1": 2.8136425335,
+            "q3": 2.8509539235,
+            "p10": 2.7989196119999997,
+            "p90": 2.858617836,
+            "values": [
+              2.838180736,
+              2.789104331,
+              2.863727111
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 2.830337392666667,
+            "sd": 0.037924640403246015,
+            "lo": 2.736119759475974,
+            "hi": 2.9245550258573596,
+            "median": 2.838180736,
+            "q1": 2.8136425335,
+            "q3": 2.8509539235,
+            "p10": 2.7989196119999997,
+            "p90": 2.858617836,
+            "values": [
+              2.838180736,
+              2.789104331,
+              2.863727111
+            ]
+          }
+        },
+        {
+          "key": "Solomon 标准+LQ+OE",
+          "protocol": "Solomon 标准+LQ+OE",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准+LQ+OE: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1 CUVEN_QUIC_OUTAGE_EXIT=1000], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.817835005,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 2.92704199,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 3.005659287,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 2.9168454273333335,
+            "sd": 0.09432638891034316,
+            "lo": 2.682506775310237,
+            "hi": 3.15118407935643,
+            "median": 2.92704199,
+            "q1": 2.8724384975,
+            "q3": 2.9663506385,
+            "p10": 2.8396764020000003,
+            "p90": 2.9899358276,
+            "values": [
+              2.817835005,
+              2.92704199,
+              3.005659287
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 2.9168454273333335,
+            "sd": 0.09432638891034316,
+            "lo": 2.682506775310237,
+            "hi": 3.15118407935643,
+            "median": 2.92704199,
+            "q1": 2.8724384975,
+            "q3": 2.9663506385,
+            "p10": 2.8396764020000003,
+            "p90": 2.9899358276,
+            "values": [
+              2.817835005,
+              2.92704199,
+              3.005659287
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.162385379,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 2.166139683,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 2.163160392,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 2.163895151333333,
+            "sd": 0.0019820704047900104,
+            "lo": 2.158971018095127,
+            "hi": 2.1688192845715393,
+            "median": 2.163160392,
+            "q1": 2.1627728855,
+            "q3": 2.1646500375,
+            "p10": 2.1625403816,
+            "p90": 2.1655438248,
+            "values": [
+              2.162385379,
+              2.166139683,
+              2.163160392
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 2.163895151333333,
+            "sd": 0.0019820704047900104,
+            "lo": 2.158971018095127,
+            "hi": 2.1688192845715393,
+            "median": 2.163160392,
+            "q1": 2.1627728855,
+            "q3": 2.1646500375,
+            "p10": 2.1625403816,
+            "p90": 2.1655438248,
+            "values": [
+              2.162385379,
+              2.166139683,
+              2.163160392
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 1.565334979,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 1.562443743,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 1.5653445129999999,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 1.5643744116666667,
+            "sd": 0.0016720149071181116,
+            "lo": 1.5602205611480275,
+            "hi": 1.5685282621853058,
+            "median": 1.565334979,
+            "q1": 1.563889361,
+            "q3": 1.5653397459999998,
+            "p10": 1.5630219902,
+            "p90": 1.5653426062,
+            "values": [
+              1.565334979,
+              1.562443743,
+              1.5653445129999999
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 1.5643744116666667,
+            "sd": 0.0016720149071181116,
+            "lo": 1.5602205611480275,
+            "hi": 1.5685282621853058,
+            "median": 1.565334979,
+            "q1": 1.563889361,
+            "q3": 1.5653397459999998,
+            "p10": 1.5630219902,
+            "p90": 1.5653426062,
+            "values": [
+              1.565334979,
+              1.562443743,
+              1.5653445129999999
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon 标准+LQ+OE",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 0.08650803466666668,
+              "sd": 0.09255962656242728,
+              "lo": -0.14344138215047614,
+              "hi": 0.3164574514838095,
+              "median": 0.13793765900000032,
+              "q1": 0.0587959640000002,
+              "q3": 0.13993491749999998,
+              "p10": 0.011310947000000127,
+              "p90": 0.14113327259999978,
+              "values": [
+                -0.020345730999999923,
+                0.13793765900000032,
+                0.14193217599999963
+              ]
+            },
+            "relative": 0.02965807987492669,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 0.08650803466666668,
+              "sd": 0.09255962656242728,
+              "lo": -0.14344138215047614,
+              "hi": 0.3164574514838095,
+              "median": 0.13793765900000032,
+              "q1": 0.0587959640000002,
+              "q3": 0.13993491749999998,
+              "p10": 0.011310947000000127,
+              "p90": 0.14113327259999978,
+              "values": [
+                -0.020345730999999923,
+                0.13793765900000032,
+                0.14193217599999963
+              ]
+            },
+            "relative": 0.02965807987492669,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.6664422413333334,
+              "sd": 0.03963749406026831,
+              "lo": -0.7649151823094323,
+              "hi": -0.5679693003572345,
+              "median": -0.6757953570000002,
+              "q1": -0.6881810380000002,
+              "q3": -0.6493800025,
+              "p10": -0.6956124466000002,
+              "p90": -0.6335307898,
+              "values": [
+                -0.6757953570000002,
+                -0.622964648,
+                -0.7005667190000002
+              ]
+            },
+            "relative": -0.30798268618638475,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.6664422413333334,
+              "sd": 0.03963749406026831,
+              "lo": -0.7649151823094323,
+              "hi": -0.5679693003572345,
+              "median": -0.6757953570000002,
+              "q1": -0.6881810380000002,
+              "q3": -0.6493800025,
+              "p10": -0.6956124466000002,
+              "p90": -0.6335307898,
+              "values": [
+                -0.6757953570000002,
+                -0.622964648,
+                -0.7005667190000002
+              ]
+            },
+            "relative": -0.30798268618638475,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "tuic-v5",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -1.2659629810000002,
+              "sd": 0.03635300721686821,
+              "lo": -1.3562761458163062,
+              "hi": -1.1756498161836941,
+              "median": -1.272845757,
+              "q1": -1.2856141775000003,
+              "q3": -1.2497531725,
+              "p10": -1.2932752298000003,
+              "p90": -1.2358976218,
+              "values": [
+                -1.272845757,
+                -1.2266605879999999,
+                -1.2983825980000003
+              ]
+            },
+            "relative": -0.8092455179264008,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -1.2659629810000002,
+              "sd": 0.03635300721686821,
+              "lo": -1.3562761458163062,
+              "hi": -1.1756498161836941,
+              "median": -1.272845757,
+              "q1": -1.2856141775000003,
+              "q3": -1.2497531725,
+              "p10": -1.2932752298000003,
+              "p90": -1.2358976218,
+              "values": [
+                -1.272845757,
+                -1.2266605879999999,
+                -1.2983825980000003
+              ]
+            },
+            "relative": -0.8092455179264008,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "page load p95, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "95th percentile (nearest rank) of 5 page loads per run",
+      "unit": "s",
+      "higherIsBetter": false,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 3.27911403,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 3.196756251,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 3.210230992,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 3.2287004243333333,
+            "sd": 0.04417624801281677,
+            "lo": 3.1189516834947413,
+            "hi": 3.3384491651719252,
+            "median": 3.210230992,
+            "q1": 3.2034936215,
+            "q3": 3.244672511,
+            "p10": 3.1994511992,
+            "p90": 3.2653374224,
+            "values": [
+              3.27911403,
+              3.196756251,
+              3.210230992
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 3.2287004243333333,
+            "sd": 0.04417624801281677,
+            "lo": 3.1189516834947413,
+            "hi": 3.3384491651719252,
+            "median": 3.210230992,
+            "q1": 3.2034936215,
+            "q3": 3.244672511,
+            "p10": 3.1994511992,
+            "p90": 3.2653374224,
+            "values": [
+              3.27911403,
+              3.196756251,
+              3.210230992
+            ]
+          }
+        },
+        {
+          "key": "Solomon 标准+LQ+OE",
+          "protocol": "Solomon 标准+LQ+OE",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准+LQ+OE: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1 CUVEN_QUIC_OUTAGE_EXIT=1000], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.983702257,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 3.12972127,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 3.229143162,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 3.1141888963333333,
+            "sd": 0.12345545931871743,
+            "lo": 2.807483781721783,
+            "hi": 3.4208940109448838,
+            "median": 3.12972127,
+            "q1": 3.0567117635,
+            "q3": 3.1794322160000004,
+            "p10": 3.0129060596,
+            "p90": 3.2092587836,
+            "values": [
+              2.983702257,
+              3.12972127,
+              3.229143162
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 3.1141888963333333,
+            "sd": 0.12345545931871743,
+            "lo": 2.807483781721783,
+            "hi": 3.4208940109448838,
+            "median": 3.12972127,
+            "q1": 3.0567117635,
+            "q3": 3.1794322160000004,
+            "p10": 3.0129060596,
+            "p90": 3.2092587836,
+            "values": [
+              2.983702257,
+              3.12972127,
+              3.229143162
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.214164819,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 2.213085689,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 2.21434383,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 2.2138647793333335,
+            "sd": 0.0006806229096571372,
+            "lo": 2.2121738818334125,
+            "hi": 2.2155556768332545,
+            "median": 2.214164819,
+            "q1": 2.213625254,
+            "q3": 2.2142543244999997,
+            "p10": 2.213301515,
+            "p90": 2.2143080278,
+            "values": [
+              2.214164819,
+              2.213085689,
+              2.21434383
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 2.2138647793333335,
+            "sd": 0.0006806229096571372,
+            "lo": 2.2121738818334125,
+            "hi": 2.2155556768332545,
+            "median": 2.214164819,
+            "q1": 2.213625254,
+            "q3": 2.2142543244999997,
+            "p10": 2.213301515,
+            "p90": 2.2143080278,
+            "values": [
+              2.214164819,
+              2.213085689,
+              2.21434383
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 1.6132956859999998,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 1.623851652,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 1.614836162,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 1.6173278333333332,
+            "sd": 0.0057020543730576115,
+            "lo": 1.6031620017884112,
+            "hi": 1.6314936648782552,
+            "median": 1.614836162,
+            "q1": 1.614065924,
+            "q3": 1.619343907,
+            "p10": 1.6136037812,
+            "p90": 1.622048554,
+            "values": [
+              1.6132956859999998,
+              1.623851652,
+              1.614836162
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 1.6173278333333332,
+            "sd": 0.0057020543730576115,
+            "lo": 1.6031620017884112,
+            "hi": 1.6314936648782552,
+            "median": 1.614836162,
+            "q1": 1.614065924,
+            "q3": 1.619343907,
+            "p10": 1.6136037812,
+            "p90": 1.622048554,
+            "values": [
+              1.6132956859999998,
+              1.623851652,
+              1.614836162
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon 标准+LQ+OE",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.11451152799999997,
+              "sd": 0.16245123013399823,
+              "lo": -0.518095326010958,
+              "hi": 0.28907227001095803,
+              "median": -0.06703498099999994,
+              "q1": -0.18122337700000002,
+              "q3": -0.02406140549999991,
+              "p10": -0.24973641460000007,
+              "p90": 0.0017227398000001087,
+              "values": [
+                -0.2954117730000001,
+                -0.06703498099999994,
+                0.018912170000000117
+              ]
+            },
+            "relative": -0.03677089984323899,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.11451152799999997,
+              "sd": 0.16245123013399823,
+              "lo": -0.518095326010958,
+              "hi": 0.28907227001095803,
+              "median": -0.06703498099999994,
+              "q1": -0.18122337700000002,
+              "q3": -0.02406140549999991,
+              "p10": -0.24973641460000007,
+              "p90": 0.0017227398000001087,
+              "values": [
+                -0.2954117730000001,
+                -0.06703498099999994,
+                0.018912170000000117
+              ]
+            },
+            "relative": -0.03677089984323899,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -1.014835645,
+              "sd": 0.04382737103474571,
+              "lo": -1.1237176574319658,
+              "hi": -0.9059536325680343,
+              "median": -0.9958871620000003,
+              "q1": -1.0304181865000002,
+              "q3": -0.9897788620000001,
+              "p10": -1.0511368012000002,
+              "p90": -0.9861138819999999,
+              "values": [
+                -1.064949211,
+                -0.9836705619999999,
+                -0.9958871620000003
+              ]
+            },
+            "relative": -0.45840001362034405,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -1.014835645,
+              "sd": 0.04382737103474571,
+              "lo": -1.1237176574319658,
+              "hi": -0.9059536325680343,
+              "median": -0.9958871620000003,
+              "q1": -1.0304181865000002,
+              "q3": -0.9897788620000001,
+              "p10": -1.0511368012000002,
+              "p90": -0.9861138819999999,
+              "values": [
+                -1.064949211,
+                -0.9836705619999999,
+                -0.9958871620000003
+              ]
+            },
+            "relative": -0.45840001362034405,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "tuic-v5",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -1.6113725910000003,
+              "sd": 0.04847378299051052,
+              "lo": -1.7317978621852812,
+              "hi": -1.4909473198147194,
+              "median": -1.59539483,
+              "q1": -1.6306065870000002,
+              "q3": -1.5841497145,
+              "p10": -1.6517336412000003,
+              "p90": -1.5774026452,
+              "values": [
+                -1.6658183440000003,
+                -1.5729045990000001,
+                -1.59539483
+              ]
+            },
+            "relative": -0.996317850833582,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -1.6113725910000003,
+              "sd": 0.04847378299051052,
+              "lo": -1.7317978621852812,
+              "hi": -1.4909473198147194,
+              "median": -1.59539483,
+              "q1": -1.6306065870000002,
+              "q3": -1.5841497145,
+              "p10": -1.6517336412000003,
+              "p90": -1.5774026452,
+              "values": [
+                -1.6658183440000003,
+                -1.5729045990000001,
+                -1.59539483
+              ]
+            },
+            "relative": -0.996317850833582,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "connect, cold, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "client launch to the first inner response byte",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 938.577238,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 | +0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 940.3733080000001,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 | +0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 935.7869290000001,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 | +0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 938.245825,
+            "sd": 2.311080702904354,
+            "lo": 932.5043189072568,
+            "hi": 943.9873310927431,
+            "median": 938.577238,
+            "q1": 937.1820835000001,
+            "q3": 939.475273,
+            "p10": 936.3449908000001,
+            "p90": 940.014094,
+            "values": [
+              938.577238,
+              940.3733080000001,
+              935.7869290000001
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 938.245825,
+            "sd": 2.311080702904354,
+            "lo": 932.5043189072568,
+            "hi": 943.9873310927431,
+            "median": 938.577238,
+            "q1": 937.1820835000001,
+            "q3": 939.475273,
+            "p10": 936.3449908000001,
+            "p90": 940.014094,
+            "values": [
+              938.577238,
+              940.3733080000001,
+              935.7869290000001
+            ]
+          }
+        },
+        {
+          "key": "Solomon 标准+LQ+OE",
+          "protocol": "Solomon 标准+LQ+OE",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准+LQ+OE: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1 CUVEN_QUIC_OUTAGE_EXIT=1000], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 935.366555,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 | +0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 935.8966760000001,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 | +0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 936.072135,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 | +0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 935.7784553333332,
+            "sd": 0.3673457208412312,
+            "lo": 934.8658443233834,
+            "hi": 936.6910663432831,
+            "median": 935.8966760000001,
+            "q1": 935.6316155,
+            "q3": 935.9844055000001,
+            "p10": 935.4725791999999,
+            "p90": 936.0370432,
+            "values": [
+              935.366555,
+              935.8966760000001,
+              936.072135
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 935.7784553333332,
+            "sd": 0.3673457208412312,
+            "lo": 934.8658443233834,
+            "hi": 936.6910663432831,
+            "median": 935.8966760000001,
+            "q1": 935.6316155,
+            "q3": 935.9844055000001,
+            "p10": 935.4725791999999,
+            "p90": 936.0370432,
+            "values": [
+              935.366555,
+              935.8966760000001,
+              936.072135
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 1239.272587,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 1245.6933669999999,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 1246.264894,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 1243.743616,
+            "sd": 3.8825553462974365,
+            "lo": 1234.0980354072647,
+            "hi": 1253.3891965927353,
+            "median": 1245.6933669999999,
+            "q1": 1242.482977,
+            "q3": 1245.9791304999999,
+            "p10": 1240.5567429999999,
+            "p90": 1246.1505886,
+            "values": [
+              1239.272587,
+              1245.6933669999999,
+              1246.264894
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 1243.743616,
+            "sd": 3.8825553462974365,
+            "lo": 1234.0980354072647,
+            "hi": 1253.3891965927353,
+            "median": 1245.6933669999999,
+            "q1": 1242.482977,
+            "q3": 1245.9791304999999,
+            "p10": 1240.5567429999999,
+            "p90": 1246.1505886,
+            "values": [
+              1239.272587,
+              1245.6933669999999,
+              1246.264894
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 672.438506,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 675.522659,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 673.668165,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 673.8764433333333,
+            "sd": 1.5525897171997307,
+            "lo": 670.0192853770448,
+            "hi": 677.7336012896219,
+            "median": 673.668165,
+            "q1": 673.0533355,
+            "q3": 674.595412,
+            "p10": 672.6844378,
+            "p90": 675.1517602,
+            "values": [
+              672.438506,
+              675.522659,
+              673.668165
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 673.8764433333333,
+            "sd": 1.5525897171997307,
+            "lo": 670.0192853770448,
+            "hi": 677.7336012896219,
+            "median": 673.668165,
+            "q1": 673.0533355,
+            "q3": 674.595412,
+            "p10": 672.6844378,
+            "p90": 675.1517602,
+            "values": [
+              672.438506,
+              675.522659,
+              673.668165
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon 标准+LQ+OE",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -2.4673696666667033,
+              "sd": 2.4664065597938367,
+              "lo": -8.594757720420919,
+              "hi": 3.660018387087512,
+              "median": -3.2106830000000173,
+              "q1": -3.843657500000006,
+              "q3": -1.4627385000000572,
+              "p10": -4.223442199999999,
+              "p90": -0.41397180000008094,
+              "values": [
+                -3.2106830000000173,
+                -4.476631999999995,
+                0.2852059999999028
+              ]
+            },
+            "relative": -0.0026367027928504753,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -2.4673696666667033,
+              "sd": 2.4664065597938367,
+              "lo": -8.594757720420919,
+              "hi": 3.660018387087512,
+              "median": -3.2106830000000173,
+              "q1": -3.843657500000006,
+              "q3": -1.4627385000000572,
+              "p10": -4.223442199999999,
+              "p90": -0.41397180000008094,
+              "values": [
+                -3.2106830000000173,
+                -4.476631999999995,
+                0.2852059999999028
+              ]
+            },
+            "relative": -0.0026367027928504753,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 305.49779099999984,
+              "sd": 4.893729196505593,
+              "lo": 293.3401125759354,
+              "hi": 317.6554694240643,
+              "median": 305.3200589999998,
+              "q1": 303.0077039999999,
+              "q3": 307.8990119999998,
+              "p10": 301.62029099999995,
+              "p90": 309.4463837999998,
+              "values": [
+                300.69534899999996,
+                305.3200589999998,
+                310.4779649999998
+              ]
+            },
+            "relative": 0.24562762539639024,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 305.49779099999984,
+              "sd": 4.893729196505593,
+              "lo": 293.3401125759354,
+              "hi": 317.6554694240643,
+              "median": 305.3200589999998,
+              "q1": 303.0077039999999,
+              "q3": 307.8990119999998,
+              "p10": 301.62029099999995,
+              "p90": 309.4463837999998,
+              "values": [
+                300.69534899999996,
+                305.3200589999998,
+                310.4779649999998
+              ]
+            },
+            "relative": 0.24562762539639024,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "tuic-v5",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -264.3693816666667,
+              "sd": 2.052741913845055,
+              "lo": -269.46908683505796,
+              "hi": -259.26967649827543,
+              "median": -264.8506490000001,
+              "q1": -265.49469050000005,
+              "q3": -263.4847065000001,
+              "p10": -265.8811154,
+              "p90": -262.66514100000006,
+              "values": [
+                -266.138732,
+                -264.8506490000001,
+                -262.11876400000006
+              ]
+            },
+            "relative": -0.3923113566026469,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -264.3693816666667,
+              "sd": 2.052741913845055,
+              "lo": -269.46908683505796,
+              "hi": -259.26967649827543,
+              "median": -264.8506490000001,
+              "q1": -265.49469050000005,
+              "q3": -263.4847065000001,
+              "p10": -265.8811154,
+              "p90": -262.66514100000006,
+              "values": [
+                -266.138732,
+                -264.8506490000001,
+                -262.11876400000006
+              ]
+            },
+            "relative": -0.3923113566026469,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "connect, cold, on the wire, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "the client's first packet to the first inner response byte",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 941.927751,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 943.137823,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 931.078905,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 938.7148263333333,
+            "sd": 6.640522533501226,
+            "lo": 922.2175224801267,
+            "hi": 955.21213018654,
+            "median": 941.927751,
+            "q1": 936.503328,
+            "q3": 942.532787,
+            "p10": 933.2486742,
+            "p90": 942.8958086,
+            "values": [
+              941.927751,
+              943.137823,
+              931.078905
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 938.7148263333333,
+            "sd": 6.640522533501226,
+            "lo": 922.2175224801267,
+            "hi": 955.21213018654,
+            "median": 941.927751,
+            "q1": 936.503328,
+            "q3": 942.532787,
+            "p10": 933.2486742,
+            "p90": 942.8958086,
+            "values": [
+              941.927751,
+              943.137823,
+              931.078905
+            ]
+          }
+        },
+        {
+          "key": "Solomon 标准+LQ+OE",
+          "protocol": "Solomon 标准+LQ+OE",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准+LQ+OE: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1 CUVEN_QUIC_OUTAGE_EXIT=1000], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 930.591922,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 928.343647,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 928.524364,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 929.153311,
+            "sd": 1.2491460545160091,
+            "lo": 926.0500097289901,
+            "hi": 932.25661227101,
+            "median": 928.524364,
+            "q1": 928.4340055,
+            "q3": 929.558143,
+            "p10": 928.3797904,
+            "p90": 930.1784104,
+            "values": [
+              930.591922,
+              928.343647,
+              928.524364
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 929.153311,
+            "sd": 1.2491460545160091,
+            "lo": 926.0500097289901,
+            "hi": 932.25661227101,
+            "median": 928.524364,
+            "q1": 928.4340055,
+            "q3": 929.558143,
+            "p10": 928.3797904,
+            "p90": 930.1784104,
+            "values": [
+              930.591922,
+              928.343647,
+              928.524364
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 1240.500388,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 1236.94953,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 1245.507833,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 1240.985917,
+            "sd": 4.299760617445133,
+            "lo": 1230.3038574114387,
+            "hi": 1251.6679765885613,
+            "median": 1240.500388,
+            "q1": 1238.7249590000001,
+            "q3": 1243.0041105,
+            "p10": 1237.6597016,
+            "p90": 1244.506344,
+            "values": [
+              1240.500388,
+              1236.94953,
+              1245.507833
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 1240.985917,
+            "sd": 4.299760617445133,
+            "lo": 1230.3038574114387,
+            "hi": 1251.6679765885613,
+            "median": 1240.500388,
+            "q1": 1238.7249590000001,
+            "q3": 1243.0041105,
+            "p10": 1237.6597016,
+            "p90": 1244.506344,
+            "values": [
+              1240.500388,
+              1236.94953,
+              1245.507833
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 606.42925,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 607.619374,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 608.835679,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 607.628101,
+            "sd": 1.203238236346819,
+            "lo": 604.6388502757285,
+            "hi": 610.6173517242715,
+            "median": 607.619374,
+            "q1": 607.024312,
+            "q3": 608.2275265000001,
+            "p10": 606.6672748,
+            "p90": 608.5924180000001,
+            "values": [
+              606.42925,
+              607.619374,
+              608.835679
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 607.628101,
+            "sd": 1.203238236346819,
+            "lo": 604.6388502757285,
+            "hi": 610.6173517242715,
+            "median": 607.619374,
+            "q1": 607.024312,
+            "q3": 608.2275265000001,
+            "p10": 606.6672748,
+            "p90": 608.5924180000001,
+            "values": [
+              606.42925,
+              607.619374,
+              608.835679
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon 标准+LQ+OE",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -9.561515333333318,
+              "sd": 6.309778757935692,
+              "lo": -25.237139787737547,
+              "hi": 6.114109121070909,
+              "median": -11.33582899999999,
+              "q1": -13.065002499999991,
+              "q3": -6.945184999999981,
+              "p10": -14.102506599999993,
+              "p90": -4.310798599999975,
+              "values": [
+                -11.33582899999999,
+                -14.794175999999993,
+                -2.554540999999972
+              ]
+            },
+            "relative": -0.010290568004372443,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -9.561515333333318,
+              "sd": 6.309778757935692,
+              "lo": -25.237139787737547,
+              "hi": 6.114109121070909,
+              "median": -11.33582899999999,
+              "q1": -13.065002499999991,
+              "q3": -6.945184999999981,
+              "p10": -14.102506599999993,
+              "p90": -4.310798599999975,
+              "values": [
+                -11.33582899999999,
+                -14.794175999999993,
+                -2.554540999999972
+              ]
+            },
+            "relative": -0.010290568004372443,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 302.2710906666667,
+              "sd": 10.79473807389827,
+              "lo": 275.4533104208426,
+              "hi": 329.08887091249073,
+              "median": 298.572637,
+              "q1": 296.192172,
+              "q3": 306.50078249999996,
+              "p10": 294.76389300000005,
+              "p90": 311.2576697999999,
+              "values": [
+                298.572637,
+                293.81170700000007,
+                314.4289279999999
+              ]
+            },
+            "relative": 0.2435733448107024,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 302.2710906666667,
+              "sd": 10.79473807389827,
+              "lo": 275.4533104208426,
+              "hi": 329.08887091249073,
+              "median": 298.572637,
+              "q1": 296.192172,
+              "q3": 306.50078249999996,
+              "p10": 294.76389300000005,
+              "p90": 311.2576697999999,
+              "values": [
+                298.572637,
+                293.81170700000007,
+                314.4289279999999
+              ]
+            },
+            "relative": 0.2435733448107024,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "tuic-v5",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -331.0867253333333,
+              "sd": 7.658701575637785,
+              "lo": -350.1135302838335,
+              "hi": -312.05992038283307,
+              "median": -335.4985009999999,
+              "q1": -335.508475,
+              "q3": -328.8708634999999,
+              "p10": -335.5144594,
+              "p90": -324.8942809999999,
+              "values": [
+                -335.4985009999999,
+                -335.51844900000003,
+                -322.24322599999994
+              ]
+            },
+            "relative": -0.5448838274405832,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -331.0867253333333,
+              "sd": 7.658701575637785,
+              "lo": -350.1135302838335,
+              "hi": -312.05992038283307,
+              "median": -335.4985009999999,
+              "q1": -335.508475,
+              "q3": -328.8708634999999,
+              "p10": -335.5144594,
+              "p90": -324.8942809999999,
+              "values": [
+                -335.4985009999999,
+                -335.51844900000003,
+                -322.24322599999994
+              ]
+            },
+            "relative": -0.5448838274405832,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "connect, cold, launch to ready, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "client launch to ready (process start; Solomon also its handshake and the engine's 100 ms handshake poll)",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 635.808433,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 637.650158,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 633.095238,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 635.517943,
+            "sd": 2.2913123710387224,
+            "lo": 629.8255481294253,
+            "hi": 641.2103378705746,
+            "median": 635.808433,
+            "q1": 634.4518355,
+            "q3": 636.7292955,
+            "p10": 633.637877,
+            "p90": 637.281813,
+            "values": [
+              635.808433,
+              637.650158,
+              633.095238
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 635.517943,
+            "sd": 2.2913123710387224,
+            "lo": 629.8255481294253,
+            "hi": 641.2103378705746,
+            "median": 635.808433,
+            "q1": 634.4518355,
+            "q3": 636.7292955,
+            "p10": 633.637877,
+            "p90": 637.281813,
+            "values": [
+              635.808433,
+              637.650158,
+              633.095238
+            ]
+          }
+        },
+        {
+          "key": "Solomon 标准+LQ+OE",
+          "protocol": "Solomon 标准+LQ+OE",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准+LQ+OE: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1 CUVEN_QUIC_OUTAGE_EXIT=1000], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 633.112767,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 633.42342,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 633.416429,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 633.3175386666667,
+            "sd": 0.17737191187540555,
+            "lo": 632.8768868489113,
+            "hi": 633.758190484422,
+            "median": 633.416429,
+            "q1": 633.264598,
+            "q3": 633.4199245,
+            "p10": 633.1734994,
+            "p90": 633.4220217999999,
+            "values": [
+              633.112767,
+              633.42342,
+              633.416429
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 633.3175386666667,
+            "sd": 0.17737191187540555,
+            "lo": 632.8768868489113,
+            "hi": 633.758190484422,
+            "median": 633.416429,
+            "q1": 633.264598,
+            "q3": 633.4199245,
+            "p10": 633.1734994,
+            "p90": 633.4220217999999,
+            "values": [
+              633.112767,
+              633.42342,
+              633.416429
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 635.344202,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 641.686574,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 641.753395,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 639.5947236666667,
+            "sd": 3.6812113618498126,
+            "lo": 630.4493496275106,
+            "hi": 648.7400977058228,
+            "median": 641.686574,
+            "q1": 638.515388,
+            "q3": 641.7199845,
+            "p10": 636.6126763999999,
+            "p90": 641.7400308,
+            "values": [
+              635.344202,
+              641.686574,
+              641.753395
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 639.5947236666667,
+            "sd": 3.6812113618498126,
+            "lo": 630.4493496275106,
+            "hi": 648.7400977058228,
+            "median": 641.686574,
+            "q1": 638.515388,
+            "q3": 641.7199845,
+            "p10": 636.6126763999999,
+            "p90": 641.7400308,
+            "values": [
+              635.344202,
+              641.686574,
+              641.753395
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 64.145201,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 65.93706300000001,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 63.09234599999999,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 64.39153666666667,
+            "sd": 1.4382679333233976,
+            "lo": 60.81839268610565,
+            "hi": 67.96468064722768,
+            "median": 64.145201,
+            "q1": 63.618773499999996,
+            "q3": 65.041132,
+            "p10": 63.302916999999994,
+            "p90": 65.5786906,
+            "values": [
+              64.145201,
+              65.93706300000001,
+              63.09234599999999
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 64.39153666666667,
+            "sd": 1.4382679333233976,
+            "lo": 60.81839268610565,
+            "hi": 67.96468064722768,
+            "median": 64.145201,
+            "q1": 63.618773499999996,
+            "q3": 65.041132,
+            "p10": 63.302916999999994,
+            "p90": 65.5786906,
+            "values": [
+              64.145201,
+              65.93706300000001,
+              63.09234599999999
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon 标准+LQ+OE",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -2.200404333333381,
+              "sd": 2.314060854021023,
+              "lo": -7.949314129362267,
+              "hi": 3.5485054626955046,
+              "median": -2.695666000000074,
+              "q1": -3.461202000000071,
+              "q3": -1.1872375000000375,
+              "p10": -3.9205236000000694,
+              "p90": -0.28218040000001565,
+              "values": [
+                -2.695666000000074,
+                -4.2267380000000685,
+                0.3211909999999989
+              ]
+            },
+            "relative": -0.0034744092796891854,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -2.200404333333381,
+              "sd": 2.314060854021023,
+              "lo": -7.949314129362267,
+              "hi": 3.5485054626955046,
+              "median": -2.695666000000074,
+              "q1": -3.461202000000071,
+              "q3": -1.1872375000000375,
+              "p10": -3.9205236000000694,
+              "p90": -0.28218040000001565,
+              "values": [
+                -2.695666000000074,
+                -4.2267380000000685,
+                0.3211909999999989
+              ]
+            },
+            "relative": -0.0034744092796891854,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 4.076780666666612,
+              "sd": 4.561327951964465,
+              "lo": -7.255100645090223,
+              "hi": 15.408661978423446,
+              "median": 4.036415999999917,
+              "q1": 1.7860924999999384,
+              "q3": 6.347286499999939,
+              "p10": 0.43589839999995095,
+              "p90": 7.733808799999952,
+              "values": [
+                -0.4642310000000407,
+                4.036415999999917,
+                8.65815699999996
+              ]
+            },
+            "relative": 0.006374006094508185,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 4.076780666666612,
+              "sd": 4.561327951964465,
+              "lo": -7.255100645090223,
+              "hi": 15.408661978423446,
+              "median": 4.036415999999917,
+              "q1": 1.7860924999999384,
+              "q3": 6.347286499999939,
+              "p10": 0.43589839999995095,
+              "p90": 7.733808799999952,
+              "values": [
+                -0.4642310000000407,
+                4.036415999999917,
+                8.65815699999996
+              ]
+            },
+            "relative": 0.006374006094508185,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "tuic-v5",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -571.1264063333333,
+              "sd": 0.9733113184363972,
+              "lo": -573.5444408303181,
+              "hi": -568.7083718363485,
+              "median": -571.663232,
+              "q1": -571.6881635,
+              "q3": -570.8330619999999,
+              "p10": -571.7031224000001,
+              "p90": -570.33496,
+              "values": [
+                -571.663232,
+                -571.7130950000001,
+                -570.002892
+              ]
+            },
+            "relative": -8.869588084065498,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -571.1264063333333,
+              "sd": 0.9733113184363972,
+              "lo": -573.5444408303181,
+              "hi": -568.7083718363485,
+              "median": -571.663232,
+              "q1": -571.6881635,
+              "q3": -570.8330619999999,
+              "p10": -571.7031224000001,
+              "p90": -570.33496,
+              "values": [
+                -571.663232,
+                -571.7130950000001,
+                -570.002892
+              ]
+            },
+            "relative": -8.869588084065498,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "connect, warm, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "a new inner connection on the running tunnel, to its first response byte",
+      "unit": "ms",
+      "higherIsBetter": false,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 302.39498100000003,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 302.486117,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 302.200137,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 302.3604116666667,
+            "sd": 0.14609044871357707,
+            "lo": 301.99747358305655,
+            "hi": 302.7233497502769,
+            "median": 302.39498100000003,
+            "q1": 302.297559,
+            "q3": 302.44054900000003,
+            "p10": 302.2391058,
+            "p90": 302.46788979999997,
+            "values": [
+              302.39498100000003,
+              302.486117,
+              302.200137
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 302.3604116666667,
+            "sd": 0.14609044871357707,
+            "lo": 301.99747358305655,
+            "hi": 302.7233497502769,
+            "median": 302.39498100000003,
+            "q1": 302.297559,
+            "q3": 302.44054900000003,
+            "p10": 302.2391058,
+            "p90": 302.46788979999997,
+            "values": [
+              302.39498100000003,
+              302.486117,
+              302.200137
+            ]
+          }
+        },
+        {
+          "key": "Solomon 标准+LQ+OE",
+          "protocol": "Solomon 标准+LQ+OE",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (816ce9d)",
+          "config": "Solomon mode 标准+LQ+OE: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1 CUVEN_QUIC_OUTAGE_EXIT=1000], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 302.200249,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 302.049242,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 301.890923,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 302.0468046666667,
+            "sd": 0.15467740305013253,
+            "lo": 301.66253368430506,
+            "hi": 302.4310756490283,
+            "median": 302.049242,
+            "q1": 301.9700825,
+            "q3": 302.1247455,
+            "p10": 301.9225868,
+            "p90": 302.1700476,
+            "values": [
+              302.200249,
+              302.049242,
+              301.890923
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 302.0468046666667,
+            "sd": 0.15467740305013253,
+            "lo": 301.66253368430506,
+            "hi": 302.4310756490283,
+            "median": 302.049242,
+            "q1": 301.9700825,
+            "q3": 302.1247455,
+            "p10": 301.9225868,
+            "p90": 302.1700476,
+            "values": [
+              302.200249,
+              302.049242,
+              301.890923
+            ]
+          }
+        },
+        {
+          "key": "hysteria2-bbr",
+          "protocol": "hysteria2-bbr",
+          "mode": "Hysteria's BBR (QUIC)",
+          "version": "hysteria v2.14.0 (h1:mp0p2QpKa9e8ZVIMB4rlDg60ieJQZ3V8ItaF+3azpAM=, built from source)",
+          "config": "Hysteria 2, BBR (no bandwidth stated); masquerade, no obfs. https://v2.hysteria.network/docs/getting-started/Server/ (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): masquerade: 'One of the keys to Hysteria's censorship resistance is its ability to masquerade as standard HTTP/3 traffic' — the server proxies unauthenticated requests to a real site. https://v2.hysteria.network/docs/advanced/Full-Server-Config/#bandwidth (hysteria app/v2.14.0; docs apernet/hysteria-website c900dd3): personal use: no bandwidth or ignoreClientBandwidth on the server, the bandwidth only in the client. Congestion here: BBR (the client states no bandwidth, so both directions use the default non-Brutal controller, bbr). Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. obfs (Salamander) is off: the docs keep it for networks that block QUIC outright, and it replaces the HTTP/3 masquerade. A separate cell can add it. The masquerade upstream is the lab site; insecure: true because it is reached by address with the test certificate. Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 603.719416,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 603.598345,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 603.38428,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 603.567347,
+            "sd": 0.16970471892969075,
+            "lo": 603.1457430826302,
+            "hi": 603.9889509173698,
+            "median": 603.598345,
+            "q1": 603.4913125,
+            "q3": 603.6588805,
+            "p10": 603.427093,
+            "p90": 603.6952018000001,
+            "values": [
+              603.719416,
+              603.598345,
+              603.38428
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 603.567347,
+            "sd": 0.16970471892969075,
+            "lo": 603.1457430826302,
+            "hi": 603.9889509173698,
+            "median": 603.598345,
+            "q1": 603.4913125,
+            "q3": 603.6588805,
+            "p10": 603.427093,
+            "p90": 603.6952018000001,
+            "values": [
+              603.719416,
+              603.598345,
+              603.38428
+            ]
+          }
+        },
+        {
+          "key": "tuic-v5",
+          "protocol": "tuic-v5",
+          "mode": "BBR (QUIC, congestion_control bbr)",
+          "version": "sing-box v1.14.7 (h1:CUyKmi6yuSNXJlK+F5pANVZf2c3xS7Sv+CaXhVZ5PQE=, built from source)",
+          "config": "TUIC v5 (sing-box), congestion bbr (not sing-box's default cubic), 0-RTT off. https://sing-box.sagernet.org/configuration/inbound/tuic/ (sing-box v1.14.7 (36c518d), docs/ at the same tag): TLS with ALPN h3; zero_rtt_handshake left false ('Disabling this is highly recommended, as it is vulnerable to replay attacks'); congestion_control one of cubic, new_reno, bbr. Lab: The certificate comes from a per-run test CA (no public CA serves a .test name); the client trusts that CA explicitly, as it would trust a public CA, and never skips verification. congestion_control bbr on both sides, as DESIGN18 §1 lists TUIC (sing-box's default is cubic; a cubic arm is one field away). Client with QUIC_GO_DISABLE_GSO=true (no client-side GSO, as on iOS; read by the QUIC clients).",
+          "harnessSHA256": "2b3a21b909ca0e3842a379b232f80763835a6e834765086a13c58828223fdab7",
+          "binarySHA256": "9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 302.478847,
+              "longestGapNs": 0
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 302.744945,
+              "longestGapNs": 0
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 302.311287,
+              "longestGapNs": 0
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 302.511693,
+            "sd": 0.21868689953446216,
+            "lo": 301.9684007798268,
+            "hi": 303.05498522017314,
+            "median": 302.478847,
+            "q1": 302.395067,
+            "q3": 302.611896,
+            "p10": 302.34479899999997,
+            "p90": 302.6917254,
+            "values": [
+              302.478847,
+              302.744945,
+              302.311287
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 302.511693,
+            "sd": 0.21868689953446216,
+            "lo": 301.9684007798268,
+            "hi": 303.05498522017314,
+            "median": 302.478847,
+            "q1": 302.395067,
+            "q3": 302.611896,
+            "p10": 302.34479899999997,
+            "p90": 302.6917254,
+            "values": [
+              302.478847,
+              302.744945,
+              302.311287
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon 标准+LQ+OE",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.31360700000000935,
+              "sd": 0.12113125917364616,
+              "lo": -0.6145380153873696,
+              "hi": -0.012675984612649127,
+              "median": -0.3092139999999972,
+              "q1": -0.3730444999999918,
+              "q3": -0.2519730000000209,
+              "p10": -0.4113427999999885,
+              "p90": -0.21762840000003508,
+              "values": [
+                -0.19473200000004454,
+                -0.43687499999998636,
+                -0.3092139999999972
+              ]
+            },
+            "relative": -0.0010382728608769767,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.31360700000000935,
+              "sd": 0.12113125917364616,
+              "lo": -0.6145380153873696,
+              "hi": -0.012675984612649127,
+              "median": -0.3092139999999972,
+              "q1": -0.3730444999999918,
+              "q3": -0.2519730000000209,
+              "p10": -0.4113427999999885,
+              "p90": -0.21762840000003508,
+              "values": [
+                -0.19473200000004454,
+                -0.43687499999998636,
+                -0.3092139999999972
+              ]
+            },
+            "relative": -0.0010382728608769767,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "hysteria2-bbr",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 301.2069353333333,
+              "sd": 0.1079239109573545,
+              "lo": 300.9388158377503,
+              "hi": 301.4750548289163,
+              "median": 301.184143,
+              "q1": 301.1481855,
+              "q3": 301.25428899999997,
+              "p10": 301.126611,
+              "p90": 301.2963766,
+              "values": [
+                301.324435,
+                301.112228,
+                301.184143
+              ]
+            },
+            "relative": 0.4990444510135723,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 301.2069353333333,
+              "sd": 0.1079239109573545,
+              "lo": 300.9388158377503,
+              "hi": 301.4750548289163,
+              "median": 301.184143,
+              "q1": 301.1481855,
+              "q3": 301.25428899999997,
+              "p10": 301.126611,
+              "p90": 301.2963766,
+              "values": [
+                301.324435,
+                301.112228,
+                301.184143
+              ]
+            },
+            "relative": 0.4990444510135723,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        },
+        {
+          "reference": "Solomon 标准",
+          "other": "tuic-v5",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 0.15128133333331562,
+              "sd": 0.09413191965181698,
+              "lo": -0.08257419128048021,
+              "hi": 0.38513685794711144,
+              "median": 0.11115000000000919,
+              "q1": 0.09750799999997639,
+              "q3": 0.18498900000000162,
+              "p10": 0.08932279999995671,
+              "p90": 0.2292923999999971,
+              "values": [
+                0.0838659999999436,
+                0.25882799999999406,
+                0.11115000000000919
+              ]
+            },
+            "relative": 0.0005000842507377578,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 0.15128133333331562,
+              "sd": 0.09413191965181698,
+              "lo": -0.08257419128048021,
+              "hi": 0.38513685794711144,
+              "median": 0.11115000000000919,
+              "q1": 0.09750799999997639,
+              "q3": 0.18498900000000162,
+              "p10": 0.08932279999995671,
+              "p90": 0.2292923999999971,
+              "values": [
+                0.0838659999999436,
+                0.25882799999999406,
+                0.11115000000000919
+              ]
+            },
+            "relative": 0.0005000842507377578,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    }
+  ],
+  "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so. Executed rival binaries (SHA-256): hysteria sha256 40c30787e2d7679c7a9725f2bd2ff1154e326afffa2ab2331bb1a8c4cae2b601; sing-box sha256 9f9d60626e2d5f7edc0ad07c40744d3c9ab1d42cb52d5625fcd811ff5465210f.",
+  "diagnostics": [
+    "n=3 \u003c 10: smoke run, not for publication"
+  ]
+}

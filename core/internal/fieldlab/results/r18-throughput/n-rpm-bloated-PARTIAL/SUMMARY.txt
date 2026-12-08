@@ -1,0 +1,4 @@
+## working latency (upload), bloated: 1 s FIFO, 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=10 mean=519.8 min=495.2 max=533.3
+   Solomon LQ1-drain            n=10 mean=704.2 min=689.8 max=709.2
+   hysteria2-bbr                n=10 mean=534.8 min=479.5 max=580.6

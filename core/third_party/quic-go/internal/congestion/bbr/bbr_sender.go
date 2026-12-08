@@ -319,7 +319,8 @@ type bbrSender struct {
 
 	// If true, will not exit low gain mode until bytes_in_flight drops below BDP
 	// or it's time for high gain mode.
-	drainToTarget bool
+	drainToTarget  bool
+	r18DrainRounds int // Cuven: R18 prototype (cuven_r18_lowqueue.go)
 
 	// If true, slow down pacing rate in STARTUP when overshooting is detected.
 	detectOvershooting bool
@@ -848,8 +849,14 @@ func (b *bbrSender) updateGainCyclePhase(now monotime.Time, priorInFlight protoc
 		if b.drainToTarget && b.pacingGain < 1 &&
 			pacingGain[b.cycleCurrentOffset] == 1 &&
 			b.bytesInFlight > b.getTargetCongestionWindow(1) {
-			return
+			// Cuven: R18 prototype. r18DrainMaxRounds bounds the extra low-gain rounds, so a queue another flow
+			// keeps full (which this sender cannot drain) costs at most that many rounds per cycle. 0: unbounded.
+			b.r18DrainRounds++
+			if r18DrainMaxRounds == 0 || b.r18DrainRounds <= r18DrainMaxRounds {
+				return
+			}
 		}
+		b.r18DrainRounds = 0
 		b.pacingGain = pacingGain[b.cycleCurrentOffset]
 	}
 }

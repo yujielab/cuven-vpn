@@ -312,6 +312,11 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
+	if r18PreRaise {
+		// R18 research prototype (lab only, r18_preraise.go): grant the download window with the request instead of
+		// after the 200, so the relay's first flight is not held to the persona's 64 KiB for a round trip.
+		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
+	}
 	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })

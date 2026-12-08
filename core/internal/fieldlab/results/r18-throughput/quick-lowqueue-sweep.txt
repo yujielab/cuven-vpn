@@ -1,0 +1,66 @@
+=== v-clean (clean; up,down,rpmup,rpm)
+## bulk upload (counted at the receiver), clean: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=18.53 min=18.52 max=18.56
+   Solomon LQ1-drain            n=3 mean=18.7 min=18.48 max=19.12
+## bulk download, clean: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=18.54 min=18.51 max=18.58
+   Solomon LQ1-drain            n=3 mean=18.75 min=18.57 max=19.11
+## working latency (upload), clean: 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=527 min=495.3 max=554.3
+   Solomon LQ1-drain            n=3 mean=703.5 min=701.5 max=706.6
+## working latency, clean: 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=541.3 min=518 max=574.7
+   Solomon LQ1-drain            n=3 mean=701.7 min=696.7 max=705.7
+=== v-loss3 (loss3; up,down,rpmup,rpm)
+## bulk upload (counted at the receiver), 3 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=18.58 min=18.56 max=18.59
+   Solomon LQ1-drain            n=3 mean=18.41 min=18.32 max=18.47
+## bulk download, 3 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=18.62 min=18.54 max=18.7
+   Solomon LQ1-drain            n=3 mean=18.44 min=18.02 max=18.7
+## working latency (upload), 3 % loss: 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=612 min=588.7 max=629.7
+   Solomon LQ1-drain            n=3 mean=690.9 min=688.5 max=693.7
+## working latency, 3 % loss: 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=717.1 min=715.8 max=718.1
+   Solomon LQ1-drain            n=3 mean=717 min=715.5 max=718.8
+=== v-loss10 (loss10; up,down,rpmup,rpm)
+## bulk upload (counted at the receiver), 10 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=18.46 min=18.06 max=18.92
+   Solomon LQ1-drain            n=3 mean=18.77 min=18.63 max=18.93
+## bulk download, 10 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=16.74 min=16.58 max=17.03
+   Solomon LQ1-drain            n=3 mean=16.84 min=16.71 max=16.96
+## working latency (upload), 10 % loss: 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=633.9 min=577.4 max=677
+   Solomon LQ1-drain            n=3 mean=669.5 min=635.8 max=688.4
+## working latency, 10 % loss: 20 Mbit/s 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=715.7 min=714.5 max=716.7
+   Solomon LQ1-drain            n=3 mean=715.1 min=714.2 max=716.7
+=== v-policed (policed; up,down,rpmup,rpm)
+## bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=9.481 min=9.173 max=9.744
+   Solomon LQ1-drain            n=3 mean=9.529 min=9.304 max=9.657
+## bulk download, policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=9.527 min=9.28 max=9.681
+   Solomon LQ1-drain            n=3 mean=9.573 min=9.565 max=9.583
+## working latency (upload), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=718.8 min=716.6 max=721.4
+   Solomon LQ1-drain            n=3 mean=719.1 min=718.6 max=720
+## working latency, policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=719.4 min=718.1 max=720.3
+   Solomon LQ1-drain            n=3 mean=720.4 min=718.3 max=722.7
+=== v-rtt300 (rtt300; up,down,rpmup,rpm)
+## bulk upload (counted at the receiver), 300 ms RTT: 20 Mbit/s clean [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=17.98 min=17.97 max=17.98
+   Solomon LQ1-drain            n=3 mean=17.97 min=17.96 max=17.98
+## bulk download, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=17.97 min=17.95 max=17.98
+   Solomon LQ1-drain            n=3 mean=18.36 min=17.96 max=19.13
+## working latency (upload), 300 ms RTT: 20 Mbit/s clean [sender set cubic] | RPM
+   Solomon 标准                   n=3 mean=190.3 min=188.4 max=192.1
+   Solomon LQ1-drain            n=3 mean=194.8 min=192.4 max=196.4
+## working latency, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | RPM
+   Solomon 标准                   n=4 mean=141.4 min=0 max=188.7
+   Solomon LQ1-drain            n=3 mean=195.1 min=194.6 max=195.9
+ALLDONE

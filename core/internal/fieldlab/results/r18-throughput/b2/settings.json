@@ -1,0 +1,10 @@
+{
+  "N": 3,
+  "MaxRuns": 6,
+  "PageLoads": 5,
+  "Sender": "cubic",
+  "Measure": 10000000000,
+  "Outage": 5000000000,
+  "Solomon": "标准=obf:1,transport:0,cc:0,ref:1;LQ1-drain=obf:1,transport:0,cc:0,env:CUVEN_R18_BBR_LQ=drain=1;LQ2-drain+cwnd1.5=obf:1,transport:0,cc:0,env:CUVEN_R18_BBR_LQ=drain=1+cwnd=1.5;LQ3-drain+cwnd1.25=obf:1,transport:0,cc:0,env:CUVEN_R18_BBR_LQ=drain=1+cwnd=1.25",
+  "Rivals": []
+}

@@ -1,0 +1,135 @@
+=== s-clean (clean; share)
+## bulk download beside one direct cubic flow, clean: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=17.1 min=16.82 max=17.28
+   Solomon LQ1-drain            n=3 mean=9.218 min=8.133 max=9.91
+   hysteria2-bbr                n=3 mean=15.83 min=15.57 max=16.21
+   tuic-v5                      n=4 mean=12.72 min=0 max=17.23
+## share of the bottleneck beside one direct cubic flow (download), clean: 20 Mbit/s 80 ms [sender set cubic] | %
+   Solomon 标准                   n=3 mean=91.52 min=90.32 max=92.44
+   Solomon LQ1-drain            n=3 mean=48.24 min=42.43 max=51.93
+   hysteria2-bbr                n=3 mean=84.59 min=83.71 max=86.35
+   tuic-v5                      n=4 mean=68.07 min=0 max=91.87
+## bulk upload beside one direct cubic flow, clean: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=16.59 min=16.29 max=16.91
+   Solomon LQ1-drain            n=3 mean=9.142 min=8.635 max=10.03
+   hysteria2-bbr                n=3 mean=16.19 min=16.04 max=16.33
+   tuic-v5                      n=3 mean=16.77 min=16.35 max=17
+## share of the bottleneck beside one direct cubic flow (upload), clean: 20 Mbit/s 80 ms [sender set cubic] | %
+   Solomon 标准                   n=3 mean=89.32 min=88.08 max=90.84
+   Solomon LQ1-drain            n=3 mean=47.61 min=44.8 max=52.51
+   hysteria2-bbr                n=3 mean=86 min=85.37 max=86.86
+   tuic-v5                      n=3 mean=89.29 min=87.42 max=90.63
+=== s-bloated (bloated; share)
+## bulk download beside one direct cubic flow, bloated: 1 s FIFO, 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=4.324 min=4.198 max=4.434
+   Solomon LQ1-drain            n=3 mean=3.808 min=3.785 max=3.835
+   hysteria2-bbr                n=3 mean=2.811 min=2.767 max=2.859
+   tuic-v5                      n=3 mean=3.985 min=3.874 max=4.189
+## share of the bottleneck beside one direct cubic flow (download), bloated: 1 s FIFO, 20 Mbit/s 80 ms [sender set cubic] | %
+   Solomon 标准                   n=3 mean=22.4 min=21.74 max=22.98
+   Solomon LQ1-drain            n=3 mean=19.71 min=19.59 max=19.85
+   hysteria2-bbr                n=3 mean=14.56 min=14.34 max=14.81
+   tuic-v5                      n=3 mean=20.64 min=20.06 max=21.7
+## bulk upload beside one direct cubic flow, bloated: 1 s FIFO, 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=4.044 min=3.955 max=4.183
+   Solomon LQ1-drain            n=3 mean=3.468 min=3.322 max=3.568
+   hysteria2-bbr                n=3 mean=2.83 min=2.692 max=2.929
+   tuic-v5                      n=3 mean=4.189 min=4.123 max=4.293
+## share of the bottleneck beside one direct cubic flow (upload), bloated: 1 s FIFO, 20 Mbit/s 80 ms [sender set cubic] | %
+   Solomon 标准                   n=3 mean=20.94 min=20.48 max=21.66
+   Solomon LQ1-drain            n=3 mean=17.96 min=17.2 max=18.48
+   hysteria2-bbr                n=3 mean=14.67 min=13.96 max=15.18
+   tuic-v5                      n=3 mean=21.69 min=21.34 max=22.22
+=== l20 (loss20; up,down)
+## bulk upload (counted at the receiver), 20 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=18.31 min=17.93 max=18.78
+   Solomon LQ1-drain            n=3 mean=18 min=17.72 max=18.29
+   hysteria2-bbr                n=3 mean=11.56 min=6.572 max=15.11
+   hysteria2-brutal             n=3 mean=18.63 min=18.13 max=18.99
+   tuic-v5                      n=3 mean=13.49 min=12.15 max=14.5
+## bulk download, 20 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=13.2 min=12.94 max=13.45
+   Solomon LQ1-drain            n=3 mean=10.55 min=5.727 max=13.86
+   hysteria2-bbr                n=3 mean=10.84 min=6.307 max=13.23
+   hysteria2-brutal             n=3 mean=18.99 min=18.3 max=20.03
+   tuic-v5                      n=3 mean=9.608 min=6.881 max=14.22
+=== l30 (loss30; up,down)
+## bulk upload (counted at the receiver), 30 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=16.17 min=15.67 max=17.11
+   hysteria2-bbr                n=3 mean=1.824 min=1.243 max=2.139
+   hysteria2-brutal             n=3 mean=16.82 min=16.5 max=17.42
+   tuic-v5                      n=3 mean=2.89 min=1.78 max=3.847
+## bulk download, 30 % loss: 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=1.899 min=0.9141 max=3.18
+   hysteria2-bbr                n=3 mean=2.168 min=1.504 max=3.393
+   hysteria2-brutal             n=3 mean=17.12 min=16.82 max=17.4
+   tuic-v5                      n=3 mean=3.035 min=1.907 max=3.764
+=== u-ge (ge; udprt,h3)
+## real-time UDP loss, bursty loss (GE, mean burst 4, ~1.9 %): 20 Mbit/s 80 ms [sender set cubic] | %
+   Solomon 标准                   n=3 mean=0 min=0 max=0
+   hysteria2-bbr                n=3 mean=3.76 min=2.64 max=4.72
+   hysteria2-brutal             n=3 mean=3.613 min=2.24 max=4.56
+## real-time UDP jitter, bursty loss (GE, mean burst 4, ~1.9 %): 20 Mbit/s 80 ms [sender set cubic] | ms
+   Solomon 标准                   n=3 mean=89.02 min=26.67 max=141
+   hysteria2-bbr                n=3 mean=116 min=88.18 max=160
+   hysteria2-brutal             n=3 mean=0.5861 min=0.5649 max=0.6031
+## inner QUIC (HTTP/3) download, bursty loss (GE, mean burst 4, ~1.9 %): 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=9.803 min=8.504 max=11.19
+   hysteria2-bbr                n=3 mean=2.381 min=1.815 max=2.778
+   hysteria2-brutal             n=3 mean=2.389 min=1.844 max=2.762
+=== u-geh (geheavy; udprt,h3)
+## real-time UDP loss, long bursts (GE, mean burst 20 at 80 %, ~7 %): 20 Mbit/s 80 ms [sender set cubic] | %
+   Solomon 标准                   n=3 mean=6.68 min=1.04 max=15.36
+   hysteria2-bbr                n=3 mean=26.05 min=16.04 max=35.4
+   hysteria2-brutal             n=3 mean=16.77 min=13.4 max=21.68
+## real-time UDP jitter, long bursts (GE, mean burst 20 at 80 %, ~7 %): 20 Mbit/s 80 ms [sender set cubic] | ms
+   Solomon 标准                   n=3 mean=359.1 min=114.9 max=636.3
+   hysteria2-bbr                n=3 mean=459.9 min=195.3 max=748.1
+   hysteria2-brutal             n=3 mean=0.6254 min=0.5472 max=0.7134
+## inner QUIC (HTTP/3) download, long bursts (GE, mean burst 20 at 80 %, ~7 %): 20 Mbit/s 80 ms [sender set cubic] | Mbit/s
+   Solomon 标准                   n=3 mean=5.522 min=4.751 max=6.097
+   hysteria2-bbr                n=3 mean=1.677 min=1.078 max=2.599
+   hysteria2-brutal             n=3 mean=1.701 min=1.1 max=2.585
+=== p-clean (clean; page)
+## page load p50, clean: 20 Mbit/s 80 ms [sender set cubic] | s
+   Solomon 标准                   n=3 mean=1.137 min=1.135 max=1.139
+   Solomon 标准+LQ+OE             n=3 mean=1.143 min=1.137 max=1.148
+   hysteria2-bbr                n=3 mean=1.282 min=1.282 max=1.283
+   tuic-v5                      n=3 mean=1.124 min=1.122 max=1.125
+## page load p95, clean: 20 Mbit/s 80 ms [sender set cubic] | s
+   Solomon 标准                   n=3 mean=1.236 min=1.199 max=1.284
+   Solomon 标准+LQ+OE             n=3 mean=1.218 min=1.193 max=1.249
+   hysteria2-bbr                n=3 mean=1.334 min=1.333 max=1.334
+   tuic-v5                      n=3 mean=1.175 min=1.173 max=1.177
+=== p-rtt300 (rtt300; page,connect)
+## page load p50, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | s
+   Solomon 标准                   n=3 mean=2.83 min=2.789 max=2.864
+   Solomon 标准+LQ+OE             n=3 mean=2.917 min=2.818 max=3.006
+   hysteria2-bbr                n=3 mean=2.164 min=2.162 max=2.166
+   tuic-v5                      n=3 mean=1.564 min=1.562 max=1.565
+## page load p95, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | s
+   Solomon 标准                   n=3 mean=3.229 min=3.197 max=3.279
+   Solomon 标准+LQ+OE             n=3 mean=3.114 min=2.984 max=3.229
+   hysteria2-bbr                n=3 mean=2.214 min=2.213 max=2.214
+   tuic-v5                      n=3 mean=1.617 min=1.613 max=1.624
+## connect, cold, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | ms
+   Solomon 标准                   n=3 mean=938.2 min=935.8 max=940.4
+   Solomon 标准+LQ+OE             n=3 mean=935.8 min=935.4 max=936.1
+   hysteria2-bbr                n=3 mean=1244 min=1239 max=1246
+   tuic-v5                      n=3 mean=673.9 min=672.4 max=675.5
+## connect, cold, on the wire, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | ms
+   Solomon 标准                   n=3 mean=938.7 min=931.1 max=943.1
+   Solomon 标准+LQ+OE             n=3 mean=929.2 min=928.3 max=930.6
+   hysteria2-bbr                n=3 mean=1241 min=1237 max=1246
+   tuic-v5                      n=3 mean=607.6 min=606.4 max=608.8
+## connect, cold, launch to ready, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | ms
+   Solomon 标准                   n=3 mean=635.5 min=633.1 max=637.7
+   Solomon 标准+LQ+OE             n=3 mean=633.3 min=633.1 max=633.4
+   hysteria2-bbr                n=3 mean=639.6 min=635.3 max=641.8
+   tuic-v5                      n=3 mean=64.39 min=63.09 max=65.94
+## connect, warm, 300 ms RTT: 20 Mbit/s clean [sender set cubic] | ms
+   Solomon 标准                   n=3 mean=302.4 min=302.2 max=302.5
+   Solomon 标准+LQ+OE             n=3 mean=302 min=301.9 max=302.2
+   hysteria2-bbr                n=3 mean=603.6 min=603.4 max=603.7
+   tuic-v5                      n=3 mean=302.5 min=302.3 max=302.7
+QUICKDONE

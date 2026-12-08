@@ -1,0 +1,12 @@
+{
+  "N": 3,
+  "MaxRuns": 6,
+  "PageLoads": 5,
+  "Sender": "cubic",
+  "Measure": 10000000000,
+  "Outage": 5000000000,
+  "Solomon": "标准=obf:1,transport:0,cc:0,ref:1;R-nofec=obf:1,transport:0,cc:0,relay:-fec=false;Q-nofec+free+nofullpad=obf:1,transport:0,cc:0,relay:-fec=false,relay:-fullpad=false,env:CUVEN_R18_RELAY_BYPASS=1,env:CUVEN_R18_BYPASS_FREE=1;S-nofec+free=obf:1,transport:0,cc:0,relay:-fec=false,env:CUVEN_R18_RELAY_BYPASS=1,env:CUVEN_R18_BYPASS_FREE=1",
+  "Rivals": [
+    "wireguard"
+  ]
+}

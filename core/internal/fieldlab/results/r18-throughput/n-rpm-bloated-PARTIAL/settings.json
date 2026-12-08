@@ -1,0 +1,15 @@
+{
+  "N": 10,
+  "MaxRuns": 16,
+  "PageLoads": 5,
+  "Sender": "cubic",
+  "Measure": 10000000000,
+  "Outage": 10000000000,
+  "Solomon": "标准=obf:1,transport:0,cc:0,ref:1;LQ1-drain=obf:1,transport:0,cc:0,env:CUVEN_R18_BBR_LQ=drain=1",
+  "Rivals": [
+    "hysteria2-bbr",
+    "hysteria2-brutal",
+    "tuic-v5",
+    "wireguard"
+  ]
+}

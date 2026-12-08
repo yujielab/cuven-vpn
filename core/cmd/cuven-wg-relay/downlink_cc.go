@@ -1,15 +1,16 @@
 package main
 
 import (
-	"os"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 )
 
@@ -48,6 +49,9 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		// BBRv1 (the fork's internal/congestion/bbr), as for TCP-TERM sessions: always installable.
 		if os.Getenv("CUVEN_R18_DOWN_BBRQ") == "1" { // R18 research prototype (lab only): patch 29's gentle PROBE_RTT
 			return conn.SetCongestionControl(congestion.BBRv1BDPProbe())
+		}
+		if os.Getenv("CUVEN_R18_DOWN_LOSSTOL") == "1" { // R18 research prototype (lab only): losstol for a bb1 grant
+			return conn.SetCongestionControl(police.Wrap(losstol.NewQUIC()))
 		}
 		return conn.SetCongestionControl(congestion.BBRv1())
 	case cuventransport.NegBB3:

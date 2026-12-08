@@ -1,0 +1,822 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "0a8fecb",
+  "when": "2026-12-08T05:57:54.83279305Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "kernel": "6.18.44-fc-v1362",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.95,
+    "loadEnd": 1.15,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk upload (counted at the receiver), 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "goodput over 10s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.980436369086814,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 17.970364762876244,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.974662868423906,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 17.975154666795657,
+            "sd": 0.005053781964433917,
+            "lo": 17.96259936316488,
+            "hi": 17.987709970426433,
+            "median": 17.974662868423906,
+            "q1": 17.972513815650075,
+            "q3": 17.97754961875536,
+            "p10": 17.971224383985778,
+            "p90": 17.979281668954233,
+            "values": [
+              17.980436369086814,
+              17.970364762876244,
+              17.974662868423906
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 17.975154666795657,
+            "sd": 0.005053781964433917,
+            "lo": 17.96259936316488,
+            "hi": 17.987709970426433,
+            "median": 17.974662868423906,
+            "q1": 17.972513815650075,
+            "q3": 17.97754961875536,
+            "p10": 17.971224383985778,
+            "p90": 17.979281668954233,
+            "values": [
+              17.980436369086814,
+              17.970364762876244,
+              17.974662868423906
+            ]
+          }
+        },
+        {
+          "key": "Solomon LQ1-drain",
+          "protocol": "Solomon LQ1-drain",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode LQ1-drain: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.982138676344164,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 17.959443149156556,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.97438360545956,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 17.971988476986763,
+            "sd": 0.01153577994249972,
+            "lo": 17.943329698112805,
+            "hi": 18.00064725586072,
+            "median": 17.97438360545956,
+            "q1": 17.96691337730806,
+            "q3": 17.978261140901864,
+            "p10": 17.962431240417157,
+            "p90": 17.980587662167242,
+            "values": [
+              17.982138676344164,
+              17.959443149156556,
+              17.97438360545956
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 17.971988476986763,
+            "sd": 0.01153577994249972,
+            "lo": 17.943329698112805,
+            "hi": 18.00064725586072,
+            "median": 17.97438360545956,
+            "q1": 17.96691337730806,
+            "q3": 17.978261140901864,
+            "p10": 17.962431240417157,
+            "p90": 17.980587662167242,
+            "values": [
+              17.982138676344164,
+              17.959443149156556,
+              17.97438360545956
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon LQ1-drain",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 0.00316618980889416,
+              "sd": 0.006789079846559684,
+              "lo": -0.013700180653269441,
+              "hi": 0.02003256027105776,
+              "median": 0.00027926296434444,
+              "q1": -0.0007115221465028299,
+              "q3": 0.0056004383420162895,
+              "p10": -0.0013059932130111917,
+              "p90": 0.0087931435686194,
+              "values": [
+                -0.0017023072573500997,
+                0.010921613719688139,
+                0.00027926296434444
+              ]
+            },
+            "relative": 0.00017617359442159027,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": 0.00316618980889416,
+              "sd": 0.006789079846559684,
+              "lo": -0.013700180653269441,
+              "hi": 0.02003256027105776,
+              "median": 0.00027926296434444,
+              "q1": -0.0007115221465028299,
+              "q3": 0.0056004383420162895,
+              "p10": -0.0013059932130111917,
+              "p90": 0.0087931435686194,
+              "values": [
+                -0.0017023072573500997,
+                0.010921613719688139,
+                0.00027926296434444
+              ]
+            },
+            "relative": 0.00017617359442159027,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "bulk download, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "goodput over 10s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.984840936894617,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 17.97868438800193,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.94548856514392,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 17.969671296680158,
+            "sd": 0.021167880195765734,
+            "lo": 17.917083123120612,
+            "hi": 18.022259470239703,
+            "median": 17.97868438800193,
+            "q1": 17.962086476572924,
+            "q3": 17.981762662448276,
+            "p10": 17.95212772971552,
+            "p90": 17.98360962711608,
+            "values": [
+              17.984840936894617,
+              17.97868438800193,
+              17.94548856514392
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 17.969671296680158,
+            "sd": 0.021167880195765734,
+            "lo": 17.917083123120612,
+            "hi": 18.022259470239703,
+            "median": 17.97868438800193,
+            "q1": 17.962086476572924,
+            "q3": 17.981762662448276,
+            "p10": 17.95212772971552,
+            "p90": 17.98360962711608,
+            "values": [
+              17.984840936894617,
+              17.97868438800193,
+              17.94548856514392
+            ]
+          }
+        },
+        {
+          "key": "Solomon LQ1-drain",
+          "protocol": "Solomon LQ1-drain",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode LQ1-drain: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 17.97388976491595,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 19.12982546444978,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 17.964543523017884,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 18.356086250794537,
+            "sd": 0.6700941098982135,
+            "lo": 16.69134585040224,
+            "hi": 20.020826651186834,
+            "median": 17.97388976491595,
+            "q1": 17.969216643966917,
+            "q3": 18.551857614682866,
+            "p10": 17.966412771397497,
+            "p90": 18.898638324543015,
+            "values": [
+              17.97388976491595,
+              19.12982546444978,
+              17.964543523017884
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 18.356086250794537,
+            "sd": 0.6700941098982135,
+            "lo": 16.69134585040224,
+            "hi": 20.020826651186834,
+            "median": 17.97388976491595,
+            "q1": 17.969216643966917,
+            "q3": 18.551857614682866,
+            "p10": 17.966412771397497,
+            "p90": 18.898638324543015,
+            "values": [
+              17.97388976491595,
+              19.12982546444978,
+              17.964543523017884
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon LQ1-drain",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.3864149541143824,
+              "sd": 0.6624421662240179,
+              "lo": -2.032145338468939,
+              "hi": 1.2593154302401743,
+              "median": -0.019054957873965606,
+              "q1": -0.5850980171609077,
+              "q3": -0.004051892947648739,
+              "p10": -0.924723852733073,
+              "p90": 0.004949946008141384,
+              "values": [
+                0.010951171978668128,
+                -1.1511410764478498,
+                -0.019054957873965606
+              ]
+            },
+            "relative": -0.0210510535216981,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -0.3864149541143824,
+              "sd": 0.6624421662240179,
+              "lo": -2.032145338468939,
+              "hi": 1.2593154302401743,
+              "median": -0.019054957873965606,
+              "q1": -0.5850980171609077,
+              "q3": -0.004051892947648739,
+              "p10": -0.924723852733073,
+              "p90": 0.004949946008141384,
+              "values": [
+                0.010951171978668128,
+                -1.1511410764478498,
+                -0.019054957873965606
+              ]
+            },
+            "relative": -0.0210510535216981,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "working latency (upload), 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "application round trips per minute under a bulk upload",
+      "unit": "RPM",
+      "higherIsBetter": true,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 190.3177385730708,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 188.4126005712312,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 192.09819321980333,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 190.27617745470175,
+            "sd": 1.8431477932391407,
+            "lo": 185.6971749683716,
+            "hi": 194.8551799410319,
+            "median": 190.3177385730708,
+            "q1": 189.365169572151,
+            "q3": 191.2079658964371,
+            "p10": 188.79362817159912,
+            "p90": 191.74210229045684,
+            "values": [
+              190.3177385730708,
+              188.4126005712312,
+              192.09819321980333
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 190.27617745470175,
+            "sd": 1.8431477932391407,
+            "lo": 185.6971749683716,
+            "hi": 194.8551799410319,
+            "median": 190.3177385730708,
+            "q1": 189.365169572151,
+            "q3": 191.2079658964371,
+            "p10": 188.79362817159912,
+            "p90": 191.74210229045684,
+            "values": [
+              190.3177385730708,
+              188.4126005712312,
+              192.09819321980333
+            ]
+          }
+        },
+        {
+          "key": "Solomon LQ1-drain",
+          "protocol": "Solomon LQ1-drain",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode LQ1-drain: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 192.41747202598714,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 195.67896491567475,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 196.43375628587611,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 194.84339774251268,
+            "sd": 2.1345407444477478,
+            "lo": 189.540476613859,
+            "hi": 200.14631887116636,
+            "median": 195.67896491567475,
+            "q1": 194.04821847083093,
+            "q3": 196.05636060077543,
+            "p10": 193.06977060392467,
+            "p90": 196.28279801183584,
+            "values": [
+              192.41747202598714,
+              195.67896491567475,
+              196.43375628587611
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 194.84339774251268,
+            "sd": 2.1345407444477478,
+            "lo": 189.540476613859,
+            "hi": 200.14631887116636,
+            "median": 195.67896491567475,
+            "q1": 194.04821847083093,
+            "q3": 196.05636060077543,
+            "p10": 193.06977060392467,
+            "p90": 196.28279801183584,
+            "values": [
+              192.41747202598714,
+              195.67896491567475,
+              196.43375628587611
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon LQ1-drain",
+          "cleanOnly": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -4.567220287810888,
+              "sd": 2.591093879736595,
+              "lo": -11.004373814592288,
+              "hi": 1.8699332389705114,
+              "median": -4.33556306607278,
+              "q1": -5.8009637052581695,
+              "q3": -3.2176482594945526,
+              "p10": -6.680204088769403,
+              "p90": -2.546899375547616,
+              "values": [
+                -2.0997334529163254,
+                -7.266364344443559,
+                -4.33556306607278
+              ]
+            },
+            "relative": -0.023440467271292974,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 3,
+            "diff": {
+              "n": 3,
+              "mean": -4.567220287810888,
+              "sd": 2.591093879736595,
+              "lo": -11.004373814592288,
+              "hi": 1.8699332389705114,
+              "median": -4.33556306607278,
+              "q1": -5.8009637052581695,
+              "q3": -3.2176482594945526,
+              "p10": -6.680204088769403,
+              "p90": -2.546899375547616,
+              "values": [
+                -2.0997334529163254,
+                -7.266364344443559,
+                -4.33556306607278
+              ]
+            },
+            "relative": -0.023440467271292974,
+            "verdict": "n/a (3 pairs \u003c 10)"
+          },
+          "verdict": "n/a (3 pairs, 3 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    },
+    {
+      "name": "working latency, 300 ms RTT: 20 Mbit/s clean [sender set cubic]",
+      "metric": "application round trips per minute under a bulk download",
+      "unit": "RPM",
+      "higherIsBetter": true,
+      "path": "300 ms RTT: 20 Mbit/s clean",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon 标准",
+          "protocol": "Solomon 标准",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode 标准: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "reference": true,
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 0,
+              "harness": "void: 3 bridge stalls (lag \u003e 5ms) in 16.033s, more than the 2 allowed",
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 188.47805503513973,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 188.72172191359826,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 3,
+              "seed": 1592590339,
+              "value": 188.20314518258184,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 188.46764071043992,
+            "sd": 0.2594451774597758,
+            "lo": 187.82309114311147,
+            "hi": 189.11219027776838,
+            "median": 188.47805503513973,
+            "q1": 188.34060010886077,
+            "q3": 188.59988847436898,
+            "p10": 188.25812715309343,
+            "p90": 188.67298853790655,
+            "values": [
+              188.47805503513973,
+              188.72172191359826,
+              188.20314518258184
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 188.46764071043992,
+            "sd": 0.2594451774597758,
+            "lo": 187.82309114311147,
+            "hi": 189.11219027776838,
+            "median": 188.47805503513973,
+            "q1": 188.34060010886077,
+            "q3": 188.59988847436898,
+            "p10": 188.25812715309343,
+            "p90": 188.67298853790655,
+            "values": [
+              188.47805503513973,
+              188.72172191359826,
+              188.20314518258184
+            ]
+          }
+        },
+        {
+          "key": "Solomon LQ1-drain",
+          "protocol": "Solomon LQ1-drain",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (0a8fecb)",
+          "config": "Solomon mode LQ1-drain: engine SetObfuscationLevel(1), SetTransportPreference(0), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_R18_BBR_LQ=drain=1], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication → wireguard-go",
+          "harnessSHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "binarySHA256": "6b54e8e0533b49550f51e55de1529b6b15286a1b8c80721abb3abddaf66e85eb",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 194.80893412473554,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 195.90728523164296,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 194.64634316617452,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=https3 early=false granted=cw+fec+dup+spl+ev4+trm+bb1 |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 195.1208541741843,
+            "sd": 0.6859040100867317,
+            "lo": 193.4168366346839,
+            "hi": 196.8248717136847,
+            "median": 194.80893412473554,
+            "q1": 194.72763864545504,
+            "q3": 195.35810967818924,
+            "p10": 194.67886135788672,
+            "p90": 195.68761501026148,
+            "values": [
+              194.80893412473554,
+              195.90728523164296,
+              194.64634316617452
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 195.1208541741843,
+            "sd": 0.6859040100867317,
+            "lo": 193.4168366346839,
+            "hi": 196.8248717136847,
+            "median": 194.80893412473554,
+            "q1": 194.72763864545504,
+            "q3": 195.35810967818924,
+            "p10": 194.67886135788672,
+            "p90": 195.68761501026148,
+            "values": [
+              194.80893412473554,
+              195.90728523164296,
+              194.64634316617452
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        {
+          "reference": "Solomon 标准",
+          "other": "Solomon LQ1-drain",
+          "cleanOnly": {
+            "pairs": 2,
+            "diff": {
+              "n": 2,
+              "mean": -6.676925724539743,
+              "sd": 1.063919187284689,
+              "lo": -16.23570634530777,
+              "hi": 2.8818548962282833,
+              "median": -6.676925724539743,
+              "q1": -7.053077960521485,
+              "q3": -6.300773488558001,
+              "p10": -7.27876930211053,
+              "p90": -6.075082146968955,
+              "values": [
+                -7.429230196503227,
+                -5.924621252576259
+              ]
+            },
+            "relative": -0.03419210699401637,
+            "verdict": "n/a (2 pairs \u003c 10)"
+          },
+          "all": {
+            "pairs": 2,
+            "diff": {
+              "n": 2,
+              "mean": -6.676925724539743,
+              "sd": 1.063919187284689,
+              "lo": -16.23570634530777,
+              "hi": 2.8818548962282833,
+              "median": -6.676925724539743,
+              "q1": -7.053077960521485,
+              "q3": -6.300773488558001,
+              "p10": -7.27876930211053,
+              "p90": -6.075082146968955,
+              "values": [
+                -7.429230196503227,
+                -5.924621252576259
+              ]
+            },
+            "relative": -0.03419210699401637,
+            "verdict": "n/a (2 pairs \u003c 10)"
+          },
+          "verdict": "n/a (2 pairs, 2 clean, \u003c 10)",
+          "flaggedRef": 0,
+          "flaggedOther": 0
+        }
+      ]
+    }
+  ],
+  "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so. Executed rival binaries (SHA-256): .",
+  "diagnostics": [
+    "n=3 \u003c 10: smoke run, not for publication"
+  ]
+}
