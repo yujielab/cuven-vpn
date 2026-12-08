@@ -114,7 +114,7 @@ func TestFECOrderedDeadline(t *testing.T) {
 	ab.got, ba.got = got, func([]byte) {}
 	a.SetOrdered(func([]byte) {})
 	b.SetOrdered(got)
-	msg := make([]byte, 100)
+	msg := make([]byte, 400) // above ReliableMinMessage: smaller messages stay outside the ordered sequence
 	send := func(i uint32) {
 		binary.BigEndian.PutUint32(msg, i)
 		a.Send(msg)
@@ -148,5 +148,23 @@ func TestFECOrderedDeadline(t *testing.T) {
 	}
 	if wait := at[1].Sub(start); wait < fecOrderHold(10*time.Millisecond)-15*time.Millisecond || wait > fecOrderHold(10*time.Millisecond)+60*time.Millisecond {
 		t.Fatalf("the gap held its followers for %v, want about %v", wait, fecOrderHold(10*time.Millisecond))
+	}
+}
+
+// TestFECOrderedLeavesSmallMessagesOut: an ordered sender does not number a message of ReliableMinMessage bytes or
+// less (a bare TCP ACK): the caller sends it as plain Data, so it neither waits behind a gap nor makes one.
+func TestFECOrderedLeavesSmallMessagesOut(t *testing.T) {
+	a, b, _, _ := newFECPair(0, time.Millisecond)
+	defer a.Close()
+	defer b.Close()
+	a.SetOrdered(func([]byte) {})
+	if a.Send(make([]byte, ReliableMinMessage)) {
+		t.Fatal("an ordered sender numbered a small message")
+	}
+	if !a.Send(make([]byte, ReliableMinMessage+1)) {
+		t.Fatal("an ordered sender refused a data-sized message")
+	}
+	if !b.Send(make([]byte, ReliableMinMessage)) { // not ordered: plain LOSSY-1 numbers everything
+		t.Fatal("a plain sender refused a small message")
 	}
 }

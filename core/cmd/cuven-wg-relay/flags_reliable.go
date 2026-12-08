@@ -27,6 +27,9 @@ func init() {
 				if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per session
 					cuventransport.SetLabReliableDebug(p)
 				}
+				if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_MIN")); err == nil { // a lab switch
+					cuventransport.SetReliableMin(n)
+				}
 				if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_AQM")); err == nil { // a lab switch
 					cuventransport.SetReliableAQMScale(n)
 				}
