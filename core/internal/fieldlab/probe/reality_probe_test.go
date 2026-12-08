@@ -95,6 +95,14 @@ func TestRealityActiveProbeVsReference(t *testing.T) {
 		fmt.Fprintf(&report, "    diff: %s\n", d)
 	}
 	t.Logf("\n%s", report.String())
+
+	// Guard the harness, not the finding: the reference-vs-itself control must be clean (0 differences,
+	// proxy=false), or the suite is just noisy on this path and the REALITY row means nothing. The REALITY row is a
+	// logged measurement (xray-version-dependent), not asserted — observed stable at 1 difference (tcp.garbage.4096
+	// eof vs reset), judged a proxy, across 4 reruns, with the control 0/4.
+	if judgedSite || len(ctrlDiffs) != 0 {
+		t.Fatalf("control (site vs its own reference) was not clean: %d diffs, judged=%v — the suite is noisy on this path, so the REALITY row is not interpretable", len(ctrlDiffs), judgedSite)
+	}
 }
 
 // execBG starts a background process for the test, logging to dir/name.log, killed on ctx cancel.
