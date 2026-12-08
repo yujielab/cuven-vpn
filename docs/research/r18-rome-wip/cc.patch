@@ -1,0 +1,1625 @@
+diff --git a/core/internal/cc/losstol/bbr1.go b/core/internal/cc/losstol/bbr1.go
+index 806b5abf..b3ada7b2 100644
+--- a/core/internal/cc/losstol/bbr1.go
++++ b/core/internal/cc/losstol/bbr1.go
+@@ -41,6 +41,11 @@ type BBR1 struct {
+ 	probeAcked int
+ 	probeLost  int
+ 
++	// Config.PhaseAware: the inner BBRv1 overshot by design at some point of this round (hot) or the last (wasHot).
++	hot, wasHot bool
++	// Config.FastFloor: the rounds the floor has learned from, up to 1/floorAlpha.
++	learned int
++
+ 	pace pacer
+ }
+ 
+@@ -63,7 +68,17 @@ type AmbientLossSetter interface {
+ }
+ 
+ // NewBBR1 returns the BBRv1-core loss-tolerant controller with cfg.
+-func NewBBR1(cfg Config) *BBR1 { return &BBR1{cfg: cfg.withDefaults(), inner: congestion.BBRv1()} }
++func NewBBR1(cfg Config) *BBR1 {
++	cfg = cfg.withDefaults()
++	inner := congestion.BBRv1()
++	if cfg.Inner != nil {
++		inner = cfg.Inner()
++	}
++	return &BBR1{cfg: cfg, inner: inner}
++}
++
++// Inner is the BBRv1 that b wraps.
++func (b *BBR1) Inner() congestion.Controller { return b.inner }
+ 
+ func (b *BBR1) SetAmbientLoss(p float64) {
+ 	if !(p >= 0) {
+@@ -96,6 +111,7 @@ func (b *BBR1) Start(s congestion.State) {
+ 	b.roundStart = s.Now
+ 	b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin, b.rounds = 0, 0, 0, 0, 0
+ 	b.probing, b.probeAcked, b.probeLost = false, 0, 0
++	b.hot, b.wasHot, b.learned = b.cfg.PhaseAware, b.cfg.PhaseAware, 0 // a start is STARTUP
+ 	b.published.Store(0)
+ 	b.pace = pacer{mss: max(s.MaxDatagramSize, 1200), rateFunc: b.PacingRate}
+ }
+@@ -124,9 +140,30 @@ func (b *BBR1) HasPacingBudget(now time.Time) bool {
+ 	return b.pace.hasBudget(now)
+ }
+ 
++// seen is the bytes in flight as the inner BBRv1 is shown them (Config.ScaleInFlight).
++func (b *BBR1) seen(inFlight int) int {
++	if !b.cfg.ScaleInFlight || !b.compensating() {
++		return inFlight
++	}
++	return int(float64(inFlight) / b.compensation())
++}
++
++// notePhase marks the round hot while the inner BBRv1 overshoots by design (Config.PhaseAware).
++func (b *BBR1) notePhase() {
++	if !b.cfg.PhaseAware || b.hot {
++		return
++	}
++	if ph, ok := b.inner.(congestion.BBRPhaser); ok {
++		startup, probeRTT, gain := ph.BBRPhase()
++		b.hot = startup || probeRTT || gain > 1
++	}
++}
++
+ func (b *BBR1) OnPacketSent(p congestion.SentPacket) {
++	p.PriorInFlight = b.seen(p.PriorInFlight)
+ 	b.inner.OnPacketSent(p)
+ 	b.pace.sent(p.Time, p.Bytes)
++	b.notePhase()
+ }
+ 
+ func (b *BBR1) OnRTTUpdated() {
+@@ -152,7 +189,7 @@ func (b *BBR1) Resume(cwnd int, rtt time.Duration) {
+ }
+ 
+ func (b *BBR1) OnCongestionEvent(pn int64, ecn bool) { b.inner.OnCongestionEvent(pn, ecn) }
+-func (b *BBR1) OnPacketAcked(pn int64, prior int)    { b.inner.OnPacketAcked(pn, prior) }
++func (b *BBR1) OnPacketAcked(pn int64, prior int)    { b.inner.OnPacketAcked(pn, b.seen(prior)) }
+ func (b *BBR1) OnSpuriousLoss(pn int64)              { b.inner.OnSpuriousLoss(pn) }
+ func (b *BBR1) OnPTO(now time.Time)                  { b.inner.OnPTO(now) }
+ func (b *BBR1) SetMaxDatagramSize(size int) {
+@@ -163,7 +200,14 @@ func (b *BBR1) SetMaxDatagramSize(size int) {
+ }
+ 
+ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
+-	b.inner.OnAckEvent(e)
++	if b.cfg.ScaleInFlight {
++		scaled := e
++		scaled.PriorInFlight = b.seen(e.PriorInFlight)
++		b.inner.OnAckEvent(scaled)
++	} else {
++		b.inner.OnAckEvent(e)
++	}
++	b.notePhase()
+ 	for _, a := range e.Acked {
+ 		b.roundAcked += a.Bytes
+ 		b.roundPkts++
+@@ -194,16 +238,23 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
+ // endRound updates the floor once per min RTT of time. Probe rounds count by the packets acknowledged or lost
+ // during them; with the RTT's lag that is mostly what the previous round sent, which only blurs the probe.
+ func (b *BBR1) endRound(now time.Time) {
+-	b.floor *= floorDecay
+-	if b.roundPkts >= minRoundPackets && b.roundRTTMin > 0 && !b.probing {
+-		standing := b.roundRTTMin - b.minRTT
+-		if standing <= b.minRTT/8+2*time.Millisecond {
+-			loss := float64(b.roundLost) / float64(b.roundAcked+b.roundLost)
+-			b.floor += floorAlpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
++	clear := b.roundRTTMin > 0 && b.roundRTTMin-b.minRTT <= b.minRTT/8+2*time.Millisecond
++	if !b.cfg.DecayOnQueue || (b.roundRTTMin > 0 && !clear) {
++		b.floor *= floorDecay
++	}
++	if b.roundPkts >= minRoundPackets && clear && !b.probing && !b.hot && !b.wasHot {
++		loss := float64(b.roundLost) / float64(b.roundAcked+b.roundLost)
++		alpha := floorAlpha
++		if b.cfg.FastFloor && b.learned < int(1/floorAlpha) {
++			b.learned++
++			alpha = 1 / float64(b.learned)
+ 		}
++		b.floor += alpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
+ 	}
++	b.wasHot, b.hot = b.hot, false
++	b.notePhase()
+ 	b.rounds++
+-	b.probing = b.floorEff() > 0 && b.rounds%probeEveryRounds == 0
++	b.probing = b.floorEff() > 0 && b.cfg.ProbeEvery > 0 && b.rounds%b.cfg.ProbeEvery == 0
+ 	if n := b.probeAcked + b.probeLost; !b.probing && n > 0 {
+ 		f := b.floorEff()
+ 		if f == 0 {
+@@ -231,6 +282,9 @@ func (b *BBR1) CanSend(inFlight int) bool {
+ 	if !b.compensating() {
+ 		return b.inner.CanSend(inFlight)
+ 	}
++	if b.cfg.ScaleInFlight {
++		return b.inner.CanSend(b.seen(inFlight))
++	}
+ 	return inFlight < b.Window()
+ }
+ 
+@@ -238,5 +292,5 @@ func (b *BBR1) PacingRate() float64 {
+ 	if !b.compensating() {
+ 		return b.inner.PacingRate()
+ 	}
+-	return b.inner.PacingRate() * b.compensation()
++	return b.inner.PacingRate() * b.compensation() * (1 + b.cfg.PaceBias)
+ }
+diff --git a/core/internal/cc/losstol/losstol.go b/core/internal/cc/losstol/losstol.go
+index d882429d..f80161e4 100644
+--- a/core/internal/cc/losstol/losstol.go
++++ b/core/internal/cc/losstol/losstol.go
+@@ -56,6 +56,38 @@ type Config struct {
+ 	// BBR1 (quic-go's BBRv1 with the loss compensation on top). Off by default: in shield's lossy A/B the own core
+ 	// trailed BBRv1 by 25–40 % for reasons the simulation does not reproduce, so the default keeps BBRv1's model.
+ 	OwnCore bool
++
++	// The fields below tune BBR1 only, and are zero for every sender that existed before Cuven Rome's (NewQUIC with
++	// the Default configuration): Rome's loss-tolerant flavours set them (core/internal/cc/romecc).
++
++	// Inner makes the BBRv1 that BBR1 wraps (nil: congestion.BBRv1).
++	Inner func() congestion.Controller
++	// ScaleInFlight shows the inner BBRv1 the bytes in flight divided by the compensation, the share of them that
++	// will arrive, instead of multiplying its window: every in-flight test BBRv1 makes against its own BDP then
++	// holds under compensation (the end of DRAIN and of PROBE_BW's drain, and the start of PROBE_RTT's 200 ms when
++	// PROBE_RTT keeps a share of the BDP: with a window 1/(1−floor) larger the bytes in flight never come down to
++	// it, and PROBE_RTT never ends).
++	ScaleInFlight bool
++	// PhaseAware leaves the rounds that carry the inner BBRv1's own overshoot out of the floor: STARTUP, DRAIN,
++	// PROBE_RTT and PROBE_BW's probe (gain above 1), and the round after each, whose acknowledgements are still
++	// theirs. It needs an inner controller that reports its phase (congestion.BBRPhaser).
++	PhaseAware bool
++	// DecayOnQueue applies the floor's decay only to rounds with a standing queue (the rounds the floor cannot be
++	// learned from: with a queue the path's loss cannot be told from the bottleneck's, so the floor must fade),
++	// instead of every round. Decaying every round also holds the floor under the loss measured, by about 6.5 %
++	// of it, and by more with PhaseAware, which learns from fewer rounds.
++	DecayOnQueue bool
++	// FastFloor makes the floor the running mean of the first rounds it learns from (weight 1/n until that is down
++	// to floorAlpha, an eighth), so the loss is paid back within a few round trips of leaving STARTUP instead of
++	// some twenty.
++	FastFloor bool
++	// ProbeEvery is how often a round is sent uncompensated, the loss probe (0: probeEveryRounds, 16; below 0: never).
++	ProbeEvery int
++	// PaceBias is added to the pacing rate, as a share of it, while the floor is paid back (0.01: 1 % more). At
++	// exactly the bottleneck's rate a random shortfall of arrivals is capacity lost for good; a little more keeps a
++	// few packets queued to cover it. The queue this builds is bounded by BBRv1's window and emptied by PROBE_BW's
++	// drain, so it wants the inner BBRv1's drain-to-target.
++	PaceBias float64
+ }
+ 
+ func (c Config) withDefaults() Config {
+@@ -71,6 +103,9 @@ func (c Config) withDefaults() Config {
+ 	if c.DetectFloor <= 0 {
+ 		c.DetectFloor = 0.005
+ 	}
++	if c.ProbeEvery == 0 {
++		c.ProbeEvery = probeEveryRounds
++	}
+ 	return c
+ }
+ 
+diff --git a/core/internal/cc/romecc/matrix_test.go b/core/internal/cc/romecc/matrix_test.go
+new file mode 100644
+index 00000000..0a68d549
+--- /dev/null
++++ b/core/internal/cc/romecc/matrix_test.go
+@@ -0,0 +1,263 @@
++package romecc
++
++import (
++	"fmt"
++	"testing"
++	"time"
++
++	"github.com/quic-go/quic-go/congestion"
++
++	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++)
++
++// The field lab's link: 20 Mbit/s and 80 ms.
++const (
++	simRate = 2.5e6
++	simOWD  = 40 * time.Millisecond
++	simBDP  = 200_000
++)
++
++// simRow is a sender as the lab would configure it: -rome-quic-cc and -rome-exp.
++type simRow struct {
++	name, sender, exp string
++	brutal            float64 // Hysteria 2's Brutal at this rate instead
++}
++
++func (r simRow) make() congestion.Controller {
++	if r.brutal > 0 {
++		return newSimBrutal(r.brutal)
++	}
++	exp.Set(r.exp)
++	defer exp.Set("")
++	return New(r.sender)
++}
++
++var simRows = []simRow{
++	{name: "bbr1", sender: BBR1},
++	{name: "bbrq", sender: BBRQ},
++	{name: "bbrq+confirm", sender: BBRQ, exp: "cc-rttconfirm"},
++	{name: "bbrq+confirm+drain", sender: BBRQ, exp: "cc-rttconfirm,cc-drain"},
++	{name: "losstol plain", sender: LossTol, exp: "cc-lt-plain"},
++	{name: "losstol", sender: LossTol},
++	{name: "losstol+confirm", sender: LossTol, exp: "cc-rttconfirm"},
++	{name: "lt+confirm+probe64", sender: LossTol, exp: "cc-rttconfirm,cc-lt-probe=64"},
++	{name: "lt+confirm+drain", sender: LossTol, exp: "cc-rttconfirm,cc-drain"},
++	{name: "lt+conf+drain+bias1", sender: LossTol, exp: "cc-rttconfirm,cc-drain,cc-lt-bias=1"},
++	{name: "lt all (bias1,p64)", sender: LossTol, exp: "cc-rttconfirm,cc-drain,cc-lt-bias=1,cc-lt-probe=64"},
++}
++
++// simCell is one row's outcome on one path, averaged over seeds.
++type simCell struct {
++	early, late float64 // goodput as a share of ref: seconds 2 to 10 (the lab's window) and 10 to the end
++	queue, q95  float64 // the FIFO's delay over seconds 2 to the end: median and 95th percentile, ms
++	wire        float64 // bytes sent per byte delivered
++	floor       float64 // losstol's floor at the end
++}
++
++func (c simCell) String() string {
++	return fmt.Sprintf("goodput %.4f / %.4f  queue %4.1f ms (p95 %4.1f)  wire %.3f  floor %.3f",
++		c.early, c.late, c.queue, c.q95, c.wire, c.floor)
++}
++
++// rpm is the simulated counterpart of the lab's RPM: 60000 over the base RTT plus the FIFO's median delay.
++func (c simCell) rpm(base time.Duration) float64 {
++	return 60000 / (float64(base)/float64(time.Millisecond) + c.queue)
++}
++
++func floorOf(c congestion.Controller) float64 {
++	if a, ok := c.(losstol.AmbientLossSetter); ok {
++		return a.AmbientLoss()
++	}
++	return 0
++}
++
++func simCellOf(r simRow, path simPath, ref float64, dur time.Duration, seeds int) simCell {
++	var c simCell
++	n := float64(seeds)
++	for seed := range seeds {
++		f := &simFlow{name: r.name, ctrl: r.make()}
++		s := runSim(path, []*simFlow{f}, dur, uint64(seed)+1)
++		q, q95 := s.queueDelay(2*time.Second, dur)
++		c.early += f.goodput(2*time.Second, 10*time.Second, ref) / n
++		c.late += f.goodput(10*time.Second, dur, ref) / n
++		c.queue, c.q95 = c.queue+q/n, c.q95+q95/n
++		c.wire += float64(f.sentBytes) / float64(sum(f.delivered)) / n
++		c.floor += floorOf(f.ctrl) / n
++	}
++	return c
++}
++
++// TestSimMatrix is the simulated counterpart of the lab's bulk rows: one bulk flow on the 20 Mbit/s, 80 ms link
++// with 0, 3 and 10 % random loss, over a 1 BDP FIFO and over the 1 s FIFO of the bloated path. It logs the table
++// (go test -v) and holds what the senders are chosen for. The numbers are SIMULATED (see sim_test.go for what the
++// model leaves out): they rank senders, the lab measures them.
++func TestSimMatrix(t *testing.T) {
++	rows := append(append([]simRow(nil), simRows...), simRow{name: "brutal", brutal: simRate})
++	const dur = 30 * time.Second
++	got := map[string]simCell{}
++	for _, fifo := range []struct {
++		name   string
++		buffer int
++		seeds  int
++	}{{"1 BDP", simBDP, 2}, {"1 s", simRate, 1}} {
++		for _, loss := range []float64{0, 0.03, 0.10} {
++			for _, r := range rows {
++				c := simCellOf(r, simPath{rate: simRate, owd: simOWD, buffer: fifo.buffer, loss: loss}, simRate, dur, fifo.seeds)
++				got[fmt.Sprintf("%s/%.0f/%s", fifo.name, loss*100, r.name)] = c
++				t.Logf("FIFO %-5s loss %2.0f%% %-20s %v  RPM %.0f", fifo.name, loss*100, r.name, c, c.rpm(2*simOWD))
++			}
++		}
++	}
++	cell := func(fifo string, loss int, row string) simCell { return got[fmt.Sprintf("%s/%d/%s", fifo, loss, row)] }
++	for _, fifo := range []string{"1 BDP", "1 s"} {
++		// A clean path: losstol is bbrq (no floor), and confirming the minimum RTT removes PROBE_RTT's dips.
++		if a, b := cell(fifo, 0, "losstol"), cell(fifo, 0, "bbrq"); a.early != b.early || a.late != b.late || a.floor != 0 {
++			t.Errorf("%s clean: losstol %v differs from bbrq %v", fifo, a, b)
++		}
++		if a, b := cell(fifo, 0, "bbrq+confirm"), cell(fifo, 0, "bbrq"); a.late < 0.999 || b.late > 0.997 || cell(fifo, 0, "bbr1").late > b.late {
++			t.Errorf("%s clean: bbrq+confirm %.4f, bbrq %.4f, bbr1 %.4f: want confirm at the line's rate and PROBE_RTT's cost in the others",
++				fifo, a.late, b.late, cell(fifo, 0, "bbr1").late)
++		}
++		for _, loss := range []int{3, 10} {
++			p := float64(loss) / 100
++			// BBRv1 delivers what the loss leaves of the line; losstol pays it back and keeps the queue short.
++			if b := cell(fifo, loss, "bbrq"); b.early > 1-p+0.02 {
++				t.Errorf("%s %d %%: bbrq %.4f, more than the loss leaves: the model is off", fifo, loss, b.early)
++			}
++			for _, r := range simRows {
++				if r.sender != LossTol || r.exp == "cc-lt-plain" {
++					continue
++				}
++				// Four fifths of the loss paid back in the lab's window; later PROBE_RTT's cost comes off too.
++				c := cell(fifo, loss, r.name)
++				if c.early < 1-0.2*p || c.late < 1-0.3*p-0.008 {
++					t.Errorf("%s %d %%: %s goodput %.4f / %.4f, want at least four fifths of the loss paid back", fifo, loss, r.name, c.early, c.late)
++				}
++				if c.queue > 10 || c.floor > 1.4*p { // the floor at the end of the run: a loss probe may just have reset it
++					t.Errorf("%s %d %%: %s queue %.1f ms, floor %.3f", fifo, loss, r.name, c.queue, c.floor)
++				}
++			}
++			// The switches' reason: close to Brutal's goodput, and at 10 % loss with less of a queue than Brutal's.
++			brutal := cell(fifo, loss, "brutal")
++			if c := cell(fifo, loss, "lt+confirm+probe64"); c.early < brutal.early-0.006 || (loss == 10 && c.queue > brutal.queue) {
++				t.Errorf("%s %d %%: losstol with cc-rttconfirm and cc-lt-probe=64 %v against Brutal %v", fifo, loss, c, brutal)
++			}
++			if c := cell(fifo, loss, "lt all (bias1,p64)"); c.early < brutal.early-0.01 || (loss == 10 && c.queue > brutal.queue) {
++				t.Errorf("%s %d %%: losstol with every switch %v against Brutal %v", fifo, loss, c, brutal)
++			}
++		}
++	}
++}
++
++// TestSimShallowBuffer: over a FIFO of a tenth of the BDP every PROBE_BW probe overflows. Rome's losstol must not
++// learn that loss as the path's (Cuven Solomon's, which learns from every queue-free round, does), and on a short
++// path the senders must hold their goodput.
++func TestSimShallowBuffer(t *testing.T) {
++	rows := append(append([]simRow(nil), simRows...), simRow{name: "brutal", brutal: simRate})
++	const dur = 30 * time.Second
++	shallow := simPath{rate: simRate, owd: simOWD, buffer: simBDP / 10}
++	got := map[string]simCell{}
++	for _, r := range rows {
++		c := simCellOf(r, shallow, simRate, dur, 1)
++		got[r.name] = c
++		t.Logf("shallow (20 kB) clean  %-20s %v", r.name, c)
++	}
++	for _, row := range []string{"losstol", "lt+confirm+drain", "lt all (bias1,p64)"} {
++		if c := got[row]; c.floor != 0 || c.wire > got["bbrq"].wire+0.002 {
++			t.Errorf("shallow buffer, clean: %s learned its own overshoot: %v (bbrq %v)", row, c, got["bbrq"])
++		}
++	}
++	if c := got["losstol plain"]; c.floor == 0 {
++		t.Logf("losstol plain no longer learns its own overshoot here (floor %.3f): the phase rule's reason is gone", c.floor)
++	}
++	shallow.loss = 0.03
++	for _, r := range rows {
++		c := simCellOf(r, shallow, simRate, dur, 1)
++		t.Logf("shallow (20 kB) 3 %%    %-20s %v", r.name, c)
++		if r.sender == LossTol && r.exp != "cc-lt-plain" && (c.floor > 0.045 || c.early < 0.975) {
++			t.Errorf("shallow buffer, 3 %% loss: %s %v", r.name, c)
++		}
++	}
++	short := simPath{rate: simRate, owd: 5 * time.Millisecond, buffer: simRate / 100, loss: 0.03}
++	for _, r := range rows {
++		c := simCellOf(r, short, simRate, dur, 1)
++		t.Logf("10 ms path, 3 %%        %-20s %v", r.name, c)
++		if r.sender == LossTol && c.early < 0.985 {
++			t.Errorf("10 ms path, 3 %% loss: %s %v", r.name, c)
++		}
++	}
++}
++
++// TestSimPolicer: a 10 Mbit/s token bucket of 30 kB on a 50 Mbit/s line. Every sender that keeps sending gets the
++// token rate (in this model a delivered packet is goodput whatever was lost around it), so pacing at the detected
++// token rate could only save what is sent in vain: 8 % for BBRv1, a third for losstol, whose floor takes the
++// policer's loss for the path's up to its cap, and more than five times the goodput for Brutal told the line's rate.
++func TestSimPolicer(t *testing.T) {
++	const token = 1.25e6
++	path := simPath{rate: 6.25e6, owd: simOWD, buffer: 1 << 22, policeRate: token, policeBurst: 30000}
++	rows := append(append([]simRow(nil), simRows...),
++		simRow{name: "lt max 10 %", sender: LossTol, exp: "cc-lt-max=10"},
++		simRow{name: "brutal at 50", brutal: 6.25e6}, simRow{name: "brutal at 10", brutal: token})
++	for _, loss := range []float64{0, 0.03} {
++		path.loss = loss
++		for _, r := range rows {
++			c := simCellOf(r, path, token, 30*time.Second, 1)
++			t.Logf("policer, loss %.0f %%  %-20s %v", loss*100, r.name, c)
++			if c.early < 0.985 || c.late < 0.96 {
++				t.Errorf("policer, loss %.0f %%: %s got %.4f / %.4f of the token rate", loss*100, r.name, c.early, c.late)
++			}
++			switch {
++			case r.name == "brutal at 50" && c.wire < 5:
++				t.Errorf("Brutal at the line's rate sent %.2f bytes per byte delivered: the policer model is off", c.wire)
++			case r.name == "lt max 10 %" && c.wire > 1.25+loss:
++				t.Errorf("losstol capped at 10 %% sent %.2f bytes per byte delivered", c.wire)
++			case r.sender == LossTol && c.wire > 1.45+loss:
++				t.Errorf("%s sent %.2f bytes per byte delivered under the policer", r.name, c.wire)
++			}
++		}
++	}
++}
++
++// TestSimFairness: each sender against one NewReno flow on a clean link (the fork's NewReno, both started together),
++// and against itself with 3 % random loss. losstol has no floor on a clean path, so it shares as its BBRv1 does;
++// Brutal leaves NewReno nothing.
++func TestSimFairness(t *testing.T) {
++	rows := append(append([]simRow(nil), simRows...), simRow{name: "newreno", sender: NewReno}, simRow{name: "brutal", brutal: simRate})
++	const dur = 40 * time.Second
++	share := map[string]float64{}
++	for _, buffer := range []int{simBDP, 5 * simBDP} {
++		for _, r := range rows {
++			a, b := &simFlow{name: r.name, ctrl: r.make()}, &simFlow{name: "reno", ctrl: congestion.NewReno()}
++			s := runSim(simPath{rate: simRate, owd: simOWD, buffer: buffer}, []*simFlow{a, b}, dur, 5)
++			q, _ := s.queueDelay(10*time.Second, dur)
++			ga, gb := a.goodput(10*time.Second, dur, simRate), b.goodput(10*time.Second, dur, simRate)
++			share[fmt.Sprintf("%d/%s", buffer/simBDP, r.name)] = gb
++			t.Logf("FIFO %d BDP  %-20s %.3f  NewReno %.3f  queue %5.1f ms  floor %.3f", buffer/simBDP, r.name, ga, gb, q, floorOf(a.ctrl))
++			if r.sender == LossTol && floorOf(a.ctrl) != 0 {
++				t.Errorf("%s learned a floor of %.3f from a competitor's queue", r.name, floorOf(a.ctrl))
++			}
++		}
++		k := fmt.Sprintf("%d/", buffer/simBDP)
++		if share[k+"losstol"] != share[k+"bbrq"] {
++			t.Errorf("FIFO %d BDP: NewReno gets %.3f beside losstol and %.3f beside bbrq", buffer/simBDP, share[k+"losstol"], share[k+"bbrq"])
++		}
++		if share[k+"brutal"] > 0.05 || share[k+"bbrq"] < 0.05 {
++			t.Errorf("FIFO %d BDP: NewReno gets %.3f beside Brutal and %.3f beside bbrq", buffer/simBDP, share[k+"brutal"], share[k+"bbrq"])
++		}
++	}
++	for _, r := range rows {
++		if r.sender == NewReno {
++			continue
++		}
++		a, b := &simFlow{name: r.name, ctrl: r.make()}, &simFlow{name: r.name, ctrl: r.make(), start: 5 * time.Second}
++		s := runSim(simPath{rate: simRate, owd: simOWD, buffer: simBDP, loss: 0.03}, []*simFlow{a, b}, dur, 5)
++		q, _ := s.queueDelay(15*time.Second, dur)
++		ga, gb := a.goodput(15*time.Second, dur, simRate), b.goodput(15*time.Second, dur, simRate)
++		t.Logf("two flows, 3 %% loss  %-20s %.3f + %.3f = %.3f  queue %5.1f ms  floors %.3f %.3f", r.name, ga, gb, ga+gb, q,
++			floorOf(a.ctrl), floorOf(b.ctrl))
++		if r.sender == LossTol && (ga+gb < 0.95 || min(ga, gb) < 0.2) {
++			t.Errorf("two %s flows at 3 %% loss: %.3f and %.3f of the line", r.name, ga, gb)
++		}
++	}
++}
+diff --git a/core/internal/cc/romecc/romecc.go b/core/internal/cc/romecc/romecc.go
+new file mode 100644
+index 00000000..d26f3e94
+--- /dev/null
++++ b/core/internal/cc/romecc/romecc.go
+@@ -0,0 +1,117 @@
++// Package romecc makes the congestion controllers of Cuven Rome's carrier Q connections: the relay's downlink sender
++// (-rome-quic-cc) and, with an experiment switch, the client's uplink sender. bbrq, bbr1 and newreno are the fork's
++// own senders; losstol is Rome's loss-tolerant flavour: BBRv1 that pays the path's random loss back (losstol.BBR1).
++//
++// Every choice beyond the sender's name is an experiment switch (core/rome/exp), off unless named, read when a
++// controller is made:
++//
++//	cc-rttconfirm    BBRv1 (bbr1, bbrq, losstol): an RTT sample within max(1/32 of the minimum RTT, 1 ms) of the
++//	                 minimum renews its timestamp, so PROBE_RTT is skipped while the path's queue is seen empty
++//	                 anyway (quic-go patch 36). The minimum itself only ever falls.
++//	cc-drain         BBRv1: PROBE_BW's drain phase lasts until the bytes in flight are down to the BDP (QUICHE's
++//	                 drain_to_target), so a queue the sender built is emptied once per gain cycle.
++//	cc-lt-plain      losstol is the controller Cuven Solomon's TCP-TERM has (losstol.NewQUIC: over plain BBRv1,
++//	                 learning from every queue-free round, decaying every round), for an A/B against Rome's.
++//	cc-lt-probe=N    losstol: the uncompensated loss probe runs one round in N instead of one in 16; 0: never.
++//	cc-lt-bias=P     losstol: pace P per cent above the compensated rate (at most 5), which keeps a few
++//	                 milliseconds queued against random shortfalls of arrivals; meant with cc-drain.
++//	cc-lt-max=P      losstol: pay back at most P per cent loss instead of 25 (1 to 50).
++package romecc
++
++import (
++	"strconv"
++
++	"github.com/quic-go/quic-go/congestion"
++
++	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++)
++
++// The senders' names, as -rome-quic-cc and the up-cc experiment take them.
++const (
++	BBRQ    = "bbrq"
++	BBR1    = "bbr1"
++	NewReno = "newreno"
++	LossTol = "losstol"
++)
++
++// Names lists the senders for a flag's help and its error.
++const Names = "bbrq, bbr1, newreno or losstol"
++
++// Valid reports whether name is a sender.
++func Valid(name string) bool {
++	switch name {
++	case BBRQ, BBR1, NewReno, LossTol:
++		return true
++	}
++	return false
++}
++
++// New returns a new controller for the sender name with the experiment switches in force; an unknown name is bbrq,
++// Rome's default.
++func New(name string) congestion.Controller {
++	switch name {
++	case NewReno:
++		return congestion.NewReno()
++	case BBR1:
++		return bbr(0)
++	case LossTol:
++		return lossTolerant()
++	}
++	return bbr(probeRTTGain)
++}
++
++// probeRTTGain is bbrq's: PROBE_RTT keeps 0.75 of the BDP in flight (quic-go patch 29).
++const probeRTTGain = 0.75
++
++// bbr is BBRv1 with PROBE_RTT at gain of the BDP (0: BBRv1's four packets). Without a switch it is exactly
++// congestion.BBRv1 or congestion.BBRv1BDPProbe.
++func bbr(gain float64) congestion.Controller {
++	return congestion.BBRv1With(congestion.BBROptions{
++		ProbeRTTGain:  gain,
++		MinRTTConfirm: exp.On("cc-rttconfirm"),
++		DrainToTarget: exp.On("cc-drain"),
++	})
++}
++
++// lossTolerant is Rome's losstol: losstol.BBR1 over bbrq, which pays the random loss of queue-free rounds back by
++// pacing at BBRv1's rate over 1 − floor, floor capped at 25 %. It differs from Cuven Solomon's (losstol.NewQUIC) in
++// four ways, each from the simulation in this package (sim_test.go):
++//   - the inner BBRv1 is bbrq, whose PROBE_RTT costs a quarter of the line for 200 ms instead of nearly all of it;
++//   - the inner BBRv1 sees the bytes in flight scaled down by the compensation, so its own in-flight tests still
++//     hold (with bbrq's PROBE_RTT window they would not: PROBE_RTT lasted until the next loss probe);
++//   - the floor never learns from STARTUP, DRAIN, PROBE_RTT, PROBE_BW's probe or the round after each: over a buffer
++//     shallower than a probe's overshoot the floor otherwise learns the sender's own loss (10 % paid back on a clean
++//     path in the simulation's 20 kB buffer);
++//   - the floor decays only in rounds with a standing queue, where it cannot be learned, not in every round, which
++//     held it under the measured loss (by 11 % of it with the rule above) and the goodput under the line's.
++func lossTolerant() congestion.Controller {
++	if exp.On("cc-lt-plain") {
++		return losstol.NewQUIC()
++	}
++	cfg := losstol.Config{
++		Inner:         func() congestion.Controller { return bbr(probeRTTGain) },
++		ScaleInFlight: true,
++		PhaseAware:    true,
++		DecayOnQueue:  true,
++		FastFloor:     true,
++	}
++	if v, ok := exp.Value("cc-lt-probe"); ok {
++		if n, err := strconv.Atoi(v); err == nil && n >= 2 && n <= 1<<20 {
++			cfg.ProbeEvery = n
++		} else if err == nil && n == 0 {
++			cfg.ProbeEvery = -1
++		}
++	}
++	if v, ok := exp.Value("cc-lt-bias"); ok {
++		if p, err := strconv.ParseFloat(v, 64); err == nil && p > 0 && p <= 5 {
++			cfg.PaceBias = p / 100
++		}
++	}
++	if v, ok := exp.Value("cc-lt-max"); ok {
++		if p, err := strconv.ParseFloat(v, 64); err == nil && p >= 1 && p <= 50 {
++			cfg.MaxLoss = p / 100
++		}
++	}
++	return losstol.NewBBR1(cfg)
++}
+diff --git a/core/internal/cc/romecc/sim_test.go b/core/internal/cc/romecc/sim_test.go
+new file mode 100644
+index 00000000..a6a3d31c
+--- /dev/null
++++ b/core/internal/cc/romecc/sim_test.go
+@@ -0,0 +1,482 @@
++package romecc
++
++import (
++	"container/heap"
++	"math/rand/v2"
++	"sort"
++	"time"
++
++	"github.com/quic-go/quic-go/congestion"
++)
++
++// A deterministic, packet-level model of the field lab's emulated link, for comparing senders: bulk flows through one
++// bottleneck (a drop-tail FIFO at a fixed rate, optionally behind a token-bucket policer), Bernoulli loss before it,
++// a fixed delay each way, and a receiver that acknowledges as quic-go does (every second packet, at once when a
++// packet is missing, after 25 ms otherwise; or decimated as patch 28). The sender detects loss as RFC 9002 does
++// (three packets, or 9/8 of the RTT, behind an acknowledged one) and calls the controller in the connection's order.
++//
++// What it leaves out, so its numbers are SIMULATED and only rank senders: the stream layer (every delivered packet
++// counts as goodput, as a bulk transfer with retransmissions approaches), header overhead (the link's rate is in
++// packet bytes), flow control, the CPU, ACK loss and reordering. The built-in BBRv1 and NewReno are the fork's own
++// code, driven through the public controller interface.
++
++type simPath struct {
++	rate        float64       // the bottleneck, bytes per second
++	owd         time.Duration // one-way delay, each way
++	buffer      int           // the FIFO, bytes
++	loss        float64       // random loss before the bottleneck
++	policeRate  float64       // a token bucket before the FIFO, bytes per second; 0: none
++	policeBurst float64       // its depth, bytes
++	decimate    bool          // the receiver decimates its ACKs (patch 28)
++}
++
++type simFlow struct {
++	name  string
++	ctrl  congestion.Controller
++	mss   int
++	start time.Duration
++
++	rtt  *congestion.RTTStats
++	rng  *rand.Rand
++	pkts []simPkt // by packet number
++	// Sender.
++	lowest       int64 // the first packet not yet acknowledged or lost
++	largestAcked int64
++	inflight     int
++	wakeAt       time.Duration // the pending send wake; -1: none
++	lossAt       time.Duration // the pending loss timer; -1: none
++	lastSend     time.Duration
++	ptoArmed     bool
++	ptoBackoff   uint
++	budget       float64 // the model's own pacer, for a controller that does not pace itself
++	budgetAt     time.Duration
++	// Receiver.
++	rcvLargest   int64
++	rcvLargestAt time.Duration
++	rcvCount     int
++	pending      []int64
++	ackTimer     uint64 // the armed ACK timer's generation; 0: none
++	ackGen       uint64
++	// Statistics.
++	delivered           []int // bytes that arrived, per 100 ms
++	sentBytes, lostPkts int
++	sentPkts, ptos      int
++}
++
++type simPkt struct {
++	sent  time.Duration
++	size  int
++	state uint8 // 0 outstanding, 1 acknowledged, 2 lost
++}
++
++const (
++	evWake = iota
++	evArrive
++	evAck
++	evAckTimer
++	evLossTimer
++	evPTO
++	evSample
++)
++
++type simEvent struct {
++	at   time.Duration
++	seq  uint64
++	kind int
++	f    *simFlow
++	pn   int64
++	gen  uint64
++	ack  *simAck
++}
++
++type simAck struct {
++	pns     []int64
++	largest int64
++	delay   time.Duration
++}
++
++type simHeap []simEvent
++
++func (h simHeap) Len() int { return len(h) }
++func (h simHeap) Less(i, j int) bool {
++	if h[i].at != h[j].at {
++		return h[i].at < h[j].at
++	}
++	return h[i].seq < h[j].seq
++}
++func (h simHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
++func (h *simHeap) Push(x any)   { *h = append(*h, x.(simEvent)) }
++func (h *simHeap) Pop() any {
++	old := *h
++	e := old[len(old)-1]
++	*h = old[:len(old)-1]
++	return e
++}
++
++type sim struct {
++	path  simPath
++	base  time.Time
++	now   time.Duration
++	seq   uint64
++	h     simHeap
++	flows []*simFlow
++	// The bottleneck.
++	lastDepart time.Duration
++	queue      []simQueued
++	tokens     float64
++	tokensAt   time.Duration
++	queueMs    []float64 // the FIFO's delay, sampled every 10 ms
++}
++
++type simQueued struct {
++	depart time.Duration
++	size   int
++}
++
++const (
++	simBucket     = 100 * time.Millisecond
++	simSample     = 10 * time.Millisecond
++	simMaxAckWait = 25 * time.Millisecond
++)
++
++func (s *sim) at(d time.Duration) time.Time { return s.base.Add(d) }
++
++func (s *sim) push(e simEvent) {
++	s.seq++
++	e.seq = s.seq
++	heap.Push(&s.h, e)
++}
++
++// runSim runs flows over path for dur.
++func runSim(path simPath, flows []*simFlow, dur time.Duration, seed uint64) *sim {
++	congestion.SimSeed(int64(seed))
++	s := &sim{path: path, base: time.Unix(1_000_000, 0), flows: flows, tokens: path.policeBurst}
++	for i, f := range flows {
++		if f.mss == 0 {
++			f.mss = 1200
++		}
++		f.rtt = congestion.NewRTTStats()
++		f.rtt.SetMaxAckDelay(simMaxAckWait)
++		f.rng = rand.New(rand.NewPCG(seed, uint64(i)+0x51))
++		f.largestAcked, f.rcvLargest, f.wakeAt, f.lossAt = -1, -1, -1, -1
++		f.delivered = make([]int, int(dur/simBucket)+1)
++		s.push(simEvent{at: f.start, kind: evWake, f: f})
++		f.wakeAt = f.start
++	}
++	s.push(simEvent{at: 0, kind: evSample})
++	started := map[*simFlow]bool{}
++	for s.h.Len() > 0 {
++		e := heap.Pop(&s.h).(simEvent)
++		if e.at > dur {
++			break
++		}
++		s.now = e.at
++		f := e.f
++		switch e.kind {
++		case evSample:
++			s.queueMs = append(s.queueMs, float64(max(s.lastDepart-s.now, 0))/float64(time.Millisecond))
++			s.push(simEvent{at: s.now + simSample, kind: evSample})
++		case evWake:
++			if f.wakeAt != e.at {
++				continue // replaced
++			}
++			f.wakeAt = -1
++			if !started[f] {
++				started[f] = true
++				f.ctrl.Start(congestion.State{Now: s.at(s.now), RTT: f.rtt, MaxDatagramSize: f.mss})
++				f.budget, f.budgetAt = float64(10*f.mss), s.now
++			}
++			s.trySend(f)
++		case evArrive:
++			s.receive(f, e.pn)
++		case evAckTimer:
++			if f.ackTimer == e.gen && len(f.pending) > 0 {
++				s.sendAck(f)
++			}
++		case evAck:
++			s.onAck(f, e.ack)
++		case evLossTimer:
++			if f.lossAt != e.at {
++				continue
++			}
++			f.lossAt = -1
++			s.detect(f, nil)
++			s.trySend(f)
++		case evPTO:
++			f.ptoArmed = false
++			s.onPTO(f)
++		}
++	}
++	return s
++}
++
++func (s *sim) wake(f *simFlow, at time.Duration) {
++	if at <= s.now {
++		at = s.now + 100*time.Microsecond
++	}
++	if f.wakeAt >= 0 && f.wakeAt <= at {
++		return
++	}
++	f.wakeAt = at
++	s.push(simEvent{at: at, kind: evWake, f: f})
++}
++
++func (s *sim) trySend(f *simFlow) {
++	now := s.at(s.now)
++	for f.ctrl.CanSend(f.inflight) {
++		if sp, ok := f.ctrl.(congestion.SelfPacing); ok {
++			if !sp.HasPacingBudget(now) {
++				t := sp.TimeUntilSend()
++				if t.IsZero() {
++					s.wake(f, s.now+time.Millisecond)
++				} else {
++					s.wake(f, t.Sub(s.base))
++				}
++				return
++			}
++		} else {
++			rate := f.ctrl.PacingRate()
++			burst := max(rate*0.004, float64(10*f.mss))
++			f.budget = min(f.budget+rate*(s.now-f.budgetAt).Seconds(), burst)
++			f.budgetAt = s.now
++			if f.budget < float64(f.mss) {
++				wait := time.Duration((float64(f.mss) - f.budget) / rate * float64(time.Second))
++				s.wake(f, s.now+max(wait, time.Millisecond))
++				return
++			}
++			f.budget -= float64(f.mss)
++		}
++		s.send(f)
++	}
++}
++
++func (s *sim) send(f *simFlow) {
++	pn := int64(len(f.pkts))
++	f.ctrl.OnPacketSent(congestion.SentPacket{Time: s.at(s.now), PacketNumber: pn, Bytes: f.mss,
++		PriorInFlight: f.inflight, AckEliciting: true})
++	f.pkts = append(f.pkts, simPkt{sent: s.now, size: f.mss})
++	f.inflight += f.mss
++	f.sentBytes += f.mss
++	f.sentPkts++
++	f.lastSend = s.now
++	s.armPTO(f)
++	if f.rng.Float64() < s.path.loss {
++		return
++	}
++	if s.path.policeRate > 0 {
++		s.tokens = min(s.tokens+s.path.policeRate*(s.now-s.tokensAt).Seconds(), s.path.policeBurst)
++		s.tokensAt = s.now
++		if s.tokens < float64(f.mss) {
++			return
++		}
++		s.tokens -= float64(f.mss)
++	}
++	backlog := 0
++	for len(s.queue) > 0 && s.queue[0].depart <= s.now {
++		s.queue = s.queue[1:]
++	}
++	for _, q := range s.queue {
++		backlog += q.size
++	}
++	if backlog+f.mss > s.path.buffer {
++		return
++	}
++	depart := max(s.lastDepart, s.now) + time.Duration(float64(f.mss)/s.path.rate*float64(time.Second))
++	s.lastDepart = depart
++	s.queue = append(s.queue, simQueued{depart, f.mss})
++	s.push(simEvent{at: depart + s.path.owd, kind: evArrive, f: f, pn: pn})
++}
++
++func (s *sim) receive(f *simFlow, pn int64) {
++	if b := int(s.now / simBucket); b < len(f.delivered) {
++		f.delivered[b] += f.pkts[pn].size
++	}
++	missing := pn > f.rcvLargest+1
++	if pn > f.rcvLargest {
++		f.rcvLargest, f.rcvLargestAt = pn, s.now
++	}
++	f.pending = append(f.pending, pn)
++	f.rcvCount++
++	every, wait := 2, simMaxAckWait
++	if s.path.decimate && f.rcvCount >= 100 {
++		every, wait = 10, min(max(2*s.path.owd/4, time.Millisecond), simMaxAckWait)
++	}
++	switch {
++	case missing || len(f.pending) >= every:
++		s.sendAck(f)
++	case f.ackTimer == 0:
++		f.ackGen++
++		f.ackTimer = f.ackGen
++		s.push(simEvent{at: s.now + wait, kind: evAckTimer, f: f, gen: f.ackGen})
++	}
++}
++
++func (s *sim) sendAck(f *simFlow) {
++	a := &simAck{pns: f.pending, largest: f.rcvLargest, delay: s.now - f.rcvLargestAt}
++	f.pending, f.ackTimer = nil, 0
++	s.push(simEvent{at: s.now + s.path.owd, kind: evAck, f: f, ack: a})
++}
++
++func (s *sim) onAck(f *simFlow, a *simAck) {
++	now := s.at(s.now)
++	if p := &f.pkts[a.largest]; p.state == 0 && a.largest > f.largestAcked {
++		f.rtt.UpdateRTT(s.now-p.sent, a.delay)
++		f.ctrl.OnRTTUpdated()
++	}
++	ev := &congestion.AckEvent{Time: now, PriorInFlight: f.inflight}
++	for _, pn := range a.pns {
++		p := &f.pkts[pn]
++		if p.state != 0 {
++			continue // declared lost before: the loss stands
++		}
++		p.state = 1
++		f.inflight -= p.size
++		ev.Acked = append(ev.Acked, congestion.AckedPacket{PacketNumber: pn, Bytes: p.size})
++		f.largestAcked = max(f.largestAcked, pn)
++	}
++	f.ptoBackoff = 0
++	s.detect(f, ev)
++	s.trySend(f)
++}
++
++// detect declares losses and reports the event (ev: an ACK's; nil: the loss timer's).
++func (s *sim) detect(f *simFlow, ev *congestion.AckEvent) {
++	if ev == nil {
++		ev = &congestion.AckEvent{Time: s.at(s.now), PriorInFlight: f.inflight}
++	}
++	lossDelay := max(f.rtt.LatestRTT(), f.rtt.SmoothedRTT()) * 9 / 8
++	next := time.Duration(-1)
++	for pn := f.lowest; pn < f.largestAcked; pn++ {
++		p := &f.pkts[pn]
++		if p.state != 0 {
++			continue
++		}
++		if f.largestAcked-pn >= 3 || p.sent+lossDelay <= s.now {
++			p.state = 2
++			f.inflight -= p.size
++			f.lostPkts++
++			ev.Lost = append(ev.Lost, congestion.LostPacket{PacketNumber: pn, Bytes: p.size})
++		} else if next < 0 {
++			next = p.sent + lossDelay
++		}
++	}
++	for f.lowest < int64(len(f.pkts)) && f.pkts[f.lowest].state != 0 {
++		f.lowest++
++	}
++	if next >= 0 && next != f.lossAt {
++		f.lossAt = next
++		s.push(simEvent{at: next, kind: evLossTimer, f: f})
++	}
++	if len(ev.Acked) == 0 && len(ev.Lost) == 0 {
++		return
++	}
++	for _, l := range ev.Lost {
++		f.ctrl.OnCongestionEvent(l.PacketNumber, false)
++	}
++	for _, a := range ev.Acked {
++		f.ctrl.OnPacketAcked(a.PacketNumber, ev.PriorInFlight)
++	}
++	f.ctrl.OnAckEvent(*ev)
++}
++
++func (s *sim) armPTO(f *simFlow) {
++	if f.ptoArmed {
++		return
++	}
++	f.ptoArmed = true
++	s.push(simEvent{at: f.lastSend + f.rtt.PTO(true)<<f.ptoBackoff, kind: evPTO, f: f})
++}
++
++// onPTO sends one probe past the window and the pacer when nothing was sent or acknowledged for a PTO.
++func (s *sim) onPTO(f *simFlow) {
++	if f.inflight == 0 {
++		return
++	}
++	if due := f.lastSend + f.rtt.PTO(true)<<f.ptoBackoff; due > s.now {
++		f.ptoArmed = true
++		s.push(simEvent{at: due, kind: evPTO, f: f})
++		return
++	}
++	f.ptos++
++	f.ptoBackoff = min(f.ptoBackoff+1, 6)
++	f.ctrl.OnPTO(s.at(s.now))
++	s.send(f)
++}
++
++// goodput is the flow's delivered bytes per second between from and to, as a share of rate.
++func (f *simFlow) goodput(from, to time.Duration, rate float64) float64 {
++	sum := 0
++	for b := int(from / simBucket); b < int(to/simBucket) && b < len(f.delivered); b++ {
++		sum += f.delivered[b]
++	}
++	return float64(sum) / (to - from).Seconds() / rate
++}
++
++// queue is the median and the 95th percentile of the FIFO's delay between from and to, in milliseconds.
++func (s *sim) queueDelay(from, to time.Duration) (median, p95 float64) {
++	a, b := int(from/simSample), min(int(to/simSample), len(s.queueMs))
++	if a >= b {
++		return 0, 0
++	}
++	v := append([]float64(nil), s.queueMs[a:b]...)
++	sort.Float64s(v)
++	return v[len(v)/2], v[len(v)*95/100]
++}
++
++// simBrutal is Hysteria 2's Brutal as a reference: a fixed rate divided by the acknowledged share of the last five
++// seconds' packets (never under 0.8), a window of twice the rate times the smoothed RTT.
++type simBrutal struct {
++	rate   float64
++	rtt    congestion.RTT
++	mss    int
++	slots  [5]struct{ sec, acked, lost int64 }
++	epoch  time.Time
++	ackPct float64
++}
++
++func newSimBrutal(rate float64) *simBrutal { return &simBrutal{rate: rate, ackPct: 1} }
++
++func (b *simBrutal) Start(st congestion.State) {
++	b.rtt, b.mss, b.epoch = st.RTT, st.MaxDatagramSize, st.Now
++}
++func (b *simBrutal) OnPacketSent(congestion.SentPacket) {}
++func (b *simBrutal) OnRTTUpdated()                      {}
++func (b *simBrutal) OnCongestionEvent(int64, bool)      {}
++func (b *simBrutal) OnPacketAcked(int64, int)           {}
++func (b *simBrutal) OnSpuriousLoss(int64)               {}
++func (b *simBrutal) OnPTO(time.Time)                    {}
++func (b *simBrutal) SetMaxDatagramSize(int)             {}
++func (b *simBrutal) OnAckEvent(e congestion.AckEvent) {
++	sec := int64(e.Time.Sub(b.epoch) / time.Second)
++	sl := &b.slots[sec%5]
++	if sl.sec != sec {
++		sl.sec, sl.acked, sl.lost = sec, 0, 0
++	}
++	sl.acked += int64(len(e.Acked))
++	sl.lost += int64(len(e.Lost))
++	var acked, lost int64
++	for _, s := range b.slots {
++		if s.sec > sec-5 {
++			acked, lost = acked+s.acked, lost+s.lost
++		}
++	}
++	if acked+lost >= 50 {
++		b.ackPct = max(float64(acked)/float64(acked+lost), 0.8)
++	}
++}
++func (b *simBrutal) PacingRate() float64 { return b.rate / b.ackPct }
++func (b *simBrutal) Window() int {
++	srtt := b.rtt.SmoothedRTT()
++	if srtt <= 0 {
++		return 10240
++	}
++	return max(int(2*b.PacingRate()*srtt.Seconds()), b.mss)
++}
++func (b *simBrutal) CanSend(inFlight int) bool { return inFlight < b.Window() }
++
++func sum(v []int) (n int) {
++	for _, x := range v {
++		n += x
++	}
++	return
++}
+diff --git a/core/third_party/quic-go/CUVEN.md b/core/third_party/quic-go/CUVEN.md
+index cd25c631..7e249f36 100644
+--- a/core/third_party/quic-go/CUVEN.md
++++ b/core/third_party/quic-go/CUVEN.md
+@@ -53,6 +53,7 @@ landed in stage 11 as 7 and was renumbered 18 in W0, because 7 was already reser
+ | 32 | `connection.go`, `http3/server.go` | A connection whose ClientHello tap (patch 10) chose `ServerChoice.NoDatagrams` reports no local DATAGRAM support: `ConnectionState().SupportsDatagrams.Local` is false, and the new non-blocking `Conn.DatagramsEnabledLocally()` says so (ConnectionState can wait for the handshake). http3's server sends that connection SETTINGS_H3_DATAGRAM = 0 and handles it without datagrams; other connections on the listener are unchanged | edge, DESIGN19's per-connection DATAGRAM tell: a Solomon relay offered DATAGRAM to every QUIC connection while the persona's reference offers none; the relay (`-quic-datagram-mark`) now offers it only to a client whose hello carries a valid Mirage token. Tested in `core/internal/quicpatch` (`patch32_test.go`: a marked and an unmarked connection on one listener, transport parameter, accessor and SETTINGS each). Numbered 32: 28–30 are edge's, 31 r17-clientalloc's. Without NoDatagrams it is upstream |
+ | 34 | `interface.go`, `connection.go`, `internal/handshake/driver.go`, `internal/handshake/crypto_setup.go` | `ServerHelloDecision.DatagramsOnResume`: with NoDatagrams, called on QUICResumeSession with the Extra of the session crypto/tls resumes (the identity whose binder it checks next, aborting the handshake on a bad one), before the transport parameters are requested and before the 0-RTT parameter check; true restores max_datagram_frame_size and patch 32's local DATAGRAM state | the DATAGRAM mark's stamped PSK must count only for the identity crypto/tls actually resumes with: decrypting every offered identity at the tap let a prober paste a captured stamped identity beside its own; tested in `core/cuventransport` (`datagram_mark_tickets_test.go`) |
+ | 35 | `internal/wire/transport_parameters.go`, `internal/handshake/crypto_setup.go` | `TransportParameters.DatagramPad`: when max_datagram_frame_size is absent, a reserved parameter (31·N+27) exactly as long as that parameter would be; set on a connection the ClientHello tap gave NoDatagrams (patch 32), with the frame size it would have offered | tlab, DATAGRAM-mark tell: the server's third handshake datagram was 831 B on marked connections and 826 B on unmarked ones (AUC 0.67–0.74 against a 0.55 gate), the 4-byte max_datagram_frame_size parameter in EncryptedExtensions; quic-go's own random grease only blurs it. Tested in `internal/wire` (`cuven_datagram_pad_test.go`: equal encoded length for several sizes, a reserved identifier, parses as no DATAGRAM). Without NoDatagrams it is upstream |
++| 36 | `congestion/builtin.go`, `congestion/cuven_sim.go` (new), `internal/congestion/bbr/bbr_sender.go`, `connection.go` | `congestion.BBRv1With(BBROptions)`: BBRv1 with patch 29's PROBE_RTT gain, `MinRTTConfirm` (an RTT sample within max(1/32 of the minimum RTT, 1 ms) of the minimum renews its timestamp, never its value, so PROBE_RTT is skipped while the queue is seen empty) and `DrainToTarget` (PROBE_BW's low gain lasts until the bytes in flight are down to the BDP); `congestion.BBRPhaser` reports BBRv1's phase and pacing gain; `congestion.NewRTTStats` and `SimSeed` let a simulation drive the built-in controllers without a connection; `Conn.EnableAckDecimation()` turns patch 28 on for one connection of a listener. `BBRv1()`, `BBRv1BDPProbe()` and `Config.CongestionControlBBR` do not change | Cuven Rome congestion control research (core/internal/cc/romecc): all of it is reached only through default-off experiment switches. Tested in `internal/congestion/bbr/cuven_confirm_test.go` and `cuven_ackdec_enable_test.go` |
+ 
+ ## Updating
+ 
+diff --git a/core/third_party/quic-go/congestion/builtin.go b/core/third_party/quic-go/congestion/builtin.go
+index ca1958e1..6aff6958 100644
+--- a/core/third_party/quic-go/congestion/builtin.go
++++ b/core/third_party/quic-go/congestion/builtin.go
+@@ -23,6 +23,29 @@ func BBRv1() Controller { return &builtin{bbr: true} }
+ // the line for about 200 ms every 10 s instead of nearly all of it.
+ func BBRv1BDPProbe() Controller { return &builtin{bbr: true, probeRttGain: 0.75} }
+ 
++// BBROptions are BBRv1's variants (Cuven: patches 29 and 36); the zero value is BBRv1().
++type BBROptions struct {
++	// ProbeRTTGain, when above 0, is the share of the estimated BDP PROBE_RTT keeps in flight (BBRv1BDPProbe: 0.75).
++	ProbeRTTGain float64
++	// MinRTTConfirm: an RTT sample within max(1/32 of the minimum RTT, 1 ms) of the minimum renews its timestamp, so
++	// PROBE_RTT is skipped while the path's queue is seen (nearly) empty anyway. The minimum itself only ever falls.
++	MinRTTConfirm bool
++	// DrainToTarget keeps PROBE_BW's low gain until the bytes in flight are down to the estimated BDP.
++	DrainToTarget bool
++}
++
++// BBRv1With is BBRv1 with o (Cuven: patch 36).
++func BBRv1With(o BBROptions) Controller {
++	return &builtin{bbr: true, probeRttGain: o.ProbeRTTGain, rttConfirm: o.MinRTTConfirm, drainToTarget: o.DrainToTarget}
++}
++
++// BBRPhaser is implemented by the BBRv1 controllers (Cuven: patch 36): startup is true until the sender has left
++// STARTUP and DRAIN, probeRTT in PROBE_RTT, and pacingGain is the gain now applied (1.25 in PROBE_BW's probe, 0.75
++// in its drain). It is read on the connection's run loop, like every Controller method.
++type BBRPhaser interface {
++	BBRPhase() (startup, probeRTT bool, pacingGain float64)
++}
++
+ // builtinSender is what the built-in senders implement beside icc.SendAlgorithm.
+ type builtinSender interface {
+ 	icc.SendAlgorithm
+@@ -33,6 +56,8 @@ type builtinSender interface {
+ type builtin struct {
+ 	bbr          bool
+ 	probeRttGain float64 // BBRv1BDPProbe
++	// Cuven: patch 36 (BBROptions).
++	rttConfirm, drainToTarget bool
+ 	s            builtinSender
+ 	ex           icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+ 	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
+@@ -52,6 +77,10 @@ func (b *builtin) Start(st State) {
+ 		s := bbr.NewBbrSender(fixedClock(monotime.FromTime(st.Now)), size, bbr.ProfileStandard)
+ 		s.SetRTTStatsProvider(rtt)
+ 		s.SetProbeRTTGain(b.probeRttGain)
++		s.SetMinRTTConfirm(b.rttConfirm) // Cuven: patch 36
++		if b.drainToTarget {
++			s.SetDrainToTarget(true)
++		}
+ 		b.s, b.ex = s, s
+ 		return
+ 	}
+@@ -146,3 +175,13 @@ func (b *builtin) TimeUntilSend() time.Time { return b.s.TimeUntilSend().ToTime(
+ func (b *builtin) HasPacingBudget(now time.Time) bool {
+ 	return b.s.HasPacingBudget(monotime.FromTime(now))
+ }
++
++// BBRPhase implements BBRPhaser (Cuven: patch 36); NewReno, and a controller not started yet, report no phase.
++func (b *builtin) BBRPhase() (startup, probeRTT bool, pacingGain float64) {
++	if p, ok := b.s.(interface {
++		Phase() (bool, bool, float64)
++	}); ok {
++		return p.Phase()
++	}
++	return false, false, 1
++}
+diff --git a/core/third_party/quic-go/congestion/cuven_sim.go b/core/third_party/quic-go/congestion/cuven_sim.go
+new file mode 100644
+index 00000000..9e231ab7
+--- /dev/null
++++ b/core/third_party/quic-go/congestion/cuven_sim.go
+@@ -0,0 +1,21 @@
++package congestion
++
++import (
++	"math/rand"
++
++	"github.com/quic-go/quic-go/internal/congestion/bbr"
++	"github.com/quic-go/quic-go/internal/utils"
++)
++
++// Cuven: patch 36. What a simulation needs to drive the built-in controllers without a connection.
++
++// RTTStats is the connection's RTT statistics type: the built-in controllers take no other as State.RTT.
++type RTTStats = utils.RTTStats
++
++// NewRTTStats returns RTT statistics for a simulated connection; feed it with UpdateRTT.
++func NewRTTStats() *RTTStats { return utils.NewRTTStats() }
++
++// SimSeed makes BBRv1's one random choice (the PROBE_BW gain cycle's starting phase) follow seed, for every BBRv1
++// sender of the process from then on. It is not safe for concurrent use with running connections: for simulation
++// tests only, in a test binary that runs no connection at the same time.
++func SimSeed(seed int64) { bbr.RandInt31n = rand.New(rand.NewSource(seed)).Int31n }
+diff --git a/core/third_party/quic-go/connection.go b/core/third_party/quic-go/connection.go
+index 47d33229..d89ca773 100644
+--- a/core/third_party/quic-go/connection.go
++++ b/core/third_party/quic-go/connection.go
+@@ -179,6 +179,8 @@ type Conn struct {
+ 	ccRequests  chan ccRequest
+ 	ccSetAt     monotime.Time
+ 	ccInstalled bool
++	// Cuven: patch 36. ackDecimateReq carries EnableAckDecimation to the run loop.
++	ackDecimateReq atomic.Bool
+ 	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
+ 	resumeRequests chan resumeRequest
+ 
+@@ -786,6 +788,12 @@ runLoop:
+ 			req.result <- c.setCongestionControl(req.c, req.initial, now)
+ 		default:
+ 		}
++		if c.ackDecimateReq.Load() { // Cuven: patch 36
++			if !c.receivedPacketHandler.Decimating() {
++				c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
++			}
++			c.ackDecimateReq.Store(false) // after the change: whoever sees it cleared may read the handler
++		}
+ 		select { // Cuven: LOSSY-5
+ 		case req := <-c.resumeRequests:
+ 			c.sentPacketHandler.SetCarefulResume(req.cwnd, req.rtt)
+@@ -3641,6 +3649,14 @@ func (c *Conn) SetInitialCongestionControl(ctrl congestion.Controller) error {
+ 	return c.requestCongestionControl(ctrl, true)
+ }
+ 
++// EnableAckDecimation turns Config.AckDecimation on for this connection alone, from its next run loop pass on
++// (Cuven: patch 36): a listener whose Config leaves it off can decimate the ACKs of the connections it chooses once
++// it knows what they are. It cannot be turned off again.
++func (c *Conn) EnableAckDecimation() {
++	c.ackDecimateReq.Store(true)
++	c.scheduleSending()
++}
++
+ func (c *Conn) requestCongestionControl(ctrl congestion.Controller, initial bool) error {
+ 	if ctrl == nil {
+ 		return errors.New("quic: nil congestion controller")
+diff --git a/core/third_party/quic-go/cuven_ackdec_enable_test.go b/core/third_party/quic-go/cuven_ackdec_enable_test.go
+new file mode 100644
+index 00000000..31a4830c
+--- /dev/null
++++ b/core/third_party/quic-go/cuven_ackdec_enable_test.go
+@@ -0,0 +1,63 @@
++package quic
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"math/big"
++	"net"
++	"testing"
++	"time"
++)
++
++// Cuven: patch 36. EnableAckDecimation turns decimation on for one connection of a listener whose Config leaves it
++// off; the listener's other connections keep quic-go's ACK policy.
++func TestCuvenEnableAckDecimation(t *testing.T) {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"localhost"},
++		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	server := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, NextProtos: []string{"t"}}
++	client := &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"t"}}
++	ln, err := ListenAddr("127.0.0.1:0", server, &Config{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	var accepted [2]*Conn
++	for i := range accepted {
++		c, err := DialAddr(ctx, ln.Addr().(*net.UDPAddr).String(), client, &Config{})
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer c.CloseWithError(0, "")
++		if accepted[i], err = ln.Accept(ctx); err != nil {
++			t.Fatal(err)
++		}
++	}
++	accepted[0].EnableAckDecimation()
++	accepted[0].EnableAckDecimation() // again: no harm
++	for accepted[0].ackDecimateReq.Load() {
++		if ctx.Err() != nil {
++			t.Fatal("the run loop did not take the request")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	if !accepted[0].receivedPacketHandler.Decimating() {
++		t.Error("the connection asked does not decimate its ACKs")
++	}
++	if accepted[1].receivedPacketHandler.Decimating() {
++		t.Error("the listener's other connection decimates its ACKs")
++	}
++}
+diff --git a/core/third_party/quic-go/internal/congestion/bbr/bbr_sender.go b/core/third_party/quic-go/internal/congestion/bbr/bbr_sender.go
+index cac99313..ca918f6c 100644
+--- a/core/third_party/quic-go/internal/congestion/bbr/bbr_sender.go
++++ b/core/third_party/quic-go/internal/congestion/bbr/bbr_sender.go
+@@ -242,6 +242,10 @@ type bbrSender struct {
+ 	// window, as BBRv1's does.
+ 	minRttBeforeProbe time.Duration
+ 	probeRttFull      bool
++	// Cuven: patch 36. minRttConfirm: an RTT sample within minRttConfirmMargin
++	// of the minimum RTT renews its timestamp (never its value), so PROBE_RTT
++	// is skipped while the path's queue is seen empty anyway.
++	minRttConfirm bool
+ 
+ 	// The pacing gain applied during the STARTUP phase.
+ 	highGain float64
+@@ -757,6 +761,29 @@ func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
+ // minimum window before it renews the minimum RTT.
+ func (b *bbrSender) SetProbeRTTGain(gain float64) { b.probeRttGain = gain }
+ 
++// Cuven: patch 36. minRttConfirmMargin is how far above the minimum RTT a
++// sample still confirms it: a queue of at most that much stood before it.
++func minRttConfirmMargin(minRtt time.Duration) time.Duration {
++	return max(minRtt/32, time.Millisecond)
++}
++
++// SetMinRTTConfirm (Cuven: patch 36) makes an RTT sample within
++// minRttConfirmMargin of the minimum RTT renew the minimum's timestamp: the
++// sample shows the queue PROBE_RTT would drain is already empty. The minimum
++// itself only ever falls, so a path whose RTT rose still expires it.
++func (b *bbrSender) SetMinRTTConfirm(on bool) { b.minRttConfirm = on }
++
++// SetDrainToTarget (Cuven: patch 36) keeps PROBE_BW's low gain until the
++// bytes in flight are down to the estimated BDP (QUICHE's drain_to_target,
++// which the port had only in its conservative profile).
++func (b *bbrSender) SetDrainToTarget(on bool) { b.drainToTarget = on }
++
++// Phase (Cuven: patch 36) reports whether the sender has yet to leave STARTUP
++// and DRAIN, whether it is in PROBE_RTT, and its current pacing gain.
++func (b *bbrSender) Phase() (startup, probeRtt bool, pacingGain float64) {
++	return b.mode == bbrModeStartup || b.mode == bbrModeDrain, b.mode == bbrModeProbeRtt, b.pacingGain
++}
++
+ // ProbeRTTGain returns the gain SetProbeRTTGain set (Cuven: patch 29).
+ func (b *bbrSender) ProbeRTTGain() float64 { return b.probeRttGain }
+ 
+@@ -766,6 +793,10 @@ func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Durat
+ 	if minRttExpired && b.mode != bbrModeProbeRtt {
+ 		b.minRttBeforeProbe = b.minRtt // Cuven: patch 29
+ 	}
++	if b.minRttConfirm && !minRttExpired && b.minRtt != 0 && b.mode != bbrModeProbeRtt &&
++		sampleMinRtt <= b.minRtt+minRttConfirmMargin(b.minRtt) { // Cuven: patch 36
++		b.minRttTimestamp = now
++	}
+ 	if minRttExpired || sampleMinRtt < b.minRtt || b.minRtt == 0 {
+ 		b.minRtt = sampleMinRtt
+ 		b.minRttTimestamp = now
+diff --git a/core/third_party/quic-go/internal/congestion/bbr/cuven_confirm_test.go b/core/third_party/quic-go/internal/congestion/bbr/cuven_confirm_test.go
+new file mode 100644
+index 00000000..9d2637ec
+--- /dev/null
++++ b/core/third_party/quic-go/internal/congestion/bbr/cuven_confirm_test.go
+@@ -0,0 +1,74 @@
++package bbr
++
++import (
++	"testing"
++	"time"
++)
++
++// TestMinRTTConfirm (Cuven: patch 36): with SetMinRTTConfirm, an RTT sample within max(1/32 of the minimum, 1 ms) of
++// the minimum RTT renews its timestamp and never its value, so the minimum does not expire while such samples keep
++// coming; a sample further above renews nothing, and the minimum expires into PROBE_RTT as BBRv1's. Without the
++// option every sample above the minimum lets it expire.
++func TestMinRTTConfirm(t *testing.T) {
++	for _, confirm := range []bool{false, true} {
++		b, clock := probeRttSender(t)
++		b.SetMinRTTConfirm(confirm)
++		expired := false
++		for range 30 { // 15 s of samples 2 ms above the 80 ms minimum
++			clock.now = clock.now.Add(500 * time.Millisecond)
++			if b.maybeUpdateMinRtt(clock.now, 82*time.Millisecond) {
++				expired = true
++			}
++		}
++		if expired == confirm {
++			t.Fatalf("confirm %v: the minimum RTT expired %v under samples 2 ms above it", confirm, expired)
++		}
++		if confirm && b.minRtt != 80*time.Millisecond {
++			t.Fatalf("a confirming sample changed the minimum RTT to %v", b.minRtt)
++		}
++	}
++	b, clock := probeRttSender(t)
++	b.SetMinRTTConfirm(true)
++	for range 19 { // 9.5 s of samples 3 ms above: past the 2.5 ms margin
++		clock.now = clock.now.Add(500 * time.Millisecond)
++		if b.maybeUpdateMinRtt(clock.now, 83*time.Millisecond) {
++			t.Fatal("the minimum RTT expired early")
++		}
++	}
++	enterProbeRtt(t, b, clock, 83*time.Millisecond) // and PROBE_RTT follows, at patch 29's window
++	// In PROBE_RTT a sample near the new minimum does not move the timestamp PROBE_RTT's end sets.
++	stamp := b.minRttTimestamp
++	clock.now = clock.now.Add(10 * time.Millisecond)
++	b.maybeUpdateMinRtt(clock.now, 83*time.Millisecond+500*time.Microsecond)
++	if b.minRttTimestamp != stamp {
++		t.Fatal("a sample confirmed the minimum RTT during PROBE_RTT")
++	}
++	if !runProbeRtt(b, clock, 83*time.Millisecond) {
++		t.Fatal("PROBE_RTT did not end")
++	}
++}
++
++// TestDrainToTargetAndPhase (Cuven: patch 36): SetDrainToTarget holds PROBE_BW's low gain while the bytes in flight
++// are above the BDP, and Phase reports the gain.
++func TestDrainToTargetAndPhase(t *testing.T) {
++	for _, drain := range []bool{false, true} {
++		b, clock := probeRttSender(t)
++		b.SetDrainToTarget(drain)
++		b.cycleCurrentOffset, b.pacingGain, b.lastCycleStart = 1, pacingGain[1], clock.now
++		if startup, probeRtt, gain := b.Phase(); startup || probeRtt || gain != 0.75 {
++			t.Fatalf("Phase() = %v, %v, %v in PROBE_BW's drain", startup, probeRtt, gain)
++		}
++		bdp := b.getTargetCongestionWindow(1)
++		b.bytesInFlight = 2 * bdp
++		clock.now = clock.now.Add(81 * time.Millisecond)
++		b.updateGainCyclePhase(clock.now, 2*bdp, false)
++		if held := b.pacingGain < 1; held != drain {
++			t.Fatalf("drain to target %v: gain %v after a minimum RTT with twice the BDP in flight", drain, b.pacingGain)
++		}
++		b.bytesInFlight = bdp / 2
++		b.updateGainCyclePhase(clock.now, bdp/2, false)
++		if b.pacingGain != 1 {
++			t.Fatalf("drain to target %v: gain %v with half the BDP in flight, want 1", drain, b.pacingGain)
++		}
++	}
++}
+diff --git a/core/vendor/github.com/quic-go/quic-go/congestion/builtin.go b/core/vendor/github.com/quic-go/quic-go/congestion/builtin.go
+index ca1958e1..6aff6958 100644
+--- a/core/vendor/github.com/quic-go/quic-go/congestion/builtin.go
++++ b/core/vendor/github.com/quic-go/quic-go/congestion/builtin.go
+@@ -23,6 +23,29 @@ func BBRv1() Controller { return &builtin{bbr: true} }
+ // the line for about 200 ms every 10 s instead of nearly all of it.
+ func BBRv1BDPProbe() Controller { return &builtin{bbr: true, probeRttGain: 0.75} }
+ 
++// BBROptions are BBRv1's variants (Cuven: patches 29 and 36); the zero value is BBRv1().
++type BBROptions struct {
++	// ProbeRTTGain, when above 0, is the share of the estimated BDP PROBE_RTT keeps in flight (BBRv1BDPProbe: 0.75).
++	ProbeRTTGain float64
++	// MinRTTConfirm: an RTT sample within max(1/32 of the minimum RTT, 1 ms) of the minimum renews its timestamp, so
++	// PROBE_RTT is skipped while the path's queue is seen (nearly) empty anyway. The minimum itself only ever falls.
++	MinRTTConfirm bool
++	// DrainToTarget keeps PROBE_BW's low gain until the bytes in flight are down to the estimated BDP.
++	DrainToTarget bool
++}
++
++// BBRv1With is BBRv1 with o (Cuven: patch 36).
++func BBRv1With(o BBROptions) Controller {
++	return &builtin{bbr: true, probeRttGain: o.ProbeRTTGain, rttConfirm: o.MinRTTConfirm, drainToTarget: o.DrainToTarget}
++}
++
++// BBRPhaser is implemented by the BBRv1 controllers (Cuven: patch 36): startup is true until the sender has left
++// STARTUP and DRAIN, probeRTT in PROBE_RTT, and pacingGain is the gain now applied (1.25 in PROBE_BW's probe, 0.75
++// in its drain). It is read on the connection's run loop, like every Controller method.
++type BBRPhaser interface {
++	BBRPhase() (startup, probeRTT bool, pacingGain float64)
++}
++
+ // builtinSender is what the built-in senders implement beside icc.SendAlgorithm.
+ type builtinSender interface {
+ 	icc.SendAlgorithm
+@@ -33,6 +56,8 @@ type builtinSender interface {
+ type builtin struct {
+ 	bbr          bool
+ 	probeRttGain float64 // BBRv1BDPProbe
++	// Cuven: patch 36 (BBROptions).
++	rttConfirm, drainToTarget bool
+ 	s            builtinSender
+ 	ex           icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+ 	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
+@@ -52,6 +77,10 @@ func (b *builtin) Start(st State) {
+ 		s := bbr.NewBbrSender(fixedClock(monotime.FromTime(st.Now)), size, bbr.ProfileStandard)
+ 		s.SetRTTStatsProvider(rtt)
+ 		s.SetProbeRTTGain(b.probeRttGain)
++		s.SetMinRTTConfirm(b.rttConfirm) // Cuven: patch 36
++		if b.drainToTarget {
++			s.SetDrainToTarget(true)
++		}
+ 		b.s, b.ex = s, s
+ 		return
+ 	}
+@@ -146,3 +175,13 @@ func (b *builtin) TimeUntilSend() time.Time { return b.s.TimeUntilSend().ToTime(
+ func (b *builtin) HasPacingBudget(now time.Time) bool {
+ 	return b.s.HasPacingBudget(monotime.FromTime(now))
+ }
++
++// BBRPhase implements BBRPhaser (Cuven: patch 36); NewReno, and a controller not started yet, report no phase.
++func (b *builtin) BBRPhase() (startup, probeRTT bool, pacingGain float64) {
++	if p, ok := b.s.(interface {
++		Phase() (bool, bool, float64)
++	}); ok {
++		return p.Phase()
++	}
++	return false, false, 1
++}
+diff --git a/core/vendor/github.com/quic-go/quic-go/congestion/cuven_sim.go b/core/vendor/github.com/quic-go/quic-go/congestion/cuven_sim.go
+new file mode 100644
+index 00000000..9e231ab7
+--- /dev/null
++++ b/core/vendor/github.com/quic-go/quic-go/congestion/cuven_sim.go
+@@ -0,0 +1,21 @@
++package congestion
++
++import (
++	"math/rand"
++
++	"github.com/quic-go/quic-go/internal/congestion/bbr"
++	"github.com/quic-go/quic-go/internal/utils"
++)
++
++// Cuven: patch 36. What a simulation needs to drive the built-in controllers without a connection.
++
++// RTTStats is the connection's RTT statistics type: the built-in controllers take no other as State.RTT.
++type RTTStats = utils.RTTStats
++
++// NewRTTStats returns RTT statistics for a simulated connection; feed it with UpdateRTT.
++func NewRTTStats() *RTTStats { return utils.NewRTTStats() }
++
++// SimSeed makes BBRv1's one random choice (the PROBE_BW gain cycle's starting phase) follow seed, for every BBRv1
++// sender of the process from then on. It is not safe for concurrent use with running connections: for simulation
++// tests only, in a test binary that runs no connection at the same time.
++func SimSeed(seed int64) { bbr.RandInt31n = rand.New(rand.NewSource(seed)).Int31n }
+diff --git a/core/vendor/github.com/quic-go/quic-go/connection.go b/core/vendor/github.com/quic-go/quic-go/connection.go
+index 47d33229..d89ca773 100644
+--- a/core/vendor/github.com/quic-go/quic-go/connection.go
++++ b/core/vendor/github.com/quic-go/quic-go/connection.go
+@@ -179,6 +179,8 @@ type Conn struct {
+ 	ccRequests  chan ccRequest
+ 	ccSetAt     monotime.Time
+ 	ccInstalled bool
++	// Cuven: patch 36. ackDecimateReq carries EnableAckDecimation to the run loop.
++	ackDecimateReq atomic.Bool
+ 	// Cuven: LOSSY-5. resumeRequests carries ArmCarefulResume to the run loop.
+ 	resumeRequests chan resumeRequest
+ 
+@@ -786,6 +788,12 @@ runLoop:
+ 			req.result <- c.setCongestionControl(req.c, req.initial, now)
+ 		default:
+ 		}
++		if c.ackDecimateReq.Load() { // Cuven: patch 36
++			if !c.receivedPacketHandler.Decimating() {
++				c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
++			}
++			c.ackDecimateReq.Store(false) // after the change: whoever sees it cleared may read the handler
++		}
+ 		select { // Cuven: LOSSY-5
+ 		case req := <-c.resumeRequests:
+ 			c.sentPacketHandler.SetCarefulResume(req.cwnd, req.rtt)
+@@ -3641,6 +3649,14 @@ func (c *Conn) SetInitialCongestionControl(ctrl congestion.Controller) error {
+ 	return c.requestCongestionControl(ctrl, true)
+ }
+ 
++// EnableAckDecimation turns Config.AckDecimation on for this connection alone, from its next run loop pass on
++// (Cuven: patch 36): a listener whose Config leaves it off can decimate the ACKs of the connections it chooses once
++// it knows what they are. It cannot be turned off again.
++func (c *Conn) EnableAckDecimation() {
++	c.ackDecimateReq.Store(true)
++	c.scheduleSending()
++}
++
+ func (c *Conn) requestCongestionControl(ctrl congestion.Controller, initial bool) error {
+ 	if ctrl == nil {
+ 		return errors.New("quic: nil congestion controller")
+diff --git a/core/vendor/github.com/quic-go/quic-go/internal/congestion/bbr/bbr_sender.go b/core/vendor/github.com/quic-go/quic-go/internal/congestion/bbr/bbr_sender.go
+index cac99313..ca918f6c 100644
+--- a/core/vendor/github.com/quic-go/quic-go/internal/congestion/bbr/bbr_sender.go
++++ b/core/vendor/github.com/quic-go/quic-go/internal/congestion/bbr/bbr_sender.go
+@@ -242,6 +242,10 @@ type bbrSender struct {
+ 	// window, as BBRv1's does.
+ 	minRttBeforeProbe time.Duration
+ 	probeRttFull      bool
++	// Cuven: patch 36. minRttConfirm: an RTT sample within minRttConfirmMargin
++	// of the minimum RTT renews its timestamp (never its value), so PROBE_RTT
++	// is skipped while the path's queue is seen empty anyway.
++	minRttConfirm bool
+ 
+ 	// The pacing gain applied during the STARTUP phase.
+ 	highGain float64
+@@ -757,6 +761,29 @@ func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
+ // minimum window before it renews the minimum RTT.
+ func (b *bbrSender) SetProbeRTTGain(gain float64) { b.probeRttGain = gain }
+ 
++// Cuven: patch 36. minRttConfirmMargin is how far above the minimum RTT a
++// sample still confirms it: a queue of at most that much stood before it.
++func minRttConfirmMargin(minRtt time.Duration) time.Duration {
++	return max(minRtt/32, time.Millisecond)
++}
++
++// SetMinRTTConfirm (Cuven: patch 36) makes an RTT sample within
++// minRttConfirmMargin of the minimum RTT renew the minimum's timestamp: the
++// sample shows the queue PROBE_RTT would drain is already empty. The minimum
++// itself only ever falls, so a path whose RTT rose still expires it.
++func (b *bbrSender) SetMinRTTConfirm(on bool) { b.minRttConfirm = on }
++
++// SetDrainToTarget (Cuven: patch 36) keeps PROBE_BW's low gain until the
++// bytes in flight are down to the estimated BDP (QUICHE's drain_to_target,
++// which the port had only in its conservative profile).
++func (b *bbrSender) SetDrainToTarget(on bool) { b.drainToTarget = on }
++
++// Phase (Cuven: patch 36) reports whether the sender has yet to leave STARTUP
++// and DRAIN, whether it is in PROBE_RTT, and its current pacing gain.
++func (b *bbrSender) Phase() (startup, probeRtt bool, pacingGain float64) {
++	return b.mode == bbrModeStartup || b.mode == bbrModeDrain, b.mode == bbrModeProbeRtt, b.pacingGain
++}
++
+ // ProbeRTTGain returns the gain SetProbeRTTGain set (Cuven: patch 29).
+ func (b *bbrSender) ProbeRTTGain() float64 { return b.probeRttGain }
+ 
+@@ -766,6 +793,10 @@ func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Durat
+ 	if minRttExpired && b.mode != bbrModeProbeRtt {
+ 		b.minRttBeforeProbe = b.minRtt // Cuven: patch 29
+ 	}
++	if b.minRttConfirm && !minRttExpired && b.minRtt != 0 && b.mode != bbrModeProbeRtt &&
++		sampleMinRtt <= b.minRtt+minRttConfirmMargin(b.minRtt) { // Cuven: patch 36
++		b.minRttTimestamp = now
++	}
+ 	if minRttExpired || sampleMinRtt < b.minRtt || b.minRtt == 0 {
+ 		b.minRtt = sampleMinRtt
+ 		b.minRttTimestamp = now

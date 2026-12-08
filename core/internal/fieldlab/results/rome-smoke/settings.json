@@ -1,0 +1,14 @@
+{
+  "N": 1,
+  "MaxRuns": 2,
+  "PageLoads": 3,
+  "Sender": "cubic",
+  "Measure": 5000000000,
+  "Outage": 3000000000,
+  "Solomon": "none",
+  "Rivals": [
+    "hysteria2-bbr",
+    "hysteria2-brutal"
+  ],
+  "Rome": "Rome=carrier:q,ref:1"
+}
