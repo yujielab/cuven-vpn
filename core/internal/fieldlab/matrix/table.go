@@ -103,7 +103,7 @@ func Table(cards []*fieldlab.Scorecard, rows []Contender, o Options) string {
 			b.WriteString("\n")
 		}
 		if lines := sessionLines(sc); len(lines) > 0 {
-			b.WriteString("\nSolomon sessions (the client's report per run, over every cell of this path): " + strings.Join(lines, "; ") + "\n")
+			b.WriteString("\nSessions (the Solomon or Rome client's report per run, over every cell of this path): " + strings.Join(lines, "; ") + "\n")
 		}
 		var notes []string
 		for _, c := range sc.Cells {
