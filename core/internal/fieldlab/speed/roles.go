@@ -241,6 +241,10 @@ type Job struct {
 	// Sender is the TCP congestion control of the driver's own sockets (the upload sender when they carry the
 	// path's TCP); empty leaves the namespace default.
 	Sender string
+	// Bucket is the "timeline" job's sample width (handover.go; 10 ms when zero).
+	Bucket time.Duration `json:",omitempty"`
+	// Attempt bounds one connection of the "train" job (handover.go).
+	Attempt time.Duration `json:",omitempty"`
 }
 
 // Result is one measurement. Seconds is the page time, the connect time or the bulk window; Mbit the goodput;
@@ -257,6 +261,16 @@ type Result struct {
 	// Who is the requester's address as the origin saw it (job "who").
 	Who string `json:"who,omitempty"`
 	Err string `json:"err,omitempty"`
+	// The "timeline" job (handover.go): bytes received per BucketNs from Begin (Unix nanoseconds), and when the
+	// connection failed (0: it lived to the end).
+	Begin    int64   `json:"begin,omitempty"`
+	BucketNs int64   `json:"bucket_ns,omitempty"`
+	Samples  []int64 `json:"samples,omitempty"`
+	DiedAt   int64   `json:"died_at,omitempty"`
+	// Series is the bytes per 500 ms of a "series" download and Reconnects how often its connection was redialled
+	// (throttle.go).
+	Series     []int64 `json:"series,omitempty"`
+	Reconnects int     `json:"reconnects,omitempty"`
 }
 
 func drive(spec string) error {
@@ -279,10 +293,16 @@ func drive(spec string) error {
 		r, err = bulk(ctx, job, job.Kind == "rpm-up", true)
 	case "who":
 		r, err = who(ctx, job)
+	case "timeline":
+		r, err = timeline(ctx, job)
+	case "train":
+		r, err = train(ctx, job)
 	case "udp-rt":
 		r, err = realtime(ctx, job)
 	case "h3-down":
 		r, err = h3Download(ctx, job)
+	case "series": // throttle.go
+		r, err = series(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}

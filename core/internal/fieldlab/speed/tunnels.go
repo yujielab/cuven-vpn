@@ -176,6 +176,7 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
+	labTCPStripe() // R18 tcp-stripe: CUVEN_TCP_STRIPE and its tuning (stripe_lab.go)
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
@@ -197,6 +198,9 @@ func serveSolomon(spec string) error {
 	if err := c.validate(); err != nil {
 		return fmt.Errorf("harness configuration: %w", err)
 	}
+	if err := handoverBefore(e); err != nil { // handover.go: a handover row's first path and switches
+		return fmt.Errorf("harness configuration: %w", err)
+	}
 	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, c.HighSecurity, true,
 		c.ServerName, c.Pin, c.Shaping); err != nil {
 		if engineValidation(err) {
@@ -205,6 +209,7 @@ func serveSolomon(spec string) error {
 		// Past validation, StartWireGuard fails only dialling or in the handshake: the protocol did not connect.
 		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
+	handoverControl(e)
 	fmt.Println("ready")
 	if c.StatsDir != "" {
 		go dumpStats(e, c.StatsDir, c.StatsLabel)

@@ -77,6 +77,12 @@ type Bridge struct {
 	wg      sync.WaitGroup
 	files   []*os.File
 	cleanup []func()
+
+	// The handover cell's second client path (handover.go): ctx and the two TUNs for its forwarders, and second,
+	// which takes the server's packets addressed to the second path's client address.
+	ctx                  context.Context
+	clientTUN, serverTUN *os.File
+	second               atomic.Pointer[secondPath]
 }
 
 // StartBridge creates the namespaces and the TUN pair for path and starts moving packets. name must be short and
@@ -129,6 +135,7 @@ func StartBridge(name string, path Path, seed uint64) (b *Bridge, err error) {
 	b.Up, b.Down = emulate.NewLink(path.Up, seed), emulate.NewLink(path.Down, seed^0x5bd1e995)
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
+	b.ctx, b.clientTUN, b.serverTUN = ctx, client, server
 	b.forward(ctx, client, server, b.Up, true)
 	b.forward(ctx, server, client, b.Down, false)
 	return b, nil
@@ -154,13 +161,15 @@ func (b *Bridge) tun(dev, ns string, local, peer netip.Addr, mtu int) (*os.File,
 	return f, nil
 }
 
+// queued is a packet waiting for its delivery time.
+type queued struct {
+	at   time.Time
+	data []byte
+}
+
 // forward moves packets read from in through link to out, each at its arrival time. up says which end opened
 // a flow (the client namespace's end, for the emulate.Flow orientation).
 func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Link, up bool) {
-	type queued struct {
-		at   time.Time
-		data []byte
-	}
 	queue := make(chan queued, 1<<16)
 	b.wg.Go(func() {
 		buf := make([]byte, 1<<16)
@@ -208,6 +217,9 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 			}
 			if up {
 				b.noteFirstUp(now)
+			} else if sp := b.second.Load(); sp != nil && sp.takes(buf[:n]) {
+				sp.deliver(b, now, p, buf[:n]) // the handover cell's second path has its own down link and pacer
+				continue
 			}
 			for _, piece := range pieces {
 				if len(pieces) > 1 {
@@ -226,34 +238,39 @@ func (b *Bridge) forward(ctx context.Context, in, out *os.File, link *emulate.Li
 		}
 	})
 	b.wg.Go(func() {
-		// Pace with nanosleep, then spin the last spinMargin. Not on a locked OS thread, and through the runtime's
-		// syscall path: a goroutine that runs for 10 ms without blocking is preempted, and a preempted goroutine
-		// locked to its thread waits for another thread to hand it back, which under load took 5–12 ms (measured,
-		// instrumented: the gap was in the spin, with no receive, sleep or write behind it). The process has two
-		// spare Ps (pinCPUs), so a pacing goroutine waking from its sleep finds one at once.
-		for q := range queue {
-			// Sleep to spinMargin before the delivery, then spin: a sleeping thread can wake a few hundred µs late
-			// on a loaded host, which at 20 Mbit/s (a packet every ≈ 0.6 ms) is every packet.
-			for {
-				wait := time.Until(q.at)
-				if wait <= 0 || ctx.Err() != nil {
-					break
-				}
-				if wait > spinMargin {
-					ts := unix.NsecToTimespec(int64(wait - spinMargin))
-					_ = unix.Nanosleep(&ts, nil)
-				}
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			_, _ = out.Write(q.data)
-			b.health.wire[dir(up)].Add(uint64(len(q.data)))
-			data := q.data
-			packetPool.Put(&data)
-			b.health.lag(up, time.Since(q.at))
-		}
+		b.pace(ctx, queue, out, up)
 	})
+}
+
+// pace delivers queued packets to out, each at its time.
+func (b *Bridge) pace(ctx context.Context, queue <-chan queued, out *os.File, up bool) {
+	// Pace with nanosleep, then spin the last spinMargin. Not on a locked OS thread, and through the runtime's
+	// syscall path: a goroutine that runs for 10 ms without blocking is preempted, and a preempted goroutine
+	// locked to its thread waits for another thread to hand it back, which under load took 5–12 ms (measured,
+	// instrumented: the gap was in the spin, with no receive, sleep or write behind it). The process has two
+	// spare Ps (pinCPUs), so a pacing goroutine waking from its sleep finds one at once.
+	for q := range queue {
+		// Sleep to spinMargin before the delivery, then spin: a sleeping thread can wake a few hundred µs late
+		// on a loaded host, which at 20 Mbit/s (a packet every ≈ 0.6 ms) is every packet.
+		for {
+			wait := time.Until(q.at)
+			if wait <= 0 || ctx.Err() != nil {
+				break
+			}
+			if wait > spinMargin {
+				ts := unix.NsecToTimespec(int64(wait - spinMargin))
+				_ = unix.Nanosleep(&ts, nil)
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = out.Write(q.data)
+		b.health.wire[dir(up)].Add(uint64(len(q.data)))
+		data := q.data
+		packetPool.Put(&data)
+		b.health.lag(up, time.Since(q.at))
+	}
 }
 
 // The CPU split (R5: with the bridge sharing CPUs with the tunnels, QUIC crypto at 100 Mbit/s raised the bridge's
