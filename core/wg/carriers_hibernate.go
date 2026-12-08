@@ -61,14 +61,14 @@ func EnableHibernation(on bool) { hibernation.Store(on) }
 const hibernateHold = 32
 
 // HibernationStats counts hibernations and wakes, process-wide.
-type HibernationStats struct{ Slept, Woken, Held, Dropped, Echoed uint64 }
+type HibernationStats struct{ Slept, Woken, Held, Dropped uint64 }
 
-var hibernateCounters struct{ slept, woken, held, dropped, echoed atomic.Uint64 }
+var hibernateCounters struct{ slept, woken, held, dropped atomic.Uint64 }
 
 // ReadHibernationStats returns the counters.
 func ReadHibernationStats() HibernationStats {
 	return HibernationStats{hibernateCounters.slept.Load(), hibernateCounters.woken.Load(),
-		hibernateCounters.held.Load(), hibernateCounters.dropped.Load(), hibernateCounters.echoed.Load()}
+		hibernateCounters.held.Load(), hibernateCounters.dropped.Load()}
 }
 
 // hibernateState is the manager's side.
@@ -77,9 +77,6 @@ type hibernateState struct {
 	wakeCh chan struct{}
 	mu     sync.Mutex
 	held   [][]byte
-	// echoUntil (Unix ns) and echoLeft bound the resume's repeats (hibernateEcho).
-	echoUntil atomic.Int64
-	echoLeft  atomic.Int32
 	// setKeepalive sets wireguard-go's persistent keepalive (seconds; negative restores the configured one). Set by
 	// the tunnel once the peer is configured.
 	setKeepalive atomic.Pointer[func(seconds int)]
@@ -120,42 +117,6 @@ func (m *carrierManager) hibernateHoldMessage(data []byte) bool {
 	m.hib.mu.Unlock()
 	post(m.hib.wakeCh) // a message with content: the tunnel is wanted
 	return true
-}
-
-// The resume's repeats (CUVEN_R18_HIBERNATE_ECHO=0 turns them off). A carrier a few milliseconds old sometimes loses
-// a data datagram: in 4 of 60 resume-rekey runs under load the held initiation crossed and the first transport
-// message, sent about 1 ms later, never reached WireGuard (the first-datagram bug, owned by the loss session; not
-// http3's drop of datagrams for an unregistered stream, which an instrumented run ruled out). Until it is fixed, the
-// first hibernateEchoCount transport messages within hibernateEchoWindow of a resume are sent once more
-// hibernateEchoDelay later. WireGuard's replay filter drops the copy that is not needed.
-var (
-	hibernateEcho       = os.Getenv("CUVEN_R18_HIBERNATE_ECHO") != "0"
-	hibernateEchoWindow = 200 * time.Millisecond
-	hibernateEchoDelay  = 15 * time.Millisecond
-)
-
-const hibernateEchoCount = 4
-
-// hibernateEchoData sends data once more after hibernateEchoDelay when it is one of the first transport messages of
-// a resume (the carrier current then, or none).
-func (m *carrierManager) hibernateEchoData(data []byte) {
-	if m.hib.echoLeft.Load() <= 0 || !hibernateEcho || !isWireGuardTransportData(data) { // one load when idle
-		return
-	}
-	if time.Now().UnixNano() > m.hib.echoUntil.Load() {
-		m.hib.echoLeft.Store(0) // the window is over: back to the single load
-		return
-	}
-	if m.hib.echoLeft.Add(-1) < 0 {
-		return
-	}
-	copied := append([]byte(nil), data...)
-	time.AfterFunc(hibernateEchoDelay, func() {
-		if !m.isClosed() && !m.hib.on.Load() {
-			hibernateCounters.echoed.Add(1)
-			m.sendData(copied)
-		}
-	})
 }
 
 // hibernateTimer returns the supervisor's timer to the next hibernation check, or nil.
@@ -214,8 +175,6 @@ func (m *carrierManager) hibernateResume(ctx context.Context, s *supervisor) {
 	m.idle.noteInner(time.Now())
 	stopTimer(&s.hibTimer)
 	// on clears under mu, with the held messages taken in the same step (hibernateHoldMessage checks on under mu).
-	m.hib.echoLeft.Store(hibernateEchoCount)
-	m.hib.echoUntil.Store(time.Now().Add(hibernateEchoWindow).UnixNano())
 	m.hib.mu.Lock()
 	m.hib.on.Store(false)
 	held := m.hib.held
@@ -230,7 +189,6 @@ func (m *carrierManager) hibernateResume(ctx context.Context, s *supervisor) {
 			continue
 		}
 		m.sendData(data)
-		m.hibernateEchoData(data)
 	}
 	drain(m.hib.wakeCh)
 }

@@ -739,7 +739,6 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 			continue
 		}
 		m.sendDataTagged(data, tag)
-		m.hibernateEchoData(data) // R18 prototype: a resume's first transport messages go twice
 	}
 }
 
