@@ -39,3 +39,19 @@ func TestOutageRecoverBlackout(t *testing.T) {
 		t.Fatalf("stall beyond the blackout %.0f ms, want at most 450", stall)
 	}
 }
+
+// TestStallTCPLegBlock: with 封锁快速切换 (and the fast stall floor) a running tunnel whose network starts dropping UDP
+// answers again on the relay's TCP carrier within 1.8 s on an 80 ms path (without them: about 2.8 s, TestBlockLab).
+func TestStallTCPLegBlock(t *testing.T) {
+	if testing.Short() {
+		t.Skip("a carrier swap over a delayed path")
+	}
+	EnableStallTCPLeg(true)
+	EnableFastStall(true)
+	t.Cleanup(func() { EnableStallTCPLeg(false); EnableFastStall(false) })
+	ms, carrier := blockRun(t, 40*time.Millisecond)
+	t.Logf("%.0f ms to the next answer, on %s", ms, carrier)
+	if carrier != "tcp" || ms > 1800 {
+		t.Fatalf("%.0f ms on %s, want at most 1800 on tcp", ms, carrier)
+	}
+}

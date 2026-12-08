@@ -34,3 +34,14 @@ func applyProbeCeiling(c *quic.Config) {
 		c.ProbeCeiling, c.ProbeCeilingWindow = d, quicProbeWindow
 	}
 }
+
+// 封锁快速切换 (Solomon reconnect track, "survives a QUIC block" with a time; off by default, lab env
+// CUVEN_STALL_TCP_LEG=1, app 实验性功能's stall-tcp-leg): the pre-dial a QUIC stall starts beside its confirming probe
+// dials the relay's TCP carrier too, even on a network where QUIC worked. Without it that pre-dial is QUIC alone, so
+// when the network starts dropping UDP the swap waits for the failed QUIC legs and then the usual race's head start
+// before TCP is even dialled (in process, 80 ms path: about 2.8 s from the block to the next answer). The pre-dial's
+// existing bound holds: at most one speculative TCP connection per network per 60 s, closed when unused.
+var stallTCPLeg atomic.Bool
+
+// EnableStallTCPLeg turns 封锁快速切换 on or off for stalls from now on.
+func EnableStallTCPLeg(on bool) { stallTCPLeg.Store(on) }

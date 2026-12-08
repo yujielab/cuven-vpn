@@ -171,6 +171,13 @@ func serveSolomon(spec string) error {
 	if ms, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil && ms > 0 {
 		wg.SetQUICProbeCeiling(time.Duration(ms) * time.Millisecond)
 	}
+	// 封锁快速切换 (Solomon reconnect track): a stall's pre-dial dials TCP too, and the 500 ms stall floor.
+	if os.Getenv("CUVEN_STALL_TCP_LEG") == "1" {
+		wg.EnableStallTCPLeg(true)
+	}
+	if os.Getenv("CUVEN_FAST_STALL") == "1" {
+		wg.EnableFastStall(true)
+	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
