@@ -684,3 +684,48 @@ func TestTCPTermLimitsBuffer(t *testing.T) {
 		t.Fatalf("limit %d, want budget / 128 KiB = 3", term.limit)
 	}
 }
+
+// TestTCPTermConcurrentStreams: an authorized trm session may hold more TCP connections open at once than the
+// listener's 16 streams (quic-go patch 27, raised at the grant: TCP-TERM.md). 20 CONNECT streams, all held open,
+// all open; with the raise off (-tcp-termination-streams=0, what 0.2.1 did by omission) the 16th waits for credit.
+func TestTCPTermConcurrentStreams(t *testing.T) {
+	const streams = 20
+	open := func(t *testing.T, timeout time.Duration) int {
+		key := bytes.Repeat([]byte{7}, KeySize)
+		f := trmRelay(t, RelayConfig{Key: key})
+		client := newH3Client(t, f.mustDial(t))
+		authorization, granted := trmSession(t, client, key, NegSetOf(NegTrm))
+		if !granted {
+			t.Fatal("trm not granted")
+		}
+		echo := echoServer(t)
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		opened := 0
+		for range streams {
+			stream, err := client.http.OpenRequestStream(ctx)
+			if err != nil {
+				break // no stream credit within the timeout
+			}
+			if err := stream.SendRequestHeader((&http.Request{Method: http.MethodConnect, Header: http.Header{
+				"Authorization": {authorization}}, Host: echo, URL: &url.URL{Host: echo}}).WithContext(ctx)); err != nil {
+				t.Fatal(err)
+			}
+			response, err := stream.ReadResponse()
+			if err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("stream %d: %v %v", opened, response, err)
+			}
+			opened++ // held open: never closed before the test ends
+		}
+		return opened
+	}
+	if got := open(t, 10*time.Second); got != streams {
+		t.Fatalf("%d of %d concurrent CONNECT streams opened", got, streams)
+	}
+	saved := TCPTermRaiseStreams.Load()
+	TCPTermRaiseStreams.Store(0)
+	t.Cleanup(func() { TCPTermRaiseStreams.Store(saved) })
+	if got := open(t, time.Second); got != 15 { // 16, less the carrier session's own stream
+		t.Fatalf("with the raise off %d streams opened, want the listener's 15", got)
+	}
+}
