@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1181,7 +1182,18 @@ func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 	trm := slot.trm.Load()
-	if trm == nil || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(trm.authorization)) {
+	if trm == nil {
+		return false
+	}
+	authorization, ok := trm.awaitAuthorization(r.Context())
+	if !ok {
+		// An early session whose handshake has not been confirmed: on this connection, which the carrier session
+		// already authorized, the answer is 503 (the device sends the flow through WireGuard), never the decoy's.
+		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusServiceUnavailable)
+		return true
+	}
+	if authorization == "" || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(authorization)) {
 		return false
 	}
 	trm.serveConnectTCP(w, r, w.(http3.HTTPStreamer).HTTPStream())
@@ -1359,7 +1371,28 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
 		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
-		trm := h.hub.tcpTerm.newSession(ctx, bearer)
+		// The session's CONNECT streams carry the exporter-bound bearer (wg's sideAuthorization). An early session
+		// was admitted by the early form, which no CONNECT stream carries: its bearer is computed from the
+		// connection's TLS state once the handshake is confirmed, and its streams wait for that (a stream compared
+		// with the early form was the decoy's, and the device reset the app's connection).
+		var trm *tcpTermSession
+		if early {
+			trm = h.hub.tcpTerm.newPendingSession(ctx)
+			exporterKey := slices.Clone(key)
+			go func() {
+				defer clear(exporterKey)
+				select {
+				case <-conn.HandshakeComplete():
+				case <-ctx.Done():
+					return
+				}
+				if authorization, err := HTTPS3Authorization(exporterKey, conn.ConnectionState().TLS); err == nil {
+					trm.setAuthorization(authorization)
+				}
+			}()
+		} else {
+			trm = h.hub.tcpTerm.newSession(ctx, bearer)
+		}
 		slot.trm.Store(trm)
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 		if !early {
