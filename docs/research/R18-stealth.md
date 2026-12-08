@@ -27,7 +27,11 @@ On the **passive** stealth axes Solomon has **no lead to take**, and I will not 
 - **Active-probe resistance is a tie at the top tier** (measured, `TestSolomonRealFlights`, baseline
   `314acd61`): across every relay form and both carriers, a replayed/changed first flight to the relay is judged
   `proxy=false` and the relay answers as a benign TLS / HTTP-3 server. VLESS-Reality (borrows a real site) and
-  NaiveProxy (real Caddy with `probe_resistance`) are equally strong. No lead.
+  NaiveProxy (real Caddy with `probe_resistance`) are equally strong. No lead. **Rome on 443/TCP** (the carrier a
+  2-in-1 code falls back to, ROME-v1 §4.2–4.4) reaches the **same relay** over a browser-grade TLS-1.3/h2
+  ClientHello, so the probe response is the relay's benign TLS/HTTP-3 answer measured here — a property of the
+  relay endpoint, not of the client protocol; I did not run a separate Rome carrier-T probe cell, and state that
+  explicitly rather than claim it.
 - **Fully-encrypted-traffic (FET) blocking gives no lead** over the named rivals (measured, fet rivals table).
   The faithful Wu et al. rule is **TCP-only**; applied to UDP it would flag every QUIC Initial, browsers'
   included. The TCP rivals (Reality, Naive) present a real TLS ClientHello (Ex5TLS) and are exempt, as is
@@ -38,38 +42,53 @@ otherwise.
 
 ---
 
-## 2. The one candidate at medium-high confidence: dual-transport auto-failover
+## 2. The one medium-high-confidence item: dual-transport auto-failover (a measured existing advantage)
+
+This is **not a new technique** — it is a property the shipped product already has, measured here against the
+rivals for the first time.
 
 **What it is.** Solomon ships two independent carriers under one client — an HTTPS/3 carrier (QUIC/UDP) and an
 HTTP-2-over-TLS carrier (TCP) — raced at dial and watched by a supervisor, with automatic failover
-(`core/wg/carriers_race.go`, `carriers_supervise.go`, `carriers_predial.go`). Every rival has **one transport
-family only**: Hysteria 2, TUIC, WireGuard and plain HTTP/3 are **UDP-only**; VLESS-Reality and NaiveProxy are
-**TCP-only** (grounded in the lab's own rival configs, `core/internal/fieldlab/configs/protocols.go`: HY2
-`Ready: udp`, TUIC sing-box `"udp"`, Reality `network: tcp`, Naive Caddy TCP). Hysteria's Salamander is **still
-UDP** obfuscation — it evades QUIC fingerprinting but adds **no** resilience to a UDP-wide block.
+(`core/wg/carriers_race.go`, `carriers_supervise.go`, `carriers_predial.go`). Every external rival has **one
+transport family only**: Hysteria 2, TUIC, WireGuard and plain HTTP/3 are **UDP-only**; VLESS-Reality and
+NaiveProxy are **TCP-only** (grounded in the lab's own rival configs, `configs/protocols.go`: HY2 `Ready: udp`,
+TUIC sing-box `"udp"`, Reality `network: tcp`, Naive Caddy TCP). Hysteria's Salamander is **still UDP** obfuscation
+— it evades QUIC fingerprinting but adds **no** resilience to a UDP-wide block. (Cuven's second protocol, Rome,
+also has two carriers — carrier Q = HTTP/3/QUIC and carrier T = HTTP/2/TLS/TCP, ROME-v1 §4 — so dual transport is
+a Cuven-family property, not Solomon-only; the lead is over the external rivals.)
 
-**The lead, measured on the Solomon side** (lab, GFW model after Zohaib et al., USENIX Security 2025):
+**Measured, both sides** (lab; GFW model after Zohaib et al., USENIX Security 2025; real rival binaries from
+`scripts/lab/build-rivals.sh`, plain HTTP/3 = vendored quic-go/http3; all through the same probe proxies, a
+zero-value censor as the pass-through control):
 
-| scenario | Solomon (measured) | UDP-only rivals | TCP-only rivals |
-|---|---|---|---|
-| UDP/QUIC blocked, standing (every Initial dropped) | carries over **TCP** at connect, **327–434 ms**, n=5 | **0** (no non-UDP transport) | survive (TCP) |
-| GFW 180 s QUIC residual block (spoof-triggered on the 3-tuple) | recovers over **TCP** on the **same relay**, median **402 ms**, n=15 (321–440 ms for 14/15; one 5.06 s) | **0** for 180 s (or must rotate relay + re-bootstrap) | survive (TCP, same port passes) |
-| TCP to the relay blocked, UDP open | carries over **QUIC**, **15–19 ms**, n=5 | survive (UDP) | **0** (no non-TCP transport) |
+| protocol | transport | control | standing QUIC/UDP block | TCP block, UDP open |
+|---|---|---|---|---|
+| **Solomon** (this track) | QUIC + TCP | QUIC ✓ | **→ TCP ✓**, connect 327–434 ms (n=5) | **→ QUIC ✓**, 15–19 ms (n=5) |
+| Hysteria 2 (BBR, no obfs) | UDP-only | ✓ | **0** | ✓ |
+| plain HTTP/3 | UDP-only | ✓ | **0** | (QUIC open — n/a) |
+| VLESS + REALITY (Vision) | TCP-only | ✓ | ✓ | **0** |
 
-Tests: `TestGFWQUICBroadBlock`, `TestGFWQUICCells` (existing, edge track), `TestGFWTCPBlockedQUICSurvives`
-(`core/internal/fieldlab/probe`, build tags `fieldlab advlab`).
+Plus the GFW 180 s QUIC residual block (spoof-triggered on the 3-tuple): Solomon recovers over TCP on the **same
+relay**, **median ~390 ms, n=45** (293–440 ms for 44/45; one 5.06 s, ~2 %), while the UDP-only rivals carry
+nothing on that relay for 180 s (or must rotate relay + re-bootstrap). Tests: `TestGFWQUICCells` (edge),
+`TestGFWQUICBroadBlock`, `TestGFWTCPBlockedQUICSurvives`, `TestRivalHysteriaUnderBlocks`,
+`TestRivalRealityUnderBlocks`, `TestRivalPlainH3UnderBlocks` (`core/internal/fieldlab/probe`, tags `fieldlab advlab`).
+
+The 5.06 s outlier is the **reconnect storm-backoff** (`reconnectBackoff = {0, 250 ms, 500 ms, 1 s, 2 s, 4 s}`,
+capped at 4 s, +jitter; `carriers_supervise.go`) reaching its 4 s step when the blocked QUIC carrier dies "young"
+and the storm guard continues the backoff — not DNS (none on this loopback path) and not a dedicated fallback
+timer. It is **tunable without a new tell**: the backoff spaces only the client's own reconnect attempts and
+changes no wire bytes or shapes; lowering it trades off the storm guard's protection against a carrier-killing
+hostile relay (R4 audit), not detectability. `EnableTCPFirstOnBlockedUDP` / pre-dial-on-suspicion already removes
+the tail after the first encounter on a network.
 
 **The lead vs the best rival.** On the *set of single-vector transport blocks survived*, Solomon survives both
-(UDP-block → TCP, TCP-block → QUIC); every rival survives exactly one. So Solomon **strictly dominates** the
-best rival (Reality/Naive): it matches them under a UDP block (tie) and beats them under a TCP block (they go to
-0, Solomon stays up over QUIC in ~17 ms). Against the four UDP-only rivals the UDP-block margin is **categorical**
-— traffic vs zero — and the recovery-time margin is **~402 ms vs ≥180 s** on the same relay (≈ 450×).
-
-**Evidence.** Solomon side **measured** (n as above, lab). Rival side **argued** — but deductively, from two
-measured facts: the rivals' single-transport configs (above) and the verified single-vector block (the censor
-unit tests `TestGFWQUICZohaib` confirm the UDP residual drops UDP from every source port while TCP to the same
-port passes). The rival binaries are not in this container, so no rival was driven end-to-end here; the matrix
-track runs them.
+(UDP-block → TCP, TCP-block → QUIC); every rival survives exactly one (measured). So Solomon **strictly
+dominates** the best rival (Reality/Naive): it matches them under a UDP block (tie) and beats them under a TCP
+block (they carry 0, Solomon stays up over QUIC in ~17 ms). Against the four UDP-only rivals the UDP-block margin
+is **categorical** — traffic vs zero — and the recovery-time margin is **~390 ms vs ≥180 s** on the same relay
+(≈ 460×). TUIC and WireGuard are the same UDP-only class as HY2/plain-H3; NaiveProxy the same TCP-only class as
+REALITY.
 
 **Cost.** ~zero. Both carriers already ship (HTTPS/3 is the default; the TCP carrier is the standing fallback).
 No new production code — the prototypes are lab tests only. The gated-off items (h2lite TCP upgrade, connection
@@ -92,11 +111,13 @@ x/net). **Cross-area note:** the *speed* of each carrier belongs to the throughp
   censor that also resets the relay's TCP by SNI would push Solomon onto QUIC (its HTTPS/3 flight carries an empty
   SNI — measured, §3), and onto rotation if both are hit.
 
-**Confidence:** medium-high that Solomon keeps a working carrier under either single-vector block (measured);
-high that the UDP-only rivals do not under a UDP block (measured configs + verified block). The "large lead" is
-clearest over the four UDP-only rivals; over Reality/Naive it is a strict dominance with a tie on the UDP vector.
+**Confidence:** high — both sides are now measured end-to-end through the same censor (Solomon recovers; HY2 and
+plain HTTP/3 carry 0 under a UDP block; REALITY carries 0 under a TCP block). The "large lead" is categorical over
+the four UDP-only rivals; over Reality/Naive it is a strict dominance with a tie on the (more common) UDP vector.
 
-**Prototype sha:** `85668587`, `27127da6` (lab tests on `claude/r18-fable-stealth`); baseline `314acd61`.
+**Prototype sha:** `a3992f5b` (rival measurements), `85668587`, `27127da6` (Solomon cells) on
+`claude/r18-fable-stealth`; baseline `314acd61`. Tests are lab tooling (tags `fieldlab advlab`); the rival binaries
+are built by `scripts/lab/build-rivals.sh` into `FIELDLAB_BIN`.
 
 ---
 

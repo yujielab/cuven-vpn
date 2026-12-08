@@ -36,13 +36,34 @@ Initial datagrams, and the GFW model reads the first datagram only (Zohaib et al
 never read. The labelled upper-bound variant `GFWReassembling` (reassembles the first 4 Initials) reads and blocks
 it; against that censor Solomon would fall to TCP as in the residual/standing cells.
 
-## Rivals, argued (not run here)
+Residual-recovery distribution, n=45 (15 + 30 reruns): 44 runs in 293–440 ms (median ~390 ms), one 5.06 s
+outlier (~2 %). The outlier is the **reconnect storm-backoff** (`reconnectBackoff = {0, 250 ms, 500 ms, 1 s, 2 s,
+4 s}`, capped at 4 s, jittered ±25 %; `core/wg/carriers_supervise.go`) reaching its 4 s step when the blocked QUIC
+carrier dies "young" and the storm guard continues the backoff — not DNS (there is none on this loopback path) and
+not a dedicated fallback timer. It is tunable without a new tell: the backoff spaces only the client's own
+reconnect attempts and changes no wire bytes or shapes; the trade-off of lowering it is the storm guard's
+protection against a hostile relay that kills carriers to induce a reconnect storm (R4 audit), not detectability.
+`EnableTCPFirstOnBlockedUDP` / pre-dial-on-suspicion removes the tail after the first encounter on a network (the
+client learns UDP is blocked and dials TCP first).
 
-The four UDP-only rivals — Hysteria 2, TUIC, WireGuard, plain HTTP/3 — have no non-UDP transport
-(configs/protocols.go; the fet rivals table records all four as UDP). Under the same verified UDP-only block they
-carry nothing on that relay: for the 180 s residual block, nothing for 180 s; under a standing UDP/QUIC block,
-nothing until it lifts. The two TCP rivals — VLESS-Reality and NaiveProxy — survive a UDP block on their own TCP
-transport, so this is a tie with them, not a lead.
+## Rivals, measured (real binaries + plain HTTP/3, through the same proxies)
 
-So: categorical lead (carries traffic vs zero) over 4 of 6 rivals; tie with 2; the lead holds only where the
-censor still allows TCP to the relay (the GFW's QUIC residual does: "TCP to the same port passes").
+Real rival binaries from `scripts/lab/build-rivals.sh` (pinned in versions.txt), run on loopback through the same
+probe proxies, target 64 KiB, want 8 KiB; a zero-value censor is the pass-through control. plain HTTP/3 is the
+vendored quic-go/http3, in-process.
+
+| protocol | transport | control | standing QUIC/UDP block | TCP block, UDP open |
+|---|---|---|---|---|
+| Solomon (this track) | QUIC + TCP | QUIC ✓ | → TCP ✓ (327–434 ms) | → QUIC ✓ (15–19 ms) |
+| Hysteria 2 (BBR, no obfs) | UDP-only | ✓ 8192 B | **0** (SOCKS never usable) | ✓ 8192 B |
+| plain HTTP/3 | UDP-only | ✓ 8192 B | **0** (handshake timeout) | (QUIC open — n/a) |
+| VLESS + REALITY (Vision) | TCP-only | ✓ 8192 B | ✓ 8192 B | **0** (read 0 bytes) |
+
+Tests: `TestRivalHysteriaUnderBlocks`, `TestRivalRealityUnderBlocks`, `TestRivalPlainH3UnderBlocks` (stable over 3
+reruns each). TUIC and WireGuard are the same UDP-only class as Hysteria 2 / plain HTTP/3 (configs/protocols.go);
+NaiveProxy is the same TCP-only class as REALITY.
+
+So, measured on both sides: under a QUIC/UDP block Solomon carries (→ TCP) while the UDP-only rivals carry 0;
+under a TCP block Solomon carries (→ QUIC) while the TCP-only rivals carry 0. Solomon survives **both** single-
+vector blocks; each rival survives exactly one. The lead holds only where the censor still allows the other
+transport to the relay (the GFW's QUIC residual does: "TCP to the same port passes").
