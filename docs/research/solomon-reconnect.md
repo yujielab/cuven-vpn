@@ -19,8 +19,8 @@ A download caught in a blackout has the same problem: its own data fills the win
 | Switch | Side | What it does |
 |---|---|---|
 | `relay:-cover-pause-silent` | relay | A Solomon session's cover pauses in two cases: the bytes sent since the client was last heard reach half the congestion window, or nothing is heard for max(3·SRTT, 500 ms). The cover resumes with the next packet from the client. |
-| `relay:-quic-probe-ceiling=200` | relay | quic-go patch 37 (ProbeCeiling plus the kick), armed only on authorized Solomon CONNECT-UDP connections. |
-| `env:CUVEN_QUIC_PROBE_CEILING=200` | client | The same for the client's HTTPS/3 carrier. The app's experiment is outage-recover. |
+| `relay:-quic-probe-ceiling=200` | relay | quic-go patch 37 (ProbeCeiling plus the kick) with patch 45's jitter (each interval drawn from 150–250 ms), armed only on authorized Solomon CONNECT-UDP connections, for at most 15 s per run of probes. |
+| `env:CUVEN_QUIC_PROBE_CEILING=200` | client | The same for the client's HTTPS/3 carrier, armed only from an inner packet sent until 5 s after the last one (Rome's demand rule). An idle tunnel keeps quic-go's doubling. The app's experiment is outage-recover. |
 | `env:CUVEN_STALL_TCP_LEG=1` | client | A QUIC stall's pre-dial dials the same relay's TCP carrier too. The bound is unchanged: one speculative TCP connection per network per 60 s. The app's experiment is block-switch, which also turns on the fast stall. |
 | `env:CUVEN_FAST_STALL=1` | client | The robustness track's existing 500 ms stall floor, now reachable from the lab and the app. |
 
@@ -38,6 +38,7 @@ The figure is the time from the path's return to the first answer.
 | Today | mean 1602, from 534 to 2091 (1040 in an earlier n=3) | 5 |
 | cover-pause-silent | 82 at every run | 5 |
 | cover-pause-silent + 200 ms ceiling, both ends | 82–83 | 5 |
+| cover-pause-silent + jittered 200 ms ceiling with the client's demand gate | 82 at every run | 5 |
 | 200 ms ceiling, both ends | 82 | 3 |
 | 1 s ceiling, both ends | 82, 84 and 164 | 3 |
 | Kick only, no ceiling (dropped) | 164, which is 2 RTT | 3 |
@@ -53,6 +54,7 @@ The figure is the longest gap beyond the blackout itself.
 | Today | 786 | 3 |
 | 200 ms ceiling | 65 | 3 |
 | 200 ms ceiling + cover-pause | 67 | 3 |
+| Jittered 200 ms ceiling + demand gate + cover-pause | mean 141 (43–192) | 5 |
 | 1 s ceiling | 523 | 3 |
 | Kick only + cover-pause | 675 | 3 |
 
@@ -77,9 +79,14 @@ the TCP leg is then dialled only after the QUIC-first race's head start.
 | Today | 9–42 packets, doubling gaps | 30–54 packets: a cover burst, then doubling probe pairs |
 | cover-pause-silent | unchanged | 21–27 packets: a shorter burst, then stock doubling |
 | 200 ms ceiling | one packet every 200 ms for up to 15 s, about 50 in 10 s | 53–92 packets, about 50 of them probes |
+| Jittered ceiling + demand gate + cover-pause | 12–41: gaps of 150–250 ms while inner data crossed in the last 5 s, then doubling | 53–66: gaps of 150–250 ms for the 15 s window |
 
-cover-pause-silent adds nothing to the wire. The ceiling's fixed 200 ms series is a tell that a censor who blackholes a
-flow can read.
+HY2, TUIC and plain H3 are stock quic-go or quinn clients with doubling probe timers, so their counts should match the
+"Today" client column. That is inferred: the HY2 binary was not available in this container to run under the same
+emulated outage.
+
+cover-pause-silent adds nothing to the wire. With the ceiling, a censor who blackholes a flow sees a dense series of probes. The jitter
+removes its fixed period, but not its rate.
 
 ## Recommended final row
 
@@ -96,5 +103,4 @@ in a blackout keeps its ~0.8 s stall.
 
 - No lab run.
 - Field outages may not cut both directions as the emulation does.
-- A jittered ceiling has not been tried.
 - The fast stall may raise false stalls on jittery cellular paths, as the robustness track noted.
