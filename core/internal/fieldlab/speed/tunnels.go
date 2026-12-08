@@ -184,6 +184,9 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_R18_LTCC") == "1" { // control arm: the loss-tolerant upload controller alone
 		wg.LabLossTolerantUplink(true)
 	}
+	if os.Getenv("CUVEN_R18_GAPHOLD") == "1" { // Solomon loss: hold data sent between carriers (wg/gap_hold.go)
+		wg.EnableGapHold(true)
+	}
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
