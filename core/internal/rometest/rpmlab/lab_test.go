@@ -42,7 +42,8 @@ import (
 //
 //	go test -tags rpmlab ./internal/rometest/rpmlab -run TestRPM -v -timeout 2h
 //
-// RPMLAB_ROWS picks rows by name, RPMLAB_N sets the runs (3), RPMLAB_PATHS and RPMLAB_DIRS the cells.
+// RPMLAB_ROWS picks rows by name, RPMLAB_ROW adds rows ("name:sender:exp;..."), RPMLAB_N sets the runs (3),
+// RPMLAB_PATHS and RPMLAB_DIRS the cells.
 
 const (
 	labRate  = 20_000_000
@@ -66,6 +67,15 @@ var rows = []row{
 	{"drain-qcap", "bbrq", "up-cc=bbrq,cc-rttconfirm,cc-drain,cc-qcap"},
 	{"lt-drain", "losstol", "up-cc=losstol,cc-rttconfirm,cc-drain,cc-lt-probe=64,cc-lt-ptest"},
 	{"lt-drain-qcap", "losstol", "up-cc=losstol,cc-rttconfirm,cc-drain,cc-lt-probe=64,cc-lt-ptest,cc-qcap"},
+}
+
+// RPMLAB_ROW adds rows without editing this table: "name:sender:exp" each, separated by ";" (exp may hold commas).
+func init() {
+	for _, spec := range strings.Split(os.Getenv("RPMLAB_ROW"), ";") {
+		if parts := strings.SplitN(spec, ":", 3); len(parts) == 3 {
+			rows = append(rows, row{parts[0], parts[1], parts[2]})
+		}
+	}
 }
 
 func pick[T any](env string, all []T, name func(T) string) []T {
