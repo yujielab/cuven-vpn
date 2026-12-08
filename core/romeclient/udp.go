@@ -68,6 +68,8 @@ type udpFlows struct {
 	fecSend     bool
 	fecOffer    Attachment
 	fecCounters cuventransport.FECCounters
+	fecTx       cuventransport.RomeFECSender
+	fecRx       cuventransport.RomeFECJoiner
 	// drops counts received payloads dropped because the socket's queue (udpQueue) was full.
 	drops atomic.Uint64
 }
@@ -370,7 +372,7 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 			return nil
 		}
 	}
-	if !sendFEC(fs, f.id, payload) {
+	if !m.sendFEC(fs, a, f.id, payload) {
 		sendUDPPayload(a, f.id, payload)
 	}
 	return nil
@@ -429,7 +431,7 @@ func (u *udpSocket) Close() error {
 func (m *udpFlows) counters() UDPStats {
 	c := &m.fecCounters
 	return UDPStats{QueueDrops: m.drops.Load(), FECRepairs: c.RepairsSent.Load(), FECRetransmits: c.Retransmits.Load(),
-		FECRecovered: c.Recovered.Load()}
+		FECRecovered: c.Recovered.Load(), FECSplit: m.fecTx.Split.Load()}
 }
 
 // lastSend is the time of the last UDP payload sent (Session.active).

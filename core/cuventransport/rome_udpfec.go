@@ -2,10 +2,13 @@ package cuventransport
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/quicvarint"
+	"github.com/yujielab/cuven-vpn/core/internal/fec"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
@@ -80,6 +83,8 @@ func (c *romeControl) startFEC(conn *quic.Conn, room func() int) {
 		return
 	}
 	c.fec = NewFECSession(&romeFECPort{c: c, conn: conn, room: room}, romeFECSlots, &RomeFECCounters, false)
+	c.fecRoom = room
+	c.fecTx.Total = &RomeFECSplit
 }
 
 // stopFEC ends the control's FECSession (the stream ended).
@@ -96,12 +101,83 @@ func (c *romeControl) takeFEC(set rome.Settings) {
 	}
 }
 
-// sendFEC sends a flow's payload as an envelope; false when it must go plain (FEC not taken up, or over the room).
+// sendFEC sends a flow's payload as an envelope, or split into several; false when it must go plain (FEC not taken
+// up, or too large even split).
 func (c *romeControl) sendFEC(id uint64, payload []byte) bool {
 	if c.fec == nil || !c.fecSend.Load() {
 		return false
 	}
-	return c.fec.Send(rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload))
+	return c.fecTx.Send(c.fec, rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload), c.fecRoom())
+}
+
+// RomeFECMessageRoom is the largest FEC message (an HTTP Datagram payload, or a piece of one) that goes in one
+// protected envelope at an HTTP Datagram room of datagramRoom bytes.
+func RomeFECMessageRoom(datagramRoom int) int {
+	return min(datagramRoom-quicvarint.Len(rome.FECDataFlowID), MaxPayloadSize) - SeqDataHeader
+}
+
+// RomeFECSender sends one side's UDP payloads through its FECSession, splitting those over the room
+// (rome.Fragments). Safe for concurrent use.
+type RomeFECSender struct {
+	id atomic.Uint32
+	// Split counts payloads sent in pieces; Total, when set, too (a relay's count across its sessions).
+	Split atomic.Uint64
+	Total *atomic.Uint64
+}
+
+// RomeFECSplit counts the relay's UDP payloads sent in pieces across its Rome sessions.
+var RomeFECSplit atomic.Uint64
+
+// Send sends msg (an HTTP Datagram payload) through s, whole when it fits, else in pieces; false when it must go
+// plain (over MaxFragments pieces, or the session refused it).
+func (t *RomeFECSender) Send(s *FECSession, msg []byte, datagramRoom int) bool {
+	room := min(RomeFECMessageRoom(datagramRoom), fec.MaxProtected)
+	if len(msg) <= room {
+		return s.Send(msg)
+	}
+	pieces := rome.Fragments(msg, uint16(t.id.Add(1)), room)
+	if pieces == nil {
+		return false
+	}
+	t.Split.Add(1)
+	if t.Total != nil {
+		t.Total.Add(1)
+	}
+	for _, p := range pieces {
+		if !s.Send(p) {
+			return true // the room shrank under us: this payload is lost, as UDP may be
+		}
+	}
+	return true
+}
+
+// RomeFECJoiner turns one side's received FEC messages back into HTTP Datagram payloads. Safe for concurrent use.
+type RomeFECJoiner struct {
+	mu sync.Mutex
+	r  rome.Reassembler
+}
+
+// Message delivers the flow payload msg carries: itself, or a split payload once its last piece arrived. Malformed
+// messages and reserved flow IDs are dropped.
+func (j *RomeFECJoiner) Message(msg []byte, deliver func(flow uint64, payload []byte)) {
+	id, rest, err := rome.ParseDatagramPayload(msg)
+	if err != nil {
+		return
+	}
+	if id == rome.FECFragFlowID {
+		j.mu.Lock()
+		whole, err := j.r.Add(rest)
+		j.mu.Unlock()
+		if err != nil || whole == nil {
+			return
+		}
+		if id, rest, err = rome.ParseDatagramPayload(whole); err != nil {
+			return
+		}
+	}
+	if id <= rome.MaxFlowID {
+		deliver(id, rest)
+	}
 }
 
 // fecDatagram takes a client envelope and hands the payloads it yields to their flows.
@@ -113,9 +189,5 @@ func (s *romeSession) fecDatagram(c *romeControl, id uint64, b []byte) {
 	if id == rome.FECRepairFlowID {
 		kind = Repair
 	}
-	c.fec.Receive(kind, b, func(msg []byte) {
-		if fid, payload, err := rome.ParseDatagramPayload(msg); err == nil && fid <= rome.MaxFlowID {
-			s.udpFromClient(fid, payload)
-		}
-	})
+	c.fec.Receive(kind, b, func(msg []byte) { c.fecRx.Message(msg, s.udpFromClient) })
 }

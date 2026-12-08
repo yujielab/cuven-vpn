@@ -440,6 +440,9 @@ type romeControl struct {
 	// exp:udpfec (rome_udpfec.go): the stream's FECSession (nil when not offered) and whether the client took it up.
 	fec     *FECSession
 	fecSend atomic.Bool
+	fecRoom func() int
+	fecTx   RomeFECSender
+	fecRx   RomeFECJoiner
 }
 
 func (c *romeControl) send(b []byte) error {

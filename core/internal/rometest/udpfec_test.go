@@ -1,6 +1,8 @@
 package rometest
 
 import (
+	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -35,5 +37,41 @@ func TestRomeUDPFECRecovers(t *testing.T) {
 	// The path alone loses about 19 % of the round trips; the level takes a moment to rise, so allow some.
 	if res.loss() > 0.05 {
 		t.Fatalf("%.2f %% of the packets had no echo", res.loss()*100)
+	}
+}
+
+// exp:udpfec: payloads over the datagram room (an origin's 1452-byte QUIC packets) go in protected pieces both ways
+// and arrive whole.
+func TestRomeUDPFECSplit(t *testing.T) {
+	labExp(t, "udpfec")
+	before := cuventransport.RomeFECSplit.Load()
+	s, _, _ := labSession(t, labPath(0), Options{})
+	u, err := s.OpenUDP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	echo := originEcho(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	big := bytes.Repeat([]byte{0x5a}, 1452)
+	_ = u.Send([]byte("warm"), echo) // the open, and the settings exchange
+	if _, _, err := u.Receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		big[0] = byte(i)
+		if err := u.Send(big, echo); err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := u.Receive(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(b, big) {
+			t.Fatalf("echo %d: %d B, want the 1452 B sent", i, len(b))
+		}
+	}
+	if st := s.Stats().UDP; st.FECSplit != 5 || cuventransport.RomeFECSplit.Load()-before != 5 {
+		t.Fatalf("split: client %d, relay %d; want 5 each", st.FECSplit, cuventransport.RomeFECSplit.Load()-before)
 	}
 }

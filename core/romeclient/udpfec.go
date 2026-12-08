@@ -148,17 +148,13 @@ func (m *udpFlows) fecDatagram(flowID uint64, b []byte) {
 	if flowID == rome.FECRepairFlowID {
 		kind = cuventransport.Repair
 	}
-	s.Receive(kind, b, func(msg []byte) {
-		if id, payload, err := rome.ParseDatagramPayload(msg); err == nil && id <= rome.MaxFlowID {
-			m.deliver(id, payload)
-		}
-	})
+	s.Receive(kind, b, func(msg []byte) { m.fecRx.Message(msg, m.deliver) })
 }
 
-// sendFEC sends a flow's payload through s; false when it must go plain (s nil, or over the room).
-func sendFEC(s *cuventransport.FECSession, id uint64, payload []byte) bool {
+// sendFEC sends a flow's payload through s on a, whole or split; false when it must go plain (s nil, or too large).
+func (m *udpFlows) sendFEC(s *cuventransport.FECSession, a Attachment, id uint64, payload []byte) bool {
 	if s == nil {
 		return false
 	}
-	return s.Send(rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload))
+	return m.fecTx.Send(s, rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload), a.MaxDatagramPayload())
 }

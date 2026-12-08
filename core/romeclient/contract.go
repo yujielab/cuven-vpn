@@ -89,6 +89,7 @@ type UDPStats struct {
 	QueueDrops uint64 // received payloads dropped at a full socket queue (udpQueue)
 	// exp:udpfec: repairs and resends sent, payloads the repairs gave back.
 	FECRepairs, FECRetransmits, FECRecovered uint64
+	FECSplit                                 uint64 // payloads over the room sent in pieces
 }
 
 // ReconnectReason says why the engine asks the session to move to a new connection.

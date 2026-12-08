@@ -84,28 +84,41 @@ func TestUDPFECNegotiateAndCarry(t *testing.T) {
 	}
 	u, _ := m.open()
 	_ = u.Send([]byte("small"), "192.0.2.1:9")
-	_ = u.Send(bytes.Repeat([]byte{7}, 700), "192.0.2.1:9")
+	_ = u.Send(bytes.Repeat([]byte{7}, 700), "192.0.2.1:9")  // over the room: two pieces
+	_ = u.Send(bytes.Repeat([]byte{8}, 6000), "192.0.2.1:9") // over MaxFragments pieces: plain
 	caps, dgs := a.take()
-	if len(dgs) != 1 {
-		t.Fatalf("%d datagrams", len(dgs))
+	if len(dgs) != 3 {
+		t.Fatalf("%d datagrams, want the payload and two pieces", len(dgs))
 	}
-	id, env, err := rome.ParseDatagramPayload(dgs[0])
-	if err != nil || id != rome.FECDataFlowID {
-		t.Fatalf("datagram on flow %d (%v), want the FEC data flow", id, err)
-	}
-	// The relay's side decodes the envelope.
+	// The relay's side decodes the envelopes and joins the pieces.
 	peer := cuventransport.NewFECSession(&nullPort{}, nil, nil, false)
 	defer peer.Close()
-	var got [][]byte
-	if !peer.Receive(cuventransport.SeqData, env, func(msg []byte) { got = append(got, msg) }) || len(got) != 1 {
-		t.Fatalf("envelope not decoded: %d messages", len(got))
+	var join cuventransport.RomeFECJoiner
+	type got struct {
+		flow uint64
+		p    string
 	}
-	flow, p := mustPayload(t, got[0])
-	if p != "small" {
-		t.Fatalf("decoded payload %q", p)
+	var gots []got
+	for _, d := range dgs {
+		id, env, err := rome.ParseDatagramPayload(d)
+		if err != nil || id != rome.FECDataFlowID || len(d) > a.room {
+			t.Fatalf("datagram of %d B on flow %d (%v), want the FEC data flow within the room", len(d), id, err)
+		}
+		if !peer.Receive(cuventransport.SeqData, env, func(msg []byte) {
+			join.Message(msg, func(flow uint64, p []byte) { gots = append(gots, got{flow, string(p)}) })
+		}) {
+			t.Fatal("envelope not decoded")
+		}
+	}
+	if len(gots) != 2 || gots[0].p != "small" || gots[1].p != string(bytes.Repeat([]byte{7}, 700)) || gots[0].flow != gots[1].flow {
+		t.Fatalf("decoded %d payloads", len(gots))
+	}
+	flow := gots[0].flow
+	if st := m.counters(); st.FECSplit != 1 {
+		t.Fatalf("split %d", st.FECSplit)
 	}
 	if len(caps) != 2 || caps[0].typ != rome.CapsuleUDPOpen || caps[1].typ != rome.CapsuleDatagram {
-		t.Fatalf("capsules %+v: want the open and the oversized payload", caps)
+		t.Fatalf("capsules %+v: want the open and the 6000 B payload", caps)
 	}
 
 	// An envelope from the server: the relay's FECSession sends it through a port that captures it.
