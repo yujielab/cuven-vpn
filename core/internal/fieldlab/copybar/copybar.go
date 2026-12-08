@@ -216,7 +216,8 @@ type Tally struct {
 // Run is the cells with a verdict (both rows ran with enough pairs).
 func (t Tally) Run() int { return t.Lead + t.SmallLead + t.Tie + t.Behind }
 
-// Met is the copy bar's speed part: no cell behind, and a clear lead in a majority of the cells both ran.
+// Met is the copy bar over every comparable cell, resource cells included: no cell behind, and a clear lead in a
+// majority of the cells both ran.
 func (t Tally) Met() bool { return t.Behind == 0 && t.Run() > 0 && 2*t.Lead > t.Run() }
 
 // Count tallies lines' verdicts against the rival.

@@ -246,5 +246,6 @@ scripts/lab/rome-final.sh plan 3                 # each host's PATHS for a run s
   - **behind:** ≥ 5 % worse, with the interval excluding 0.
   - **n/a:** fewer than 10 pairs.
 
-  A row that fails on the path loses. The speed bar is met when no cell is behind and a clear lead holds in a
-  majority of the cells both rows ran.
+  A row that fails on the path loses. The bar is met when no cell is behind and a clear lead holds in a majority
+  of the cells both rows ran. Every comparable cell counts (the owner's rule): the resource cells (CPU and peak
+  memory per side, launch to ready) are in the tally and are listed in a section of their own.
