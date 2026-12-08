@@ -357,13 +357,26 @@ final class VPNController: ObservableObject {
                     // Tried again at the next launch.
                 }
             }
-            let existingValues = existing.flatMap {
+            var existingValues = existing.flatMap {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
                     .flatMap({ $0[TunnelConfiguration.profileKey] != nil ? $0 : nil }) ?? mirrorValues
             }
-            // Hysteria 2 is no longer supported: its configuration and keys go, once, with a notice.
-            if let existing, let existingValues, HysteriaMigration.removes(existingValues) {
-                await removeHysteriaConfiguration(existing)
+            // A Cuven Solomon alternate an earlier version saved behind a Hysteria 2 primary: loaded as
+            // the primary below and saved as it, and the Hysteria 2 primary's keychain items go then.
+            var promotedReference: Data?
+            var hysteriaReferences: [Data] = []
+            // Hysteria 2 is no longer supported: its configuration and keys go, once, with a notice,
+            // unless a Cuven Solomon alternate takes its place.
+            if let existing, let values = existingValues, HysteriaMigration.removes(values) {
+                if let promoted = HysteriaMigration.promotedAlternate(values) {
+                    existingValues = promoted.values
+                    promotedReference = promoted.reference
+                    hysteriaReferences = (Self.credentialReferences(of: existing)
+                        + [values[TunnelConfiguration.credentialKey] as? Data].compactMap { $0 })
+                        .filter { $0 != promoted.reference }
+                } else {
+                    await removeHysteriaConfiguration(existing)
+                }
             } else if let existingValues {
                 // An alternate an earlier version saved for automatic fallback (Hysteria 2) is not used:
                 // its key goes now, and the next save writes the configuration without it.
@@ -380,7 +393,8 @@ final class VPNController: ObservableObject {
                 let migrated = try? loaded.migratingLocalNetworkDefault()
                 if migrated != nil { notice = Self.localNetworkDefaultNotice }
                 let profile = migrated ?? loaded
-                if let reference = (existing.protocolConfiguration as? NETunnelProviderProtocol)
+                // A promoted alternate's key, not the Hysteria 2 primary's the configuration still names.
+                if let reference = promotedReference ?? (existing.protocolConfiguration as? NETunnelProviderProtocol)
                     .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
                     setEnrollment(Enrollment(profile: profile, reference: reference))
                 }
@@ -400,6 +414,20 @@ final class VPNController: ObservableObject {
                     .flatMap(ExemptionSettings.decode)?.revision ?? 0
                 providerTrackersRevision = (values[TunnelConfiguration.trackersKey] as? Data)
                     .flatMap(TrackerSettings.decode)?.revision ?? 0
+            }
+            // The promoted Cuven Solomon alternate is saved as the primary now: the extension still
+            // reads the Hysteria 2 configuration, which it cannot start. The Hysteria 2 keys go only
+            // once that save succeeded; a failed save is tried again at the next launch, nothing lost.
+            if let promotedReference, let existing, manager === existing, let profile = savedProfile {
+                do {
+                    try await writeConfiguration(primary: Enrollment(profile: profile, reference: promotedReference),
+                                                 onDemand: existing.isOnDemandEnabled, manager: existing)
+                    for reference in Set(hysteriaReferences) { KeychainCredential.remove(reference: reference) }
+                    try? await existing.loadFromPreferences()
+                } catch {
+                    // Tried again at the next launch.
+                }
+                notice = [HysteriaMigration.promotedText, notice].compactMap { $0 }.joined(separator: "\n")
             }
             // No configuration of this app was read (none exists, or it is unreadable): a restored
             // 对比测试 run belongs to none and ends.

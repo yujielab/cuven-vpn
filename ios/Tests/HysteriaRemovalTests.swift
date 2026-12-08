@@ -40,6 +40,36 @@ final class HysteriaRemovalTests: XCTestCase {
         XCTAssertNil(HysteriaMigration.alternateCredential([TunnelConfiguration.profileKey: cuven]))
     }
 
+    func testASolomonAlternateBehindAnHysteriaPrimaryBecomesThePrimary() {
+        let hy2 = Data(#"{"transport":"hy2","host":"203.0.113.1"}"#.utf8)
+        let cuven = Data(#"{"transport":"cuvenWG","host":"203.0.113.2"}"#.utf8)
+        let saved: [String: Any] = [TunnelConfiguration.profileKey: hy2,
+                                    TunnelConfiguration.credentialKey: Data([1]),
+                                    TunnelConfiguration.alternateProfileKey: cuven,
+                                    TunnelConfiguration.alternateCredentialKey: Data([9]),
+                                    TunnelConfiguration.automaticFallbackKey: true]
+        let promoted = HysteriaMigration.promotedAlternate(saved)
+        XCTAssertEqual(promoted?.reference, Data([9]), "the Solomon key is kept")
+        XCTAssertEqual(promoted?.values[TunnelConfiguration.profileKey] as? Data, cuven)
+        XCTAssertEqual(promoted?.values[TunnelConfiguration.credentialKey] as? Data, Data([9]))
+        XCTAssertNil(promoted?.values[TunnelConfiguration.alternateProfileKey])
+        XCTAssertNil(promoted?.values[TunnelConfiguration.alternateCredentialKey])
+        XCTAssertNil(promoted?.values[TunnelConfiguration.automaticFallbackKey])
+        XCTAssertFalse(promoted.map { HysteriaMigration.removes($0.values) } ?? true, "nothing left to remove")
+
+        var hy2Alternate = saved
+        hy2Alternate[TunnelConfiguration.alternateProfileKey] = hy2
+        XCTAssertNil(HysteriaMigration.promotedAlternate(hy2Alternate), "only a Solomon alternate is promoted")
+        var noKey = saved
+        noKey[TunnelConfiguration.alternateCredentialKey] = nil
+        XCTAssertNil(HysteriaMigration.promotedAlternate(noKey), "an alternate without its key is not")
+        XCTAssertNil(HysteriaMigration.promotedAlternate([TunnelConfiguration.profileKey: hy2]))
+        XCTAssertNil(HysteriaMigration.promotedAlternate([TunnelConfiguration.profileKey: cuven,
+                                                          TunnelConfiguration.alternateProfileKey: cuven,
+                                                          TunnelConfiguration.alternateCredentialKey: Data([9])]),
+                     "a Solomon primary is not removed, so nothing is promoted")
+    }
+
     func testNoHysteriaConditionReachesTheCore() {
         XCTAssertFalse(ExperimentalStart.conditions(transport: .hy2, smartMode: false, https3: false).contains("hy2"))
         XCTAssertEqual(ExperimentalStart.conditions(transport: .cuvenWG, smartMode: true, https3: true),
