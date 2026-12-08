@@ -55,6 +55,8 @@ type Stream struct {
 	onlyData      bool // set once only DATA frames are allowed
 
 	missingHeader bool // set until the response header was written: DATA frames can't be written before it
+
+	deferHeaders bool // Cuven: patch 43 (SetDeferFrameHeaders)
 }
 
 func newStream(
@@ -322,7 +324,15 @@ func (s *Stream) Write(b []byte) (int, error) {
 // followed by as much of b as fits into the frame's payload.
 func (s *Stream) continueDataFrame(b []byte) (int, error) {
 	if len(s.frameHeader) > 0 {
-		n, err := s.writeUnframed(s.frameHeader)
+		write := s.writeUnframed
+		if d, ok := s.datagramStream.(interface{ WriteDeferred([]byte) (int, error) }); ok && s.deferHeaders && len(b) > 0 {
+			// Cuven: patch 43. The header waits for the payload, so it does not leave in a packet of its own.
+			write = func(h []byte) (int, error) {
+				n, err := d.WriteDeferred(h)
+				return n, maybeReplaceError(err)
+			}
+		}
+		n, err := write(s.frameHeader)
 		if err != nil {
 			s.frameHeader = s.frameHeader[n:]
 			return 0, err
@@ -333,6 +343,10 @@ func (s *Stream) continueDataFrame(b []byte) (int, error) {
 	s.bytesUnwrittenInFrame -= uint64(n)
 	return n, err
 }
+
+// SetDeferFrameHeaders makes Write queue each DATA frame's header without waking the QUIC sender, so the header
+// leaves in the packet that carries the start of its payload rather than alone (Cuven: patch 43). Off by default.
+func (s *Stream) SetDeferFrameHeaders(on bool) { s.deferHeaders = on }
 
 // TryWriteAll writes b in a DATA frame if the entire frame can be queued immediately.
 // It returns [quic.ErrWouldBlock] without queueing anything otherwise.
@@ -513,6 +527,9 @@ func (s *RequestStream) QlogTrace() qlogwriter.Trace {
 // Write writes data to the stream.
 //
 // It can only be used after the request has been sent using [RequestStream.SendRequestHeader].
+// SetDeferFrameHeaders is [Stream.SetDeferFrameHeaders] for the request's DATA frames (Cuven: patch 43).
+func (s *RequestStream) SetDeferFrameHeaders(on bool) { s.str.SetDeferFrameHeaders(on) }
+
 func (s *RequestStream) Write(b []byte) (int, error) {
 	if !s.sentRequest {
 		return 0, errors.New("http3: invalid use of RequestStream.Write before SendRequestHeader")

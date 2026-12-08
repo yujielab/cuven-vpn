@@ -19,6 +19,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // Carrier Q (ROME-v1 §4.1), lifted from cuven-rome-labclient's dialQ with the Solomon client's quic-go settings:
@@ -255,6 +256,11 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	if err := str.SendRequestHeader(req); err != nil {
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, err
+	}
+	if exp.On("coalesce") {
+		// A DATA frame's header waits for its payload instead of leaving in a packet of its own (quic-go patch 43);
+		// the relay's side is coalesce-relay.
+		str.SetDeferFrameHeaders(true)
 	}
 	s := &qStream{str: str, conn: q.conn, rsp: make(chan response, 1)}
 	go func() {

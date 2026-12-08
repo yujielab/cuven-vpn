@@ -34,6 +34,31 @@ const (
 	romeSwiftWait = 50 * time.Millisecond
 )
 
+// coalesce-relay: each carrier Q flow's DATA frame header waits for its payload (quic-go patch 43,
+// http3.Stream.SetDeferFrameHeaders), so a write of the destination's bytes does not first send its 2-3 byte header
+// in a packet of its own. Without it a paced download sends about one such tiny packet per destination read (about
+// 160 a second at 20 Mbit/s), each a sendmsg on the relay, a packet for the client to take and acknowledge. The
+// stream's bytes are unchanged; only how they are packed into packets.
+const romeCoalesceExp = "coalesce-relay"
+
+// ack-every-relay=KiB (64 to 16384) is romeAckEvery's value: an upload sends one ROME_FLOW_ACK (an ack-eliciting
+// packet for the client to take and acknowledge) per that much uplink, besides the acknowledger's 250 ms tick. A
+// larger value costs both sides less CPU per GB and lets the client keep more unacknowledged uplink. The client's
+// side is ack-every.
+const romeAckExp = "ack-every-relay"
+
+// romeAckThreshold is romeAckEvery or the experiment's value.
+func romeAckThreshold() uint64 {
+	v, ok := exp.Value(romeAckExp)
+	if !ok {
+		return romeAckEvery
+	}
+	if n, err := strconv.Atoi(v); err == nil && n >= 64 && n <= 16384 {
+		return uint64(n) << 10
+	}
+	return romeAckEvery
+}
+
 // romeReplacedWait is how long a replaced connection has to take its ROME_GOAWAY.
 func romeReplacedWait() time.Duration {
 	if exp.On(romeSwiftExp) {
