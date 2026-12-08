@@ -48,6 +48,8 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
+	// warm is the warm standby path's state (carriers_warm.go; R18 prototype, default off).
+	warm warmSup
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -86,9 +88,13 @@ func stopTimer(t **time.Timer) {
 // upgrades until ctx ends.
 func (m *carrierManager) supervise(ctx context.Context) {
 	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter(), rot: newRotationState()}
+	if silenceProbe.Load() {
+		go m.watchSilence(ctx) // blockhop.go; off by default
+	}
 	defer func() {
 		s.dropPredial()
 		stopTimer(&s.rot.timer)
+		stopTimer(&s.warm.timer)
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
@@ -148,6 +154,10 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.healthy(s)
 		case <-timerC(s.rot.timer):
 			m.rotationDue(ctx, s)
+		case <-m.warm.ch:
+			m.handleWarm(ctx, s)
+		case <-timerC(s.warm.timer):
+			m.handleWarm(ctx, s)
 		}
 	}
 }
@@ -177,31 +187,56 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 	if ac == nil || !m.pathUsable() {
 		return
 	}
+	if m.stallYields(ctx, s) { // carriers_yield.go (R18 prototype, default off): the OS already reported a new path
+		return
+	}
 	// REL-2 / PROBE-4: pre-dial a replacement beside the probe, or keep the one suspicion started
 	// (carriers_predial.go).
 	pre := m.predialForStall(ctx, s)
-	if !m.confirmStall(ctx, ac) {
+	// scope is ctx unless the yield is on; then a network change cuts the confirmation and the migration short.
+	scope, end := m.stallScope(ctx)
+	if !m.confirmStall(scope, ac) {
+		end()
 		pre.discard()
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
-	if ac.conn.kind() == CarrierHTTPS3 {
+	// The reactive hop (blockhop.go; off by default): race new paths, the plain migration among them.
+	hopped, raced := m.blockHopStall(ctx, ac)
+	if hopped {
+		end()
+		pre.discard()
+		m.migrations.Add(1)
+		m.pathChanged(s)
+		return
+	}
+	if blockHop.Load() && m.hasOtherAddress() {
+		// The pre-dial went to the address that stalled: the reconnect starts with the other ones.
+		pre.discard()
+		pre = nil
+	}
+	migrated := false
+	if ac.conn.kind() == CarrierHTTPS3 && !raced && !(pre.ready() && predialSkipMigrate.Load()) {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
-		if !(pre.ready() && predialSkipMigrate.Load()) {
-			mctx, cancel := m.migrationBudget(ctx, pre, false)
-			err := m.migrate(mctx, ac, m.currentHint())
-			cancel()
-			if err == nil {
-				pre.discard()
-				m.migrations.Add(1)
-				// The throttle windows measured the stalled path.
-				m.pathChanged(s)
-				return
-			}
-		}
-		if m.caches.memory.quicStalled(time.Now()) {
-			m.caches.memory.setImpaired(m.currentHint().Key(), true)
-		}
+		mctx, cancel := m.migrationBudget(scope, pre, false)
+		migrated = m.migrate(mctx, ac, m.currentHint()) == nil
+		cancel()
+	}
+	if cut := end(); migrated {
+		pre.discard()
+		m.migrations.Add(1)
+		// The throttle windows measured the stalled path.
+		m.pathChanged(s)
+		return
+	} else if cut {
+		// A network change arrived meanwhile: it is handled next (netCh is posted), on the path the OS reports.
+		pre.discard()
+		return
+	}
+	// With the reactive hop on and another relay address to try, the stall counts against the address, not against
+	// QUIC on this network.
+	if ac.conn.kind() == CarrierHTTPS3 && !(blockHop.Load() && m.hasOtherAddress()) && m.caches.memory.quicStalled(time.Now()) {
+		m.caches.memory.setImpaired(m.currentHint().Key(), true)
 	}
 	if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 		m.relapse(s)

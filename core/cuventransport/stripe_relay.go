@@ -27,6 +27,9 @@ var TCPStripeMembers atomic.Int32
 var StripeRelayCounters struct {
 	Sessions, Joins, JoinsRefused atomic.Uint64
 	Held, Skipped, Late           atomic.Uint64
+	QueueOverflow, QueueCoDel     atomic.Uint64
+	// Resent envelopes went out again on another member; Nacks are repair requests sent; Duplicates arrived twice.
+	Resent, Nacks, Duplicates atomic.Uint64
 }
 
 // stripeGroups holds the relay's striped sessions by stripe id.
@@ -52,11 +55,10 @@ func stripeJoinRequested(r *http.Request) bool {
 
 // stripeGroup is one striped session: the envelopeConn its hub session runs on.
 type stripeGroup struct {
-	key   StripeKey
-	limit int
-	queue *sendq.Queue
-	// seq numbers the envelopes sent; written only in PopSome's take, under the queue's lock.
-	seq    uint32
+	key    StripeKey
+	limit  int
+	queue  *sendq.Queue
+	sender *StripeSender
 	reseq  *Resequencer
 	ready  chan struct{} // closed once serve has set reseq
 	done   chan struct{}
@@ -92,6 +94,7 @@ func newStripeGroup(w http.ResponseWriter, controller *http.ResponseController, 
 		key: k, limit: limit, queue: sendq.New(h2DataQueue, h2CoverQueue),
 		ready: make(chan struct{}), done: make(chan struct{}), members: map[*stripeMember]struct{}{},
 	}
+	g.sender = NewStripeSender(g.queue.Wake)
 	g.first = &stripeMember{g: g, w: w, controller: controller, body: body, conn: conn, tcp: tcpConnOf(conn),
 		done: make(chan struct{})}
 	g.members[g.first] = struct{}{}
@@ -136,6 +139,7 @@ func (g *stripeGroup) serve(ctx context.Context, incoming chan<- inbound) {
 		}
 	}
 	g.reseq = NewResequencer(deliver, StripeHoleTimeout, StripeHoldBytes)
+	g.reseq.SetNack(StripeNackDelay, g.sender.Request)
 	close(g.ready)
 	stop := context.AfterFunc(ctx, g.close)
 	defer stop()
@@ -157,12 +161,19 @@ func (g *stripeGroup) close() {
 		for _, m := range members {
 			m.close()
 		}
+		resent, nacks := g.sender.Counts()
+		StripeRelayCounters.Resent.Add(resent)
+		StripeRelayCounters.Nacks.Add(nacks)
+		overflow, codel := g.queue.Drops()
+		StripeRelayCounters.QueueOverflow.Add(overflow)
+		StripeRelayCounters.QueueCoDel.Add(codel)
 		select {
 		case <-g.ready:
 			stats := g.reseq.Stats()
 			StripeRelayCounters.Held.Add(stats.Held)
 			StripeRelayCounters.Skipped.Add(stats.Skipped)
 			StripeRelayCounters.Late.Add(stats.Late)
+			StripeRelayCounters.Duplicates.Add(stats.Duplicates)
 			g.reseq.Close()
 		default:
 		}
@@ -228,15 +239,19 @@ func (m *stripeMember) run(unnumbered func(envelope []byte)) {
 	reader := NewStripeReader(m.body)
 	var scratch [MaxDatagramSize]byte
 	for {
-		envelope, seq, numbered, err := reader.Next(scratch[:])
+		payload, seq, kind, err := reader.Next(scratch[:])
 		if err != nil {
 			break
 		}
-		if !numbered {
-			unnumbered(bytes.Clone(envelope))
-			continue
+		switch kind {
+		case StripePlain:
+			unnumbered(bytes.Clone(payload))
+		case StripeNack:
+			g.sender.Repair(payload)
+		case StripeNumbered:
+			err = g.reseq.Push(seq, bytes.Clone(payload))
 		}
-		if g.reseq.Push(seq, bytes.Clone(envelope)) != nil {
+		if err != nil {
 			break
 		}
 	}
@@ -250,6 +265,8 @@ func (m *stripeMember) run(unnumbered func(envelope []byte)) {
 func (m *stripeMember) writeLoop() {
 	g := m.g
 	buf := make([]byte, 0, StripeSoloBatch+MaxDatagramSize+StripeCapsuleOverhead)
+	var out []byte
+	pending := func() bool { return g.sender.Pending(m) }
 	var rttUpdated time.Time
 	for {
 		limit := StripeBatch
@@ -257,20 +274,26 @@ func (m *stripeMember) writeLoop() {
 			limit = StripeSoloBatch
 		}
 		buf = buf[:0]
-		if !g.queue.PopSome(m.done, func(envelope []byte, _ bool) bool {
-			buf = AppendStripeCapsule(buf, g.seq, envelope)
-			g.seq++
+		if !g.queue.PopSome(m.done, pending, func(envelope []byte, _ bool) bool {
+			buf = g.sender.Number(buf, envelope, m)
 			return len(buf) < limit
 		}) {
 			return
 		}
+		// Control capsules (repair requests and repaired envelopes) go first.
+		out = append(g.sender.Control(out[:0], m), buf...)
+		if len(out) == 0 {
+			continue
+		}
 		if now := time.Now(); m == g.first && now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
-			if rtt, known := tcpSmoothedRTT(m.tcp); known {
+			if target := StripeCoDelTarget; target > 0 {
+				g.queue.SetCoDel(target, 20*target)
+			} else if rtt, known := tcpSmoothedRTT(m.tcp); known {
 				g.queue.SetRTT(rtt)
 			}
 		}
-		_, err := m.w.Write(buf)
+		_, err := m.w.Write(out)
 		if err == nil {
 			err = m.controller.Flush()
 		}

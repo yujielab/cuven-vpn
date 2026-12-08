@@ -155,6 +155,7 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	if n := stripeGranted(r.Header.Get(StripeHeader)); n > 1 {
 		if striped, err = newStripeGroup(w, controller, r.Body, state.conn, key, session, n); err == nil {
 			defer striped.close()
+			codec.StripeRelaxOrder()
 			w.Header().Set(StripeHeader, StripeRequest(n))
 		}
 	}
