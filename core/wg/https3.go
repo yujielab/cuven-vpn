@@ -254,7 +254,7 @@ var _ carrierConn = (*https3Carrier)(nil)
 
 // https3ClientQUICConfig is the carrier's QUIC configuration before the persona and careful resume adjust it.
 func https3ClientQUICConfig(opts https3Options) *quic.Config {
-	return &quic.Config{
+	c := &quic.Config{
 		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
 		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
 		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
@@ -275,6 +275,8 @@ func https3ClientQUICConfig(opts https3Options) *quic.Config {
 		// quic-go patch 28 (SetQUICAckDecimation): acknowledge the relay's bulk downstream every 10 packets.
 		AckDecimation: opts.ackDecimation,
 	}
+	applyProbeCeiling(c) // 断网快速恢复 (outage_recover.go), off by default
+	return c
 }
 
 // dialHTTPS3 runs phase 1: the QUIC handshake and the relay's SETTINGS.

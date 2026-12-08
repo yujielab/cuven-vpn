@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -164,6 +165,11 @@ func serveSolomon(spec string) error {
 	}
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
+	}
+	// 断网快速恢复 (Solomon reconnect track): the carrier's probe ceiling in ms (quic-go patch 37); the relay's side is
+	// relay:-quic-probe-ceiling=ms.
+	if ms, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil && ms > 0 {
+		wg.SetQUICProbeCeiling(time.Duration(ms) * time.Millisecond)
 	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
