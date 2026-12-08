@@ -218,6 +218,13 @@ func serveH2(l net.Listener, s *fieldlab.WGSetup) {
 
 // runSolomon runs one Solomon trace of arm and returns the proxy's front port (the observer's server port).
 func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, record func(port uint16) (func() string, error)) (string, uint16, error) {
+	// The suffix "-unshaped" turns off the process-wide outer shaping (wg.FullPad and wg.WireShaping, both on by
+	// default and drawing outer sizes from shaping/profile.Active()). One arm runs per process, so this is per arm.
+	fullArm, unshaped := strings.CutSuffix(fullArm, "-unshaped")
+	if unshaped {
+		wg.SetFullPad(false)
+		wg.SetWireShaping(false)
+	}
 	noNest, nested := nestedArm(fullArm)
 	arm, profile := baseArm(noNest)
 	s, err := fieldlab.NewWGSetup()
@@ -679,6 +686,18 @@ func TestClassify(t *testing.T) {
 			row(a+" vs "+ArmV3, arms[a], arms[ArmV3])
 		}
 	}
+	const unshaped = ArmTrm + "-unshaped"
+	if files, _ := filepath.Glob(filepath.Join(out, unshaped, "*.jsonl")); len(files) > 0 {
+		arms[unshaped] = load(t, filepath.Join(out, unshaped))
+	}
+	for _, a := range []string{unshaped} {
+		if len(arms[a]) > 0 && len(arms[ArmH3]) > 0 {
+			row(a+" vs "+ArmH3, arms[a], arms[ArmH3])
+		}
+		if len(arms[a]) > 0 && len(arms[ArmTrm]) > 0 {
+			row(ArmTrm+" vs "+a, arms[ArmTrm], arms[a])
+		}
+	}
 	if len(arms[ArmTrm]) > 0 && len(arms[ArmHySal]) > 0 {
 		row(ArmTrm+" vs "+ArmHySal, arms[ArmTrm], arms[ArmHySal])
 	}
@@ -773,7 +792,7 @@ func TestNested(t *testing.T) {
 		return cells
 	}
 	arms := map[string][]*trace.Trace{}
-	names := []string{ArmV3 + "-nested", ArmTrm + "-nested", ArmV3, ArmTrm, ArmH3 + "-nested", ArmH3}
+	names := []string{ArmV3 + "-nested", ArmTrm + "-nested", ArmV3, ArmTrm, ArmH3 + "-nested", ArmH3, ArmTrm + "-unshaped", ArmHySal}
 	for _, a := range names {
 		arms[a] = load(t, filepath.Join(out, a))
 	}
@@ -781,6 +800,8 @@ func TestNested(t *testing.T) {
 		{ArmV3 + "-nested", ArmH3 + "-nested"}, {ArmTrm + "-nested", ArmH3 + "-nested"},
 		{ArmV3 + "-nested", ArmH3}, {ArmTrm + "-nested", ArmH3},
 		{ArmV3, ArmH3}, {ArmTrm, ArmH3}, // controls: one inner connection per trace
+		// The shaping A/B against the rival: where whole-trace CUMUL saturates, the window scores still rank.
+		{ArmTrm + "-unshaped", ArmH3}, {ArmHySal, ArmH3},
 	} {
 		if len(arms[pair[0]]) == 0 || len(arms[pair[1]]) == 0 {
 			continue
