@@ -23,6 +23,7 @@ type labArm struct{ name, exp string }
 func labArms() []labArm {
 	all := []labArm{
 		{"default", ""},
+		{"udpfec", "udpfec"},
 	}
 	pick := os.Getenv("ROME_UDP_LAB_ARMS")
 	if pick == "" {
@@ -75,7 +76,7 @@ func TestRomeUDPLabDownload(t *testing.T) {
 						t.Fatal(err)
 					}
 					res := runDownload(t, u, link, originQUIC(t, origin.max), 1252, warm, measure)
-					t.Logf("in-process emulation, %v, %s, switches %q: %v; link down %+v", labPath(loss), origin.name, arm.exp, res, link.down.snapshot())
+					t.Logf("in-process emulation, %v, %s, switches %q: %v; link down %+v; udp %+v", labPath(loss), origin.name, arm.exp, res, link.down.snapshot(), s.Stats().UDP)
 				})
 			}
 		}
@@ -100,7 +101,7 @@ func TestRomeUDPLabRealtime(t *testing.T) {
 					t.Fatal(err)
 				}
 				res := runRealtime(t, u, link, originEcho(t), 250, 1000, d)
-				t.Logf("in-process emulation, %v, switches %q: %v", labPath(loss), arm.exp, res)
+				t.Logf("in-process emulation, %v, switches %q: %v; udp %+v", labPath(loss), arm.exp, res, s.Stats().UDP)
 				if loss == 0 && res.loss() > 0.02 {
 					t.Errorf("clean path: %.2f %% of the packets had no echo", res.loss()*100)
 				}
