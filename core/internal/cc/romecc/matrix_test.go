@@ -200,6 +200,9 @@ func TestSimPolicer(t *testing.T) {
 	path := simPath{rate: 6.25e6, owd: simOWD, buffer: 1 << 22, policeRate: token, policeBurst: 30000}
 	rows := append(append([]simRow(nil), simRows...),
 		simRow{name: "lt max 10 %", sender: LossTol, exp: "cc-lt-max=10"},
+		simRow{name: "losstol+police", sender: LossTol, exp: "cc-lt-police"},
+		simRow{name: "lt+c+d+p64+police", sender: LossTol, exp: "cc-rttconfirm,cc-drain,cc-lt-probe=64,cc-lt-police"},
+		simRow{name: "lt+c+d+police", sender: LossTol, exp: "cc-rttconfirm,cc-drain,cc-lt-police"},
 		simRow{name: "brutal at 50", brutal: 6.25e6}, simRow{name: "brutal at 10", brutal: token})
 	for _, loss := range []float64{0, 0.03} {
 		path.loss = loss
@@ -214,6 +217,8 @@ func TestSimPolicer(t *testing.T) {
 				t.Errorf("Brutal at the line's rate sent %.2f bytes per byte delivered: the policer model is off", c.wire)
 			case r.name == "lt max 10 %" && c.wire > 1.25+loss:
 				t.Errorf("losstol capped at 10 %% sent %.2f bytes per byte delivered", c.wire)
+			case r.name == "lt+c+d+police" && c.wire > 1.17:
+				t.Errorf("losstol with the policer guard sent %.2f bytes per byte delivered", c.wire)
 			case r.sender == LossTol && c.wire > 1.45+loss:
 				t.Errorf("%s sent %.2f bytes per byte delivered under the policer", r.name, c.wire)
 			}
