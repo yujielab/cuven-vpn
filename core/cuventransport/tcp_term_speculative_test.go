@@ -73,8 +73,14 @@ func echoes(t *testing.T, stream *http3.RequestStream) {
 func hookVerified(t *testing.T) <-chan struct{} {
 	t.Helper()
 	verified := make(chan struct{}, 8)
-	speculativeTestHook = func() { verified <- struct{}{} }
-	t.Cleanup(func() { speculativeTestHook = nil })
+	hook := func() {
+		select {
+		case verified <- struct{}{}:
+		default: // a late handler after the test: never block it
+		}
+	}
+	speculativeTestHook.Store(&hook)
+	t.Cleanup(func() { speculativeTestHook.Store(nil) })
 	return verified
 }
 

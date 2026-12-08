@@ -86,8 +86,8 @@ func (h *https3Relay) awaitSpeculative(w http.ResponseWriter, r *http.Request, s
 	if err != nil || !hmac.Equal([]byte(authorization), []byte(r.Header.Get("Authorization"))) {
 		return nil, false
 	}
-	if speculativeTestHook != nil {
-		speculativeTestHook()
+	if hook := speculativeTestHook.Load(); hook != nil {
+		(*hook)()
 	}
 	timer := time.NewTimer(tcpTermSpeculativeWait)
 	defer timer.Stop()
@@ -114,4 +114,5 @@ var speculativeServed atomic.Uint64
 func SpeculativeServed() uint64 { return speculativeServed.Load() }
 
 // speculativeTestHook, set only by tests, runs when a speculative stream's bearer has verified, before it waits.
-var speculativeTestHook func()
+// Atomic: a handler of one test may still run while the test's cleanup clears it.
+var speculativeTestHook atomic.Pointer[func()]
