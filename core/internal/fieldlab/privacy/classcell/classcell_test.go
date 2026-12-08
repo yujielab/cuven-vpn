@@ -29,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -108,6 +110,19 @@ func workloadPages(ctx context.Context, seed uint64, fetch fetcher, newPage func
 		newPage()
 	}
 	return fetch(ctx, 2*time.Second)
+}
+
+// appBytes counts the response bytes the workload's client reads, for the per-trace goodput sidecar.
+var appBytes atomic.Int64
+
+// cpuNow is this process's and its reaped children's CPU time (user+system): the whole lab of one trace, both
+// ends and the path, for every arm alike (Hysteria 2's server and client are children).
+func cpuNow() time.Duration {
+	var self, kids syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &self)
+	_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &kids)
+	tv := func(t syscall.Timeval) time.Duration { return time.Duration(t.Nano()) }
+	return tv(self.Utime) + tv(self.Stime) + tv(kids.Utime) + tv(kids.Stime)
 }
 
 func hostIPv4() (netip.Addr, error) {
@@ -321,7 +336,8 @@ func runSolomon(ctx context.Context, fullArm string, seed uint64, dir string, re
 				return err
 			}
 			defer resp.Body.Close()
-			_, err = io.Copy(io.Discard, resp.Body)
+			got, err := io.Copy(io.Discard, resp.Body)
+			appBytes.Add(got)
 			return err
 		}, newPage)
 		tr.CloseIdleConnections()
@@ -394,7 +410,8 @@ func runH3(ctx context.Context, nested bool, seed uint64, dir string, record fun
 			return err
 		}
 		defer resp.Body.Close()
-		_, err = io.Copy(io.Discard, resp.Body)
+		got, err := io.Copy(io.Discard, resp.Body)
+		appBytes.Add(got)
 		return err
 	}, newPage)
 	return stop(), proxy.Addr().Port(), err
@@ -511,7 +528,8 @@ func runHysteria(ctx context.Context, nested bool, seed uint64, dir string, reco
 			return err
 		}
 		defer resp.Body.Close()
-		_, err = io.Copy(io.Discard, resp.Body)
+		got, err := io.Copy(io.Discard, resp.Body)
+		appBytes.Add(got)
 		return err
 	}, newPage)
 	return stop(), proxy.Addr().Port(), err
@@ -548,6 +566,8 @@ func TestCaptureArm(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		appBytes.Store(0)
+		cpu0 := cpuNow()
 		var pcap string
 		var port uint16
 		if b, nested := nestedArm(arm); b == ArmH3 {
@@ -558,6 +578,8 @@ func TestCaptureArm(t *testing.T) {
 			pcap, port, err = runSolomon(ctx, arm, seed, work, func(p uint16) (func() string, error) { return captureOn(work, p) })
 		}
 		cancel()
+		cpu := cpuNow() - cpu0
+		got := appBytes.Load()
 		if err != nil {
 			failed++
 			t.Logf("%s %d: %v", arm, i, err)
@@ -584,6 +606,12 @@ func TestCaptureArm(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.Close()
+		// Sidecar: application bytes read, wire duration, goodput over the wire duration, and lab CPU.
+		meta := fmt.Sprintf(`{"app_bytes":%d,"wire_s":%.3f,"goodput_mbps":%.3f,"cpu_s":%.3f}`+"\n", got,
+			tr.Duration().Seconds(), float64(got)*8/1e6/tr.Duration().Seconds(), cpu.Seconds())
+		if err := os.WriteFile(strings.TrimSuffix(name, ".jsonl")+".meta.json", []byte(meta), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		up, down := tr.Bytes()
 		t.Logf("%s %d: %d records, %v, %d B up, %d B down", arm, i, len(tr.Records), tr.Duration().Round(time.Millisecond), up, down)
 	}
