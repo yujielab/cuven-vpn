@@ -77,3 +77,26 @@ func TestHandshakeReplayOffByDefault(t *testing.T) {
 		t.Fatal("nil memory answered")
 	}
 }
+
+// The memory is one session's (a local of runSession, which only an authorized carrier session reaches): another
+// session, even of the same key and with the same initiation bytes, is never answered from it, and it holds one
+// initiation and one response at most.
+func TestHandshakeReplayPerSession(t *testing.T) {
+	HandshakeReplay.Store(true)
+	t.Cleanup(func() { HandshakeReplay.Store(false) })
+	a, b := newHandshakeReplay(), newHandshakeReplay()
+	init1 := testInitiation(3, 1)
+	a.upstream(init1)
+	a.downstream(testResponse(4, 3))
+	if b.upstream(init1) != nil {
+		t.Fatal("a session was answered from another session's memory")
+	}
+	if a.upstream(init1) == nil {
+		t.Fatal("the session's own resend was not answered")
+	}
+	// A second initiation replaces the first: never more than one of each.
+	a.upstream(testInitiation(3, 2))
+	if a.response != nil || !a.held {
+		t.Fatal("memory beyond one initiation and its response")
+	}
+}

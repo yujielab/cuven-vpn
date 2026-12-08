@@ -249,3 +249,16 @@ scripts/lab/rome-final.sh plan 3                 # each host's PATHS for a run s
   A row that fails on the path loses. The bar is met when no cell is behind and a clear lead holds in a majority
   of the cells both rows ran. Every comparable cell counts (the owner's rule): the resource cells (CPU and peak
   memory per side, launch to ready) are in the tally and are listed in a section of their own.
+
+## The speculative first flight's tell check (`final-tell.sh`)
+
+The speculative first flight stays off by default until this check decides it. `scripts/lab/final-tell.sh run OUT`
+compares three openings against one in-process relay serving a generated decoy site: Solomon with the switch off,
+Solomon with it on, and headless Chromium loading the site over HTTP/3. It runs at two windows (350 ms and 1 s) and
+scores them with the advlab battery.
+
+- **What it needs:** Go, Chromium (`CUVEN_CHROMIUM`; Playwright's build by default) and a non-loopback IPv4 address.
+  No root.
+- **How long it takes:** about 6 minutes at the default `N=100`.
+- **What counts as a tell:** "spec vs browser" scoring above "off vs browser". If "off vs browser" is already at the
+  ceiling, the result is undecided.

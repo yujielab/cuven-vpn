@@ -348,6 +348,8 @@ type itestEnv struct {
 	cfg      Config
 	// pin is the SHA-256 of the relay's leaf certificate (Config.CertificatePin's form).
 	pin []byte
+	// leaf is the relay's leaf certificate (DER).
+	leaf []byte
 }
 
 // itestStart starts the WireGuard server and the relay. relay and opts are
@@ -365,6 +367,7 @@ func itestStart(t *testing.T, relay cuventransport.RelayConfig, opts cuventransp
 	env.roots = roots
 	digest := sha256.Sum256(leaf)
 	env.pin = digest[:]
+	env.leaf = leaf
 	relayUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)

@@ -29,6 +29,18 @@ was made: the numbers below are in-process (loopback, the wg test forwarder) unl
   - At 80 ms RTT, a lost response should now cost about +250 ms, not +5 s.
   - The loss3 cell had no lead (n=30, interval includes 0) only because of these tails: 标准 had a mean of 520 and a
     median of 272. Not re-measured.
+- **Why `-handshake-replay` is safe.**
+  - **The bytes:** the replayed response is bytes the WireGuard server already sent to this client. The relay holds no
+    keys and makes nothing new. The client's WireGuard takes a response only while its handshake waits for one, so a
+    second copy is dropped and it is consumed at most once.
+  - **The memory:** it is a local of `runSession`, which only an authorized carrier session reaches (after the 200),
+    so it holds one entry per session and is freed when the session ends. It answers only a byte-identical
+    initiation that arrives under that session's codec, never another session's or another key's
+    (TestHandshakeReplayPerSession).
+  - **Probers:** probers and unauthorized connections get the decoy before any of this runs, so nothing changes for
+    them.
+  - **What an observer sees:** a response-sized datagram after a resent initiation, as a server that answered it
+    would send.
 - **Pin-only rule.** Speculation now also needs `Config.CertificatePin`. Before the relay's 200, early streams carry
   destinations and first bytes, and a CA-only configuration could hand them to a mis-issued certificate. The lab
   rows carry a pin, so the row is unchanged.
@@ -42,7 +54,9 @@ was made: the numbers below are in-process (loopback, the wg test forwarder) unl
   - spec vs plain H3: 0.999–1.000.
   - **Not decidable in-process.** The reference is quic-go fetching the decoy, not Chrome, and obfuscation is off. The
     baseline is already at the ceiling, so spec cannot be shown to add or remove a tell. Spec only changes which
-    Solomon opening an observer sees. Deciding it needs real browser traces in the lab.
+    Solomon opening an observer sees. Deciding it needs real browser traces: `scripts/lab/final-tell.sh` (Chromium over
+    HTTP/3 to the same relay's decoy site; about 6 min at N=100). The smoke run at n=5 had off vs browser already at
+    1.000, so the full run may come back undecided. The switch stays off by default until it decides.
 
 ## 2. The 68 s page stall (0e4b288), reviewed
 

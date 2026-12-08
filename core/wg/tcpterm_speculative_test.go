@@ -25,6 +25,12 @@ const specDelay = 50 * time.Millisecond
 // app remembers the relay granting spc.
 func specStart(t *testing.T, offer cuventransport.NegSet) *itestEnv {
 	t.Helper()
+	return specStartWith(t, offer, cuventransport.HTTPS3Options{})
+}
+
+// specStartWith is specStart with the relay's HTTPS/3 options (a decoy site, for the tell check).
+func specStartWith(t *testing.T, offer cuventransport.NegSet, opts cuventransport.HTTPS3Options) *itestEnv {
+	t.Helper()
 	allow := []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
 	if own, ok := hostAddr(); ok {
 		allow = append(allow, netip.PrefixFrom(own, 32))
@@ -32,7 +38,7 @@ func specStart(t *testing.T, offer cuventransport.NegSet) *itestEnv {
 	env := itestStart(t, cuventransport.RelayConfig{
 		Negotiation: cuventransport.Negotiation{Offer: offer},
 		EgressAllow: allow,
-	}, cuventransport.HTTPS3Options{})
+	}, opts)
 	env.quic.delay.Store(int64(specDelay))
 	// 握手合并 is the push's default; the tests of this package may leave it off.
 	optimistic, speculative, coalesce := tcpTermOptimistic.Load(), tcpTermSpeculative.Load(), coalescing.Load()
