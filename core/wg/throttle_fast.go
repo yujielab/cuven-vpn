@@ -4,8 +4,6 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
-
-	"github.com/yujielab/cuven-vpn/core/internal/crash"
 )
 
 // The fast throttle path (R18 robustness, udp-throttle; a PROPOSAL, both switches off by default).
@@ -44,8 +42,10 @@ import (
 // probation and a verdict in force take the same shortcut. The signature only decides when the A/B starts; the
 // A/B decides whether TCP stays, so a false signature costs one short trial per verdictBase, never a wrong carrier.
 //
-// When the A/B moves the tunnel, TCP 加速's terminated connections are reset at once: they live on the old QUIC
-// connection, which is kept for retireDelay and is the throttled one.
+// Not done, on purpose: resetting TCP 加速's terminated connections at the move (tcpTerm.reset from the supervisor)
+// so they need not crawl on the retired, throttled QUIC connection for retireDelay. Tried at 3d11b09 and measured
+// (n=10, UDP policed to 1 Mbit/s mid-transfer): after the reset no inner TCP carried data again for the rest of the
+// run, on either carrier, so the A/B saw an idle TCP and returned to QUIC. Removed; the cause is not yet found.
 //
 // Tells: none beyond the controller's own A/B (a TCP connection to the relay's port during a QUIC session, which
 // today's remedy 2 already opens, later). The sampler reads counters only; nothing is sent, persisted or logged.
@@ -303,13 +303,6 @@ func (m *carrierManager) fastRemedy(ctx context.Context, s *supervisor, ac *acti
 		}
 		if m.applyRemedy(ctx, s, ac, hint, k, now) || k.final() {
 			fastRemedies.Add(1)
-			if m.current.Load() != ac && m.trm != nil {
-				// The carrier changed. TCP 加速's terminated connections live on the old QUIC connection, which
-				// stays open for retireDelay and is throttled: reset them now, so the device's TCP reconnects over
-				// the new carrier at once instead of crawling on the old one for two more seconds first.
-				trm := m.trm
-				crash.Go("wg/throttle_fast: trm.reset", trm.reset)
-			}
 			return
 		}
 	}
