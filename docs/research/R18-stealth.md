@@ -15,13 +15,16 @@ convenience/latency edge (§2). The active-probing divergence I found against VL
 hardening (it was reference-stack-dependent — Go references only, §1), so I withdrew it as a candidate; what
 remains there is only a structural/argued distinguisher (SNI authority / SNI→IP), not a demonstrated lead. Passive
 separability and FET are measured ties/non-leads; Solomon already shapes to the exact plain-H3 profile and still
-ties HY2 at the AUC ceiling. **The one large lead is in IP-block recovery (§2b): under a real IP blackhole, the
-best rival (a sing-box urltest group) is down for its probe interval (~3 min, measured), while Solomon's shipped
-multi-address failover recovers in 2.4 s (n=12, measured) — ~75×, both sides same lab.** It is **realizable but
-not realized**: it needs ≥2 relay endpoints reaching the client, which the default single-relay deployment
-(DECISIONS: "no second relay") does not provide — no client code needed, a deployment decision. Remaining work:
-tlab's retrained-classifier AUC on my sha (confirms the ceiling). This is the honest list the owner asked for, not
-a hype list.
+ties HY2 at the AUC ceiling. **The one large lead is in IP-block recovery (§2b): under a real IP blackhole the best
+rival (a sing-box urltest group) recovers in ~1.5–3 min (median ~97 s, bound ~187 s, measured), while Solomon's
+default-on REL-A address race recovers in ~2.1–2.4 s (measured, 5/5 and 12/12) — ~40× at the rival's median, ~78×
+at its bound, both sides same lab.** It is **not realized today** (every shipped client is single-endpoint, because
+a code's host is a numeric IP in every mode) but is **realized by a default-off, backward-compatible multi-pinned-IP
+change prototyped on this branch** (code `ha` field + core + mobile + Swift[unbuilt] + installer/cuvenctl, with
+DNS-merge hardening and verified multi-homed reply-source). It then still needs the owner/robustness to land it and
+an operator to deploy a second relay endpoint and reissue codes with `--extra-address`. Remaining work: the lead's
+independent review of the prototype, and tlab's retrained-classifier AUC on my sha (confirms the ceiling). This is
+the honest list the owner asked for, not a hype list.
 
 Rivals: Hysteria 2 (Brutal, Salamander), NaiveProxy, Xray VLESS-Reality, TUIC, WireGuard, plain HTTP/3.
 
@@ -154,42 +157,70 @@ outcome is argued, not measured).
 
 ---
 
-## 2b. IP-block resilience (area 2) — a REALIZABLE large lead, measured in the mechanism, gated on deploying a second relay
+## 2b. IP-block resilience (area 2) — a large lead in the mechanism; realized by a default-off multi-pinned-IP change
 
-This is the strongest candidate from the push. Two things had to be measured together, and both now are:
+This is the strongest candidate from the push. An independent re-check corrected three things in the first write-up
+(a broken rival test, the wrong Solomon mechanism, and a wrong "domain gives you two endpoints for free" premise);
+the numbers below are the re-measured ones.
 
-**The best rival is down for minutes under a real IP block.** A real IP block is a **blackhole** (the censor drops
-packets; no RST). Measured: a sing-box **urltest** group over two servers (defaults), server 1 blackholed
-mid-transfer, **did not route new flows to the live server within 120 s** — recovery is bounded by its probe
-interval (default **3 min**), because new connections keep selecting the stale "best" and stall. (If server 1 is
-*killed* → instant RST instead, it re-selects in ~150 ms; but a real block does not send RST.)
-`results/rivals/ip-block/2026-12-08-urltest-recovery.md`.
+**The best rival is down for minutes under a real IP block.** A real IP block is a **blackhole** (every packet
+dropped, no RST). Measured with nftables blocking the in-use server at the packet level (`TestRivalUrltestIPBlock`,
+rewritten after the first harness forwarded server 2 to the wrong address): a sing-box **urltest** group over two
+servers (defaults), in-use server blackholed, recovers only when its health check next runs —
+**median ≈ 97 s over a randomly-timed block, bound ≈ 187 s** (= the 180 s default interval + a ~6.7 s probe
+timeout; the harness blocks just after baseline, so all five runs hit the ~187 s near-worst case). syn-drop that
+leaves the established flow up is not an outage (~100 ms); a *killed* server sends RST and re-selects per-connection
+(~100–200 ms) — but a real block does neither. `results/rivals/ip-block/2026-12-08-urltest-recovery.md`.
 
-**Solomon's shipped multi-address failover recovers in 2.4 s.** `carriers_race.go` (`connectAnyOn` + `freezeOrder`)
-already fails over across the addresses a relay hostname resolves to, driven by the carrier's stall detection — no
-/64 hopping, no unwired arbiter. Measured (`TestIPBlockMultiAddrRecovery`, `core/wg`): a relay hostname with two
-live addresses, the address in use **blackholed** mid-session, **recovery = 2.4 s, 12/12 runs** (endpoint moved
-127.0.0.1 → 127.0.0.2). `results/rivals/ip-block/2026-12-08-solomon-multiaddr-recovery.md`.
+**Solomon recovers in ~2.1–2.4 s, via the default-on REL-A address race (not freezeOrder).** The driver is the
+address race (`address_race.go`, `addressRaceOff` default false): a mature session recovers in 2.4 s with no
+IP-freeze recorded, and with the race off it takes 6.01 s. Measured with two relay addresses and the in-use one
+blackholed mid-session: **2.4 s (grid-limited by the test's 1 s+200 ms polling; true ~2.1–2.4 s), 5/5 and 12/12**
+(`TestIPBlockPinnedAlternateRecovery`, `TestIPBlockMultiAddrRecovery`, `core/wg`).
+`results/rivals/ip-block/2026-12-08-solomon-multiaddr-recovery.md`.
 
-**So the lead is 2.4 s vs ~3 min (~75×), measured on both sides in the same lab** — the only large lead in this
-report. **But it is NOT realized in the default deployment**: the default is a **single relay** (DECISIONS.md:
-"no second relay"), so the client has no second address to fail over to, and under an IP block it dies like a
-single-server rival. Realizing the lead needs ≥2 relay endpoints reaching the client — via ≥2 DNS A/AAAA records
-(a second relay instance sharing the WG key) or the sealed **endpoint bulletins** (`core/bulletin`, DESIGN15 I9 —
-built, 实验性/off; needs the module source on R2). **No client code is needed** (the failover ships); the blocker
-is a deployment/resourcing decision the owner currently rules out. Sizing: stand up a second relay endpoint (same
-key) + publish it (2 A records, or enable bulletins on R2); the client side is done.
+**So the lead is ~2 s vs ~1.5–3 min — ~40× at the rival's expected median, ~78× at its bound** (not a single
+"75×"). The best realistic rival config does not close it: sing-box's switch is ticker-bound (no reactive
+re-select on a silent failure), so even an aggressive 30 s interval gives ~15 s (and a 10 s interval ~5 s) while
+adding a periodic probe-URL beacon that defaults avoid; nothing makes blackhole recovery sub-second. mihomo /
+Clash.Meta url-test+fallback share this architecture (periodic health check governs selection; default interval
+300 s, lazy on) — cited, not independently measured (its docs note a dial-failure-triggered recheck that *may*
+recover in seconds rather than the full interval, still far above ~2 s).
 
-Note: the separate /64 endpoint-hopping path (`netpath.HopAddress`/`QUICConn.Hop`, `hop.go`) is also built and
-tested (`TestQUICConnHop` does a real 127.0.0.1→127.0.0.2 hop) but its client auto-trigger is **unwired**
-(`carriers_throttle.go:692`) and it needs a routed IPv6 /64; it is a *different*, not-yet-wired path and is not
-what the 2.4 s result uses. And it is **not needed** for this lead: a live `QUICConn.Hop` migration costs only
-~341 µs (`TestHopMigrationLatency`, n=10), but it excludes the ~2 s stall detection that dominates either path, so
-wiring it would save only the reconnect handshake, not the recovery time — the shipped multi-address reconnect
-already delivers the 2.4 s lead. Tells to measure once a second endpoint is deployed: destination-address churn across
-the relay's addresses, and the failover cadence. Container note: no `ip`/`tc` (no netns/netem), so RTT/loss is the
-in-process path, not kernel netem; the 2.4 s is stall-detection-dominated and RTT-insensitive at these scales.
-Full details: `results/rivals/ip-block/`.
+**What was wrong before, and why the lead is not free.** The code's `h` field is a **numeric IP**
+(`cuvenpayload.validHost`), so the shipped app hands the core **one** `ip:port` in every mode — 标准 as well as
+高安全/智能 (which require a numeric host). A relay *domain* does not reach the client as a resolvable name, so
+there is no "A+AAAA gives two endpoints for free". **Today every shipped client is single-endpoint and dies like a
+single-server rival under an IP block.**
+
+**Realized by a default-off, backward-compatible multi-pinned-IP change (this track, prototyped on the branch).**
+A client that holds ≥2 numeric relay addresses gets the 2.4 s recovery in every mode. The change carries 1–2 extra
+pinned IPs end to end, and does nothing when none is configured:
+- **code** — optional `ha` field in CUVEN1 codes (`cuvenpayload`); a pre-`ha` app rejects a code that uses it
+  (unknown key, exactly like the earlier Rome `r`), and a code without it is byte-identical to today.
+- **core** — `Config.AlternateEndpoints` → the REL-A race over primary + alternates
+  (`TestIPBlockPinnedAlternateRecovery` = 2.4 s with a numeric primary, no DNS).
+- **mobile / Swift** — `Engine.SetAlternateEndpoints`; the resolve seam hands the core the full list in every mode.
+  (Swift is written but UNBUILT here — no Xcode; the measured path is the Go core.)
+- **operator** — `cuven-install.sh --extra-address A[,A2]`, `cuvenctl` embeds `ha` in reissued codes
+  (`scripts/vps/test` green).
+- **DNS hardening** — a reconnect re-resolve now MERGES with the pinned alternates and last-known-good instead of
+  replacing (bounded 5 s lookup), so a poisoned/empty/hanging answer cannot drop the good address
+  (`TestResolveAndMergeDNSHardening`).
+- **reply-source verified** — a wildcard (multi-homed) relay replies from the dialed address on QUIC (quic-go
+  IP_PKTINFO) and TCP (`TestMultiHomedRelayReplySource*`), so two addresses of one relay actually fail over.
+
+**Still gated on:** (1) the owner/robustness landing this change after review; (2) the operator deploying a second
+reachable relay endpoint (a second IP on the same host, or a second relay sharing the code's keys) and reissuing
+codes with `--extra-address`. The client machinery is done and measured; the remaining blocker is a
+deployment/resourcing decision plus the review.
+
+Note: the separate /64 endpoint-hopping path (`QUICConn.Hop`, `hop.go`) is built but its auto-trigger is unwired
+and it needs a routed IPv6 /64; it is **not needed** here — a live hop costs ~341 µs (`TestHopMigrationLatency`) but
+excludes the ~2 s stall detection that dominates, so it would save only a handshake, not the recovery time.
+Container note: only `nft` is present (no `tc`/netem), so blocks are real nftables packet drops but RTT/loss is not
+shaped; the ~2 s is stall-detection-dominated and RTT-insensitive at these scales. Full details:
+`results/rivals/ip-block/`.
 
 ---
 

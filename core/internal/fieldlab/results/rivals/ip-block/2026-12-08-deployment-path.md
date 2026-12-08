@@ -1,9 +1,25 @@
-# IP-block lead — deployment path (code-grounded, research only)
+# IP-block lead — deployment path (code-grounded)
 
 Baseline dev 314acd61 (Cuven 0.2.1 build 327). All line refs at that tree.
-No product code written. This answers: what must an operator deploy so the
-2.4s multi-address IP-block recovery (§2b) is actually available to a user,
-and what blocks it today.
+
+> **CORRECTION (supersedes the TL;DR table below).** The "domain install → A+AAAA
+> → two endpoints for free" path in the table does **not** exist: a CUVEN1 code's
+> host (`h`) is a **numeric IP** (`cuvenpayload.validHost`), never a domain, so the
+> iOS resolver (`TunnelEndpoint.resolve(host: profile.host)`) gets one IP literal
+> and returns **one** endpoint in every mode — a relay domain is only ever the TLS
+> `sni`, not the dialed name. So **every shipped client is single-endpoint today**,
+> not just the IP-only/enroll and high-security rows. The realization is therefore
+> **not** "use a domain with ≥2 DNS records" but the **multi-pinned-IP change**
+> (code `ha` field → `Config.AlternateEndpoints` → the REL-A race), now prototyped
+> on `claude/r18-fable-stealth` and measured at 2.4 s for a numeric-primary client
+> (`TestIPBlockPinnedAlternateRecovery`). An operator realizes it by deploying a
+> second relay endpoint and reissuing codes with `cuven-install.sh --extra-address`.
+> The rest of this note (relay bind, iOS resolver mechanics, freezeOrder/REL-A, the
+> security-mode numeric-IP rule) is still accurate and explains *why* the change is
+> shaped as pinned numeric alternates.
+
+This answers: what must an operator deploy so the ~2.4 s multi-address IP-block
+recovery (§2b) is actually available to a user, and what blocks it.
 
 ## TL;DR for the owner
 
