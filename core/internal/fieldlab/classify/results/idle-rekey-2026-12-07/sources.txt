@@ -1,4 +1,0 @@
-solomon-h3-idle-with 8dc19ea8 local merge of decide a858687c + agile 36dacec5 (before decision b)
-solomon-h3-idle-without 8ebf0402 local merge of decide a858687c + agile 2c1a6bd4 (decision b; the builds differ by that commit only: 3 files, +75/-5)
-solomon-h3-idle-without-b 8ebf0402 as without (the interleaved null's second arm)
-chromium-h3-idle 8ebf0402 the without build's harness (Chromium baseline)
