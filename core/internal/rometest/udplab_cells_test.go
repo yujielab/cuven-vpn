@@ -1,0 +1,110 @@
+package rometest
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
+)
+
+// labExp sets the experiment switches for one cell (client and relay share the process's set).
+func labExp(t testing.TB, csv string) {
+	t.Helper()
+	exp.Set(csv)
+	t.Cleanup(func() { exp.Set("") })
+}
+
+// labArm is one switch set a cell runs with.
+type labArm struct{ name, exp string }
+
+// labArms are the switch sets the cells compare; ROME_UDP_LAB_ARMS=name,name picks some.
+func labArms() []labArm {
+	all := []labArm{
+		{"default", ""},
+	}
+	pick := os.Getenv("ROME_UDP_LAB_ARMS")
+	if pick == "" {
+		return all
+	}
+	var out []labArm
+	for _, a := range all {
+		for _, p := range strings.Split(pick, ",") {
+			if a.name == p {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func lossName(l float64) string {
+	switch l {
+	case 0:
+		return "clean"
+	case 0.03:
+		return "loss3"
+	case 0.10:
+		return "loss10"
+	}
+	return "loss"
+}
+
+// The inner QUIC download cell (in-process emulation): goodput of a NewReno inner download across the tunnel.
+// origin-1200 is an origin that keeps 1200-byte packets (most of the Internet's QUIC servers), origin-pmtud one
+// that grows them to what its path to the relay takes (quic-go, the field lab's origin: 1452 on loopback).
+func TestRomeUDPLabDownload(t *testing.T) {
+	warm, measure := 2*time.Second, 6*time.Second
+	losses := []float64{0}
+	if labLong() {
+		warm, measure = 3*time.Second, 17*time.Second
+		losses = []float64{0, 0.03, 0.10}
+	}
+	for _, origin := range []struct {
+		name string
+		max  int
+	}{{"origin-1200", 1200}, {"origin-pmtud", 0}} {
+		for _, loss := range losses {
+			for _, arm := range labArms() {
+				t.Run(origin.name+"/"+arm.name+"/"+lossName(loss), func(t *testing.T) {
+					labExp(t, arm.exp)
+					s, link, _ := labSession(t, labPath(loss), Options{})
+					u, err := s.OpenUDP()
+					if err != nil {
+						t.Fatal(err)
+					}
+					res := runDownload(t, u, link, originQUIC(t, origin.max), 1252, warm, measure)
+					t.Logf("in-process emulation, %v, %s, switches %q: %v; link down %+v", labPath(loss), origin.name, arm.exp, res, link.down.snapshot())
+				})
+			}
+		}
+	}
+}
+
+// The real-time cell (in-process emulation): 250 packets a second of 1000 bytes echoed by the origin.
+func TestRomeUDPLabRealtime(t *testing.T) {
+	d := 4 * time.Second
+	losses := []float64{0}
+	if labLong() {
+		d = 20 * time.Second
+		losses = []float64{0, 0.03, 0.10}
+	}
+	for _, loss := range losses {
+		for _, arm := range labArms() {
+			t.Run(arm.name+"/"+lossName(loss), func(t *testing.T) {
+				labExp(t, arm.exp)
+				s, link, _ := labSession(t, labPath(loss), Options{})
+				u, err := s.OpenUDP()
+				if err != nil {
+					t.Fatal(err)
+				}
+				res := runRealtime(t, u, link, originEcho(t), 250, 1000, d)
+				t.Logf("in-process emulation, %v, switches %q: %v", labPath(loss), arm.exp, res)
+				if loss == 0 && res.loss() > 0.02 {
+					t.Errorf("clean path: %.2f %% of the packets had no echo", res.loss()*100)
+				}
+			})
+		}
+	}
+}
