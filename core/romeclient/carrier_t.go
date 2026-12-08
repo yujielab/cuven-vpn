@@ -62,7 +62,7 @@ type tCarrier struct {
 // dialT dials carrier T to addr. There is no 0-RTT on T: a resumed TLS session saves the full handshake only.
 func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.ClientSessionCache) (*tCarrier, error) {
 	l := &cfg.Link
-	d := &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}
+	d := &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive, Control: tControl(tLowat())}
 	raw, err := d.DialContext(ctx, "tcp", addr.String())
 	if err != nil {
 		return nil, err
@@ -213,6 +213,9 @@ func (t *tCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	req = req.WithContext(rctx)
 	req.Body = pr
+	if n := tFrame(); n > 0 {
+		req.Body = smallReads{pr, n}
+	}
 	req.ContentLength = -1
 	s := &tStream{w: pw, body: newLazyBody(), rsp: make(chan response, 1), cancel: cancel}
 	go func() {

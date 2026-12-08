@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -66,6 +67,12 @@ var rows = []row{
 	{"drain-qcap", "bbrq", "up-cc=bbrq,cc-rttconfirm,cc-drain,cc-qcap"},
 	{"lt-drain", "losstol", "up-cc=losstol,cc-rttconfirm,cc-drain,cc-lt-probe=64,cc-lt-ptest"},
 	{"lt-drain-qcap", "losstol", "up-cc=losstol,cc-rttconfirm,cc-drain,cc-lt-probe=64,cc-lt-ptest,cc-qcap"},
+	// Carrier T's queues outside congestion control (TestRPMCarrierT).
+	{"t-lowat", "bbrq", "t-lowat"},
+	{"t-lowat-4k", "bbrq", "t-lowat=4096"},
+	{"t-lowat-frame", "bbrq", "t-lowat,t-frame"},
+	{"t-lowat4k-frame4k", "bbrq", "t-lowat=4096,t-frame=4096"},
+	{"t-lowat4k-frame16k", "bbrq", "t-lowat=4096,t-frame=16384"},
 }
 
 func pick[T any](env string, all []T, name func(T) string) []T {
@@ -91,13 +98,19 @@ func runs() int {
 
 // lab is one relay with one user, an origin, and the path in front of the relay.
 type lab struct {
-	link   rome.Link
-	origin string
-	path   *path
-	tls    *tls.Config
+	link    rome.Link
+	origin  string
+	path    *path
+	tls     *tls.Config
+	carrier romeclient.CarrierKind
+	ns      string // carrier T's lab namespace
 }
 
 func newLab(t *testing.T, sender string, queue int) *lab {
+	return newLabOn(t, sender, queue, romeclient.CarrierQ)
+}
+
+func newLabOn(t *testing.T, sender string, queue int, carrier romeclient.CarrierKind) *lab {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -139,8 +152,15 @@ func newLab(t *testing.T, sender string, queue int) *lab {
 		return c
 	}
 	udp, upstream := listen(), listen()
-	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
+	p := newPath(newBottleneck(labRate, labOWD, queue), newBottleneck(labRate, labOWD, queue))
+	var tcp net.Listener
+	var ns string
+	if carrier == romeclient.CarrierT {
+		// Carrier T over kernel TCP on a shaped IP link; the relay's TCP listener is in the lab namespace.
+		tp := newTunPath(t, p, os.Getenv("RPMLAB_RELAY_TCP_CC"))
+		tcp = tp.listenIn(t)
+		ns = tp.ns
+	} else if tcp, err = net.Listen("tcp4", "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -150,7 +170,6 @@ func newLab(t *testing.T, sender string, queue int) *lab {
 			cuventransport.RelayConfig{Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort()},
 			cuventransport.HTTPS3Options{Rome: server})
 	}()
-	p := newPath(newBottleneck(labRate, labOWD, queue), newBottleneck(labRate, labOWD, queue))
 	t.Cleanup(func() {
 		p.close()
 		cancel()
@@ -159,9 +178,13 @@ func newLab(t *testing.T, sender string, queue int) *lab {
 		case <-time.After(5 * time.Second):
 		}
 	})
-	front := p.forward(t, udp.LocalAddr().(*net.UDPAddr))
-	l.Port = uint16(front.Port)
-	lb := &lab{link: l, path: p, tls: serverTLS}
+	if carrier == romeclient.CarrierT {
+		a := tcp.Addr().(*net.TCPAddr)
+		l.Port, l.Carriers, l.Hosts = uint16(a.Port), rome.CarrierTCP, []netip.Addr{netip.MustParseAddr(tunPeer)}
+	} else {
+		l.Port = uint16(p.forward(t, udp.LocalAddr().(*net.UDPAddr)).Port)
+	}
+	lb := &lab{link: l, path: p, tls: serverTLS, carrier: carrier, ns: ns}
 	lb.origin = startOrigin(t)
 	return lb
 }
@@ -252,14 +275,17 @@ type rpmResult struct {
 	p90    time.Duration
 	mbit   float64
 	probes int
+	// qUp and qDown are the bottlenecks' median queues (ms) over the window, sampled every millisecond.
+	qUp, qDown float64
 }
 
 // measureRPM is one run of the rpm (down) or rpm-up cell.
-func measureRPM(t *testing.T, lb *lab, down bool) (rpmResult, error) {
+func measureRPM(t *testing.T, lb *lab, dir string) (rpmResult, error) {
+	down := dir == "down"
 	ctx, cancel := context.WithTimeout(context.Background(), labWarm+labWin+30*time.Second)
 	defer cancel()
 	s := romeclient.New(romeclient.Config{Link: lb.link, Tickets: romeclient.NewTicketStore(lb.link),
-		Order: []romeclient.CarrierKind{romeclient.CarrierQ}})
+		Order: []romeclient.CarrierKind{lb.carrier}})
 	defer s.Close()
 	if err := s.Start(ctx); err != nil {
 		return rpmResult{}, fmt.Errorf("start: %w", err)
@@ -283,13 +309,24 @@ func measureRPM(t *testing.T, lb *lab, down bool) (rpmResult, error) {
 	defer bcancel()
 	var c counter
 	bulkErr := make(chan error, 1)
-	go func() { bulkErr <- bulk(bctx, s, lb.origin, down, &c) }()
+	if dir != "idle" {
+		go func() { bulkErr <- bulk(bctx, s, lb.origin, down, &c) }()
+	}
 	select {
 	case <-time.After(labWarm):
 	case err := <-bulkErr:
 		return rpmResult{}, fmt.Errorf("bulk: %w", err)
 	}
+	if os.Getenv("RPMLAB_SS") != "" && lb.ns != "" {
+		go func() {
+			time.Sleep(labWin / 2)
+			out, _ := exec.Command("ss", "-tinm", "dst", tunPeer).CombinedOutput()
+			peer, _ := exec.Command("ip", "netns", "exec", lb.ns, "ss", "-tinm", "src", tunPeer).CombinedOutput()
+			t.Logf("client sockets:\n%s\nrelay sockets:\n%s", out, peer)
+		}()
+	}
 	start, from := time.Now(), c.n.Load()
+	stopSample := lb.path.sample()
 	var rtts []time.Duration
 	for time.Since(start) < labWin {
 		t0 := time.Now()
@@ -307,13 +344,14 @@ func measureRPM(t *testing.T, lb *lab, down bool) (rpmResult, error) {
 	}
 	mbit := float64(c.n.Load()-from) * 8 / time.Since(start).Seconds() / 1e6
 	bcancel()
-	if mbit < labRate/1e6/10 {
+	qUp, qDown := stopSample()
+	if dir != "idle" && mbit < labRate/1e6/10 {
 		return rpmResult{}, fmt.Errorf("the bulk flow moved %.1f Mbit/s: the line was not loaded", mbit)
 	}
 	slices.Sort(rtts)
 	med := rtts[len(rtts)/2]
 	return rpmResult{rpm: 60_000 / (float64(med) / float64(time.Millisecond)), median: med,
-		p90: rtts[len(rtts)*9/10], mbit: mbit, probes: len(rtts)}, nil
+		p90: rtts[len(rtts)*9/10], mbit: mbit, probes: len(rtts), qUp: qUp, qDown: qDown}, nil
 }
 
 type labPath struct {
@@ -328,8 +366,13 @@ func setExp(t *testing.T, csv string) {
 	t.Cleanup(func() { exp.Set("") })
 }
 
-func TestRPM(t *testing.T) {
-	dirs := pick("RPMLAB_DIRS", []string{"down", "up"}, func(s string) string { return s })
+func TestRPM(t *testing.T) { testRPM(t, romeclient.CarrierQ, "") }
+
+// TestRPMCarrierT is TestRPM on carrier T, over forwardTCP: the queues outside congestion control.
+func TestRPMCarrierT(t *testing.T) { testRPM(t, romeclient.CarrierT, "T ") }
+
+func testRPM(t *testing.T, carrier romeclient.CarrierKind, tag string) {
+	dirs := pick("RPMLAB_DIRS", []string{"idle", "down", "up"}, func(s string) string { return s })
 	for _, p := range pick("RPMLAB_PATHS", labPaths, func(p labPath) string { return p.name }) {
 		for _, dir := range dirs {
 			for _, r := range pick("RPMLAB_ROWS", rows, func(r row) string { return r.name }) {
@@ -338,32 +381,23 @@ func TestRPM(t *testing.T) {
 					var rpms []float64
 					var line string
 					for i := 0; i < runs(); i++ {
-						lb := newLab(t, r.sender, p.queue)
-						res, err := measureRPM(t, lb, dir == "down")
+						lb := newLabOn(t, r.sender, p.queue, carrier)
+						res, err := measureRPM(t, lb, dir)
 						lb.path.close()
 						if err != nil {
 							t.Errorf("run %d: %v", i, err)
 							continue
 						}
 						rpms = append(rpms, res.rpm)
-						line += fmt.Sprintf("  [%.0f: p50 %.0f p90 %.0f ms, %.1f Mbit/s, maxQ %.0f ms]", res.rpm,
-							ms(res.median), ms(res.p90), res.mbit, queueMs(lb.path, dir == "down"))
+						line += fmt.Sprintf("  [%.0f: p50 %.1f p90 %.0f ms, queue p50 up %.1f down %.1f, rest %.1f ms, %.1f Mbit/s]",
+							res.rpm, ms(res.median), ms(res.p90), res.qUp, res.qDown,
+							ms(res.median)-ms(2*labOWD)-res.qUp-res.qDown, res.mbit)
 					}
-					t.Logf("RPM %-5s %-4s %-14s median %4.0f of 750 (n=%d)%s", p.name, dir, r.name, median(rpms), len(rpms), line)
+					t.Logf(tag+"RPM %-5s %-4s %-14s median %4.0f of 750 (n=%d)%s", p.name, dir, r.name, median(rpms), len(rpms), line)
 				})
 			}
 		}
 	}
-}
-
-func queueMs(p *path, down bool) float64 {
-	b := p.up
-	if down {
-		b = p.down
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return float64(b.maxQ) / b.rate * 1000
 }
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
