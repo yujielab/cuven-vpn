@@ -1,0 +1,242 @@
+//go:build advlab
+
+package wg
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+)
+
+// TestH3LossLab reproduces the matrix's in-tunnel HTTP/3 cell at 10 % loss in process: a Solomon client and relay
+// (HTTPS/3 carrier) over advlab/emulate links (20 Mbit/s, 80 ms, random loss both ways), and an inner quic-go
+// HTTP/3 bulk download from a server behind the WireGuard server, carried as raw IPv4/UDP packets through the
+// tunnel. It logs each run's goodput and the carrier's capsule and datagram counts, and counts collapses (a run
+// under H3LAB_COLLAPSE Mbit/s, 1 by default; the lab's collapsed runs were 0.34).
+//
+//	CUVEN_PERF=1 H3LAB_N=30 go test -tags advlab ./wg -run '^TestH3LossLab$' -count=1 -timeout 0 -v
+//
+// H3LAB_LOSS (0.10), H3LAB_SECONDS (10), H3LAB_COVER (1: 平衡, the app default; 0: off).
+func TestH3LossLab(t *testing.T) {
+	perfRequire(t)
+	n := envInt("H3LAB_N", 10)
+	loss := 0.10
+	if v, err := strconv.ParseFloat(os.Getenv("H3LAB_LOSS"), 64); err == nil {
+		loss = v
+	}
+	measure := time.Duration(envInt("H3LAB_SECONDS", 10)) * time.Second
+	collapse := 1.0
+	if v, err := strconv.ParseFloat(os.Getenv("H3LAB_COLLAPSE"), 64); err == nil {
+		collapse = v
+	}
+	level := cover.Balanced
+	if os.Getenv("H3LAB_COVER") == "0" {
+		level = cover.Off
+	}
+	collapsed := 0
+	for i := range n {
+		cfg := ccSymmetric(80*time.Millisecond, 20_000_000, loss)
+		upLink, downLink := emulate.NewLink(cfg, uint64(2*i+101)), emulate.NewLink(cfg, uint64(2*i+102))
+		var mbit float64
+		var c string
+		t.Run(fmt.Sprintf("run%d", i), func(t *testing.T) {
+			p := ccPath(ccController{name: "newreno"}, upLink, downLink, nil)
+			p.level = level
+			env := perfStart(t, p)
+			mbit = h3LossRun(t, env, 3*time.Second, measure)
+			k := env.client.Counters()
+			c = fmt.Sprintf("capsules %d (drops %d), datagrams %d", k.CapsulesSent, k.CapsuleDrops, k.DatagramsSent)
+		})
+		if mbit < collapse {
+			collapsed++
+		}
+		t.Logf("run %2d: %6.2f Mbit/s  %s", i, mbit, c)
+	}
+	t.Logf("SUMMARY loss %.0f %%, n=%d: %d collapsed (< %.1f Mbit/s)", loss*100, n, collapsed, collapse)
+}
+
+func envInt(name string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+// h3LossRun serves an HTTP/3 bulk origin behind the WireGuard server and downloads from it through the tunnel.
+func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client, server := netip.MustParseAddr(itestClient), netip.MustParseAddr(itestServer)
+	serverPC := newTunPacketConn(ctx, netip.AddrPortFrom(server, 443), env.server.tun.inject,
+		func(ctx context.Context) ([]byte, error) {
+			select {
+			case p := <-env.server.tun.egress:
+				return p, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+	clientPC := newTunPacketConn(ctx, netip.AddrPortFrom(client, 40000), env.client.WritePacket, env.client.ReadPacket)
+	filler := make([]byte, 32<<10)
+	srv := &http3.Server{
+		TLSConfig:  http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{h3LabCert(t)}}),
+		QUICConfig: &quic.Config{InitialPacketSize: 1200},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			for {
+				if _, err := w.Write(filler); err != nil {
+					return
+				}
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(serverPC) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	tr := &quic.Transport{Conn: clientPC}
+	t.Cleanup(func() { _ = tr.Close() })
+	h3 := &http3.Transport{
+		QUICConfig:      &quic.Config{InitialPacketSize: 1200},
+		TLSClientConfig: &tls.Config{ServerName: "origin.lab", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, //nolint:gosec // lab origin
+		Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+			return tr.DialEarly(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, 443)), tlsCfg, cfg)
+		},
+	}
+	t.Cleanup(func() { _ = h3.Close() })
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://origin.lab/bulk", nil)
+	rsp, err := h3.RoundTrip(req)
+	if err != nil {
+		t.Logf("h3 request: %v", err)
+		return 0
+	}
+	defer rsp.Body.Close()
+	var count atomic.Int64
+	go func() {
+		buf := make([]byte, 64<<10)
+		for {
+			k, err := rsp.Body.Read(buf)
+			count.Add(int64(k))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(warm)
+	from, begin := count.Load(), time.Now()
+	time.Sleep(measure)
+	return float64(count.Load()-from) * 8 / time.Since(begin).Seconds() / 1e6
+}
+
+func h3LabCert(t *testing.T) tls.Certificate {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"origin.lab"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// tunPacketConn is a net.PacketConn over a tunnel end: it writes IPv4/UDP packets from local and reads those
+// addressed to it. Packets that are not UDP to local are dropped.
+type tunPacketConn struct {
+	local net.UDPAddr
+	addr  netip.AddrPort
+	send  func([]byte) error
+	in    chan []byte
+	ctx   context.Context
+	stop  context.CancelFunc
+}
+
+func newTunPacketConn(parent context.Context, local netip.AddrPort, send func([]byte) error,
+	receive func(context.Context) ([]byte, error)) *tunPacketConn {
+	ctx, stop := context.WithCancel(parent)
+	c := &tunPacketConn{local: *net.UDPAddrFromAddrPort(local), addr: local, send: send, in: make(chan []byte, 4096), ctx: ctx, stop: stop}
+	go func() {
+		for {
+			p, err := receive(ctx)
+			if err != nil {
+				return
+			}
+			if len(p) < 28 || p[0]>>4 != 4 || p[9] != 17 {
+				continue
+			}
+			select {
+			case c.in <- p:
+			default: // a full receive queue drops, as a socket buffer would
+			}
+		}
+	}()
+	return c
+}
+
+func (c *tunPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	for {
+		select {
+		case <-c.ctx.Done():
+			return 0, nil, net.ErrClosed
+		case p := <-c.in:
+			ihl := int(p[0]&0x0f) * 4
+			if len(p) < ihl+8 || netip.AddrFrom4([4]byte(p[16:20])) != c.addr.Addr() ||
+				binary.BigEndian.Uint16(p[ihl+2:]) != c.addr.Port() {
+				continue
+			}
+			src := netip.AddrPortFrom(netip.AddrFrom4([4]byte(p[12:16])), binary.BigEndian.Uint16(p[ihl:]))
+			return copy(b, p[ihl+8:]), net.UDPAddrFromAddrPort(src), nil
+		}
+	}
+}
+
+func (c *tunPacketConn) WriteTo(b []byte, to net.Addr) (int, error) {
+	dst := to.(*net.UDPAddr).AddrPort()
+	p := make([]byte, 28+len(b))
+	p[0], p[8], p[9] = 0x45, 64, 17
+	binary.BigEndian.PutUint16(p[2:], uint16(len(p)))
+	src4, dst4 := c.addr.Addr().As4(), dst.Addr().Unmap().As4()
+	copy(p[12:16], src4[:])
+	copy(p[16:20], dst4[:])
+	var sum uint32
+	for i := 0; i < 20; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(p[i:]))
+	}
+	for sum > 0xffff {
+		sum = sum&0xffff + sum>>16
+	}
+	binary.BigEndian.PutUint16(p[10:], ^uint16(sum))
+	binary.BigEndian.PutUint16(p[20:], c.addr.Port())
+	binary.BigEndian.PutUint16(p[22:], dst.Port())
+	binary.BigEndian.PutUint16(p[24:], uint16(8+len(b)))
+	copy(p[28:], b)
+	_ = c.send(p) // a packet the tunnel refuses (too large for its MTU) is lost, as on a TUN
+	return len(b), nil
+}
+
+func (c *tunPacketConn) Close() error                     { c.stop(); return nil }
+func (c *tunPacketConn) LocalAddr() net.Addr              { return &c.local }
+func (c *tunPacketConn) SetDeadline(time.Time) error      { return nil }
+func (c *tunPacketConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *tunPacketConn) SetWriteDeadline(time.Time) error { return nil }
