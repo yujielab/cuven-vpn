@@ -109,6 +109,11 @@ func Wrap(pc net.PacketConn) (Conn, error) {
 			}
 		}
 	}
+	// Cuven: patch 41. A PacketConn that is not a socket (a simulated path) may declare that it drops what does
+	// not fit, as a socket with DF set does, which turns DPLPMTUD on.
+	if df, ok := pc.(interface{ CuvenDropsOversize() bool }); ok && !supportsDF {
+		supportsDF = df.CuvenDropsOversize()
+	}
 	c, ok := pc.(OOBCapablePacketConn)
 	if !ok {
 		utils.DefaultLogger.Infof("PacketConn is not a net.UDPConn. Disabling optimizations possible on UDP connections.")
