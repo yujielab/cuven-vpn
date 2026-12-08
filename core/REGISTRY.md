@@ -64,7 +64,9 @@ memory (ROADMAP16 §1.3). A position stays *reserved* below until its own lane f
 | 23–37 | — | — | — | free |
 | 38 | `ord` | **R18 robustness proposal, not assigned by the lead** (the row exists because the registry test wants every named position listed): ordered loss repair. With `fec`, both sides release SeqData in sequence order and keep the resend ring at every level, under the loss-tolerant controller (`cuventransport/fec_order.go`); asked by `wg.SetOrderedRepair` (a lab switch; nothing in the app asks), offered with the relay's `-reliable-carriage=on` (off by default); HTTPS/3 only, never with `rc` | R18 robustness | reserved |
 | 39 | `rc` | **R18 robustness proposal, not assigned by the lead**: reliable carriage. The session's envelopes go as DATAGRAM capsules on the CONNECT-UDP request stream instead of QUIC DATAGRAM frames, under the loss-tolerant controller (`cuventransport/reliable_carriage.go`, `wg/reliable.go`); asked by `wg.SetReliableCarriage` (a lab switch; nothing in the app asks), offered with the relay's `-reliable-carriage=on` (off by default); HTTPS/3 only; a session granted it gets no `fec`, `spl`, `dup` or `ord` | R18 robustness | reserved |
-| 40–63 | — | — | — | free |
+| 40 | — | — | — | free |
+| 41 | `stp` | **R18 robustness proposal (tcp-stripe), not assigned by the lead**: TCP carrier striping. One TCP carrier session spread over up to N TLS connections to the relay's TCP port, joined by a token bound to both TLS connections, numbered capsules and a resequencer (`cuventransport/stripe.go`, `wg/tcp_stripe.go`); asked by `wg.SetTCPStripes`, offered with the relay's `-tcp-stripe` (off by default); TCP carrier only (`docs/research/r18-robustness/tcp-stripe.md`) | R18 robustness | reserved |
+| 42–63 | — | — | — | free |
 
 `pqr` as landed differs from DESIGN15 I12b in three ways, recorded here until WP-OPEN or a design change closes
 them (the first now closed by `pqi` where it is granted):
@@ -218,6 +220,10 @@ carriers: raw UDP has no exporter.
 | `EXPORTER-Cuven-H2-Authorization` | TLS exporter of the HTTP/2 carrier's authorization | `cuventransport/h2_carrier.go` | landed |
 | `EXPORTER-Cuven-H2-WireGuard` | TLS exporter of the HTTP/2 carrier key | `cuventransport/h2_carrier.go` | landed |
 | `EXPORTER-Cuven-H2-WireGuard-v4` | TLS exporter of a TCP carrier v4 key, with the request value r as context (ENVELOPE-V4 §4.1) | `cuventransport/envelope_v4.go` | landed |
+| `EXPORTER-Cuven-H2-Stripe` | R18 robustness proposal (tcp-stripe): TLS exporter of a striped TCP carrier session's first connection, the input of its stripe id and join secret | `cuventransport/stripe.go` | landed |
+| `cuven/stripe/v1` | R18 robustness proposal (tcp-stripe): HKDF info of the stripe id and join secret (relay key as the secret) | `cuventransport/stripe.go` | landed |
+| `EXPORTER-Cuven-H2-Stripe-Join` | R18 robustness proposal (tcp-stripe): TLS exporter of a joining connection, the message of its join token's HMAC | `cuventransport/stripe.go` | landed |
+| `cuven/stripe/join/v1` | R18 robustness proposal (tcp-stripe): domain separation prefix of the join token's HMAC | `cuventransport/stripe.go` | landed |
 | `cuven/wireguard-envelope/v4` | HKDF info of a v4 request key (HTTPS/3 and TCP) | `cuventransport/envelope_v4.go` | landed |
 | `cuven/wireguard-envelope/v4/` | HKDF info prefix of the v4 per-direction keys (`client-to-server`, `server-to-client`) | `cuventransport/envelope_v4.go` | landed |
 | `cuven/v4/epoch` | HKDF info prefix of a v4 AES-GCM subkey, followed by the 64-bit epoch (counter >> 23) | `cuventransport/envelope_v4.go` | landed |

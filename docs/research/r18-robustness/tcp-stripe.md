@@ -4,6 +4,27 @@ Sub-track of the R18 robustness track (branch `claude/r18-fable-robustness`). St
 progress** — every figure below says how it was obtained (measured with n and interval, simulated, or argued).
 Figures marked *n=3* chose between designs and are not results; the n=10 tables replace them as the runs finish.
 
+## Status at the pause (2026-12-08 17:10 SGT)
+
+The track was paused by the lead before the n=10 runs finished. What exists:
+
+- **Measured, n=10 (one cell only):** clean path upload, shipped 优先TCP 16.19 [16.08, 16.30] Mbit/s against the
+  *first* adaptive rule 15.67 [15.21, 16.12] (`explore/11`): that rule regressed the clean path and was replaced.
+- **Measured, n=3 (design choices, not results):** everything in §1, §4 and §6. At 3 % loss, 20 s windows: upload
+  0.86 (one connection) → 2.4 (4) → 3.8 (8) → 5.7 (12) → 6.0 (16) Mbit/s, VLESS 0.88; download 6.9–8.5 → about
+  11.5 for 4 or more connections, VLESS 0.87 with a default server and 18.2 with its server on BBR.
+- **Not measured:** no n=10 lead cell at 1, 3 or 10 % loss, so **no lead is claimed yet**; the final adaptive rule
+  (queue test, persistence, relay hint) has only n=3 validation (clean: one connection in every run, upload 16.16;
+  3 %: 5–6 connections within 6–12 s, upload 2.5 in a 10 s window); the CUBIC stand-in rows; CPU and memory from
+  the cost cell; the n=40 observer run (smoke runs n=6–8 only); 10 % loss with any striping; page loads.
+- **Expected from the n=3 runs, to be confirmed:** a clear upload lead over every TCP-only rival under loss
+  (about 3× at 6 connections, 6× at 12); download ahead of VLESS on a default server and behind VLESS on a BBR
+  server (about 12 against 18 Mbit/s at 3 %).
+
+To resume: `final.sh` in §3's split (lossy uploads with the idle loops, then downloads, clean, the VLESS-on-BBR
+rows and the CUBIC rows), about 4.5 h; then the observer run (`CUVEN_STRIPE_OBSERVER=1 CUVEN_STRIPE_OBSERVER_N=40
+go test -tags advlab ./wg -run TestTCPStripeObserver`, 10 min); then fill §4, §7 and §8.
+
 Prototype: off by default on both ends. Relay flag `-tcp-stripe N` (default 0); client `wg.SetTCPStripes(N)` and
 `wg.SetTCPStripeAdaptive(true)` (lab rows: `env:CUVEN_TCP_STRIPE=N`, `env:CUVEN_TCP_STRIPE_ADAPTIVE=1`). With either
 side off, the TCP carrier's bytes are today's.
@@ -251,8 +272,8 @@ The proposal therefore stays inside what PRINCIPLES §4 allows: 实验性, off, 
 
 ## 11. To make it a product
 
-1. The lead assigns the NEG position (the prototype uses 41, `stp`, reserved inside the track; `TestNegBitNames`
-   fails on any named position above 22 until REGISTRY.md assigns it — reported to the coordinator).
+1. The lead assigns the NEG position (the prototype uses 41, `stp`, listed in REGISTRY.md §1 as an R18 proposal,
+   with its four key-derivation labels in §6).
 2. An 实验性 switch in `ExperimentalSet` and a `Config` field in place of the process-wide `SetTCPStripes`; a
    `Stats` field for the connection count.
 3. The SO_SNDBUF rule for Darwin; a device check on a real lossy path.
