@@ -534,6 +534,7 @@ func (s *RomeServer) admit(rc *romeConn) bool {
 		}
 		rc.slot.romeWindows.Store(true)
 		s.applySender(rc)
+		s.armRomeResume(rc) // rome_startup.go: off by default
 		return true
 	default:
 		return rc.tcpSlot == nil || rc.tcpSlot.authorize()

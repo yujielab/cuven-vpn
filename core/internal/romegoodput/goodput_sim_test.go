@@ -183,6 +183,12 @@ func path(seed uint64) *sim.Path {
 
 // connect dials r's client to r's server over p.
 func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
+	client, server, _ = connectLn(t, r, p)
+	return client, server
+}
+
+// connectLn is connect, also returning the listener (closed at the test's end if not before).
+func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln *quic.Listener) {
 	serverTLS, clientTLS, err := sim.SelfSigned()
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +208,7 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 	if r.bulkKeep && wire != nil {
 		sc.PacketSizePolicy = bulkKeep{wire}
 	}
-	ln, err := quic.Listen(dfEndpoint{p.Endpoint(1)}, serverTLS, sc)
+	ln, err = quic.Listen(dfEndpoint{p.Endpoint(1)}, serverTLS, sc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +226,7 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 	if server == nil {
 		t.Fatal("not accepted")
 	}
-	return client, server
+	return client, server, ln
 }
 
 // pump writes for duration on w, as HTTP/3 DATA frames when h3.
@@ -611,6 +617,131 @@ func TestGoodput(t *testing.T) {
 			sort.Float64s(tl)
 			t.Logf("%-10s %-30s %11s %11s %11s %9s %9s %11s %9s %6s %5d", c.name, r.name, f(g0, 2), f(g10, 2), f(g20, 2), f(tl, 0),
 				f(q, 1), f(rev, 3), f(eff, 3), f(lost, 0), size)
+		}
+	}
+}
+
+// startupRun is one connection's start: time to line rate and goodput over the first 10 s after the request, cold
+// or with careful resume armed from a previous connection on the same path (the relay's LOSSY-5 memory for a
+// download, the client's for an upload: the largest window sampled while delivering, and the smoothed RTT).
+type startupRun struct {
+	toLine        time.Duration
+	g1, g2, g10   float64 // Mbit/s over the first 1, 2 and 10 s
+	lost          uint64
+	queueMs       float64
+	resumedWindow uint64
+}
+
+// startup runs a warm connection (when resume) for 8 s at rateBps, then the measured connection on the same path,
+// whose rate is now laterBps.
+func startup(t *testing.T, r row, seed uint64, up, resume bool, laterBps int64) (out startupRun) {
+	synctest.Test(t, func(t *testing.T) {
+		p := path(seed)
+		run := func(d time.Duration, arm func(*quic.Conn)) (*meter, *quic.Conn, uint64, time.Duration) {
+			client, server, ln := connectLn(t, r, p)
+			defer ln.Close()
+			sender, receiver := server, client
+			if up {
+				sender, receiver = client, server
+			}
+			if arm != nil {
+				arm(sender)
+			}
+			m := &meter{}
+			accepted := make(chan *quic.Stream, 1)
+			go func() {
+				s, _ := receiver.AcceptStream(context.Background())
+				accepted <- s
+			}()
+			st, err := sender.OpenStreamSync(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.start = time.Now()
+			go pump(st, r.h3Data)
+			go func() {
+				if s := <-accepted; s != nil {
+					drain(s, m, r.h3Data)
+				}
+			}()
+			// The relay's sampler: the largest window while delivering, each second.
+			var best uint64
+			var rtt time.Duration
+			for elapsed := time.Duration(0); elapsed < d; elapsed += time.Second {
+				time.Sleep(time.Second)
+				s := sender.ConnectionStats()
+				if s.CongestionWindow > best {
+					best, rtt = s.CongestionWindow, s.SmoothedRTT
+				}
+			}
+			client.CloseWithError(0, "")
+			server.CloseWithError(0, "")
+			return m, sender, best, rtt
+		}
+		var arm func(*quic.Conn)
+		if resume {
+			_, _, cwnd, rtt := run(8*time.Second, nil)
+			out.resumedWindow = cwnd
+			arm = func(c *quic.Conn) { c.ArmCarefulResume(cwnd, rtt) }
+			time.Sleep(time.Second)
+		}
+		if laterBps != rateBps {
+			imp := sim.Impairment{RateBps: laterBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond}
+			p.Set(imp, imp)
+		}
+		m, sender, _, _ := run(10*time.Second, arm)
+		st := sender.ConnectionStats()
+		out.g1, out.g2, out.g10 = m.goodput(0, time.Second), m.goodput(0, 2*time.Second), m.goodput(0, 10*time.Second)
+		out.lost, out.queueMs = st.PacketsLost, float64(st.SmoothedRTT-st.MinRTT)/1e6
+		out.toLine = m.toLine(ceiling(1452) * float64(laterBps) / rateBps)
+		p.Endpoint(0).Close()
+		p.Endpoint(1).Close()
+		synctest.Wait()
+	})
+	return out
+}
+
+// TestStartup prints time to line rate and early goodput, cold and resumed, and resumed onto a path whose rate fell
+// to a quarter since the remembered connection (the safety case: careful resume must retreat, not flood).
+func TestStartup(t *testing.T) {
+	t.Cleanup(func() { quic.SetMaxReceivePacketSize(0) })
+	n := 3
+	if v, err := strconv.Atoi(os.Getenv("ROME_GOODPUT_N")); err == nil && v > 0 {
+		n = v
+	}
+	rome := romeRow("Rome+pmtu1500+ackdec+nofullpad", true, true, true)
+	cases := []struct {
+		name   string
+		r      row
+		resume bool
+		later  int64
+	}{
+		{"HY2-shape cold", hy2Row(), false, rateBps},
+		{"Rome cold", rome, false, rateBps},
+		{"Rome resumed", rome, true, rateBps},
+		{"Rome resumed, rate now 5M", rome, true, rateBps / 4},
+		{"HY2-shape cold, rate 5M", hy2Row(), false, rateBps / 4},
+	}
+	t.Logf("n=%d; limit (96.1 %% of the line from the first RTT) %.2f Mbit/s; to line = first 500 ms at 95 %% of it", n, ceiling(1452))
+	t.Logf("%-5s %-28s %10s %11s %11s %11s %9s %9s %9s", "dir", "case", "to line", "0-1s", "0-2s", "0-10s", "lost", "queue ms", "window")
+	for _, up := range []bool{true, false} {
+		dir := "down"
+		if up {
+			dir = "up"
+		}
+		for _, c := range cases {
+			var tl, g1, g2, g10, lost, q []float64
+			var w uint64
+			for i := range n {
+				o := startup(t, c.r, uint64(2000+i), up, c.resume, c.later)
+				tl, g1, g2, g10 = append(tl, float64(o.toLine/time.Millisecond)), append(g1, o.g1), append(g2, o.g2), append(g10, o.g10)
+				lost, q, w = append(lost, float64(o.lost)), append(q, o.queueMs), o.resumedWindow
+			}
+			f := func(xs []float64, prec int) string {
+				m, sd := meanSD(xs)
+				return fmt.Sprintf("%.*f±%.*f", prec, m, prec, sd)
+			}
+			t.Logf("%-5s %-28s %10s %11s %11s %11s %9s %9s %9d", dir, c.name, f(tl, 0), f(g1, 2), f(g2, 2), f(g10, 2), f(lost, 0), f(q, 1), w)
 		}
 	}
 }
