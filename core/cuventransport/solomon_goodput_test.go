@@ -53,3 +53,22 @@ func TestSolomonGoodputSwitches(t *testing.T) {
 		t.Fatal("Rome's flavour replaced -trm-cc bbr1")
 	}
 }
+
+func TestParseTrmCC(t *testing.T) {
+	for v, want := range map[string]*romecc.Options{
+		"rome":                  {},
+		"rome+drain":            {Drain: true},
+		"rome+rttconfirm+drain": {Drain: true, RTTConfirm: true},
+		"rome-lowq":             {Drain: true, RTTConfirm: true},
+	} {
+		got, ok := parseTrmCC(v)
+		if !ok || *got != *want {
+			t.Fatalf("%q: %+v %v", v, got, ok)
+		}
+	}
+	for _, bad := range []string{"", "bbr1", "rome+bogus", "rome,drain", "drain"} {
+		if _, ok := parseTrmCC(bad); ok {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}

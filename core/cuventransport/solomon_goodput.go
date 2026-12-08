@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/quic-go/quic-go/congestion"
@@ -23,7 +24,7 @@ import (
 //     flavour (internal/cc/romecc's losstol: bbrq's PROBE_RTT at 0.75 BDP, the phase-aware floor) instead of
 //     losstol.NewQUIC. BBRv1's PROBE_RTT costs nearly the whole line for 200 ms every 10 s; on a clean path that is
 //     most of the distance to the per-packet ceiling. Rome's -rome-exp cc switches apply to it too.
-//     CUVEN_R18_TRMCC=rome-lowq is the same with Rome's cc-drain and cc-rttconfirm on for it (a Solomon relay
+//     CUVEN_R18_TRMCC=rome+drain+rttconfirm (or rome-lowq) is the same with Rome's cc-drain and cc-rttconfirm on for it (a Solomon relay
 //     without Rome never reads -rome-exp): BBRv1's PROBE_BW drains to the target, so a bulk download's standing
 //     queue falls from about 50 ms to 9 ms at 20 Mbit/s and 80 ms in the emulation, at the same goodput.
 
@@ -41,12 +42,34 @@ func init() {
 	if v, err := strconv.ParseFloat(os.Getenv(CoDelShareEnv), 64); err == nil {
 		SetRelayCoDelShare(v)
 	}
-	switch os.Getenv(TrmCCEnv) {
-	case "rome":
-		SetTrmRomeFlavour(true, false)
-	case "rome-lowq":
-		SetTrmRomeFlavour(true, true)
+	if o, ok := parseTrmCC(os.Getenv(TrmCCEnv)); ok {
+		trmRome.Store(o)
 	}
+}
+
+// parseTrmCC parses CUVEN_R18_TRMCC: "rome", then options joined by "+" (no commas: a matrix row splits on them):
+// drain (cc-drain), rttconfirm (cc-rttconfirm). "rome-lowq" is rome+drain+rttconfirm. Anything else is not a
+// value of the switch.
+func parseTrmCC(v string) (*romecc.Options, bool) {
+	if v == "rome-lowq" {
+		v = "rome+drain+rttconfirm"
+	}
+	parts := strings.Split(v, "+")
+	if parts[0] != "rome" {
+		return nil, false
+	}
+	o := &romecc.Options{}
+	for _, p := range parts[1:] {
+		switch p {
+		case "drain":
+			o.Drain = true
+		case "rttconfirm":
+			o.RTTConfirm = true
+		default:
+			return nil, false
+		}
+	}
+	return o, true
 }
 
 // SetRelayCoDelShare sets the HTTPS/3 session queue's CoDel target share for sessions started afterwards; a value
