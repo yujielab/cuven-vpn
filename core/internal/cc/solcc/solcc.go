@@ -1,0 +1,122 @@
+// Package solcc makes the congestion controllers of Cuven Solomon's HTTPS/3 carrier: the client's upload sender
+// (core/wg) and the relay's downlink sender (core/cuventransport, core/cmd/cuven-wg-relay). Without a switch each
+// constructor returns exactly what those callers made before: congestion.BBRv1 and losstol.NewQUIC.
+//
+// The switches are lab and experiment switches, off by default, read when a controller is made (a carrier
+// connection made afterwards follows them). Each end reads its own process's switches: on the client they shape
+// the upload, on the relay the download. CUVEN_R18_SOLCC is a list separated by "," or "+":
+//
+//	drain    Low-queue BBRv1: PROBE_BW's drain phase (gain 0.75) lasts until the bytes in flight are down to the
+//	         estimated BDP (QUICHE's drain_to_target, quic-go patch 36), so the queue the 1.25 probe built is
+//	         emptied once per gain cycle instead of standing. Applies to BBRv1 and to the BBRv1 inside the
+//	         loss-tolerant controller; the latter then shows its inner BBRv1 the bytes in flight scaled by the loss
+//	         compensation (losstol.Config.ScaleInFlight), so the drain's in-flight test still holds while the
+//	         path's random loss is paid back. The throughput track's CUVEN_R18_BBR_LQ=drain=1 is read as this.
+//	confirm  An RTT sample within max(1/32 of the minimum RTT, 1 ms) of the minimum renews it, so PROBE_RTT (and
+//	         its dip in goodput) is skipped while the path's queue is seen empty anyway (patch 36's
+//	         MinRTTConfirm). Meant with drain, which empties the queue every gain cycle.
+//	ltmax=P  The loss-tolerant controller pays back at most P per cent random loss instead of 25 (1 to 50).
+//
+// The app's 实验性功能 row "cc-drain" (core/mobile) sets drain and confirm on the client with Set.
+package solcc
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+
+	"github.com/quic-go/quic-go/congestion"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
+)
+
+// Options are the switches in force.
+type Options struct {
+	Drain, Confirm bool
+	// LTMax is the loss-tolerant controller's MaxLoss (0: its default, 0.25).
+	LTMax float64
+}
+
+// set is Set's override (nil: the environment decides).
+var set atomic.Pointer[Options]
+
+// Set makes o the switches for controllers made afterwards, whatever the environment says; nil hands them back to
+// the environment.
+func Set(o *Options) {
+	if o == nil {
+		set.Store(nil)
+		return
+	}
+	c := *o
+	set.Store(&c)
+}
+
+// Current returns the switches in force.
+func Current() Options {
+	if o := set.Load(); o != nil {
+		return *o
+	}
+	return Parse(os.Getenv("CUVEN_R18_SOLCC"), os.Getenv("CUVEN_R18_BBR_LQ"))
+}
+
+// Parse reads CUVEN_R18_SOLCC (v) and the throughput track's CUVEN_R18_BBR_LQ (lq; only drain=1 is taken from it).
+// Unknown or malformed items are ignored.
+func Parse(v, lq string) Options {
+	var o Options
+	split := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '+' })
+	}
+	for _, f := range split(v) {
+		k, val, _ := strings.Cut(strings.TrimSpace(f), "=")
+		switch k {
+		case "drain":
+			o.Drain = true
+		case "confirm":
+			o.Confirm = true
+		case "ltmax":
+			if p, err := strconv.ParseFloat(val, 64); err == nil && p >= 1 && p <= 50 {
+				o.LTMax = p / 100
+			}
+		}
+	}
+	for _, f := range split(lq) {
+		if strings.TrimSpace(f) == "drain=1" {
+			o.Drain = true
+		}
+	}
+	return o
+}
+
+func (o Options) bbr() congestion.BBROptions {
+	return congestion.BBROptions{DrainToTarget: o.Drain, MinRTTConfirm: o.Confirm}
+}
+
+// BBRv1 is Solomon's BBRv1: congestion.BBRv1 without a switch.
+func BBRv1() congestion.Controller {
+	o := Current()
+	if !o.Drain && !o.Confirm {
+		return congestion.BBRv1()
+	}
+	return congestion.BBRv1With(o.bbr())
+}
+
+// LossTol is Solomon's loss-tolerant controller: losstol.NewQUIC without a switch.
+func LossTol() congestion.Controller {
+	o := Current()
+	if (o == Options{}) || losstol.Default.OwnCore {
+		return losstol.NewQUIC()
+	}
+	cfg := losstol.Default
+	if o.Drain || o.Confirm {
+		b := o.bbr()
+		cfg.Inner = func() congestion.Controller { return congestion.BBRv1With(b) }
+	}
+	if o.Drain {
+		cfg.ScaleInFlight = true
+	}
+	if o.LTMax > 0 {
+		cfg.MaxLoss = o.LTMax
+	}
+	return losstol.NewBBR1(cfg)
+}
