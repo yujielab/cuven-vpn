@@ -57,6 +57,9 @@ type SentPacketHandler interface {
 	// Cuven: patch 19. OnAppLimited is called when the 1-RTT send loop had nothing to send while the send mode
 	// allowed it (congestion.AppLimitedAware).
 	OnAppLimited()
+	// Cuven: patch 40. DuplicateTail sends the stream data of the outstanding 1-RTT packets once more (newest first), within a token budget that refills at rate times the bytes sent, up to burst. It
+	// returns the stream bytes queued again (cuven_taildup.go).
+	DuplicateTail(now monotime.Time, rate float64, burst protocol.ByteCount) protocol.ByteCount
 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
 	FeedbackStopped(now monotime.Time) bool
 }

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
+
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
@@ -142,6 +144,9 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 	if err != nil {
 		_ = sock.Close()
 		return nil, err
+	}
+	if rate, burst := exp.TailDup(); burst > 0 { // rome-page's tail-dup (quic-go patch 40), off by default
+		conn.SetTailDuplication(rate, burst)
 	}
 	verified := make(chan struct{})
 	if early == nil {
