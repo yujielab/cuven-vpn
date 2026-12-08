@@ -1,4 +1,9 @@
-# In-tunnel HTTP/3 download: rival rows (canonical after the proxy-bypass fix)
+# In-tunnel HTTP/3 download: rival rows after the proxy-bypass fix (DIAGNOSTIC, n=10)
+
+Status: diagnostic. It shows the bypass is fixed and gives first numbers. The full run the lead specified (every loss
+path, two burst-loss paths, n=20 with fresh seeds, a shipped-configuration row, workload arms, in-run proxy proof)
+was started and stopped for the weekly pause before any pass finished; see docs/research/HANDOFF-efficiency.md.
+The rows' mode labels in this file's JSON predate the label fix in 814fc5f (they describe the TCP cells).
 
 These rows replace every earlier "inner QUIC (HTTP/3) download" number for a proxy row. Before commit 538edd6 the
 harness's QUIC client wrote straight to the origin and never crossed the proxy (speed/udp.go; regression test
@@ -7,7 +12,8 @@ harness's QUIC client wrote straight to the origin and never crossed the proxy (
 ## Run
 
 - Cell: `speed.H3DownCell` through `TestUDPCells` (core/internal/fieldlab/configs/speedrows).
-- Checkout: a3256a1 on claude/r18-fable-efficiency (dev 314acd61 plus the harness fix 538edd6, 9d8be33).
+- Checkout: the test binary was built at 9d8be33 (dev 314acd61 plus the harness fix 538edd6 and its tests); the
+  scorecard's commit field reads a3256a1 because the prototype commit landed while it ran. Neither touches the cell.
 - When: 2026-12-08 04:17–04:45 UTC. Host: one 4-CPU x86 session container (Intel Xeon 2.30 GHz), nothing else running.
 - Paths: 20 Mbit/s, 80 ms RTT, 0 % loss; and the same with 10 % random loss both ways.
 - n = 10 kept runs per row, rows interleaved by run index and seed, 20 s window after the warm-up, sender set cubic.
