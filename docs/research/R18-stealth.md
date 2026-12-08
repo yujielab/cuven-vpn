@@ -24,7 +24,18 @@ On the **passive-separability** and **FET** axes Solomon has **no lead to take**
   carries), upstream non-ACK sizes, and the downstream size ladder — and they are **shared with Hysteria 2**,
   shifted by a few bytes. A classifier trained on matching traffic reaches AUC 1.0 against essentially any
   obfuscated proxy; this is the "parrot is dead" result, not a Solomon-specific defect, and not a Solomon
-  advantage either.
+  advantage either. *Push status (owner's target 1 — a RELATIVE lead, Solomon AUC < HY2 AUC under the same
+  retrained classifier):* with current defaults (FullPad + wire-shaping on, the "2026-12 Solomon push") both
+  Solomon-trm and HY2+Salamander already sit at the AUC ceiling vs plain H3, so there is no relative lead today.
+  Going below HY2 needs new shaping the tree does not have per-arm (match plain-H3's outer-datagram ladder — the
+  1436→1441 B gap is structural DCID overhead, not a tunable; `FullPad`/`WireShaping` are process-global atomics
+  with no `SolomonOptions` field — plus a client decoy-fetch mechanism, which does not exist) and a capture rig I
+  **cannot run in this container**: `tcpdump` is absent (no package index to install it) and the `classcell`
+  harness lives on `origin/claude/r16-tlab`, not this branch. I have **not** half-run it; the concrete experiment
+  (add a `solomon-trm-h3p+fullpad-tuned` arm, retrain `classify.CrossValidate` on each pair, report
+  AUC(Solomon|H3) vs AUC(HY2+Sal|H3) with throughput/CPU cost per AUC point) is handed to the track with the
+  capture rig (tlab). Nested-TLS re-testing (owner's target 3) is contingent on that ceiling dropping, so it is
+  not pursued here.
 - **Active-probe resistance is a tie under the standard prober — but breaks Solomon-on-domain's way under a
   stronger, reference-having one (a qualified lead, medium confidence; NEW, this push).** Under the
   `ConformanceProber` (replay / byte-changed / random), Solomon, Reality and Naive are all `proxy=false` — a tie.
