@@ -179,6 +179,52 @@ Every candidate was measured with the split harness at 20 Mbit/s, 80 ms RTT and 
 The fork's quic-go in core/vendor is a tracked copy of core/third_party/quic-go. An experiment on the fork must edit
 both, or `go mod vendor` after, or the build does not see it.
 
+## Cutting the TUN layer's cost
+
+### Switch procs=N, kept
+
+This is core/mobile/rome_procs.go, a Rome experiment and off by default. While a Rome backend runs, GOMAXPROCS is N.
+The previous value comes back after the last such backend closes. Solomon's paths are touched only while a Rome backend
+with the switch runs, including its drain during a protocol switch.
+
+Engine shape, client on 2 pinned CPUs at GOMAXPROCS=2, n=3 alternated pairs, CPU-s/GB:
+
+| Rate | Off, D / U | procs=1, D / U | Change |
+|---|---|---|---|
+| 20 Mbit/s, 80 ms RTT | 42.5 / 25.6 | 32.1 / 21.6 | −24 % / −16 % |
+| 200 Mbit/s | 18.7 / 18.0 | 15.7 / 12.6 | −16 % / −30 % |
+| unpaced (n=2) | 12.1 at ~800 Mbit/s / 13.8 at 680 Mbit/s | 9.2 at ~800 / 7.4 at 1040 | faster and cheaper |
+
+For reference, the netstack floor with one P at 20 Mbit/s and 80 ms is 31.7 / 14.0 (n=3). The socks shape with one P
+is 12.8 / 17.3.
+
+With procs=1, the product's download sits on the floor, and its upload is about 7.6 above it. Unpaced, one P also gave
+more throughput: cross-core wakeups cost more than the second P gains.
+
+The risk is an iPhone's single-core ceiling. The lab's 2-CPU rows cannot show it, so measure it on a device before
+it becomes a default.
+
+### gVisor segments processed inline, dropped
+
+gVisor hands every inbound TCP segment to a processor goroutine. gVisor has no option to process it inline.
+
+- **Processing in queuePacket deadlocks.** The demuxer's read lock is held there, and a closing segment needs the
+  write lock.
+- **A safe variant was measured.** It queues the endpoint and processes it after InjectInbound returns, on the
+  injecting goroutine. This was a temporary vendor patch and is not committed.
+- **Result, n=3, 20 Mbit/s, 80 ms, 2 Ps:** D 42.4 → 43.3, U 30.0 → 37.3.
+- **Why upload got worse.** Each segment now woke the copy loop on its own and went out as its own QUIC packet: 9 %
+  more upload datagrams. The processor's batching was keeping QUIC packets full.
+
+No gVisor fork is needed.
+
+### Not worth a switch
+
+- **Checksums, copies and allocation:** 1–3 % each in the product profiles.
+- **TUN syscalls per packet:** an artifact of a TUN without offload. iOS batches packets through packetFlow. The lab's
+  wireguard-go TUN coalesces with a virtio-net header where the kernel allows it. The harness's socket pair does
+  neither, so its floor overstates the lab's TUN cost.
+
 ## The fair cost cell
 
 The smoke compared two different things. Rome ran as the product client: a kernel TUN, the engine and gVisor. HY2
