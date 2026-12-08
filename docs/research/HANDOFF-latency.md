@@ -1,6 +1,5 @@
-# HANDOFF — r18 fable latency (paused 2026-12-08 ~14:20 SGT for the weekly quota)
+# HANDOFF — r18 fable latency (paused 2026-12-08 ~14:20 SGT; branch claude/r18-fable-latency, base dev 314acd61; lab 20 Mbit/s 80 ms, mean [95 % CI])
 
-Branch `claude/r18-fable-latency`, base dev 314acd61. Lab = matrix harness, 20 Mbit/s 80 ms unless noted; mean [95 % CI].
 
 ## State
 - Landed on dev by the lead (2e3c95df): 95b3e83 (0-RTT session's TCP-TERM bearer), d185afb (client trmRefused
@@ -20,7 +19,6 @@ Branch `claude/r18-fable-latency`, base dev 314acd61. Lab = matrix harness, 20 M
   - TUIC 111.7 / 141.8 / 18.60; HY2-bbr 113.3 / 144.6 / 18.57; HY2-brutal 340.9 / 551.4 / 19.18
   - qcap vs best rival (TUIC): p50 −17.5 %, p95 −25.6 %, goodput −0.5 %. CIs are in the JSON; paired verdict not
     computed yet. p50 is under the owner's 20 % bar; p95 is over it.
-  - n=3 on my host (bound raised to 1.5 ms): WG 637, VLESS 996, 高安全 549 ms p50.
 - Loss3/loss10/clean/rtt150/policed with qcap: NOT measured (lab A parts B, C not started).
 - Policed upload goodput, n=10, lab B (results/rivals/c-policed-bloated/, PARTIAL): 标准 9.47, 标准-qcap 9.45,
   高安全 7.57, HY2-brutal 9.47, HY2-bbr 9.49, TUIC 9.50 of 10. A tie. WG up/down/latdown and bloated not done.
@@ -57,8 +55,6 @@ export FIELDLAB_BIN=$HOME/.cache/cuven-fieldlab/bin   # add CUVEN_FIELDLAB_MAX_L
   -solomon "标准=obf:1,transport:0,cc:0,ref:1;标准-qcap=obf:1,transport:0,env:CUVEN_UPLINK_QCAP=1" \
   -rivals "hysteria2-bbr,hysteria2-brutal"          # lab A part B; part C: -paths rtt150,policed
 ```
-- Lab B resume command and its partial are in results/rivals/c-policed-bloated/ (stderr.log, settings.json).
 - Sub-sessions (paused): lab A `claude/r18-fable-latency-lab-a` @9b24c48 (ran 689dd0e); lab B
   `claude/r18-fable-latency-lab-b` @8f194d3; cold `claude/r18-fable-latency-cold` @f748861, row
   `标准-spec=obf:1,transport:0,cc:0,env:CUVEN_SPECULATIVE=1,env:CUVEN_SPECULATIVE_GRANTED=1,relay:-tcp-termination-speculative`.
-- Rival rows already measured here must be reused (owner's rule), not re-run.
