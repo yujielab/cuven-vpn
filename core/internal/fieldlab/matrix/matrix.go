@@ -502,8 +502,8 @@ func joinCell(sc *fieldlab.Scorecard, c fieldlab.Cell) error {
 	return joinCellMode(sc, c, false)
 }
 
-// Supersede makes -merge take a row that ran in two directories from the later one (a Solomon re-run on a fixed
-// build replacing the first pass's Solomon rows) instead of refusing it.
+// Supersede makes -merge take a Solomon row that ran in two directories from the later one (a Solomon re-run on a
+// fixed build replacing the first pass's Solomon rows) instead of refusing it. Rival rows are never superseded.
 var Supersede bool
 
 func joinCellMode(sc *fieldlab.Scorecard, c fieldlab.Cell, supersede bool) error {
@@ -521,7 +521,9 @@ func joinCellMode(sc *fieldlab.Scorecard, c fieldlab.Cell, supersede bool) error
 		case p.Rows[j].NotRun != "":
 			p.Rows[j] = r
 		case r.NotRun != "":
-		case supersede:
+		case supersede && strings.HasPrefix(r.Protocol, "Solomon"):
+			// Only Solomon rows are ever superseded: the rival rows are the canonical rival dataset (owner, R18),
+			// never overwritten; a rival row in two directories is refused like any duplicate.
 			p.Rows[j] = r
 		default:
 			return fmt.Errorf("cell %q: row %s ran in more than one directory", c.Name, r.Protocol)

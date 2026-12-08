@@ -1,5 +1,10 @@
 # Final competitive matrix: results
 
+**The rival rows here are the canonical rival dataset** (owner: 「保留对手数据避免重复测量」). R18 tracks reuse them
+instead of re-measuring. They are never overwritten or pruned: `-merge -supersede` replaces Solomon rows only and
+refuses a rival row found twice. Each JSON keeps every run's raw value, index and seed, the pinned versions and binary
+hashes, and the machine (CPU, kernel, Go, TCP settings); settings.json keeps the run's settings.
+
 Lab data for the final competitive matrix (scripts/lab/README.md). Each directory is one host's run directory as
 cuven-matrix wrote it: settings.json plus matrix-<path>.json per path class. Merge them with
 `cuven-matrix -merge <dirs> -supersede -out <dir>`: a row present in two directories is taken from the later one.
@@ -29,11 +34,11 @@ Solomon rows run with the installer's default relay flags (-tcp-decoy=true -tcp-
 -flow-duplication) and the app's ExperimentalSet call. Each run records the carrier, 0-RTT and the granted
 controllers in Run.Session; 标准 rows should show trm granted.
 
-## Footnote: WireGuard client CPU per GB is optimistic for WireGuard
+## Footnote: WireGuard client CPU per GB is optimistic for WireGuard (cost columns)
 
 The WireGuard client rows run with Linux batching that iOS wireguard-go does not use (BatchSize 1 on iOS):
 - the core/wg paced cost cell (TestPerfCostCell, cost-cell.json): its WireGuard client used conn.NewDefaultBind(),
-  which batches with sendmmsg/GSO/GRO. The test-only fix is on claude/r18-fable-efficiency;
+  which batches with Linux sendmmsg/GSO/GRO offload, which iOS lacks (r18 efficiency's finding). The test-only fix is on claude/r18-fable-efficiency;
 - the matrix's netns "wireguard" rival row: the pinned wireguard-go binary keeps its Linux offloads (unpatched, as
   shipped on Linux; see speedrows' row Config).
 Solomon's client rows run without GSO, as on iOS. So every WireGuard client CPU-s/GB figure here is lower (better
