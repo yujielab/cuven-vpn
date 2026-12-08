@@ -4,11 +4,11 @@ Branch `claude/r16-dns`. Results: `results/matrix-final/b-solomon/` (Solomon) an
 
 ## Complete
 - Rivals hysteria2-brutal and hysteria2-bbr: rtt300, loss3 and udpblock (all measures, n=10).
-- Solomon re-run, loss3 (in progress): up, connect and reconnect done; page partway through. trm checks are in README.md.
+- Solomon re-run, loss3 (in progress): up, connect, reconnect and page done; cost partway (stopped at 强混淆 chunk 1). trm checks are in README.md.
 - naive: binary missing, so it is reported as "not run".
 
 ## Remaining, in order
-1. Solomon re-run: rest of loss3 (page, cost), then rtt300, then udpblock.
+1. Solomon re-run: rest of loss3 (cost), then rtt300, then udpblock.
 2. Rivals tuic-v5, then wireguard, then vless-reality-vision (one per directory).
 3. r17-matrix runs `-merge … -supersede`. Check that only Solomon rows change and rival rows stay byte-for-byte.
 
