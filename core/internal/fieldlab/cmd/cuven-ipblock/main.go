@@ -34,7 +34,7 @@ func main() {
 	bin := flag.String("bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
 	out := flag.String("out", "ipblock-out", "output directory")
 	kinds := flag.String("kinds", "port,addr,udp,cold", "blocks: port (the address:port in use), addr (the whole first address), udp (UDP to the relay), cold (addr, before the client starts)")
-	rowsFlag := flag.String("rows", "", "rows, comma-separated (see -list); a Solomon row may be Label=<matrix spec>[,addr2:1][,hop:1]; rows are separated by ';' when one contains '='")
+	rowsFlag := flag.String("rows", "", "rows, comma-separated (see -list); a Solomon row may be Label=<matrix spec>[,addr2:1][,relay2:1][,hop:1]; rows are separated by ';' when one contains '='")
 	n := flag.Int("n", 10, "runs per row and block")
 	maxRuns := flag.Int("maxruns", 0, "index cap per row and block (void runs are rerun up to it; 0: 2n)")
 	warm := flag.Duration("warm", 8*time.Second, "download before the block")
@@ -49,7 +49,7 @@ func main() {
 		for _, name := range rivalNames() {
 			fmt.Println(name)
 		}
-		fmt.Println("solomon, solomon-2addr (standard rows); or Label=obf:1,...,addr2:1,hop:1")
+		fmt.Println("solomon, solomon-2addr (standard rows); or Label=obf:1,...[,addr2:1][,relay2:1][,hop:1]: two addresses of one relay, two relays, a redirected UDP port range")
 		return
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
@@ -186,7 +186,7 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 	}
 	// The lab's own keys come off before the matrix's parser sees the row.
 	var keep []string
-	addr2, hop := false, false
+	addr2, hop, relay2 := false, false, false
 	label, kv, _ := strings.Cut(spec, "=")
 	for _, f := range strings.Split(kv, ",") {
 		switch strings.TrimSpace(f) {
@@ -194,6 +194,8 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 			addr2 = true
 		case "hop:1":
 			hop = true
+		case "relay2:1":
+			relay2 = true
 		default:
 			keep = append(keep, f)
 		}
@@ -211,6 +213,11 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 	if addr2 {
 		s.Endpoint, s.Listen = speed.RelayName+":443", ":443"
 		s.Mode.Note += "; endpoint " + speed.RelayName + ":443 (two A records), relay on both addresses"
+	}
+	if relay2 {
+		s.Endpoint = speed.RelayName + ":443"
+		s.Listen, s.SecondListen = speed.ServerAddr.String()+":443", speed.AltServerAddr.String()+":443"
+		s.Mode.Note += "; endpoint " + speed.RelayName + ":443 (two A records), one relay process per address (same keys)"
 	}
 	if hop {
 		row.Prepare = func(b *speed.Bridge) error { return b.RedirectPorts(speed.HopFirst, speed.HopLast, 443) }

@@ -479,6 +479,8 @@ type Solomon struct {
 	// namespace resolves, for a relay with several addresses) and the relay's -listen address (ipblock.go). Empty:
 	// ServerAddr:443 for both, as before.
 	Endpoint, Listen string
+	// SecondListen, when set, starts a second relay process (same certificate and keys) on that address.
+	SecondListen string
 }
 
 // SolomonMode is one app mode as the engine sees it.
@@ -614,6 +616,22 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		stopWG()
 		cleanup()
 		return Session{}, err
+	}
+	if s.SecondListen != "" {
+		// A second relay process with the same keys on another address: two relays, not two addresses of one.
+		args2 := append([]string(nil), args...)
+		args2[2] = s.SecondListen // args is -https3 -listen <address> ...
+		relay2 := b.Command(b.ServerNS, s.Relay, args2...)
+		relay2.Env = relay.Env
+		stop2, err := startAfter(relay2, time.Second)
+		if err != nil {
+			stopRelay()
+			stopWG()
+			cleanup()
+			return Session{}, err
+		}
+		first := stopRelay
+		stopRelay = func() { stop2(); first() }
 	}
 	b64 := base64.StdEncoding.EncodeToString
 	conf := solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
