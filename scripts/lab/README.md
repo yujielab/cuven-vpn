@@ -170,3 +170,82 @@ sudo scripts/lab/matrix.sh /tmp/ab -quick -paths loss3 -rivals "" \
   -solomon "A=obf:1,ref:1;B=obf:1,relay:-split-envelopes,env:CUVEN_X=1"
 sudo scripts/lab/matrix.sh /tmp/ab -quick -paths loss3 -rivals hysteria2-bbr -solomon "标准=obf:1,ref:1"
 ```
+
+## Cuven Rome rows (`-rome`): the product client against Hysteria 2
+
+`-rome "Label=key:value,...;Label2=..."` adds Cuven Rome rows (they come first in the tables). A row starts the relay
+(`cuven-rome-relay`: `cmd/cuven-wg-relay` built with `-tags fieldlab`, with `-rome-users`, `-rome-0rtt` and
+`-rome-lab-allow-private`) and the **product client**: the app's `mobile.Engine` on a Rome session (`StartRome`), fed
+from a kernel TUN device (`cuven-romecore-labclient`, `core/internal/fieldlab/romecore`). `matrix.sh` builds the three
+Rome binaries into the bin directory (`MATRIX_ROME=0` skips that). Keys, all optional:
+
+| Key | Meaning |
+|---|---|
+| `impl:product\|lab` | `product` (default); `lab` runs `cuven-rome-labclient` behind SOCKS5 instead (not the product) |
+| `carrier:auto\|q\|t` | `auto` (default, 自动: carrier Q first, T the fallback), `q` (仅 HTTPS/3: Q only), `t` (优先 TCP: T first; the lab client: T only) |
+| `cc:bbrq\|bbr1\|newreno` | the relay's `-rome-quic-cc`, the downlink sender (default `bbrq`) |
+| `turbo:MBPS\|xK` | the relay offers turbo up to that rate (`xK`: K times the path's rate). Only the lab client asks for it; the product client sends no `ROME_CC`, so a product row stays in default mode |
+| `relay:-flag=value` | one relay flag (repeatable) |
+| `relayenv:KEY=VALUE` | one variable of the relay process (repeatable) |
+| `env:KEY=VALUE` | one variable of the client process (repeatable); clients start with `QUIC_GO_DISABLE_GSO=true` |
+| `client:ARG` | one client argument (repeatable). Product: `-exp=app` (the app's 实验性功能 call), `-exp=<ids>`, `-dial-first`, `-high-security`, `-block-lan`. Lab: its own flags (`-cc=newreno`, `-padding=1`, …) |
+| `exp:NAME` / `exp:NAME=VALUE` | one Cuven Rome experiment switch (`core/rome/exp`, repeatable): the joined list goes to the relay's `-rome-exp` and to the client's `CUVEN_ROME_EXP` (`mobile.SetRomeExperiments`); `rexp:` relay only, `cexp:` client only |
+| `0rtt:1` | a restarted client keeps its resumption state (the cold-connect cell then measures a 0-RTT login) |
+| `ref:1` | the reference row of the paired verdicts (use `-solomon none`, or leave the Solomon rows without `ref`) |
+
+A value cannot contain `,` or `;`. `MATRIX_KEEP=DIR` keeps every Rome run's relay and client logs.
+
+Optional measures (not in the default list; name them in `-measures`): `rpm` and `rpm-up` (working latency under a
+bulk download and under a bulk upload; `-paths clean,bloated` are `speed.RPMPaths`' two lines), `h3` (an inner HTTP/3
+download through the row) and `realtime` (a 2 Mbit/s constant-rate UDP flow: loss and jitter). A tunnel row's UDP
+goes through its TUN device, a proxy row's through SOCKS5 UDP ASSOCIATE.
+
+```sh
+M=down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime
+# n=3 on one path, about 12 minutes for three rows:
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-ab -quick -paths loss3 -solomon none \
+  -rome "Rome=carrier:auto,ref:1;Rome-T=carrier:t" -rivals hysteria2-bbr,hysteria2-brutal -measures $M
+# n=10 on several paths, as jobs that each end in time (exit 3: run the same command again):
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-full -n 10 -paths clean,loss1,loss3,loss10,rtt300,bloated \
+  -solomon none -rome "Rome=carrier:auto,ref:1" -rivals hysteria2-bbr,hysteria2-brutal -measures $M -stop-after 100m
+```
+
+## The final Cuven Rome run (`rome-final.sh`)
+
+The owner allows one final Rome lab run. `scripts/lab/rome-final.sh` runs it: "Rome-all" (every final switch),
+"Rome" (today's defaults), `hysteria2-bbr` and `hysteria2-brutal` on the 9 paths, n=10, every measure (`rpm`,
+`rpm-up`, `h3` and `realtime` included). The switches are one variable, `ROME_ALL_SWITCHES`, at the top of the
+script. `check` refuses a name this checkout lacks, because an unknown switch is ignored at run time; set
+`ROME_FINAL_ALLOW_MISSING=1` to run without it.
+
+```sh
+scripts/lab/rome-final.sh check                  # switches and rows
+sudo scripts/lab/rome-final.sh run OUT           # the matrix (optional PATHS: comma list)
+sudo scripts/lab/rome-final.sh socks OUT-socks   # Rome's SOCKS lab client in the cost cells
+scripts/lab/rome-final.sh merge FINAL OUT OUT-socks
+scripts/lab/rome-final.sh plan 3                 # each host's PATHS for a run split across three hosts
+```
+
+- **Fair cost cell.** During the cost measure, every row's client processes run on `CLIENT_CPUS` CPUs (default 2:
+  taskset, the last ones of the rows' CPUs) with `GOMAXPROCS` set to the same number (`cuven-matrix -client-cpus`).
+  The harness's driver is not pinned to them. Runs with different budgets do not merge.
+- **SOCKS against SOCKS.** The socks step adds "Rome-socks" (`cuven-rome-labclient`) to the cost cells only. It
+  pairs by seed with the Hysteria 2 rows, whose client is a SOCKS proxy too. Rome's product row carries the TUN and
+  netstack cost that Hysteria 2's SOCKS client does not.
+- **Merge.** `cuven-matrix -merge` now also writes the merged `matrix-<path>.json` and `settings.json`, so a merged
+  directory reads like one run's.
+- **Copy bar.** `merge` runs `cuven-copybar` (core/internal/fieldlab/copybar) and writes three files:
+  - `COPYBAR.md`: Rome-all against the better Hysteria 2 row in each cell, and against Rome.
+  - `COPYBAR-today.md`: today's Rome against the same rows.
+  - `COPYBAR-socks.md`: Rome-socks in the cost cells.
+
+  Verdicts are paired by seed over the kept runs:
+  - **lead:** ≥ 10 % better, with a 95 % interval that excludes 0.
+  - **lead <10 %:** 5–10 % better, with the interval excluding 0.
+  - **tie:** within 5 %, or the interval includes 0.
+  - **behind:** ≥ 5 % worse, with the interval excluding 0.
+  - **n/a:** fewer than 10 pairs.
+
+  A row that fails on the path loses. The bar is met when no cell is behind and a clear lead holds in a majority
+  of the cells both rows ran. Every comparable cell counts (the owner's rule): the resource cells (CPU and peak
+  memory per side, launch to ready) are in the tally and are listed in a section of their own.

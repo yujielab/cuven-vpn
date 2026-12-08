@@ -24,9 +24,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs/speedrows"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/romelab"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
 )
 
@@ -50,6 +52,13 @@ var DefaultRivals = []string{string(configs.Hysteria2Brutal), string(configs.Hys
 // Measures are the matrix's measure groups, in table order.
 var Measures = []string{"down", "up", "connect", "reconnect", "page", "cost"}
 
+// OptionalMeasures run only when -measures names them: rpm and rpm-up (speed.RPMCell and RPMUpCell: working latency
+// under a bulk download and under a bulk upload; the paths clean and bloated are speed.RPMPaths' lines), h3
+// (speed.H3DownCell: an inner HTTP/3 download through the row) and realtime (speed.RealtimeCells: a 2 Mbit/s
+// constant-rate UDP flow's loss and jitter). The UDP measures run a tunnel row's UDP from its TUN device and a proxy
+// row's through SOCKS5 UDP ASSOCIATE; a row that carries no UDP is not run.
+var OptionalMeasures = []string{"rpm", "rpm-up", "h3", "realtime"}
+
 // Options is one matrix run.
 type Options struct {
 	// Bin is the directory of the pinned rival binaries (scripts/lab/build-rivals.sh).
@@ -58,7 +67,9 @@ type Options struct {
 	Out string
 	// Solomon is the Solomon rows (DefaultSolomon's format); Rivals the rival names; Paths and Measures the keys to
 	// run (speed.MatrixPaths keys; Measures).
-	Solomon  string
+	Solomon string
+	// Rome is the Cuven Rome rows (ParseRome's format); they come first in the tables.
+	Rome     string
 	Rivals   []string
 	Paths    []string
 	Measures []string
@@ -74,6 +85,9 @@ type Options struct {
 	// Extra are scorecard JSON files from other harnesses (fieldlab.Scorecard, e.g. core/wg's paced CPU-per-GB cost
 	// cell) rendered in MATRIX.md after the matrix's own paths, one section per cell path.
 	Extra []string
+	// ClientCPUs, when above 0, runs the cost measure with every row's client processes on that many CPUs and
+	// GOMAXPROCS (speed.ClientCPUs): the fair cost cell, the same budget for every row (rome-final).
+	ClientCPUs int
 	// StopAfter, when set, ends the run cleanly at the first row boundary after this long (checkpointed; the same
 	// command resumes it): a session whose jobs are capped runs the matrix as fresh jobs that each end in time.
 	StopAfter time.Duration
@@ -192,11 +206,139 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 	return out, nil
 }
 
-// Contenders are the Solomon rows, then the rivals whose binaries are in bin (a missing one is logged and left out:
+// ParseRome parses the Cuven Rome rows: Label=key:value,... separated by ";", every key optional. The rows run from
+// bin: cuven-rome-relay (cmd/cuven-wg-relay with -tags fieldlab) and the client, cuven-romecore-labclient (the
+// product client: the app's mobile.Engine fed from a TUN device) or cuven-rome-labclient (impl:lab).
+//
+//	impl      product (default) or lab (the lab client behind SOCKS5; not the product)
+//	carrier   auto (default: carrier Q first, T the fallback), t (product: T first, Q the fallback; lab: T only),
+//	          q (Q only)
+//	cc        the relay's -rome-quic-cc (the downlink sender): bbrq (default), bbr1, newreno
+//	turbo     0 (default), a rate in Mbit/s, or xK for K times the path's rate. The relay then offers turbo to the
+//	          user up to that rate; only the lab client asks for it (downlink and its own uplink). The product
+//	          client sends no ROME_CC, so a product row with turbo stays in default mode.
+//	relay     one cuven-wg-relay flag, -flag=value (repeatable)
+//	relayenv  KEY=VALUE for the relay process (repeatable)
+//	env       KEY=VALUE for the client process (repeatable); the clients start with QUIC_GO_DISABLE_GSO=true
+//	client    one argument of the client's command line (repeatable): for the product client -tickets=FILE (keep the
+//	          resumption state across a client restart: a 0-RTT cold connect), -exp=app or -exp=<saved ids> (the
+//	          app's 实验性功能 call), -dial-first, -high-security, -block-lan; for the lab client its own flags
+//	          (-cc=bbrq|bbr|newreno the uplink sender, -0rtt with -state=FILE, -padding=N, -resume=false, …)
+//	exp       one Cuven Rome experiment switch (core/rome/exp), name or name=value (repeatable): the joined list is the
+//	          relay's -rome-exp and the product client's CUVEN_ROME_EXP (mobile.SetRomeExperiments)
+//	rexp      as exp, for the relay only; cexp: for the client only
+//	ref       1: the reference row of the paired verdicts
+//	0rtt      1: the client keeps its resumption state across a restart (product: -tickets in the run's directory)
+func ParseRome(spec, bin, keep string) ([]speed.Protocol, error) {
+	var out []speed.Protocol
+	for _, item := range strings.Split(spec, ";") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		label, kv, _ := strings.Cut(item, "=")
+		r := romelab.Rome{Bin: bin, Label: strings.TrimSpace(label), Product: true, LogDir: keep}
+		if r.Label == "" {
+			return nil, fmt.Errorf("rome row %q: want Label=key:value,...", item)
+		}
+		for _, f := range strings.Split(kv, ",") {
+			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
+			bad := func() error { return fmt.Errorf("rome row %q: %s:%s", r.Label, k, v) }
+			switch k {
+			case "":
+			case "impl":
+				if v != "product" && v != "lab" {
+					return nil, bad()
+				}
+				r.Product = v == "product"
+			case "carrier":
+				if v != "q" && v != "t" && v != "auto" {
+					return nil, bad()
+				}
+				r.Carrier = v
+			case "cc":
+				if !romecc.Valid(v) { // bbrq, bbr1, newreno or losstol (-rome-quic-cc)
+					return nil, bad()
+				}
+				r.RomeCC = v
+			case "turbo":
+				scale, isScale := strings.CutPrefix(v, "x")
+				n, err := strconv.Atoi(scale)
+				if err != nil || n < 0 {
+					return nil, bad()
+				}
+				r.Turbo = n > 0
+				if isScale {
+					r.TurboScale = n
+				} else {
+					r.TurboMbps = n
+				}
+			case "relay":
+				r.RelayArgs = append(r.RelayArgs, v)
+			case "client":
+				r.ClientArgs = append(r.ClientArgs, v)
+			case "env", "relayenv":
+				if !strings.Contains(v, "=") {
+					return nil, fmt.Errorf("rome row %q: %s:%s wants KEY=VALUE", r.Label, k, v)
+				}
+				if k == "env" {
+					r.ClientEnv = append(r.ClientEnv, v)
+				} else {
+					r.RelayEnv = append(r.RelayEnv, v)
+				}
+			case "exp", "rexp", "cexp":
+				if v == "" {
+					return nil, bad()
+				}
+				if k != "cexp" {
+					r.RelayExp = append(r.RelayExp, v)
+				}
+				if k != "rexp" {
+					r.ClientExp = append(r.ClientExp, v)
+				}
+			case "ref":
+				r.Ref = v != "0"
+			case "0rtt":
+				r.ZeroRTT = v != "0"
+			default:
+				return nil, fmt.Errorf("rome row %q: unknown key %q", r.Label, k)
+			}
+		}
+		if !r.Product {
+			// The lab client as romelab's rome-bbr and rome-turbo rows run it: its own uplink sender is bbrq (BBRv1 with PROBE_RTT at 0.75 of the BDP),
+			// turbo both ways; and no client-side GSO, as every row's client.
+			r.ClientBBR, r.TurboUp = true, r.Turbo
+			if r.Carrier == "" {
+				r.Carrier = "auto"
+			}
+			r.ClientEnv = append([]string{"QUIC_GO_DISABLE_GSO=true"}, r.ClientEnv...)
+		}
+		for _, need := range romeBinaries(r) {
+			if _, err := os.Stat(filepath.Join(bin, need)); err != nil {
+				return nil, fmt.Errorf("rome row %q: %s is not in %s (scripts/lab/matrix.sh builds it)", r.Label, need, bin)
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func romeBinaries(r romelab.Rome) []string {
+	if r.Product {
+		return []string{"cuven-rome-relay", "cuven-romecore-labclient"}
+	}
+	return []string{"cuven-rome-relay", "cuven-rome-labclient"}
+}
+
+// Contenders are the Rome rows, the Solomon rows, then the rivals whose binaries are in bin (a missing one is logged and left out:
 // the table says "not built").
 func Contenders(o Options) ([]speed.Protocol, []string, error) {
+	rome, err := ParseRome(o.Rome, o.Bin, os.Getenv("MATRIX_KEEP"))
+	if err != nil {
+		return nil, nil, err
+	}
 	relay := o.Relay
-	if relay == "" {
+	if relay == "" && strings.TrimSpace(o.Solomon) != "none" {
 		dir, err := os.MkdirTemp("", "matrix-relay-")
 		if err != nil {
 			return nil, nil, err
@@ -208,6 +350,16 @@ func Contenders(o Options) ([]speed.Protocol, []string, error) {
 	rows, err := ParseSolomon(o.Solomon, relay)
 	if err != nil {
 		return nil, nil, err
+	}
+	rows = append(rome, rows...)
+	refs := 0
+	for _, r := range rows {
+		if x, ok := r.(speed.Referencer); ok && x.Reference() {
+			refs++
+		}
+	}
+	if refs > 1 {
+		return nil, nil, fmt.Errorf("%d rows are marked ref: the paired verdicts need one reference", refs)
 	}
 	var missing []string
 	for _, name := range o.Rivals {
@@ -321,9 +473,33 @@ func Run(o Options) error {
 			case "page":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.PageDistCells(mp.Path, ps, set) }
 			case "cost":
-				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.CostCells(mp.Path, ps, set) }
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					speed.ClientCPUs = o.ClientCPUs // the fair cost cell: the clients' budget, for this measure only
+					defer func() { speed.ClientCPUs = 0 }()
+					cs := speed.CostCells(mp.Path, ps, set)
+					if o.ClientCPUs > 0 {
+						for i := range cs {
+							cs[i].Note = strings.TrimSpace(cs[i].Note + fmt.Sprintf(" Every row's client processes ran on %d CPUs (taskset) with GOMAXPROCS=%d.", o.ClientCPUs, o.ClientCPUs))
+						}
+					}
+					return cs
+				}
+			case "rpm":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return []fieldlab.Cell{speed.RPMCell(mp.Path, ps, set)}
+				}
+			case "rpm-up":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return []fieldlab.Cell{speed.RPMUpCell(mp.Path, ps, set)}
+				}
+			case "h3":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return []fieldlab.Cell{speed.H3DownCell(mp.Path, ps, set)}
+				}
+			case "realtime":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.RealtimeCells(mp.Path, ps, set) }
 			default:
-				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
+				return fmt.Errorf("unknown measure %q (want %s; optional: %s)", m, strings.Join(Measures, ", "), strings.Join(OptionalMeasures, ", "))
 			}
 			if cells == nil || slices.Contains(done, m) {
 				continue
@@ -416,6 +592,8 @@ type settings struct {
 	Measure, Outage       time.Duration
 	Solomon               string
 	Rivals                []string
+	Rome                  string `json:",omitempty"`
+	ClientCPUs            int    `json:",omitempty"`
 }
 
 // cellOf reports whether the cell named name belongs to measure m.
@@ -423,6 +601,7 @@ func cellOf(m, name string) bool {
 	prefix := map[string][]string{
 		"down": {"bulk download"}, "up": {"bulk upload"}, "connect": {"connect, "}, "reconnect": {"reconnect "},
 		"page": {"page load "}, "cost": {"bulk download", "client CPU", "server CPU", "client peak", "server peak"},
+		"rpm": {"working latency, "}, "rpm-up": {"working latency (upload), "}, "h3": {"inner QUIC "}, "realtime": {"real-time UDP "},
 	}[m]
 	for _, p := range prefix {
 		if strings.HasPrefix(name, p) {
@@ -489,7 +668,7 @@ func readCard(path string) (*fieldlab.Scorecard, error) {
 }
 
 func currentSettings(o Options) settings {
-	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals}
+	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals, o.Rome, o.ClientCPUs}
 }
 
 func writeSettings(o Options) error {
@@ -515,7 +694,7 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			return fmt.Errorf("%s/settings.json: %w", d, err)
 		}
 		// Hosts may add rows (a guard row on the lossy paths only); the measurement settings must match.
-		s.Solomon, s.Rivals = "", nil
+		s.Solomon, s.Rivals, s.Rome = "", nil, ""
 		if first == nil {
 			first = &s
 		} else if fmt.Sprint(s) != fmt.Sprint(*first) {
@@ -597,6 +776,20 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
+	// The merged scorecards too, one per path, and the shared settings: a merged OUT reads as one run's (the copy-bar
+	// summary, cuven-copybar, takes it).
+	for _, mp := range speed.MatrixPaths() {
+		if sc := byKey[mp.Key]; sc != nil {
+			if err := sc.WriteJSON(filepath.Join(out, "matrix-"+mp.Key+".json")); err != nil {
+				return err
+			}
+		}
+	}
+	if data, err := json.MarshalIndent(first, "", "  "); err == nil {
+		if err := os.WriteFile(filepath.Join(out, "settings.json"), data, 0o644); err != nil {
+			return err
+		}
+	}
 	return os.WriteFile(filepath.Join(out, "MATRIX.md"), []byte(table), 0o644)
 }
 
@@ -618,6 +811,7 @@ const Method = "Competitive matrix (core/internal/fieldlab/matrix). Every conten
 	"namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, " +
 	"policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. " +
 	"Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; " +
+	"Cuven Rome rows (-rome) are the same engine on a Rome session (StartRome) fed from a kernel TUN device, against the same relay with -rome-users; " +
 	"rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. " +
 	"Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the " +
 	"first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). " +
@@ -628,7 +822,7 @@ const Method = "Competitive matrix (core/internal/fieldlab/matrix). Every conten
 	"in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, " +
 	"the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after " +
 	"the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference " +
-	"row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the " +
+	"row (标准, or the row marked ref) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the " +
 	"all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value " +
 	"and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so."
 
@@ -638,7 +832,7 @@ func stamp(sc *fieldlab.Scorecard, rows []speed.Protocol) {
 	h := hashFile(self)
 	bins := map[string]string{}
 	for _, p := range rows {
-		if r, ok := p.(speedrows.Rival); ok {
+		if r, ok := p.(interface{ Binary() string }); ok { // speedrows.Rival, romelab.Rome
 			bins[p.Name()] = r.Binary()
 		}
 	}

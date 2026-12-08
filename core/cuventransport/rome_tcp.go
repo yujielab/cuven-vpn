@@ -12,6 +12,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 const romeCopyBuffer = 32 << 10
@@ -79,7 +80,7 @@ func (s *RomeServer) serveTCPFlow(w http.ResponseWriter, r *http.Request, rc *ro
 		}
 	}()
 	if rc.carrier == romeQ {
-		s.pipeH3(w, conn, sess)
+		s.pipeH3(w, conn, rc, sess)
 		return
 	}
 	s.pipeH2(w, r, conn, sess)
@@ -147,6 +148,10 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 	}
 	if rc.carrier == romeQ {
 		str := w.(http3.HTTPStreamer).HTTPStream()
+		if exp.On(romeCoalesceExp) {
+			str.SetDeferFrameHeaders(true) // coalesce-relay (rome_recover.go; quic-go patch 43)
+		}
+		romeReadAhead(str)
 		st.w, st.halfClose = str, true
 		st.end = func(reset bool) {
 			if reset {
@@ -168,7 +173,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
 			return
 		}
-		go f.uplink(st, str)
+		go f.uplink(st, s.earlyGate(rc, sess, str))
 		<-st.ended
 		return
 	}
@@ -204,7 +209,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 }
 
 // pipeH3 copies between the destination and the flow's HTTP/3 stream.
-func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, sess *romeSession) {
+func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, sess *romeSession) {
 	str := w.(http3.HTTPStreamer).HTTPStream()
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(32))
 	w.WriteHeader(http.StatusOK)
@@ -213,11 +218,12 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, sess *romeSess
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return
 	}
+	romeReadAhead(str)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { // client to destination
 		defer wg.Done()
-		_, err := copyBuffered(conn, str, nil)
+		_, err := copyBuffered(conn, s.earlyGate(rc, sess, str), nil)
 		if err == nil {
 			romeCloseWrite(conn) // the client's FIN
 			return

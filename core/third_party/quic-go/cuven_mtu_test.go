@@ -15,7 +15,7 @@ import (
 func TestCuvenMTUReprobeAfterLosses(t *testing.T) {
 	rtt := utils.NewRTTStats()
 	rtt.UpdateRTT(10*time.Millisecond, 0)
-	f := newMTUDiscoverer(rtt, 1280, 1452, nil)
+	f := newMTUDiscoverer(rtt, 1280, 1452, nil, false)
 	now := monotime.Now()
 	f.Start(now)
 	probe := func() (ackhandler.Frame, protocol.ByteCount) {

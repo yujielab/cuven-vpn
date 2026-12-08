@@ -19,6 +19,7 @@ import (
 	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // Carrier Q (ROME-v1 §4.1), lifted from cuven-rome-labclient's dialQ with the Solomon client's quic-go settings:
@@ -27,7 +28,7 @@ import (
 // possible with it, spec §4.4), no transport keepalive (the session keeps the path, spec §5.5).
 //
 // Until edge's server port (E0) brings the spec branch's fork patches (ACK decimation, BBRv1 with the gentle
-// PROBE_RTT), the uplink sends with the fork's BBRv1.
+// PROBE_RTT), the uplink sends with the fork's BBRv1; the experiment up-cc gives it the downlink's choice (upcc.go).
 
 const (
 	quicInitialPacketSize = 1200
@@ -105,6 +106,11 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		IgnoreUnauthenticatedClose: true,
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
+	if d, ok := probeCeiling(); ok {
+		// recover-probe (recover.go; quic-go patch 37): a silent path is probed every d while the session has demand.
+		qc.ProbeCeiling, qc.ProbeCeilingWindow = d, probeWindow
+	}
+	applyGoodputSwitches(qc) // goodput.go, off by default
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
 	if cfg.Persona {
@@ -143,6 +149,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
+	upSettled := installUpCC(conn)
 	verified := make(chan struct{})
 	if early == nil {
 		// Dial returns after the handshake: check the group before anything else.
@@ -164,6 +171,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = tr.Close()
 		_ = sock.Close()
 	}()
+	startUplinkResume(conn, addr, upSettled) // startup.go: cc-resume, off by default
 	if early != nil {
 		// A 0-RTT (resumed) connection: the group is known only once the handshake completes. Until then only the
 		// 0-RTT flight goes out (the session request with type 2 early authorization, and its pipelined flows,
@@ -224,6 +232,11 @@ func (q *qCarrier) Heard() <-chan struct{} {
 	}()
 	return heard
 }
+
+// SetDemand is recover-probe's demand (demandCarrier); Received counts the server's packets (heardCounter).
+func (q *qCarrier) SetDemand(on bool) { q.conn.SetProbeDemand(on) }
+func (q *qCarrier) Received() uint64  { return q.conn.ConnectionStats().PacketsReceived }
+
 func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
 func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }
@@ -245,6 +258,11 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	if err := str.SendRequestHeader(req); err != nil {
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, err
+	}
+	if exp.On("coalesce") {
+		// A DATA frame's header waits for its payload instead of leaving in a packet of its own (quic-go patch 43);
+		// the relay's side is coalesce-relay.
+		str.SetDeferFrameHeaders(true)
 	}
 	s := &qStream{str: str, conn: q.conn, rsp: make(chan response, 1)}
 	go func() {

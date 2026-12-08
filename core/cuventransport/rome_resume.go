@@ -284,7 +284,7 @@ func (f *romeTCPFlow) uplink(st *romeFlowStream, r io.Reader) {
 			if ok {
 				f.recv += uint64(n)
 			}
-			due := f.recv-f.reported >= romeAckEvery
+			due := f.recv-f.reported >= romeAckThreshold()
 			f.mu.Unlock()
 			if !ok {
 				f.umu.Unlock()

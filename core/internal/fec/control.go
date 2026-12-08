@@ -99,6 +99,8 @@ type Controller struct {
 	last        [2]uint32    // the last report's raw totals (lost, judged)
 	total       lossTotals   // the totals unwrapped
 	reports     []lossTotals // covering the last DownWindow judged seqs, oldest first
+	// table, when set (SetTable), replaces DefaultLevels and ConstrainedLevels for this controller.
+	table []Level
 	// Switches counts level changes.
 	Switches uint64
 }
@@ -110,6 +112,9 @@ func NewController(constrained bool, now time.Duration) *Controller {
 
 // Levels returns the table in use.
 func (c *Controller) Levels() []Level {
+	if c.table != nil {
+		return c.table
+	}
 	if c.constrained {
 		return ConstrainedLevels
 	}
@@ -118,6 +123,45 @@ func (c *Controller) Levels() []Level {
 
 // Level returns the current level's index and schedule.
 func (c *Controller) Level() (int, Level) { return c.level, c.Levels()[c.level] }
+
+// SetTable gives this controller its own level table in place of DefaultLevels and ConstrainedLevels (Cuven Rome's
+// udpfec; Solomon sets none). The first level must be off (Step 0) and MaxLoss must rise to 1. The level index is
+// kept within the new table. It reports false, changing nothing, for an invalid table.
+func (c *Controller) SetTable(levels []Level) bool {
+	if len(levels) == 0 || levels[0].Step != 0 || levels[len(levels)-1].MaxLoss < 1 {
+		return false
+	}
+	for i, l := range levels {
+		if i > 0 && (l.MaxLoss <= levels[i-1].MaxLoss || l.Step < 1 || l.Repairs < 1 || l.Step > MaxWindow ||
+			l.Repairs > 16) {
+			return false
+		}
+	}
+	c.table = append([]Level(nil), levels...)
+	c.level = min(c.level, len(levels)-1)
+	return true
+}
+
+// Seed raises the level at once to the one loss, an estimate from outside the reports, calls for (Cuven Rome's udpfec:
+// its gate's measure of its own connection's loss when it turns FEC on, so repairs start before the peer's reports
+// have judged enough sequence numbers). It never lowers the level; later reports adapt it as usual. It reports
+// whether the level changed.
+func (c *Controller) Seed(loss float64, now time.Duration) bool {
+	levels := c.Levels()
+	want := c.level
+	for j := len(levels) - 1; j > c.level; j-- {
+		if loss >= levels[j-1].MaxLoss {
+			want = j
+			break
+		}
+	}
+	if want == c.level {
+		return false
+	}
+	c.level, c.levelSince, c.levelMark = want, now, c.total
+	c.Switches++
+	return true
+}
 
 // SetConstrained swaps the table (Low Data Mode changed): the level index is kept, the dwell and the level's start
 // are not reset; the next report re-evaluates.

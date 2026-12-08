@@ -10,6 +10,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/mobilerome"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
@@ -101,7 +102,7 @@ func (e *Engine) romeSpec(p romeParams) (backendSpec, error) {
 			return nil, nil, err
 		}
 		e.rome.session.Store(session)
-		return stack, romeCloser{e: e, s: session}, nil
+		return stack, romeCloser{e: e, s: session, procs: romeProcsAcquire()}, nil
 	}}, nil
 }
 
@@ -133,8 +134,9 @@ func romeOrder(preference int64) []romeclient.CarrierKind {
 
 // romeCloser is a Rome backend's transport: the session, which the path reports reach.
 type romeCloser struct {
-	e *Engine
-	s *romeclient.Session
+	e     *Engine
+	s     *romeclient.Session
+	procs func() // releases the procs experiment (rome_procs.go)
 }
 
 // NetworkChanged moves the session to a new connection on the new path (the session resumes); with no usable path
@@ -157,7 +159,11 @@ func (c romeCloser) Done() <-chan struct{} { return c.s.Done() }
 
 func (c romeCloser) Close() error {
 	c.e.rome.session.CompareAndSwap(c.s, nil)
-	return c.s.Close()
+	err := c.s.Close()
+	if c.procs != nil {
+		c.procs()
+	}
+	return err
 }
 
 // SetRomeTickets hands the engine the keychain's Rome resumption state before StartRome (or a switch to Rome);
@@ -204,4 +210,11 @@ func (e *Engine) fillRome(stats *Stats, carrier string) {
 	stats.RomeResumed = int64(st.Resumed)
 	stats.RomeFlowsResumed = int64(st.FlowsResumed)
 	stats.RomeFlowsLost = int64(st.FlowsLost)
+}
+
+// SetRomeExperiments names Cuven Rome's experiment switches (core/rome/exp: R18 research prototypes, all off by
+// default) as a comma-separated list, for the next StartRome. The app does not call it; the field lab does.
+func SetRomeExperiments(csv string) {
+	quiet()
+	exp.Set(csv)
 }

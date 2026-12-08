@@ -56,6 +56,49 @@ type Config struct {
 	// BBR1 (quic-go's BBRv1 with the loss compensation on top). Off by default: in shield's lossy A/B the own core
 	// trailed BBRv1 by 25–40 % for reasons the simulation does not reproduce, so the default keeps BBRv1's model.
 	OwnCore bool
+
+	// The fields below tune BBR1 only, and are zero for every sender that existed before Cuven Rome's (NewQUIC with
+	// the Default configuration): Rome's loss-tolerant flavours set them (core/internal/cc/romecc).
+
+	// Inner makes the BBRv1 that BBR1 wraps (nil: congestion.BBRv1).
+	Inner func() congestion.Controller
+	// ScaleInFlight shows the inner BBRv1 the bytes in flight divided by the compensation, the share of them that
+	// will arrive, instead of multiplying its window: every in-flight test BBRv1 makes against its own BDP then
+	// holds under compensation (the end of DRAIN and of PROBE_BW's drain, and the start of PROBE_RTT's 200 ms when
+	// PROBE_RTT keeps a share of the BDP: with a window 1/(1−floor) larger the bytes in flight never come down to
+	// it, and PROBE_RTT never ends).
+	ScaleInFlight bool
+	// PhaseAware leaves the rounds that carry the inner BBRv1's own overshoot out of the floor: STARTUP, DRAIN,
+	// PROBE_RTT and PROBE_BW's probe (gain above 1), and the round after each, whose acknowledgements are still
+	// theirs. It needs an inner controller that reports its phase (congestion.BBRPhaser).
+	PhaseAware bool
+	// DecayOnQueue applies the floor's decay only to rounds with a standing queue (the rounds the floor cannot be
+	// learned from: with a queue the path's loss cannot be told from the bottleneck's, so the floor must fade),
+	// instead of every round. Decaying every round also holds the floor under the loss measured, by about 6.5 %
+	// of it, and by more with PhaseAware, which learns from fewer rounds.
+	DecayOnQueue bool
+	// FastFloor makes the floor the running mean of the first rounds it learns from (weight 1/n until that is down
+	// to floorAlpha, an eighth), so the loss is paid back within a few round trips of leaving STARTUP instead of
+	// some twenty.
+	FastFloor bool
+	// ProbeEvery is how often a round is sent uncompensated, the loss probe (0: probeEveryRounds, 16; below 0: never).
+	ProbeEvery int
+	// PaceBias is added to the pacing rate, as a share of it, while the floor is paid back (0.01: 1 % more). At
+	// exactly the bottleneck's rate a random shortfall of arrivals is capacity lost for good; a little more keeps a
+	// few packets queued to cover it. The queue this builds is bounded by BBRv1's window and emptied by PROBE_BW's
+	// drain, so it wants the inner BBRv1's drain-to-target.
+	PaceBias float64
+	// ProbeTest resets the floor from the loss probe only on significant evidence (BBR1.checkProbe): the probes'
+	// loss under half the floor, and that unlikely (under probeAlpha) if the floor were the path's loss. Without it a
+	// floor equal to the path's loss is reset by chance about one probe verdict in ten. It also counts the fates of
+	// the packets the probe sent (by packet number) instead of those acknowledged or lost during the probe round,
+	// which are mostly the previous, compensated round's: under a token-bucket policer the probe then measured the
+	// compensation's own overshoot and never cleared a floor learned from the policer's drops.
+	ProbeTest bool
+	// PoliceHold (with ProbeTest): when the loss probe resets the floor, hold it at most at the probe's loss for 10 s,
+	// doubling up to 80 s while resets keep coming (BBR1.checkProbe): a token-bucket policer drops what the
+	// compensation sends above its rate, and a floor learned again at once pays those drops back again.
+	PoliceHold bool
 }
 
 func (c Config) withDefaults() Config {
@@ -70,6 +113,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.DetectFloor <= 0 {
 		c.DetectFloor = 0.005
+	}
+	if c.ProbeEvery == 0 {
+		c.ProbeEvery = probeEveryRounds
 	}
 	return c
 }

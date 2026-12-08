@@ -176,7 +176,14 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 32 | per-connection DATAGRAM under the ClientHello tap's `ServerChoice.NoDatagrams` (`Conn.DatagramsEnabledLocally`, http3 SETTINGS_H3_DATAGRAM = 0; edge's DATAGRAM mark) | hs (Hook) | landed |
 | 34 | the ClientHello tap's `DatagramsOnResume`: DATAGRAM decided on the session crypto/tls resumes, before its binder check aborts a bad one (edge's DATAGRAM mark; 33 is parked on claude/r16-hs) | edge | landed |
 | 35 | `TransportParameters.DatagramPad`: a reserved parameter exactly as long as max_datagram_frame_size where the ClientHello tap gave NoDatagrams (never the grease's identifier), so marked and unmarked handshakes are the same size (tlab: AUC 0.67–0.74 → 0.54) | hs, edge (Hook) | landed |
-| 36–99 | — | — | free |
+| 36 | BBRv1 with options (`congestion.BBRv1With(BBROptions)`: patch 29's PROBE_RTT gain, `MinRTTConfirm`, the loss-tolerant options; Cuven Rome's romecc, `-rome-quic-cc losstol`) | rome (cc) | landed |
+| 37 | a ceiling on application-data PTO probe spacing (`Config.ProbeCeiling`, `ProbeCeilingWindow`, `Conn.SetProbeDemand`; Cuven Rome's recover-keep) | rome (recovery) | landed |
+| 38–40 | — | — | free |
+| 41 | a 1500-byte path MTU (`Config.MaxPacketSize` up to 1472, `SetMaxReceivePacketSize`, ceiling-first `Config.FastPMTUD`; Cuven Rome's pmtu1500) | rome (goodput) | landed |
+| 42 | — | — | free |
+| 43 | `SendStream.WriteDeferred`: a few bytes queued for the next write's first STREAM frame, without waking the sender (Cuven Rome's coalesce) | rome (recovery) | landed |
+| 44 | `http3.Stream.SetReadAhead`: frame headers parsed from a 32 KiB read-ahead buffer, one Read returns every buffered DATA frame (Cuven Rome's readahead-relay) | rome (cpu) | landed |
+| 45–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

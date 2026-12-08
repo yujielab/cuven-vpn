@@ -158,6 +158,34 @@ func NewFECSession(port FECPort, limiter FECLimiter, counters *FECCounters, cons
 	return s
 }
 
+// SeedLoss raises the repair level at once to what loss (a fraction, from outside the peer's reports) calls for
+// (fec.Controller.Seed; Cuven Rome's udpfec gate). Solomon's sessions never call it.
+func (s *FECSession) SeedLoss(loss float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	now := s.now()
+	if s.ctl.Seed(loss, now) {
+		s.applyLevelLocked(now)
+	}
+}
+
+// SetLevelTable gives this session's controller its own level table (fec.Controller.SetTable; Cuven Rome's udpfec).
+// Solomon's sessions keep the default. Call it before the first send.
+func (s *FECSession) SetLevelTable(levels []fec.Level) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.ctl.SetTable(levels) {
+		return false
+	}
+	if s.enc != nil {
+		s.applyLevelLocked(s.now()) // the new table's schedule at the same level, now
+	}
+	return true
+}
+
 func (s *FECSession) now() time.Duration { return time.Since(s.start) }
 
 // SetConstrained records this side's Low Data Mode (sent in the next report).
@@ -438,6 +466,11 @@ func (s *FECSession) reportLocked(r SeqLoss, now time.Duration) {
 	if !s.ctl.Report(r.Lost, r.Judged, now) {
 		return
 	}
+	s.applyLevelLocked(now)
+}
+
+// applyLevelLocked puts the controller's level into the encoder's schedule.
+func (s *FECSession) applyLevelLocked(now time.Duration) {
 	lv, l := s.ctl.Level()
 	if lv == 0 {
 		s.offSince = now
