@@ -7,8 +7,8 @@ cuven-matrix wrote it: settings.json plus matrix-<path>.json per path class. Mer
 | Directory | Rows | Paths | Build |
 |---|---|---|---|
 | a/ | rivals (n=10); its Solomon rows predate TCP 加速 in the lab and are superseded by a-solomon/ | clean, loss1, loss10 | 90739180 + harness overlay (rivals are pinned binaries, versions.txt) |
-| a-solomon/ | Solomon: 5 app modes + 标准-trmBBRv1 guard (n=10) | clean, loss1, loss10 | c4a50ce1 (core identical to final 4edec644) + harness overlay below |
-| b-solomon/ (dns, claude/r16-dns) | as a-solomon | rtt300, loss3, udpblock | c4a50ce1 (core identical to final 4edec644) + harness overlay below |
+| a-solomon/ | Solomon: 5 app modes + 标准-trmBBRv1 guard (n=10) | clean, loss1, loss10 | c4a50ce1 (product code identical to final 314acd61) + harness overlay below |
+| b-solomon/ (dns, claude/r16-dns) | as a-solomon | rtt300, loss3, udpblock | c4a50ce1 (product code identical to final 314acd61) + harness overlay below |
 | c-rivals/ | rivals (n=10) | rtt150, policed, bloated | claude/r17-matrix fbbdcad5 checkout |
 
 ## Harness overlay on c4a50ce1 (lab and harness code only, no product code)
