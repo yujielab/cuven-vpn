@@ -162,7 +162,14 @@ func (t *Tunnel) configure() tcpip.Error {
 	// each split TCP flow so a slow remote stream applies backpressure.
 	tcpSend := tcpip.TCPSendBufferSizeRangeOption{Min: 4096, Default: tcpBufferSize, Max: tcpBufferSize}
 	tcpReceive := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4096, Default: tcpBufferSize, Max: tcpBufferSize}
-	for _, opt := range []tcpip.SettableTransportProtocolOption{&tcpSend, &tcpReceive} {
+	// No TIME_WAIT. The netstack is the active closer of every connection the destination closes first, and gVisor
+	// reflects a new SYN for a pair in TIME_WAIT only to a listening endpoint; behind a forwarder there is none, so
+	// the SYN (and each retransmission) of a device that connects again from the same address and port was dropped
+	// for the default 60 s. TIME_WAIT guards against a lost last ACK and old duplicates on a real path; the peer
+	// here is the device's own stack across the TUN, and a retransmitted FIN that finds no endpoint is answered
+	// with a reset, which ends a connection the app has already closed.
+	tcpTimeWait := tcpip.TCPTimeWaitTimeoutOption(0)
+	for _, opt := range []tcpip.SettableTransportProtocolOption{&tcpSend, &tcpReceive, &tcpTimeWait} {
 		if err := st.SetTransportProtocolOption(tcp.ProtocolNumber, opt); err != nil {
 			return err
 		}
