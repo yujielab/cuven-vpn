@@ -92,6 +92,7 @@ type UDPStats struct {
 	// exp:udpfec: repairs and resends sent, payloads the repairs gave back.
 	FECRepairs, FECRetransmits, FECRecovered uint64
 	FECSplit                                 uint64 // payloads over the room sent in pieces
+	FECGateOns                               uint64 // times this side's loss gate turned FEC on
 }
 
 // ReconnectReason says why the engine asks the session to move to a new connection.

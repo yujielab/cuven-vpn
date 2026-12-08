@@ -41,6 +41,21 @@ func (q *qCarrier) rtt() (time.Duration, time.Duration) {
 }
 
 // RTT is the attachment's connection's smoothed and minimum round trip time (0 when unknown).
+func (q *qCarrier) lossStats() (sent, lost uint64) {
+	st := q.conn.ConnectionStats()
+	return st.PacketsSent, st.PacketsLost
+}
+
+// lossStats returns the attachment's connection's packet counts, or nil when the carrier has none.
+func lossStats(a Attachment) func() (uint64, uint64) {
+	if at, ok := a.(*attachment); ok {
+		if l, ok := at.c.(interface{ lossStats() (uint64, uint64) }); ok {
+			return l.lossStats
+		}
+	}
+	return nil
+}
+
 func (a *attachment) RTT() (time.Duration, time.Duration) {
 	if r, ok := a.c.(rtter); ok {
 		return r.rtt()
@@ -96,7 +111,10 @@ func (m *udpFlows) startFECLocked(a Attachment) {
 	if !exp.On(expUDPFEC) || a.Kind() != CarrierQ {
 		return
 	}
-	m.fec = cuventransport.NewFECSession(&udpFECPort{a: a}, nil, &m.fecCounters, false)
+	m.fec = cuventransport.NewRomeFECSession(&udpFECPort{a: a}, nil, &m.fecCounters)
+	m.fecGate = cuventransport.NewRomeFECGate(lossStats(a))
+	m.fecGate.Total = &m.fecGateOns
+	m.fecGate.OnLoss = m.fec.SeedLoss
 	if offered {
 		m.takeFECLocked(a)
 	}
@@ -107,7 +125,7 @@ func (m *udpFlows) stopFECLocked() {
 	if m.fec != nil {
 		m.fec.Close()
 	}
-	m.fec, m.fecSend, m.fecOffer = nil, false, nil
+	m.fec, m.fecGate, m.fecSend, m.fecOffer = nil, nil, false, nil
 }
 
 // takeFECLocked answers the server's offer and starts sending through FEC; m.mu is held.

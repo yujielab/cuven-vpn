@@ -26,6 +26,24 @@ var romeFECSlots = NewFECSlots(1024)
 // RomeFECCounters are the relay's udpfec counters across its Rome sessions.
 var RomeFECCounters FECCounters
 
+// RomeFECLevels is udpfec's level table (both ends; lead-approved 2026-12-08 after the UDP lab's table A, n=1: +5 %
+// inner QUIC goodput at 10 % loss, equal at 3 %): DefaultLevels with fewer repairs from 4 % to 8 % loss (16
+// sources, 3 repairs: 18.75 % rather than 25 %) and fewer above 8 % (8, 2: 25 % rather than 37.5 %).
+var RomeFECLevels = []fec.Level{
+	{MaxLoss: 0.001},
+	{MaxLoss: 0.015, Step: 32, Repairs: 2},
+	{MaxLoss: 0.04, Step: 16, Repairs: 2},
+	{MaxLoss: 0.08, Step: 16, Repairs: 3},
+	{MaxLoss: 1, Step: 8, Repairs: 2},
+}
+
+// NewRomeFECSession is a udpfec FECSession: Solomon's, with RomeFECLevels.
+func NewRomeFECSession(port FECPort, limiter FECLimiter, counters *FECCounters) *FECSession {
+	s := NewFECSession(port, limiter, counters, false)
+	s.SetLevelTable(RomeFECLevels)
+	return s
+}
+
 // romeFECPort is an FECSession's port over one session stream's HTTP Datagrams. SendFEC runs under the
 // FECSession's lock (then the control's), so buf needs no lock of its own.
 type romeFECPort struct {
@@ -81,8 +99,16 @@ func (c *romeControl) startFEC(conn *quic.Conn, room func() int) {
 	if !romeFECOffered() || c.datagram == nil {
 		return
 	}
-	c.fec = NewFECSession(&romeFECPort{c: c, conn: conn, room: room}, romeFECSlots, &RomeFECCounters, false)
+	c.fec = NewRomeFECSession(&romeFECPort{c: c, conn: conn, room: room}, romeFECSlots, &RomeFECCounters)
 	c.fecRoom = room
+	if conn != nil {
+		c.fecGate = NewRomeFECGate(func() (uint64, uint64) {
+			st := conn.ConnectionStats()
+			return st.PacketsSent, st.PacketsLost
+		})
+		c.fecGate.Total = &RomeFECGateOns
+		c.fecGate.OnLoss = c.fec.SeedLoss
+	}
 	c.fecTx.Total = &RomeFECSplit
 }
 
@@ -103,7 +129,7 @@ func (c *romeControl) takeFEC(set rome.Settings) {
 // sendFEC sends a flow's payload as an envelope, or split into several; false when it must go plain (FEC not taken
 // up, or too large even split).
 func (c *romeControl) sendFEC(id uint64, payload []byte) bool {
-	if c.fec == nil || !c.fecSend.Load() {
+	if c.fec == nil || !c.fecSend.Load() || !c.fecGate.On() {
 		return false
 	}
 	return c.fecTx.Send(c.fec, rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload), c.fecRoom())
@@ -203,4 +229,93 @@ func (s *romeSession) fecDatagram(c *romeControl, b []byte) {
 		return
 	}
 	c.fec.Receive(kind, b, func(msg []byte) { c.fecRx.Message(msg, s.udpFromClient) })
+}
+
+// RomeFECGate decides whether one side sends its UDP payloads through FEC at all: only once its own connection
+// loses packets (QUIC's loss count, which needs no help from the peer). On a clean path payloads go plain, as without
+// udpfec: no envelope bytes, no repairs, no reports. It turns on at romeFECGateMinLost lost packets that are also
+// romeFECGateRate of those sent since the window began, and off after romeFECGateQuiet (60 s) without a loss.
+// exp:udpfec-always keeps it on. Safe for concurrent use.
+type RomeFECGate struct {
+	stats func() (sent, lost uint64) // nil: always on
+	// OnLoss, when set, gets the measured loss when the gate turns on (outside its lock).
+	OnLoss func(loss float64)
+	// Ons counts the times the gate turned on.
+	Ons atomic.Uint64
+
+	mu             sync.Mutex
+	have, on       bool
+	at, lastLoss   time.Time
+	sent0, lost0   uint64 // the window's start
+	prevLost       uint64
+	sampleInterval time.Duration
+	quiet          time.Duration
+	Total          *atomic.Uint64 // also counts Ons when set (a side's sum across its gates)
+}
+
+// RomeFECGateOns counts the relay's gates turning on, across its Rome sessions.
+var RomeFECGateOns atomic.Uint64
+
+const (
+	romeFECGateMinLost = 3
+	romeFECGateRate    = 0.001
+	romeFECGateWindow  = 4096 // packets sent: the window starts again after this many
+	romeFECGateQuiet   = 60 * time.Second
+	romeFECGateEvery   = 20 * time.Millisecond
+)
+
+// NewRomeFECGate returns a gate over a connection's sent and lost packet counts (nil: always on).
+func NewRomeFECGate(stats func() (sent, lost uint64)) *RomeFECGate {
+	if exp.On("udpfec-always") {
+		stats = nil
+	}
+	return &RomeFECGate{stats: stats, sampleInterval: romeFECGateEvery, quiet: romeFECGateQuiet}
+}
+
+// On reports whether payloads go through FEC now.
+func (g *RomeFECGate) On() bool {
+	if g == nil || g.stats == nil {
+		return true
+	}
+	on, seed := g.sample()
+	if seed > 0 && g.OnLoss != nil {
+		g.OnLoss(seed)
+	}
+	return on
+}
+
+// sample is On's work under the lock; seed is the loss measured when the gate just turned on (0 otherwise).
+func (g *RomeFECGate) sample() (on bool, seed float64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if g.have && now.Sub(g.at) < g.sampleInterval {
+		return g.on, 0
+	}
+	sent, lost := g.stats()
+	g.at = now
+	if !g.have {
+		g.have, g.sent0, g.lost0, g.prevLost = true, sent, lost, lost
+		return g.on, 0
+	}
+	if lost > g.prevLost {
+		g.prevLost = lost
+		if g.on {
+			g.lastLoss = now
+		} else if dl, ds := lost-g.lost0, sent-g.sent0; dl >= romeFECGateMinLost && float64(dl) >= romeFECGateRate*float64(ds) {
+			g.on, g.lastLoss = true, now
+			seed = float64(dl) / float64(max(ds, 1))
+			g.Ons.Add(1)
+			if g.Total != nil {
+				g.Total.Add(1)
+			}
+		}
+	}
+	if sent-g.sent0 > romeFECGateWindow {
+		g.sent0, g.lost0 = sent, lost
+	}
+	if g.on && now.Sub(g.lastLoss) > g.quiet {
+		g.on = false
+	}
+	return g.on, seed
 }
