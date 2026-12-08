@@ -11,8 +11,8 @@ import (
 // delayUDP forwards one client's UDP to target with each direction delayed by oneWay (a path's RTT/2), on loopback,
 // and returns its address. Carrier Q's timers (ACK delay, pacing, PTO) then run as on a real path.
 //
-// upPackets and downPackets count the datagrams forwarded each way.
-var upPackets, downPackets atomic.Int64
+// upPackets and downPackets count the datagrams forwarded each way, upBytes and downBytes their bytes, upMax and downMax the largest.
+var upPackets, downPackets, upBytes, downBytes, upMax, downMax atomic.Int64
 
 func delayUDP(t testing.TB, target netip.AddrPort, oneWay time.Duration) netip.AddrPort {
 	t.Helper()
@@ -57,6 +57,10 @@ func delayUDP(t testing.TB, target netip.AddrPort, oneWay time.Duration) netip.A
 				clientCh <- from
 			}
 			upPackets.Add(1)
+			upBytes.Add(int64(n))
+			if int64(n) > upMax.Load() {
+				upMax.Store(int64(n))
+			}
 			up <- packet{time.Now().Add(oneWay), append([]byte(nil), buf[:n]...)}
 		}
 	}()
@@ -69,6 +73,10 @@ func delayUDP(t testing.TB, target netip.AddrPort, oneWay time.Duration) netip.A
 				return
 			}
 			downPackets.Add(1)
+			downBytes.Add(int64(n))
+			if int64(n) > downMax.Load() {
+				downMax.Store(int64(n))
+			}
 			down <- packet{time.Now().Add(oneWay), append([]byte(nil), buf[:n]...)}
 		}
 	}()

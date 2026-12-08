@@ -74,7 +74,7 @@ func TestServeChild(t *testing.T) {
 		f := strings.Fields(in.Text())
 		size, _ := strconv.ParseInt(f[1], 10, 64)
 		rate, _ := strconv.ParseInt(f[2], 10, 64)
-		up0, down0 := upPackets.Load(), downPackets.Load()
+		up0, down0, upB0, downB0 := upPackets.Load(), downPackets.Load(), upBytes.Load(), downBytes.Load()
 		via := dial
 		if len(f) > 3 {
 			via = func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
@@ -86,6 +86,9 @@ func TestServeChild(t *testing.T) {
 			fmt.Printf("DONE %v\n", err)
 		} else {
 			fmt.Printf("DONE ok %d %d\n", upPackets.Load()-up0, downPackets.Load()-down0)
+			fmt.Fprintf(os.Stderr, "romecpu child: datagrams up %d (%d B, largest %d), down %d (%d B, largest %d)\n",
+				upPackets.Load()-up0, upBytes.Load()-upB0, upMax.Load(), downPackets.Load()-down0, downBytes.Load()-downB0,
+				downMax.Load())
 		}
 	}
 	os.Exit(0) // the parent ended; the device's reads do not stop on their own
