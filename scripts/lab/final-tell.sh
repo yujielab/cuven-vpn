@@ -3,7 +3,10 @@
 # The switch (CUVEN_SPECULATIVE / -tcp-termination-speculative) stays off by default until this decides it.
 #
 #   scripts/lab/final-tell.sh check        # what it needs on this host, and the plan
-#   scripts/lab/final-tell.sh run OUT      # the check; OUT/w350ms and OUT/w1s, each with TELL.md and the traces
+#   scripts/lab/final-tell.sh OUT          # the check (final.sh standalone OUT final-tell.sh); "run OUT" is the same
+#
+# Output: OUT/final-tell.md and OUT/final-tell.json (the summaries final.sh merge collects), and per window
+# OUT/w350ms and OUT/w1s with TELL.md, TELL.json and the traces of every arm.
 #
 # What it measures (core/wg/tcpterm_speculative_tell_test.go, TestSpeculativeOpeningTell): a cold connect's first
 # WINDOW as an on-path observer sees it at the wg test forwarder (100 ms round trip, UDP payload sizes and times),
@@ -21,12 +24,13 @@
 # Needs: Go (the repository's toolchain), Chromium (CUVEN_CHROMIUM, default Playwright's
 # /opt/pw-browsers/chromium-1243/chrome-linux64/chrome), one non-loopback IPv4 address on the host. No root, no
 # network namespaces, no rivals; it can run beside the matrix but is better run before or after it (CPU timing).
-# Time: about 1.6 s per round of three arms; N=100 rounds and two windows ≈ 6 min plus the build.
+# Time: about 1.6 s per round of three arms; TELL_N=100 rounds and two windows ≈ 6 min plus the build: 0.1 h in
+# final.sh's STANDALONE. Host: Chromium must be installed (see Needs); run under sudo it needs the same Go on PATH.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-N=${N:-100}
-WINDOWS=${WINDOWS:-"350ms 1s"}
-OBF=${OBF:-1}
+N=${TELL_N:-100}
+WINDOWS=${TELL_WINDOWS:-"350ms 1s"}
+OBF=${TELL_OBF:-1}
 CHROMIUM=${CUVEN_CHROMIUM:-/opt/pw-browsers/chromium-1243/chrome-linux64/chrome}
 
 check() {
@@ -52,8 +56,16 @@ case "$cmd" in
 check)
 	check
 	;;
-run)
-	out=${1:?run OUT}
+"" | -h | --help)
+	sed -n '2,32p' "$0" >&2
+	exit 2
+	;;
+*)
+	if [ "$cmd" = run ]; then
+		out=${1:?run OUT}
+	else
+		out=$cmd # final.sh standalone: NAME OUT
+	fi
 	check
 	mkdir -p "$out"
 	out=$(cd "$out" && pwd)
@@ -70,11 +82,29 @@ run)
 			echo "window $w: no TELL.md (the test skipped: see $out/w$w.log)" >&2
 			exit 1
 		}
-		cat "$out/w$w/TELL.md"
 	done
-	;;
-*)
-	sed -n '2,25p' "$0" >&2
-	exit 2
+	# The summaries at the top of OUT, for final.sh merge.
+	{
+		echo "# final-tell: the speculative first flight's opening-classifier tell check"
+		echo
+		echo "Commit $(cat "$out/COMMIT"); N=$N per arm; windows: $WINDOWS. The switch adds a tell when spec vs browser"
+		echo "scores above off vs browser with intervals apart; off vs browser at the ceiling means undecided."
+		for w in $WINDOWS; do
+			echo
+			echo "## Window $w"
+			echo
+			sed -n '/^| Pair/,$p' "$out/w$w/TELL.md"
+		done
+	} >"$out/final-tell.md"
+	{
+		printf '{"commit":"%s","n":%s,"windows":{' "$(cat "$out/COMMIT")" "$N"
+		sep=""
+		for w in $WINDOWS; do
+			printf '%s"%s":%s' "$sep" "$w" "$(cat "$out/w$w/TELL.json")"
+			sep=","
+		done
+		printf '}}\n'
+	} >"$out/final-tell.json"
+	cat "$out/final-tell.md"
 	;;
 esac

@@ -211,6 +211,15 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 		"Battery: classify.Best (logistic, stumps), 5 folds, 200 bootstrap resamples. 「我们自己的分类器，不代表审查系统」\n\n"+
 		"| Pair | Features | AUC | 95 %% interval | Model |\n|---|---|---|---|---|\n", n, window, obf, chromium)
 	all := classify.Concat(classify.CUMUL, classify.Bursts, classify.Flow, classify.Opening)
+	type row struct {
+		Pair     string  `json:"pair"`
+		Features string  `json:"features"`
+		AUC      float64 `json:"auc"`
+		Lo       float64 `json:"lo"`
+		Hi       float64 `json:"hi"`
+		Model    string  `json:"model"`
+	}
+	var rows []row
 	var pairs [][2]string
 	for _, p := range [][2]string{{"spec", "off"}, {"off", "browser"}, {"spec", "browser"}, {"off", "h3"}, {"spec", "h3"}} {
 		if traces[p[0]] != nil && traces[p[1]] != nil {
@@ -228,6 +237,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 			}
 			line := fmt.Sprintf("| %s vs %s | %s | %.3f | %.3f – %.3f | %s |", pair[0], pair[1], fs.name, r.AUC, r.Lo, r.Hi, model)
 			t.Log(line)
+			rows = append(rows, row{pair[0] + " vs " + pair[1], fs.name, r.AUC, r.Lo, r.Hi, model})
 			report.WriteString(line + "\n")
 		}
 	}
@@ -238,6 +248,14 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(out, "TELL.md"), []byte(report.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := json.Marshal(map[string]any{"n": n, "window": window.String(), "obfuscation": int(obf),
+		"browser": chromium, "rows": rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "TELL.json"), summary, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for arm, list := range traces {
