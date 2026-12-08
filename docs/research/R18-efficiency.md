@@ -17,19 +17,19 @@ None is an iPhone reading.
 | Cell | Solomon today | Best rival | Hysteria 2 | Where it stands |
 |---|---|---|---|---|
 | Client CPU-s/GB, download (§1) | 6.67 ± 1.08 | WireGuard 5.42 ± 1.19 | 10.43 ± 0.95 | 1.2× WireGuard (intervals overlap); 0.64× Hysteria 2 |
-| Client CPU-s/GB, upload (§1) | 8.32 ± 0.85 | WireGuard 3.24 ± 0.40 | 10.28 ± 1.52 | 2.6× WireGuard; 0.81× Hysteria 2. No lever found (§8) |
-| In-tunnel HTTP/3 download, clean, Mbit/s (§7) | 14.45 (13.76–15.13) | Hysteria 2 Brutal 17.59 | BBR 16.90 | Behind by 14–18 %. Not CPU-bound. Owned by throughput |
-| In-tunnel HTTP/3 download, 10 % loss, Mbit/s (§7) | 10.36 (7.81–12.91) | Hysteria 2 0.36 | 0.36 | Large lead, holds after the harness fix |
-| Idle wake events per hour (§9) | 486 | WireGuard 0 | 354 | Behind Hysteria 2 today. 216 with the shipped experimental switch; 0 with the hibernation prototype |
+| Client CPU-s/GB, upload (§1) | 8.32 ± 0.85 | WireGuard 3.24 ± 0.40 | 10.28 ± 1.52 | 2.6× WireGuard; 0.81× Hysteria 2. No lever found (§6) |
+| In-tunnel HTTP/3 download, clean, Mbit/s (§5) | 14.45 (13.76–15.13) | Hysteria 2 Brutal 17.59 | BBR 16.90 | Behind by 14–18 %. Not CPU-bound. Owned by throughput |
+| In-tunnel HTTP/3 download, 10 % loss, Mbit/s (§5) | 10.36 (7.81–12.91) | Hysteria 2 0.36 | 0.36 | Large lead, holds after the harness fix |
+| Idle wake events per hour (§7) | 486 | WireGuard 0 | 354 | Behind Hysteria 2 today. 216 with the shipped experimental switch; 0 with the hibernation prototype |
 | Handover stall, silent Wi-Fi (§2) | T + 0.16 s | WireGuard T + 0.04 s | not run | Prototype 1.6 s regardless of T; iOS feasibility doubtful |
 
 What changed the picture:
 
 1. Two lab errors, both fixed on this branch. The cost cell's WireGuard row used Linux batching an iPhone lacks
    (§1). The in-tunnel HTTP/3 download of every proxy row bypassed the proxy, so Hysteria 2's numbers there were
-   the bare line's (§7).
-2. One product bug: the first data datagram on a carrier a few milliseconds old is sometimes lost (§10).
-3. Solomon is behind Hysteria 2 when idle today (§9).
+   the bare line's (§5).
+2. One product bug: the first data datagram on a carrier a few milliseconds old is sometimes lost (§8).
+3. Solomon is behind Hysteria 2 when idle today (§7).
 
 ## 1. CPU per GB: the WireGuard reference row was not iPhone-faithful (measured)
 
@@ -159,7 +159,7 @@ flows by timing; that is the same exposure as a normal Wi-Fi-to-cellular move.
 
 ## 4. Argued only, not surfaced
 
-- **Idle hibernation** was argued here at first; it is now prototyped and measured in §9.
+- **Idle hibernation** was argued here at first; it is now prototyped and measured in §7.
 - **AES-GCM instead of ChaCha20-Poly1305 on arm64.** x/crypto has no arm64 assembly for ChaCha20-Poly1305 (Poly1305
   is generic Go there); Go's AES-GCM has. A published Apple M1 figure is 3747 MB/s against 747 MB/s (gocryptfs
   benchmarks, AES-256-GCM against XChaCha20-Poly1305, Go 1.16). So on an iPhone WireGuard's own cipher is the slow
@@ -168,7 +168,7 @@ flows by timing; that is the same exposure as a normal Wi-Fi-to-cellular move.
 - **Darwin batch syscalls (`sendmsg_x`, `recvmsg_x`).** Would attack the 18–28 % syscall share. Private API; not
   testable here.
 
-## 7. In-tunnel HTTP/3 download: not CPU-bound, and the rival rows were wrong (measured)
+## 5. In-tunnel HTTP/3 download: not CPU-bound, and the rival rows were wrong (measured)
 
 The lab's clean-path gap, Solomon 14.3–14.5 against Hysteria 2's 19.2–19.3 Mbit/s, was unexplained, with CPU
 contention the one hypothesis not excluded.
@@ -206,10 +206,10 @@ with per-run values in `core/internal/fieldlab/results/rivals/h3-down/`.
   0.34. Both are for the throughput track.
 - In this cell Hysteria 2's client uses about 23 % of a core at 17 Mbit/s and Solomon's about 24 % at 15, so
   Solomon spends roughly 18 % more client CPU per Mbit here. The paced cost cell at 20 Mbit/s says the opposite
-  (§8). The two differ in workload (an inner QUIC flow with its ACKs through the full app engine, against a paced
+  (§6). The two differ in workload (an inner QUIC flow with its ACKs through the full app engine, against a paced
   one-way flood), and I have not reconciled them.
 
-## 8. Lean QUIC send path: first step measured, a tie (measured)
+## 6. Lean QUIC send path: first step measured, a tie (measured)
 
 Prototype a3256a1, default off: quic-go `Config.DirectSend` writes each packet from the connection's run loop
 instead of handing it to the send queue's goroutine. Same packets, order and bytes.
@@ -231,7 +231,7 @@ GB because each packet wakes its goroutines alone; Solomon's cost there is sprea
 function above a few percent of the profile. Hysteria 2 at 20 Mbit/s read 49–56 (n=3), so Solomon is about half of
 it there.
 
-## 9. Idle wake-ups (measured)
+## 7. Idle wake-ups (measured)
 
 `core/wg` `TestIdleWakesLab`: a UDP tap between each client and its server counts datagrams while no inner traffic
 flows. One 600 s window per arm, loopback. A wake event is a client send at least one second after the previous
@@ -265,10 +265,10 @@ is up.
   is a new rhythm. Chromium's own idle connection timeout is 30 s and it pings only while streams are open, so the
   rhythm has a browser counterpart, but nothing here is measured against a classifier. 高安全模式 must refuse it
   until r18 stealth has a number.
-- It depends on a fix for the bug in §10.
+- It depends on a fix for the bug in §8.
 - Single 600 s windows, one per arm: a direction, not a distribution.
 
-## 10. Bug: the first data datagram on a new carrier can be lost (measured)
+## 8. Bug: the first data datagram on a new carrier can be lost (measured)
 
 Found through the hibernation lab. With a single-packet workload after a redial with expired WireGuard keys, 2 to 3
 of 30 packets never arrive. The trace shows the redial finishing, the held handshake initiation going out 2 ms
@@ -281,13 +281,13 @@ The existing reconnect lab pushes a packet every 10 ms, which hides this. In the
 a reconnect would be lost about one time in ten and wait for its own retransmission. Cause not found. Repro:
 `TestHibernateResumeLab/resume-rekey` with `CUVEN_HIB_SETTLE_MS=0` against `30`. Handed to r18 throughput.
 
-## 5. What would have to hold in the field
+## 9. What would have to hold in the field
 
 - The CPU table maps to an iPhone only in ratio, and only roughly: arm64 changes the cipher costs in Solomon's
   favour, Darwin changes syscall costs in an unknown direction.
 - The hedge needs the device gate in §2 and a real walk-out measurement of T.
 
-## 6. Reproduce
+## 10. Reproduce
 
 ```
 cd core
