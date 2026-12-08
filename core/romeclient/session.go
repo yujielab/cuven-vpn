@@ -18,6 +18,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
 
@@ -60,6 +61,13 @@ type Session struct {
 	windowLimit atomic.Uint64
 	// settingsSeen is set once the server's SETTINGS arrived: until then no stream window grows.
 	settingsSeen atomic.Bool
+
+	// R18 experiments (pipeline.go), read once in New; all off without their switches.
+	pipeline   bool        // flows follow a session request that is sent, not yet answered (1-RTT keys)
+	earlyFlows earlyMode   // flows follow the session request in a 0-RTT flight
+	pre        *attachment // mu: the attachment offered before its session request was answered
+	offered    chan struct{}
+	offerOnce  sync.Once
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -87,6 +95,16 @@ func New(cfg Config) *Session {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
 	}
 	s.udp = newUDPMux(s)
+	s.offered = make(chan struct{})
+	if !cfg.HighSecurity { // 高安全模式: nothing before the session's 200, with or without the switches
+		s.pipeline = exp.On(expPipeline)
+		if v, on := exp.Value(expEarlyFlows); on && cfg.AllowEarly {
+			s.earlyFlows = earlySafe
+			if v == "any" {
+				s.earlyFlows = earlyAny
+			}
+		}
+	}
 	return s
 }
 
@@ -101,7 +119,10 @@ var (
 // Start dials, sends the session request and waits for its 200 (spec §5). Flows opened meanwhile wait for the
 // attachment; with pipelining (R2) they follow the session request at once.
 func (s *Session) Start(ctx context.Context) error {
-	a, err := s.attach(ctx, false)
+	if s.pipeline || s.earlyFlows != earlyOff {
+		return s.startOffering(ctx)
+	}
+	a, err := s.attach(ctx, startFresh)
 	if err != nil {
 		s.end(err)
 		return err
@@ -112,6 +133,13 @@ func (s *Session) Start(ctx context.Context) error {
 	crash.Go("romeclient.run", func() { s.run(a) })
 	return nil
 }
+
+// startFresh is what Start's attach asks for: always a new session. A Session that was never installed has no flow
+// to resume, and a ticket it starts with may name an earlier process's session (the keychain's tickets after an
+// exit without a clean close, within the resume grace): resuming that one would restart its flow IDs at 1, which the
+// server refuses as reused (HTTP 400). rome-resume: ?0 (spec §8.2) also makes the server end the stale session.
+// Re-attaches (run) resume.
+const startFresh = true
 
 // attach opens a connection and a session on it: with a ticket a type 2 request (resuming the session when the ticket
 // names a living one), otherwise a type 1 login. A spent ticket (any non-200 answer to a type 2 request) is dropped and
@@ -139,9 +167,15 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
 var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
 
 func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
-	onlyT bool) (*attachment, error) {
+	onlyT bool) (att *attachment, err error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	var offer *attachment
+	defer func() {
+		if err != nil && offer != nil {
+			s.withdraw(offer) // flows that followed the request restart on the next attachment, or fail (pipeline.go)
+		}
+	}()
 	cfg := &s.cfg
 	if onlyT {
 		t := s.cfg
@@ -203,6 +237,13 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	a.ctrl = ctrl
 	crash.Go("romeclient.writeControl", a.writeControl)
 	a.pong.Store(s.cfg.Now().UnixNano())
+	if s.offers(sentEarly) {
+		// The session request is written: flows may follow it now (spec §5.4), in the 0-RTT flight too (§8.3) within
+		// what is safe to send twice (pipeline.go).
+		a.hold, a.ready, a.wantNew = sentEarly, make(chan struct{}), wantNew
+		offer = a
+		s.offer(a)
+	}
 	rctx, rcancel := context.WithCancel(dctx)
 	defer rcancel()
 	var unheard atomic.Bool
@@ -312,6 +353,9 @@ func (s *Session) sessionRequest(c Carrier, auth string, newSession bool) *http.
 func (s *Session) install(a *attachment) bool {
 	a.installed.Store(s.cfg.Now().UnixNano())
 	s.mu.Lock()
+	if s.pre == a {
+		s.pre = nil
+	}
 	if s.ended || s.ctx.Err() != nil {
 		s.mu.Unlock()
 		a.kill()
@@ -344,6 +388,11 @@ func (s *Session) install(a *attachment) bool {
 		f.reattach(a, a.resumed)
 	}
 	s.udp.attach(a)
+	if a.ready != nil {
+		// The session's 200 and the verified handshake: flows requested on a while it was offered (pipeline.go) may
+		// be read and send anything, and UDP waiting for it goes.
+		close(a.ready)
+	}
 	return true
 }
 
@@ -360,6 +409,9 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
+		if after == 0 && s.att == nil && s.pre != nil {
+			return s.pre, nil // offered: its session request is on its way (pipeline.go)
+		}
 		s.cond.Wait()
 	}
 	if s.ctx.Err() != nil {
@@ -831,6 +883,10 @@ func (s *Session) end(err error) {
 		s.ended = true // install refuses from here on, before the cancel below (fix-check G)
 		a := s.att
 		s.att = nil
+		if p := s.pre; p != nil {
+			s.pre = nil
+			defer p.kill() // an offered attachment (pipeline.go) ends with the session
+		}
 		flows := make([]flowHandle, 0, len(s.flows))
 		for _, f := range s.flows {
 			flows = append(flows, f)
@@ -889,8 +945,16 @@ type attachment struct {
 	ctrlq      chan []byte  // control capsules for writeControl (post)
 	dead       chan struct{}
 	once       sync.Once
-	pong       atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
-	installed  atomic.Int64 // unix nanoseconds of the install; 0 before
+	// ready, of an attachment offered before its session request was answered (pipeline.go; nil otherwise), closes
+	// when it is installed: the request was answered 200 and the handshake is verified. Flow requests go on it
+	// meanwhile; with hold (its request went in 0-RTT) only with what is safe to send twice. refused: it was given
+	// up before it was installed.
+	ready     chan struct{}
+	hold      bool
+	wantNew   bool // its session request asked for a new session (rome-resume: ?0)
+	refused   atomic.Bool
+	pong      atomic.Int64 // unix nanoseconds of the last PONG (or of the attach)
+	installed atomic.Int64 // unix nanoseconds of the install; 0 before
 }
 
 // proven reports whether a proved its path: it lived healthyAfter.

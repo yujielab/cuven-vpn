@@ -57,11 +57,10 @@ There is no n≥10 measurement yet, so no lead is claimed. A smoke run gave the 
 
 ### Where the product client differs from the spec
 
-- No pipelining: a cold connect takes 3 RTT, and the spec says 2.
+- No pipelining by default: a cold connect takes 3 RTT, and the spec says 2. `exp:pipeline` gives 2 (emulation).
 - Uploads use plain BBRv1.
 - After an outage the session stays on carrier T.
 - Packets may be dropped at the 64-slot `udpQueue`. This is suspected, not confirmed.
-- After an unclean exit with kept tickets, new flows get HTTP 400. The `start-new` switch works around it.
 
 ## Archived work
 
