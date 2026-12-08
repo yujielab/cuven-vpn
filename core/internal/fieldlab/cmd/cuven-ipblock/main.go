@@ -33,17 +33,19 @@ func main() {
 	speed.RunRole()
 	bin := flag.String("bin", os.Getenv("FIELDLAB_BIN"), "directory of the pinned rival binaries")
 	out := flag.String("out", "ipblock-out", "output directory")
-	kinds := flag.String("kinds", "port,addr,udp,cold", "blocks: port (the address:port in use), addr (the whole first address), udp (UDP to the relay), cold (addr, before the client starts)")
+	kinds := flag.String("kinds", "port,addr,udp,cold", "blocks: port (the address:port in use), addr (the whole first address), udp (UDP to the relay), cold (addr, before the client starts); none and pages block nothing (a download, or page loads, for the window: the hop's false moves and cost); probe: the active-probe cell")
 	rowsFlag := flag.String("rows", "", "rows, comma-separated (see -list); a Solomon row may be Label=<matrix spec>[,addr2:1][,relay2:1][,hop:1]; rows are separated by ';' when one contains '='")
 	n := flag.Int("n", 10, "runs per row and block")
 	maxRuns := flag.Int("maxruns", 0, "index cap per row and block (void runs are rerun up to it; 0: 2n)")
 	warm := flag.Duration("warm", 8*time.Second, "download before the block")
 	after := flag.Duration("after", 60*time.Second, "window after the block")
+	warmJitter := flag.Duration("warm-jitter", 0, "add to -warm a time in [0, this), fixed per run index and the same for every row: the block then falls at a random phase of a row's own timers (Hysteria 2's hop interval)")
 	sender := flag.String("sender", "cubic", "inner TCP congestion control")
 	relay := flag.String("relay", "", "prebuilt cuven-wg-relay (empty: build from this checkout)")
 	report := flag.Bool("report", false, "write OUT/IPBLOCK.md from OUT/runs.jsonl and exit")
 	stopAfter := flag.Duration("stop-after", 0, "end cleanly at the first run boundary after this long (rerun to continue)")
 	list := flag.Bool("list", false, "list the built-in rows and exit")
+	pathKey := flag.String("path", "clean", "the matrix path class the cell runs on (clean, loss1, loss3, loss10, ...); the published block cells use clean")
 	flag.Parse()
 	if *list {
 		for _, name := range rivalNames() {
@@ -81,7 +83,7 @@ func main() {
 		}
 	}
 	sep := ","
-	if strings.Contains(*rowsFlag, "=") {
+	if strings.ContainsAny(*rowsFlag, "=;") {
 		sep = ";"
 	}
 	var rows []speed.BlockRow
@@ -108,6 +110,15 @@ func main() {
 	}
 	defer f.Close()
 	path := speed.MatrixPaths()[0].Path // clean: 20 Mbit/s, 80 ms
+	found := *pathKey == "clean"
+	for _, mp := range speed.MatrixPaths() {
+		if mp.Key == *pathKey {
+			path, found = mp.Path, true
+		}
+	}
+	if !found {
+		die(fmt.Errorf("unknown path class %q", *pathKey))
+	}
 	if *kinds == "probe" {
 		// The active-probe cell: which UDP ports of the relay answer a QUIC long-header packet.
 		pf, err := os.OpenFile(filepath.Join(*out, "probes.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -138,7 +149,7 @@ func main() {
 				name := row.Protocol.Name()
 				kept, have := 0, false
 				for _, r := range done {
-					if r.Row == name && r.Kind == kind {
+					if r.Row == name && r.Kind == kind && (r.Path == *pathKey || r.Path == "" && *pathKey == "clean") {
 						if r.Void == "" {
 							kept++
 						}
@@ -152,7 +163,15 @@ func main() {
 					fmt.Fprintln(os.Stderr, "stopped at -stop-after; run the same command to continue")
 					os.Exit(3)
 				}
+				set := set
+				if *warmJitter > 0 {
+					// A fixed fraction per index (Knuth's multiplicative hash of it), so a rerun repeats the phases.
+					frac := float64(uint32(i+1)*2654435761) / (1 << 32)
+					set.Warm += time.Duration(frac * float64(*warmJitter))
+				}
 				r := speed.RunBlock(path, row, speed.BlockKind(kind), set, i, uint64(0x1b10c000+i))
+				r.WarmSeconds = set.Warm.Seconds()
+				r.Path = *pathKey
 				done = append(done, r)
 				line, _ := json.Marshal(r)
 				if _, err := f.Write(append(line, '\n')); err != nil {
@@ -234,6 +253,8 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 		// noGSO: see the note at hysteriaHop.
 		keep = append(keep, fmt.Sprintf("relay:-hop-ports=%d-%d", speed.HopFirst, speed.HopLast), "env:"+noGSO)
 	}
+	// Every Solomon row's client appends its reactive-hop counters where RunBlock reads them.
+	keep = append(keep, "env:FIELDLAB_IPBLOCK_STATS="+speed.BlockHopStatsFile)
 	ps, err := matrix.ParseSolomon(label+"="+strings.Join(keep, ","), relay)
 	if err != nil || len(ps) != 1 {
 		return speed.BlockRow{}, fmt.Errorf("row %q: %v", name, err)

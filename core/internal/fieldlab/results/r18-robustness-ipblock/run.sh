@@ -16,13 +16,13 @@ STD="obf:1,transport:0,cc:0"
 case $CELL in
 addr)  N=10; KIND=addr; ROWS="solomon-2addr;标准 2 addresses, no TCP 加速=$STD,exp:no-tcp-term,addr2:1;标准 2 addresses + hop=$STD,addr2:1,$P;标准 2 addresses + hop + fast stall=$STD,addr2:1,$P,env:CUVEN_FAST_STALL=1;标准 2 relays + hop=$STD,relay2:1,$P;标准 2 relays=$STD,relay2:1" ;;
 addrE) N=10; KIND=addr; ROWS="标准 2 addresses + hop early=$STD,addr2:1,$E;标准 2 relays + hop early=$STD,relay2:1,$E;urltest-hy2;urltest-hy2-10s" ;;
-addr3) N=3; KIND=addr; ROWS="solomon;hysteria2-bbr-name;hysteria2-bbr;tuic-v5;wireguard;vless-reality-vision" ;;
+addr3) N=3; KIND=addr; ROWS="solomon,hysteria2-bbr-name,hysteria2-bbr,tuic-v5,wireguard,vless-reality-vision" ;;
 port)  N=10; KIND=port; ROWS="标准 + hop ports=$STD,hop:1,$P;标准 + hop ports + fast stall=$STD,hop:1,$P,env:CUVEN_FAST_STALL=1;标准 + hop ports + hop early=$STD,hop:1,$E;标准 + hop ports closed to Initials + hop early=$STD,hop:short,$E;hysteria2-bbr-hop;hysteria2-bbr-hop5" ;;
-port3) N=3; KIND=port; ROWS="solomon;hysteria2-bbr;tuic-v5;wireguard;vless-reality-vision" ;;
+port3) N=3; KIND=port; ROWS="solomon,hysteria2-bbr,tuic-v5,wireguard,vless-reality-vision" ;;
 udp)   N=10; KIND=udp; ROWS="solomon;标准 + hop=$STD,$P;标准 + hop early=$STD,$E;vless-reality-vision" ;;
-udp3)  N=3; KIND=udp; ROWS="hysteria2-bbr;tuic-v5;wireguard" ;;
+udp3)  N=3; KIND=udp; ROWS="hysteria2-bbr,tuic-v5,wireguard" ;;
 cold)  N=10; KIND=cold; ROWS="solomon-2addr;标准 2 addresses + hop=$STD,addr2:1,$P;urltest-hy2;hysteria2-bbr-name" ;;
-cold3) N=3; KIND=cold; ROWS="solomon;hysteria2-bbr;tuic-v5;wireguard;vless-reality-vision" ;;
+cold3) N=3; KIND=cold; ROWS="solomon,hysteria2-bbr,tuic-v5,wireguard,vless-reality-vision" ;;
 probe) N=3; KIND=probe; ROWS="标准 + hop ports=$STD,hop:1,$P;标准 + hop ports closed to Initials=$STD,hop:short,$P;hysteria2-bbr-hop;solomon" ;;
 *) echo "unknown cell $CELL" >&2; exit 2 ;;
 esac

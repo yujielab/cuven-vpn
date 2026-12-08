@@ -78,6 +78,13 @@ func labIPBlock() {
 	}
 }
 
+// PageThink is BlockPages' pause between two page loads: the reader's time, and the silence after a burst.
+var PageThink = time.Second
+
+// BlockHopStatsFile is where a Solomon client whose row sets FIELDLAB_IPBLOCK_STATS to this path appends its
+// reactive-hop counters; RunBlock clears it before a run and records its last line in BlockRun.Hop.
+const BlockHopStatsFile = "/run/fieldlab-solomon-blockhop"
+
 // AltServerAddr is the relay's second address; RelayName resolves to ServerAddr then AltServerAddr.
 var AltServerAddr = netip.MustParseAddr("10.201.0.3")
 
@@ -468,13 +475,23 @@ const (
 	BlockUDP BlockKind = "udp"
 	// BlockCold is BlockAddr in force before the client starts.
 	BlockCold BlockKind = "cold"
+	// BlockNone blocks nothing: the same download and new connections for the window on the path as it is, to count
+	// what the reactive hop does when there is no block (its false moves on a lossy path) and what it costs.
+	BlockNone BlockKind = "none"
+	// BlockPages blocks nothing either and loads pages (50 hosts, 1–200 KB each) for the window, PageThink apart:
+	// bursts with silences between them, the pattern the silence probe reacts to.
+	BlockPages BlockKind = "pages"
 )
 
 // BlockRun is one run of an IP-block cell.
 type BlockRun struct {
 	Row, Kind string
-	Index     int
-	Seed      uint64
+	// WarmSeconds is how long the download ran before the block.
+	WarmSeconds float64 `json:",omitempty"`
+	// Path is the path class's key (empty in the first runs: clean).
+	Path  string `json:",omitempty"`
+	Index int
+	Seed  uint64
 	// At is when the run began; Version the row's build (Solomon: the checkout's commit; a rival: its source pin).
 	At, Version string `json:",omitempty"`
 	// Rule is the censor's rule as applied.
@@ -493,6 +510,16 @@ type BlockRun struct {
 	PreMbit float64
 	// Availability is the share of new inner connection attempts in the window that answered.
 	Availability float64
+	// Pages and PageSeconds are BlockPages' count of pages loaded in the window and their mean load time.
+	Pages       int     `json:",omitempty"`
+	PageSeconds float64 `json:",omitempty"`
+	// Hop is the Solomon client's reactive-hop counters at the end of the run (FIELDLAB_IPBLOCK_STATS in the row's
+	// env names the file the client appends them to).
+	Hop json.RawMessage `json:",omitempty"`
+	// ClientCPU is the CPU seconds of the row's processes in the client namespace over the run, ClientPeakRSS their
+	// peak resident memory in bytes (the largest VmHWM).
+	ClientCPU     float64 `json:",omitempty"`
+	ClientPeakRSS int64   `json:",omitempty"`
 	// Session is the Solomon client's carrier log for the run; Void and Err say why a run does not count (harness)
 	// or failed (the row's own failure, which counts at the penalty).
 	Session   string `json:",omitempty"`
@@ -542,6 +569,7 @@ func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index 
 		out.Version = v.Version()
 	}
 	_ = os.Remove(CarrierStateFile)
+	_ = os.Remove(BlockHopStatsFile)
 	fail := func(err error) BlockRun {
 		var h errHarness
 		var ce ConnectError
@@ -587,6 +615,14 @@ func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index 
 		if log, err := os.ReadFile(CarrierStateFile); err == nil {
 			out.Session = strings.Join(strings.Fields(strings.ReplaceAll(string(log), "\n", " | ")), " ")
 		}
+		// The row's client-side processes while they still run: CPU seconds and peak RSS (the harness's own roles
+		// excluded), for the prototype's cost against the same row without it.
+		out.ClientCPU, out.ClientPeakRSS = nsUsage(b.ClientNS)
+		if raw, err := os.ReadFile(BlockHopStatsFile); err == nil {
+			if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) > 0 && json.Valid([]byte(lines[len(lines)-1])) {
+				out.Hop = json.RawMessage(lines[len(lines)-1])
+			}
+		}
 	}()
 	before := b.Health()
 	attempt := max(time.Second, 4*(path.Up.Delay+path.Down.Delay))
@@ -630,6 +666,29 @@ func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index 
 		out.Err = "no inner connection within the window"
 		return out
 	}
+	if kind == BlockPages {
+		out.Rule = "none"
+		deadline := time.Now().Add(set.After)
+		var total float64
+		for i := 0; time.Now().Before(deadline); i++ {
+			r, err := Run(b, s, Job{Kind: "page", Seed: seed*1000 + uint64(i), Hosts: 50, Deadline: 60 * time.Second, Sender: set.Sender})
+			if err != nil {
+				out.Err = clip(err.Error())
+				break
+			}
+			out.Pages++
+			total += r.Seconds
+			time.Sleep(PageThink)
+		}
+		if out.Pages > 0 {
+			out.PageSeconds = total / float64(out.Pages)
+		}
+		if health := b.Health().Since(before); health.Overflow > 0 {
+			return fail(harness(fmt.Errorf("void: the bridge dropped %d packets of its own", health.Overflow)))
+		}
+		out.Recovered, out.Availability = out.Err == "", 1
+		return out
+	}
 	tap := &portTap{}
 	blockAt := time.Now().Add(set.Warm)
 	// The wire trace starts 3 s before the block: second 003 is the block's.
@@ -667,10 +726,14 @@ func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index 
 		rules = []Block{{Addr: ServerAddr}}
 	case BlockUDP:
 		rules = []Block{{Addr: ServerAddr, Proto: unix.IPPROTO_UDP}, {Addr: AltServerAddr, Proto: unix.IPPROTO_UDP}}
+	case BlockNone:
 	default:
 		return fail(harness(fmt.Errorf("unknown block %q", kind)))
 	}
 	install(BlockFilter(rules...))
+	if len(rules) == 0 {
+		out.Rule = "none"
+	}
 	for _, k := range rules {
 		out.Rule = strings.TrimPrefix(out.Rule+"; "+k.String(), "; ")
 	}
