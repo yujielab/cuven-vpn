@@ -9,6 +9,13 @@ The owner's bar: surface only techniques held at **medium-high confidence or hig
 clear margin over the *best* rival, not a tie. Honesty first; this is a short list, and most of the stealth axes
 turn out to be ties.
 
+**Net verdict (after the lead's re-check and this push): I have NO item that clears the "large lead" bar.** The
+dual-transport item I first flagged as a large lead is corrected to a convenience/latency edge (§2). The only
+genuine non-tie is a **qualified, medium-confidence** active-probing candidate (Solomon-on-domain vs VLESS-Reality
+under a reference-having probe, §1). Passive separability and FET are measured ties/non-leads; the passive-AUC
+"relative lead" push is not runnable in this container and is handed off. This is the honest list the owner asked
+for, not a hype list.
+
 Rivals: Hysteria 2 (Brutal, Salamander), NaiveProxy, Xray VLESS-Reality, TUIC, WireGuard, plain HTTP/3.
 
 ---
