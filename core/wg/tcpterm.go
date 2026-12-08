@@ -95,6 +95,11 @@ type tcpTerm struct {
 	standard atomic.Bool  // the effective mode is 标准: trm is asked for and new SYNs are split
 	busyAt   atomic.Int64 // when the relay last answered 503 (unix nanoseconds), for the optimistic open
 	granting atomic.Bool  // a carrier of this tunnel granted trm (tcpTermCarrierWait)
+	// hint is Config.RelayGrantedSpeculative; spec is the speculative first flight's connection until the tunnel's
+	// first carrier is installed (tcpterm_speculative.go); firstDone ends speculation for the tunnel's life.
+	hint      bool
+	spec      atomic.Pointer[termSpec]
+	firstDone atomic.Bool
 
 	mu    sync.Mutex
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
@@ -113,6 +118,7 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 	t := &tcpTerm{mgr: mgr, tun: tun, relayKey: slices.Clone(relayKey), mtu: mtu, flows: map[tcpTermKey]*tcpTermFlow{},
 		now: time.Now, after: time.AfterFunc}
 	t.standard.Store(cfg.Mode == ModeStandard)
+	t.hint = cfg.RelayGrantedSpeculative
 	return t
 }
 
@@ -120,6 +126,9 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.ClientFeatures {
 	if t.wanted() {
 		f.Bits = f.Bits.With(cuventransport.NegTrm)
+		if tcpTermSpeculative.Load() {
+			f.Bits = f.Bits.With(cuventransport.NegSpc) // tcpterm_speculative.go
+		}
 	}
 	return f
 }
@@ -148,6 +157,9 @@ func (t *tcpTerm) setMode(m Mode) {
 func (t *tcpTerm) reset() {
 	if t == nil {
 		return
+	}
+	if spec := t.spec.Load(); spec != nil {
+		spec.refuse()
 	}
 	t.mu.Lock()
 	stack, stop := t.stack, t.stop
@@ -181,6 +193,9 @@ func (t *tcpTerm) granted() *https3Carrier {
 func (t *tcpTerm) mayTerminate() bool {
 	if t.granted() != nil {
 		t.granting.Store(true)
+		return true
+	}
+	if t.speculating() != nil {
 		return true
 	}
 	return tcpTermOptimistic.Load() && t.granting.Load() && t.mgr.current.Load() == nil
@@ -298,15 +313,34 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		return nil, err
 	}
 	key := tcpTermKey{source, destination}
-	c := t.awaitGranted(ctx)
-	if c == nil || !t.standard.Load() {
+	// The speculative first flight (tcpterm_speculative.go): no carrier is installed yet, and the stream leaves on
+	// the connection whose CONNECT-UDP request is still unanswered.
+	var c *https3Carrier
+	spec := t.speculating()
+	if spec == nil {
+		c = t.awaitGranted(ctx)
+	}
+	if (c == nil && spec == nil) || !t.standard.Load() {
 		return nil, t.fallback(key)
 	}
-	authorization, err := c.sideAuthorization(t.relayKey)
-	if err != nil {
-		return nil, err
+	var (
+		client        *http3.ClientConn
+		connection    *quic.Conn
+		authorization string
+		refuse        func()
+	)
+	header := http.Header{}
+	if spec != nil {
+		client, connection, authorization, refuse = spec.client, spec.conn, spec.authorization, spec.refuse
+		header.Set(cuventransport.SpeculativeHeader, spec.path)
+	} else {
+		if authorization, err = c.sideAuthorization(t.relayKey); err != nil {
+			return nil, err
+		}
+		client, connection, refuse = c.client, c.conn, func() { c.trmRefused.Store(true) }
 	}
-	stream, err := c.client.OpenRequestStream(ctx)
+	header.Set("Authorization", authorization)
+	stream, err := client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, t.fallback(key)
 	}
@@ -314,21 +348,29 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		Method: http.MethodConnect,
 		Host:   address,
 		URL:    &url.URL{Host: address},
-		Header: http.Header{"Authorization": {authorization}},
+		Header: header,
 	}).WithContext(ctx))
 	if err != nil {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
-	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
+	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		if tcpTermEarlyWindow.Load() {
 			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		}
-		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		if spec != nil && !spec.track(stream) {
+			// Refused between the check and the open: the flow is reset like the other speculative ones.
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		}
 		conn.await = func() error {
 			response, err := stream.ReadResponse()
+			if spec != nil {
+				spec.untrack(stream)
+			}
 			if err != nil {
 				return err
 			}
@@ -343,7 +385,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 			default:
 				// Not an answer TCP-TERM gives (the decoy's: the relay does not know this session's streams). This
 				// flow is lost (its SYN was answered), but the carrier's later flows go through WireGuard.
-				c.trmRefused.Store(true)
+				refuse()
 			}
 			return fmt.Errorf("%w: %d", errTCPTermRefused, response.StatusCode)
 		}
@@ -361,7 +403,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		// CONNECT-UDP stream (patch 22): a window stuck near its start caps a stream at a few Mbit/s.
 		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
-		return newTermConn(stream, c, func() { t.linger(key) }), nil
+		return newTermConn(stream, connection, func() { t.linger(key) }), nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
@@ -463,8 +505,9 @@ func parseTCP(packet []byte) (tcpTermKey, bool, bool) {
 // not end cleanly (RST_STREAM / STOP_SENDING), so an aborted connection reaches the relay as a reset. It also ends
 // when its carrier connection does.
 type termConn struct {
-	stream      *http3.RequestStream
-	carrier     *https3Carrier
+	stream *http3.RequestStream
+	// conn is the QUIC connection the stream rides: an installed carrier's, or the speculative first flight's.
+	conn        *quic.Conn
 	done        func()
 	once        sync.Once
 	wroteFIN    atomic.Bool
@@ -477,9 +520,9 @@ type termConn struct {
 	awaitErr  error
 }
 
-func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *termConn {
-	conn := &termConn{stream: stream, carrier: c, done: done}
-	conn.stopCarrier = context.AfterFunc(c.conn.Context(), func() { _ = conn.Close() })
+func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
+	conn := &termConn{stream: stream, conn: connection, done: done}
+	conn.stopCarrier = context.AfterFunc(connection.Context(), func() { _ = conn.Close() })
 	return conn
 }
 
@@ -518,8 +561,8 @@ func (c *termConn) Close() error {
 	return nil
 }
 
-func (c *termConn) LocalAddr() net.Addr                { return c.carrier.conn.LocalAddr() }
-func (c *termConn) RemoteAddr() net.Addr               { return c.carrier.conn.RemoteAddr() }
+func (c *termConn) LocalAddr() net.Addr                { return c.conn.LocalAddr() }
+func (c *termConn) RemoteAddr() net.Addr               { return c.conn.RemoteAddr() }
 func (c *termConn) SetDeadline(t time.Time) error      { return c.stream.SetDeadline(t) }
 func (c *termConn) SetReadDeadline(t time.Time) error  { return c.stream.SetReadDeadline(t) }
 func (c *termConn) SetWriteDeadline(t time.Time) error { return c.stream.SetWriteDeadline(t) }

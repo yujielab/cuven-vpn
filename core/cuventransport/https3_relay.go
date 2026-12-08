@@ -505,6 +505,9 @@ type https3Slot struct {
 	claimed   atomic.Bool
 	// trm is the connection's carrier session's TCP-TERM streams while a session granted trm runs (tcp_term.go).
 	trm atomic.Pointer[tcpTermSession]
+	// trmGate is closed once the connection's CONNECT-UDP request has decided trm (stored above, or not granted):
+	// a speculative CONNECT stream waits on it (tcp_term_speculative.go).
+	trmGate trmGate
 	// active counts the requests HTTP/3 is handling on the connection.
 	active atomic.Int32
 	// Guarded by admission.mu.
@@ -1183,7 +1186,15 @@ func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bo
 	}
 	trm := slot.trm.Load()
 	if trm == nil {
-		return false
+		// r18 cold connect: a stream sent in the same flight as the CONNECT-UDP request, before that request's
+		// handler stored the session (tcp_term_speculative.go). Anything else stays the decoy's.
+		var refused bool
+		if trm, refused = h.awaitSpeculative(w, r, slot); refused {
+			return true
+		}
+		if trm == nil {
+			return false
+		}
 	}
 	authorization, ok := trm.awaitAuthorization(r.Context())
 	if !ok {
@@ -1401,12 +1412,14 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			// 1-RTT keys exist: quic-go queues it).
 			conn.RaiseMaxIncomingStreams(min(n, tcpTermSessionStreams))
 		}
+		slot.trmGate.decide()
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 		if !early {
 			// The loss-tolerant downlink controller, also before the 200, so the session's first downlink bytes use it.
 			h.hub.applyTrmDownlink(conn, granted)
 		}
 	}
+	slot.trmGate.decide() // without trm: a waiting speculative stream gets its 503 now
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
