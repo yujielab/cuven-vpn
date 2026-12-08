@@ -20,6 +20,17 @@ All 15 residual runs recovered over TCP on the same relay with 0 UDP bytes carri
 over **TCP at connect time in 327–434 ms**, 0 UDP bytes. This removes any reliance on the split-ClientHello
 evading the first-datagram SNI read.
 
+`TestGFWTCPBlockedQUICSurvives` (the mirror: TCP to the relay refused, UDP open), n=5: Solomon carries over
+**QUIC in 15–19 ms**, not even attempting TCP (QUIC is the preferred carrier and wins the race). Together with
+the UDP-block cells this is the dual-transport result: Solomon keeps a working carrier under a UDP block (→ TCP)
+**and** under a TCP block (→ QUIC).
+
+Active probing (`TestSolomonRealFlights`, baseline 314acd61): across all relay forms (no decoy, static
+decoy+persona, Mirage compat), both carriers, a replayed/changed first flight to the relay is judged
+`proxy=false` and the relay "behaves as a TLS server" / "behaves as an HTTP/3 server". Solomon resists
+probe-then-block — a tie with VLESS-Reality (borrows a real site) and NaiveProxy (real Caddy, probe_resistance),
+not a lead. The HTTPS/3 flight carries an empty SNI (a separate property, noted below).
+
 Note on connect/reconnect passing unread (0 censor events): Solomon's post-quantum ClientHello spans several
 Initial datagrams, and the GFW model reads the first datagram only (Zohaib et al.), so the listed relay name is
 never read. The labelled upper-bound variant `GFWReassembling` (reassembles the first 4 Initials) reads and blocks
