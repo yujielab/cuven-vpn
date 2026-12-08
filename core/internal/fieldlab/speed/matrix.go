@@ -447,3 +447,88 @@ func RetryInPlace(k int) {
 		})
 	}
 }
+
+// ResumeAfter is how long the resume cells watch the transfer after the path returns.
+var ResumeAfter = 10 * time.Second
+
+// ResumeCells measure a running bulk transfer across a path outage (R18 throughput research): the transfer warms up,
+// the bridge drops every packet both ways for Outage, then lets them pass again. Two cells per direction: the stall
+// after the path returns (path back to the receiver's first new byte, ms; ResumeAfter when it never resumes) and
+// the goodput over the first 5 s after the return. Unlike ReconnectCell, both ends hold unacknowledged data when
+// the outage begins, as a download or a call does on a network that drops out.
+func ResumeCells(path Path, protocols []Protocol, up bool, set Settings) []fieldlab.Cell {
+	dir, kind := "download", "resume-down"
+	if up {
+		dir, kind = "upload", "resume-up"
+	}
+	stall := newCell(fmt.Sprintf("%s stall after a %v outage, %s", dir, Outage, path.Name),
+		"path back to the receiver's first new byte of a running bulk "+dir, "ms", false, path, protocols, set)
+	good := newCell(fmt.Sprintf("%s goodput in the 5 s after a %v outage, %s", dir, Outage, path.Name),
+		"receiver's bytes over the 5 s after the path returns, running bulk "+dir, "Mbit/s", true, path, protocols, set)
+	notRun := preflight(path, protocols, set)
+	prepare(&stall, notRun)
+	prepare(&good, notRun)
+	extra := map[[2]int]fieldlab.Run{}
+	penalty := float64(ResumeAfter / time.Millisecond)
+	runCell(&stall, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
+		var ms, mbit float64
+		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			warm := warmFor(path)
+			job := Job{Kind: kind, Warm: warm, Measure: Outage + ResumeAfter, Deadline: warm + Outage + ResumeAfter + 30*time.Second, Sender: set.Sender}
+			type out struct {
+				r   Result
+				err error
+			}
+			ch := make(chan out, 1)
+			started := time.Now()
+			go func() {
+				r, err := Run(b, s, job)
+				ch <- out{r, err}
+			}()
+			time.Sleep(warm)
+			b.SetFilter(Filter(func([]byte, bool, time.Time) (bool, bool) { return true, false }))
+			gone := time.Now()
+			time.Sleep(Outage)
+			b.SetFilter(nil)
+			back := time.Now()
+			o := <-ch
+			series := o.r.Series
+			if len(series) == 0 {
+				if o.err != nil {
+					return o.err
+				}
+				return fmt.Errorf("no series from the driver")
+			}
+			at := func(t time.Time) int64 { // the receiver's count at t (the last sample not after it)
+				var v int64
+				for _, p := range series {
+					if p[0] > t.UnixNano() {
+						break
+					}
+					v = p[1]
+				}
+				return v
+			}
+			before := at(gone) - at(started.Add(warm/2))
+			if rate := float64(before) * 8 / (warm.Seconds() / 2) / 1e6; rate < float64(path.Down.RateBps)/1e6/10 {
+				return fmt.Errorf("bulk %s at %.1f Mbit/s before the outage did not load the line", dir, rate)
+			}
+			held := at(back)
+			ms, mbit = penalty, 0
+			for _, p := range series {
+				if p[0] > back.UnixNano() && p[1] > held {
+					ms = float64(p[0]-back.UnixNano()) / 1e6
+					break
+				}
+			}
+			mbit = float64(at(back.Add(5*time.Second))-held) * 8 / 5 / 1e6
+			return nil // a transfer that ended instead of resuming keeps the penalty stall and its goodput
+		})
+		extra[[2]int{k, i}] = result(mbit, err, 0)
+		return result(ms, err, penalty)
+	})
+	copyRuns(&stall, &good, extra)
+	judge(&stall, path)
+	judge(&good, path)
+	return []fieldlab.Cell{stall, good}
+}

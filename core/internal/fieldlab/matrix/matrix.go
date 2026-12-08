@@ -322,6 +322,19 @@ func Run(o Options) error {
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.PageDistCells(mp.Path, ps, set) }
 			case "cost":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.CostCells(mp.Path, ps, set) }
+			// R18 research measures: never part of the default set (Measures), asked for by name with -measures.
+			case "resume":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell {
+					return append(speed.ResumeCells(mp.Path, ps, false, set), speed.ResumeCells(mp.Path, ps, true, set)...)
+				}
+			case "rpm":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return []fieldlab.Cell{speed.RPMCell(mp.Path, ps, set)} }
+			case "rpmup":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return []fieldlab.Cell{speed.RPMUpCell(mp.Path, ps, set)} }
+			case "udprt":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.RealtimeCells(mp.Path, ps, set) }
+			case "h3":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return []fieldlab.Cell{speed.H3DownCell(mp.Path, ps, set)} }
 			default:
 				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
 			}

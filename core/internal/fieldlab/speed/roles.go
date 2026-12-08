@@ -256,7 +256,10 @@ type Result struct {
 	Loss float64 `json:"loss,omitempty"`
 	// Who is the requester's address as the origin saw it (job "who").
 	Who string `json:"who,omitempty"`
-	Err string `json:"err,omitempty"`
+	// Series is the receiver's byte count sampled every 10 ms (jobs "resume-down", "resume-up"): Unix nanoseconds
+	// and bytes, for the harness to place against the outage it imposes meanwhile.
+	Series [][2]int64 `json:"series,omitempty"`
+	Err    string     `json:"err,omitempty"`
 }
 
 func drive(spec string) error {
@@ -275,6 +278,8 @@ func drive(spec string) error {
 		r, err = connectOnce(ctx, job)
 	case "down", "up":
 		r, err = bulk(ctx, job, job.Kind == "up", false)
+	case "resume-down", "resume-up":
+		r, err = bulkSeries(ctx, job, job.Kind == "resume-up")
 	case "rpm", "rpm-up":
 		r, err = bulk(ctx, job, job.Kind == "rpm-up", true)
 	case "who":
@@ -466,6 +471,73 @@ func bulk(ctx context.Context, job Job, up, probes bool) (Result, error) {
 	end, to := time.Now(), count.Load()
 	window := end.Sub(begin).Seconds()
 	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6, RTTs: rtts}, nil
+}
+
+// bulkSeries is the resume cells' job: one bulk transfer for Warm + Measure, the receiver's byte count sampled every
+// 10 ms. The transfer stalling (the harness blacks the path out meanwhile) is expected; only its ending is an error.
+func bulkSeries(ctx context.Context, job Job, up bool) (Result, error) {
+	c, err := dial(ctx, job, OriginBulk)
+	if err != nil {
+		return Result{}, err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	var count atomic.Int64
+	done := make(chan error, 2)
+	if up {
+		if _, err := io.WriteString(c, "UP\n"); err != nil {
+			return Result{}, err
+		}
+		go func() {
+			for {
+				if _, err := c.Write(filler); err != nil {
+					done <- err
+					return
+				}
+			}
+		}()
+		go func() {
+			var b [8]byte
+			for {
+				if _, err := io.ReadFull(c, b[:]); err != nil {
+					done <- err
+					return
+				}
+				count.Store(int64(binary.BigEndian.Uint64(b[:])))
+			}
+		}()
+	} else {
+		if _, err := io.WriteString(c, "DOWN\n"); err != nil {
+			return Result{}, err
+		}
+		go func() {
+			buf := make([]byte, 64<<10)
+			for {
+				n, err := c.Read(buf)
+				count.Add(int64(n))
+				if err != nil {
+					done <- err
+					return
+				}
+			}
+		}()
+	}
+	var series [][2]int64
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	end := time.Now().Add(job.Warm + job.Measure)
+	for time.Now().Before(end) {
+		select {
+		case now := <-tick.C:
+			series = append(series, [2]int64{now.UnixNano(), count.Load()})
+		case err := <-done:
+			// The series so far is still the answer to "did it resume": the harness reads a transfer that ended
+			// before resuming as never resumed.
+			return Result{End: time.Now().UnixNano(), Series: series}, fmt.Errorf("bulk ended: %w", err)
+		}
+	}
+	return Result{End: time.Now().UnixNano(), Seconds: (job.Warm + job.Measure).Seconds(), Series: series}, nil
 }
 
 // probe measures application round trips on an idle connection beside the bulk flow for d: the RPM probe.

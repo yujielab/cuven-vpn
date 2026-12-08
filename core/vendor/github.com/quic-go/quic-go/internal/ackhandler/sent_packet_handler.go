@@ -155,6 +155,8 @@ type sentPacketHandler struct {
 	// The number of PTO probe packets that should be sent.
 	// Only applies to the application-data packet number space.
 	numProbesToSend int
+	// Cuven: R18 outage exit (cuven_outage_exit.go): the ptoCount the last kick answered.
+	outageKickedAt uint32
 
 	// The alarm timeout
 	alarm alarmTimer
@@ -319,6 +321,7 @@ func (h *sentPacketHandler) ReceivedBytes(n protocol.ByteCount, t monotime.Time)
 
 func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotime.Time) {
 	h.connStats.PacketsReceived.Add(1)
+	h.outageExitOnReceive(l)
 	if h.perspective == protocol.PerspectiveServer && l == protocol.EncryptionHandshake && !h.peerAddressValidated {
 		h.peerAddressValidated = true
 		h.setLossDetectionTimer(t)
@@ -801,6 +804,9 @@ func (h *sentPacketHandler) getLossTimeAndSpace() (monotime.Time, protocol.Encry
 
 func (h *sentPacketHandler) getScaledPTO(includeMaxAckDelay bool) time.Duration {
 	pto := h.rttStats.PTO(includeMaxAckDelay) << h.ptoCount
+	if outagePTOCap > 0 && includeMaxAckDelay && h.handshakeConfirmed && pto > outagePTOCap { // Cuven: R18 outage exit
+		return max(outagePTOCap, h.rttStats.PTO(true))
+	}
 	if pto > maxPTODuration || pto <= 0 {
 		return maxPTODuration
 	}
