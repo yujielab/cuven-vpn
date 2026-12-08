@@ -68,7 +68,6 @@ type Session struct {
 	pre        *attachment // mu: the attachment offered before its session request was answered
 	offered    chan struct{}
 	offerOnce  sync.Once
-	startNew   bool // Start asks for a new session (rome-resume: ?0) instead of resuming the ticket's
 }
 
 // flowHandle is what the session needs from a TCP flow (R2): acknowledgements, and moving to a new attachment.
@@ -97,7 +96,6 @@ func New(cfg Config) *Session {
 	}
 	s.udp = newUDPMux(s)
 	s.offered = make(chan struct{})
-	s.startNew = exp.On(expStartNew)
 	if !cfg.HighSecurity { // 高安全模式: nothing before the session's 200, with or without the switches
 		s.pipeline = exp.On(expPipeline)
 		if v, on := exp.Value(expEarlyFlows); on && cfg.AllowEarly {
@@ -124,7 +122,7 @@ func (s *Session) Start(ctx context.Context) error {
 	if s.pipeline || s.earlyFlows != earlyOff {
 		return s.startOffering(ctx)
 	}
-	a, err := s.attach(ctx, s.startNew)
+	a, err := s.attach(ctx, startFresh)
 	if err != nil {
 		s.end(err)
 		return err
@@ -135,6 +133,13 @@ func (s *Session) Start(ctx context.Context) error {
 	crash.Go("romeclient.run", func() { s.run(a) })
 	return nil
 }
+
+// startFresh is what Start's attach asks for: always a new session. A Session that was never installed has no flow
+// to resume, and a ticket it starts with may name an earlier process's session (the keychain's tickets after an
+// exit without a clean close, within the resume grace): resuming that one would restart its flow IDs at 1, which the
+// server refuses as reused (HTTP 400). rome-resume: ?0 (spec §8.2) also makes the server end the stale session.
+// Re-attaches (run) resume.
+const startFresh = true
 
 // attach opens a connection and a session on it: with a ticket a type 2 request (resuming the session when the ticket
 // names a living one), otherwise a type 1 login. A spent ticket (any non-200 answer to a type 2 request) is dropped and

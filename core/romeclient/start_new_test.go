@@ -9,10 +9,11 @@ import (
 
 // A new process that starts with the keychain's tickets while the server still keeps the earlier process's session
 // (it died without a clean close, within the resume grace) resumes that session, and its flow IDs start at 1 again:
-// the server refuses them as reused. With start-new, Start asks for a new session and the first flow works.
+// the server refused them as reused (HTTP 400). Start now always asks for a new session (startFresh), with and
+// without the connect experiments, in 0-RTT too.
 func TestStartNewAfterUncleanExit(t *testing.T) {
 	lab := startConnectLab(t, 5*time.Millisecond)
-	for _, switches := range []string{"", "start-new", "start-new,pipeline"} {
+	for _, switches := range []string{"", "pipeline", "pipeline,early-flows", "pipeline,early-flows=any"} {
 		withExp(t, switches)
 		store := NewTicketStore(lab.link)
 		s1 := New(Config{Link: lab.link, Tickets: store, Order: []CarrierKind{CarrierQ}})
@@ -46,20 +47,16 @@ func TestStartNewAfterUncleanExit(t *testing.T) {
 		if err := next.Import(state); err != nil {
 			t.Fatal(err)
 		}
-		s2 := New(Config{Link: lab.link, Tickets: next, Order: []CarrierKind{CarrierQ}})
+		s2 := New(Config{Link: lab.link, Tickets: next, Order: []CarrierKind{CarrierQ}, AllowEarly: true})
 		if err := s2.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		err := probe(s2)
+		if err == nil {
+			err = probe(s2) // and the next flow ID
+		}
 		resumed := s2.Stats().Resumed
 		_ = s2.Close()
-		if switches == "" {
-			// The defect as it stands (the switch is off by default): this documents it, and fails once it is fixed.
-			if err == nil || resumed != 1 {
-				t.Fatalf("without start-new: first flow %v, resumed %d; the defect this switch works around is gone", err, resumed)
-			}
-			continue
-		}
 		if err != nil || resumed != 0 {
 			t.Fatalf("[%s] first flow of the new process: %v (resumed %d)", switches, err, resumed)
 		}

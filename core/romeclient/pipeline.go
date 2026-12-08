@@ -40,11 +40,6 @@ import (
 const (
 	expPipeline   = "pipeline"
 	expEarlyFlows = "early-flows"
-	// start-new: Start asks the server for a new session. Without it a session started with a ticket from an
-	// earlier process (the keychain's) resumes that process's session when the server still keeps it (it was not
-	// closed cleanly, within the resume grace), and this one's flow IDs, which start at 1 again, are then refused
-	// as reused (HTTP 400) until they pass the earlier session's.
-	expStartNew = "start-new"
 )
 
 type earlyMode int
@@ -95,7 +90,7 @@ func (s *Session) startOffering(ctx context.Context) error {
 	done := make(chan error, 1)
 	crash.Go("romeclient.start", func() {
 		defer cancel()
-		a, err := s.attach(actx, s.startNew)
+		a, err := s.attach(actx, startFresh)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil && s.ctx.Err() == nil && errors.Is(err, context.Canceled) {
 				err = cerr
