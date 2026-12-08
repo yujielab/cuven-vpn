@@ -25,11 +25,13 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/yujielab/cuven-vpn/core/chrometls"
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/classify"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/fingerprint"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/trace"
+	"github.com/yujielab/cuven-vpn/core/shaping"
 	"github.com/yujielab/cuven-vpn/core/tunnel/tunneltest"
 )
 
@@ -87,6 +89,10 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 		env := specStartWith(t, cuventransport.NegSetOf(cuventransport.NegTrm, cuventransport.NegSpc),
 			cuventransport.HTTPS3Options{DecoySite: site})
 		SetSpeculativeFirstFlight(arm == "spec")
+		// Stealth arms: off plus the Chrome QUIC persona, plus the 智能 neural size shaper, or both.
+		persona := strings.Contains(arm, "persona")
+		chrometls.SetQUICPersona(persona)
+		defer chrometls.SetQUICPersona(false)
 		echo := specEchoServer(t)
 		tr := &trace.Trace{Meta: trace.Meta{Name: fmt.Sprintf("spec-tell/%s/%04d", arm, i), Label: arm,
 			Source: trace.SourceSynthetic}}
@@ -157,9 +163,16 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-		case "off", "spec":
+		case "off", "spec", "persona", "shaper", "persona-shaper":
 			cfg := env.cfg
 			cfg.Obfuscation = obf
+			if strings.Contains(arm, "shaper") {
+				p, err := shaping.NewProvable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.SizePolicy = p
+			}
 			tunnel, err := Open(ctx, cfg, 1280)
 			if err != nil {
 				t.Fatal(err)
@@ -221,7 +234,8 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 	}
 	var rows []row
 	var pairs [][2]string
-	for _, p := range [][2]string{{"spec", "off"}, {"off", "browser"}, {"spec", "browser"}, {"off", "h3"}, {"spec", "h3"}} {
+	for _, p := range [][2]string{{"spec", "off"}, {"off", "browser"}, {"spec", "browser"}, {"off", "h3"}, {"spec", "h3"},
+		{"persona", "browser"}, {"shaper", "browser"}, {"persona-shaper", "browser"}} {
 		if traces[p[0]] != nil && traces[p[1]] != nil {
 			pairs = append(pairs, p)
 		}
