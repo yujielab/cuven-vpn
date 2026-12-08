@@ -29,6 +29,8 @@ type RelayCounters struct {
 	// because they did not fit a QUIC DATAGRAM (HTTPS/3 carrier): the fallback whose drops CarrierCapsuleDropped
 	// counts. Descriptive (the throughput lab's drop table).
 	CarrierCapsulesSent atomic.Uint64
+	// CarrierReliable counts sessions granted rc (R18 reliable carriage, reliable_carriage.go).
+	CarrierReliable atomic.Uint64
 	// CarrierSplitPiecesSent and CarrierSplitPiecesReceived count Split envelopes (DESIGN19 option C) the relay
 	// queued downstream and received upstream; CarrierSplitIncomplete counts upstream pairs given up for a missing
 	// half. Descriptive.
@@ -83,6 +85,7 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_relayed":               c.CarrierRelayed.Load(),
 		"carrier_capsule_dropped":       c.CarrierCapsuleDropped.Load(),
 		"carrier_capsules_sent":         c.CarrierCapsulesSent.Load(),
+		"reliable_sessions":             c.CarrierReliable.Load(),
 		"carrier_split_pieces_sent":     c.CarrierSplitPiecesSent.Load(),
 		"carrier_split_pieces_received": c.CarrierSplitPiecesReceived.Load(),
 		"carrier_split_incomplete":      c.CarrierSplitIncomplete.Load(),

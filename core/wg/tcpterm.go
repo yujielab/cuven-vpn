@@ -317,6 +317,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
+		conn.active = t.streamActive()
 		conn.await = func() error {
 			response, err := stream.ReadResponse()
 			if err != nil {
@@ -347,6 +348,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })
 		conn.sent = t.mgr.noteTermSend
+		conn.active = t.streamActive()
 		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
@@ -457,6 +459,8 @@ type termConn struct {
 	awaitErr  error
 	// sent, when set, is told of each write towards the relay (blockhop.go: EnableTermWatch).
 	sent func()
+	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
+	active func()
 }
 
 func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *termConn {
@@ -473,6 +477,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 		}
 	}
 	n, err := c.stream.Read(b)
+	if c.active != nil {
+		c.active()
+	}
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)
 	}
@@ -482,6 +489,9 @@ func (c *termConn) Read(b []byte) (int, error) {
 func (c *termConn) Write(b []byte) (int, error) {
 	if c.sent != nil {
 		c.sent() // blockhop.go: EnableTermWatch
+	}
+	if c.active != nil {
+		c.active()
 	}
 	return c.stream.Write(b)
 }

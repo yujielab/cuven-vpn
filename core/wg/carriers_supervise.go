@@ -33,6 +33,8 @@ type supervisor struct {
 	upgradedOn   string
 
 	throttle throttleState
+	// fast is the policer-signature path to the TCP A/B (throttle_fast.go; off by default).
+	fast fastState
 	// arbiter decides and budgets every carrier change (carriers_throttle.go).
 	arbiter arbiter
 	// rot is D14-P6's rotation (rotate.go), admitted by the arbiter.
@@ -46,6 +48,8 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
+	// warm is the warm standby path's state (carriers_warm.go; R18 prototype, default off).
+	warm warmSup
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -90,10 +94,12 @@ func (m *carrierManager) supervise(ctx context.Context) {
 	defer func() {
 		s.dropPredial()
 		stopTimer(&s.rot.timer)
+		stopTimer(&s.warm.timer)
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
+		stopTimer(&s.fast.timer)
 		if m.pref.gap != nil {
 			m.pref.gap.Stop()
 		}
@@ -140,12 +146,18 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.closeWindow(ctx, s)
 		case <-timerC(s.throttle.trialTimer):
 			m.endTrial(ctx, s)
+		case <-timerC(s.fast.timer):
+			m.fastTick(ctx, s)
 		case <-timerC(s.upgradeTimer):
 			m.tryUpgrade(ctx, s)
 		case <-timerC(s.healthyTimer):
 			m.healthy(s)
 		case <-timerC(s.rot.timer):
 			m.rotationDue(ctx, s)
+		case <-m.warm.ch:
+			m.handleWarm(ctx, s)
+		case <-timerC(s.warm.timer):
+			m.handleWarm(ctx, s)
 		}
 	}
 }

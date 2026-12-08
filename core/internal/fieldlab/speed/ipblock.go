@@ -37,7 +37,20 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
+
+// labIPBlock applies the sub-track's client switches (wg/blockhop.go), all off by default, from the Solomon role's
+// environment (a row's env:KEY=VALUE).
+func labIPBlock() {
+	wg.EnableBlockHop(os.Getenv("CUVEN_BLOCK_HOP") == "1")
+	wg.EnableTermWatch(os.Getenv("CUVEN_TERM_WATCH") == "1")
+	wg.EnableSilenceProbe(os.Getenv("CUVEN_SILENCE_PROBE") == "1")
+	if os.Getenv("CUVEN_FAST_STALL") == "1" {
+		wg.EnableFastStall(true)
+	}
+}
 
 // AltServerAddr is the relay's second address; RelayName resolves to ServerAddr then AltServerAddr.
 var AltServerAddr = netip.MustParseAddr("10.201.0.3")

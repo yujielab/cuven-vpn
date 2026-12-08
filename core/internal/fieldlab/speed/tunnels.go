@@ -163,16 +163,23 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_LOSSREPAIR") == "1" {
 		wg.EnableLossRepair(true)
 	}
+	switch os.Getenv("CUVEN_R18_RC") { // R18 robustness: reliable carriage (wg/reliable.go)
+	case "1":
+		wg.SetReliableCarriage(true)
+	case "force":
+		wg.LabForceReliableCarriage()
+	case "ord":
+		wg.SetOrderedRepair(true)
+	}
+	if os.Getenv("CUVEN_R18_LTCC") == "1" { // control arm: the loss-tolerant upload controller alone
+		wg.LabLossTolerantUplink(true)
+	}
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
-	// R18 ipblock's switches (wg/blockhop.go), all off by default.
-	wg.EnableBlockHop(os.Getenv("CUVEN_BLOCK_HOP") == "1")
-	wg.EnableTermWatch(os.Getenv("CUVEN_TERM_WATCH") == "1")
-	wg.EnableSilenceProbe(os.Getenv("CUVEN_SILENCE_PROBE") == "1")
-	if os.Getenv("CUVEN_FAST_STALL") == "1" {
-		wg.EnableFastStall(true)
-	}
+	labThrottle()  // R18 udp-throttle: CUVEN_R18_THROTTLE_ARM, _FAST and _TRACE (throttle.go)
+	labTCPStripe() // R18 tcp-stripe: CUVEN_TCP_STRIPE and its tuning (stripe_lab.go)
+	labIPBlock()   // R18 ipblock: CUVEN_BLOCK_HOP, _TERM_WATCH, _SILENCE_PROBE, _FAST_STALL (ipblock.go)
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
@@ -194,6 +201,9 @@ func serveSolomon(spec string) error {
 	if err := c.validate(); err != nil {
 		return fmt.Errorf("harness configuration: %w", err)
 	}
+	if err := handoverBefore(e); err != nil { // handover.go: a handover row's first path and switches
+		return fmt.Errorf("harness configuration: %w", err)
+	}
 	if err := e.StartWireGuard(c.Endpoint, c.Private, c.PeerKey, c.PSK, c.RelayKey, int64(c.MTU), false, c.HighSecurity, true,
 		c.ServerName, c.Pin, c.Shaping); err != nil {
 		if engineValidation(err) {
@@ -202,6 +212,7 @@ func serveSolomon(spec string) error {
 		// Past validation, StartWireGuard fails only dialling or in the handshake: the protocol did not connect.
 		return connectFailed{fmt.Errorf("start: %w", err)}
 	}
+	handoverControl(e)
 	fmt.Println("ready")
 	if c.StatsDir != "" {
 		go dumpStats(e, c.StatsDir, c.StatsLabel)
