@@ -25,6 +25,10 @@ func roleCPU() (relay, client time.Duration) {
 		switch {
 		case len(args) > 0 && filepath.Base(string(args[0])) == "cuven-wg-relay":
 			relay += procStatCPU(dir)
+		case len(args) > 1 && filepath.Base(string(args[0])) == "hysteria" && string(args[1]) == "server":
+			relay += procStatCPU(dir) // a proxy row's processes count too: zero would mean the flow bypassed them
+		case len(args) > 1 && filepath.Base(string(args[0])) == "hysteria" && string(args[1]) == "client":
+			client += procStatCPU(dir)
 		default:
 			environ, err := os.ReadFile(filepath.Join(dir, "environ"))
 			if err == nil && bytes.Contains(environ, []byte(roleEnv+"=solomon\x00")) {

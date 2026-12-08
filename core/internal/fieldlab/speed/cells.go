@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -228,7 +230,15 @@ func newCell(name, metric, unit string, higher bool, path Path, protocols []Prot
 	return c
 }
 
-func seeds(i int) uint64 { return uint64(0x5eed0000 + i) }
+// seeds are the runs' seeds: a fixed base, or CUVEN_FIELDLAB_SEED_BASE (so repeated invocations draw fresh losses),
+// plus the run index (rows stay paired by seed within one invocation).
+func seeds(i int) uint64 {
+	base := uint64(0x5eed0000)
+	if v, err := strconv.ParseUint(os.Getenv("CUVEN_FIELDLAB_SEED_BASE"), 0, 64); err == nil && v != 0 {
+		base = v
+	}
+	return base + uint64(i)
+}
 
 // Preflight runs each row once on a clean version of path (the same delay and rate; no loss, policer, queue limit or
 // MTU limit) before a cell, with up to three tries for harness failures. A row that cannot connect on a clean path is
