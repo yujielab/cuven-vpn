@@ -28,10 +28,11 @@ On the **passive** stealth axes Solomon has **no lead to take**, and I will not 
   `314acd61`): across every relay form and both carriers, a replayed/changed first flight to the relay is judged
   `proxy=false` and the relay answers as a benign TLS / HTTP-3 server. VLESS-Reality (borrows a real site) and
   NaiveProxy (real Caddy with `probe_resistance`) are equally strong. No lead. **Rome on 443/TCP** (the carrier a
-  2-in-1 code falls back to, ROME-v1 §4.2–4.4) reaches the **same relay** over a browser-grade TLS-1.3/h2
-  ClientHello, so the probe response is the relay's benign TLS/HTTP-3 answer measured here — a property of the
-  relay endpoint, not of the client protocol; I did not run a separate Rome carrier-T probe cell, and state that
-  explicitly rather than claim it.
+  2-in-1 code falls back to, ROME-v1 §4.2–4.4) was measured on its own: `TestRomeCarrierTProbe` runs the same
+  `ConformanceProber` forms against the relay's TCP/443 h2 listener with a Rome user enrolled
+  (`HTTPS3Options.Rome`), across the three relay shapes (no decoy / static decoy / Mirage compat), 3 reruns — all
+  **proxy=false** ("behaves as a TLS server"). So Rome's carrier-T fallback is in the same top probe-resistant tier,
+  also no lead.
 - **Fully-encrypted-traffic (FET) blocking gives no lead** over the named rivals (measured, fet rivals table).
   The faithful Wu et al. rule is **TCP-only**; applied to UDP it would flag every QUIC Initial, browsers'
   included. The TCP rivals (Reality, Naive) present a real TLS ClientHello (Ex5TLS) and are exempt, as is
