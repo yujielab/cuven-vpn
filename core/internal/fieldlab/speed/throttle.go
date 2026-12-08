@@ -6,13 +6,26 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
+
+// labThrottle applies the Solomon client role's R18 udp-throttle switches (wg/throttle_fast.go) from its
+// environment: CUVEN_R18_THROTTLE_ARM=1 arms the throttle windows from TCP 加速's streams, CUVEN_R18_THROTTLE_FAST=1
+// turns the fast path on, CUVEN_R18_THROTTLE_TRACE=FILE logs the sampler's slots.
+func labThrottle() {
+	wg.EnableThrottleStreamArm(os.Getenv("CUVEN_R18_THROTTLE_ARM") == "1")
+	wg.EnableFastThrottle(os.Getenv("CUVEN_R18_THROTTLE_FAST") == "1")
+	if p := os.Getenv("CUVEN_R18_THROTTLE_TRACE"); p != "" {
+		wg.SetThrottleFastTrace(p)
+	}
+}
 
 // The UDP throttle cells (R18 robustness, udp-throttle): an ISP that shapes UDP to 1–2 Mbit/s with a token-bucket
 // policer and leaves TCP alone, on the matrix's 20 Mbit/s 80 ms line. One long download per run; the policer is on
