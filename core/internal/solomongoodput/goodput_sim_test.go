@@ -48,6 +48,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/internal/sim"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
@@ -153,6 +154,13 @@ func solomonFinal() row {
 func solomonFinalMTU(mtu int) row {
 	r := solomonFinal()
 	r.name, r.tun, r.pmtu1500 = fmt.Sprintf("Solomon final, TUN %d", mtu), mtu, true
+	return r
+}
+
+// solomonFinalSolcc is solomonFinal with cc's solcc drain+confirm in place of CUVEN_R18_TRMCC.
+func solomonFinalSolcc() row {
+	r := solomonFinal()
+	r.name, r.cc = "final, solcc in place of TRMCC", "solcc-lowq"
 	return r
 }
 
@@ -313,6 +321,10 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 		install(t, server, police.Wrap(losstol.NewQUIC()))
 	case "rome-losstol":
 		install(t, server, police.Wrap(romecc.New(romecc.LossTol)))
+	case "solcc-lowq": // cc's CUVEN_R18_SOLCC=drain+confirm on Solomon's own losstol
+		solcc.Set(&solcc.Options{Drain: true, Confirm: true})
+		install(t, server, police.Wrap(solcc.LossTol()))
+		solcc.Set(nil)
 	case "rome-lowq": // CUVEN_R18_TRMCC=rome-lowq
 		install(t, server, police.Wrap(romecc.NewLossTolerant(romecc.Options{Drain: true, RTTConfirm: true})))
 	}
@@ -693,8 +705,8 @@ func TestSolomonGoodput(t *testing.T) {
 		run  func(*testing.T, row, uint64) result
 		rows []row
 	}{
-		{"h3", h3Down, []row{hy2Row(), hy2NoSocket(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal(), solomonFinalAckDec(), solomonFinalMTU(1376)}},
-		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal(), solomonFinalAckDec()}},
+		{"h3", h3Down, []row{hy2Row(), hy2NoSocket(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal(), solomonFinalSolcc(), solomonFinalMTU(1376)}},
+		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal(), solomonFinalSolcc()}},
 	}
 	lean := solomonPrefix + tunMTU + 26
 	t.Logf("20 Mbit/s, 80 ms RTT, %.0f %% loss, 1 BDP queue, n=%d; ceilings: stream 1452 B %.2f; h3 in a 1280 TUN shipped (1452 B) %.2f, lean (%d B) %.2f",

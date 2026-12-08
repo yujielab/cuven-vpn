@@ -8,6 +8,7 @@ import (
 
 	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 )
 
@@ -98,11 +99,14 @@ func trmRomeFlavour() bool { return trmRome.Load() != nil }
 
 // trmRomeController makes the Rome-flavoured controller; tests replace it.
 var trmRomeController = func() congestion.Controller {
-	o := trmRome.Load()
-	if o == nil {
-		o = &romecc.Options{}
+	var o romecc.Options
+	if p := trmRome.Load(); p != nil {
+		o = *p
 	}
-	return romecc.NewLossTolerant(*o)
+	// cc's CUVEN_R18_SOLCC drain and confirm (internal/cc/solcc) are the same two switches: either names them.
+	sc := solcc.Current()
+	o.Drain, o.RTTConfirm = o.Drain || sc.Drain, o.RTTConfirm || sc.Confirm
+	return romecc.NewLossTolerant(o)
 }
 
 // newH3SessionQueue is an HTTPS/3 session's envelope queue (h3EnvelopeConn.queue).
