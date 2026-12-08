@@ -24,6 +24,12 @@
 //	         PoliceHold): the loss probe resets the floor only on significant evidence, and a reset holds the floor
 //	         at the probe's loss for 10 s (doubling to 80 s while resets recur), so a token-bucket policer's drops of
 //	         the compensation's excess are not learned and paid back again at once.
+//	ltfast   The loss-tolerant controller's floor is the running mean of its first rounds and decays only in rounds
+//	         with a standing queue (Rome's FastFloor and DecayOnQueue), so it is learned within a few round trips
+//	         and not held under the path's loss.
+//	ltbias=P Pace P per cent (at most 5) above the compensated rate (losstol.Config.PaceBias).
+//
+// The final lab row sets CUVEN_R18_SOLCC=drain+confirm+ltmax=40+ltpolice+ltfast ("+" keeps the value free of commas).
 //
 // The app's 实验性功能 row "cc-drain" (core/mobile) sets drain and confirm on the client with Set.
 package solcc
@@ -46,6 +52,10 @@ type Options struct {
 	DrainMax int
 	// LTPolice is the loss-tolerant controller's policer guard.
 	LTPolice bool
+	// LTFast learns the floor fast and decays it only in rounds with a queue (Rome's FastFloor, DecayOnQueue).
+	LTFast bool
+	// LTBias paces this share above the compensated rate (losstol.Config.PaceBias).
+	LTBias float64
 	// LTMax is the loss-tolerant controller's MaxLoss (0: its default, 0.25).
 	LTMax float64
 }
@@ -90,6 +100,12 @@ func Parse(v, lq string) Options {
 			}
 		case "ltpolice":
 			o.LTPolice = true
+		case "ltfast":
+			o.LTFast = true
+		case "ltbias":
+			if p, err := strconv.ParseFloat(val, 64); err == nil && p > 0 && p <= 5 {
+				o.LTBias = p / 100
+			}
 		case "confirm":
 			o.Confirm = true
 		case "ltmax":
@@ -135,6 +151,12 @@ func LossTol() congestion.Controller {
 	}
 	if o.LTPolice {
 		cfg.ProbeTest, cfg.PoliceHold = true, true
+	}
+	if o.LTFast {
+		cfg.FastFloor, cfg.DecayOnQueue = true, true
+	}
+	if o.LTBias > 0 {
+		cfg.PaceBias = o.LTBias
 	}
 	if o.LTMax > 0 {
 		cfg.MaxLoss = o.LTMax

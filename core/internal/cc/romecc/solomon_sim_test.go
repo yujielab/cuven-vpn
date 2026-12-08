@@ -247,3 +247,88 @@ func TestSolSimPolicer(t *testing.T) {
 		}
 	}
 }
+
+// TestSolSimMatrixCells: the matrix paths the carrier's controller decides (core/internal/fieldlab/speed/matrix.go:
+// random loss before the queue, 20 Mbit/s 80 ms; bloated, a 1 s FIFO; policed, 10 Mbit/s with a 30 kB burst on a
+// 50 Mbit/s line), with paired seeds: shipped 标准, the final row's sender, HY2-bbr (BBRv1) and HY2-brutal
+// (configured at 20 Mbit/s). Down and up use the same sender in each row (the relay's losstol downlink under
+// CUVEN_R18_DOWN_LOSSTOL, the client's losstol upload), so one sim cell stands for both directions. Logs the mean,
+// and the final row's paired difference against the best rival with a 95 % t interval.
+func TestSolSimMatrixCells(t *testing.T) {
+	longSim(t)
+	finalSw := "drain+confirm+ltmax=40+ltpolice"
+	if v := os.Getenv("CUVEN_SOLCC_FINAL"); v != "" {
+		finalSw = v
+	}
+	final := solRow{"final", solWith(finalSw, solcc.LossTol)}
+	rows := []solRow{solRows[1], final, {"hy2-bbr", solWith("", solcc.BBRv1)},
+		{"hy2-brutal", func() congestion.Controller { return newSimBrutal(simRate) }}}
+	type pathCase struct {
+		name string
+		path simPath
+		ref  float64
+	}
+	police := simPath{rate: 6.25e6, owd: simOWD, buffer: 500_000, policeRate: 1.25e6, policeBurst: 30000}
+	cases := []pathCase{
+		{"loss1", simPath{rate: simRate, owd: simOWD, buffer: simBDP, loss: 0.01}, simRate},
+		{"loss3", simPath{rate: simRate, owd: simOWD, buffer: simBDP, loss: 0.03}, simRate},
+		{"loss10", simPath{rate: simRate, owd: simOWD, buffer: simBDP, loss: 0.10}, simRate},
+		{"bloated", simPath{rate: simRate, owd: simOWD, buffer: simRate}, simRate},
+		{"bloated-ack5ms", simPath{rate: simRate, owd: simOWD, buffer: simRate, ackBurst: 5 * time.Millisecond}, simRate},
+		{"policed", police, 1.25e6},
+	}
+	const dur = 20 * time.Second
+	n := max(solSeeds(), 5)
+	for _, pc := range cases {
+		gp, rpm, q, wire := map[string][]float64{}, map[string][]float64{}, map[string][]float64{}, map[string][]float64{}
+		for seed := range n {
+			for _, r := range rows {
+				f := &simFlow{name: r.name, ctrl: r.make_()}
+				s := runSim(pc.path, []*simFlow{f}, dur, uint64(seed)+11)
+				qm, _ := s.queueDelay(2*time.Second, dur)
+				gp[r.name] = append(gp[r.name], f.goodput(2*time.Second, dur, pc.ref))
+				q[r.name] = append(q[r.name], qm)
+				rpm[r.name] = append(rpm[r.name], 60000/(float64(2*simOWD)/float64(time.Millisecond)+qm))
+				wire[r.name] = append(wire[r.name], float64(f.sentBytes)/float64(sum(f.delivered)))
+			}
+		}
+		for _, r := range rows {
+			t.Logf("cell %-15s %-12s n=%d goodput %.4f  RPM %5.0f  queue %5.1f ms  wire %.3f", pc.name, r.name, n,
+				mean(gp[r.name]), mean(rpm[r.name]), mean(q[r.name]), mean(wire[r.name]))
+		}
+		for _, metric := range []struct {
+			name string
+			v    map[string][]float64
+		}{{"goodput", gp}, {"RPM", rpm}} {
+			best := ""
+			for _, r := range []string{"hy2-bbr", "hy2-brutal"} {
+				if best == "" || mean(metric.v[r]) > mean(metric.v[best]) {
+					best = r
+				}
+			}
+			d := make([]float64, n)
+			for i := range n {
+				d[i] = metric.v["final"][i] - metric.v[best][i]
+			}
+			m, h := mean(d), 2.776*stddev(d)/math.Sqrt(float64(n)) // t(0.975, 4); n=5
+			t.Logf("pair %-15s %-7s final − %-10s %+.4f [%+.4f, %+.4f]  (%+.1f %%)", pc.name, metric.name, best, m, m-h, m+h,
+				100*m/mean(metric.v[best]))
+		}
+	}
+}
+
+func mean(v []float64) float64 {
+	s := 0.0
+	for _, x := range v {
+		s += x
+	}
+	return s / float64(len(v))
+}
+
+func stddev(v []float64) float64 {
+	m, s := mean(v), 0.0
+	for _, x := range v {
+		s += (x - m) * (x - m)
+	}
+	return math.Sqrt(s / float64(len(v)-1))
+}

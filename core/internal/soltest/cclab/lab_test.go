@@ -61,7 +61,7 @@ var rows = []row{
 	{name: "std-bbr1", opts: ""},                   // shipped 标准 download (bb1); HY2-bbr's sender
 	{name: "std-losstol", opts: "", lossTol: true}, // shipped 标准 upload
 	{name: "dc-bbr1", opts: "drain,confirm"},       // drain + confirm
-	{name: "dc-losstol", opts: "drain,confirm,ltmax=40,ltpolice", lossTol: true},
+	{name: "dc-losstol", opts: "drain+confirm+ltmax=40+ltpolice+ltfast", lossTol: true},
 }
 
 type cell struct {
@@ -78,6 +78,7 @@ var cells = []cell{
 	{name: "clean-up", queue: labBDP, upload: true},
 	{name: "clean-down", queue: labBDP},
 	{name: "bloat-up-aggr5", queue: labRate / 8, aggr: 5 * time.Millisecond, upload: true},
+	{name: "loss10-down", queue: labBDP, loss: 0.10},
 	{name: "loss20-down", queue: labBDP, loss: 0.20},
 	{name: "loss30-down", queue: labBDP, loss: 0.30},
 	{name: "loss3-up", queue: labBDP, loss: 0.03, upload: true},
