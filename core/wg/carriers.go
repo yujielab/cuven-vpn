@@ -166,7 +166,11 @@ type carrierManager struct {
 	dial      carrierDialers
 	caches    *SessionCaches
 	health    healthConfig
-	obf       *clientObfuscation
+	// fast are the fast throttle path's parameters (throttle_fast.go).
+	fast fastParams
+	// fastOverride turns the fast path on for this manager alone (tests).
+	fastOverride bool
+	obf          *clientObfuscation
 	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
 	// its grant memory.
 	opening *openingScheduler
@@ -278,7 +282,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
-		fecQueue:     make(chan []byte, fecRecovered),
+		fecQueue:     make(chan []byte, fecQueueSize()),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -289,6 +293,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
+		fast:         fastDefaults,
 	}
 	m.pref.ch = make(chan struct{}, 1)
 	m.warm.ch = make(chan struct{}, 1)
@@ -479,6 +484,11 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 		if count == 0 {
 			select {
 			case item = <-m.sink:
+			case msg := <-m.fecQueue: // a release by the FEC session's timer (ordered repair) with nothing arriving
+				sizes[count] = copy(packets[count], msg)
+				endpoints[count] = endpoint
+				count++
+				continue
 			case <-closed:
 				return 0, net.ErrClosed
 			}

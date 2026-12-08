@@ -162,9 +162,22 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_LOSSREPAIR") == "1" {
 		wg.EnableLossRepair(true)
 	}
+	switch os.Getenv("CUVEN_R18_RC") { // R18 robustness: reliable carriage (wg/reliable.go)
+	case "1":
+		wg.SetReliableCarriage(true)
+	case "force":
+		wg.LabForceReliableCarriage()
+	case "ord":
+		wg.SetOrderedRepair(true)
+	}
+	if os.Getenv("CUVEN_R18_LTCC") == "1" { // control arm: the loss-tolerant upload controller alone
+		wg.LabLossTolerantUplink(true)
+	}
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
+	labThrottle()  // R18 udp-throttle: CUVEN_R18_THROTTLE_ARM, _FAST and _TRACE (throttle.go)
+	labTCPStripe() // R18 tcp-stripe: CUVEN_TCP_STRIPE and its tuning (stripe_lab.go)
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}

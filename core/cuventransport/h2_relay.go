@@ -97,6 +97,9 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	if state == nil || state.conn == nil {
 		return false
 	}
+	if stripeJoinRequested(r) {
+		return h.serveStripeJoin(w, r, state, session) // one more connection of a striped session (stripe_relay.go)
+	}
 	if !state.claimed.CompareAndSwap(false, true) {
 		w.WriteHeader(http.StatusConflict)
 		h.counters.refused()
@@ -147,15 +150,27 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.firstFlightPadding)
+	// TCP carrier striping (stripe_relay.go; off unless -tcp-stripe): a client that asked gets a striped session.
+	var striped *stripeGroup
+	if n := stripeGranted(r.Header.Get(StripeHeader)); n > 1 {
+		if striped, err = newStripeGroup(w, controller, r.Body, state.conn, key, session, n); err == nil {
+			defer striped.close()
+			w.Header().Set(StripeHeader, StripeRequest(n))
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 	if controller.Flush() != nil {
+		return true
+	}
+	h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
+	if striped != nil {
+		h.runSession(ctx, cancel, striped, codec, granted)
 		return true
 	}
 	carrier := &h2EnvelopeConn{
 		w: w, controller: controller, body: r.Body, conn: state.conn,
 		tcp: tcpConnOf(state.conn), queue: sendq.New(h2DataQueue, h2CoverQueue), done: make(chan struct{}),
 	}
-	h.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSessions })
 	h.runSession(ctx, cancel, carrier, codec, granted)
 	return true
 }

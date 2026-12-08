@@ -1,0 +1,353 @@
+package cuventransport
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
+
+	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
+)
+
+// The relay half of TCP carrier striping (stripe.go). Off unless TCPStripeMembers is above 1 (cuven-wg-relay's
+// -tcp-stripe): a relay with it off never reads the header and serves every request as before.
+
+// TCPStripeMembers is the most connections one striped TCP carrier session may have on this relay; below 2 is off.
+var TCPStripeMembers atomic.Int32
+
+// StripeRelayCounters count the relay's striped sessions (lab and operator visibility).
+var StripeRelayCounters struct {
+	Sessions, Joins, JoinsRefused atomic.Uint64
+	Held, Skipped, Late           atomic.Uint64
+}
+
+// stripeGroups holds the relay's striped sessions by stripe id.
+var stripeGroups sync.Map // [16]byte -> *stripeGroup
+
+// stripeGranted is the member count the relay grants a first connection that asked with value: 0 for none.
+func stripeGranted(value string) int {
+	limit := int(TCPStripeMembers.Load())
+	if limit < 2 || value == "" {
+		return 0
+	}
+	n := StripeGrant(value)
+	if n == 0 {
+		return 0
+	}
+	return min(n, limit, StripeMaxMembers)
+}
+
+// stripeJoinRequested reports whether r is a joining connection's request on a relay that stripes.
+func stripeJoinRequested(r *http.Request) bool {
+	return TCPStripeMembers.Load() > 1 && strings.HasPrefix(r.Header.Get(StripeHeader), "j=")
+}
+
+// stripeGroup is one striped session: the envelopeConn its hub session runs on.
+type stripeGroup struct {
+	key   StripeKey
+	limit int
+	queue *sendq.Queue
+	// seq numbers the envelopes sent; written only in PopSome's take, under the queue's lock.
+	seq    uint32
+	reseq  *Resequencer
+	ready  chan struct{} // closed once serve has set reseq
+	done   chan struct{}
+	closed sync.Once
+
+	mu      sync.Mutex
+	members map[*stripeMember]struct{}
+	count   atomic.Int32
+	first   *stripeMember
+	minRTT  atomic.Int64
+}
+
+// stripeMember is one connection of a striped session.
+type stripeMember struct {
+	g          *stripeGroup
+	w          http.ResponseWriter
+	controller *http.ResponseController
+	body       io.Reader
+	conn       net.Conn
+	tcp        *net.TCPConn
+	done       chan struct{}
+	closed     sync.Once
+}
+
+// newStripeGroup registers a striped session whose first connection is the given carrier stream.
+func newStripeGroup(w http.ResponseWriter, controller *http.ResponseController, body io.Reader, conn net.Conn,
+	key []byte, session TLSSession, limit int) (*stripeGroup, error) {
+	k, err := NewStripeKey(key, session)
+	if err != nil {
+		return nil, err
+	}
+	g := &stripeGroup{
+		key: k, limit: limit, queue: sendq.New(h2DataQueue, h2CoverQueue),
+		ready: make(chan struct{}), done: make(chan struct{}), members: map[*stripeMember]struct{}{},
+	}
+	g.first = &stripeMember{g: g, w: w, controller: controller, body: body, conn: conn, tcp: tcpConnOf(conn),
+		done: make(chan struct{})}
+	g.members[g.first] = struct{}{}
+	g.count.Store(1)
+	if _, taken := stripeGroups.LoadOrStore(k.ID, g); taken {
+		return nil, errFrame // two connections cannot share an exporter; refuse rather than guess
+	}
+	StripeRelayCounters.Sessions.Add(1)
+	return g, nil
+}
+
+// add admits a joining member; false when the session is full or over.
+func (g *stripeGroup) add(m *stripeMember) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-g.done:
+		return false
+	default:
+	}
+	if len(g.members) >= g.limit {
+		return false
+	}
+	g.members[m] = struct{}{}
+	g.count.Store(int32(len(g.members)))
+	return true
+}
+
+func (g *stripeGroup) remove(m *stripeMember) {
+	g.mu.Lock()
+	delete(g.members, m)
+	g.count.Store(int32(len(g.members)))
+	g.mu.Unlock()
+}
+
+func (g *stripeGroup) serve(ctx context.Context, incoming chan<- inbound) {
+	deliver := func(envelope []byte) {
+		select {
+		case incoming <- inbound{packet: envelope, capsule: true}:
+		case <-ctx.Done():
+		case <-g.done:
+		}
+	}
+	g.reseq = NewResequencer(deliver, StripeHoleTimeout, StripeHoldBytes)
+	close(g.ready)
+	stop := context.AfterFunc(ctx, g.close)
+	defer stop()
+	g.first.run(deliver)
+	g.close()
+}
+
+// close ends the session's every connection. It is idempotent.
+func (g *stripeGroup) close() {
+	g.closed.Do(func() {
+		close(g.done)
+		stripeGroups.Delete(g.key.ID)
+		g.mu.Lock()
+		members := make([]*stripeMember, 0, len(g.members))
+		for m := range g.members {
+			members = append(members, m)
+		}
+		g.mu.Unlock()
+		for _, m := range members {
+			m.close()
+		}
+		select {
+		case <-g.ready:
+			stats := g.reseq.Stats()
+			StripeRelayCounters.Held.Add(stats.Held)
+			StripeRelayCounters.Skipped.Add(stats.Skipped)
+			StripeRelayCounters.Late.Add(stats.Late)
+			g.reseq.Close()
+		default:
+		}
+	})
+}
+
+func (g *stripeGroup) full() bool { return g.queue.DataFull() }
+
+func (g *stripeGroup) send(envelope []byte) error {
+	select {
+	case <-g.done:
+		return net.ErrClosed
+	default:
+	}
+	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return errFrame
+	}
+	g.queue.PushData(bytes.Clone(envelope)) // Dropped when full.
+	return nil
+}
+
+func (g *stripeGroup) sendCover(envelope []byte) bool {
+	select {
+	case <-g.done:
+		return false
+	default:
+	}
+	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return false
+	}
+	return g.queue.PushCover(bytes.Clone(envelope))
+}
+
+func (g *stripeGroup) queueDrops() (overflow, codel uint64) { return g.queue.Drops() }
+
+func (g *stripeGroup) maxEnvelope() int { return MaxDatagramSize }
+
+func (g *stripeGroup) busy() bool {
+	if g.queue.Waiting() {
+		return true
+	}
+	srtt, ok := tcpSmoothedRTT(g.first.tcp)
+	if !ok || srtt <= 0 {
+		return false
+	}
+	minRTT := time.Duration(g.minRTT.Load())
+	if minRTT == 0 || srtt < minRTT {
+		g.minRTT.Store(int64(srtt))
+		minRTT = srtt
+	}
+	return cover.Congested(srtt, minRTT)
+}
+
+// run serves one member until its connection or the session ends: a writer that pulls from the session's queue,
+// and the reader in the caller's goroutine. unnumbered takes plain DATAGRAM capsules (the request flight).
+func (m *stripeMember) run(unnumbered func(envelope []byte)) {
+	g := m.g
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		defer m.close()
+		m.writeLoop()
+	})
+	reader := NewStripeReader(m.body)
+	var scratch [MaxDatagramSize]byte
+	for {
+		envelope, seq, numbered, err := reader.Next(scratch[:])
+		if err != nil {
+			break
+		}
+		if !numbered {
+			unnumbered(bytes.Clone(envelope))
+			continue
+		}
+		if g.reseq.Push(seq, bytes.Clone(envelope)) != nil {
+			break
+		}
+	}
+	// The writer may wait on the connection, which only the close ends; the handler must not return while it
+	// still writes.
+	m.close()
+	writer.Wait()
+	g.remove(m)
+}
+
+func (m *stripeMember) writeLoop() {
+	g := m.g
+	buf := make([]byte, 0, StripeSoloBatch+MaxDatagramSize+StripeCapsuleOverhead)
+	var rttUpdated time.Time
+	for {
+		limit := StripeBatch
+		if g.count.Load() <= 1 {
+			limit = StripeSoloBatch
+		}
+		buf = buf[:0]
+		if !g.queue.PopSome(m.done, func(envelope []byte, _ bool) bool {
+			buf = AppendStripeCapsule(buf, g.seq, envelope)
+			g.seq++
+			return len(buf) < limit
+		}) {
+			return
+		}
+		if now := time.Now(); m == g.first && now.Sub(rttUpdated) >= sendq.RTTUpdate {
+			rttUpdated = now
+			if rtt, known := tcpSmoothedRTT(m.tcp); known {
+				g.queue.SetRTT(rtt)
+			}
+		}
+		_, err := m.w.Write(buf)
+		if err == nil {
+			err = m.controller.Flush()
+		}
+		g.queue.Written()
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (m *stripeMember) close() {
+	m.closed.Do(func() {
+		close(m.done)
+		_ = m.conn.Close()
+	})
+}
+
+// serveStripeJoin handles an authorized request that asks to join a striped session (the caller verified the
+// bearer). It always handles the request: a join that cannot be admitted is answered 409 and its connection closed,
+// and the client carries on with the members it has.
+func (h *relayHub) serveStripeJoin(w http.ResponseWriter, r *http.Request, state *h2ConnState, session TLSSession) bool {
+	refuse := func(status int) bool {
+		w.WriteHeader(status)
+		_ = http.NewResponseController(w).Flush() // before the deferred close, so the client reads the status
+		StripeRelayCounters.JoinsRefused.Add(1)
+		h.counters.refused()
+		return true
+	}
+	if !state.claimed.CompareAndSwap(false, true) {
+		return refuse(http.StatusConflict)
+	}
+	// From here every way out closes the TCP connection, as for a carrier stream.
+	defer state.conn.Close()
+	id, mac, ok := parseStripeJoin(r.Header.Get(StripeHeader))
+	if !ok {
+		return refuse(http.StatusConflict)
+	}
+	value, ok := stripeGroups.Load(id)
+	if !ok {
+		return refuse(http.StatusConflict)
+	}
+	g := value.(*stripeGroup)
+	if !g.key.verifyJoin(session, mac) {
+		return refuse(http.StatusConflict)
+	}
+	if state.slot != nil && !state.slot.authorize() {
+		return refuse(http.StatusServiceUnavailable)
+	}
+	select {
+	case <-g.ready:
+	case <-g.done:
+		return refuse(http.StatusConflict)
+	case <-r.Context().Done():
+		return true
+	}
+	controller := http.NewResponseController(w)
+	m := &stripeMember{g: g, w: w, controller: controller, body: r.Body, conn: state.conn, tcp: tcpConnOf(state.conn),
+		done: make(chan struct{})}
+	if !g.add(m) {
+		return refuse(http.StatusConflict)
+	}
+	if raiser, ok := w.(interface{ RaiseReceiveWindow(stream, conn uint32) }); ok {
+		raiser.RaiseReceiveWindow(relayCarrierWindow, relayCarrierWindow)
+	}
+	if controller.SetReadDeadline(time.Time{}) != nil || controller.SetWriteDeadline(time.Time{}) != nil {
+		g.remove(m)
+		return true
+	}
+	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
+	w.Header().Set(StripeHeader, "ok")
+	w.WriteHeader(http.StatusOK)
+	if controller.Flush() != nil {
+		g.remove(m)
+		return true
+	}
+	StripeRelayCounters.Joins.Add(1)
+	// A plain capsule on a joined connection has no place; drop it.
+	m.run(func([]byte) {})
+	return true
+}

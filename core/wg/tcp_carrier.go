@@ -268,6 +268,9 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		Body:          body,
 		ContentLength: -1,
 	}).WithContext(c.ctx) // The stream lives as long as the carrier.
+	if n := stripeWanted(); n > 0 {
+		request.Header[cuventransport.StripeHeader] = []string{cuventransport.StripeRequest(n)} // 实验性 (tcp_stripe.go)
+	}
 	type result struct {
 		response *http.Response
 		err      error
@@ -321,6 +324,9 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		return nil, fmt.Errorf("%w (no capsule protocol)", errTCPCarrierRejected)
 	}
 	c.storeRelayFeatures(response.Header)
+	if c.startStripe(response.Header, response.Body, bodyWriter, earlyDone) {
+		return codec.WithSizePolicy(c.opts.policy), nil // a striped session's links read and write (tcp_stripe.go)
+	}
 	crash.Go("wg/tcp_carrier:304 c.readLoop", func() { c.readLoop(response.Body) })
 	go func() {
 		defer crash.Guard("wg/tcp_carrier:305")

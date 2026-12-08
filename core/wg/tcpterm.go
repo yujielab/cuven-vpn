@@ -315,6 +315,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.active = t.streamActive()
 		conn.await = func() error {
 			response, err := stream.ReadResponse()
 			if err != nil {
@@ -343,7 +344,9 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		// CONNECT-UDP stream (patch 22): a window stuck near its start caps a stream at a few Mbit/s.
 		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
-		return newTermConn(stream, c, func() { t.linger(key) }), nil
+		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.active = t.streamActive()
+		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
@@ -451,6 +454,8 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// active, when set, is told of every read and write (the throttle controller's arming, throttle_fast.go).
+	active func()
 }
 
 func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *termConn {
@@ -467,13 +472,21 @@ func (c *termConn) Read(b []byte) (int, error) {
 		}
 	}
 	n, err := c.stream.Read(b)
+	if c.active != nil {
+		c.active()
+	}
 	if errors.Is(err, io.EOF) {
 		c.readEOF.Store(true)
 	}
 	return n, err
 }
 
-func (c *termConn) Write(b []byte) (int, error) { return c.stream.Write(b) }
+func (c *termConn) Write(b []byte) (int, error) {
+	if c.active != nil {
+		c.active()
+	}
+	return c.stream.Write(b)
+}
 
 func (c *termConn) CloseWrite() error {
 	c.wroteFIN.Store(true)
