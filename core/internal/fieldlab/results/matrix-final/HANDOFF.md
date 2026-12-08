@@ -6,13 +6,13 @@ harness overlay. Rival rows are the canonical rival dataset: never overwrite or 
 ## Complete
 - a/: A's rival rows (clean, loss1, loss10), n=10. Its old Solomon rows are void (no trm) and are superseded.
 - a-solomon/: A's Solomon rows, clean done (5 modes + 标准-trmBBRv1 guard, trm granted); loss1 partial (up, connect,
-  reconnect done).
+  reconnect done; page stopped at 强混淆 chunk 3).
 
 ## Partial
 - c-rivals/: rtt150 rivals (up to page, wireguard chunk 0; cost to go).
 
 ## Remaining, in order (one lab job at a time per host, fresh jobs with -stop-after 75m; exit 3 = rerun same command)
-1. A Solomon: loss1 (page, cost), then loss10.
+1. A Solomon: loss1 (rest of page, cost), then loss10.
 2. C rivals: rtt150 to finish. Policed and bloated rivals belong to r18 latency (claude/r18-fable-latency,
    core/internal/fieldlab/results/rivals/c-policed-bloated/).
 3. C Solomon: rtt150, policed, bloated (no guard row). Shape's earlier C Solomon rows (90739180, no trm) are void.
