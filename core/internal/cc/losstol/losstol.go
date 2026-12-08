@@ -90,8 +90,15 @@ type Config struct {
 	PaceBias float64
 	// ProbeTest resets the floor from the loss probe only on significant evidence (BBR1.checkProbe): the probes'
 	// loss under half the floor, and that unlikely (under probeAlpha) if the floor were the path's loss. Without it a
-	// floor equal to the path's loss is reset by chance about one probe verdict in ten.
+	// floor equal to the path's loss is reset by chance about one probe verdict in ten. It also counts the fates of
+	// the packets the probe sent (by packet number) instead of those acknowledged or lost during the probe round,
+	// which are mostly the previous, compensated round's: under a token-bucket policer the probe then measured the
+	// compensation's own overshoot and never cleared a floor learned from the policer's drops.
 	ProbeTest bool
+	// PoliceHold (with ProbeTest): when the loss probe resets the floor, hold it at most at the probe's loss for 10 s,
+	// doubling up to 80 s while resets keep coming (BBR1.checkProbe): a token-bucket policer drops what the
+	// compensation sends above its rate, and a floor learned again at once pays those drops back again.
+	PoliceHold bool
 }
 
 func (c Config) withDefaults() Config {

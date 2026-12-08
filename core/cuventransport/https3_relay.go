@@ -343,6 +343,7 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
+			romeProbeDemand(conn, false) // recover-probe-relay: only a Rome session's connection probes at the ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
 			return context.WithValue(ctx, quicConnKey{}, conn)
@@ -380,6 +381,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
 	}
+	if d, ok := romeProbeCeiling(); ok {
+		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
+	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
 	var inner interface {
@@ -389,6 +393,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		inner = profile.NewWirePolicy(profile.Active(), false, 0)
 	}
 	switch {
+	case opts.Rome != nil && romeNoFullPad(): // rome_goodput.go: experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = romeBulkKeep{inner}
+		}
 	case !opts.NoFullPad:
 		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
 	case inner != nil:
@@ -404,6 +412,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
 		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
 		config.Allow0RTT = opts.Rome.opts.EarlyData
+		romeGoodputQUIC(config) // rome_goodput.go: experiment switches, off by default
 	}
 	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a

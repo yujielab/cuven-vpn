@@ -105,6 +105,11 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		IgnoreUnauthenticatedClose: true,
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
+	if d, ok := probeCeiling(); ok {
+		// recover-probe (recover.go; quic-go patch 37): a silent path is probed every d while the session has demand.
+		qc.ProbeCeiling, qc.ProbeCeilingWindow = d, probeWindow
+	}
+	applyGoodputSwitches(qc) // goodput.go, off by default
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
 	if cfg.Persona {
@@ -143,7 +148,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
-	installUpCC(conn)
+	upSettled := installUpCC(conn)
 	verified := make(chan struct{})
 	if early == nil {
 		// Dial returns after the handshake: check the group before anything else.
@@ -165,6 +170,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = tr.Close()
 		_ = sock.Close()
 	}()
+	startUplinkResume(conn, addr, upSettled) // startup.go: cc-resume, off by default
 	if early != nil {
 		// A 0-RTT (resumed) connection: the group is known only once the handshake completes. Until then only the
 		// 0-RTT flight goes out (the session request with type 2 early authorization, and its pipelined flows,
@@ -225,6 +231,11 @@ func (q *qCarrier) Heard() <-chan struct{} {
 	}()
 	return heard
 }
+
+// SetDemand is recover-probe's demand (demandCarrier); Received counts the server's packets (heardCounter).
+func (q *qCarrier) SetDemand(on bool) { q.conn.SetProbeDemand(on) }
+func (q *qCarrier) Received() uint64  { return q.conn.ConnectionStats().PacketsReceived }
+
 func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
 func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
 func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -258,7 +259,7 @@ func (s *romeSession) resume(rc *romeConn) bool {
 				}()
 				select {
 				case <-sent:
-				case <-time.After(romeGoAwayWait):
+				case <-time.After(romeReplacedWait()): // romeGoAwayWait, unless recover-swift-relay (rome_recover.go)
 				}
 			}
 			old.close() // also ends a write still blocked on it
@@ -436,6 +437,12 @@ type romeControl struct {
 	closed   bool
 	write    func([]byte) error
 	datagram func([]byte) error // nil on carrier T
+	// exp:udpfec (rome_udpfec.go): the stream's FECSession (nil when not offered) and whether the client took it up.
+	fec     *FECSession
+	fecSend atomic.Bool
+	fecRoom func() int
+	fecTx   RomeFECSender
+	fecRx   RomeFECJoiner
 }
 
 func (c *romeControl) send(b []byte) error {
@@ -460,6 +467,9 @@ func (c *romeControl) shut(fn func()) {
 // sendUDP sends a UDP payload of a flow: an HTTP Datagram, or a DATAGRAM capsule when that does not fit or on
 // carrier T (§7.2).
 func (c *romeControl) sendUDP(id uint64, payload []byte) error {
+	if c.sendFEC(id, payload) {
+		return nil
+	}
 	b := rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload)
 	if c.datagram != nil {
 		c.mu.Lock()
@@ -493,6 +503,10 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 		// stream, as on carrier T (ROME-v1 allows either).
 		if rc.quic == nil || rc.quic.MaxDatagramPayload() > 0 && rc.quic.DatagramsEnabledLocally() {
 			ctrl.datagram = str.SendDatagram
+			if rc.quic != nil {
+				conn, quarter := rc.quic, quicvarint.Len(uint64(str.StreamID())/4)
+				ctrl.startFEC(conn, func() int { return conn.MaxDatagramPayload() - quarter })
+			}
 		}
 	default:
 		controller := http.NewResponseController(w)
@@ -539,6 +553,7 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 				_ = str.Close()
 			}
 		})
+		ctrl.stopFEC()
 		sess.controlEnded(rc, ctrl, err)
 	}()
 	w.Header().Set(rome.HeaderPad, rome.RandomPad(64))
@@ -571,7 +586,7 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 	ctx, cancel := romeContext(r.Context(), sess)
 	defer cancel()
 	if str != nil {
-		go sess.receiveDatagrams(ctx, str)
+		go sess.receiveDatagrams(ctx, str, ctrl)
 	}
 	go sess.sweepUDP(ctx)
 	if s.opts.ResumeGrace > 0 {
@@ -581,13 +596,17 @@ func (s *RomeServer) serveSession(w http.ResponseWriter, r *http.Request, rc *ro
 }
 
 // receiveDatagrams hands the client's HTTP Datagrams to their UDP flows.
-func (s *romeSession) receiveDatagrams(ctx context.Context, str *http3.Stream) {
+func (s *romeSession) receiveDatagrams(ctx context.Context, str *http3.Stream, ctrl *romeControl) {
 	for {
 		b, err := str.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
 		if id, payload, err := rome.ParseDatagramPayload(b); err == nil {
+			if id == rome.FECFlowID {
+				s.fecDatagram(ctrl, payload)
+				continue
+			}
 			s.udpFromClient(id, payload)
 		}
 	}
@@ -615,6 +634,7 @@ func (s *romeSession) readControl(r io.Reader) error {
 				return err
 			}
 			s.padding.Store(min(set.Get(rome.SettingPadding, 0), 2))
+			s.controlStream().takeFEC(set)
 			if s.padding.Load() == 2 {
 				s.idlePadOnce.Do(func() { go s.idlePadding() })
 			}

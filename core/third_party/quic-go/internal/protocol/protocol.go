@@ -111,6 +111,11 @@ type StatelessResetToken [16]byte
 // Ethernet's max packet size is 1500 bytes,  1500 - 48 = 1452.
 const MaxPacketBufferSize = 1452
 
+// Cuven: patch 41. MaxPacketBufferCap is the capacity of packet and STREAM frame buffers: the largest UDP payload
+// of a 1500-byte IPv4 path (1500 - 20 - 8), which Config.MaxPacketSize may allow. MaxPacketBufferSize stays
+// upstream's default maximum.
+const MaxPacketBufferCap = 1472
+
 // MaxLargePacketBufferSize is used when using GSO
 const MaxLargePacketBufferSize = 20 * 1024
 

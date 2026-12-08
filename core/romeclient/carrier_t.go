@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"io"
 	"net"
 	"net/http"
@@ -57,15 +58,29 @@ type tCarrier struct {
 	exporter rome.Exporter
 	done     chan struct{}
 	close    sync.Once
+	heard    *countConn // recover-keep (recover.go): the bytes read; nil without it
+}
+
+// Received counts the bytes read from the server (heardCounter).
+func (t *tCarrier) Received() uint64 {
+	if t.heard == nil {
+		return 0
+	}
+	return t.heard.n.Load()
 }
 
 // dialT dials carrier T to addr. There is no 0-RTT on T: a resumed TLS session saves the full handshake only.
 func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.ClientSessionCache) (*tCarrier, error) {
 	l := &cfg.Link
 	d := &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive, Control: tControl(tLowat())}
-	raw, err := d.DialContext(ctx, "tcp", addr.String())
+	raw, err := dialTCP(ctx, cfg, d, addr.String())
 	if err != nil {
 		return nil, err
+	}
+	var heard *countConn
+	if exp.On(expKeep) {
+		heard = &countConn{Conn: raw}
+		raw = heard
 	}
 	var (
 		nc       net.Conn
@@ -112,7 +127,7 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		}
 		nc, exporter = tc, cs.ExportKeyingMaterial
 	}
-	t := &tCarrier{nc: nc, cc: cc, sni: strings.ToLower(l.SNI), exporter: exporter, done: make(chan struct{})}
+	t := &tCarrier{nc: nc, cc: cc, sni: strings.ToLower(l.SNI), exporter: exporter, done: make(chan struct{}), heard: heard}
 	go t.watch()
 	return t, nil
 }

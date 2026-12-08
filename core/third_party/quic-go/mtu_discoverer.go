@@ -103,17 +103,23 @@ type mtuFinder struct {
 	generation uint8
 
 	qlogger qlogwriter.Recorder
+
+	// Cuven: patch 41. fast probes the ceiling first, as soon as the handshake is confirmed, and spaces later
+	// probes by one smoothed RTT; probed records that this search sent its first probe.
+	fast, probed bool
 }
 
 func newMTUDiscoverer(
 	rttStats *utils.RTTStats,
 	start, max protocol.ByteCount,
 	qlogger qlogwriter.Recorder,
+	fast bool, // Cuven: patch 41
 ) *mtuFinder {
 	f := &mtuFinder{
 		inFlight: protocol.InvalidByteCount,
 		rttStats: rttStats,
 		qlogger:  qlogger,
+		fast:     fast,
 	}
 	f.init(start, max)
 	return f
@@ -122,6 +128,7 @@ func newMTUDiscoverer(
 func (f *mtuFinder) init(start, max protocol.ByteCount) {
 	f.min = start
 	f.ceiling = max // Cuven: patch 24.
+	f.probed = false // Cuven: patch 41.
 	for i := range f.lost {
 		if i == 0 {
 			f.lost[i] = max
@@ -165,20 +172,27 @@ func (f *mtuFinder) ShouldSendProbe(now monotime.Time) bool {
 			f.lost[i] = protocol.InvalidByteCount
 		}
 		f.lost[0], f.lastProbeWasLost = f.ceiling, false
+		f.probed = false // Cuven: patch 41: a re-search tries the ceiling first too (fast only)
 		return true
+	}
+	if f.fast { // Cuven: patch 41
+		return !f.probed || !now.Before(f.lastProbeTime.Add(f.rttStats.SmoothedRTT()))
 	}
 	return !now.Before(f.lastProbeTime.Add(mtuProbeDelay * f.rttStats.SmoothedRTT()))
 }
 
 func (f *mtuFinder) GetPing(now monotime.Time) (ackhandler.Frame, protocol.ByteCount) {
 	var size protocol.ByteCount
-	if f.lastProbeWasLost {
+	if f.fast && !f.probed { // Cuven: patch 41: the ceiling first
+		size = f.max()
+	} else if f.lastProbeWasLost {
 		size = (f.min + f.lost[0]) / 2
 	} else {
 		size = (f.min + f.max()) / 2
 	}
 	f.lastProbeTime = now
 	f.inFlight = size
+	f.probed = true
 	return ackhandler.Frame{
 		Frame:   &wire.PingFrame{},
 		Handler: &mtuFinderAckHandler{mtuFinder: f, generation: f.generation},

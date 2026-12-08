@@ -45,13 +45,18 @@ var setUpCC = func(c *quic.Conn, ctrl congestion.Controller) error { return c.Se
 
 // installUpCC gives conn the sender up-cc names, once its handshake is confirmed, from a goroutine of its own. It
 // does nothing without up-cc. A connection that closes first, or a controller that fails its start, keeps BBRv1.
-func installUpCC(conn *quic.Conn) {
+// The channel closes once the sender is settled (at once without up-cc): cc-resume arms after it, since an install
+// restarts the controller and would drop an armed resume (quic-go patch 19).
+func installUpCC(conn *quic.Conn) <-chan struct{} {
+	settled := make(chan struct{})
 	name := upCCName()
 	if name == "" {
-		return
+		close(settled)
+		return settled
 	}
 	ctrl := romecc.New(name) // made now: the switches are read when the session starts (package exp)
 	go func() {
+		defer close(settled)
 		select {
 		case <-conn.HandshakeComplete():
 		case <-conn.Context().Done():
@@ -72,4 +77,5 @@ func installUpCC(conn *quic.Conn) {
 			wait = min(2*wait, 100*time.Millisecond)
 		}
 	}()
+	return settled
 }

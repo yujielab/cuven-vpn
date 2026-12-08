@@ -95,6 +95,7 @@ func simCellOf(r simRow, path simPath, ref float64, dur time.Duration, seeds int
 // (go test -v) and holds what the senders are chosen for. The numbers are SIMULATED (see sim_test.go for what the
 // model leaves out): they rank senders, the lab measures them.
 func TestSimMatrix(t *testing.T) {
+	longSim(t)
 	rows := append(append([]simRow(nil), simRows...), simRow{name: "brutal", brutal: simRate})
 	const dur = 30 * time.Second
 	got := map[string]simCell{}
@@ -156,6 +157,7 @@ func TestSimMatrix(t *testing.T) {
 // learn that loss as the path's (Cuven Solomon's, which learns from every queue-free round, does), and on a short
 // path the senders must hold their goodput.
 func TestSimShallowBuffer(t *testing.T) {
+	longSim(t)
 	rows := append(append([]simRow(nil), simRows...), simRow{name: "brutal", brutal: simRate})
 	const dur = 30 * time.Second
 	shallow := simPath{rate: simRate, owd: simOWD, buffer: simBDP / 10}
@@ -196,10 +198,14 @@ func TestSimShallowBuffer(t *testing.T) {
 // token rate could only save what is sent in vain: 8 % for BBRv1, a third for losstol, whose floor takes the
 // policer's loss for the path's up to its cap, and more than five times the goodput for Brutal told the line's rate.
 func TestSimPolicer(t *testing.T) {
+	longSim(t)
 	const token = 1.25e6
 	path := simPath{rate: 6.25e6, owd: simOWD, buffer: 1 << 22, policeRate: token, policeBurst: 30000}
 	rows := append(append([]simRow(nil), simRows...),
 		simRow{name: "lt max 10 %", sender: LossTol, exp: "cc-lt-max=10"},
+		simRow{name: "losstol+police", sender: LossTol, exp: "cc-lt-police"},
+		simRow{name: "lt+c+d+p64+police", sender: LossTol, exp: "cc-rttconfirm,cc-drain,cc-lt-probe=64,cc-lt-police"},
+		simRow{name: "lt+c+d+police", sender: LossTol, exp: "cc-rttconfirm,cc-drain,cc-lt-police"},
 		simRow{name: "brutal at 50", brutal: 6.25e6}, simRow{name: "brutal at 10", brutal: token})
 	for _, loss := range []float64{0, 0.03} {
 		path.loss = loss
@@ -214,6 +220,8 @@ func TestSimPolicer(t *testing.T) {
 				t.Errorf("Brutal at the line's rate sent %.2f bytes per byte delivered: the policer model is off", c.wire)
 			case r.name == "lt max 10 %" && c.wire > 1.25+loss:
 				t.Errorf("losstol capped at 10 %% sent %.2f bytes per byte delivered", c.wire)
+			case r.name == "lt+c+d+police" && c.wire > 1.17:
+				t.Errorf("losstol with the policer guard sent %.2f bytes per byte delivered", c.wire)
 			case r.sender == LossTol && c.wire > 1.45+loss:
 				t.Errorf("%s sent %.2f bytes per byte delivered under the policer", r.name, c.wire)
 			}
@@ -225,6 +233,7 @@ func TestSimPolicer(t *testing.T) {
 // and against itself with 3 % random loss. losstol has no floor on a clean path, so it shares as its BBRv1 does;
 // Brutal leaves NewReno nothing.
 func TestSimFairness(t *testing.T) {
+	longSim(t)
 	rows := append(append([]simRow(nil), simRows...), simRow{name: "newreno", sender: NewReno}, simRow{name: "brutal", brutal: simRate})
 	const dur = 40 * time.Second
 	share := map[string]float64{}

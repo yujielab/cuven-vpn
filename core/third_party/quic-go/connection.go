@@ -173,6 +173,9 @@ type Conn struct {
 	rttStats  *utils.RTTStats
 	connStats utils.ConnectionStats
 	bypass    ccBypass // Cuven: patch 15
+	// Cuven: patch 37. probeDemand is what the sent packet handler reads; probeNoDemand keeps a SetProbeDemand(false)
+	// made before the handler was armed.
+	probeDemand, probeNoDemand atomic.Bool
 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
 	// loop; ccSetAt is when it last installed a controller that spends the
 	// interval, ccInstalled whether any was installed (run loop only).
@@ -352,6 +355,8 @@ var newConnection = func(
 		s.logger,
 		s.config.CongestionControlBBR,
 	)
+	// Cuven: patch 37.
+	s.armProbeCeiling()
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	statelessResetToken := statelessResetter.GetStatelessResetToken(srcConnID)
 	params := &wire.TransportParameters{
@@ -364,7 +369,7 @@ var newConnection = func(
 		MaxUniStreamNum:                 protocol.StreamNum(s.config.MaxIncomingUniStreams),
 		MaxAckDelay:                     ackhandler.MaxAckDelay + protocol.TimerGranularity,
 		AckDelayExponent:                protocol.AckDelayExponent,
-		MaxUDPPayloadSize:               protocol.MaxPacketBufferSize,
+		MaxUDPPayloadSize:               s.config.maxPacketSize(), // Cuven: patch 41
 		StatelessResetToken:             &statelessResetToken,
 		OriginalDestinationConnectionID: origDestConnID,
 		// For interoperability with quic-go versions before May 2023, this value must be set to a value
@@ -520,6 +525,8 @@ var newClientConnection = func(
 		s.logger,
 		s.config.CongestionControlBBR,
 	)
+	// Cuven: patch 37.
+	s.armProbeCeiling()
 	if resume := s.config.CarefulResume; resume != nil { // Cuven: patch 12
 		if cwnd, rtt, ok := resume(); ok {
 			s.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
@@ -535,7 +542,7 @@ var newClientConnection = func(
 		MaxBidiStreamNum:               protocol.StreamNum(s.config.MaxIncomingStreams),
 		MaxUniStreamNum:                protocol.StreamNum(s.config.MaxIncomingUniStreams),
 		MaxAckDelay:                    ackhandler.MaxAckDelay + protocol.TimerGranularity,
-		MaxUDPPayloadSize:              protocol.MaxPacketBufferSize,
+		MaxUDPPayloadSize:              s.config.maxPacketSize(), // Cuven: patch 41
 		AckDelayExponent:               protocol.AckDelayExponent,
 		// For interoperability with quic-go versions before May 2023, this value must be set to a value
 		// different from protocol.DefaultActiveConnectionIDLimit.
@@ -2730,16 +2737,16 @@ func (c *Conn) applyTransportParameters() {
 		c.connIDManager.AddFromPreferredAddress(params.PreferredAddress.ConnectionID, params.PreferredAddress.StatelessResetToken)
 	}
 	if c.mtuDiscoverer != nil {
-		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.mtuDiscoverer.CurrentSize(), c.maxMTU(), c.qlogger)
+		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, c.mtuDiscoverer.CurrentSize(), c.maxMTU(), c.qlogger, c.config.FastPMTUD) // Cuven: patch 41
 	}
 }
 
 func (c *Conn) maxMTU() protocol.ByteCount {
 	p := c.peerParams.Load()
 	if p == nil || p.MaxUDPPayloadSize <= 0 {
-		return protocol.MaxPacketBufferSize
+		return c.config.maxPacketSize() // Cuven: patch 41
 	}
-	return min(protocol.MaxPacketBufferSize, p.MaxUDPPayloadSize)
+	return min(c.config.maxPacketSize(), p.MaxUDPPayloadSize)
 }
 
 func (c *Conn) triggerSending(now monotime.Time) error {
@@ -3169,7 +3176,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 			c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(protocol.MinInitialPacketSize)))
 			c.sentPacketHandler.SetMaxDatagramSize(protocol.MinInitialPacketSize)
 		}
-		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, initialPacketSize, c.maxMTU(), c.qlogger)
+		c.mtuDiscoverer = newMTUDiscoverer(c.rttStats, initialPacketSize, c.maxMTU(), c.qlogger, c.config.FastPMTUD) // Cuven: patch 41
 	}
 	return nil
 }
@@ -3638,6 +3645,24 @@ type ccRequest struct {
 // (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
 // (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
 // another callback): it waits for the run loop.
+// SetProbeDemand tells the probe ceiling (Cuven: patch 37, Config.ProbeCeiling) whether the application still has
+// demand: without it the interval between PTO probes grows again. It takes effect at the next PTO and may be called
+// from any goroutine. Without a ceiling it does nothing.
+func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDemand.Store(on) }
+
+// armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 37).
+func (c *Conn) armProbeCeiling() {
+	if c.config.ProbeCeiling <= 0 {
+		return
+	}
+	window := c.config.ProbeCeilingWindow
+	if window <= 0 {
+		window = 15 * time.Second
+	}
+	c.probeDemand.Store(!c.probeNoDemand.Load())
+	c.sentPacketHandler.SetProbeCeiling(c.config.ProbeCeiling, window, &c.probeDemand)
+}
+
 func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
 	return c.requestCongestionControl(ctrl, false)
 }

@@ -49,7 +49,9 @@ func TestCarrierQUpCC(t *testing.T) {
 	for _, tc := range []struct {
 		set  string
 		want congestion.Controller
-	}{{"up-cc=losstol,cc-rttconfirm", &losstol.BBR1{}}, {"", nil}} {
+	}{{"up-cc=losstol,cc-rttconfirm", &losstol.BBR1{}}, {"", nil},
+		// the final row's client list: every session's switches together
+		{"pipeline,early-flows,recover-keep,udpfec,up-cc=losstol,cc-rttconfirm,cc-drain,cc-lt-police", &losstol.BBR1{}}} {
 		exp.Set(tc.set)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		conn, err := dialCarrier(ctx, s.config(false), CarrierQ, s.addr, nil, nil)

@@ -3,6 +3,7 @@ package losstol
 import (
 	"math"
 	"testing"
+	"time"
 )
 
 func TestBinomialCDF(t *testing.T) {
@@ -29,7 +30,7 @@ func TestProbeVerdicts(t *testing.T) {
 	verdict := func(test bool, f float64, n, lost int) (floor float64, kept bool) {
 		b := NewBBR1(Config{ProbeTest: test})
 		b.floor, b.probeAcked, b.probeLost = f, n-lost, lost
-		b.checkProbe(n)
+		b.checkProbe(n, time.Unix(1000, 0))
 		return b.floor, b.probeAcked+b.probeLost > 0
 	}
 	for _, tc := range []struct {
@@ -53,5 +54,28 @@ func TestProbeVerdicts(t *testing.T) {
 		if reset := floor != tc.f; reset != tc.wantReset || kept != tc.wantKept || (reset && floor >= tc.wantFloorBelw) {
 			t.Errorf("%s: floor %.4f kept %v, want reset %v kept %v", tc.name, floor, kept, tc.wantReset, tc.wantKept)
 		}
+	}
+}
+
+// PoliceHold: a probe that resets the floor holds it at the probe's loss for 10 s, then 20 s for a reset that
+// follows soon after; the floor learned meanwhile cannot rise above the hold.
+func TestPoliceHold(t *testing.T) {
+	b := NewBBR1(Config{ProbeTest: true, PoliceHold: true})
+	now := time.Unix(1000, 0)
+	b.floor, b.probeAcked, b.probeLost = 0.2, 200, 0
+	b.checkProbe(200, now)
+	if b.floor != 0 || b.hold != policeHoldMin || !b.holdUntil.Equal(now.Add(policeHoldMin)) {
+		t.Fatalf("first reset: floor %v hold %v until %v", b.floor, b.hold, b.holdUntil)
+	}
+	b.minRTT, b.roundPkts, b.roundLost, b.roundAcked, b.roundRTTMin = 80*time.Millisecond, 100, 20_000, 100_000, 80*time.Millisecond
+	b.endRound(now.Add(time.Second))
+	if b.floor != 0 {
+		t.Fatalf("learned %v during the hold", b.floor)
+	}
+	later := now.Add(policeHoldMin + 5*time.Second)
+	b.floor, b.probeAcked, b.probeLost = 0.2, 200, 1
+	b.checkProbe(200, later)
+	if b.hold != 2*policeHoldMin || b.floor != 0.005 {
+		t.Fatalf("second reset: hold %v floor %v", b.hold, b.floor)
 	}
 }

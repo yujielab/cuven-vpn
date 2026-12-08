@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -51,8 +52,12 @@ type Session struct {
 	check       chan struct{}
 	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
 	retry       time.Duration // the next re-attach delay; 0: retryBase
+	retrySince  time.Time     // when this series of re-attach delays began (recover-retry)
+	waiting     atomic.Int32  // opens waiting for an attachment (recover.go: demand)
 	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
 	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
+	qSeen       atomic.Bool   // carrier Q carried the session on this network (recover-return-q, recover.go)
+	returned    *attachment   // a Q attachment returnToQ made, for run to install (under mu)
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
 	resumeBytes atomic.Int64
@@ -90,6 +95,7 @@ func New(cfg Config) *Session {
 		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	s.cfg.streamWindow = s.streamWindow // S1: resume.go
+	s.cfg.demand = s.demand             // recover.go
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -122,7 +128,7 @@ func (s *Session) Start(ctx context.Context) error {
 	if s.pipeline || s.earlyFlows != earlyOff {
 		return s.startOffering(ctx)
 	}
-	a, err := s.attach(ctx, startFresh)
+	a, err := s.attach(ctx, startFresh, nil)
 	if err != nil {
 		s.end(err)
 		return err
@@ -144,21 +150,27 @@ const startFresh = true
 // attach opens a connection and a session on it: with a ticket a type 2 request (resuming the session when the ticket
 // names a living one), otherwise a type 1 login. A spent ticket (any non-200 answer to a type 2 request) is dropped and
 // the login retried once with the key on a new connection.
-func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
+//
+// gate is recover-keep's standby attach (recover.go; nil otherwise): never in 0-RTT, and its session request waits
+// for the gate.
+func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (*attachment, error) {
 	ticket, early, _ := s.tickets.Take()
-	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
+	if s.cfg.HighSecurity || !s.cfg.AllowEarly || gate != nil {
 		early = nil
 	}
-	onlyT := false
-	a, err := s.attachWith(ctx, ticket, early, wantNew, false)
+	only := CarrierKind(0)
+	a, err := s.attachWith(ctx, ticket, early, wantNew, 0, gate)
 	if errors.Is(err, errUnheard) {
-		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
-		onlyT = true
+		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now, when
+		// the order has it. A Q-only order dials Q again without 0-RTT instead: T is never dialed against it.
+		if slices.Contains(carrierOrder(&s.cfg), CarrierT) {
+			only = CarrierT
+		}
 		ticket, _, _ = s.tickets.Take()
-		a, err = s.attachWith(ctx, ticket, nil, wantNew, true)
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, only, gate)
 	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
-		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT)
+		a, err = s.attachWith(ctx, nil, nil, wantNew, only, gate)
 	}
 	return a, err
 }
@@ -166,8 +178,8 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
 // errUnheard is an early carrier Q whose server sent nothing within T's head start.
 var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
 
-func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
-	onlyT bool) (att *attachment, err error) {
+func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew bool,
+	only CarrierKind, gate *standbyGate) (att *attachment, err error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var offer *attachment
@@ -177,9 +189,9 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		}
 	}()
 	cfg := &s.cfg
-	if onlyT {
+	if only != 0 { // this carrier alone
 		t := s.cfg
-		t.Order = []CarrierKind{CarrierT}
+		t.Order = []CarrierKind{only}
 		cfg = &t
 	}
 	c, err := dialRace(dctx, cfg, s.tickets.TLSCache(), early)
@@ -225,6 +237,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	if err != nil {
 		_ = c.Close()
 		return nil, err
+	}
+	if gate != nil && !gate.commit() {
+		// The connection the session has answered first (recover-keep): nothing of the session goes on this one.
+		_ = c.Close()
+		if ticket != nil {
+			s.tickets.Put(*ticket)
+		}
+		return nil, errStoodDown
 	}
 	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
 	// The session request goes out only now, after dialRace returned the connection: never on a connection that
@@ -375,6 +395,7 @@ func (s *Session) install(a *attachment) bool {
 	s.gen++
 	a.gen = s.gen
 	s.stats.Carrier, s.stats.Early = a.c.Kind(), a.early
+	s.noteCarrier(a) // recover-return-q (recover.go)
 	if a.resumed {
 		s.stats.Resumed++
 	}
@@ -406,6 +427,8 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 		s.mu.Unlock()
 	})
 	defer stop()
+	s.waiting.Add(1)
+	defer s.waiting.Add(-1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
@@ -428,15 +451,49 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 func (s *Session) run(a *attachment) {
 	for {
 		reason := s.supervise(a)
+		returned := s.takeReturned() // recover-return-q (recover.go): a Q attachment that replaced a
 		if s.ctx.Err() != nil {
+			if returned != nil {
+				returned.kill()
+			}
 			return
 		}
-		s.mu.Lock()
-		s.att = nil
-		s.stats.Carrier = 0
-		s.stats.Reconnections++
-		s.mu.Unlock()
-		s.udp.detach()
+		if returned != nil {
+			if reason == reconnectReturnQ || reason == ReconnectDeadPath { // T dies on the server's GOAWAY 3
+				if !s.install(returned) {
+					a.kill()
+					return
+				}
+				a.kill()
+				a = returned
+				continue
+			}
+			returned.kill() // a path change or a GOAWAY: attach as usual
+		}
+		if reason == ReconnectPathChange {
+			s.qSeen.Store(false) // a new network has not shown that QUIC works
+		}
+		detached := false
+		if reason == ReconnectDeadPath && s.keeps(a) {
+			// recover-keep (recover.go): the silent connection stays the session's while another is attached.
+			next, ok := s.standby(a)
+			if !ok {
+				return
+			}
+			if next != nil {
+				a = next
+				continue
+			}
+			detached = true // a died meanwhile and nothing replaced it: attach as usual
+		}
+		if !detached {
+			s.mu.Lock()
+			s.att = nil
+			s.stats.Carrier = 0
+			s.stats.Reconnections++
+			s.mu.Unlock()
+			s.udp.detach()
+		}
 		// The old connection is not closed yet: a clean close ends the session on the server (spec §8.2), which
 		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
 		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
@@ -462,7 +519,7 @@ func (s *Session) run(a *attachment) {
 			return
 		}
 		for {
-			next, err := s.attach(s.ctx, false)
+			next, err := s.attach(s.ctx, false, nil)
 			if err == nil {
 				if !s.install(next) {
 					old.kill()
@@ -503,9 +560,12 @@ func (s *Session) nextBackoff() time.Duration {
 	d := s.retry
 	if d == 0 {
 		d = retryBase
+		s.retrySince = s.cfg.Now()
 	}
 	s.retry = min(2*d, retryMax)
+	since := s.retrySince
 	s.mu.Unlock()
+	d = s.retryCap(d, since) // recover-retry (recover.go); d unchanged without it
 	return time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
 }
 
@@ -617,6 +677,7 @@ func (s *Session) readCapsules(a *attachment) {
 			s.windowLimit.Store(streamWindowLimit(set))
 			s.settingsSeen.Store(true)
 			s.tickets.Remember(set, a.c.ServerH3Settings())
+			s.udp.settings(a, set)
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)
 			if err != nil {
@@ -711,11 +772,15 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
 	var pingID, ticks uint64
 	wasActive := false
-	var checkSince time.Time // a Check's PING is out: the path is dead without a PONG within deadAfter
+	var checkSince time.Time               // a Check's PING is out: the path is dead without a PONG within deadAfter
+	returned, stopReturn := s.returnToQ(a) // recover-return-q (recover.go): nil without it
+	defer stopReturn()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return 0
+		case <-returned:
+			return reconnectReturnQ
 		case <-a.dead:
 			return ReconnectDeadPath
 		case <-a.c.Done():
@@ -742,6 +807,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 		}
 		s.sendAcks(a)
 		ticks++
+		a.setDemand(s.demand()) // recover-probe (recover.go); nothing without it
 		if s.active() {
 			if !wasActive {
 				a.pong.Store(now.UnixNano()) // count from when the flow became active
@@ -855,6 +921,7 @@ func (s *Session) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.stats
+	st.UDP = s.udp.counters()
 	st.ActiveFlows = 0
 	for _, f := range s.flows {
 		if f.active() {

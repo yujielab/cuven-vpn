@@ -70,6 +70,8 @@ type Config struct {
 	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
 	// window growth asks it.
 	streamWindow func() (limit uint64, known bool)
+	// demand reports whether something waits for the session (recover.go: recover-redial); New sets it.
+	demand func() bool
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
@@ -81,6 +83,15 @@ type Stats struct {
 	FlowsLost     int         // TCP flows reset because they could not be resumed
 	ActiveFlows   int
 	Reconnections int
+	UDP           UDPStats
+}
+
+// UDPStats are the session's UDP counters.
+type UDPStats struct {
+	QueueDrops uint64 // received payloads dropped at a full socket queue (udpQueue)
+	// exp:udpfec: repairs and resends sent, payloads the repairs gave back.
+	FECRepairs, FECRetransmits, FECRecovered uint64
+	FECSplit                                 uint64 // payloads over the room sent in pieces
 }
 
 // ReconnectReason says why the engine asks the session to move to a new connection.
@@ -235,6 +246,10 @@ type udpMux interface {
 	datagram(flowID uint64, payload []byte)
 	// capsule delivers ROME_UDP_STATUS and ROME_UDP_CLOSE.
 	capsule(typ uint64, value []byte)
+	// settings delivers the server's ROME_SETTINGS on an attachment (exp:udpfec), possibly before its attach.
+	settings(a Attachment, set rome.Settings)
+	// counters returns the UDP counters for Stats.
+	counters() UDPStats
 	// close ends every UDP flow (session over).
 	close()
 }
@@ -247,11 +262,13 @@ type noUDP struct{}
 func (noUDP) open() (tunnel.UDPSession, error) {
 	return nil, errors.New("romeclient: UDP not implemented (D1)")
 }
-func (noUDP) attach(Attachment)       {}
-func (noUDP) detach()                 {}
-func (noUDP) datagram(uint64, []byte) {}
-func (noUDP) capsule(uint64, []byte)  {}
-func (noUDP) close()                  {}
+func (noUDP) attach(Attachment)                  {}
+func (noUDP) detach()                            {}
+func (noUDP) datagram(uint64, []byte)            {}
+func (noUDP) capsule(uint64, []byte)             {}
+func (noUDP) close()                             {}
+func (noUDP) settings(Attachment, rome.Settings) {}
+func (noUDP) counters() UDPStats                 { return UDPStats{} }
 
 // Capsule is one capsule for the session stream.
 type Capsule struct {
