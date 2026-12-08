@@ -355,12 +355,14 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
+	t.mgr.noteTermSend() // outage_recover.go: the request waits for the relay's answer (term-watch; off by default)
 	if spec != nil || tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		if tcpTermEarlyWindow.Load() {
 			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		}
 		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
 		if spec != nil && !spec.track(stream) {
 			// Refused between the check and the open: the flow is reset like the other speculative ones.
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
@@ -403,7 +405,9 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		// CONNECT-UDP stream (patch 22): a window stuck near its start caps a stream at a few Mbit/s.
 		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
-		return newTermConn(stream, connection, func() { t.linger(key) }), nil
+		conn := newTermConn(stream, connection, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
+		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
@@ -518,6 +522,8 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// sent, when set, is told of each write towards the relay (outage_recover.go: term-watch).
+	sent func()
 }
 
 func newTermConn(stream *http3.RequestStream, connection *quic.Conn, done func()) *termConn {
@@ -540,7 +546,12 @@ func (c *termConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *termConn) Write(b []byte) (int, error) { return c.stream.Write(b) }
+func (c *termConn) Write(b []byte) (int, error) {
+	if c.sent != nil {
+		c.sent() // outage_recover.go: term-watch
+	}
+	return c.stream.Write(b)
+}
 
 func (c *termConn) CloseWrite() error {
 	c.wroteFIN.Store(true)

@@ -6,9 +6,10 @@ import (
 	"time"
 )
 
-// TestProbeCeilingFlag: -quic-probe-ceiling is off by default, takes 50-5000 ms and refuses other values.
+// TestProbeCeilingFlag: -quic-probe-ceiling is off by default, takes 50-5000 ms and refuses other values;
+// -cover-pause-silent is off by default.
 func TestProbeCeilingFlag(t *testing.T) {
-	t.Cleanup(func() { relayProbeCeiling = 0 })
+	t.Cleanup(func() { relayProbeCeiling, relayCoverPauseSilent = 0, false })
 	apply := func(args ...string) error {
 		t.Helper()
 		opts, err := parseFlags(args, io.Discard)
@@ -20,6 +21,12 @@ func TestProbeCeilingFlag(t *testing.T) {
 	}
 	if err := apply("-https3"); err != nil || relayProbeCeiling != 0 {
 		t.Fatalf("default: %v, %v", relayProbeCeiling, err)
+	}
+	if relayCoverPauseSilent {
+		t.Fatal("-cover-pause-silent on by default")
+	}
+	if err := apply("-https3", "-cover-pause-silent"); err != nil || !relayCoverPauseSilent {
+		t.Fatalf("-cover-pause-silent: %v, %v", relayCoverPauseSilent, err)
 	}
 	if err := apply("-https3", "-quic-probe-ceiling=200"); err != nil || relayProbeCeiling != 200*time.Millisecond {
 		t.Fatalf("200: %v, %v", relayProbeCeiling, err)

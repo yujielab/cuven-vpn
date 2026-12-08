@@ -57,7 +57,7 @@ var Measures = []string{"down", "up", "connect", "reconnect", "page", "cost"}
 // (speed.H3DownCell: an inner HTTP/3 download through the row) and realtime (speed.RealtimeCells: a 2 Mbit/s
 // constant-rate UDP flow's loss and jitter). The UDP measures run a tunnel row's UDP from its TUN device and a proxy
 // row's through SOCKS5 UDP ASSOCIATE; a row that carries no UDP is not run.
-var OptionalMeasures = []string{"rpm", "rpm-up", "h3", "realtime"}
+var OptionalMeasures = []string{"rpm", "rpm-up", "h3", "realtime", "block"}
 
 // Options is one matrix run.
 type Options struct {
@@ -470,6 +470,8 @@ func Run(o Options) error {
 				cells = func(ps []speed.Protocol) []fieldlab.Cell {
 					return []fieldlab.Cell{speed.ReconnectCell(mp.Path, ps, set)}
 				}
+			case "block":
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.BlockCells(mp.Path, ps, set) }
 			case "page":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.PageDistCells(mp.Path, ps, set) }
 			case "cost":
@@ -602,6 +604,7 @@ func cellOf(m, name string) bool {
 		"down": {"bulk download"}, "up": {"bulk upload"}, "connect": {"connect, "}, "reconnect": {"reconnect "},
 		"page": {"page load "}, "cost": {"bulk download", "client CPU", "server CPU", "client peak", "server peak"},
 		"rpm": {"working latency, "}, "rpm-up": {"working latency (upload), "}, "h3": {"inner QUIC "}, "realtime": {"real-time UDP "},
+		"block": {"recover after a mid-session "},
 	}[m]
 	for _, p := range prefix {
 		if strings.HasPrefix(name, p) {

@@ -131,8 +131,19 @@ type solomonConfig struct {
 func dumpStats(e *mobile.Engine, dir, label string) {
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d.json", strings.NewReplacer("/", "_", " ", "_").Replace(label), os.Getpid()))
 	started := time.Now()
+	var last string
 	for {
 		time.Sleep(time.Second)
+		// A line per change of carrier or of its reconnect and fallback counters: when the carrier moved.
+		if st := e.Stats(); st != nil {
+			if now := fmt.Sprintf("%s reconnects %d fallbacks %d migrations %d", st.Carrier, st.CarrierReconnects, st.CarrierFallbacks, st.PathMigrations); now != last {
+				last = now
+				if f, err := os.OpenFile(name+".log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+					fmt.Fprintf(f, "%s +%v %s\n", time.Now().UTC().Format("15:04:05.000"), time.Since(started).Round(time.Second), now)
+					f.Close()
+				}
+			}
+		}
 		b, err := json.Marshal(struct {
 			Started, At time.Time
 			Stats       *mobile.Stats
@@ -167,11 +178,6 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
-	// 断网快速恢复 (Solomon reconnect track): the carrier's probe ceiling in ms (quic-go patch 37); the relay's side is
-	// relay:-quic-probe-ceiling=ms.
-	if ms, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil && ms > 0 {
-		wg.SetQUICProbeCeiling(time.Duration(ms) * time.Millisecond)
-	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
@@ -189,6 +195,22 @@ func serveSolomon(spec string) error {
 	}
 	if x := c.Experiments; x != nil {
 		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
+	}
+	// After ExperimentalSet, which turns every feature it was not given off (outage-recover and block-switch drive
+	// these same switches). 断网快速恢复 (Solomon reconnect track): the carrier's probe ceiling in ms (quic-go patch 37); the relay's side is
+	// relay:-quic-probe-ceiling=ms.
+	if ms, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil && ms > 0 {
+		wg.SetQUICProbeCeiling(time.Duration(ms) * time.Millisecond)
+	}
+	// 封锁快速切换 (Solomon reconnect track): a stall's pre-dial dials TCP too, and the 500 ms stall floor.
+	if os.Getenv("CUVEN_STALL_TCP_LEG") == "1" {
+		wg.EnableStallTCPLeg(true)
+	}
+	if os.Getenv("CUVEN_FAST_STALL") == "1" {
+		wg.EnableFastStall(true)
+	}
+	if os.Getenv("CUVEN_TERM_WATCH") == "1" {
+		wg.EnableTermWatch(true)
 	}
 	// The 68 s page stall: the netstack keeps no TIME_WAIT (tunnel.SetNoTimeWait); after
 	// ExperimentalSet, which turns every feature it was not given off, its no-timewait row included).

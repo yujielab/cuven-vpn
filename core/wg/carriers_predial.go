@@ -158,6 +158,8 @@ type predial struct {
 	w     *phaseOneWinner
 	err   error
 	taken atomic.Bool
+	// tcp is whether the TCP leg was dialled (stall-tcp-leg, outage_recover.go).
+	tcp bool
 }
 
 var errNoPredial = errors.New("no pre-dialed carrier")
@@ -194,7 +196,7 @@ func (m *carrierManager) startPredial(ctx context.Context, hint netpath.Hint, on
 		return nil
 	}
 	pctx, cancel := context.WithCancel(ctx)
-	p := &predial{endpoint: endpoint, hint: hint, cancel: cancel, done: make(chan struct{})}
+	p := &predial{endpoint: endpoint, hint: hint, cancel: cancel, done: make(chan struct{}), tcp: tcpLeg}
 	predialCounters.started.Add(1)
 	crash.Go("wg/carriers_predial m.runPredial", func() {
 		defer close(p.done)
@@ -454,13 +456,14 @@ func (m *carrierManager) handleSuspect(ctx context.Context, s *supervisor) {
 // new one.
 func (m *carrierManager) predialForStall(ctx context.Context, s *supervisor) *predial {
 	hint := m.currentHint()
-	if p := s.pre; p != nil && p.hint.Key() == hint.Key() && p.hint.SameInterface(hint) {
+	tcp := stallTCPLeg.Load() // outage_recover.go: a stall dials the TCP leg too, though QUIC worked here
+	if p := s.pre; p != nil && p.hint.Key() == hint.Key() && p.hint.SameInterface(hint) && (p.tcp || !tcp) {
 		s.pre = nil
 		stopTimer(&s.preTimer)
 		return p
 	}
 	s.dropPredial()
-	return m.startPredial(ctx, hint, false, false)
+	return m.startPredial(ctx, hint, false, tcp)
 }
 
 // migrationBudget bounds a QUIC migration to max(300 ms, 3·SRTT) while a pre-dialed leg waits, so a path that
