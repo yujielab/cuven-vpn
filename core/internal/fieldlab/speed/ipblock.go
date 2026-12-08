@@ -548,12 +548,9 @@ func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index 
 			return fail(harness(errors.New("the row has no client to restart")))
 		}
 		if _, err := s.RestartClient(nil); err != nil {
-			var nr *NotReadyError
-			var ce ConnectError
-			if !errors.As(err, &nr) && !errors.As(err, &ce) {
-				return fail(harness(fmt.Errorf("restart: %w", err)))
-			}
-			return fail(ConnectError{err})
+			// The same client started on this bridge before the block, so a start that fails now is the row's:
+			// a client that gives up when its first address does not answer.
+			return fail(ConnectError{fmt.Errorf("client start with the first address blocked: %w", err)})
 		}
 		job := Job{Kind: "connect", Deadline: attempt, Sender: set.Sender}
 		deadline := launch.Add(set.After)

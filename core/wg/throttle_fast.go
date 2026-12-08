@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync/atomic"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/internal/crash"
 )
 
 // The fast throttle path (R18 robustness, udp-throttle; a PROPOSAL, both switches off by default).
@@ -22,13 +24,17 @@ import (
 // The signature, over the last fastHorizon of fastSlot samples of the QUIC connection's counters, in either
 // direction:
 //
-//   - heavy loss: at least fastLoss of at least fastMinPackets packets. A token bucket drops whatever exceeds its
+//   - heavy loss: at least loss (8 %) of at least minPackets packets. A token bucket drops whatever exceeds its
 //     rate, so a sender that does not halve on loss (TCP-TERM's loss-tolerant download controller, BBR) loses a
 //     large, load-dependent share; random loss of the few percent a usable path has stays far below it;
 //   - persistent: every third of the horizon lost at least suspectLoss, so one burst (a slow-start overshoot into a
 //     drop-tail queue, a handover) is not a signature;
 //   - no queue: the smoothed RTT is not inflated (below max(2·MinRTT, MinRTT + shapedDelay)): a policer drops
 //     without queueing, where a slow or bloated line fills its queue first (Flach et al., SIGCOMM 2016 §3).
+//
+// A second, shorter rule catches the plain case sooner: strongLoss (30 %) in each of the last strongSlots slots
+// (1.5 s), again without RTT inflation. In the lab a 1 or 2 Mbit/s policer under the relay's BBR download shows
+// about 50 % in every slot from the first; no random-loss path that still carries traffic comes near it.
 //
 // On a signature the controller goes straight to the TCP A/B (no source-port step: TCP cures a per-flow policer
 // too, and the A/B measures the cure), after fastDwell instead of switchDwell, with fastTrial instead of
@@ -37,6 +43,9 @@ import (
 // most one A/B per verdictBase (carrierMemory.startTrial), and the arbiter records the change. A relapse during a
 // probation and a verdict in force take the same shortcut. The signature only decides when the A/B starts; the
 // A/B decides whether TCP stays, so a false signature costs one short trial per verdictBase, never a wrong carrier.
+//
+// When the A/B moves the tunnel, TCP 加速's terminated connections are reset at once: they live on the old QUIC
+// connection, which is kept for retireDelay and is the throttled one.
 //
 // Tells: none beyond the controller's own A/B (a TCP connection to the relay's port during a QUIC session, which
 // today's remedy 2 already opens, later). The sampler reads counters only; nothing is sent, persisted or logged.
@@ -63,6 +72,11 @@ type fastParams struct {
 	loss       float64       // heavy loss over the horizon
 	dwell      time.Duration // after a carrier change or a remedy
 	trial      time.Duration // the A/B on TCP
+	// The short rule: strongLoss in each of the last strongSlots slots, each with at least strongPackets packets
+	// (0 slots: off).
+	strongSlots   int
+	strongLoss    float64
+	strongPackets uint64
 }
 
 var fastDefaults = fastParams{
@@ -70,8 +84,12 @@ var fastDefaults = fastParams{
 	horizon:    6,
 	minPackets: 150,
 	loss:       0.08,
-	dwell:      3 * time.Second,
+	dwell:      2 * time.Second,
 	trial:      6 * time.Second,
+
+	strongSlots:   3,
+	strongLoss:    0.30,
+	strongPackets: 30,
 }
 
 // fastSample is one slot's counter deltas.
@@ -188,14 +206,28 @@ const (
 
 // signature reports the policer signature over ring (see the file comment).
 func (p fastParams) signature(ring []fastSample, h healthConfig) bool {
-	if len(ring) < p.horizon || p.horizon < 3 {
+	if len(ring) == 0 {
 		return false
 	}
-	ring = ring[len(ring)-p.horizon:]
 	last := ring[len(ring)-1]
 	if last.minRTT <= 0 || last.srtt >= max(2*last.minRTT, last.minRTT+h.shapedDelay) {
 		return false
 	}
+	if n := p.strongSlots; n > 0 && len(ring) >= n {
+		down, up := true, true
+		for _, s := range ring[len(ring)-n:] {
+			d, u := s.received+s.missing, s.sent
+			down = down && d >= p.strongPackets && float64(s.missing) >= p.strongLoss*float64(d)
+			up = up && u >= p.strongPackets && float64(s.lost) >= p.strongLoss*float64(u)
+		}
+		if down || up {
+			return true
+		}
+	}
+	if len(ring) < p.horizon || p.horizon < 3 {
+		return false
+	}
+	ring = ring[len(ring)-p.horizon:]
 	third := p.horizon / 3
 	judge := func(packets, lost func(fastSample) uint64) bool {
 		var total, gone uint64
@@ -271,6 +303,13 @@ func (m *carrierManager) fastRemedy(ctx context.Context, s *supervisor, ac *acti
 		}
 		if m.applyRemedy(ctx, s, ac, hint, k, now) || k.final() {
 			fastRemedies.Add(1)
+			if m.current.Load() != ac && m.trm != nil {
+				// The carrier changed. TCP 加速's terminated connections live on the old QUIC connection, which
+				// stays open for retireDelay and is throttled: reset them now, so the device's TCP reconnects over
+				// the new carrier at once instead of crawling on the old one for two more seconds first.
+				trm := m.trm
+				crash.Go("wg/throttle_fast: trm.reset", trm.reset)
+			}
 			return
 		}
 	}
