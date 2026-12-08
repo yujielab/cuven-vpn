@@ -165,6 +165,7 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
+	labTCPStripe() // R18 tcp-stripe: CUVEN_TCP_STRIPE and its tuning (stripe_lab.go)
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
