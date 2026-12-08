@@ -2,7 +2,7 @@
 
 Supersedes host B's earlier Solomon rows, which ran on a lab relay without the installer's flags (no trm).
 
-- Source: dev `c4a50ce1e52d6377a5d404f33aa2d3dfaabeb62f` (core identical to final 4edec644).
+- Source: dev `c4a50ce1e52d6377a5d404f33aa2d3dfaabeb62f` (product code identical to final 314acd61: the only non-app change is the test file core/internal/quicpatch/patch22_test.go).
 - Harness overlay from `claude/r17-matrix` at `ede14c83` (lab and harness files only):
   - core/internal/fieldlab/matrix/
   - core/internal/fieldlab/cmd/cuven-matrix/
