@@ -277,6 +277,28 @@ The remaining difference is batching per wakeup. Each relay Read gets about 2 pa
 there are still about twice the destination writes. That depends on how soon each server's reader goroutine runs
 after a packet arrives. Closing it would mean delaying reads on purpose, at a latency cost. That is not proposed.
 
+### A bounded read-batching window, tried and dropped
+
+The idea was that after a Read gets less than the buffer, the relay waits up to W µs for more before one
+destination write. It was built as `http3.Stream.ReadWait` on patch 44's read-ahead. A timed fill only appended to
+the buffer, so a timeout never split a frame header, and a fork test checked that.
+
+ul20, 1240-byte writes, 40 ms each way, alongside ack-every-relay=192 and ackdec. Relay CPU-s/GB, n=3:
+
+| Configuration | Relay CPU-s/GB |
+|---|---|
+| readahead-relay | 50.9 |
+| upbatch-relay = 250 µs | 54.9 |
+| upbatch-relay = 500 µs | 57.1 |
+| upbatch-relay = 1000 µs | 68.7 |
+
+Read syscalls rose from about 9k to 17k, and write syscalls from 37k to 42k. Each wait arms the stream's read deadline,
+and at 20 Mbit/s packets arrive about 0.5 ms apart, so many waits end empty. That costs more than the merged writes
+save.
+
+It failed on CPU, so rpm-up and page load were not measured. It is not in the final row, and the code was not
+committed.
+
 ## The fair cost cell
 
 The smoke compared two different things. Rome ran as the product client: a kernel TUN, the engine and gVisor. HY2
