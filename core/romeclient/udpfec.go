@@ -15,8 +15,8 @@ import (
 // with Solomon's LOSSY-1 machinery (cuventransport.FECSession over internal/fec) unchanged. The server offers it
 // with ROME_SETTINGS UDP_FEC=1; a client with the switch on takes it up with its own ROME_SETTINGS UDP_FEC=1. From
 // then on each side sends every UDP payload that fits the datagram room as a numbered envelope on the HTTP Datagram
-// flow FECDataFlowID (the envelope's message is the HTTP Datagram payload of §7.2: flow ID, then the UDP payload),
-// adds repairs on FECRepairFlowID at the level the peer's loss reports call for (none on a clean path), and resends a
+// flow 0 (rome.FECFlowID; the envelope's message is the HTTP Datagram payload of §7.2: flow ID, then the UDP
+// payload), adds repairs on the same flow at the level the peer's loss reports call for (none on a clean path), and resends a
 // NACKed payload once while it is younger than 2·RTT + 50 ms. A payload over the room goes as before (§7.2).
 //
 // One FECSession per attachment: sequence numbers start again on every connection, and the decoder state goes
@@ -56,11 +56,11 @@ type udpFECPort struct {
 }
 
 func (p *udpFECPort) SendFEC(kind cuventransport.Kind, payload []byte) error {
-	id := uint64(rome.FECDataFlowID)
+	k := byte(rome.FECKindData)
 	if kind == cuventransport.Repair {
-		id = rome.FECRepairFlowID
+		k = rome.FECKindRepair
 	}
-	p.buf = rome.AppendDatagramPayload(p.buf[:0], id, payload)
+	p.buf = append(append(p.buf[:0], rome.FECFlowID, k), payload...)
 	err := p.a.SendDatagram(p.buf)
 	if err == nil {
 		return nil
@@ -72,7 +72,7 @@ func (p *udpFECPort) SendFEC(kind cuventransport.Kind, payload []byte) error {
 }
 
 func (p *udpFECPort) Room() int {
-	return p.a.MaxDatagramPayload() - quicvarint.Len(rome.FECDataFlowID) + fecEnvelopeOverhead
+	return p.a.MaxDatagramPayload() - rome.FECEnvelopeHeader + fecEnvelopeOverhead
 }
 
 func (p *udpFECPort) RTT() (time.Duration, time.Duration) {
@@ -137,16 +137,16 @@ func (m *udpFlows) settings(a Attachment, set rome.Settings) {
 }
 
 // fecDatagram takes an envelope from the server and delivers the payloads it yields.
-func (m *udpFlows) fecDatagram(flowID uint64, b []byte) {
+func (m *udpFlows) fecDatagram(b []byte) {
 	m.mu.Lock()
 	s := m.fec
 	m.mu.Unlock()
 	if s == nil {
 		return // not taken up on this attachment: unknown flows are dropped (§7.2)
 	}
-	kind := cuventransport.SeqData
-	if flowID == rome.FECRepairFlowID {
-		kind = cuventransport.Repair
+	kind, b, ok := cuventransport.RomeFECEnvelope(b)
+	if !ok {
+		return
 	}
 	s.Receive(kind, b, func(msg []byte) { m.fecRx.Message(msg, m.deliver) })
 }

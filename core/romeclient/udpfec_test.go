@@ -59,7 +59,7 @@ func TestUDPFECOff(t *testing.T) {
 				if len(dgs) != 1 {
 					t.Fatalf("%d datagrams", len(dgs))
 				}
-				if id, p := mustPayload(t, dgs[0]); id > rome.MaxFlowID || p != "hello" {
+				if id, p := mustPayload(t, dgs[0]); id == rome.FECFlowID || p != "hello" {
 					t.Fatalf("datagram flow %d payload %q", id, p)
 				}
 			}
@@ -69,7 +69,7 @@ func TestUDPFECOff(t *testing.T) {
 }
 
 // exp:udpfec: an offer read before the attach is taken up at the attach; payloads then go as envelopes on
-// FECDataFlowID (an FECSession decodes them back to the flow's HTTP Datagram payload), one over the room goes plain,
+// flow 0 (an FECSession decodes them back to the flow's HTTP Datagram payload), one over the room goes plain,
 // and envelopes from the server reach the socket.
 func TestUDPFECNegotiateAndCarry(t *testing.T) {
 	setExp(t, "udpfec")
@@ -101,10 +101,10 @@ func TestUDPFECNegotiateAndCarry(t *testing.T) {
 	var gots []got
 	for _, d := range dgs {
 		id, env, err := rome.ParseDatagramPayload(d)
-		if err != nil || id != rome.FECDataFlowID || len(d) > a.room {
+		if err != nil || id != rome.FECFlowID || len(env) < 1 || env[0] != rome.FECKindData || len(d) > a.room {
 			t.Fatalf("datagram of %d B on flow %d (%v), want the FEC data flow within the room", len(d), id, err)
 		}
-		if !peer.Receive(cuventransport.SeqData, env, func(msg []byte) {
+		if !peer.Receive(cuventransport.SeqData, env[1:], func(msg []byte) {
 			join.Message(msg, func(flow uint64, p []byte) { gots = append(gots, got{flow, string(p)}) })
 		}) {
 			t.Fatal("envelope not decoded")
@@ -128,7 +128,8 @@ func TestUDPFECNegotiateAndCarry(t *testing.T) {
 	if !srv.Send(rome.AppendDatagramPayload(nil, flow, []byte("reply"))) || len(cap.out) != 1 {
 		t.Fatal("server envelope not sent")
 	}
-	m.datagram(rome.FECDataFlowID, cap.out[0])
+	env := append([]byte{rome.FECKindData}, cap.out[0]...)
+	m.datagram(rome.FECFlowID, env)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	b, from, err := u.Receive(ctx)
@@ -137,7 +138,7 @@ func TestUDPFECNegotiateAndCarry(t *testing.T) {
 	}
 	// Envelopes after the detach are dropped (no FECSession), and payloads go nowhere.
 	m.detach()
-	m.datagram(rome.FECDataFlowID, cap.out[0])
+	m.datagram(rome.FECFlowID, env)
 	select {
 	case p := <-u.(*udpSocket).in:
 		t.Fatalf("delivered %q while detached", p.b)
@@ -166,7 +167,7 @@ func TestUDPFECPerAttachment(t *testing.T) {
 			t.Fatal("took up FEC on the new attachment from the old one's settings")
 		}
 	}
-	if id, _ := mustPayload(t, dgs[0]); id > rome.MaxFlowID {
+	if id, _ := mustPayload(t, dgs[0]); id == rome.FECFlowID {
 		t.Fatal("sent an envelope without an offer")
 	}
 	m.settings(b, fecOffer)
@@ -175,7 +176,7 @@ func TestUDPFECPerAttachment(t *testing.T) {
 	if len(caps) != 1 || !isFECSettings(caps[0]) {
 		t.Fatalf("capsules %+v", caps)
 	}
-	if id, _ := mustPayload(t, dgs[0]); id != rome.FECDataFlowID {
+	if id, _ := mustPayload(t, dgs[0]); id != rome.FECFlowID {
 		t.Fatalf("flow %d after the offer", id)
 	}
 }
@@ -186,8 +187,8 @@ func TestUDPFECSettingsValue(t *testing.T) {
 	if err != nil || len(set) != 1 || set[rome.SettingUDPFEC] != 1 {
 		t.Fatalf("%v %v", set, err)
 	}
-	if quicvarint.Len(rome.FECDataFlowID) != 8 || rome.FECDataFlowID <= rome.MaxFlowID {
-		t.Fatal("FEC flow IDs must lie above MaxFlowID")
+	if quicvarint.Len(rome.FECFlowID)+1 != rome.FECEnvelopeHeader {
+		t.Fatal("FEC envelope header size")
 	}
 }
 

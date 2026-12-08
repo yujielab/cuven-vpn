@@ -40,7 +40,7 @@ const (
 	SettingPadding       = 0x07
 	// SettingUDPFEC is the R18 experiment udpfec (core/rome/exp), not in ROME-v1: from the server, 1 offers loss
 	// repair for UDP flows (§9.3); from the client, 1 takes it up. Each side then sends its UDP payloads that fit as
-	// FEC envelopes on the reserved flow IDs FECDataFlowID and FECRepairFlowID.
+	// FEC envelopes on flow ID 0 (FECFlowID).
 	SettingUDPFEC = 0x08
 )
 

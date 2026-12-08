@@ -603,8 +603,8 @@ func (s *romeSession) receiveDatagrams(ctx context.Context, str *http3.Stream, c
 			return
 		}
 		if id, payload, err := rome.ParseDatagramPayload(b); err == nil {
-			if id == rome.FECDataFlowID || id == rome.FECRepairFlowID {
-				s.fecDatagram(ctrl, id, payload)
+			if id == rome.FECFlowID {
+				s.fecDatagram(ctrl, payload)
 				continue
 			}
 			s.udpFromClient(id, payload)

@@ -173,8 +173,8 @@ func (m *udpFlows) detach() {
 }
 
 func (m *udpFlows) datagram(flowID uint64, payload []byte) {
-	if flowID == rome.FECDataFlowID || flowID == rome.FECRepairFlowID {
-		m.fecDatagram(flowID, payload)
+	if flowID == rome.FECFlowID {
+		m.fecDatagram(payload)
 		return
 	}
 	m.deliver(flowID, payload)

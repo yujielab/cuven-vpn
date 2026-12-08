@@ -65,6 +65,7 @@ type shaped struct {
 type dirStats struct {
 	packets, bytes       uint64
 	lost, tail, oversize uint64
+	sizes                [6]uint64 // <100, <400, <800, <1200, <1300, more
 }
 
 func newShaper(spec linkSpec, seed uint64, out func([]byte)) *shaper {
@@ -97,6 +98,20 @@ func (s *shaper) send(b []byte) {
 	}
 	s.stats.packets++
 	s.stats.bytes += uint64(len(b))
+	switch n := len(b); {
+	case n < 100:
+		s.stats.sizes[0]++
+	case n < 400:
+		s.stats.sizes[1]++
+	case n < 800:
+		s.stats.sizes[2]++
+	case n < 1200:
+		s.stats.sizes[3]++
+	case n < 1300:
+		s.stats.sizes[4]++
+	default:
+		s.stats.sizes[5]++
+	}
 	if s.spec.loss > 0 && s.rng.Float64() < s.spec.loss {
 		s.stats.lost++
 		s.mu.Unlock()
@@ -350,6 +365,10 @@ func originQUIC(t testing.TB, maxPacket int) string {
 			if err != nil {
 				return
 			}
+			t.Cleanup(func() {
+				st := conn.ConnectionStats()
+				t.Logf("origin conn: sent %d pkts %d B, lost %d pkts, rtt min %v srtt %v", st.PacketsSent, st.BytesSent, st.PacketsLost, st.MinRTT, st.SmoothedRTT)
+			})
 			go func() {
 				str, err := conn.AcceptStream(context.Background())
 				if err != nil {

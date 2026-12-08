@@ -11,12 +11,12 @@ import (
 // is split into up to MaxFragments pieces, each a message of its own on the FEC data flow (so each is numbered and
 // repaired like any payload), instead of riding the session stream. A piece is
 //
-//	FECFragFlowID (varint) ‖ id (u16) ‖ index (u4) ‖ count (u4) ‖ bytes
+//	0 (varint: FECFragFlowID) ‖ id (u16) ‖ index (u4) ‖ count (u4) ‖ bytes
 //
 // and the receiver joins the pieces of one id, in index order, back into the HTTP Datagram payload.
 
-// FECFragFlowID marks a piece of a split payload inside an FEC envelope (never sent outside one).
-const FECFragFlowID = 1<<32 + 2
+// FECFragFlowID marks a piece of a split payload inside an FEC envelope (flow ID 0 is never a flow).
+const FECFragFlowID = 0
 
 // MaxFragments is the most pieces one payload is split into; a larger payload goes on the session stream.
 const MaxFragments = 8

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"github.com/quic-go/quic-go/quicvarint"
 	"github.com/yujielab/cuven-vpn/core/internal/fec"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
@@ -37,11 +36,11 @@ type romeFECPort struct {
 }
 
 func (p *romeFECPort) SendFEC(kind Kind, payload []byte) error {
-	id := uint64(rome.FECDataFlowID)
+	k := byte(rome.FECKindData)
 	if kind == Repair {
-		id = rome.FECRepairFlowID
+		k = rome.FECKindRepair
 	}
-	p.buf = rome.AppendDatagramPayload(p.buf[:0], id, payload)
+	p.buf = append(append(p.buf[:0], rome.FECFlowID, k), payload...)
 	p.c.mu.Lock()
 	if p.c.closed {
 		p.c.mu.Unlock()
@@ -61,7 +60,7 @@ func (p *romeFECPort) SendFEC(kind Kind, payload []byte) error {
 // Room is the session stream's HTTP Datagram room, less the envelope flow ID, plus the Solomon envelope overhead
 // FECSession takes off (an HTTP Datagram has none).
 func (p *romeFECPort) Room() int {
-	return p.room() - quicvarint.Len(rome.FECDataFlowID) + v3Overhead
+	return p.room() - rome.FECEnvelopeHeader + v3Overhead
 }
 
 func (p *romeFECPort) RTT() (time.Duration, time.Duration) {
@@ -113,7 +112,7 @@ func (c *romeControl) sendFEC(id uint64, payload []byte) bool {
 // RomeFECMessageRoom is the largest FEC message (an HTTP Datagram payload, or a piece of one) that goes in one
 // protected envelope at an HTTP Datagram room of datagramRoom bytes.
 func RomeFECMessageRoom(datagramRoom int) int {
-	return min(datagramRoom-quicvarint.Len(rome.FECDataFlowID), MaxPayloadSize) - SeqDataHeader
+	return min(datagramRoom-rome.FECEnvelopeHeader, MaxPayloadSize) - SeqDataHeader
 }
 
 // RomeFECSender sends one side's UDP payloads through its FECSession, splitting those over the room
@@ -180,14 +179,28 @@ func (j *RomeFECJoiner) Message(msg []byte, deliver func(flow uint64, payload []
 	}
 }
 
+// RomeFECEnvelope splits an HTTP Datagram payload on flow 0 (after the flow ID) into the envelope's kind and body.
+func RomeFECEnvelope(b []byte) (Kind, []byte, bool) {
+	if len(b) < 1 {
+		return 0, nil, false
+	}
+	switch b[0] {
+	case rome.FECKindData:
+		return SeqData, b[1:], true
+	case rome.FECKindRepair:
+		return Repair, b[1:], true
+	}
+	return 0, nil, false
+}
+
 // fecDatagram takes a client envelope and hands the payloads it yields to their flows.
-func (s *romeSession) fecDatagram(c *romeControl, id uint64, b []byte) {
+func (s *romeSession) fecDatagram(c *romeControl, b []byte) {
 	if c == nil || c.fec == nil {
 		return // not offered: unknown flows are dropped (§7.2)
 	}
-	kind := SeqData
-	if id == rome.FECRepairFlowID {
-		kind = Repair
+	kind, b, ok := RomeFECEnvelope(b)
+	if !ok {
+		return
 	}
 	c.fec.Receive(kind, b, func(msg []byte) { c.fecRx.Message(msg, s.udpFromClient) })
 }
