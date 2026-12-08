@@ -54,7 +54,10 @@ bars for the positioning copy are in `COPY-BAR.md`.
    - Next: one independent reviewer (is TIME_WAIT 0 safe against stale segments across the TUN?), then cherry-pick
      to dev, then ship in the next IPA together with c8d3e2b1.
    - Clean page load is already at the path floor: 标准 0.946 s vs TUIC 0.951 s, n=5. This fix repairs p95.
-3. **Matrix and DNS lab completion** (r17 matrix, R16 dns).
+3. **Two cheap fixes to shipped 标准**, each a small commit with tests:
+   - TCP-TERM streams don't arm the stall watchdog, and throttle rule R1 never moves a window to TCP. Robustness measured both at n=10; fix switches exist on its branch.
+   - The client's bb1 request overrides the relay's losstol on downlink. This causes the heavy-loss download gap of 1.9 vs 17.1 at 30 % loss (throughput).
+4. **Matrix and DNS lab completion** (r17 matrix, R16 dns).
    - These are compute-bound with few tokens: resume the same sessions with their HANDOFF commands.
    - Poll every 30 min and send one final report each.
 

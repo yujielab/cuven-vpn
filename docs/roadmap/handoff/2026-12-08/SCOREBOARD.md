@@ -4,13 +4,13 @@ Solomon 标准, the default, against the best rival in each cell. These are meas
 re-measured for this table. Under the owner's rule of SGT 12/8 (「打平也算」), a tie counts as met: within 5 %, or a
 paired CI that includes zero. The copy bar is in `COPY-BAR.md`.
 
-**9 of 16 met (3 leads, 6 ties); 7 behind.**
+**10 of 17 met (3 leads, 7 ties); 7 behind.** Correction at the pause: warm connect was first listed as a lead. TUIC also connects warm in 82 ms, so it is a tie; the lead is over HY2 only.
 
 | Result | Cell | Solomon | Best rival | Source, caveat |
 |---|---|---|---|---|
 | lead | In-tunnel h3 at 10 % i.i.d. loss | 10.36 Mbit/s (median 11.28) | HY2 0.36 | results/rivals/h3-down. 2/27 Solomon collapses. HY2 1200 B DATAGRAM cap fragments inner packets. Full n=20 rerun not done. |
 | lead | Real-time UDP loss through the tunnel | 0 % | 18.8 % | shield, n=3 |
-| lead | Warm connect | 82 ms | 165 ms | |
+| tie | Warm connect | 82 ms | TUIC 82 ms (HY2 165 ms) | throughput handoff, n=3 |
 | lead | CPU vs HY2 (v2.14.0) | 0.64–0.81× | 1× | efficiency |
 | tie | Clean bulk TCP | link speed | link speed | link-bound |
 | tie | 3 % loss upload | tie | | matrix-final |
@@ -26,5 +26,7 @@ paired CI that includes zero. The copy bar is in `COPY-BAR.md`.
 | behind | Relay IP blocked | single endpoint in the shipped app | urltest ~1.5 min | 2-address race recovers in 2.4 s; needs app multi-endpoint and a 2nd relay address |
 | behind | Upload CPU vs WireGuard | 2.6× | 1× | no lever; WG has no obfuscation |
 
+Prototype leads waiting for review (outage exit, low-queue BBRv1, upload queue cap, cold speculative flight, IP-block alternate, 高安全 reliable carriage, Rome patches) are in `STATUS-2026-12-08.md`.
+
 Fixes in hand for wave 2 (`RESUME-PLAN.md`): h3 (FEC/CoDel), idle keepers, IP-block multi-endpoint, reconnect, cold
-connect. If they land, the estimate is 13–14 of 16 met. The hardest cells are 高安全 under loss and CPU vs WG.
+connect. If they land, the estimate is 14–15 of 17 met. The hardest cells are 高安全 under loss and CPU vs WG.
