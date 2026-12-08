@@ -128,6 +128,13 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		case <-m.checkCh:
 			m.handleStall(ctx, s)
 		case <-m.suspectCh:
+			// The race at suspicion (blockhop.go; off by default) comes before the pre-dial.
+			if m.blockHopSuspect(ctx) {
+				m.migrations.Add(1)
+				m.pathChanged(s)
+				drain(m.stallCh)
+				continue
+			}
 			m.handleSuspect(ctx, s)
 		case <-timerC(s.preTimer):
 			s.preTimer = nil

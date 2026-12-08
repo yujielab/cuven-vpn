@@ -108,6 +108,26 @@ func main() {
 	}
 	defer f.Close()
 	path := speed.MatrixPaths()[0].Path // clean: 20 Mbit/s, 80 ms
+	if *kinds == "probe" {
+		// The active-probe cell: which UDP ports of the relay answer a QUIC long-header packet.
+		pf, err := os.OpenFile(filepath.Join(*out, "probes.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			die(err)
+		}
+		defer pf.Close()
+		ports := []int{443, speed.HopFirst, speed.HopFirst + 37, speed.HopLast, speed.HopLast + 1, 8443}
+		for i := 0; i < *n; i++ {
+			for _, row := range rows {
+				r := speed.RunProbe(path, row, uint64(0x9b0be000+i), ports)
+				line, _ := json.Marshal(r)
+				if _, err := pf.Write(append(line, '\n')); err != nil {
+					die(err)
+				}
+				fmt.Fprintf(os.Stderr, "%s probe #%d %-34s %v %s%s\n", time.Now().Format("15:04:05"), i, r.Row, r.Answered, r.Void, r.Err)
+			}
+		}
+		return
+	}
 	set := speed.BlockSettings{Sender: *sender, Warm: *warm, After: *after}
 	started := time.Now()
 	// Index-major, so every row of a block shares the host's state over time.
@@ -172,7 +192,15 @@ func readRuns(path string) ([]speed.BlockRun, error) {
 // rowOf builds one row by name.
 func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 	if r, ok := rivals[name]; ok {
-		return r(bin), nil
+		row := r(bin)
+		if dir := os.Getenv("FIELDLAB_IPBLOCK_LOGDIR"); dir != "" {
+			// Keep the rival's rendered configuration and its processes' output (the last run's).
+			if rival, ok := row.Protocol.(speedrows.Rival); ok {
+				rival.LogDir = filepath.Join(dir, name)
+				row.Protocol = rival
+			}
+		}
+		return row, nil
 	}
 	spec := name
 	switch name {
@@ -186,7 +214,7 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 	}
 	// The lab's own keys come off before the matrix's parser sees the row.
 	var keep []string
-	addr2, hop, relay2 := false, false, false
+	addr2, hop, relay2, shortOnly := false, false, false, false
 	label, kv, _ := strings.Cut(spec, "=")
 	for _, f := range strings.Split(kv, ",") {
 		switch strings.TrimSpace(f) {
@@ -196,6 +224,8 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 			hop = true
 		case "relay2:1":
 			relay2 = true
+		case "hop:short":
+			hop, shortOnly = true, true
 		default:
 			keep = append(keep, f)
 		}
@@ -222,6 +252,10 @@ func rowOf(name, bin, relay string) (speed.BlockRow, error) {
 	if hop {
 		row.Prepare = func(b *speed.Bridge) error { return b.RedirectPorts(speed.HopFirst, speed.HopLast, 443) }
 		s.Mode.Note += fmt.Sprintf("; UDP %d-%d redirected to :443", speed.HopFirst, speed.HopLast)
+		if shortOnly {
+			row.Prepare = func(b *speed.Bridge) error { return b.RedirectShortHeaders(speed.HopFirst, speed.HopLast, 443) }
+			s.Mode.Note += " for QUIC short-header packets only (the range answers no Initial)"
+		}
 	}
 	row.Protocol = s
 	return row, nil
@@ -337,6 +371,9 @@ func urltest(label, interval string) func(string) speed.BlockRow {
 				}
 				const probe = "18204"
 				if err := b.Start204(":" + probe); err != nil {
+					return err
+				}
+				if err := b.AddClientDefaultRoute(); err != nil {
 					return err
 				}
 				outbound := func(tag, addr string) map[string]any {

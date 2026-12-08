@@ -105,6 +105,12 @@ func TestBlockHopOffIsInert(t *testing.T) {
 	if hopped, raced := m.blockHopStall(context.Background(), &activeCarrier{}); hopped || raced {
 		t.Fatal("a race with the switch off")
 	}
+	EnableBlockHopEarly(true) // without EnableBlockHop it does nothing
+	moved := m.blockHopSuspect(context.Background())
+	EnableBlockHopEarly(false)
+	if moved || ReadBlockHopStats().EarlyRaces != 0 {
+		t.Fatal("a race at suspicion with the reactive hop off")
+	}
 	if m.stalled.Load() != nil {
 		t.Fatal("a stalled address was recorded with the switch off")
 	}
