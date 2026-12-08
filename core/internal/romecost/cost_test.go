@@ -204,6 +204,7 @@ func TestRole(t *testing.T) {
 	in := bufio.NewScanner(os.Stdin)
 	switch role {
 	case "relay":
+		cuventransport.RomeProcessExperiments() // gc-relay, as the relay's flags apply it
 		opts := rometest.Options{Resume: true, EarlyData: true}
 		cc := os.Getenv("ROMECOST_RELAY_CC")                                  // the relay's -rome-quic-cc (bbrq by default)
 		sessionKB, _ := strconv.Atoi(os.Getenv("ROMECOST_RESUME_SESSION_KB")) // -rome-resume-session-kb (32768)
