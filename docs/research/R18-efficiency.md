@@ -8,8 +8,8 @@ Branch `claude/r18-fable-efficiency`, on dev 314acd61 (Cuven 0.2.1 build 327). T
 every efficiency item is WireGuard, and nothing measured or argued here beats it by a clear margin. What the work
 did produce:
 
-1. A correction: the lab overstated the CPU gap to WireGuard. Measured faithfully, Solomon's client is about 1.16×
-   WireGuard on download and 2.7× on upload, and 0.44–0.55× Hysteria 2.
+1. A correction: the lab overstated the CPU gap to WireGuard. Measured faithfully, Solomon's client is about 1.2×
+   WireGuard on download and 2.6–2.7× on upload, and 0.64–0.81× Hysteria 2 (v2.14.0).
 2. One prototype with a large measured effect in the lab (handover stall 0.41 s against 5.0 s for WireGuard), whose
    field feasibility on iOS is doubtful. It is held at medium-low confidence until one device test is run.
 3. Two ideas dropped with numbers, and one left as argued only.
@@ -26,24 +26,37 @@ The WireGuard row was therefore cheaper than an iPhone's would be.
 Fix (test-only, sha dedb5cb): `wg/perf_nooffload_test.go`, one datagram per syscall. `CUVEN_COST_WG_OFFLOAD=1`
 restores the old row.
 
-Result, n=6 interleaved, 80 % load (392 Mbit/s up, 465 down), 1280 B packets, no GSO anywhere, mean ± 95 % CI,
-CPU-s/GB:
+Results, each n=6 interleaved, 80 % of the slowest row's calibrated rate, 1280 B packets, no GSO on any QUIC stack,
+mean ± 95 % CI, client CPU-s/GB. Three runs, because the offered rate follows the slowest row in the run:
 
-| Path | client up | client down | relay up | relay down |
+| Run (setup) | Rate up / down, Mbit/s | Row | client up | client down |
 |---|---|---|---|---|
-| Solomon HTTPS/3 | 8.29 ± 0.87 | 6.28 ± 0.49 | 5.00 ± 0.71 | 7.90 ± 0.71 |
-| WireGuard (wireguard-go, no offload) | 3.02 ± 0.42 | 5.40 ± 0.70 | – | – |
-| Hysteria 2 (2.7.0, BBR) | 15.0 ± 1.2 | 14.4 ± 1.5 | 16.7 ± 1.3 | 14.9 ± 1.6 |
+| A: WG no offload, HY2 app/v2.14.0 (source build, commit c2b181e0, the matrix pin) | 518 / 489 | Solomon HTTPS/3 | 8.32 ± 0.85 | 6.67 ± 1.08 |
+| | | WireGuard, no offload | 3.24 ± 0.40 | 5.42 ± 1.19 |
+| | | Hysteria 2 | 10.28 ± 1.52 | 10.43 ± 0.95 |
+| B: WG with Linux offloads (`CUVEN_COST_WG_OFFLOAD=1`, the old row) | 1279 / 428 | Solomon HTTPS/3 | 6.53 ± 0.97 | 6.50 ± 1.09 |
+| | | WireGuard, offload | 1.78 ± 0.19 | 2.25 ± 0.19 |
+| C: WG no offload, HY2 2.7.0 (release binary) | 392 / 465 | Solomon HTTPS/3 | 8.29 ± 0.87 | 6.28 ± 0.49 |
+| | | WireGuard, no offload | 3.02 ± 0.42 | 5.40 ± 0.70 |
+| | | Hysteria 2 | 15.0 ± 1.2 | 14.4 ± 1.5 |
 
-- Download, which is most phone traffic: Solomon is 1.16× WireGuard and the intervals nearly overlap.
-- Upload: 2.7× WireGuard.
-- Against Hysteria 2: 0.55× (up) and 0.44× (down) on the client, 0.30× and 0.53× on the relay.
-- With the old offloading row (n=3, dev 7eaf61d8) WireGuard's client read 1.7–1.8, which is where "far behind
-  WireGuard" came from.
+Relay CPU-s/GB, up / down: Solomon 4.92 / 6.66 (run A); Hysteria 2 v2.14.0 12.4 / 10.2; Hysteria 2 2.7.0 16.7 / 14.9.
 
-Limits: the Hysteria 2 row is UDP forwarding without a TUN, as the existing harness has it. Solomon's client reads
-with recvmmsg here, and Darwin falls back to single reads, so Solomon's download number is slightly flattered.
-Syscall cost on Darwin is unknown.
+- **Against WireGuard without offloads (runs A and C, the iPhone-like row):** download 1.16–1.23×, with overlapping
+  intervals in run A; upload 2.6–2.7×.
+- **Against WireGuard with offloads (run B):** upload 3.7×, download 2.9×. This is the row earlier ledgers quoted.
+  It describes a Linux client, not an iPhone.
+- **Against Hysteria 2:** 0.81× up and 0.64× down against v2.14.0; 0.55× and 0.44× against 2.7.0. The version
+  explains the difference: 2.14.0 is about 30 % cheaper than 2.7.0 in this cell. r17-crypto's 0.67–0.73× was
+  against v2.14.0 and sits inside this run's range. **Quote the v2.14.0 row**: it is the version the matrix pins.
+- Solomon's upload cost falls with rate (8.3 at 518 Mbit/s, 6.5 at 1279), so ratios only compare within one run.
+
+Which setup is closer to iOS: the no-offload WireGuard row, and v2.14.0 for Hysteria 2. Neither Hysteria row is
+iPhone-exact. Its client is fed through a loopback UDP socket (UDP forwarding) where Solomon and WireGuard read an
+in-memory TUN, so Hysteria pays one extra socket read or write per packet that an iPhone client would not. Its true
+ratio to Solomon is therefore somewhat less favourable to Solomon than the table shows; I did not measure by how
+much. Solomon's client also reads with recvmmsg here, and Darwin falls back to single reads, so Solomon's download
+number is slightly flattered. Syscall cost on Darwin is unknown.
 
 ### Where the client's upload CPU goes (measured, 1 kHz profile, 2 runs, 480 Mbit/s)
 
@@ -56,7 +69,13 @@ Syscall cost on Darwin is unknown.
 | Go select and goroutine hand-offs | 12 % | 10 % |
 | Rest of quic-go and wireguard-go | ~30 % | ~42 % |
 
-The upload gap to WireGuard is quic-go's send machinery and hand-offs, not cryptography.
+In absolute terms on upload (the same profile, scaled to run A's 8.3 CPU-s/GB): sendmsg about 2.3, the three AEAD
+passes together about 1.9 (WireGuard 1.1, envelope and QUIC AES-GCM 0.8), envelope codec work outside the cipher
+under 0.2, select and hand-offs about 1.0, the rest of quic-go and wireguard-go about 2.5–3. WireGuard without
+offloads spends about 3.2 in total. So even with both redundant AEAD passes and all envelope work removed, upload
+would be about 7.3, still 2.3× WireGuard. **The upload gap is quic-go's per-packet send path** (packer, sent-packet
+tracking, three goroutine hand-offs per packet), not cryptography and not the envelope. Closing it means a
+dedicated datagram send path inside the fork, which I did not prototype.
 
 ## 2. Standby-path hedge for silent Wi-Fi stalls (measured in lab; field feasibility doubtful)
 
