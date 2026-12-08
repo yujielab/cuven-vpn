@@ -88,6 +88,7 @@ func DialQUICEarly(ctx context.Context, remote netip.AddrPort, hint Hint, tlsCon
 
 func dialQUIC(ctx context.Context, remote netip.AddrPort, hint Hint, tlsConf *tls.Config, conf *quic.Config, early, junk bool) (*QUICConn, error) {
 	remote = netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port())
+	remote = routed(hint, remote) // lab hook; the identity outside tests
 	if simDial != nil {
 		return simDial(ctx, remote, tlsConf, conf)
 	}
@@ -162,6 +163,7 @@ func (c *QUICConn) migrate(ctx context.Context, hint Hint, target netip.AddrPort
 	if !hint.Supports(target.Addr()) {
 		return ErrMigrationUnsupported
 	}
+	target = routed(hint, target) // lab hook; the identity outside tests
 	c.mu.Lock()
 	if c.openSocketsLocked() >= MaxPaths || len(c.sockets) >= maxRetained || c.active == nil {
 		c.mu.Unlock()

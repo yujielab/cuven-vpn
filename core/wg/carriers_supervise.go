@@ -46,6 +46,8 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
+	// hedge is the standby-path hedge (carriers_standby.go, R18 prototype).
+	hedge hedgeState
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -91,6 +93,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
 		stopTimer(&s.throttle.trialTimer)
+		stopTimer(&s.hedge.returnTimer)
 		if m.pref.gap != nil {
 			m.pref.gap.Stop()
 		}
@@ -120,6 +123,10 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.handleStall(ctx, s)
 		case <-m.suspectCh:
 			m.handleSuspect(ctx, s)
+		case <-m.standby.ch:
+			m.handleStandbyReady(ctx, s)
+		case <-timerC(s.hedge.returnTimer):
+			m.hedgeReturn(ctx, s)
 		case <-timerC(s.preTimer):
 			s.preTimer = nil
 			s.dropPredial()
@@ -180,6 +187,10 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
+	if m.stallOnStandby(ctx, s, ac, pre) {
+		// R18 standby hedge: the silent interface is left for the standby path instead of being migrated on.
+		return
+	}
 	if ac.conn.kind() == CarrierHTTPS3 {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
 		if !(pre.ready() && predialSkipMigrate.Load()) {

@@ -16,6 +16,7 @@ const notSentLowat = 16384
 // hint's interface on Darwin, no TCP keep-alive probes (nothing is sent while
 // idle) and TCP_NOTSENT_LOWAT of 16 KiB where the system supports it.
 func DialTCP(ctx context.Context, remote netip.AddrPort, hint Hint) (*net.TCPConn, error) {
+	remote = routed(hint, remote) // lab hook; the identity outside tests
 	network := "tcp6"
 	if remote.Addr().Unmap().Is4() {
 		network = "tcp4"

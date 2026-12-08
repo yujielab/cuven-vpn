@@ -438,7 +438,12 @@ func (m *carrierManager) handleSuspect(ctx context.Context, s *supervisor) {
 	if m.current.Load() == nil || !m.pathUsable() {
 		return
 	}
-	p := m.startPredial(ctx, m.currentHint(), false, false)
+	var p *predial
+	if standby, ok := m.standbyFor(m.current.Load().path); ok {
+		p = m.startStandbyPredial(ctx, s, standby) // R18 standby hedge (carriers_standby.go)
+	} else {
+		p = m.startPredial(ctx, m.currentHint(), false, false)
+	}
 	if p == nil {
 		return
 	}
@@ -454,6 +459,19 @@ func (m *carrierManager) handleSuspect(ctx context.Context, s *supervisor) {
 // new one.
 func (m *carrierManager) predialForStall(ctx context.Context, s *supervisor) *predial {
 	hint := m.currentHint()
+	if ac := m.current.Load(); ac != nil {
+		if standby, ok := m.standbyFor(ac.path); ok { // R18 standby hedge (carriers_standby.go)
+			if p := s.pre; p != nil && p.hint.SameInterface(standby) {
+				s.pre = nil
+				stopTimer(&s.preTimer)
+				return p
+			}
+			s.dropPredial()
+			if p := m.startStandbyPredial(ctx, s, standby); p != nil {
+				return p
+			}
+		}
+	}
 	if p := s.pre; p != nil && p.hint.Key() == hint.Key() && p.hint.SameInterface(hint) {
 		s.pre = nil
 		stopTimer(&s.preTimer)
