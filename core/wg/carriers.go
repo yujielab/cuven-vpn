@@ -142,6 +142,8 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// demandAt is when touchProbeDemand last passed its throttle (Unix nanoseconds; outage_recover.go).
+	demandAt atomic.Int64
 	// flowFair runs the HTTPS/3 carrier's send queue in fair mode (flow_sched.go, Config.FlowFairQueue).
 	flowFair bool
 	// recentCopies remembers the latest received transport messages, so the relay's LOSSY-E copies are not taken
@@ -693,7 +695,11 @@ func (m *carrierManager) sentFramed(kind cuventransport.Kind, payload []byte, wi
 		m.watchdog.NoteSend()
 	}
 	// Local idle (COST-5a): while no inner packet crosses, no throttle window is armed.
-	active := m.idle.noteSend(now, !copied && kind == cuventransport.Data && isWireGuardTransportData(payload))
+	inner := !copied && kind == cuventransport.Data && isWireGuardTransportData(payload)
+	active := m.idle.noteSend(now, inner)
+	if inner {
+		m.touchProbeDemand(now) // 断网快速恢复 (outage_recover.go): at most once a second
+	}
 	if active && !m.sendSeen.Load() && m.sendSeen.CompareAndSwap(false, true) {
 		post(m.throttle)
 	}

@@ -14,7 +14,7 @@ func TestSolomonProbeCeilingConfig(t *testing.T) {
 		t.Fatalf("ceiling without the option: %v", c.ProbeCeiling)
 	}
 	c := https3QUICConfig(RelayConfig{}, HTTPS3Options{ProbeCeiling: 200 * time.Millisecond})
-	if c.ProbeCeiling != 200*time.Millisecond || c.ProbeCeilingWindow != solomonProbeWindow {
+	if c.ProbeCeiling != 200*time.Millisecond || c.ProbeCeilingWindow != solomonProbeWindow || c.ProbeCeilingJitter != 50*time.Millisecond {
 		t.Fatalf("ceiling %v window %v", c.ProbeCeiling, c.ProbeCeilingWindow)
 	}
 	solomonProbeDemand(nil, true, true) // no connection: nothing

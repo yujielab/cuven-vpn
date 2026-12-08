@@ -1,6 +1,8 @@
 package wg
 
 import (
+	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +23,14 @@ var quicProbeCeiling atomic.Int64
 // quicProbeWindow is how long a run of PTOs probes at the ceiling: longer than the matrix's 10 s outage.
 const quicProbeWindow = 15 * time.Second
 
+// quicProbeJitter is the ceiling's jitter (quic-go patch 45) as a fraction of it: at 200 ms each interval is drawn
+// from 150–250 ms, so a dead path sees no fixed period.
+const quicProbeJitterDivisor = 4
+
+// probeDemandIdle is how long after the last inner packet sent the ceiling stays armed (Rome's recover-probe: only
+// while the session has demand). An idle tunnel's outage keeps quic-go's doubling backoff.
+const probeDemandIdle = 5 * time.Second
+
 // QUICProbeCeilingDefault is the ceiling the app's switch sets (Rome's recover-probe uses the same value).
 const QUICProbeCeilingDefault = 200 * time.Millisecond
 
@@ -32,6 +42,76 @@ func SetQUICProbeCeiling(d time.Duration) { quicProbeCeiling.Store(int64(max(d, 
 func applyProbeCeiling(c *quic.Config) {
 	if d := time.Duration(quicProbeCeiling.Load()); d > 0 {
 		c.ProbeCeiling, c.ProbeCeilingWindow = d, quicProbeWindow
+		c.ProbeCeilingJitter = d / quicProbeJitterDivisor
+	}
+}
+
+// probeDemand arms a connection's probe ceiling while the tunnel carries inner data: from an inner packet sent until
+// probeDemandIdle after the last one. Patch 37 reads it on every PTO.
+type probeDemand struct {
+	conn *quic.Conn
+	ctx  context.Context
+	last atomic.Int64 // Unix nanoseconds of the latest touch
+	on   atomic.Bool
+	mu   sync.Mutex
+}
+
+// newProbeDemand returns the demand of a new carrier connection, disarmed; nil while the ceiling is off.
+func newProbeDemand(conn *quic.Conn, ctx context.Context) *probeDemand {
+	if conn == nil || quicProbeCeiling.Load() <= 0 {
+		return nil
+	}
+	conn.SetProbeDemand(false)
+	return &probeDemand{conn: conn, ctx: ctx}
+}
+
+// touch notes inner data sent now.
+func (d *probeDemand) touch(now time.Time) {
+	if d == nil {
+		return
+	}
+	d.last.Store(now.UnixNano())
+	if d.on.Load() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.on.Load() && d.ctx.Err() == nil {
+		d.on.Store(true)
+		d.conn.SetProbeDemand(true)
+		time.AfterFunc(probeDemandIdle, d.check)
+	}
+}
+
+// check disarms the ceiling once probeDemandIdle passed without a touch, or looks again later.
+func (d *probeDemand) check() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ctx.Err() != nil {
+		d.on.Store(false)
+		return
+	}
+	if idle := time.Since(time.Unix(0, d.last.Load())); idle < probeDemandIdle {
+		time.AfterFunc(probeDemandIdle-idle, d.check)
+		return
+	}
+	d.on.Store(false)
+	d.conn.SetProbeDemand(false)
+}
+
+// touchProbeDemand passes an inner send to the current HTTPS/3 carrier's demand, at most once a second.
+func (m *carrierManager) touchProbeDemand(now time.Time) {
+	if quicProbeCeiling.Load() <= 0 {
+		return
+	}
+	n := now.UnixNano()
+	if at := m.demandAt.Load(); n-at < int64(time.Second) || !m.demandAt.CompareAndSwap(at, n) {
+		return
+	}
+	if ac := m.current.Load(); ac != nil {
+		if c, ok := ac.conn.(*https3Carrier); ok {
+			c.demand.touch(now)
+		}
 	}
 }
 

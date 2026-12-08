@@ -13,7 +13,8 @@ func TestQUICProbeCeilingConfig(t *testing.T) {
 	SetQUICProbeCeiling(QUICProbeCeilingDefault)
 	t.Cleanup(func() { SetQUICProbeCeiling(0) })
 	c := https3ClientQUICConfig(https3Options{})
-	if c.ProbeCeiling != QUICProbeCeilingDefault || c.ProbeCeilingWindow != quicProbeWindow {
+	if c.ProbeCeiling != QUICProbeCeilingDefault || c.ProbeCeilingWindow != quicProbeWindow ||
+		c.ProbeCeilingJitter != QUICProbeCeilingDefault/quicProbeJitterDivisor {
 		t.Fatalf("ceiling %v window %v", c.ProbeCeiling, c.ProbeCeilingWindow)
 	}
 	SetQUICProbeCeiling(-time.Second)
