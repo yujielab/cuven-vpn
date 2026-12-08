@@ -27,7 +27,11 @@ import (
 // packet, and a socket keeps at most udpMaxFlowsPerSocket flows, closing the least recently used beyond.
 
 func init() {
-	newUDPMux = func(s *Session) udpMux { return newUDPFlows(s.cfg.Now) }
+	newUDPMux = func(s *Session) udpMux {
+		m := newUDPFlows(s.cfg.Now)
+		m.await = s.awaitOffered
+		return m
+	}
 }
 
 const (
@@ -72,6 +76,9 @@ type udpFlows struct {
 	fecRx       cuventransport.RomeFECJoiner
 	// drops counts received payloads dropped because the socket's queue (udpQueue) was full.
 	drops atomic.Uint64
+	// await, when set, waits while the session's first attachment is offered but not installed (pipeline.go): the
+	// tunnel is open then, and a payload sent now (the device's first DNS query) would be dropped as detached.
+	await func()
 }
 
 // udpHeld is a refused authority: no OPEN before until; hold is the last hold for error 4 (doubled next time).
@@ -317,6 +324,9 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 	}
 	authority := netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
 	u.m.sent.Store(u.m.now().UnixNano())
+	if u.m.await != nil {
+		u.m.await()
+	}
 	u.sendMu.Lock()
 	defer u.sendMu.Unlock()
 	m := u.m
