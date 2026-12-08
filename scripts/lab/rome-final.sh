@@ -27,13 +27,15 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 #   rexp:name    relay only;  cexp:name  client only
 #   cc:NAME      the relay's Rome sender (-rome-quic-cc: bbrq, bbr1, newreno, losstol)
 #   relay:-flag=value / client:ARG / env:K=V / relayenv:K=V   as cuven-matrix -rome takes them (no commas)
-# Per each session's report (lead, 2026-12-08): connect, cc, recovery, goodput, FEC; CPU adds none.
+# Per each session's report (lead, 2026-12-08): connect, cc, recovery, goodput, FEC, CPU (procs=1: the client's
+# GOMAXPROCS while a Rome backend runs, which overrides the fair cost cell's GOMAXPROCS for Rome-all's client).
 ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
   pipeline early-flows
   cc:losstol cc-rttconfirm cc-drain cc-lt-police cc-resume cexp:up-cc=losstol
   recover-keep recover-probe recover-probe-relay recover-fresh recover-retry recover-redial recover-return-q
   pmtu1500 ackdec rexp:nofullpad
   udpfec
+  cexp:procs=1
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
