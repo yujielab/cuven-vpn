@@ -18,14 +18,33 @@ func labExp(t testing.TB, csv string) {
 	t.Cleanup(func() { exp.Set("") })
 }
 
+// labArmSet applies an arm for one cell.
+func labArmSet(t testing.TB, a labArm) { labExp(t, a.exp) }
+
 // labArm is one switch set a cell runs with.
-type labArm struct{ name, exp string }
+type labArm struct {
+	name, exp string
+	cc        string // the relay's Rome sender (-rome-quic-cc); "" its default
+}
+
+// opts is the relay's options for the arm.
+func (a labArm) opts() Options {
+	if a.cc == "" {
+		return Options{}
+	}
+	return Options{Configure: func(o *cuventransport.RomeOptions) { o.QUICSender = a.cc }}
+}
+
+// romeAllExp is rome-final.sh's Rome-all switch list as merged into this branch (connect, cc, udpfec), both ends.
+const romeAllExp = "pipeline,early-flows,cc-rttconfirm,cc-drain,cc-lt-police,up-cc=losstol,udpfec"
 
 // labArms are the switch sets the cells compare; ROME_UDP_LAB_ARMS=name,name picks some.
 func labArms() []labArm {
 	all := []labArm{
-		{"default", ""},
-		{"udpfec", "udpfec"},
+		{"default", "", ""},
+		{"udpfec", "udpfec", ""},
+		{"all", romeAllExp, "losstol"},
+		{"all-nofec", strings.Replace(romeAllExp, ",udpfec", "", 1), "losstol"},
 	}
 	pick := os.Getenv("ROME_UDP_LAB_ARMS")
 	if pick == "" {
@@ -46,6 +65,8 @@ func lossName(l float64) string {
 	switch l {
 	case 0:
 		return "clean"
+	case 0.01:
+		return "loss1"
 	case 0.03:
 		return "loss3"
 	case 0.10:
@@ -62,7 +83,7 @@ func TestRomeUDPLabDownload(t *testing.T) {
 	losses := []float64{0}
 	if labLong() {
 		warm, measure = 3*time.Second, 17*time.Second
-		losses = []float64{0, 0.03, 0.10}
+		losses = []float64{0, 0.01, 0.03, 0.10}
 	}
 	for _, origin := range []struct {
 		name string
@@ -71,8 +92,8 @@ func TestRomeUDPLabDownload(t *testing.T) {
 		for _, loss := range losses {
 			for _, arm := range labArms() {
 				t.Run(origin.name+"/"+arm.name+"/"+lossName(loss), func(t *testing.T) {
-					labExp(t, arm.exp)
-					s, link, _ := labSession(t, labPath(loss), Options{})
+					labArmSet(t, arm)
+					s, link, _ := labSession(t, labPath(loss), arm.opts())
 					u, err := s.OpenUDP()
 					if err != nil {
 						t.Fatal(err)
@@ -91,13 +112,13 @@ func TestRomeUDPLabRealtime(t *testing.T) {
 	losses := []float64{0}
 	if labLong() {
 		d = 20 * time.Second
-		losses = []float64{0, 0.03, 0.10}
+		losses = []float64{0, 0.01, 0.03, 0.10}
 	}
 	for _, loss := range losses {
 		for _, arm := range labArms() {
 			t.Run(arm.name+"/"+lossName(loss), func(t *testing.T) {
-				labExp(t, arm.exp)
-				s, link, _ := labSession(t, labPath(loss), Options{})
+				labArmSet(t, arm)
+				s, link, _ := labSession(t, labPath(loss), arm.opts())
 				u, err := s.OpenUDP()
 				if err != nil {
 					t.Fatal(err)
