@@ -6,7 +6,9 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // Turbo mode (极速模式, ROME-v1 §9.2): a fixed-rate sender with a circuit breaker, granted per session on carrier Q
@@ -32,23 +34,17 @@ type ccState struct {
 	retryAfter  time.Time  // no turbo before this, after the breaker ended it
 }
 
-// defaultCC returns the sender of Rome's connections in default mode (RomeOptions.QUICSender).
-func (s *RomeServer) defaultCC() congestion.Controller {
-	switch s.opts.QUICSender {
-	case "newreno":
-		return congestion.NewReno()
-	case "bbr1":
-		return congestion.BBRv1()
-	}
-	return congestion.BBRv1BDPProbe()
-}
+// defaultCC returns the sender of Rome's connections in default mode (RomeOptions.QUICSender), made by romecc with
+// the experiment switches in force (core/rome/exp: cc-rttconfirm, cc-drain, cc-lt-*). Without a switch, bbrq, bbr1
+// and newreno are exactly the fork's congestion.BBRv1BDPProbe, BBRv1 and NewReno.
+func (s *RomeServer) defaultCC() congestion.Controller { return romecc.New(s.opts.QUICSender) }
 
 // relayHasDefault reports whether a new connection already runs Rome's default sender: the relay's -quic-cc, which
-// offers bbr1 and newreno only.
+// offers bbr1 and newreno only. A BBRv1 switch (cc-rttconfirm, cc-drain) makes Rome's bbr1 differ from the relay's.
 func (s *RomeServer) relayHasDefault() bool {
 	switch s.opts.QUICSender {
-	case "bbr1":
-		return s.bbr
+	case romecc.BBR1:
+		return s.bbr && !exp.On("cc-rttconfirm") && !exp.On("cc-drain")
 	case "newreno":
 		return !s.bbr
 	}
