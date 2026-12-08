@@ -1,58 +1,89 @@
-# R18 — Solomon multi-address failover under an IP blackhole (lab)
+# R18 — Solomon multi-address failover under an IP blackhole (lab, mechanism corrected)
 
-Baseline `314acd61`. `TestIPBlockMultiAddrRecovery` (`core/wg`, no build tag). A relay hostname resolves (via the
-test's `lookupNetIP` override) to two addresses, 127.0.0.1 and 127.0.0.2 on one shared port, both forwarding to the
-one HTTPS/3 relay through UDP drop proxies. After the tunnel is up and inner packets round-trip, the address in use
-is **blackholed** (drop datagrams both ways, no RST — a faithful UDP IP block); we time the first inner round-trip
-afterwards.
+Baseline `314acd61`. Two `core/wg` tests, no build tag:
 
-## Result (n=12)
+- `TestIPBlockMultiAddrRecovery` — a relay **hostname** resolves (test `lookupNetIP` override) to two addresses
+  (127.0.0.1 / 127.0.0.2, shared port), both reaching the one HTTPS/3 relay through UDP drop proxies.
+- `TestIPBlockPinnedAlternateRecovery` — a **numeric** primary endpoint (one ip:port, no DNS) plus one **pinned
+  alternate** via `Config.AlternateEndpoints` (the multi-pinned-IP prototype). This is the path the shipped app
+  actually takes in 标准模式, and — because the endpoints stay numeric — in 高安全/智能 too.
 
-**Recovery = 2.4 s, 12/12 runs** (endpoint moved 127.0.0.1 → 127.0.0.2). The recovery is the carrier's stall
-detection noticing the dead path plus a reconnect whose `connectAnyOn`/`freezeOrder` (carriers_race.go)
-deprioritises the just-frozen address and reaches the live one. Tight and repeatable.
+After the tunnel is up and inner packets round-trip, the address in use is **blackholed** (drop datagrams, no RST —
+a faithful UDP IP block); we time the first inner round-trip afterwards.
 
-## The lead, measured both sides, same lab (loopback blackhole)
+## Result
 
-| under a real IP block (blackhole) of the address in use | recovery |
+| harness | recovery | runs |
+|---|---|---|
+| hostname → 2 resolved addresses (`TestIPBlockMultiAddrRecovery`) | **2.4 s** | 12/12 |
+| numeric primary + 1 pinned alternate (`TestIPBlockPinnedAlternateRecovery`) | **2.4 s** (median; min=max=2.4 s) | 5/5 |
+
+Both are **grid-limited** by the test's 1 s + 200 ms polling; fine timing puts the true recovery at ~2.1–2.4 s.
+
+## Mechanism: the default-on REL-A address race (corrected)
+
+Per the lead's independent re-check (86b4abf6), the driver is **not** `freezeOrder` but the **REL-A address race**
+(`core/wg/address_race.go`, `Config.AddressRace`), which is **on by default** in the Solomon push
+(`addressRaceOff` defaults false; `tunnel.go` sets `m.addressRace` unless `SequentialCarriers`). Evidence:
+
+- a mature (~12 s) session recovers in **2.4 s with no IP-freeze recorded**, so freezeOrder is not what delivers it;
+- with the address race **off**, the same scenario takes **6.01 s** (sequential carrier/address fallback).
+
+freezeOrder still helps (it sorts a recently-frozen address last across reconnects), but the headline 2.4 s is the
+RFC-8305-style staggered race over the relay's addresses picking the live one.
+
+## The multi-pinned-IP prototype makes the app take this path in every mode
+
+The shipped app is single-endpoint today: a CUVEN1 code's `h` is a numeric IP (`cuvenpayload.validHost`), so
+`PacketTunnelProvider.resolve()` hands the core one `ip:port`, and 高安全/智能 require a numeric host anyway. One
+endpoint ⇒ the REL-A race has nothing to race ⇒ no fast recovery. The prototype (default-off, nothing changes when
+no alternate is configured):
+
+- **code**: optional `ha` field in CUVEN1 codes (`cuvenpayload`), 1–2 numeric alternates, backward-compatible;
+- **core**: `Config.AlternateEndpoints` → `m.endpoints` (merged, de-duplicated, capped) → the REL-A race;
+- **mobile**: `Engine.SetAlternateEndpoints` carries the list to the core;
+- **Swift**: the resolve seam adds the pinned alternates to `session.endpoints` and hands the full list to the core
+  in every mode.
+
+`TestIPBlockPinnedAlternateRecovery` measures exactly this core path with a numeric primary (no DNS) and proves the
+2.4 s recovery, 5/5 — i.e. the lead is available to a single-pinned-IP (标准/高安全/智能) client once it carries ≥2
+addresses.
+
+## The lead, measured both sides, same lab (real IP block = blackhole)
+
+| under a blackhole of the in-use address | recovery |
 |---|---|
-| **Solomon**, relay hostname with 2 live addresses (shipped multi-address failover) | **2.4 s** (n=12) |
-| sing-box **urltest** group over 2 servers (defaults) | **did not recover in 120 s** — probe-interval-bound (~3 min default) |
+| **Solomon**, 2 relay addresses (REL-A race) | **~2.1–2.4 s** (5/5, 12/12) |
+| sing-box **urltest** (defaults) | median ~97 s (random block timing), bound ~187 s — probe-interval-bound |
 
-Seconds vs minutes — a large lead (~75× at the 3-minute default), because Solomon reacts on its own stall
-detection (~2 s) while a urltest group only re-routes new flows when its periodic probe re-evaluates. The client
-failover is **shipped** (carriers_race.go), not the unwired /64 hopping (§2b).
+Seconds vs ~1.5–3 minutes: **~40× at the rival's expected median, ~78× at its bound** — a large lead, not a single
+"75×". See `2026-12-08-urltest-recovery.md` for the rival detail and the best-config analysis.
 
-## But it is NOT realized in the default deployment — it needs ≥2 relay endpoints
+## DNS hardening (lead re-check (3))
 
-The 2.4 s lead requires the client to HAVE a second relay address to move to. Today it does not, by deployment:
-- The default install is a **single relay** (DECISIONS.md: "no second relay"); its hostname resolves to one
-  address.
-- Alternate endpoints can be supplied two ways, neither on by default: ≥2 DNS A/AAAA records for the relay
-  hostname (needs a 2nd relay instance sharing the WG key), or the sealed **endpoint bulletins** (`core/bulletin`,
-  DESIGN15 I9 — built, 实验性/off; the default module source is GitHub, so no bulletin until it moves to R2).
+On a reconnect, strict/hostname paths re-resolve the primary and previously **replaced** `m.endpoints`, so a
+poisoned, empty or hanging lookup during a block could wipe the good alternate. Fixed: `resolveAndMerge`
+(`carriers_race.go`) now **merges** the freshly resolved set with the pinned alternates and the last-known-good
+set (never replaces), and **bounds the lookup** (5 s) so a hanging answer cannot stall failover.
+`TestResolveAndMergeDNSHardening` covers empty, poisoned, hanging and fresh lookups.
 
-So this is a **realizable large lead gated on a deployment/resourcing decision (a second relay endpoint), not on
-client code** — the failover ships and recovers in 2.4 s the moment a second address exists. The owner's current
-"no second relay" decision precludes it today.
+## Caveats (unchanged, honest)
 
-## Caveats
+- Loopback stands in for a routed pair; a real second address adds its own RTT to the reconnect (small vs the ~2 s
+  stall detection).
+- The blackhole is a datagram drop (no RST/ICMP); a real block that also drops the SYN is no faster to detect, so
+  it does not flatter Solomon.
+- No `tc`/netem in this container (only `nft`), so no RTT/loss shaping; the ~2 s is dominated by stall detection,
+  which is RTT-insensitive at these scales.
+- **Core path only.** This is `core/wg` + the mobile seam, not the iOS app end to end (no Xcode here). The Swift
+  resolve-seam change is written but unbuilt; what is measured is the core's behaviour once it holds 2 endpoints.
+- A **multi-homed relay replying from the dialed source address on every carrier** is a separate assumption; see
+  the reply-source test note.
 
-- Loopback addresses stand in for a routed pair; a real deployment's second address adds its own RTT to the
-  reconnect (small vs the 2 s stall detection).
-- The blackhole is a UDP datagram drop (faithful: no RST/ICMP); a real block that also drops the SYN is no faster
-  to detect, so it does not flatter Solomon.
-- Both sides measured on loopback with the in-process path; field RTT/loss (netem) not applied here (no ip/tc in
-  the container). The 2 s is dominated by stall detection, which is RTT-insensitive at these scales.
+## Addendum: the /64 hop mechanism latency — still not needed for this lead
 
-## Addendum: the /64 hop mechanism latency (task i) — why it is NOT needed for this lead
-
-`TestHopMigrationLatency` (`core/netpath`): a live `QUICConn.Hop` migration to a second loopback address
-(AddPath → Probe → Switch, no new handshake) takes **mean 341 µs, n=10** (291–427 µs). So the migration itself is
-effectively free. BUT it excludes the detection that would trigger it (the unwired part), which is the carrier's
-stall detection (~2 s) — the same detection that drives the shipped multi-address reconnect. Since detection
-dominates both paths, wiring the /64 endpoint-hopping would save only the reconnect handshake (sub-ms vs a
-handshake), not the ~2 s detection. **Conclusion: the shipped multi-address RECONNECT failover (2.4 s) already
-delivers the IP-block lead; the unwired /64 hopping is not needed for it.** The lead is the ~2 s-vs-~3 min gap,
-available today on the shipped path the moment a second relay endpoint is deployed — no /64 routing, no arbiter
-wiring.
+`TestHopMigrationLatency` (`core/netpath`): a live `QUICConn.Hop` to a second loopback address (AddPath → Probe →
+Switch, no new handshake) takes mean 341 µs, n=10. The migration is effectively free, but it excludes the detection
+that triggers it (~2 s stall), which dominates both the hop and the shipped reconnect. So wiring /64 hopping would
+save only a sub-ms handshake, not the ~2 s detection: the shipped REL-A reconnect (2.4 s) already delivers the
+IP-block lead; /64 hopping is not needed for it.

@@ -159,7 +159,10 @@ type carrierManager struct {
 	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
 	ipBlocked    atomic.Bool
 	endpointSpec string
-	allowed      [4]bool // indexed by Carrier
+	// pinned are numeric relay alternates from the code's "ha" field. They are always kept in m.endpoints, even
+	// when a reconnect re-resolves endpointSpec, so a poisoned or empty lookup cannot drop them (DNS hardening).
+	pinned  []netip.AddrPort
+	allowed [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
 	// with and the supervisor returns to.
 	preferred Carrier

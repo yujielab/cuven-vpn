@@ -93,13 +93,28 @@ func (m *carrierManager) connectAny(ctx context.Context, hint netpath.Hint, reso
 	return ac, err
 }
 
+// resolveAndMerge re-resolves the primary endpoint on a reconnect and MERGES the result with the pinned alternates
+// and the last-known-good set, never replacing it. The lookup is time-bounded so a hanging DNS answer cannot stall
+// failover, and a poisoned or empty answer cannot drop a working endpoint (DNS hardening, lead re-check (3)).
+func (m *carrierManager) resolveAndMerge(ctx context.Context) {
+	rctx, cancel := context.WithTimeout(ctx, endpointResolveTimeout)
+	resolved, err := resolveEndpoints(rctx, m.endpointSpec)
+	cancel()
+	if err != nil || len(resolved) == 0 {
+		return
+	}
+	m.endpointsMu.Lock()
+	defer m.endpointsMu.Unlock()
+	// Freshly resolved first, then the pinned alternates, then the last-known-good set; mergeEndpoints
+	// de-duplicates and caps. Because the pinned alternates are always re-added, a poisoned answer that resolves
+	// to an attacker address merely adds a candidate the race will not reach before the real relay answers.
+	merged := mergeEndpoints(resolved, m.pinned)
+	m.endpoints = mergeEndpoints(merged, m.endpoints)
+}
+
 func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, resolve bool) (*activeCarrier, error) {
 	if resolve {
-		if endpoints, err := resolveEndpoints(ctx, m.endpointSpec); err == nil && len(endpoints) > 0 {
-			m.endpointsMu.Lock()
-			m.endpoints = endpoints
-			m.endpointsMu.Unlock()
-		}
+		m.resolveAndMerge(ctx)
 	}
 	m.endpointsMu.Lock()
 	candidates := make([]netip.AddrPort, 0, len(m.endpoints))

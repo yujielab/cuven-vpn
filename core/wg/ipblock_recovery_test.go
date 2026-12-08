@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -147,3 +148,81 @@ func TestIPBlockMultiAddrRecovery(t *testing.T) {
 	}
 }
 
+// TestIPBlockPinnedAlternateRecovery (R18 stealth / IP-block area 2, lab only): the 标准-mode path the shipped app
+// actually takes — a NUMERIC primary endpoint (one ip:port literal, no DNS) plus one pinned alternate from the
+// code's "ha" field (Config.AlternateEndpoints). This exercises the multi-pinned-IP change end to end in the core:
+// parsePinnedAlternates -> mergeEndpoints -> m.endpoints -> the REL-A address race. Unlike
+// TestIPBlockMultiAddrRecovery it overrides no DNS lookup, so it mirrors a 高安全/智能 (numeric-only) client too.
+// n>=5; reports each recovery and the median.
+//
+//	cd core && go test ./wg -run '^TestIPBlockPinnedAlternateRecovery$' -count=1 -v -timeout 10m
+func TestIPBlockPinnedAlternateRecovery(t *testing.T) {
+	env := newTestEnv(t, true, 0) // HTTPS/3 carrier
+
+	oneRun := func(t *testing.T) (time.Duration, bool) {
+		pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedPort := pc.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+		pc.Close()
+		a1 := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), sharedPort)
+		a2 := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), sharedPort)
+		p1 := startUDPDrop(t, a1, env.relayAddr)
+		p2 := startUDPDrop(t, a2, env.relayAddr)
+
+		cfg := env.cfg
+		// Numeric primary (no hostname => resolveOnReconnect stays false, no DNS at all) + one pinned alternate.
+		cfg.Endpoint = a1.String()
+		cfg.AlternateEndpoints = []string{a2.String()}
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		client := failoverOpen(t, ctx, cfg)
+		assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+
+		client.mgr.endpointsMu.Lock()
+		inUse := client.mgr.endpoint
+		got := len(client.mgr.endpoints)
+		client.mgr.endpointsMu.Unlock()
+		if got != 2 {
+			t.Fatalf("core did not receive both endpoints: have %d, want 2", got)
+		}
+
+		if inUse.Addr() == a2.Addr() {
+			p2.Block()
+		} else {
+			p1.Block()
+		}
+		blockAt := time.Now()
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			if roundTripWithin(ctx, client, env, 1*time.Second) {
+				return time.Since(blockAt), true
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return 0, false
+	}
+
+	const runs = 5
+	var got []time.Duration
+	misses := 0
+	for i := 0; i < runs; i++ {
+		d, ok := oneRun(t)
+		if !ok {
+			misses++
+			t.Errorf("run %d/%d: no recovery within 45 s", i+1, runs)
+			continue
+		}
+		got = append(got, d)
+		t.Logf("  pinned-alt run %d/%d: recovered in %v", i+1, runs, d.Round(10*time.Millisecond))
+	}
+	sort.Slice(got, func(a, b int) bool { return got[a] < got[b] })
+	var median, lo, hi time.Duration
+	if len(got) > 0 {
+		median = got[len(got)/2]
+		lo, hi = got[0], got[len(got)-1]
+	}
+	t.Logf("RESULT ip-block-solomon-pinned n=%d recovered=%d misses=%d median=%v min=%v max=%v",
+		runs, len(got), misses, median.Round(10*time.Millisecond), lo.Round(10*time.Millisecond), hi.Round(10*time.Millisecond))
+}

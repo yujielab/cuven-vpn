@@ -48,11 +48,16 @@ var (
 // Config describes one Cuven WireGuard profile. Every envelope uses version 3,
 // so the relay must run version 3 as well.
 type Config struct {
-	Endpoint      string
-	PrivateKey    string
-	PeerPublicKey string
-	PresharedKey  string
-	TransportKey  string
+	Endpoint string
+	// AlternateEndpoints are additional relay "host:port" endpoints (numeric host) the carrier race may use in
+	// every client mode, appended after the primary endpoint's addresses and de-duplicated. Empty by default.
+	// They come from the code's "ha" field (cuvenpayload) and stay pinned across a reconnect re-resolve, so a
+	// poisoned or empty lookup of the primary never drops them.
+	AlternateEndpoints []string
+	PrivateKey         string
+	PeerPublicKey      string
+	PresharedKey       string
+	TransportKey       string
 	// HTTPS3 carries the envelopes over an authenticated CONNECT-UDP
 	// request. ServerName overrides the TLS server name taken from
 	// Endpoint; without a pin the certificate must be valid for it and
@@ -442,11 +447,14 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	if len(endpoints) == 0 {
 		return nil, errors.New("Cuven relay did not resolve to a usable address")
 	}
+	pinned := parsePinnedAlternates(cfg.AlternateEndpoints)
+	endpoints = mergeEndpoints(endpoints, pinned)
 	caches := cfg.SessionCaches
 	if caches == nil {
 		caches = NewSessionCaches()
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
+	m.pinned = pinned
 	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
@@ -1238,6 +1246,63 @@ func resolveEndpoints(ctx context.Context, endpoint string) ([]netip.AddrPort, e
 		}
 	}
 	return endpoints, nil
+}
+
+// maxEndpoints bounds the relay address set the carrier race runs over (primary-resolved plus pinned alternates):
+// up to 3 resolved A/AAAA plus up to 2 pinned alternates.
+const maxEndpoints = 5
+
+// endpointResolveTimeout bounds a reconnect's re-resolution of the primary endpoint so a hanging DNS answer cannot
+// stall failover; the pinned alternates and last-known-good set remain usable meanwhile.
+const endpointResolveTimeout = 5 * time.Second
+
+// parsePinnedAlternates parses numeric "host:port" alternates, dropping anything non-numeric, zoned or malformed
+// (the code layer already validates them; this is defence in depth). The order is preserved and duplicates removed.
+func parsePinnedAlternates(specs []string) []netip.AddrPort {
+	var out []netip.AddrPort
+	seen := map[netip.AddrPort]bool{}
+	for _, spec := range specs {
+		host, port, err := net.SplitHostPort(spec)
+		if err != nil {
+			continue
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil || addr.Zone() != "" {
+			continue
+		}
+		value, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || value == 0 {
+			continue
+		}
+		ap := netip.AddrPortFrom(addr.Unmap(), uint16(value))
+		if !seen[ap] {
+			seen[ap] = true
+			out = append(out, ap)
+		}
+	}
+	return out
+}
+
+// mergeEndpoints returns primary followed by the entries of extra not already present, capped at maxEndpoints.
+// It preserves order (resolved/last-known-good first, then pinned), so the carrier race keeps trying the primary
+// addresses first and falls back to the pinned alternates.
+func mergeEndpoints(primary, extra []netip.AddrPort) []netip.AddrPort {
+	out := make([]netip.AddrPort, 0, maxEndpoints)
+	seen := map[netip.AddrPort]bool{}
+	add := func(list []netip.AddrPort) {
+		for _, ap := range list {
+			if len(out) == maxEndpoints {
+				return
+			}
+			if !seen[ap] {
+				seen[ap] = true
+				out = append(out, ap)
+			}
+		}
+	}
+	add(primary)
+	add(extra)
+	return out
 }
 
 func decodeKey(encoded string) ([32]byte, error) {

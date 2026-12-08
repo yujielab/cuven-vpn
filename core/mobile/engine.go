@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/netip"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,6 +135,10 @@ type Engine struct {
 	// with HTTPS/3: transportAuto, transportPreferTCP or
 	// transportHTTPS3Only.
 	transport int64
+	// alternateEndpoints is the newline-/comma-separated list of extra numeric "host:port" relay addresses (the
+	// code's "ha" field) for the next start, raced alongside the primary endpoint by the core in every mode.
+	// Empty by default, so the default behaviour is unchanged (SetAlternateEndpoints).
+	alternateEndpoints string
 	// tunnelCC is the 隧道拥塞控制 choice for the next start (SetTunnelCC); auto is 自动's state when it is 3.
 	tunnelCC int64
 	auto     ccAuto
@@ -369,6 +374,28 @@ func (e *Engine) SetObfuscationLevel(level int64) error {
 	return nil
 }
 
+// SetAlternateEndpoints records the extra numeric "host:port" relay addresses (the code's "ha" field) for the next
+// start, as a newline-, comma- or space-separated list. They are raced alongside the primary endpoint by the core
+// in every mode, giving multi-address IP-block recovery even for a single pinned-IP (标准/高安全/智能) client. An
+// empty list leaves the default single-endpoint behaviour unchanged. The entries are validated by the wg layer.
+func (e *Engine) SetAlternateEndpoints(list string) error {
+	quiet()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.alternateEndpoints = list
+	return nil
+}
+
+// alternateEndpointList returns the alternates chosen for the next start.
+func (e *Engine) alternateEndpointList() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.alternateEndpoints
+}
+
 // RelayCoverLevel returns the level the server granted on the current connection: -1 when
 // the engine is not running, 0 when the server sends no cover (an older Cuven relay,
 // Hysteria 2, or level 0), else 1 or 2.
@@ -535,6 +562,15 @@ func (e *Engine) StartWireGuard(endpoint, privateKey, peerPublicKey, presharedKe
 	return nil
 }
 
+// splitAlternateEndpoints splits a newline-, comma- or space-separated list of "host:port" relay alternates into a
+// slice, dropping empty entries. The wg layer validates each entry (parsePinnedAlternates); an empty string gives
+// no alternates, so the default behaviour is unchanged.
+func splitAlternateEndpoints(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return r == '\n' || r == ',' || r == ' ' || r == '\t' || r == '\r'
+	})
+}
+
 // backendSpec is one protocol's backend, ready to open: StartWireGuard's and StartRome's, and a switch's.
 type backendSpec struct {
 	// blockLAN and highSecurity are the flags it runs with (a switch keeps the run's strictest).
@@ -552,6 +588,7 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 		p.presharedKey, p.transportKey
 	mtu, blockLAN, highSecurity, https3 := p.mtu, p.blockLAN, p.highSecurity, p.https3
 	serverName, certificatePin, shaping := p.serverName, p.certificatePin, p.shaping
+	alternates := splitAlternateEndpoints(e.alternateEndpointList())
 	pin, err := parseCertificatePin(certificatePin)
 	if err != nil {
 		return backendSpec{}, err
@@ -582,21 +619,22 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
 	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
-			Endpoint:       endpoint,
-			PrivateKey:     privateKey,
-			PeerPublicKey:  peerPublicKey,
-			PresharedKey:   presharedKey,
-			TransportKey:   transportKey,
-			HTTPS3:         https3,
-			ServerName:     serverName,
-			CertificatePin: pin,
-			SizePolicy:     sizePolicy,
-			Carriers:       carriers,
-			Hint:           currentHint(),
-			SessionCaches:  caches.wg,
-			Obfuscation:    level,
-			TunnelCC:       tunnelCC,
-			CCChooser:      ccChooser,
+			Endpoint:           endpoint,
+			AlternateEndpoints: alternates,
+			PrivateKey:         privateKey,
+			PeerPublicKey:      peerPublicKey,
+			PresharedKey:       presharedKey,
+			TransportKey:       transportKey,
+			HTTPS3:             https3,
+			ServerName:         serverName,
+			CertificatePin:     pin,
+			SizePolicy:         sizePolicy,
+			Carriers:           carriers,
+			Hint:               currentHint(),
+			SessionCaches:      caches.wg,
+			Obfuscation:        level,
+			TunnelCC:           tunnelCC,
+			CCChooser:          ccChooser,
 			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,

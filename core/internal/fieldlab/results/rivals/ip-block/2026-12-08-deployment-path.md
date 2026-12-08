@@ -121,8 +121,8 @@ Realizes the free, zero-code lead. Does NOT cover 高安全模式/智能模式 u
    - `ss -Hlnu 'sport = :443'` → UDP bound (expect `[::]:443`, which covers v4
      via dual-stack sockets); `ss -Hlnt 'sport = :443'` → TCP decoy bound.
    - `cuvenctl help` lists code/client management (the VPS management script
-     installed to `/usr/local/sbin/cuvenctl`, `:38`; fetched at install, not in
-     this repo). There is no in-repo `cuvenctl` and no Go `status` binary.
+     at `scripts/vps/cuvenctl`, installed to `/usr/local/sbin/cuvenctl`,
+     `cuven-install.sh:38`). There is no separate Go `status` binary.
    - Client side: confirm the DNS name resolves to BOTH families
      (`dig +short A relay.example.com` and `dig +short AAAA …` both non-empty),
      then from a dual-stack client blackhole one family and confirm the app
