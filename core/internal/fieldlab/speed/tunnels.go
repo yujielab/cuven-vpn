@@ -192,8 +192,12 @@ func serveSolomon(spec string) error {
 	}
 	// The 68 s page stall: the netstack keeps no TIME_WAIT (tunnel.SetNoTimeWait); after
 	// ExperimentalSet, which turns every feature it was not given off, its no-timewait row included).
-	if os.Getenv("CUVEN_NO_TIMEWAIT") == "1" {
+	// On by default; CUVEN_NO_TIMEWAIT=0 keeps gVisor's 60 s (a row of the old behaviour).
+	switch os.Getenv("CUVEN_NO_TIMEWAIT") {
+	case "1":
 		tunnel.SetNoTimeWait(true)
+	case "0":
+		tunnel.SetNoTimeWait(false)
 	}
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {

@@ -75,9 +75,16 @@ type termSpec struct {
 // earlyReady reports whether a tunnel with cfg may return from Open before its first carrier is authorized, and
 // speculate on it: the switch, 标准 with TCP-TERM and its optimistic open, HTTPS/3 as the first carrier, 握手合并
 // (so the WireGuard peer exists and stages packets), the app's word that the relay granted spc, and no post-quantum
-// rotation.
+// rotation, and a certificate pin (the pin-only rule).
+//
+// The pin-only rule: a speculative stream carries a device connection's destination and first bytes before the
+// relay has shown it holds the relay key (its 200 to the CONNECT-UDP request). With a pin only the relay's own
+// certificate completes the handshake, so nothing leaves before that 200 to any other server; with a name and the
+// system's CAs alone, any certificate a CA issued for the name (a mis-issuance, an interception appliance the device
+// trusts) would receive them. Such a configuration keeps today's order: the 200 first.
 func earlyReady(cfg Config, carriers []Carrier, coalescing bool) bool {
 	return tcpTermSpeculative.Load() && tcpTermOptimistic.Load() && cfg.HTTPS3 && cfg.TCPTermination &&
+		len(cfg.CertificatePin) != 0 &&
 		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && coalescing &&
 		len(carriers) > 0 && carriers[0] == CarrierHTTPS3
 }

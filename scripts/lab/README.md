@@ -323,3 +323,16 @@ Each host also runs its paths' socks cost rows (about 1 h in all), and host 1 ru
     `.md` files into `FINAL/standalone/<OUT name>/`.
 - **Plan.** `plan N` schedules all of it: each path, each restricted row and each standalone script is a job, and
   the longest job goes to the least loaded host first.
+
+## The speculative first flight's tell check (`final-tell.sh`)
+
+The speculative first flight stays off by default until this check decides it. `scripts/lab/final-tell.sh OUT` (as `final.sh standalone OUT final-tell.sh` calls it)
+compares three openings against one in-process relay serving a generated decoy site: Solomon with the switch off,
+Solomon with it on, and headless Chromium loading the site over HTTP/3. It runs at two windows (350 ms and 1 s) and
+scores them with the advlab battery.
+
+- **What it needs:** Go, Chromium (`CUVEN_CHROMIUM`; Playwright's build by default) and a non-loopback IPv4 address.
+  No root (it also runs under `final.sh`'s sudo).
+- **How long it takes:** about 6 minutes at the default `TELL_N=100` (TELL_N, TELL_WINDOWS and TELL_OBF, so final.sh's N never changes it) (0.1 h in `STANDALONE`). It writes `final-tell.md` and `final-tell.json` at the top of OUT.
+- **What counts as a tell:** "spec vs browser" scoring above "off vs browser". If "off vs browser" is already at the
+  ceiling, the result is undecided.
