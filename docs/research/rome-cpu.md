@@ -225,6 +225,58 @@ No gVisor fork is needed.
   wireguard-go TUN coalesces with a virtio-net header where the kernel allows it. The harness's socket pair does
   neither, so its floor overstates the lab's TUN cost.
 
+## The relay on a 20 Mbit/s upload
+
+The lab's ul20 cell measured the relay at 21.8 CPU-s/GB against HY2's server at 18.8. That is n=10, twice, and Rome
+was 15–20 % behind both times.
+
+### Reproducing it
+
+core/internal/romecost runs the real hysteria v2.14.0 server and client, built from the pinned tag, against Rome's
+relay and client. Each runs in its own process, with 40 ms each way.
+
+- **The default client** writes 16 KiB at a time. The gap was then only 7 %: 19.45 against 18.18, n=3.
+- **The product client** writes about one TCP segment (1240 B) per write, which is one HTTP/3 DATA frame.
+  ROMECOST_UP_WRITE=1240 reproduces that, and the gap becomes the lab's: 56.5 against 47.4 (+19 %, n=2).
+
+### The cause
+
+With one frame per packet, the relay did this for every received packet:
+
+- parsed one frame header, one locked stream Read per byte, with a few allocations;
+- wrote once to the destination.
+
+On the same upload, Rome's relay made 193k write syscalls and HY2's server 101k. HY2 reads the QUIC stream into
+32 KiB and writes whatever has arrived.
+
+### The fix: quic-go patch 44 and readahead-relay
+
+`http3.Stream.SetReadAhead` puts a 32 KiB read-ahead buffer under the frame parser and parses headers from memory,
+without allocations. A Read that has bytes goes on with every DATA frame already buffered, and never waits for more.
+
+The relay switch rexp:readahead-relay applies it to Rome's carrier Q flows only, so Solomon's streams are untouched.
+The bytes on the wire do not change.
+
+Relay CPU-s/GB, ul20 with 1240-byte writes, 40 ms each way:
+
+| Configuration | Relay | HY2 server |
+|---|---|---|
+| base (n=2) | 56.5 | 47.4 |
+| readahead-relay (n=3, against base 52.9) | 50.4 | |
+| readahead-relay, ack-every-relay=192, ackdec (n=10 alternated, CI95) | 51.5 ± 2.6 | 47.6 ± 1.5 |
+
+- **Write syscalls** fall from 73k to 38k.
+- **No regression,** base → switch, n=3: dl20 25.05 → 25.18, flows10 5.57 → 5.56, dlmax 8.40 → 8.49.
+
+### What is left: +8 %
+
+Rome's uplink now carries about as many packets as HY2's (~63k at this scale). Writing two segments at a time did not
+help: 52.4 against 51.2, with more packets.
+
+The remaining difference is batching per wakeup. Each relay Read gets about 2 packets where HY2's gets about 4, so
+there are still about twice the destination writes. That depends on how soon each server's reader goroutine runs
+after a packet arrives. Closing it would mean delaying reads on purpose, at a latency cost. That is not proposed.
+
 ## The fair cost cell
 
 The smoke compared two different things. Rome ran as the product client: a kernel TUN, the engine and gVisor. HY2
