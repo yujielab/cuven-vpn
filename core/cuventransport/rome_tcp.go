@@ -151,6 +151,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 		if exp.On(romeCoalesceExp) {
 			str.SetDeferFrameHeaders(true) // coalesce-relay (rome_recover.go; quic-go patch 43)
 		}
+		romeReadAhead(str)
 		st.w, st.halfClose = str, true
 		st.end = func(reset bool) {
 			if reset {
@@ -217,6 +218,7 @@ func (s *RomeServer) pipeH3(w http.ResponseWriter, conn net.Conn, rc *romeConn, 
 		str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return
 	}
+	romeReadAhead(str)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { // client to destination
