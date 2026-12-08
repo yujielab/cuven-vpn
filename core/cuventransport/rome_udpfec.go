@@ -40,8 +40,16 @@ var RomeFECLevels = []fec.Level{
 // NewRomeFECSession is a udpfec FECSession: Solomon's, with RomeFECLevels.
 func NewRomeFECSession(port FECPort, limiter FECLimiter, counters *FECCounters) *FECSession {
 	s := NewFECSession(port, limiter, counters, false)
-	s.SetLevelTable(RomeFECLevels)
+	if romeFECOwnLevels() {
+		s.SetLevelTable(RomeFECLevels)
+	}
 	return s
+}
+
+// romeFECOwnLevels reports whether udpfec uses Rome's tables; exp:udpfec-levels=default keeps Solomon's (A/B).
+func romeFECOwnLevels() bool {
+	v, _ := exp.Value("udpfec-levels")
+	return v != "default"
 }
 
 // romeFECPort is an FECSession's port over one session stream's HTTP Datagrams. SendFEC runs under the
@@ -148,6 +156,54 @@ type RomeFECSender struct {
 	// Split counts payloads sent in pieces; Total, when set, too (a relay's count across its sessions).
 	Split atomic.Uint64
 	Total *atomic.Uint64
+
+	// The share of payloads split, smoothed, picks the level table: a split payload is lost when any of its pieces
+	// is, so it needs RomeFECLevelsSplit's denser top level (UDP lab, n=3, 10 % loss: PMTUD origin 8.7 Mbit/s with
+	// RomeFECLevels against 10.7 with the denser row).
+	mu    sync.Mutex
+	share float64
+	dense bool
+}
+
+// RomeFECLevelsSplit is RomeFECLevels with DefaultLevels' top row (8 sources, 3 repairs), for a sender whose payloads
+// are mostly split.
+var RomeFECLevelsSplit = []fec.Level{
+	{MaxLoss: 0.001},
+	{MaxLoss: 0.015, Step: 32, Repairs: 2},
+	{MaxLoss: 0.04, Step: 16, Repairs: 2},
+	{MaxLoss: 0.08, Step: 16, Repairs: 3},
+	{MaxLoss: 1, Step: 8, Repairs: 3},
+}
+
+// The split share's smoothing and the hysteresis of the table switch.
+const (
+	romeFECSplitGain  = 1.0 / 64
+	romeFECDenseAbove = 0.3
+	romeFECLeanBelow  = 0.1
+)
+
+// note records whether a payload was split and switches s's table when the share crosses a threshold.
+func (t *RomeFECSender) note(s *FECSession, split bool) {
+	if !romeFECOwnLevels() {
+		return
+	}
+	x := 0.0
+	if split {
+		x = 1
+	}
+	t.mu.Lock()
+	t.share += (x - t.share) * romeFECSplitGain
+	var table []fec.Level
+	switch {
+	case !t.dense && t.share > romeFECDenseAbove:
+		t.dense, table = true, RomeFECLevelsSplit
+	case t.dense && t.share < romeFECLeanBelow:
+		t.dense, table = false, RomeFECLevels
+	}
+	t.mu.Unlock()
+	if table != nil {
+		s.SetLevelTable(table)
+	}
 }
 
 // RomeFECSplit counts the relay's UDP payloads sent in pieces across its Rome sessions.
@@ -158,12 +214,14 @@ var RomeFECSplit atomic.Uint64
 func (t *RomeFECSender) Send(s *FECSession, msg []byte, datagramRoom int) bool {
 	room := min(RomeFECMessageRoom(datagramRoom), fec.MaxProtected)
 	if len(msg) <= room {
+		t.note(s, false)
 		return s.Send(msg)
 	}
 	pieces := rome.Fragments(msg, uint16(t.id.Add(1)), room)
 	if pieces == nil {
 		return false
 	}
+	t.note(s, true)
 	t.Split.Add(1)
 	if t.Total != nil {
 		t.Total.Add(1)

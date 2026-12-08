@@ -44,6 +44,7 @@ func labArms() []labArm {
 		{"default", "", ""},
 		{"udpfec", "udpfec", ""},
 		{"all", romeAllExp, "losstol"},
+		{"udpfec-deflevels", "udpfec,udpfec-levels=default", ""},
 		{"all-nofec", strings.Replace(romeAllExp, ",udpfec", "", 1), "losstol"},
 	}
 	pick := os.Getenv("ROME_UDP_LAB_ARMS")

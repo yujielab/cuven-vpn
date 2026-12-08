@@ -30,13 +30,13 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # Per each session's report (lead, 2026-12-08): connect, cc, recovery (and its server-cost line), goodput, FEC, CPU (procs=1: the client's
 # GOMAXPROCS while a Rome backend runs, which overrides the fair cost cell's GOMAXPROCS for Rome-all's client).
 ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
-  pipeline early-flows
+  pipeline early-flows t-lowat
   cc:losstol cc-rttconfirm cc-drain cc-lt-police cc-resume cexp:up-cc=losstol
   recover-keep recover-probe recover-probe-relay recover-fresh recover-retry recover-redial recover-return-q
   pmtu1500 ackdec rexp:nofullpad
   udpfec
   cexp:procs=1
-  cexp:coalesce rexp:coalesce-relay cexp:ack-every=1024 rexp:ack-every-relay=192 rexp:gc-relay=50 relay:-rome-resume-session-kb=8192
+  cexp:coalesce rexp:coalesce-relay cexp:ack-every=256 rexp:ack-every-relay=192 rexp:gc-relay=50 relay:-rome-resume-session-kb=8192
   rexp:readahead-relay
 "}
 # ---------------------------------------------------------------------------------------------------------------
