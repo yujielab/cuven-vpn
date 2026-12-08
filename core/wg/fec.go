@@ -26,6 +26,9 @@ const fecRecoveredOrdered = 4096
 // carrier.
 func (m *carrierManager) newCarrierFEC(ac *activeCarrier) {
 	c, h3 := ac.conn.(*https3Carrier)
+	if h3 && labReliableDebug.Load() != nil {
+		go c.labDebugLoop(m) // a lab aid (reliable_debug.go)
+	}
 	if !h3 || !ac.conn.relayFeatures().Granted(cuventransport.NegFEC) {
 		return
 	}

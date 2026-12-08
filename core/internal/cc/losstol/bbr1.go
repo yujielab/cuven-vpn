@@ -26,6 +26,8 @@ type BBR1 struct {
 	hint  atomic.Uint64
 	// published is floorEff for other goroutines (AmbientLoss).
 	published atomic.Uint64
+	// labRate is the core's pacing rate at the last round's end, for other goroutines (LabPacingRate).
+	labRate atomic.Uint64
 
 	minRTT      time.Duration
 	minRTTStamp time.Time
@@ -217,6 +219,7 @@ func (b *BBR1) endRound(now time.Time) {
 	}
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
+	b.labRate.Store(math.Float64bits(b.inner.PacingRate()))
 }
 
 func (b *BBR1) Window() int {
@@ -240,3 +243,7 @@ func (b *BBR1) PacingRate() float64 {
 	}
 	return b.inner.PacingRate() * b.compensation()
 }
+
+// LabPacingRate is the core's pacing rate in bytes per second at the end of the last round, before the loss
+// compensation (a lab aid, safe from any goroutine).
+func (b *BBR1) LabPacingRate() float64 { return math.Float64frombits(b.labRate.Load()) }
