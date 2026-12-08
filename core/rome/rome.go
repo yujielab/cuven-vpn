@@ -39,6 +39,14 @@ const (
 // MaxFlowID is the largest flow ID a client may use; larger values are reserved (spec §6.1, §7.2).
 const MaxFlowID = 1<<32 - 1
 
+// The experiment udpfec's HTTP Datagram flow IDs (SettingUDPFEC), from the range §9.3 reserves above MaxFlowID: a
+// numbered UDP payload (sequence number, optional loss report and NACK, then an HTTP Datagram payload as §7.2 has it)
+// and a repair over earlier ones. A receiver that did not take FEC up drops them as unknown flows (§7.2).
+const (
+	FECDataFlowID   = 1 << 32
+	FECRepairFlowID = 1<<32 + 1
+)
+
 // Header field names (spec §12). HTTP/2 and HTTP/3 field names are lowercase on the wire; net/http canonicalizes
 // them, so servers and clients compare them case-insensitively.
 const (

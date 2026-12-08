@@ -565,6 +565,7 @@ func (s *Session) readCapsules(a *attachment) {
 			s.windowLimit.Store(streamWindowLimit(set))
 			s.settingsSeen.Store(true)
 			s.tickets.Remember(set, a.c.ServerH3Settings())
+			s.udp.settings(a, set)
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)
 			if err != nil {
@@ -803,6 +804,7 @@ func (s *Session) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.stats
+	st.UDP = s.udp.counters()
 	st.ActiveFlows = 0
 	for _, f := range s.flows {
 		if f.active() {
