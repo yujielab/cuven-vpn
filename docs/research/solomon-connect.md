@@ -56,7 +56,7 @@ TIME_WAIT 0 is safe across the TUN, for three reasons:
 
 The same argument holds for Rome and Hysteria 2, which share the netstack. TestTCPSameTupleAfterRemoteClose fails
 with the switch off (8 s timeout) and passes with it on (0.9 s per case, including two 300 ms pauses).
-On by default since b0 (lead 2026-12-09), with the off switch kept for one release.
+On by default since 2895e299 (lead 2026-12-09), with the off switch kept for one release.
 
 ## 3. Warm connect (capped cell)
 
