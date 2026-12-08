@@ -421,17 +421,23 @@ final class VPNController: ObservableObject {
             // The promoted Cuven Solomon alternate is saved as the primary now: the extension still
             // reads the Hysteria 2 configuration, which it cannot start. The Hysteria 2 keys go only
             // once that save succeeded; a failed save is tried again at the next launch, nothing lost.
-            if let promotedReference, let existing, manager === existing, let profile = savedProfile {
-                do {
-                    let primary = Enrollment(profile: profile, reference: promotedReference)
-                    try await writeConfiguration(primary: primary, onDemand: existing.isOnDemandEnabled, manager: existing)
-                    setEnrollment(primary)
-                    for reference in Set(hysteriaReferences) { KeychainCredential.remove(reference: reference) }
-                    try? await existing.loadFromPreferences()
-                } catch {
-                    // Tried again at the next launch.
+            if let promotedReference, let existing, manager === existing {
+                if let profile = savedProfile {
+                    do {
+                        let primary = Enrollment(profile: profile, reference: promotedReference)
+                        try await writeConfiguration(primary: primary, onDemand: existing.isOnDemandEnabled,
+                                                     manager: existing)
+                        setEnrollment(primary)
+                        for reference in Set(hysteriaReferences) { KeychainCredential.remove(reference: reference) }
+                        try? await existing.loadFromPreferences()
+                        notice = [HysteriaMigration.promotedText, notice].compactMap { $0 }.joined(separator: "\n")
+                    } catch {
+                        // Tried again at the next launch.
+                    }
+                } else {
+                    // The alternate does not decode either: removed as an Hysteria 2 configuration is.
+                    await removeHysteriaConfiguration(existing)
                 }
-                notice = [HysteriaMigration.promotedText, notice].compactMap { $0 }.joined(separator: "\n")
             }
             // No configuration of this app was read (none exists, or it is unreadable): a restored
             // 对比测试 run belongs to none and ends.
@@ -2131,6 +2137,10 @@ extension VPNController {
         let wanted = TunnelRoutingPolicy(profiles: [profile], localNetwork: localNetworkVerdict).excludeLocalNetworks
         guard migrating || (configured.includeAllNetworks && configured.excludeLocalNetworks != wanted) else { return }
         let running = tunnelRunning
+        // Without all-network routing, traffic would leave outside the tunnel while it restarts (as
+        // saving while connected is refused then): the migration waits until the tunnel is down. This
+        // runs again on network changes and when the app returns to the foreground.
+        if running && !configured.includeAllNetworks { return }
         busy = true
         defer { busy = false }
         if running {

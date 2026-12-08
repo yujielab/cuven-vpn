@@ -313,7 +313,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
     func migratingLocalNetworkDefault() throws -> VPNProfile? {
         guard localNetworkDefault < Self.currentLocalNetworkDefault, !blockLAN else { return nil }
         return try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, port: port, serverName: serverName,
+            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: true, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
