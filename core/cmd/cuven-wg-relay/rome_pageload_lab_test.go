@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
@@ -36,27 +37,18 @@ import (
 //
 // CUVEN_ROME_PAGE_RTTS (ms, default 80,150,300), CUVEN_ROME_PAGE_N (runs per RTT, default 3) and CUVEN_ROME_EXP
 // (core/rome/exp switches, set in this process for client and relay alike) pick the cell.
+// CUVEN_ROME_PAGE_LOSS (per-mille random loss per direction, or "ge" for the matrix's bursty cell) adds loss, and
+// CUVEN_ROME_RELAY_ARGS adds relay flags.
 
-// pathEmu relays UDP between one client and the relay with delay and a rate limit in each direction.
+// pathEmu relays UDP between one client and the relay through two advlab emulate.Links (the matrix's own path
+// model: delay, rate, BDP queue, loss or Gilbert-Elliott), one per direction.
 type pathEmu struct {
-	conn  *net.UDPConn
-	relay *net.UDPAddr
-	delay time.Duration
-	rate  float64 // bytes per second
-	queue time.Duration
-
+	conn   *net.UDPConn
 	mu     sync.Mutex
 	client *net.UDPAddr
-	up     *net.UDPConn
-	ctx    context.Context
 }
 
-type emuLink struct {
-	mu   sync.Mutex
-	free time.Time // when the bottleneck is next free
-}
-
-func startPathEmu(t *testing.T, relay string, rtt time.Duration, mbit float64) *pathEmu {
+func startPathEmu(t *testing.T, relay string, cfg emulate.Config, seed uint64) *pathEmu {
 	t.Helper()
 	ra, err := net.ResolveUDPAddr("udp4", relay)
 	if err != nil {
@@ -70,13 +62,12 @@ func startPathEmu(t *testing.T, relay string, rtt time.Duration, mbit float64) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); c.Close(); up.Close() })
+	t.Cleanup(func() { c.Close(); up.Close() })
 	_ = c.SetReadBuffer(8 << 20)
 	_ = up.SetReadBuffer(8 << 20)
-	e := &pathEmu{conn: c, relay: ra, delay: rtt / 2, rate: mbit * 1e6 / 8, queue: max(rtt, 50*time.Millisecond), up: up, ctx: ctx}
-	go e.pump(c, func(b []byte) { _, _ = up.Write(b) }, true)
-	go e.pump(up, func(b []byte) {
+	e := &pathEmu{conn: c}
+	go e.pump(c, emulate.NewLink(cfg, seed), func(b []byte) { _, _ = up.Write(b) }, true)
+	go e.pump(up, emulate.NewLink(cfg, seed+1), func(b []byte) {
 		e.mu.Lock()
 		to := e.client
 		e.mu.Unlock()
@@ -89,8 +80,7 @@ func startPathEmu(t *testing.T, relay string, rtt time.Duration, mbit float64) *
 
 func (e *pathEmu) addr() netip.AddrPort { return e.conn.LocalAddr().(*net.UDPAddr).AddrPort() }
 
-func (e *pathEmu) pump(src *net.UDPConn, send func([]byte), fromClient bool) {
-	var l emuLink
+func (e *pathEmu) pump(src *net.UDPConn, link *emulate.Link, send func([]byte), fromClient bool) {
 	type pkt struct {
 		b  []byte
 		at time.Time
@@ -116,19 +106,11 @@ func (e *pathEmu) pump(src *net.UDPConn, send func([]byte), fromClient bool) {
 			e.client = from
 			e.mu.Unlock()
 		}
-		now := time.Now()
-		l.mu.Lock()
-		start := l.free
-		if start.Before(now) {
-			start = now
-		}
-		if start.Sub(now) > e.queue { // tail drop past a one-RTT queue
-			l.mu.Unlock()
+		quic, long := emulate.QUICClassifier(buf[:n])
+		at, why := link.Process(time.Now(), emulate.Packet{Size: n + 28, QUIC: quic, QUICLong: long})
+		if why != emulate.Delivered {
 			continue
 		}
-		l.free = start.Add(time.Duration(float64(n+28) / e.rate * float64(time.Second)))
-		at := l.free.Add(e.delay)
-		l.mu.Unlock()
 		select {
 		case ch <- pkt{b: slices.Clone(buf[:n]), at: at}:
 		default:
@@ -192,10 +174,10 @@ type romeBench struct {
 	sess   *romeclient.Session
 }
 
-func startRomeBench(t *testing.T, rtt time.Duration) *romeBench {
+func startRomeBench(t *testing.T, cfg emulate.Config, seed uint64) *romeBench {
 	t.Helper()
 	r := startDualRelay(t, true)
-	emu := startPathEmu(t, r.addr, rtt, 20)
+	emu := startPathEmu(t, r.addr, cfg, seed)
 	link := r.link
 	link.Port = emu.addr().Port()
 	s := romeclient.New(romeclient.Config{Link: link, Order: []romeclient.CarrierKind{romeclient.CarrierQ}})
@@ -261,8 +243,16 @@ func (b *romeBench) page(ctx context.Context, seed uint64, hosts int) (time.Dura
 		return 0, err
 	}
 	errs := make(chan error, hosts)
+	burst := time.Now()
 	for i := 1; i < hosts; i++ {
-		go func() { _, _, err := b.fetch(ctx, i, sizes[i]); errs <- err }()
+		go func() {
+			first, all, err := b.fetch(ctx, i, sizes[i])
+			if os.Getenv("CUVEN_ROME_PAGE_TRACE") != "" && err == nil {
+				fmt.Printf("TRACE host %2d size %6d first %4dms done %4dms (at %4dms)\n", i, sizes[i],
+					first.Milliseconds(), all.Milliseconds(), time.Since(burst).Milliseconds())
+			}
+			errs <- err
+		}()
 	}
 	var first error
 	for range hosts - 1 {
@@ -304,40 +294,53 @@ func TestRomePageEmulation(t *testing.T) {
 	exp.Set(os.Getenv("CUVEN_ROME_EXP"))
 	t.Cleanup(func() { exp.Set("") })
 	n := envInts("CUVEN_ROME_PAGE_N", []int{3})[0]
+	// CUVEN_ROME_PAGE_LOSS: per-mille random loss per direction (0, 10, 30) or "ge" for the matrix's bursty cell.
+	losses := strings.Split(os.Getenv("CUVEN_ROME_PAGE_LOSS"), ",")
 	for _, ms := range envInts("CUVEN_ROME_PAGE_RTTS", []int{80, 150, 300}) {
-		rtt := time.Duration(ms) * time.Millisecond
-		t.Run(fmt.Sprintf("rtt%d", ms), func(t *testing.T) {
-			var ttfbs, pages []time.Duration
-			for run := range n {
-				t.Run(strconv.Itoa(run), func(t *testing.T) {
-					b := startRomeBench(t, rtt)
-					ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
-					defer cancel()
-					var firsts []time.Duration
-					for i := range 10 {
-						first, _, err := b.fetch(ctx, i, 1000)
+		for _, loss := range losses {
+			rtt := time.Duration(ms) * time.Millisecond
+			cfg := emulate.Config{Delay: rtt / 2, RateBps: 20e6}
+			name := fmt.Sprintf("rtt%d", ms)
+			if loss == "ge" {
+				cfg.GE = &emulate.GilbertElliott{PGoodToBad: 0.01, PBadToGood: 0.25, LossBad: 0.5}
+				name += "-ge"
+			} else if pm, _ := strconv.Atoi(loss); pm > 0 {
+				cfg.Loss = float64(pm) / 1000
+				name += fmt.Sprintf("-loss%.1f%%", cfg.Loss*100)
+			}
+			t.Run(name, func(t *testing.T) {
+				var ttfbs, pages []time.Duration
+				for run := range n {
+					t.Run(strconv.Itoa(run), func(t *testing.T) {
+						b := startRomeBench(t, cfg, uint64(run)*7+1)
+						ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+						defer cancel()
+						var firsts []time.Duration
+						for i := range 10 {
+							first, _, err := b.fetch(ctx, i, 1000)
+							if err != nil {
+								t.Fatal(err)
+							}
+							firsts = append(firsts, first)
+						}
+						if _, err := b.page(ctx, 1, 50); err != nil {
+							t.Fatalf("warm-up page: %v", err)
+						}
+						p, err := b.page(ctx, 1, 50)
 						if err != nil {
 							t.Fatal(err)
 						}
-						firsts = append(firsts, first)
-					}
-					if _, err := b.page(ctx, 1, 50); err != nil {
-						t.Fatalf("warm-up page: %v", err)
-					}
-					p, err := b.page(ctx, 1, 50)
-					if err != nil {
-						t.Fatal(err)
-					}
-					ttfbs = append(ttfbs, median(firsts))
-					pages = append(pages, p)
-					t.Logf("run %d: new-flow first byte %v (%.2f RTT), page %v", run, median(firsts),
-						float64(median(firsts))/float64(rtt), p)
-				})
-			}
-			if len(pages) > 0 {
-				t.Logf("RESULT rtt=%dms exp=%q n=%d first-byte p50 %v (%.2f RTT) page p50 %v all %v",
-					ms, exp.String(), len(pages), median(ttfbs), float64(median(ttfbs))/float64(rtt), median(pages), pages)
-			}
-		})
+						ttfbs = append(ttfbs, median(firsts))
+						pages = append(pages, p)
+						t.Logf("run %d: new-flow first byte %v (%.2f RTT), page %v", run, median(firsts),
+							float64(median(firsts))/float64(rtt), p)
+					})
+				}
+				if len(pages) > 0 {
+					t.Logf("RESULT %s exp=%q n=%d first-byte p50 %v (%.2f RTT) page p50 %v all %v",
+						name, exp.String(), len(pages), median(ttfbs), float64(median(ttfbs))/float64(rtt), median(pages), pages)
+				}
+			})
+		}
 	}
 }
