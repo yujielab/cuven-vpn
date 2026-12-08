@@ -267,6 +267,10 @@ type Result struct {
 	BucketNs int64   `json:"bucket_ns,omitempty"`
 	Samples  []int64 `json:"samples,omitempty"`
 	DiedAt   int64   `json:"died_at,omitempty"`
+	// Series is the bytes per 500 ms of a "series" download and Reconnects how often its connection was redialled
+	// (throttle.go).
+	Series     []int64 `json:"series,omitempty"`
+	Reconnects int     `json:"reconnects,omitempty"`
 }
 
 func drive(spec string) error {
@@ -297,6 +301,8 @@ func drive(spec string) error {
 		r, err = realtime(ctx, job)
 	case "h3-down":
 		r, err = h3Download(ctx, job)
+	case "series": // throttle.go
+		r, err = series(ctx, job)
 	default:
 		err = fmt.Errorf("unknown job %q", job.Kind)
 	}
