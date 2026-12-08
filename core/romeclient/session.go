@@ -55,6 +55,8 @@ type Session struct {
 	waiting     atomic.Int32  // opens waiting for an attachment (recover.go: demand)
 	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
 	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
+	qSeen       atomic.Bool   // carrier Q carried the session on this network (recover-return-q, recover.go)
+	returned    *attachment   // a Q attachment returnToQ made, for run to install (under mu)
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
 	resumeBytes atomic.Int64
@@ -128,17 +130,19 @@ func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (
 	if s.cfg.HighSecurity || !s.cfg.AllowEarly || gate != nil {
 		early = nil
 	}
-	onlyT := false
-	a, err := s.attachWith(ctx, ticket, early, wantNew, false, gate)
+	only := CarrierKind(0)
+	a, err := s.attachWith(ctx, ticket, early, wantNew, 0, gate)
 	if errors.Is(err, errUnheard) {
 		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now, when
 		// the order has it. A Q-only order dials Q again without 0-RTT instead: T is never dialed against it.
-		onlyT = slices.Contains(carrierOrder(&s.cfg), CarrierT)
+		if slices.Contains(carrierOrder(&s.cfg), CarrierT) {
+			only = CarrierT
+		}
 		ticket, _, _ = s.tickets.Take()
-		a, err = s.attachWith(ctx, ticket, nil, wantNew, onlyT, gate)
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, only, gate)
 	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
-		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT, gate)
+		a, err = s.attachWith(ctx, nil, nil, wantNew, only, gate)
 	}
 	return a, err
 }
@@ -146,14 +150,14 @@ func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (
 // errUnheard is an early carrier Q whose server sent nothing within T's head start.
 var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
 
-func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
-	onlyT bool, gate *standbyGate) (*attachment, error) {
+func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew bool,
+	only CarrierKind, gate *standbyGate) (*attachment, error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cfg := &s.cfg
-	if onlyT {
+	if only != 0 { // this carrier alone
 		t := s.cfg
-		t.Order = []CarrierKind{CarrierT}
+		t.Order = []CarrierKind{only}
 		cfg = &t
 	}
 	c, err := dialRace(dctx, cfg, s.tickets.TLSCache(), early)
@@ -347,6 +351,7 @@ func (s *Session) install(a *attachment) bool {
 	s.gen++
 	a.gen = s.gen
 	s.stats.Carrier, s.stats.Early = a.c.Kind(), a.early
+	s.noteCarrier(a) // recover-return-q (recover.go)
 	if a.resumed {
 		s.stats.Resumed++
 	}
@@ -394,8 +399,27 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 func (s *Session) run(a *attachment) {
 	for {
 		reason := s.supervise(a)
+		returned := s.takeReturned() // recover-return-q (recover.go): a Q attachment that replaced a
 		if s.ctx.Err() != nil {
+			if returned != nil {
+				returned.kill()
+			}
 			return
+		}
+		if returned != nil {
+			if reason == reconnectReturnQ || reason == ReconnectDeadPath { // T dies on the server's GOAWAY 3
+				if !s.install(returned) {
+					a.kill()
+					return
+				}
+				a.kill()
+				a = returned
+				continue
+			}
+			returned.kill() // a path change or a GOAWAY: attach as usual
+		}
+		if reason == ReconnectPathChange {
+			s.qSeen.Store(false) // a new network has not shown that QUIC works
 		}
 		detached := false
 		if reason == ReconnectDeadPath && s.keeps(a) {
@@ -695,11 +719,15 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 	idleUntil := s.cfg.Now().Add(idleKeepalive())
 	var pingID, ticks uint64
 	wasActive := false
-	var checkSince time.Time // a Check's PING is out: the path is dead without a PONG within deadAfter
+	var checkSince time.Time               // a Check's PING is out: the path is dead without a PONG within deadAfter
+	returned, stopReturn := s.returnToQ(a) // recover-return-q (recover.go): nil without it
+	defer stopReturn()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return 0
+		case <-returned:
+			return reconnectReturnQ
 		case <-a.dead:
 			return ReconnectDeadPath
 		case <-a.c.Done():

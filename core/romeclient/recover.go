@@ -366,3 +366,107 @@ func dialTCP(ctx context.Context, cfg *Config, d *net.Dialer, addr string) (net.
 		}
 	}
 }
+
+// recover-return-q[=ms]: a session that carrier Q carried on this network and that an outage moved to carrier T
+// (the race after the outage prefers whichever answers first, and remembers QUIC as blocked when Q lagged) tries Q
+// alone again in the background: the first try ms (1000) after T was installed, then at doubling intervals, at most
+// returnTries times. A Q connection that attaches resumes the session on itself (the server then ends T's with
+// GOAWAY 3); a failed try leaves T in place. A path change forgets that Q worked. Cost: one QUIC handshake per try.
+const (
+	expReturnQ     = "recover-return-q"
+	returnFirstDef = time.Second
+	returnTries    = 6
+	// returnGrace is how long a try still attaching may finish once T died: the server ends T's connection with
+	// GOAWAY 3 as soon as the try's session request arrives, which can be before its 200 reaches the client.
+	returnGrace = 2 * time.Second
+	// reconnectReturnQ is supervise's reason for a Q attachment that returnToQ made (internal, never an engine's).
+	reconnectReturnQ ReconnectReason = -1
+)
+
+// noteCarrier records, at install, that carrier Q carried the session.
+func (s *Session) noteCarrier(a *attachment) {
+	if a.c.Kind() == CarrierQ {
+		s.qSeen.Store(true)
+	}
+}
+
+// returnToQ starts recover-return-q's tries for a, an attachment on carrier T: ready closes when a Q attachment is
+// waiting in s.returned. stop ends the tries and waits for them, so run sees every attachment they made.
+func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) {
+	first, ok := expMillis(expReturnQ, returnFirstDef, 100*time.Millisecond, time.Minute)
+	order := carrierOrder(&s.cfg)
+	if !ok || a.c.Kind() != CarrierT || !s.qSeen.Load() || len(order) == 0 || order[0] != CarrierQ {
+		return nil, func() {}
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	ch, exited := make(chan struct{}), make(chan struct{})
+	var trying atomic.Bool
+	crash.Go("romeclient.returnToQ", func() {
+		defer close(exited)
+		wait := first
+		for range returnTries {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			wait *= 2
+			trying.Store(true)
+			next, err := s.attachOnly(ctx, CarrierQ)
+			trying.Store(false)
+			if err != nil {
+				continue
+			}
+			if ctx.Err() != nil { // supervise returned meanwhile: run attaches as usual
+				next.kill()
+				return
+			}
+			s.mu.Lock()
+			s.returned = next
+			s.mu.Unlock()
+			close(ch)
+			return
+		}
+	})
+	return ch, func() {
+		gone := a.isDead()
+		select {
+		case <-a.c.Done():
+			gone = true
+		default:
+		}
+		if gone && trying.Load() {
+			t := time.NewTimer(returnGrace)
+			select {
+			case <-exited:
+			case <-t.C:
+			}
+			t.Stop()
+		}
+		cancel()
+		<-exited
+	}
+}
+
+// takeReturned is the Q attachment returnToQ left for run, if any.
+func (s *Session) takeReturned() *attachment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.returned
+	s.returned = nil
+	return a
+}
+
+// attachOnly attaches the session on carrier kind alone, never in 0-RTT, with a ticket when one is kept (a spent
+// one is dropped and the key used, as attach does). A refusal here does not end the session: the caller's
+// attachment still carries it.
+func (s *Session) attachOnly(ctx context.Context, kind CarrierKind) (*attachment, error) {
+	ticket, _, _ := s.tickets.Take()
+	a, err := s.attachWith(ctx, ticket, nil, false, kind, nil)
+	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
+		a, err = s.attachWith(ctx, nil, nil, false, kind, nil)
+	}
+	return a, err
+}

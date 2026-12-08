@@ -461,6 +461,8 @@ func TestReconnect(t *testing.T) {
 		t.Logf("run %d: %.0f ms; attempts %d (failed so far %d); carrier %v; reconnections %d during the outage, %d in all; flows lost %d, resumed %d; sent into the outage: %s",
 			i, ms, attempts.Load(), failed.Load(), after.Carrier, during.Reconnections-before.Reconnections,
 			after.Reconnections-before.Reconnections, after.FlowsLost, after.FlowsResumed, wire)
+		time.Sleep(3 * time.Second) // recover-return-q: the carrier once the session settled
+		t.Logf("run %d: carrier 3 s later %v", i, s.Stats().Carrier)
 		s.Close()
 	}
 	t.Logf("RECONNECT exp=%s carrier=%q outage=%v: %s", set, os.Getenv("CUVEN_RECOVERY_CARRIER"), outage, summary(figures))
