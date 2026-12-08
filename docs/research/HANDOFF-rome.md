@@ -36,7 +36,6 @@ Branch `claude/r18-fable-rome`; the sha is in the PAUSED line sent to the lead (
 4. `ParseUDPOpen` rejects unknown flag bits (ends the session): FEC must be negotiated in `ROME_SETTINGS`.
 5. losstol's loss probe falsely resets the floor about 9 % of the time at 3 % loss (simulated).
 6. cc.patch and recovery.patch BOTH call their fork change "patch 36": renumber one when merging.
-7. The cc and udp worktree commits carry the wrong trailer; only the diffs are kept here, so re-commit with the right one.
 8. recovery (in-process kernel-path emulation `recoverylab`, n=3, 80 ms): reconnect after a 10 s outage Q 1642 ms →
    83 ms with `recover-keep` (+`recover-probe`,`recover-probe-relay`: 3 s blackout stall 3.3–4.3 s → 3.1 s, no
    reconnection); carrier T 1317 → 546 ms at best. Cost: about 5 small probes/s for ≤15 s under demand. Existing
@@ -59,5 +58,4 @@ FIELDLAB_BIN=/root/lab/bin MATRIX_COST=0 scripts/lab/matrix.sh /root/lab/rome-fu
 # exit 3 = stopped at a checkpoint: rerun the same command. Quick A/B: replace -n 10 by -quick, one path, and add
 # rows like "Rome-X=carrier:auto,exp:pipeline,relay:-rome-quic-cc=losstol".
 ```
-Row keys and limits: `scripts/lab/README.md` (Rome section). Rival rows already stored: see the lead's brief
-(matrix-final A/B); none exist for policed, bloated, RPM or realtime, so those HY2 cells must be measured here.
+Row keys: `scripts/lab/README.md` (Rome section). No stored HY2 rows exist for policed, bloated, RPM or realtime.
