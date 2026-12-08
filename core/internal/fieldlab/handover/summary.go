@@ -15,7 +15,7 @@ var figures = map[string][]struct {
 	key    string
 	higher bool
 }{
-	"down": {{"resume_ms", false}, {"stall_ms", false}, {"goodput_mbit", true}, {"survived", true}, {"pre_mbit", true}},
+	"down": {{"resume_ms", false}, {"recover_ms", false}, {"goodput_mbit", true}, {"stall_ms", false}, {"survived", true}, {"pre_mbit", true}},
 	"new":  {{"first_ok_ms", false}, {"outage_ms", false}, {"ok_share", true}, {"p50_ms", false}, {"p95_ms", false}},
 }
 
@@ -82,16 +82,16 @@ func Summarize(recs []Record) string {
 					continue
 				}
 				fmt.Fprintf(&b, "\nPaired, %s minus the row (mean difference [95 %% interval], pairs):\n\n| row |", ref)
-				for _, c := range cols[:3] {
+				for _, c := range cols[:4] {
 					b.WriteString(" " + c.key + " |")
 				}
-				b.WriteString("\n|---|" + strings.Repeat("---|", 3) + "\n")
+				b.WriteString("\n|---|" + strings.Repeat("---|", 4) + "\n")
 				for _, name := range rows {
 					if name == ref || len(byRow[name]) == 0 {
 						continue
 					}
 					fmt.Fprintf(&b, "| %s |", name)
-					for _, c := range cols[:3] {
+					for _, c := range cols[:4] {
 						var diffs []float64
 						for i, r := range byRow[ref] {
 							if o, ok := byRow[name][i]; ok {

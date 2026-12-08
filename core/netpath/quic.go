@@ -41,6 +41,8 @@ type QUICConn struct {
 	active     *pathConn
 	onWrite    func()
 	closeOnce  sync.Once
+	// standby is the path Prepare validated ahead of a migration (warm.go); its socket is in sockets.
+	standby *standbyPath
 	// hopped is set by the first Hop (D15-I8, 实验性). Only then are retired
 	// sockets released (release.go); a connection that never hops keeps
 	// stage 11's behaviour: retired sockets stay open until Close and every
@@ -161,6 +163,9 @@ func (c *QUICConn) Target() netip.AddrPort {
 func (c *QUICConn) migrate(ctx context.Context, hint Hint, target netip.AddrPort) error {
 	if !hint.Supports(target.Addr()) {
 		return ErrMigrationUnsupported
+	}
+	if c.switchPrepared(hint, target) { // warm.go: a standby path validated ahead of time
+		return nil
 	}
 	c.mu.Lock()
 	if c.openSocketsLocked() >= MaxPaths || len(c.sockets) >= maxRetained || c.active == nil {

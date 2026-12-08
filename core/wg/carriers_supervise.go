@@ -46,6 +46,8 @@ type supervisor struct {
 	// preTimer drops a pre-dial started on suspicion that no stall followed; suspectAt rate-limits those.
 	preTimer  *time.Timer
 	suspectAt time.Time
+	// warm is the warm standby path's state (carriers_warm.go; R18 prototype, default off).
+	warm warmSup
 }
 
 // stormState is the reconnect storm guard (R4's hostile-relay audit): a relay that grants every carrier and drops
@@ -87,6 +89,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 	defer func() {
 		s.dropPredial()
 		stopTimer(&s.rot.timer)
+		stopTimer(&s.warm.timer)
 		stopTimer(&s.upgradeTimer)
 		stopTimer(&s.healthyTimer)
 		stopTimer(&s.throttle.windowTimer)
@@ -143,6 +146,10 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			m.healthy(s)
 		case <-timerC(s.rot.timer):
 			m.rotationDue(ctx, s)
+		case <-m.warm.ch:
+			m.handleWarm(ctx, s)
+		case <-timerC(s.warm.timer):
+			m.handleWarm(ctx, s)
 		}
 	}
 }

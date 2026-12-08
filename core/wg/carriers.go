@@ -265,6 +265,8 @@ type carrierManager struct {
 	throttleView atomic.Pointer[ThrottleView]
 	// pref is the mid-session carrier preference (carrier_switch.go, R17).
 	pref carrierPref
+	// warm is the warm standby path (carriers_warm.go; R18 prototype, default off).
+	warm warmManager
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -289,6 +291,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		fail:         func(error) {},
 	}
 	m.pref.ch = make(chan struct{}, 1)
+	m.warm.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)
