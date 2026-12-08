@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/hy2"
@@ -156,13 +157,38 @@ func openWithLimits(ctx context.Context, relay relayTransport, options Options, 
 	return t, nil
 }
 
+// noTimeWait is SetNoTimeWait's switch, read by each netstack opened afterwards.
+var noTimeWait atomic.Bool
+
+// On by default (a bug fix, lead 2026-12-09); SetNoTimeWait(false) keeps gVisor's 60 s for one release.
+func init() { noTimeWait.Store(true) }
+
+// SetNoTimeWait (on by default; the 68 s page stall, latency track 0e4b288) gives the netstacks opened afterwards
+// no TIME_WAIT. The netstack is the active closer of every connection whose destination closes first, and gVisor
+// hands a new SYN for a pair in TIME_WAIT only to a listening endpoint; behind a forwarder there is none, so the SYN
+// (and each retransmission) of a device connecting again from the same address and port to the same destination
+// was dropped for gVisor's default 60 s. Safe here because the peer is the device's own stack across the TUN:
+//   - the final ACK of the device's FIN is still sent (it leaves while the FIN is processed, before the zero-length
+//     TIME_WAIT timer fires); if it is lost, the device's retransmitted FIN finds no endpoint and gets a reset,
+//     which closes a socket the app has already closed;
+//   - no old segment can arrive late: the TUN neither reorders nor duplicates, the device is the passive closer
+//     and cannot reuse the pair until its LAST_ACK ends, and everything it sent before its FIN arrives before it.
+//
+// Shared code (Solomon, Rome, Hysteria 2 all run this netstack); the reasoning holds for each.
+func SetNoTimeWait(on bool) { noTimeWait.Store(on) }
+
 func (t *Tunnel) configure() tcpip.Error {
 	st := t.stack
 	// The iOS extension has its own memory budget. Bound both directions of
 	// each split TCP flow so a slow remote stream applies backpressure.
 	tcpSend := tcpip.TCPSendBufferSizeRangeOption{Min: 4096, Default: tcpBufferSize, Max: tcpBufferSize}
 	tcpReceive := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4096, Default: tcpBufferSize, Max: tcpBufferSize}
-	for _, opt := range []tcpip.SettableTransportProtocolOption{&tcpSend, &tcpReceive} {
+	opts := []tcpip.SettableTransportProtocolOption{&tcpSend, &tcpReceive}
+	if noTimeWait.Load() {
+		tcpTimeWait := tcpip.TCPTimeWaitTimeoutOption(0)
+		opts = append(opts, &tcpTimeWait)
+	}
+	for _, opt := range opts {
 		if err := st.SetTransportProtocolOption(tcp.ProtocolNumber, opt); err != nil {
 			return err
 		}

@@ -98,6 +98,10 @@ type https3Options struct {
 	ackDecimation bool
 	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
 	trm func() bool
+	// flight, when set, runs once the 1-RTT CONNECT-UDP request and its capsules have been written, before the
+	// relay's answer (the speculative first flight, tcpterm_speculative.go). The function it returns takes the
+	// request's outcome: the carrier, or nil when it failed.
+	flight func(*https3Pending) func(*https3Carrier)
 	// junk sends netpath.DialQUICJunk's random datagram before the first Initial (Config.InitialJunk).
 	junk bool
 	// headStart is the race's head start for TCP (carrierManager.headStart): the 快速恢复连接 liveness bound on a
@@ -263,7 +267,7 @@ var _ carrierConn = (*https3Carrier)(nil)
 
 // https3ClientQUICConfig is the carrier's QUIC configuration before the persona and careful resume adjust it.
 func https3ClientQUICConfig(opts https3Options) *quic.Config {
-	return &quic.Config{
+	c := &quic.Config{
 		// The smallest Initial QUIC allows (RFC 9000 §14.1), so the first flight crosses a 1280-byte path MTU (IPv6's
 		// minimum, a cellular 464XLAT path to an IPv4 relay): at quic-go's default 1280 it is 1308-1328 B on the wire
 		// and such a path drops it all (TestFieldWANConnect). PMTUD grows the packets afterwards.
@@ -284,6 +288,8 @@ func https3ClientQUICConfig(opts https3Options) *quic.Config {
 		// quic-go patch 28 (SetQUICAckDecimation): acknowledge the relay's bulk downstream every 10 packets.
 		AckDecimation: opts.ackDecimation,
 	}
+	applyProbeCeiling(c) // 断网快速恢复 (outage_recover.go), off by default
+	return c
 }
 
 // dialHTTPS3 runs phase 1: the QUIC handshake and the relay's SETTINGS.
@@ -554,6 +560,15 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 			stopped = true
 		}
 	}
+	var resolve func(*https3Carrier)
+	if !early && !stopped && p.opts.flight != nil {
+		resolve = p.opts.flight(p)
+		defer func() {
+			if resolve != nil {
+				resolve(nil)
+			}
+		}()
+	}
 	response, err := stream.ReadResponse()
 	if err != nil {
 		// Only an answer is a rejection: a stream the relay ends without one
@@ -648,6 +663,10 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
 	crash.Go("wg/https3:509 carrier.receiveCapsules", func() { carrier.receiveCapsules() })
 	crash.Go("wg/https3:510 carrier.writeLoop", func() { carrier.writeLoop() })
+	if resolve != nil {
+		resolve(carrier)
+		resolve = nil
+	}
 	return carrier, codec, nil
 }
 

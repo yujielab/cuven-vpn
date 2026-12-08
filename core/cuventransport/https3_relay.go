@@ -151,6 +151,9 @@ type HTTPS3Options struct {
 	DisableTCPCarrier bool
 	// MaxCoverLevel is the highest cover level granted, 0..2. Zero grants none.
 	MaxCoverLevel int
+	// ProbeCeiling (断网快速恢复, quic-go patch 37; outage_recover.go) is the probe ceiling of the connections that
+	// carry an authorized Cuven Solomon session; zero (the default) keeps quic-go's backoff.
+	ProbeCeiling time.Duration
 	// BBRCongestionControl sends with BBR (the local quic-go's port of
 	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
 	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
@@ -290,7 +293,7 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // budget, and they never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
-	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome}
+	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -343,7 +346,8 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
-			romeProbeDemand(conn, false) // recover-probe-relay: only a Rome session's connection probes at the ceiling
+			romeProbeDemand(conn, false)                        // recover-probe-relay: only a Rome session's connection probes at the ceiling
+			solomonProbeDemand(conn, relay.probeCeiling, false) // and only a Solomon session's with -quic-probe-ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
 			return context.WithValue(ctx, quicConnKey{}, conn)
@@ -383,6 +387,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	}
 	if d, ok := romeProbeCeiling(); ok {
 		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
+	}
+	if opts.ProbeCeiling > 0 { // 断网快速恢复 (outage_recover.go): Solomon's ceiling, armed per connection
+		config.ProbeCeiling, config.ProbeCeilingWindow = opts.ProbeCeiling, solomonProbeWindow
 	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
@@ -514,6 +521,9 @@ type https3Slot struct {
 	claimed   atomic.Bool
 	// trm is the connection's carrier session's TCP-TERM streams while a session granted trm runs (tcp_term.go).
 	trm atomic.Pointer[tcpTermSession]
+	// trmGate is closed once the connection's CONNECT-UDP request has decided trm (stored above, or not granted):
+	// a speculative CONNECT stream waits on it (tcp_term_speculative.go).
+	trmGate trmGate
 	// active counts the requests HTTP/3 is handling on the connection.
 	active atomic.Int32
 	// Guarded by admission.mu.
@@ -1134,6 +1144,8 @@ type https3Relay struct {
 	decoy  http.Handler
 	early  *earlyData  // REL-1b (early_relay.go); nil: CONNECT-UDP takes no 0-RTT.
 	rome   *RomeServer // May be nil.
+	// probeCeiling is HTTPS3Options.ProbeCeiling > 0: an authorized Solomon session's connection probes at it.
+	probeCeiling bool
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
 	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
 	allow0RTT bool
@@ -1192,7 +1204,15 @@ func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bo
 	}
 	trm := slot.trm.Load()
 	if trm == nil {
-		return false
+		// r18 cold connect: a stream sent in the same flight as the CONNECT-UDP request, before that request's
+		// handler stored the session (tcp_term_speculative.go). Anything else stays the decoy's.
+		var refused bool
+		if trm, refused = h.awaitSpeculative(w, r, slot); refused {
+			return true
+		}
+		if trm == nil {
+			return false
+		}
 	}
 	authorization, ok := trm.awaitAuthorization(r.Context())
 	if !ok || authorization == "" {
@@ -1329,6 +1349,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
 	raiseCarrierWindow(w)
+	solomonProbeDemand(conn, h.probeCeiling, true) // 断网快速恢复 (outage_recover.go); nothing without it
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.
@@ -1427,12 +1448,14 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			// 1-RTT keys exist: quic-go queues it).
 			conn.RaiseMaxIncomingStreams(min(n, tcpTermSessionStreams))
 		}
+		slot.trmGate.decide()
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 		if !early {
 			// The loss-tolerant downlink controller, also before the 200, so the session's first downlink bytes use it.
 			h.hub.applyTrmDownlink(conn, granted)
 		}
 	}
+	slot.trmGate.decide() // without trm: a waiting speculative stream gets its 503 now
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.hub.firstFlightPadding)

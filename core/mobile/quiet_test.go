@@ -73,12 +73,17 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetCarrierSwitch":            func() { SetCarrierSwitch(true, true) },
 		"SetFlowFairQueue":            func() { SetFlowFairQueue(true) },
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
-		"Engine.PathAtRisk":           func() { engine.PathAtRisk() },
-		"SetIdleQuiet":                func() { SetIdleQuiet(true) },
-		"SetSleepTrim":                func() { SetSleepTrim(true) },
-		"Engine.NetworkChanged":       func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
-		"Engine.PathCostChanged":      func() { engine.PathCostChanged(0) },
-		"Engine.SetTunnelCC":          func() { _ = NewEngine().SetTunnelCC(0) },
+		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
+		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
+		"Engine.RelayGrantedSpeculative": func() {
+			engine.RelayGrantedSpeculative()
+		},
+		"Engine.PathAtRisk":      func() { engine.PathAtRisk() },
+		"SetIdleQuiet":           func() { SetIdleQuiet(true) },
+		"SetSleepTrim":           func() { SetSleepTrim(true) },
+		"Engine.NetworkChanged":  func() { engine.NetworkChanged(true, "en0", 1, 1, 4) },
+		"Engine.PathCostChanged": func() { engine.PathCostChanged(0) },
+		"Engine.SetTunnelCC":     func() { _ = NewEngine().SetTunnelCC(0) },
 		"Engine.CheckConnection": func() {
 			engine.CheckConnection()
 		},

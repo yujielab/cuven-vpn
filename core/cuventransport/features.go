@@ -82,6 +82,7 @@ const (
 	NegE4C   NegBit = 20 // ENVELOPE-V4 §4.1a: with ev4, ChaCha20-Poly1305 instead of AES-256-GCM (client lacks hardware AES)
 	NegTrm   NegBit = 21 // TCP-TERM (DECISIONS #7): the relay terminates TCP on CONNECT streams, 标准模式 only
 	NegBB1   NegBit = 22 // Solomon push: the relay sends this session's downlink with BBRv1 (lossy or long paths)
+	NegSpc   NegBit = 23 // r18 cold connect: with trm, the relay serves CONNECT streams sent before the session's 200
 	// NegRC is R18 robustness's PROPOSAL (not assigned by the lead yet; a high position so it cannot collide with a
 	// lane taking the next free one): reliable carriage, the session's envelopes as capsules on the request stream
 	// under a loss-tolerant controller (reliable_carriage.go). HTTPS/3 only.
@@ -98,7 +99,7 @@ const (
 var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
-	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1",
+	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1", NegSpc: "spc",
 	NegOrd: "ord", NegRC: "rc",
 }
 

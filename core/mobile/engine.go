@@ -601,6 +601,8 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
 			Mode:           termMode,
+			// The speculative first flight (speculative.go): only with TCP 加速 in effect and the app's word.
+			RelayGrantedSpeculative: speculativeConfig(termOn),
 			// Page-load latency (flowstart_switch.go): flow-start priority, on by default.
 			FlowFairQueue: flowFair,
 			// Solomon push (push_defaults.go): loss repair and flow-start duplication in 标准.

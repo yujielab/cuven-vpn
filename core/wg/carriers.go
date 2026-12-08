@@ -151,6 +151,10 @@ type carrierManager struct {
 	recentCopies dupSeen
 	// trm is TCP-TERM's state (tcpterm.go), nil when off.
 	trm *tcpTerm
+	// flightWritten, with the speculative first flight (tcpterm_speculative.go), is closed when the tunnel's first
+	// HTTPS/3 CONNECT-UDP request has been written; nil otherwise.
+	flightWritten     chan struct{}
+	flightWrittenOnce sync.Once
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
 	addressRace bool
 	// sequentialCarriers starts a carrier only after the one before it failed (Config.SequentialCarriers): no two
@@ -267,6 +271,8 @@ type carrierManager struct {
 	throttleView atomic.Pointer[ThrottleView]
 	// pref is the mid-session carrier preference (carrier_switch.go, R17).
 	pref carrierPref
+	// hib is idle hibernation (carriers_hibernate.go, R18 prototype, default off).
+	hib hibernateState
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -291,6 +297,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		fail:         func(error) {},
 	}
 	m.pref.ch = make(chan struct{}, 1)
+	m.hib.wakeCh = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)
@@ -550,6 +557,9 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	switch kind {
 	case cuventransport.Data:
+		if testDropReceived != nil && testDropReceived(payload) {
+			return 0, false // a test's lost datagram
+		}
 		if isWireGuardResponse(payload) {
 			m.noteResponse(payload)
 		}
@@ -569,6 +579,10 @@ func (m *carrierManager) open(item inboundItem, dst []byte) (int, bool) {
 	}
 	return 0, false
 }
+
+// testDropReceived, set only by tests before a tunnel opens, loses the received messages it returns true for, as a
+// lossy path loses their datagrams.
+var testDropReceived func(payload []byte) bool
 
 func (m *carrierManager) ack(token []byte) {
 	if len(token) != cuventransport.TokenSize {
@@ -734,6 +748,9 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 		}
 	}
 	for i, data := range buffers {
+		if m.hibernateHoldMessage(data) { // R18 prototype: no carrier while hibernated
+			continue
+		}
 		if m.obf.holdData(data) {
 			continue
 		}
@@ -768,6 +785,9 @@ func (m *carrierManager) sendDataTagged(payload []byte, tag sendq.Tag) {
 
 // sendDataOn is sendDataTagged on ac.
 func (m *carrierManager) sendDataOn(ac *activeCarrier, payload []byte, tag sendq.Tag) {
+	if hibDebug && len(payload) >= 4 {
+		dbg("%p wg out type=%d len=%d ac=%p", m, payload[0], len(payload), ac)
+	}
 	wire, framing, err := m.sendFramedTagged(ac, cuventransport.Data, payload, tag)
 	if err != nil {
 		return
@@ -1088,6 +1108,7 @@ func (m *carrierManager) shutdown() {
 		// finalizers never run and the device, this manager and the Tunnel
 		// are never freed (TestTunnelCollectedAfterClose).
 		m.peerKeepalive.Store(nil)
+		m.hib.setKeepalive.Store(nil) // the same cycle through dev (carriers_hibernate.go)
 	})
 }
 
