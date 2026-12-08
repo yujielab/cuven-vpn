@@ -10,6 +10,9 @@
 //	                 anyway (quic-go patch 36). The minimum itself only ever falls.
 //	cc-drain         BBRv1: PROBE_BW's drain phase lasts until the bytes in flight are down to the BDP (QUICHE's
 //	                 drain_to_target), so a queue the sender built is emptied once per gain cycle.
+//	cc-qcap          bbrq, bbr1 and losstol: the queue cap (core/internal/cc/qcap, Cuven Solomon's -downlink-queue-cap):
+//	                 while the path shows a standing queue of the sender's own making, the bytes in flight are cut
+//	                 to hold it at about an eighth of the minimum RTT; with no queue the sender is untouched.
 //	cc-lt-plain      losstol is the controller Cuven Solomon's TCP-TERM has (losstol.NewQUIC: over plain BBRv1,
 //	                 learning from every queue-free round, decaying every round), for an A/B against Rome's.
 //	cc-lt-probe=N    losstol: the uncompensated loss probe runs one round in N instead of one in 16; 0: never.
@@ -27,6 +30,7 @@ import (
 	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/qcap"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
@@ -53,6 +57,17 @@ func Valid(name string) bool {
 // New returns a new controller for the sender name with the experiment switches in force; an unknown name is bbrq,
 // Rome's default.
 func New(name string) congestion.Controller {
+	c := newSender(name)
+	if name != NewReno && exp.On("cc-qcap") {
+		c = qcap.Wrap(c, qcap.Config{Futile: true})
+	}
+	return c
+}
+
+// Switched reports whether a switch in force changes BBRv1 itself, so that bbr1 is no longer the fork's BBRv1.
+func Switched() bool { return exp.On("cc-rttconfirm") || exp.On("cc-drain") || exp.On("cc-qcap") }
+
+func newSender(name string) congestion.Controller {
 	switch name {
 	case NewReno:
 		return congestion.NewReno()

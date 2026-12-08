@@ -8,7 +8,6 @@ import (
 	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
-	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // Turbo mode (极速模式, ROME-v1 §9.2): a fixed-rate sender with a circuit breaker, granted per session on carrier Q
@@ -40,11 +39,11 @@ type ccState struct {
 func (s *RomeServer) defaultCC() congestion.Controller { return romecc.New(s.opts.QUICSender) }
 
 // relayHasDefault reports whether a new connection already runs Rome's default sender: the relay's -quic-cc, which
-// offers bbr1 and newreno only. A BBRv1 switch (cc-rttconfirm, cc-drain) makes Rome's bbr1 differ from the relay's.
+// offers bbr1 and newreno only. A BBRv1 switch (cc-rttconfirm, cc-drain, cc-qcap) makes Rome's bbr1 differ from the relay's.
 func (s *RomeServer) relayHasDefault() bool {
 	switch s.opts.QUICSender {
 	case romecc.BBR1:
-		return s.bbr && !exp.On("cc-rttconfirm") && !exp.On("cc-drain")
+		return s.bbr && !romecc.Switched()
 	case "newreno":
 		return !s.bbr
 	}

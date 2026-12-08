@@ -28,6 +28,7 @@ type simPath struct {
 	policeRate  float64       // a token bucket before the FIFO, bytes per second; 0: none
 	policeBurst float64       // its depth, bytes
 	decimate    bool          // the receiver decimates its ACKs (patch 28)
+	ackBurst    time.Duration // ACKs reach the sender only at multiples of this (aggregation on the return path); 0: none
 }
 
 type simFlow struct {
@@ -314,7 +315,11 @@ func (s *sim) receive(f *simFlow, pn int64) {
 func (s *sim) sendAck(f *simFlow) {
 	a := &simAck{pns: f.pending, largest: f.rcvLargest, delay: s.now - f.rcvLargestAt}
 	f.pending, f.ackTimer = nil, 0
-	s.push(simEvent{at: s.now + s.path.owd, kind: evAck, f: f, ack: a})
+	at := s.now + s.path.owd
+	if b := s.path.ackBurst; b > 0 {
+		at = (at + b - 1) / b * b
+	}
+	s.push(simEvent{at: at, kind: evAck, f: f, ack: a})
 }
 
 func (s *sim) onAck(f *simFlow, a *simAck) {
