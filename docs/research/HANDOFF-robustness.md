@@ -46,7 +46,6 @@ ordering (0.64). Open: ord's slow start; rc under NewReno (no FOCI tell) unmeasu
 regression unmeasured. State: prototype pinned for the n=10 runs at 9429b37; the small-message rule is in the
 commit adding this file. Touched packages' tests pass; internal/registry fails only on tcp-stripe's unregistered
 labels and NEG 41.
-
 ## 2. Sub-sessions (all push to this same branch; briefs in docs/research/r18-robustness/BRIEF-*.md)
 
 - sub tcp-stripe (session_01GV2vmHUoSvENHKy58JcCTH): no PAUSED line; stripe.go and NEG 41 `stp` pushed; registry rows missing
