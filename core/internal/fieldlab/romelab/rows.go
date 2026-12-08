@@ -107,6 +107,15 @@ type Files struct {
 
 func (r Rome) Name() string { return r.Label }
 
+// NoUDP implements speed.UDPless: the lab client's SOCKS5 offers CONNECT only (its UDP is fixed forwarders, -udp),
+// so the UDP cells do not run it. The product client carries the device's UDP from its TUN device.
+func (r Rome) NoUDP() string {
+	if r.Product {
+		return ""
+	}
+	return "cuven-rome-labclient's SOCKS5 has no UDP ASSOCIATE (the product-client row carries UDP)"
+}
+
 // Reference implements speed.Referencer.
 func (r Rome) Reference() bool { return r.Ref }
 
