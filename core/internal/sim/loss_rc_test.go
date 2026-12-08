@@ -31,6 +31,18 @@ func envList(key, def string) []string {
 	return strings.Split(v, ",")
 }
 
+// applySimPacketSize applies SIM_PKT (the carriers' QUIC packet size, e.g. 1452 as the lab's PMTUD finds on a 1500-byte
+// path; cuventransport.SetSimInitialPacketSize) and returns the path's MaxPayload for it (0: unlimited).
+func applySimPacketSize(t *testing.T) int {
+	n := envInt("SIM_PKT", 0)
+	if n == 0 {
+		return 0
+	}
+	cuventransport.SetSimInitialPacketSize(uint16(n))
+	t.Cleanup(func() { cuventransport.SetSimInitialPacketSize(0) })
+	return n + 20
+}
+
 func envInt(key string, def int) int {
 	if n, err := strconv.Atoi(os.Getenv(key)); err == nil {
 		return n
@@ -88,7 +100,8 @@ func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uin
 	relayOpt, reset := lossArm(arm)
 	defer reset()
 	synctest.Test(t, func(t *testing.T) {
-		imp := Impairment{RateBps: 20e6, Delay: time.Duration(envInt("SIM_OWD_MS", 40)) * time.Millisecond, Loss: loss, Overhead: 28}
+		imp := Impairment{RateBps: 20e6, Delay: time.Duration(envInt("SIM_OWD_MS", 40)) * time.Millisecond, Loss: loss, Overhead: 28,
+			MaxPayload: applySimPacketSize(t)}
 		path := NewPath(imp, imp, seed)
 		stack, err := StartStackWith(path, StackOptions{Relay: relayOpt})
 		if err != nil {
