@@ -4,7 +4,8 @@ Branch `solomon-goodput`. Every switch is off by default. In-process evidence on
 
 ## Switches (final row)
 
-Final row keys (no commas): `env:CUVEN_R18_LEANWIRE=1 env:CUVEN_R18_CODEL_SHARE=0.25 env:CUVEN_R18_SOLCC=drain+confirm`.
+Final row keys (no commas): `env:CUVEN_R18_LEANWIRE=1 env:CUVEN_R18_CODEL_SHARE=0.25`. The row also carries cc's
+`env:CUVEN_R18_SOLCC=drain+confirm`.
 
 | Switch | Where | What |
 |---|---|---|
@@ -78,33 +79,61 @@ CoDel share sweep, final row (n=3):
 | 0.5 | 17.65 | 40.2 |
 | 1.0 | 17.65 | 83.1 |
 
-## Larger TUN MTU
+## Larger inner MTU (stopped; for a later push)
 
-Per inner packet, Solomon carries 166 B of overhead:
+The lead stopped this work on 2026-12-09 SGT. It costs too much risk for the gain in this push.
 
-| Header | Bytes |
-|---|---|
-| Outer IP/UDP | 28 |
-| Outer QUIC | ≈26 |
-| HTTP/3 prefix | 2 |
-| Envelope v4 | 21 |
-| WireGuard | 32 |
-| Inner IP/UDP | 28 |
-| Inner QUIC | 29 |
+### Gains
 
-On a 1500 B path the h3 ceiling is therefore at most about 17.8 for any inner MTU, about the same as HY2's.
+- **h3.** The overhead per inner packet is 166 B:
 
-- **Measured.** TUN 1376 with patch 41 (1472 B outer packets, fast PMTUD) gives 17.68–17.78, against 17.51–17.62
-  at TUN 1280 (n=3), a gain of 0.9 %.
-- **Largest fit.** The largest inner MTU that fits one outer datagram is 1391 B: 1376 B as a multiple of 16, with
-  margin for an 8 B CID and a 4 B packet number.
-- **Prerequisites.** It needs MaxDatagramSize above 1452 B (wireGuardMTU stops at 1360 today), the relay to accept
-  the larger datagrams, and inner PMTUD.
-- **What it would take to lead by 5 %.** A clean-path lead of 5 % or more needs UDP termination, as Rome does, so
-  that the WireGuard and inner IP/UDP headers are not sent. A larger MTU does not get there.
+  | Header | Bytes |
+  |---|---|
+  | Outer IP/UDP | 28 |
+  | Outer QUIC | ≈26 |
+  | HTTP/3 prefix | 2 |
+  | Envelope v4 | 21 |
+  | WireGuard | 32 |
+  | Inner IP/UDP | 28 |
+  | Inner QUIC | 29 |
+
+  On a 1500 B path the h3 ceiling is therefore at most about 17.8 for any inner MTU, about the same as HY2's.
+  - Emulation with TUN 1376 and patch 41 (1472 B outer packets, fast PMTUD): 17.68–17.78.
+  - Emulation with TUN 1280: 17.51–17.62.
+  - Gain: +0.9 % (n=3).
+- **Reliable carriage and the TCP carrier.** These are not bound by the path MTU. Going from 1280 to 1392 adds about
+  8 % payload per packet, which still does not take 高安全 past HY2.
+
+### Caps in today's code
+
+- **Envelope payload (the binding cap).** `cuventransport.validPayload` limits a Data payload to `MaxPayloadSize`
+  (1405 B, sized for v3's 47 B overhead) for every envelope version, both on seal and on open, at both ends. That
+  holds the TUN at 1360 (`wireGuardMTU`) on every carrier.
+  - An in-process test (wg, HTTPS/3 and TCP carriers, ev4 granted) carried 600 B and 1280 B packets but dropped
+    1376 B packets. A 1376 B packet makes a 1408 B WireGuard message, which the relay refused.
+  - To go higher, a new NEG bit (for example `lmt`) would let a v4 Data, SeqData or Split envelope carry up to
+    MaxDatagramSize − 21 = 1431 B. That allows a TUN of 1392, or 1376 with headroom for SeqData's TLVs. The wire
+    datagram limit (`MaxDatagramSize` = 1452) stays as it is.
+  - Raw UDP and the early (v3) key of 快速恢复连接 stay at 1360.
+- **Relay WireGuard interface.** `scripts/vps/cuven-install.sh:1820` writes `MTU = 1280` for the kernel wg0, which
+  all peers share. Inner packets above 1280 going downstream are dropped at the relay (DF UDP gets an ICMP
+  frag-needed).
+  - Design: set wg0 to 1392, and give each peer a /32 route with `mtu 1280` by default. Raise a peer's route to
+    1392 only when its session was granted `lmt`, through cuvenctl or the relay.
+  - The lab's Solomon relay needs the same change.
+- **iOS.** `NEPacketTunnelNetworkSettings.mtu` has no documented cap, and the engine accepts up to 9000.
+  - `TunnelConfiguration.mtu` (1280, `ios/Shared/VPNProfile.swift:29`) is used in about ten places in
+    `ios/Tunnel/PacketTunnelProvider.swift`: the network settings, the start and pairing of Solomon and Rome, the
+    shield reading and the batch decode.
+  - The MTU would have to be one value per NE session, chosen before the early settings. It would also be shared
+    with Rome in smart mode.
+- **Rule proposed.** Choose the TUN MTU once at session start, from the mode and the carrier preference, and keep
+  it fixed. After a carrier change, or when PMTUD finds a smaller room, oversize messages go as Split (NEG spl) or
+  as capsules. The MSS clamp follows the TUN MTU.
 
 ## Left
 
 - CPU per GB at the same throughput (the cost cell, lean on/off).
 - The lab's verdict against the real HY2.
-- A larger lead would need a wire-format change, for example UDP termination or a lighter in-QUIC envelope.
+- A larger h3 lead needs UDP termination. The estimate went to the lead: a cap of 18.4–18.8 Mbit/s, FEC to be
+  ported from Rome's rome_udpfec.go, and about 3–5 sessions.
