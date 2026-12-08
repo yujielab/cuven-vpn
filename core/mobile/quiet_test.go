@@ -91,6 +91,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Engine.SwitchProtocol":     func() { _ = engine.SwitchProtocol("x") },
 		"Engine.ProtocolState":      func() { _ = engine.ProtocolState() },
 		"RomeLinkSummary":           func() { _, _ = RomeLinkSummary("") },
+		"SetRomeExperiments":        func() { SetRomeExperiments("") },
 		"Engine.CarrierPriorRecord": func() { NewEngine().CarrierPriorRecord("") },
 		"GCArmStats":                func() { _ = GCArmStats() },
 		"LastPanic":                 func() { _ = LastPanic() },
