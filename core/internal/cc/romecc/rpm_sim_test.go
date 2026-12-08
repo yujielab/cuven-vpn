@@ -16,6 +16,7 @@ import (
 // the downlink's working latency. cc-qcap alone must never cost goodput: before its Futile rule it cut 20 ms of
 // aggregation down to 3 % of the line.
 func TestSimWorkingLatency(t *testing.T) {
+	longSim(t)
 	rows := []simRow{
 		{name: "bbr1 (HY2-bbr)", sender: BBR1},
 		{name: "bbrq", sender: BBRQ},

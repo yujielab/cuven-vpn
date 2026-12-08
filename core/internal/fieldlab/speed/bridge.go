@@ -450,6 +450,9 @@ func packetOf(b []byte, up bool) (emulate.Packet, bool) {
 // Command returns cmd run inside ns.
 func (b *Bridge) Command(ns string, name string, args ...string) *exec.Cmd {
 	a := NamespaceArgs(ns, name, args...)
+	if ns == b.ClientNS {
+		a = pinClient(a) // the fair cost cell's budget (ClientCPUs), when set
+	}
 	cmd := exec.Command(a[0], a[1:]...)
 	cmd.Env = CleanEnv()
 	return cmd

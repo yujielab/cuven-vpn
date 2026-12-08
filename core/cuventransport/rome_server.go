@@ -534,6 +534,7 @@ func (s *RomeServer) admit(rc *romeConn) bool {
 		}
 		rc.slot.romeWindows.Store(true)
 		s.applySender(rc)
+		s.armRomeResume(rc) // rome_startup.go: off by default
 		return true
 	default:
 		return rc.tcpSlot == nil || rc.tcpSlot.authorize()
@@ -647,6 +648,9 @@ func (s *RomeServer) settings(user *romeUser) rome.Settings {
 	if s.opts.ResumeGrace > 0 {
 		set[rome.SettingResumeGraceMS] = uint64(s.opts.ResumeGrace / time.Millisecond)
 		set[rome.SettingResumeBuffer] = uint64(s.opts.ResumeBuffer)
+	}
+	if romeFECOffered() {
+		set[rome.SettingUDPFEC] = 1
 	}
 	return set
 }

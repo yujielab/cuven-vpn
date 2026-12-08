@@ -62,6 +62,12 @@ type Impairment struct {
 	// Jitter adds a uniform extra delay in [0, Jitter) to each packet, never reordering (a packet never arrives
 	// before the one sent ahead of it).
 	Jitter time.Duration
+	// Overhead is added to each packet's length wherever the link counts bytes (policer, queue, rate, delivered
+	// bytes): 28 is IPv4's and UDP's headers, which a real link carries. 0 counts the UDP payload alone.
+	Overhead int
+	// MaxPayload, when > 0, drops every packet whose UDP payload is longer: a path MTU less the headers (1472 for
+	// a 1500-byte IPv4 path).
+	MaxPayload int
 }
 
 // Packet is one datagram on the path.
@@ -72,8 +78,8 @@ type Packet struct {
 
 // Stats counts one direction's packets.
 type Stats struct {
-	Sent, Delivered, DroppedLoss, DroppedPolicer, DroppedQueue uint64
-	BytesDelivered                                             uint64
+	Sent, Delivered, DroppedLoss, DroppedPolicer, DroppedQueue, DroppedMTU uint64
+	BytesDelivered                                                         uint64
 }
 
 // link is one direction: packets enter at send, wait for the bottleneck, and arrive after the delay.
@@ -124,7 +130,12 @@ func (l *link) send(p Packet) {
 		l.mu.Unlock()
 		return
 	}
-	n := len(p.Data)
+	if l.imp.MaxPayload > 0 && len(p.Data) > l.imp.MaxPayload {
+		l.stats.DroppedMTU++
+		l.mu.Unlock()
+		return
+	}
+	n := len(p.Data) + l.imp.Overhead
 	if l.imp.PolicerBps > 0 {
 		if !l.tokensAt.IsZero() {
 			l.tokens = min(float64(l.imp.PolicerBurst), l.tokens+now.Sub(l.tokensAt).Seconds()*float64(l.imp.PolicerBps)/8)

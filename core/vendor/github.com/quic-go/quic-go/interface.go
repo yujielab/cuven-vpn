@@ -241,6 +241,17 @@ type Config struct {
 	// answers within a ceiling of the path's return. Zero is upstream.
 	ProbeCeiling       time.Duration
 	ProbeCeilingWindow time.Duration
+	// Cuven: patch 41. MaxPacketSize is the largest UDP payload this side
+	// announces (max_udp_payload_size) and lets DPLPMTUD reach: 0 is
+	// upstream's 1452 (a 1500-byte IPv6 path), at most 1472 (a 1500-byte
+	// IPv4 path). This side receives packets above 1452 only after
+	// SetMaxReceivePacketSize.
+	MaxPacketSize int
+	// Cuven: patch 41. FastPMTUD makes DPLPMTUD probe the maximum first, as
+	// soon as the handshake is confirmed, and space later probes by one
+	// smoothed RTT instead of five, so a bulk transfer reaches the path's
+	// packet size within a few RTTs instead of about 20.
+	FastPMTUD bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.

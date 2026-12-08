@@ -11,6 +11,7 @@ import (
 // loss, where every reset is false (the floor is the path's loss). Without cc-lt-ptest about one verdict in ten
 // resets it at 3 % loss; with it, about one in a hundred (at most two in this test), and goodput is not lower. SIMULATED.
 func TestSimProbeFalseReset(t *testing.T) {
+	longSim(t)
 	const (
 		dur   = 30 * time.Second
 		seeds = 6

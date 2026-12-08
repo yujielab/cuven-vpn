@@ -19,6 +19,9 @@
 //	cc-lt-ptest      losstol: the loss probe resets the floor only on significant evidence (a binomial test against
 //	                 the floor, losstol.Config.ProbeTest) instead of whenever one probe's loss is under half the
 //	                 floor, which at 3 % loss reset a true floor about one verdict in ten.
+//	cc-lt-police     losstol, the policer guard (implies cc-lt-ptest): a loss probe that resets the floor also holds it
+//	                 at the probe's loss for 10 s, doubling up to 80 s while resets recur, so the policer's drops of
+//	                 the compensation's excess are not learned and paid back again at once.
 //	cc-lt-bias=P     losstol: pace P per cent above the compensated rate (at most 5), which keeps a few
 //	                 milliseconds queued against random shortfalls of arrivals; meant with cc-drain.
 //	cc-lt-max=P      losstol: pay back at most P per cent loss instead of 25 (1 to 50).
@@ -113,7 +116,8 @@ func lossTolerant() congestion.Controller {
 		PhaseAware:    true,
 		DecayOnQueue:  true,
 		FastFloor:     true,
-		ProbeTest:     exp.On("cc-lt-ptest"),
+		ProbeTest:     exp.On("cc-lt-ptest") || exp.On("cc-lt-police"),
+		PoliceHold:    exp.On("cc-lt-police"),
 	}
 	if v, ok := exp.Value("cc-lt-probe"); ok {
 		if n, err := strconv.Atoi(v); err == nil && n >= 2 && n <= 1<<20 {
