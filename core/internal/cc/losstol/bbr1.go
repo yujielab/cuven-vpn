@@ -40,6 +40,21 @@ type BBR1 struct {
 	probing    bool
 	probeAcked int
 	probeLost  int
+	// Config.ProbeTest: the packet numbers the current loss probe sent (−1: none yet); its verdict counts their
+	// fates, not the acknowledgements that happen to arrive during the probe round.
+	probeLo, probeHi int64
+	// Config.PoliceHold: until holdUntil the floor is held at most at holdFloor (the probe's loss when it last
+	// reset the floor); hold is the last hold's length and holdEnd when it ended.
+	holdUntil, holdEnd time.Time
+	holdFloor          float64
+	hold               time.Duration
+	// probeChecks and probeResets count the loss probe's verdicts and the floor resets among them (ProbeStats).
+	probeChecks, probeResets int
+
+	// Config.PhaseAware: the inner BBRv1 overshot by design at some point of this round (hot) or the last (wasHot).
+	hot, wasHot bool
+	// Config.FastFloor: the rounds the floor has learned from, up to 1/floorAlpha.
+	learned int
 
 	pace pacer
 }
@@ -63,7 +78,17 @@ type AmbientLossSetter interface {
 }
 
 // NewBBR1 returns the BBRv1-core loss-tolerant controller with cfg.
-func NewBBR1(cfg Config) *BBR1 { return &BBR1{cfg: cfg.withDefaults(), inner: congestion.BBRv1()} }
+func NewBBR1(cfg Config) *BBR1 {
+	cfg = cfg.withDefaults()
+	inner := congestion.BBRv1()
+	if cfg.Inner != nil {
+		inner = cfg.Inner()
+	}
+	return &BBR1{cfg: cfg, inner: inner}
+}
+
+// Inner is the BBRv1 that b wraps.
+func (b *BBR1) Inner() congestion.Controller { return b.inner }
 
 func (b *BBR1) SetAmbientLoss(p float64) {
 	if !(p >= 0) {
@@ -96,6 +121,10 @@ func (b *BBR1) Start(s congestion.State) {
 	b.roundStart = s.Now
 	b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin, b.rounds = 0, 0, 0, 0, 0
 	b.probing, b.probeAcked, b.probeLost = false, 0, 0
+	b.probeChecks, b.probeResets = 0, 0
+	b.probeLo, b.probeHi = -1, -1
+	b.holdUntil, b.holdEnd, b.holdFloor, b.hold = time.Time{}, time.Time{}, 0, 0
+	b.hot, b.wasHot, b.learned = b.cfg.PhaseAware, b.cfg.PhaseAware, 0 // a start is STARTUP
 	b.published.Store(0)
 	b.pace = pacer{mss: max(s.MaxDatagramSize, 1200), rateFunc: b.PacingRate}
 }
@@ -124,9 +153,36 @@ func (b *BBR1) HasPacingBudget(now time.Time) bool {
 	return b.pace.hasBudget(now)
 }
 
+// seen is the bytes in flight as the inner BBRv1 is shown them (Config.ScaleInFlight).
+func (b *BBR1) seen(inFlight int) int {
+	if !b.cfg.ScaleInFlight || !b.compensating() {
+		return inFlight
+	}
+	return int(float64(inFlight) / b.compensation())
+}
+
+// notePhase marks the round hot while the inner BBRv1 overshoots by design (Config.PhaseAware).
+func (b *BBR1) notePhase() {
+	if !b.cfg.PhaseAware || b.hot {
+		return
+	}
+	if ph, ok := b.inner.(congestion.BBRPhaser); ok {
+		startup, probeRTT, gain := ph.BBRPhase()
+		b.hot = startup || probeRTT || gain > 1
+	}
+}
+
 func (b *BBR1) OnPacketSent(p congestion.SentPacket) {
+	if b.cfg.ProbeTest && b.probing {
+		if b.probeLo < 0 {
+			b.probeLo = p.PacketNumber
+		}
+		b.probeHi = p.PacketNumber
+	}
+	p.PriorInFlight = b.seen(p.PriorInFlight)
 	b.inner.OnPacketSent(p)
 	b.pace.sent(p.Time, p.Bytes)
+	b.notePhase()
 }
 
 func (b *BBR1) OnRTTUpdated() {
@@ -152,7 +208,7 @@ func (b *BBR1) Resume(cwnd int, rtt time.Duration) {
 }
 
 func (b *BBR1) OnCongestionEvent(pn int64, ecn bool) { b.inner.OnCongestionEvent(pn, ecn) }
-func (b *BBR1) OnPacketAcked(pn int64, prior int)    { b.inner.OnPacketAcked(pn, prior) }
+func (b *BBR1) OnPacketAcked(pn int64, prior int)    { b.inner.OnPacketAcked(pn, b.seen(prior)) }
 func (b *BBR1) OnSpuriousLoss(pn int64)              { b.inner.OnSpuriousLoss(pn) }
 func (b *BBR1) OnPTO(now time.Time)                  { b.inner.OnPTO(now) }
 func (b *BBR1) SetMaxDatagramSize(size int) {
@@ -163,11 +219,18 @@ func (b *BBR1) SetMaxDatagramSize(size int) {
 }
 
 func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
-	b.inner.OnAckEvent(e)
+	if b.cfg.ScaleInFlight {
+		scaled := e
+		scaled.PriorInFlight = b.seen(e.PriorInFlight)
+		b.inner.OnAckEvent(scaled)
+	} else {
+		b.inner.OnAckEvent(e)
+	}
+	b.notePhase()
 	for _, a := range e.Acked {
 		b.roundAcked += a.Bytes
 		b.roundPkts++
-		if b.probing {
+		if b.inProbe(a.PacketNumber) {
 			b.probeAcked++
 		}
 	}
@@ -177,7 +240,7 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 		}
 		b.roundLost += l.Bytes
 		b.roundPkts++
-		if b.probing {
+		if b.inProbe(l.PacketNumber) {
 			b.probeLost++
 		}
 	}
@@ -191,33 +254,140 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 	}
 }
 
+// inProbe reports whether the fate of packet pn counts toward the loss probe: with Config.ProbeTest, pn is one the
+// probe sent; without it, the probe round is in progress (its acknowledgements are mostly the previous round's
+// packets, which under a policer were sent compensated: the probe then measured the compensation's own loss).
+func (b *BBR1) inProbe(pn int64) bool {
+	if !b.cfg.ProbeTest {
+		return b.probing
+	}
+	return b.probeLo >= 0 && pn >= b.probeLo && pn <= b.probeHi
+}
+
 // endRound updates the floor once per min RTT of time. Probe rounds count by the packets acknowledged or lost
 // during them; with the RTT's lag that is mostly what the previous round sent, which only blurs the probe.
 func (b *BBR1) endRound(now time.Time) {
-	b.floor *= floorDecay
-	if b.roundPkts >= minRoundPackets && b.roundRTTMin > 0 && !b.probing {
-		standing := b.roundRTTMin - b.minRTT
-		if standing <= b.minRTT/8+2*time.Millisecond {
-			loss := float64(b.roundLost) / float64(b.roundAcked+b.roundLost)
-			b.floor += floorAlpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
-		}
+	clear := b.roundRTTMin > 0 && b.roundRTTMin-b.minRTT <= b.minRTT/8+2*time.Millisecond
+	if !b.cfg.DecayOnQueue || (b.roundRTTMin > 0 && !clear) {
+		b.floor *= floorDecay
 	}
-	b.rounds++
-	b.probing = b.floorEff() > 0 && b.rounds%probeEveryRounds == 0
-	if n := b.probeAcked + b.probeLost; !b.probing && n > 0 {
-		f := b.floorEff()
-		if f == 0 {
-			b.probeAcked, b.probeLost = 0, 0
-		} else if n >= 64 && float64(n) >= 4/f {
-			if pl := float64(b.probeLost) / float64(n); pl < f/2 {
-				b.floor = pl
-			}
-			b.probeAcked, b.probeLost = 0, 0
+	if b.roundPkts >= minRoundPackets && clear && !b.probing && !b.hot && !b.wasHot {
+		loss := float64(b.roundLost) / float64(b.roundAcked+b.roundLost)
+		alpha := floorAlpha
+		if b.cfg.FastFloor && b.learned < int(1/floorAlpha) {
+			b.learned++
+			alpha = 1 / float64(b.learned)
 		}
+		b.floor += alpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
+	}
+	if b.cfg.PoliceHold && now.Before(b.holdUntil) {
+		b.floor = math.Min(b.floor, b.holdFloor)
+	}
+	b.wasHot, b.hot = b.hot, false
+	b.notePhase()
+	b.rounds++
+	wasProbing := b.probing
+	every := b.cfg.ProbeEvery
+	if b.cfg.PoliceHold && !b.holdEnd.IsZero() && now.Sub(b.holdEnd) < policeHoldMax && every > probeEveryRounds {
+		every = probeEveryRounds // a policer was seen lately: check the floor at the default pace (cc-lt-probe=64)
+	}
+	b.probing = b.floorEff() > 0 && every > 0 && b.rounds%every == 0
+	if b.probing && !wasProbing {
+		b.probeLo, b.probeHi = -1, -1 // a new probe: the last one's packets have long been decided
+	}
+	if n := b.probeAcked + b.probeLost; !b.probing && n > 0 {
+		b.checkProbe(n, now)
 	}
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
 }
+
+// checkProbe judges the loss probe's n packets against the floor. Without Config.ProbeTest the floor drops to the
+// probes' loss once they are at least 64 packets and 4/floor, if that loss is under half the floor. At a floor that
+// is the path's true loss this resets it falsely: 4/floor packets hold only four expected losses, and fewer than
+// two of them come about one probe in ten (9 % at 3 % loss in romecc's simulation).
+//
+// With Config.ProbeTest the floor drops only when the probes' loss is under half the floor and that many losses or
+// fewer would come with probability under probeAlpha if the floor were the path's loss (the binomial tail): a
+// sender's own overshoot (probes nearly loss-free against the floor) still resets it at the first verdict, and a
+// probe that is low by chance is kept and more probes added to it, up to probeMaxExpected expected losses, after
+// which it is dropped as consistent with the floor.
+//
+// With Config.PoliceHold a reset also holds the floor at most at the probe's loss for a while (policeHoldMin,
+// doubling up to policeHoldMax while resets keep coming): loss that goes away when the sender stops paying it back
+// was the compensation's own, a token-bucket policer's drops, and learning it again at once only brings them back.
+func (b *BBR1) checkProbe(n int, now time.Time) {
+	f := b.floorEff()
+	if f == 0 {
+		b.probeAcked, b.probeLost = 0, 0
+		return
+	}
+	if n < 64 || float64(n) < 4/f {
+		return
+	}
+	pl := float64(b.probeLost) / float64(n)
+	if !b.cfg.ProbeTest {
+		b.probeChecks++
+		if pl < f/2 {
+			b.floor = pl
+			b.probeResets++
+		}
+		b.probeAcked, b.probeLost = 0, 0
+		return
+	}
+	if pl < f/2 && binomialCDF(b.probeLost, n, f) < probeAlpha {
+		b.probeChecks++
+		b.probeResets++
+		b.floor = pl
+		b.probeAcked, b.probeLost = 0, 0
+		if b.cfg.PoliceHold {
+			if !b.holdEnd.IsZero() && now.Sub(b.holdEnd) < policeHoldMax {
+				b.hold = min(2*b.hold, policeHoldMax)
+			} else {
+				b.hold = policeHoldMin
+			}
+			b.holdFloor, b.holdUntil = pl, now.Add(b.hold)
+			b.holdEnd = b.holdUntil
+		}
+		return
+	}
+	if pl >= f/2 || float64(n)*f >= probeMaxExpected {
+		b.probeChecks++
+		b.probeAcked, b.probeLost = 0, 0
+	}
+}
+
+// Config.PoliceHold: the shortest and the longest hold of the floor after a reset.
+const (
+	policeHoldMin = 10 * time.Second
+	policeHoldMax = 80 * time.Second
+)
+
+// Config.ProbeTest: the false reset rate allowed per verdict, and how many expected losses a low probe may gather
+// before it is judged consistent with the floor.
+const (
+	probeAlpha       = 0.005
+	probeMaxExpected = 64
+)
+
+// binomialCDF is P(X ≤ k) for X ~ Binomial(n, p), 0 < p < 1.
+func binomialCDF(k, n int, p float64) float64 {
+	if k >= n {
+		return 1
+	}
+	// pmf(0) = (1−p)^n; pmf(i+1) = pmf(i)·(n−i)/(i+1)·p/(1−p), in logs against underflow for large n.
+	lq, r := math.Log1p(-p), math.Log(p)-math.Log1p(-p)
+	logPMF, sum := float64(n)*lq, 0.0
+	for i := 0; i <= k; i++ {
+		sum += math.Exp(logPMF)
+		logPMF += math.Log(float64(n-i)) - math.Log(float64(i+1)) + r
+	}
+	return math.Min(sum, 1)
+}
+
+// ProbeStats returns how many verdicts the loss probe gave since the start and how many of them reset the floor.
+// For tests and diagnosis; it must be called on the connection's run loop (or after it ended).
+func (b *BBR1) ProbeStats() (checks, resets int) { return b.probeChecks, b.probeResets }
 
 func (b *BBR1) Window() int {
 	if !b.compensating() {
@@ -231,6 +401,9 @@ func (b *BBR1) CanSend(inFlight int) bool {
 	if !b.compensating() {
 		return b.inner.CanSend(inFlight)
 	}
+	if b.cfg.ScaleInFlight {
+		return b.inner.CanSend(b.seen(inFlight))
+	}
 	return inFlight < b.Window()
 }
 
@@ -238,5 +411,5 @@ func (b *BBR1) PacingRate() float64 {
 	if !b.compensating() {
 		return b.inner.PacingRate()
 	}
-	return b.inner.PacingRate() * b.compensation()
+	return b.inner.PacingRate() * b.compensation() * (1 + b.cfg.PaceBias)
 }

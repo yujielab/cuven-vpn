@@ -151,6 +151,8 @@ func populateConfig(config *Config) *Config {
 		DatagramCCBypass:                     config.DatagramCCBypass,           // Cuven: patch 15
 		IgnoreUnauthenticatedClose:           config.IgnoreUnauthenticatedClose, // Cuven: patch 25
 		CongestionControlBBR:                 config.CongestionControlBBR,
+		ProbeCeiling:                         config.ProbeCeiling,                         // Cuven: patch 37
+		ProbeCeilingWindow:                   config.ProbeCeilingWindow,                   // Cuven: patch 37
 		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
 		MaxPacketSize:                        config.MaxPacketSize,                        // Cuven: patch 41
 		FastPMTUD:                            config.FastPMTUD,                            // Cuven: patch 41

@@ -228,6 +228,19 @@ type Config struct {
 	// acknowledgements cost the peer less to receive and this side less to
 	// send; the advertised max_ack_delay does not change.
 	AckDecimation bool
+	// Cuven: patch 37. ProbeCeiling, if positive, stops the growth of the
+	// interval between application-data PTO probes at this value (never
+	// below the path's own unscaled PTO) for ProbeCeilingWindow (zero: 15 s)
+	// from the first PTO of a run, while Conn.SetProbeDemand says the
+	// application has demand (it does until told otherwise); the first
+	// packet heard from the peer while PTOs run also sends one probe at
+	// once. After the window, or without demand, the interval doubles again
+	// from the ceiling. The handshake's packets keep upstream's backoff. A
+	// path outage then costs up to window/ceiling probe packets of this
+	// side instead of about log2(window/PTO) pairs, and the connection
+	// answers within a ceiling of the path's return. Zero is upstream.
+	ProbeCeiling       time.Duration
+	ProbeCeilingWindow time.Duration
 	// Cuven: patch 41. MaxPacketSize is the largest UDP payload this side
 	// announces (max_udp_payload_size) and lets DPLPMTUD reach: 0 is
 	// upstream's 1452 (a 1500-byte IPv6 path), at most 1472 (a 1500-byte

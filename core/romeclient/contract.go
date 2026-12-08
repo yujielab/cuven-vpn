@@ -70,6 +70,8 @@ type Config struct {
 	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
 	// window growth asks it.
 	streamWindow func() (limit uint64, known bool)
+	// demand reports whether something waits for the session (recover.go: recover-redial); New sets it.
+	demand func() bool
 }
 
 // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
