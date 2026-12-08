@@ -70,3 +70,23 @@ func (romeNullPort) SendFEC(Kind, []byte) error          { return nil }
 func (romeNullPort) Room() int                           { return MaxDatagramSize }
 func (romeNullPort) RTT() (time.Duration, time.Duration) { return 0, 0 }
 func (romeNullPort) NoteFEC(int)                         {}
+
+// A sender whose payloads are mostly split moves its session to RomeFECLevelsSplit, and back once they fit again.
+func TestRomeFECSenderTable(t *testing.T) {
+	s := NewRomeFECSession(&romeNullPort{}, nil, nil)
+	defer s.Close()
+	var tx RomeFECSender
+	big, small := make([]byte, 1000), make([]byte, 100)
+	for range 200 {
+		tx.Send(s, big, 600)
+	}
+	if !slices.Equal(s.ctl.Levels(), RomeFECLevelsSplit) {
+		t.Fatal("mostly split: not the split table")
+	}
+	for range 300 {
+		tx.Send(s, small, 600)
+	}
+	if !slices.Equal(s.ctl.Levels(), RomeFECLevels) {
+		t.Fatal("fitting again: not Rome's table")
+	}
+}
