@@ -34,11 +34,13 @@ func SetLeanWire(on bool) { leanWire.Store(on) }
 func LeanWire() bool { return leanWire.Load() }
 
 // LeanBulkPolicy is the lean wire's quic PacketSizePolicy: 1-RTT packets of leanFloor bytes and more keep their size;
-// smaller ones go to Inner (nil: unchanged).
+// smaller ones go to Inner (nil: unchanged). Active, if set, is asked per packet; false hands every packet to Inner
+// (the client: only where FullPad would act, so 高安全 and 智能 keep their shaping).
 type LeanBulkPolicy struct {
 	Inner interface {
 		PacketSize(size, max int, ackOnly bool) int
 	}
+	Active func() bool
 }
 
 // NewLeanBulkPolicy returns the policy over inner (nil: none).
@@ -50,7 +52,7 @@ func NewLeanBulkPolicy(inner interface {
 
 // PacketSize implements quic.PacketSizePolicy.
 func (p *LeanBulkPolicy) PacketSize(size, max int, ackOnly bool) int {
-	if size >= leanFloor || p.Inner == nil {
+	if p.Inner == nil || size >= leanFloor && (p.Active == nil || p.Active()) {
 		return size
 	}
 	return p.Inner.PacketSize(size, max, ackOnly)

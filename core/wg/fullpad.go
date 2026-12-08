@@ -48,7 +48,7 @@ func carrierPacketPolicy() quic.PacketSizePolicy {
 		inner = profile.NewWirePolicy(profile.Active(), true, 0) // shape's profile sizes for every other packet
 	}
 	if cuventransport.LeanWire() { // solomon-goodput's lean wire (cuventransport/leanwire.go), off by default
-		return cuventransport.NewLeanBulkPolicy(inner)
+		return &cuventransport.LeanBulkPolicy{Inner: inner, Active: fullPadActive}
 	}
 	return cuventransport.NewFullPadPolicy(inner, fullPadActive)
 }

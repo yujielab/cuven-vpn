@@ -22,6 +22,17 @@ func TestLeanWireClient(t *testing.T) {
 	if got := p.PacketSize(1386, 1452, false); got != 1386 {
 		t.Fatalf("a 1386-byte packet became %d", got)
 	}
+	setFullPadMode(ModeUnset) // outside 标准 the wire policy keeps shaping bulk-sized packets
+	shaped := false
+	for range 200 {
+		if p.PacketSize(1150, 1452, false) != 1150 {
+			shaped = true
+		}
+	}
+	if !shaped {
+		t.Fatal("outside 标准 the lean wire bypassed the wire policy")
+	}
+	setFullPadMode(ModeStandard)
 	if _, ok := https3EnvelopePolicy(nil).(minimalSize); !ok {
 		t.Fatal("wire shaping's minimal envelopes lost")
 	}
