@@ -602,6 +602,7 @@ func (h *health) lag(up bool, d time.Duration) {
 		h.late.Add(1)
 		if !h.inStall[dir(up)].Swap(true) {
 			h.stalls.Add(1)
+			h.noteStall(up, d)
 		}
 	} else {
 		h.inStall[dir(up)].Store(false)

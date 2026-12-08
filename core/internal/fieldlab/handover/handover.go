@@ -207,6 +207,7 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		}
 		job.Deadline = lead + Window + 10*time.Second
 		before := b.Health()
+		speed.TakeStalls()
 		var res speed.Result
 		var runErr error
 		var wg sync.WaitGroup
@@ -240,7 +241,7 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		if evErr != nil {
 			return harness(evErr)
 		}
-		if why := b.Health().Since(before).VoidFor(measure); why != "" {
+		if why := void(b.Health().Since(before), speed.TakeStalls(), rec); why != "" {
 			return harness(fmt.Errorf("void: %s", why))
 		}
 		if runErr != nil {
@@ -263,6 +264,55 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		Figures(&rec)
 	}
 	return rec
+}
+
+// The cell's void rule. The speed cells void a bulk run on more than 1 + span/10 s bridge stalls (episodes of
+// delivery lag above 5 ms), a rule made for goodput comparisons of a few percent. This container's host pauses the
+// whole bridge for 5 to 20 ms about once a second (both directions at once, before T0 as often as after: measured
+// with speed.TakeStalls), which voided most runs under that rule. What a stall can do to this cell's figures is
+// bounded by its length and by where it falls, so the rule here is about both:
+//
+//   - no bridge queue overflow, no packet more than MaxStallLag late, and a delivery lag p99 of at most MaxLagP99;
+//   - no stall from CriticalBefore before to CriticalAfter after an event (T0, the route move, the first path's
+//     end): the spans in which resume_ms and first_ok_ms are decided;
+//   - at most MaxStalls stalls in the run.
+//
+// A stall elsewhere delays packets by at most MaxStallLag once: under 0.3 % of the 10 s goodput window, and under
+// 5 % of the smallest recover_ms the make-before-break rows show (≈ 500 ms).
+const (
+	MaxStallLag    = 25 * time.Millisecond
+	MaxLagP99      = time.Millisecond
+	CriticalBefore = 100 * time.Millisecond
+	CriticalAfter  = 700 * time.Millisecond
+	MaxStalls      = 24
+)
+
+func void(h speed.Health, stalls []speed.StallEvent, rec Record) string {
+	if h.Overflow > 0 {
+		return fmt.Sprintf("bridge queue overflow (%d packets)", h.Overflow)
+	}
+	if m := h.LargestLag; m > MaxStallLag { // since the bridge started: the session's start counts too
+		return fmt.Sprintf("a packet was delivered %v late (more than %v)", m.Round(time.Millisecond), MaxStallLag)
+	}
+	if n := h.Packets(); n >= 1000 {
+		if p99 := h.LagQuantile(0.99); p99 > MaxLagP99 {
+			return fmt.Sprintf("bridge delivery lag p99 ≤ %v over %d packets exceeds %v", p99, n, MaxLagP99)
+		}
+	}
+	if len(stalls) > MaxStalls {
+		return fmt.Sprintf("%d bridge stalls, more than %d", len(stalls), MaxStalls)
+	}
+	for _, e := range stalls {
+		for _, ev := range []int64{rec.T0, rec.Moved, rec.Killed} {
+			if ev == 0 {
+				continue
+			}
+			if d := time.Duration(e.At.UnixNano() - ev); d >= -CriticalBefore && d <= CriticalAfter {
+				return fmt.Sprintf("a bridge stall (%v) %+v from an event", e.Lag.Round(time.Millisecond), d.Round(time.Millisecond))
+			}
+		}
+	}
+	return ""
 }
 
 func clip(s string) string {
