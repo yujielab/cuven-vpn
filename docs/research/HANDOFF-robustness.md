@@ -53,11 +53,8 @@ labels and NEG 41.
 - sub ipblock (session_01GV2vmLFueSuJ3X6kWA1Zw1): no reply, branch claude/r18-fable-robustness (n=10 address-block run in flight)
 - sub udp-throttle (session_01GV2vmKFHAe7TLj113PVXN3): no reply, branch claude/r18-fable-robustness
 - sub handover (session_01GV2vmHpQvGjqw296J6nn7K): no reply, branch claude/r18-fable-robustness
-- sub lab-a (session_01GV2vmM5WbWk3kuFb14Z2ck, rc n=10 loss3+clean): no reply, same branch, results/r18-robustness-rc/a/
-- sub lab-b (session_01GV2vmLstMFQAtTVnvgu9Xb, rc n=10 loss10+loss1): no reply, same branch, results/r18-robustness-rc/b/
-
+- sub lab-a (session_01GV2vmM5WbWk3kuFb14Z2ck, rc n=10 loss3+clean) and sub lab-b (session_01GV2vmLstMFQAtTVnvgu9Xb, loss10+loss1): no reply, same branch, results/r18-robustness-rc/{a,b}/
 ## 3. On RESUME
-
 1. Collect lab-a/lab-b n=10 tables; rerun the rc row at the latest commit.
 2. Tells (FOCI cell, advlab classifier, rc under NewReno) and latency (RPM, page, real-time UDP at 3 % loss).
 3. Collect and verify the four sub-track write-ups (docs/research/r18-robustness/<key>.md).
