@@ -394,9 +394,12 @@ final class VPNController: ObservableObject {
                 if migrated != nil { notice = Self.localNetworkDefaultNotice }
                 let profile = migrated ?? loaded
                 // A promoted alternate's key, not the Hysteria 2 primary's the configuration still names.
+                // The enrollment keeps the profile as saved, so `applyLocalNetworkGuardIfNeeded` sees a
+                // migrated one differ from it and saves the migration (else it never would without
+                // all-network routing, and the notice came back at every launch).
                 if let reference = promotedReference ?? (existing.protocolConfiguration as? NETunnelProviderProtocol)
                     .flatMap(Self.credentialReference(in:)) ?? values[TunnelConfiguration.credentialKey] as? Data {
-                    setEnrollment(Enrollment(profile: profile, reference: reference))
+                    setEnrollment(Enrollment(profile: loaded, reference: reference))
                 }
                 if VPNProfile.containsRemovedSettings(data),
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
@@ -420,8 +423,9 @@ final class VPNController: ObservableObject {
             // once that save succeeded; a failed save is tried again at the next launch, nothing lost.
             if let promotedReference, let existing, manager === existing, let profile = savedProfile {
                 do {
-                    try await writeConfiguration(primary: Enrollment(profile: profile, reference: promotedReference),
-                                                 onDemand: existing.isOnDemandEnabled, manager: existing)
+                    let primary = Enrollment(profile: profile, reference: promotedReference)
+                    try await writeConfiguration(primary: primary, onDemand: existing.isOnDemandEnabled, manager: existing)
+                    setEnrollment(primary)
                     for reference in Set(hysteriaReferences) { KeychainCredential.remove(reference: reference) }
                     try? await existing.loadFromPreferences()
                 } catch {
