@@ -1,15 +1,13 @@
 # Handoff: R18 efficiency and mobile (paused SGT 2026-12-08 ~14:10)
 
-Branch `claude/r18-fable-efficiency`, on dev 314acd61. Full write-up: `docs/research/R18-efficiency.md`.
-All numbers: one 4-CPU x86 container, loopback or the fieldlab bridge. Nothing is an iPhone reading.
+Branch `claude/r18-fable-efficiency` (sha: the commit that last touched this file), on dev 314acd61. Full write-up:
+`docs/research/R18-efficiency.md`. All numbers: one 4-CPU x86 container, loopback or the fieldlab bridge. Nothing is an iPhone reading.
 
 ## State
-
 No efficiency technique reaches a large lead over WireGuard. Two lab errors fixed, one product bug found, four
 default-off prototypes on the branch. The full h3-down re-run was stopped 17 minutes in: no pass finished, no data.
 
 ## Measured
-
 - Client CPU-s/GB, 80 % load, n=6, mean ± 95 % CI: Solomon 8.32±0.85 up / 6.67±1.08 down; WireGuard without
   offloads 3.24±0.40 / 5.42±1.19; Hysteria 2 v2.14.0 10.28±1.52 / 10.43±0.95. At 20 Mbit/s (n=8): Solomon 26.7±3.7
   up, WireGuard 9.7±1.0.
@@ -24,27 +22,23 @@ default-off prototypes on the branch. The full h3-down re-run was stopped 17 min
   false-moves 5/5 on a healing 300 ms pause). Handed to r18 robustness; iOS feasibility doubtful.
 
 ## Open bugs
-
 1. Product: the first data datagram sent within ~2 ms of a new HTTPS/3 carrier is lost in 2–3 of 30 single-packet
    runs; 30/30 with a 30 ms pause. Cause unknown. Owner: r18 throughput.
 2. Solomon collapses to ~0.34 Mbit/s in some 10 %-loss h3 runs (1 of 10 here; the lead saw 2 of 27). Owner: throughput.
 3. Harness: `speed.StartBridge` panics (nil Bridge.Close) when `ip` is missing. Not fixed.
 
 ## Prototypes (all default off, no gomobile entry)
-
 `wg.EnableStandbyHedge/EnableStandbyEager` (1aacc43), `quic.Config.DirectSend` via `wg.Config.QUICDirectSend`
 (a3256a1), `wg.EnableHibernation` (34c2bed). Harness: no-offload WireGuard row (dedb5cb), proxy-bypass fix and tests
 (538edd6, 9d8be33), h3-down arms and in-run proof (814fc5f).
 
 ## Next 3 steps
-
 1. Run the full h3-down comparison (below), then replace the diagnostic README and the report's §5 table.
 2. Fold tlab's idle-tell result (it is running the cell: default, keepers, hibernation, HY2, idle-H3 baseline) into
    §7; only then discuss defaulting 闲置时减少心跳. Hibernation also waits for bug 1.
 3. Repeat `TestIdleWakesLab` twice more so the idle table has intervals.
 
 ## Resume commands
-
 ```
 apt-get update && apt-get install -y iproute2            # the bridge needs `ip`
 export R18_SCRATCH=<scratch dir>; mkdir -p $R18_SCRATCH/labbin
@@ -60,7 +54,3 @@ CUVEN_PERF=1 CUVEN_PERF_RUNS=30 CUVEN_HIB_SETTLE_MS=0 go test ./wg -run '^TestHi
 The full run: 4 passes × n=5, fresh seed base per pass; rows Solomon 标准 as shipped, Solomon HTTPS/3, HY2-bbr,
 HY2-brutal; paths clean, 1/3/10 % at 80 and 200 ms, two Gilbert-Elliott; arms `CUVEN_H3_ORIGIN_BBR=1`,
 `CUVEN_H3_CAP1200=1`, both, on clean and 10 %/80 ms.
-
-## Sha
-
-The commit that adds this file; see `git log -1` on the branch.
