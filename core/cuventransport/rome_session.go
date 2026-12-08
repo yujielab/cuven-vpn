@@ -443,6 +443,7 @@ type romeControl struct {
 	fecRoom func() int
 	fecTx   RomeFECSender
 	fecRx   RomeFECJoiner
+	fecGate *RomeFECGate // nil: always on
 }
 
 func (c *romeControl) send(b []byte) error {

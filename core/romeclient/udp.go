@@ -74,6 +74,8 @@ type udpFlows struct {
 	fecCounters cuventransport.FECCounters
 	fecTx       cuventransport.RomeFECSender
 	fecRx       cuventransport.RomeFECJoiner
+	fecGate     *cuventransport.RomeFECGate
+	fecGateOns  atomic.Uint64 // the gates of past attachments, summed at their end
 	// drops counts received payloads dropped because the socket's queue (udpQueue) was full.
 	drops atomic.Uint64
 	// await, when set, waits while the session's first attachment is offered but not installed (pipeline.go): the
@@ -372,7 +374,7 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 	}
 	f.used = u.sends
 	var fs *cuventransport.FECSession
-	if m.fecSend {
+	if m.fecSend && m.fecGate.On() {
 		fs = m.fec
 	}
 	m.mu.Unlock()
@@ -441,7 +443,7 @@ func (u *udpSocket) Close() error {
 func (m *udpFlows) counters() UDPStats {
 	c := &m.fecCounters
 	return UDPStats{QueueDrops: m.drops.Load(), FECRepairs: c.RepairsSent.Load(), FECRetransmits: c.Retransmits.Load(),
-		FECRecovered: c.Recovered.Load(), FECSplit: m.fecTx.Split.Load()}
+		FECRecovered: c.Recovered.Load(), FECSplit: m.fecTx.Split.Load(), FECGateOns: m.fecGateOns.Load()}
 }
 
 // lastSend is the time of the last UDP payload sent (Session.active).

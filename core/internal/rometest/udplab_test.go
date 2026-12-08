@@ -230,13 +230,14 @@ type rtResult struct {
 	min, p50, p95, p99 time.Duration
 	wire               uint64 // bytes the link carried, both directions (UDP payloads of the outer connection)
 	app                uint64 // bytes the app sent and received
+	missing            [4]int // packets without an echo, per quarter of the run
 }
 
 func (r rtResult) loss() float64 { return 1 - float64(r.echoed)/float64(max(r.sent, 1)) }
 func (r rtResult) String() string {
-	return fmt.Sprintf("sent %d, no echo within 1 s %.2f %%, round trip min %v p50 %v p95 %v p99 %v (jitter p95-min %v), wire/app bytes %.3f",
+	return fmt.Sprintf("sent %d, no echo within 1 s %.2f %%, round trip min %v p50 %v p95 %v p99 %v (jitter p95-min %v), wire/app bytes %.3f, missing per quarter %v",
 		r.sent, r.loss()*100, r.min.Round(time.Millisecond), r.p50.Round(time.Millisecond), r.p95.Round(time.Millisecond),
-		r.p99.Round(time.Millisecond), (r.p95 - r.min).Round(time.Millisecond), float64(r.wire)/float64(max(r.app, 1)))
+		r.p99.Round(time.Millisecond), (r.p95 - r.min).Round(time.Millisecond), float64(r.wire)/float64(max(r.app, 1)), r.missing)
 }
 
 // originEcho echoes each datagram unchanged, as the field lab's origin does.
@@ -322,6 +323,11 @@ func runRealtime(t testing.TB, u tunnel.UDPSession, link *emuLink, echo string, 
 	}
 	mu.Unlock()
 	res.echoed = len(got)
+	for i, r := range rtt {
+		if r == 0 || r > time.Second {
+			res.missing[min(i*4/max(n, 1), 3)]++
+		}
+	}
 	res.app = uint64(n*size + len(got)*size)
 	if len(got) > 0 {
 		slices.Sort(got)

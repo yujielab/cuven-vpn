@@ -3,6 +3,7 @@ package rometest
 import (
 	"bytes"
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -17,7 +18,11 @@ func TestRomeUDPFECRecovers(t *testing.T) {
 	if testing.Short() {
 		t.Skip("emulation, several seconds")
 	}
-	labExp(t, "udpfec")
+	sw := "udpfec"
+	if e := os.Getenv("ROME_FEC_EXP"); e != "" {
+		sw = e
+	}
+	labExp(t, sw)
 	before := cuventransport.RomeFECCounters.RepairsSent.Load()
 	s, link, _ := labSession(t, labPath(0.10), Options{})
 	u, err := s.OpenUDP()
@@ -43,7 +48,7 @@ func TestRomeUDPFECRecovers(t *testing.T) {
 // exp:udpfec: payloads over the datagram room (an origin's 1452-byte QUIC packets) go in protected pieces both ways
 // and arrive whole.
 func TestRomeUDPFECSplit(t *testing.T) {
-	labExp(t, "udpfec")
+	labExp(t, "udpfec,udpfec-always") // on a clean path the gate would keep them plain
 	before := cuventransport.RomeFECSplit.Load()
 	s, _, _ := labSession(t, labPath(0), Options{})
 	u, err := s.OpenUDP()
@@ -73,5 +78,37 @@ func TestRomeUDPFECSplit(t *testing.T) {
 	}
 	if st := s.Stats().UDP; st.FECSplit != 5 || cuventransport.RomeFECSplit.Load()-before != 5 {
 		t.Fatalf("split: client %d, relay %d; want 5 each", st.FECSplit, cuventransport.RomeFECSplit.Load()-before)
+	}
+}
+
+// exp:udpfec on a clean path: the gate keeps payloads plain (no envelope, no repair) both ways, so the experiment
+// costs nothing there; exp:udpfec-always sends envelopes anyway.
+func TestRomeUDPFECCleanPlain(t *testing.T) {
+	for _, tc := range []struct {
+		exp   string
+		plain bool
+	}{{"udpfec", true}, {"udpfec,udpfec-always", false}} {
+		t.Run(tc.exp, func(t *testing.T) {
+			labExp(t, tc.exp)
+			relayOns := cuventransport.RomeFECGateOns.Load()
+			relaySent := cuventransport.RomeFECCounters.RepairsSent.Load()
+			s, link, _ := labSession(t, labPath(0), Options{})
+			u, err := s.OpenUDP()
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := runRealtime(t, u, link, originEcho(t), 250, 1000, 2*time.Second)
+			st := s.Stats().UDP
+			t.Logf("%s: %v; client %+v", tc.exp, res, st)
+			if res.loss() > 0 {
+				t.Fatalf("lost %.2f %%", res.loss()*100)
+			}
+			if st.FECRepairs != 0 || cuventransport.RomeFECCounters.RepairsSent.Load() != relaySent {
+				t.Fatal("repairs on a clean path")
+			}
+			if tc.plain && (st.FECGateOns != 0 || cuventransport.RomeFECGateOns.Load() != relayOns) {
+				t.Fatal("a gate turned on without loss")
+			}
+		})
 	}
 }
