@@ -201,6 +201,11 @@ func (s *FECSession) Send(msg []byte) bool {
 	if SeqDataHeader+len(msg) > min(room, MaxPayloadSize) {
 		return false
 	}
+	if s.ord.on && len(msg) <= ReliableMin() {
+		// Ordered release: a message this small (a bare TCP ACK, a DNS query) stays outside the numbered sequence,
+		// so it neither waits behind a gap nor makes one (reliable_carriage.go, ReliableMinMessage).
+		return false
+	}
 	now := s.now()
 	tlvs := s.tlvsLocked(room - SeqDataHeader - len(msg))
 	seq := s.next

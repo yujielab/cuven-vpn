@@ -157,6 +157,7 @@ func dialTCPCarrier(ctx context.Context, o tcpDialOptions) (*tcpCarrier, error) 
 	if err != nil {
 		return nil, &tcpStageError{stage: "TCP connection", err: err}
 	}
+	netpath.ApplyLabCongestion(conn) // a no-op outside lab rows (netpath/labcc_linux.go)
 	counter := &countingConn{Conn: conn}
 	tlsOptions := chrometls.Options{
 		ServerName: serverName, RootCAs: o.roots, Pin: o.pin, SessionCache: o.sessionCache,

@@ -47,6 +47,9 @@ import (
 //     envelopes, sends them again under their numbers on another member. A member stuck in a kernel
 //     retransmission timeout then costs the session about a round trip, not the timeout. The receiver drops the
 //     copy that arrives second.
+//   - Retiring a connection loses nothing: the client stops taking envelopes for it and ends its request body; the
+//     relay, at the body's end, stops too and sends a capsule of type stripeEndCapsule as its last; the client
+//     closes the connection when that arrives.
 //   - The scheduler is the pull of the writers: each member has one writer that takes a small batch from the shared
 //     queue whenever its connection accepts more. A member whose kernel is in loss recovery does not come back for
 //     more, so the others carry on (work conserving); TCP_NOTSENT_LOWAT keeps what a stalled member holds small.
@@ -63,6 +66,12 @@ const (
 	StripeSoloBatch = 16 << 10
 	// stripeNackCapsule is the capsule type of a repair request: 32-bit sequence numbers.
 	stripeNackCapsule = 0x3d
+	// stripeEndCapsule is the last capsule a member sends on a connection that is being retired: everything it had
+	// to send on it has been sent, so the other side may close the connection without losing an envelope.
+	stripeEndCapsule = 0x3e
+	// StripeStall is how long one write to a joined connection may block before the connection is given up (its
+	// kernel has made no progress for that long); the client then opens another.
+	StripeStall = 10 * time.Second
 	// stripeWindow is the resequencer's reach in envelopes (a power of two).
 	stripeWindow = 4096
 	// stripeRing is how many sent envelopes a sender keeps for repair (a power of two; at most about 0.75 MB).
@@ -201,7 +210,15 @@ const (
 	StripeNumbered
 	// StripeNack is a repair request: the payload is its sequence numbers (ParseStripeNack).
 	StripeNack
+	// StripeEnd is the sender's last capsule on a connection it retires.
+	StripeEnd
 )
+
+// AppendStripeEnd appends the capsule that ends a retiring connection's direction.
+func AppendStripeEnd(dst []byte) []byte {
+	dst = quicvarint.Append(dst, stripeEndCapsule)
+	return quicvarint.Append(dst, 0)
+}
 
 // AppendStripeNack appends a repair request for seqs (at most stripeNackMax of them).
 func AppendStripeNack(dst []byte, seqs []uint32) []byte {
@@ -256,6 +273,10 @@ func (s *StripeReader) Next(scratch []byte) (payload []byte, seq uint32, kind St
 			}
 			_, err := io.ReadFull(s.r, scratch[:n-4])
 			return scratch[:n-4], binary.BigEndian.Uint32(head[:]), StripeNumbered, err
+		case stripeEndCapsule:
+			if n == 0 {
+				return nil, 0, StripeEnd, nil
+			}
 		case stripeNackCapsule:
 			if n == 0 || n%4 != 0 || n > 4*stripeNackMax || n > len(scratch) {
 				return nil, 0, 0, errFrame

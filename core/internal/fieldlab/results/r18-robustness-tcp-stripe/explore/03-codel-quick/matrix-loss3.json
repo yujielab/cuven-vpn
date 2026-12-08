@@ -1,0 +1,448 @@
+{
+  "label": "我们的实验室测量",
+  "commit": "c2de38a",
+  "when": "2026-12-08T04:54:23.666251799Z",
+  "machine": {
+    "cpus": 4,
+    "gomaxprocs": 4,
+    "cpuModel": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "kernel": "6.18.44-fc-v1362",
+    "go": "go1.26.11",
+    "os": "linux/amd64",
+    "loadStart": 0.64,
+    "loadEnd": 0.96,
+    "tcp": {
+      "tcp_congestion_control": "bbr",
+      "tcp_ecn": "2",
+      "tcp_no_metrics_save": "0",
+      "tcp_rmem": "4096 131072 33554432",
+      "tcp_sack": "1",
+      "tcp_slow_start_after_idle": "1",
+      "tcp_timestamps": "1",
+      "tcp_window_scaling": "1",
+      "tcp_wmem": "4096 16384 4194304"
+    }
+  },
+  "cells": [
+    {
+      "name": "bulk upload (counted at the receiver), 3 % loss: 20 Mbit/s 80 ms [sender set cubic]",
+      "metric": "goodput over 10s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "3 % loss: 20 Mbit/s 80 ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon D1",
+          "protocol": "Solomon D1",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (c2de38a)",
+          "config": "Solomon mode D1: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=8 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/d1.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=8 → wireguard-go",
+          "harnessSHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "binarySHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 2.9674732880328243,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 4.442101680972997,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 4.77790677094114,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 4.062493913315653,
+            "sd": 0.9630648430704069,
+            "lo": 1.6699151265832861,
+            "hi": 6.455072700048021,
+            "median": 4.442101680972997,
+            "q1": 3.7047874845029107,
+            "q3": 4.610004225957068,
+            "p10": 3.262398966620859,
+            "p90": 4.710745752947512,
+            "values": [
+              2.9674732880328243,
+              4.442101680972997,
+              4.77790677094114
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 4.062493913315653,
+            "sd": 0.9630648430704069,
+            "lo": 1.6699151265832861,
+            "hi": 6.455072700048021,
+            "median": 4.442101680972997,
+            "q1": 3.7047874845029107,
+            "q3": 4.610004225957068,
+            "p10": 3.262398966620859,
+            "p90": 4.710745752947512,
+            "values": [
+              2.9674732880328243,
+              4.442101680972997,
+              4.77790677094114
+            ]
+          }
+        },
+        {
+          "key": "Solomon C50",
+          "protocol": "Solomon C50",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (c2de38a)",
+          "config": "Solomon mode C50: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=8 CUVEN_TCP_STRIPE_CODEL_MS=50 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/c50.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=8 → wireguard-go",
+          "harnessSHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "binarySHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 3.4270552813844133,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 3.9322415598399507,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 4.4885598468878785,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 3.9492855627040804,
+            "sd": 0.5309574928102997,
+            "lo": 2.63020757632009,
+            "hi": 5.268363549088071,
+            "median": 3.9322415598399507,
+            "q1": 3.679648420612182,
+            "q3": 4.210400703363915,
+            "p10": 3.528092537075521,
+            "p90": 4.377296189478293,
+            "values": [
+              3.4270552813844133,
+              3.9322415598399507,
+              4.4885598468878785
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 3.9492855627040804,
+            "sd": 0.5309574928102997,
+            "lo": 2.63020757632009,
+            "hi": 5.268363549088071,
+            "median": 3.9322415598399507,
+            "q1": 3.679648420612182,
+            "q3": 4.210400703363915,
+            "p10": 3.528092537075521,
+            "p90": 4.377296189478293,
+            "values": [
+              3.4270552813844133,
+              3.9322415598399507,
+              4.4885598468878785
+            ]
+          }
+        },
+        {
+          "key": "Solomon C500",
+          "protocol": "Solomon C500",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (c2de38a)",
+          "config": "Solomon mode C500: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=8 CUVEN_TCP_STRIPE_CODEL_MS=500 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/c500.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=8 → wireguard-go",
+          "harnessSHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "binarySHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 4.378422832958738,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 3.8534382130455693,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 3.715165785714747,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 3.982342277239685,
+            "sd": 0.34991380510637893,
+            "lo": 3.1130380415942343,
+            "hi": 4.851646512885136,
+            "median": 3.8534382130455693,
+            "q1": 3.7843019993801583,
+            "q3": 4.115930523002154,
+            "p10": 3.7428202711809115,
+            "p90": 4.273425908976105,
+            "values": [
+              4.378422832958738,
+              3.8534382130455693,
+              3.715165785714747
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 3.982342277239685,
+            "sd": 0.34991380510637893,
+            "lo": 3.1130380415942343,
+            "hi": 4.851646512885136,
+            "median": 3.8534382130455693,
+            "q1": 3.7843019993801583,
+            "q3": 4.115930523002154,
+            "p10": 3.7428202711809115,
+            "p90": 4.273425908976105,
+            "values": [
+              4.378422832958738,
+              3.8534382130455693,
+              3.715165785714747
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "bulk download, 3 % loss: 20 Mbit/s 80 ms [sender set cubic]",
+      "metric": "goodput over 10s after a warm-up of max(5 s, 20 RTT)",
+      "unit": "Mbit/s",
+      "higherIsBetter": true,
+      "path": "3 % loss: 20 Mbit/s 80 ms",
+      "pathKind": "two netns joined by TUNs, userspace netem (advlab/emulate) on every packet, kernel TCP; sender set cubic: harness sockets cubic, namespace default reno; bridge pinned to CPUs 0,1, rows (clients, servers, relays, origin, driver) to CPUs 2,3, of 4",
+      "rows": [
+        {
+          "key": "Solomon D1",
+          "protocol": "Solomon D1",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (c2de38a)",
+          "config": "Solomon mode D1: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=8 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/d1.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=8 → wireguard-go",
+          "harnessSHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "binarySHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 12.407663282550889,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 10.558672177292465,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 10.734501116510963,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 11.233612192118107,
+            "sd": 1.0205517753531574,
+            "lo": 8.698216423036428,
+            "hi": 13.769007961199787,
+            "median": 10.734501116510963,
+            "q1": 10.646586646901714,
+            "q3": 11.571082199530926,
+            "p10": 10.593837965136164,
+            "p90": 12.073030849342903,
+            "values": [
+              12.407663282550889,
+              10.558672177292465,
+              10.734501116510963
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 11.233612192118107,
+            "sd": 1.0205517753531574,
+            "lo": 8.698216423036428,
+            "hi": 13.769007961199787,
+            "median": 10.734501116510963,
+            "q1": 10.646586646901714,
+            "q3": 11.571082199530926,
+            "p10": 10.593837965136164,
+            "p90": 12.073030849342903,
+            "values": [
+              12.407663282550889,
+              10.558672177292465,
+              10.734501116510963
+            ]
+          }
+        },
+        {
+          "key": "Solomon C50",
+          "protocol": "Solomon C50",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (c2de38a)",
+          "config": "Solomon mode C50: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=8 CUVEN_TCP_STRIPE_CODEL_MS=50 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/c50.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=8 → wireguard-go",
+          "harnessSHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "binarySHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 11.970202409428058,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 9.969981877461308,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 13.338928105103108,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 11.759704130664156,
+            "sd": 1.6943086540555126,
+            "lo": 7.550468404701799,
+            "hi": 15.968939856626513,
+            "median": 11.970202409428058,
+            "q1": 10.970092143444683,
+            "q3": 12.654565257265583,
+            "p10": 10.370025983854658,
+            "p90": 13.065182965968098,
+            "values": [
+              11.970202409428058,
+              9.969981877461308,
+              13.338928105103108
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 11.759704130664156,
+            "sd": 1.6943086540555126,
+            "lo": 7.550468404701799,
+            "hi": 15.968939856626513,
+            "median": 11.970202409428058,
+            "q1": 10.970092143444683,
+            "q3": 12.654565257265583,
+            "p10": 10.370025983854658,
+            "p90": 13.065182965968098,
+            "values": [
+              11.970202409428058,
+              9.969981877461308,
+              13.338928105103108
+            ]
+          }
+        },
+        {
+          "key": "Solomon C500",
+          "protocol": "Solomon C500",
+          "mode": "the carrier the mode picks (QUIC or the outer TCP) over the inner TCP's cubic",
+          "version": "this checkout (9f72ac6)",
+          "config": "Solomon mode C500: engine SetObfuscationLevel(1), SetTransportPreference(1), SetTunnelCC(0), highSecurity false, shaping 0, fair queue false, client loss-tolerant CC build default, env [CUVEN_TCP_STRIPE=8 CUVEN_TCP_STRIPE_CODEL_MS=500 CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/c500.log], MTU 1280; relay: cuven-wg-relay -https3 -tcp-decoy=true -tcp-termination -early-data -flow-duplication -tcp-stripe=8 → wireguard-go",
+          "harnessSHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "binarySHA256": "715f8d57e2579fc0e5e1e163216478f59fcd919d002ccbcbd40a180e06f43d7d",
+          "runs": [
+            {
+              "index": 0,
+              "seed": 1592590336,
+              "value": 14.781130839656175,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 1,
+              "seed": 1592590337,
+              "value": 13.555748438861979,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            },
+            {
+              "index": 2,
+              "seed": 1592590338,
+              "value": 9.038348608168524,
+              "longestGapNs": 0,
+              "session": "+0.0s carrier=tcp early=false granted=cw+dup |"
+            }
+          ],
+          "summary": {
+            "n": 3,
+            "mean": 12.458409295562227,
+            "sd": 3.02456638811846,
+            "lo": 4.9443634539501655,
+            "hi": 19.972455137174286,
+            "median": 13.555748438861979,
+            "q1": 11.297048523515251,
+            "q3": 14.168439639259077,
+            "p10": 9.941828574307216,
+            "p90": 14.536054359497335,
+            "values": [
+              14.781130839656175,
+              13.555748438861979,
+              9.038348608168524
+            ]
+          },
+          "cleanSummary": {
+            "n": 3,
+            "mean": 12.458409295562227,
+            "sd": 3.02456638811846,
+            "lo": 4.9443634539501655,
+            "hi": 19.972455137174286,
+            "median": 13.555748438861979,
+            "q1": 11.297048523515251,
+            "q3": 14.168439639259077,
+            "p10": 9.941828574307216,
+            "p90": 14.536054359497335,
+            "values": [
+              14.781130839656175,
+              13.555748438861979,
+              9.038348608168524
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "method": "Competitive matrix (core/internal/fieldlab/matrix). Every contender runs on the same bridge (two network namespaces joined by TUNs, userspace netem on every packet, so TCP and UDP rows cross the same loss, delay, rate, policer, queue and UDP block), one fresh bridge, origin and session per run, rows paired by run index and seed. Solomon rows are the app's engine (mobile.Engine) against cuven-wg-relay from this checkout, one row per app mode; rivals are tlab's configurations as their documentation recommends, built from the source pins in versions.txt. Goodput: one bulk transfer per run, the window after a warm-up of max(5 s, 20 RTT). Connect: client launch to the first inner response byte with no session state (cold), and a new inner connection on a running tunnel (warm). Reconnect: a running tunnel, then every packet dropped both ways for the outage, then the time from the path's return to the first response byte of a new inner connection (a new attempt every 100 ms, each with max(1 s, 4 RTT) to answer; the earliest answer counts). Page load: per run, a warm-up page and then K different 50-host pages (1–200 KB objects, each host its own connection); the run's median and 95th percentile are the p50 and p95 figures. CPU per GB: user+system CPU of the row's processes in each namespace (the harness's origin and driver excluded, the bridge never counted), read at the job's start, the end of its warm-up and its end and interpolated to the download window, per GB of goodput. Memory: the sum of those processes' peak RSS (VmHWM) after the download. Intervals are Student-t 95 % over runs; a lead or loss is the paired verdict against the reference row (标准) with at least 10 pairs, a paired interval excluding zero and ≥ 5 % effect, in both the clean-only and the all-runs analyses. A row that fails on a path (UDP blocked for a UDP-only protocol) is kept at the penalty value and flagged, never dropped. Nothing here is a claim until a full run at n ≥ 10 says so. Executed rival binaries (SHA-256): .",
+  "diagnostics": [
+    "n=3 \u003c 10: smoke run, not for publication"
+  ]
+}

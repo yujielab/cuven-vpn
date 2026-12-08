@@ -1,0 +1,10 @@
+{
+  "N": 3,
+  "MaxRuns": 6,
+  "PageLoads": 5,
+  "Sender": "cubic",
+  "Measure": 10000000000,
+  "Outage": 5000000000,
+  "Solomon": "H100=obf:1,transport:1,relay:-tcp-stripe=8,env:CUVEN_TCP_STRIPE=8,env:CUVEN_TCP_STRIPE_HOLE_MS=100;H300=obf:1,transport:1,relay:-tcp-stripe=8,env:CUVEN_TCP_STRIPE=8,env:CUVEN_TCP_STRIPE_HOLE_MS=300;NoRS=obf:1,transport:1,relay:-tcp-stripe=8,env:CUVEN_TCP_STRIPE=8,env:CUVEN_TCP_STRIPE_HOLE_MS=-1;B1=obf:1,transport:1,relay:-tcp-stripe=8,env:CUVEN_TCP_STRIPE=8,env:CUVEN_TCP_STRIPE_BATCH=1000",
+  "Rivals": []
+}

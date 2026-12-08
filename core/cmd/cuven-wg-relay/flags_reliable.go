@@ -4,6 +4,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"strconv"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
@@ -22,6 +24,15 @@ func init() {
 			mode := fs.String("reliable-carriage", "off",
 				"with -https3, experimental: off, on (offer NEG rc: a session that asks gets its downlink as capsules on the reliable request stream under the loss-tolerant controller) or all (lab: every session, unasked)")
 			return func(n *cuventransport.Negotiation, https bool) error {
+				if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per session
+					cuventransport.SetLabReliableDebug(p)
+				}
+				if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_MIN")); err == nil { // a lab switch
+					cuventransport.SetReliableMin(n)
+				}
+				if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_AQM")); err == nil { // a lab switch
+					cuventransport.SetReliableAQMScale(n)
+				}
 				switch *mode {
 				case "off", "":
 					return nil

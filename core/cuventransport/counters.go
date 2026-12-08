@@ -85,7 +85,6 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_relayed":               c.CarrierRelayed.Load(),
 		"carrier_capsule_dropped":       c.CarrierCapsuleDropped.Load(),
 		"carrier_capsules_sent":         c.CarrierCapsulesSent.Load(),
-		"reliable_sessions":             c.CarrierReliable.Load(),
 		"carrier_split_pieces_sent":     c.CarrierSplitPiecesSent.Load(),
 		"carrier_split_pieces_received": c.CarrierSplitPiecesReceived.Load(),
 		"carrier_split_incomplete":      c.CarrierSplitIncomplete.Load(),

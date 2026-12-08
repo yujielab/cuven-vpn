@@ -20,11 +20,13 @@ package speed
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -42,13 +44,37 @@ import (
 )
 
 // labIPBlock applies the sub-track's client switches (wg/blockhop.go), all off by default, from the Solomon role's
-// environment (a row's env:KEY=VALUE).
+// environment (a row's env:KEY=VALUE): CUVEN_BLOCK_HOP, CUVEN_BLOCK_HOP_EARLY, CUVEN_TERM_WATCH, CUVEN_SILENCE_PROBE
+// and CUVEN_FAST_STALL, each "1" to turn on.
 func labIPBlock() {
 	wg.EnableBlockHop(os.Getenv("CUVEN_BLOCK_HOP") == "1")
+	wg.EnableBlockHopEarly(os.Getenv("CUVEN_BLOCK_HOP_EARLY") == "1")
 	wg.EnableTermWatch(os.Getenv("CUVEN_TERM_WATCH") == "1")
 	wg.EnableSilenceProbe(os.Getenv("CUVEN_SILENCE_PROBE") == "1")
 	if os.Getenv("CUVEN_FAST_STALL") == "1" {
 		wg.EnableFastStall(true)
+	}
+	if file := os.Getenv("FIELDLAB_IPBLOCK_STATS"); file != "" {
+		// The reactive hop's counters, one JSON line a second appended per client process: how often a run raced,
+		// moved, or probed after a silence (the false-move and overhead figures).
+		go func() {
+			var last wg.BlockHopStats
+			for {
+				time.Sleep(time.Second)
+				if st := wg.ReadBlockHopStats(); st != last {
+					last = st
+					if f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+						line, _ := json.Marshal(struct {
+							PID int
+							At  string
+							wg.BlockHopStats
+						}{os.Getpid(), time.Now().UTC().Format(time.RFC3339), st})
+						_, _ = f.Write(append(line, '\n'))
+						_ = f.Close()
+					}
+				}
+			}
+		}()
 	}
 }
 
@@ -95,12 +121,29 @@ func (b *Bridge) AddServerAddr(a netip.Addr) error {
 	return nil
 }
 
+// AddClientDefaultRoute gives the client namespace a default route through the bridge. The lab's namespaces have
+// host routes only; a client that watches for a default interface (sing-box pauses its urltest group's periodic
+// checks while it finds none: measured, no check ran in 48 s at interval 10 s) needs one to behave as on a device.
+func (b *Bridge) AddClientDefaultRoute() error {
+	client, _ := b.devs()
+	return run("ip", "-n", b.ClientNS, "route", "add", "default", "dev", client)
+}
+
 // RedirectPorts makes the server namespace deliver UDP to ports first..last of any of its addresses to port to:
 // the operator's side of port hopping (Hysteria 2's documented iptables rule; Solomon's installer does the same
 // for -hop-ports).
 func (b *Bridge) RedirectPorts(first, last, to int) error {
 	return b.Command(b.ServerNS, "iptables", "-t", "nat", "-A", "PREROUTING", "-p", "udp", "--dport",
 		fmt.Sprintf("%d:%d", first, last), "-j", "REDIRECT", "--to-ports", fmt.Sprint(to)).Run()
+}
+
+// RedirectShortHeaders is RedirectPorts for packets whose first payload byte has its top bit clear: QUIC short
+// header packets, which only an established connection sends. A QUIC Initial (long header) to a port of the range
+// is not redirected, so the range answers no handshake: a connection can move to it, a prober finds it closed.
+func (b *Bridge) RedirectShortHeaders(first, last, to int) error {
+	return b.Command(b.ServerNS, "iptables", "-t", "nat", "-A", "PREROUTING", "-p", "udp", "--dport",
+		fmt.Sprintf("%d:%d", first, last), "-m", "u32", "--u32", "0>>22&0x3C@8>>24&0x80=0",
+		"-j", "REDIRECT", "--to-ports", fmt.Sprint(to)).Run()
 }
 
 // Block is one censor rule: packets to Addr (and from it) are dropped. Proto 0 is every protocol, otherwise
@@ -280,6 +323,10 @@ func RunBlockDriver() {
 		fmt.Fprintln(os.Stderr, "ipblock 204:", err)
 		os.Exit(1)
 	}
+	if targets := os.Getenv(blockProbeEnv); targets != "" {
+		_ = json.NewEncoder(os.Stdout).Encode(probeDrive(targets))
+		os.Exit(0)
+	}
 	spec := os.Getenv(blockJobEnv)
 	if spec == "" {
 		return
@@ -428,6 +475,8 @@ type BlockRun struct {
 	Row, Kind string
 	Index     int
 	Seed      uint64
+	// At is when the run began; Version the row's build (Solomon: the checkout's commit; a rival: its source pin).
+	At, Version string `json:",omitempty"`
 	// Rule is the censor's rule as applied.
 	Rule string
 	// RecoverMs is the block to the first response byte of a new inner connection begun after it (BlockCold: the
@@ -488,7 +537,10 @@ func runBlockDriver(b *Bridge, s Session, job BlockJob) (BlockResult, error) {
 
 // RunBlock runs one run of kind for row on path.
 func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index int, seed uint64) (out BlockRun) {
-	out = BlockRun{Row: row.Protocol.Name(), Kind: string(kind), Index: index, Seed: seed}
+	out = BlockRun{Row: row.Protocol.Name(), Kind: string(kind), Index: index, Seed: seed, At: time.Now().UTC().Format(time.RFC3339)}
+	if v, ok := row.Protocol.(Versioner); ok {
+		out.Version = v.Version()
+	}
 	_ = os.Remove(CarrierStateFile)
 	fail := func(err error) BlockRun {
 		var h errHarness
@@ -667,6 +719,103 @@ func RunBlock(path Path, row BlockRow, kind BlockKind, set BlockSettings, index 
 	} else {
 		out.RecoverMs = window
 		out.Err = "no new inner connection within the window"
+	}
+	return out
+}
+
+const blockProbeEnv = "FIELDLAB_IPBLOCK_PROBE"
+
+// ProbeRun is one active-probe run against a row: for each UDP port probed on the relay's address, whether a QUIC
+// long-header packet of an unknown version (which every QUIC stack must answer with Version Negotiation, RFC 9000
+// §6) got any answer within a second. It says which ports a prober finds a QUIC server on.
+type ProbeRun struct {
+	Row, At, Version string
+	// Answered maps "address:port" to the size of the first answer (0: silence).
+	Answered  map[string]int
+	Void, Err string `json:",omitempty"`
+}
+
+// versionProbe is a 1200-byte QUIC long-header packet with a version no stack speaks.
+func versionProbe() []byte {
+	p := make([]byte, 1200)
+	_, _ = rand.Read(p)
+	p[0] = 0xc0 | p[0]&0x0f
+	binary.BigEndian.PutUint32(p[1:], 0x1a2a3a4a)
+	p[5] = 8  // destination connection ID length
+	p[14] = 8 // source connection ID length
+	return p
+}
+
+func probeDrive(spec string) map[string]int {
+	out := map[string]int{}
+	for _, target := range strings.Split(spec, ",") {
+		out[target] = 0
+		c, err := net.DialTimeout("udp4", target, time.Second)
+		if err != nil {
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(time.Second))
+		if _, err := c.Write(versionProbe()); err == nil {
+			buf := make([]byte, 2048)
+			if n, err := c.Read(buf); err == nil {
+				out[target] = n
+			}
+		}
+		_ = c.Close()
+	}
+	return out
+}
+
+// RunProbe starts row on a fresh bridge and probes the relay's port 443 and ports of the redirected range from the
+// client namespace.
+func RunProbe(path Path, row BlockRow, seed uint64, ports []int) (out ProbeRun) {
+	out = ProbeRun{Row: row.Protocol.Name(), At: time.Now().UTC().Format(time.RFC3339)}
+	if v, ok := row.Protocol.(Versioner); ok {
+		out.Version = v.Version()
+	}
+	bridgeSeq++
+	b, err := StartBridge(fmt.Sprintf("r%d", bridgeSeq%10000), path, seed)
+	if err != nil {
+		out.Void = clip(err.Error())
+		return out
+	}
+	defer b.Close()
+	if err := b.AddServerAddr(AltServerAddr); err != nil {
+		out.Void = clip(err.Error())
+		return out
+	}
+	if row.Prepare != nil {
+		if err := row.Prepare(b); err != nil {
+			out.Void = clip(err.Error())
+			return out
+		}
+	}
+	stopOrigin, err := StartOrigin(b, "")
+	if err != nil {
+		out.Void = clip(err.Error())
+		return out
+	}
+	defer stopOrigin()
+	s, err := row.Protocol.Start(b)
+	if err != nil {
+		out.Err = clip(err.Error())
+		return out
+	}
+	defer s.Stop()
+	var targets []string
+	for _, port := range ports {
+		targets = append(targets, netip.AddrPortFrom(ServerAddr, uint16(port)).String())
+	}
+	args := NamespaceArgs(b.ClientNS, self())
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Env = append(CleanEnv(), blockProbeEnv+"="+strings.Join(targets, ","))
+	raw, err := cmd.Output()
+	if err != nil {
+		out.Void = clip(err.Error())
+		return out
+	}
+	if err := json.Unmarshal(raw, &out.Answered); err != nil {
+		out.Void = clip(err.Error())
 	}
 	return out
 }

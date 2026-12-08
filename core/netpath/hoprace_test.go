@@ -129,3 +129,40 @@ func TestHopRaceAllSilent(t *testing.T) {
 		t.Fatal("a race to another family succeeded")
 	}
 }
+
+// TestHopRaceAbandon: a race that validated a path and is abandoned (the old path answered after all) moves
+// nothing, and the connection keeps working where it was.
+func TestHopRaceAbandon(t *testing.T) {
+	server := startQUICServerAt(t, "0.0.0.0:0")
+	port := server.addr.Port()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	remote := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+	conn, err := DialQUIC(ctx, remote, Hint{}, server.tlsConfig, &quic.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(0, "")
+	stream, err := conn.Conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := ask(t, stream)
+	other := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), port)
+	race, err := conn.StartHopRace(ctx, Hint{}, []netip.AddrPort{remote, other}, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-race.Validated():
+	case <-ctx.Done():
+		t.Fatal("no path validated")
+	}
+	race.Abandon()
+	if conn.Target() != remote {
+		t.Fatalf("an abandoned race moved the connection to %v", conn.Target())
+	}
+	if ask(t, stream) != first {
+		t.Fatal("the server sees another path after an abandoned race")
+	}
+}

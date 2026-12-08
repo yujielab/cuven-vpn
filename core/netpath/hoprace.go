@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -23,18 +24,48 @@ import (
 // its current path and the error says so. A connection that raced counts as hopped: its retired sockets are
 // released (release.go), so the racers do not use up MaxPaths.
 func (c *QUICConn) HopRace(ctx context.Context, hint Hint, targets []netip.AddrPort, budget, grace time.Duration) (netip.AddrPort, error) {
-	type racer struct {
-		target    netip.AddrPort
-		socket    *pathConn
-		path      *quic.Path
-		validated bool
+	race, err := c.StartHopRace(ctx, hint, targets, budget)
+	if err != nil {
+		return netip.AddrPort{}, err
 	}
-	var racers []*racer
+	select {
+	case <-race.Validated():
+	case <-race.Done():
+	}
+	return race.Switch(grace)
+}
+
+type hopRacer struct {
+	target netip.AddrPort
+	socket *pathConn
+	path   *quic.Path
+}
+
+// HopRace is a running race of new paths (StartHopRace): the paths are being validated and nothing has moved yet.
+// End it with Switch or Abandon, once.
+type HopRace struct {
+	c      *QUICConn
+	racers []*hopRacer
+	cancel context.CancelFunc
+	stop   func() bool
+	// validated closes when the first path validates, top when the most preferred one does, done when every probe
+	// ended.
+	validated, top, done chan struct{}
+
+	mu      sync.Mutex
+	best    int // the most preferred validated racer, or -1
+	pending int
+}
+
+// StartHopRace opens a path to each target and starts validating them all (see HopRace). The connection keeps
+// sending on its current path until Switch.
+func (c *QUICConn) StartHopRace(ctx context.Context, hint Hint, targets []netip.AddrPort, budget time.Duration) (*HopRace, error) {
+	var racers []*hopRacer
 	c.hopped.Store(true)
 	c.mu.Lock()
 	if c.active == nil {
 		c.mu.Unlock()
-		return netip.AddrPort{}, net.ErrClosed
+		return nil, net.ErrClosed
 	}
 	for _, target := range targets {
 		target = netip.AddrPortFrom(target.Addr().Unmap(), target.Port())
@@ -61,59 +92,79 @@ func (c *QUICConn) HopRace(ctx context.Context, hint Hint, targets []netip.AddrP
 		}
 		c.transports = append(c.transports, transport)
 		c.sockets = append(c.sockets, socket)
-		racers = append(racers, &racer{target: target, socket: socket, path: path})
+		racers = append(racers, &hopRacer{target: target, socket: socket, path: path})
 	}
 	c.mu.Unlock()
 	if len(racers) == 0 {
-		return netip.AddrPort{}, ErrMigrationUnsupported
+		return nil, ErrMigrationUnsupported
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	stop := context.AfterFunc(c.Conn.Context(), cancel)
-	defer stop()
-	results := make(chan int, len(racers))
-	for i, r := range racers {
+	r := &HopRace{c: c, racers: racers, cancel: cancel,
+		validated: make(chan struct{}), top: make(chan struct{}), done: make(chan struct{}), best: -1, pending: len(racers)}
+	r.stop = context.AfterFunc(c.Conn.Context(), cancel)
+	for i, racer := range racers {
 		go func() {
-			if r.path.Probe(probeCtx) == nil {
-				results <- i
-			} else {
-				results <- -1 - i
+			err := racer.path.Probe(probeCtx)
+			r.mu.Lock()
+			if err == nil {
+				if r.best < 0 {
+					close(r.validated)
+				}
+				if r.best < 0 || i < r.best {
+					r.best = i
+				}
+				if i == 0 {
+					close(r.top)
+				}
 			}
+			r.pending--
+			if r.pending == 0 {
+				close(r.done)
+			}
+			r.mu.Unlock()
 		}()
 	}
-	best, pending := -1, len(racers)
-	var graceC <-chan time.Time
-	for pending > 0 && best != 0 {
+	return r, nil
+}
+
+// Validated closes when the first path validated; Done when every path validated or failed (the budget bounds it).
+func (r *HopRace) Validated() <-chan struct{} { return r.validated }
+
+// Done closes when every probe ended.
+func (r *HopRace) Done() <-chan struct{} { return r.done }
+
+// Switch moves the connection to the most preferred path that validated, waiting up to grace for the most preferred
+// target of all when a lesser one validated first, and closes the other paths. With no validated path it fails and
+// the connection stays where it was.
+func (r *HopRace) Switch(grace time.Duration) (netip.AddrPort, error) {
+	r.mu.Lock()
+	best, pending := r.best, r.pending
+	r.mu.Unlock()
+	if best > 0 && pending > 0 && grace > 0 {
+		timer := time.NewTimer(grace)
 		select {
-		case i := <-results:
-			pending--
-			if i < 0 {
-				continue
-			}
-			racers[i].validated = true
-			if best < 0 || i < best {
-				best = i
-			}
-			if graceC == nil {
-				timer := time.NewTimer(grace)
-				defer timer.Stop()
-				graceC = timer.C
-			}
-		case <-graceC:
-			pending = 0
+		case <-r.top:
+		case <-r.done:
+		case <-timer.C:
 		}
+		timer.Stop()
+		r.mu.Lock()
+		best = r.best
+		r.mu.Unlock()
 	}
-	cancel()
+	r.cancel()
+	r.stop()
+	c := r.c
 	var err error
 	if best < 0 {
 		err = errors.New("no new path validated")
-	} else if err = racers[best].path.Switch(); err != nil {
+	} else if err = r.racers[best].path.Switch(); err != nil {
 		best = -1
 	}
-	for i, r := range racers {
+	for i, racer := range r.racers {
 		if i != best {
-			_ = r.path.Close()
-			c.retire(r.socket)
+			_ = racer.path.Close()
+			c.retire(racer.socket)
 		}
 	}
 	if best < 0 {
@@ -122,7 +173,7 @@ func (c *QUICConn) HopRace(ctx context.Context, hint Hint, targets []netip.AddrP
 		}
 		return netip.AddrPort{}, err
 	}
-	won := racers[best]
+	won := r.racers[best]
 	c.mu.Lock()
 	old := c.active
 	c.active, c.target = won.socket, won.target
@@ -132,6 +183,16 @@ func (c *QUICConn) HopRace(ctx context.Context, hint Hint, targets []netip.AddrP
 		c.retire(old)
 	}
 	return won.target, nil
+}
+
+// Abandon ends the race without moving the connection: every racer's path is closed.
+func (r *HopRace) Abandon() {
+	r.cancel()
+	r.stop()
+	for _, racer := range r.racers {
+		_ = racer.path.Close()
+		r.c.retire(racer.socket)
+	}
 }
 
 // Remote returns the address and port the connection was dialed to.

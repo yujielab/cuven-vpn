@@ -1,0 +1,12 @@
+{
+  "N": 3,
+  "MaxRuns": 6,
+  "PageLoads": 5,
+  "Sender": "cubic",
+  "Measure": 10000000000,
+  "Outage": 5000000000,
+  "Solomon": "优先TCP=obf:1,transport:1",
+  "Rivals": [
+    "vless-reality-vision"
+  ]
+}

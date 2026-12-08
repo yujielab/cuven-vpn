@@ -447,6 +447,13 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	if err != nil {
 		return err
 	}
+	// R18 reliable carriage: a Data message longer than ReliableMinMessage rides the request stream of a session
+	// granted rc; everything else stays a DATAGRAM (reliable_carriage.go).
+	if kind == Data && len(data) > ReliableMin() {
+		if r, ok := s.conn.(interface{ sendStream([]byte) bool }); ok && r.sendStream(packet) {
+			return nil
+		}
+	}
 	return s.conn.send(packet)
 }
 
@@ -488,6 +495,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 	if h3, ok := conn.(*h3EnvelopeConn); ok && granted.bits.Has(NegFEC) {
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
 		defer session.fec.Close()
+	}
+	if h3, ok := conn.(*h3EnvelopeConn); ok && labReliableDebug.Load() != nil {
+		go h3.labDebugLoop(ctx.Done(), session.fec) // a lab aid (reliable_carriage.go)
 	}
 	// R18 ordered loss repair: packets a gap's deadline releases come from the session's timer (fec_order.go).
 	var fecAsync chan []byte
