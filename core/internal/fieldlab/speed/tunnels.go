@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/mobile"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
@@ -170,6 +172,12 @@ func serveSolomon(spec string) error {
 		wg.LabForceReliableCarriage()
 	case "ord":
 		wg.SetOrderedRepair(true)
+	}
+	if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per carrier
+		wg.LabReliableDebug(p)
+	}
+	if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_AQM")); err == nil { // lab: the reliable sender's CoDel RTT scale
+		cuventransport.SetReliableAQMScale(n)
 	}
 	if os.Getenv("CUVEN_R18_LTCC") == "1" { // control arm: the loss-tolerant upload controller alone
 		wg.LabLossTolerantUplink(true)

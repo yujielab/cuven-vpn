@@ -37,11 +37,22 @@ import (
 // by up to +50 %, one relay probe is sent, which arms the watchdog. A download whose path dies is otherwise silent
 // from the client's side: it has sent nothing that waits for an answer. This adds one small packet after a burst
 // ends (and its answer): a timing regularity the jitter blurs but does not remove.
+//
+// EnableBlockHopEarly, with EnableBlockHop: the race starts at the watchdog's suspicion (a send unanswered for
+// about 1.5 RTT) instead of at the confirmed stall (1 s and a probe later). A second probe goes out on the path in
+// use at the same moment, and the connection moves only if a new path validates while the old one stays silent
+// through that probe's round trip too; if anything arrives on the old path, the race is abandoned and nothing
+// moves. The price is a move that a confirmed stall would not have made, when the send and the second probe are
+// both lost on a path that still works: the connection then usually lands on a fresh socket to the same address.
 var (
-	blockHop     atomic.Bool
-	termWatch    atomic.Bool
-	silenceProbe atomic.Bool
+	blockHop      atomic.Bool
+	blockHopEarly atomic.Bool
+	termWatch     atomic.Bool
+	silenceProbe  atomic.Bool
 )
+
+// EnableBlockHopEarly turns the race at suspicion on or off (it does nothing without EnableBlockHop).
+func EnableBlockHopEarly(on bool) { blockHopEarly.Store(on) }
 
 // EnableBlockHop turns the reactive hop on or off for tunnels started afterwards (and stalls handled afterwards).
 func EnableBlockHop(on bool) { blockHop.Store(on) }
@@ -57,17 +68,24 @@ type BlockHopStats struct {
 	// Races is the confirmed stalls that raced new paths; Same, Port and Address the races won by the same address
 	// and port, another port, and another address; Failed those no path won.
 	Races, Same, Port, Address, Failed uint64
+	// EarlyRaces is the suspicions that raced (EnableBlockHopEarly); EarlyMoved those that moved the connection (also
+	// counted in Same, Port or Address); EarlyAlive those abandoned because the old path answered.
+	EarlyRaces, EarlyMoved, EarlyAlive uint64
 	// SilenceProbes is the probes EnableSilenceProbe sent.
 	SilenceProbes uint64
 }
 
-var blockHopCounters struct{ races, same, port, address, failed, silence atomic.Uint64 }
+var blockHopCounters struct {
+	races, same, port, address, failed, silence, early, earlyMoved, earlyAlive atomic.Uint64
+}
 
 // ReadBlockHopStats returns the counters.
 func ReadBlockHopStats() BlockHopStats {
 	return BlockHopStats{Races: blockHopCounters.races.Load(), Same: blockHopCounters.same.Load(),
 		Port: blockHopCounters.port.Load(), Address: blockHopCounters.address.Load(),
-		Failed: blockHopCounters.failed.Load(), SilenceProbes: blockHopCounters.silence.Load()}
+		Failed: blockHopCounters.failed.Load(), SilenceProbes: blockHopCounters.silence.Load(),
+		EarlyRaces: blockHopCounters.early.Load(), EarlyMoved: blockHopCounters.earlyMoved.Load(),
+		EarlyAlive: blockHopCounters.earlyAlive.Load()}
 }
 
 const (
@@ -76,6 +94,9 @@ const (
 	hopRacers = 3
 	// hopGrace is how long a more preferred path may still validate after a less preferred one did.
 	hopGrace = 30 * time.Millisecond
+	// raceMemory is how long after a race the next one waits: the relay's QUIC stack follows three new paths at a
+	// time and forgets one 5 s after its last packet, so racers that reached it would shut a second race out.
+	raceMemory = 5500 * time.Millisecond
 	// stalledFor is how long the address a stall was confirmed on goes last in the reconnect's order.
 	stalledFor = time.Minute
 )
@@ -169,6 +190,11 @@ func (m *carrierManager) blockHopStall(ctx context.Context, ac *activeCarrier) (
 	if len(targets) < 2 {
 		return false, false
 	}
+	if since := time.Duration(now.UnixNano() - m.lastRace.Load()); since >= 0 && since < raceMemory {
+		// The relay still remembers the last race's paths and would ignore new ones.
+		return false, false
+	}
+	m.lastRace.Store(now.UnixNano())
 	srtt := ac.conn.stats().srtt
 	budget := min(max(5*srtt, 600*time.Millisecond), 3*time.Second)
 	hint := m.currentHint()
@@ -180,6 +206,12 @@ func (m *carrierManager) blockHopStall(ctx context.Context, ac *activeCarrier) (
 		blockHopCounters.failed.Add(1)
 		return false, true
 	}
+	m.hopWon(ac, hint, current, target)
+	return true, true
+}
+
+// hopWon is the bookkeeping after ac's connection moved from current to target on hint's path.
+func (m *carrierManager) hopWon(ac *activeCarrier, hint netpath.Hint, current, target netip.AddrPort) {
 	ac.path = hint
 	m.carrierMoved()
 	m.freshAt.Store(time.Now().UnixNano())
@@ -200,7 +232,78 @@ func (m *carrierManager) blockHopStall(ctx context.Context, ac *activeCarrier) (
 		}
 		m.endpointsMu.Unlock()
 	}
-	return true, true
+}
+
+// blockHopSuspect is EnableBlockHopEarly's race at the watchdog's suspicion. It reports whether the connection
+// moved. It blocks the supervisor for at most max(300 ms, 3·SRTT) plus the grace.
+func (m *carrierManager) blockHopSuspect(ctx context.Context) bool {
+	if !blockHop.Load() || !blockHopEarly.Load() {
+		return false
+	}
+	// Only the watchdog's own suspicion counts (a send is outstanding), never the OS's path-risk hint.
+	ac := m.current.Load()
+	if ac == nil || !m.pathUsable() || !m.watchdog.Armed() {
+		return false
+	}
+	c, ok := ac.conn.(*https3Carrier)
+	if !ok || c.ctx.Err() != nil {
+		return false
+	}
+	targets := m.hopTargets(c)
+	if len(targets) < 2 {
+		return false
+	}
+	srtt := ac.conn.stats().srtt
+	hint := m.currentHint()
+	current := c.qc.Target()
+	// The old path's second chance, sent beside the racers' probes: only its own acknowledgment counts as the old
+	// path answering (the connection's packet count also rises with the racers' answers).
+	token, ack, done := m.newProbeWaiter()
+	defer done()
+	if _, err := m.send(ac, cuventransport.Probe, token[:]); err != nil {
+		return false
+	}
+	wait := max(3*srtt, 300*time.Millisecond)
+	race, err := c.qc.StartHopRace(ctx, hint, targets, wait)
+	if err != nil {
+		return false
+	}
+	m.lastRace.Store(time.Now().UnixNano())
+	ac.migrateCalls++
+	blockHopCounters.early.Add(1)
+	alive := false
+	select {
+	case <-ack:
+		alive = true
+	case <-race.Validated():
+	case <-race.Done():
+	case <-ctx.Done():
+	case <-ac.conn.done():
+	}
+	if !alive {
+		// The old path gets as long as the racers took, and a little more, to answer its probe.
+		timer := time.NewTimer(max(srtt/2, 40*time.Millisecond))
+		select {
+		case <-ack:
+			alive = true
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+	if alive {
+		blockHopCounters.earlyAlive.Add(1)
+		race.Abandon()
+		return false
+	}
+	target, err := race.Switch(0)
+	if err != nil {
+		return false
+	}
+	m.stalled.Store(&stalledEndpoint{endpoint: m.currentEndpoint(), at: time.Now()})
+	blockHopCounters.earlyMoved.Add(1)
+	m.hopWon(ac, hint, current, target)
+	return true
 }
 
 // hasOtherAddress reports whether the relay has an address other than the current one.

@@ -799,6 +799,11 @@ runLoop:
 				if ok {
 					c.connIDManager.SwitchToPath(id)
 					c.switchToNewPath(tr, now)
+					if pm.takeEagerPing() {
+						// Cuven: cuven_eager.go. The move did not wait for the probe's answer: one PING is the
+						// non-probing packet that lets the server follow.
+						c.queueControlFrame(&wire.PingFrame{})
+					}
 				}
 			}
 		}
@@ -1382,8 +1387,10 @@ func (c *Conn) handleShortHeaderPacket(
 				c.connIDManager.RetireConnIDForPath,
 				c.logger,
 			)
+			c.pathManager.eager = c.config.MigrateBeforeValidation // Cuven: cuven_eager.go
 		}
 		if id, isNew, ok := c.pathManager.GetOrCreatePath(p.remoteAddr, p.rcvTime); ok {
+			c.pathManager.AddReceivedBytes(p.remoteAddr, p.Size()) // Cuven: cuven_eager.go
 			path = id
 			if isNew && c.qlogger != nil {
 				c.qlogger.RecordEvent(tupleAssignedEvent(strconv.FormatInt(int64(id), 10), c.conn.LocalAddr(), p.remoteAddr))
@@ -1427,6 +1434,18 @@ func (c *Conn) handleShortHeaderPacket(
 	}
 
 	if !checkPath {
+		// Cuven: cuven_eager.go. The connection moved to this path before validating it: keep challenging it.
+		if c.pathManager != nil {
+			if frame, ok := c.pathManager.ActiveProbe(p.rcvTime); ok {
+				probe, buf, err := c.packer.PackPathProbePacket(c.connIDManager.Get(), []ackhandler.Frame{frame}, c.version)
+				if err != nil {
+					return true, err
+				}
+				c.logShortHeaderPacketWithDatagramPayloadChecksum(probe, protocol.ECNNon, buf.Len(), false, datagramPayloadChecksum, "")
+				c.registerPackedShortHeaderPacket(probe, protocol.ECNNon, p.rcvTime)
+				c.sendQueue.SendProbe(buf, p.remoteAddr, p.info)
+			}
+		}
 		return true, nil
 	}
 	destConnID, frames, shouldSwitchPath := c.pathManager.HandlePacket(p.remoteAddr, p.rcvTime, pathChallenge, isNonProbing)
@@ -1446,18 +1465,26 @@ func (c *Conn) handleShortHeaderPacket(
 		return true, nil
 	}
 	oldRemote := c.conn.RemoteAddr() // Cuven: LOSSY-5, before the switch
-	c.pathManager.SwitchToPath(p.remoteAddr)
+	// Cuven: cuven_eager.go. With MigrateBeforeValidation the path may not be validated yet.
+	pathValidated, rcvdOnPath := c.pathManager.SwitchToPath(p.remoteAddr, oldRemote)
 	c.connIDManager.SwitchToPath(path)
-	// After validating a new client address, the server should send a new token.
-	// It uses the RTT measured before the RTT stats are reset for the new path.
-	token, err := c.tokenGenerator.NewToken(p.remoteAddr, c.rttStats.SmoothedRTT(), c.version)
-	if err != nil {
-		return true, err
+	if pathValidated {
+		// After validating a new client address, the server should send a new token.
+		// It uses the RTT measured before the RTT stats are reset for the new path.
+		token, err := c.tokenGenerator.NewToken(p.remoteAddr, c.rttStats.SmoothedRTT(), c.version)
+		if err != nil {
+			return true, err
+		}
+		c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	}
-	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
 	initialPacketSize := protocol.ByteCount(cmp.Or(c.config.InitialPacketSize, protocol.MinInitialPacketSize))
 	resumeCwnd, resumeRTT := protocol.ByteCount(c.connStats.CongestionWindow.Load()), c.rttStats.SmoothedRTT() // Cuven: LOSSY-5
 	c.sentPacketHandler.MigratedPath(p.rcvTime, initialPacketSize)
+	if !pathValidated {
+		// Cuven: cuven_eager.go. Until the PATH_RESPONSE arrives, send at most three times what this address sent.
+		c.sentPacketHandler.SetPathUnvalidated(rcvdOnPath)
+		cuvenEagerMigrations.Add(1)
+	}
 	if f := c.config.ResumeOnMigration; f != nil {
 		if cwnd, rtt, ok := f(oldRemote, p.remoteAddr, uint64(resumeCwnd), resumeRTT); ok && cwnd > 0 && rtt > 0 {
 			c.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
@@ -2356,7 +2383,14 @@ func (c *Conn) handlePathResponseFrameServer(f *wire.PathResponseFrame) error {
 			ErrorMessage: "unexpected PATH_RESPONSE frame",
 		}
 	}
-	c.pathManager.HandlePathResponseFrame(f)
+	if c.pathManager.HandlePathResponseFrame(f) {
+		// Cuven: cuven_eager.go. The path the connection already moved to is validated: the limit ends, and the
+		// client gets the token a validated migration sends.
+		c.sentPacketHandler.SetPathValidated(monotime.Now())
+		if token, err := c.tokenGenerator.NewToken(c.conn.RemoteAddr(), c.rttStats.SmoothedRTT(), c.version); err == nil {
+			c.queueControlFrame(&wire.NewTokenFrame{Token: token})
+		}
+	}
 	return nil
 }
 

@@ -328,6 +328,12 @@ type Config struct {
 	// retreats on loss. It runs on the run loop: it must be fast and must not
 	// block.
 	ResumeOnMigration func(old, new net.Addr, cwnd uint64, rtt time.Duration) (uint64, time.Duration, bool)
+
+	// Cuven: MigrateBeforeValidation (server; R18 handover patch, cuven_eager.go) makes a connection follow the
+	// highest-numbered non-probing packet to a new client address before that address is validated, as RFC 9000
+	// section 9.3 describes, sending it at most three times what it sent until its PATH_RESPONSE arrives. Off:
+	// upstream, which follows only once the path is validated.
+	MigrateBeforeValidation bool
 	// Cuven: ServerTLSDriver, if set on a server, creates each connection's
 	// TLS stack instead of crypto/tls (patch 16): the relay's cuventls. The
 	// driver never accepts 0-RTT. A factory error closes the connection.

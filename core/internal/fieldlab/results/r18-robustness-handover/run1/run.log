@@ -1,0 +1,148 @@
+bbm down Solomon 标准                   #0: early_switches=0 goodput_mbit=18.48 pre_mbit=47.84 recover_ms=110 resume_ms=190 returns=0 stall_ms=180 survived=1
+bbm down Solomon 标准+fix               #0: early_switches=0 goodput_mbit=18.38 pre_mbit=47.84 recover_ms=110 resume_ms=180 returns=0 stall_ms=170 survived=1
+bbm down Solomon 标准+fix+warm          #0: early_switches=0 goodput_mbit=18.72 pre_mbit=47.07 recover_ms=120 resume_ms=190 returns=0 stall_ms=180 survived=1
+bbm down Solomon 标准+fix+warm-always   #0: early_switches=0 goodput_mbit=18.66 pre_mbit=47.84 recover_ms=100 resume_ms=90 returns=0 stall_ms=150 survived=1
+bbm down Solomon 高安全                  #0: early_switches=0 goodput_mbit=14.95 pre_mbit=41.45 recover_ms=850 resume_ms=520 returns=0 stall_ms=500 survived=1
+bbm down Solomon 优先TCP                #0: early_switches=0 goodput_mbit=14.61 pre_mbit=42.22 recover_ms=1150 resume_ms=1110 returns=0 stall_ms=1090 survived=1
+bbm down hysteria2-bbr                #0: goodput_mbit=0.06372 pre_mbit=48.14 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9980 survived=0
+bbm down hysteria2-brutal             #0: goodput_mbit=0 pre_mbit=47.41 recover_ms=1e+04 resume_ms=1e+04 stall_ms=1e+04 survived=0
+bbm down tuic-v5                      #0: goodput_mbit=0 pre_mbit=47.88 recover_ms=1e+04 resume_ms=1e+04 stall_ms=1e+04 survived=0
+bbm down wireguard                    #0: goodput_mbit=0.02517 pre_mbit=46.22 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down vless-reality-vision         #0: goodput_mbit=0.03277 pre_mbit=48.13 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down wireguard+bump               #0: goodput_mbit=17.9 pre_mbit=46.18 recover_ms=130 resume_ms=220 stall_ms=200 survived=1
+bbm new Solomon 标准                   #0: first_ok_ms=176.5 ok_share=1 outage_ms=0 p50_ms=82.47 p95_ms=83.48
+bbm new Solomon 标准+fix               #0: first_ok_ms=177.9 ok_share=1 outage_ms=0 p50_ms=82.38 p95_ms=83.11
+bbm new Solomon 标准+fix+warm          #0: first_ok_ms=193.1 ok_share=0.9974 outage_ms=25 p50_ms=82.34 p95_ms=83.14
+bbm new Solomon 标准+fix+warm-always   #0: first_ok_ms=92.45 ok_share=1 outage_ms=0 p50_ms=82.44 p95_ms=83.25
+bbm new Solomon 高安全                  #0: first_ok_ms=273.7 ok_share=1 outage_ms=0 p50_ms=163.9 p95_ms=164.9
+bbm new Solomon 优先TCP                #0: HARNESS void: bridge delivery lag p99 ≤ 1.35ms over 6995 packets exceeds 1ms
+bbm new hysteria2-bbr                #0: HARNESS void: bridge delivery lag p99 ≤ 1.625ms over 3851 packets exceeds 1ms
+bbm new hysteria2-brutal             #0: first_ok_ms=365.3 ok_share=0.9974 outage_ms=25 p50_ms=163.5 p95_ms=166.1
+bbm new tuic-v5                      #0: first_ok_ms=200.4 ok_share=0.9974 outage_ms=25 p50_ms=82.73 p95_ms=84.11
+bbm new wireguard                    #0: first_ok_ms=171.2 ok_share=1 outage_ms=0 p50_ms=162.6 p95_ms=165.2
+bbm new vless-reality-vision         #0: first_ok_ms=455 ok_share=1 outage_ms=0 p50_ms=447.2 p95_ms=449.7
+bbm new wireguard+bump               #0: first_ok_ms=171.8 ok_share=1 outage_ms=0 p50_ms=162.6 p95_ms=163.4
+mbb down Solomon 标准                   #0: early_switches=0 goodput_mbit=13.12 pre_mbit=47.84 recover_ms=2990 resume_ms=5015 returns=0 stall_ms=3290 survived=1
+mbb down Solomon 标准+fix               #0: HARNESS void: a bridge stall (20ms) 524ms from an event
+mbb down Solomon 标准+fix+warm          #0: early_switches=1 goodput_mbit=18.13 pre_mbit=47.64 recover_ms=390 resume_ms=8590 returns=0 stall_ms=160 survived=1
+mbb down Solomon 标准+fix+warm-always   #0: HARNESS void: a packet was delivered 26ms late (more than 25ms)
+mbb down Solomon 高安全                  #0: early_switches=0 goodput_mbit=4.091 pre_mbit=41.45 recover_ms=8150 resume_ms=5020 returns=0 stall_ms=1870 survived=1
+mbb down Solomon 优先TCP                #0: early_switches=0 goodput_mbit=0.4794 pre_mbit=40.41 recover_ms=1e+04 resume_ms=1e+04 returns=0 stall_ms=6270 survived=0
+mbb down hysteria2-bbr                #0: goodput_mbit=0.8801 pre_mbit=47.56 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5040 survived=0
+mbb down hysteria2-brutal             #0: goodput_mbit=0.4171 pre_mbit=47.83 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5000 survived=0
+mbb down tuic-v5                      #0: goodput_mbit=0.6435 pre_mbit=48.17 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5040 survived=0
+mbb down wireguard                    #0: goodput_mbit=0.2222 pre_mbit=46.02 recover_ms=1e+04 resume_ms=1e+04 stall_ms=8310 survived=0
+mbb down vless-reality-vision         #0: goodput_mbit=0.2621 pre_mbit=48.13 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9830 survived=0
+mbb down wireguard+bump               #0: HARNESS void: a packet was delivered 52ms late (more than 25ms)
+mbb new Solomon 标准                   #0: first_ok_ms=171.2 ok_share=1 outage_ms=0 p50_ms=82.53 p95_ms=163.9
+mbb new Solomon 标准+fix               #0: first_ok_ms=74.92 ok_share=1 outage_ms=0 p50_ms=82.3 p95_ms=155.1
+mbb new Solomon 标准+fix+warm          #0: first_ok_ms=141.8 ok_share=1 outage_ms=0 p50_ms=82.4 p95_ms=86.31
+mbb new Solomon 标准+fix+warm-always   #0: first_ok_ms=81.49 ok_share=1 outage_ms=0 p50_ms=82.43 p95_ms=85.5
+mbb new Solomon 高安全                  #0: HARNESS void: bridge delivery lag p99 ≤ 1.025ms over 6267 packets exceeds 1ms
+mbb new Solomon 优先TCP                #0: first_ok_ms=520.7 ok_share=0.8918 outage_ms=1050 p50_ms=164.3 p95_ms=3000
+mbb new hysteria2-bbr                #0: first_ok_ms=196.8 ok_share=0.982 outage_ms=125 p50_ms=163.6 p95_ms=315
+mbb new hysteria2-brutal             #0: first_ok_ms=248 ok_share=0.9716 outage_ms=275 p50_ms=163.5 p95_ms=350.9
+mbb new tuic-v5                      #0: HARNESS void: a bridge stall (6ms) -78ms from an event
+mbb new wireguard                    #0: first_ok_ms=330.6 ok_share=0.982 outage_ms=25 p50_ms=162.8 p95_ms=2167
+mbb new vless-reality-vision         #0: first_ok_ms=574 ok_share=0.9124 outage_ms=75 p50_ms=448.1 p95_ms=3000
+mbb new wireguard+bump               #0: HARNESS void: a packet was delivered 38ms late (more than 25ms)
+bbm down Solomon 标准                   #1: early_switches=0 goodput_mbit=18.45 pre_mbit=47.84 recover_ms=140 resume_ms=290 returns=0 stall_ms=270 survived=1
+bbm down Solomon 标准+fix               #1: early_switches=0 goodput_mbit=18.64 pre_mbit=47.35 recover_ms=100 resume_ms=180 returns=0 stall_ms=180 survived=1
+bbm down Solomon 标准+fix+warm          #1: early_switches=0 goodput_mbit=18.45 pre_mbit=47.84 recover_ms=120 resume_ms=260 returns=0 stall_ms=250 survived=1
+bbm down Solomon 标准+fix+warm-always   #1: early_switches=0 goodput_mbit=18.66 pre_mbit=48.02 recover_ms=100 resume_ms=90 returns=0 stall_ms=150 survived=1
+bbm down Solomon 高安全                  #1: early_switches=0 goodput_mbit=15.42 pre_mbit=41.46 recover_ms=540 resume_ms=610 returns=0 stall_ms=600 survived=1
+bbm down Solomon 优先TCP                #1: early_switches=0 goodput_mbit=10.75 pre_mbit=40.25 recover_ms=3210 resume_ms=610 returns=0 stall_ms=610 survived=1
+bbm down hysteria2-bbr                #1: goodput_mbit=0.07165 pre_mbit=48.14 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9980 survived=0
+bbm down hysteria2-brutal             #1: goodput_mbit=0.01812 pre_mbit=48.17 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down tuic-v5                      #1: goodput_mbit=0.02751 pre_mbit=48.17 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down wireguard                    #1: goodput_mbit=0.02955 pre_mbit=46.22 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down vless-reality-vision         #1: goodput_mbit=0.02621 pre_mbit=48.13 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down wireguard+bump               #1: goodput_mbit=17.65 pre_mbit=46.22 recover_ms=260 resume_ms=260 stall_ms=240 survived=1
+bbm new Solomon 标准                   #1: first_ok_ms=174 ok_share=1 outage_ms=0 p50_ms=82.31 p95_ms=83.06
+bbm new Solomon 标准+fix               #1: first_ok_ms=175.2 ok_share=1 outage_ms=0 p50_ms=82.33 p95_ms=83.15
+bbm new Solomon 标准+fix+warm          #1: first_ok_ms=181.3 ok_share=1 outage_ms=0 p50_ms=82.39 p95_ms=83.23
+bbm new Solomon 标准+fix+warm-always   #1: HARNESS void: a bridge stall (13ms) 644ms from an event
+bbm new Solomon 高安全                  #1: first_ok_ms=276.6 ok_share=1 outage_ms=0 p50_ms=163.8 p95_ms=165
+bbm new Solomon 优先TCP                #1: first_ok_ms=522 ok_share=1 outage_ms=0 p50_ms=164 p95_ms=167.2
+bbm new hysteria2-bbr                #1: first_ok_ms=364 ok_share=0.9974 outage_ms=25 p50_ms=163.6 p95_ms=165.1
+bbm new hysteria2-brutal             #1: first_ok_ms=367 ok_share=0.9974 outage_ms=25 p50_ms=163.7 p95_ms=165.6
+bbm new tuic-v5                      #1: HARNESS void: bridge delivery lag p99 ≤ 1.125ms over 1948 packets exceeds 1ms
+bbm new wireguard                    #1: first_ok_ms=172.1 ok_share=1 outage_ms=0 p50_ms=162.6 p95_ms=164
+bbm new vless-reality-vision         #1: HARNESS void: a bridge stall (8ms) -93ms from an event
+bbm new wireguard+bump               #1: first_ok_ms=171.7 ok_share=1 outage_ms=0 p50_ms=162.5 p95_ms=165.1
+mbb down Solomon 标准                   #1: early_switches=0 goodput_mbit=12.93 pre_mbit=47.87 recover_ms=3040 resume_ms=9090 returns=0 stall_ms=2960 survived=1
+mbb down Solomon 标准+fix               #1: early_switches=0 goodput_mbit=13.4 pre_mbit=47.22 recover_ms=3120 resume_ms=5009 returns=0 stall_ms=400 survived=1
+mbb down Solomon 标准+fix+warm          #1: early_switches=1 goodput_mbit=17.92 pre_mbit=47.84 recover_ms=500 resume_ms=8550 returns=0 stall_ms=220 survived=1
+mbb down Solomon 标准+fix+warm-always   #1: early_switches=1 goodput_mbit=18.02 pre_mbit=47.22 recover_ms=580 resume_ms=5011 returns=0 stall_ms=220 survived=1
+mbb down Solomon 高安全                  #1: early_switches=0 goodput_mbit=3.086 pre_mbit=41.44 recover_ms=8810 resume_ms=5090 returns=0 stall_ms=2650 survived=1
+mbb down Solomon 优先TCP                #1: HARNESS void: a packet was delivered 498ms late (more than 25ms)
+mbb down hysteria2-bbr                #1: goodput_mbit=0.7947 pre_mbit=48.45 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5000 survived=0
+mbb down hysteria2-brutal             #1: goodput_mbit=0.2828 pre_mbit=48.16 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5690 survived=0
+mbb down tuic-v5                      #1: HARNESS void: a bridge stall (8ms) 58ms from an event
+mbb down wireguard                    #1: goodput_mbit=1.422 pre_mbit=46.22 recover_ms=1e+04 resume_ms=5560 stall_ms=3090 survived=1
+mbb down vless-reality-vision         #1: goodput_mbit=0.2687 pre_mbit=48.13 recover_ms=1e+04 resume_ms=1e+04 stall_ms=8760 survived=0
+mbb down wireguard+bump               #1: goodput_mbit=3.33 pre_mbit=46.22 recover_ms=8640 resume_ms=5020 stall_ms=3060 survived=1
+mbb new Solomon 标准                   #1: first_ok_ms=44.36 ok_share=1 outage_ms=0 p50_ms=82.46 p95_ms=124.9
+mbb new Solomon 标准+fix               #1: first_ok_ms=165.4 ok_share=1 outage_ms=0 p50_ms=82.65 p95_ms=148.9
+mbb new Solomon 标准+fix+warm          #1: first_ok_ms=43.13 ok_share=1 outage_ms=0 p50_ms=82.68 p95_ms=85.72
+mbb new Solomon 标准+fix+warm-always   #1: first_ok_ms=41.22 ok_share=1 outage_ms=0 p50_ms=82.67 p95_ms=84.41
+mbb new Solomon 高安全                  #1: HARNESS void: a packet was delivered 37ms late (more than 25ms)
+mbb new Solomon 优先TCP                #1: HARNESS void: a packet was delivered 45ms late (more than 25ms)
+mbb new hysteria2-bbr                #1: first_ok_ms=99.2 ok_share=0.9845 outage_ms=125 p50_ms=163.6 p95_ms=272.9
+mbb new hysteria2-brutal             #1: first_ok_ms=179.7 ok_share=0.9871 outage_ms=125 p50_ms=163.6 p95_ms=246.5
+mbb new tuic-v5                      #1: first_ok_ms=41.17 ok_share=0.9897 outage_ms=100 p50_ms=82.59 p95_ms=187.9
+mbb new wireguard                    #1: first_ok_ms=295.2 ok_share=0.9665 outage_ms=50 p50_ms=162.9 p95_ms=2193
+mbb new vless-reality-vision         #1: HARNESS void: a bridge stall (13ms) 144ms from an event
+mbb new wireguard+bump               #1: first_ok_ms=72.08 ok_share=0.982 outage_ms=50 p50_ms=162.8 p95_ms=1776
+bbm down Solomon 标准                   #2: early_switches=0 goodput_mbit=18.47 pre_mbit=47.84 recover_ms=130 resume_ms=260 returns=0 stall_ms=240 survived=1
+bbm down Solomon 标准+fix               #2: early_switches=0 goodput_mbit=18.3 pre_mbit=48.53 recover_ms=120 resume_ms=260 returns=0 stall_ms=250 survived=1
+bbm down Solomon 标准+fix+warm          #2: early_switches=0 goodput_mbit=18.52 pre_mbit=47.83 recover_ms=110 resume_ms=180 returns=0 stall_ms=300 survived=1
+bbm down Solomon 标准+fix+warm-always   #2: early_switches=0 goodput_mbit=18.66 pre_mbit=47.84 recover_ms=100 resume_ms=90 returns=0 stall_ms=150 survived=1
+bbm down Solomon 高安全                  #2: early_switches=0 goodput_mbit=14.93 pre_mbit=41.92 recover_ms=860 resume_ms=460 returns=0 stall_ms=440 survived=1
+bbm down Solomon 优先TCP                #2: early_switches=0 goodput_mbit=11.47 pre_mbit=40.54 recover_ms=3010 resume_ms=440 returns=0 stall_ms=440 survived=1
+bbm down hysteria2-bbr                #2: goodput_mbit=0.05356 pre_mbit=48.33 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9980 survived=0
+bbm down hysteria2-brutal             #2: goodput_mbit=0.04318 pre_mbit=48.08 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down tuic-v5                      #2: goodput_mbit=0.02412 pre_mbit=48.17 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down wireguard                    #2: goodput_mbit=0.07442 pre_mbit=46.21 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9980 survived=0
+bbm down vless-reality-vision         #2: goodput_mbit=0.03277 pre_mbit=48.14 recover_ms=1e+04 resume_ms=1e+04 stall_ms=9990 survived=0
+bbm down wireguard+bump               #2: goodput_mbit=17.62 pre_mbit=46.22 recover_ms=280 resume_ms=310 stall_ms=290 survived=1
+bbm new Solomon 标准                   #2: first_ok_ms=177.2 ok_share=1 outage_ms=0 p50_ms=82.55 p95_ms=83.45
+bbm new Solomon 标准+fix               #2: first_ok_ms=176.6 ok_share=1 outage_ms=0 p50_ms=82.47 p95_ms=83.98
+bbm new Solomon 标准+fix+warm          #2: first_ok_ms=192.1 ok_share=1 outage_ms=0 p50_ms=82.59 p95_ms=83.91
+bbm new Solomon 标准+fix+warm-always   #2: first_ok_ms=93.3 ok_share=1 outage_ms=0 p50_ms=82.55 p95_ms=83.43
+bbm new Solomon 高安全                  #2: first_ok_ms=271.1 ok_share=1 outage_ms=0 p50_ms=163.8 p95_ms=165.1
+bbm new Solomon 优先TCP                #2: first_ok_ms=524.7 ok_share=1 outage_ms=0 p50_ms=163.9 p95_ms=165.7
+bbm new hysteria2-bbr                #2: first_ok_ms=363.4 ok_share=0.9974 outage_ms=25 p50_ms=163.6 p95_ms=165.1
+bbm new hysteria2-brutal             #2: first_ok_ms=363.3 ok_share=0.9974 outage_ms=25 p50_ms=163.9 p95_ms=166.4
+bbm new tuic-v5                      #2: first_ok_ms=202.2 ok_share=0.9974 outage_ms=25 p50_ms=82.74 p95_ms=84.21
+bbm new wireguard                    #2: first_ok_ms=176.9 ok_share=1 outage_ms=0 p50_ms=162.7 p95_ms=163.8
+bbm new vless-reality-vision         #2: first_ok_ms=456.3 ok_share=1 outage_ms=0 p50_ms=447.5 p95_ms=450
+bbm new wireguard+bump               #2: first_ok_ms=171.7 ok_share=1 outage_ms=0 p50_ms=162.7 p95_ms=163.7
+mbb down Solomon 标准                   #2: early_switches=0 goodput_mbit=13.22 pre_mbit=48.24 recover_ms=3110 resume_ms=5011 returns=0 stall_ms=1620 survived=1
+mbb down Solomon 标准+fix               #2: early_switches=0 goodput_mbit=13.41 pre_mbit=47.2 recover_ms=3090 resume_ms=5008 returns=0 stall_ms=610 survived=1
+mbb down Solomon 标准+fix+warm          #2: HARNESS void: a bridge stall (9ms) 699ms from an event
+mbb down Solomon 标准+fix+warm-always   #2: early_switches=1 goodput_mbit=17.97 pre_mbit=47.84 recover_ms=470 resume_ms=5012 returns=0 stall_ms=280 survived=1
+mbb down Solomon 高安全                  #2: early_switches=0 goodput_mbit=9.374 pre_mbit=41.42 recover_ms=4280 resume_ms=6350 returns=0 stall_ms=3900 survived=1
+mbb down Solomon 优先TCP                #2: early_switches=0 goodput_mbit=9.74 pre_mbit=41.15 recover_ms=3270 resume_ms=5030 returns=0 stall_ms=3530 survived=1
+mbb down hysteria2-bbr                #2: goodput_mbit=0.7017 pre_mbit=48.8 recover_ms=1e+04 resume_ms=1e+04 stall_ms=4990 survived=0
+mbb down hysteria2-brutal             #2: goodput_mbit=0.4546 pre_mbit=48.14 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5200 survived=0
+mbb down tuic-v5                      #2: goodput_mbit=0.8267 pre_mbit=48.16 recover_ms=1e+04 resume_ms=1e+04 stall_ms=5040 survived=0
+mbb down wireguard                    #2: goodput_mbit=3.216 pre_mbit=46.22 recover_ms=8730 resume_ms=5030 stall_ms=3340 survived=1
+mbb down vless-reality-vision         #2: HARNESS void: a packet was delivered 27ms late (more than 25ms)
+mbb down wireguard+bump               #2: HARNESS void: a packet was delivered 36ms late (more than 25ms)
+mbb new Solomon 标准                   #2: first_ok_ms=117.1 ok_share=1 outage_ms=0 p50_ms=82.54 p95_ms=163.7
+mbb new Solomon 标准+fix               #2: first_ok_ms=116.7 ok_share=1 outage_ms=0 p50_ms=82.4 p95_ms=144.2
+mbb new Solomon 标准+fix+warm          #2: first_ok_ms=148.3 ok_share=1 outage_ms=0 p50_ms=82.46 p95_ms=83.36
+mbb new Solomon 标准+fix+warm-always   #2: first_ok_ms=121.4 ok_share=1 outage_ms=0 p50_ms=82.47 p95_ms=84.52
+mbb new Solomon 高安全                  #2: first_ok_ms=74.03 ok_share=0.9768 outage_ms=75 p50_ms=164.1 p95_ms=2232
+mbb new Solomon 优先TCP                #2: first_ok_ms=3207 ok_share=0.8711 outage_ms=1050 p50_ms=164.4 p95_ms=3000
+mbb new hysteria2-bbr                #2: first_ok_ms=253.8 ok_share=0.9845 outage_ms=125 p50_ms=163.6 p95_ms=288.3
+mbb new hysteria2-brutal             #2: first_ok_ms=170.5 ok_share=0.9871 outage_ms=75 p50_ms=163.5 p95_ms=288.9
+mbb new tuic-v5                      #2: first_ok_ms=41.05 ok_share=0.9948 outage_ms=50 p50_ms=82.66 p95_ms=198.3
+mbb new wireguard                    #2: first_ok_ms=344 ok_share=0.9845 outage_ms=50 p50_ms=162.7 p95_ms=1542
+mbb new vless-reality-vision         #2: HARNESS void: a bridge stall (6ms) 136ms from an event
+mbb new wireguard+bump               #2: first_ok_ms=497.6 ok_share=0.9768 outage_ms=50 p50_ms=162.7 p95_ms=2178
+bbm down Solomon 标准                   #3: HARNESS void: a bridge stall (6ms) 539ms from an event
+bbm down Solomon 标准+fix               #3: early_switches=0 goodput_mbit=18.49 pre_mbit=48.72 recover_ms=130 resume_ms=260 returns=0 stall_ms=240 survived=1
+bbm down Solomon 标准+fix+warm          #3: early_switches=0 goodput_mbit=18.74 pre_mbit=47.12 recover_ms=120 resume_ms=180 returns=0 stall_ms=150 survived=1
+bbm down Solomon 标准+fix+warm-always   #3: early_switches=0 goodput_mbit=18.62 pre_mbit=48.69 recover_ms=100 resume_ms=100 returns=0 stall_ms=150 survived=1

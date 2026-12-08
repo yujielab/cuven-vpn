@@ -2,6 +2,8 @@ package cuventransport
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -100,7 +102,7 @@ func SendReliable(stream ReliableStream, envelope []byte, backlog func() int, do
 var _ ReliableStream = (*http3.Stream)(nil)
 
 // applyReliableDownlink gives a session granted rc, and no downlink controller of its own (tcc, bb3, bb1) and no
-// trm (which installs the same controller), the loss-tolerant downlink controller (trmController: -trm-cc). A
+// trm (which installs the same controller), TCP-TERM's loss-tolerant downlink controller (trmController: -trm-cc). A
 // reliable stream under NewReno would only move the collapse from the inner TCP to the outer window. A failed
 // switch leaves the connection's controller as it was.
 func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
@@ -121,3 +123,66 @@ func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
 	}
 	return ok
 }
+
+// labReliableDebug is a lab aid: a file every HTTPS/3 session started afterwards appends one line per second to
+// (CUVEN_R18_DEBUG in the relay's environment, read by cuven-wg-relay's -reliable-carriage extension). Nil: off.
+var labReliableDebug atomic.Pointer[string]
+
+// SetLabReliableDebug sets labReliableDebug. Never set in production.
+func SetLabReliableDebug(path string) { labReliableDebug.Store(&path) }
+
+func (c *h3EnvelopeConn) labDebugLoop(done <-chan struct{}, fec *FECSession) {
+	p := labReliableDebug.Load()
+	if p == nil || *p == "" || c.conn == nil {
+		return
+	}
+	f, err := os.OpenFile(*p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	start := time.Now()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var lastSent, lastRecv, lastLost, lastPkts uint64
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		st := c.conn.ConnectionStats()
+		overflow, codel := c.queue.Drops()
+		line := fmt.Sprintf("relay +%.0fs down=%.2fMbit up=%.2fMbit cwnd=%d srtt=%s min=%s sentpk=%d lost=%d(+%d of %d) sendq=%d drops(of=%d codel=%d) unsent=%d reliable=%v",
+			time.Since(start).Seconds(), float64(st.BytesSent-lastSent)*8/1e6, float64(st.BytesReceived-lastRecv)*8/1e6,
+			st.CongestionWindow, st.SmoothedRTT.Round(time.Millisecond), st.MinRTT.Round(time.Millisecond), st.PacketsSent, st.PacketsLost,
+			st.PacketsLost-lastLost, st.PacketsSent-lastPkts, c.queue.DataQueued(), overflow, codel, c.stream.UnsentBytes(), c.reliable.Load())
+		lastSent, lastRecv, lastLost, lastPkts = st.BytesSent, st.BytesReceived, st.PacketsLost, st.PacketsSent
+		if fec != nil {
+			k := fec.counters
+			held, filled, expired := fec.OrderStats()
+			line += fmt.Sprintf(" fec(level=%d repairs=%d retx=%d recovered=%d nacks=%d outofring=%d localdrops=%d) ord(held=%d filled=%d expired=%d)",
+				fec.Level(), k.RepairsSent.Load(), k.Retransmits.Load(), k.Recovered.Load(), k.NacksSent.Load(), k.NackOutOfRing.Load(),
+				k.LocalDrops.Load(), held, filled, expired)
+		}
+		fmt.Fprintln(f, line)
+	}
+}
+
+// reliableAQMScale: a sender that hides its loss from the inner stack (rc, ord) gives its queue manager (sendq's
+// CoDel) this many times the carrier's smoothed RTT as the round trip of the flows it manages. Behind loss recovery
+// the inner TCP's own round trip is two to three times the carrier's, and its ACK clock arrives in bursts of up to a
+// round trip of packets (everything a filled gap releases). At the carrier's RTT, CoDel's interval (100 ms at 80 ms)
+// is shorter than such a burst takes to leave, and on the bridge it dropped an inner packet about every two seconds
+// with the queue empty on average: the inner CUBIC sat at half the link. Bridge, 3 % loss, 20 Mbit/s, 80 ms, n=3,
+// upload/download Mbit/s: scale 1: 9.0/8.3; 3: 13.9/13.9; 6: 15.7/15.4; 10: 16.6/16.5; 20: 15.7/16.3. 8 gives CoDel
+// an interval of 640 ms and a target of 32 ms at 80 ms.
+var reliableAQMScale atomic.Int32
+
+func init() { reliableAQMScale.Store(8) }
+
+// SetReliableAQMScale sets reliableAQMScale (a lab switch; 1 is the DATAGRAM path's rule).
+func SetReliableAQMScale(n int) { reliableAQMScale.Store(int32(max(1, n))) }
+
+// ReliableAQMScale returns reliableAQMScale.
+func ReliableAQMScale() int { return int(reliableAQMScale.Load()) }

@@ -348,6 +348,11 @@ type quicServer struct {
 func startQUICServer(t *testing.T) *quicServer { return startQUICServerAt(t, "127.0.0.1:0") }
 
 func startQUICServerAt(t *testing.T, listen string) *quicServer {
+	return startQUICServerWith(t, listen, &quic.Config{MaxIdleTimeout: 10 * time.Second})
+}
+
+// startQUICServerWith is startQUICServerAt with the listener's quic.Config.
+func startQUICServerWith(t *testing.T, listen string, conf *quic.Config) *quicServer {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -364,7 +369,7 @@ func startQUICServerAt(t *testing.T, listen string) *quicServer {
 	listener, err := quic.ListenAddr(listen, &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 		NextProtos:   []string{"netpath-test"},
-	}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
+	}, conf)
 	if err != nil {
 		t.Fatal(err)
 	}

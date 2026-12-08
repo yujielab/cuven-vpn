@@ -378,6 +378,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
+		// R18 handover prototype (eager_migration.go; off by default).
+		MigrateBeforeValidation: eagerMigration.Load(),
 	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
@@ -1361,6 +1363,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		// under the loss-tolerant controller (an early session's once its handshake is confirmed: patch 19 refuses
 		// a change before).
 		carrier.reliable.Store(granted.bits.Has(NegRC))
+		carrier.ordered.Store(granted.bits.Has(NegOrd))
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierReliable })
 		if !early {
 			h.hub.applyReliableDownlink(conn, granted)
@@ -1459,6 +1462,8 @@ type h3EnvelopeConn struct {
 	// reliable: this session's downlink goes as capsules on the request stream (R18 reliable carriage, granted
 	// NegRC; reliable_carriage.go).
 	reliable atomic.Bool
+	// ordered: the session runs LOSSY-1 with ordered release (granted NegOrd; fec_order.go).
+	ordered atomic.Bool
 }
 
 // reliableBacklog is the unsent stream data a reliable downlink leaves in quic-go (ReliableBacklog).
@@ -1565,7 +1570,11 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
-			c.queue.SetRTT(c.conn.ConnectionStats().SmoothedRTT)
+			rtt := c.conn.ConnectionStats().SmoothedRTT
+			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() {
+				rtt *= time.Duration(ReliableAQMScale()) // the inner round trip behind loss recovery (reliable_carriage.go)
+			}
+			c.queue.SetRTT(rtt)
 		}
 		switch {
 		case cover:

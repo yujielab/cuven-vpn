@@ -33,6 +33,8 @@ type Path struct {
 	enablePath func(pathID)
 	validated  atomic.Bool
 	abandon    chan struct{}
+	// Cuven: R18 handover patch (cuven_eager.go): switch to this path when its first PATH_CHALLENGE goes out.
+	eager atomic.Bool
 }
 
 func (p *Path) Probe(ctx context.Context) error {
@@ -111,6 +113,7 @@ type pathOutgoing struct {
 	probeSent      chan struct{} // receives when a PATH_CHALLENGE is sent
 	validated      chan struct{} // closed when the path the corresponding PATH_RESPONSE is received
 	enablePath     func(pathID)
+	eager          *atomic.Bool // Cuven: cuven_eager.go, the Path's eager flag
 }
 
 func (p *pathOutgoing) ProbeSent() <-chan struct{} { return p.probeSent }
@@ -127,6 +130,7 @@ type pathManagerOutgoing struct {
 	paths          map[pathID]*pathOutgoing
 	nextPathID     pathID
 	pathToSwitchTo *pathOutgoing
+	eagerPing      bool // Cuven: cuven_eager.go, the pending switch did not wait for validation
 }
 
 // newPathManagerOutgoing creates a new pathManagerOutgoing object. This
@@ -165,6 +169,7 @@ func (pm *pathManagerOutgoing) addPath(p *Path, enablePath func(pathID)) *pathOu
 		probeSent:  make(chan struct{}, 1),
 		validated:  make(chan struct{}),
 		enablePath: enablePath,
+		eager:      &p.eager,
 	}
 	pm.paths[p.id] = path
 	return path
@@ -263,6 +268,14 @@ func (pm *pathManagerOutgoing) NextPathToProbe() (_ protocol.ConnectionID, _ ack
 
 	pm.pathsToProbe = pm.pathsToProbe[1:]
 	p.enablePath(id)
+	if p.eager != nil && p.eager.CompareAndSwap(true, false) {
+		// Cuven: cuven_eager.go. The connection is registered with the path's Transport now (enablePath), so it
+		// can move there with this first probe; the run loop applies the switch on its next turn.
+		pm.pathToSwitchTo = p
+		pm.activePath = id
+		pm.eagerPing = true
+		pm.scheduleSending()
+	}
 	select {
 	case p.probeSent <- struct{}{}:
 	default:

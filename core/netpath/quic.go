@@ -167,6 +167,9 @@ func (c *QUICConn) migrate(ctx context.Context, hint Hint, target netip.AddrPort
 	if c.switchPrepared(hint, target) { // warm.go: a standby path validated ahead of time
 		return nil
 	}
+	if done, err := c.migrateEager(hint, target); done { // eager.go: the old path is gone (off by default)
+		return err
+	}
 	c.mu.Lock()
 	if c.openSocketsLocked() >= MaxPaths || len(c.sockets) >= maxRetained || c.active == nil {
 		c.mu.Unlock()
