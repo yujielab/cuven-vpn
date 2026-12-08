@@ -1186,14 +1186,17 @@ func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 	authorization, ok := trm.awaitAuthorization(r.Context())
-	if !ok {
-		// An early session whose handshake has not been confirmed: on this connection, which the carrier session
-		// already authorized, the answer is 503 (the device sends the flow through WireGuard), never the decoy's.
+	if !ok || authorization == "" {
+		// An early session with no bearer to compare: still unknown after tcpTermAuthorizationWait (the stream is
+		// 1-RTT data, so the handshake is complete and only the bearer's computation can still be pending), not
+		// computable (""), or the session or this request ended. This connection's carrier session was authorized,
+		// so the answer is 503 (the device sends the flow through WireGuard), never the decoy's: a client without
+		// the trmRefused defence resets the app's connection on a decoy answer.
 		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
 		refuseConnect(w, http.StatusServiceUnavailable)
 		return true
 	}
-	if authorization == "" || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(authorization)) {
+	if !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(authorization)) {
 		return false
 	}
 	trm.serveConnectTCP(w, r, w.(http3.HTTPStreamer).HTTPStream())
@@ -1381,14 +1384,9 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			exporterKey := slices.Clone(key)
 			go func() {
 				defer clear(exporterKey)
-				select {
-				case <-conn.HandshakeComplete():
-				case <-ctx.Done():
-					return
-				}
-				if authorization, err := HTTPS3Authorization(exporterKey, conn.ConnectionState().TLS); err == nil {
-					trm.setAuthorization(authorization)
-				}
+				trm.authorizeWhenConfirmed(ctx, conn.HandshakeComplete(), func() (string, error) {
+					return HTTPS3Authorization(exporterKey, conn.ConnectionState().TLS)
+				})
 			}()
 		} else {
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)

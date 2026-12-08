@@ -34,7 +34,11 @@ const (
 	tcpTermDialTimeout = 10 * time.Second
 )
 
-var errTCPTermIdle = errors.New("idle")
+var (
+	errTCPTermIdle = errors.New("idle")
+	// errTCPTermShare closes a stream whose place a session below its share of the global cap took (admit).
+	errTCPTermShare = errors.New("share")
+)
 
 // TCPTermRaiseStreams is the concurrent stream limit an authorized trm session's connection is raised to (quic-go
 // patch 27, at most tcpTermSessionStreams; TCP-TERM.md), set by the relay's -tcp-termination-streams. 0 leaves the
@@ -61,10 +65,15 @@ func tcpTermDialer() *net.Dialer {
 
 // tcpTermination is the relay-wide state: the global stream cap, the egress policy and the dialer.
 type tcpTermination struct {
-	limit  int64
-	active atomic.Int64
-	egress *egressPolicy
-	dial   func(ctx context.Context, address string) (net.Conn, error)
+	limit int64
+	// mu guards active, holders and every session's streams and closed: admission at the global cap weighs one
+	// session's streams against the others' (admit).
+	mu     sync.Mutex
+	active atomic.Int64 // changed with mu held
+	// holders are the sessions holding at least one stream.
+	holders map[*tcpTermSession]struct{}
+	egress  *egressPolicy
+	dial    func(ctx context.Context, address string) (net.Conn, error)
 	// bound is set when dials leave from an exit address (RelayConfig.ExitAddresses): local == remote then no
 	// longer reveals an own destination, so the host's addresses are read again after each dial.
 	bound bool
@@ -79,7 +88,7 @@ func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counter
 	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*int64(TCPTermCopyBuffer)))
 	dialer := tcpTermDialer()
 	return &tcpTermination{
-		limit: max(limit, 1), egress: egress, counters: counters, now: time.Now,
+		limit: max(limit, 1), holders: map[*tcpTermSession]struct{}{}, egress: egress, counters: counters, now: time.Now,
 		dial: func(ctx context.Context, address string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp", address)
 		},
@@ -110,9 +119,10 @@ type tcpTermSession struct {
 	authorization string
 	authorized    chan struct{}
 	ctx           context.Context
-	mu            sync.Mutex
-	streams       map[*termStream]struct{}
-	closed        bool
+	mu            sync.Mutex // guards authorization
+	// streams and closed are guarded by term.mu.
+	streams map[*termStream]struct{}
+	closed  bool
 }
 
 type termStream struct {
@@ -144,6 +154,24 @@ func (s *tcpTermSession) setAuthorization(authorization string) {
 	}
 }
 
+// authorizeWhenConfirmed gives an early session its bearer once confirmed (the handshake) is closed: bearer's result,
+// or "" when it fails. "" authorizes no CONNECT stream (https3Relay.serveConnectTCP answers them 503), and the
+// session's streams stop waiting tcpTermAuthorizationWait each for a bearer that would never come. It gives up when
+// ctx ends first.
+func (s *tcpTermSession) authorizeWhenConfirmed(ctx context.Context, confirmed <-chan struct{},
+	bearer func() (string, error)) {
+	select {
+	case <-confirmed:
+	case <-ctx.Done():
+		return
+	}
+	authorization, err := bearer()
+	if err != nil {
+		authorization = ""
+	}
+	s.setAuthorization(authorization)
+}
+
 // tcpTermAuthorizationWait bounds a CONNECT stream's wait for an early session's bearer: the stream is 1-RTT data,
 // so the handshake is complete when it arrives and the wait is the bearer's computation.
 const tcpTermAuthorizationWait = 2 * time.Second
@@ -171,49 +199,97 @@ func (s *tcpTermSession) awaitAuthorization(ctx context.Context) (authorization 
 	return s.authorization, true
 }
 
-// close ends every stream of the session.
+// close ends every stream of the session; each frees its place as its handler returns (leave).
 func (s *tcpTermSession) close() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.term.mu.Lock()
+	defer s.term.mu.Unlock()
 	s.closed = true
 	for st := range s.streams {
 		st.cancel(context.Canceled)
 	}
 }
 
-// admit takes a place for a new stream: within the session's 128 (closing its longest-idle stream when all are
-// taken, R1) and the global cap. It reports false at the global cap or for a closed session (503).
+// admit takes a place for a new stream. It reports false (503: the device sends the SYN through WireGuard) for a
+// closed session, or at the global cap for a session already holding its share of it.
+//   - A session whose 128 places are taken closes its longest-idle stream for the newcomer (R1).
+//   - At the global cap, a session holding fewer streams than its share takes the place of the longest-idle stream
+//     of the session holding the most, which holds more than its share. The share is the cap divided among the
+//     sessions holding streams, this one included. Below the cap a session may hold more than its share, but a
+//     few busy devices can no longer keep every place from another device's new connections.
 func (s *tcpTermSession) admit(st *termStream) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	t := s.term
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if s.closed {
 		return false
 	}
 	if len(s.streams) >= tcpTermSessionStreams {
-		var idlest *termStream
-		for o := range s.streams {
-			if idlest == nil || o.last.Load() < idlest.last.Load() {
-				idlest = o
-			}
+		s.dropIdlest(errTCPTermIdle)
+	} else if t.active.Load() >= t.limit {
+		most := t.aboveShare(s)
+		if most == nil {
+			return false
 		}
-		idlest.cancel(errTCPTermIdle)
-		delete(s.streams, idlest)
-		s.term.active.Add(-1)
-	}
-	if s.term.active.Add(1) > s.term.limit {
-		s.term.active.Add(-1)
-		return false
+		most.dropIdlest(errTCPTermShare)
 	}
 	s.streams[st] = struct{}{}
+	t.holders[s] = struct{}{}
+	t.active.Add(1)
 	return true
 }
 
+// aboveShare returns the session holding the most streams when s holds fewer than its share of the global cap and
+// that session more; nil otherwise. The share is the cap divided among the sessions holding streams, s included, and
+// at least 1. With t.mu held.
+func (t *tcpTermination) aboveShare(s *tcpTermSession) *tcpTermSession {
+	sessions := int64(len(t.holders))
+	if _, ok := t.holders[s]; !ok {
+		sessions++
+	}
+	share := max(t.limit/sessions, 1)
+	if int64(len(s.streams)) >= share {
+		return nil
+	}
+	var most *tcpTermSession
+	for o := range t.holders {
+		if most == nil || len(o.streams) > len(most.streams) {
+			most = o
+		}
+	}
+	if most == nil || int64(len(most.streams)) <= share {
+		return nil
+	}
+	return most
+}
+
+// dropIdlest closes the session's longest-idle stream with cause and frees its place. The session holds at least
+// one stream; t.mu is held.
+func (s *tcpTermSession) dropIdlest(cause error) {
+	var idlest *termStream
+	for o := range s.streams {
+		if idlest == nil || o.last.Load() < idlest.last.Load() {
+			idlest = o
+		}
+	}
+	idlest.cancel(cause)
+	s.remove(idlest)
+}
+
+// remove frees st's place. With s.term.mu held.
+func (s *tcpTermSession) remove(st *termStream) {
+	delete(s.streams, st)
+	s.term.active.Add(-1)
+	if len(s.streams) == 0 {
+		delete(s.term.holders, s)
+	}
+}
+
+// leave frees st's place unless admit already gave it to another stream.
 func (s *tcpTermSession) leave(st *termStream) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.term.mu.Lock()
+	defer s.term.mu.Unlock()
 	if _, ok := s.streams[st]; ok {
-		delete(s.streams, st)
-		s.term.active.Add(-1)
+		s.remove(st)
 	}
 }
 

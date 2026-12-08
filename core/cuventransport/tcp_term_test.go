@@ -296,6 +296,201 @@ func TestTCPTermLimits(t *testing.T) {
 	s.close()
 }
 
+// TestTCPTermFairShare: a few busy sessions cannot hold every place of the global cap. At the cap, a session below its
+// share (the cap over the sessions holding streams, itself included) takes the place of the longest-idle stream of the
+// session holding the most; a session at its share is refused (503). A lone session may use the whole cap.
+func TestTCPTermFairShare(t *testing.T) {
+	term := newTCPTermination(4, 1<<40, newEgressPolicy(), nil)
+	term.limit = 5
+	var mu sync.Mutex
+	causes := map[*termStream]error{}
+	stream := func(last int64) *termStream {
+		st := &termStream{}
+		st.cancel = func(cause error) { mu.Lock(); causes[st] = cause; mu.Unlock() }
+		st.last.Store(last)
+		return st
+	}
+	closedFor := func(st *termStream) error { mu.Lock(); defer mu.Unlock(); return causes[st] }
+	a, b, c := term.newSession(t.Context(), "a"), term.newSession(t.Context(), "b"), term.newSession(t.Context(), "c")
+	as := make([]*termStream, 5)
+	for i := range as {
+		as[i] = stream(int64(10 + i)) // as[0] has been idle longest
+		if !a.admit(as[i]) {
+			t.Fatalf("a lone session was refused its stream %d below the cap", i)
+		}
+	}
+	// b's share is 5/2 = 2: it takes a's two longest-idle places, then no more.
+	bs := []*termStream{stream(100), stream(101)}
+	for i, st := range bs {
+		if !b.admit(st) {
+			t.Fatalf("b was refused its stream %d below its share", i)
+		}
+		if got := closedFor(as[i]); got != errTCPTermShare {
+			t.Fatalf("a's stream %d (idle rank %d) closed with %v, want %v", i, i, got, errTCPTermShare)
+		}
+	}
+	if b.admit(stream(102)) {
+		t.Fatal("b took a place at the cap while holding its share")
+	}
+	if a.admit(stream(103)) {
+		t.Fatal("a took a place back at the cap while holding more than its share")
+	}
+	// c's share is 5/3 = 1: one place, from a (3 streams), not b (2).
+	if !c.admit(stream(104)) {
+		t.Fatal("c was refused its first stream below its share")
+	}
+	if got := closedFor(as[2]); got != errTCPTermShare {
+		t.Fatalf("a's longest-idle remaining stream closed with %v, want %v", got, errTCPTermShare)
+	}
+	if c.admit(stream(105)) {
+		t.Fatal("c took a second place at the cap")
+	}
+	if got := [3]int{len(a.streams), len(b.streams), len(c.streams)}; got != [3]int{2, 2, 1} {
+		t.Fatalf("streams a, b, c = %v, want [2 2 1]", got)
+	}
+	if got := term.active.Load(); got != 5 {
+		t.Fatalf("%d active, want the cap, 5", got)
+	}
+	// A closed stream's handler still leaves: its place was given away already, so nothing is freed twice.
+	a.leave(as[0])
+	if got := term.active.Load(); got != 5 {
+		t.Fatalf("%d active after a given-away stream left, want 5", got)
+	}
+	// A session whose streams all left holds no share: below the cap, places are anyone's again.
+	for _, st := range bs {
+		b.leave(st)
+	}
+	if _, ok := term.holders[b]; ok || term.active.Load() != 3 {
+		t.Fatalf("b still a holder (%v) or %d active, want 3", ok, term.active.Load())
+	}
+	if !c.admit(stream(106)) || !c.admit(stream(107)) {
+		t.Fatal("c was refused below the cap")
+	}
+	// More sessions than places: a share of 1 never evicts a session holding 1.
+	term = newTCPTermination(4, 1<<40, newEgressPolicy(), nil)
+	term.limit = 2
+	x, y, z := term.newSession(t.Context(), "x"), term.newSession(t.Context(), "y"), term.newSession(t.Context(), "z")
+	xs, ys := stream(1), stream(2)
+	if !x.admit(xs) || !y.admit(ys) {
+		t.Fatal("refused below the cap")
+	}
+	if z.admit(stream(3)) {
+		t.Fatal("z took a place from a session holding only its share")
+	}
+	if closedFor(xs) != nil || closedFor(ys) != nil {
+		t.Fatal("a stream was closed for z")
+	}
+	// A closed session takes no place.
+	x.close()
+	if x.admit(stream(4)) {
+		t.Fatal("a closed session was admitted")
+	}
+}
+
+// TestTCPTermShareConcurrent: sessions admitting and leaving at once keep the count within the cap and end at zero
+// (run with -race).
+func TestTCPTermShareConcurrent(t *testing.T) {
+	term := newTCPTermination(4, 1<<40, newEgressPolicy(), nil)
+	term.limit = 16
+	var wg sync.WaitGroup
+	var over atomic.Bool
+	for i := range 8 {
+		s := term.newSession(t.Context(), "s")
+		for j := range 8 {
+			wg.Go(func() {
+				for k := range 200 {
+					st := &termStream{cancel: func(error) {}}
+					st.last.Store(int64(i*10000 + j*1000 + k))
+					if s.admit(st) {
+						if term.active.Load() > term.limit {
+							over.Store(true)
+						}
+						s.leave(st)
+					}
+				}
+			})
+		}
+	}
+	wg.Wait()
+	if over.Load() {
+		t.Fatal("more streams than the cap were admitted")
+	}
+	if got := term.active.Load(); got != 0 || len(term.holders) != 0 {
+		t.Fatalf("%d active and %d holders after every stream left, want 0", got, len(term.holders))
+	}
+}
+
+// TestTCPTermEarlyBearer: an early session's bearer is set once its handshake is confirmed. One that cannot be
+// computed settles the session at once with "" (its streams are answered 503, not after a 2 s wait each), and a
+// session that ends first never computes it.
+func TestTCPTermEarlyBearer(t *testing.T) {
+	term := newTCPTermination(4, 1<<40, newEgressPolicy(), nil)
+	confirmed := make(chan struct{})
+	close(confirmed)
+	s := term.newPendingSession(t.Context())
+	s.authorizeWhenConfirmed(t.Context(), confirmed, func() (string, error) { return "", errors.New("no exporter") })
+	start := time.Now()
+	if authorization, ok := s.awaitAuthorization(t.Context()); !ok || authorization != "" {
+		t.Fatalf("after a failed bearer: %q, %v; want \"\", true", authorization, ok)
+	}
+	if waited := time.Since(start); waited >= tcpTermAuthorizationWait/2 {
+		t.Fatalf("a stream waited %v for a bearer that failed", waited)
+	}
+	s = term.newPendingSession(t.Context())
+	s.authorizeWhenConfirmed(t.Context(), confirmed, func() (string, error) { return "Bearer b", nil })
+	if authorization, ok := s.awaitAuthorization(t.Context()); !ok || authorization != "Bearer b" {
+		t.Fatalf("after a computed bearer: %q, %v; want the bearer", authorization, ok)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	s = term.newPendingSession(ctx)
+	cancel()
+	s.authorizeWhenConfirmed(ctx, make(chan struct{}), func() (string, error) {
+		t.Error("a bearer was computed for a session that ended before its handshake was confirmed")
+		return "Bearer b", nil
+	})
+	if _, ok := s.awaitAuthorization(t.Context()); ok {
+		t.Fatal("an ended session's stream got a bearer")
+	}
+}
+
+// TestTCPTermNoBearerAnswers503: on a connection whose carrier session was authorized, a CONNECT stream with no bearer
+// to compare (not computable, or the session ended) is answered 503, never the decoy's (an older client resets the
+// app's connection on a decoy answer). A wrong bearer is still the decoy's.
+func TestTCPTermNoBearerAnswers503(t *testing.T) {
+	counters := &RelayCounters{}
+	h := &https3Relay{hub: &relayHub{counters: counters}}
+	term := newTCPTermination(4, 1<<40, newEgressPolicy(), nil)
+	connect := func(s *tcpTermSession, authorization string) (bool, *httptest.ResponseRecorder) {
+		slot := &https3Slot{}
+		slot.trm.Store(s)
+		r := (&http.Request{Method: http.MethodConnect, Proto: "HTTP/3.0", Host: "192.0.2.1:443", Header: http.Header{}}).
+			WithContext(context.WithValue(t.Context(), https3SlotKey{}, slot))
+		if authorization != "" {
+			r.Header.Set("Authorization", authorization)
+		}
+		w := httptest.NewRecorder()
+		return h.serveConnectTCP(w, r), w
+	}
+	failed := term.newPendingSession(t.Context())
+	failed.setAuthorization("")
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, s := range map[string]*tcpTermSession{"failed bearer": failed, "ended session": term.newPendingSession(ended)} {
+		for _, authorization := range []string{"", "Bearer b"} {
+			served, w := connect(s, authorization)
+			if !served || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s, Authorization %q: served %v, status %d; want 503", name, authorization, served, w.Code)
+			}
+		}
+	}
+	if got := counters.CarrierTCPRefused.Load(); got != 4 {
+		t.Fatalf("carrier_tcp_refused %d, want 4", got)
+	}
+	if served, _ := connect(term.newSession(t.Context(), "Bearer b"), "Bearer x"); served {
+		t.Fatal("a CONNECT with a wrong bearer was not left to the decoy")
+	}
+}
+
 // TestTCPTermSessionEndClosesStreams: when the carrier session ends, its terminated connections are reset.
 func TestTCPTermSessionEndClosesStreams(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, KeySize)
