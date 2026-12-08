@@ -40,6 +40,14 @@ type BBR1 struct {
 	probing    bool
 	probeAcked int
 	probeLost  int
+	// Config.ProbeTest: the packet numbers the current loss probe sent (−1: none yet); its verdict counts their
+	// fates, not the acknowledgements that happen to arrive during the probe round.
+	probeLo, probeHi int64
+	// Config.PoliceHold: until holdUntil the floor is held at most at holdFloor (the probe's loss when it last
+	// reset the floor); hold is the last hold's length and holdEnd when it ended.
+	holdUntil, holdEnd time.Time
+	holdFloor          float64
+	hold               time.Duration
 	// probeChecks and probeResets count the loss probe's verdicts and the floor resets among them (ProbeStats).
 	probeChecks, probeResets int
 
@@ -114,6 +122,8 @@ func (b *BBR1) Start(s congestion.State) {
 	b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin, b.rounds = 0, 0, 0, 0, 0
 	b.probing, b.probeAcked, b.probeLost = false, 0, 0
 	b.probeChecks, b.probeResets = 0, 0
+	b.probeLo, b.probeHi = -1, -1
+	b.holdUntil, b.holdEnd, b.holdFloor, b.hold = time.Time{}, time.Time{}, 0, 0
 	b.hot, b.wasHot, b.learned = b.cfg.PhaseAware, b.cfg.PhaseAware, 0 // a start is STARTUP
 	b.published.Store(0)
 	b.pace = pacer{mss: max(s.MaxDatagramSize, 1200), rateFunc: b.PacingRate}
@@ -163,6 +173,12 @@ func (b *BBR1) notePhase() {
 }
 
 func (b *BBR1) OnPacketSent(p congestion.SentPacket) {
+	if b.cfg.ProbeTest && b.probing {
+		if b.probeLo < 0 {
+			b.probeLo = p.PacketNumber
+		}
+		b.probeHi = p.PacketNumber
+	}
 	p.PriorInFlight = b.seen(p.PriorInFlight)
 	b.inner.OnPacketSent(p)
 	b.pace.sent(p.Time, p.Bytes)
@@ -214,7 +230,7 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 	for _, a := range e.Acked {
 		b.roundAcked += a.Bytes
 		b.roundPkts++
-		if b.probing {
+		if b.inProbe(a.PacketNumber) {
 			b.probeAcked++
 		}
 	}
@@ -224,7 +240,7 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 		}
 		b.roundLost += l.Bytes
 		b.roundPkts++
-		if b.probing {
+		if b.inProbe(l.PacketNumber) {
 			b.probeLost++
 		}
 	}
@@ -236,6 +252,16 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 	if b.minRTT > 0 && e.Time.Sub(b.roundStart) >= b.minRTT {
 		b.endRound(e.Time)
 	}
+}
+
+// inProbe reports whether the fate of packet pn counts toward the loss probe: with Config.ProbeTest, pn is one the
+// probe sent; without it, the probe round is in progress (its acknowledgements are mostly the previous round's
+// packets, which under a policer were sent compensated: the probe then measured the compensation's own loss).
+func (b *BBR1) inProbe(pn int64) bool {
+	if !b.cfg.ProbeTest {
+		return b.probing
+	}
+	return b.probeLo >= 0 && pn >= b.probeLo && pn <= b.probeHi
 }
 
 // endRound updates the floor once per min RTT of time. Probe rounds count by the packets acknowledged or lost
@@ -254,12 +280,23 @@ func (b *BBR1) endRound(now time.Time) {
 		}
 		b.floor += alpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
 	}
+	if b.cfg.PoliceHold && now.Before(b.holdUntil) {
+		b.floor = math.Min(b.floor, b.holdFloor)
+	}
 	b.wasHot, b.hot = b.hot, false
 	b.notePhase()
 	b.rounds++
-	b.probing = b.floorEff() > 0 && b.cfg.ProbeEvery > 0 && b.rounds%b.cfg.ProbeEvery == 0
+	wasProbing := b.probing
+	every := b.cfg.ProbeEvery
+	if b.cfg.PoliceHold && !b.holdEnd.IsZero() && now.Sub(b.holdEnd) < policeHoldMax && every > probeEveryRounds {
+		every = probeEveryRounds // a policer was seen lately: check the floor at the default pace (cc-lt-probe=64)
+	}
+	b.probing = b.floorEff() > 0 && every > 0 && b.rounds%every == 0
+	if b.probing && !wasProbing {
+		b.probeLo, b.probeHi = -1, -1 // a new probe: the last one's packets have long been decided
+	}
 	if n := b.probeAcked + b.probeLost; !b.probing && n > 0 {
-		b.checkProbe(n)
+		b.checkProbe(n, now)
 	}
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
@@ -275,7 +312,11 @@ func (b *BBR1) endRound(now time.Time) {
 // sender's own overshoot (probes nearly loss-free against the floor) still resets it at the first verdict, and a
 // probe that is low by chance is kept and more probes added to it, up to probeMaxExpected expected losses, after
 // which it is dropped as consistent with the floor.
-func (b *BBR1) checkProbe(n int) {
+//
+// With Config.PoliceHold a reset also holds the floor at most at the probe's loss for a while (policeHoldMin,
+// doubling up to policeHoldMax while resets keep coming): loss that goes away when the sender stops paying it back
+// was the compensation's own, a token-bucket policer's drops, and learning it again at once only brings them back.
+func (b *BBR1) checkProbe(n int, now time.Time) {
 	f := b.floorEff()
 	if f == 0 {
 		b.probeAcked, b.probeLost = 0, 0
@@ -299,6 +340,15 @@ func (b *BBR1) checkProbe(n int) {
 		b.probeResets++
 		b.floor = pl
 		b.probeAcked, b.probeLost = 0, 0
+		if b.cfg.PoliceHold {
+			if !b.holdEnd.IsZero() && now.Sub(b.holdEnd) < policeHoldMax {
+				b.hold = min(2*b.hold, policeHoldMax)
+			} else {
+				b.hold = policeHoldMin
+			}
+			b.holdFloor, b.holdUntil = pl, now.Add(b.hold)
+			b.holdEnd = b.holdUntil
+		}
 		return
 	}
 	if pl >= f/2 || float64(n)*f >= probeMaxExpected {
@@ -306,6 +356,12 @@ func (b *BBR1) checkProbe(n int) {
 		b.probeAcked, b.probeLost = 0, 0
 	}
 }
+
+// Config.PoliceHold: the shortest and the longest hold of the floor after a reset.
+const (
+	policeHoldMin = 10 * time.Second
+	policeHoldMax = 80 * time.Second
+)
 
 // Config.ProbeTest: the false reset rate allowed per verdict, and how many expected losses a low probe may gather
 // before it is judged consistent with the floor.
