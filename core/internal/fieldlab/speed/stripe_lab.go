@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -17,6 +18,9 @@ import (
 // CUVEN_TCP_STRIPE_ADAPTIVE=1 (further connections only while the kernel reports loss), CUVEN_TCP_STRIPE_HOLE_MS
 // (the resequencer's hole timeout) and CUVEN_TCP_STRIPE_LOG=FILE (a line of counters every 5 s).
 func labTCPStripe() {
+	// CUVEN_TCP_CLIENT_CC=cubic puts the client's TCP carrier sockets on that congestion control, with or without
+	// striping: the lab's namespaces default to Reno, an iPhone's kernel is CUBIC.
+	netpath.LabCongestionControl(os.Getenv("CUVEN_TCP_CLIENT_CC"))
 	n, _ := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE"))
 	if n < 2 {
 		return
@@ -31,6 +35,9 @@ func labTCPStripe() {
 	}
 	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_LOWAT")); err == nil && b > 0 {
 		cuventransport.StripeLowat = b
+	}
+	if kb, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_HOLD_KB")); err == nil && kb > 0 {
+		cuventransport.StripeHoldBytes = kb << 10
 	}
 	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_NACK_MS")); err == nil && ms > 0 {
 		cuventransport.StripeNackDelay = time.Duration(ms) * time.Millisecond

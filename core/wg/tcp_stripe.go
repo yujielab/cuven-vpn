@@ -127,8 +127,8 @@ type tcpStripe struct {
 	c   *tcpCarrier
 	key cuventransport.StripeKey
 	// limit is the most connections the session opens: the client's wish, lowered to what it has once the relay
-	// refuses more (its -tcp-stripe is not announced). Only manage's goroutine reads and writes it, as refusals.
-	limit    int
+	// refuses more (its -tcp-stripe is not announced). refusals belongs to manage's goroutine.
+	limit    atomic.Int32
 	refusals int
 	sender   *cuventransport.StripeSender
 	reseq    *cuventransport.Resequencer
@@ -149,6 +149,11 @@ type stripeLink struct {
 	out   io.WriteCloser
 	done  chan struct{}
 	once  sync.Once
+	// stop ends the writer: closed with done, or alone when the link is retired (retire), and the writer then ends
+	// the request body so the relay ends its half.
+	stop    chan struct{}
+	stopped sync.Once
+	retired atomic.Bool
 	// last is the adaptive rule's previous sample of the kernel's counters.
 	last    tcpInfo
 	sampled bool
@@ -165,7 +170,7 @@ func stripeWanted() int {
 // askStripe adds NEG stp to the carrier's request while the switch is on. The positions travel in a fixed-width
 // item, so the request is as long as without it.
 func (c *tcpCarrier) askStripe() {
-	if stripeWanted() > 0 && c.opts.client.Negotiates {
+	if stripeWanted() > 0 {
 		c.opts.client.Bits = c.opts.client.Bits.With(cuventransport.NegStp)
 	}
 }
@@ -181,8 +186,8 @@ func (c *tcpCarrier) startStripe(_ http.Header, body io.ReadCloser, out io.Write
 	if err != nil {
 		return false
 	}
-	s := &tcpStripe{c: c, key: key, limit: wanted, done: make(chan struct{}),
-		members: map[*stripeLink]struct{}{}}
+	s := &tcpStripe{c: c, key: key, done: make(chan struct{}), members: map[*stripeLink]struct{}{}}
+	s.limit.Store(int32(wanted))
 	s.reseq = cuventransport.NewResequencer(func(envelope []byte) {
 		select {
 		case c.incoming <- envelope:
@@ -193,7 +198,7 @@ func (c *tcpCarrier) startStripe(_ http.Header, body io.ReadCloser, out io.Write
 	s.reseq.SetNack(cuventransport.StripeNackDelay, s.sender.Request)
 	c.striped.Store(true)
 	context.AfterFunc(c.ctx, s.close)
-	first := &stripeLink{s: s, conn: c, first: true, body: body, out: out, done: make(chan struct{})}
+	first := &stripeLink{s: s, conn: c, first: true, body: body, out: out, done: make(chan struct{}), stop: make(chan struct{})}
 	s.members[first] = struct{}{}
 	s.count.Store(1)
 	tcpStripeCounters.sessions.Add(1)
@@ -241,6 +246,7 @@ func (s *tcpStripe) close() {
 func (l *stripeLink) close() {
 	l.once.Do(func() {
 		close(l.done)
+		l.stopWriter()
 		s := l.s
 		s.mu.Lock()
 		delete(s.members, l)
@@ -253,7 +259,9 @@ func (l *stripeLink) close() {
 		select {
 		case <-s.done:
 		default:
-			tcpStripeCounters.closed.Add(1)
+			if !l.retired.Load() {
+				tcpStripeCounters.closed.Add(1)
+			}
 		}
 		l.conn.Close()
 	})
@@ -276,6 +284,8 @@ func (l *stripeLink) readLoop() {
 			}
 		case cuventransport.StripeNack:
 			l.s.sender.Repair(payload)
+		case cuventransport.StripeEnd:
+			return // a retired link: the relay has sent everything it had for it
 		case cuventransport.StripePlain:
 			select {
 			case l.s.c.incoming <- bytes.Clone(payload):
@@ -288,8 +298,19 @@ func (l *stripeLink) readLoop() {
 // writeLoop pulls envelopes from the carrier's queue whenever this connection takes more, numbering them as they
 // leave the queue.
 func (l *stripeLink) writeLoop() {
-	defer l.close()
 	s, c := l.s, l.s.c
+	defer func() {
+		if l.retired.Load() {
+			select {
+			case <-l.done:
+			default:
+				// Retired: end the request body; readLoop closes the link when the relay's end capsule arrives.
+				_ = l.out.Close()
+				return
+			}
+		}
+		l.close()
+	}()
 	netpath.SetNotSentLowat(l.conn.tcp, cuventransport.StripeLowat)
 	buf := make([]byte, 0, cuventransport.StripeSoloBatch+cuventransport.MaxDatagramSize+cuventransport.StripeCapsuleOverhead)
 	var out []byte
@@ -299,7 +320,7 @@ func (l *stripeLink) writeLoop() {
 	if !l.first {
 		select { // the first connection begins the numbering
 		case <-s.sender.Started():
-		case <-l.done:
+		case <-l.stop:
 			return
 		}
 	}
@@ -313,7 +334,7 @@ func (l *stripeLink) writeLoop() {
 		}
 		numbering := s.sender.Numbering()
 		buf = buf[:0]
-		if !c.queue.PopSome(l.done, pending, func(capsule []byte, _ bool) bool {
+		if !c.queue.PopSome(l.stop, pending, func(capsule []byte, _ bool) bool {
 			if !numbering {
 				buf = append(buf, capsule...) // one connection: the plain carrier's capsules
 			} else if envelope, ok := tcpCapsuleEnvelope(capsule); ok {
@@ -336,9 +357,17 @@ func (l *stripeLink) writeLoop() {
 				c.queue.SetRTT(info.srtt)
 			}
 		}
+		var stall *time.Timer
+		if !l.first {
+			stall = time.AfterFunc(cuventransport.StripeStall, l.close) // its kernel takes nothing: open another
+		}
 		_, err := l.out.Write(out)
+		if stall != nil {
+			stall.Stop()
+		}
 		c.queue.Written()
 		if err != nil {
+			l.close()
 			return
 		}
 	}
@@ -372,7 +401,7 @@ func (s *tcpStripe) manage() {
 	jitter := func(d time.Duration) time.Duration { return d/2 + rand.N(d) }
 	if !adaptive {
 		for {
-			if int(s.count.Load()) >= s.limit {
+			if s.count.Load() >= s.limit.Load() {
 				if !wait(stripeSample) {
 					return
 				}
@@ -391,7 +420,7 @@ func (s *tcpStripe) manage() {
 		now := time.Now()
 		if s.lossy() {
 			lastLoss = now
-			if int(s.count.Load()) < s.limit {
+			if s.count.Load() < s.limit.Load() {
 				if !s.join() && !wait(jitter(stripeRetry)) {
 					return
 				}
@@ -447,9 +476,13 @@ func (s *tcpStripe) retire() {
 	s.mu.Unlock()
 	for _, l := range links {
 		tcpStripeCounters.retired.Add(1)
-		l.close()
+		l.retired.Store(true)
+		l.stopWriter()
+		time.AfterFunc(cuventransport.StripeStall, l.close) // the bound, should the relay's end capsule never come
 	}
 }
+
+func (l *stripeLink) stopWriter() { l.stopped.Do(func() { close(l.stop) }) }
 
 // join opens one more connection and adds it to the session.
 func (s *tcpStripe) join() bool {
@@ -470,12 +503,12 @@ func (s *tcpStripe) join() bool {
 		// session keeps what it has (the relay's limit, which it does not announce, or a relay that stopped
 		// striping), instead of knocking again and again.
 		if s.refusals++; s.refusals >= 2 {
-			s.limit = int(s.count.Load())
+			s.limit.Store(s.count.Load())
 		}
 		return false
 	}
 	s.refusals = 0
-	l := &stripeLink{s: s, conn: conn, body: body, out: out, done: make(chan struct{})}
+	l := &stripeLink{s: s, conn: conn, body: body, out: out, done: make(chan struct{}), stop: make(chan struct{})}
 	s.mu.Lock()
 	select {
 	case <-s.done:
