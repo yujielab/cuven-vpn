@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"io"
 	"net"
 	"net/http"
@@ -47,6 +48,7 @@ type flow struct {
 	downEOF  bool
 	failed   error
 	finished bool
+	answered bool // a 200 arrived on one of the flow's streams (recover-fresh)
 }
 
 // OpenTCP opens a resumable TCP flow to address ("ip:port"; spec §6.1). The request goes out at once; with DialFirst
@@ -112,6 +114,7 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
 		return err
 	}
 	f.mu.Lock()
+	f.answered = true
 	// Only the flow's first stream, before any reattach: a reattach leaves f.str in place until its resume installs
 	// a new one, so f.str == str alone would make the old stream readable again (review C).
 	if f.str == str && f.resumeGen == 0 && f.failed == nil {
@@ -167,6 +170,12 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
 		return
 	}
 	rsp, err := str.Response(ctx)
+	if err == nil && rsp.StatusCode == http.StatusGone && f.unanswered() {
+		// recover-fresh (recover.go): the relay never saw this flow's request. It goes again as a new flow.
+		str.Reset()
+		f.fresh(ctx, a, gen)
+		return
+	}
 	if err == nil && rsp.StatusCode != http.StatusOK {
 		err = fmt.Errorf("romeclient: resume refused: HTTP %d", rsp.StatusCode)
 	}
@@ -227,7 +236,7 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
 		return
 	}
 	f.wrote = fh.Offset + uint64(len(resend))
-	f.writable, f.readable = true, true
+	f.writable, f.readable, f.answered = true, true, true
 	f.mu.Unlock()
 	if upEOF {
 		_ = str.CloseWrite()
@@ -235,6 +244,98 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
 	f.wmu.Unlock()
 	f.cnd.Broadcast()
 	f.s.countFlow(true)
+}
+
+// unanswered reports whether recover-fresh may request the flow again: it is on, and no stream of the flow was ever
+// answered, so nothing of the flow's downlink exists.
+func (f *flow) unanswered() bool {
+	if !exp.On(expFresh) {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.answered && f.recv == 0
+}
+
+// fresh requests the flow again on a as a new flow with the same ID (recover-fresh), after the relay refused its
+// resume with 410: the first request never arrived. The kept uplink follows the request at once, as optimistic data
+// follows a first request (spec §6.2). A relay that did see the ID (the request arrived and its flow ended since)
+// refuses the reuse (spec §6.1), so a destination never gets the uplink twice; the flow is then lost, as it is when
+// the uplink was not kept whole.
+func (f *flow) fresh(ctx context.Context, a *attachment, gen uint64) {
+	h := http.Header{rome.HeaderPad: {rome.RandomPad(16)}, rome.HeaderFlow: {strconv.FormatUint(f.id, 10)}}
+	str, err := a.c.Open(ctx, request(f.target, a.auth, h))
+	if err != nil {
+		if !f.staleResume(a, gen) {
+			f.lose(err)
+		}
+		return
+	}
+	f.wmu.Lock()
+	resend, ok := f.buf.From(0)
+	f.mu.Lock()
+	if f.resumeGen != gen || a.isDead() || f.failed != nil || f.finished {
+		f.mu.Unlock()
+		f.wmu.Unlock()
+		str.Reset()
+		return
+	}
+	if !ok {
+		f.mu.Unlock()
+		f.wmu.Unlock()
+		str.Reset()
+		f.lose(errors.New("romeclient: resume refused: HTTP 410"))
+		return
+	}
+	f.str, f.att = str, a
+	upEOF := f.upEOF
+	f.mu.Unlock()
+	if len(resend) > 0 {
+		if _, err := str.Write(resend); err != nil {
+			f.wmu.Unlock()
+			if !f.staleResume(a, gen) {
+				str.Reset()
+				f.lose(err)
+			}
+			return
+		}
+	}
+	f.mu.Lock()
+	if f.resumeGen != gen || f.failed != nil || f.str != str {
+		f.mu.Unlock()
+		f.wmu.Unlock()
+		str.Reset()
+		return
+	}
+	f.wrote = uint64(len(resend))
+	f.writable = true
+	f.mu.Unlock()
+	if upEOF {
+		_ = str.CloseWrite()
+	}
+	f.wmu.Unlock()
+	f.cnd.Broadcast()
+	rsp, err := str.Response(ctx)
+	if err == nil && rsp.StatusCode != http.StatusOK {
+		f.lose(fmt.Errorf("romeclient: flow refused: HTTP %d %s", rsp.StatusCode, rsp.Header.Get("Proxy-Status")))
+		return
+	}
+	if err != nil {
+		if !f.staleResume(a, gen) {
+			f.lose(err)
+		}
+		return
+	}
+	f.mu.Lock()
+	ours := f.str == str && f.resumeGen == gen && f.failed == nil
+	if ours {
+		f.readable, f.answered = true, true
+	}
+	f.mu.Unlock()
+	f.cnd.Broadcast()
+	if ours {
+		f.s.countFlow(true)
+	}
 }
 
 // Write is the uplink: the device's bytes, kept for resumption and written to the current stream.

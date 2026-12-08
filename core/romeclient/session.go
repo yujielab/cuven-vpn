@@ -50,6 +50,8 @@ type Session struct {
 	check       chan struct{}
 	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
 	retry       time.Duration // the next re-attach delay; 0: retryBase
+	retrySince  time.Time     // when this series of re-attach delays began (recover-retry)
+	waiting     atomic.Int32  // opens waiting for an attachment (recover.go: demand)
 	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
 	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
@@ -82,6 +84,7 @@ func New(cfg Config) *Session {
 		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	s.cfg.streamWindow = s.streamWindow // S1: resume.go
+	s.cfg.demand = s.demand             // recover.go
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -101,7 +104,7 @@ var (
 // Start dials, sends the session request and waits for its 200 (spec §5). Flows opened meanwhile wait for the
 // attachment; with pipelining (R2) they follow the session request at once.
 func (s *Session) Start(ctx context.Context) error {
-	a, err := s.attach(ctx, false)
+	a, err := s.attach(ctx, false, nil)
 	if err != nil {
 		s.end(err)
 		return err
@@ -116,21 +119,24 @@ func (s *Session) Start(ctx context.Context) error {
 // attach opens a connection and a session on it: with a ticket a type 2 request (resuming the session when the ticket
 // names a living one), otherwise a type 1 login. A spent ticket (any non-200 answer to a type 2 request) is dropped and
 // the login retried once with the key on a new connection.
-func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
+//
+// gate is recover-keep's standby attach (recover.go; nil otherwise): never in 0-RTT, and its session request waits
+// for the gate.
+func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (*attachment, error) {
 	ticket, early, _ := s.tickets.Take()
-	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
+	if s.cfg.HighSecurity || !s.cfg.AllowEarly || gate != nil {
 		early = nil
 	}
 	onlyT := false
-	a, err := s.attachWith(ctx, ticket, early, wantNew, false)
+	a, err := s.attachWith(ctx, ticket, early, wantNew, false, gate)
 	if errors.Is(err, errUnheard) {
 		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
 		onlyT = true
 		ticket, _, _ = s.tickets.Take()
-		a, err = s.attachWith(ctx, ticket, nil, wantNew, true)
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, true, gate)
 	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
-		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT)
+		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT, gate)
 	}
 	return a, err
 }
@@ -139,7 +145,7 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
 var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
 
 func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
-	onlyT bool) (*attachment, error) {
+	onlyT bool, gate *standbyGate) (*attachment, error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cfg := &s.cfg
@@ -191,6 +197,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 	if err != nil {
 		_ = c.Close()
 		return nil, err
+	}
+	if gate != nil && !gate.commit() {
+		// The connection the session has answered first (recover-keep): nothing of the session goes on this one.
+		_ = c.Close()
+		if ticket != nil {
+			s.tickets.Put(*ticket)
+		}
+		return nil, errStoodDown
 	}
 	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
 	// The session request goes out only now, after dialRace returned the connection: never on a connection that
@@ -357,6 +371,8 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
 		s.mu.Unlock()
 	})
 	defer stop()
+	s.waiting.Add(1)
+	defer s.waiting.Add(-1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
@@ -379,12 +395,27 @@ func (s *Session) run(a *attachment) {
 		if s.ctx.Err() != nil {
 			return
 		}
-		s.mu.Lock()
-		s.att = nil
-		s.stats.Carrier = 0
-		s.stats.Reconnections++
-		s.mu.Unlock()
-		s.udp.detach()
+		detached := false
+		if reason == ReconnectDeadPath && s.keeps(a) {
+			// recover-keep (recover.go): the silent connection stays the session's while another is attached.
+			next, ok := s.standby(a)
+			if !ok {
+				return
+			}
+			if next != nil {
+				a = next
+				continue
+			}
+			detached = true // a died meanwhile and nothing replaced it: attach as usual
+		}
+		if !detached {
+			s.mu.Lock()
+			s.att = nil
+			s.stats.Carrier = 0
+			s.stats.Reconnections++
+			s.mu.Unlock()
+			s.udp.detach()
+		}
 		// The old connection is not closed yet: a clean close ends the session on the server (spec §8.2), which
 		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
 		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
@@ -410,7 +441,7 @@ func (s *Session) run(a *attachment) {
 			return
 		}
 		for {
-			next, err := s.attach(s.ctx, false)
+			next, err := s.attach(s.ctx, false, nil)
 			if err == nil {
 				if !s.install(next) {
 					old.kill()
@@ -451,9 +482,12 @@ func (s *Session) nextBackoff() time.Duration {
 	d := s.retry
 	if d == 0 {
 		d = retryBase
+		s.retrySince = s.cfg.Now()
 	}
 	s.retry = min(2*d, retryMax)
+	since := s.retrySince
 	s.mu.Unlock()
+	d = s.retryCap(d, since) // recover-retry (recover.go); d unchanged without it
 	return time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
 }
 
@@ -690,6 +724,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
 		}
 		s.sendAcks(a)
 		ticks++
+		a.setDemand(s.demand()) // recover-probe (recover.go); nothing without it
 		if s.active() {
 			if !wasActive {
 				a.pong.Store(now.UnixNano()) // count from when the flow became active
