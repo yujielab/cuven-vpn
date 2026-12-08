@@ -65,7 +65,7 @@ func TestSpeculativeSwitchesRace(t *testing.T) {
 		tcpTermination.Store(savedTerm)
 		SetRelayGrantedSpeculative(false)
 		SetSpeculativeFirstFlight(false)
-		setNoTimeWait(false)
+		setNoTimeWait(true)
 	})
 	engine := NewEngine()
 	var wg sync.WaitGroup

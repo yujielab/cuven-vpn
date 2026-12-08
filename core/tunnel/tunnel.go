@@ -160,7 +160,10 @@ func openWithLimits(ctx context.Context, relay relayTransport, options Options, 
 // noTimeWait is SetNoTimeWait's switch, read by each netstack opened afterwards.
 var noTimeWait atomic.Bool
 
-// SetNoTimeWait (off by default; the 68 s page stall, latency track 0e4b288) gives the netstacks opened afterwards
+// On by default (a bug fix, lead 2026-12-09); SetNoTimeWait(false) keeps gVisor's 60 s for one release.
+func init() { noTimeWait.Store(true) }
+
+// SetNoTimeWait (on by default; the 68 s page stall, latency track 0e4b288) gives the netstacks opened afterwards
 // no TIME_WAIT. The netstack is the active closer of every connection whose destination closes first, and gVisor
 // hands a new SYN for a pair in TIME_WAIT only to a listening endpoint; behind a forwarder there is none, so the SYN
 // (and each retransmission) of a device connecting again from the same address and port to the same destination

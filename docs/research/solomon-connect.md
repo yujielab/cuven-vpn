@@ -5,14 +5,14 @@ was made: the numbers below are in-process (loopback, the wg test forwarder) unl
 
 ## Switches for the final row
 
-`标准-connect=obf:1,transport:0,cc:0,env:CUVEN_SPECULATIVE=1,env:CUVEN_SPECULATIVE_GRANTED=1,env:CUVEN_NO_TIMEWAIT=1,relay:-tcp-termination-speculative,relay:-handshake-replay`
+`标准-connect=obf:1,transport:0,cc:0,env:CUVEN_SPECULATIVE=1,env:CUVEN_SPECULATIVE_GRANTED=1,relay:-tcp-termination-speculative,relay:-handshake-replay`
 
 | Switch | Side | What it does |
 |---|---|---|
 | `CUVEN_SPECULATIVE=1`, `CUVEN_SPECULATIVE_GRANTED=1` (mobile.SetSpeculativeFirstFlight, SetRelayGrantedSpeculative) | client | The first TCP-TERM streams leave in the same flight as the CONNECT-UDP request. |
 | `-tcp-termination-speculative` (NEG `spc`) | relay | Serves those streams once they verify. |
 | `-handshake-replay` | relay | Answers a resent WireGuard initiation with the response it already relayed. |
-| `CUVEN_NO_TIMEWAIT=1` (tunnel.SetNoTimeWait; app row `no-timewait`) | client | The netstack keeps no TIME_WAIT (the 68 s stall). |
+| none: on by default (tunnel.SetNoTimeWait; app row `no-timewait`, `CUVEN_NO_TIMEWAIT=0` turns it off) | client | The netstack keeps no TIME_WAIT (the 68 s stall). |
 
 ## 1. Cold connect
 
@@ -56,7 +56,7 @@ TIME_WAIT 0 is safe across the TUN, for three reasons:
 
 The same argument holds for Rome and Hysteria 2, which share the netstack. TestTCPSameTupleAfterRemoteClose fails
 with the switch off (8 s timeout) and passes with it on (0.9 s per case, including two 300 ms pauses).
-Recommendation: on by default, since it is a bug fix.
+On by default since b0 (lead 2026-12-09), with the off switch kept for one release.
 
 ## 3. Warm connect (capped cell)
 

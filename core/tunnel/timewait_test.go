@@ -20,7 +20,7 @@ import (
 // dropped until the 60 s had passed (the fieldlab's page cell: one 50-connection page in about 30 took 68 s).
 func TestTCPSameTupleAfterRemoteClose(t *testing.T) {
 	SetNoTimeWait(true)
-	t.Cleanup(func() { SetNoTimeWait(false) })
+	t.Cleanup(func() { SetNoTimeWait(true) })
 	for _, dialFirst := range []bool{false, true} {
 		name := map[bool]string{false: "accept first", true: "dial first"}[dialFirst]
 		t.Run(name, func(t *testing.T) {
@@ -79,12 +79,15 @@ func TestTCPSameTupleAfterRemoteClose(t *testing.T) {
 	}
 }
 
-// The switch is off by default: the netstack keeps gVisor's TIME_WAIT unless SetNoTimeWait turned it off.
+// The switch: on (the default) no TIME_WAIT; off, gVisor's 60 s.
 func TestNoTimeWaitSwitch(t *testing.T) {
+	if !noTimeWait.Load() {
+		t.Fatal("no TIME_WAIT is not the default")
+	}
 	for _, on := range []bool{false, true} {
 		SetNoTimeWait(on)
 		pipe, err := open(t.Context(), newFakeRelay(t).transport(), Options{})
-		SetNoTimeWait(false)
+		SetNoTimeWait(true)
 		if err != nil {
 			t.Fatal(err)
 		}
