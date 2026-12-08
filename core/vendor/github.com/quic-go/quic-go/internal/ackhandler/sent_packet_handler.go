@@ -1280,6 +1280,22 @@ func (h *sentPacketHandler) SetMaxDatagramSize(s protocol.ByteCount) {
 	h.connStats.CongestionWindow.Store(uint64(h.congestion.GetCongestionWindow()))
 }
 
+// Cuven: R18 handover patch (cuven_eager.go in the root package).
+func (h *sentPacketHandler) SetPathUnvalidated(received protocol.ByteCount) {
+	h.peerAddressValidated = false
+	h.bytesReceived = received
+	h.bytesSent = 0
+}
+
+// Cuven: R18 handover patch (cuven_eager.go in the root package).
+func (h *sentPacketHandler) SetPathValidated(now monotime.Time) {
+	if h.peerAddressValidated {
+		return
+	}
+	h.peerAddressValidated = true
+	h.setLossDetectionTimer(now)
+}
+
 func (h *sentPacketHandler) isAmplificationLimited() bool {
 	if h.peerAddressValidated {
 		return false

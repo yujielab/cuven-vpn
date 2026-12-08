@@ -267,6 +267,9 @@ func handoverBefore(e *mobile.Engine) error {
 	if os.Getenv(HandoverOrderedEnv) == "1" {
 		wg.EnableOrderedRetransmit(true)
 	}
+	if os.Getenv(HandoverEagerEnv) == "1" {
+		wg.EnableEagerMigration(true)
+	}
 	return handoverCommand(e, "net "+strings.ReplaceAll(spec, ",", " "))
 }
 
@@ -405,6 +408,8 @@ type HandoverClientStats struct {
 const (
 	HandoverYieldEnv   = "CUVEN_STALL_YIELD"
 	HandoverOrderedEnv = "CUVEN_ORDERED_RETRANSMIT"
+	// HandoverEagerEnv turns on wg.EnableEagerMigration (the relay's side is its -eager-migration flag).
+	HandoverEagerEnv = "CUVEN_EAGER_MIGRATION"
 )
 
 // handoverExtra runs the prototypes' control verbs: "standby <dev> <index> <type> <flags>" names the standby path
