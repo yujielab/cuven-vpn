@@ -37,18 +37,19 @@ import (
 //
 // CUVEN_ROME_PAGE_RTTS (ms, default 80,150,300), CUVEN_ROME_PAGE_N (runs per RTT, default 3) and CUVEN_ROME_EXP
 // (core/rome/exp switches, set in this process for client and relay alike) pick the cell.
-// CUVEN_ROME_PAGE_LOSS (per-mille random loss per direction, or "ge" for the matrix's bursty cell) adds loss, and
+// CUVEN_ROME_PAGE_LOSS (per-mille random loss per direction, "ge" for the matrix's bursty cell, or "a1400" for its 1400 B access link) adds loss, and
 // CUVEN_ROME_RELAY_ARGS adds relay flags.
 
 // pathEmu relays UDP between one client and the relay through two advlab emulate.Links (the matrix's own path
 // model: delay, rate, BDP queue, loss or Gilbert-Elliott), one per direction.
 type pathEmu struct {
 	conn   *net.UDPConn
+	mtu    int // downstream IP packets above it are dropped (the access-1400 cell); 0: none
 	mu     sync.Mutex
 	client *net.UDPAddr
 }
 
-func startPathEmu(t *testing.T, relay string, cfg emulate.Config, seed uint64) *pathEmu {
+func startPathEmu(t *testing.T, relay string, cfg emulate.Config, seed uint64, mtu int) *pathEmu {
 	t.Helper()
 	ra, err := net.ResolveUDPAddr("udp4", relay)
 	if err != nil {
@@ -65,7 +66,7 @@ func startPathEmu(t *testing.T, relay string, cfg emulate.Config, seed uint64) *
 	t.Cleanup(func() { c.Close(); up.Close() })
 	_ = c.SetReadBuffer(8 << 20)
 	_ = up.SetReadBuffer(8 << 20)
-	e := &pathEmu{conn: c}
+	e := &pathEmu{conn: c, mtu: mtu}
 	go e.pump(c, emulate.NewLink(cfg, seed), func(b []byte) { _, _ = up.Write(b) }, true)
 	go e.pump(up, emulate.NewLink(cfg, seed+1), func(b []byte) {
 		e.mu.Lock()
@@ -105,6 +106,9 @@ func (e *pathEmu) pump(src *net.UDPConn, link *emulate.Link, send func([]byte), 
 			e.mu.Lock()
 			e.client = from
 			e.mu.Unlock()
+		}
+		if !fromClient && e.mtu > 0 && n+28 > e.mtu {
+			continue
 		}
 		quic, long := emulate.QUICClassifier(buf[:n])
 		at, why := link.Process(time.Now(), emulate.Packet{Size: n + 28, QUIC: quic, QUICLong: long})
@@ -174,10 +178,10 @@ type romeBench struct {
 	sess   *romeclient.Session
 }
 
-func startRomeBench(t *testing.T, cfg emulate.Config, seed uint64) *romeBench {
+func startRomeBench(t *testing.T, cfg emulate.Config, seed uint64, mtu int) *romeBench {
 	t.Helper()
 	r := startDualRelay(t, true)
-	emu := startPathEmu(t, r.addr, cfg, seed)
+	emu := startPathEmu(t, r.addr, cfg, seed, mtu)
 	link := r.link
 	link.Port = emu.addr().Port()
 	s := romeclient.New(romeclient.Config{Link: link, Order: []romeclient.CarrierKind{romeclient.CarrierQ}})
@@ -294,14 +298,18 @@ func TestRomePageEmulation(t *testing.T) {
 	exp.Set(os.Getenv("CUVEN_ROME_EXP"))
 	t.Cleanup(func() { exp.Set("") })
 	n := envInts("CUVEN_ROME_PAGE_N", []int{3})[0]
-	// CUVEN_ROME_PAGE_LOSS: per-mille random loss per direction (0, 10, 30) or "ge" for the matrix's bursty cell.
+	// CUVEN_ROME_PAGE_LOSS: see the file comment.
 	losses := strings.Split(os.Getenv("CUVEN_ROME_PAGE_LOSS"), ",")
 	for _, ms := range envInts("CUVEN_ROME_PAGE_RTTS", []int{80, 150, 300}) {
 		for _, loss := range losses {
 			rtt := time.Duration(ms) * time.Millisecond
 			cfg := emulate.Config{Delay: rtt / 2, RateBps: 20e6}
 			name := fmt.Sprintf("rtt%d", ms)
-			if loss == "ge" {
+			mtu := 0
+			if loss == "a1400" {
+				mtu = 1400
+				name += "-access1400"
+			} else if loss == "ge" {
 				cfg.GE = &emulate.GilbertElliott{PGoodToBad: 0.01, PBadToGood: 0.25, LossBad: 0.5}
 				name += "-ge"
 			} else if pm, _ := strconv.Atoi(loss); pm > 0 {
@@ -312,7 +320,7 @@ func TestRomePageEmulation(t *testing.T) {
 				var ttfbs, pages []time.Duration
 				for run := range n {
 					t.Run(strconv.Itoa(run), func(t *testing.T) {
-						b := startRomeBench(t, cfg, uint64(run)*7+1)
+						b := startRomeBench(t, cfg, uint64(run)*7+1, mtu)
 						ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 						defer cancel()
 						var firsts []time.Duration
