@@ -16,7 +16,7 @@ import (
 // The cost switches change how bytes are packed and acknowledged, never the bytes: with all of them on, an echoed
 // flow over carrier Q comes back byte-exact both ways, and so does one without them.
 func TestCostSwitchesCarry(t *testing.T) {
-	for _, set := range []string{"", "coalesce,coalesce-relay,ack-every=1024,ack-every-relay=192"} {
+	for _, set := range []string{"", "coalesce,coalesce-relay,ack-every=1024,ack-every-relay=192", "readahead-relay"} {
 		t.Run(set, func(t *testing.T) {
 			exp.Set(set)
 			t.Cleanup(func() { exp.Set("") })

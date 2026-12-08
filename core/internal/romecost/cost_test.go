@@ -14,6 +14,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,10 +85,18 @@ func serveOrigin(c net.Conn) {
 }
 
 // send writes size bytes to w at rate bit/s (0: unpaced; 16 KiB writes when paced).
+// upWrite is ROMECOST_UP_WRITE: the largest write of an upload (0: up to 16 KiB paced, 256 KiB unpaced). The
+// product client writes what the netstack's TCP read returns, about one 1240-byte segment at a time at 20 Mbit/s,
+// and each write is one HTTP/3 DATA frame for the relay to parse; 1240 reproduces that.
+var upWrite, _ = strconv.ParseInt(os.Getenv("ROMECOST_UP_WRITE"), 10, 64)
+
 func send(w io.Writer, size, rate int64) error {
 	start, sent := time.Now(), int64(0)
 	for sent < size {
 		n := min(size-sent, int64(len(chunk)))
+		if upWrite > 0 {
+			n = min(n, upWrite)
+		}
 		if rate > 0 {
 			n = min(n, 16<<10)
 			if d := time.Duration(float64(sent*8) / float64(rate) * float64(time.Second)); d > time.Since(start) {
@@ -486,7 +495,11 @@ func startHY2(t *testing.T, bin string) *system {
 	_ = os.WriteFile(cc, fmt.Appendf(nil, "server: 127.0.0.1:%d\nauth: romecost\ntls:\n  sni: %s\n  insecure: true\nsocks5:\n  listen: 127.0.0.1:%d\n", front, rometest.ServerName, socks), 0o600)
 	server := startProc(t, "hy2-server", exec.Command(bin, "server", "-c", sc, "--disable-update-check"))
 	time.Sleep(300 * time.Millisecond)
-	client := startProc(t, "hy2-client", exec.Command(bin, "client", "-c", cc, "--disable-update-check"))
+	clientBin := bin
+	if b := os.Getenv("HYSTERIA_CLIENT_BIN"); b != "" {
+		clientBin = b // a build without -tags pprof: only one process can hold pprof's :6060
+	}
+	client := startProc(t, "hy2-client", exec.Command(clientBin, "client", "-c", cc, "--disable-update-check"))
 	proxy := fmt.Sprintf("127.0.0.1:%d", socks)
 	dial := func(ctx context.Context, address string) (net.Conn, error) { return dialSOCKS(ctx, proxy, address) }
 	sys := &system{server: server, client: client, run: func(t *testing.T, j job) error { return j.run(dial) }}
@@ -593,6 +606,11 @@ func TestCost(t *testing.T) {
 					s0, c0, w0 := sys.server.cpu(t), sys.client.cpu(t), time.Now()
 					r0, w0s := sys.server.syscalls(t)
 					stopTrace := traceSyscalls(t, sys.server, fmt.Sprintf("%s-%s-%d", name, c.name, run))
+					stopHY2Profile := func() {}
+					if dir := os.Getenv("ROMECOST_PROFILE"); dir != "" && name == "hy2" && c.rate > 0 {
+						seconds := int(float64(c.size*scale*8)/float64(c.rate)) - 1
+						stopHY2Profile = fetchHY2Profile(t, filepath.Join(dir, fmt.Sprintf("hy2-server-%s-%d.cpu.pprof", c.name, run)), seconds)
+					}
 					var bytes int64
 					if c.idle > 0 {
 						time.Sleep(c.idle)
@@ -605,6 +623,7 @@ func TestCost(t *testing.T) {
 					}
 					wall := time.Since(w0)
 					s1, c1 := sys.server.cpu(t), sys.client.cpu(t)
+					stopHY2Profile()
 					r1, w1s := sys.server.syscalls(t)
 					stopTrace()
 					sp, sn := sys.server.mem(t)
@@ -626,6 +645,34 @@ func TestCost(t *testing.T) {
 				name, c.name, len(sums[2]), stat(sums[0]), stat(sums[1]), stat(sums[2]), stat(sums[3]), stat(sums[4]), stat(sums[5]))
 		}
 	}
+}
+
+// fetchHY2Profile fetches the hysteria server's CPU profile over the next seconds (a hysteria built with -tags pprof
+// serves it on :6060; HYSTERIA_CLIENT_BIN then names a build without it for the client) into path; the returned
+// function waits for it. A server without pprof leaves no file and a log line.
+func fetchHY2Profile(t *testing.T, path string, seconds int) func() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rsp, err := http.Get(fmt.Sprintf("http://127.0.0.1:6060/debug/pprof/profile?seconds=%d", max(1, seconds)))
+		if err != nil {
+			t.Logf("hy2 server profile: %v", err)
+			return
+		}
+		defer rsp.Body.Close()
+		if rsp.StatusCode != http.StatusOK {
+			t.Logf("hy2 server profile: %s", rsp.Status)
+			return
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			t.Logf("hy2 server profile: %v", err)
+			return
+		}
+		defer f.Close()
+		_, _ = io.Copy(f, rsp.Body)
+	}()
+	return func() { <-done }
 }
 
 // stat is xs's mean and range ("-" when empty).
