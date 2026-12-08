@@ -158,12 +158,17 @@ func TestRaiseReceiveWindow(t *testing.T) {
 		ln, raised := raiseServer(t, smallWindows(), size, 5<<19)
 		within(t, credit(t, ln, raised), 1+size)
 	})
-	// R3: a raise below the current size changes nothing: once a full window is read, the update still grants the
-	// whole earlier size.
+	// R3: a raise below the current size changes nothing: once a full window is read, the updates still grant
+	// the earlier size. quic-go computes MAX_STREAM_DATA when it packs the frame and advertises again only once a
+	// quarter of the window has been read since, so after a full window is read the credit is more than that
+	// window plus three quarters of the 64 KiB size (all of it when the last update is packed after the read;
+	// which one depends on how the reads and the packing interleave, so asking for all of it was flaky). The
+	// size guard itself is pinned by the fork's cuven_raise_test.go: auto-tuning regrows a shrunk size end to end.
 	t.Run("a smaller raise keeps the size", func(t *testing.T) {
-		ln, raised := raiseServerThen(t, smallWindows(), 16<<10, 16<<10, 1, 64<<10-1)
-		if got := creditAfter(t, ln, raised, 64<<10); got < 64<<10+64<<10-(1<<10) {
-			t.Fatalf("credit %d bytes after a full window was read, want at least %d", got, 2*(64<<10))
+		const window, kept = 64 << 10, 64<<10 - 64<<10/4
+		ln, raised := raiseServerThen(t, smallWindows(), 16<<10, 16<<10, 1, window-1)
+		if got, want := creditAfter(t, ln, raised, window), window+kept-(1<<10); got < want {
+			t.Fatalf("credit %d bytes after a full window was read, want at least %d", got, want)
 		}
 	})
 	t.Run("never shrinks", func(t *testing.T) {
