@@ -176,6 +176,9 @@ func serveSolomon(spec string) error {
 	if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per carrier
 		wg.LabReliableDebug(p)
 	}
+	if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_MIN")); err == nil { // lab: 0 orders every Data message
+		cuventransport.SetReliableMin(n)
+	}
 	if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_AQM")); err == nil { // lab: the reliable sender's CoDel RTT scale
 		cuventransport.SetReliableAQMScale(n)
 	}

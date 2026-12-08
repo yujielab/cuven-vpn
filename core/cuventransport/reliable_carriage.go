@@ -186,3 +186,26 @@ func SetReliableAQMScale(n int) { reliableAQMScale.Store(int32(max(1, n))) }
 
 // ReliableAQMScale returns reliableAQMScale.
 func ReliableAQMScale() int { return int(reliableAQMScale.Load()) }
+
+// ReliableMinMessage: with rc, only Data messages longer than this ride the reliable stream; shorter ones (and
+// every probe, keepalive and cover envelope) stay QUIC DATAGRAMs, lost when the path loses them, as without rc.
+// A WireGuard transport message carrying a bare TCP ACK is 96 to 144 bytes (IPv4 or IPv6, timestamps, up to
+// three SACK blocks), so the inner TCP's ACK path keeps no head-of-line delay: a lost ACK needs no recovery
+// (the next one covers it), and holding later ACKs behind it only delays the sender's clock. DNS queries and
+// other small datagrams keep their latency too. Ordered loss repair (ord) applies the same rule: its sender
+// leaves such messages out of the numbered sequence.
+const ReliableMinMessage = 160
+
+// reliableMin is ReliableMinMessage, or 0 under the lab switch that sends every Data message on the stream.
+var reliableMin atomic.Int32
+
+func init() { reliableMin.Store(ReliableMinMessage) }
+
+// SetReliableMin is the lab switch (0: every Data message is ordered, the arm without the small-message rule).
+func SetReliableMin(n int) { reliableMin.Store(int32(max(0, n))) }
+
+// ReliableMin returns the size up to which a Data message stays outside reliable carriage and ordered release.
+func ReliableMin() int { return int(reliableMin.Load()) }
+
+// tagStream marks a queued data envelope that goes as a capsule on the request stream (relay writeLoop).
+const tagStream = 4

@@ -1545,6 +1545,16 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	return nil
 }
 
+// sendStream is send for an envelope that rides the reliable request stream (R18 reliable carriage); it reports
+// false when the session was not granted rc (the caller then sends it as usual).
+func (c *h3EnvelopeConn) sendStream(envelope []byte) bool {
+	if !c.reliable.Load() || len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return false
+	}
+	c.queue.PushDataTag(envelope, tagStream) // Dropped when full.
+	return true
+}
+
 // full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
 // under overload, Solomon push). A drop it reports is counted as a queue overflow.
 func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
@@ -1564,7 +1574,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	var rttUpdated time.Time
 	var capsule []byte
 	for {
-		envelope, cover, ok := c.queue.Pop(done)
+		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
@@ -1580,7 +1590,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
-		case c.reliable.Load() || reliableAll.Load():
+		case tag&tagStream != 0 || reliableAll.Load():
 			// R18 reliable carriage (reliable_carriage.go): the envelope goes as a capsule on the request stream.
 			if rs, ok := any(c.stream).(ReliableStream); ok {
 				SendReliable(rs, envelope, c.reliableBacklog, done, &capsule)
