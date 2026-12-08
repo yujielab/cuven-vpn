@@ -31,6 +31,8 @@ import (
 //     retryWindow of a series, instead of doubling to 30 s.
 //   - recover-redial[=ms]: carrier T's TCP connect is started again every ms (1000) while a flow waits, instead
 //     of waiting on the kernel's doubling SYN timer; the first to connect is used, the others are closed.
+//   - recover-return-q[=ms]: a session that an outage moved from carrier Q to T tries Q alone again after ms (1000),
+//     then at doubling intervals, and moves back when Q attaches (returnToQ, below).
 const (
 	expProbe  = "recover-probe"
 	expKeep   = "recover-keep"
