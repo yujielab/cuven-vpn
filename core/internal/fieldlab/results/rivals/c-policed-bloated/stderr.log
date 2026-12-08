@@ -1,0 +1,7 @@
+contenders: Solomon 标准, Solomon 高安全, Solomon 标准-qcap, hysteria2-brutal, hysteria2-bbr, tuic-v5, wireguard
+bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | Solomon 标准: mean 9.469 [9.425, 9.512] n=10 
+bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | Solomon 高安全: mean 7.566 [7.469, 7.664] n=10 
+bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | Solomon 标准-qcap: mean 9.445 [9.425, 9.465] n=10 
+bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | hysteria2-brutal: mean 9.474 [9.088, 9.860] n=10 
+bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | hysteria2-bbr: mean 9.485 [9.449, 9.520] n=10 
+bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms [sender set cubic] | tuic-v5: mean 9.498 [9.458, 9.538] n=10 
