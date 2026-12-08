@@ -1,11 +1,13 @@
 package rometest
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
@@ -76,7 +78,7 @@ func TestRomeUDPLabDownload(t *testing.T) {
 						t.Fatal(err)
 					}
 					res := runDownload(t, u, link, originQUIC(t, origin.max), 1252, warm, measure)
-					t.Logf("in-process emulation, %v, %s, switches %q: %v; link down %+v; udp %+v", labPath(loss), origin.name, arm.exp, res, link.down.snapshot(), s.Stats().UDP)
+					t.Logf("in-process emulation, %v, %s, switches %q: %v; link down %+v; udp %+v; relay %s", labPath(loss), origin.name, arm.exp, res, link.down.snapshot(), s.Stats().UDP, relayFEC())
 				})
 			}
 		}
@@ -101,11 +103,18 @@ func TestRomeUDPLabRealtime(t *testing.T) {
 					t.Fatal(err)
 				}
 				res := runRealtime(t, u, link, originEcho(t), 250, 1000, d)
-				t.Logf("in-process emulation, %v, switches %q: %v; udp %+v", labPath(loss), arm.exp, res, s.Stats().UDP)
+				t.Logf("in-process emulation, %v, switches %q: %v; udp %+v; relay %s", labPath(loss), arm.exp, res, s.Stats().UDP, relayFEC())
 				if loss == 0 && res.loss() > 0.02 {
 					t.Errorf("clean path: %.2f %% of the packets had no echo", res.loss()*100)
 				}
 			})
 		}
 	}
+}
+
+// relayFEC is the relay's udpfec counters so far (process-wide, cumulative across cells).
+func relayFEC() string {
+	c := &cuventransport.RomeFECCounters
+	return fmt.Sprintf("{repairs %d, retransmits %d, recovered %d, local drops %d, split %d}", c.RepairsSent.Load(),
+		c.Retransmits.Load(), c.Recovered.Load(), c.LocalDrops.Load(), cuventransport.RomeFECSplit.Load())
 }
