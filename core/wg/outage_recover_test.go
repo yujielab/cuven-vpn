@@ -1,6 +1,8 @@
 package wg
 
 import (
+	"github.com/yujielab/cuven-vpn/core/netpath"
+
 	"testing"
 	"time"
 )
@@ -74,4 +76,38 @@ func TestCoverPauseReconnect(t *testing.T) {
 	if ms > 300 {
 		t.Fatalf("%.0f ms after the path's return, want at most 300", ms)
 	}
+}
+
+// TestTermWatch: with term-watch a TCP-TERM send arms the stall watchdog, so a path that answers nothing is reported
+// as a stall; without it the send is not counted (shipped 标准: the lab saw no stall for 19 s after a UDP block).
+func TestTermWatch(t *testing.T) {
+	stalled := func(on bool) bool {
+		EnableTermWatch(on)
+		t.Cleanup(func() { EnableTermWatch(false) })
+		ch := make(chan struct{}, 1)
+		m := &carrierManager{}
+		m.watchdog = netpath.NewWatchdog(func() uint64 { return 0 }, func() (time.Duration, time.Duration) { return 0, 0 },
+			func() {
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			})
+		defer m.watchdog.Stop()
+		m.noteTermSend()
+		select {
+		case <-ch:
+			return true
+		case <-time.After(3 * time.Second):
+			return false
+		}
+	}
+	if stalled(false) {
+		t.Fatal("a TCP-TERM send armed the watchdog without term-watch")
+	}
+	if !stalled(true) {
+		t.Fatal("no stall reported after a TCP-TERM send with term-watch")
+	}
+	var m *carrierManager
+	m.noteTermSend() // no manager: nothing
 }

@@ -4,7 +4,8 @@ import "github.com/yujielab/cuven-vpn/core/wg"
 
 // 封锁快速切换 (Solomon reconnect track; core/wg outage_recover.go): when the HTTPS/3 carrier stalls, the pre-dial
 // beside the confirming probe dials the same relay's TCP carrier too, and the stall floor is 500 ms instead of 1 s
-// (wg.EnableFastStall). A network that starts dropping UDP then moves to TCP in about 1.2 s instead of 2.8 s (in
+// (wg.EnableFastStall), and TCP-TERM connections' sends arm the stall watchdog (wg.EnableTermWatch: without it
+// shipped 标准 saw no stall for about 19 s after a UDP block in the lab). A network that starts dropping UDP then moves to TCP in about 1.2 s instead of 2.8 s (in
 // process, 80 ms path). Off by default; from the next connection.
 
 const experimentBlockSwitch = "block-switch"
@@ -12,6 +13,7 @@ const experimentBlockSwitch = "block-switch"
 var setBlockSwitch func(on bool) = func(on bool) {
 	wg.EnableStallTCPLeg(on)
 	wg.EnableFastStall(on)
+	wg.EnableTermWatch(on)
 }
 
 func init() {

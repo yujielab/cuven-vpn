@@ -22,6 +22,7 @@ A download caught in a blackout has the same problem: its own data fills the win
 | `relay:-quic-probe-ceiling=200` | relay | quic-go patch 37 (ProbeCeiling plus the kick) with patch 45's jitter (each interval drawn from 150–250 ms), armed only on authorized Solomon CONNECT-UDP connections, for at most 15 s per run of probes. |
 | `env:CUVEN_QUIC_PROBE_CEILING=200` | client | The same for the client's HTTPS/3 carrier, armed only from an inner packet sent until 5 s after the last one (Rome's demand rule). An idle tunnel keeps quic-go's doubling. The app's experiment is outage-recover. |
 | `env:CUVEN_STALL_TCP_LEG=1` | client | A QUIC stall's pre-dial dials the same relay's TCP carrier too. The bound is unchanged: one speculative TCP connection per network per 60 s. The app's experiment is block-switch, which also turns on the fast stall. |
+| `env:CUVEN_TERM_WATCH=1` | client | A TCP-TERM connection's sends arm the stall watchdog (ported from the archived ipblock prototype's EnableTermWatch). Without it, shipped 标准 carries new TCP connections on TCP-TERM streams that the watchdog never sees, so a UDP block goes unnoticed until WireGuard's own timers fire. The app's block-switch also turns it on. |
 | `env:CUVEN_FAST_STALL=1` | client | The robustness track's existing 500 ms stall floor, now reachable from the lab and the app. |
 
 ## Figures
@@ -68,6 +69,14 @@ The figure is the time to the next answer on the same relay's TCP carrier, over 
 | stall-tcp-leg | 1791 | 5 |
 | stall-tcp-leg + fast stall | 1165 | 5 |
 
+In the lab (the `block` measure, path clean, n=1 each, a diagnostic and not a result), today's 标准 took 30 s+, 22.7 s,
+21.1 s and 25.1 s; the trace showed no stall until 19 s after the block. With stall-tcp-leg, fast stall and term-watch it
+took 1374 ms: stall +0.76 s, confirmed +1.01 s, TCP installed +1.18 s.
+
+The lab harness bug found on the way is fixed in the same branch. The lab client read these env switches before
+`mobile.ExperimentalSet`, which then turned them off again, because outage-recover and block-switch drive the same
+switches. That also applied to `CUVEN_QUIC_PROBE_CEILING`.
+
 The rival's urltest takes about 97 s. The scoreboard's "≈0.4 s" for today is not what this emulation measures. Here
 the stall is found at +1.3 s, the confirming probe ends at +1.55 s, and the migration attempt ends at +1.85 s. Today
 the TCP leg is then dialled only after the QUIC-first race's head start.
@@ -93,7 +102,7 @@ removes its fixed period, but not its rate.
 These are the switches for the final row:
 
 ```
-relay:-cover-pause-silent,relay:-quic-probe-ceiling=200,env:CUVEN_QUIC_PROBE_CEILING=200,env:CUVEN_STALL_TCP_LEG=1,env:CUVEN_FAST_STALL=1
+relay:-cover-pause-silent,relay:-quic-probe-ceiling=200,env:CUVEN_QUIC_PROBE_CEILING=200,env:CUVEN_STALL_TCP_LEG=1,env:CUVEN_FAST_STALL=1,env:CUVEN_TERM_WATCH=1
 ```
 
 If the ceiling's tell is not acceptable, drop the two ceiling switches. Reconnect stays at 82 ms, but a download caught

@@ -4,6 +4,8 @@ package speed
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -43,6 +45,7 @@ func blockCell(path Path, protocols []Protocol, set Settings, name string, proto
 			time.Sleep(time.Second) // the session settles, as a page in use
 			b.SetFilter(Filter(func(pkt []byte, _ bool, _ time.Time) (bool, bool) { return ipProto(pkt) == proto, false }))
 			start := time.Now()
+			noteBlock(name, protocols[k].Name(), start)
 			job.Deadline = attempt
 			won := make(chan time.Time, 1)
 			stop := make(chan struct{})
@@ -86,4 +89,17 @@ func ipProto(pkt []byte) byte {
 		return pkt[6]
 	}
 	return 0
+}
+
+// noteBlock records when a block started in FIELDLAB_SPEED_STATS/blocks.log (with the engines' carrier logs there),
+// when that directory is set.
+func noteBlock(transport, row string, at time.Time) {
+	dir := os.Getenv("FIELDLAB_SPEED_STATS")
+	if dir == "" {
+		return
+	}
+	if f, err := os.OpenFile(filepath.Join(dir, "blocks.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintf(f, "%s %s block, %s\n", at.UTC().Format("15:04:05.000"), transport, row)
+		f.Close()
+	}
 }

@@ -125,3 +125,20 @@ var stallTCPLeg atomic.Bool
 
 // EnableStallTCPLeg turns 封锁快速切换 on or off for stalls from now on.
 func EnableStallTCPLeg(on bool) { stallTCPLeg.Store(on) }
+
+// term-watch (lab env CUVEN_TERM_WATCH=1, part of the app's block-switch; off by default; ported from the archived
+// ipblock prototype 92ac8842's EnableTermWatch): a TCP-TERM connection's sends (its CONNECT request, the app's bytes)
+// arm the stall watchdog as an envelope does. In shipped 标准 new TCP connections ride TCP-TERM streams, which bypass
+// the carrier manager's send bookkeeping, so a network that starts dropping UDP is never seen as a stall: in the lab
+// (cuven-matrix measure block, n=1 each) 标准 had not left HTTP/3 22.7 s and 30 s after the block.
+var termWatch atomic.Bool
+
+// EnableTermWatch makes TCP-TERM connections' sends arm the stall watchdog.
+func EnableTermWatch(on bool) { termWatch.Store(on) }
+
+// noteTermSend is called when a TCP-TERM connection sends towards the relay.
+func (m *carrierManager) noteTermSend() {
+	if m != nil && termWatch.Load() {
+		m.watchdog.NoteSend()
+	}
+}
