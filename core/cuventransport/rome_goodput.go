@@ -1,0 +1,57 @@
+package cuventransport
+
+import (
+	"github.com/quic-go/quic-go"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
+)
+
+// Rome's goodput switches on the relay (rome-goodput; core/rome/exp, off by default, read when the listener is
+// built). The QUIC listener is shared, so they apply to every connection on it, Solomon's included:
+//
+//   - pmtu1500: announce max_udp_payload_size 1472 (a 1500-byte IPv4 path), read datagrams up to 1472 B, and probe
+//     towards the client's announced maximum ceiling-first (quic-go patch 41). A peer that announces 1452, as
+//     Solomon's clients and the QUIC persona do, still gets at most 1452.
+//   - ackdec: acknowledge a bulk upload every 10 packets or a quarter of the minimum RTT (quic-go patch 28), as
+//     -quic-ack-decimation does for the whole relay.
+//   - nofullpad: bulk-sized packets (fullPadFloor, 1100 B, and up) keep their own size: DESIGN19 R17's FullPad
+//     (fullpad.go) no longer pads them to the path's maximum, and the profile's wire policy no longer draws them
+//     larger; smaller packets keep the wire policy's shaping. A bulk stream's packets are full anyway; what changes
+//     is a UDP flow's: a 1252-byte inner packet (a 1280 TUN) leaves in a 1280-byte datagram instead of one padded to
+//     the path's maximum, about 11 % fewer bytes on the wire. The cost is R17's tell: full tunnel packets sit in
+//     their own size class, not real H3's.
+const (
+	romeExpPMTU1500  = "pmtu1500"
+	romeExpAckDec    = "ackdec"
+	romeExpNoFullPad = "nofullpad"
+	romePMTU1500     = 1472
+)
+
+// romeGoodputQUIC applies the switches to the listener's configuration.
+func romeGoodputQUIC(config *quic.Config) {
+	if exp.On(romeExpPMTU1500) {
+		quic.SetMaxReceivePacketSize(romePMTU1500)
+		config.MaxPacketSize, config.FastPMTUD = romePMTU1500, true
+	}
+	if exp.On(romeExpAckDec) {
+		config.AckDecimation = true
+	}
+}
+
+// romeNoFullPad reports the nofullpad switch. https3QUICConfig reads it where it builds the packet size policy, so
+// whatever wraps the policy later wraps romeBulkKeep, never a FullPad that nofullpad would have to find.
+func romeNoFullPad() bool { return exp.On(romeExpNoFullPad) }
+
+// romeBulkKeep leaves packets of fullPadFloor bytes and more at their size and hands smaller ones to Inner.
+type romeBulkKeep struct {
+	Inner interface {
+		PacketSize(size, max int, ackOnly bool) int
+	}
+}
+
+// PacketSize implements quic.PacketSizePolicy.
+func (p romeBulkKeep) PacketSize(size, max int, ackOnly bool) int {
+	if size >= fullPadFloor {
+		return size
+	}
+	return p.Inner.PacketSize(size, max, ackOnly)
+}
