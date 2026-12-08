@@ -84,6 +84,15 @@ type row struct {
 	cc             string            // the relay's sender: "losstol", "bbr1" (Config), "" (NewReno)
 	codelShare     float64           // the relay queue's CoDel target as a share of the RTT (0: sendq's 5 %)
 	noSocket       bool              // HY2: SendDatagram straight from the origin's writes (no socket buffer)
+	tun            int               // the TUN's MTU (0: tunMTU)
+	pmtu1500       bool              // quic-go patch 41 on the carrier: 1472 B packets, fast PMTUD (Rome's pmtu1500)
+}
+
+func (r row) tunMTU() int {
+	if r.tun > 0 {
+		return r.tun
+	}
+	return tunMTU
 }
 
 func solomonConfigs() (client, server quic.Config) {
@@ -132,11 +141,24 @@ func solomonRomeCC() row {
 }
 
 // solomonFinal is every solomon-goodput switch: the lean wire, CUVEN_R18_CODEL_SHARE=0.25, CUVEN_R18_TRMCC=rome-lowq
-// (connection-wide, so the datagrams ride it too) and the relay's -quic-ack-decimation.
+// (connection-wide, so the datagrams ride it too). solomonFinalAckDec adds the relay's -quic-ack-decimation.
 func solomonFinal() row {
 	r := solomonLean()
 	r.name = "Solomon final (all switches)"
-	r.codelShare, r.cc, r.server.AckDecimation = 0.25, "rome-lowq", true
+	r.codelShare, r.cc = 0.25, "rome-lowq"
+	return r
+}
+
+// solomonFinalMTU is solomonFinal on a TUN of mtu with patch 41's 1472 B carrier packets.
+func solomonFinalMTU(mtu int) row {
+	r := solomonFinal()
+	r.name, r.tun, r.pmtu1500 = fmt.Sprintf("Solomon final, TUN %d", mtu), mtu, true
+	return r
+}
+
+func solomonFinalAckDec() row {
+	r := solomonFinal()
+	r.name, r.server.AckDecimation = "Solomon final + ackdec", true
 	return r
 }
 
@@ -257,6 +279,13 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 		t.Fatal(err)
 	}
 	sc := r.server.Clone()
+	cc := r.client.Clone()
+	quic.SetMaxReceivePacketSize(0)
+	if r.pmtu1500 {
+		quic.SetMaxReceivePacketSize(1472)
+		sc.MaxPacketSize, sc.FastPMTUD = 1472, true
+		cc.MaxPacketSize, cc.FastPMTUD = 1472, true
+	}
 	if r.policy != nil {
 		sc.PacketSizePolicy = r.policy()
 	}
@@ -271,7 +300,7 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 		c, _ := ln.Accept(context.Background())
 		accepted <- c
 	}()
-	client, err = quic.Dial(context.Background(), dfEndpoint{p.Endpoint(0)}, p.Endpoint(0).RemoteAddr(), clientTLS, r.client.Clone())
+	client, err = quic.Dial(context.Background(), dfEndpoint{p.Endpoint(0)}, p.Endpoint(0).RemoteAddr(), clientTLS, cc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,10 +538,11 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	defer d.wmu.Unlock()
 	room := d.conn.MaxDatagramPayload()
 	if d.r.solomon {
-		if len(b)+ipv4UDP > tunMTU {
+		tun := d.r.tunMTU()
+		if len(b)+ipv4UDP > tun {
 			return len(b), nil // the TUN drops it (the inner PMTUD's probes)
 		}
-		inner := min((len(b)+ipv4UDP+15)/16*16, tunMTU) // WireGuard's padding to 16
+		inner := min((len(b)+ipv4UDP+15)/16*16, tun) // WireGuard's padding to 16
 		envelope := 21 + 32 + inner
 		if d.relay && d.r.bucketDown {
 			envelope = cuventransport.BucketSize(d.rng.Uint64(), envelope, min(room-2, cuventransport.MaxDatagramSize))
@@ -557,7 +587,7 @@ func h3Down(t *testing.T, r row, seed uint64) (res result) {
 		client, server := connect(t, r, p)
 		// The lab's tunnel is up and warm before the cell starts: wait for the outer PMTUD (Solomon carries what does
 		// not fit yet in a capsule or Split, which the emulation leaves out).
-		for i := 0; i < 300 && min(client.MaxDatagramPayload(), server.MaxDatagramPayload()) < 1400; i++ {
+		for i := 0; i < 300 && min(client.MaxDatagramPayload(), server.MaxDatagramPayload()) < 2+21+32+r.tunMTU(); i++ {
 			_ = client.SendDatagram([]byte{0, 0})
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -663,8 +693,8 @@ func TestSolomonGoodput(t *testing.T) {
 		run  func(*testing.T, row, uint64) result
 		rows []row
 	}{
-		{"h3", h3Down, []row{hy2Row(), hy2NoSocket(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal()}},
-		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal()}},
+		{"h3", h3Down, []row{hy2Row(), hy2NoSocket(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal(), solomonFinalAckDec(), solomonFinalMTU(1376)}},
+		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal(), solomonFinalAckDec()}},
 	}
 	lean := solomonPrefix + tunMTU + 26
 	t.Logf("20 Mbit/s, 80 ms RTT, %.0f %% loss, 1 BDP queue, n=%d; ceilings: stream 1452 B %.2f; h3 in a 1280 TUN shipped (1452 B) %.2f, lean (%d B) %.2f",
