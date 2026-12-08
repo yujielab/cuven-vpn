@@ -63,6 +63,9 @@ ALL_PATHS=clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock
 MEASURES=down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime
 RIVALS=hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,naive
 SOLOMON_BASE="obf:1,transport:0,cc:0"
+# FINAL_ROWS: which of the four own rows run (the switched rows are needed by both bars; the defaults only feed
+# COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
+FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon"}
 N=${N:-10}
 CLIENT_CPUS=${CLIENT_CPUS:-2}
 
@@ -74,20 +77,48 @@ rome_spec() {
 		*) spec+=",exp:$t" ;;
 		esac
 	done
-	echo "$spec;Rome=carrier:auto"
+	case " $FINAL_ROWS " in *" rome-all "*) ;; *) spec="" ;; esac
+	case " $FINAL_ROWS " in *" rome "*) spec+="${spec:+;}Rome=carrier:auto" ;; esac
+	echo "$spec"
 }
 
 solomon_spec() {
 	local spec="all=$SOLOMON_BASE" t # the rows are named "Solomon all" and "Solomon 标准" (speed.Solomon.Name)
 	for t in $SOLOMON_ALL_SWITCHES; do spec+=",$t"; done
-	echo "$spec;标准=$SOLOMON_BASE"
+	case " $FINAL_ROWS " in *" solomon-all "*) ;; *) spec="" ;; esac
+	case " $FINAL_ROWS " in *" solomon "*) spec+="${spec:+;}标准=$SOLOMON_BASE" ;; esac
+	echo "${spec:-none}"
+}
+
+own_rows() { wc -w <<<"$FINAL_ROWS"; }
+
+# cost_env is Solomon all's env: keys as the paced cost cell's environment (core/wg runs Solomon in-process, so the
+# relay and the client both read them). It prints, to stderr, the keys the cell cannot apply: exp: (the app's
+# 实验性功能, which the in-process test does not call), relay: (no relay flag set there) and the mode keys.
+cost_env() {
+	local t out=() skipped=()
+	for t in $SOLOMON_ALL_SWITCHES; do
+		case "$t" in
+		env:*) out+=("${t#env:}") ;;
+		*) skipped+=("$t") ;;
+		esac
+	done
+	[ ${#skipped[@]} -eq 0 ] || echo "paced cost cell: cannot apply ${skipped[*]} (only env: keys reach core/wg's in-process Solomon)" >&2
+	echo "${out[*]}"
 }
 
 # check_switches refuses names this checkout lacks: an unknown switch is silently ignored at run time, which would
 # spend the one run on a row without it. Rome's experiment names are quoted in core; Solomon's 实验性功能 ids too
 # (core/mobile); a relay flag must be declared by the relay's flag set. The other keys are checked by cuven-matrix.
 check_switches() {
-	local t name missing=()
+	local t name missing=() commas=()
+	for t in $ROME_ALL_SWITCHES $SOLOMON_ALL_SWITCHES; do
+		case "$t" in *,*) commas+=("$t") ;; esac
+	done
+	if [ ${#commas[@]} -gt 0 ]; then
+		echo "a switch cannot contain a comma (the rows split on commas; write lists with '+'): ${commas[*]}" >&2
+		return 1
+	fi
 	for t in $ROME_ALL_SWITCHES $SOLOMON_ALL_SWITCHES; do
 		case "$t" in
 		exp:* | rexp:* | cexp:*) name=${t#*:} ;;
@@ -110,7 +141,7 @@ check_switches() {
 matrix() { # matrix OUT RIVALS ARGS...: scripts/lab/matrix.sh builds the rivals, the relay, the clients and cuven-matrix
 	local out=$1 rivals=$2
 	shift 2
-	MATRIX_COST=${WG_COST:-0} "$ROOT/scripts/lab/matrix.sh" "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" "$@"
+	MATRIX_COST=${WG_COST:-0} MATRIX_COST_ENV="$(cost_env)" "$ROOT/scripts/lab/matrix.sh" "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" "$@"
 }
 
 copybar() { # copybar FINAL OUT...: every verdict file into FINAL
@@ -128,7 +159,7 @@ copybar() { # copybar FINAL OUT...: every verdict file into FINAL
 # (≈190 s: the six default measures ≈100 s, README's Duration, plus rpm, rpm-up, h3 and realtime ≈90 s) × 1.1 for
 # void runs, scaled per path as README's estimates (page loads at loss and long RTT are slower).
 path_hours() { # path_hours KEY
-	local rows=$((4 + $(tr ',' '\n' <<<"$RIVALS" | grep -c .)))
+	local rows=$(($(own_rows) + $(tr ',' '\n' <<<"$RIVALS" | grep -c .)))
 	local f
 	case "$1" in
 	loss10) f=2.0 ;; rtt300) f=1.67 ;; loss3) f=1.33 ;; clean | udpblock) f=1.0 ;; *) f=1.17 ;;
@@ -141,6 +172,7 @@ shift || true
 case "$cmd" in
 check)
 	check_switches
+	echo "paced cost cell env: $(cost_env)"
 	echo "rome rows: $(rome_spec)"
 	echo "solomon rows: $(solomon_spec)"
 	echo "rivals: $RIVALS (no plain-HTTP/3 rival row in the matrix; naive runs only if build-rivals.sh built it)"
@@ -163,7 +195,7 @@ plan)
 		names[best]+="${names[best]:+,}$p"
 		total=$(awk -v a="$total" -v b="$hrs" 'BEGIN { printf "%.1f", a + b }')
 	done
-	echo "estimated total ≈ ${total} h of matrix ($((4 + $(tr ',' '\n' <<<"$RIVALS" | grep -c .))) rows × n=$N × 9 paths), plus ≈1 h of socks cost runs and ≈0.2 h of the paced cost cell"
+	echo "estimated total ≈ ${total} h of matrix ($(($(own_rows) + $(tr ',' '\n' <<<"$RIVALS" | grep -c .))) rows: $FINAL_ROWS and the rivals; n=$N; 9 paths), plus ≈1 h of socks cost runs and ≈0.2 h of the paced cost cell"
 	for ((h = 0; h < hosts; h++)); do
 		wg=""
 		[ "$h" = 0 ] && wg="WG_COST=1 "

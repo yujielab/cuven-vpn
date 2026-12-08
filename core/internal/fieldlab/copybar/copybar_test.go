@@ -173,7 +173,7 @@ func TestSolomonBar(t *testing.T) {
 	}}}
 	lines := Judge(cards, o)
 	want := []struct{ kind, capName, rival string }{
-		{"lead", "", "hysteria2-brutal"}, // the better rival in a higher-is-better cell (10 against 9)
+		{"wide lead", "", "hysteria2-brutal"}, // the better rival in a higher-is-better cell (10 against 9)
 		{AtLimit, "warm connect", "hysteria2-bbr"},
 		{"tie", "", "hysteria2-bbr"},
 		{AtLimit, "3 % loss upload", "vless-reality-vision"},
@@ -191,7 +191,7 @@ func TestSolomonBar(t *testing.T) {
 	if lines[4].VsRival.Pairs != 10 {
 		t.Errorf("seedless cost cell paired %d runs, want 10 by index", lines[4].VsRival.Pairs)
 	}
-	if v := lines[0].VsBase; v.Other != "Solomon 标准" || v.Kind() != "tie" && v.Kind() != "lead <10 %" {
+	if v := lines[0].VsBase; v.Other != "Solomon 标准" || v.Kind() != "lead" { // 7 %: a lead under the strict bar
 		t.Errorf("against Solomon: %+v", v)
 	}
 	tally := Count(lines)
@@ -213,5 +213,50 @@ func TestSolomonBar(t *testing.T) {
 		seedless(row("Solomon HTTPS/3", 10, 4.1)), seedless(row("hysteria2 (app/v2.14.0 processes, BBR)", 10, 4.0)))}}}, o2)
 	if l[0].Cap != "" || l[0].VsRival.Kind() != "tie" {
 		t.Errorf("CPU cell against hysteria2: cap %q, %q", l[0].Cap, l[0].VsRival.Verdict)
+	}
+}
+
+// The owner's thresholds (12/9): a lead from 5 % (interval excluding 0) passes, from 10 % it is a wide lead; a tie
+// fails. A tied cell at a computable limit for both rows (within 2 %) is capped for a person to confirm.
+func TestSolomonThresholdsAndLimits(t *testing.T) {
+	o := Solomon()
+	cards := []*fieldlab.Scorecard{{Cells: []fieldlab.Cell{
+		cell("connect, cold, 1 % loss: 20 Mbit/s 80 ms", false, row("Solomon all", 10, 186), row("tuic-v5", 10, 200)),          // 7 %: lead
+		cell("bulk download, 1 % loss: 20 Mbit/s 80 ms", true, row("Solomon all", 10, 19.8), row("hysteria2-bbr", 10, 19.85)), // at the 20 Mbit/s limit
+		cell("connect, cold, 300 ms RTT: 20 Mbit/s clean", false, row("Solomon all", 10, 302), row("tuic-v5", 10, 301)),     // at one RTT
+		cell("bulk download, 3 % loss: 20 Mbit/s 80 ms", true, row("Solomon all", 10, 15.0), row("hysteria2-bbr", 10, 15.1)),  // tie, far from the limit
+		cell("bulk upload (counted at the receiver), policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms", true,
+			row("Solomon all", 10, 9.9), row("wireguard", 10, 9.95)), // the policer's 10 Mbit/s
+	}}}
+	for i, u := range []string{"ms", "Mbit/s", "ms", "Mbit/s", "Mbit/s"} {
+		cards[0].Cells[i].Unit = u
+	}
+	lines := Judge(cards, o)
+	want := []string{"lead", AtLimit, AtLimit, "tie", AtLimit}
+	for i, l := range lines {
+		if l.VsRival.Kind() != want[i] {
+			t.Errorf("%s: %q, want %q", l.Cell, l.VsRival.Verdict, want[i])
+		}
+		if want[i] == AtLimit && (l.Cap != ComputedCap || l.Secondary != "(to be named)") {
+			t.Errorf("%s: cap %q secondary %q", l.Cell, l.Cap, l.Secondary)
+		}
+	}
+	tally := Count(lines)
+	if tally.Lead != 1 || tally.Wide != 0 || tally.Capped != 3 || tally.Tie != 1 || tally.MetStrict() {
+		t.Errorf("tally %+v", tally)
+	}
+	if !(Tally{Lead: 3, Capped: 1}).MetStrict() {
+		t.Error("leads under 10 % and capped cells meet the bar")
+	}
+	md := Markdown(lines[:3], o)
+	if !strings.Contains(md, "MET, pending a person's confirmation of 2 capped cells") ||
+		!strings.Contains(md, "| "+ComputedCap+" | secondary metric: (to be named) | bulk download, 1 % loss") {
+		t.Errorf("markdown:\n%s", md)
+	}
+	if _, _, ok := Limit("page load p50, clean: 20 Mbit/s 80 ms", "s"); ok {
+		t.Error("page load has no computed limit")
+	}
+	if l, _, ok := Limit("bulk download, policed: 10 Mbit/s policer on 50 Mbit/s, 80 ms", "Mbit/s"); !ok || l != 10 {
+		t.Errorf("policed limit %v %v", l, ok)
 	}
 }
