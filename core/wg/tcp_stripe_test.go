@@ -3,6 +3,7 @@ package wg
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"io"
 	"net"
@@ -28,6 +29,45 @@ func stripeSwitches(t *testing.T, relay, client int) {
 		SetTCPStripes(0)
 		SetTCPStripeAdaptive(false)
 	})
+}
+
+// stripeStartRelay is tcpStartRelay with a relay that offers NEG stp, as -tcp-stripe makes cuven-wg-relay do.
+func stripeStartRelay(t *testing.T) *tcpRelay {
+	t.Helper()
+	serverTLS, roots, der := newTLSConfig(t, "relay.test")
+	upstream, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { upstream.Close() })
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := sha256.Sum256(der)
+	r := &tcpRelay{
+		endpoint: listener.Addr().(*net.TCPAddr).AddrPort(), roots: roots, pin: pin[:],
+		key: randomSharedKey(t), upstream: upstream,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- cuventransport.ServeHTTPSRelay(ctx, udp, listener, serverTLS, serverTLS, cuventransport.RelayConfig{
+			Key: r.key, Upstream: upstream.LocalAddr().(*net.UDPAddr).AddrPort(),
+			Negotiation: cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegStp)},
+		}, cuventransport.HTTPS3Options{})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return r
 }
 
 func stripeNumbered(i int) []byte {
@@ -114,11 +154,11 @@ func stripeExchange(t *testing.T, relay *tcpRelay, carrier *tcpCarrier, codec *c
 }
 
 func TestTCPStripeThroughRelay(t *testing.T) {
-	stripeSwitches(t, 4, 6) // the relay grants its limit
+	stripeSwitches(t, 4, 6) // the relay admits its limit and refuses the rest
 	before := ReadTCPStripeStats()
 	joinsBefore := cuventransport.StripeRelayCounters.Joins.Load()
-	relay := tcpStartRelay(t, cuventransport.HTTPS3Options{})
-	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
+	relay := stripeStartRelay(t)
+	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true}))
 	tcpProbe(t, carrier, codec)
 	stripeWaitMembers(t, carrier, 4)
 	stripeExchange(t, relay, carrier, codec, 0, 3000)
@@ -165,15 +205,18 @@ func TestTCPStripeThroughRelay(t *testing.T) {
 	}
 }
 
-// TestTCPStripeNeedsBothEnds: a relay without -tcp-stripe ignores the request header, and a relay with it serves a
-// client that does not ask, both exactly as before: one connection, plain capsules.
+// TestTCPStripeNeedsBothEnds: a relay without -tcp-stripe grants nothing to a client that asks, and a relay with it
+// serves a client that does not ask, both exactly as before: one connection, plain capsules.
 func TestTCPStripeNeedsBothEnds(t *testing.T) {
 	for name, switches := range map[string][2]int{"relay off": {0, 4}, "client off": {4, 0}} {
 		t.Run(name, func(t *testing.T) {
 			stripeSwitches(t, switches[0], switches[1])
 			before := ReadTCPStripeStats()
-			relay := tcpStartRelay(t, cuventransport.HTTPS3Options{})
-			carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
+			relay := stripeStartRelay(t)
+			if switches[0] == 0 {
+				relay = tcpStartRelay(t, cuventransport.HTTPS3Options{}) // without -tcp-stripe a relay does not offer stp
+			}
+			carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true}))
 			tcpProbe(t, carrier, codec)
 			stripeExchange(t, relay, carrier, codec, 0, 200)
 			if stats := ReadTCPStripeStats(); stats.Sessions != before.Sessions || stats.Joined != before.Joined {
@@ -186,9 +229,9 @@ func TestTCPStripeNeedsBothEnds(t *testing.T) {
 // TestTCPStripeJoinNeedsTheSession: a connection with a valid bearer but no valid token of a live session does not
 // join anything, whatever it claims.
 func TestTCPStripeJoinNeedsTheSession(t *testing.T) {
-	stripeSwitches(t, 4, 2)
-	relay := tcpStartRelay(t, cuventransport.HTTPS3Options{})
-	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}})
+	stripeSwitches(t, 2, 2)
+	relay := stripeStartRelay(t)
+	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true})
 	carrier, codec := tcpOpen(t, o)
 	stripeWaitMembers(t, carrier, 2)
 	session := tcpStripeCounters.newest.Load()
@@ -219,7 +262,7 @@ func TestTCPStripeJoinNeedsTheSession(t *testing.T) {
 			Header: http.Header{
 				"Authorization":             {authorization},
 				http3.CapsuleProtocolHeader: {cuventransport.ConnectUDPCapsuleValue},
-				cuventransport.StripeHeader: {header(c)},
+				cuventransport.ClientHeader: {header(c)},
 			},
 			Body: body, ContentLength: -1,
 		}).WithContext(ctx))
@@ -233,7 +276,7 @@ func TestTCPStripeJoinNeedsTheSession(t *testing.T) {
 	joinsBefore := cuventransport.StripeRelayCounters.Joins.Load()
 	// A token made for another TLS connection (here: the session's own first connection).
 	if status := join(func(*tcpCarrier) string {
-		h, _ := session.key.JoinHeader(chrometls.Session(carrier.tls))
+		h, _ := session.key.JoinHeader(chrometls.Session(carrier.tls), 0)
 		return h
 	}); !refused(status) {
 		t.Fatalf("a token of another connection: HTTP %d", status)
@@ -241,7 +284,7 @@ func TestTCPStripeJoinNeedsTheSession(t *testing.T) {
 	// A token of a session that does not exist (derived from the joiner itself).
 	if status := join(func(c *tcpCarrier) string {
 		k, _ := cuventransport.NewStripeKey(o.relayKey, chrometls.Session(c.tls))
-		h, _ := k.JoinHeader(chrometls.Session(c.tls))
+		h, _ := k.JoinHeader(chrometls.Session(c.tls), 0)
 		return h
 	}); !refused(status) {
 		t.Fatalf("a token of no session: HTTP %d", status)
@@ -251,7 +294,7 @@ func TestTCPStripeJoinNeedsTheSession(t *testing.T) {
 	}
 	// The session is full (limit 2): even a valid token is refused.
 	if status := join(func(c *tcpCarrier) string {
-		h, _ := session.key.JoinHeader(chrometls.Session(c.tls))
+		h, _ := session.key.JoinHeader(chrometls.Session(c.tls), 0)
 		return h
 	}); !refused(status) {
 		t.Fatalf("a join beyond the limit: HTTP %d", status)
@@ -268,12 +311,19 @@ func TestTCPStripeAdaptiveStaysSingle(t *testing.T) {
 	stripeSwitches(t, 4, 4)
 	SetTCPStripeAdaptive(true)
 	before := ReadTCPStripeStats()
-	relay := tcpStartRelay(t, cuventransport.HTTPS3Options{})
-	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
+	relay := stripeStartRelay(t)
+	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true}))
 	stripeExchange(t, relay, carrier, codec, 0, 2000)
 	time.Sleep(3 * stripeSample)
 	stripeExchange(t, relay, carrier, codec, 2000, 2000)
 	if stats := ReadTCPStripeStats(); stats.Sessions != before.Sessions+1 || stats.Joined != before.Joined || stripeMembers(carrier) != 1 {
 		t.Fatalf("a clean path grew connections: %+v", stats)
+	}
+	// With one connection the session never numbers: its capsules are the plain carrier's, byte for byte.
+	if s := tcpStripeCounters.newest.Load(); s.c != carrier || s.sender.Numbering() {
+		t.Fatal("a session with one connection numbers its envelopes")
+	}
+	if r := tcpStripeCounters.newest.Load().reseq.Stats(); r.InOrder+r.Held != 0 {
+		t.Fatalf("the relay numbered envelopes toward a session with one connection: %+v", r)
 	}
 }

@@ -152,10 +152,10 @@ func (h *relayHub) serveStream(w http.ResponseWriter, r *http.Request) bool {
 	setRelayPadding(w.Header(), h.firstFlightPadding)
 	// TCP carrier striping (stripe_relay.go; off unless -tcp-stripe): a client that asked gets a striped session.
 	var striped *stripeGroup
-	if n := stripeGranted(r.Header.Get(StripeHeader)); n > 1 {
+	if n := stripeGranted(granted.bits); n > 1 {
 		if striped, err = newStripeGroup(w, controller, r.Body, state.conn, key, session, n); err == nil {
 			defer striped.close()
-			w.Header().Set(StripeHeader, StripeRequest(n))
+			codec.StripeRelaxOrder()
 		}
 	}
 	w.WriteHeader(http.StatusOK)

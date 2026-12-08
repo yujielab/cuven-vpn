@@ -117,6 +117,8 @@ func (m *carrierManager) connectAnyOn(ctx context.Context, hint netpath.Hint, re
 	}
 	// Addresses that froze recently on this network go last (the IP-freeze rule).
 	candidates = m.freezeOrder(hint.Key(), candidates)
+	// The address a stall was just confirmed on goes last (blockhop.go; off by default).
+	candidates = m.stalledLast(candidates)
 	if m.addressRace && len(candidates) > 1 {
 		return m.connectRace(ctx, candidates, hint)
 	}

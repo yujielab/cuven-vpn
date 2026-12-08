@@ -166,7 +166,11 @@ type carrierManager struct {
 	dial      carrierDialers
 	caches    *SessionCaches
 	health    healthConfig
-	obf       *clientObfuscation
+	// fast are the fast throttle path's parameters (throttle_fast.go).
+	fast fastParams
+	// fastOverride turns the fast path on for this manager alone (tests).
+	fastOverride bool
+	obf          *clientObfuscation
 	// opening plans each carrier's request flight (DESIGN15 I2b); nil plans today's. relayID names the relay to
 	// its grant memory.
 	opening *openingScheduler
@@ -179,6 +183,8 @@ type carrierManager struct {
 	endpointsMu sync.Mutex
 	endpoints   []netip.AddrPort
 	endpoint    netip.AddrPort
+	// stalled is the address the latest confirmed stall happened on (blockhop.go; nil unless the reactive hop is on).
+	stalled atomic.Pointer[stalledEndpoint]
 
 	current atomic.Pointer[activeCarrier]
 	sink    chan inboundItem
@@ -265,6 +271,8 @@ type carrierManager struct {
 	throttleView atomic.Pointer[ThrottleView]
 	// pref is the mid-session carrier preference (carrier_switch.go, R17).
 	pref carrierPref
+	// warm is the warm standby path (carriers_warm.go; R18 prototype, default off).
+	warm warmManager
 }
 
 func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hint, caches *SessionCaches, health healthConfig) *carrierManager {
@@ -287,8 +295,10 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		suspectCh:    make(chan struct{}, 1),
 		throttle:     make(chan struct{}, 1),
 		fail:         func(error) {},
+		fast:         fastDefaults,
 	}
 	m.pref.ch = make(chan struct{}, 1)
+	m.warm.ch = make(chan struct{}, 1)
 	m.hint.Store(&hint)
 	m.watchdog = netpath.NewWatchdog(m.received, m.rtt, func() { post(m.stallCh) })
 	m.armWatchdogSuspicion() // REL-2 (carriers_predial.go)

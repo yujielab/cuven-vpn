@@ -90,6 +90,10 @@ const (
 	// fec: both sides release SeqData in sequence order, keep the resend ring at every level, and send under a
 	// loss-tolerant controller. HTTPS/3 only, never with rc.
 	NegOrd NegBit = 38
+	// NegStp is R18 robustness's tcp-stripe PROPOSAL (same caveat; 41 to 43 are that sub-track's): TCP carrier
+	// striping (stripe.go). TCP carrier only: asked by a client with wg.SetTCPStripes, offered by a relay with
+	// -tcp-stripe. The positions travel in the fixed-width x= item, so asking and granting add no byte.
+	NegStp NegBit = 41
 
 	// MaxNegBit is the last position of a set.
 	MaxNegBit NegBit = 63
@@ -99,7 +103,7 @@ var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
 	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1",
-	NegOrd: "ord", NegRC: "rc",
+	NegOrd: "ord", NegRC: "rc", NegStp: "stp",
 }
 
 // String returns the position's name in core/REGISTRY.md, or "" when it is not assigned.

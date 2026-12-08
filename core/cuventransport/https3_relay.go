@@ -378,6 +378,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
+		// R18 handover prototype (eager_migration.go; off by default).
+		MigrateBeforeValidation: eagerMigration.Load(),
 	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.

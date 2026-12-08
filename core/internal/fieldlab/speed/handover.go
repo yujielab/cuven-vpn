@@ -4,6 +4,7 @@ package speed
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -13,12 +14,14 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 	"github.com/yujielab/cuven-vpn/core/mobile"
 	"github.com/yujielab/cuven-vpn/core/netpath"
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // The handover cell (R18 robustness, sub-track handover): the client namespace gets a second interface with its
@@ -73,6 +76,34 @@ type ClientPaths struct {
 	seed      uint64
 	// FirstDropped counts the first path's packets the events dropped.
 	FirstDropped atomic.Uint64
+	// SecondBytes and SecondPackets count what crossed the bridge with the second path's client address, by
+	// direction (0 up, 1 down), before the emulated link: what a standby path costs on the wire.
+	SecondBytes, SecondPackets [2]atomic.Uint64
+	// police is the degraded first path's rate limit: a token bucket per direction (drop over rate), nil when none.
+	police atomic.Pointer[[2]bucket]
+}
+
+// bucket is a token-bucket policer.
+type bucket struct {
+	mu     sync.Mutex
+	rate   float64 // bytes per second
+	burst  float64
+	tokens float64
+	last   time.Time
+}
+
+func (k *bucket) pass(n int, now time.Time) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if !k.last.IsZero() {
+		k.tokens = min(k.burst, k.tokens+now.Sub(k.last).Seconds()*k.rate)
+	}
+	k.last = now
+	if k.tokens < float64(n) {
+		return false
+	}
+	k.tokens -= float64(n)
+	return true
 }
 
 // AddClientPath gives the client namespace a second interface (SecondAddr) whose packets cross path to the same
@@ -134,16 +165,29 @@ func interfaceIndex(ns, dev string) (int, error) {
 }
 
 // filter drops the first path's share of packets: those whose client-side address is the first path's.
-func (c *ClientPaths) filter(pkt []byte, up bool, _ time.Time) (drop, reset bool) {
-	loss := c.firstLoss.Load()
-	if loss == 0 || len(pkt) < 20 || pkt[0]>>4 != 4 {
+func (c *ClientPaths) filter(pkt []byte, up bool, now time.Time) (drop, reset bool) {
+	if len(pkt) < 20 || pkt[0]>>4 != 4 {
 		return false, false
 	}
 	side := pkt[12:16]
 	if !up {
 		side = pkt[16:20]
 	}
-	if [4]byte(side) != ClientAddr.As4() {
+	if [4]byte(side) == SecondAddr.As4() {
+		c.SecondBytes[dir(up)].Add(uint64(len(pkt)))
+		c.SecondPackets[dir(up)].Add(1)
+		return false, false
+	}
+	loss := c.firstLoss.Load()
+	police := c.police.Load()
+	if (loss == 0 && police == nil) || [4]byte(side) != ClientAddr.As4() {
+		return false, false
+	}
+	if police != nil && !police[dir(up)].pass(len(pkt), now) {
+		c.FirstDropped.Add(1)
+		return true, false
+	}
+	if loss == 0 {
 		return false, false
 	}
 	if loss < 1<<16 {
@@ -159,28 +203,41 @@ func (c *ClientPaths) filter(pkt []byte, up bool, _ time.Time) (drop, reset bool
 	return true, false
 }
 
-// Degrade makes the first path lose this share of its packets, both ways (0 restores it).
-func (c *ClientPaths) Degrade(loss float64) {
+// Degrade makes the first path lose this share of its packets, both ways, after a policer at rateBps each way
+// (0: no rate limit; a 15 kB burst): Wi-Fi at the edge of its range, where the rate falls and frames are lost past
+// the retry limit. Degrade(0, 0) restores the path.
+func (c *ClientPaths) Degrade(loss float64, rateBps int64) {
+	if rateBps > 0 {
+		k := func() bucket { return bucket{rate: float64(rateBps) / 8, burst: 15000, tokens: 15000} }
+		c.police.Store(&[2]bucket{k(), k()})
+	} else {
+		c.police.Store(nil)
+	}
 	c.firstLoss.Store(uint32(math.Round(min(max(loss, 0), 1) * (1 << 16))))
 }
 
 // MoveRoute makes the second path the system's preferred one: new unbound sockets use it; a socket holding the
 // first path's address stays there while that path exists.
 func (c *ClientPaths) MoveRoute() error {
-	return run("ip", "-n", c.b.ClientNS, "route", "del", ServerAddr.String()+"/32", "dev", c.FirstDev, "table", "main")
+	out, err := c.b.Command(c.b.ClientNS, "ip", "route", "del", ServerAddr.String()+"/32", "dev", c.FirstDev, "table", "main").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ip route del: %v: %s", err, out)
+	}
+	return nil
 }
 
 // Kill ends the first path at once: every packet of it is dropped from now on (those already past the emulated
 // link still arrive, within its one-way delay), then its address and link go, so sockets on it fail as on a phone
 // that left the Wi-Fi network.
 func (c *ClientPaths) Kill() error {
-	c.Degrade(1)
+	c.Degrade(1, 0)
+	// On the rows' CPUs (Command), so the tools do not take the bridge's pacers' CPUs.
 	for _, args := range [][]string{
-		{"ip", "-n", c.b.ClientNS, "addr", "flush", "dev", c.FirstDev},
-		{"ip", "-n", c.b.ClientNS, "link", "set", c.FirstDev, "down"},
+		{"addr", "flush", "dev", c.FirstDev},
+		{"link", "set", c.FirstDev, "down"},
 	} {
-		if err := run(args...); err != nil {
-			return err
+		if out, err := c.b.Command(c.b.ClientNS, "ip", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("ip %v: %v: %s", args, err, out)
 		}
 	}
 	return nil
@@ -201,6 +258,18 @@ func handoverBefore(e *mobile.Engine) error {
 		return nil
 	}
 	netpath.LabBindInterfaces(true)
+	if mode, _ := strconv.Atoi(os.Getenv(HandoverWarmEnv)); mode != 0 {
+		wg.EnableWarmStandby(mode)
+	}
+	if os.Getenv(HandoverYieldEnv) == "1" {
+		wg.EnableStallYield(true)
+	}
+	if os.Getenv(HandoverOrderedEnv) == "1" {
+		wg.EnableOrderedRetransmit(true)
+	}
+	if os.Getenv(HandoverEagerEnv) == "1" {
+		wg.EnableEagerMigration(true)
+	}
 	return handoverCommand(e, "net "+strings.ReplaceAll(spec, ",", " "))
 }
 
@@ -322,9 +391,58 @@ func timeline(ctx context.Context, job Job) (Result, error) {
 	return r, nil
 }
 
-// handoverExtra runs the prototypes' control verbs (none yet).
-func handoverExtra(_ *mobile.Engine, f []string) error {
-	return fmt.Errorf("handover control: unknown verb %q", f[0])
+// HandoverWarmEnv is the R18 warm standby mode for a handover row's client (wg.EnableWarmStandby: 1 on risk, 2
+// always); unset or 0 leaves it off.
+const HandoverWarmEnv = "CUVEN_WARM_STANDBY"
+
+// HandoverClientStats is what the "stats" control verb writes: the prototypes' counters and the carrier's moves.
+type HandoverClientStats struct {
+	Warm                              wg.WarmStats
+	Yield                             wg.StallYieldStats
+	Carrier                           string
+	PathMigrations, CarrierReconnects int64
+}
+
+// HandoverYieldEnv turns on wg.EnableStallYield for a handover row's client ("1"); HandoverOrderedEnv
+// wg.EnableOrderedRetransmit (the relay's side is its -ordered-retransmit flag).
+const (
+	HandoverYieldEnv   = "CUVEN_STALL_YIELD"
+	HandoverOrderedEnv = "CUVEN_ORDERED_RETRANSMIT"
+	// HandoverEagerEnv turns on wg.EnableEagerMigration (the relay's side is its -eager-migration flag).
+	HandoverEagerEnv = "CUVEN_EAGER_MIGRATION"
+)
+
+// handoverExtra runs the prototypes' control verbs: "standby <dev> <index> <type> <flags>" names the standby path
+// (the warm standby prototype, wg/carriers_warm.go).
+func handoverExtra(e *mobile.Engine, f []string) error {
+	if f[0] == "stats" && len(f) == 2 {
+		// The prototypes' counters and the carrier in use, written to the named file for the runner.
+		st := e.Stats()
+		b, err := json.Marshal(HandoverClientStats{Warm: wg.ReadWarmStats(), Yield: wg.ReadStallYieldStats(),
+			Carrier: st.Carrier, PathMigrations: st.PathMigrations, CarrierReconnects: st.CarrierReconnects})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(f[1]+".tmp", b, 0o644); err != nil {
+			return err
+		}
+		return os.Rename(f[1]+".tmp", f[1])
+	}
+	if f[0] != "standby" || len(f) != 5 {
+		return fmt.Errorf("handover control: unknown verb %q", f[0])
+	}
+	var n [3]int64
+	for i := range n {
+		v, err := strconv.ParseInt(f[2+i], 10, 64)
+		if err != nil {
+			return fmt.Errorf("handover control: %v", err)
+		}
+		n[i] = v
+	}
+	if !e.LabSetStandbyPath(true, f[1], n[0], n[1], n[2]) {
+		return fmt.Errorf("handover control: the engine took no standby path")
+	}
+	return nil
 }
 
 // train is the "train" job: a new connection to the origin every Bucket for Measure, each answered by one PING
@@ -372,4 +490,35 @@ func train(ctx context.Context, job Job) (Result, error) {
 		r.Samples[i] = lat[i].Load()
 	}
 	return r, nil
+}
+
+// StallEvent is one bridge stall (an episode of delivery lag above LateLag): when it began, in which direction and
+// how late its first packet was. The handover runner quotes them in a void run's reason, to tell a host stall from
+// something the events caused.
+type StallEvent struct {
+	At  time.Time
+	Up  bool
+	Lag time.Duration
+}
+
+var stallLog struct {
+	mu     sync.Mutex
+	events []StallEvent
+}
+
+func (h *health) noteStall(up bool, d time.Duration) {
+	stallLog.mu.Lock()
+	if len(stallLog.events) < 256 {
+		stallLog.events = append(stallLog.events, StallEvent{At: time.Now(), Up: up, Lag: d})
+	}
+	stallLog.mu.Unlock()
+}
+
+// TakeStalls returns the stalls noted since the last call (process-wide: one bridge runs at a time).
+func TakeStalls() []StallEvent {
+	stallLog.mu.Lock()
+	defer stallLog.mu.Unlock()
+	ev := stallLog.events
+	stallLog.events = nil
+	return ev
 }

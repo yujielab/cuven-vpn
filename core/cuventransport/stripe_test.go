@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"sync"
@@ -30,9 +31,15 @@ func TestStripeJoinToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	header, err := k.JoinHeader(joiner)
+	header, err := k.JoinHeader(joiner, 130)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(header) != 130 {
+		t.Fatalf("a padded join value is %d bytes, want 130", len(header))
+	}
+	if short, _ := k.JoinHeader(joiner, 10); len(short) != 66 || short != header[:66] {
+		t.Fatalf("an unpadded join value: %q", short)
 	}
 	id, mac, ok := parseStripeJoin(header)
 	if !ok || id != k.ID {
@@ -57,18 +64,23 @@ func TestStripeJoinToken(t *testing.T) {
 			t.Fatalf("a session with another %s accepts the token", name)
 		}
 	}
-	for _, bad := range []string{"", "n=4", "j=", "j=AAAA", "j=" + header[2:] + "A", "x" + header} {
+	for _, bad := range []string{"", "n=4", "j=", "j=AAAA", "j=" + header[2:66] + "A", "x" + header, "v=1, sid=AAAA"} {
 		if _, _, ok := parseStripeJoin(bad); ok {
 			t.Fatalf("parseStripeJoin(%q) accepted", bad)
 		}
 	}
-	for value, want := range map[string]int{"n=4": 4, " n=16 ": 16, "n=1": 0, "n=17": 0, "n=x": 0, "": 0, "j=abc": 0, "4": 0} {
-		if got := StripeGrant(value); got != want {
-			t.Fatalf("StripeGrant(%q) = %d, want %d", value, got, want)
+	// The grant: the relay's limit for a session granted stp, nothing otherwise.
+	defer TCPStripeMembers.Store(TCPStripeMembers.Load())
+	stp := NegSetOf(NegStp)
+	for _, c := range []struct {
+		limit int32
+		bits  NegSet
+		want  int
+	}{{0, stp, 0}, {1, stp, 0}, {6, stp, 6}, {6, 0, 0}, {6, NegSetOf(NegEV4), 0}, {99, stp, StripeMaxMembers}} {
+		TCPStripeMembers.Store(c.limit)
+		if got := stripeGranted(c.bits); got != c.want {
+			t.Fatalf("stripeGranted with -tcp-stripe=%d, bits %v: %d, want %d", c.limit, c.bits, got, c.want)
 		}
-	}
-	if StripeGrant(StripeRequest(6)) != 6 {
-		t.Fatal("StripeRequest does not round trip")
 	}
 }
 
@@ -81,20 +93,30 @@ func TestStripeReader(t *testing.T) {
 	stream = quicvarint.Append(stream, 3)
 	stream = append(stream, 1, 2, 3)
 	stream = AppendStripeCapsule(stream, 0xfffffffe, big)
+	stream = AppendStripeNack(stream, []uint32{5, 0xffffffff})
 	if n := len(AppendStripeCapsule(nil, 1, big)) - len(big); n != StripeCapsuleOverhead {
 		t.Fatalf("capsule overhead %d, want %d", n, StripeCapsuleOverhead)
 	}
 	r := NewStripeReader(bytes.NewReader(stream))
 	var scratch [MaxDatagramSize]byte
 	for i, want := range []struct {
-		envelope []byte
-		seq      uint32
-		numbered bool
-	}{{[]byte("first"), 7, true}, {[]byte("plain"), 0, false}, {big, 0xfffffffe, true}} {
-		envelope, seq, numbered, err := r.Next(scratch[:])
-		if err != nil || !bytes.Equal(envelope, want.envelope) || seq != want.seq || numbered != want.numbered {
-			t.Fatalf("capsule %d: %d bytes, seq %d, numbered %v, %v", i, len(envelope), seq, numbered, err)
+		payload []byte
+		seq     uint32
+		kind    StripeKind
+	}{{[]byte("first"), 7, StripeNumbered}, {[]byte("plain"), 0, StripePlain}, {big, 0xfffffffe, StripeNumbered},
+		{[]byte{0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff}, 0, StripeNack}} {
+		payload, seq, kind, err := r.Next(scratch[:])
+		if err != nil || !bytes.Equal(payload, want.payload) || seq != want.seq || kind != want.kind {
+			t.Fatalf("capsule %d: %d bytes, seq %d, kind %v, %v", i, len(payload), seq, kind, err)
 		}
+	}
+	var asked []uint32
+	ParseStripeNack([]byte{0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff, 9}, func(seq uint32) { asked = append(asked, seq) })
+	if !equalSeqs(asked, 5, 0xffffffff) {
+		t.Fatalf("ParseStripeNack: %v", asked)
+	}
+	if many := AppendStripeNack(nil, make([]uint32, 3*stripeNackMax)); len(many) != 1+2+4*stripeNackMax {
+		t.Fatalf("an oversized request is %d bytes", len(many))
 	}
 	if _, _, _, err := r.Next(scratch[:]); err != io.EOF {
 		t.Fatalf("after the last capsule: %v", err)
@@ -103,6 +125,8 @@ func TestStripeReader(t *testing.T) {
 	for _, bad := range [][]byte{
 		AppendStripeCapsule(nil, 1, bytes.Repeat([]byte{1}, MaxDatagramSize+9)),
 		append(quicvarint.Append(quicvarint.Append(nil, stripeCapsule), 4), 0, 0, 0, 1),
+		append(quicvarint.Append(quicvarint.Append(nil, stripeNackCapsule), 3), 0, 0, 1),
+		quicvarint.Append(quicvarint.Append(nil, stripeNackCapsule), 0),
 	} {
 		if _, _, _, err := NewStripeReader(bytes.NewReader(bad)).Next(scratch[:]); err == nil {
 			t.Fatal("a malformed capsule was accepted")
@@ -302,5 +326,217 @@ func TestResequencerBounds(t *testing.T) {
 	}
 	if err := r.Push(12+stripeWindow+6, reseqEnvelope(0, 4)); err != nil || len(sink.take()) != 1 {
 		t.Fatal("the resequencer did not restart after the jump")
+	}
+}
+
+// TestStripeRelaxOrder: a striped session's version 4 codec opens an envelope that arrives after a later one (the
+// resequencer gave up on it), which the plain TCP carrier's strict state refuses; a repeat is a replay either way.
+func TestStripeRelaxOrder(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	session := v4Session("s", h2Protocol)
+	bearer, _ := HTTPS2AuthorizationV4(key, session)
+	c, err := NewHTTPS2CodecV4(key, session, bearer, &V4Requests{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relaxed := c.WithSizePolicy(nil) // a copy shares the state, as the carriers' copies do
+	c.StripeRelaxOrder()
+	var sealed [][]byte
+	for _, m := range []string{"a", "b", "c"} {
+		p, err := c.Seal(ClientToServer, Data, []byte(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed = append(sealed, p)
+	}
+	for _, i := range []int{0, 2, 1} {
+		if _, payload, err := relaxed.Open(ClientToServer, sealed[i]); err != nil || string(payload) != string("abc"[i]) {
+			t.Fatalf("envelope %d out of order: %q, %v", i, payload, err)
+		}
+	}
+	for i, p := range sealed {
+		if _, _, err := relaxed.Open(ClientToServer, p); !errors.Is(err, ErrV4Replay) {
+			t.Fatalf("envelope %d a second time: %v", i, err)
+		}
+	}
+	(*Codec)(nil).StripeRelaxOrder() // harmless
+	v3, err := NewHTTPS2Codec(key, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3.StripeRelaxOrder() // version 3 keeps no order: nothing to do
+}
+
+// TestResequencerDropsCopies: below next, only a number that was given up on is delivered; anything else is the
+// second copy of a repaired envelope.
+func TestResequencerDropsCopies(t *testing.T) {
+	var sink reseqSink
+	r := NewResequencer(sink.emit, 0, 3000)
+	for _, seq := range []uint32{0, 1, 0, 1, 3, 3} {
+		if err := r.Push(seq, reseqEnvelope(seq, 1000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sink.take(); !equalSeqs(got, 0, 1) {
+		t.Fatalf("delivered %v", got)
+	}
+	// 4, 5 and 6 overflow the 3000-byte bound: 2 is given up on.
+	for _, seq := range []uint32{4, 5, 6} {
+		_ = r.Push(seq, reseqEnvelope(seq, 1000))
+	}
+	if got := sink.take(); !equalSeqs(got, 3, 4, 5, 6) {
+		t.Fatalf("delivered %v", got)
+	}
+	for _, seq := range []uint32{2, 2, 4} { // 2 late once; its copy and 4's are dropped
+		_ = r.Push(seq, reseqEnvelope(seq, 1000))
+	}
+	if got := sink.take(); !equalSeqs(got, 2) {
+		t.Fatalf("late delivery %v", got)
+	}
+	if s := r.Stats(); s.Duplicates != 5 || s.Late != 1 || s.Skipped != 1 {
+		t.Fatalf("stats %+v", s)
+	}
+}
+
+// TestResequencerAsksForRepair: a hole that lasts the delay is asked for once, with every number missing below
+// what had arrived when the wait began (later holes wait for the next round); a hole that fills in time is not; an unanswered request is repeated only
+// after stripeRepairGap.
+func TestResequencerAsksForRepair(t *testing.T) {
+	var sink reseqSink
+	var mu sync.Mutex
+	var asked [][]uint32
+	r := NewResequencer(sink.emit, 0, 1<<20)
+	r.SetNack(30*time.Millisecond, func(seqs []uint32) {
+		mu.Lock()
+		asked = append(asked, seqs)
+		mu.Unlock()
+	})
+	requests := func() [][]uint32 {
+		mu.Lock()
+		defer mu.Unlock()
+		got := asked
+		asked = nil
+		return got
+	}
+	push := func(seqs ...uint32) {
+		t.Helper()
+		for _, seq := range seqs {
+			if err := r.Push(seq, reseqEnvelope(seq, 4)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	push(0, 2, 1) // the hole at 1 fills at once
+	time.Sleep(60 * time.Millisecond)
+	if got := requests(); len(got) != 0 {
+		t.Fatalf("asked for %v although the hole filled", got)
+	}
+	push(4) // 3 is missing: the wait begins
+	time.Sleep(15 * time.Millisecond)
+	push(5, 8, 10) // 6, 7 and 9 went missing later: not old enough at the first request
+	time.Sleep(25 * time.Millisecond)
+	got := requests()
+	if len(got) != 1 || !equalSeqs(got[0], 3) {
+		t.Fatalf("first request %v, want [3]", got)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if got := requests(); len(got) != 1 || !equalSeqs(got[0], 6, 7, 9) {
+		t.Fatalf("second request %v, want [6 7 9]", got)
+	}
+	push(3) // one repair arrives; 6, 7 and 9 stay missing and are asked for again after the gap
+	if got := sink.take(); !equalSeqs(got, 0, 1, 2, 3, 4, 5) {
+		t.Fatalf("delivered %v", got)
+	}
+	time.Sleep(stripeRepairGap + 50*time.Millisecond)
+	var again []uint32
+	for _, seqs := range requests() {
+		again = append(again, seqs...)
+	}
+	if !equalSeqs(again, 6, 7, 9) {
+		t.Fatalf("repeated request %v, want [6 7 9]", again)
+	}
+	push(6, 7, 9)
+	if got := sink.take(); !equalSeqs(got, 6, 7, 8, 9, 10) {
+		t.Fatalf("delivered %v", got)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if got := requests(); len(got) != 0 {
+		t.Fatalf("asked for %v with nothing missing", got)
+	}
+	if s := r.Stats(); s.Nacked != 7 || s.Skipped != 0 {
+		t.Fatalf("stats %+v", s)
+	}
+	r.Close()
+}
+
+// TestStripeSenderRepairs: a repair request sends the named envelopes again under their numbers, ahead of the
+// queue and on another member than the one that carried them, unless no other takes them in time; an envelope that
+// left the ring, or one just repaired, is not sent again.
+func TestStripeSenderRepairs(t *testing.T) {
+	wakes := 0
+	s := NewStripeSender(func() { wakes++ })
+	a, b := new(int), new(int) // two members
+	var wire []byte
+	for i := range 3 {
+		wire = s.Number(wire, []byte{byte('a' + i)}, a)
+	}
+	read := func(stream []byte) (seqs []uint32, payloads []string, kinds []StripeKind) {
+		r := NewStripeReader(bytes.NewReader(stream))
+		var scratch [MaxDatagramSize]byte
+		for {
+			payload, seq, kind, err := r.Next(scratch[:])
+			if err != nil {
+				return
+			}
+			seqs, payloads, kinds = append(seqs, seq), append(payloads, string(payload)), append(kinds, kind)
+		}
+	}
+	if seqs, payloads, _ := read(wire); !equalSeqs(seqs, 0, 1, 2) || payloads[2] != "c" {
+		t.Fatalf("numbered %v %q", seqs, payloads)
+	}
+	if s.Pending(a) || s.Pending(b) || len(s.Control(nil, a)) != 0 {
+		t.Fatal("control work before any request")
+	}
+	s.Repair(AppendStripeNack(nil, []uint32{1, 7})[2:]) // 7 was never sent
+	if wakes == 0 {
+		t.Fatal("a repair did not wake a writer")
+	}
+	if s.Pending(a) || len(s.Control(nil, a)) != 0 {
+		t.Fatal("the member that carried the original took its repair at once")
+	}
+	if !s.Pending(b) {
+		t.Fatal("no repair for the other member")
+	}
+	if seqs, payloads, kinds := read(s.Control(nil, b)); !equalSeqs(seqs, 1) || payloads[0] != "b" || kinds[0] != StripeNumbered {
+		t.Fatalf("repair %v %q %v", seqs, payloads, kinds)
+	}
+	if s.Pending(b) {
+		t.Fatal("the repair was not removed")
+	}
+	s.Repair(AppendStripeNack(nil, []uint32{1})[2:]) // again at once: refused
+	if s.Pending(b) {
+		t.Fatal("an envelope was repaired twice within the gap")
+	}
+	// With no other member taking it, the original's member carries the repair after stripeAvoid.
+	s.Repair(AppendStripeNack(nil, []uint32{2})[2:])
+	time.Sleep(stripeAvoid + 10*time.Millisecond)
+	if seqs, _, _ := read(s.Control(nil, a)); !equalSeqs(seqs, 2) {
+		t.Fatalf("the waiting repair: %v", seqs)
+	}
+	// A request for the other side goes to any member.
+	s.Request([]uint32{40, 41})
+	if seqs, payloads, kinds := read(s.Control(nil, a)); len(kinds) != 1 || kinds[0] != StripeNack || len(payloads[0]) != 8 || seqs[0] != 0 {
+		t.Fatalf("request capsule %v %q %v", seqs, payloads, kinds)
+	}
+	// An envelope pushed out of the ring cannot be repaired.
+	for range stripeRing {
+		s.Number(nil, []byte("x"), b)
+	}
+	s.Repair(AppendStripeNack(nil, []uint32{0})[2:])
+	if s.Pending(a) || s.Pending(b) {
+		t.Fatal("an envelope that left the ring was repaired")
+	}
+	if resent, nacks := s.Counts(); resent != 2 || nacks != 1 {
+		t.Fatalf("counts %d %d", resent, nacks)
 	}
 }

@@ -39,6 +39,11 @@ type SentPacketHandler interface {
 	OnLossDetectionTimeout(now monotime.Time) error
 
 	MigratedPath(now monotime.Time, initialMaxPacketSize protocol.ByteCount)
+	// Cuven: R18 handover patch (cuven_eager.go in the root package). SetPathUnvalidated starts the
+	// anti-amplification limit again for a path a server moved to before validating it, with what was received
+	// from it so far; SetPathValidated ends it.
+	SetPathUnvalidated(received protocol.ByteCount)
+	SetPathValidated(now monotime.Time)
 	// Cuven: SetCarefulResume arms patch 12 on the congestion controller, if
 	// it supports careful resume (NewReno; not BBR).
 	SetCarefulResume(cwnd protocol.ByteCount, rtt time.Duration)

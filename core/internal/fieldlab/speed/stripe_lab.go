@@ -23,12 +23,24 @@ func labTCPStripe() {
 	}
 	wg.SetTCPStripes(n)
 	wg.SetTCPStripeAdaptive(os.Getenv("CUVEN_TCP_STRIPE_ADAPTIVE") == "1")
-	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_HOLE_MS")); err == nil && ms >= 0 {
-		cuventransport.StripeHoleTimeout = time.Duration(ms) * time.Millisecond
+	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_HOLE_MS")); err == nil {
+		cuventransport.StripeHoleTimeout = time.Duration(ms) * time.Millisecond // negative: no resequencing
+	}
+	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_BATCH")); err == nil && b > 0 {
+		cuventransport.StripeBatch = b
+	}
+	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_LOWAT")); err == nil && b > 0 {
+		cuventransport.StripeLowat = b
+	}
+	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_NACK_MS")); err == nil && ms > 0 {
+		cuventransport.StripeNackDelay = time.Duration(ms) * time.Millisecond
+	}
+	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_CODEL_MS")); err == nil && ms > 0 {
+		cuventransport.StripeCoDelTarget = time.Duration(ms) * time.Millisecond
 	}
 	if name := os.Getenv("CUVEN_TCP_STRIPE_LOG"); name != "" {
 		go func() {
-			for range time.Tick(5 * time.Second) {
+			for range time.Tick(time.Second) {
 				f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 				if err != nil {
 					return

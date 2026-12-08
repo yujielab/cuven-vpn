@@ -374,6 +374,13 @@ func renderReality(lab Lab) (*Setup, error) {
 				"fingerprint": "chrome", "serverName": lab.ServerName, "publicKey": enc.EncodeToString(pub), "shortId": shortID, "spiderX": ""}},
 		}},
 	}
+	// R18 tcp-stripe's rival-honesty row: FIELDLAB_VLESS_SERVER_CC=bbr puts the Xray server's sockets on that
+	// congestion control (sockopt.tcpcongestion), as a common VLESS deployment on a BBR host does. Unset: the
+	// namespace default, as before.
+	if cc := os.Getenv("FIELDLAB_VLESS_SERVER_CC"); cc != "" {
+		stream := server["inbounds"].([]any)[0].(map[string]any)["streamSettings"].(map[string]any)
+		stream["sockopt"] = map[string]any{"tcpcongestion": cc}
+	}
 	if lab.LogLevel == "debug" { // the examples' level; Xray's default is warning
 		server["log"] = map[string]any{"loglevel": "debug"}
 		client["log"] = map[string]any{"loglevel": "debug"}
