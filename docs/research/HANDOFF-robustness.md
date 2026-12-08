@@ -58,8 +58,6 @@ labels and NEG 41.
 
 ## 3. On RESUME
 
-1. Collect lab-a/lab-b n=10 tables; rerun the rc row at the latest commit if the small-message rule holds.
-2. Tells: FOCI cell (internal/fieldlab/loss) and the advlab classifier for rc on/off; rc under NewReno.
-3. Latency: RPM under bulk, page loads and the real-time UDP cells at 3 % loss, rc vs Hysteria 2 vs WireGuard.
-4. Collect the four sub-track write-ups (docs/research/r18-robustness/<key>.md) and verify their claims.
-5. Lab hygiene learned: concurrent builds void bulk runs; `-quick` 10 s windows under-read slow inner ramps.
+1. Collect lab-a/lab-b n=10 tables; rerun the rc row at the latest commit.
+2. Tells (FOCI cell, advlab classifier, rc under NewReno) and latency (RPM, page, real-time UDP at 3 % loss).
+3. Collect and verify the four sub-track write-ups (docs/research/r18-robustness/<key>.md).
