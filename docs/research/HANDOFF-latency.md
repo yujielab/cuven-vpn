@@ -25,9 +25,12 @@
 - Page load clean, n=5, my host: 标准 128 streams p50 0.946 s, 16 streams 0.993, TUIC 0.951 (floor ≈ 0.93 s:
   a tie is the ceiling). The 68 s stall (≈1 session in 15) is bug #3; a 45-session confirmation run on the fixed
   build was cut by the pause (no stall seen, no result).
-- Cold connect, n=3 (cold sub-track, sha f748861 on `claude/r18-fable-latency-cold`): 标准 270.5, **标准-spec
-  177.0 [174.3, 179.6]**, TUIC 225.2 → −21 % vs TUIC. Wiring check only; n=10 on clean/rtt150/loss3 not run;
-  full -race suites not yet run there.
+- Cold connect, n=10, cold sub-track FINAL (`claude/r18-fable-latency-cold` @7c8b467, results under
+  results/2026-12-r18-cold-connect-0ba492c/): clean 标准 272.7, **标准-spec 177.4 [176.5, 178.2]**, TUIC 224.9
+  (paired −47.5 [−48.5, −46.5], −21 %); rtt150 319.3 vs TUIC 365.9 (−13 %); loss3 n=30 227 vs 270, interval
+  includes zero: NOT a lead. Race suites ok there. Advlab opening classifier NOT run; speculate-only-with-pin open.
+- Possible bug #4 (argued, untraced): unmodified 标准 at 3 % loss, one cold connect 5440 ms in 30 (WG handshake
+  response is a DATAGRAM; lost → 5 s retransmit / rescue to TCP).
 
 ## Open bugs / review follow-ups (lead's P2 list, none started)
 1. Per-session share of the global TCP-TERM cap (5–6 busy devices can fill 512 streams → others 503/RST). FIRST.
@@ -43,7 +46,7 @@
 1. Lead's P2 item 1 (+2–6) as small commits with tests on dev 2e3c95df.
 2. Finish lab A parts B, C and lab B P1–P3; then tune qcap's target (m/8 → m/12?) to pass 20 % on p50 while
    keeping ≥95 % goodput; measure `-downlink-queue-cap` with `latdown`.
-3. Cold sub-track: -race suites, n=10 clean/rtt150/loss3, first-flight shape/detectability, then merge here.
+3. Cold: trace bug #4; opening-classifier cell; pin-only rule; mobile race test of the early window; merge here.
 
 ## Resume
 ```
