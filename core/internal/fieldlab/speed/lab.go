@@ -109,6 +109,9 @@ func Run(b *Bridge, s Session, job Job) (Result, error) {
 	args := NamespaceArgs(b.ClientNS, self())
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = append(CleanEnv(), roleEnv+"=driver", "FIELDLAB_SPEED_JOB="+string(spec))
+	if v := os.Getenv("CUVEN_FIELDLAB_SLOW_LOG"); v != "" { // roles.go slowObject: a diagnostic, off by default
+		cmd.Env = append(cmd.Env, "CUVEN_FIELDLAB_SLOW_LOG="+v)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

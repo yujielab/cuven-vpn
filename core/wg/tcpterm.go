@@ -79,6 +79,24 @@ const tcpTermLinger = 2 * time.Minute
 
 type tcpTermKey struct{ src, dst netip.AddrPort }
 
+// trmTrace, when set (SetTCPTermTrace: the lab's diagnostic), receives one line per SYN routed and per open.
+var trmTrace atomic.Pointer[func(format string, args ...any)]
+
+// SetTCPTermTrace installs a lab diagnostic sink for TCP-TERM's routing decisions (nil: none, the default).
+func SetTCPTermTrace(f func(format string, args ...any)) {
+	if f == nil {
+		trmTrace.Store(nil)
+		return
+	}
+	trmTrace.Store(&f)
+}
+
+func traceTRM(format string, args ...any) {
+	if f := trmTrace.Load(); f != nil {
+		(*f)(format, args...)
+	}
+}
+
 type tcpTermFlow struct {
 	syn      []byte // the device's SYN, re-injected into WireGuard on a 503
 	fallback bool   // the relay sent it back to WireGuard
@@ -217,6 +235,9 @@ func (t *tcpTerm) route(packet []byte) bool {
 	now := t.now()
 	t.mu.Lock()
 	flow := t.flows[key]
+	if syn {
+		traceTRM("syn %v>%v known=%v fallback=%v open=%v flows=%d", key.src, key.dst, flow != nil, flow != nil && flow.fallback, flow != nil && flow.open, len(t.flows))
+	}
 	if flow != nil && flow.fallback {
 		t.mu.Unlock()
 		return false
@@ -224,6 +245,9 @@ func (t *tcpTerm) route(packet []byte) bool {
 	if flow == nil {
 		// Only a new connection's first SYN, to an eligible destination, while 标准 and a granting carrier.
 		if !syn || key.dst.Port() == 53 || !t.standard.Load() || !t.mayTerminate() {
+			if syn {
+				traceTRM("syn %v>%v NOT terminated: standard=%v mayTerminate=%v", key.src, key.dst, t.standard.Load(), t.mayTerminate())
+			}
 			t.mu.Unlock()
 			return false
 		}
@@ -298,8 +322,12 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		return nil, err
 	}
 	key := tcpTermKey{source, destination}
+	began := time.Now()
+	traceTRM("open %v>%v begin", source, destination)
+	defer func() { traceTRM("open %v>%v returned after %v", source, destination, time.Since(began)) }()
 	c := t.awaitGranted(ctx)
 	if c == nil || !t.standard.Load() {
+		traceTRM("open %v>%v fallback: no granting carrier", source, destination)
 		return nil, t.fallback(key)
 	}
 	authorization, err := c.sideAuthorization(t.relayKey)

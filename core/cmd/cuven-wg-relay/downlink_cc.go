@@ -45,7 +45,7 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		return conn.SetCongestionControl(police.Wrap(congestion.NewReno()))
 	case cuventransport.NegBB1:
 		// BBRv1 (the fork's internal/congestion/bbr), as for TCP-TERM sessions: always installable.
-		return conn.SetCongestionControl(congestion.BBRv1())
+		return conn.SetCongestionControl(cuventransport.QueueCapped(congestion.BBRv1())) // -downlink-queue-cap
 	case cuventransport.NegBB3:
 		if !bbr3 {
 			return errBBR3NotInstallable

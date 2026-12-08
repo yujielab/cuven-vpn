@@ -169,6 +169,16 @@ func serveSolomon(spec string) error {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
 	// r18 latency's proposals, each off unless its row's Env turns it on.
+	if name := os.Getenv("CUVEN_TRM_TRACE"); name != "" { // a diagnostic: TCP-TERM's routing decisions, per process
+		if f, err := os.OpenFile(fmt.Sprintf("%s.%d", name, os.Getpid()), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			var mu sync.Mutex
+			wg.SetTCPTermTrace(func(format string, args ...any) {
+				mu.Lock()
+				defer mu.Unlock()
+				fmt.Fprintf(f, time.Now().Format("15:04:05.000 ")+format+"\n", args...)
+			})
+		}
+	}
 	if os.Getenv("CUVEN_UPLINK_QCAP") == "1" {
 		wg.SetUplinkQueueCap(true)
 	}

@@ -333,21 +333,53 @@ func pageLoad(ctx context.Context, job Job) (Result, error) {
 }
 
 func fetch(ctx context.Context, job Job, host, size int) error {
+	began := time.Now()
 	c, err := dial(ctx, job, OriginBase+host)
 	if err != nil {
+		slowObject(job, host, size, began, time.Time{}, time.Time{}, 0, err)
 		return err
 	}
+	dialed := time.Now()
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	if _, err := fmt.Fprintf(c, "GET %d\n", size); err != nil {
 		return err
 	}
-	n, err := io.Copy(io.Discard, c)
+	var first [1]byte
+	n0, err := io.ReadFull(c, first[:])
+	firstByte := time.Now()
+	var n int64
+	if err == nil {
+		n, err = io.Copy(io.Discard, c)
+	}
+	n += int64(n0)
+	slowObject(job, host, size, began, dialed, firstByte, n, err)
 	if err == nil && n != int64(size) {
 		err = fmt.Errorf("host %d: %d of %d bytes", host, n, size)
 	}
 	return err
+}
+
+// slowObject appends one line to the file CUVEN_FIELDLAB_SLOW_LOG names for a page object that took over 3 s or
+// failed: where its time went (connect, first byte, the rest). A diagnostic for a stalled page; off by default.
+func slowObject(job Job, host, size int, began, dialed, first time.Time, n int64, err error) {
+	name := os.Getenv("CUVEN_FIELDLAB_SLOW_LOG")
+	total := time.Since(began)
+	if name == "" || (err == nil && total < 3*time.Second) {
+		return
+	}
+	since := func(t time.Time) string {
+		if t.IsZero() {
+			return "-"
+		}
+		return t.Sub(began).Round(time.Millisecond).String()
+	}
+	if f, e := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); e == nil {
+		fmt.Fprintf(f, "%s seed=%d host=%d size=%d connect=%s first=%s total=%s read=%d err=%v\n",
+			time.Now().Format("15:04:05.000"), job.Seed, host, size, since(dialed), since(first), total.Round(time.Millisecond), n, err)
+		_ = f.Close()
+	}
 }
 
 // who asks the origin which address the request came from.
