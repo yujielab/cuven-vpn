@@ -177,7 +177,13 @@ func (s *FECSession) SeedLoss(loss float64) {
 func (s *FECSession) SetLevelTable(levels []fec.Level) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ctl.SetTable(levels)
+	if !s.ctl.SetTable(levels) {
+		return false
+	}
+	if s.enc != nil {
+		s.applyLevelLocked(s.now()) // the new table's schedule at the same level, now
+	}
+	return true
 }
 
 func (s *FECSession) now() time.Duration { return time.Since(s.start) }
