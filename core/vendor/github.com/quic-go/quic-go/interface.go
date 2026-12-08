@@ -228,6 +228,12 @@ type Config struct {
 	// acknowledgements cost the peer less to receive and this side less to
 	// send; the advertised max_ack_delay does not change.
 	AckDecimation bool
+	// Cuven: R18 prototype (no patch number yet, default off). DirectSend writes each packet to the socket from the
+	// connection's run loop instead of handing it to the send queue's goroutine: one goroutine wake-up fewer per
+	// packet. The packets, their order and their bytes are the same. A write that blocks (a full socket buffer)
+	// then blocks the run loop, which upstream's queue of 8 avoids; meant for a tunnel's datagram carrier, whose
+	// sender paces.
+	DirectSend bool
 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
 	// sends. It changes nothing on the wire.

@@ -140,6 +140,7 @@ func populateConfig(config *Config) *Config {
 		IgnoreUnauthenticatedClose:           config.IgnoreUnauthenticatedClose, // Cuven: patch 25
 		CongestionControlBBR:                 config.CongestionControlBBR,
 		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
+		DirectSend:                           config.DirectSend,                           // Cuven: R18 prototype
 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
 		TransportParameterProgram:            config.TransportParameterProgram,            // Cuven: see Config.

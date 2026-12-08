@@ -111,3 +111,65 @@ func (h *sendQueue) Close() {
 	// wait until the run loop returned
 	<-h.runStopped
 }
+
+// Cuven: R18 prototype (Config.DirectSend). directSender writes on the caller's goroutine (the connection's run
+// loop): Send returns after the write, it never would block in the queue's sense, and Run only waits for Close or
+// the first write error, which it returns as sendQueue.Run does.
+type directSender struct {
+	conn       sendConn
+	closeOnce  chan struct{}
+	failed     chan error
+	runStopped chan struct{}
+}
+
+var _ sender = &directSender{}
+
+func newSender(conn sendConn, direct bool) sender {
+	if !direct {
+		return newSendQueue(conn)
+	}
+	return &directSender{conn: conn, closeOnce: make(chan struct{}), failed: make(chan error, 1), runStopped: make(chan struct{})}
+}
+
+func (h *directSender) Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) {
+	select {
+	case <-h.runStopped:
+		p.Release()
+		return
+	default:
+	}
+	if err := h.conn.Write(p.Data, gsoSize, ecn); err != nil && !udp.IsSendMsgSizeErr(err) {
+		select {
+		case h.failed <- err:
+		default:
+		}
+	}
+	p.Release()
+}
+
+func (h *directSender) SendProbe(p *udp.PacketBuffer, addr net.Addr, info udp.PacketInfo) {
+	h.conn.WriteTo(p.Data, addr, info)
+}
+
+func (h *directSender) WouldBlock() bool { return false }
+
+// Available never fires: WouldBlock is never true, so nobody waits on it.
+func (h *directSender) Available() <-chan struct{} { return nil }
+
+func (h *directSender) Run() error {
+	defer close(h.runStopped)
+	select {
+	case <-h.closeOnce:
+		return nil
+	case err := <-h.failed:
+		return err
+	}
+}
+
+func (h *directSender) Close() {
+	select {
+	case <-h.closeOnce:
+	default:
+		close(h.closeOnce)
+	}
+}

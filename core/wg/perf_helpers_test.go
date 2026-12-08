@@ -650,6 +650,8 @@ type perfPath struct {
 	// configuration before they start (the controller lab's per-session
 	// controllers: the client's TunnelCC and the relay's NEG offer).
 	configure func(*Config, *cuventransport.RelayConfig)
+	// label, when set, is the row's name instead of the carrier's (the cost cell's A/B arms).
+	label string
 }
 
 // forward starts the impaired UDP path from front to relay.
@@ -681,6 +683,9 @@ func (p perfPath) tcpImpairs() (up, down perfImpair) {
 }
 
 func (p perfPath) name() string {
+	if p.label != "" {
+		return p.label
+	}
 	if p.carrier == CarrierNone {
 		return "wg"
 	}

@@ -173,6 +173,9 @@ type Config struct {
 	// QUICAckDecimation makes the HTTPS/3 carrier acknowledge the relay's bulk downstream every 10 packets or a
 	// quarter RTT instead of every 2 (quic-go patch 28; SetQUICAckDecimation turns it on for every tunnel).
 	QUICAckDecimation bool
+	// QUICDirectSend (R18 prototype, default off) makes the HTTPS/3 carrier's QUIC connection write each packet from
+	// its run loop instead of through the send queue's goroutine (quic-go Config.DirectSend).
+	QUICDirectSend bool
 	// CCChooser picks the controller for TunnelCCAuto at each HTTPS/3
 	// carrier connection (decide's 自动, E5); nil means NewReno.
 	CCChooser func() TunnelCC
@@ -495,6 +498,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				hint:          hint,
 				junk:          cfg.InitialJunk,
 				ackDecimation: carrierAckDecimation(cfg),
+				directSend:    cfg.QUICDirectSend,
 				trm:           m.trm.wanted,
 				idleTimeout:   health.quicIdle,
 				keepAlive:     quicKeepAlive,
