@@ -183,7 +183,10 @@ key) + publish it (2 A records, or enable bulletins on R2); the client side is d
 Note: the separate /64 endpoint-hopping path (`netpath.HopAddress`/`QUICConn.Hop`, `hop.go`) is also built and
 tested (`TestQUICConnHop` does a real 127.0.0.1→127.0.0.2 hop) but its client auto-trigger is **unwired**
 (`carriers_throttle.go:692`) and it needs a routed IPv6 /64; it is a *different*, not-yet-wired path and is not
-what the 2.4 s result uses. Tells to measure once a second endpoint is deployed: destination-address churn across
+what the 2.4 s result uses. And it is **not needed** for this lead: a live `QUICConn.Hop` migration costs only
+~341 µs (`TestHopMigrationLatency`, n=10), but it excludes the ~2 s stall detection that dominates either path, so
+wiring it would save only the reconnect handshake, not the recovery time — the shipped multi-address reconnect
+already delivers the 2.4 s lead. Tells to measure once a second endpoint is deployed: destination-address churn across
 the relay's addresses, and the failover cadence. Container note: no `ip`/`tc` (no netns/netem), so RTT/loss is the
 in-process path, not kernel netem; the 2.4 s is stall-detection-dominated and RTT-insensitive at these scales.
 Full details: `results/rivals/ip-block/`.

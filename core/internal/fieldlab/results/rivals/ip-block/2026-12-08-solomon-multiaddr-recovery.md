@@ -44,3 +44,15 @@ client code** — the failover ships and recovers in 2.4 s the moment a second a
   to detect, so it does not flatter Solomon.
 - Both sides measured on loopback with the in-process path; field RTT/loss (netem) not applied here (no ip/tc in
   the container). The 2 s is dominated by stall detection, which is RTT-insensitive at these scales.
+
+## Addendum: the /64 hop mechanism latency (task i) — why it is NOT needed for this lead
+
+`TestHopMigrationLatency` (`core/netpath`): a live `QUICConn.Hop` migration to a second loopback address
+(AddPath → Probe → Switch, no new handshake) takes **mean 341 µs, n=10** (291–427 µs). So the migration itself is
+effectively free. BUT it excludes the detection that would trigger it (the unwired part), which is the carrier's
+stall detection (~2 s) — the same detection that drives the shipped multi-address reconnect. Since detection
+dominates both paths, wiring the /64 endpoint-hopping would save only the reconnect handshake (sub-ms vs a
+handshake), not the ~2 s detection. **Conclusion: the shipped multi-address RECONNECT failover (2.4 s) already
+delivers the IP-block lead; the unwired /64 hopping is not needed for it.** The lead is the ~2 s-vs-~3 min gap,
+available today on the shipped path the moment a second relay endpoint is deployed — no /64 routing, no arbiter
+wiring.
