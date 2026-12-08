@@ -105,6 +105,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		IgnoreUnauthenticatedClose: true,
 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
 	}
+	applyGoodputSwitches(qc) // goodput.go, off by default
 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
 	scid := 0
 	if cfg.Persona {
