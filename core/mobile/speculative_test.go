@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/yujielab/cuven-vpn/core/wg"
@@ -54,4 +55,38 @@ func TestSpeculativeFirstFlightConfig(t *testing.T) {
 	if NewEngine().RelayGrantedSpeculative() {
 		t.Fatal("an idle engine reports a grant")
 	}
+}
+
+// The app's calls around a start race with the start's own reads: the extension sets the switches (and
+// ExperimentalSet the rest) while a start reads them and the app asks the engine for the grant. Run under -race.
+func TestSpeculativeSwitchesRace(t *testing.T) {
+	savedTerm := tcpTermination.Load()
+	t.Cleanup(func() {
+		tcpTermination.Store(savedTerm)
+		SetRelayGrantedSpeculative(false)
+		SetSpeculativeFirstFlight(false)
+		setNoTimeWait(false)
+	})
+	engine := NewEngine()
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			for n := range 200 {
+				on := (n+i)%2 == 0
+				switch i {
+				case 0:
+					SetSpeculativeFirstFlight(on)
+				case 1:
+					SetRelayGrantedSpeculative(on)
+				case 2:
+					setNoTimeWait(on)
+				default:
+					termOn, _ := tcpTermConfig(true, false)
+					_ = speculativeConfig(termOn)
+					_ = engine.RelayGrantedSpeculative()
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
