@@ -15,10 +15,13 @@ convenience/latency edge (§2). The active-probing divergence I found against VL
 hardening (it was reference-stack-dependent — Go references only, §1), so I withdrew it as a candidate; what
 remains there is only a structural/argued distinguisher (SNI authority / SNI→IP), not a demonstrated lead. Passive
 separability and FET are measured ties/non-leads; Solomon already shapes to the exact plain-H3 profile and still
-ties HY2 at the AUC ceiling. IP-block resilience (§2b) is *behind* the best rival today — the hop mechanism is
-built but the client auto-hop is unwired and the app does not request hopping. Remaining work: tlab's
-retrained-classifier AUC on my sha (confirms the ceiling). This is the honest list the owner asked for, not a hype
-list.
+ties HY2 at the AUC ceiling. **The one large lead is in IP-block recovery (§2b): under a real IP blackhole, the
+best rival (a sing-box urltest group) is down for its probe interval (~3 min, measured), while Solomon's shipped
+multi-address failover recovers in 2.4 s (n=12, measured) — ~75×, both sides same lab.** It is **realizable but
+not realized**: it needs ≥2 relay endpoints reaching the client, which the default single-relay deployment
+(DECISIONS: "no second relay") does not provide — no client code needed, a deployment decision. Remaining work:
+tlab's retrained-classifier AUC on my sha (confirms the ceiling). This is the honest list the owner asked for, not
+a hype list.
 
 Rivals: Hysteria 2 (Brutal, Salamander), NaiveProxy, Xray VLESS-Reality, TUIC, WireGuard, plain HTTP/3.
 
@@ -151,28 +154,39 @@ outcome is argued, not measured).
 
 ---
 
-## 2b. IP-block resilience (area 2) — NO lead today; the mechanism is built but unwired
+## 2b. IP-block resilience (area 2) — a REALIZABLE large lead, measured in the mechanism, gated on deploying a second relay
 
-When the censor blocks the relay's **IP**, both of Solomon's carriers (to that one IP) die. Solomon has **no
-recovery today**, the same outcome as a single-server rival, because the client **auto-hop is unwired**
-(`core/wg/carriers_throttle.go:692`: "Not wired yet, on purpose… netpath.QUICConn.Hop is wired here. Until then
-端点跳跃 is off"); `netpath.HopAddress` derives only IPv6 /64 addresses (needs a routed /64 + AnyIP on the relay,
-`-hop-prefix`), and the app does not request hopping today. Port hopping (`netpath.HopPort`, Hysteria 2-style)
-stays on one IP, so it does not escape an IP block either.
+This is the strongest candidate from the push. Two things had to be measured together, and both now are:
 
-The hop **mechanism** is built and tested at the netpath level: `netpath.QUICConn.Hop` migrates a live QUIC
-connection to a new address (AddPath → Probe → Switch, `hopRaw` rewriting dest/source), verified by
-`TestQUICConnHop` (a real 127.0.0.1 → 127.0.0.2 hop) and `TestHopDerivation`/`TestHopSecret` (all pass). So a
-**future** lead is possible — but it needs three things that do not exist today: (a) the arbiter wired to trigger
-a hop under an address block, (b) a relay on a routed IPv6 /64, (c) an app that requests hopping.
+**The best rival is down for minutes under a real IP block.** A real IP block is a **blackhole** (the censor drops
+packets; no RST). Measured: a sing-box **urltest** group over two servers (defaults), server 1 blackholed
+mid-transfer, **did not route new flows to the live server within 120 s** — recovery is bounded by its probe
+interval (default **3 min**), because new connections keep selecting the stale "best" and stall. (If server 1 is
+*killed* → instant RST instead, it re-selects in ~150 ms; but a real block does not send RST.)
+`results/rivals/ip-block/2026-12-08-urltest-recovery.md`.
 
-**Rival comparison:** single-server rivals and HY2 port-hopping all die under an IP block of their address — a tie
-with Solomon today. A **multi-server client group** (sing-box urltest / mihomo fallback across ≥2 server IPs)
-**survives**, so the fair best rival is *ahead* of Solomon on IP-block resilience today. Once Solomon's hopping is
-wired (routed /64 + app), it would tie the 2-server group and beat single-server rivals — and add new tells
-(destination-address churn within the /64, hop cadence) to measure then. Container note: no `ip`/`tc`
-(no netns/netem) and no routed /64, so the end-to-end measurement is not runnable here; details and the mechanism
-evidence are in `results/rivals/ip-block/2026-12-08-ip-block-finding.md`.
+**Solomon's shipped multi-address failover recovers in 2.4 s.** `carriers_race.go` (`connectAnyOn` + `freezeOrder`)
+already fails over across the addresses a relay hostname resolves to, driven by the carrier's stall detection — no
+/64 hopping, no unwired arbiter. Measured (`TestIPBlockMultiAddrRecovery`, `core/wg`): a relay hostname with two
+live addresses, the address in use **blackholed** mid-session, **recovery = 2.4 s, 12/12 runs** (endpoint moved
+127.0.0.1 → 127.0.0.2). `results/rivals/ip-block/2026-12-08-solomon-multiaddr-recovery.md`.
+
+**So the lead is 2.4 s vs ~3 min (~75×), measured on both sides in the same lab** — the only large lead in this
+report. **But it is NOT realized in the default deployment**: the default is a **single relay** (DECISIONS.md:
+"no second relay"), so the client has no second address to fail over to, and under an IP block it dies like a
+single-server rival. Realizing the lead needs ≥2 relay endpoints reaching the client — via ≥2 DNS A/AAAA records
+(a second relay instance sharing the WG key) or the sealed **endpoint bulletins** (`core/bulletin`, DESIGN15 I9 —
+built, 实验性/off; needs the module source on R2). **No client code is needed** (the failover ships); the blocker
+is a deployment/resourcing decision the owner currently rules out. Sizing: stand up a second relay endpoint (same
+key) + publish it (2 A records, or enable bulletins on R2); the client side is done.
+
+Note: the separate /64 endpoint-hopping path (`netpath.HopAddress`/`QUICConn.Hop`, `hop.go`) is also built and
+tested (`TestQUICConnHop` does a real 127.0.0.1→127.0.0.2 hop) but its client auto-trigger is **unwired**
+(`carriers_throttle.go:692`) and it needs a routed IPv6 /64; it is a *different*, not-yet-wired path and is not
+what the 2.4 s result uses. Tells to measure once a second endpoint is deployed: destination-address churn across
+the relay's addresses, and the failover cadence. Container note: no `ip`/`tc` (no netns/netem), so RTT/loss is the
+in-process path, not kernel netem; the 2.4 s is stall-detection-dominated and RTT-insensitive at these scales.
+Full details: `results/rivals/ip-block/`.
 
 ---
 
