@@ -94,6 +94,9 @@ const (
 	hopRacers = 3
 	// hopGrace is how long a more preferred path may still validate after a less preferred one did.
 	hopGrace = 30 * time.Millisecond
+	// raceMemory is how long after a race the next one waits: the relay's QUIC stack follows three new paths at a
+	// time and forgets one 5 s after its last packet, so racers that reached it would shut a second race out.
+	raceMemory = 5500 * time.Millisecond
 	// stalledFor is how long the address a stall was confirmed on goes last in the reconnect's order.
 	stalledFor = time.Minute
 )
@@ -187,6 +190,11 @@ func (m *carrierManager) blockHopStall(ctx context.Context, ac *activeCarrier) (
 	if len(targets) < 2 {
 		return false, false
 	}
+	if since := time.Duration(now.UnixNano() - m.lastRace.Load()); since >= 0 && since < raceMemory {
+		// The relay still remembers the last race's paths and would ignore new ones.
+		return false, false
+	}
+	m.lastRace.Store(now.UnixNano())
 	srtt := ac.conn.stats().srtt
 	budget := min(max(5*srtt, 600*time.Millisecond), 3*time.Second)
 	hint := m.currentHint()
@@ -248,31 +256,42 @@ func (m *carrierManager) blockHopSuspect(ctx context.Context) bool {
 	srtt := ac.conn.stats().srtt
 	hint := m.currentHint()
 	current := c.qc.Target()
-	// The old path's second chance, sent beside the racers' probes.
-	before := m.received()
-	m.sendProbe()
+	// The old path's second chance, sent beside the racers' probes: only its own acknowledgment counts as the old
+	// path answering (the connection's packet count also rises with the racers' answers).
+	token, ack, done := m.newProbeWaiter()
+	defer done()
+	if _, err := m.send(ac, cuventransport.Probe, token[:]); err != nil {
+		return false
+	}
 	wait := max(3*srtt, 300*time.Millisecond)
 	race, err := c.qc.StartHopRace(ctx, hint, targets, wait)
 	if err != nil {
 		return false
 	}
+	m.lastRace.Store(time.Now().UnixNano())
 	ac.migrateCalls++
 	blockHopCounters.early.Add(1)
+	alive := false
 	select {
+	case <-ack:
+		alive = true
 	case <-race.Validated():
 	case <-race.Done():
 	case <-ctx.Done():
 	case <-ac.conn.done():
 	}
-	// The old path gets as long as the racers took, and a little more, to answer its probe.
-	grace := max(srtt/2, 40*time.Millisecond)
-	timer := time.NewTimer(grace)
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
+	if !alive {
+		// The old path gets as long as the racers took, and a little more, to answer its probe.
+		timer := time.NewTimer(max(srtt/2, 40*time.Millisecond))
+		select {
+		case <-ack:
+			alive = true
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
 	}
-	timer.Stop()
-	if m.received() != before {
+	if alive {
 		blockHopCounters.earlyAlive.Add(1)
 		race.Abandon()
 		return false

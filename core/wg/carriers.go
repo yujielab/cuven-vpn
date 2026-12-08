@@ -185,6 +185,8 @@ type carrierManager struct {
 	endpoint    netip.AddrPort
 	// stalled is the address the latest confirmed stall happened on (blockhop.go; nil unless the reactive hop is on).
 	stalled atomic.Pointer[stalledEndpoint]
+	// lastRace is when the reactive hop last raced new paths (Unix nanoseconds; blockhop.go).
+	lastRace atomic.Int64
 
 	current atomic.Pointer[activeCarrier]
 	sink    chan inboundItem
