@@ -28,6 +28,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/yujielab/cuven-vpn/core/mobile"
+	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -181,8 +182,25 @@ func serveSolomon(spec string) error {
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
+	// r18 latency's proposals, each off unless its row's Env turns it on.
+	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
+		wg.SetTCPTermEarlyWindow(true)
+	}
+	// r18 cold connect: the speculative first flight. CUVEN_SPECULATIVE=1 turns the switch on;
+	// CUVEN_SPECULATIVE_GRANTED=1 is the app's remembered bit ("this relay granted spc last time").
+	if os.Getenv("CUVEN_SPECULATIVE") == "1" {
+		mobile.SetSpeculativeFirstFlight(true)
+	}
+	if os.Getenv("CUVEN_SPECULATIVE_GRANTED") == "1" {
+		mobile.SetRelayGrantedSpeculative(true)
+	}
 	if x := c.Experiments; x != nil {
 		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
+	}
+	// The 68 s page stall: the netstack keeps no TIME_WAIT (tunnel.SetNoTimeWait); after
+	// ExperimentalSet, which turns every feature it was not given off, its no-timewait row included).
+	if os.Getenv("CUVEN_NO_TIMEWAIT") == "1" {
+		tunnel.SetNoTimeWait(true)
 	}
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {

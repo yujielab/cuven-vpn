@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"hash/maphash"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
@@ -49,6 +50,9 @@ type schedEntry struct {
 
 // flowTagger tags the transport messages the bind sends with their inner flow. A nil one tags nothing.
 type flowTagger struct {
+	// outbound, when set, is called after each TUN read that returned inner packets (idle hibernation's wake,
+	// carriers_hibernate.go).
+	outbound atomic.Pointer[func()]
 	mtu      int
 	extended bool // Config.FlowFairQueue: a flow's first schedEarly packets and priority flows also start flows
 	seed     maphash.Seed
@@ -239,6 +243,11 @@ func (t schedTUN) Read(buffers [][]byte, sizes []int, offset int) (int, error) {
 	for i := range n {
 		t.tagger.noteInner(buffers[i][offset : offset+sizes[i]])
 	}
+	if n > 0 {
+		if f := t.tagger.outbound.Load(); f != nil {
+			(*f)() // R18 prototype: an inner packet ends idle hibernation
+		}
+	}
 	return n, err
 }
 
@@ -250,6 +259,8 @@ func withFlowScheduling(fair bool, mtu int, m *carrierManager, device tun.Device
 	g.extended = fair
 	bind.tagger = g
 	m.starts = g
+	wake := m.hibernateWake
+	g.outbound.Store(&wake)
 	m.flowFair = fair
 	return schedTUN{Device: device, tagger: g}
 }

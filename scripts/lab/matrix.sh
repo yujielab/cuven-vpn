@@ -45,7 +45,9 @@ cd "$ROOT/core" # Solomon's Version and the scorecards read the checkout's commi
 extra=()
 case " $* " in *" -smoke "*|*" -quick "*) MATRIX_COST=${MATRIX_COST:-0} ;; esac
 if [ "${MATRIX_COST:-1}" != 0 ] && go test ./wg -list '^TestPerfCostCell$' 2>/dev/null | grep -q TestPerfCostCell; then
-	CUVEN_PERF=1 CUVEN_COST_SCORECARD="$OUT/cost-cell.json" go test ./wg -run '^TestPerfCostCell$' -count=1 -timeout 60m >"$OUT/cost-cell.log" 2>&1 \
+	# MATRIX_COST_ENV: space-separated KEY=VALUE for this cell's go test only (final.sh passes Solomon all's env: keys).
+	# shellcheck disable=SC2086
+	env ${MATRIX_COST_ENV:-} CUVEN_PERF=1 CUVEN_COST_SCORECARD="$OUT/cost-cell.json" go test ./wg -run '^TestPerfCostCell$' -count=1 -timeout 60m >"$OUT/cost-cell.log" 2>&1 \
 		&& extra=(-extra "$OUT/cost-cell.json") || echo "cost cell failed (see $OUT/cost-cell.log); the matrix runs without it" >&2
 fi
 exec "$OUT/cuven-matrix" -bin "$BIN" -out "$OUT" "${extra[@]}" "$@"
