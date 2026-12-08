@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -165,6 +166,13 @@ func serveSolomon(spec string) error {
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
 	}
+	// R18 ipblock's switches (wg/blockhop.go), all off by default.
+	wg.EnableBlockHop(os.Getenv("CUVEN_BLOCK_HOP") == "1")
+	wg.EnableTermWatch(os.Getenv("CUVEN_TERM_WATCH") == "1")
+	wg.EnableSilenceProbe(os.Getenv("CUVEN_SILENCE_PROBE") == "1")
+	if os.Getenv("CUVEN_FAST_STALL") == "1" {
+		wg.EnableFastStall(true)
+	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
@@ -250,7 +258,10 @@ func (c solomonConfig) validate() error {
 		return fmt.Errorf("MTU %d out of the engine's range", c.MTU)
 	}
 	if _, err := netip.ParseAddrPort(c.Endpoint); err != nil {
-		return fmt.Errorf("endpoint: %w", err)
+		// A host name (a relay with several addresses, ipblock.go) passes when it has a host and a port.
+		if host, port, herr := net.SplitHostPort(c.Endpoint); herr != nil || host == "" || port == "" || strings.ContainsAny(host, ":/ ") {
+			return fmt.Errorf("endpoint: %w", err)
+		}
 	}
 	return nil
 }
@@ -453,6 +464,10 @@ type Solomon struct {
 	// Mode, when set, replaces Carrier's fixed settings with one of the app's modes (the competitive matrix's
 	// "each default" rows); nil keeps the rows above exactly as they were.
 	Mode *SolomonMode
+	// Endpoint and Listen, when set, replace the client's relay endpoint (a host:port whose name the client
+	// namespace resolves, for a relay with several addresses) and the relay's -listen address (ipblock.go). Empty:
+	// ServerAddr:443 for both, as before.
+	Endpoint, Listen string
 }
 
 // SolomonMode is one app mode as the engine sees it.
@@ -565,7 +580,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		cleanup()
 		return Session{}, err
 	}
-	args := append([]string{"-https3", "-listen", netip.AddrPortFrom(ServerAddr, 443).String(),
+	args := append([]string{"-https3", "-listen", cmp.Or(s.Listen, netip.AddrPortFrom(ServerAddr, 443).String()),
 		"-upstream", "127.0.0.1:51820", "-tls-cert", cert, "-tls-key", key, "-key-file", keys}, s.RelayArgs...)
 	var extraEnv []string
 	if m := s.Mode; m != nil {
@@ -591,7 +606,7 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 	}
 	b64 := base64.StdEncoding.EncodeToString
 	conf := solomonConfig{TUN: "slc", MTU: 1280, Addr: InnerClient, Peer: InnerServer,
-		Endpoint: netip.AddrPortFrom(ServerAddr, 443).String(), ServerName: ServerAddr.String(), Pin: pin,
+		Endpoint: cmp.Or(s.Endpoint, netip.AddrPortFrom(ServerAddr, 443).String()), ServerName: ServerAddr.String(), Pin: pin,
 		Private: b64(client.private), PeerKey: b64(server.public), PSK: b64(psk), RelayKey: b64(relayKey),
 		Obfuscation: 1, Transport: map[string]int64{"https3": 2, "tcp": 1}[s.Carrier], FairQueue: s.FairQueue,
 		StatsDir: os.Getenv("FIELDLAB_SPEED_STATS"), StatsLabel: s.Name()}

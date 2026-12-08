@@ -36,6 +36,11 @@ type Rival struct {
 	LogDir string
 	// Lab, when set, adjusts the rendered lab before Render (the limits cells' Hysteria 2 controls).
 	Lab func(*configs.Lab)
+	// Patch, when set, adjusts the rendered setup (its files are in dir) before anything starts: a row that differs
+	// from the rendered one by a documented option (Hysteria 2's port hopping, a client-side server group). Label
+	// then names the row and its configuration.
+	Patch func(b *speed.Bridge, dir string, lab configs.Lab, setup *configs.Setup) error
+	Label string
 }
 
 // Version is the rival's source pin (versions.txt).
@@ -93,6 +98,9 @@ func fileSHA256(path string) string {
 }
 
 func (r Rival) Name() string {
+	if r.Label != "" {
+		return r.Label
+	}
 	if r.Scale > 1 {
 		return fmt.Sprintf("%s ×%d rate", r.Protocol, r.Scale)
 	}
@@ -256,6 +264,11 @@ func (r Rival) Start(b *speed.Bridge) (speed.Session, error) {
 	setup, err := configs.Render(r.Protocol, lab)
 	if err != nil {
 		return speed.Session{}, err
+	}
+	if r.Patch != nil {
+		if err := r.Patch(b, dir, lab, setup); err != nil {
+			return speed.Session{}, err
+		}
 	}
 	// The lab site (REALITY's borrowed site, Trojan's fallback, Hysteria's masquerade upstream), as configs.StartSite
 	// runs it in the configuration lab.

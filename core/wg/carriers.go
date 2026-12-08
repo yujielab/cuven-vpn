@@ -179,6 +179,8 @@ type carrierManager struct {
 	endpointsMu sync.Mutex
 	endpoints   []netip.AddrPort
 	endpoint    netip.AddrPort
+	// stalled is the address the latest confirmed stall happened on (blockhop.go; nil unless the reactive hop is on).
+	stalled atomic.Pointer[stalledEndpoint]
 
 	current atomic.Pointer[activeCarrier]
 	sink    chan inboundItem

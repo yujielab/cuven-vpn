@@ -312,9 +312,11 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		return nil, t.fallback(key)
 	}
+	t.mgr.noteTermSend() // blockhop.go: the request waits for the relay's answer (EnableTermWatch; off by default)
 	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
 		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
 		conn.await = func() error {
 			response, err := stream.ReadResponse()
 			if err != nil {
@@ -343,7 +345,9 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		// CONNECT-UDP stream (patch 22): a window stuck near its start caps a stream at a few Mbit/s.
 		stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
 		t.opened(key)
-		return newTermConn(stream, c, func() { t.linger(key) }), nil
+		conn := newTermConn(stream, c, func() { t.linger(key) })
+		conn.sent = t.mgr.noteTermSend
+		return conn, nil
 	case http.StatusServiceUnavailable:
 		t.busyAt.Store(t.now().UnixNano())
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
@@ -451,6 +455,8 @@ type termConn struct {
 	await     func() error
 	awaitOnce sync.Once
 	awaitErr  error
+	// sent, when set, is told of each write towards the relay (blockhop.go: EnableTermWatch).
+	sent func()
 }
 
 func newTermConn(stream *http3.RequestStream, c *https3Carrier, done func()) *termConn {
@@ -473,7 +479,12 @@ func (c *termConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func (c *termConn) Write(b []byte) (int, error) { return c.stream.Write(b) }
+func (c *termConn) Write(b []byte) (int, error) {
+	if c.sent != nil {
+		c.sent() // blockhop.go: EnableTermWatch
+	}
+	return c.stream.Write(b)
+}
 
 func (c *termConn) CloseWrite() error {
 	c.wroteFIN.Store(true)

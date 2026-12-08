@@ -84,6 +84,9 @@ func stopTimer(t **time.Timer) {
 // upgrades until ctx ends.
 func (m *carrierManager) supervise(ctx context.Context) {
 	s := &supervisor{upgradeBackoff: m.health.upgradeAfter, arbiter: newArbiter(), rot: newRotationState()}
+	if silenceProbe.Load() {
+		go m.watchSilence(ctx) // blockhop.go; off by default
+	}
 	defer func() {
 		s.dropPredial()
 		stopTimer(&s.rot.timer)
@@ -180,9 +183,22 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		return
 	}
 	m.noteStall(ac, time.Now()) // the IP-freeze rule
+	// The reactive hop (blockhop.go; off by default): race new paths, the plain migration among them.
+	hopped, raced := m.blockHopStall(ctx, ac)
+	if hopped {
+		pre.discard()
+		m.migrations.Add(1)
+		m.pathChanged(s)
+		return
+	}
+	if blockHop.Load() && m.hasOtherAddress() {
+		// The pre-dial went to the address that stalled: the reconnect starts with the other ones.
+		pre.discard()
+		pre = nil
+	}
 	if ac.conn.kind() == CarrierHTTPS3 {
 		// With a pre-dialed carrier ready, the swap goes first: about one round trip to the relay's answer.
-		if !(pre.ready() && predialSkipMigrate.Load()) {
+		if !raced && !(pre.ready() && predialSkipMigrate.Load()) {
 			mctx, cancel := m.migrationBudget(ctx, pre, false)
 			err := m.migrate(mctx, ac, m.currentHint())
 			cancel()
@@ -194,7 +210,9 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 				return
 			}
 		}
-		if m.caches.memory.quicStalled(time.Now()) {
+		// With the reactive hop on and another relay address to try, the stall counts against the address, not
+		// against QUIC on this network.
+		if !(blockHop.Load() && m.hasOtherAddress()) && m.caches.memory.quicStalled(time.Now()) {
 			m.caches.memory.setImpaired(m.currentHint().Key(), true)
 		}
 	}
