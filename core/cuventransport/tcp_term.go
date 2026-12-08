@@ -36,6 +36,11 @@ const (
 
 var errTCPTermIdle = errors.New("idle")
 
+// TCPTermRaiseStreams is the concurrent stream limit an authorized trm session's connection is raised to (quic-go
+// patch 27, at most tcpTermSessionStreams; TCP-TERM.md), set by the relay's -tcp-termination-streams. 0 leaves the
+// listener's MaxIncomingStreams (16), as every build up to 0.2.1 did by omission.
+var TCPTermRaiseStreams = func() *atomic.Int64 { var n atomic.Int64; n.Store(tcpTermSessionStreams); return &n }()
+
 // TCPTermDestinationCC is the congestion control of the relay's TCP connections to destinations (r17, -tcp-termination-cc):
 // "bbr" by default, as the TCP carrier's listener uses, so the relay's leg to a far destination keeps its rate under
 // loss; "" keeps the system default. Set before the relay starts.

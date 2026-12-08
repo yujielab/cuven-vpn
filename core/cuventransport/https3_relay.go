@@ -1394,6 +1394,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)
 		}
 		slot.trm.Store(trm)
+		if n := TCPTermRaiseStreams.Load(); n > 0 {
+			// quic-go patch 27 (TCP-TERM.md): the listener's 16 concurrent streams (kept for every unauthenticated
+			// connection) hold a 50-connection page to 15 flows at a time; an authorized trm session gets the
+			// session's own bound. The MAX_STREAMS frame is sent after authorization (an early session's, once
+			// 1-RTT keys exist: quic-go queues it).
+			conn.RaiseMaxIncomingStreams(min(n, tcpTermSessionStreams))
+		}
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 		if !early {
 			// The loss-tolerant downlink controller, also before the 200, so the session's first downlink bytes use it.
