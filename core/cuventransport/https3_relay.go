@@ -1338,7 +1338,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// closes it.
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
-		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
+		conn: conn, stream: stream, slot: slot, queue: newH3SessionQueue(),
 		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
 			payload: conn.MaxDatagramPayload, counters: h.hub.counters,
 			backlog: func() int {

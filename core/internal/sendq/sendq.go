@@ -70,6 +70,7 @@ type Queue struct {
 
 	// CoDel parameters and state, written by the writer under mu.
 	target   time.Duration
+	share    float64 // SetTargetShare's share of the interval; 0: 1/20
 	interval time.Duration
 	cs       codelState
 
@@ -113,6 +114,18 @@ func (q *Queue) SetRTT(rtt time.Duration) {
 	q.mu.Lock()
 	q.interval = interval
 	q.target = max(interval/20, Target)
+	if q.share > 0 {
+		q.target = max(time.Duration(float64(interval)*q.share), Target)
+	}
+	q.mu.Unlock()
+}
+
+// SetTargetShare sets the target to share of the interval (at least Target) from the next SetRTT on, in place of
+// 5 %; 0 restores 5 %. solomon-goodput's clean-path switch (cuventransport/leanwire.go) raises it for the HTTPS/3
+// session queue. Call it before the queue is used.
+func (q *Queue) SetTargetShare(share float64) {
+	q.mu.Lock()
+	q.share = share
 	q.mu.Unlock()
 }
 

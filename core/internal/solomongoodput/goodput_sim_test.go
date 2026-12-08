@@ -17,8 +17,12 @@
 //   - HY2: quic-go's defaults as Hysteria 2 uses them (Initial 1252 B, upstream PMTUD), BBRv1, UDP payloads behind
 //     Hysteria's 24-byte UDP header, fragmented when they do not fit.
 //
-// Run: go test -tags sim -run TestSolomonGoodput -v ./internal/solomongoodput (SOLOMON_GOODPUT_N=n, default 3;
-// SOLOMON_GOODPUT_CELLS=h3,down).
+// Run: SOLOMON_GOODPUT_EXP=cc-drain,cc-rttconfirm go test -tags sim -run TestSolomonGoodput -v ./internal/solomongoodput
+// (SOLOMON_GOODPUT_N=n, default 3; SOLOMON_GOODPUT_CELLS=h3,down).
+//
+// The HY2 row's relay has a 208 KiB socket buffer towards the origin, drop-tail; Hysteria's SendDatagram blocks at
+// 32 waiting, as quic-go's does. Without that buffer (SendDatagram straight from the origin's writes, which then
+// never lose a packet at the relay) the row reads 17.33±0.01 (n=3); the lab measured 16.90 (n=10).
 package solomongoodput
 
 import (
@@ -43,7 +47,10 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
+	"github.com/yujielab/cuven-vpn/core/internal/sendq"
 	"github.com/yujielab/cuven-vpn/core/internal/sim"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
@@ -75,6 +82,7 @@ type row struct {
 	solomon        bool              // Solomon's tunnel framing; false: Hysteria 2's
 	bucketDown     bool              // the relay pads Data envelopes to the default buckets
 	cc             string            // the relay's sender: "losstol", "bbr1" (Config), "" (NewReno)
+	codelShare     float64           // the relay queue's CoDel target as a share of the RTT (0: sendq's 5 %)
 }
 
 func solomonConfigs() (client, server quic.Config) {
@@ -113,6 +121,25 @@ func solomonLean() row {
 	return r
 }
 
+// solomonRomeCC is 标准 with Rome's losstol flavour (romecc: bbrq's PROBE_RTT at 0.75 BDP, phase-aware floor) as the
+// TCP-TERM downlink controller.
+func solomonRomeCC() row {
+	r := solomonShipped()
+	r.name = "Solomon trm rome-losstol"
+	r.cc = "rome-losstol"
+	return r
+}
+
+// solomonFinal is every solomon-goodput switch: the lean wire, CUVEN_R18_CODEL_SHARE=0.25, CUVEN_R18_TRMCC=rome
+// (connection-wide, so the datagrams ride it too) and the relay's -quic-ack-decimation. The final row also sets
+// -rome-exp=cc-drain,cc-rttconfirm (SOLOMON_GOODPUT_EXP here), which the Rome-flavoured controller reads.
+func solomonFinal() row {
+	r := solomonLean()
+	r.name = "Solomon final (all switches)"
+	r.codelShare, r.cc, r.server.AckDecimation = 0.25, "rome-losstol", true
+	return r
+}
+
 func hy2Row() row {
 	c := quic.Config{InitialPacketSize: 1252, EnableDatagrams: true, CongestionControlBBR: true,
 		InitialStreamReceiveWindow: 8 << 20, MaxStreamReceiveWindow: 8 << 20,
@@ -122,10 +149,41 @@ func hy2Row() row {
 
 type result struct {
 	full     float64 // payload Mbit/s over 5-25 s
-	queueMs  float64 // the sender's smoothed RTT less its minimum at the end
+	queueMs  float64 // queueSampler's mean over the window
 	payload  uint64
 	wireData uint64
 	lost     uint64
+	drops    uint64 // the relay's send path: Solomon's queue (overflow + CoDel), Hysteria's socket buffer
+}
+
+// queueSampler averages the sender's latest RTT less its minimum, every 100 ms over the measure window: the queueing
+// delay the transfer adds, at the bottleneck and in the relay's queue.
+type queueSampler struct {
+	mu  sync.Mutex
+	sum time.Duration
+	n   int
+}
+
+func sampleQueue(c *quic.Conn) *queueSampler {
+	q := &queueSampler{}
+	go func() {
+		time.Sleep(warm)
+		for elapsed := time.Duration(0); elapsed < measure; elapsed += bin {
+			s := c.ConnectionStats()
+			q.mu.Lock()
+			q.sum += s.LatestRTT - s.MinRTT
+			q.n++
+			q.mu.Unlock()
+			time.Sleep(bin)
+		}
+	}()
+	return q
+}
+
+func (q *queueSampler) ms() float64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return float64(q.sum) / float64(max(q.n, 1)) / 1e6
 }
 
 type meter struct {
@@ -208,8 +266,11 @@ func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
 	if server == nil {
 		t.Fatal("not accepted")
 	}
-	if r.cc == "losstol" {
+	switch r.cc {
+	case "losstol":
 		install(t, server, police.Wrap(losstol.NewQUIC()))
+	case "rome-losstol":
+		install(t, server, police.Wrap(romecc.New(romecc.LossTol)))
 	}
 	return client, server
 }
@@ -254,6 +315,7 @@ func bulkDown(t *testing.T, r row, seed uint64) (res result) {
 			t.Fatal(err)
 		}
 		m.start = time.Now()
+		qs := sampleQueue(server)
 		go pump(st)
 		go func() {
 			if s := <-accepted; s != nil {
@@ -263,7 +325,7 @@ func bulkDown(t *testing.T, r row, seed uint64) (res result) {
 		time.Sleep(duration)
 		stats := server.ConnectionStats()
 		_, after := p.Stats()
-		res = result{full: m.goodput(warm, duration), queueMs: float64(stats.SmoothedRTT-stats.MinRTT) / 1e6,
+		res = result{full: m.goodput(warm, duration), queueMs: qs.ms(),
 			payload: uint64(m.bytes(0, duration)), wireData: after.BytesDelivered - before.BytesDelivered,
 			lost: stats.PacketsLost}
 		client.CloseWithError(0, "")
@@ -289,6 +351,56 @@ type tunnelConn struct {
 	frags    map[uint16][][]byte
 	rng      *rand.Rand
 	overflow atomic.Int64
+	// The relay's send path (relay only): Solomon's session queue (sendq, CoDel, as h3EnvelopeConn), Hysteria's
+	// socket buffer (drop-tail); a writer goroutine hands them to quic-go, whose SendDatagram blocks at 32 waiting.
+	queue *sendq.Queue
+	sock  chan []byte
+}
+
+// hy2SocketPackets is the Hysteria server's UDP receive buffer towards the origin: Linux's default 208 KiB.
+const hy2SocketPackets = 212992 / 1400
+
+func (d *tunnelConn) send(msg []byte) {
+	switch {
+	case d.queue != nil:
+		d.queue.PushData(msg)
+	case d.sock != nil:
+		select {
+		case d.sock <- msg:
+		default:
+			d.overflow.Add(1)
+		}
+	default:
+		_ = d.conn.SendDatagram(msg)
+	}
+}
+
+func (d *tunnelConn) writeLoop() {
+	var rttUpdated time.Time
+	for {
+		var msg []byte
+		if d.queue != nil {
+			m, _, ok := d.queue.Pop(d.ctx.Done())
+			if !ok {
+				return
+			}
+			if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
+				rttUpdated = now
+				d.queue.SetRTT(d.conn.ConnectionStats().SmoothedRTT)
+			}
+			msg = m
+		} else {
+			select {
+			case msg = <-d.sock:
+			case <-d.ctx.Done():
+				return
+			}
+		}
+		_ = d.conn.SendDatagram(msg)
+		if d.queue != nil {
+			d.queue.Written()
+		}
+	}
 }
 
 type tunAddr struct{}
@@ -300,6 +412,15 @@ func newTunnelConn(c *quic.Conn, r row, relay bool, seed uint64) *tunnelConn {
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &tunnelConn{conn: c, r: r, relay: relay, in: make(chan []byte, 4096), ctx: ctx, cancel: cancel,
 		frags: map[uint16][][]byte{}, rng: rand.New(rand.NewPCG(seed, 7))}
+	if relay {
+		if r.solomon {
+			d.queue = sendq.New(1024, 4) // h3DataQueue, h3CoverQueue
+			d.queue.SetTargetShare(r.codelShare)
+		} else {
+			d.sock = make(chan []byte, hy2SocketPackets)
+		}
+		go d.writeLoop()
+	}
 	go d.readDatagrams()
 	return d
 }
@@ -385,7 +506,7 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 		msg := make([]byte, size)
 		msg[0], msg[1] = byte(len(b)>>8), byte(len(b))
 		copy(msg[solomonPrefix:], b)
-		_ = d.conn.SendDatagram(msg)
+		d.send(msg)
 		return len(b), nil
 	}
 	room -= hy2Prefix
@@ -395,7 +516,7 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 		msg := make([]byte, hy2Prefix+len(part))
 		msg[0], msg[1], msg[2], msg[3] = byte(d.pktID>>8), byte(d.pktID), byte(i), byte(count)
 		copy(msg[hy2Prefix:], part)
-		_ = d.conn.SendDatagram(msg)
+		d.send(msg)
 	}
 	d.pktID++
 	return len(b), nil
@@ -455,6 +576,7 @@ func h3Down(t *testing.T, r row, seed uint64) (res result) {
 			t.Fatal(err)
 		}
 		m.start = time.Now()
+		qs := sampleQueue(origin)
 		go pump(st)
 		go func() {
 			if s := <-got; s != nil {
@@ -464,9 +586,14 @@ func h3Down(t *testing.T, r row, seed uint64) (res result) {
 		time.Sleep(duration)
 		stats := server.ConnectionStats()
 		_, after := p.Stats()
-		res = result{full: m.goodput(warm, duration), queueMs: float64(stats.SmoothedRTT-stats.MinRTT) / 1e6,
+		res = result{full: m.goodput(warm, duration), queueMs: qs.ms(),
 			payload: uint64(m.bytes(0, duration)), wireData: after.BytesDelivered - before.BytesDelivered,
 			lost: stats.PacketsLost}
+		res.drops = uint64(inS.overflow.Load())
+		if inS.queue != nil {
+			o, c := inS.queue.Drops()
+			res.drops += o + c
+		}
 		inner.CloseWithError(0, "")
 		origin.CloseWithError(0, "")
 		inC.Close()
@@ -506,6 +633,8 @@ func h3Ceiling(outer int) float64 { return rateBps / 1e6 * 1223 / float64(outer+
 
 // TestSolomonGoodput prints, per cell and row, the mean ± SD over n seeds.
 func TestSolomonGoodput(t *testing.T) {
+	exp.Set(os.Getenv("SOLOMON_GOODPUT_EXP")) // Rome's -rome-exp switches, which the Rome-flavoured controller reads
+	t.Cleanup(func() { exp.Set("") })
 	n := 3
 	if v, err := strconv.Atoi(os.Getenv("SOLOMON_GOODPUT_N")); err == nil && v > 0 {
 		n = v
@@ -515,31 +644,67 @@ func TestSolomonGoodput(t *testing.T) {
 		run  func(*testing.T, row, uint64) result
 		rows []row
 	}{
-		{"h3", h3Down, []row{hy2Row(), solomonShipped(), solomonNoFullPad(), solomonLean()}},
-		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonLean()}},
+		{"h3", h3Down, []row{hy2Row(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal()}},
+		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal()}},
 	}
 	lean := solomonPrefix + tunMTU + 26
 	t.Logf("20 Mbit/s, 80 ms RTT, 1 BDP queue, n=%d; ceilings: stream 1452 B %.2f; h3 in a 1280 TUN shipped (1452 B) %.2f, lean (%d B) %.2f",
 		n, streamCeiling(1452), h3Ceiling(1452), lean, h3Ceiling(lean))
-	t.Logf("%-5s %-24s %12s %10s %8s %8s", "cell", "row", "5-25s Mbit/s", "queue ms", "pl/wire", "lost")
+	t.Logf("%-5s %-24s %12s %10s %12s %8s %8s", "cell", "row", "5-25s Mbit/s", "queue ms", "pl/wire", "lost", "drops")
 	only := os.Getenv("SOLOMON_GOODPUT_CELLS")
 	for _, c := range cells {
 		if only != "" && !strings.Contains(","+only+",", ","+c.name+",") {
 			continue
 		}
 		for _, r := range c.rows {
-			var g, q, eff, lost []float64
+			var g, q, eff, lost, drops []float64
 			for i := range n {
 				res := c.run(t, r, uint64(1000+i))
 				g, q = append(g, res.full), append(q, res.queueMs)
 				eff = append(eff, float64(res.payload)/float64(max(res.wireData, 1)))
-				lost = append(lost, float64(res.lost))
+				lost, drops = append(lost, float64(res.lost)), append(drops, float64(res.drops))
 			}
 			f := func(xs []float64, prec int) string {
 				m, sd := meanSD(xs)
 				return fmt.Sprintf("%.*f±%.*f", prec, m, prec, sd)
 			}
-			t.Logf("%-5s %-24s %12s %10s %8s %8s", c.name, r.name, f(g, 2), f(q, 1), f(eff, 3), f(lost, 0))
+			t.Logf("%-5s %-24s %12s %10s %12s %8s %8s", c.name, r.name, f(g, 2), f(q, 1), f(eff, 3), f(lost, 0), f(drops, 0))
 		}
+	}
+}
+
+// TestSolomonCoDelSweep prints the final row's in-tunnel h3 against the relay queue's CoDel target
+// (SOLOMON_GOODPUT_SHARES, shares of the RTT; default 0,0.125,0.25,0.5), under SOLOMON_GOODPUT_EXP.
+func TestSolomonCoDelSweep(t *testing.T) {
+	exp.Set(os.Getenv("SOLOMON_GOODPUT_EXP"))
+	t.Cleanup(func() { exp.Set("") })
+	n := 3
+	if v, err := strconv.Atoi(os.Getenv("SOLOMON_GOODPUT_N")); err == nil && v > 0 {
+		n = v
+	}
+	shares := "0,0.125,0.25,0.5"
+	if v := os.Getenv("SOLOMON_GOODPUT_SHARES"); v != "" {
+		shares = v
+	}
+	t.Logf("%-28s %12s %10s %8s %8s", "row", "5-25s Mbit/s", "queue ms", "lost", "drops")
+	for _, sh := range strings.Split(shares, ",") {
+		share, err := strconv.ParseFloat(sh, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := solomonFinal()
+		r.codelShare = share
+		var g, q, lost, drops []float64
+		for i := range n {
+			res := h3Down(t, r, uint64(1000+i))
+			g, q = append(g, res.full), append(q, res.queueMs)
+			lost, drops = append(lost, float64(res.lost)), append(drops, float64(res.drops))
+		}
+		f := func(xs []float64, prec int) string {
+			m, sd := meanSD(xs)
+			return fmt.Sprintf("%.*f±%.*f", prec, m, prec, sd)
+		}
+		t.Logf("%-28s %12s %10s %8s %8s", fmt.Sprintf("final, CoDel target %.3f RTT", share), f(g, 2), f(q, 1),
+			f(lost, 0), f(drops, 0))
 	}
 }
