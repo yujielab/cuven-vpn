@@ -343,6 +343,7 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
+			romeProbeDemand(conn, false) // recover-probe-relay: only a Rome session's connection probes at the ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
 			return context.WithValue(ctx, quicConnKey{}, conn)
@@ -379,6 +380,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		AllowStreamWindowIncrease:     allowStreamWindowIncrease,
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
+	}
+	if d, ok := romeProbeCeiling(); ok {
+		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
 	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.

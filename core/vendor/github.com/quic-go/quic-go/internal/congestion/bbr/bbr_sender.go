@@ -242,6 +242,10 @@ type bbrSender struct {
 	// window, as BBRv1's does.
 	minRttBeforeProbe time.Duration
 	probeRttFull      bool
+	// Cuven: patch 36. minRttConfirm: an RTT sample within minRttConfirmMargin
+	// of the minimum RTT renews its timestamp (never its value), so PROBE_RTT
+	// is skipped while the path's queue is seen empty anyway.
+	minRttConfirm bool
 
 	// The pacing gain applied during the STARTUP phase.
 	highGain float64
@@ -757,6 +761,29 @@ func (b *bbrSender) probeRttCongestionWindow() protocol.ByteCount {
 // minimum window before it renews the minimum RTT.
 func (b *bbrSender) SetProbeRTTGain(gain float64) { b.probeRttGain = gain }
 
+// Cuven: patch 36. minRttConfirmMargin is how far above the minimum RTT a
+// sample still confirms it: a queue of at most that much stood before it.
+func minRttConfirmMargin(minRtt time.Duration) time.Duration {
+	return max(minRtt/32, time.Millisecond)
+}
+
+// SetMinRTTConfirm (Cuven: patch 36) makes an RTT sample within
+// minRttConfirmMargin of the minimum RTT renew the minimum's timestamp: the
+// sample shows the queue PROBE_RTT would drain is already empty. The minimum
+// itself only ever falls, so a path whose RTT rose still expires it.
+func (b *bbrSender) SetMinRTTConfirm(on bool) { b.minRttConfirm = on }
+
+// SetDrainToTarget (Cuven: patch 36) keeps PROBE_BW's low gain until the
+// bytes in flight are down to the estimated BDP (QUICHE's drain_to_target,
+// which the port had only in its conservative profile).
+func (b *bbrSender) SetDrainToTarget(on bool) { b.drainToTarget = on }
+
+// Phase (Cuven: patch 36) reports whether the sender has yet to leave STARTUP
+// and DRAIN, whether it is in PROBE_RTT, and its current pacing gain.
+func (b *bbrSender) Phase() (startup, probeRtt bool, pacingGain float64) {
+	return b.mode == bbrModeStartup || b.mode == bbrModeDrain, b.mode == bbrModeProbeRtt, b.pacingGain
+}
+
 // ProbeRTTGain returns the gain SetProbeRTTGain set (Cuven: patch 29).
 func (b *bbrSender) ProbeRTTGain() float64 { return b.probeRttGain }
 
@@ -765,6 +792,10 @@ func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Durat
 	minRttExpired := b.minRtt != 0 && now.After(b.minRttTimestamp.Add(minRttExpiry))
 	if minRttExpired && b.mode != bbrModeProbeRtt {
 		b.minRttBeforeProbe = b.minRtt // Cuven: patch 29
+	}
+	if b.minRttConfirm && !minRttExpired && b.minRtt != 0 && b.mode != bbrModeProbeRtt &&
+		sampleMinRtt <= b.minRtt+minRttConfirmMargin(b.minRtt) { // Cuven: patch 36
+		b.minRttTimestamp = now
 	}
 	if minRttExpired || sampleMinRtt < b.minRtt || b.minRtt == 0 {
 		b.minRtt = sampleMinRtt

@@ -14,7 +14,10 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // The resume buffers of a session's flows, and of all sessions, have bounds: a flow on a live stream that would go
@@ -235,6 +238,26 @@ func TestRomeDefaultSender(t *testing.T) {
 		if n := installed.Load(); n != tc.want {
 			t.Fatalf("sender %q: installed %d times, want %d", tc.sender, n, tc.want)
 		}
+	}
+}
+
+// defaultCC is romecc's sender for -rome-quic-cc, with the experiment switches in force when it is made.
+func TestRomeDefaultCCLossTol(t *testing.T) {
+	t.Cleanup(func() { exp.Set("") })
+	s := &RomeServer{opts: RomeOptions{QUICSender: romecc.LossTol}}
+	if _, ok := s.defaultCC().(*losstol.BBR1); !ok {
+		t.Fatalf("losstol: %T, want *losstol.BBR1", s.defaultCC())
+	}
+	s.opts.QUICSender, s.bbr = romecc.BBR1, true
+	if !s.relayHasDefault() {
+		t.Fatal("bbr1 on a bbr relay: want the relay's own sender kept")
+	}
+	exp.Set("cc-rttconfirm")
+	if s.relayHasDefault() {
+		t.Fatal("bbr1 with cc-rttconfirm: the relay's BBRv1 is not Rome's")
+	}
+	if _, err := NewRomeServer(RomeOptions{QUICSender: "brutal"}); err == nil {
+		t.Fatal("NewRomeServer took the sender brutal")
 	}
 }
 

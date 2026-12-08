@@ -158,6 +158,9 @@ type sentPacketHandler struct {
 	// Only applies to the application-data packet number space.
 	numProbesToSend int
 
+	// Cuven: patch 37 (cuven_probe_ceiling.go).
+	cuvenProbe cuvenProbeCeiling
+
 	// The alarm timeout
 	alarm alarmTimer
 
@@ -325,6 +328,7 @@ func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotim
 		h.peerAddressValidated = true
 		h.setLossDetectionTimer(t)
 	}
+	h.cuvenHeardPacket(l) // Cuven: patch 37
 }
 
 func (h *sentPacketHandler) SentPacket(
@@ -841,7 +845,7 @@ func (h *sentPacketHandler) getPTOTimeAndSpace(now monotime.Time) (pto monotime.
 	}
 	if h.handshakeConfirmed && h.appDataPackets.numOutstanding > 0 &&
 		!h.appDataPackets.lastAckElicitingPacketTime.IsZero() {
-		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.getScaledPTO(true))
+		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.cuvenScaledPTO(now)) // Cuven: patch 37
 		if pto.IsZero() || (!t.IsZero() && t.Before(pto)) {
 			pto = t
 			encLevel = protocol.Encryption1RTT
@@ -1161,6 +1165,9 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
 	}
 	h.numProbesToSend += 2
+	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 37: one probe at the ceiling
+		h.numProbesToSend--
+	}
 	//nolint:exhaustive // We never arm a PTO timer for 0-RTT packets.
 	switch encLevel {
 	case protocol.EncryptionInitial:
