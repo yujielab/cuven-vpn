@@ -201,6 +201,8 @@ type https3Carrier struct {
 	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
 	// the tunnel wants it now (标准); nil without the grant.
 	trm func() bool
+	// reliable: data envelopes go as capsules on the request stream (R18 reliable carriage, reliable.go).
+	reliable bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -611,6 +613,18 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	if p.opts.trm != nil && carrier.features.Granted(cuventransport.NegTrm) {
 		carrier.trm = p.opts.trm
 	}
+	if mode := reliableCarriage.Load(); mode == reliableForce || (mode == reliableOn && carrier.features.Granted(cuventransport.NegRC)) {
+		// R18 reliable carriage (reliable.go): capsules on the request stream, under the loss-tolerant upload
+		// controller (installed as TCP-TERM's is; prototype: UplinkCCStatus reports it as TCPTermination).
+		carrier.reliable = true
+		if carrier.trm == nil {
+			carrier.trm = func() bool { return true }
+		}
+	} else if (mode == reliableOrdered && carrier.features.Granted(cuventransport.NegOrd)) || labLossTolerantUplink.Load() {
+		if carrier.trm == nil {
+			carrier.trm = func() bool { return true } // the loss-tolerant upload controller alone
+		}
+	}
 	carrier.applyAtConnect(p.opts.cc)
 	carrier.resume.sample(liveCtx.Done(), connection)
 	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
@@ -673,6 +687,15 @@ func (s *https3Carrier) receiveCapsules() {
 		if err != nil {
 			return
 		}
+		if s.reliable {
+			// Reliable carriage: a full queue holds the stream (QUIC flow control), it never drops.
+			select {
+			case s.incoming <- slices.Clone(envelope):
+			case <-s.ctx.Done():
+				return
+			}
+			continue
+		}
 		if len(s.incoming) < cap(s.incoming) {
 			s.enqueue(slices.Clone(envelope))
 		}
@@ -713,7 +736,7 @@ func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.pu
 
 // sealHeadroom and writeSealed make the carrier a sealedWriter (H1).
 func (s *https3Carrier) sealHeadroom() int {
-	if !s.sealed || s.owned == nil {
+	if !s.sealed || s.owned == nil || s.reliable {
 		return -1
 	}
 	return s.writer.prefix
@@ -820,6 +843,7 @@ func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
 	var rttUpdated time.Time
 	var popped uint64
+	var capsule []byte
 	for {
 		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
@@ -846,6 +870,11 @@ func (s *https3Carrier) writeLoop() {
 			// more than 32 bytes). Keepalives, handshakes, probes, cover,
 			// capsules and stream frames stay under the congestion window.
 			s.count(cuventransport.SendConnectUDPPath(bypassWriter{s.writer}, envelope))
+		case s.reliable:
+			// R18 reliable carriage (reliable.go): the envelope goes as a capsule on the request stream.
+			if cuventransport.SendReliable(s.stream, envelope, s.reliableBacklog, s.ctx.Done(), &capsule) {
+				s.capsules.Add(1)
+			}
 		default:
 			s.count(cuventransport.SendConnectUDPPath(s.writer, envelope))
 		}

@@ -43,8 +43,9 @@ func symmetric(name string, rtt time.Duration, rate int64) speed.Path {
 // dies. Notify is when the client is told (NetworkChanged for Solomon; the WireGuard app's socket bump).
 type Scenario struct {
 	Key, Name string
-	// DegradeLoss is the first path's loss from T0 (0: none).
+	// DegradeLoss and DegradeRate are the first path's loss and rate limit (bits per second) from T0 (0: none).
 	DegradeLoss float64
+	DegradeRate int64
 	// Move and Kill are the offsets from T0 of the route move (with the notification) and of the first path's end.
 	Move, Kill time.Duration
 }
@@ -52,8 +53,8 @@ type Scenario struct {
 // Scenarios are the cell's two handovers.
 var Scenarios = []Scenario{
 	{Key: "bbm", Name: "break-before-make: the Wi-Fi path dies at T0 and the system moves to cellular at once"},
-	{Key: "mbb", Name: "make-before-break: from T0 Wi-Fi loses 30 % of its packets; the system moves to cellular at T0+3 s; Wi-Fi dies at T0+5 s",
-		DegradeLoss: 0.30, Move: 3 * time.Second, Kill: 5 * time.Second},
+	{Key: "mbb", Name: "make-before-break: from T0 Wi-Fi is policed to 2 Mbit/s and loses 30 % of what passes; the system moves to cellular at T0+3 s; Wi-Fi dies at T0+5 s",
+		DegradeLoss: 0.30, DegradeRate: 2 * mbit, Move: 3 * time.Second, Kill: 5 * time.Second},
 }
 
 // Window is the span after T0 the figures cover.
@@ -177,6 +178,13 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		if err := speed.CheckVia(b, s); err != nil {
 			return harness(err)
 		}
+		if ctl != "" {
+			// The OS reports cellular as available beside Wi-Fi the whole time; only the warm standby prototype
+			// (speed.HandoverWarmEnv in the row's env) uses it.
+			if err := speed.HandoverSend(ctl, fmt.Sprintf("standby %s %d 2 5", paths.SecondDev, paths.SecondIndex)); err != nil {
+				return harness(err)
+			}
+		}
 		notify := func() {
 			switch {
 			case ctl != "":
@@ -211,7 +219,7 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		rec.T0 = t0.UnixNano()
 		var evErr error
 		if sc.DegradeLoss > 0 {
-			paths.Degrade(sc.DegradeLoss)
+			paths.Degrade(sc.DegradeLoss, sc.DegradeRate)
 			time.Sleep(time.Until(t0.Add(sc.Move)))
 			evErr = paths.MoveRoute()
 			rec.Moved = time.Now().UnixNano()
@@ -287,6 +295,8 @@ const penalty = float64(Window / time.Millisecond)
 //   - pre_mbit: goodput over the 3 s before T0;
 //   - goodput_mbit: goodput over the Window after T0;
 //   - stall_ms: the longest time inside the Window without a received byte;
+//   - recover_ms: from T0 to the start of the first 500 ms span (from T0+100 ms on) with at least half the second
+//     path's rate (10 Mbit/s): back at speed, on whichever path;
 //   - resume_ms: the end of the first silence after the last event (the first path's end), from T0: the first inner
 //     byte that can only have crossed the new path. It is measured from the first empty bucket at or after the
 //     kill, so bytes still in flight on the old path do not count. Window (10 000) when nothing arrived;
@@ -303,7 +313,7 @@ func Figures(rec *Record) {
 	if rec.Err != "" || len(rec.Samples) == 0 || rec.BucketNs == 0 {
 		switch rec.Measure {
 		case "down":
-			v["goodput_mbit"], v["stall_ms"], v["resume_ms"], v["survived"] = 0, penalty, penalty, 0
+			v["goodput_mbit"], v["stall_ms"], v["resume_ms"], v["survived"], v["recover_ms"] = 0, penalty, penalty, 0, penalty
 		case "new":
 			v["first_ok_ms"], v["ok_share"], v["outage_ms"] = penalty, 0, penalty
 		}
@@ -334,6 +344,17 @@ func Figures(rec *Record) {
 			}
 		}
 		v["stall_ms"] = float64(time.Duration(longest) * bucket / time.Millisecond)
+		// recover_ms: the start of the first 500 ms span, from T0+100 ms on, that carries at least half the second
+		// path's rate.
+		span := int(500 * time.Millisecond / bucket)
+		need := Second.Down.RateBps / 2 / 8 / 2 // bytes in 500 ms at half the rate
+		v["recover_ms"] = penalty
+		for i := i0 + int(100*time.Millisecond/bucket); i+span <= end; i++ {
+			if sum(i, i+span) >= need {
+				v["recover_ms"] = float64(time.Duration(i-i0) * bucket / time.Millisecond)
+				break
+			}
+		}
 		// The first silence at or after the kill, then the first byte after it.
 		k := at(rec.Killed)
 		for k < end && rec.Samples[k] != 0 {

@@ -501,7 +501,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				sessionCache:  caches.quicTLS,
 				tokenStore:    caches.tokens,
 				persona:       caches.persona,
-				client:        m.trm.features(quicFeatures(cfg, resolved.TunnelCC, features)),
+				client:        blockHopFeatures(m.trm.features(quicFeatures(cfg, resolved.TunnelCC, features))),
 				cc:            resolved.TunnelCC,
 			})
 			if err != nil {

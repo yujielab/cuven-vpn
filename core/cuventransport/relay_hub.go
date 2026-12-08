@@ -264,6 +264,19 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || granted.bits.Has(NegFEC) && !FECWithSplit {
 			granted.bits &^= NegSetOf(NegSpl)
 		}
+		// R18 reliable carriage (reliable_carriage.go): HTTPS/3 only (the TCP carrier is reliable already). A session
+		// granted rc sends nothing as a DATAGRAM, so loss repair, split envelopes and flow-start copies have no
+		// work: they are withdrawn rather than run over a reliable stream.
+		if !quic {
+			granted.bits &^= NegSetOf(NegRC, NegOrd)
+		}
+		if granted.bits.Has(NegRC) {
+			granted.bits &^= NegSetOf(NegFEC, NegSpl, NegDup, NegOrd)
+		}
+		// R18 ordered loss repair (fec_order.go) is a way to run fec: never without it.
+		if !granted.bits.Has(NegFEC) {
+			granted.bits &^= NegSetOf(NegOrd)
+		}
 		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
 		if !quic {
 			granted.bits &^= NegSetOf(NegTrm)
@@ -476,6 +489,17 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
 		defer session.fec.Close()
 	}
+	// R18 ordered loss repair: packets a gap's deadline releases come from the session's timer (fec_order.go).
+	var fecAsync chan []byte
+	if session.fec != nil && granted.bits.Has(NegOrd) {
+		fecAsync = make(chan []byte, fecOrderWindow)
+		session.fec.SetOrdered(func(m []byte) {
+			select {
+			case fecAsync <- m:
+			default:
+			}
+		})
+	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
@@ -569,6 +593,10 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		select {
 		case <-ctx.Done():
 			return
+		case m := <-fecAsync:
+			if forward(m) != nil {
+				return
+			}
 		case in := <-incoming:
 			kind, payload, err := codec.openInbound(ClientToServer, cleartext[:0], in)
 			if err != nil {
