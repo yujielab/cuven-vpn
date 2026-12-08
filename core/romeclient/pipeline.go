@@ -217,7 +217,7 @@ func (f *flow) restart(a *attachment, gen uint64) {
 		f.lose(errors.New("romeclient: the flow's first bytes are no longer kept"))
 		return
 	}
-	f.str, f.att, f.fresh = str, a, str
+	f.str, f.att, f.restartStr = str, a, str
 	upEOF := f.upEOF
 	f.mu.Unlock()
 	if len(resend) > 0 {
