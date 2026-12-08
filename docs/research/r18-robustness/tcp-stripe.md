@@ -56,11 +56,16 @@ One carrier session spread over up to N TLS connections to the relay's TCP port
 - **Receiver: a bounded resequencer.** Envelopes are released in the sender's order. A hole is waited for up to
   1.5 s or 1 MB of held envelopes, then given up on; an envelope that arrives after that is still delivered (the
   session's v4 codec accepts reordering within its window, as the HTTPS/3 carrier's does).
-- **Adaptive N.** With `SetTCPStripeAdaptive`, the session opens a further connection (one per half second at
-  most) only while the kernel reports loss: retransmissions on what it sends while envelopes wait, or segments
-  received out of order on what it receives (Linux `tcpi_rcv_ooopack`, Darwin `tcpi_rxoutoforderbytes`). After 30 s
-  without such a sample every joined connection is retired, without losing an envelope: the client ends the request
-  body, the relay answers with an end capsule, the client closes. A clean path therefore keeps one connection.
+- **Adaptive N.** With `SetTCPStripeAdaptive`, the client opens a further connection (one per half second at
+  most) only while a sender is losing packets that more connections would help with. Each end judges its own
+  sender from its kernel's counters, four times a second: at least 0.5 % of the segments of the last second were
+  retransmissions, on connections whose smoothed round trip stayed within 1.5× its minimum plus 10 ms (loss that
+  comes with a standing queue is the connection filling its own bottleneck: TCP Veno's test); such samples kept
+  coming for 1.5 s (a slow-start overshoot is one burst); and envelopes waited at some point in that second. The
+  client applies this to its own connections; the relay applies it to its side and tells the client with an empty
+  capsule (nothing is sent on a path without such loss). After 30 s without either, every joined connection is
+  retired without losing an envelope: the client ends the request body, the relay answers with an end capsule,
+  the client closes. A clean path therefore keeps one connection.
 - **Housekeeping.** A joined connection that dies is replaced; one whose write blocks for 10 s is closed and
   replaced; the first connection's death is the carrier's, as today.
 - **Repair across connections** (built, measured, off): the receiver asks for a hole that outlives a delay and the
@@ -80,6 +85,12 @@ Rows: 优先TCP (shipped), 条带A6 and 条带A12 (adaptive, at most 6 and 12 co
 runs it (both ends Reno), and the same with the Xray server's sockets on BBR (`FIELDLAB_VLESS_SERVER_CC=bbr`, a
 separate invocation on the same host and build). A second set at 3 % loss puts the client's carrier sockets and the
 Xray client on CUBIC (`CUVEN_TCP_CLIENT_CC`, `FIELDLAB_VLESS_CLIENT_CC`), the stand-in for an iPhone's kernel.
+
+The runs were split by what the host needs, not by what the rows need: the lossy upload cells (a few hundred
+packets a second) ran with an idle-priority busy loop on each CPU, the download and clean cells without. On this
+guest an idle vCPU wakes late, and the harness, whose void rule was not touched (bridge delivery lag p99 above
+0.5 ms), voided five of six low-rate runs without the loops; with them the high-rate cells void instead. Every
+kept run passed the harness's unchanged rule.
 
 `results/r18-robustness-tcp-stripe/analyse.py` computes the tables from the harness's JSON.
 
@@ -139,6 +150,13 @@ striping built here to get past one flow on the upload.
 | per-connection unsent low-water 2 KB (20 s windows) | 3.84 vs 4.00 | 11.8 vs 12.4 | no gain |
 | + repair across connections after 100 ms | 2.92 | 11.9 | a third of all envelopes were sent twice: at 3 % loss a hole older than 100 ms is the normal state, and the copies cost upload capacity |
 | relay CoDel target 50 ms / 500 ms (quick) | 3.95 / 3.98 vs 4.06 | 11.8 / 12.5 vs 11.2 | no upload effect; download within noise |
+
+**The first adaptive rule regressed the clean path** (n=10, `explore/11`): "grow while the kernel retransmits
+0.5 % with envelopes waiting, or receives 0.5 % out of order" opened 2 to 6 connections on the clean 20 Mbit/s
+path, because a Reno flow that fills a bottleneck retransmits about 1 % there by its own doing, and the relay's
+BBR overshoots at start. Upload 15.67 [15.21, 16.12] against 16.19 [16.08, 16.30] for the shipped carrier: −3 %,
+plus the connection pattern on a path that needs none. The rule of §2 (queue test, persistence, the relay judging
+its own side) replaced it; with it the clean path stayed on one connection in every validation run.
 
 `explore/01`–`05`, `09`, `10`. The first quick runs (10 s windows) understate everything that depends on the inner
 flow's ramp; the 20 s runs are the ones to read.
