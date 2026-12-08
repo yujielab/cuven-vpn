@@ -40,6 +40,8 @@ type BBR1 struct {
 	probing    bool
 	probeAcked int
 	probeLost  int
+	// probeChecks and probeResets count the loss probe's verdicts and the floor resets among them (ProbeStats).
+	probeChecks, probeResets int
 
 	// Config.PhaseAware: the inner BBRv1 overshot by design at some point of this round (hot) or the last (wasHot).
 	hot, wasHot bool
@@ -111,6 +113,7 @@ func (b *BBR1) Start(s congestion.State) {
 	b.roundStart = s.Now
 	b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin, b.rounds = 0, 0, 0, 0, 0
 	b.probing, b.probeAcked, b.probeLost = false, 0, 0
+	b.probeChecks, b.probeResets = 0, 0
 	b.hot, b.wasHot, b.learned = b.cfg.PhaseAware, b.cfg.PhaseAware, 0 // a start is STARTUP
 	b.published.Store(0)
 	b.pace = pacer{mss: max(s.MaxDatagramSize, 1200), rateFunc: b.PacingRate}
@@ -256,19 +259,79 @@ func (b *BBR1) endRound(now time.Time) {
 	b.rounds++
 	b.probing = b.floorEff() > 0 && b.cfg.ProbeEvery > 0 && b.rounds%b.cfg.ProbeEvery == 0
 	if n := b.probeAcked + b.probeLost; !b.probing && n > 0 {
-		f := b.floorEff()
-		if f == 0 {
-			b.probeAcked, b.probeLost = 0, 0
-		} else if n >= 64 && float64(n) >= 4/f {
-			if pl := float64(b.probeLost) / float64(n); pl < f/2 {
-				b.floor = pl
-			}
-			b.probeAcked, b.probeLost = 0, 0
-		}
+		b.checkProbe(n)
 	}
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
 }
+
+// checkProbe judges the loss probe's n packets against the floor. Without Config.ProbeTest the floor drops to the
+// probes' loss once they are at least 64 packets and 4/floor, if that loss is under half the floor. At a floor that
+// is the path's true loss this resets it falsely: 4/floor packets hold only four expected losses, and fewer than
+// two of them come about one probe in ten (9 % at 3 % loss in romecc's simulation).
+//
+// With Config.ProbeTest the floor drops only when the probes' loss is under half the floor and that many losses or
+// fewer would come with probability under probeAlpha if the floor were the path's loss (the binomial tail): a
+// sender's own overshoot (probes nearly loss-free against the floor) still resets it at the first verdict, and a
+// probe that is low by chance is kept and more probes added to it, up to probeMaxExpected expected losses, after
+// which it is dropped as consistent with the floor.
+func (b *BBR1) checkProbe(n int) {
+	f := b.floorEff()
+	if f == 0 {
+		b.probeAcked, b.probeLost = 0, 0
+		return
+	}
+	if n < 64 || float64(n) < 4/f {
+		return
+	}
+	pl := float64(b.probeLost) / float64(n)
+	if !b.cfg.ProbeTest {
+		b.probeChecks++
+		if pl < f/2 {
+			b.floor = pl
+			b.probeResets++
+		}
+		b.probeAcked, b.probeLost = 0, 0
+		return
+	}
+	if pl < f/2 && binomialCDF(b.probeLost, n, f) < probeAlpha {
+		b.probeChecks++
+		b.probeResets++
+		b.floor = pl
+		b.probeAcked, b.probeLost = 0, 0
+		return
+	}
+	if pl >= f/2 || float64(n)*f >= probeMaxExpected {
+		b.probeChecks++
+		b.probeAcked, b.probeLost = 0, 0
+	}
+}
+
+// Config.ProbeTest: the false reset rate allowed per verdict, and how many expected losses a low probe may gather
+// before it is judged consistent with the floor.
+const (
+	probeAlpha       = 0.005
+	probeMaxExpected = 64
+)
+
+// binomialCDF is P(X ≤ k) for X ~ Binomial(n, p), 0 < p < 1.
+func binomialCDF(k, n int, p float64) float64 {
+	if k >= n {
+		return 1
+	}
+	// pmf(0) = (1−p)^n; pmf(i+1) = pmf(i)·(n−i)/(i+1)·p/(1−p), in logs against underflow for large n.
+	lq, r := math.Log1p(-p), math.Log(p)-math.Log1p(-p)
+	logPMF, sum := float64(n)*lq, 0.0
+	for i := 0; i <= k; i++ {
+		sum += math.Exp(logPMF)
+		logPMF += math.Log(float64(n-i)) - math.Log(float64(i+1)) + r
+	}
+	return math.Min(sum, 1)
+}
+
+// ProbeStats returns how many verdicts the loss probe gave since the start and how many of them reset the floor.
+// For tests and diagnosis; it must be called on the connection's run loop (or after it ended).
+func (b *BBR1) ProbeStats() (checks, resets int) { return b.probeChecks, b.probeResets }
 
 func (b *BBR1) Window() int {
 	if !b.compensating() {

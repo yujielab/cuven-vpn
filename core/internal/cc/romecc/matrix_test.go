@@ -40,6 +40,7 @@ var simRows = []simRow{
 	{name: "bbrq+confirm+drain", sender: BBRQ, exp: "cc-rttconfirm,cc-drain"},
 	{name: "losstol plain", sender: LossTol, exp: "cc-lt-plain"},
 	{name: "losstol", sender: LossTol},
+	{name: "losstol+ptest", sender: LossTol, exp: "cc-lt-ptest"},
 	{name: "losstol+confirm", sender: LossTol, exp: "cc-rttconfirm"},
 	{name: "lt+confirm+probe64", sender: LossTol, exp: "cc-rttconfirm,cc-lt-probe=64"},
 	{name: "lt+confirm+drain", sender: LossTol, exp: "cc-rttconfirm,cc-drain"},

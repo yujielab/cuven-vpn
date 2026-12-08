@@ -88,6 +88,10 @@ type Config struct {
 	// few packets queued to cover it. The queue this builds is bounded by BBRv1's window and emptied by PROBE_BW's
 	// drain, so it wants the inner BBRv1's drain-to-target.
 	PaceBias float64
+	// ProbeTest resets the floor from the loss probe only on significant evidence (BBR1.checkProbe): the probes'
+	// loss under half the floor, and that unlikely (under probeAlpha) if the floor were the path's loss. Without it a
+	// floor equal to the path's loss is reset by chance about one probe verdict in ten.
+	ProbeTest bool
 }
 
 func (c Config) withDefaults() Config {
