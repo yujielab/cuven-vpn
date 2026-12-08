@@ -43,7 +43,11 @@ tears down its relay-to-dest path differently from how the real site's stack rej
 - REALITY could reduce the divergence with a more faithful dest / teardown.
 - Applies only to **Solomon-on-a-domain**, not bare-IP (bare-IP has its own no-SNI tell).
 - Upper-bound adversary: the censor must hold a reference of the exact borrowed site (plausible for a popular SNI).
-- Loopback, xray-version-dependent (v1.260327.0).
+- Loopback, xray-version-dependent (v1.260327.0), **and reference-stack-dependent**: the lab reference is a Go
+  TLS server (resets on garbage); REALITY ends with eof. Against a different borrowed-site stack (nginx,
+  Cloudflare) the *specific* garbage-4096 divergence could differ or vanish. The **structural** asymmetry (Reality
+  can diverge from the real site at all; Solomon-on-domain cannot, being authoritative) does not depend on the
+  stack; the specific probe that exposes it does.
 
 Net: the active-probing tie (both proxy=false under the standard `ConformanceProber`) breaks in Solomon-on-domain's
 favour under a reference-having adversary — a real, reproducible distinguisher, at **medium** confidence and
