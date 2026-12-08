@@ -165,7 +165,7 @@ func stripeWanted() int {
 // askStripe adds NEG stp to the carrier's request while the switch is on. The positions travel in a fixed-width
 // item, so the request is as long as without it.
 func (c *tcpCarrier) askStripe() {
-	if stripeWanted() > 0 && c.opts.client.Negotiates {
+	if stripeWanted() > 0 {
 		c.opts.client.Bits = c.opts.client.Bits.With(cuventransport.NegStp)
 	}
 }

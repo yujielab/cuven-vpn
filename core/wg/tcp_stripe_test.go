@@ -158,7 +158,7 @@ func TestTCPStripeThroughRelay(t *testing.T) {
 	before := ReadTCPStripeStats()
 	joinsBefore := cuventransport.StripeRelayCounters.Joins.Load()
 	relay := stripeStartRelay(t)
-	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true}))
+	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
 	tcpProbe(t, carrier, codec)
 	stripeWaitMembers(t, carrier, 4)
 	stripeExchange(t, relay, carrier, codec, 0, 3000)
@@ -216,7 +216,7 @@ func TestTCPStripeNeedsBothEnds(t *testing.T) {
 			if switches[0] == 0 {
 				relay = tcpStartRelay(t, cuventransport.HTTPS3Options{}) // without -tcp-stripe a relay does not offer stp
 			}
-			carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true}))
+			carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
 			tcpProbe(t, carrier, codec)
 			stripeExchange(t, relay, carrier, codec, 0, 200)
 			if stats := ReadTCPStripeStats(); stats.Sessions != before.Sessions || stats.Joined != before.Joined {
@@ -231,7 +231,7 @@ func TestTCPStripeNeedsBothEnds(t *testing.T) {
 func TestTCPStripeJoinNeedsTheSession(t *testing.T) {
 	stripeSwitches(t, 2, 2)
 	relay := stripeStartRelay(t)
-	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true})
+	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}})
 	carrier, codec := tcpOpen(t, o)
 	stripeWaitMembers(t, carrier, 2)
 	session := tcpStripeCounters.newest.Load()
@@ -312,7 +312,7 @@ func TestTCPStripeAdaptiveStaysSingle(t *testing.T) {
 	SetTCPStripeAdaptive(true)
 	before := ReadTCPStripeStats()
 	relay := stripeStartRelay(t)
-	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true}))
+	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
 	stripeExchange(t, relay, carrier, codec, 0, 2000)
 	time.Sleep(3 * stripeSample)
 	stripeExchange(t, relay, carrier, codec, 2000, 2000)

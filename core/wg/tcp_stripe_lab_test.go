@@ -167,7 +167,7 @@ func stripeObserve(t *testing.T, relay *tcpRelay, name, label string) (*trace.Tr
 			go func() { _, _ = io.Copy(c, &capture.Conn{Conn: b, Rec: rec, Dir: trace.Up, Flow: flow}); c.Close() }()
 		}
 	}()
-	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}, Negotiates: true})
+	o := relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}})
 	o.endpoint = netip.MustParseAddrPort(ln.Addr().String())
 	carrier, codec := tcpOpen(t, o)
 	started := time.Now()
