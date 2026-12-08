@@ -62,14 +62,33 @@ func lossArm(arm string) (relay func(*cuventransport.RelayConfig), reset func())
 	return relay, reset
 }
 
-// SetLossArmExtra applies the "+name" suffixes of an arm (variants under test). Unknown names are ignored.
-var SetLossArmExtra = func(arm string, on bool) {}
+// SetLossArmExtra applies the "+name" suffixes of an arm: +aqmN (the reliable sender's CoDel scale N), +minN
+// (the reliable-carriage small-message bound N). Unknown names are ignored.
+func SetLossArmExtra(arm string, on bool) {
+	_, extras, _ := strings.Cut(arm, "+")
+	for _, x := range strings.Split(extras, "+") {
+		switch {
+		case strings.HasPrefix(x, "aqm"):
+			n, _ := strconv.Atoi(x[3:])
+			if !on {
+				n = 8
+			}
+			cuventransport.SetReliableAQMScale(n)
+		case strings.HasPrefix(x, "min"):
+			n, _ := strconv.Atoi(x[3:])
+			if !on {
+				n = cuventransport.ReliableMinMessage
+			}
+			cuventransport.SetReliableMin(n)
+		}
+	}
+}
 
 func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uint64) (mbit float64, retx int, warmup time.Duration) {
 	relayOpt, reset := lossArm(arm)
 	defer reset()
 	synctest.Test(t, func(t *testing.T) {
-		imp := Impairment{RateBps: 20e6, Delay: 40 * time.Millisecond, Loss: loss, Overhead: 28}
+		imp := Impairment{RateBps: 20e6, Delay: time.Duration(envInt("SIM_OWD_MS", 40)) * time.Millisecond, Loss: loss, Overhead: 28}
 		path := NewPath(imp, imp, seed)
 		stack, err := StartStackWith(path, StackOptions{Relay: relayOpt})
 		if err != nil {
@@ -92,7 +111,7 @@ func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uin
 		if dir == "down" {
 			receiver, sender = client, server
 		}
-		r := TCPTransfer(receiver, sender, TCPOptions{Bytes: 1 << 30, MSS: 1200, CC: Cubic, Deadline: time.Duration(secs) * time.Second, Trace: lossTrace()})
+		r := TCPTransfer(receiver, sender, TCPOptions{Bytes: 1 << 30, MSS: 1200, CC: Cubic, Deadline: time.Duration(secs) * time.Second, Trace: lossTrace(), NoHyStart: os.Getenv("SIM_NOHYSTART") == "1"})
 		cancel()
 		stack.Close()
 		_ = path.Endpoint(0).Close()
