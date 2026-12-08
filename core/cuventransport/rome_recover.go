@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
@@ -46,6 +47,20 @@ const romeCoalesceExp = "coalesce-relay"
 // larger value costs both sides less CPU per GB and lets the client keep more unacknowledged uplink. The client's
 // side is ack-every.
 const romeAckExp = "ack-every-relay"
+
+// readahead-relay (rome-cpu): a carrier Q flow's upload is read through quic-go patch 44 (http3.Stream.SetReadAhead):
+// DATA frame headers are parsed from a read-ahead buffer, and one Read returns every DATA frame that has arrived, so
+// the destination gets one write per batch. The product client writes about one TCP segment per DATA frame, so
+// without it the relay parses a frame and writes to the destination once per received packet: about twice HY2's
+// write syscalls on a 20 Mbit/s upload. The bytes are unchanged; only how many reads and writes carry them.
+const romeReadAheadExp = "readahead-relay"
+
+// romeReadAhead applies readahead-relay to a flow's stream before its body is read.
+func romeReadAhead(str *http3.Stream) {
+	if exp.On(romeReadAheadExp) {
+		str.SetReadAhead()
+	}
+}
 
 // romeAckThreshold is romeAckEvery or the experiment's value.
 func romeAckThreshold() uint64 {

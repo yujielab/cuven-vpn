@@ -22,5 +22,8 @@
 // ROMECOST_EXP is the Rome experiment set of relay and client (core/rome/exp); ROMECOST_RESUME_SESSION_KB sets the
 // relay's -rome-resume-session-kb. ROMECOST_SYSTEMS (rome,hy2),
 // ROMECOST_CELLS (dl20,dlmax,ul20,ulmax,idle,flows10) and ROMECOST_PROFILE=dir (the Rome relay's and client's CPU
-// and heap profiles) choose what runs.
+// and heap profiles, and, for a paced cell, the hysteria server's over the transfer when HYSTERIA_BIN was built with
+// -tags pprof; HYSTERIA_CLIENT_BIN then names a build without it for the client, as only one process can serve
+// pprof's :6060) choose what runs. ROMECOST_UP_WRITE caps an upload's writes: 1240 writes one TCP segment at a
+// time, as the product client's netstack hands the uplink to its flow, one HTTP/3 DATA frame each.
 package romecost

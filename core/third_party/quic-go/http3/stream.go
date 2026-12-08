@@ -88,7 +88,7 @@ func (s *Stream) Read(b []byte) (int, error) {
 	s.addQlogProducer()
 	defer s.removeQlogProducer()
 
-	if !s.frameParser.HasMoreData() {
+	if !s.frameParser.HasMoreData() && !s.readAheadNext() { // Cuven: patch 44
 	parseLoop:
 		for {
 			frame, err := s.frameParser.ParseNext(s.qlogger)
@@ -133,6 +133,9 @@ func (s *Stream) Read(b []byte) (int, error) {
 	}
 
 	n, err := s.frameParser.Read(b)
+	if err == nil && n > 0 {
+		return s.readMore(b, n) // Cuven: patch 44 (SetReadAhead); returns at once without it
+	}
 	return n, maybeReplaceError(err)
 }
 
