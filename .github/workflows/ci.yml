@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, rome, solomon]
     # Version tags (release.yml's pattern): the whole run, and the perf job, on the released tree.
     tags: ['v*']
   # Weekly on the default branch (main), for the perf job; every other job runs too, except the iOS build.
