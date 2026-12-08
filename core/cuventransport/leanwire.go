@@ -57,12 +57,13 @@ func (p *LeanBulkPolicy) PacketSize(size, max int, ackOnly bool) int {
 }
 
 // LeanEnvelopePolicy is the lean wire's envelope SizePolicy: a Data envelope of leanFloor bytes and more keeps its
-// size; every other envelope goes to Inner (nil: the default buckets).
+// size, as does a SeqData one (loss repair's numbered Data, when a row turns it on); every other envelope goes to
+// Inner (nil: the default buckets).
 type LeanEnvelopePolicy struct{ Inner SizePolicy }
 
 // TargetSize implements SizePolicy.
 func (p LeanEnvelopePolicy) TargetSize(direction Direction, kind Kind, minWire, maxWire int) int {
-	if kind == Data && minWire >= leanFloor {
+	if (kind == Data || kind == SeqData) && minWire >= leanFloor {
 		return minWire
 	}
 	if p.Inner == nil {

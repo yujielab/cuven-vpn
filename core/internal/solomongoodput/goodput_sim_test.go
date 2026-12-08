@@ -226,8 +226,15 @@ type dfEndpoint struct{ *sim.Endpoint }
 
 func (dfEndpoint) CuvenDropsOversize() bool { return true }
 
+// pathLoss is the random loss on both directions (SOLOMON_GOODPUT_LOSS, percent; default 0: the clean cells).
+var pathLoss = func() float64 {
+	v, _ := strconv.ParseFloat(os.Getenv("SOLOMON_GOODPUT_LOSS"), 64)
+	return v / 100
+}()
+
 func path(seed uint64) *sim.Path {
-	imp := sim.Impairment{RateBps: rateBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond}
+	imp := sim.Impairment{RateBps: rateBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond,
+		Loss: pathLoss}
 	return sim.NewPath(imp, imp, seed)
 }
 
@@ -660,8 +667,8 @@ func TestSolomonGoodput(t *testing.T) {
 		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal()}},
 	}
 	lean := solomonPrefix + tunMTU + 26
-	t.Logf("20 Mbit/s, 80 ms RTT, 1 BDP queue, n=%d; ceilings: stream 1452 B %.2f; h3 in a 1280 TUN shipped (1452 B) %.2f, lean (%d B) %.2f",
-		n, streamCeiling(1452), h3Ceiling(1452), lean, h3Ceiling(lean))
+	t.Logf("20 Mbit/s, 80 ms RTT, %.0f %% loss, 1 BDP queue, n=%d; ceilings: stream 1452 B %.2f; h3 in a 1280 TUN shipped (1452 B) %.2f, lean (%d B) %.2f",
+		pathLoss*100, n, streamCeiling(1452), h3Ceiling(1452), lean, h3Ceiling(lean))
 	t.Logf("%-5s %-24s %12s %10s %12s %8s %8s", "cell", "row", "5-25s Mbit/s", "queue ms", "pl/wire", "lost", "drops")
 	only := os.Getenv("SOLOMON_GOODPUT_CELLS")
 	for _, c := range cells {

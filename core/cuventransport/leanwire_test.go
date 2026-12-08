@@ -29,6 +29,9 @@ func TestLeanEnvelopePolicy(t *testing.T) {
 	if got := p.TargetSize(ServerToClient, Data, 1333, 1420); got != 1333 {
 		t.Fatalf("bulk Data envelope padded to %d", got)
 	}
+	if got := p.TargetSize(ServerToClient, SeqData, 1338, 1420); got != 1338 {
+		t.Fatalf("bulk SeqData envelope padded to %d", got)
+	}
 	if got := BucketSize(0, 1333, 1420); got <= 1333 {
 		t.Fatalf("the default buckets left 1333 at %d; the test's premise is gone", got)
 	}
