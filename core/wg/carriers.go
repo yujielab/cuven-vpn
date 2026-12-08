@@ -149,6 +149,10 @@ type carrierManager struct {
 	recentCopies dupSeen
 	// trm is TCP-TERM's state (tcpterm.go), nil when off.
 	trm *tcpTerm
+	// flightWritten, with the speculative first flight (tcpterm_speculative.go), is closed when the tunnel's first
+	// HTTPS/3 CONNECT-UDP request has been written; nil otherwise.
+	flightWritten     chan struct{}
+	flightWrittenOnce sync.Once
 	// addressRace runs the staggered address race (Config.AddressRace, DESIGN19 REL-A).
 	addressRace bool
 	// sequentialCarriers starts a carrier only after the one before it failed (Config.SequentialCarriers): no two

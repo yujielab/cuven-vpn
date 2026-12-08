@@ -168,6 +168,18 @@ func serveSolomon(spec string) error {
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
+	// r18 latency's proposals, each off unless its row's Env turns it on.
+	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
+		wg.SetTCPTermEarlyWindow(true)
+	}
+	// r18 cold connect: the speculative first flight. CUVEN_SPECULATIVE=1 turns the switch on;
+	// CUVEN_SPECULATIVE_GRANTED=1 is the app's remembered bit ("this relay granted spc last time").
+	if os.Getenv("CUVEN_SPECULATIVE") == "1" {
+		mobile.SetSpeculativeFirstFlight(true)
+	}
+	if os.Getenv("CUVEN_SPECULATIVE_GRANTED") == "1" {
+		mobile.SetRelayGrantedSpeculative(true)
+	}
 	if x := c.Experiments; x != nil {
 		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
 	}
