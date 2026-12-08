@@ -393,6 +393,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		inner = profile.NewWirePolicy(profile.Active(), false, 0)
 	}
 	switch {
+	case opts.Rome != nil && romeNoFullPad(): // rome_goodput.go: experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = romeBulkKeep{inner}
+		}
 	case !opts.NoFullPad:
 		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
 	case inner != nil:
@@ -408,6 +412,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
 		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
 		config.Allow0RTT = opts.Rome.opts.EarlyData
+		romeGoodputQUIC(config) // rome_goodput.go: experiment switches, off by default
 	}
 	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a
