@@ -252,6 +252,9 @@ func handoverBefore(e *mobile.Engine) error {
 	if mode, _ := strconv.Atoi(os.Getenv(HandoverWarmEnv)); mode != 0 {
 		wg.EnableWarmStandby(mode)
 	}
+	if os.Getenv(HandoverYieldEnv) == "1" {
+		wg.EnableStallYield(true)
+	}
 	return handoverCommand(e, "net "+strings.ReplaceAll(spec, ",", " "))
 }
 
@@ -377,6 +380,9 @@ func timeline(ctx context.Context, job Job) (Result, error) {
 // always); unset or 0 leaves it off.
 const HandoverWarmEnv = "CUVEN_WARM_STANDBY"
 
+// HandoverYieldEnv turns on wg.EnableStallYield for a handover row's client ("1").
+const HandoverYieldEnv = "CUVEN_STALL_YIELD"
+
 // handoverExtra runs the prototypes' control verbs: "standby <dev> <index> <type> <flags>" names the standby path
 // (the warm standby prototype, wg/carriers_warm.go).
 func handoverExtra(e *mobile.Engine, f []string) error {
@@ -442,4 +448,35 @@ func train(ctx context.Context, job Job) (Result, error) {
 		r.Samples[i] = lat[i].Load()
 	}
 	return r, nil
+}
+
+// StallEvent is one bridge stall (an episode of delivery lag above LateLag): when it began, in which direction and
+// how late its first packet was. The handover runner quotes them in a void run's reason, to tell a host stall from
+// something the events caused.
+type StallEvent struct {
+	At  time.Time
+	Up  bool
+	Lag time.Duration
+}
+
+var stallLog struct {
+	mu     sync.Mutex
+	events []StallEvent
+}
+
+func (h *health) noteStall(up bool, d time.Duration) {
+	stallLog.mu.Lock()
+	if len(stallLog.events) < 256 {
+		stallLog.events = append(stallLog.events, StallEvent{At: time.Now(), Up: up, Lag: d})
+	}
+	stallLog.mu.Unlock()
+}
+
+// TakeStalls returns the stalls noted since the last call (process-wide: one bridge runs at a time).
+func TakeStalls() []StallEvent {
+	stallLog.mu.Lock()
+	defer stallLog.mu.Unlock()
+	ev := stallLog.events
+	stallLog.events = nil
+	return ev
 }

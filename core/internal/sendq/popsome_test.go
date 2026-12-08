@@ -2,6 +2,7 @@ package sendq
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,7 +22,7 @@ func TestPopSomeSharesOneQueue(t *testing.T) {
 		writers.Go(func() {
 			for {
 				var batch []int
-				if !q.PopSome(done, func(data []byte, cover bool) bool {
+				if !q.PopSome(done, nil, func(data []byte, cover bool) bool {
 					if cover {
 						t.Error("cover taken while data waited")
 					}
@@ -79,12 +80,12 @@ func TestPopSomeCoverAfterData(t *testing.T) {
 		got = append(got, map[bool]string{false: "data:", true: "cover:"}[cover]+string(data))
 		return true
 	}
-	if !q.PopSome(nil, take) || len(got) != 3 || got[0] != "data:d1" || got[1] != "data:d2" || got[2] != "cover:c" {
+	if !q.PopSome(nil, nil, take) || len(got) != 3 || got[0] != "data:d1" || got[1] != "data:d2" || got[2] != "cover:c" {
 		t.Fatalf("took %v", got)
 	}
 	done := make(chan struct{})
 	result := make(chan bool, 1)
-	go func() { result <- q.PopSome(done, take) }()
+	go func() { result <- q.PopSome(done, nil, take) }()
 	select {
 	case <-result:
 		t.Fatal("PopSome returned on an empty queue")
@@ -93,5 +94,32 @@ func TestPopSomeCoverAfterData(t *testing.T) {
 	close(done)
 	if <-result {
 		t.Fatal("PopSome reported items after done")
+	}
+}
+
+// TestPopSomePending: a writer waiting on an empty queue returns for other work when Wake announces it.
+func TestPopSomePending(t *testing.T) {
+	q := New(8, 4)
+	done := make(chan struct{})
+	defer close(done)
+	var work atomic.Bool
+	result := make(chan bool, 1)
+	go func() {
+		result <- q.PopSome(done, work.Load, func([]byte, bool) bool { t.Error("took an item"); return false })
+	}()
+	select {
+	case <-result:
+		t.Fatal("PopSome returned without work")
+	case <-time.After(20 * time.Millisecond):
+	}
+	work.Store(true)
+	q.Wake()
+	select {
+	case ok := <-result:
+		if !ok {
+			t.Fatal("PopSome reported done")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Wake did not wake the writer")
 	}
 }
