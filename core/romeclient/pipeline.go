@@ -90,7 +90,7 @@ func (s *Session) startOffering(ctx context.Context) error {
 	done := make(chan error, 1)
 	crash.Go("romeclient.start", func() {
 		defer cancel()
-		a, err := s.attach(actx, startFresh)
+		a, err := s.attach(actx, startFresh, nil)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil && s.ctx.Err() == nil && errors.Is(err, context.Canceled) {
 				err = cerr

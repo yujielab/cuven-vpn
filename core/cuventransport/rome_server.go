@@ -391,6 +391,7 @@ func (s *RomeServer) serveH3(w http.ResponseWriter, r *http.Request, slot *https
 		w.WriteHeader(status)
 		return true
 	case session:
+		romeProbeDemand(conn, true)
 		s.serveSession(w, r, rc)
 	default:
 		s.serveTCPFlow(w, r, rc)
