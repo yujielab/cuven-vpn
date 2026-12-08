@@ -61,13 +61,20 @@ func getUplink(addr netip.AddrPort, now time.Time) (uplinkSample, bool) {
 	return s, true
 }
 
-// startUplinkResume arms conn with what was remembered for addr and samples conn while it lives (cc-resume only).
-func startUplinkResume(conn *quic.Conn, addr netip.AddrPort) {
+// startUplinkResume arms conn with what was remembered for addr once settled closes (the uplink sender is
+// installed: up-cc), and samples conn while it lives (cc-resume only).
+func startUplinkResume(conn *quic.Conn, addr netip.AddrPort, settled <-chan struct{}) {
 	if !exp.On(expCCResume) {
 		return
 	}
 	if s, ok := getUplink(addr, time.Now()); ok {
-		conn.ArmCarefulResume(s.cwnd, s.rtt) // waits for the handshake's confirmation itself
+		go func() {
+			select {
+			case <-settled:
+				conn.ArmCarefulResume(s.cwnd, s.rtt) // waits for the handshake's confirmation itself
+			case <-conn.Context().Done():
+			}
+		}()
 	}
 	go sampleUplink(conn, addr)
 }

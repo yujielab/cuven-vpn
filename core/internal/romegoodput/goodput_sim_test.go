@@ -18,6 +18,7 @@ package romegoodput
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -34,7 +35,9 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/internal/sim"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
@@ -55,12 +58,14 @@ const (
 type row struct {
 	name             string
 	client, server   quic.Config
-	h3Data           bool // each write is an HTTP/3 DATA frame
-	fullPad          bool // the relay's FullPad policy on the server's packets
-	bulkKeep         bool // nofullpad: packets of 1100 B and more keep their size, smaller ones get the wire policy
-	wire             bool // the relay's profile wire policy (on by default), under FullPad when both
-	datagramPrefix   int  // bytes before a UDP payload in a DATAGRAM frame
-	receivePacketMax int  // quic.SetMaxReceivePacketSize (0: 1452)
+	h3Data           bool   // each write is an HTTP/3 DATA frame
+	fullPad          bool   // the relay's FullPad policy on the server's packets
+	bulkKeep         bool   // nofullpad: packets of 1100 B and more keep their size, smaller ones get the wire policy
+	wire             bool   // the relay's profile wire policy (on by default), under FullPad when both
+	datagramPrefix   int    // bytes before a UDP payload in a DATAGRAM frame
+	receivePacketMax int    // quic.SetMaxReceivePacketSize (0: 1452)
+	cc               string // romecc sender on both ends (the relay's -rome-quic-cc, the client's up-cc); "": BBRv1
+	exp              string // core/rome/exp switches in force while the row runs (read by romecc.New)
 }
 
 func romeRow(name string, pmtu1500, ackdec, nofullpad bool) row {
@@ -78,6 +83,19 @@ func romeRow(name string, pmtu1500, ackdec, nofullpad bool) row {
 	if ackdec {
 		r.client.AckDecimation, r.server.AckDecimation = true, true
 	}
+	return r
+}
+
+// romeAllOn is the final row's combination as far as the emulation reaches it: pmtu1500, ackdec and nofullpad;
+// udpfec's envelope on every UDP payload (FEC data flow ID 2^32 as an 8-byte varint, sequence number 4, TLV length
+// 1, then the flow ID: 15 bytes behind the quarter stream ID instead of 2; no repairs on a clean path); and the cc
+// session's losstol sender with its switches, uplink and downlink. connect, recovery and page switches change nothing
+// on a clean bulk path.
+func romeAllOn() row {
+	r := romeRow("Rome all-on (udpfec, losstol)", true, true, true)
+	r.datagramPrefix = 15
+	r.cc = "losstol"
+	r.exp = "pmtu1500,ackdec,nofullpad,udpfec,cc-rttconfirm,cc-lt-probe=64,cc-lt-police,low-queue,losstol"
 	return r
 }
 
@@ -225,6 +243,21 @@ func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln 
 	server = <-accepted
 	if server == nil {
 		t.Fatal("not accepted")
+	}
+	if r.cc != "" {
+		for _, c := range []*quic.Conn{client, server} {
+			ctrl := romecc.New(r.cc)
+			for {
+				err := c.SetInitialCongestionControl(ctrl)
+				if !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
+					if err != nil {
+						t.Fatalf("install %s: %v", r.cc, err)
+					}
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
 	}
 	return client, server, ln
 }
@@ -571,13 +604,14 @@ func meanSD(xs []float64) (float64, float64) {
 
 // TestGoodput prints, per cell and row, the mean ± SD over n seeds.
 func TestGoodput(t *testing.T) {
-	t.Cleanup(func() { quic.SetMaxReceivePacketSize(0) })
+	t.Cleanup(func() { quic.SetMaxReceivePacketSize(0); exp.Set("") })
 	n := 3
 	if v, err := strconv.Atoi(os.Getenv("ROME_GOODPUT_N")); err == nil && v > 0 {
 		n = v
 	}
 	rows := []row{hy2Row(), romeRow("Rome", false, false, false), romeRow("Rome+pmtu1500", true, false, false),
-		romeRow("Rome+pmtu1500+ackdec", true, true, false), romeRow("Rome+pmtu1500+ackdec+nofullpad", true, true, true)}
+		romeRow("Rome+pmtu1500+ackdec", true, true, false), romeRow("Rome+pmtu1500+ackdec+nofullpad", true, true, true),
+		romeAllOn()}
 	cells := []struct {
 		name string
 		run  func(*testing.T, row, uint64) result
@@ -601,6 +635,7 @@ func TestGoodput(t *testing.T) {
 		for _, r := range rows {
 			var g0, g10, g20, tl, q, rev, eff, lost []float64
 			size := 0
+			exp.Set(r.exp)
 			for i := range n {
 				res := c.run(t, r, uint64(1000+i))
 				g0, g10, g20 = append(g0, res.early), append(g10, res.quick), append(g20, res.full)
@@ -636,7 +671,7 @@ type startupRun struct {
 // whose rate is now laterBps.
 func startup(t *testing.T, r row, seed uint64, up, resume bool, laterBps int64) (out startupRun) {
 	synctest.Test(t, func(t *testing.T) {
-		p := path(seed)
+		var p *sim.Path
 		run := func(d time.Duration, arm func(*quic.Conn)) (*meter, *quic.Conn, uint64, time.Duration) {
 			client, server, ln := connectLn(t, r, p)
 			defer ln.Close()
@@ -680,11 +715,15 @@ func startup(t *testing.T, r row, seed uint64, up, resume bool, laterBps int64) 
 		}
 		var arm func(*quic.Conn)
 		if resume {
+			p = path(seed + 100) // the remembered connection's path; only its window and RTT carry over
 			_, _, cwnd, rtt := run(8*time.Second, nil)
+			p.Endpoint(0).Close()
+			p.Endpoint(1).Close()
 			out.resumedWindow = cwnd
 			arm = func(c *quic.Conn) { c.ArmCarefulResume(cwnd, rtt) }
 			time.Sleep(time.Second)
 		}
+		p = path(seed)
 		if laterBps != rateBps {
 			imp := sim.Impairment{RateBps: laterBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond}
 			p.Set(imp, imp)
@@ -709,7 +748,9 @@ func TestStartup(t *testing.T) {
 	if v, err := strconv.Atoi(os.Getenv("ROME_GOODPUT_N")); err == nil && v > 0 {
 		n = v
 	}
-	rome := romeRow("Rome+pmtu1500+ackdec+nofullpad", true, true, true)
+	rome := romeAllOn()
+	exp.Set(rome.exp)
+	t.Cleanup(func() { exp.Set("") })
 	cases := []struct {
 		name   string
 		r      row
@@ -717,8 +758,8 @@ func TestStartup(t *testing.T) {
 		later  int64
 	}{
 		{"HY2-shape cold", hy2Row(), false, rateBps},
-		{"Rome cold", rome, false, rateBps},
-		{"Rome resumed", rome, true, rateBps},
+		{"Rome all-on cold", rome, false, rateBps},
+		{"Rome all-on resumed", rome, true, rateBps},
 		{"Rome resumed, rate now 5M", rome, true, rateBps / 4},
 		{"HY2-shape cold, rate 5M", hy2Row(), false, rateBps / 4},
 	}

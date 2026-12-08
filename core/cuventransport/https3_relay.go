@@ -393,6 +393,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		inner = profile.NewWirePolicy(profile.Active(), false, 0)
 	}
 	switch {
+	case opts.Rome != nil && romeNoFullPad(): // rome_goodput.go: experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = romeBulkKeep{inner}
+		}
 	case !opts.NoFullPad:
 		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
 	case inner != nil:

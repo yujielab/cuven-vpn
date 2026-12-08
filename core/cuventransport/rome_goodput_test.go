@@ -5,6 +5,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
 // The relay's goodput switches change its listener's QUIC configuration only when named, and only for a relay
@@ -31,31 +32,33 @@ func TestRomeGoodputSwitches(t *testing.T) {
 
 // nofullpad removes the relay's FullPad policy and keeps the policy it wraps; without it the listener pads.
 func TestRomeGoodputNoFullPad(t *testing.T) {
-	t.Cleanup(func() { exp.Set("") })
+	t.Cleanup(func() { exp.Set(""); profile.SetRelayWire(true); quic.SetMaxReceivePacketSize(0) })
 	rome := HTTPS3Options{Rome: &RomeServer{}}
 	if _, ok := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy.(*FullPadPolicy); !ok {
 		t.Fatal("no FullPad by default")
 	}
-	exp.Set("nofullpad")
-	if p, ok := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy.(*FullPadPolicy); ok {
-		t.Fatalf("policy %T with nofullpad", p)
-	}
-	inner := profileStub{}
-	c := &quic.Config{PacketSizePolicy: NewFullPadPolicy(inner, nil)}
-	romeGoodputQUIC(c)
-	keep, ok := c.PacketSizePolicy.(romeBulkKeep)
-	if ok && keep.PacketSize(200, 1472, false) != 201 {
-		t.Fatal("a small packet skipped the wire policy")
-	}
-	if !ok || keep.Inner != (profileStub{}) {
-		t.Fatalf("policy %T, want the wrapped one behind romeBulkKeep", c.PacketSizePolicy)
+	// Every switch of the final row at once: nofullpad still holds where the policy is built.
+	exp.Set("nofullpad,pmtu1500,ackdec,cc-resume,udpfec,pipeline,early-flows,recover-keep,recover-probe," +
+		"recover-probe-relay,cc-rttconfirm,cc-lt-probe=64,cc-lt-police,losstol,low-queue")
+	keep, ok := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy.(romeBulkKeep)
+	if !ok {
+		t.Fatalf("policy %T with nofullpad", https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy)
 	}
 	if got := keep.PacketSize(1280, 1472, false); got != 1280 {
 		t.Fatalf("a 1280-byte packet became %d", got)
 	}
-	c = &quic.Config{PacketSizePolicy: NewFullPadPolicy(nil, nil)}
-	if romeGoodputQUIC(c); c.PacketSizePolicy != nil {
-		t.Fatalf("policy %T, want none", c.PacketSizePolicy)
+	if _, ok := keep.Inner.(*profile.WirePolicy); !ok {
+		t.Fatalf("small packets go to %T, want the profile's wire policy", keep.Inner)
+	}
+	if _, ok := https3QUICConfig(RelayConfig{}, HTTPS3Options{}).PacketSizePolicy.(*FullPadPolicy); !ok {
+		t.Fatal("nofullpad changed a relay without Rome")
+	}
+	if got := (romeBulkKeep{profileStub{}}).PacketSize(200, 1472, false); got != 201 {
+		t.Fatalf("a small packet skipped the wire policy: %d", got)
+	}
+	profile.SetRelayWire(false)
+	if p := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy; p != nil {
+		t.Fatalf("policy %T without the wire policy", p)
 	}
 }
 

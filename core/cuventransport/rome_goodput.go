@@ -35,13 +35,11 @@ func romeGoodputQUIC(config *quic.Config) {
 	if exp.On(romeExpAckDec) {
 		config.AckDecimation = true
 	}
-	if fp, ok := config.PacketSizePolicy.(*FullPadPolicy); ok && exp.On(romeExpNoFullPad) {
-		config.PacketSizePolicy = nil
-		if fp.Inner != nil {
-			config.PacketSizePolicy = romeBulkKeep{fp.Inner}
-		}
-	}
 }
+
+// romeNoFullPad reports the nofullpad switch. https3QUICConfig reads it where it builds the packet size policy, so
+// whatever wraps the policy later wraps romeBulkKeep, never a FullPad that nofullpad would have to find.
+func romeNoFullPad() bool { return exp.On(romeExpNoFullPad) }
 
 // romeBulkKeep leaves packets of fullPadFloor bytes and more at their size and hands smaller ones to Inner.
 type romeBulkKeep struct {

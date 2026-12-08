@@ -98,3 +98,50 @@ show in the lab, which discards its 5 s warm-up.
   25 s from queue overflow), which the cc session owns.
 - The model's H3 cell doesn't reproduce the smoke's Rome 18.0 at its defaults (it gives 16.2), so the lab may differ
   in the inner packet sizes. The final lab row is the check.
+
+## 6. All switches together (after merging rome d6402171 and rome-fec 01c305c1), n=3
+
+`nofullpad` is now applied where the relay builds its packet size policy (`https3QUICConfig`), not by unwrapping
+afterwards. Anything that wraps the policy later wraps `romeBulkKeep`. TestRomeGoodputNoFullPad checks it with every
+switch of the final row named at once.
+
+The all-on row models what the emulation can reach:
+- `pmtu1500`, `ackdec` and `nofullpad`;
+- udpfec's envelope on every UDP payload: a 15 B prefix instead of 2 (FEC flow ID 2^32 as an 8 B varint, sequence 4,
+  TLV length 1, flow ID 1), with no repairs on a clean path;
+- romecc `losstol` on both ends with `cc-rttconfirm,cc-lt-probe=64,cc-lt-police,low-queue`.
+
+Window 5–25 s, Mbit/s:
+
+| Cell | HY2-shape | Rome today | Rome all-on |
+|---|---|---|---|
+| up | 18.59±0.00 | 18.61±0.03 | **19.08±0.00** (+2.6 %) |
+| down | 18.66±0.03 | 18.63±0.00 | **19.12±0.00** (+2.5 %) |
+| H3, 1280 TUN | 17.92±0.02 | 16.19±0.04 | **18.48±0.00** (+3.1 %) |
+| H3, 1500 TUN | 16.91±0.33 | 15.02±2.44 | **18.62±0.00** |
+
+Queue delay with all switches: 36–46 ms against 56–65 ms for HY2-shape.
+
+## 7. Startup: `cc-resume` (TestStartup, n=3)
+
+The relay's LOSSY-5 memory now covers Rome downlinks, and the client keeps an in-memory uplink memory per relay
+address. The next connection jumps to half the remembered window once its first RTT is within 2× of the remembered
+one. The jump is paced, and a loss in the unvalidated flight retreats. The client arms after `up-cc`'s install,
+because an install restarts the controller.
+
+The limit is 96.1 % of the line from the first RTT after the handshake. Mbit/s:
+
+| Case | up 0–1 s | up 0–2 s | down 0–1 s | down 0–2 s | up / down 0–10 s |
+|---|---|---|---|---|---|
+| HY2-shape cold | 14.11±0.22 | 17.28 | 11.79±1.80 | 17.28 | 18.81 / 18.83 |
+| Rome all-on cold | 12.21±2.82 | 17.34 | 14.31±0.06 | 16.97 | 18.85 / 18.63 |
+| Rome all-on resumed | **17.04±0.04** | **18.13** | **16.87±1.29** | **18.07** | **19.01 / 19.04** |
+| Resumed, rate now 5 Mbit/s | 4.47 | 4.64 | 2.34±1.04 | 4.66 | 4.75 / 4.73 |
+| HY2-shape cold, 5 Mbit/s | 4.50 | 4.64 | 4.51 | 4.65 | 4.77 / 4.78 |
+
+The safety case is a path whose rate fell to a quarter at the same RTT. The RTT check can't see it, so the jump
+happens and the loss retreat recovers it within 2 s. The uplink loses nothing; the downlink loses about 2 Mbit/s
+over its first second, with 210 lost packets.
+
+The lab discards its 5 s warm-up, so startup shows only in measures without warm-up, such as page loads, short
+flows and RPM.

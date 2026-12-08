@@ -148,7 +148,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = sock.Close()
 		return nil, err
 	}
-	installUpCC(conn)
+	upSettled := installUpCC(conn)
 	verified := make(chan struct{})
 	if early == nil {
 		// Dial returns after the handshake: check the group before anything else.
@@ -170,7 +170,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		_ = tr.Close()
 		_ = sock.Close()
 	}()
-	startUplinkResume(conn, addr) // startup.go: cc-resume, off by default
+	startUplinkResume(conn, addr, upSettled) // startup.go: cc-resume, off by default
 	if early != nil {
 		// A 0-RTT (resumed) connection: the group is known only once the handshake completes. Until then only the
 		// 0-RTT flight goes out (the session request with type 2 early authorization, and its pipelined flows,
