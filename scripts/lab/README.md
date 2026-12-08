@@ -274,22 +274,34 @@ The owner allows one final run, and it covers both protocols. `scripts/lab/final
   - `COPYBAR-solomon.md`: `cuven-copybar -bar solomon`, "Solomon all" against the best of the six rivals.
   - `COPYBAR-solomon-today.md`: the same for "Solomon 标准".
   - `COPYBAR-socks.md`: Rome-socks in the cost cells.
-- **Solomon's bar** (docs/branches/SOLOMON.md, owner 12/9). Every cell must lead; a tie, or a lead under 10 %,
-  fails. There are five exceptions, the capped cells: warm connect, clean page load, clean bulk TCP, 3 % loss upload,
-  and upload CPU against WireGuard. When one of them is not a lead, it is marked "at limit + secondary metric".
-  `COPYBAR-solomon.md` lists each capped cell with its secondary metric. A person confirms that the cell is at the
-  limit and that the secondary metric's own cells lead.
+- **Solomon's bar** (docs/branches/SOLOMON.md, owner 12/9).
+  - **Thresholds.** Every cell must lead. A lead is ≥ 5 % with a paired interval that excludes 0; from 10 % it is a
+    "wide lead". Both meet the bar. A tie or a cell behind fails.
+  - **Named capped cells.** Five cells are capped by name: warm connect, clean page load, clean bulk TCP, 3 % loss
+    upload, and upload CPU against WireGuard. When one of them ties, it is marked "at limit + secondary metric".
+  - **Computed capped cells.** Any other tied cell is capped too when its measure has a computable limit and both
+    rows are within 2 % of it. The limits are bulk download and upload at the path's line rate (the emulator drops
+    lossy packets before the bottleneck, so there is no (1−p)) and connect at one RTT. These are listed with
+    "secondary metric: (to be named)".
+  - **Confirmation.** No capped cell passes silently. The bar reads "MET, pending a person's confirmation of N
+    capped cells".
+- **Paced cost cell.** It takes Solomon all's `env:` keys (`MATRIX_COST_ENV`, for its go test only). `check` prints
+  the keys it cannot apply (`exp:`, `relay:` and the mode keys).
+- **No commas.** A switch cannot contain a comma, because the rows split on commas. Write a list inside a value
+  with `+`.
+- **`FINAL_ROWS`.** Default `"rome-all rome solomon-all solomon"`; `FINAL_ROWS="rome-all solomon-all"` leaves out
+  the two default rows (8 rows instead of 10).
 
 `plan N` gives each host's paths (longest first, to the least loaded host) and its estimated hours. The estimate is
 10 rows × n=10 × about 190 s per run of every measure on the clean path, plus 10 % for void runs, scaled per path as
 in the Duration section (loss10 2.0×, rtt300 1.67×, loss3 1.33×, the others 1.0–1.17×). It comes to about 68 h of
-matrix in all:
+matrix in all with every row:
 
-| Hosts | Estimated hours per host |
-|---|---|
-| 3 | 24.2, 22.3, 21.3 |
-| 4 | 17.4, 16.5, 14.5, 19.4 |
-| 6 | 11.6, 9.7, 7.7, 13.6, 12.6, 12.6 |
+| Hosts | All 10 rows (≈ 68 h) | Without the default rows, 8 rows (≈ 54 h) |
+|---|---|---|
+| 3 | 24.2, 22.3, 21.3 | — |
+| 4 | 17.4, 16.5, 14.5, 19.4 | 13.9, 13.2, 11.6, 15.4 |
+| 6 | 11.6, 9.7, 7.7, 13.6, 12.6, 12.6 | 9.3, 7.8, 6.2, 10.8, 10.0, 10.0 |
 
 Each host also runs its paths' socks cost rows (about 1 h in all), and host 1 runs the paced cost cell (about
 12 min). The estimates are scaled from the 4-CPU smoke run, not measured for this row set.

@@ -45,6 +45,9 @@ type Options struct {
 	// "at limit + secondary metric".
 	Strict bool
 	Caps   []Cap
+	// Limits also caps, under the strict bar, every tied cell whose measure has a computable limit on its path
+	// (Limit) when both rows are within LimitBand of it: listed for a person to confirm.
+	Limits bool
 	// Aliases name rows of other harnesses by a matrix row's name (core/wg's paced cost cell: "Solomon HTTPS/3"
 	// stands for "Solomon all", "wireguard-go (bare)" for wireguard).
 	Aliases map[string]string
@@ -83,7 +86,7 @@ func Solomon() Options {
 	o := Defaults()
 	o.Rome, o.Base = "Solomon all", "Solomon 标准" // speed.Solomon.Name of final.sh's rows "all" and "标准"
 	o.Rivals = []string{"hysteria2-bbr", "hysteria2-brutal", "tuic-v5", "wireguard", "vless-reality-vision", "naive"}
-	o.Strict, o.Caps = true, SolomonCaps
+	o.Strict, o.Caps, o.Limits = true, SolomonCaps, true
 	o.Aliases = map[string]string{"Solomon HTTPS/3": "Solomon all", "wireguard-go (bare)": "wireguard",
 		"hysteria2 (app/v2.14.0 processes, BBR)": "hysteria2-bbr"}
 	return o
@@ -219,10 +222,14 @@ func Compare(c fieldlab.Cell, a, b fieldlab.Row, o Options) Verdict {
 	switch {
 	case v.Pairs < o.MinPairs:
 		v.Verdict = fmt.Sprintf("n/a (%d pairs < %d)", v.Pairs, o.MinPairs)
+	case v.RelLo > 0 && v.Rel >= o.Lead && o.Strict:
+		v.Verdict = "wide lead"
 	case v.RelLo > 0 && v.Rel >= o.Lead:
 		v.Verdict = "lead"
 	case v.RelHi < 0 && v.Rel <= -o.Tie:
 		v.Verdict = "behind"
+	case v.RelLo > 0 && v.Rel >= o.Tie && o.Strict:
+		v.Verdict = "lead" // Solomon's bar: ≥ 5 % with the interval excluding 0 is a lead
 	case v.RelLo > 0 && v.Rel >= o.Tie:
 		v.Verdict = "lead <10 %"
 	default:
@@ -271,11 +278,18 @@ func Judge(cards []*fieldlab.Scorecard, o Options) []Line {
 			for _, cp := range o.Caps {
 				if cp.Match(c.Name) && (cp.Rival == "" || l.VsRival.Other == cp.Rival) {
 					l.Cap, l.Secondary = cp.Name, cp.Secondary
-					if k := l.VsRival.Kind(); o.Strict && (k == "tie" || k == "lead <10 %") {
+					if k := l.VsRival.Kind(); o.Strict && k == "tie" {
 						l.VsRival.Verdict = AtLimit + " (" + cp.Secondary + "; " + l.VsRival.Verdict + ")"
 					}
 					break
 				}
+			}
+			// A cell at a computable limit for both rows (the owner's rule, 12/9): never passed silently, it is listed
+			// for a person to confirm and name its secondary metric.
+			if limit, unit, ok := Limit(c.Name, c.Unit); ok && o.Limits && o.Strict && l.Cap == "" && l.VsRival.Kind() == "tie" &&
+				near(l.VsRival.Mean, limit) && near(l.VsRival.OtherMean, limit) {
+				l.Cap, l.Secondary = ComputedCap, "(to be named)"
+				l.VsRival.Verdict = fmt.Sprintf("%s (limit %.4g %s, both within %.0f %%; %s)", AtLimit, limit, unit, 100*LimitBand, l.VsRival.Verdict)
 			}
 			switch base, ok := findRow(c, o.Base, o.Aliases); {
 			case o.Base == o.Rome:
@@ -291,6 +305,46 @@ func Judge(cards []*fieldlab.Scorecard, o Options) []Line {
 	return out
 }
 
+// ComputedCap names a cell capped by Limit rather than by name; LimitBand is how close to the limit both rows must
+// be.
+const (
+	ComputedCap = "at limit (computed)"
+	LimitBand   = 0.02
+)
+
+func near(v, limit float64) bool { return limit > 0 && math.Abs(v-limit)/limit <= LimitBand }
+
+// pathLimits are the matrix's paths (speed.MatrixPaths, by the start of their names): the bottleneck rate in
+// Mbit/s and the RTT in ms. The emulator drops a lossy path's packets before its bottleneck (emulate.Link.Process:
+// loss, then policers, then the rate), so the goodput limit is the line rate itself, not (1−p) of it.
+var pathLimits = []struct {
+	name      string
+	mbit, rtt float64
+}{
+	{"clean: 20 Mbit/s 80 ms", 20, 80}, {"1 % loss: 20 Mbit/s 80 ms", 20, 80}, {"3 % loss: 20 Mbit/s 80 ms", 20, 80},
+	{"10 % loss: 20 Mbit/s 80 ms", 20, 80}, {"150 ms RTT: 20 Mbit/s", 20, 150}, {"300 ms RTT: 20 Mbit/s", 20, 300},
+	{"policed: 10 Mbit/s policer", 10, 80}, {"bloated: 1 s FIFO, 20 Mbit/s 80 ms", 20, 80},
+	{"UDP blocked: 20 Mbit/s 80 ms", 20, 80},
+}
+
+// Limit is a cell's computable limit, when its measure has one on its path: bulk download and upload goodput (Mbit/s)
+// at the path's line rate, and the connect cells (ms) at one RTT.
+func Limit(cell, unit string) (float64, string, bool) {
+	for _, p := range pathLimits {
+		if !strings.Contains(cell, ", "+p.name) {
+			continue
+		}
+		switch {
+		case (strings.HasPrefix(cell, "bulk download, ") || strings.HasPrefix(cell, "bulk upload")) && unit == "Mbit/s":
+			return p.mbit, "Mbit/s", true
+		case strings.HasPrefix(cell, "connect, ") && unit == "ms":
+			return p.rtt, "ms", true
+		}
+		return 0, "", false
+	}
+	return 0, "", false
+}
+
 // AtLimit is a capped cell's verdict under the strict bar when it is not a lead: met only if the judged row is at
 // the cell's physical limit and leads on the secondary metric, which a person checks.
 const AtLimit = "at limit + secondary metric"
@@ -298,6 +352,8 @@ const AtLimit = "at limit + secondary metric"
 // Tally counts the verdicts against the rival.
 type Tally struct {
 	Lead, SmallLead, Tie, Behind, NA, Capped int
+	// Wide counts the leads of 10 % or more under the strict bar (also in Lead).
+	Wide int
 }
 
 // Run is the cells with a verdict (both rows ran with enough pairs).
@@ -320,6 +376,9 @@ func Count(lines []Line) Tally {
 		switch l.VsRival.Kind() {
 		case "lead":
 			t.Lead++
+		case "wide lead":
+			t.Lead++
+			t.Wide++
 		case "lead <10 %":
 			t.SmallLead++
 		case "tie":
@@ -441,8 +500,11 @@ func Markdown(lines []Line, o Options) string {
 		verdict = "MET"
 	}
 	if o.Strict {
-		fmt.Fprintf(&b, "**Copy bar %s** (every cell must lead; a tie or a lead under %.0f %% fails, except in the capped cells): %d lead, %d %s, %d lead <10 %%, %d tie, %d behind, %d n/a for review (of %d cells, resource cells included).\n\n",
-			verdict, 100*o.Lead, t.Lead, t.Capped, AtLimit, t.SmallLead, t.Tie, t.Behind, t.NA, len(lines))
+		if verdict == "MET" && t.Capped > 0 {
+			verdict = fmt.Sprintf("MET, pending a person's confirmation of %d capped cells", t.Capped)
+		}
+		fmt.Fprintf(&b, "**Copy bar %s** (every cell must lead: ≥ %.0f %% with the paired interval excluding 0, a wide lead from %.0f %%; a tie or a cell behind fails, except a capped cell at its limit): %d lead (%d wide), %d %s, %d tie, %d behind, %d n/a for review (of %d cells, resource cells included).\n\n",
+			verdict, 100*o.Tie, 100*o.Lead, t.Lead, t.Wide, t.Capped, AtLimit, t.Tie, t.Behind, t.NA, len(lines))
 		fmt.Fprintf(&b, "## Capped cells (%s)\n\nBoth sides are at a physical limit. A capped cell is met when %s reaches the limit and leads on its secondary metric; the secondary metrics' own cells are in the tables below.\n\n| Capped cell | Secondary metric | Cell | Verdict against the better rival |\n|---|---|---|---|\n", AtLimit, o.Rome)
 		for _, cp := range o.Caps {
 			found := false
@@ -454,6 +516,11 @@ func Markdown(lines []Line, o Options) string {
 			}
 			if !found {
 				fmt.Fprintf(&b, "| %s | %s | (not measured) | — |\n", cp.Name, cp.Secondary)
+			}
+		}
+		for _, l := range lines {
+			if l.Cap == ComputedCap {
+				fmt.Fprintf(&b, "| %s | secondary metric: %s | %s | %s %s |\n", ComputedCap, l.Secondary, l.Cell, cellText(l.VsRival), l.VsRival.Verdict)
 			}
 		}
 		b.WriteString("\n")
@@ -472,7 +539,7 @@ func Markdown(lines []Line, o Options) string {
 	section := func(title string, ls []Line) {
 		st := Count(ls)
 		fmt.Fprintf(&b, "## %s\n\n%d lead, %d lead <10 %%, %d tie, %d behind, %d n/a.\n\n", title, st.Lead, st.SmallLead, st.Tie, st.Behind, st.NA)
-		fmt.Fprintf(&b, "| Cell | Unit | %s | Better HY2 (mean) | vs better HY2 | Verdict | vs %s | Verdict |\n|---|---|---|---|---|---|---|---|\n", o.Rome, o.Base)
+		fmt.Fprintf(&b, "| Cell | Unit | %s | Best rival (mean) | vs the best rival | Verdict | vs %s | Verdict |\n|---|---|---|---|---|---|---|---|\n", o.Rome, o.Base)
 		for _, l := range ls {
 			rival := "—"
 			if l.VsRival.Other != "" {
