@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -130,10 +131,11 @@ func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (
 	onlyT := false
 	a, err := s.attachWith(ctx, ticket, early, wantNew, false, gate)
 	if errors.Is(err, errUnheard) {
-		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
-		onlyT = true
+		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now, when
+		// the order has it. A Q-only order dials Q again without 0-RTT instead: T is never dialed against it.
+		onlyT = slices.Contains(carrierOrder(&s.cfg), CarrierT)
 		ticket, _, _ = s.tickets.Take()
-		a, err = s.attachWith(ctx, ticket, nil, wantNew, true, gate)
+		a, err = s.attachWith(ctx, ticket, nil, wantNew, onlyT, gate)
 	}
 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
 		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT, gate)
