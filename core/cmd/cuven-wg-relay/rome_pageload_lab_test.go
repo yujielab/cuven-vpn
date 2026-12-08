@@ -181,6 +181,7 @@ type romeBench struct {
 func startRomeBench(t *testing.T, cfg emulate.Config, seed uint64, mtu int) *romeBench {
 	t.Helper()
 	r := startDualRelay(t, true)
+	exp.Set(os.Getenv("CUVEN_ROME_EXP")) // the relay's flags set it from -rome-exp ("" unless CUVEN_ROME_RELAY_ARGS names it)
 	emu := startPathEmu(t, r.addr, cfg, seed, mtu)
 	link := r.link
 	link.Port = emu.addr().Port()
