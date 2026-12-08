@@ -161,7 +161,7 @@ func (t *tcpTerm) granted() *https3Carrier {
 		return nil
 	}
 	c, ok := ac.conn.(*https3Carrier)
-	if !ok || !c.relayFeatures().Granted(cuventransport.NegTrm) || !handshakeComplete(c) {
+	if !ok || !c.relayFeatures().Granted(cuventransport.NegTrm) || !handshakeComplete(c) || c.trmRefused.Load() {
 		return nil
 	}
 	return c
@@ -326,6 +326,12 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 				return nil
 			case http.StatusServiceUnavailable:
 				t.busyAt.Store(t.now().UnixNano())
+			case http.StatusForbidden, http.StatusBadGateway:
+				// The relay's own answers about this destination (egress policy, the destination refused).
+			default:
+				// Not an answer TCP-TERM gives (the decoy's: the relay does not know this session's streams). This
+				// flow is lost (its SYN was answered), but the carrier's later flows go through WireGuard.
+				c.trmRefused.Store(true)
 			}
 			return fmt.Errorf("%w: %d", errTCPTermRefused, response.StatusCode)
 		}
@@ -349,10 +355,16 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeNoError))
 		return nil, t.fallback(key)
-	default:
+	case http.StatusForbidden, http.StatusBadGateway:
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeNoError))
 		return nil, fmt.Errorf("%w: %d", errTCPTermRefused, response.StatusCode)
+	default:
+		// Not an answer TCP-TERM gives (the decoy's): this flow and the carrier's later ones go through WireGuard.
+		c.trmRefused.Store(true)
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeNoError))
+		return nil, t.fallback(key)
 	}
 }
 
