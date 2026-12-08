@@ -20,6 +20,7 @@ func TestParse(t *testing.T) {
 		{"drain+confirm", "", Options{Drain: true, Confirm: true}},
 		{"ltmax=0", "", Options{}},
 		{"drain,drainmax=2", "", Options{Drain: true, DrainMax: 2}},
+		{"ltpolice", "", Options{LTPolice: true}},
 		{"drainmax=0,drainmax=8", "", Options{}},
 		{"ltmax=51", "", Options{}},
 		{"ltmax=x,bogus", "", Options{}},

@@ -20,6 +20,10 @@
 //	         and an unbounded drain spends 7 phases in 8 at gain 0.75: it then yields half the link on a shallow
 //	         buffer. The bound keeps most of the drain's queue reduction where the sender is alone.
 //	ltmax=P  The loss-tolerant controller pays back at most P per cent random loss instead of 25 (1 to 50).
+//	ltpolice The loss-tolerant controller's policer guard (Cuven Rome's cc-lt-police: losstol.Config.ProbeTest and
+//	         PoliceHold): the loss probe resets the floor only on significant evidence, and a reset holds the floor
+//	         at the probe's loss for 10 s (doubling to 80 s while resets recur), so a token-bucket policer's drops of
+//	         the compensation's excess are not learned and paid back again at once.
 //
 // The app's 实验性功能 row "cc-drain" (core/mobile) sets drain and confirm on the client with Set.
 package solcc
@@ -40,6 +44,8 @@ type Options struct {
 	Drain, Confirm bool
 	// DrainMax bounds the drain (0: unbounded).
 	DrainMax int
+	// LTPolice is the loss-tolerant controller's policer guard.
+	LTPolice bool
 	// LTMax is the loss-tolerant controller's MaxLoss (0: its default, 0.25).
 	LTMax float64
 }
@@ -82,6 +88,8 @@ func Parse(v, lq string) Options {
 			if n, err := strconv.Atoi(val); err == nil && n >= 1 && n <= 7 {
 				o.DrainMax = n
 			}
+		case "ltpolice":
+			o.LTPolice = true
 		case "confirm":
 			o.Confirm = true
 		case "ltmax":
@@ -124,6 +132,9 @@ func LossTol() congestion.Controller {
 	}
 	if o.Drain {
 		cfg.ScaleInFlight = true
+	}
+	if o.LTPolice {
+		cfg.ProbeTest, cfg.PoliceHold = true, true
 	}
 	if o.LTMax > 0 {
 		cfg.MaxLoss = o.LTMax

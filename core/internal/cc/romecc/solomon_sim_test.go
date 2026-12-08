@@ -42,6 +42,7 @@ var solRows = []solRow{
 	{"dc bbr1", solWith("drain,confirm", solcc.BBRv1)},
 	{"dc losstol", solWith("drain,confirm", solcc.LossTol)},
 	{"dc lt max40", solWith("drain,confirm,ltmax=40", solcc.LossTol)},
+	{"dc lt40 police", solWith("drain,confirm,ltmax=40,ltpolice", solcc.LossTol)},
 	{"dc dm1 losstol", solWith("drain,confirm,drainmax=1", solcc.LossTol)},
 	{"dc dm2 losstol", solWith("drain,confirm,drainmax=2", solcc.LossTol)},
 	{"brutal", func() congestion.Controller { return newSimBrutal(simRate) }},
@@ -215,6 +216,34 @@ func TestSolSimFairness(t *testing.T) {
 				}
 				t.Logf("fair FIFO %-5s ackburst %d ms %-14s %.3f  CUBIC %.3f  queue %5.1f ms", fifo.name, burst/time.Millisecond, r.name, ga, gb, q)
 			}
+		}
+	}
+}
+
+// TestSolSimPolicer logs Solomon's senders under a token-bucket policer at a fifth of the line (the matrix's
+// policed path), with and without 3 % random loss: goodput as a share of the token rate, and the wire bytes per
+// byte delivered (a higher ltmax pays more of the policer's drops back).
+func TestSolSimPolicer(t *testing.T) {
+	longSim(t)
+	const token = 1.25e6
+	path := simPath{rate: 6.25e6, owd: simOWD, buffer: 1 << 22, policeRate: token, policeBurst: 30000}
+	for _, loss := range []float64{0, 0.03} {
+		path.loss = loss
+		for _, r := range solRows {
+			if r.name == "brutal" {
+				r.make_ = func() congestion.Controller { return newSimBrutal(6.25e6) } // configured at the line's rate
+			}
+			var c simCell
+			for seed := range solSeeds() {
+				f := &simFlow{name: r.name, ctrl: r.make_()}
+				runSim(path, []*simFlow{f}, 30*time.Second, uint64(seed)+1)
+				n := float64(solSeeds())
+				c.early += f.goodput(2*time.Second, 10*time.Second, token) / n
+				c.late += f.goodput(10*time.Second, 30*time.Second, token) / n
+				c.wire += float64(f.sentBytes) / float64(sum(f.delivered)) / n
+				c.floor += floorOf(f.ctrl) / n
+			}
+			t.Logf("policer loss %.0f%% %-14s goodput %.4f / %.4f  wire %.3f  floor %.3f", loss*100, r.name, c.early, c.late, c.wire, c.floor)
 		}
 	}
 }
