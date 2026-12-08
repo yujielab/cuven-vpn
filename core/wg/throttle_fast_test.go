@@ -34,6 +34,11 @@ func TestFastSignature(t *testing.T) {
 		{"clean", slots(6, fastSample{received: 1000, sent: 300}), false},
 		{"too few packets", slots(6, fastSample{received: 8, missing: 2}), false},
 		{"too short a history", slots(5, fastSample{received: 80, missing: 20}), false},
+		{"half of every slot lost for 1.5 s (the short rule)", slots(3, fastSample{received: 43, missing: 43, sent: 30}), true},
+		{"half of every slot lost for 1 s only", slots(2, fastSample{received: 43, missing: 43, sent: 30}), false},
+		{"half lost, a handful of packets", slots(3, fastSample{received: 5, missing: 5}), false},
+		{"half of the upload lost for 1.5 s", slots(3, fastSample{sent: 60, lost: 30, received: 30}), true},
+		{"half lost behind a standing queue", slots(3, fastSample{received: 43, missing: 43, srtt: 400 * time.Millisecond, minRTT: 80 * time.Millisecond}), false},
 		{"heavy loss behind a standing queue (a slow or bloated line)", slots(6, fastSample{received: 80, missing: 20, srtt: 400 * time.Millisecond, minRTT: 80 * time.Millisecond}), false},
 		{"no RTT sample", slots(6, fastSample{received: 80, missing: 20, srtt: 1, minRTT: -1}), false},
 	}
@@ -62,6 +67,12 @@ func TestFastSignature(t *testing.T) {
 	if p.signature(old, h) {
 		t.Error("loss older than the horizon made a signature")
 	}
+	// The short rule needs its slots in a row, the latest ones.
+	gap := slots(3, fastSample{received: 43, missing: 43})
+	gap[1].missing = 0
+	if p.signature(gap, h) {
+		t.Error("two heavy slots around a clean one made a signature")
+	}
 }
 
 func TestFastRate(t *testing.T) {
@@ -84,7 +95,8 @@ func fastTestManager(t *testing.T, on bool) (*carrierManager, *failoverDialers) 
 	health.switchDwell = time.Hour
 	m := failoverManager(t, d, health)
 	m.fastOverride = on
-	m.fast = fastParams{slot: 20 * time.Millisecond, horizon: 6, minPackets: 150, loss: 0.08, dwell: 100 * time.Millisecond, trial: 300 * time.Millisecond}
+	m.fast = fastParams{slot: 20 * time.Millisecond, horizon: 6, minPackets: 150, loss: 0.08, dwell: 100 * time.Millisecond, trial: 300 * time.Millisecond,
+		strongSlots: 3, strongLoss: 0.30, strongPackets: 30}
 	runSupervisor(t, m)
 	return m, d
 }
