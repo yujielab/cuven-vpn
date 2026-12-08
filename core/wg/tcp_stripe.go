@@ -133,12 +133,14 @@ type tcpStripe struct {
 	// hinted is when the relay last reported loss on its sender (UnixNano).
 	hinted atomic.Int64
 	// evidence is the adaptive rule's memory of this end's lossy samples (manage's goroutine only).
-	evidence cuventransport.StripeEvidence
-	sender   *cuventransport.StripeSender
-	reseq    *cuventransport.Resequencer
-	done     chan struct{}
-	once     sync.Once
-	count    atomic.Int32
+	evidence  cuventransport.StripeEvidence
+	demand    cuventransport.StripeDemand
+	lastDrops uint64
+	sender    *cuventransport.StripeSender
+	reseq     *cuventransport.Resequencer
+	done      chan struct{}
+	once      sync.Once
+	count     atomic.Int32
 
 	mu      sync.Mutex
 	members map[*stripeLink]struct{}
@@ -460,7 +462,10 @@ func (s *tcpStripe) lossy() bool {
 		o, r := l.judge.Add(cuventransport.StripeSample{SRTT: info.srtt, Out: info.segmentsOut, Retrans: info.retransmits})
 		out, retrans = out+o, retrans+r
 	}
-	up := s.evidence.Note(cuventransport.StripeLossy(out, retrans) && s.c.queue.Waiting(), time.Now())
+	overflow, codel := s.c.queue.Drops()
+	wanted := s.demand.Note(s.c.queue.Waiting() || overflow+codel != s.lastDrops)
+	s.lastDrops = overflow + codel
+	up := s.evidence.Note(wanted && cuventransport.StripeLossy(out, retrans), time.Now())
 	down := time.Since(time.Unix(0, s.hinted.Load())) < stripeHintFor
 	return up || down
 }

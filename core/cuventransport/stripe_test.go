@@ -551,7 +551,7 @@ func TestStripeJudge(t *testing.T) {
 	}
 	var random StripeJudge
 	var out, retrans uint64
-	for i, ms := range []int{80, 95, 99, 84, 97} { // 3 % loss at 80 ms: the round trip stays within 1.25 x 80 + 10
+	for i, ms := range []int{80, 95, 99, 84, 127} { // 3 % loss at 80 ms: the round trip stays within 1.5 x 80 + 10
 		out, retrans = random.Add(sample(ms, uint64(100*(i+1)), uint64(3*(i+1))))
 	}
 	if out != 400 || retrans != 12 || !StripeLossy(out, retrans) {
@@ -574,7 +574,7 @@ func TestStripeJudge(t *testing.T) {
 	// The slack covers a short path's jitter; the rule needs traffic and a share of loss.
 	var short StripeJudge
 	short.Add(sample(5, 0, 0))
-	if _, retrans = short.Add(sample(14, 100, 5)); retrans != 5 {
+	if _, retrans = short.Add(sample(17, 100, 5)); retrans != 5 {
 		t.Fatal("a 5 ms path's jitter read as a queue")
 	}
 	if _, retrans = short.Add(sample(30, 200, 9)); retrans != 0 {
@@ -643,5 +643,16 @@ func TestStripeEvidence(t *testing.T) {
 	}
 	if verdicts < 4 {
 		t.Fatalf("%d verdicts in 5 s of steady loss", verdicts)
+	}
+}
+
+// TestStripeDemand: envelopes waiting at any of the last four samples count as demand.
+func TestStripeDemand(t *testing.T) {
+	var d StripeDemand
+	for i, c := range []struct{ waiting, want bool }{{false, false}, {true, true}, {false, true}, {false, true},
+		{false, true}, {false, false}, {false, false}, {true, true}} {
+		if got := d.Note(c.waiting); got != c.want {
+			t.Fatalf("sample %d: demand %v, want %v", i, got, c.want)
+		}
 	}
 }

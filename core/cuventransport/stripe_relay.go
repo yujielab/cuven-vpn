@@ -188,10 +188,10 @@ func (g *stripeGroup) serve(ctx context.Context, incoming chan<- inbound) {
 func (g *stripeGroup) monitor() {
 	ticker := time.NewTicker(StripeSampleEvery)
 	defer ticker.Stop()
-	var waited [stripeLossWindow]bool
+	var demand StripeDemand
 	var lastDrops uint64
 	var evidence StripeEvidence
-	for i := 0; ; i++ {
+	for {
 		select {
 		case <-ticker.C:
 		case <-g.done:
@@ -211,13 +211,9 @@ func (g *stripeGroup) monitor() {
 			}
 		}
 		overflow, codel := g.queue.Drops()
-		waited[i%len(waited)] = g.queue.Waiting() || overflow+codel != lastDrops
+		wanted := demand.Note(g.queue.Waiting() || overflow+codel != lastDrops)
 		lastDrops = overflow + codel
-		demand := false
-		for _, w := range waited {
-			demand = demand || w
-		}
-		if evidence.Note(demand && StripeLossy(out, retrans), time.Now()) {
+		if evidence.Note(wanted && StripeLossy(out, retrans), time.Now()) {
 			g.sender.Hint()
 			StripeRelayCounters.Hints.Add(1)
 		}

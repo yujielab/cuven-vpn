@@ -236,9 +236,28 @@ const (
 	stripeGrowSegments = 20
 	// stripeQueueRatio and stripeQueueSlack: a connection whose smoothed round trip rose above its minimum by more
 	// than this in the window had a queue on its path, and its retransmissions do not count.
-	stripeQueueRatio = 1.25
+	stripeQueueRatio = 1.5
 	stripeQueueSlack = 10 * time.Millisecond
 )
+
+// StripeDemand remembers whether a sender had envelopes waiting at any of the last samples: with several
+// connections the queue is empty at most instants although the carrier is what holds the session back.
+type StripeDemand struct {
+	waited [stripeLossWindow]bool
+	next   int
+}
+
+// Note records one sample and reports whether any sample of the window had envelopes waiting.
+func (d *StripeDemand) Note(waiting bool) bool {
+	d.waited[d.next%len(d.waited)] = waiting
+	d.next++
+	for _, w := range d.waited {
+		if w {
+			return true
+		}
+	}
+	return false
+}
 
 // StripeSample is one reading of a connection's kernel counters by its sender.
 type StripeSample struct {
