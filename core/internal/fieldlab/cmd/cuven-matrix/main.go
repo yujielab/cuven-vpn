@@ -9,6 +9,8 @@
 //	cuven-matrix -smoke -bin DIR -out OUT   # n=1, clean path, short windows: checks the wiring only
 //	cuven-matrix -merge OUT1,OUT2,OUT3 -out FINAL   # one table from runs split by -paths across hosts
 //	cuven-matrix -quick -paths loss3 -rivals "" -solomon "A=obf:1,ref:1;B=obf:1,relay:-flag=x,env:K=V"  # fast A/B
+//	cuven-matrix -quick -solomon none -rome "Rome=carrier:auto,ref:1" -rivals hysteria2-bbr,hysteria2-brutal \
+//	    -measures down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime   # Rome (the product client) vs Hysteria 2
 package main
 
 import (
@@ -33,9 +35,10 @@ func main() {
 	flag.StringVar(&o.Out, "out", "matrix-out", "output directory")
 	addSolomon := flag.String("add-solomon", "", "Solomon rows appended to -solomon (same format), e.g. a guard row on some hosts only")
 	flag.StringVar(&o.Solomon, "solomon", matrix.DefaultSolomon, "Solomon rows: Label=obf:N,transport:N,cc:N,hs:0|1,fq:0|1,losstol:0|1,shaping:N,ref:0|1;... (none: rival rows only)")
+	flag.StringVar(&o.Rome, "rome", "", "Cuven Rome rows (matrix.ParseRome): Label=impl:product|lab,carrier:auto|q|t,cc:bbrq|bbr1|newreno,turbo:MBPS|xK,relay:-flag=value,relayenv:K=V,env:K=V,client:ARG,exp:NAME[=V],rexp:…,cexp:…,0rtt:0|1,ref:0|1;... (needs cuven-rome-relay and the client in -bin)")
 	flag.StringVar(&rivals, "rivals", strings.Join(matrix.DefaultRivals, ","), "rival rows (configs names; name*2 = Brutal at twice the rate); empty for none")
 	flag.StringVar(&paths, "paths", "", "path classes (clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock); empty for all")
-	flag.StringVar(&measures, "measures", "", "measures ("+strings.Join(matrix.Measures, ",")+"); empty for all")
+	flag.StringVar(&measures, "measures", "", "measures ("+strings.Join(matrix.Measures, ",")+"; optional: "+strings.Join(matrix.OptionalMeasures, ",")+"); empty for the six default ones")
 	flag.IntVar(&o.N, "n", 10, "kept runs per cell (10 to publish)")
 	flag.IntVar(&o.MaxRuns, "maxruns", 0, "run cap per row (0: 3n)")
 	flag.StringVar(&o.Sender, "sender", "cubic", "inner TCP congestion control (reno, cubic, bbr)")

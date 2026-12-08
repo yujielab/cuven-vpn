@@ -152,6 +152,10 @@ type ConnectError struct{ error }
 
 func (e ConnectError) Unwrap() error { return e.error }
 
+// ConnectFailure wraps err as a ConnectError, for rows of other packages whose client reports that its session did
+// not come up across the path.
+func ConnectFailure(err error) error { return ConnectError{err} }
+
 // CheckVia confirms that s's requests reach the origin from s.Via. A request that fails or times out over the
 // tunnel is a ConnectError; one that arrives from the wrong address (a client that went another way, such as
 // through NO_PROXY) is a plain error: the harness's, and the run is redone.

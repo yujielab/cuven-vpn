@@ -12,7 +12,8 @@ import (
 )
 
 // roleCPU is the CPU time (user + system, all threads) of the processes the harness runs: the tunnel's relay
-// (a cuven-wg-relay process) and its client (the "solomon" role). It reads /proc, so it costs the processes
+// (a cuven-wg-relay process, or the Rome rows' cuven-rome-relay) and its client (the "solomon" role, or the Rome
+// rows' cuven-romecore-labclient). It reads /proc, so it costs the processes
 // nothing. A row without such a process reads zero.
 func roleCPU() (relay, client time.Duration) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
@@ -23,8 +24,10 @@ func roleCPU() (relay, client time.Duration) {
 		}
 		args := bytes.Split(cmdline, []byte{0})
 		switch {
-		case len(args) > 0 && filepath.Base(string(args[0])) == "cuven-wg-relay":
+		case len(args) > 0 && (filepath.Base(string(args[0])) == "cuven-wg-relay" || filepath.Base(string(args[0])) == "cuven-rome-relay"):
 			relay += procStatCPU(dir)
+		case len(args) > 0 && filepath.Base(string(args[0])) == "cuven-romecore-labclient": // the Rome row's product client
+			client += procStatCPU(dir)
 		default:
 			environ, err := os.ReadFile(filepath.Join(dir, "environ"))
 			if err == nil && bytes.Contains(environ, []byte(roleEnv+"=solomon\x00")) {

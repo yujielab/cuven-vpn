@@ -308,7 +308,11 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 		return Result{}, err
 	}
 	defer pc.Close()
-	tr := &quic.Transport{Conn: pc}
+	// R18 efficiency: quic-go sends with WriteMsgUDP straight on the socket when its Conn is an
+	// OOBCapablePacketConn, and socksUDP embeds *net.UDPConn, so a proxy row's download left the namespace
+	// without the SOCKS5 header and never crossed the proxy (it measured the bare path: 19.20 Mbit/s on the
+	// clean 20 Mbit/s line, with the proxy's processes idle). Hand quic-go only the PacketConn methods.
+	tr := &quic.Transport{Conn: quicConn(pc)}
 	defer tr.Close()
 	h3 := &http3.Transport{
 		QUICConfig:      labQUIC(),
@@ -355,6 +359,34 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 	end, to := time.Now(), countLoad(&count)
 	window := end.Sub(begin).Seconds()
 	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6}, nil
+}
+
+// packetOnly hides everything but net.PacketConn, so quic-go uses ReadFrom and WriteTo.
+type packetOnly struct{ net.PacketConn }
+
+// SetReadBuffer and SetWriteBuffer pass to the socket (quic-go asks for larger buffers); they do not make the
+// connection OOB-capable.
+func (p packetOnly) SetReadBuffer(n int) error {
+	if s, ok := p.PacketConn.(*socksUDP); ok {
+		return s.UDPConn.SetReadBuffer(n)
+	}
+	return nil
+}
+
+func (p packetOnly) SetWriteBuffer(n int) error {
+	if s, ok := p.PacketConn.(*socksUDP); ok {
+		return s.UDPConn.SetWriteBuffer(n)
+	}
+	return nil
+}
+
+// quicConn is the connection a quic.Transport may be given for pc: a SOCKS5 association only as packetOnly
+// (TestH3DownloadCrossesProxy).
+func quicConn(pc net.PacketConn) net.PacketConn {
+	if s, ok := pc.(*socksUDP); ok {
+		return packetOnly{s}
+	}
+	return pc
 }
 
 var countMu sync.Mutex

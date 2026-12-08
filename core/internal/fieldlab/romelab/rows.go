@@ -5,11 +5,15 @@
 // Everything here is lab-only and runs as root in a session container.
 //
 // The Rome row executes two binaries from the lab's bin directory (setup.sh builds them): cuven-rome-relay, the relay
-// built with the fieldlab tag, and cuven-rome-labclient. The lab client is not the product client.
+// built with the fieldlab tag, and cuven-rome-labclient. The lab client is not the product client. A row with
+// Product set runs the product client instead (romecore: the app's mobile.Engine on a Rome session, fed from a TUN
+// device; cuven-romecore-labclient in the same directory).
 package romelab
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,6 +23,7 @@ import (
 
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/configs/speedrows"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/romecore"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
 )
 
@@ -52,8 +57,29 @@ type Rome struct {
 	// TurboUp also sends the client's uploads with the turbo controller at TurboScale times the path's uplink rate
 	// (-turbo-up-mbps), as Hysteria 2's Brutal row states both rates.
 	TurboUp bool
-	// Carrier is the lab client's -carrier: "" or "q", "t", "auto".
+	// TurboMbps, when set, is the turbo rate in Mbit/s whatever the path's rate (TurboScale is then unused).
+	TurboMbps int
+	// Carrier is the lab client's -carrier: "" or "q", "t", "auto". With Product it is the engine's transport
+	// preference: "" or "auto" 自动 (carrier Q first, T the fallback), "t" 优先 TCP (carrier T first, Q the fallback),
+	// "q" 仅 HTTPS/3 (carrier Q only).
 	Carrier string
+	// Product runs the product client (romecore: the app's mobile.Engine fed from a TUN device) in place of the lab
+	// client. The engine decides what the lab client's switches set: RomeCC still names the relay's sender, but
+	// ClientBBR, TurboUp, NoResume, Padding and Persona do nothing; ZeroRTT keeps the engine's resumption state across
+	// RestartClient (-tickets, as the app keeps it in the keychain). ClientArgs are cuven-romecore-labclient's (-exp,
+	// -dial-first, -high-security, -block-lan). The product client never asks for turbo: Turbo then only makes the relay offer it.
+	Product bool
+	// ClientEnv are extra KEY=VALUE variables of the client process (either client). The product client starts with
+	// QUIC_GO_DISABLE_GSO=true, as the Solomon rows and the rivals' clients do (no client-side GSO, as on iOS); an
+	// entry here overrides it. RelayEnv are the relay's.
+	ClientEnv, RelayEnv []string
+	// RelayExp and ClientExp are Cuven Rome's experiment switches (core/rome/exp; "name" or "name=value"): the
+	// relay's -rome-exp and the product client's CUVEN_ROME_EXP (mobile.SetRomeExperiments), each joined with ",".
+	RelayExp, ClientExp []string
+	// Ref marks the row as the cells' reference (speed.Referencer): the paired verdicts compare every row with it.
+	Ref bool
+	// ProductStarted, when set, is called with each started product client (the first and every restart).
+	ProductStarted func(*romecore.Running)
 	// ZeroRTT keeps the client's state across RestartClient and logs in with the ticket in 0-RTT data.
 	ZeroRTT bool
 	// NoResume turns resumable flows and session resumption off (-resume=false).
@@ -81,6 +107,88 @@ type Files struct {
 
 func (r Rome) Name() string { return r.Label }
 
+// NoUDP implements speed.UDPless: the lab client's SOCKS5 offers CONNECT only (its UDP is fixed forwarders, -udp),
+// so the UDP cells do not run it. The product client carries the device's UDP from its TUN device.
+func (r Rome) NoUDP() string {
+	if r.Product {
+		return ""
+	}
+	return "cuven-rome-labclient's SOCKS5 has no UDP ASSOCIATE (the product-client row carries UDP)"
+}
+
+// Reference implements speed.Referencer.
+func (r Rome) Reference() bool { return r.Ref }
+
+// Version is the checkout the relay and the client are built from.
+func (r Rome) Version() string {
+	client := "cuven-rome-labclient"
+	if r.Product {
+		client = romecore.Binary + " (mobile.Engine)"
+	}
+	commit, dirty, _ := strings.Cut(Commit(), "+")
+	if len(commit) > 8 {
+		commit = commit[:8]
+	}
+	if dirty != "" {
+		commit += "+" + dirty
+	}
+	return "ROME-v1, cuven-wg-relay and " + client + " from this checkout (" + commit + ")"
+}
+
+// Binary is the SHA-256 of the row's client binary.
+func (r Rome) Binary() string {
+	name := "cuven-rome-labclient"
+	if r.Product {
+		name = romecore.Binary
+	}
+	data, err := os.ReadFile(filepath.Join(r.Bin, name))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// Crossing implements speed.Crosser: what carries the row's traffic across the path.
+func (r Rome) Crossing(sender, nsDefault string) string {
+	down := "the relay's QUIC " + r.romeCC()
+	if r.Turbo && !r.Product {
+		down = "the relay's turbo (fixed rate), else QUIC " + r.romeCC()
+	}
+	up := "the client's QUIC NewReno"
+	switch {
+	case r.Product:
+		up = "the client's QUIC BBRv1 (romeclient's fixed sender)"
+	case r.TurboUp:
+		up = "the client's turbo (fixed rate)"
+	case r.ClientBBR:
+		up = "the client's QUIC BBRv1"
+	}
+	tcp := "the carrier's TCP (download: the relay's; upload: the client namespace's default " + nsDefault + ")"
+	how := "carrier Q: download " + down + ", upload " + up
+	switch {
+	case r.Carrier == "t":
+		how = "carrier T: " + tcp
+		if r.Product {
+			how += "; carrier Q (as above) if T fails"
+		}
+	case r.Carrier == "auto" || r.Product && r.Carrier == "":
+		how += "; if Q fails, carrier T: " + tcp
+	}
+	return how + "; the proxied TCP's " + sender + " ends at each end (the relay dials the origin)"
+}
+
+func (r Rome) turboMbps(b *speed.Bridge) int {
+	if r.TurboMbps > 0 {
+		return r.TurboMbps
+	}
+	return max(r.TurboScale, 1) * speed.DownMbps(b.Path)
+}
+
+// transport is the product engine's SetTransportPreference for Carrier.
+func (r Rome) transport() int {
+	return map[string]int{"": 0, "auto": 0, "t": 1, "q": 2}[r.Carrier]
+}
+
 func (r Rome) romeCC() string {
 	if r.RomeCC == "" {
 		return "bbrq"
@@ -90,6 +198,9 @@ func (r Rome) romeCC() string {
 
 // Config describes the row.
 func (r Rome) Config() string {
+	if r.Product {
+		return r.productConfig()
+	}
 	mode := "default mode: Rome's QUIC sender is " + r.romeCC()
 	if r.Turbo {
 		mode = fmt.Sprintf("turbo (极速模式): the client asks for %d× the path's downlink rate, as the Brutal row states the path rate; Rome's sender otherwise %s", max(r.TurboScale, 1), r.romeCC())
@@ -114,8 +225,28 @@ func (r Rome) Config() string {
 	if r.Persona != "" {
 		extra += " Carrier Q's first flight follows the browser persona " + filepath.Base(r.Persona) + " (ROME-v1 §4.4)."
 	}
+	if len(r.RelayExp) > 0 {
+		extra += " Rome experiments (core/rome/exp), relay only (the lab client has none): -rome-exp " + strings.Join(r.RelayExp, ",") + "."
+	}
 	return fmt.Sprintf("Cuven Rome (ROME-v1), relay cuven-wg-relay with -rome-users (fieldlab build), client cuven-rome-labclient (a lab client, not the product's). Carrier %s; %s; the client's own sender (uploads) is %s; key login, pinned certificate with server name, post-quantum key exchange required.%s Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace.",
 		carrier, mode, client, extra)
+}
+
+func (r Rome) productConfig() string {
+	carrier := map[int]string{0: "自动 (0): carrier Q (HTTP/3) first, T (HTTP/2 over TLS over TCP) the fallback",
+		1: "优先 TCP (1): carrier T first, Q the fallback", 2: "仅 HTTPS/3 (2): carrier Q only"}[r.transport()]
+	turbo := "no turbo offered"
+	if r.Turbo {
+		rate := fmt.Sprintf("%d× the path's downlink rate", max(r.TurboScale, 1))
+		if r.TurboMbps > 0 {
+			rate = fmt.Sprintf("%d Mbit/s", r.TurboMbps)
+		}
+		turbo = "the relay offers turbo up to " + rate + ", which the product client never asks for (romeclient sends no ROME_CC): default mode all the same"
+	}
+	return fmt.Sprintf("Cuven Rome (ROME-v1), the product client: the app's mobile.Engine (StartRome) fed from a kernel TUN device at MTU 1280 (%s, a lab runner around the engine; client args [%s], env [%s]); relay cuven-wg-relay with -rome-users (fieldlab build), relay args [%s], env [%s]. SetTransportPreference %s. Rome experiments (core/rome/exp): relay -rome-exp [%s], client CUVEN_ROME_EXP [%s]. Download: the relay's Rome sender %s (-rome-quic-cc); upload: the engine's own sender (BBRv1 on carrier Q, the kernel's TCP on carrier T); %s. Key login, pinned certificate with server name, post-quantum key exchange required; the relay accepts 0-RTT ticket logins (-rome-0rtt)%s. Lab: -rome-lab-allow-private lets flows reach the lab origin in the relay's namespace, at %v.",
+		romecore.Binary, strings.Join(r.ClientArgs, " "), strings.Join(append([]string{"QUIC_GO_DISABLE_GSO=true"}, r.ClientEnv...), " "),
+		strings.Join(r.RelayArgs, " "), strings.Join(r.RelayEnv, " "), carrier, strings.Join(r.RelayExp, ","), strings.Join(r.ClientExp, ","), r.romeCC(), turbo,
+		map[bool]string{true: "; a restarted client keeps its resumption state (tickets), as the app does in the keychain"}[r.ZeroRTT], romecore.InnerServer)
 }
 
 type proc struct {
@@ -139,12 +270,13 @@ func (p *proc) stop() {
 	_ = p.log.Close()
 }
 
-func start(b *speed.Bridge, ns, dir, label, binary string, args ...string) (*proc, error) {
+func start(b *speed.Bridge, ns, dir, label, binary string, env []string, args ...string) (*proc, error) {
 	log, err := os.OpenFile(filepath.Join(dir, label+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	cmd := b.Command(ns, binary, args...)
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
@@ -225,7 +357,7 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	turboMbps := 0
 	user := strings.TrimSpace(string(line))
 	if r.Turbo {
-		turboMbps = max(r.TurboScale, 1) * speed.DownMbps(b.Path)
+		turboMbps = r.turboMbps(b)
 		user += fmt.Sprintf(" turbo=%d", turboMbps*125_000)
 	}
 	if err := os.WriteFile(f.Users, []byte(user+" # lab\n"), 0o640); err != nil {
@@ -252,8 +384,11 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	if r.Turbo {
 		relayArgs = append(relayArgs, "-rome-turbo-max-mbps", fmt.Sprint(turboMbps))
 	}
+	if len(r.RelayExp) > 0 {
+		relayArgs = append(relayArgs, "-rome-exp", strings.Join(r.RelayExp, ","))
+	}
 	relayArgs = append(relayArgs, r.RelayArgs...)
-	server, err := start(b, b.ServerNS, dir, "relay", relay, relayArgs...)
+	server, err := start(b, b.ServerNS, dir, "relay", relay, r.RelayEnv, relayArgs...)
 	if err != nil {
 		return fail(err)
 	}
@@ -263,6 +398,19 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 		return fail(fmt.Errorf("relay not ready: %s", out))
 	}
 	f.RelayPID = server.cmd.Process.Pid
+	if r.Product {
+		s, err := r.startProduct(b, f, func() {
+			server.stop()
+			if r.LogDir == "" {
+				os.RemoveAll(dir)
+			}
+		})
+		if err != nil {
+			server.stop()
+			return fail(err)
+		}
+		return s, nil
+	}
 	clientArgs := []string{"-link", f.Link, "-server", fmt.Sprintf("%s:%d", speed.ServerAddr, RelayPort),
 		"-socks", fmt.Sprintf("127.0.0.1:%d", SOCKSPort), "-events", f.Events}
 	if r.Carrier != "" {
@@ -283,7 +431,11 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 		clientArgs = append(clientArgs, "-turbo-mbps", fmt.Sprint(turboMbps))
 	}
 	if r.TurboUp {
-		clientArgs = append(clientArgs, "-turbo-up-mbps", fmt.Sprint(max(r.TurboScale, 1)*speed.UpMbps(b.Path)))
+		up := max(r.TurboScale, 1) * speed.UpMbps(b.Path)
+		if r.TurboMbps > 0 {
+			up = r.TurboMbps
+		}
+		clientArgs = append(clientArgs, "-turbo-up-mbps", fmt.Sprint(up))
 	}
 	if r.ZeroRTT {
 		clientArgs = append(clientArgs, "-state", f.State, "-0rtt")
@@ -296,7 +448,7 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	}
 	clientArgs = append(clientArgs, r.ClientArgs...)
 	startClient := func() (*proc, error) {
-		p, err := start(b, b.ClientNS, dir, "client", client, clientArgs...)
+		p, err := start(b, b.ClientNS, dir, "client", client, r.ClientEnv, clientArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -344,6 +496,59 @@ func (r Rome) Start(b *speed.Bridge) (speed.Session, error) {
 	return s, nil
 }
 
+// startProduct starts the product client against the running relay; stopRelay ends the row.
+func (r Rome) startProduct(b *speed.Bridge, f Files, stopRelay func()) (speed.Session, error) {
+	if err := romecore.SetupServer(b); err != nil && !strings.Contains(err.Error(), "File exists") { // a second row on one bridge
+		return speed.Session{}, err
+	}
+	connect := func(err error) error {
+		if errors.Is(err, romecore.ErrConnectFailed) { // the session did not come up across the path: the row's failure
+			log, _ := os.ReadFile(filepath.Join(f.Dir, "romecore.log"))
+			return speed.ConnectFailure(fmt.Errorf("%w: %s", err, lastLines(string(log), 3)))
+		}
+		return err
+	}
+	c := romecore.Client{Bin: r.Bin, Link: f.Link, Dir: f.Dir, Transport: r.transport(),
+		Env: append([]string{"QUIC_GO_DISABLE_GSO=true"}, r.ClientEnv...), Args: r.ClientArgs, CarrierLog: speed.CarrierStateFile}
+	if len(r.ClientExp) > 0 {
+		c.Env = append(c.Env, "CUVEN_ROME_EXP="+strings.Join(r.ClientExp, ","))
+	}
+	if r.ZeroRTT {
+		c.Args = append([]string{"-tickets", filepath.Join(f.Dir, "tickets.bin")}, c.Args...)
+	}
+	run, err := c.Start(b)
+	if err != nil {
+		return speed.Session{}, connect(err)
+	}
+	started := func() {
+		f.ClientPID = run.PID()
+		if r.Started != nil {
+			r.Started(f)
+		}
+		if r.ProductStarted != nil {
+			r.ProductStarted(run)
+		}
+	}
+	started()
+	s := run.Session()
+	stop, restart := s.Stop, s.RestartClient
+	s.Stop = func() { stop(); stopRelay() }
+	s.RestartClient = func(beforeStart func()) (time.Duration, error) {
+		d, err := restart(beforeStart)
+		if err != nil {
+			return 0, connect(err)
+		}
+		started()
+		return d, nil
+	}
+	return s, nil
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.Join(lines[max(len(lines)-n, 0):], " | ")
+}
+
 // Rows are the named rows of the Rome-against-Hysteria 2 tables. bin is the lab's bin directory, keep an optional
 // directory for each run's logs.
 func Rows(bin, keep string) map[string]speed.Protocol {
@@ -361,6 +566,9 @@ func Rows(bin, keep string) map[string]speed.Protocol {
 		// Carrier T, and variants for the connect cells.
 		"rome-bbr-t":    rome("rome-bbr-t", Rome{ClientBBR: true, Carrier: "t"}),
 		"rome-bbr-0rtt": rome("rome-bbr-0rtt", Rome{ClientBBR: true, ZeroRTT: true}),
+		// The product client (the app's engine, romecore): carrier Q first, and carrier T first.
+		"romecore":   rome("romecore", Rome{Product: true}),
+		"romecore-t": rome("romecore-t", Rome{Product: true, Carrier: "t"}),
 		// Hysteria 2 as tlab configured it from its documentation: BBR without a stated bandwidth, Brutal with the
 		// path's rate.
 		"hysteria2-bbr":    speedrows.Rival{Protocol: configs.Hysteria2BBR, Bin: bin, LogDir: keep},

@@ -170,3 +170,42 @@ sudo scripts/lab/matrix.sh /tmp/ab -quick -paths loss3 -rivals "" \
   -solomon "A=obf:1,ref:1;B=obf:1,relay:-split-envelopes,env:CUVEN_X=1"
 sudo scripts/lab/matrix.sh /tmp/ab -quick -paths loss3 -rivals hysteria2-bbr -solomon "标准=obf:1,ref:1"
 ```
+
+## Cuven Rome rows (`-rome`): the product client against Hysteria 2
+
+`-rome "Label=key:value,...;Label2=..."` adds Cuven Rome rows (they come first in the tables). A row starts the relay
+(`cuven-rome-relay`: `cmd/cuven-wg-relay` built with `-tags fieldlab`, with `-rome-users`, `-rome-0rtt` and
+`-rome-lab-allow-private`) and the **product client**: the app's `mobile.Engine` on a Rome session (`StartRome`), fed
+from a kernel TUN device (`cuven-romecore-labclient`, `core/internal/fieldlab/romecore`). `matrix.sh` builds the three
+Rome binaries into the bin directory (`MATRIX_ROME=0` skips that). Keys, all optional:
+
+| Key | Meaning |
+|---|---|
+| `impl:product\|lab` | `product` (default); `lab` runs `cuven-rome-labclient` behind SOCKS5 instead (not the product) |
+| `carrier:auto\|q\|t` | `auto` (default, 自动: carrier Q first, T the fallback), `q` (仅 HTTPS/3: Q only), `t` (优先 TCP: T first; the lab client: T only) |
+| `cc:bbrq\|bbr1\|newreno` | the relay's `-rome-quic-cc`, the downlink sender (default `bbrq`) |
+| `turbo:MBPS\|xK` | the relay offers turbo up to that rate (`xK`: K times the path's rate). Only the lab client asks for it; the product client sends no `ROME_CC`, so a product row stays in default mode |
+| `relay:-flag=value` | one relay flag (repeatable) |
+| `relayenv:KEY=VALUE` | one variable of the relay process (repeatable) |
+| `env:KEY=VALUE` | one variable of the client process (repeatable); clients start with `QUIC_GO_DISABLE_GSO=true` |
+| `client:ARG` | one client argument (repeatable). Product: `-exp=app` (the app's 实验性功能 call), `-exp=<ids>`, `-dial-first`, `-high-security`, `-block-lan`. Lab: its own flags (`-cc=newreno`, `-padding=1`, …) |
+| `exp:NAME` / `exp:NAME=VALUE` | one Cuven Rome experiment switch (`core/rome/exp`, repeatable): the joined list goes to the relay's `-rome-exp` and to the client's `CUVEN_ROME_EXP` (`mobile.SetRomeExperiments`); `rexp:` relay only, `cexp:` client only |
+| `0rtt:1` | a restarted client keeps its resumption state (the cold-connect cell then measures a 0-RTT login) |
+| `ref:1` | the reference row of the paired verdicts (use `-solomon none`, or leave the Solomon rows without `ref`) |
+
+A value cannot contain `,` or `;`. `MATRIX_KEEP=DIR` keeps every Rome run's relay and client logs.
+
+Optional measures (not in the default list; name them in `-measures`): `rpm` and `rpm-up` (working latency under a
+bulk download and under a bulk upload; `-paths clean,bloated` are `speed.RPMPaths`' two lines), `h3` (an inner HTTP/3
+download through the row) and `realtime` (a 2 Mbit/s constant-rate UDP flow: loss and jitter). A tunnel row's UDP
+goes through its TUN device, a proxy row's through SOCKS5 UDP ASSOCIATE.
+
+```sh
+M=down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime
+# n=3 on one path, about 12 minutes for three rows:
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-ab -quick -paths loss3 -solomon none \
+  -rome "Rome=carrier:auto,ref:1;Rome-T=carrier:t" -rivals hysteria2-bbr,hysteria2-brutal -measures $M
+# n=10 on several paths, as jobs that each end in time (exit 3: run the same command again):
+sudo MATRIX_COST=0 scripts/lab/matrix.sh /tmp/rome-full -n 10 -paths clean,loss1,loss3,loss10,rtt300,bloated \
+  -solomon none -rome "Rome=carrier:auto,ref:1" -rivals hysteria2-bbr,hysteria2-brutal -measures $M -stop-after 100m
+```

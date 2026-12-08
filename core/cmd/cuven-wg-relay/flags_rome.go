@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // romeFlags are the relay flags of Cuven Rome (docs/protocol/ROME-v1.md, DESIGN20): Rome is served on the relay's
@@ -24,6 +25,7 @@ type romeFlags struct {
 	sessionKB   int
 	totalMB     int
 	quicSender  string
+	experiments string
 	// labAllowPrivate lets Rome flows reach private and own addresses: the field lab's origin runs in the relay's
 	// network namespace. Only builds with the fieldlab tag register its flag (flags_rome_lab.go).
 	labAllowPrivate bool
@@ -45,6 +47,7 @@ func (o *romeFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&o.sessionKB, "rome-resume-session-kb", 0, "KiB of resume buffers of one Rome session's flows together (at least -rome-resume-buffer-kb, at most 1048576); 0: 32768 or -rome-resume-buffer-kb, the larger")
 	fs.IntVar(&o.totalMB, "rome-resume-total-mb", 0, "MiB of downlink data all Rome sessions together keep for resumption (16 to 65536); 0: an eighth of the host's memory (a quarter of GOMEMLIMIT when set), 16 to 256, and at least one session's. The allocations holding it add some more")
 	fs.StringVar(&o.quicSender, "rome-quic-cc", "bbrq", "QUIC sender of Rome connections in default mode: bbrq (BBRv1 with QUICHE's PROBE_RTT at 0.75 of the BDP), bbr1 (BBRv1 as Hysteria 2 has it) or newreno; Cuven Solomon's connections keep -quic-cc")
+	fs.StringVar(&o.experiments, "rome-exp", "", "comma-separated Cuven Rome experiment switches (research prototypes, all off by default; core/rome/exp)")
 	if romeLabRegister != nil {
 		romeLabRegister(fs, o)
 	}
@@ -86,6 +89,7 @@ func (o *romeFlags) server(https bool) (*cuventransport.RomeServer, error) {
 	if o.quicSender != "bbrq" && o.quicSender != "bbr1" && o.quicSender != "newreno" {
 		return nil, errors.New("-rome-quic-cc must be bbrq, bbr1 or newreno")
 	}
+	exp.Set(o.experiments)
 	opts := cuventransport.RomeOptions{
 		ResumeBuffer: o.resumeKB << 10, ResumeSessionBuffer: o.sessionKB << 10, ResumeTotalBuffer: o.totalMB << 20,
 		QUICSender: o.quicSender,

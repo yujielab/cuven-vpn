@@ -1,0 +1,5 @@
+e980bb01 Rome client: UDP waits for an offered attachment; experiment start-new for a start after an unclean exit
+b1267e71 Rome client: TestConnectTimeRoundTrips, connect time per switch over an emulated 100 ms path
+d7e57432 Rome relay: experiment early-gate (off by default): a 0-RTT flow's bytes wait for the handshake
+f0c1a9e6 Rome client: experiments pipeline and early-flows (off by default, never in 高安全模式)
+799efced Rome: rome.ClientHelloLen and MaxEarlyFlowData, what a flow may send before the handshake completes

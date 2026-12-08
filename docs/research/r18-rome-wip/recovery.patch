@@ -1,0 +1,2201 @@
+diff --git a/core/cuventransport/https3_relay.go b/core/cuventransport/https3_relay.go
+index 263dc837..81c8e2a7 100644
+--- a/core/cuventransport/https3_relay.go
++++ b/core/cuventransport/https3_relay.go
+@@ -342,6 +342,7 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
+ 		IdleTimeout:       opts.IdleTimeout,
+ 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
+ 			admission.serve(conn, maxAge)
++			romeProbeDemand(conn, false) // recover-probe-relay: only a Rome session's connection probes at the ceiling
+ 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
+ 			// before (rome_server.go).
+ 			return context.WithValue(ctx, quicConnKey{}, conn)
+@@ -379,6 +380,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
+ 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
+ 		ResumeOnMigration: relayResumeOnMigration,
+ 	}
++	if d, ok := romeProbeCeiling(); ok {
++		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 36
++	}
+ 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
+ 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
+ 	var inner interface {
+diff --git a/core/cuventransport/rome_recover.go b/core/cuventransport/rome_recover.go
+new file mode 100644
+index 00000000..f52263ba
+--- /dev/null
++++ b/core/cuventransport/rome_recover.go
+@@ -0,0 +1,62 @@
++package cuventransport
++
++import (
++	"strconv"
++	"time"
++
++	"github.com/quic-go/quic-go"
++
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++)
++
++// recover-probe-relay[=ms] (R18 research prototype, off unless -rome-exp names it; the client's side is
++// romeclient's recover-probe): the relay's QUIC connections that carry a Rome session keep probing a silent client
++// every ms (200) for at most romeProbeWindow after the first unanswered probe, instead of quic-go's doubling
++// interval, and answer the first packet heard from the client with a probe at once (quic-go patch 36). A download
++// then goes on within a probe interval of the path's return, not at the next doubled probe. Every other connection
++// of the listener (Cuven Solomon, visitors) keeps quic-go's backoff: the ceiling is configured for the listener and
++// armed per connection, when the session request is authorized.
++const (
++	romeProbeExp     = "recover-probe-relay"
++	romeProbeDefault = 200 * time.Millisecond
++	romeProbeWindow  = 10 * time.Second
++)
++
++// recover-swift-relay (R18 research prototype, off unless -rome-exp names it): when a session moves to a new
++// connection while the old one is still open, the old one is closed romeSwiftWait after its ROME_GOAWAY was handed
++// to it, not romeGoAwayWait (1 s). On carrier T a write to a connection whose path stopped blocks; a flow's pump
++// holds the flow's write lock inside such a write until the connection closes, and the client's resume of that flow
++// on the new connection waits behind it: a second of every carrier T recovery. A healthy old connection takes the
++// GOAWAY at once either way; one that cannot take it within romeSwiftWait loses only the courtesy (the client then
++// learns of the replacement from the connection's close).
++const (
++	romeSwiftExp  = "recover-swift-relay"
++	romeSwiftWait = 50 * time.Millisecond
++)
++
++// romeReplacedWait is how long a replaced connection has to take its ROME_GOAWAY.
++func romeReplacedWait() time.Duration {
++	if exp.On(romeSwiftExp) {
++		return romeSwiftWait
++	}
++	return romeGoAwayWait
++}
++
++// romeProbeCeiling is the experiment's interval and whether it is on.
++func romeProbeCeiling() (time.Duration, bool) {
++	v, ok := exp.Value(romeProbeExp)
++	if !ok {
++		return 0, false
++	}
++	if n, err := strconv.Atoi(v); err == nil && n >= 50 && n <= 5000 {
++		return time.Duration(n) * time.Millisecond, true
++	}
++	return romeProbeDefault, true
++}
++
++// romeProbeDemand arms or disarms the ceiling on one connection; nothing without the experiment.
++func romeProbeDemand(conn *quic.Conn, on bool) {
++	if conn != nil && exp.On(romeProbeExp) {
++		conn.SetProbeDemand(on)
++	}
++}
+diff --git a/core/cuventransport/rome_server.go b/core/cuventransport/rome_server.go
+index 807ffaab..1b973fb5 100644
+--- a/core/cuventransport/rome_server.go
++++ b/core/cuventransport/rome_server.go
+@@ -392,6 +392,7 @@ func (s *RomeServer) serveH3(w http.ResponseWriter, r *http.Request, slot *https
+ 		w.WriteHeader(status)
+ 		return true
+ 	case session:
++		romeProbeDemand(conn, true)
+ 		s.serveSession(w, r, rc)
+ 	default:
+ 		s.serveTCPFlow(w, r, rc)
+diff --git a/core/cuventransport/rome_session.go b/core/cuventransport/rome_session.go
+index af76c9a6..f388f448 100644
+--- a/core/cuventransport/rome_session.go
++++ b/core/cuventransport/rome_session.go
+@@ -258,7 +258,7 @@ func (s *romeSession) resume(rc *romeConn) bool {
+ 				}()
+ 				select {
+ 				case <-sent:
+-				case <-time.After(romeGoAwayWait):
++				case <-time.After(romeReplacedWait()): // romeGoAwayWait, unless recover-swift-relay (rome_recover.go)
+ 				}
+ 			}
+ 			old.close() // also ends a write still blocked on it
+diff --git a/core/internal/rometest/recoverylab/doc.go b/core/internal/rometest/recoverylab/doc.go
+new file mode 100644
+index 00000000..9c999667
+--- /dev/null
++++ b/core/internal/rometest/recoverylab/doc.go
+@@ -0,0 +1,24 @@
++// Package recoverylab measures how the product's Cuven Rome client (core/romeclient) and relay recover from a path
++// outage, in one process over a real kernel path: the relay listens inside a network namespace, the client dials
++// from the root namespace, and two TUN devices joined by a userspace path (delay, rate, a switch that drops every
++// packet both ways) carry the packets, so QUIC's and the kernel TCP's own timers decide, as on the field lab's
++// bridge. It is an emulation of the lab's cells, not the lab:
++//
++//   - reconnect (the matrix's cell): one connect proves the tunnel, every packet is dropped for the outage, then a
++//     new inner connection is attempted every 100 ms (each with max(1 s, 4 RTT) to answer); the figure is the
++//     earliest first byte after the path's return;
++//   - blackout (continuity's cell): a download, a total blackout in the middle; the figure is the longest stall of
++//     the inner data.
++//
++// The inner connections are romeclient flows driven as core/tunnel drives them (no device netstack, so the lab's
++// per-attempt driver start of about 10 ms is not in the figures). It also counts what the client put on the wire
++// during the outage (packets, QUIC long-header packets, TCP SYNs): the tells of each experiment switch.
++//
++// It needs Linux, root, iproute2 and /dev/net/tun, and runs only with its build tag:
++//
++//	cd core && CUVEN_RECOVERY_EXP=recover-probe go test -tags recoverylab -count=1 -v -run 'Reconnect|Blackout' ./internal/rometest/recoverylab
++//
++// CUVEN_RECOVERY_EXP is the experiment set (core/rome/exp; client and relay share the process), CUVEN_RECOVERY_CARRIER
++// q, t or empty (the link's order), CUVEN_RECOVERY_RUNS the runs per cell (default 3), CUVEN_RECOVERY_OUTAGE the
++// reconnect outage (default 10s), CUVEN_RECOVERY_IDLE=1 lets the first flow finish before the outage starts.
++package recoverylab
+diff --git a/core/internal/rometest/recoverylab/lab_linux_test.go b/core/internal/rometest/recoverylab/lab_linux_test.go
+new file mode 100644
+index 00000000..c13fa47e
+--- /dev/null
++++ b/core/internal/rometest/recoverylab/lab_linux_test.go
+@@ -0,0 +1,535 @@
++//go:build linux && recoverylab
++
++package recoverylab
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"net/netip"
++	"os"
++	"os/exec"
++	"runtime"
++	"slices"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"golang.org/x/sys/unix"
++
++	"github.com/yujielab/cuven-vpn/core/internal/rometest"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++	"github.com/yujielab/cuven-vpn/core/romeclient"
++)
++
++const (
++	labDelay = 40 * time.Millisecond // each way: 80 ms RTT
++	labRate  = 20_000_000            // bit/s, each way
++	labMTU   = 1500
++)
++
++// lab is the path: the root namespace's TUN (the client's side) and the namespace's (the relay's).
++type lab struct {
++	ns       string
++	client   netip.Addr
++	server   netip.Addr
++	up, down *pipe
++	black    atomic.Bool
++	wire     wireCount // client → relay packets dropped during a blackout
++}
++
++// wireCount is what the client sent into a blackout.
++type wireCount struct {
++	packets, bytes, quicLong, quicInitial, syn atomic.Uint64
++}
++
++func run(t *testing.T, name string, args ...string) {
++	t.Helper()
++	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
++		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
++	}
++}
++
++func newLab(t *testing.T) *lab {
++	t.Helper()
++	if os.Geteuid() != 0 {
++		t.Skip("needs root")
++	}
++	if _, err := exec.LookPath("ip"); err != nil {
++		t.Skip("ip is not installed")
++	}
++	id := os.Getpid() % 250
++	l := &lab{ns: fmt.Sprintf("cvrl%d", os.Getpid()),
++		client: netip.AddrFrom4([4]byte{10, 78, byte(id), 1}), server: netip.AddrFrom4([4]byte{10, 78, byte(id), 2})}
++	dev := fmt.Sprintf("cvr%d", os.Getpid()%1000000)
++	_ = exec.Command("ip", "netns", "del", l.ns).Run()
++	run(t, "ip", "netns", "add", l.ns)
++	t.Cleanup(func() { _ = exec.Command("ip", "netns", "del", l.ns).Run() })
++	run(t, "ip", "-n", l.ns, "link", "set", "lo", "up")
++	run(t, "ip", "-n", l.ns, "tuntap", "add", "dev", "tun0", "mode", "tun")
++	run(t, "ip", "-n", l.ns, "link", "set", "tun0", "mtu", strconv.Itoa(labMTU))
++	run(t, "ip", "-n", l.ns, "addr", "add", l.server.String(), "peer", l.client.String(), "dev", "tun0")
++	run(t, "ip", "-n", l.ns, "link", "set", "tun0", "up")
++	run(t, "ip", "tuntap", "add", "dev", dev, "mode", "tun")
++	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", dev).Run() })
++	run(t, "ip", "link", "set", dev, "mtu", strconv.Itoa(labMTU))
++	run(t, "ip", "addr", "add", l.client.String(), "peer", l.server.String(), "dev", dev)
++	run(t, "ip", "link", "set", dev, "up")
++	cli, srv := openTUN(t, "", dev), openTUN(t, l.ns, "tun0")
++	stop := make(chan struct{})
++	t.Cleanup(func() { close(stop) })
++	l.up, l.down = newPipe(srv, stop), newPipe(cli, stop)
++	go l.read(cli, l.up, true)
++	go l.read(srv, l.down, false)
++	return l
++}
++
++// inNS runs f on a thread inside the namespace ns ("" is the caller's). The thread is never unlocked, so it exits
++// with the goroutine and its namespace never leaks.
++func inNS(ns string, f func() error) error {
++	if ns == "" {
++		return f()
++	}
++	done := make(chan error, 1)
++	go func() {
++		runtime.LockOSThread()
++		target, err := unix.Open("/var/run/netns/"+ns, unix.O_RDONLY|unix.O_CLOEXEC, 0)
++		if err != nil {
++			done <- err
++			return
++		}
++		defer unix.Close(target)
++		if err := unix.Setns(target, unix.CLONE_NEWNET); err != nil {
++			done <- err
++			return
++		}
++		done <- f()
++	}()
++	return <-done
++}
++
++func openTUN(t *testing.T, ns, dev string) *os.File {
++	t.Helper()
++	var file *os.File
++	err := inNS(ns, func() error {
++		fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
++		if err != nil {
++			return err
++		}
++		request, err := unix.NewIfreq(dev)
++		if err != nil {
++			return err
++		}
++		request.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
++		if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, request); err != nil {
++			unix.Close(fd)
++			return err
++		}
++		file = os.NewFile(uintptr(fd), dev)
++		return nil
++	})
++	if err != nil {
++		t.Fatalf("tun %s: %v", dev, err)
++	}
++	t.Cleanup(func() { file.Close() })
++	return file
++}
++
++// listen opens the relay's sockets inside the namespace (rometest.Options.Listen).
++func (l *lab) listen(t testing.TB) (*net.UDPConn, net.Listener) {
++	t.Helper()
++	var udp *net.UDPConn
++	var tcp net.Listener
++	err := inNS(l.ns, func() error {
++		for range 20 {
++			var err error
++			if udp, err = net.ListenUDP("udp4", &net.UDPAddr{IP: l.server.AsSlice()}); err != nil {
++				return err
++			}
++			if tcp, err = net.Listen("tcp4", udp.LocalAddr().String()); err == nil {
++				return nil
++			}
++			udp.Close()
++		}
++		return fmt.Errorf("no port free on both UDP and TCP")
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return udp, tcp
++}
++
++func (l *lab) read(tun *os.File, to *pipe, up bool) {
++	buf := make([]byte, 65536)
++	for {
++		n, err := tun.Read(buf)
++		if err != nil {
++			return
++		}
++		b := buf[:n]
++		if l.black.Load() {
++			if up {
++				l.wire.count(b)
++			}
++			continue
++		}
++		to.send(b)
++	}
++}
++
++func (w *wireCount) count(b []byte) {
++	if len(b) < 20 || b[0]>>4 != 4 {
++		return
++	}
++	w.packets.Add(1)
++	w.bytes.Add(uint64(len(b)))
++	ihl := int(b[0]&0xf) * 4
++	switch b[9] {
++	case unix.IPPROTO_UDP:
++		if len(b) > ihl+8 && b[ihl+8]&0x80 != 0 {
++			w.quicLong.Add(1)
++			if b[ihl+8]&0x30 == 0 {
++				w.quicInitial.Add(1)
++			}
++		}
++	case unix.IPPROTO_TCP:
++		if len(b) > ihl+13 && b[ihl+13]&0x12 == 0x02 {
++			w.syn.Add(1)
++		}
++	}
++}
++
++func (w *wireCount) reset() {
++	for _, c := range []*atomic.Uint64{&w.packets, &w.bytes, &w.quicLong, &w.quicInitial, &w.syn} {
++		c.Store(0)
++	}
++}
++
++func (w *wireCount) String() string {
++	return fmt.Sprintf("%d packets (%d B), %d QUIC long-header (%d Initial), %d TCP SYN", w.packets.Load(), w.bytes.Load(),
++		w.quicLong.Load(), w.quicInitial.Load(), w.syn.Load())
++}
++
++// pipe is one direction: the rate with a 100 ms drop-tail queue, then the delay.
++type pipe struct {
++	out       *os.File
++	mu        sync.Mutex
++	departure time.Time
++	queue     chan packet
++}
++
++type packet struct {
++	at   time.Time
++	data []byte
++}
++
++func newPipe(out *os.File, stop <-chan struct{}) *pipe {
++	p := &pipe{out: out, queue: make(chan packet, 1<<16)}
++	go func() {
++		for {
++			var pk packet
++			select {
++			case <-stop:
++				return
++			case pk = <-p.queue:
++			}
++			if wait := time.Until(pk.at); wait > 0 {
++				time.Sleep(wait)
++			}
++			_, _ = p.out.Write(pk.data)
++		}
++	}()
++	return p
++}
++
++func (p *pipe) send(b []byte) {
++	now := time.Now()
++	p.mu.Lock()
++	start := now
++	if p.departure.After(now) {
++		start = p.departure
++	}
++	if start.Sub(now) > 100*time.Millisecond {
++		p.mu.Unlock()
++		return
++	}
++	p.departure = start.Add(time.Duration(len(b)) * 8 * time.Second / labRate)
++	at := p.departure
++	p.mu.Unlock()
++	select {
++	case p.queue <- packet{at: at.Add(labDelay), data: slices.Clone(b)}:
++	default:
++	}
++}
++
++// origin answers "GET n\n" with n bytes and closes; it returns the address (loopback: the relay dials from the root
++// namespace).
++func origin(t *testing.T) string {
++	t.Helper()
++	ln, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { ln.Close() })
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				defer c.Close()
++				line, err := bufio.NewReader(c).ReadString('\n')
++				if err != nil {
++					return
++				}
++				n, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "GET ")))
++				buf := make([]byte, 32<<10)
++				for n > 0 {
++					m := min(n, len(buf))
++					if _, err := c.Write(buf[:m]); err != nil {
++						return
++					}
++					n -= m
++				}
++			}()
++		}
++	}()
++	return ln.Addr().String()
++}
++
++var networks atomic.Uint64
++
++// session starts a relay and a product session through the lab, configured as the app's engine does (0-RTT allowed,
++// a ticket store), with the carriers CUVEN_RECOVERY_CARRIER names.
++func (l *lab) session(t *testing.T) *romeclient.Session {
++	t.Helper()
++	relay := rometest.Start(t, rometest.Options{Resume: true, EarlyData: true, Listen: l.listen, Host: l.server})
++	link := relay.NewUser(t, "")
++	cfg := romeclient.Config{Link: link, AllowEarly: true, Tickets: romeclient.NewTicketStore(link),
++		Network: fmt.Sprintf("recoverylab-%d", networks.Add(1))}
++	switch os.Getenv("CUVEN_RECOVERY_CARRIER") {
++	case "q":
++		cfg.Order = []romeclient.CarrierKind{romeclient.CarrierQ}
++	case "t":
++		cfg.Order = []romeclient.CarrierKind{romeclient.CarrierT}
++	}
++	s := romeclient.New(cfg)
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	if err := s.Start(ctx); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { s.Close() })
++	return s
++}
++
++// connect is one inner connection as core/tunnel carries a device's: open, "GET 1", the first byte; then the
++// device's FIN, and the flow is closed once the origin's end arrived. It returns when the first byte came.
++func connect(s *romeclient.Session, target string, deadline time.Duration) (time.Time, error) {
++	ctx, cancel := context.WithTimeout(context.Background(), deadline)
++	defer cancel()
++	c, err := s.OpenTCP(ctx, target)
++	if err != nil {
++		return time.Time{}, err
++	}
++	finish := func() { // the device closed: its FIN goes up, the flow ends with the origin's
++		go func() {
++			_ = c.(interface{ CloseWrite() error }).CloseWrite()
++			_, _ = io.Copy(io.Discard, c)
++			_ = c.Close()
++		}()
++	}
++	got := make(chan error, 1)
++	go func() {
++		if _, err := c.Write([]byte("GET 1\n")); err != nil {
++			got <- err
++			return
++		}
++		_, err := io.ReadFull(c, make([]byte, 1))
++		got <- err
++	}()
++	select {
++	case err := <-got:
++		at := time.Now()
++		if err != nil {
++			_ = c.Close()
++			return at, err
++		}
++		finish()
++		return at, nil
++	case <-ctx.Done():
++		finish()
++		return time.Time{}, ctx.Err()
++	}
++}
++
++func envInt(name string, def int) int {
++	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
++		return v
++	}
++	return def
++}
++
++func setExperiments(t *testing.T) string {
++	set := os.Getenv("CUVEN_RECOVERY_EXP")
++	exp.Set(set)
++	t.Cleanup(func() { exp.Set("") })
++	if set == "" {
++		set = "(none)"
++	}
++	return set
++}
++
++func summary(xs []float64) string {
++	if len(xs) == 0 {
++		return "no runs"
++	}
++	s := slices.Clone(xs)
++	sort.Float64s(s)
++	sum := 0.0
++	for _, x := range s {
++		sum += x
++	}
++	return fmt.Sprintf("mean %.0f ms, median %.0f ms, min %.0f ms, max %.0f ms (n=%d)", sum/float64(len(s)), s[len(s)/2],
++		s[0], s[len(s)-1], len(s))
++}
++
++// TestReconnect is the matrix's reconnect cell (in-process emulation).
++func TestReconnect(t *testing.T) {
++	set := setExperiments(t)
++	outage := 10 * time.Second
++	if d, err := time.ParseDuration(os.Getenv("CUVEN_RECOVERY_OUTAGE")); err == nil && d > 0 {
++		outage = d
++	}
++	l := newLab(t)
++	target := origin(t)
++	var figures []float64
++	for i := range envInt("CUVEN_RECOVERY_RUNS", 3) {
++		s := l.session(t)
++		if _, err := connect(s, target, 5*time.Second); err != nil {
++			t.Fatalf("connect before the outage: %v", err)
++		}
++		if os.Getenv("CUVEN_RECOVERY_IDLE") == "1" {
++			time.Sleep(time.Second) // the first flow's end crosses before the outage: an idle session
++		}
++		before := s.Stats()
++		l.wire.reset()
++		l.black.Store(true)
++		time.Sleep(outage)
++		during := s.Stats()
++		wire := l.wire.String()
++		l.black.Store(false)
++		back := time.Now()
++		won := make(chan time.Time, 1)
++		var attempts, failed atomic.Int64
++		tick := time.NewTicker(100 * time.Millisecond)
++		timeout := time.After(60 * time.Second)
++		var end time.Time
++	loop:
++		for {
++			attempts.Add(1)
++			go func() {
++				at, err := connect(s, target, time.Second)
++				if err != nil {
++					failed.Add(1)
++					return
++				}
++				select {
++				case won <- at:
++				default:
++				}
++			}()
++			select {
++			case end = <-won:
++				break loop
++			case <-timeout:
++				t.Fatalf("no inner connection within 60 s of the path's return")
++			case <-tick.C:
++			}
++		}
++		tick.Stop()
++		ms := float64(end.Sub(back)) / float64(time.Millisecond)
++		figures = append(figures, ms)
++		after := s.Stats()
++		t.Logf("run %d: %.0f ms; attempts %d (failed so far %d); carrier %v; reconnections %d during the outage, %d in all; flows lost %d, resumed %d; sent into the outage: %s",
++			i, ms, attempts.Load(), failed.Load(), after.Carrier, during.Reconnections-before.Reconnections,
++			after.Reconnections-before.Reconnections, after.FlowsLost, after.FlowsResumed, wire)
++		s.Close()
++	}
++	t.Logf("RECONNECT exp=%s carrier=%q outage=%v: %s", set, os.Getenv("CUVEN_RECOVERY_CARRIER"), outage, summary(figures))
++}
++
++// TestBlackout is continuity's blackout cell (in-process emulation): a download, a 3 s blackout 3 s into it, the
++// longest stall of the inner data.
++func TestBlackout(t *testing.T) {
++	set := setExperiments(t)
++	const blackout = 3 * time.Second
++	l := newLab(t)
++	target := origin(t)
++	var stalls []float64
++	for i := range envInt("CUVEN_RECOVERY_RUNS", 3) {
++		s := l.session(t)
++		c, err := s.OpenTCP(t.Context(), target)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err := c.Write([]byte("GET 1000000000\n")); err != nil {
++			t.Fatal(err)
++		}
++		var last atomic.Int64 // unix ns of the last read
++		var worst atomic.Int64
++		var total atomic.Int64
++		readErr := make(chan error, 1)
++		start := time.Now()
++		last.Store(start.UnixNano())
++		go func() {
++			buf := make([]byte, 64<<10)
++			for {
++				n, err := c.Read(buf)
++				now := time.Now().UnixNano()
++				if n > 0 {
++					if gap := now - last.Load(); gap > worst.Load() && time.Duration(now-start.UnixNano()) > 2*time.Second {
++						worst.Store(gap)
++					}
++					last.Store(now)
++					total.Add(int64(n))
++				}
++				if err != nil {
++					readErr <- err
++					return
++				}
++			}
++		}()
++		time.Sleep(3 * time.Second)
++		l.wire.reset()
++		l.black.Store(true)
++		time.Sleep(blackout)
++		wire := l.wire.String()
++		l.black.Store(false)
++		var failure error
++		select {
++		case failure = <-readErr:
++		case <-time.After(6 * time.Second):
++		}
++		stall := time.Duration(worst.Load())
++		if open := time.Since(time.Unix(0, last.Load())); open > stall {
++			stall = open // still stalled when the measurement ended
++		}
++		st := s.Stats()
++		ms := float64(stall) / float64(time.Millisecond)
++		stalls = append(stalls, ms)
++		t.Logf("run %d: longest stall %.0f ms (%.0f ms after the path's return); %d MB; flow error %v; carrier %v; reconnections %d; flows lost %d, resumed %d; sent into the blackout: %s",
++			i, ms, ms-float64(blackout/time.Millisecond), total.Load()>>20, failure, st.Carrier, st.Reconnections, st.FlowsLost,
++			st.FlowsResumed, wire)
++		_ = c.Close()
++		s.Close()
++	}
++	t.Logf("BLACKOUT exp=%s carrier=%q blackout=%v: stall %s", set, os.Getenv("CUVEN_RECOVERY_CARRIER"), blackout, summary(stalls))
++}
+diff --git a/core/internal/rometest/rometest.go b/core/internal/rometest/rometest.go
+index f73eecf1..818327ca 100644
+--- a/core/internal/rometest/rometest.go
++++ b/core/internal/rometest/rometest.go
+@@ -39,6 +39,10 @@ type Options struct {
+ 	TurboMaxRate uint64
+ 	// Configure, if set, changes the server's options last.
+ 	Configure func(*cuventransport.RomeOptions)
++	// Listen, if set, gives the relay's UDP and TCP sockets (one port number) instead of loopback's, and Host is the
++	// address the links then name (the recovery lab listens inside a network namespace).
++	Listen func(testing.TB) (*net.UDPConn, net.Listener)
++	Host   netip.Addr
+ }
+ 
+ // Relay is a running relay. Carrier Q (UDP) and carrier T (TCP) share one port number, so one link reaches both.
+@@ -52,6 +56,7 @@ type Relay struct {
+ 	// Pin is the SHA-256 of the relay's leaf certificate, as a link carries it.
+ 	Pin []byte
+ 
++	host  netip.Addr
+ 	mu    sync.Mutex
+ 	users string // the users file
+ 	lines []byte
+@@ -80,7 +85,15 @@ func Start(t testing.TB, opts Options) *Relay {
+ 		t.Fatal(err)
+ 	}
+ 	r.Server = server
+-	udp, tcp := samePort(t)
++	r.host = netip.AddrFrom4([4]byte{127, 0, 0, 1})
++	var udp *net.UDPConn
++	var tcp net.Listener
++	if opts.Listen != nil {
++		udp, tcp = opts.Listen(t)
++		r.host = opts.Host
++	} else {
++		udp, tcp = samePort(t)
++	}
+ 	r.Port = uint16(udp.LocalAddr().(*net.UDPAddr).Port)
+ 	// The relay forwards Cuven Solomon to WireGuard; a closed socket stands in (Rome needs none).
+ 	upstream, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+@@ -113,7 +126,7 @@ func Start(t testing.TB, opts Options) *Relay {
+ // 127.0.0.1 on the relay's port, SNI ServerName, the leaf pinned, both carriers.
+ func (r *Relay) NewUser(t testing.TB, options string) rome.Link {
+ 	t.Helper()
+-	l := rome.Link{Name: "rometest", Hosts: []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1})}, Port: r.Port,
++	l := rome.Link{Name: "rometest", Hosts: []netip.Addr{r.host}, Port: r.Port,
+ 		SNI: ServerName, Pin: r.Pin, Carriers: rome.CarrierQUIC | rome.CarrierTCP}
+ 	if _, err := rand.Read(l.KeyID[:]); err != nil {
+ 		t.Fatal(err)
+diff --git a/core/romeclient/carrier_q.go b/core/romeclient/carrier_q.go
+index d65c2ad9..cb4a48bc 100644
+--- a/core/romeclient/carrier_q.go
++++ b/core/romeclient/carrier_q.go
+@@ -105,6 +105,10 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
+ 		IgnoreUnauthenticatedClose: true,
+ 		AllowStreamWindowIncrease:  func(_ *quic.Conn, size uint64) bool { return windowAllowed(cfg, size) },
+ 	}
++	if d, ok := probeCeiling(); ok {
++		// recover-probe (recover.go; quic-go patch 36): a silent path is probed every d while the session has demand.
++		qc.ProbeCeiling, qc.ProbeCeilingWindow = d, probeWindow
++	}
+ 	tc := tlsConfig(l, []string{http3.NextProtoH3}, cache)
+ 	scid := 0
+ 	if cfg.Persona {
+@@ -224,6 +228,11 @@ func (q *qCarrier) Heard() <-chan struct{} {
+ 	}()
+ 	return heard
+ }
++
++// SetDemand is recover-probe's demand (demandCarrier); Received counts the server's packets (heardCounter).
++func (q *qCarrier) SetDemand(on bool) { q.conn.SetProbeDemand(on) }
++func (q *qCarrier) Received() uint64  { return q.conn.ConnectionStats().PacketsReceived }
++
+ func (q *qCarrier) Early() bool           { return q.conn.ConnectionState().Used0RTT }
+ func (q *qCarrier) Done() <-chan struct{} { return q.conn.Context().Done() }
+ func (q *qCarrier) Close() error          { return q.conn.CloseWithError(0, "") }
+diff --git a/core/romeclient/carrier_t.go b/core/romeclient/carrier_t.go
+index cf0cf291..409ed654 100644
+--- a/core/romeclient/carrier_t.go
++++ b/core/romeclient/carrier_t.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"crypto/tls"
+ 	"errors"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
+ 	"io"
+ 	"net"
+ 	"net/http"
+@@ -57,16 +58,30 @@ type tCarrier struct {
+ 	exporter rome.Exporter
+ 	done     chan struct{}
+ 	close    sync.Once
++	heard    *countConn // recover-keep (recover.go): the bytes read; nil without it
++}
++
++// Received counts the bytes read from the server (heardCounter).
++func (t *tCarrier) Received() uint64 {
++	if t.heard == nil {
++		return 0
++	}
++	return t.heard.n.Load()
+ }
+ 
+ // dialT dials carrier T to addr. There is no 0-RTT on T: a resumed TLS session saves the full handshake only.
+ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.ClientSessionCache) (*tCarrier, error) {
+ 	l := &cfg.Link
+ 	d := &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}
+-	raw, err := d.DialContext(ctx, "tcp", addr.String())
++	raw, err := dialTCP(ctx, cfg, d, addr.String())
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	var heard *countConn
++	if exp.On(expKeep) {
++		heard = &countConn{Conn: raw}
++		raw = heard
++	}
+ 	var (
+ 		nc       net.Conn
+ 		cc       *http2.ClientConn
+@@ -112,7 +127,7 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
+ 		}
+ 		nc, exporter = tc, cs.ExportKeyingMaterial
+ 	}
+-	t := &tCarrier{nc: nc, cc: cc, sni: strings.ToLower(l.SNI), exporter: exporter, done: make(chan struct{})}
++	t := &tCarrier{nc: nc, cc: cc, sni: strings.ToLower(l.SNI), exporter: exporter, done: make(chan struct{}), heard: heard}
+ 	go t.watch()
+ 	return t, nil
+ }
+diff --git a/core/romeclient/contract.go b/core/romeclient/contract.go
+index b4f0db5d..f712bcb0 100644
+--- a/core/romeclient/contract.go
++++ b/core/romeclient/contract.go
+@@ -70,6 +70,8 @@ type Config struct {
+ 	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
+ 	// window growth asks it.
+ 	streamWindow func() (limit uint64, known bool)
++	// demand reports whether something waits for the session (recover.go: recover-redial); New sets it.
++	demand func() bool
+ }
+ 
+ // Stats are a session's counters for 监控 and 诊断: never addresses (ROME-CLIENT §8).
+diff --git a/core/romeclient/flow.go b/core/romeclient/flow.go
+index cbe85028..a59310dc 100644
+--- a/core/romeclient/flow.go
++++ b/core/romeclient/flow.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
+ 	"io"
+ 	"net"
+ 	"net/http"
+@@ -47,6 +48,7 @@ type flow struct {
+ 	downEOF  bool
+ 	failed   error
+ 	finished bool
++	answered bool // a 200 arrived on one of the flow's streams (recover-fresh)
+ }
+ 
+ // OpenTCP opens a resumable TCP flow to address ("ip:port"; spec §6.1). The request goes out at once; with DialFirst
+@@ -112,6 +114,7 @@ func (f *flow) activate(ctx context.Context, str Stream, a *attachment) error {
+ 		return err
+ 	}
+ 	f.mu.Lock()
++	f.answered = true
+ 	// Only the flow's first stream, before any reattach: a reattach leaves f.str in place until its resume installs
+ 	// a new one, so f.str == str alone would make the old stream readable again (review C).
+ 	if f.str == str && f.resumeGen == 0 && f.failed == nil {
+@@ -167,6 +170,12 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
+ 		return
+ 	}
+ 	rsp, err := str.Response(ctx)
++	if err == nil && rsp.StatusCode == http.StatusGone && f.unanswered() {
++		// recover-fresh (recover.go): the relay never saw this flow's request. It goes again as a new flow.
++		str.Reset()
++		f.fresh(ctx, a, gen)
++		return
++	}
+ 	if err == nil && rsp.StatusCode != http.StatusOK {
+ 		err = fmt.Errorf("romeclient: resume refused: HTTP %d", rsp.StatusCode)
+ 	}
+@@ -227,7 +236,7 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
+ 		return
+ 	}
+ 	f.wrote = fh.Offset + uint64(len(resend))
+-	f.writable, f.readable = true, true
++	f.writable, f.readable, f.answered = true, true, true
+ 	f.mu.Unlock()
+ 	if upEOF {
+ 		_ = str.CloseWrite()
+@@ -237,6 +246,98 @@ func (f *flow) resume(a *attachment, recv uint64, gen uint64) {
+ 	f.s.countFlow(true)
+ }
+ 
++// unanswered reports whether recover-fresh may request the flow again: it is on, and no stream of the flow was ever
++// answered, so nothing of the flow's downlink exists.
++func (f *flow) unanswered() bool {
++	if !exp.On(expFresh) {
++		return false
++	}
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	return !f.answered && f.recv == 0
++}
++
++// fresh requests the flow again on a as a new flow with the same ID (recover-fresh), after the relay refused its
++// resume with 410: the first request never arrived. The kept uplink follows the request at once, as optimistic data
++// follows a first request (spec §6.2). A relay that did see the ID (the request arrived and its flow ended since)
++// refuses the reuse (spec §6.1), so a destination never gets the uplink twice; the flow is then lost, as it is when
++// the uplink was not kept whole.
++func (f *flow) fresh(ctx context.Context, a *attachment, gen uint64) {
++	h := http.Header{rome.HeaderPad: {rome.RandomPad(16)}, rome.HeaderFlow: {strconv.FormatUint(f.id, 10)}}
++	str, err := a.c.Open(ctx, request(f.target, a.auth, h))
++	if err != nil {
++		if !f.staleResume(a, gen) {
++			f.lose(err)
++		}
++		return
++	}
++	f.wmu.Lock()
++	resend, ok := f.buf.From(0)
++	f.mu.Lock()
++	if f.resumeGen != gen || a.isDead() || f.failed != nil || f.finished {
++		f.mu.Unlock()
++		f.wmu.Unlock()
++		str.Reset()
++		return
++	}
++	if !ok {
++		f.mu.Unlock()
++		f.wmu.Unlock()
++		str.Reset()
++		f.lose(errors.New("romeclient: resume refused: HTTP 410"))
++		return
++	}
++	f.str, f.att = str, a
++	upEOF := f.upEOF
++	f.mu.Unlock()
++	if len(resend) > 0 {
++		if _, err := str.Write(resend); err != nil {
++			f.wmu.Unlock()
++			if !f.staleResume(a, gen) {
++				str.Reset()
++				f.lose(err)
++			}
++			return
++		}
++	}
++	f.mu.Lock()
++	if f.resumeGen != gen || f.failed != nil || f.str != str {
++		f.mu.Unlock()
++		f.wmu.Unlock()
++		str.Reset()
++		return
++	}
++	f.wrote = uint64(len(resend))
++	f.writable = true
++	f.mu.Unlock()
++	if upEOF {
++		_ = str.CloseWrite()
++	}
++	f.wmu.Unlock()
++	f.cnd.Broadcast()
++	rsp, err := str.Response(ctx)
++	if err == nil && rsp.StatusCode != http.StatusOK {
++		f.lose(fmt.Errorf("romeclient: flow refused: HTTP %d %s", rsp.StatusCode, rsp.Header.Get("Proxy-Status")))
++		return
++	}
++	if err != nil {
++		if !f.staleResume(a, gen) {
++			f.lose(err)
++		}
++		return
++	}
++	f.mu.Lock()
++	ours := f.str == str && f.resumeGen == gen && f.failed == nil
++	if ours {
++		f.readable, f.answered = true, true
++	}
++	f.mu.Unlock()
++	f.cnd.Broadcast()
++	if ours {
++		f.s.countFlow(true)
++	}
++}
++
+ // Write is the uplink: the device's bytes, kept for resumption and written to the current stream.
+ func (f *flow) Write(b []byte) (int, error) {
+ 	f.mu.Lock()
+diff --git a/core/romeclient/recover.go b/core/romeclient/recover.go
+new file mode 100644
+index 00000000..06c4d145
+--- /dev/null
++++ b/core/romeclient/recover.go
+@@ -0,0 +1,368 @@
++package romeclient
++
++import (
++	"context"
++	"errors"
++	"net"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/yujielab/cuven-vpn/core/internal/crash"
++	"github.com/yujielab/cuven-vpn/core/rome"
++	"github.com/yujielab/cuven-vpn/core/rome/exp"
++)
++
++// Recovery after an outage (R18 research prototypes; every one is off unless core/rome/exp names it):
++//
++//   - recover-probe[=ms]: carrier Q's connections keep probing a silent path every ms (200) for at most
++//     probeWindow while the session has demand (a flow open, or UDP in the last second), instead of quic-go's
++//     doubling interval, and answer the first packet heard with a probe at once (quic-go patch 36). The relay's
++//     side is recover-probe-relay.
++//   - recover-keep: a path that is silent for deadAfter does not detach the session. The connection stays the
++//     session's while a second one is attached in the background with the usual backoff (never in 0-RTT: its
++//     session request must not leave before the old connection had its chance); whichever answers first wins. A
++//     packet on the old connection before the new one sent its session request stands the new one down.
++//   - recover-fresh: a flow whose first request got no answer and whose resume the relay refuses with 410 (it
++//     never saw the flow) is requested again as a new flow with the same ID and its kept uplink, instead of being
++//     reset. The relay refuses a flow ID it has seen (spec §6.1), so nothing is ever sent to a destination twice.
++//   - recover-retry[=ms]: while a flow waits, the wait before the next attach is at most ms (3000) for the first
++//     retryWindow of a series, instead of doubling to 30 s.
++//   - recover-redial[=ms]: carrier T's TCP connect is started again every ms (1000) while a flow waits, instead
++//     of waiting on the kernel's doubling SYN timer; the first to connect is used, the others are closed.
++const (
++	expProbe  = "recover-probe"
++	expKeep   = "recover-keep"
++	expFresh  = "recover-fresh"
++	expRetry  = "recover-retry"
++	expRedial = "recover-redial"
++
++	probeCeilingDefault = 200 * time.Millisecond
++	// probeWindow bounds the probing of one silent stretch: after it the interval doubles again.
++	probeWindow = 15 * time.Second
++	// retryCapDefault and retryWindow bound recover-retry: at most one attach per cap, for this long.
++	retryCapDefault = 3 * time.Second
++	retryWindow     = 30 * time.Second
++	redialDefault   = time.Second
++	// standbyTick is how often a kept connection is checked for a sign of life.
++	standbyTick = 20 * time.Millisecond
++)
++
++// expMillis is an experiment's value in milliseconds (def without one, or with one out of [lo, hi]) and whether it
++// is on.
++func expMillis(name string, def, lo, hi time.Duration) (time.Duration, bool) {
++	v, ok := exp.Value(name)
++	if !ok {
++		return 0, false
++	}
++	if n, err := strconv.Atoi(v); err == nil {
++		if d := time.Duration(n) * time.Millisecond; d >= lo && d <= hi {
++			return d, true
++		}
++	}
++	return def, true
++}
++
++// probeCeiling is recover-probe's interval.
++func probeCeiling() (time.Duration, bool) {
++	return expMillis(expProbe, probeCeilingDefault, 50*time.Millisecond, 5*time.Second)
++}
++
++// demandCarrier is a carrier that probes a silent path only while told the session has demand (recover-probe).
++type demandCarrier interface{ SetDemand(on bool) }
++
++// heardCounter is a carrier that counts what it received from the server: packets on Q, bytes on T (recover-keep).
++type heardCounter interface{ Received() uint64 }
++
++// setDemand tells a's carrier whether the session has demand.
++func (a *attachment) setDemand(on bool) {
++	if d, ok := a.c.(demandCarrier); ok {
++		d.SetDemand(on)
++	}
++}
++
++func (a *attachment) received() uint64 {
++	if h, ok := a.c.(heardCounter); ok {
++		return h.Received()
++	}
++	return 0
++}
++
++// demand reports whether something waits for the session: a flow, recent UDP, or an open waiting for an attachment.
++func (s *Session) demand() bool { return s.waiting.Load() > 0 || s.active() }
++
++// retryCap is recover-retry's bound on the next attach wait d, in a series that began at since.
++func (s *Session) retryCap(d time.Duration, since time.Time) time.Duration {
++	limit, ok := expMillis(expRetry, retryCapDefault, 500*time.Millisecond, 30*time.Second)
++	if !ok || d <= limit || s.cfg.Now().Sub(since) > retryWindow || !s.demand() {
++		return d
++	}
++	return limit
++}
++
++// errStoodDown is a standby attach given up because the old connection answered first.
++var errStoodDown = errors.New("romeclient: the kept connection answered first")
++
++// standbyGate orders a standby attach's session request against the old connection's sign of life: the request
++// leaves only if the old connection has not answered, and once it left the attach is not given up (the server may
++// have moved the session to the new connection already).
++type standbyGate struct {
++	mu        sync.Mutex
++	committed bool
++	stood     bool
++}
++
++// commit is asked before the session request is sent; false: the old connection answered, send nothing.
++func (g *standbyGate) commit() bool {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.stood {
++		return false
++	}
++	g.committed = true
++	return true
++}
++
++// standDown is asked when the old connection answered; false: the session request already left.
++func (g *standbyGate) standDown() bool {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.committed {
++		return false
++	}
++	g.stood = true
++	return true
++}
++
++// retry starts the next attempt after a failed one: nothing of it reached the server's session.
++func (g *standbyGate) retry() {
++	g.mu.Lock()
++	g.committed = false
++	g.mu.Unlock()
++}
++
++// keeps reports whether a silent path keeps a (recover-keep): its connection is still open.
++func (s *Session) keeps(a *attachment) bool {
++	if !exp.On(expKeep) || a.isDead() {
++		return false
++	}
++	select {
++	case <-a.c.Done():
++		return false
++	default:
++		return true
++	}
++}
++
++// standby is recover-keep's answer to a silent path: a stays the session's connection, used by its flows and by new
++// ones, while a new connection is attached behind it with run's backoff. It returns a when a answered first (the
++// new connection is dropped before its session request), the new attachment when that one won (installed, a
++// killed), and false when the session ended.
++func (s *Session) standby(a *attachment) (*attachment, bool) {
++	gate := &standbyGate{}
++	ctx, cancel := context.WithCancel(s.ctx)
++	defer cancel()
++	type result struct {
++		a   *attachment
++		err error
++	}
++	done := make(chan result, 1)
++	crash.Go("romeclient.standby", func() {
++		bypass := s.takePathBypass()
++		if a.proven(s.cfg.Now()) {
++			s.resetBackoff()
++		} else if !bypass && !s.backoffContext(ctx) {
++			done <- result{nil, ctx.Err()}
++			return
++		}
++		for {
++			gate.retry()
++			next, err := s.attach(ctx, false, gate)
++			if err == nil || errors.Is(err, ErrRefused) || errors.Is(err, errStoodDown) || ctx.Err() != nil {
++				done <- result{next, err}
++				return
++			}
++			if !s.backoffContext(ctx) {
++				done <- result{nil, ctx.Err()}
++				return
++			}
++		}
++	})
++	since, heard := s.cfg.Now(), a.received()
++	ticker := time.NewTicker(standbyTick)
++	defer ticker.Stop()
++	dead, gone := a.dead, a.c.Done()
++	attached, stood := true, false
++	detach := func() { // a died after all: the session waits for the new connection, as without recover-keep
++		if attached {
++			attached = false
++			s.detach(a)
++		}
++	}
++	var pingID, ticks uint64
++	for {
++		select {
++		case r := <-done:
++			if r.a != nil {
++				if attached {
++					s.mu.Lock()
++					s.stats.Reconnections++
++					s.mu.Unlock()
++				}
++				if !s.install(r.a) {
++					a.kill()
++					return nil, false
++				}
++				a.kill()
++				return r.a, true
++			}
++			if s.ctx.Err() != nil {
++				a.kill()
++				return nil, false
++			}
++			if stood && attached {
++				return a, true
++			}
++			if errors.Is(r.err, ErrRefused) {
++				a.kill()
++				s.end(r.err)
++				return nil, false
++			}
++			// Stood down, and a died meanwhile: attach again, the usual way.
++			a.kill()
++			return nil, true
++		case <-dead:
++			dead = nil
++			detach()
++		case <-gone:
++			gone = nil
++			detach()
++		case <-ticker.C:
++			if !attached {
++				continue
++			}
++			ticks++
++			if !stood && (a.received() != heard || time.Unix(0, a.pong.Load()).After(since)) && gate.standDown() {
++				// The path is back on the connection the session has: keep it, drop the other.
++				stood = true
++				a.pong.Store(s.cfg.Now().UnixNano())
++				cancel()
++			}
++			if ticks%uint64(tick/standbyTick) == 0 {
++				s.sendAcks(a)
++				a.setDemand(s.demand())
++			}
++			if ticks%uint64(pingTicks*tick/standbyTick) == 0 {
++				pingID++
++				a.post(rome.AppendPing(nil, rome.CapsulePing, 1<<32|pingID, randomPadding(16)))
++			}
++		}
++	}
++}
++
++// detach takes a from the session (it died): flows wait for the next attachment.
++func (s *Session) detach(a *attachment) {
++	s.mu.Lock()
++	if s.att == a {
++		s.att = nil
++		s.stats.Carrier = 0
++	}
++	s.stats.Reconnections++
++	s.mu.Unlock()
++	s.udp.detach()
++}
++
++// backoffContext is backoff that also ends with ctx.
++func (s *Session) backoffContext(ctx context.Context) bool {
++	timer := time.NewTimer(s.nextBackoff())
++	defer timer.Stop()
++	select {
++	case <-ctx.Done():
++		return false
++	case <-timer.C:
++		return true
++	case <-s.pathChanged:
++		s.takePathBypass()
++		return true
++	}
++}
++
++// countConn counts the bytes read from a connection (recover-keep on carrier T).
++type countConn struct {
++	net.Conn
++	n atomic.Uint64
++}
++
++func (c *countConn) Read(b []byte) (int, error) {
++	n, err := c.Conn.Read(b)
++	if n > 0 {
++		c.n.Add(uint64(n))
++	}
++	return n, err
++}
++
++// redialMax bounds one dial's connects (recover-redial).
++const redialMax = 12
++
++// dialTCP is carrier T's TCP connect. With recover-redial, while something waits for the session, the connect is
++// started again every interval: the kernel retransmits a SYN after 1, 2, 4, 8 s, so a path that returns between two
++// of them waits for the next. The first connection up is used and the others are closed: one more SYN per
++// interval, at most redialMax connects in one dial, and still one TLS handshake.
++func dialTCP(ctx context.Context, cfg *Config, d *net.Dialer, addr string) (net.Conn, error) {
++	every, ok := expMillis(expRedial, redialDefault, 250*time.Millisecond, 10*time.Second)
++	if !ok || cfg.demand == nil || !cfg.demand() {
++		return d.DialContext(ctx, "tcp", addr)
++	}
++	// A connect gets at least four round trips of the network before the next replaces it.
++	every = max(every, 4*carrierMemory.RTT(cfg.Network))
++	type result struct {
++		c   net.Conn
++		err error
++		n   int
++	}
++	results := make(chan result, redialMax)
++	var stop context.CancelFunc
++	start := func(n int) {
++		var one context.Context
++		one, stop = context.WithCancel(ctx)
++		go func() {
++			c, err := d.DialContext(one, "tcp", addr)
++			results <- result{c, err, n}
++		}()
++	}
++	start(1)
++	started, ended := 1, 0
++	ticker := time.NewTicker(every)
++	defer ticker.Stop()
++	for {
++		select {
++		case r := <-results:
++			ended++
++			if r.err == nil {
++				stop()
++				go func(left int) { // a connect that made it after all is closed
++					for ; left > 0; left-- {
++						if r := <-results; r.c != nil {
++							_ = r.c.Close()
++						}
++					}
++				}(started - ended)
++				if r.n != started {
++					stop = func() {}
++				}
++				return r.c, nil
++			}
++			if r.n == started && (started == redialMax || ctx.Err() != nil) {
++				stop()
++				return nil, r.err
++			}
++		case <-ticker.C:
++			if started < redialMax && ctx.Err() == nil {
++				stop() // one connect at a time: its SYN is not retransmitted beside the next one's
++				started++
++				start(started)
++			}
++		}
++	}
++}
+diff --git a/core/romeclient/session.go b/core/romeclient/session.go
+index 9ec959d0..fdf18504 100644
+--- a/core/romeclient/session.go
++++ b/core/romeclient/session.go
+@@ -50,6 +50,8 @@ type Session struct {
+ 	check       chan struct{}
+ 	pathChanged chan struct{} // a path change while re-attaching: retry now (backoff)
+ 	retry       time.Duration // the next re-attach delay; 0: retryBase
++	retrySince  time.Time     // when this series of re-attach delays began (recover-retry)
++	waiting     atomic.Int32  // opens waiting for an attachment (recover.go: demand)
+ 	pathReset   time.Time     // the last path change that reset the backoff (at most one per pathResetEvery)
+ 	pathBypass  bool          // that path change was not yet used: the next re-attach skips the backoff
+ 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
+@@ -82,6 +84,7 @@ func New(cfg Config) *Session {
+ 		pathChanged: make(chan struct{}, 1)}
+ 	s.cond = sync.NewCond(&s.mu)
+ 	s.cfg.streamWindow = s.streamWindow // S1: resume.go
++	s.cfg.demand = s.demand             // recover.go
+ 	s.tickets = cfg.Tickets
+ 	if s.tickets == nil || cfg.HighSecurity {
+ 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
+@@ -101,7 +104,7 @@ var (
+ // Start dials, sends the session request and waits for its 200 (spec §5). Flows opened meanwhile wait for the
+ // attachment; with pipelining (R2) they follow the session request at once.
+ func (s *Session) Start(ctx context.Context) error {
+-	a, err := s.attach(ctx, false)
++	a, err := s.attach(ctx, false, nil)
+ 	if err != nil {
+ 		s.end(err)
+ 		return err
+@@ -116,21 +119,24 @@ func (s *Session) Start(ctx context.Context) error {
+ // attach opens a connection and a session on it: with a ticket a type 2 request (resuming the session when the ticket
+ // names a living one), otherwise a type 1 login. A spent ticket (any non-200 answer to a type 2 request) is dropped and
+ // the login retried once with the key on a new connection.
+-func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error) {
++//
++// gate is recover-keep's standby attach (recover.go; nil otherwise): never in 0-RTT, and its session request waits
++// for the gate.
++func (s *Session) attach(ctx context.Context, wantNew bool, gate *standbyGate) (*attachment, error) {
+ 	ticket, early, _ := s.tickets.Take()
+-	if s.cfg.HighSecurity || !s.cfg.AllowEarly {
++	if s.cfg.HighSecurity || !s.cfg.AllowEarly || gate != nil {
+ 		early = nil
+ 	}
+ 	onlyT := false
+-	a, err := s.attachWith(ctx, ticket, early, wantNew, false)
++	a, err := s.attachWith(ctx, ticket, early, wantNew, false, gate)
+ 	if errors.Is(err, errUnheard) {
+ 		// The early Q's server stayed silent (fix-check D): its ticket is back in the store; carrier T now.
+ 		onlyT = true
+ 		ticket, _, _ = s.tickets.Take()
+-		a, err = s.attachWith(ctx, ticket, nil, wantNew, true)
++		a, err = s.attachWith(ctx, ticket, nil, wantNew, true, gate)
+ 	}
+ 	if err != nil && ticket != nil && errors.Is(err, ErrRefused) {
+-		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT)
++		a, err = s.attachWith(ctx, nil, nil, wantNew, onlyT, gate)
+ 	}
+ 	return a, err
+ }
+@@ -139,7 +145,7 @@ func (s *Session) attach(ctx context.Context, wantNew bool) (*attachment, error)
+ var errUnheard = errors.New("romeclient: no answer on the early QUIC connection")
+ 
+ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, early *EarlyState, wantNew,
+-	onlyT bool) (*attachment, error) {
++	onlyT bool, gate *standbyGate) (*attachment, error) {
+ 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+ 	defer cancel()
+ 	cfg := &s.cfg
+@@ -192,6 +198,14 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
+ 		_ = c.Close()
+ 		return nil, err
+ 	}
++	if gate != nil && !gate.commit() {
++		// The connection the session has answered first (recover-keep): nothing of the session goes on this one.
++		_ = c.Close()
++		if ticket != nil {
++			s.tickets.Put(*ticket)
++		}
++		return nil, errStoodDown
++	}
+ 	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
+ 	// The session request goes out only now, after dialRace returned the connection: never on a connection that
+ 	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
+@@ -357,6 +371,8 @@ func (s *Session) current(ctx context.Context, after uint64) (*attachment, error
+ 		s.mu.Unlock()
+ 	})
+ 	defer stop()
++	s.waiting.Add(1)
++	defer s.waiting.Add(-1)
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 	for s.ctx.Err() == nil && ctx.Err() == nil && (s.att == nil || s.att.gen <= after) {
+@@ -379,12 +395,27 @@ func (s *Session) run(a *attachment) {
+ 		if s.ctx.Err() != nil {
+ 			return
+ 		}
+-		s.mu.Lock()
+-		s.att = nil
+-		s.stats.Carrier = 0
+-		s.stats.Reconnections++
+-		s.mu.Unlock()
+-		s.udp.detach()
++		detached := false
++		if reason == ReconnectDeadPath && s.keeps(a) {
++			// recover-keep (recover.go): the silent connection stays the session's while another is attached.
++			next, ok := s.standby(a)
++			if !ok {
++				return
++			}
++			if next != nil {
++				a = next
++				continue
++			}
++			detached = true // a died meanwhile and nothing replaced it: attach as usual
++		}
++		if !detached {
++			s.mu.Lock()
++			s.att = nil
++			s.stats.Carrier = 0
++			s.stats.Reconnections++
++			s.mu.Unlock()
++			s.udp.detach()
++		}
+ 		// The old connection is not closed yet: a clean close ends the session on the server (spec §8.2), which
+ 		// would leave nothing to resume. It stays until the new attachment is installed (the server then closes
+ 		// it with GOAWAY 3), or dies by itself; only a refused session ends it here.
+@@ -410,7 +441,7 @@ func (s *Session) run(a *attachment) {
+ 			return
+ 		}
+ 		for {
+-			next, err := s.attach(s.ctx, false)
++			next, err := s.attach(s.ctx, false, nil)
+ 			if err == nil {
+ 				if !s.install(next) {
+ 					old.kill()
+@@ -451,9 +482,12 @@ func (s *Session) nextBackoff() time.Duration {
+ 	d := s.retry
+ 	if d == 0 {
+ 		d = retryBase
++		s.retrySince = s.cfg.Now()
+ 	}
+ 	s.retry = min(2*d, retryMax)
++	since := s.retrySince
+ 	s.mu.Unlock()
++	d = s.retryCap(d, since) // recover-retry (recover.go); d unchanged without it
+ 	return time.Duration(float64(d) * (0.75 + 0.5*randomFraction()))
+ }
+ 
+@@ -690,6 +724,7 @@ func (s *Session) supervise(a *attachment) ReconnectReason {
+ 		}
+ 		s.sendAcks(a)
+ 		ticks++
++		a.setDemand(s.demand()) // recover-probe (recover.go); nothing without it
+ 		if s.active() {
+ 			if !wasActive {
+ 				a.pong.Store(now.UnixNano()) // count from when the flow became active
+diff --git a/core/third_party/quic-go/CUVEN.md b/core/third_party/quic-go/CUVEN.md
+index cd25c631..12e51283 100644
+--- a/core/third_party/quic-go/CUVEN.md
++++ b/core/third_party/quic-go/CUVEN.md
+@@ -53,6 +53,7 @@ landed in stage 11 as 7 and was renumbered 18 in W0, because 7 was already reser
+ | 32 | `connection.go`, `http3/server.go` | A connection whose ClientHello tap (patch 10) chose `ServerChoice.NoDatagrams` reports no local DATAGRAM support: `ConnectionState().SupportsDatagrams.Local` is false, and the new non-blocking `Conn.DatagramsEnabledLocally()` says so (ConnectionState can wait for the handshake). http3's server sends that connection SETTINGS_H3_DATAGRAM = 0 and handles it without datagrams; other connections on the listener are unchanged | edge, DESIGN19's per-connection DATAGRAM tell: a Solomon relay offered DATAGRAM to every QUIC connection while the persona's reference offers none; the relay (`-quic-datagram-mark`) now offers it only to a client whose hello carries a valid Mirage token. Tested in `core/internal/quicpatch` (`patch32_test.go`: a marked and an unmarked connection on one listener, transport parameter, accessor and SETTINGS each). Numbered 32: 28–30 are edge's, 31 r17-clientalloc's. Without NoDatagrams it is upstream |
+ | 34 | `interface.go`, `connection.go`, `internal/handshake/driver.go`, `internal/handshake/crypto_setup.go` | `ServerHelloDecision.DatagramsOnResume`: with NoDatagrams, called on QUICResumeSession with the Extra of the session crypto/tls resumes (the identity whose binder it checks next, aborting the handshake on a bad one), before the transport parameters are requested and before the 0-RTT parameter check; true restores max_datagram_frame_size and patch 32's local DATAGRAM state | the DATAGRAM mark's stamped PSK must count only for the identity crypto/tls actually resumes with: decrypting every offered identity at the tap let a prober paste a captured stamped identity beside its own; tested in `core/cuventransport` (`datagram_mark_tickets_test.go`) |
+ | 35 | `internal/wire/transport_parameters.go`, `internal/handshake/crypto_setup.go` | `TransportParameters.DatagramPad`: when max_datagram_frame_size is absent, a reserved parameter (31·N+27) exactly as long as that parameter would be; set on a connection the ClientHello tap gave NoDatagrams (patch 32), with the frame size it would have offered | tlab, DATAGRAM-mark tell: the server's third handshake datagram was 831 B on marked connections and 826 B on unmarked ones (AUC 0.67–0.74 against a 0.55 gate), the 4-byte max_datagram_frame_size parameter in EncryptedExtensions; quic-go's own random grease only blurs it. Tested in `internal/wire` (`cuven_datagram_pad_test.go`: equal encoded length for several sizes, a reserved identifier, parses as no DATAGRAM). Without NoDatagrams it is upstream |
++| 36 | `interface.go`, `config.go`, `connection.go`, `internal/ackhandler/interfaces.go`, `internal/ackhandler/sent_packet_handler.go`, `internal/ackhandler/cuven_probe_ceiling.go` (new) | `Config.ProbeCeiling` and `ProbeCeilingWindow` (zero: 15 s), `Conn.SetProbeDemand`: the interval between application-data PTO probes stops growing at the ceiling (never below the path's unscaled PTO) for the window from the first PTO of a run, while the application says it has demand (it does until told otherwise); a probe at the ceiling is one packet, not two; after the window or without demand the interval doubles again from the ceiling. The first 1-RTT packet heard from the peer while PTOs run, that acknowledges nothing new, sends one probe at once (at most one per PTO); the PTO count is still reset only by an acknowledgement. Initial and Handshake packets keep upstream's backoff. Zero is upstream | R18 recovery after an outage (Cuven Rome's experiments recover-probe on the client, recover-probe-relay on the relay, both off by default): quic-go doubles the PTO up to 60 s, so after an outage the next probe is seconds away and a sender whose window is full of lost packets sends nothing until then. Cost, stated: at a 200 ms ceiling about 5 probe packets a second for the window (about 75 in 15 s) instead of about 12 in the same time. Tested in `internal/ackhandler/cuven_probe_ceiling_test.go` (interval, window, demand, the heard packet, upstream without a ceiling) and measured in `core/internal/rometest/recoverylab`. Numbered 36 on the R18 recovery branch: renumber if another branch took it |
+ 
+ ## Updating
+ 
+diff --git a/core/third_party/quic-go/config.go b/core/third_party/quic-go/config.go
+index 1d87adb1..63f77da2 100644
+--- a/core/third_party/quic-go/config.go
++++ b/core/third_party/quic-go/config.go
+@@ -139,6 +139,8 @@ func populateConfig(config *Config) *Config {
+ 		DatagramCCBypass:                     config.DatagramCCBypass,           // Cuven: patch 15
+ 		IgnoreUnauthenticatedClose:           config.IgnoreUnauthenticatedClose, // Cuven: patch 25
+ 		CongestionControlBBR:                 config.CongestionControlBBR,
++		ProbeCeiling:                         config.ProbeCeiling,                         // Cuven: patch 36
++		ProbeCeilingWindow:                   config.ProbeCeilingWindow,                   // Cuven: patch 36
+ 		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
+ 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
+ 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
+diff --git a/core/third_party/quic-go/connection.go b/core/third_party/quic-go/connection.go
+index 47d33229..351683c4 100644
+--- a/core/third_party/quic-go/connection.go
++++ b/core/third_party/quic-go/connection.go
+@@ -173,6 +173,9 @@ type Conn struct {
+ 	rttStats  *utils.RTTStats
+ 	connStats utils.ConnectionStats
+ 	bypass    ccBypass // Cuven: patch 15
++	// Cuven: patch 36. probeDemand is what the sent packet handler reads; probeNoDemand keeps a SetProbeDemand(false)
++	// made before the handler was armed.
++	probeDemand, probeNoDemand atomic.Bool
+ 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
+ 	// loop; ccSetAt is when it last installed a controller that spends the
+ 	// interval, ccInstalled whether any was installed (run loop only).
+@@ -350,6 +353,8 @@ var newConnection = func(
+ 		s.logger,
+ 		s.config.CongestionControlBBR,
+ 	)
++	// Cuven: patch 36.
++	s.armProbeCeiling()
+ 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
+ 	statelessResetToken := statelessResetter.GetStatelessResetToken(srcConnID)
+ 	params := &wire.TransportParameters{
+@@ -518,6 +523,8 @@ var newClientConnection = func(
+ 		s.logger,
+ 		s.config.CongestionControlBBR,
+ 	)
++	// Cuven: patch 36.
++	s.armProbeCeiling()
+ 	if resume := s.config.CarefulResume; resume != nil { // Cuven: patch 12
+ 		if cwnd, rtt, ok := resume(); ok {
+ 			s.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+@@ -3630,6 +3637,24 @@ type ccRequest struct {
+ // (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
+ // (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
+ // another callback): it waits for the run loop.
++// SetProbeDemand tells the probe ceiling (Cuven: patch 36, Config.ProbeCeiling) whether the application still has
++// demand: without it the interval between PTO probes grows again. It takes effect at the next PTO and may be called
++// from any goroutine. Without a ceiling it does nothing.
++func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDemand.Store(on) }
++
++// armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 36).
++func (c *Conn) armProbeCeiling() {
++	if c.config.ProbeCeiling <= 0 {
++		return
++	}
++	window := c.config.ProbeCeilingWindow
++	if window <= 0 {
++		window = 15 * time.Second
++	}
++	c.probeDemand.Store(!c.probeNoDemand.Load())
++	c.sentPacketHandler.SetProbeCeiling(c.config.ProbeCeiling, window, &c.probeDemand)
++}
++
+ func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
+ 	return c.requestCongestionControl(ctrl, false)
+ }
+diff --git a/core/third_party/quic-go/interface.go b/core/third_party/quic-go/interface.go
+index 099ad44b..cafa6d08 100644
+--- a/core/third_party/quic-go/interface.go
++++ b/core/third_party/quic-go/interface.go
+@@ -228,6 +228,19 @@ type Config struct {
+ 	// acknowledgements cost the peer less to receive and this side less to
+ 	// send; the advertised max_ack_delay does not change.
+ 	AckDecimation bool
++	// Cuven: patch 36. ProbeCeiling, if positive, stops the growth of the
++	// interval between application-data PTO probes at this value (never
++	// below the path's own unscaled PTO) for ProbeCeilingWindow (zero: 15 s)
++	// from the first PTO of a run, while Conn.SetProbeDemand says the
++	// application has demand (it does until told otherwise); the first
++	// packet heard from the peer while PTOs run also sends one probe at
++	// once. After the window, or without demand, the interval doubles again
++	// from the ceiling. The handshake's packets keep upstream's backoff. A
++	// path outage then costs up to window/ceiling probe packets of this
++	// side instead of about log2(window/PTO) pairs, and the connection
++	// answers within a ceiling of the path's return. Zero is upstream.
++	ProbeCeiling       time.Duration
++	ProbeCeilingWindow time.Duration
+ 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
+ 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
+ 	// sends. It changes nothing on the wire.
+diff --git a/core/third_party/quic-go/internal/ackhandler/cuven_probe_ceiling.go b/core/third_party/quic-go/internal/ackhandler/cuven_probe_ceiling.go
+new file mode 100644
+index 00000000..661d7235
+--- /dev/null
++++ b/core/third_party/quic-go/internal/ackhandler/cuven_probe_ceiling.go
+@@ -0,0 +1,97 @@
++package ackhandler
++
++import (
++	"sync/atomic"
++	"time"
++
++	"github.com/quic-go/quic-go/internal/monotime"
++	"github.com/quic-go/quic-go/internal/protocol"
++)
++
++// Cuven: patch 36, the probe ceiling (Config.ProbeCeiling).
++//
++// quic-go doubles the probe timeout on every PTO without an acknowledgement, up to 60 s: after a 10 s outage the
++// next probe of the 1-RTT space is seconds away, and until it is acknowledged a sender whose window is full of lost
++// packets sends nothing. With a ceiling the interval between application-data probes stops growing at the ceiling
++// (never below the path's own unscaled PTO) for a window that starts at the run's first PTO, and only while the
++// application says it has demand; after the window, or without demand, the interval doubles again from where it
++// stood. A probe at the ceiling is one packet, not two. The Initial and Handshake spaces keep upstream's backoff:
++// a handshake is never retransmitted faster.
++//
++// The second half is the path's return: the first 1-RTT packet that arrives while PTOs are running, without
++// acknowledging anything new, sends one probe at once (at most one per PTO, so a peer that is heard but does not
++// hear costs at most one more packet per interval). Its acknowledgement, not the packet, resets the PTO count, as
++// in RFC 9002.
++type cuvenProbeCeiling struct {
++	ceiling, window time.Duration
++	demand          *atomic.Bool
++	exp             uint32        // the application-data backoff exponent in effect
++	last            uint32        // ptoCount at the last application-data PTO
++	since           monotime.Time // the first PTO of this run
++	heard           bool          // a packet arrived since the last PTO and its probe was queued
++}
++
++func (h *sentPacketHandler) SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool) {
++	h.cuvenProbe = cuvenProbeCeiling{ceiling: ceiling, window: window, demand: demand}
++}
++
++// cuvenCapped reports whether the ceiling holds now.
++func (h *sentPacketHandler) cuvenCapped(now monotime.Time) bool {
++	c := &h.cuvenProbe
++	return h.ptoCount > 0 && now.Sub(c.since) < c.window && (c.demand == nil || c.demand.Load())
++}
++
++// cuvenScaledPTO is getScaledPTO(true) for the application-data space.
++func (h *sentPacketHandler) cuvenScaledPTO(now monotime.Time) time.Duration {
++	c := &h.cuvenProbe
++	if c.ceiling <= 0 {
++		return h.getScaledPTO(true)
++	}
++	base := h.rttStats.PTO(true)
++	if h.ptoCount == 0 {
++		return base
++	}
++	pto := maxPTODuration
++	if c.exp < 16 {
++		if d := base << c.exp; d > 0 && d < maxPTODuration {
++			pto = d
++		}
++	}
++	if h.cuvenCapped(now) {
++		pto = min(pto, max(c.ceiling, base))
++	}
++	return pto
++}
++
++// cuvenOnPTO follows an application-data PTO (ptoCount already counts it) and reports whether the next interval is
++// held at the ceiling.
++func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
++	c := &h.cuvenProbe
++	if c.ceiling <= 0 {
++		return false
++	}
++	if h.ptoCount == 1 || h.ptoCount != c.last+1 {
++		c.exp, c.since = h.ptoCount-1, now // a new run of PTOs (upstream's exponent so far)
++	}
++	c.last, c.heard = h.ptoCount, false
++	if base := h.rttStats.PTO(true); h.cuvenCapped(now) && (c.exp >= 16 || base<<c.exp >= max(c.ceiling, base)) {
++		return true
++	}
++	c.exp++
++	return false
++}
++
++// cuvenHeardPacket is called for every received packet, after its frames were handled: an acknowledgement of
++// anything new has reset ptoCount by now.
++func (h *sentPacketHandler) cuvenHeardPacket(l protocol.EncryptionLevel) {
++	c := &h.cuvenProbe
++	if c.ceiling <= 0 || c.heard || l != protocol.Encryption1RTT || h.ptoCount == 0 || !h.handshakeConfirmed ||
++		h.appDataPackets.numOutstanding == 0 {
++		return
++	}
++	c.heard = true
++	if h.numProbesToSend == 0 {
++		h.numProbesToSend = 1
++	}
++	h.ptoMode = SendPTOAppData
++}
+diff --git a/core/third_party/quic-go/internal/ackhandler/cuven_probe_ceiling_test.go b/core/third_party/quic-go/internal/ackhandler/cuven_probe_ceiling_test.go
+new file mode 100644
+index 00000000..a9508150
+--- /dev/null
++++ b/core/third_party/quic-go/internal/ackhandler/cuven_probe_ceiling_test.go
+@@ -0,0 +1,161 @@
++package ackhandler
++
++import (
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/quic-go/quic-go/internal/monotime"
++	"github.com/quic-go/quic-go/internal/protocol"
++	"github.com/quic-go/quic-go/internal/utils"
++	"github.com/quic-go/quic-go/internal/wire"
++)
++
++// probeOutage runs a confirmed connection with an 80 ms RTT into an outage: one 1-RTT packet is never acknowledged
++// and every PTO's probes are sent and lost. It returns the handler at the outage's start, a function that runs the
++// outage until a time and returns when each probe packet left (relative to the start), and the start.
++func probeOutage(t *testing.T, arm func(h *sentPacketHandler)) (*sentPacketHandler, func(until time.Duration) []time.Duration, monotime.Time) {
++	t.Helper()
++	var stats utils.ConnectionStats
++	h := NewSentPacketHandler(0, 1252, utils.NewRTTStats(), &stats, true, false,
++		func(protocol.PacketNumber) {}, protocol.PerspectiveClient, nil, utils.DefaultLogger, false).(*sentPacketHandler)
++	if arm != nil {
++		arm(h)
++	}
++	now := monotime.Now()
++	h.DropPackets(protocol.EncryptionInitial, now)
++	h.DropPackets(protocol.EncryptionHandshake, now)
++	send := func(at monotime.Time) protocol.PacketNumber {
++		pn := h.PopPacketNumber(protocol.PacketNumberSpaceAppData)
++		h.SentPacket(at, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}},
++			protocol.Encryption1RTT, protocol.ECNNon, 100, false, false)
++		return pn
++	}
++	for range 8 { // a settled RTT estimate
++		pn := send(now)
++		now = now.Add(80 * time.Millisecond)
++		if _, err := h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, protocol.Encryption1RTT, now); err != nil {
++			t.Fatal(err)
++		}
++	}
++	start := now
++	send(start)
++	return h, func(until time.Duration) []time.Duration {
++		var sent []time.Duration
++		for {
++			at := h.GetLossDetectionTimeout()
++			if at.IsZero() || at.Sub(start) > until {
++				return sent
++			}
++			if err := h.OnLossDetectionTimeout(at); err != nil {
++				t.Fatal(err)
++			}
++			for h.SendMode(at) == SendPTOAppData {
++				h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
++				send(at)
++				sent = append(sent, at.Sub(start))
++			}
++		}
++	}, start
++}
++
++// Cuven: patch 36. Without a ceiling the probes of an outage back off exponentially; with one they keep coming at
++// the ceiling for the window, one packet each, and back off again after it or without demand.
++func TestProbeCeiling(t *testing.T) {
++	const ceiling, window = 200 * time.Millisecond, 10 * time.Second
++	_, run, _ := probeOutage(t, nil)
++	upstream := run(30 * time.Second)
++	if n := len(upstream); n < 8 || n > 20 {
++		t.Fatalf("upstream: %d probe packets in 30 s: %v", n, upstream)
++	}
++	if last := upstream[len(upstream)-1] - upstream[len(upstream)-3]; last < 5*time.Second {
++		t.Fatalf("upstream's last interval is %v: no exponential backoff? %v", last, upstream)
++	}
++
++	var demand atomic.Bool
++	demand.Store(true)
++	_, run, _ = probeOutage(t, func(h *sentPacketHandler) { h.SetProbeCeiling(ceiling, window, &demand) })
++	capped := run(30 * time.Second)
++	var inWindow, after []time.Duration
++	for _, at := range capped {
++		if at < window {
++			inWindow = append(inWindow, at)
++		} else {
++			after = append(after, at)
++		}
++	}
++	// Two packets for the PTOs below the ceiling, then one every 200 ms: about 50 in 10 s.
++	if n := len(inWindow); n < 45 || n > 60 {
++		t.Fatalf("%d probe packets in the window, want about 50: %v", n, inWindow)
++	}
++	for i := 4; i < len(inWindow); i++ {
++		if gap := inWindow[i] - inWindow[i-1]; gap != ceiling {
++			t.Fatalf("probe %d follows the last by %v, want the ceiling: %v", i, gap, inWindow)
++		}
++	}
++	// After the window the interval doubles from the ceiling: 0.4, 0.8, 1.6, 3.2, 6.4 s in the 20 s left.
++	if n := len(after); n < 4 || n > 12 {
++		t.Fatalf("%d probe packets in the 20 s after the window: %v", n, after)
++	}
++	if gap := after[len(after)-1] - after[len(after)-3]; gap < 3*time.Second {
++		t.Fatalf("no backoff after the window: %v", after)
++	}
++
++	// Without demand the ceiling does not hold.
++	demand.Store(false)
++	_, run, _ = probeOutage(t, func(h *sentPacketHandler) { h.SetProbeCeiling(ceiling, window, &demand) })
++	if idle := run(30 * time.Second); len(idle) != len(upstream) {
++		t.Fatalf("without demand %d probe packets, upstream sends %d", len(idle), len(upstream))
++	}
++	// Demand that ends in the window ends the ceiling: the interval grows from there.
++	demand.Store(true)
++	_, run, _ = probeOutage(t, func(h *sentPacketHandler) { h.SetProbeCeiling(ceiling, window, &demand) })
++	first := run(3 * time.Second)
++	demand.Store(false)
++	rest := run(30 * time.Second)
++	if len(first) < 10 || len(rest) > 16 {
++		t.Fatalf("%d probe packets in 3 s with demand, then %d in 27 s without: %v", len(first), len(rest), rest)
++	}
++}
++
++// Cuven: patch 36. The first packet heard from the peer while PTOs run sends one probe at once, and only one per
++// PTO; its acknowledgement ends the run.
++func TestProbeCeilingHeard(t *testing.T) {
++	h, run, start := probeOutage(t, func(h *sentPacketHandler) { h.SetProbeCeiling(200*time.Millisecond, time.Second, nil) })
++	run(8 * time.Second) // past the window: the next probe is seconds away
++	now := start.Add(8 * time.Second)
++	if next := h.GetLossDetectionTimeout().Sub(now); next < time.Second {
++		t.Fatalf("the next probe is due in %v: the test wants a backed-off connection", next)
++	}
++	if mode := h.SendMode(now); mode == SendPTOAppData {
++		t.Fatal("a probe is due before any packet was heard")
++	}
++	h.ReceivedPacket(protocol.Encryption1RTT, now)
++	if mode := h.SendMode(now); mode != SendPTOAppData {
++		t.Fatalf("send mode %v after a packet from the peer, want a probe", mode)
++	}
++	h.QueueProbePacket(protocol.PacketNumberSpaceAppData)
++	pn := h.PopPacketNumber(protocol.PacketNumberSpaceAppData)
++	h.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{{Frame: &wire.PingFrame{}}},
++		protocol.Encryption1RTT, protocol.ECNNon, 100, false, false)
++	h.ReceivedPacket(protocol.Encryption1RTT, now.Add(time.Millisecond))
++	if mode := h.SendMode(now.Add(time.Millisecond)); mode == SendPTOAppData {
++		t.Fatal("a second packet from the peer sent a second probe before the next PTO")
++	}
++	if _, err := h.ReceivedAck(&wire.AckFrame{AckRanges: []wire.AckRange{{Smallest: pn, Largest: pn}}}, protocol.Encryption1RTT,
++		now.Add(80*time.Millisecond)); err != nil {
++		t.Fatal(err)
++	}
++	if h.ptoCount != 0 {
++		t.Fatalf("PTO count %d after the probe's acknowledgement", h.ptoCount)
++	}
++
++	// Without a ceiling a packet from the peer changes nothing (upstream).
++	h, run, start = probeOutage(t, nil)
++	run(8 * time.Second)
++	now = start.Add(8 * time.Second)
++	h.ReceivedPacket(protocol.Encryption1RTT, now)
++	if mode := h.SendMode(now); mode == SendPTOAppData {
++		t.Fatal("upstream sent a probe for a packet from the peer")
++	}
++}
+diff --git a/core/third_party/quic-go/internal/ackhandler/interfaces.go b/core/third_party/quic-go/internal/ackhandler/interfaces.go
+index f773c94d..f4a62171 100644
+--- a/core/third_party/quic-go/internal/ackhandler/interfaces.go
++++ b/core/third_party/quic-go/internal/ackhandler/interfaces.go
+@@ -2,6 +2,7 @@ package ackhandler
+ 
+ import (
+ 	qcc "github.com/quic-go/quic-go/congestion"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/quic-go/quic-go/internal/monotime"
+@@ -59,4 +60,6 @@ type SentPacketHandler interface {
+ 	OnAppLimited()
+ 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
+ 	FeedbackStopped(now monotime.Time) bool
++	// Cuven: patch 36. SetProbeCeiling arms the probe ceiling (Config.ProbeCeiling): demand is read on every PTO.
++	SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool)
+ }
+diff --git a/core/third_party/quic-go/internal/ackhandler/sent_packet_handler.go b/core/third_party/quic-go/internal/ackhandler/sent_packet_handler.go
+index c903f3f6..2ef43d85 100644
+--- a/core/third_party/quic-go/internal/ackhandler/sent_packet_handler.go
++++ b/core/third_party/quic-go/internal/ackhandler/sent_packet_handler.go
+@@ -156,6 +156,9 @@ type sentPacketHandler struct {
+ 	// Only applies to the application-data packet number space.
+ 	numProbesToSend int
+ 
++	// Cuven: patch 36 (cuven_probe_ceiling.go).
++	cuvenProbe cuvenProbeCeiling
++
+ 	// The alarm timeout
+ 	alarm alarmTimer
+ 
+@@ -323,6 +326,7 @@ func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotim
+ 		h.peerAddressValidated = true
+ 		h.setLossDetectionTimer(t)
+ 	}
++	h.cuvenHeardPacket(l) // Cuven: patch 36
+ }
+ 
+ func (h *sentPacketHandler) SentPacket(
+@@ -839,7 +843,7 @@ func (h *sentPacketHandler) getPTOTimeAndSpace(now monotime.Time) (pto monotime.
+ 	}
+ 	if h.handshakeConfirmed && h.appDataPackets.numOutstanding > 0 &&
+ 		!h.appDataPackets.lastAckElicitingPacketTime.IsZero() {
+-		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.getScaledPTO(true))
++		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.cuvenScaledPTO(now)) // Cuven: patch 36
+ 		if pto.IsZero() || (!t.IsZero() && t.Before(pto)) {
+ 			pto = t
+ 			encLevel = protocol.Encryption1RTT
+@@ -1159,6 +1163,9 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
+ 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
+ 	}
+ 	h.numProbesToSend += 2
++	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 36: one probe at the ceiling
++		h.numProbesToSend--
++	}
+ 	//nolint:exhaustive // We never arm a PTO timer for 0-RTT packets.
+ 	switch encLevel {
+ 	case protocol.EncryptionInitial:
+diff --git a/core/vendor/github.com/quic-go/quic-go/config.go b/core/vendor/github.com/quic-go/quic-go/config.go
+index 1d87adb1..63f77da2 100644
+--- a/core/vendor/github.com/quic-go/quic-go/config.go
++++ b/core/vendor/github.com/quic-go/quic-go/config.go
+@@ -139,6 +139,8 @@ func populateConfig(config *Config) *Config {
+ 		DatagramCCBypass:                     config.DatagramCCBypass,           // Cuven: patch 15
+ 		IgnoreUnauthenticatedClose:           config.IgnoreUnauthenticatedClose, // Cuven: patch 25
+ 		CongestionControlBBR:                 config.CongestionControlBBR,
++		ProbeCeiling:                         config.ProbeCeiling,                         // Cuven: patch 36
++		ProbeCeilingWindow:                   config.ProbeCeilingWindow,                   // Cuven: patch 36
+ 		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
+ 		PacketSizePolicy:                     config.PacketSizePolicy,                     // Cuven: see Config.
+ 		ClientTLSDriver:                      config.ClientTLSDriver,                      // Cuven: see Config.
+diff --git a/core/vendor/github.com/quic-go/quic-go/connection.go b/core/vendor/github.com/quic-go/quic-go/connection.go
+index 47d33229..351683c4 100644
+--- a/core/vendor/github.com/quic-go/quic-go/connection.go
++++ b/core/vendor/github.com/quic-go/quic-go/connection.go
+@@ -173,6 +173,9 @@ type Conn struct {
+ 	rttStats  *utils.RTTStats
+ 	connStats utils.ConnectionStats
+ 	bypass    ccBypass // Cuven: patch 15
++	// Cuven: patch 36. probeDemand is what the sent packet handler reads; probeNoDemand keeps a SetProbeDemand(false)
++	// made before the handler was armed.
++	probeDemand, probeNoDemand atomic.Bool
+ 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
+ 	// loop; ccSetAt is when it last installed a controller that spends the
+ 	// interval, ccInstalled whether any was installed (run loop only).
+@@ -350,6 +353,8 @@ var newConnection = func(
+ 		s.logger,
+ 		s.config.CongestionControlBBR,
+ 	)
++	// Cuven: patch 36.
++	s.armProbeCeiling()
+ 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
+ 	statelessResetToken := statelessResetter.GetStatelessResetToken(srcConnID)
+ 	params := &wire.TransportParameters{
+@@ -518,6 +523,8 @@ var newClientConnection = func(
+ 		s.logger,
+ 		s.config.CongestionControlBBR,
+ 	)
++	// Cuven: patch 36.
++	s.armProbeCeiling()
+ 	if resume := s.config.CarefulResume; resume != nil { // Cuven: patch 12
+ 		if cwnd, rtt, ok := resume(); ok {
+ 			s.sentPacketHandler.SetCarefulResume(protocol.ByteCount(cwnd), rtt)
+@@ -3630,6 +3637,24 @@ type ccRequest struct {
+ // (ConnectionStats.CCFallbacks). Patch 15's bypass stays out of the window only for a controller that says so
+ // (congestion.BypassExcluding, NewReno). It must not be called from the connection's own goroutine (a tracer or
+ // another callback): it waits for the run loop.
++// SetProbeDemand tells the probe ceiling (Cuven: patch 36, Config.ProbeCeiling) whether the application still has
++// demand: without it the interval between PTO probes grows again. It takes effect at the next PTO and may be called
++// from any goroutine. Without a ceiling it does nothing.
++func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDemand.Store(on) }
++
++// armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 36).
++func (c *Conn) armProbeCeiling() {
++	if c.config.ProbeCeiling <= 0 {
++		return
++	}
++	window := c.config.ProbeCeilingWindow
++	if window <= 0 {
++		window = 15 * time.Second
++	}
++	c.probeDemand.Store(!c.probeNoDemand.Load())
++	c.sentPacketHandler.SetProbeCeiling(c.config.ProbeCeiling, window, &c.probeDemand)
++}
++
+ func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {
+ 	return c.requestCongestionControl(ctrl, false)
+ }
+diff --git a/core/vendor/github.com/quic-go/quic-go/interface.go b/core/vendor/github.com/quic-go/quic-go/interface.go
+index 099ad44b..cafa6d08 100644
+--- a/core/vendor/github.com/quic-go/quic-go/interface.go
++++ b/core/vendor/github.com/quic-go/quic-go/interface.go
+@@ -228,6 +228,19 @@ type Config struct {
+ 	// acknowledgements cost the peer less to receive and this side less to
+ 	// send; the advertised max_ack_delay does not change.
+ 	AckDecimation bool
++	// Cuven: patch 36. ProbeCeiling, if positive, stops the growth of the
++	// interval between application-data PTO probes at this value (never
++	// below the path's own unscaled PTO) for ProbeCeilingWindow (zero: 15 s)
++	// from the first PTO of a run, while Conn.SetProbeDemand says the
++	// application has demand (it does until told otherwise); the first
++	// packet heard from the peer while PTOs run also sends one probe at
++	// once. After the window, or without demand, the interval doubles again
++	// from the ceiling. The handshake's packets keep upstream's backoff. A
++	// path outage then costs up to window/ceiling probe packets of this
++	// side instead of about log2(window/PTO) pairs, and the connection
++	// answers within a ceiling of the path's return. Zero is upstream.
++	ProbeCeiling       time.Duration
++	ProbeCeilingWindow time.Duration
+ 	// Cuven: CongestionControlBBR selects BBRv1 (internal/congestion/bbr, from
+ 	// Hysteria 2's port of Chromium's) instead of NewReno for what this side
+ 	// sends. It changes nothing on the wire.
+diff --git a/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/cuven_probe_ceiling.go b/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/cuven_probe_ceiling.go
+new file mode 100644
+index 00000000..661d7235
+--- /dev/null
++++ b/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/cuven_probe_ceiling.go
+@@ -0,0 +1,97 @@
++package ackhandler
++
++import (
++	"sync/atomic"
++	"time"
++
++	"github.com/quic-go/quic-go/internal/monotime"
++	"github.com/quic-go/quic-go/internal/protocol"
++)
++
++// Cuven: patch 36, the probe ceiling (Config.ProbeCeiling).
++//
++// quic-go doubles the probe timeout on every PTO without an acknowledgement, up to 60 s: after a 10 s outage the
++// next probe of the 1-RTT space is seconds away, and until it is acknowledged a sender whose window is full of lost
++// packets sends nothing. With a ceiling the interval between application-data probes stops growing at the ceiling
++// (never below the path's own unscaled PTO) for a window that starts at the run's first PTO, and only while the
++// application says it has demand; after the window, or without demand, the interval doubles again from where it
++// stood. A probe at the ceiling is one packet, not two. The Initial and Handshake spaces keep upstream's backoff:
++// a handshake is never retransmitted faster.
++//
++// The second half is the path's return: the first 1-RTT packet that arrives while PTOs are running, without
++// acknowledging anything new, sends one probe at once (at most one per PTO, so a peer that is heard but does not
++// hear costs at most one more packet per interval). Its acknowledgement, not the packet, resets the PTO count, as
++// in RFC 9002.
++type cuvenProbeCeiling struct {
++	ceiling, window time.Duration
++	demand          *atomic.Bool
++	exp             uint32        // the application-data backoff exponent in effect
++	last            uint32        // ptoCount at the last application-data PTO
++	since           monotime.Time // the first PTO of this run
++	heard           bool          // a packet arrived since the last PTO and its probe was queued
++}
++
++func (h *sentPacketHandler) SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool) {
++	h.cuvenProbe = cuvenProbeCeiling{ceiling: ceiling, window: window, demand: demand}
++}
++
++// cuvenCapped reports whether the ceiling holds now.
++func (h *sentPacketHandler) cuvenCapped(now monotime.Time) bool {
++	c := &h.cuvenProbe
++	return h.ptoCount > 0 && now.Sub(c.since) < c.window && (c.demand == nil || c.demand.Load())
++}
++
++// cuvenScaledPTO is getScaledPTO(true) for the application-data space.
++func (h *sentPacketHandler) cuvenScaledPTO(now monotime.Time) time.Duration {
++	c := &h.cuvenProbe
++	if c.ceiling <= 0 {
++		return h.getScaledPTO(true)
++	}
++	base := h.rttStats.PTO(true)
++	if h.ptoCount == 0 {
++		return base
++	}
++	pto := maxPTODuration
++	if c.exp < 16 {
++		if d := base << c.exp; d > 0 && d < maxPTODuration {
++			pto = d
++		}
++	}
++	if h.cuvenCapped(now) {
++		pto = min(pto, max(c.ceiling, base))
++	}
++	return pto
++}
++
++// cuvenOnPTO follows an application-data PTO (ptoCount already counts it) and reports whether the next interval is
++// held at the ceiling.
++func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
++	c := &h.cuvenProbe
++	if c.ceiling <= 0 {
++		return false
++	}
++	if h.ptoCount == 1 || h.ptoCount != c.last+1 {
++		c.exp, c.since = h.ptoCount-1, now // a new run of PTOs (upstream's exponent so far)
++	}
++	c.last, c.heard = h.ptoCount, false
++	if base := h.rttStats.PTO(true); h.cuvenCapped(now) && (c.exp >= 16 || base<<c.exp >= max(c.ceiling, base)) {
++		return true
++	}
++	c.exp++
++	return false
++}
++
++// cuvenHeardPacket is called for every received packet, after its frames were handled: an acknowledgement of
++// anything new has reset ptoCount by now.
++func (h *sentPacketHandler) cuvenHeardPacket(l protocol.EncryptionLevel) {
++	c := &h.cuvenProbe
++	if c.ceiling <= 0 || c.heard || l != protocol.Encryption1RTT || h.ptoCount == 0 || !h.handshakeConfirmed ||
++		h.appDataPackets.numOutstanding == 0 {
++		return
++	}
++	c.heard = true
++	if h.numProbesToSend == 0 {
++		h.numProbesToSend = 1
++	}
++	h.ptoMode = SendPTOAppData
++}
+diff --git a/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/interfaces.go b/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/interfaces.go
+index f773c94d..f4a62171 100644
+--- a/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/interfaces.go
++++ b/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/interfaces.go
+@@ -2,6 +2,7 @@ package ackhandler
+ 
+ import (
+ 	qcc "github.com/quic-go/quic-go/congestion"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/quic-go/quic-go/internal/monotime"
+@@ -59,4 +60,6 @@ type SentPacketHandler interface {
+ 	OnAppLimited()
+ 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
+ 	FeedbackStopped(now monotime.Time) bool
++	// Cuven: patch 36. SetProbeCeiling arms the probe ceiling (Config.ProbeCeiling): demand is read on every PTO.
++	SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool)
+ }
+diff --git a/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/sent_packet_handler.go b/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/sent_packet_handler.go
+index c903f3f6..2ef43d85 100644
+--- a/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/sent_packet_handler.go
++++ b/core/vendor/github.com/quic-go/quic-go/internal/ackhandler/sent_packet_handler.go
+@@ -156,6 +156,9 @@ type sentPacketHandler struct {
+ 	// Only applies to the application-data packet number space.
+ 	numProbesToSend int
+ 
++	// Cuven: patch 36 (cuven_probe_ceiling.go).
++	cuvenProbe cuvenProbeCeiling
++
+ 	// The alarm timeout
+ 	alarm alarmTimer
+ 
+@@ -323,6 +326,7 @@ func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotim
+ 		h.peerAddressValidated = true
+ 		h.setLossDetectionTimer(t)
+ 	}
++	h.cuvenHeardPacket(l) // Cuven: patch 36
+ }
+ 
+ func (h *sentPacketHandler) SentPacket(
+@@ -839,7 +843,7 @@ func (h *sentPacketHandler) getPTOTimeAndSpace(now monotime.Time) (pto monotime.
+ 	}
+ 	if h.handshakeConfirmed && h.appDataPackets.numOutstanding > 0 &&
+ 		!h.appDataPackets.lastAckElicitingPacketTime.IsZero() {
+-		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.getScaledPTO(true))
++		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.cuvenScaledPTO(now)) // Cuven: patch 36
+ 		if pto.IsZero() || (!t.IsZero() && t.Before(pto)) {
+ 			pto = t
+ 			encLevel = protocol.Encryption1RTT
+@@ -1159,6 +1163,9 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
+ 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
+ 	}
+ 	h.numProbesToSend += 2
++	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 36: one probe at the ceiling
++		h.numProbesToSend--
++	}
+ 	//nolint:exhaustive // We never arm a PTO timer for 0-RTT packets.
+ 	switch encLevel {
+ 	case protocol.EncryptionInitial:

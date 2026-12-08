@@ -40,11 +40,23 @@ func main() {
 	stats := flag.String("stats", "", "file the engine's Stats are written to (JSON)")
 	ready := flag.String("ready", "", "file created once the session is up")
 	transport := flag.Int64("transport", 0, "Engine.SetTransportPreference: 0 自动 (Q first), 1 prefer TCP (carrier T first), 2 HTTPS/3 only (Q only)")
+	flag.BoolVar(&opts.highSecurity, "high-security", false, "StartRome's highSecurity (高安全模式: no tickets, no 0-RTT, plaintext DNS refused)")
+	flag.BoolVar(&opts.blockLAN, "block-lan", false, "StartRome's blockLAN (阻止局域网访问)")
+	flag.BoolVar(&opts.dialFirst, "dial-first", false, "Engine.SetDialFirst (连接前先确认目标)")
+	flag.StringVar(&opts.tickets, "tickets", "", "file the engine's Rome resumption state is kept in, as the app keeps it in the keychain: read before the start (SetRomeTickets), written once the session is up and at exit (RomeTickets)")
+	flag.StringVar(&opts.exp, "exp", "", "make the app's 实验性功能 call before the start (mobile.ExperimentalSet with condition rome): \"app\" for the defaults, or the saved ids, comma-separated; empty: no call")
+	flag.StringVar(&opts.carrierLog, "carrier-log", "", "file the session's carrier and 0-RTT state is appended to at each change")
 	flag.Parse()
 	if err := run(*linkFile, *tunName, *addr, *route, *mtu, *transport, *stats, *ready); err != nil {
 		fmt.Fprintln(os.Stderr, "cuven-romecore-labclient:", err)
 		os.Exit(1)
 	}
+}
+
+// opts are the optional settings (all off by default: the engine as StartRome leaves it).
+var opts struct {
+	highSecurity, blockLAN, dialFirst bool
+	tickets, exp, carrierLog          string
 }
 
 func run(linkFile, tunName, addr, route string, mtu int, transport int64, statsFile, readyFile string) error {
@@ -79,8 +91,27 @@ func run(linkFile, tunName, addr, route string, mtu int, transport int64, statsF
 	if err := e.SetTransportPreference(transport); err != nil {
 		return fmt.Errorf("-transport: %w", err)
 	}
+	if opts.exp != "" {
+		saved, cond := opts.exp, "rome"
+		if saved == "app" {
+			saved = ""
+		}
+		if opts.highSecurity {
+			cond += ",high"
+		}
+		fmt.Printf("romecore: experiments on: %s\n", mobile.ExperimentalSet(saved, "", cond))
+	}
+	// Cuven Rome's experiment switches (core/rome/exp, all off by default), named by the row.
+	mobile.SetRomeExperiments(os.Getenv("CUVEN_ROME_EXP"))
+	e.SetDialFirst(opts.dialFirst)
+	if opts.tickets != "" {
+		if data, err := os.ReadFile(opts.tickets); err == nil {
+			e.SetRomeTickets(data)
+		}
+	}
 	start := time.Now()
-	if err := e.StartRome(string(trimSpace(link)), int64(mtu), false, false); err != nil {
+	if err := e.StartRome(string(trimSpace(link)), int64(mtu), opts.blockLAN, opts.highSecurity); err != nil {
+		fmt.Fprintln(os.Stderr, "cuven-romecore-labclient: start:", err)
 		e.Stop()
 		os.Exit(3) // the protocol failed to connect: the row's failure, not the harness's
 	}
@@ -88,6 +119,11 @@ func run(linkFile, tunName, addr, route string, mtu int, transport int64, statsF
 	fmt.Printf("romecore: session up in %v\n", time.Since(start).Round(time.Millisecond))
 	if readyFile != "" {
 		_ = os.WriteFile(readyFile, []byte(time.Since(start).String()), 0o644)
+	}
+
+	saveTickets(e)
+	if opts.carrierLog != "" {
+		go logCarrier(e, opts.carrierLog)
 	}
 
 	var failed atomic.Value
@@ -110,6 +146,7 @@ func run(linkFile, tunName, addr, route string, mtu int, transport int64, statsF
 				e.CheckConnection()
 			default:
 				writeStats(statsFile, e)
+				saveTickets(e)
 				return nil
 			}
 		case <-tick.C:
@@ -170,6 +207,33 @@ func pumpIn(dev tun.Device, e *mobile.Engine, mtu int) error {
 				return fmt.Errorf("engine write: %w", err)
 			}
 		}
+	}
+}
+
+// saveTickets writes the engine's Rome resumption state to -tickets (nothing in 高安全模式, which keeps none).
+func saveTickets(e *mobile.Engine) {
+	if opts.tickets == "" {
+		return
+	}
+	if data := e.RomeTickets(); len(data) > 0 {
+		_ = os.WriteFile(opts.tickets, data, 0o600)
+	}
+}
+
+// logCarrier appends the session's carrier and whether its login went in 0-RTT to path at each change, in the form
+// of the Solomon role's carrier-state log ("+1.2s carrier=q early=false resumed=0").
+func logCarrier(e *mobile.Engine, path string) {
+	start, last := time.Now(), ""
+	for {
+		st := e.Stats()
+		if s := fmt.Sprintf("carrier=rome-%s early=%t resumed=%d", st.RomeCarrier, st.RomeEarly, st.RomeResumed); st.RomeCarrier != "" && s != last {
+			last = s
+			if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+				fmt.Fprintf(f, "+%.1fs %s\n", time.Since(start).Seconds(), s)
+				f.Close()
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 }
 

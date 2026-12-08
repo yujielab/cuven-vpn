@@ -10,6 +10,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/mobilerome"
 	"github.com/yujielab/cuven-vpn/core/netpath"
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/romeclient"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
 )
@@ -205,3 +206,7 @@ func (e *Engine) fillRome(stats *Stats, carrier string) {
 	stats.RomeFlowsResumed = int64(st.FlowsResumed)
 	stats.RomeFlowsLost = int64(st.FlowsLost)
 }
+
+// SetRomeExperiments names Cuven Rome's experiment switches (core/rome/exp: R18 research prototypes, all off by
+// default) as a comma-separated list, for the next StartRome. The app does not call it; the field lab does.
+func SetRomeExperiments(csv string) { exp.Set(csv) }
