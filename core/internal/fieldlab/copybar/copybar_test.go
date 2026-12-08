@@ -80,7 +80,10 @@ func TestVerdicts(t *testing.T) {
 		t.Error("Met: a clear lead in a majority of the cells run, none behind")
 	}
 	md := Markdown(lines, o)
-	if !strings.Contains(md, "Speed bar NOT MET") || !strings.Contains(md, "| page |") {
+	if !Resource("client CPU per GB, clean") || !Resource("connect, cold, launch to ready, clean") || Resource("page load p50, clean") {
+		t.Error("Resource")
+	}
+	if !strings.Contains(md, "Copy bar NOT MET") || !strings.Contains(md, "| page |") || !strings.Contains(md, "## Resource cells") {
 		t.Errorf("markdown:\n%s", md)
 	}
 }

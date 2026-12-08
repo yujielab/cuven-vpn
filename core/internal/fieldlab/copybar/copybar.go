@@ -317,7 +317,18 @@ func cellText(v Verdict) string {
 	return fmt.Sprintf("%s [%s, %s] (n=%d)", pct(v.Rel), pct(v.RelLo), pct(v.RelHi), v.Pairs)
 }
 
-// Markdown is the verdict table and the tally.
+// Resource reports whether a cell is a resource cell (CPU and memory per side, the connect's launch to ready). They
+// count in the tally like every comparable cell (the owner's rule); Markdown lists them in a section of their own.
+func Resource(cell string) bool {
+	for _, p := range []string{"client CPU", "server CPU", "client peak memory", "server peak memory"} {
+		if strings.HasPrefix(cell, p) {
+			return true
+		}
+	}
+	return strings.Contains(cell, "launch to ready")
+}
+
+// Markdown is the tally over every cell, then the verdicts in two sections: speed and latency, and resources.
 func Markdown(lines []Line, o Options) string {
 	var b strings.Builder
 	t := Count(lines)
@@ -329,16 +340,31 @@ func Markdown(lines []Line, o Options) string {
 	if t.Met() {
 		verdict = "MET"
 	}
-	fmt.Fprintf(&b, "**Speed bar %s:** %d lead, %d lead <10 %%, %d tie, %d behind, %d n/a (of %d cells; a clear lead in %d of the %d cells both ran, no cell behind needed).\n\n",
+	fmt.Fprintf(&b, "**Copy bar %s:** %d lead, %d lead <10 %%, %d tie, %d behind, %d n/a (of %d cells, resource cells included; a clear lead in %d of the %d cells both ran, no cell behind needed).\n\n",
 		verdict, t.Lead, t.SmallLead, t.Tie, t.Behind, t.NA, len(lines), t.Lead, t.Run())
-	fmt.Fprintf(&b, "| Cell | Unit | %s | Better HY2 (mean) | vs better HY2 | Verdict | vs %s | Verdict |\n|---|---|---|---|---|---|---|---|\n", o.Rome, o.Base)
+	var speedLines, resLines []Line
 	for _, l := range lines {
-		rival := "—"
-		if l.VsRival.Other != "" {
-			rival = fmt.Sprintf("%s (%.4g)", l.VsRival.Other, l.VsRival.OtherMean)
+		if Resource(l.Cell) {
+			resLines = append(resLines, l)
+		} else {
+			speedLines = append(speedLines, l)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %.4g | %s | %s | %s | %s | %s |\n", l.Cell, l.Unit, l.VsRival.Mean, rival,
-			cellText(l.VsRival), l.VsRival.Verdict, cellText(l.VsBase), l.VsBase.Verdict)
 	}
+	section := func(title string, ls []Line) {
+		st := Count(ls)
+		fmt.Fprintf(&b, "## %s\n\n%d lead, %d lead <10 %%, %d tie, %d behind, %d n/a.\n\n", title, st.Lead, st.SmallLead, st.Tie, st.Behind, st.NA)
+		fmt.Fprintf(&b, "| Cell | Unit | %s | Better HY2 (mean) | vs better HY2 | Verdict | vs %s | Verdict |\n|---|---|---|---|---|---|---|---|\n", o.Rome, o.Base)
+		for _, l := range ls {
+			rival := "—"
+			if l.VsRival.Other != "" {
+				rival = fmt.Sprintf("%s (%.4g)", l.VsRival.Other, l.VsRival.OtherMean)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %.4g | %s | %s | %s | %s | %s |\n", l.Cell, l.Unit, l.VsRival.Mean, rival,
+				cellText(l.VsRival), l.VsRival.Verdict, cellText(l.VsBase), l.VsBase.Verdict)
+		}
+		b.WriteString("\n")
+	}
+	section("Speed and latency cells", speedLines)
+	section("Resource cells (CPU, memory, launch to ready): counted in the tally above", resLines)
 	return b.String()
 }
