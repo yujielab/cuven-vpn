@@ -10,6 +10,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
 // errBBR3NotInstallable: BBRv3 is not allowed on this relay (bbr3Allowed), so a bb3 grant is withdrawn.
@@ -45,7 +46,7 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		return conn.SetCongestionControl(police.Wrap(congestion.NewReno()))
 	case cuventransport.NegBB1:
 		// BBRv1 (the fork's internal/congestion/bbr), as for TCP-TERM sessions: always installable.
-		return conn.SetCongestionControl(congestion.BBRv1())
+		return conn.SetCongestionControl(solcc.BBRv1()) // congestion.BBRv1 unless a solcc switch is on
 	case cuventransport.NegBB3:
 		if !bbr3 {
 			return errBBR3NotInstallable
