@@ -34,10 +34,16 @@ func specStart(t *testing.T, offer cuventransport.NegSet) *itestEnv {
 		EgressAllow: allow,
 	}, cuventransport.HTTPS3Options{})
 	env.quic.delay.Store(int64(specDelay))
-	optimistic, speculative := tcpTermOptimistic.Load(), tcpTermSpeculative.Load()
+	// 握手合并 is the push's default; the tests of this package may leave it off.
+	optimistic, speculative, coalesce := tcpTermOptimistic.Load(), tcpTermSpeculative.Load(), coalescing.Load()
 	SetTCPTermOptimistic(true)
 	SetSpeculativeFirstFlight(true)
-	t.Cleanup(func() { SetTCPTermOptimistic(optimistic); SetSpeculativeFirstFlight(speculative) })
+	EnableCoalescing(true)
+	t.Cleanup(func() {
+		SetTCPTermOptimistic(optimistic)
+		SetSpeculativeFirstFlight(speculative)
+		EnableCoalescing(coalesce)
+	})
 	env.cfg.TCPTermination, env.cfg.Mode, env.cfg.RelayGrantedSpeculative = true, ModeStandard, true
 	env.cfg.Carriers = []Carrier{CarrierHTTPS3}
 	return env
