@@ -42,6 +42,8 @@ var solRows = []solRow{
 	{"dc bbr1", solWith("drain,confirm", solcc.BBRv1)},
 	{"dc losstol", solWith("drain,confirm", solcc.LossTol)},
 	{"dc lt max40", solWith("drain,confirm,ltmax=40", solcc.LossTol)},
+	{"dc dm1 losstol", solWith("drain,confirm,drainmax=1", solcc.LossTol)},
+	{"dc dm2 losstol", solWith("drain,confirm,drainmax=2", solcc.LossTol)},
 	{"brutal", func() congestion.Controller { return newSimBrutal(simRate) }},
 }
 

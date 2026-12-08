@@ -183,7 +183,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 42 | — | — | free |
 | 43 | `SendStream.WriteDeferred`: a few bytes queued for the next write's first STREAM frame, without waking the sender (Cuven Rome's coalesce) | rome (recovery) | landed |
 | 44 | `http3.Stream.SetReadAhead`: frame headers parsed from a 32 KiB read-ahead buffer, one Read returns every buffered DATA frame (Cuven Rome's readahead-relay) | rome (cpu) | landed |
-| 45–99 | — | — | free |
+| 45–46 | — | — | free |
+| 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
+| 48–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

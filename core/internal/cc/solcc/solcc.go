@@ -15,6 +15,10 @@
 //	confirm  An RTT sample within max(1/32 of the minimum RTT, 1 ms) of the minimum renews it, so PROBE_RTT (and
 //	         its dip in goodput) is skipped while the path's queue is seen empty anyway (patch 36's
 //	         MinRTTConfirm). Meant with drain, which empties the queue every gain cycle.
+//	drainmax=K  With drain: the low gain is held for at most K gain-cycle phases past the drain phase (quic-go
+//	         patch 47; 1 to 7). Beside a queue-filling flow (CUBIC) the bytes in flight never come down to the BDP,
+//	         and an unbounded drain spends 7 phases in 8 at gain 0.75: it then yields half the link on a shallow
+//	         buffer. The bound keeps most of the drain's queue reduction where the sender is alone.
 //	ltmax=P  The loss-tolerant controller pays back at most P per cent random loss instead of 25 (1 to 50).
 //
 // The app's 实验性功能 row "cc-drain" (core/mobile) sets drain and confirm on the client with Set.
@@ -34,6 +38,8 @@ import (
 // Options are the switches in force.
 type Options struct {
 	Drain, Confirm bool
+	// DrainMax bounds the drain (0: unbounded).
+	DrainMax int
 	// LTMax is the loss-tolerant controller's MaxLoss (0: its default, 0.25).
 	LTMax float64
 }
@@ -72,6 +78,10 @@ func Parse(v, lq string) Options {
 		switch k {
 		case "drain":
 			o.Drain = true
+		case "drainmax":
+			if n, err := strconv.Atoi(val); err == nil && n >= 1 && n <= 7 {
+				o.DrainMax = n
+			}
 		case "confirm":
 			o.Confirm = true
 		case "ltmax":
@@ -89,7 +99,7 @@ func Parse(v, lq string) Options {
 }
 
 func (o Options) bbr() congestion.BBROptions {
-	return congestion.BBROptions{DrainToTarget: o.Drain, MinRTTConfirm: o.Confirm}
+	return congestion.BBROptions{DrainToTarget: o.Drain, MinRTTConfirm: o.Confirm, DrainMaxRounds: o.DrainMax}
 }
 
 // BBRv1 is Solomon's BBRv1: congestion.BBRv1 without a switch.
