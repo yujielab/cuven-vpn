@@ -3,6 +3,10 @@ package wg
 import (
 	"context"
 	"sync/atomic"
+
+	"github.com/quic-go/quic-go"
+
+	"github.com/yujielab/cuven-vpn/core/netpath"
 )
 
 // Stall yields to a network change (R18 robustness, handover; prototype, DEFAULT OFF).
@@ -68,3 +72,12 @@ func (m *carrierManager) stallScope(ctx context.Context) (scope context.Context,
 		return cut
 	}
 }
+
+// EnableOrderedRetransmit makes this process's QUIC connections retransmit a stream's lost data lowest offset first
+// (quic-go's R18 handover patch, cuven_retransmit.go; default off): the client's side of the relay's
+// -ordered-retransmit, for a TCP-TERM upload across a path migration.
+func EnableOrderedRetransmit(on bool) { quic.SetOrderedStreamRetransmission(on) }
+
+// EnableEagerMigration lets the HTTPS/3 carrier move to a new path with the path's first probe when the old path
+// is already gone (netpath eager.go; default off). A relay with -eager-migration then answers one round trip sooner.
+func EnableEagerMigration(on bool) { netpath.SetEagerMigration(on) }

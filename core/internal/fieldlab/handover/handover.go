@@ -48,14 +48,52 @@ type Scenario struct {
 	DegradeRate int64
 	// Move and Kill are the offsets from T0 of the route move (with the notification) and of the first path's end.
 	Move, Kill time.Duration
+	// The control scenarios, which have no handover: Steady is a loss the first path has from the start (no event
+	// at T0); Restore, when set, ends the degradation that long after T0, with no route move and no kill; Span,
+	// when set, replaces Window for the scenario's figures; Measures, when set, limits the scenario's measures.
+	Steady   float64
+	Restore  time.Duration
+	Span     time.Duration
+	Measures []string
 }
+
+// window is the span after T0 the scenario's figures cover.
+func (sc Scenario) window() time.Duration {
+	if sc.Span > 0 {
+		return sc.Span
+	}
+	return Window
+}
+
+// first is the scenario's first path.
+func (sc Scenario) first() speed.Path {
+	p := First
+	if sc.Steady > 0 {
+		p.Name += fmt.Sprintf(", %g %% loss", sc.Steady*100)
+		p.Up.Loss, p.Down.Loss = sc.Steady, sc.Steady
+	}
+	return p
+}
+
+// handover is whether the scenario ends the first path.
+func (sc Scenario) handover() bool { return sc.Steady == 0 && sc.Restore == 0 }
 
 // Scenarios are the cell's two handovers.
 var Scenarios = []Scenario{
 	{Key: "bbm", Name: "break-before-make: the Wi-Fi path dies at T0 and the system moves to cellular at once"},
 	{Key: "mbb", Name: "make-before-break: from T0 Wi-Fi is policed to 2 Mbit/s and loses 30 % of what passes; the system moves to cellular at T0+3 s; Wi-Fi dies at T0+5 s",
 		DegradeLoss: 0.30, DegradeRate: 2 * mbit, Move: 3 * time.Second, Kill: 5 * time.Second},
+	// Controls for a trigger that moves the tunnel before the OS does: paths it must stay on, and one it may leave
+	// and must come back to. They run only when named (-scenarios).
+	{Key: "steady1", Name: "control, no handover: Wi-Fi with 1 % random loss throughout", Steady: 0.01, Measures: []string{"down"}},
+	{Key: "steady3", Name: "control, no handover: Wi-Fi with 3 % random loss throughout", Steady: 0.03, Measures: []string{"down"}},
+	{Key: "steady10", Name: "control, no handover: Wi-Fi with 10 % random loss throughout", Steady: 0.10, Measures: []string{"down"}},
+	{Key: "dip", Name: "control, no handover: from T0 Wi-Fi is policed to 2 Mbit/s and loses 30 % for 4 s, then is whole again; the system never moves",
+		DegradeLoss: 0.30, DegradeRate: 2 * mbit, Restore: 4 * time.Second, Span: 45 * time.Second, Measures: []string{"down"}},
 }
+
+// controls are the scenarios that run only when named.
+func (sc Scenario) control() bool { return !sc.handover() }
 
 // Window is the span after T0 the figures cover.
 const Window = 10 * time.Second
@@ -75,9 +113,13 @@ type Record struct {
 	DiedAt                      int64   `json:",omitempty"`
 	// Values are the run's figures (Figures computes them from the samples).
 	Values map[string]float64
-	// Session is the Solomon client's last Stats line of interest, when the row reports one.
-	Session string `json:",omitempty"`
-	Version string `json:",omitempty"`
+	// Client is the Solomon client's counters at the end of the run (speed.HandoverClientStats), when the row has
+	// them.
+	Client *speed.HandoverClientStats `json:",omitempty"`
+	// SecondBytesAtT0 and SecondPacketsAtT0 are what had crossed with the second path's address when the events
+	// began ([up, down]): a standby path's cost; SecondBytesEnd the same at the end of the run.
+	SecondBytesAtT0, SecondPacketsAtT0, SecondBytesEnd [2]uint64
+	Version                                            string `json:",omitempty"`
 }
 
 // Options is one run of the cell.
@@ -134,7 +176,7 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 	}
 	err := func() error {
 		seq++
-		b, err := speed.StartBridge(fmt.Sprintf("h%d", seq%10000), First, seed)
+		b, err := speed.StartBridge(fmt.Sprintf("h%d", seq%10000), sc.first(), seed)
 		if err != nil {
 			return harness(err)
 		}
@@ -198,14 +240,14 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		lead := 6 * time.Second // the transfer's warm-up before T0
 		switch measure {
 		case "down":
-			job = speed.Job{Kind: "timeline", Warm: lead, Measure: Window + 2*time.Second, Bucket: 10 * time.Millisecond, Sender: sender}
+			job = speed.Job{Kind: "timeline", Warm: lead, Measure: sc.window() + 2*time.Second, Bucket: 10 * time.Millisecond, Sender: sender}
 		case "new":
 			lead = 2 * time.Second
-			job = speed.Job{Kind: "train", Measure: lead + Window, Bucket: 25 * time.Millisecond, Attempt: 3 * time.Second, Sender: sender}
+			job = speed.Job{Kind: "train", Measure: lead + sc.window(), Bucket: 25 * time.Millisecond, Attempt: 3 * time.Second, Sender: sender}
 		default:
 			return harness(fmt.Errorf("unknown measure %q", measure))
 		}
-		job.Deadline = lead + Window + 10*time.Second
+		job.Deadline = lead + sc.window() + 10*time.Second
 		before := b.Health()
 		speed.TakeStalls()
 		var res speed.Result
@@ -218,8 +260,18 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 		// The events.
 		t0 := time.Now()
 		rec.T0 = t0.UnixNano()
+		for i := range rec.SecondBytesAtT0 {
+			rec.SecondBytesAtT0[i], rec.SecondPacketsAtT0[i] = paths.SecondBytes[i].Load(), paths.SecondPackets[i].Load()
+		}
 		var evErr error
-		if sc.DegradeLoss > 0 {
+		switch {
+		case sc.Steady > 0: // no event
+		case sc.Restore > 0:
+			paths.Degrade(sc.DegradeLoss, sc.DegradeRate)
+			time.Sleep(time.Until(t0.Add(sc.Restore)))
+			paths.Degrade(0, 0)
+			rec.Moved = time.Now().UnixNano() // the restoration, for the void rule's critical span
+		case sc.DegradeLoss > 0:
 			paths.Degrade(sc.DegradeLoss, sc.DegradeRate)
 			time.Sleep(time.Until(t0.Add(sc.Move)))
 			evErr = paths.MoveRoute()
@@ -231,13 +283,19 @@ func runOne(r row, sc Scenario, measure string, index int, sender string) (rec R
 				evErr = err
 			}
 			rec.Killed = time.Now().UnixNano()
-		} else {
+		default:
 			evErr = paths.Kill() // drops at once; the address and link follow, which moves the route too
 			rec.Killed, rec.Moved = time.Now().UnixNano(), time.Now().UnixNano()
 			notify()
 			rec.Notified = time.Now().UnixNano()
 		}
 		wg.Wait()
+		for i := range rec.SecondBytesEnd {
+			rec.SecondBytesEnd[i] = paths.SecondBytes[i].Load()
+		}
+		if ctl != "" {
+			rec.Client = clientStats(ctl)
+		}
 		if evErr != nil {
 			return harness(evErr)
 		}
@@ -322,6 +380,25 @@ func clip(s string) string {
 	return s
 }
 
+// clientStats asks the Solomon role for its counters.
+func clientStats(ctl string) *speed.HandoverClientStats {
+	file := ctl + ".stats"
+	_ = os.Remove(file)
+	if err := speed.HandoverSend(ctl, "stats "+file); err != nil {
+		return nil
+	}
+	for range 100 {
+		if b, err := os.ReadFile(file); err == nil {
+			var st speed.HandoverClientStats
+			if json.Unmarshal(b, &st) == nil {
+				return &st
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
+}
+
 // bumpWireGuard sends a keepalive from the client's WireGuard device now.
 func bumpWireGuard(b *speed.Bridge) {
 	wg := func(args ...string) []byte {
@@ -372,7 +449,13 @@ func Figures(rec *Record) {
 	bucket := time.Duration(rec.BucketNs)
 	at := func(ns int64) int { return int((ns - rec.Begin) / rec.BucketNs) }
 	i0 := at(rec.T0)
-	n := int(Window / bucket)
+	window := Window
+	for _, sc := range Scenarios {
+		if sc.Key == rec.Scenario {
+			window = sc.window()
+		}
+	}
+	n := int(window / bucket)
 	end := min(i0+n, len(rec.Samples))
 	switch rec.Measure {
 	case "down":
@@ -383,7 +466,10 @@ func Figures(rec *Record) {
 			return
 		}
 		v["pre_mbit"] = float64(sum(i0-int(3*time.Second/bucket), i0)) * 8 / 3 / 1e6
-		v["goodput_mbit"] = float64(sum(i0, end)) * 8 / Window.Seconds() / 1e6
+		v["goodput_mbit"] = float64(sum(i0, end)) * 8 / window.Seconds() / 1e6
+		if c := rec.Client; c != nil {
+			v["early_switches"], v["returns"] = float64(c.Warm.EarlySwitches), float64(c.Warm.Returns)
+		}
 		longest, run := 0, 0
 		for i := i0; i < end; i++ {
 			if rec.Samples[i] == 0 {
@@ -404,6 +490,13 @@ func Figures(rec *Record) {
 				v["recover_ms"] = float64(time.Duration(i-i0) * bucket / time.Millisecond)
 				break
 			}
+		}
+		if rec.Killed == 0 { // a control scenario: no handover to resume from
+			v["survived"] = 0
+			if sum(end-int(time.Second/bucket), end) > 0 {
+				v["survived"] = 1
+			}
+			break
 		}
 		// The first silence at or after the kill, then the first byte after it.
 		k := at(rec.Killed)
@@ -527,11 +620,11 @@ func Run(o Options) error {
 	for {
 		todo := false
 		for _, sc := range Scenarios {
-			if len(o.Scenarios) > 0 && !slices.Contains(o.Scenarios, sc.Key) {
+			if (len(o.Scenarios) > 0 && !slices.Contains(o.Scenarios, sc.Key)) || (len(o.Scenarios) == 0 && sc.control()) {
 				continue
 			}
 			for _, m := range []string{"down", "new"} {
-				if len(o.Measures) > 0 && !slices.Contains(o.Measures, m) {
+				if (len(o.Measures) > 0 && !slices.Contains(o.Measures, m)) || (len(sc.Measures) > 0 && !slices.Contains(sc.Measures, m)) {
 					continue
 				}
 				for _, r := range rows {

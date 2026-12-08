@@ -203,6 +203,9 @@ type https3Carrier struct {
 	trm func() bool
 	// reliable: data envelopes go as capsules on the request stream (R18 reliable carriage, reliable.go).
 	reliable bool
+	// lossHidden: the carrier hides its loss from the inner stack (reliable carriage or ordered loss repair), so
+	// the inner round trip is longer than the carrier's: the send queue's CoDel is scaled for it (writeLoop).
+	lossHidden bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -616,11 +619,16 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	if mode := reliableCarriage.Load(); mode == reliableForce || (mode == reliableOn && carrier.features.Granted(cuventransport.NegRC)) {
 		// R18 reliable carriage (reliable.go): capsules on the request stream, under the loss-tolerant upload
 		// controller (installed as TCP-TERM's is; prototype: UplinkCCStatus reports it as TCPTermination).
-		carrier.reliable = true
+		carrier.reliable, carrier.lossHidden = true, true
 		if carrier.trm == nil {
 			carrier.trm = func() bool { return true }
 		}
-	} else if (mode == reliableOrdered && carrier.features.Granted(cuventransport.NegOrd)) || labLossTolerantUplink.Load() {
+	} else if mode == reliableOrdered && carrier.features.Granted(cuventransport.NegOrd) {
+		carrier.lossHidden = true
+		if carrier.trm == nil {
+			carrier.trm = func() bool { return true }
+		}
+	} else if labLossTolerantUplink.Load() {
 		if carrier.trm == nil {
 			carrier.trm = func() bool { return true } // the loss-tolerant upload controller alone
 		}
@@ -853,7 +861,11 @@ func (s *https3Carrier) writeLoop() {
 		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
 		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = time.Now()
-			s.queue.SetRTT(s.srtt())
+			rtt := s.srtt()
+			if s.lossHidden {
+				rtt *= time.Duration(cuventransport.ReliableAQMScale()) // the inner round trip behind loss recovery
+			}
+			s.queue.SetRTT(rtt)
 		}
 		s.writeMu.Lock()
 		switch {

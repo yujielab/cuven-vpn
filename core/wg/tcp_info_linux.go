@@ -33,5 +33,6 @@ func readTCPInfo(conn *net.TCPConn) (tcpInfo, bool) {
 		retransmits:   uint64(info.Total_retrans),
 		bytesSent:     info.Bytes_acked,
 		bytesReceived: info.Bytes_received,
+		outOfOrder:    uint64(info.Rcv_ooopack),
 	}, true
 }

@@ -489,6 +489,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
 		defer session.fec.Close()
 	}
+	if h3, ok := conn.(*h3EnvelopeConn); ok && labReliableDebug.Load() != nil {
+		go h3.labDebugLoop(ctx.Done(), session.fec) // a lab aid (reliable_carriage.go)
+	}
 	// R18 ordered loss repair: packets a gap's deadline releases come from the session's timer (fec_order.go).
 	var fecAsync chan []byte
 	if session.fec != nil && granted.bits.Has(NegOrd) {

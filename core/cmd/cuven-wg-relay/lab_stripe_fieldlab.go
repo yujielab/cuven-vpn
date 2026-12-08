@@ -21,6 +21,9 @@ func init() {
 	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_BATCH")); err == nil && b > 0 {
 		cuventransport.StripeBatch = b
 	}
+	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_LOWAT")); err == nil && b > 0 {
+		cuventransport.StripeLowat = b
+	}
 	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_NACK_MS")); err == nil && ms > 0 {
 		cuventransport.StripeNackDelay = time.Duration(ms) * time.Millisecond
 	}

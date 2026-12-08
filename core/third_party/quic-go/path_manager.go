@@ -36,6 +36,9 @@ type path struct {
 	nextProbeTime  monotime.Time
 	validated      bool
 	rcvdNonProbing bool
+	// Cuven: R18 handover patch (cuven_eager.go): the bytes received from this address, for the anti-amplification
+	// limit when the connection moves here before the path is validated.
+	rcvdBytes protocol.ByteCount
 }
 
 type pathManager struct {
@@ -47,6 +50,13 @@ type pathManager struct {
 	retireConnID func(pathID)
 
 	logger utils.Logger
+
+	// Cuven: R18 handover patch (cuven_eager.go). eager: switch on a non-probing packet before the path is
+	// validated (Config.MigrateBeforeValidation). unvalidatedActive is the path the connection moved to that way,
+	// until its PATH_RESPONSE arrives; lastValidated the address the connection left for it.
+	eager             bool
+	unvalidatedActive *path
+	lastValidated     net.Addr
 }
 
 func newPathManager(
@@ -82,7 +92,7 @@ func (pm *pathManager) HandlePacket(
 			if pm.logger.Debug() {
 				pm.logger.Debugf("received packet for path %s, validated: %t", remoteAddr, path.validated)
 			}
-			shouldSwitch = path.validated && path.rcvdNonProbing
+			shouldSwitch = (path.validated || pm.eager) && path.rcvdNonProbing // Cuven: eager, see cuven_eager.go
 			if i != len(pm.paths)-1 {
 				// move the path to the end of the list
 				pm.paths = slices.Delete(pm.paths, i, i+1)
@@ -162,13 +172,25 @@ func (pm *pathManager) GetOrCreatePath(remoteAddr net.Addr, t monotime.Time) (_ 
 		lastPacketTime: t,
 		nextProbeTime:  t,
 		pathChallenges: make([][8]byte, 0, 2),
+		// Cuven: the address the connection left before validating the next one stays validated, so a packet
+		// that brings it back (RFC 9000, section 9.3.3) is followed at once and without the 3x limit.
+		validated: pm.lastValidated != nil && addrsEqual(pm.lastValidated, remoteAddr),
 	}
 	pm.nextPathID++
 	pm.paths = append(pm.paths, p)
 	return p.id, true, true
 }
 
-func (pm *pathManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {
+func (pm *pathManager) HandlePathResponseFrame(f *wire.PathResponseFrame) (activeValidated bool) {
+	// Cuven: the path the connection already moved to (cuven_eager.go).
+	if p := pm.unvalidatedActive; p != nil && slices.Contains(p.pathChallenges, f.Data) {
+		p.validated = true
+		p.pathChallenges = nil
+		pm.unvalidatedActive = nil
+		pm.lastValidated = nil
+		pm.logger.Debugf("active path %s validated", p.addr)
+		return true
+	}
 	for _, p := range pm.paths {
 		if slices.Contains(p.pathChallenges, f.Data) {
 			// path validated
@@ -178,20 +200,67 @@ func (pm *pathManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {
 			break
 		}
 	}
+	return false
 }
 
 // SwitchToPath is called when the connection switches to a new path
-func (pm *pathManager) SwitchToPath(addr net.Addr) {
+//
+// Cuven: it reports whether that path was validated and what was received on it; an unvalidated one (eager) is kept
+// as unvalidatedActive so that its PATH_RESPONSE can still validate it, and old, the address the connection leaves,
+// is remembered as validated.
+func (pm *pathManager) SwitchToPath(addr, old net.Addr) (validated bool, rcvd protocol.ByteCount) {
+	validated = true
+	pm.unvalidatedActive = nil
 	// retire all other paths
 	for _, path := range pm.paths {
 		if addrsEqual(path.addr, addr) {
 			pm.logger.Debugf("switching to path %d (%s)", path.id, addr)
+			validated, rcvd = path.validated, path.rcvdBytes
+			if !path.validated {
+				pm.unvalidatedActive = path
+			}
 			continue
 		}
 		pm.retireConnID(path.id)
 	}
 	clear(pm.paths)
 	pm.paths = pm.paths[:0]
+	if validated {
+		pm.lastValidated = nil
+	} else if pm.lastValidated == nil {
+		// A second unvalidated move keeps the address that was validated last.
+		pm.lastValidated = old
+	}
+	return validated, rcvd
+}
+
+// Cuven: AddReceivedBytes counts a packet from a path that is not the active one (cuven_eager.go).
+func (pm *pathManager) AddReceivedBytes(addr net.Addr, n protocol.ByteCount) {
+	for _, p := range pm.paths {
+		if addrsEqual(p.addr, addr) {
+			p.rcvdBytes += n
+			return
+		}
+	}
+}
+
+// Cuven: ActiveProbe returns the next PATH_CHALLENGE for the path the connection moved to before validating it,
+// when one is due: the first went out when the path appeared; later ones follow with the same backoff as for any
+// path, on packets from that path, until its PATH_RESPONSE arrives.
+func (pm *pathManager) ActiveProbe(t monotime.Time) (ackhandler.Frame, bool) {
+	p := pm.unvalidatedActive
+	if p == nil || t.Before(p.nextProbeTime) {
+		return ackhandler.Frame{}, false
+	}
+	if len(p.pathChallenges) >= 8 {
+		p.pathChallenges = p.pathChallenges[1:]
+	}
+	backoffFactor := 1 << min(len(p.pathChallenges), 6)
+	p.nextProbeTime = t.Add(utils.DefaultInitialRTT * time.Duration(backoffFactor))
+	var b [8]byte
+	rand.Read(b[:])
+	p.pathChallenges = append(p.pathChallenges, b)
+	return ackhandler.Frame{Frame: &wire.PathChallengeFrame{Data: b}, Handler: emptyHandler{}}, true
 }
 
 func addrsEqual(addr1, addr2 net.Addr) bool {

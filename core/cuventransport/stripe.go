@@ -4,12 +4,13 @@ import (
 	"bufio"
 	"crypto/hkdf"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,19 +25,23 @@ import (
 // tunnel does above it, and a phone cannot choose its kernel's congestion control. A striped session spreads one
 // carrier session's envelopes over up to N TLS connections to the relay's TCP port:
 //
-//   - The first connection is the carrier as today (its request, its bearer, its codec, its lease). Its request
-//     carries "Cuven-Stripe: n=<wanted>"; a relay with striping on answers "Cuven-Stripe: n=<granted>". Relays
-//     without it ignore the header and the carrier runs as before.
+//   - The first connection is the carrier as today (its request, its bearer, its codec, its lease). The client asks
+//     with NEG position stp (a PROPOSAL, features.go) and a relay with striping on grants it: both travel in the
+//     fixed-width x= items, so neither adds a byte. Relays without it grant nothing and the carrier runs as before.
 //   - Each further connection is a new TLS connection with the same hello, authorized by its own bearer as any
-//     carrier request is, whose request carries "Cuven-Stripe: j=<token>": the session's stripe id and an HMAC, under
-//     a secret both ends derive from the first connection's TLS exporter and the relay key, of the joining
-//     connection's own exporter. A token is bound to both TLS connections: it proves the joiner holds the relay key
-//     and the first connection's secrets, and it cannot be replayed on another connection. A joined connection adds
-//     no session, no lease and no WireGuard socket: it only carries the first connection's envelopes.
-//   - On every member, in both directions, an envelope travels as a capsule of type stripeCapsule: a 32-bit
-//     sequence number, then the envelope. The sender numbers envelopes as its writers take them from the session's
-//     one queue; the receiver puts them back in order (Resequencer). Plain DATAGRAM capsules stay valid and are
-//     delivered at once (the request flight's coalesced initiation).
+//     carrier request is, whose Cuven-Client value is "j=<token>" padded to a client header's length: the
+//     session's stripe id and an HMAC, under a secret both ends derive from the first connection's TLS exporter and
+//     the relay key, of the joining connection's own exporter. A token is bound to both TLS connections: it proves
+//     the joiner holds the relay key and the first connection's secrets, and it cannot be replayed on another
+//     connection. A joined connection adds no session, no lease and no WireGuard socket: it only carries the first
+//     connection's envelopes. The relay admits at most -tcp-stripe connections per session and refuses the rest.
+//   - While a session has one connection, its envelopes travel as today's DATAGRAM capsules: a striped session
+//     that never grows is byte for byte the plain carrier. From the moment a second connection has joined, each
+//     side numbers what it sends, beginning on the first connection (so the numbered envelopes follow the plain
+//     ones in that connection's order).
+//   - A numbered envelope travels as a capsule of type stripeCapsule: a 32-bit sequence number, then the envelope.
+//     The sender numbers envelopes as its writers take them from the session's one queue; the receiver puts them
+//     back in order (Resequencer). Plain DATAGRAM capsules are delivered at once.
 //   - Repair across members (StripeNackDelay; off when zero): a receiver whose hole outlives the delay names the
 //     missing numbers in a capsule of type stripeNackCapsule, and the sender, which keeps its last stripeRing
 //     envelopes, sends them again under their numbers on another member. A member stuck in a kernel
@@ -46,8 +51,10 @@ import (
 //     queue whenever its connection accepts more. A member whose kernel is in loss recovery does not come back for
 //     more, so the others carry on (work conserving); TCP_NOTSENT_LOWAT keeps what a stalled member holds small.
 const (
-	// StripeHeader is the request and response header of striping.
-	StripeHeader = "Cuven-Stripe"
+	// stripeJoinPrefix starts the Cuven-Client value of a joining connection's request; StripeJoined is the
+	// Cuven-Relay value that admits it.
+	stripeJoinPrefix = "j="
+	StripeJoined     = "j=1"
 	// StripeMaxMembers bounds the connections of one striped session.
 	StripeMaxMembers = 16
 	// stripeCapsule is the capsule type of a numbered envelope. It only exists inside TLS.
@@ -78,6 +85,10 @@ var (
 	// recovery; the timeout bounds the wait when the member is dead or crawling. Zero waits without a timeout (the
 	// byte bound still applies); negative turns resequencing off (every envelope is delivered as it arrives).
 	StripeHoleTimeout = 1500 * time.Millisecond
+	// StripeLowat, when positive, is TCP_NOTSENT_LOWAT for a striped session's connections: how much unsent data
+	// the kernel holds per connection. The plain carrier's 16 KiB keeps writes cheap on one fast connection; a
+	// connection in loss recovery that holds 16 KiB holds a dozen envelopes the others could have carried.
+	StripeLowat int
 	// StripeNackDelay is how long a hole must last before the receiver asks for its envelopes again on another
 	// member; zero turns repair off. It should exceed the members' ordinary skew and sit near a round trip, where
 	// the kernel's own fast retransmit has had its chance.
@@ -89,22 +100,6 @@ var (
 	// has about 50 MB in all).
 	StripeHoldBytes = 1 << 20
 )
-
-// StripeRequest is the first connection's header value asking for n members; StripeGrant parses either side's
-// "n=" value (0 when absent or invalid).
-func StripeRequest(n int) string { return "n=" + strconv.Itoa(n) }
-
-func StripeGrant(value string) int {
-	v, ok := strings.CutPrefix(strings.TrimSpace(value), "n=")
-	if !ok {
-		return 0
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 2 || n > StripeMaxMembers {
-		return 0
-	}
-	return n
-}
 
 // StripeKey is a striped session's identity: the id a joining request names and the secret that signs it. Both come
 // from the first connection's TLS exporter and the relay key, so neither is ever sent.
@@ -146,21 +141,31 @@ func (k StripeKey) mac(joiner TLSSession) ([]byte, error) {
 	return m.Sum(nil), nil
 }
 
-// JoinHeader is the header value of a joining connection's request.
-func (k StripeKey) JoinHeader(joiner TLSSession) (string, error) {
+// JoinHeader is the Cuven-Client value of a joining connection's request: the token, then filler up to length
+// (a carrier request's own Cuven-Client value), so the request is as long as the first connection's.
+func (k StripeKey) JoinHeader(joiner TLSSession, length int) (string, error) {
 	mac, err := k.mac(joiner)
 	if err != nil {
 		return "", err
 	}
-	return "j=" + base64.RawURLEncoding.EncodeToString(append(k.ID[:len(k.ID):len(k.ID)], mac...)), nil
+	value := stripeJoinPrefix + base64.RawURLEncoding.EncodeToString(append(k.ID[:len(k.ID):len(k.ID)], mac...))
+	if pad := length - len(value) - len(", p="); pad > 0 {
+		filler := make([]byte, (pad+1)/2)
+		if _, err := rand.Read(filler); err != nil {
+			return "", err
+		}
+		value += ", p=" + hex.EncodeToString(filler)[:pad]
+	}
+	return value, nil
 }
 
 // parseStripeJoin splits a joining request's header value into the stripe id and the MAC.
 func parseStripeJoin(value string) (id [16]byte, mac []byte, ok bool) {
-	v, found := strings.CutPrefix(strings.TrimSpace(value), "j=")
+	v, found := strings.CutPrefix(strings.TrimSpace(value), stripeJoinPrefix)
 	if !found {
 		return id, nil, false
 	}
+	v, _, _ = strings.Cut(v, ",")
 	raw, err := base64.RawURLEncoding.DecodeString(v)
 	if err != nil || len(raw) != len(id)+sha256.Size {
 		return id, nil, false
@@ -525,6 +530,9 @@ func (r *Resequencer) Close() {
 type StripeSender struct {
 	// wake wakes a writer for control work (the queue's Wake).
 	wake func()
+	// started is closed when the session begins to number (Begin): a second connection has joined.
+	started chan struct{}
+	begin   sync.Once
 
 	mu     sync.Mutex
 	seq    uint32
@@ -548,7 +556,26 @@ type stripeControl struct {
 }
 
 // NewStripeSender returns a sender whose control work wake announces.
-func NewStripeSender(wake func()) *StripeSender { return &StripeSender{wake: wake} }
+func NewStripeSender(wake func()) *StripeSender {
+	return &StripeSender{wake: wake, started: make(chan struct{})}
+}
+
+// Begin starts the numbering. Only the first connection's writer calls it, between two of its writes, so every
+// plain capsule precedes every numbered one on that connection.
+func (s *StripeSender) Begin() { s.begin.Do(func() { close(s.started) }) }
+
+// Started is closed once the session numbers its envelopes; a joined connection's writer waits for it.
+func (s *StripeSender) Started() <-chan struct{} { return s.started }
+
+// Numbering reports whether Begin was called.
+func (s *StripeSender) Numbering() bool {
+	select {
+	case <-s.started:
+		return true
+	default:
+		return false
+	}
+}
 
 // Number appends envelope to buf as the next numbered capsule and remembers it as carried by origin (a member).
 // The caller keeps envelope unchanged afterwards.
