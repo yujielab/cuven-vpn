@@ -185,11 +185,14 @@ func certificateFailure(err error) bool {
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
 type https3Carrier struct {
-	qc       *netpath.QUICConn
-	conn     *quic.Conn
-	stream   *http3.RequestStream
-	writer   *datagramLimiter
-	features cuventransport.RelayFeatures
+	qc     *netpath.QUICConn
+	conn   *quic.Conn
+	stream *http3.RequestStream
+	writer *datagramLimiter
+	// trmRefused: a TCP-TERM CONNECT on this carrier got an answer TCP-TERM never gives (the decoy's); the
+	// carrier terminates no more TCP (tcpTerm.granted) and its flows ride WireGuard.
+	trmRefused atomic.Bool
+	features   cuventransport.RelayFeatures
 	// bypass is D15-I14's per-connection policy (WP-CC, agile's): with it on
 	// and tcc granted by the relay, data envelopes go out with quic-go
 	// patch 15's SendDatagramBypass. Off by default; see setDatagramBypass.
