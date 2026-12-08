@@ -53,6 +53,15 @@ var tcpTermOptimistic atomic.Bool
 // SetTCPTermOptimistic turns TCP-TERM's optimistic open on or off for the opens that follow.
 func SetTCPTermOptimistic(on bool) { tcpTermOptimistic.Store(on) }
 
+// tcpTermEarlyWindow is SetTCPTermEarlyWindow's switch.
+var tcpTermEarlyWindow atomic.Bool
+
+// SetTCPTermEarlyWindow (r18 proposal, off by default) makes an optimistic open raise the stream's receive window
+// right after the CONNECT request instead of after the relay's 200: the relay may then send more than the initial
+// 64 KiB in the stream's first round trip (a document over 64 KiB otherwise waits one more). The connection's
+// window bounds the total as before, and the relay is the pinned, authorized one either way.
+func SetTCPTermEarlyWindow(on bool) { tcpTermEarlyWindow.Store(on) }
+
 // tcpTermOptimisticHold is how long a 503 turns the optimistic open off.
 const tcpTermOptimisticHold = 30 * time.Second
 
@@ -314,6 +323,9 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	}
 	if tcpTermOptimistic.Load() && time.Duration(t.now().UnixNano()-t.busyAt.Load()) > tcpTermOptimisticHold {
 		t.opened(key)
+		if tcpTermEarlyWindow.Load() {
+			stream.RaiseReceiveWindow(quicStreamWindow, quicConnectionWindow)
+		}
 		conn := newTermConn(stream, c, func() { t.linger(key) })
 		conn.await = func() error {
 			response, err := stream.ReadResponse()

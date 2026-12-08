@@ -168,6 +168,13 @@ func serveSolomon(spec string) error {
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
+	// r18 latency's proposals, each off unless its row's Env turns it on.
+	if os.Getenv("CUVEN_UPLINK_QCAP") == "1" {
+		wg.SetUplinkQueueCap(true)
+	}
+	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
+		wg.SetTCPTermEarlyWindow(true)
+	}
 	if x := c.Experiments; x != nil {
 		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
 	}

@@ -328,9 +328,17 @@ func pinCPUs() error {
 
 // CPUSplit describes the split for a scorecard's PathKind.
 func CPUSplit() string {
-	if RowCPUs == "" {
-		return fmt.Sprintf("bridge and rows share %d CPU(s)", allCPUs)
+	lag := ""
+	if MaxLagP99 != defaultMaxLagP99 {
+		lag = fmt.Sprintf("; BRIDGE LAG BOUND p99 %v (default %v, CUVEN_FIELDLAB_MAX_LAG_P99)", MaxLagP99, defaultMaxLagP99)
 	}
+	if RowCPUs == "" {
+		return fmt.Sprintf("bridge and rows share %d CPU(s)", allCPUs) + lag
+	}
+	return cpuSplitRows() + lag
+}
+
+func cpuSplitRows() string {
 	return fmt.Sprintf("bridge pinned to CPUs %s, rows (clients, servers, relays, origin, driver) to CPUs %s, of %d",
 		BridgeCPUs, RowCPUs, allCPUs)
 }
@@ -501,7 +509,17 @@ func tunFile(dev string) (*os.File, error) {
 // MaxLagP99 is the bound on the bridge's own delivery lag (actual − scheduled delivery) at the 99th percentile: a
 // run above it measured the bridge, not the path, and is void. Measured with the current pacing: p99 50–100 µs at
 // 20 and 100 Mbit/s, 20 to 200 ms.
-const MaxLagP99 = 500 * time.Microsecond
+//
+// CUVEN_FIELDLAB_MAX_LAG_P99 (a duration) replaces the bound on a host whose bridge cannot hold 500 µs (a slower
+// VM); CPUSplit then says so in every cell's method, so a scorecard measured under another bound is labelled.
+var MaxLagP99 = func() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("CUVEN_FIELDLAB_MAX_LAG_P99")); err == nil && d > 0 {
+		return d
+	}
+	return defaultMaxLagP99
+}()
+
+const defaultMaxLagP99 = 500 * time.Microsecond
 
 // spinMargin is how long before a delivery the pacing thread stops sleeping and spins.
 const spinMargin = 60 * time.Microsecond

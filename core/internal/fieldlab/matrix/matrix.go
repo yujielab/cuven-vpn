@@ -322,6 +322,10 @@ func Run(o Options) error {
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.PageDistCells(mp.Path, ps, set) }
 			case "cost":
 				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.CostCells(mp.Path, ps, set) }
+			case "latup": // opt-in (not in Measures): working latency and goodput under a bulk upload
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.LatencyCells(mp.Path, ps, set, true) }
+			case "latdown": // opt-in: the same under a bulk download
+				cells = func(ps []speed.Protocol) []fieldlab.Cell { return speed.LatencyCells(mp.Path, ps, set, false) }
 			default:
 				return fmt.Errorf("unknown measure %q (want %s)", m, strings.Join(Measures, ", "))
 			}
@@ -423,6 +427,8 @@ func cellOf(m, name string) bool {
 	prefix := map[string][]string{
 		"down": {"bulk download"}, "up": {"bulk upload"}, "connect": {"connect, "}, "reconnect": {"reconnect "},
 		"page": {"page load "}, "cost": {"bulk download", "client CPU", "server CPU", "client peak", "server peak"},
+		"latup":   {"working latency p50 (upload)", "working latency p95 (upload)", "goodput under probes (upload)"},
+		"latdown": {"working latency p50 (download)", "working latency p95 (download)", "goodput under probes (download)"},
 	}[m]
 	for _, p := range prefix {
 		if strings.HasPrefix(name, p) {
