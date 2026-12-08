@@ -18,25 +18,28 @@ This replaces the 12/8 bar below, where a tie counted as met.
   - Upload CPU against WireGuard: WireGuard has no obfuscation. Secondary: CPU against the obfuscated rivals.
 - **No cell is dropped or measured differently.**
 
-How the other cells get to a lead:
+How the other cells get to a lead. "Now" is the sessions' development measurement (in-process, simulation or
+emulation, few runs). The single final run decides every cell.
 
-| Cell | At the pause | Path to a lead |
-|---|---|---|
-| In-tunnel h3, 10 % loss | lead (10.36 vs 0.36) | keep |
-| Real-time UDP loss | lead (0 % vs 18.8 %) | keep |
-| CPU vs HY2 | lead (0.64–0.81×) | keep; the netstack work in Rome's CPU session helps both protocols |
-| Cold connect | behind (278 vs 231 ms) | speculative first flight (177 vs 225 ms, latency track) |
-| Reconnect after an outage | behind (1052 vs 93 ms) | reuse Rome's recovery (recover-keep reaches about 1 RTT) and the outage-exit prototype |
-| Idle wake-ups | behind (486 vs 354/h) | keepers (216) or hibernation (0), after tlab's tell check |
-| Relay IP blocked | behind (single endpoint) | multi-endpoint alternate, 2.4 s vs urltest ≈97 s. Needs a second relay address from the owner |
-| Working latency, bloated upload | tie (517 vs 535 RPM) | low-queue BBRv1 (704 RPM), or Rome's cc-drain |
-| Survives a QUIC or TCP block | tie (both survive) | count time to recover: ≈0.4 s vs ≈97 s |
-| Clean in-tunnel h3 | behind (−14 to −18 %) | cut padding overhead, as Rome's nofullpad did, and fix FEC self-loss. A small lead at best |
-| 高安全/优先TCP under loss | behind (0.7 vs 18.5) | reliable carriage (16.0 at n=3), and more. Uncertain |
-| Passive/active stealth | tie (AUC at ceiling) | must beat VLESS-Reality. Uncertain |
+| Cell | At the pause | Now (SGT 12/9 08:15) | Next |
+|---|---|---|---|
+| In-tunnel h3, 10 % loss | lead (10.36 vs 0.36) | unchanged | keep; the 10 % crash is with loss |
+| Real-time UDP loss | lead (0 % vs 18.8 %) | unchanged | keep |
+| CPU vs HY2 | lead (0.64–0.81×) | unchanged | cost cell in the final run |
+| Cold connect | behind (278 vs 231 ms) | 177 vs 225 ms (archive n=10), speculative first flight; the 5 s tails at 3 % loss fixed by -handshake-replay (5.26 s → 0.26 s) | connect, final row |
+| Warm connect (capped) | tie (82 vs 82 ms) | 81.7 vs 81.3 ms at the 1 RTT limit | secondary: reconnect |
+| Reconnect after an outage | behind (1052 vs 93 ms) | 82 ms (in-process n=3; same method gave 1040 before), probe ceiling 200 ms | reconnect, final row |
+| Idle wake-ups | behind (486 vs 354/h) | keepers 216/h; hibernation ported (resume 3 ms) | final-idle.sh in the final run |
+| Relay IP blocked | behind (single endpoint) | not started: needs a second relay address from the owner | owner |
+| Working latency, bloated upload | tie (517 vs 535 RPM) | 674 RPM (sim, limit 750), solcc drain+confirm | cc, final row |
+| Survives a QUIC or TCP block | tie (both survive) | time to recover ≈0.4 s vs ≈97 s (earlier measurement) | final-block.sh or the udpblock path |
+| Clean in-tunnel h3 | behind (−14 to −18 %) | 17.51–17.62 vs lab HY2 16.90 (+3.6 %; emulation n=3–5); both ceilings ≈17.8 on a 1500 path; TUN 1376 adds +0.9 % | a lead of 5 % or more needs UDP termination in 标准: owner's decision |
+| 高安全/优先TCP under loss | behind (0.7 vs 18.5) | 8.3–9.7 (rc, in-process n=3) | larger inner MTU (goodput's plumbing) and proactive repair; uncertain |
+| Clean bulk TCP (capped) | tie (link-bound) | 19.24 = ceiling 19.23 | secondary: queue 8.7–9.0 vs 50.7 ms |
+| 3 % loss upload (capped) | tie | at the limit in sim, queue 7 vs 79 ms | secondary: queue and wasted bytes |
+| Passive/active stealth | tie (AUC at ceiling) | every arm, rivals included, at the whole-trace ceiling (1.000) | browser-template opening and a Reality arm in final-tell.sh; if not ahead of Reality, disclosed as capped (secondary: active-probe resistance) |
 
-Work on Solomon starts when Rome's improvements are done. The usage rules and the single final lab run apply as for
-Rome.
+The usage rules and the single final lab run apply as for Rome.
 
 ## Copy bar (12/8, superseded above)
 
