@@ -54,7 +54,9 @@ type pathConn struct {
 	raw rawSocket
 
 	onWriteError atomic.Pointer[func()]
-	retired      atomic.Bool
+	// gone is set once a write failed because the path is gone (eager.go).
+	gone    atomic.Bool
+	retired atomic.Bool
 	// released is set once the OS socket of a retired path was closed
 	// (release.go); the pathConn itself stays until Close.
 	released  atomic.Bool
@@ -134,6 +136,7 @@ func (c *pathConn) writeFailed() {
 	if c.retired.Load() {
 		return
 	}
+	c.gone.Store(true)
 	if f := c.onWriteError.Load(); f != nil {
 		(*f)()
 	}

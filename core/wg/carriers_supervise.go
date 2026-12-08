@@ -328,10 +328,17 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 // released instead).
 func (m *carrierManager) migrate(ctx context.Context, ac *activeCarrier, hint netpath.Hint) error {
 	ac.migrateCalls++
+	prepared := netpath.WarmSwitches()
 	err := ac.conn.migrate(ctx, hint)
 	if err == nil {
 		ac.path = hint
 		m.carrierMoved() // a pending handshake initiation may have gone out on the old path
+		if netpath.WarmSwitches() != prepared {
+			// The move used a path validated ahead (carriers_warm.go; only with the warm standby prototype on): no
+			// probe went out and none comes back, so nothing tells the relay yet. One Probe envelope does: it wakes
+			// the connection, which applies the switch, and is the first packet the relay sees on the new path.
+			m.sendProbe()
+		}
 	}
 	if err == nil && ac.conn.kind() == CarrierHTTPS3 {
 		// The relay validated the new path (QUIC path validation), so it still holds the session. A UDP socket

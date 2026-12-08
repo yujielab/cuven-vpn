@@ -153,6 +153,7 @@ func populateConfig(config *Config) *Config {
 		ServerHelloTap:                       config.ServerHelloTap,                       // Cuven: see Config.
 		CarefulResume:                        config.CarefulResume,                        // Cuven: see Config.
 		ResumeOnMigration:                    config.ResumeOnMigration,                    // Cuven: see Config.
+		MigrateBeforeValidation:              config.MigrateBeforeValidation,              // Cuven: see Config.
 		ServerTLSDriver:                      config.ServerTLSDriver,                      // Cuven: see Config.
 		InitialPacketSize:                    config.InitialPacketSize,
 		DisablePathMTUDiscovery:              config.DisablePathMTUDiscovery,

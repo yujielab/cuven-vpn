@@ -214,6 +214,7 @@ func (c *tcpCarrier) authorizeCoalesced(ctx context.Context, initiation []byte) 
 }
 
 func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventransport.Codec, error) {
+	c.askStripe() // 实验性, off by default (tcp_stripe.go)
 	session := chrometls.Session(c.tls)
 	authorization, err := cuventransport.HTTPS2Authorization(c.opts.relayKey, session)
 	if c.opts.client.Bits.Has(cuventransport.NegEV4) {
@@ -273,9 +274,6 @@ func (c *tcpCarrier) request(ctx context.Context, initiation []byte) (*cuventran
 		Body:          body,
 		ContentLength: -1,
 	}).WithContext(c.ctx) // The stream lives as long as the carrier.
-	if n := stripeWanted(); n > 0 {
-		request.Header[cuventransport.StripeHeader] = []string{cuventransport.StripeRequest(n)} // 实验性 (tcp_stripe.go)
-	}
 	type result struct {
 		response *http.Response
 		err      error
@@ -677,6 +675,9 @@ type tcpInfo struct {
 	srtt, rttvar                         time.Duration
 	segmentsIn, segmentsOut, retransmits uint64
 	bytesSent, bytesReceived             uint64
+	// outOfOrder counts segments that arrived ahead of a hole (Linux: packets; Darwin: bytes over a nominal
+	// segment), the receiver's view of loss on the path from the relay (tcp_stripe.go's adaptive rule).
+	outOfOrder uint64
 }
 
 // countingConn counts what the TCP connection reads and writes, for systems

@@ -1004,7 +1004,7 @@ func (s *sendStreamAckHandler) OnLost(f wire.Frame) {
 
 	sf.DataLenPresent = true
 	wasEmpty := len(s.retransmissionQueue) == 0
-	s.retransmissionQueue = append(s.retransmissionQueue, sf)
+	s.retransmissionQueue = queueRetransmissionFrame(s.retransmissionQueue, sf) // Cuven: R18 handover patch (cuven_retransmit.go)
 	s.mutex.Unlock()
 
 	if wasEmpty {

@@ -31,9 +31,15 @@ func TestStripeJoinToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	header, err := k.JoinHeader(joiner)
+	header, err := k.JoinHeader(joiner, 130)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(header) != 130 {
+		t.Fatalf("a padded join value is %d bytes, want 130", len(header))
+	}
+	if short, _ := k.JoinHeader(joiner, 10); len(short) != 66 || short != header[:66] {
+		t.Fatalf("an unpadded join value: %q", short)
 	}
 	id, mac, ok := parseStripeJoin(header)
 	if !ok || id != k.ID {
@@ -58,18 +64,23 @@ func TestStripeJoinToken(t *testing.T) {
 			t.Fatalf("a session with another %s accepts the token", name)
 		}
 	}
-	for _, bad := range []string{"", "n=4", "j=", "j=AAAA", "j=" + header[2:] + "A", "x" + header} {
+	for _, bad := range []string{"", "n=4", "j=", "j=AAAA", "j=" + header[2:66] + "A", "x" + header, "v=1, sid=AAAA"} {
 		if _, _, ok := parseStripeJoin(bad); ok {
 			t.Fatalf("parseStripeJoin(%q) accepted", bad)
 		}
 	}
-	for value, want := range map[string]int{"n=4": 4, " n=16 ": 16, "n=1": 0, "n=17": 0, "n=x": 0, "": 0, "j=abc": 0, "4": 0} {
-		if got := StripeGrant(value); got != want {
-			t.Fatalf("StripeGrant(%q) = %d, want %d", value, got, want)
+	// The grant: the relay's limit for a session granted stp, nothing otherwise.
+	defer TCPStripeMembers.Store(TCPStripeMembers.Load())
+	stp := NegSetOf(NegStp)
+	for _, c := range []struct {
+		limit int32
+		bits  NegSet
+		want  int
+	}{{0, stp, 0}, {1, stp, 0}, {6, stp, 6}, {6, 0, 0}, {6, NegSetOf(NegEV4), 0}, {99, stp, StripeMaxMembers}} {
+		TCPStripeMembers.Store(c.limit)
+		if got := stripeGranted(c.bits); got != c.want {
+			t.Fatalf("stripeGranted with -tcp-stripe=%d, bits %v: %d, want %d", c.limit, c.bits, got, c.want)
 		}
-	}
-	if StripeGrant(StripeRequest(6)) != 6 {
-		t.Fatal("StripeRequest does not round trip")
 	}
 }
 
