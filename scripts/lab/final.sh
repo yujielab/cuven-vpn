@@ -159,7 +159,10 @@ check_switches() {
 matrix() { # matrix OUT RIVALS ARGS...: scripts/lab/matrix.sh builds the rivals, the relay, the clients and cuven-matrix
 	local out=$1 rivals=$2
 	shift 2
-	MATRIX_COST=${WG_COST:-0} MATRIX_COST_ENV="$(cost_env)" "$ROOT/scripts/lab/matrix.sh" "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" "$@"
+	# FINAL_MATRIX_ARGS: extra cuven-matrix flags, e.g. "-stop-after 75m" in sessions whose jobs are capped (exit 3:
+	# checkpointed; the same command continues).
+	# shellcheck disable=SC2086
+	MATRIX_COST=${WG_COST:-0} MATRIX_COST_ENV="$(cost_env)" "$ROOT/scripts/lab/matrix.sh" "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" ${FINAL_MATRIX_ARGS:-} "$@"
 }
 
 copybar() { # copybar FINAL OUT...: every verdict file into FINAL
