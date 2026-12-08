@@ -1,0 +1,10 @@
+{
+  "N": 3,
+  "MaxRuns": 9,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 20000000000,
+  "Outage": 10000000000,
+  "Solomon": "S4=obf:1,transport:1,relay:-tcp-stripe=4,env:CUVEN_TCP_STRIPE=4,env:CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/ab9-s4.log;S4C100H2=obf:1,transport:1,relay:-tcp-stripe=4,env:CUVEN_TCP_STRIPE=4,env:CUVEN_TCP_STRIPE_CODEL_MS=100,env:CUVEN_TCP_STRIPE_HOLD_KB=2048,env:CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/ab9-h2.log;S4C100H4=obf:1,transport:1,relay:-tcp-stripe=4,env:CUVEN_TCP_STRIPE=4,env:CUVEN_TCP_STRIPE_CODEL_MS=100,env:CUVEN_TCP_STRIPE_HOLD_KB=4096,env:CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/ab9-h4.log",
+  "Rivals": []
+}

@@ -36,6 +36,9 @@ func labTCPStripe() {
 	if b, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_LOWAT")); err == nil && b > 0 {
 		cuventransport.StripeLowat = b
 	}
+	if kb, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_HOLD_KB")); err == nil && kb > 0 {
+		cuventransport.StripeHoldBytes = kb << 10
+	}
 	if ms, err := strconv.Atoi(os.Getenv("CUVEN_TCP_STRIPE_NACK_MS")); err == nil && ms > 0 {
 		cuventransport.StripeNackDelay = time.Duration(ms) * time.Millisecond
 	}

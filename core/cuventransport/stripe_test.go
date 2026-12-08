@@ -94,6 +94,7 @@ func TestStripeReader(t *testing.T) {
 	stream = append(stream, 1, 2, 3)
 	stream = AppendStripeCapsule(stream, 0xfffffffe, big)
 	stream = AppendStripeNack(stream, []uint32{5, 0xffffffff})
+	stream = AppendStripeEnd(stream)
 	if n := len(AppendStripeCapsule(nil, 1, big)) - len(big); n != StripeCapsuleOverhead {
 		t.Fatalf("capsule overhead %d, want %d", n, StripeCapsuleOverhead)
 	}
@@ -104,7 +105,7 @@ func TestStripeReader(t *testing.T) {
 		seq     uint32
 		kind    StripeKind
 	}{{[]byte("first"), 7, StripeNumbered}, {[]byte("plain"), 0, StripePlain}, {big, 0xfffffffe, StripeNumbered},
-		{[]byte{0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff}, 0, StripeNack}} {
+		{[]byte{0, 0, 0, 5, 0xff, 0xff, 0xff, 0xff}, 0, StripeNack}, {nil, 0, StripeEnd}} {
 		payload, seq, kind, err := r.Next(scratch[:])
 		if err != nil || !bytes.Equal(payload, want.payload) || seq != want.seq || kind != want.kind {
 			t.Fatalf("capsule %d: %d bytes, seq %d, kind %v, %v", i, len(payload), seq, kind, err)

@@ -327,3 +327,34 @@ func TestTCPStripeAdaptiveStaysSingle(t *testing.T) {
 		t.Fatalf("the relay numbered envelopes toward a session with one connection: %+v", r)
 	}
 }
+
+// TestTCPStripeRetiresWithoutLoss: retiring the joined connections in the middle of traffic loses and reorders
+// nothing in either direction, and leaves the session on its first connection.
+func TestTCPStripeRetiresWithoutLoss(t *testing.T) {
+	stripeSwitches(t, 4, 4)
+	before := ReadTCPStripeStats()
+	relay := stripeStartRelay(t)
+	carrier, codec := tcpOpen(t, relay.options(cuventransport.ClientFeatures{SessionID: [cuventransport.SessionIDSize]byte{1}}))
+	stripeWaitMembers(t, carrier, 4)
+	stripeExchange(t, relay, carrier, codec, 0, 500)
+	s := tcpStripeCounters.newest.Load()
+	// The manager would open connections again at once in this mode; the session keeps what it has instead.
+	s.limit.Store(1)
+	retired := make(chan struct{})
+	go func() {
+		defer close(retired)
+		time.Sleep(30 * time.Millisecond) // while the upstream half of the exchange runs
+		s.retire()
+	}()
+	stripeExchange(t, relay, carrier, codec, 500, 3000)
+	<-retired
+	stripeWaitMembers(t, carrier, 1)
+	stripeExchange(t, relay, carrier, codec, 3500, 500)
+	stats := ReadTCPStripeStats()
+	if stats.Retired != before.Retired+3 || stats.Closed != before.Closed || stats.Skipped != before.Skipped || stats.Late != before.Late {
+		t.Fatalf("after retiring: %+v (before %+v)", stats, before)
+	}
+	if _, _, _, reseq, _, _ := cuventransport.StripeRelayLive(); reseq.Skipped != 0 || reseq.Late != 0 {
+		t.Fatalf("the relay gave up on envelopes of a retired connection: %+v", reseq)
+	}
+}

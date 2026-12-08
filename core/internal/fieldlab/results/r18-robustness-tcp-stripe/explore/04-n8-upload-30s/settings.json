@@ -1,0 +1,10 @@
+{
+  "N": 2,
+  "MaxRuns": 6,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 30000000000,
+  "Outage": 10000000000,
+  "Solomon": "U8=obf:1,transport:1,relay:-tcp-stripe=8,env:CUVEN_TCP_STRIPE=8,env:CUVEN_TCP_STRIPE_LOG=/tmp/claude-0/s/305632025673/scratchpad/u8.log",
+  "Rivals": []
+}
