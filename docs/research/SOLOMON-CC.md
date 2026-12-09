@@ -105,10 +105,29 @@ jitter is the round trip's p95 − min. n=3, mean.
 | 10 % | shipped | 18.6 % (HY2 in the lab: 18.8 %) | 6.9 ms | 41 / 47–53 ms |
 | 10 % | P=3 | 0 % | 292 ms | 118–130 / 278–328 ms |
 
-Two scopes were tried, and both failed:
-- **A minimum envelope size** (`CUVEN_R18_LOSSY_CAPSULE_MIN`, built, off).
+Three scopes were tried, and all failed. None of them is in the tree; the lead's decision is P=3 unscoped, with
+real-time jitter disclosed as behind.
+- **A minimum envelope size, after padding.**
   - At 1200 B the relay's padding still lets the real-time download through.
   - At 1330 B real-time keeps its latency, but h3 falls to about 1.5 Mbit/s.
 - **P=8.** Real-time at 3 % keeps shipped behaviour, but h3 at 10 % becomes bimodal: 1.4–13.7 Mbit/s.
+- **A minimum size before padding** (the relay marked bulk by the WireGuard message length before it padded,
+  split pieces carried their message's mark, and the client had a threshold of its own; solomon-cc b22a024d, not
+  merged). At 10 % loss with a 1200 B threshold:
+  - Real-time returned to the datagram baseline: loss 19.6 %, jitter 6.9 ms, one-way p50 41 ms (n=2).
+  - h3 fell to 1.1–1.8 Mbit/s against 10–14 unscoped (n=6), although nearly all h3 data still rode capsules. It
+    stayed there with the client unscoped and with the split pieces marked.
+  - Unexplained: something only the unscoped capsule path covers matters to the inner QUIC. Not found.
 
-The relay cannot classify inner flows, because it sees only WireGuard ciphertext.
+Constraints any scope must meet:
+- **Real-time packets are 1000 B.** The matrix's real-time flow sends 1000 B packets (fieldlab speed RTSize), so its
+  WireGuard messages are about 1060 B against about 1312 B for a full-size inner h3 packet. Only a threshold
+  between the two can tell them apart; a threshold near 1000 B catches the real-time flow.
+- **The relay cannot classify inner flows,** because it sees only WireGuard ciphertext.
+
+**Also unexplained: the slow runs.** 9 of the 30 unscoped runs are slow, at 2.3–4.9 Mbit/s. In those runs:
+- neither the outer congestion window (about 265 KB at an 83 ms RTT) nor the inner one (about 110–137 KB at
+  150–165 ms) is the limit;
+- no capsules were dropped, and the inner sender lost only 2–19 packets.
+
+No cheap cause was found. They still do not collapse: HY2 gets 0.36 Mbit/s on this cell.
