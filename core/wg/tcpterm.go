@@ -94,6 +94,7 @@ type tcpTerm struct {
 	mtu      int
 	standard atomic.Bool  // the effective mode is 标准: trm is asked for and new SYNs are split
 	busyAt   atomic.Int64 // when the relay last answered 503 (unix nanoseconds), for the optimistic open
+	pumped   atomic.Int64 // when the netstack's pump last forwarded a packet to the device (unix nanoseconds)
 	granting atomic.Bool  // a carrier of this tunnel granted trm (tcpTermCarrierWait)
 	// hint is Config.RelayGrantedSpeculative; spec is the speculative first flight's connection until the tunnel's
 	// first carrier is installed (tcpterm_speculative.go); firstDone ends speculation for the tunnel's life.
@@ -158,9 +159,8 @@ func (t *tcpTerm) reset() {
 	if t == nil {
 		return
 	}
-	if spec := t.spec.Load(); spec != nil {
-		spec.refuse()
-	}
+	// Refused speculative streams first, and their flows' resets delivered, before the pump stops.
+	t.refuseSpeculation()
 	t.mu.Lock()
 	stack, stop := t.stack, t.stop
 	t.stack, t.stop = nil, nil
@@ -289,6 +289,7 @@ func (t *tcpTerm) stackLocked() (*tunnel.Tunnel, error) {
 			if err != nil {
 				return
 			}
+			t.pumped.Store(time.Now().UnixNano())
 			select {
 			case t.tun.egress <- packet:
 			case <-t.tun.done:
@@ -331,7 +332,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	)
 	header := http.Header{}
 	if spec != nil {
-		client, connection, authorization, refuse = spec.client, spec.conn, spec.authorization, spec.refuse
+		client, connection, authorization, refuse = spec.client, spec.conn, spec.authorization, func() { spec.refuse() }
 		header.Set(cuventransport.SpeculativeHeader, spec.path)
 	} else {
 		if authorization, err = c.sideAuthorization(t.relayKey); err != nil {

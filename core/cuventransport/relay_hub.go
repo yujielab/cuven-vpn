@@ -534,7 +534,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		dup.counter = h.dupCopies
 		defer dup.stop()
 	}
-	replay := newHandshakeReplay() // -handshake-replay (relay_hsreplay.go); nil when off
+	replay := newHandshakeReplay() // duplicate initiations, and -handshake-replay (relay_hsreplay.go)
 	var workers sync.WaitGroup
 	var peer io.ReadWriteCloser
 	defer func() {
@@ -578,7 +578,11 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		if !isWireGuardFrame(payload) {
 			return nil
 		}
-		if response := replay.upstream(payload); response != nil {
+		response, drop := replay.upstream(payload)
+		if drop {
+			return nil // an unanswered duplicate initiation: wireguard-go could accept both
+		}
+		if response != nil {
 			// A resent initiation the server already answered: its response again, not the copy upstream.
 			return session.send(Data, response)
 		}

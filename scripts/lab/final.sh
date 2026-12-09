@@ -57,10 +57,10 @@ ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
 #   exp:ID       a saved 实验性功能 id the app turns on (mobile.ExperimentalSet), e.g. exp:fast-resume
 #   relay:-flag=value   one relay flag;  env:KEY=VALUE   for the client engine and the relay
 #   obf:N transport:N cc:N hs:0|1 fq:0|1 losstol:0|1 shaping:N   the app's mode settings (a later key wins)
-# Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss, goodput. connect's BROWSER_OPENING joins
-# when its code lands on solomon (check refuses unknown keys).
+# Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss, goodput.
 SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
   env:CUVEN_SPECULATIVE=1 env:CUVEN_SPECULATIVE_GRANTED=1 relay:-tcp-termination-speculative relay:-handshake-replay
+  env:CUVEN_BROWSER_OPENING=1
   relay:-cover-pause-silent relay:-quic-probe-ceiling=200 env:CUVEN_QUIC_PROBE_CEILING=200
   env:CUVEN_STALL_TCP_LEG=1 env:CUVEN_FAST_STALL=1 env:CUVEN_TERM_WATCH=1
   env:CUVEN_R18_SOLCC=drain+confirm+ltmax=40+ltpolice+ltfast env:CUVEN_R18_DOWN_LOSSTOL=1
@@ -83,8 +83,9 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 # Standalone scripts (scripts/lab/NAME, each called as NAME OUT, writing a summary .json or .md under OUT), with
 # their estimated hours: NAME:HOURS, separated by spaces or new lines. plan schedules them onto hosts, merge collects
 # their outputs into FINAL/standalone/. All three are set (12/9).
-# final-tell.sh: 0.1 h measured (N=100, two windows), scheduled at 0.5 h (lead, 12/9); needs Chromium on the host (CUVEN_CHROMIUM, default Playwright's
-# /opt/pw-browsers/chromium-1243) and a non-loopback IPv4 address.
+# final-tell.sh: ≈0.5 h (HTTP/3 arms measured at 5.5 s a round, Reality ≈5 s a round, TELL_N=100); needs Chromium
+# (CUVEN_CHROMIUM, default Playwright's /opt/pw-browsers/chromium-1243), a non-loopback IPv4 address, and for the
+# rival arms FIELDLAB_BIN/hysteria and FIELDLAB_BIN/xray plus root, ip, tc and tcpdump (Reality's netns).
 # final-idle.sh: 0.6 h estimated (N=3 repetitions side by side, three 600 s phases each, ≈32 min, plus the build;
 # a 20 s smoke took 2.7 min); needs the hysteria binary (CUVEN_HYSTERIA_BIN or build-rivals.sh's BIN).
 STANDALONE=${STANDALONE:-"

@@ -347,6 +347,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	if n := cuventransport.SimInitialPacketSize(); n > 0 {
 		quicConfig.InitialPacketSize = n // internal/sim only: its sockets give quic-go no PMTUD
 	}
+	applyBrowserOpening(quicConfig) // the browser-template opening (browser_opening.go), off by default
 	// LOSSY-5 careful resume: start from the window last measured to this relay on this network.
 	var resume *carrierResume
 	if CarefulResume() {

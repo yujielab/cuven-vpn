@@ -57,6 +57,10 @@ func applySolomonSwitches(c solomonConfig) {
 		wg.LossTolerantCC(*c.LossTolerantCC)
 	}
 	// r18 latency's proposals, each off unless its row's Env turns it on.
+	// The stealth cell: the browser-template opening (wg/browser_opening.go).
+	if os.Getenv("CUVEN_BROWSER_OPENING") == "1" {
+		wg.SetBrowserOpening(true)
+	}
 	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
 		wg.SetTCPTermEarlyWindow(true)
 	}
