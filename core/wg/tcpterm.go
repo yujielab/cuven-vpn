@@ -371,6 +371,7 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 		// LOSSY-E's flow-start copy for a TCP-TERM flow: the request and the app's first bytes, a warm connect's
 		// whole upward flight, leave twice. Not on the speculative opening, whose shape is the stealth cell's.
 		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
+		stream.SetRepeatCopies(int(cuventransport.TCPTermRepeatCopies.Load()))
 	}
 	err = stream.SendRequestHeader((&http.Request{
 		Method: http.MethodConnect,

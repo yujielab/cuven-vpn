@@ -60,17 +60,34 @@ func TestWarmLossLab(t *testing.T) {
 	type arm struct {
 		name    string
 		repeat  int64
+		copies  int64
 		ms      []float64
 		tail    int
 		flights []string
 	}
-	arms := []*arm{{name: "copy", repeat: was}, {name: "no copy", repeat: 0}}
+	// CUVEN_WARM_ARMS names the two arms' copy counts (0: no copy); the paired figure is the second minus the first.
+	counts := []int64{1, 0}
+	if v := strings.Split(os.Getenv("CUVEN_WARM_ARMS"), ","); len(v) == 2 {
+		for k := range v {
+			counts[k], _ = strconv.ParseInt(v[k], 10, 64)
+		}
+	}
+	arms := make([]*arm, 2)
+	for k, c := range counts {
+		arms[k] = &arm{name: fmt.Sprintf("%d copies", c), repeat: was, copies: max(c, 1)}
+		if c == 0 {
+			arms[k].repeat = 0
+		}
+	}
+	wasCopies := cuventransport.TCPTermRepeatCopies.Load()
+	t.Cleanup(func() { cuventransport.TCPTermRepeatCopies.Store(wasCopies) })
 	for i := range 2 * n {
 		a := arms[i%2]
 		if i/2%2 == 1 { // alternate which arm goes first in each pair
 			a = arms[1-i%2]
 		}
 		cuventransport.TCPTermRepeat.Store(a.repeat)
+		cuventransport.TCPTermRepeatCopies.Store(a.copies)
 		time.Sleep(300 * time.Millisecond) // quiet between connects, so the counts are this connect's flight
 		u0, d0 := up.Load(), down.Load()
 		start := time.Now()
@@ -101,7 +118,7 @@ func TestWarmLossLab(t *testing.T) {
 			a.name, rtt, loss, outageSummary(a.ms), a.tail, len(a.ms), strings.Join(a.flights, " "))
 	}
 	mean, half := pairedInterval(arms[1].ms, arms[0].ms)
-	t.Logf("WARM paired (no copy − copy) rtt=%v loss=%d ppm: %+.1f ms ± %.1f (95 %%), %+.1f %% of the no-copy mean, n=%d",
+	t.Logf("WARM paired (second arm − first) rtt=%v loss=%d ppm: %+.1f ms ± %.1f (95 %%), %+.1f %% of the second arm's mean, n=%d",
 		rtt, loss, mean, half, 100*mean/meanOf(arms[1].ms), len(arms[0].ms))
 }
 
@@ -260,4 +277,120 @@ func sizedServer(t *testing.T) string {
 		}
 	}()
 	return ln.Addr().String()
+}
+
+// TestReconnectLossLab is the matrix's reconnect cell in process: on a running tunnel (relay cover granted at level 2,
+// -cover-pause-silent as built in), every datagram is dropped both ways for CUVEN_OUTAGE (10 s); from the path's
+// return a new device connection starts every 100 ms, overlapping, and the figure is the return to the first
+// response byte of any of them. The lab's driver start (9–12 ms for every row) is not in it. The forwarder holds
+// CUVEN_WARM_RTT/2 each way and drops CUVEN_WARM_LOSS_PPM per million each way. The arms (CUVEN_WARM_ARMS, copy
+// counts; 0: no copy) alternate run by run, each run a fresh tunnel. CUVEN_QUIC_PROBE_CEILING and
+// CUVEN_OUTAGE_RELAY_CEILING (ms) set the probe ceilings of the final row's switches.
+//
+//	cd core && CUVEN_PERF=1 CUVEN_PERF_RUNS=20 CUVEN_WARM_LOSS_PPM=100000 go test ./wg -run '^TestReconnectLossLab$' -count=1 -v
+func TestReconnectLossLab(t *testing.T) {
+	perfRequire(t)
+	n := perfRuns()
+	rtt := envDuration("CUVEN_WARM_RTT", 80*time.Millisecond)
+	outage := envDuration("CUVEN_OUTAGE", 10*time.Second)
+	loss, _ := strconv.ParseInt(os.Getenv("CUVEN_WARM_LOSS_PPM"), 10, 64)
+	opts := cuventransport.HTTPS3Options{MaxCoverLevel: 2, CoverPauseSilent: true}
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_OUTAGE_RELAY_CEILING")); err == nil {
+		opts.ProbeCeiling = time.Duration(v) * time.Millisecond
+	}
+	if v, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil {
+		SetQUICProbeCeiling(time.Duration(v) * time.Millisecond)
+		t.Cleanup(func() { SetQUICProbeCeiling(0) })
+	}
+	counts := []int64{2, 0}
+	if v := strings.Split(os.Getenv("CUVEN_WARM_ARMS"), ","); len(v) == 2 {
+		for k := range v {
+			counts[k], _ = strconv.ParseInt(v[k], 10, 64)
+		}
+	}
+	was, wasCopies := cuventransport.TCPTermRepeat.Load(), cuventransport.TCPTermRepeatCopies.Load()
+	t.Cleanup(func() { cuventransport.TCPTermRepeat.Store(was); cuventransport.TCPTermRepeatCopies.Store(wasCopies) })
+	figures := [2][]float64{}
+	for i := range 2 * n {
+		k := i % 2
+		if i/2%2 == 1 {
+			k = 1 - k
+		}
+		if counts[k] == 0 {
+			cuventransport.TCPTermRepeat.Store(0)
+		} else {
+			cuventransport.TCPTermRepeat.Store(was)
+			cuventransport.TCPTermRepeatCopies.Store(counts[k])
+		}
+		t.Run(fmt.Sprintf("run%d/copies%d", i+1, counts[k]), func(t *testing.T) {
+			ms := reconnectLossRun(t, opts, rtt, outage, loss)
+			t.Logf("run %d, %d copies: %.0f ms", i+1, counts[k], ms)
+			figures[k] = append(figures[k], ms)
+		})
+	}
+	for k := range 2 {
+		t.Logf("RECONNECT %d copies rtt=%v loss=%d ppm: %s", counts[k], rtt, loss, outageSummary(figures[k]))
+	}
+	mean, half := pairedInterval(figures[1], figures[0])
+	t.Logf("RECONNECT paired (second arm − first) rtt=%v loss=%d ppm: %+.1f ms ± %.1f (95 %%), n=%d", rtt, loss, mean,
+		half, min(len(figures[0]), len(figures[1])))
+}
+
+func reconnectLossRun(t *testing.T, opts cuventransport.HTTPS3Options, rtt, outage time.Duration, loss int64) float64 {
+	env := specStartWith(t, cuventransport.NegSetOf(cuventransport.NegTrm, cuventransport.NegSpc, cuventransport.NegDup), opts)
+	env.cfg.FlowDuplication = true
+	env.quic.delay.Store(int64(rtt / 2))
+	echo := specEchoServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), outage+90*time.Second)
+	defer cancel()
+	tunnel := specOpen(t, ctx, env.cfg)
+	device := tunneltest.NewDevice(t, tunnel, netip.MustParseAddr("10.0.0.2"))
+	specEcho(t, ctx, device, echo)
+	awaitCarrier(t, tunnel)
+	env.quic.loss.Store(loss)
+	attempt := func(ctx context.Context) error {
+		conn, err := device.DialTCP(ctx, netip.MustParseAddrPort(echo))
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+		if _, err := conn.Write([]byte("warm\n")); err != nil {
+			return err
+		}
+		_, err = bufio.NewReader(conn).ReadByte()
+		return err
+	}
+	if err := attempt(ctx); err != nil { // the connect before the outage
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	env.quic.blocked.Store(true)
+	time.Sleep(outage)
+	env.quic.blocked.Store(false)
+	back := time.Now()
+	won := make(chan time.Time, 1)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(60 * time.Second)
+	for {
+		go func() {
+			actx, acancel := context.WithTimeout(ctx, max(time.Second, 4*rtt))
+			defer acancel()
+			if attempt(actx) == nil {
+				select {
+				case won <- time.Now():
+				default:
+				}
+			}
+		}()
+		select {
+		case at := <-won:
+			return float64(at.Sub(back)) / float64(time.Millisecond)
+		case <-deadline:
+			t.Fatal("no inner connection within 60 s of the path's return")
+		case <-tick.C:
+		}
+	}
 }

@@ -165,6 +165,9 @@ func (s *Stream) SetRepeat(below int, spacing func() time.Duration, busy int) {
 	s.sendStr.SetRepeat(below, spacing, busy)
 }
 
+// SetRepeatCopies is [SendStream.SetRepeatCopies] (Cuven: patch 38).
+func (s *Stream) SetRepeatCopies(n int) { s.sendStr.SetRepeatCopies(n) }
+
 // WriteDeferred queues p without waking the sender (Cuven: patch 43). See [SendStream.WriteDeferred].
 func (s *Stream) WriteDeferred(p []byte) (int, error) {
 	return s.sendStr.WriteDeferred(p)

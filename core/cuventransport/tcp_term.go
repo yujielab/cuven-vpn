@@ -144,6 +144,10 @@ type tcpTermSession struct {
 // round trip or a PTO. 0 turns the copy off (the in-process A/B, wg TestWarmLossLab).
 var TCPTermRepeat = func() *atomic.Int64 { var n atomic.Int64; n.Store(1200); return &n }()
 
+// TCPTermRepeatCopies is how many copies each of those bytes gets, each 8–15 ms after the one before: 2 (in process,
+// 80 ms, 10 % loss, n=400 paired: 92 → 88 ms, tails over 1.5 RTT 16 → 3; 3 % loss unchanged).
+var TCPTermRepeatCopies = func() *atomic.Int64 { var n atomic.Int64; n.Store(2); return &n }()
+
 // TCPTermRepeatBusy skips a copy when the connection sent more than this many bytes between the first copy and the
 // copy's time (8–15 ms): about 6 full packets, far more than a lone flight's, and less than a link-bound page load
 // sends in that window at a few Mbit/s, which pays for every repeated byte and detects its losses from the packets
@@ -365,6 +369,7 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	if n := TCPTermRepeat.Load(); n > 0 && s.repeat.Load() {
 		if q := stream.QUICStream(); q != nil {
 			q.SetRepeat(int(n), FlowDupSpacing, TCPTermRepeatBusy)
+			q.SetRepeatCopies(int(TCPTermRepeatCopies.Load()))
 		}
 	}
 	w.WriteHeader(http.StatusOK)
