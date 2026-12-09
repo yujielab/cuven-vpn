@@ -27,7 +27,12 @@ const (
 	// (internal/romegoodput TestGoodputLoss); a clean path keeps ackdec as it is.
 	romeExpAckDecLoss = "ackdec-loss"
 	romeExpNoFullPad  = "nofullpad"
-	romePMTU1500      = 1472
+	// fit (rome-mtu, internal/pmtufit): the relay drops an inner QUIC connection's path MTU probe that would cross
+	// the client's HTTP Datagram room, so the origin's search settles on packets that travel whole in one datagram
+	// instead of in DATAGRAM capsules on the session stream. Only probes (a short-header packet larger than any
+	// the flow sent before), at most 3 per flow in 10 s, and not while udpfec sends; nothing on the wire changes.
+	romeExpFit   = "fit"
+	romePMTU1500 = 1472
 )
 
 // romeGoodputQUIC applies the switches to the listener's configuration.
@@ -46,6 +51,9 @@ func romeGoodputQUIC(config *quic.Config) {
 		config.AckDecimationLossPause = true
 	}
 }
+
+// romeFit reports the fit switch (read when a UDP flow opens).
+func romeFit() bool { return exp.On(romeExpFit) }
 
 // romeNoFullPad reports the nofullpad switch. https3QUICConfig reads it where it builds the packet size policy, so
 // whatever wraps the policy later wraps romeBulkKeep, never a FullPad that nofullpad would have to find.

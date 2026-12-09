@@ -93,6 +93,7 @@ type UDPStats struct {
 	FECRepairs, FECRetransmits, FECRecovered uint64
 	FECSplit                                 uint64 // payloads over the room sent in pieces
 	FECGateOns                               uint64 // times this side's loss gate turned FEC on
+	FitDrops                                 uint64 // exp:fit: device QUIC probes over the datagram room dropped
 }
 
 // ReconnectReason says why the engine asks the session to move to a new connection.
