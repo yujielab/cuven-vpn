@@ -5,6 +5,7 @@ package fieldlab
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/seq"
 	"math"
 	"os"
 	"runtime"
@@ -238,6 +239,32 @@ type Row struct {
 	CleanSummary Summary `json:"cleanSummary"`
 	// NotRun says why the row has no figures (blocked, not built yet).
 	NotRun string `json:"notRun,omitempty"`
+	// Sequential is the adaptive-n record of an own row judged by a copy bar (matrix -adaptive-pair): the design,
+	// the look that stopped the cell, the bar's verdict there and the rival runs it used beyond the saved rows. The
+	// copy bar reports this verdict instead of a fixed-n one.
+	Sequential *Sequential `json:"sequential,omitempty"`
+}
+
+// Sequential is one cell's group-sequential decision (package seq).
+type Sequential struct {
+	Bar    seq.Bar   `json:"bar"`
+	Looks  []int     `json:"looks"`
+	Alphas []float64 `json:"alphas"` // one-sided, per look
+	Margin float64   `json:"margin"`
+	// N is the own row's kept runs at the deciding look; Verdict the bar's verdict there ("lead", "behind",
+	// "not a lead", "not behind", "undecided at cap").
+	N       int              `json:"n"`
+	Verdict string           `json:"verdict"`
+	Against []seq.Comparison `json:"against"`
+	// TopUps are rival runs measured in the own row's job beyond the rival's saved runs, on the same seeds as the
+	// own row's runs (indices past the saved ones).
+	TopUps []TopUp `json:"topUps,omitempty"`
+}
+
+// TopUp is one rival's added runs.
+type TopUp struct {
+	Rival string `json:"rival"`
+	Runs  []Run  `json:"runs"`
 }
 
 // Finish computes the row's summaries.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/speed"
 )
+
+var envWord = regexp.MustCompile(`^[A-Z_]+=`)
 
 var finalScript = filepath.Join("..", "..", "..", "..", "scripts", "lab", "final.sh")
 
@@ -145,8 +148,13 @@ func TestPlanSplitMeasuresTheSame(t *testing.T) {
 	whole := parseDry(t, finalSh(t, nil, "run", "/tmp/whole"))[0]
 	rivalsOnly := parseDry(t, finalSh(t, []string{`FINAL_ROWS= `}, "run", "/tmp/rivals"))[0]
 	wholeSpecs := whole.rowSpecs()
-	for _, hosts := range []string{"20", "45"} {
-		plan := finalSh(t, []string{"RIVALS= "}, "plan", hosts)
+	pair := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pair, "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []struct{ hosts, adaptive string }{{"20", ""}, {"45", ""}, {"45", pair}} {
+		hosts := v.hosts + " " + v.adaptive
+		plan := finalSh(t, []string{"RIVALS= ", "ADAPTIVE_PAIR=" + v.adaptive}, "plan", v.hosts)
 		seen := map[string]string{} // path/row → host command
 		extras := map[string]bool{}
 		for _, line := range strings.Split(plan, "\n") {
@@ -161,7 +169,7 @@ func TestPlanSplitMeasuresTheSame(t *testing.T) {
 				}
 				var env []string
 				k := 1
-				for ; strings.Contains(w[k], "=") && !strings.Contains(w[k], "/"); k++ {
+				for ; envWord.MatchString(w[k]); k++ {
 					env = append(env, w[k])
 				}
 				if w[k] != "scripts/lab/final.sh" {
@@ -177,7 +185,7 @@ func TestPlanSplitMeasuresTheSame(t *testing.T) {
 					want, got := currentSettings(whole.options(t)), currentSettings(o)
 					want.Solomon, want.Rivals, want.Rome = "", nil, ""
 					got.Solomon, got.Rivals, got.Rome = "", nil, ""
-					if !slices.Contains([]string{"socks", "extra"}, sub) && r.flags["-measures"] != whole.flags["-measures"] {
+					if !slices.Contains([]string{"socks", "extra"}, sub) && v.adaptive == "" && r.flags["-measures"] != whole.flags["-measures"] {
 						t.Errorf("%q: measures %s, want %s", c, r.flags["-measures"], whole.flags["-measures"])
 					}
 					if mustJSON(got) != mustJSON(want) {
@@ -194,11 +202,17 @@ func TestPlanSplitMeasuresTheSame(t *testing.T) {
 						if sub == "extra" {
 							extras[name] = true
 						}
+						if v.adaptive != "" && sub == "run" && r.flags["-adaptive-pair"] != pair {
+							t.Errorf("%q: adaptive pair %q", c, r.flags["-adaptive-pair"])
+						}
 						for _, p := range strings.Split(r.flags["-paths"], ",") {
-							if prev, ok := seen[p+"/"+name]; ok {
-								t.Errorf("%s on %s in two jobs: %q and %q", name, p, prev, c)
-							}
 							seen[p+"/"+name] = c
+							for _, m := range strings.Split(r.flags["-measures"], ",") {
+								if prev, ok := seen[p+"/"+name+"/"+m]; ok {
+									t.Errorf("%s on %s, %s in two jobs: %q and %q", name, p, m, prev, c)
+								}
+								seen[p+"/"+name+"/"+m] = c
+							}
 						}
 					}
 				}
@@ -209,8 +223,10 @@ func TestPlanSplitMeasuresTheSame(t *testing.T) {
 				continue
 			}
 			for _, mp := range speed.MatrixPaths() {
-				if _, ok := seen[mp.Key+"/"+name]; !ok {
-					t.Errorf("plan %s: %s never runs on %s", hosts, name, mp.Key)
+				for _, m := range strings.Split(whole.flags["-measures"], ",") {
+					if _, ok := seen[mp.Key+"/"+name+"/"+m]; !ok {
+						t.Errorf("plan %s: %s never runs %s on %s", hosts, name, m, mp.Key)
+					}
 				}
 			}
 		}

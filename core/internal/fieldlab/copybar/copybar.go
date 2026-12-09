@@ -21,6 +21,7 @@ package copybar
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/yujielab/cuven-vpn/core/internal/fieldlab/seq"
 	"math"
 	"os"
 	"path/filepath"
@@ -186,6 +187,11 @@ func Compare(c fieldlab.Cell, a, b fieldlab.Row, o Options) Verdict {
 	case bDead:
 		v.Verdict = "lead (" + b.Protocol + " fails on the path: " + bWhy + ")"
 		return v
+	}
+	if q := a.Sequential; q != nil {
+		if v, ok := sequential(a, b, q, o); ok {
+			return v
+		}
 	}
 	byIndex := seedless(a, b)
 	values := map[uint64]float64{}
@@ -553,4 +559,44 @@ func Markdown(lines []Line, o Options) string {
 	section("Speed and latency cells", speedLines)
 	section("Resource cells (CPU, memory, launch to ready): counted in the tally above", resLines)
 	return b.String()
+}
+
+// sequential is the verdict of an adaptive-n row (matrix -adaptive-pair) against b, from its group-sequential record:
+// the record's comparison with b at the deciding look (the interval at that look's level), and the bar's decision.
+// ok is false when the record has no comparison with b (b is not one of the row's rivals, e.g. today's row).
+func sequential(a, b fieldlab.Row, q *fieldlab.Sequential, o Options) (Verdict, bool) {
+	i := slices.IndexFunc(q.Against, func(c seq.Comparison) bool { return c.Rival == b.Protocol })
+	if i < 0 && !strings.HasPrefix(q.Verdict, "behind (fails") {
+		return Verdict{}, false
+	}
+	v := Verdict{Other: b.Protocol, Mean: a.Summary.Mean, OtherMean: b.Summary.Mean}
+	alpha := 0.0
+	if i >= 0 {
+		c := q.Against[i]
+		v.Pairs, v.Rel, v.RelLo, v.RelHi, alpha = c.Pairs, c.Rel, c.Lo, c.Hi, c.Alpha
+	}
+	lead := func() string {
+		switch {
+		case v.Rel >= o.Lead && o.Strict:
+			return "wide lead"
+		case v.Rel >= o.Lead, o.Strict:
+			return "lead"
+		}
+		return "lead <10 %"
+	}
+	var k string
+	switch {
+	case q.Verdict == "lead":
+		k = lead()
+	case q.Verdict == "not behind" && i >= 0 && q.Against[i].Outcome == "lead":
+		k = lead()
+	case q.Verdict == "behind", strings.HasPrefix(q.Verdict, "behind ("):
+		k = "behind"
+	case q.Verdict == "not a lead", q.Verdict == "not behind":
+		k = "tie"
+	default:
+		k = "n/a"
+	}
+	v.Verdict = fmt.Sprintf("%s (sequential: %s at n=%d, one-sided α %.3g)", k, q.Verdict, q.N, alpha)
+	return v, true
 }

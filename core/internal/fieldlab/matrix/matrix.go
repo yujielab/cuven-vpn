@@ -88,6 +88,9 @@ type Options struct {
 	// ClientCPUs, when above 0, runs the cost measure with every row's client processes on that many CPUs and
 	// GOMAXPROCS (speed.ClientCPUs): the fair cost cell, the same budget for every row (rome-final).
 	ClientCPUs int
+	// Adaptive, when set, gives the own rows a copy bar judges an adaptive n against the rivals' saved runs
+	// (adaptive.go). Nil: every cell runs to N.
+	Adaptive *Adaptive
 	// StopAfter, when set, ends the run cleanly at the first row boundary after this long (checkpointed; the same
 	// command resumes it): a session whose jobs are capped runs the matrix as fresh jobs that each end in time.
 	StopAfter time.Duration
@@ -434,7 +437,11 @@ func Run(o Options) error {
 		return err
 	}
 	writeTable := func() error {
-		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(Table(append(slices.Clone(cards), extra...), contenders(rows), o)), 0o644)
+		t := Table(append(slices.Clone(cards), extra...), contenders(rows), o)
+		if o.Adaptive != nil {
+			t += SequentialTable(cards)
+		}
+		return os.WriteFile(filepath.Join(o.Out, "MATRIX.md"), []byte(t), 0o644)
 	}
 	for _, mp := range speed.MatrixPaths() {
 		if len(o.Paths) > 0 && !slices.Contains(o.Paths, mp.Key) {
@@ -530,7 +537,15 @@ func Run(o Options) error {
 					o.Log("stopping after %v at %s / %s (checkpointed): run the same command to continue", o.StopAfter, mp.Key, key)
 					return ErrStopped
 				}
-				for _, c := range cells([]speed.Protocol{row}) {
+				got := func() ([]fieldlab.Cell, error) { return cells([]speed.Protocol{row}), nil }
+				if d, ok := o.Adaptive.design(m, mp.Key, row.Name()); ok {
+					got = func() ([]fieldlab.Cell, error) { return o.Adaptive.run(o, mp, m, row, d, cells) }
+				}
+				cs, err := got()
+				if err != nil {
+					return err
+				}
+				for _, c := range cs {
 					for _, r := range c.Rows {
 						o.Log("%s | %s: mean %.3f [%.3f, %.3f] n=%d %s", c.Name, r.Protocol, r.Summary.Mean, r.Summary.Lo, r.Summary.Hi, r.Summary.N, r.NotRun)
 					}
@@ -606,6 +621,9 @@ type settings struct {
 	Rivals                []string
 	Rome                  string `json:",omitempty"`
 	ClientCPUs            int    `json:",omitempty"`
+	// Adaptive is the adaptive-n design (Adaptive.String), empty for a fixed-n run. Merge accepts directories that
+	// differ in it (the rivals' fixed-n run and the own rows' adaptive one) and says so above the table.
+	Adaptive string `json:",omitempty"`
 }
 
 // cellOf reports whether the cell named name belongs to measure m.
@@ -681,7 +699,7 @@ func readCard(path string) (*fieldlab.Scorecard, error) {
 }
 
 func currentSettings(o Options) settings {
-	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals, o.Rome, o.ClientCPUs}
+	return settings{o.N, o.MaxRuns, o.PageLoads, o.Sender, o.Measure, o.Outage, o.Solomon, o.Rivals, o.Rome, o.ClientCPUs, o.Adaptive.String()}
 }
 
 func writeSettings(o Options) error {
@@ -697,6 +715,7 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 	var first *settings
 	byKey := map[string]*fieldlab.Scorecard{}
 	joined := map[string]bool{}
+	var adaptive []string
 	var rows []Contender
 	for _, d := range dirs {
 		data, err := os.ReadFile(filepath.Join(d, "settings.json"))
@@ -707,8 +726,12 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 		if err := json.Unmarshal(data, &s); err != nil {
 			return fmt.Errorf("%s/settings.json: %w", d, err)
 		}
-		// Hosts may add rows (a guard row on the lossy paths only); the measurement settings must match.
-		s.Solomon, s.Rivals, s.Rome = "", nil, ""
+		// Hosts may add rows (a guard row on the lossy paths only); the measurement settings must match. An adaptive
+		// run's n design may differ: how a run is measured does not.
+		if s.Adaptive != "" && !slices.Contains(adaptive, s.Adaptive) {
+			adaptive = append(adaptive, s.Adaptive)
+		}
+		s.Solomon, s.Rivals, s.Rome, s.Adaptive = "", nil, "", ""
 		if first == nil {
 			first = &s
 		} else if fmt.Sprint(s) != fmt.Sprint(*first) {
@@ -813,6 +836,9 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 	}
 	if len(missing) > 0 {
 		table = fmt.Sprintf("**Path classes not measured: %s.**\n\n", strings.Join(missing, ", ")) + table
+	}
+	if len(adaptive) > 0 {
+		table = fmt.Sprintf("**Adaptive n (%s): own rows a copy bar judges stopped by a group-sequential design; the copy-bar verdicts are the design's, listed under \"Sequential decisions\".**\n\n", strings.Join(adaptive, " | ")) + table + SequentialTable(cards)
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err

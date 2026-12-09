@@ -438,12 +438,38 @@ func RetryInPlace(k int) {
 		return
 	}
 	runCell = func(c *fieldlab.Cell, n, maxRuns int, seed func(int) uint64, m fieldlab.Measure) {
-		fieldlab.RunCell(c, n, maxRuns, seed, func(row, i int, s uint64) fieldlab.Run {
-			run := withCarrierState(func() fieldlab.Run { return m(row, i, s) })
+		// One index at a time (AtIndex): the same run at index from, its seed and its retries, as a whole cell's run there.
+		from := atIndex
+		fieldlab.RunCell(c, n, maxRuns-from, func(i int) uint64 { return seed(i + from) }, func(row, i int, s uint64) fieldlab.Run {
+			run := withCarrierState(func() fieldlab.Run { return m(row, i+from, s) })
 			for try := 0; try < k && run.Harness != ""; try++ {
-				run = withCarrierState(func() fieldlab.Run { return m(row, i, s) })
+				run = withCarrierState(func() fieldlab.Run { return m(row, i+from, s) })
 			}
 			return run
 		})
+		for r := range c.Rows {
+			for j := range c.Rows[r].Runs {
+				c.Rows[r].Runs[j].Index += from
+			}
+		}
 	}
+}
+
+// atIndex and skipPreflight are AtIndex's state: 0 and false outside it.
+var (
+	atIndex       int
+	skipPreflight bool
+)
+
+// Index is the run index AtIndex is running (0 outside it).
+func Index() int { return atIndex }
+
+// AtIndex runs f, a cell call with Settings N 1 and MaxRuns i+1, as run index i alone of a longer series (the
+// matrix's adaptive n, one index at a time): the run gets index i and seed RunSeed(i), and is retried in place as
+// RetryInPlace says, exactly as in a whole cell. first says whether this is the series' first call: later calls skip
+// the cell's preflight, which the first one ran. Needs RetryInPlace (k ≥ 1).
+func AtIndex(i int, first bool, f func()) {
+	atIndex, skipPreflight = i, !first
+	defer func() { atIndex, skipPreflight = 0, false }()
+	f()
 }

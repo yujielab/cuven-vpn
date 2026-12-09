@@ -51,6 +51,10 @@ func main() {
 	flag.BoolVar(&matrix.Supersede, "supersede", false, "with -merge: a row that ran in two directories is taken from the later one (a Solomon re-run on a fixed build)")
 	flag.IntVar(&o.ClientCPUs, "client-cpus", 0, "the cost measure's fair budget: every row's client processes on this many CPUs with GOMAXPROCS set to it (0: unpinned)")
 	flag.DurationVar(&o.StopAfter, "stop-after", 0, "end cleanly at the first row boundary after this long (exit 3, checkpointed; rerun to continue), for sessions whose jobs are capped")
+	pair := flag.String("adaptive-pair", "", "adaptive n: comma-separated OUT directories of the rivals' saved run; the own rows a copy bar judges stop once decided (matrix.Adaptive)")
+	extend := flag.String("adaptive-extend", strings.Join(matrix.DefaultExtend, ","), "with -adaptive-pair: measure@path cells whose looks go to 60 with rival top-ups on the same seeds")
+	extendRows := flag.String("adaptive-extend-rows", "Solomon all", "with -adaptive-pair: the rows -adaptive-extend applies to (comma-separated)")
+	topUp := flag.Int("adaptive-topup", 2, "with -adaptive-pair: the most rivals topped up per extended cell (the closest open ones)")
 	flag.Parse()
 	split := func(s string) []string {
 		var out []string
@@ -60,6 +64,9 @@ func main() {
 			}
 		}
 		return out
+	}
+	if *pair != "" {
+		o.Adaptive = &matrix.Adaptive{Pair: split(*pair), Extend: split(*extend), ExtendRows: split(*extendRows), TopUpMax: *topUp}
 	}
 	if *addSolomon != "" {
 		o.Solomon += ";" + *addSolomon

@@ -235,6 +235,9 @@ func seeds(i int) uint64 { return uint64(0x5eed0000 + i) }
 // misconfigured or broken in the harness, not slow: it is NotRun with the error, never penalised (R5). The same rule
 // applies to every row, tlab's rivals included.
 func Preflight(path Path, protocols []Protocol, set Settings) map[string]string {
+	if skipPreflight { // AtIndex after the series' first run
+		return map[string]string{}
+	}
 	clean := Path{Name: path.Name + " (preflight, clean)",
 		Up:   emulate.Config{Delay: path.Up.Delay, RateBps: path.Up.RateBps},
 		Down: emulate.Config{Delay: path.Down.Delay, RateBps: path.Down.RateBps}}

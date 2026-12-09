@@ -109,6 +109,37 @@ SOLOMON_BASE="obf:1,transport:0,cc:0"
 FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon smart-all"}
 N=${N:-10}
 CLIENT_CPUS=${CLIENT_CPUS:-2}
+# Adaptive n (owner, 12/9; core/internal/fieldlab/seq and matrix/adaptive.go): ADAPTIVE_PAIR, the rivals' saved OUT
+# directories (comma-separated), turns it on for the own rows a copy bar judges (rome-all, rome, solomon-all, solomon,
+# smart-all). Each of their cells stops at a look (4, 6, 8, 10 kept runs for goodput, CPU, memory, RPM and HTTP/3)
+# once the bar is decided against the saved rivals, paired by seed, at Bonferroni-split one-sided levels (0.001 per
+# interim look). ADAPTIVE_EXTEND's cells (measure@path) look at 10, 30, 45 and 60 runs for ADAPTIVE_EXTEND_ROWS, with
+# the open rivals (at most ADAPTIVE_TOPUP, the closest) measured in the same job on the same seeds past their saved
+# runs. Nothing about how a run is measured changes. Unset: every cell runs to N.
+ADAPTIVE_PAIR=${ADAPTIVE_PAIR:-}
+ADAPTIVE_EXTEND=${ADAPTIVE_EXTEND:-"connect@loss3 connect@loss10 reconnect@loss3 reconnect@loss10"}
+ADAPTIVE_EXTEND_ROWS=${ADAPTIVE_EXTEND_ROWS:-"solomon-all"}
+ADAPTIVE_TOPUP=${ADAPTIVE_TOPUP:-2}
+
+row_name() { # a FINAL_ROWS token's row name in the tables
+	case "$1" in
+	rome-all) echo "Rome-all" ;; rome) echo "Rome" ;; solomon-all) echo "Solomon all" ;; solomon) echo "Solomon 标准" ;;
+	smart-all) echo "Solomon 智能 all" ;; *) echo "$1" ;;
+	esac
+}
+
+# adaptive_args prints cuven-matrix's adaptive flags, one per line (none when ADAPTIVE_PAIR is unset).
+adaptive_args() {
+	[ -n "$ADAPTIVE_PAIR" ] || return 0
+	local t rows=() d dirs=()
+	for d in ${ADAPTIVE_PAIR//,/ }; do
+		[ -f "$d/settings.json" ] || { echo "ADAPTIVE_PAIR: $d has no settings.json (a rivals' OUT directory)" >&2; exit 2; }
+		dirs+=("$(realpath "$d")")
+	done
+	for t in $ADAPTIVE_EXTEND_ROWS; do rows+=("$(row_name "$t")"); done
+	printf '%s\n' -adaptive-pair "$(IFS=,; echo "${dirs[*]}")" -adaptive-extend "$(echo $ADAPTIVE_EXTEND | tr ' ' ',')" \
+		-adaptive-extend-rows "$(IFS=,; echo "${rows[*]}")" -adaptive-topup "$ADAPTIVE_TOPUP"
+}
 
 rome_spec() {
 	local spec="Rome-all=carrier:auto,ref:1" t
@@ -214,8 +245,12 @@ matrix() { # matrix OUT RIVALS ARGS...: scripts/lab/matrix.sh builds the rivals,
 	# checkpointed; the same command continues).
 	# MATRIX_RIVALS=0: no rival row in this job, so matrix.sh skips building them (the binaries only run as rival rows).
 	# FINAL_DRY=1 prints the command instead (plan's split is checked against it: core/internal/fieldlab/matrix).
-	local build=1
+	local build=1 t
 	[ -n "${rivals//[[:space:],]/}" ] || build=0
+	# Adaptive n's extended cells measure their open rivals in this job (top-ups): it needs the rival binaries.
+	if [ -n "$ADAPTIVE_PAIR" ]; then
+		for t in $ADAPTIVE_EXTEND_ROWS; do case " $FINAL_ROWS " in *" $t "*) build=1 ;; esac; done
+	fi
 	if [ "${FINAL_DRY:-0}" = 1 ]; then
 		# One argument per line (none holds a new line), then --end--.
 		printf '%s\n' MATRIX_COST="${WG_COST:-0}" MATRIX_RIVALS="$build" matrix.sh "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" ${FINAL_MATRIX_ARGS:-} "$@" --end--
@@ -313,7 +348,24 @@ plan)
 		for p in ${ALL_PATHS//,/ }; do
 			f=$(path_factor "$p")
 			for tok in $FINAL_ROWS; do
-				awk -v n="$N" -v f="$f" -v t="$tok" -v p="$p" 'BEGIN { printf "%.3f\trow\t%s\t%s\n", n * 190 * 1.1 * f / 3600, t, p }'
+				# Adaptive n: an extended row's extended measures on this path are a job of their own, planned at the
+				# cap (worst case: 60 own runs and ADAPTIVE_TOPUP rivals' 50 top-ups each); the row's other measures
+				# at n (smooth cells stop earlier). Without ADAPTIVE_PAIR the row is one job at n.
+				local ext="" e secs=190
+				if [ -n "$ADAPTIVE_PAIR" ] && case " $ADAPTIVE_EXTEND_ROWS " in *" $tok "*) true ;; *) false ;; esac; then
+					for e in $ADAPTIVE_EXTEND; do [ "${e#*@}" = "$p" ] && ext+="${ext:+,}${e%@*}"; done
+				fi
+				local m es
+				for m in ${ext//,/ }; do # one job per extended measure: sequential runs cannot split
+					es=$(measure_secs "$m")
+					secs=$((secs - es))
+					awk -v f="$f" -v s="$es" -v k="$ADAPTIVE_TOPUP" -v t="$tok" -v p="$p" -v x="$m" 'BEGIN { printf "%.3f\trow\t%s@%s\t%s\n", (60 + 50 * k) * s * 1.1 * f / 3600, t, x, p }'
+				done
+				local rest=""
+				if [ -n "$ext" ]; then
+					for m in ${MEASURES//,/ }; do case ",$ext," in *",$m,"*) ;; *) rest+="${rest:+,}$m" ;; esac; done
+				fi
+				awk -v n="$N" -v f="$f" -v s="$secs" -v t="$tok" -v p="$p" -v x="${rest:+#$rest}" 'BEGIN { printf "%.3f\trow\t%s%s\t%s\n", n * s * 1.1 * f / 3600, t, x, p }'
 			done
 			for r in $(rivals); do
 				awk -v n="$N" -v f="$f" -v t="$r" -v p="$p" 'BEGIN { printf "%.3f\trival\t%s\t%s\n", n * 190 * 1.1 * f / 3600, t, p }'
@@ -331,7 +383,7 @@ plan)
 		done < <(extra_rows)
 		for t in $(standalones); do printf '%s\tstandalone\t%s\t-\n' "${t#*:}" "${t%%:*}"; done
 	}
-	plan_rows | sort -t$'\t' -s -k1,1rn | awk -F'\t' -v H="$hosts" -v rows="$FINAL_ROWS" -v riv="$RIVALS" -v n="$N" '
+	plan_rows | sort -t$'\t' -s -k1,1rn | awk -F'\t' -v ad="$ADAPTIVE_PAIR" -v H="$hosts" -v rows="$FINAL_ROWS" -v riv="$RIVALS" -v n="$N" '
 	BEGIN { for (h = 1; h <= H; h++) load[h] = 0; load[1] = 0.2; total = 0.2 }
 	{
 		best = 1
@@ -357,7 +409,13 @@ plan)
 				if (kind == "row" || kind == "rival") {
 					w = ""
 					if (!wg) { w = "WG_COST=1 "; wg = 1 }
-					if (kind == "row") c = "sudo " w "FINAL_ROWS=" name " RIVALS=\" \" scripts/lab/final.sh run " o "-" name " " ps
+					if (kind == "row") {
+						# name: TOKEN, TOKEN@MEASURES (an extended job) or TOKEN#MEASURES (the rest of an extended row)
+						tok = name; ms = ""; od = name
+						if (index(name, "@")) { tok = substr(name, 1, index(name, "@") - 1); ms = substr(name, index(name, "@") + 1); od = tok "-x-" ms; gsub(/,/, "+", od) }
+						else if (index(name, "#")) { tok = substr(name, 1, index(name, "#") - 1); ms = substr(name, index(name, "#") + 1); od = tok "-rest" }
+						c = "sudo " w (ad != "" ? "ADAPTIVE_PAIR=" ad " " : "") (ms != "" ? "FINAL_MEASURES=" ms " " : "") "FINAL_ROWS=" tok " RIVALS=\" \" scripts/lab/final.sh run " o "-" od " " ps
+					}
 					else c = "sudo " w "FINAL_ROWS=\" \" RIVALS=" name " scripts/lab/final.sh run " o "-" name " " ps
 				} else if (kind == "socks") c = "sudo scripts/lab/final.sh socks " o "-socks " ps
 				else if (kind == "extra") { d = name; gsub(/ /, "_", d); c = "sudo scripts/lab/final.sh extra " o "-x-" d " \x27" name "\x27 " ps }
@@ -372,7 +430,11 @@ plan)
 run)
 	out=${1:?run OUT [PATHS]}
 	check_switches
-	matrix "$out" "$RIVALS" -rome "$(rome_spec)" -solomon "$(solomon_spec)" -paths "${2:-$ALL_PATHS}" -measures "$MEASURES"
+	# FINAL_MEASURES: a subset of MEASURES (plan gives an extended cell's measures a job of their own). Never put "down"
+	# and "cost" in different jobs of one row and path: cost carries the download goodput when both run.
+	adaptive_args >/dev/null # refuses a directory that is not a rivals' OUT
+	mapfile -t adaptive < <(adaptive_args)
+	matrix "$out" "$RIVALS" -rome "$(rome_spec)" -solomon "$(solomon_spec)" -paths "${2:-$ALL_PATHS}" -measures "${FINAL_MEASURES:-$MEASURES}" "${adaptive[@]}"
 	;;
 socks)
 	out=${1:?socks OUT [PATHS]}
