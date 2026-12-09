@@ -552,11 +552,16 @@ type cell struct {
 	rate int64
 	n    int
 	idle time.Duration
+
+	optional bool // runs only when ROMECOST_CELLS names it
 }
 
 var cells = []cell{
 	{name: "dl20", op: opDownload, size: 25 << 20, rate: 20_000_000, n: 1},
 	{name: "dlmax", op: opDownload, size: 1 << 30, n: 1},
+	// dl150: a download paced at 150 Mbit/s, so that both servers' peak memory is compared at the same rate (dlmax's
+	// rate is whatever each reaches). Only when named in ROMECOST_CELLS.
+	{name: "dl150", op: opDownload, size: 512 << 20, rate: 150_000_000, n: 1, optional: true},
 	{name: "ul20", op: opUpload, size: 25 << 20, rate: 20_000_000, n: 1},
 	{name: "ulmax", op: opUpload, size: 512 << 20, n: 1},
 	{name: "idle", idle: 10 * time.Second},
@@ -592,7 +597,7 @@ func TestCost(t *testing.T) {
 			continue
 		}
 		for _, c := range cells {
-			if !chosen("ROMECOST_CELLS", c.name) {
+			if !chosen("ROMECOST_CELLS", c.name) || c.optional && os.Getenv("ROMECOST_CELLS") == "" {
 				continue
 			}
 			var sums [6][]float64 // server s/GB, client s/GB, server peak, client peak, server CPU s, client CPU s
