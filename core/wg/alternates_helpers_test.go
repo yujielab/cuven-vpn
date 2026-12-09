@@ -3,6 +3,7 @@ package wg
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,24 @@ import (
 // ways (a blackhole: no ICMP, no RST), the loopback stand-in for an IP block of the listen address.
 type udpDrop struct {
 	blocked atomic.Bool
+	// sent records the client's datagrams to the relay while recording is on (the first flights, for H2's test).
+	mu        sync.Mutex
+	recording bool
+	sent      [][]byte
+}
+
+// Record starts recording the client's datagrams afresh.
+func (d *udpDrop) Record() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.recording, d.sent = true, nil
+}
+
+// Sent returns the recorded datagrams.
+func (d *udpDrop) Sent() [][]byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.sent)
 }
 
 func startUDPDrop(t *testing.T, listen netip.AddrPort, relay netip.AddrPort) *udpDrop {
@@ -38,6 +57,11 @@ func startUDPDrop(t *testing.T, listen netip.AddrPort, relay netip.AddrPort) *ud
 			if err != nil {
 				return
 			}
+			d.mu.Lock()
+			if d.recording && len(d.sent) < 256 {
+				d.sent = append(d.sent, slices.Clone(buf[:n]))
+			}
+			d.mu.Unlock()
 			if d.blocked.Load() {
 				continue
 			}

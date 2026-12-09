@@ -49,10 +49,11 @@ func TestQuietAtEveryEntry(t *testing.T) {
 	t.Cleanup(sharedResolver.Close)
 
 	quiettest.Run(t, ".", map[string]func(){
-		"NewEngine":                    func() { NewEngine().Stop() },
-		"Engine.SetObfuscationLevel":   func() { _ = NewEngine().SetObfuscationLevel(1) },
-		"Engine.SetAlternateEndpoints": func() { _ = NewEngine().SetAlternateEndpoints("") },
-		"Engine.RelayCoverLevel":       func() { engine.RelayCoverLevel() },
+		"NewEngine":                        func() { NewEngine().Stop() },
+		"Engine.SetObfuscationLevel":       func() { _ = NewEngine().SetObfuscationLevel(1) },
+		"Engine.SetAlternateEndpoints":     func() { _ = NewEngine().SetAlternateEndpoints("") },
+		"Engine.LearnedAlternateEndpoints": func() { _, _ = NewEngine().LearnedAlternateEndpoints() },
+		"Engine.RelayCoverLevel":           func() { engine.RelayCoverLevel() },
 		"Engine.SetTransportPreference": func() {
 			_ = NewEngine().SetTransportPreference(transportAuto)
 		},
@@ -134,6 +135,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Shield.Close":        func() { newShield().Close() },
 		"Shield.ServicesJSON": func() { newShield().ServicesJSON() },
 		"TrackerServicesJSON": func() { TrackerServicesJSON() },
+		"TunnelMTU":           func() { TunnelMTU(ProtocolRome) },
 
 		"NewLeakCheck":               func() { _, _ = NewLeakCheck("not json") },
 		"LeakCheck.Control":          func() { (&LeakCheck{closed: true}).Control() },

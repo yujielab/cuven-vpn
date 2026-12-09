@@ -18,101 +18,49 @@ func payloadJSON(t testing.TB, text string) string {
 	return string(data)
 }
 
-// TestHostAlternatesRoundTrip checks that "ha" survives Encode/Decode for both kinds and encodes right after "h".
-// "ha" is a later, optional addition, like "r": a code without it is byte-identical to a pre-"ha" code (the golden
-// vectors, unchanged, prove this), and a pre-"ha" app rejects a code that carries it as an unknown key.
-func TestHostAlternatesRoundTrip(t *testing.T) {
-	_, golden, _ := readGolden(t)
-
-	// Two alternates, distinct from the v6 golden host and one another (a second v4 relay plus one more).
-	p := golden
-	p.HostAlternates = []string{"198.51.100.7", "198.51.100.8"}
+// TestNoAlternatesInCodes pins security review M6: no code carries an alternate relay address. Neither kind has a
+// field that encodes as "ha", so no encoder (cuvenctl, -client-payload, the enrolment admin) can write one, and a
+// code issued while "ha" existed still decodes, its addresses dropped, and re-encodes without them.
+func TestNoAlternatesInCodes(t *testing.T) {
+	for _, v := range []any{Payload{}, EnrollPayload{}} {
+		typ := reflect.TypeOf(v)
+		for i := range typ.NumField() {
+			if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ","); name == legacyAlternatesKey {
+				t.Fatalf("%s.%s encodes as %q", typ.Name(), typ.Field(i).Name, name)
+			}
+		}
+	}
+	_, golden, compact := readGolden(t)
+	old := wrap(object(append(objectFields(t, compact), field{legacyAlternatesKey, `["198.51.100.7","198.51.100.8"]`})))
+	p, err := Decode(old)
+	if err != nil {
+		t.Fatalf("a code with %q no longer decodes: %v", legacyAlternatesKey, err)
+	}
+	if !reflect.DeepEqual(p, golden) {
+		t.Fatalf("decoded %v, want the golden payload with the alternates dropped", p)
+	}
 	text, err := Encode(p)
 	if err != nil {
-		t.Fatalf("Encode with ha: %v", err)
+		t.Fatal(err)
 	}
-	if dec := payloadJSON(t, text); !strings.Contains(dec, `"ha":[`) || strings.Index(dec, `"ha":`) < strings.Index(dec, `"h":`) {
-		t.Fatalf("ha is not encoded after h: %s", dec)
-	}
-	got, err := Decode(text)
-	if err != nil {
-		t.Fatalf("Decode with ha: %v", err)
-	}
-	if !reflect.DeepEqual(got, p) {
-		t.Fatalf("round trip changed the payload:\n got %#v\nwant %#v", got, p)
-	}
-
-	// One alternate on the enroll kind.
-	_, egolden, _ := readEnrollGolden(t)
-	ep := egolden
-	ep.HostAlternates = []string{"198.51.100.9"}
-	etext, err := EncodeEnroll(ep)
-	if err != nil {
-		t.Fatalf("EncodeEnroll with ha: %v", err)
-	}
-	egot, err := DecodeEnroll(etext)
-	if err != nil {
-		t.Fatalf("DecodeEnroll with ha: %v", err)
-	}
-	if !reflect.DeepEqual(egot, ep) {
-		t.Fatalf("enroll round trip changed the payload:\n got %#v\nwant %#v", egot, ep)
-	}
-
-	// A code without ha still decodes (and the golden tests prove it is byte-identical to before).
-	if _, err := Encode(golden); err != nil {
-		t.Fatalf("Encode without ha: %v", err)
+	if body := payloadJSON(t, text); strings.Contains(body, `"ha"`) || strings.Contains(body, "198.51.100.7") {
+		t.Fatalf("re-encoded code carries the alternates: %s", body)
 	}
 }
 
-// TestHostAlternatesEncodeRejections checks the values Encode refuses, all reported against "ha".
-func TestHostAlternatesEncodeRejections(t *testing.T) {
-	_, golden, _ := readGolden(t)
-	cases := []struct {
-		name string
-		ha   []string
-	}{
-		{"three", []string{"198.51.100.7", "198.51.100.8", "198.51.100.9"}},
-		{"duplicate", []string{"198.51.100.7", "198.51.100.7"}},
-		{"equal-to-host", []string{golden.Host}},
-		{"hostname", []string{"relay.example.com"}},
-		{"zone", []string{"fe80::1%eth0"}},
-		{"brackets", []string{"[2001:db8::2]"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			p := golden
-			p.HostAlternates = c.ha
-			_, err := Encode(p)
-			var fe *FieldError
-			if err == nil || !errors.As(err, &fe) || fe.Key != "ha" {
-				t.Fatalf("want FieldError ha, got %v", err)
-			}
-		})
-	}
-}
-
-// TestHostAlternatesDecodeRejections checks malformed "ha" the decoder must refuse (built by hand, since Encode
-// would not emit them).
-func TestHostAlternatesDecodeRejections(t *testing.T) {
+// TestLegacyAlternatesDecodeRejections: a malformed legacy "ha" still fails as before (the code is malformed), even
+// though its addresses are never used.
+func TestLegacyAlternatesDecodeRejections(t *testing.T) {
 	_, _, compact := readGolden(t)
 	base := objectFields(t, compact)
-	cases := []struct {
-		name, raw, wantKey string
-	}{
-		{"present-empty", `[]`, "ha"},
-		{"not-array", `"198.51.100.7"`, "ha"},
-		{"element-not-string", `[7]`, "ha"},
-		{"duplicate", `["198.51.100.7","198.51.100.7"]`, "ha"},
-		{"non-numeric", `["relay.example.com"]`, "ha"},
-		{"three", `["198.51.100.7","198.51.100.8","198.51.100.9"]`, "ha"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			text := wrap(object(append(base, field{"ha", c.raw})))
-			_, err := Decode(text)
+	for name, raw := range map[string]string{
+		"present-empty": `[]`, "not-array": `"198.51.100.7"`, "element-not-string": `[7]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Decode(wrap(object(append(base, field{legacyAlternatesKey, raw}))))
 			var fe *FieldError
-			if err == nil || !errors.As(err, &fe) || fe.Key != c.wantKey {
-				t.Fatalf("want FieldError %q, got %v", c.wantKey, err)
+			if err == nil || !errors.As(err, &fe) || fe.Key != legacyAlternatesKey {
+				t.Fatalf("want FieldError %q, got %v", legacyAlternatesKey, err)
 			}
 		})
 	}

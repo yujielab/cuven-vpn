@@ -116,6 +116,7 @@ func (m *carrierManager) supervise(ctx context.Context) {
 			if ac.conn.kind() == m.preferredCarrier(time.Now()) {
 				m.relapse(s)
 			}
+			m.notePrimaryFailure() // the carrier died (alternates.go altGate)
 			m.recover(ctx, s)
 		case <-m.stallCh:
 			m.handleStall(ctx, s)
@@ -209,6 +210,7 @@ func (m *carrierManager) handleStall(ctx context.Context, s *supervisor) {
 		m.relapse(s)
 	}
 	s.pre = pre
+	m.notePrimaryFailure() // the carrier stalled (alternates.go altGate)
 	m.recover(ctx, s)
 }
 
@@ -288,6 +290,7 @@ func (m *carrierManager) handleNetwork(ctx context.Context, s *supervisor) {
 			return
 		}
 		s.pre, s.preMigrationFailed = pre, pre != nil
+		m.notePrimaryFailure() // the carrier could not move to the new path (alternates.go altGate)
 	}
 	m.recover(ctx, s)
 }
