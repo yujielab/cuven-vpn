@@ -10,6 +10,7 @@ import (
 // size instead of FullPad's maximum, and without wire shaping the envelopes skip the buckets when bulk-sized.
 func TestLeanWireClient(t *testing.T) {
 	t.Cleanup(func() { cuventransport.SetLeanWire(false); SetWireShaping(true); setFullPadMode(ModeUnset) })
+	SetWireShaping(true) // another test may have left it off; the inner policy is the wire policy
 	setFullPadMode(ModeStandard)
 	if got := carrierPacketPolicy().PacketSize(1386, 1452, false); got != 1452 {
 		t.Fatalf("FullPad off by default in 标准: %d", got)
