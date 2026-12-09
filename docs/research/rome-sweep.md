@@ -66,7 +66,9 @@ full (79 ms in every bulk cell above), so HY2-bbr is the better HY2 row for rpm.
 | loss1 | 613 / 662 | 624 / 671 | ahead (+8 %) |
 | loss3 | 702 / 664 | 705 / 674 | **BEHIND** (−5.4 % / −4.4 %) |
 | loss10 | 708 / 653 | 709 / 661 | **BEHIND** (−7.8 % / −6.8 %) |
-| rtt150, rtt300, policed | — | — | not yet measured |
+| rtt150 | 320 / 372 | 316 / 374 | ahead (+16 % / +18 %; limit 400) |
+| rtt300 | 189 / 192 | 190 / 192 | ahead, near the limit (200) |
+| policed | 712 / 710 | 715 / 714 | tie (−0.3 %, medians; neither keeps a queue behind the policer) |
 
 Where the loss3/loss10 gap comes from (per-run breakdown, n=3): the bottleneck queue. Rome keeps 7–8 ms at clean and at
 loss10 (BBR's probe cycle). HY2-bbr keeps 49–60 ms clean but 1.4 ms at loss10, because there it delivers only
@@ -100,7 +102,7 @@ cells ran one system after the other, n=5 each.
 | Cell | Relay CPU/GB Rome / HY2 | Client CPU/GB Rome / HY2 | Relay peak MiB | Client peak MiB |
 |---|---|---|---|---|
 | dl20 | 32.55 / 30.90, +5.4 %, worse in 6/6 pairs: **BEHIND** | 22.45 / 22.19, tie | 22.7 / 25.3, ahead | 20.3 / 25.4, ahead |
-| ul20 | 23.02 / 23.08, tie | 39.16 / 32.17, +22 %, 6/6 pairs: **BEHIND** | 22.7 / 25.2, ahead | 21.9 / 25.2, ahead |
+| ul20 | 23.02 / 23.08, tie | 39.16 / 32.17, +22 %, 6/6 pairs; mostly the harness: fed through SOCKS as HY2's is, +1–6 % (rome-clientcpu): **BEHIND**, smaller | 22.7 / 25.2, ahead | 21.9 / 25.2, ahead |
 | dlmax | 7.53 / 6.54, +15 %: **BEHIND** | 6.43 / 7.61, ahead | 53.6 / 48.5, **BEHIND** | 37.8 / 49.3, ahead |
 | ulmax | 6.29 / 7.60, ahead | 5.84 / 6.80, ahead | 43.0 / 48.3, ahead | 44.4 / 47.7, ahead |
 | flows10 | 6.58 / 7.10, ahead | 6.85 / 8.96, ahead | 80.4 / 77.1 (HY2 67.7–83.8), tie | 61.8 / 80.9, ahead |
@@ -114,7 +116,9 @@ cells ran one system after the other, n=5 each.
 
 ## Not yet measured
 
-connect, reconnect and page per path; rpm on the rtt and policed paths; realtime. h3 is the goodput session's
+connect, reconnect and page per path: no in-process HY2 arm for these; the lab's rival rows (final-run/rivals) are the reference.
+
+Realtime is covered by R18-rome-udpfec.md (n=3). HY2 sends datagrams without FEC, so it loses what the path loses (about 19 % of echoes at 10 %); Rome with udpfec, now built in, loses 0.17 %. Ahead at loss1, loss3 and loss10; a tie on clean paths (Rome stays plain until loss appears). h3 is the goodput session's
 (capsule-band, fit).
 
 ## Owners of the BEHIND cells
@@ -123,6 +127,6 @@ connect, reconnect and page per path; rpm on the rtt and policed paths; realtime
 |---|---|
 | loss10 down and up (bulk), rpm and rpm-up on loss3 and loss10 | rome-builtin2 (this session): a flow-aware losstol is the candidate; see "loss10: goodput and rpm pull apart" |
 | dlmax relay CPU and peak | the relay-CPU session (rome-cpu2), as assigned |
-| dl20 relay CPU | proposed: the relay-CPU session (rome-cpu2) |
-| ul20 client CPU | proposed: a client-CPU session (the client's upload path), or rome-cpu2 if it has room |
+| dl20 relay CPU | the relay-CPU session (rome-cpu2) |
+| ul20 client CPU | rome-clientcpu |
 | h3 with 1250 B origins under FullPad | the goodput session, as assigned |
