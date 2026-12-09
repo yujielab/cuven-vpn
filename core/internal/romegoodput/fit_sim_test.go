@@ -62,12 +62,17 @@ func TestH3Fit(t *testing.T) {
 	for _, c := range cells {
 		for _, loss := range losses {
 			got := make([][]float64, len(rows))
+			classes := make([]string, len(rows))
 			for i, r := range rows {
 				r.loss = loss
 				exp.Set(r.exp)
+				sizes := &sizeCount{n: map[int]uint64{}}
+				serverSizes = sizes
 				for s := range n {
 					got[i] = append(got[i], tunnel(t, r, uint64(3000+s), c.innerMax).full)
 				}
+				serverSizes = nil
+				classes[i] = sizeClasses(sizes.n)
 			}
 			for i, r := range rows {
 				line := ""
@@ -84,6 +89,7 @@ func TestH3Fit(t *testing.T) {
 				}
 				mean, sd := meanSD(got[i])
 				t.Logf("FIT %s loss %g %-28s %.2f±%.2f%s", c.name, loss, r.name, mean, sd, line)
+				t.Logf("SIZES %s loss %g %-28s %s", c.name, loss, r.name, classes[i])
 			}
 		}
 	}
@@ -100,4 +106,31 @@ func pairedCI(d []float64) (float64, float64) {
 		q = tq[len(d)]
 	}
 	return m, q * sd / math.Sqrt(float64(len(d)))
+}
+
+// sizeClasses is the share of the server's datagrams of 1100 B and more in each size class, and their count: the
+// R17 tell is full tunnel packets in a class of their own (1280–1319) instead of at the path maximum.
+func sizeClasses(n map[int]uint64) string {
+	bounds := []struct {
+		name   string
+		lo, hi int
+	}{{"1100-1279", 1100, 1279}, {"1280-1319", 1280, 1319}, {"1320-1419", 1320, 1419}, {"1420-1451", 1420, 1451},
+		{"1452", 1452, 1452}, {"1453-1471", 1453, 1471}, {"1472", 1472, 1472}}
+	var total uint64
+	for size, c := range n {
+		if size >= 1100 {
+			total += c
+		}
+	}
+	var b strings.Builder
+	for _, k := range bounds {
+		var c uint64
+		for size, m := range n {
+			if size >= k.lo && size <= k.hi {
+				c += m
+			}
+		}
+		b.WriteString(k.name + ": " + strconv.FormatFloat(100*float64(c)/float64(max(total, 1)), 'f', 1, 64) + " %  ")
+	}
+	return b.String() + "of " + strconv.FormatUint(total, 10)
 }

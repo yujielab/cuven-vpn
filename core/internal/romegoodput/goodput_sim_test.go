@@ -200,7 +200,25 @@ func (b bulkKeep) PacketSize(size, max int, ackOnly bool) int {
 
 // dfEndpoint is a sim endpoint that tells quic-go it drops oversize packets (quic-go patch 41), as a UDP socket
 // with DF set does, so DPLPMTUD runs.
-type dfEndpoint struct{ *sim.Endpoint }
+type dfEndpoint struct {
+	*sim.Endpoint
+	sizes *sizeCount // the server's datagram sizes (tunnel); nil: not counted
+}
+
+// sizeCount counts datagrams by size.
+type sizeCount struct {
+	mu sync.Mutex
+	n  map[int]uint64
+}
+
+func (e dfEndpoint) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if e.sizes != nil {
+		e.sizes.mu.Lock()
+		e.sizes.n[len(b)]++
+		e.sizes.mu.Unlock()
+	}
+	return e.Endpoint.WriteTo(b, addr)
+}
 
 func (dfEndpoint) CuvenDropsOversize() bool { return true }
 
@@ -221,6 +239,9 @@ func lossyPath(seed uint64, loss float64) *sim.Path {
 	}
 	return sim.NewPath(imp, imp, seed)
 }
+
+// serverSizes, when set, counts the server's datagram sizes (TestH3Fit's size classes).
+var serverSizes *sizeCount
 
 // connect dials r's client to r's server over p.
 func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
@@ -249,7 +270,7 @@ func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln 
 	if r.bulkKeep && wire != nil {
 		sc.PacketSizePolicy = bulkKeep{wire}
 	}
-	ln, err = quic.Listen(dfEndpoint{p.Endpoint(1)}, serverTLS, sc)
+	ln, err = quic.Listen(dfEndpoint{p.Endpoint(1), serverSizes}, serverTLS, sc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +280,7 @@ func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln 
 		c, _ := ln.Accept(context.Background())
 		accepted <- c
 	}()
-	client, err = quic.Dial(context.Background(), dfEndpoint{p.Endpoint(0)}, p.Endpoint(0).RemoteAddr(), clientTLS, r.client.Clone())
+	client, err = quic.Dial(context.Background(), dfEndpoint{Endpoint: p.Endpoint(0)}, p.Endpoint(0).RemoteAddr(), clientTLS, r.client.Clone())
 	if err != nil {
 		t.Fatal(err)
 	}
