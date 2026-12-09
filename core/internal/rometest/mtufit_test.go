@@ -36,6 +36,8 @@ func TestRomeMTUFitPaired(t *testing.T) {
 		"fit":       {"fit", "fit", ""},
 		"final":     {"final", romeFinalExp, "losstol"},
 		"final-fit": {"final-fit", romeFinalExp + ",fit", "losstol"},
+		// final-fit with the relay's default FullPad (no nofullpad): the size-class tell stays closed.
+		"fit-pad": {"fit-pad", strings.Replace(romeFinalExp, ",nofullpad", "", 1) + ",fit", "losstol"},
 	}
 	armNames := strings.Split(envOr("ROME_MTU_FIT_ARMS", "final,final-fit"), ",")
 	origins := strings.Split(envOr("ROME_MTU_FIT_ORIGINS", "pmtud,1200"), ",")
