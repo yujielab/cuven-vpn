@@ -293,8 +293,10 @@ Real-stack UDP lab (internal/rometest), PMTUD origin, clean, 15 s windows, n=2 e
 
 udpfec's gate stayed off (GateOns 0), so clean payloads carry the 2-byte prefix, not the 9-byte envelope.
 
-The cc switches of Rome-all don't move this. The 17.99 against 18.44 in R18-rome-udpfec.md was this bimodality:
-with cc switches alone, at n=2, both modes appear in both arms.
+The 17.99 against 18.44 in R18-rome-udpfec.md is at least partly this bimodality.
+- udpfec alone, and udpfec with losstol and with cc-rttconfirm, showed both modes in the bisect.
+- Rome-all's five runs were all in the datagram mode: 17.29–18.02, three of them 6 s windows.
+- Whether its switches (pipeline, early-flows, cc-drain) make the capsule mode rarer is open at this n.
 
 The packet ceiling of the datagram mode is 18.67. The capsule mode packs 1452-byte inner packets into full-size
 outer packets, which is the most payload per wire byte available at the lab's 1280 TUN.
