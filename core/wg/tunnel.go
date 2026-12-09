@@ -613,6 +613,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	devTUN, devBind, dup := withFlowDuplication(flowDuplication(cfg), mtu, m, tun, bind)
 	devTUN = withFlowScheduling(cfg.FlowFairQueue, mtu, m, devTUN, bind)
 	dev := device.NewDevice(devTUN, devBind, device.NewLogger(device.LogLevelSilent, ""))
+	simKeepDevice(dev) // a no-op outside the sim build (tunnel_sim.go)
 	lifetime, cancel := context.WithCancel(ctx)
 	applied := false
 	abort := func() {
@@ -1421,3 +1422,6 @@ func decodeKey(encoded string) ([32]byte, error) {
 // is reused (H4, hotpath.go). The caller must not read packet afterwards. Optional: a packet never released is
 // collected as before.
 func (t *Tunnel) ReleasePacket(packet []byte) { tunRelease(packet) }
+
+// simKeepDevice is the sim build's hook on every new device (tunnel_sim.go); a no-op otherwise.
+var simKeepDevice = func(*device.Device) {}

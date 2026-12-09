@@ -106,6 +106,10 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	up.observe = o.ToServer
 	s.up = up
 	s.server = device.NewDevice(s.srvTUN, up.bind(), device.NewLogger(device.LogLevelSilent, ""))
+	// Kept from creation, not only once closed: a stack that fails before Close is returned to no caller.
+	keptMu.Lock()
+	keptStacks = append(keptStacks, s)
+	keptMu.Unlock()
 	if err := s.server.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n",
 		hex.EncodeToString(serverKey.Bytes()), upstreamAddr.Port(), hex.EncodeToString(clientKey.PublicKey().Bytes()),
 		hex.EncodeToString(psk), clientInner)); err != nil {
