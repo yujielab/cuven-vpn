@@ -79,6 +79,7 @@ func (st *romeFlowStream) close() { st.once.Do(func() { close(st.ended) }) }
 
 func newRomeTCPFlow(sess *romeSession, id uint64, target string, dest net.Conn) *romeTCPFlow {
 	f := &romeTCPFlow{id: id, sess: sess, dest: dest, target: target, limit: sess.srv.opts.ResumeBuffer, resumable: true}
+	f.chunks.kept = exp.On(romeKeptWriteExp)
 	f.cond = sync.NewCond(&f.mu)
 	return f
 }
@@ -218,7 +219,7 @@ func (f *romeTCPFlow) pump() {
 			st := f.out
 			f.mu.Unlock()
 			if st != nil {
-				f.writeAt(st, off, dst[:n])
+				f.writeAt(st, off, dst[:n], keep && f.chunks.kept)
 			}
 		}
 		if err != nil {
@@ -250,7 +251,7 @@ func (f *romeTCPFlow) readOffset() uint64 {
 }
 
 // writeAt writes bytes at offset off to st, skipping what an attach already resent.
-func (f *romeTCPFlow) writeAt(st *romeFlowStream, off uint64, data []byte) {
+func (f *romeTCPFlow) writeAt(st *romeFlowStream, off uint64, data []byte, kept bool) {
 	f.wmu.Lock()
 	defer f.wmu.Unlock()
 	f.mu.Lock()
@@ -266,7 +267,11 @@ func (f *romeTCPFlow) writeAt(st *romeFlowStream, off uint64, data []byte) {
 		}
 		data, off = data[skip:], off+skip
 	}
-	if _, err := st.w.Write(data); err != nil {
+	write := st.w.Write
+	if k, ok := st.w.(interface{ WriteKept([]byte) (int, error) }); ok && kept {
+		write = k.WriteKept // keptwrite-relay: the stream's frames hold the resume buffer's bytes
+	}
+	if _, err := write(data); err != nil {
 		go f.lost(st)
 		return
 	}
@@ -525,6 +530,10 @@ type romeChunks struct {
 	list []*[]byte // each holds bytes in [0, len); the first from head on
 	head int
 	n    int // bytes kept
+	// kept (keptwrite-relay): the buffers were written with WriteKept, so the QUIC stream's frames may still hold
+	// them after the client acknowledged their bytes. They are fresh allocations and never go back to the pool: the
+	// garbage collector frees each once neither the flow nor the stream holds it.
+	kept bool
 }
 
 // romeChunkMinRead is the least free room in the last buffer worth reading into; below it the pump takes a new one.
@@ -538,8 +547,14 @@ func (c *romeChunks) space(bulk bool) []byte {
 			return last[len(last):cap(last)]
 		}
 	}
-	bp := romeGetChunk(bulk)
-	*bp = (*bp)[:0]
+	var bp *[]byte
+	if c.kept {
+		b := make([]byte, 0, romeChunkSize(bulk))
+		bp = &b
+	} else {
+		bp = romeGetChunk(bulk)
+		*bp = (*bp)[:0]
+	}
 	c.list = append(c.list, bp)
 	return (*bp)[:cap(*bp)]
 }
@@ -561,7 +576,9 @@ func (c *romeChunks) trim(n int) {
 			return
 		}
 		n -= avail
-		romePutChunk(c.list[0])
+		if !c.kept {
+			romePutChunk(c.list[0])
+		}
 		c.list[0] = nil
 		c.list = c.list[1:]
 		c.head = 0
@@ -584,11 +601,26 @@ func (c *romeChunks) bytes() []byte {
 // drop forgets every kept byte. The buffers go back to the pool except the last, which the pump may still be using;
 // the garbage collector takes it.
 func (c *romeChunks) drop() {
-	for i := 0; i+1 < len(c.list); i++ {
+	for i := 0; i+1 < len(c.list) && !c.kept; i++ {
 		romePutChunk(c.list[i])
 	}
-	*c = romeChunks{}
+	*c = romeChunks{kept: c.kept}
 }
+
+// romeChunkSize is a downlink buffer's size: romeBulkBuffer when bulk, else romeCopyBuffer.
+func romeChunkSize(bulk bool) int {
+	if bulk {
+		return romeBulkBuffer
+	}
+	return romeCopyBuffer
+}
+
+// keptwrite-relay (rome-cpu2): a resumable carrier Q flow writes its downlink to the stream with WriteKept (quic-go
+// patch 56), so the STREAM frames in flight hold slices of the resume buffer instead of copies. The bytes the
+// client has not acknowledged were kept twice, once in the resume buffer and once in the frames awaiting their QUIC
+// ACK; now once, and the copy into the frames is gone. The resume buffer's buffers are then fresh allocations that
+// the garbage collector frees (romeChunks.kept). The bytes on the wire are unchanged.
+const romeKeptWriteExp = "keptwrite-relay"
 
 // romeGetChunk takes a downlink buffer: romeBulkBuffer bytes when bulk, else romeCopyBuffer.
 func romeGetChunk(bulk bool) *[]byte {

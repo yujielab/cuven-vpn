@@ -53,6 +53,9 @@ type SendStream struct {
 	queuedResetStreamFrame *wire.ResetStreamFrame
 
 	dataForWriting []byte // during a Write() call, this slice is the part of p that still needs to be sent out
+	// Cuven: patch 56. dataKept: dataForWriting comes from WriteKept, so STREAM frames may hold slices of it;
+	// keptNext asks the next write for that.
+	dataKept, keptNext bool
 
 	writeLimiter func(int) int
 	// Set by the packetizer when writeLimiter reduces the allowed byte count. It makes the blocked
@@ -240,9 +243,12 @@ func (s *SendStream) write(p []byte, limiter func(int) int) (bool /* is newly co
 	s.mutex.Lock()
 	s.writeLimiter = limiter
 	s.writeLimited = false
+	kept := s.keptNext // Cuven: patch 56
+	s.keptNext = false
 	defer func() {
 		s.writeLimiter = nil
 		s.writeLimited = false
+		s.dataKept = false // Cuven: patch 56
 		s.mutex.Unlock()
 	}()
 
@@ -264,6 +270,7 @@ func (s *SendStream) write(p []byte, limiter func(int) int) (bool /* is newly co
 	}
 
 	s.dataForWriting = p
+	s.dataKept = kept // Cuven: patch 56
 
 	var (
 		deadlineTimer  *time.Timer
@@ -590,6 +597,10 @@ func (s *SendStream) popNewStreamFrame(maxDataLen protocol.ByteCount) (_ *wire.S
 		return nextFrame, s.nextFrame != nil || s.dataForWriting != nil
 	}
 
+	if s.dataKept { // Cuven: patch 56
+		f := s.popKeptStreamFrame(maxDataLen)
+		return f, s.dataForWriting != nil || s.nextFrame != nil || s.finishedWriting
+	}
 	f := wire.GetStreamFrame()
 	f.Fin = false
 	f.StreamID = s.streamID

@@ -197,7 +197,8 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 52 | ACK decimation paused on loss (`Config.AckDecimationLossPause`: every 2 packets again while ≥ 1 % of a 256-packet window is missing; Cuven Rome's ackdec-loss), and patch 19's pacing guard taking a zero deadline as now | rome (goodput) | landed |
 | 53–54 | — | — | free |
 | 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; `Conn.PadPing(size)`, a padded PING at a chosen time; `Config.InitialGap`, the gap between a client's two Initial datagrams; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
-| 56–99 | — | — | free |
+| 56 | kept writes (`SendStream.WriteKept`, `http3.Stream.WriteKept`: STREAM frames hold slices of the written buffer, which the caller never changes again, instead of copies; Cuven Rome's keptwrite-relay) | rome (cpu2) | landed |
+| 57–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

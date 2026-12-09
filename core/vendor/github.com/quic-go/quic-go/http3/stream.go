@@ -57,6 +57,7 @@ type Stream struct {
 	missingHeader bool // set until the response header was written: DATA frames can't be written before it
 
 	deferHeaders bool // Cuven: patch 43 (SetDeferFrameHeaders)
+	keptPayload  bool // Cuven: patch 56: the current Write is WriteKept
 }
 
 func newStream(
@@ -342,7 +343,7 @@ func (s *Stream) continueDataFrame(b []byte) (int, error) {
 		}
 		s.frameHeader = s.frameHeader[:0]
 	}
-	n, err := s.writeUnframed(b[:min(uint64(len(b)), s.bytesUnwrittenInFrame)])
+	n, err := s.writePayload(b[:min(uint64(len(b)), s.bytesUnwrittenInFrame)])
 	s.bytesUnwrittenInFrame -= uint64(n)
 	return n, err
 }
