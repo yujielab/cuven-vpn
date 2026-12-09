@@ -91,6 +91,7 @@ type fecRingEntry struct {
 	seq  uint32
 	at   time.Duration
 	used bool
+	left uint8 // ordered release: resends left (fec_order.go)
 	n    int
 	msg  [fec.MaxProtected]byte
 }
@@ -109,6 +110,7 @@ type FECSession struct {
 	ctl       *fec.Controller
 	enc       *fec.Encoder
 	ring      []fecRingEntry // fecRingSize while allocated
+	ordRing   []fecRingEntry // ordered release: fecOrderRing sources at every level (fec_order.go)
 	offSince  time.Duration
 	pendSince time.Duration // when the first source since the last burst was added
 	// forceCredit bounds the time bound's forced repairs to twice the level's own ratio per source (at a low
@@ -143,6 +145,8 @@ type FECSession struct {
 	recvOut     [][]byte
 	recvPayload []byte
 	collect     func([]byte)
+	// ord is ordered release (fec_order.go; R18 proposal, off unless SetOrdered).
+	ord fecOrder
 }
 
 // NewFECSession returns the session's LOSSY-1 state; constrained is this side's Low Data Mode at the start.
@@ -225,6 +229,11 @@ func (s *FECSession) Send(msg []byte) bool {
 	if SeqDataHeader+len(msg) > min(room, MaxPayloadSize) {
 		return false
 	}
+	if s.ord.on && len(msg) <= ReliableMin() {
+		// Ordered release: a message this small (a bare TCP ACK, a DNS query) stays outside the numbered sequence,
+		// so it neither waits behind a gap nor makes one (reliable_carriage.go, ReliableMinMessage).
+		return false
+	}
 	now := s.now()
 	tlvs := s.tlvsLocked(room - SeqDataHeader - len(msg))
 	seq := s.next
@@ -247,6 +256,16 @@ func (s *FECSession) Send(msg []byte) bool {
 // sentLocked feeds a queued source to the encoder and the ring and sends the repairs due.
 func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 	s.lastSource = now
+	if s.ord.on {
+		// Ordered release (fec_order.go): the resend ring exists at every level, and a report-only SeqData is in
+		// it too, so the peer's hold behind any lost seq ends with its resend.
+		if s.ordRing == nil {
+			s.ordRing = make([]fecRingEntry, fecOrderRing)
+		}
+		e := &s.ordRing[seq%fecOrderRing]
+		e.seq, e.at, e.used, e.left = seq, now, len(msg) <= len(e.msg), fecOrderResends
+		e.n = copy(e.msg[:], msg)
+	}
 	if s.enc == nil {
 		// Freed while quiet (fecIdle) at a level above off: allocate again, unless the limiter capped the session.
 		lv, l := s.ctl.Level()
@@ -262,9 +281,11 @@ func (s *FECSession) sentLocked(seq uint32, msg []byte, now time.Duration) {
 	if s.enc.Pending() == 0 {
 		s.pendSince = now
 	}
-	e := &s.ring[seq%fecRingSize]
-	e.seq, e.at, e.used = seq, now, len(msg) <= len(e.msg)
-	e.n = copy(e.msg[:], msg)
+	if !s.ord.on {
+		e := &s.ring[seq%fecRingSize]
+		e.seq, e.at, e.used = seq, now, len(msg) <= len(e.msg)
+		e.n = copy(e.msg[:], msg)
+	}
 	s.enc.SetMaxRepair(max(fec.MinRepair, min(s.port.Room()-v3Overhead, fec.MaxRepair)))
 	if _, l := s.ctl.Level(); l.Step > 0 {
 		s.forceCredit = min(s.forceCredit+2*float64(l.Repairs)/float64(l.Step), 2)
@@ -431,6 +452,15 @@ func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byt
 			// sessions report to each other every 50 ms forever.
 			s.lastArrival = now
 		}
+		if s.ord.on {
+			// Ordered release (fec_order.go): this seq and the ones it lets the decoder recover leave in order.
+			if s.dec != nil {
+				s.dec.Source(seq, msg, func(q uint32, m []byte) { s.orderLocked(q, m, now, deliver) })
+			}
+			s.orderLocked(seq, msg, now, deliver)
+			s.armLocked(now)
+			break
+		}
 		if s.dec != nil {
 			s.dec.Source(seq, msg, func(_ uint32, m []byte) { deliver(m) })
 		}
@@ -449,7 +479,11 @@ func (s *FECSession) receiveLocked(kind Kind, payload []byte, deliver func([]byt
 		s.lastRepair = now
 		before := s.dec.Recovered
 		ob, rf := s.dec.OverBudget, s.dec.Refused
-		if s.dec.Repair(payload, func(_ uint32, m []byte) { deliver(m) }) != nil {
+		recovered := func(_ uint32, m []byte) { deliver(m) }
+		if s.ord.on {
+			recovered = func(q uint32, m []byte) { s.orderLocked(q, m, now, deliver) }
+		}
+		if s.dec.Repair(payload, recovered) != nil {
 			return false
 		}
 		s.counters.Recovered.Add(s.dec.Recovered - before)
@@ -500,7 +534,7 @@ func (s *FECSession) allocSenderLocked() bool {
 	return true
 }
 
-func (s *FECSession) freeSenderLocked() { s.enc, s.ring = nil, nil }
+func (s *FECSession) freeSenderLocked() { s.enc, s.ring, s.ordRing = nil, nil, nil }
 
 func (s *FECSession) acquireLocked() bool {
 	if s.held || s.limiter == nil {
@@ -532,11 +566,16 @@ func (s *FECSession) nackLocked(n SeqNack, now time.Duration) {
 			continue
 		}
 		seq := n.First + i
-		if s.ring == nil {
+		var e *fecRingEntry
+		if s.ord.on && s.ordRing != nil {
+			e = &s.ordRing[seq%fecOrderRing]
+		} else if s.ring != nil {
+			e = &s.ring[seq%fecRingSize]
+		}
+		if e == nil {
 			s.counters.NackOutOfRing.Add(1)
 			continue
 		}
-		e := &s.ring[seq%fecRingSize]
 		if !e.used || e.seq != seq || now-e.at > limit {
 			s.counters.NackOutOfRing.Add(1)
 			continue
@@ -547,7 +586,11 @@ func (s *FECSession) nackLocked(n SeqNack, now time.Duration) {
 			s.counters.Retransmits.Add(1)
 			s.counters.RetransmitByte.Add(uint64(e.n))
 		}
-		e.used = false // once
+		if e.left > 1 {
+			e.left-- // ordered release answers a second NACK
+		} else {
+			e.used = false // once
+		}
 	}
 }
 
@@ -568,17 +611,28 @@ func (s *FECSession) armLocked(time.Duration) {
 // SeqData arrives, forces a burst once a source waited min RTT/8, and frees idle state.
 func (s *FECSession) tick() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.tickLocked()
+	out, sink := s.orderTakeOut()
+	s.mu.Unlock()
+	if sink != nil {
+		for _, m := range out {
+			sink(m)
+		}
+	}
+}
+
+func (s *FECSession) tickLocked() {
 	s.armed = false
 	if s.closed {
 		return
 	}
 	now := s.now()
 	s.judge.JudgeFunc(now, func(seq uint32, lost bool) {
-		if lost && s.dec != nil && !s.dec.Present(seq) {
+		if lost && (s.dec != nil && !s.dec.Present(seq) || s.dec == nil && s.ord.on) {
 			s.addNackLocked(seq)
 		}
 	})
+	s.orderTickLocked(now)
 	active := now-s.lastArrival < fecQuietReports
 	if active && now-s.lastReport >= fecReportEvery {
 		s.reportDue, s.lastReport = true, now
@@ -598,6 +652,10 @@ func (s *FECSession) tick() {
 		s.next++
 		s.scratch = AppendSeqData(s.scratch[:0], seq, tlvs, nil)
 		if s.port.SendFEC(SeqData, s.scratch) == nil {
+			if s.ord.on && s.ordRing != nil { // resendable, so its loss holds the peer's release for one cycle only
+				e := &s.ordRing[seq%fecOrderRing]
+				e.seq, e.at, e.used, e.left, e.n = seq, now, true, fecOrderResends, 0
+			}
 			if s.enc != nil {
 				s.enc.Skip(seq)
 			}
@@ -616,7 +674,7 @@ func (s *FECSession) tick() {
 	s.releaseLocked()
 	// Pending sources keep the 10 ms ticks only while a forced burst can still become due (credit grows only with
 	// new sources, which arm a tick themselves).
-	if active || s.judge.Pending() > 0 || s.enc != nil && s.enc.Pending() > 0 && s.forceCredit >= 1 {
+	if active || s.judge.Pending() > 0 || s.ord.count > 0 || s.enc != nil && s.enc.Pending() > 0 && s.forceCredit >= 1 {
 		s.armLocked(now)
 	} else if s.held {
 		// Quiet with codec memory held: one tick at fecIdle frees it (and the limiter slot) without waiting for

@@ -3,6 +3,29 @@
 The owner allows a single final lab run, and it covers both protocols. It runs as N fresh cloud sessions. Each session
 is one host and runs its share of `scripts/lab/final.sh plan N`. A last session merges everything. Times are SGT.
 
+## 0. Pre-flight on one lab host (before the run)
+
+Run these on one lab host at `<SHA>`, as root, before any host starts:
+
+1. **Reality tell check:** `sudo TELL_N=5 scripts/lab/final-tell-reality.sh /tmp/r`. It comes from connect's d91572e3.
+   It needs a lab host: tcpdump was unreliable in the dev container.
+2. **One-run smoke of "Solomon all":**
+
+   ```sh
+   cd core && go build -tags 'fieldlab advlab' -o /tmp/cm ./internal/fieldlab/cmd/cuven-matrix
+   sudo /tmp/cm -smoke -out /tmp/smoke -solomon "all=obf:1,transport:0,cc:0,<SOLOMON_ALL_SWITCHES, comma-joined>" \
+     -rivals "" -paths clean -measures connect
+   ```
+
+   In `/tmp/smoke/matrix-clean.json`, each run's `session` starts with `switches: experiments [...] env [...]
+   effective [...]`. Every key in the list must show as effective:
+   - each `env:` key under `env`, with its switch's getter on under `effective` (for example
+     `wg.quic-probe-ceiling=200ms`, `wg.term-watch=true`, and `solcc={...}` holding every token you set);
+   - each `exp:` id under `experiments`;
+   - the relay's grants on the `carrier=` line (`granted=…+spc` when `-tcp-termination-speculative` is on).
+
+   A key that is missing or off means the run would measure without it: fix it before the run.
+
 ## 1. Before you start (lead)
 
 1. **Fix the commit.** Choose the final commit on `solomon`; call it `<SHA>`. The switch lists must be final in it:

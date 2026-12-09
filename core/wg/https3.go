@@ -210,6 +210,11 @@ type https3Carrier struct {
 	// trm reports whether this carrier should send with TCP-TERM's loss-tolerant controller: the relay granted trm and
 	// the tunnel wants it now (标准); nil without the grant.
 	trm func() bool
+	// reliable: data envelopes go as capsules on the request stream (R18 reliable carriage, reliable.go).
+	reliable bool
+	// lossHidden: the carrier hides its loss from the inner stack (reliable carriage or ordered loss repair), so
+	// the inner round trip is longer than the carrier's: the send queue's CoDel is scaled for it (writeLoop).
+	lossHidden bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -255,6 +260,10 @@ type ownedDatagramSender interface {
 
 // tagSealed marks a queued data item that is a whole sealed buffer (H1): the prefix's room, then the envelope.
 const tagSealed = 2
+
+// tagStream marks a queued data envelope that rides the reliable request stream (R18 reliable carriage: a Data
+// message longer than cuventransport.ReliableMinMessage on a carrier granted rc).
+const tagStream = 4
 
 var _ carrierConn = (*https3Carrier)(nil)
 
@@ -335,6 +344,9 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
 	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
 	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
+	if n := cuventransport.SimInitialPacketSize(); n > 0 {
+		quicConfig.InitialPacketSize = n // internal/sim only: its sockets give quic-go no PMTUD
+	}
 	applyBrowserOpening(quicConfig) // the browser-template opening (browser_opening.go), off by default
 	// LOSSY-5 careful resume: start from the window last measured to this relay on this network.
 	var resume *carrierResume
@@ -633,6 +645,23 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	if p.opts.trm != nil && carrier.features.Granted(cuventransport.NegTrm) {
 		carrier.trm = p.opts.trm
 	}
+	if mode := reliableCarriage.Load(); mode == reliableForce || (mode == reliableOn && carrier.features.Granted(cuventransport.NegRC)) {
+		// R18 reliable carriage (reliable.go): capsules on the request stream, under the loss-tolerant upload
+		// controller (installed as TCP-TERM's is; prototype: UplinkCCStatus reports it as TCPTermination).
+		carrier.reliable, carrier.lossHidden = true, true
+		if carrier.trm == nil {
+			carrier.trm = func() bool { return true }
+		}
+	} else if mode == reliableOrdered && carrier.features.Granted(cuventransport.NegOrd) {
+		carrier.lossHidden = true
+		if carrier.trm == nil {
+			carrier.trm = func() bool { return true }
+		}
+	} else if labLossTolerantUplink.Load() {
+		if carrier.trm == nil {
+			carrier.trm = func() bool { return true } // the loss-tolerant upload controller alone
+		}
+	}
 	carrier.applyAtConnect(p.opts.cc)
 	carrier.resume.sample(liveCtx.Done(), connection)
 	crash.Go("wg/https3:508 carrier.receiveDatagrams", func() { carrier.receiveDatagrams() })
@@ -699,6 +728,15 @@ func (s *https3Carrier) receiveCapsules() {
 		if err != nil {
 			return
 		}
+		if s.reliable {
+			// Reliable carriage: a full queue holds the stream (QUIC flow control), it never drops.
+			select {
+			case s.incoming <- slices.Clone(envelope):
+			case <-s.ctx.Done():
+				return
+			}
+			continue
+		}
 		if len(s.incoming) < cap(s.incoming) {
 			s.enqueue(slices.Clone(envelope))
 		}
@@ -739,7 +777,7 @@ func (s *https3Carrier) writeBypassEligible(envelope []byte) error { return s.pu
 
 // sealHeadroom and writeSealed make the carrier a sealedWriter (H1).
 func (s *https3Carrier) sealHeadroom() int {
-	if !s.sealed || s.owned == nil {
+	if !s.sealed || s.owned == nil || s.reliable {
 		return -1
 	}
 	return s.writer.prefix
@@ -771,17 +809,20 @@ func (s *https3Carrier) releaseWake() { s.queue.Release() }
 // sendSealed sends one sealed buffer (H1): the CONNECT-UDP prefix is written into its room and quic-go takes the
 // buffer (patch 31). A datagram too large for the path teaches the limiter the limit and goes as a capsule, as
 // SendConnectUDPPath sends it.
-func (s *https3Carrier) sendSealed(buf []byte, bypass bool) {
+func (s *https3Carrier) sendSealed(buf []byte, bypass, reliable bool) {
 	prefix := s.writer.prefix
 	quicvarint.Append(buf[:0], s.qsid)
 	buf[prefix-1] = 0 // context ID
-	err := s.owned.SendDatagramOwned(buf, bypass && s.bypassing())
-	tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
-	if !ok {
-		s.count(cuventransport.SentDatagram, err)
-		return
+	// reliable: a capsule whatever the size (CUVEN_R18_LOSSY_CAPSULE).
+	if !reliable {
+		err := s.owned.SendDatagramOwned(buf, bypass && s.bypassing())
+		tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
+		if !ok {
+			s.count(cuventransport.SentDatagram, err)
+			return
+		}
+		s.writer.learn(tooLarge)
 	}
-	s.writer.learn(tooLarge)
 	// The capsule carries the context ID and the envelope: buf[prefix-1:], behind its own header.
 	data := buf[prefix-1:]
 	var header [16]byte
@@ -846,6 +887,12 @@ func (s *https3Carrier) writeLoop() {
 	var datagram [1 + cuventransport.MaxDatagramSize]byte
 	var rttUpdated time.Time
 	var popped uint64
+	var capsule []byte
+	lossy := cuventransport.NewLossyMeter() // CUVEN_R18_LOSSY_CAPSULE; nil: off
+	var lossStats func() (uint64, uint64)
+	if lossy != nil {
+		lossStats = cuventransport.ConnLossStats(s.conn)
+	}
 	for {
 		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
@@ -855,17 +902,29 @@ func (s *https3Carrier) writeLoop() {
 		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
 		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = time.Now()
-			s.queue.SetRTT(s.srtt())
+			rtt := s.srtt()
+			if s.lossHidden {
+				rtt *= time.Duration(cuventransport.ReliableAQMScale()) // the inner round trip behind loss recovery
+			}
+			s.queue.SetRTT(rtt)
 		}
+		reliable := !cover && lossy.ReliableFor(len(envelope), time.Now(), lossStats)
 		s.writeMu.Lock()
 		switch {
 		case tag&tagSealed != 0:
-			s.sendSealed(envelope, eligible)
+			s.sendSealed(envelope, eligible, reliable)
 		case cover:
 			// One QUIC DATAGRAM and never the capsule fallback; an envelope
 			// that does not fit teaches the limiter the limit and is
 			// dropped.
 			_ = s.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
+		case tag&tagStream != 0:
+			// R18 reliable carriage (reliable.go), ahead of the lossy capsule: the envelope goes as a capsule on the request stream.
+			if cuventransport.SendReliable(s.stream, envelope, s.reliableBacklog, s.ctx.Done(), &capsule) {
+				s.capsules.Add(1)
+			}
+		case reliable:
+			s.count(cuventransport.SendConnectUDPCapsule(s.writer, envelope))
 		case eligible && s.bypassing():
 			// Only envelopes the carrier manager marked eligible: Data
 			// carrying a WireGuard transport message with content (type 4,

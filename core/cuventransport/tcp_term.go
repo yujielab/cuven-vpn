@@ -56,6 +56,13 @@ var TCPTermDestinationCC = "bbr"
 // still allocate buffers.
 var TCPTermCopyBuffer = func() *atomic.Int64 { var n atomic.Int64; n.Store(64 << 10); return &n }()
 
+// TCPTermReadAhead (Solomon CPU, -tcp-termination-readahead; off by default) reads each CONNECT stream's upload
+// through quic-go patch 44 (http3.Stream.SetReadAhead), as Rome's readahead-relay does for its flows: the client
+// writes about one TCP segment per DATA frame, so without it the relay parses one frame and writes to the
+// destination once per received packet. With it one Read returns every DATA frame already buffered. The bytes on the
+// wire do not change.
+var TCPTermReadAhead atomic.Bool
+
 // tcpTermDialer is the dialer toward destinations: no MPTCP (C32, as an ordinary client), TCP keepalive, and
 // TCPTermDestinationCC set before the SYN.
 func tcpTermDialer() *net.Dialer {
@@ -347,6 +354,9 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 	// 80 ms, zero-window persists at the app). The connection's window, raised once for the carrier within the
 	// window budget, still bounds what all streams hold together.
 	raiseConnectWindow(w)
+	if TCPTermReadAhead.Load() {
+		stream.SetReadAhead() // at the body's first frame boundary, before splice reads it
+	}
 	splice(ctx, cancel, st, stream, dest, t.now)
 }
 

@@ -38,5 +38,8 @@ func https3EnvelopePolicy(configured cuventransport.SizePolicy) cuventransport.S
 	if configured == nil && WireShaping() {
 		return minimalSize{}
 	}
+	if configured == nil && cuventransport.LeanWire() {
+		return cuventransport.LeanEnvelopePolicy{}
+	}
 	return configured
 }
