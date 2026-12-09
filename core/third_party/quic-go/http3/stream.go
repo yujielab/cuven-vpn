@@ -612,6 +612,11 @@ func (s *RequestStream) RaiseReceiveWindow(stream, conn uint64) {
 	s.str.RaiseReceiveWindow(stream, conn)
 }
 
+// Cuven: patch 38. SetRepeat is [quic.SendStream.SetRepeat] on the request stream.
+func (s *RequestStream) SetRepeat(below int, spacing func() time.Duration, busy int) {
+	s.str.QUICStream().SetRepeat(below, spacing, busy)
+}
+
 // ReceiveDatagram receives HTTP Datagrams (RFC 9297).
 //
 // It is only possible if HTTP Datagram support was enabled using [Transport.EnableDatagrams].
