@@ -5,7 +5,7 @@ set -e
 D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TC=${CUVEN_SWIFT_TC:-$HOME/.cache/cuven-swift/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin}
 R=${CUVEN_IOS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../ios" && pwd)}
-TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests ModuleTransferTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests KeyExchangeRowsTests StartPipelineTests HysteriaRemovalTests RomeLinkTests RomeSessionRowsTests ConfigurationMirrorBindingTests LocalNetworkGuardTests DualProtocolTests"
+TESTS="CodeSignatureTests DiagnosticsTests AppMessageRouteTests ProviderRequestTests StatsReadOutcomeTests ExemptionDeliveryTests MailboxTests ModuleUpdaterTests ShellNavigationTests PanelLogicTests SettingsChangesTests SecurityMatrixTests ModuleTransferTests LengthMeterTests PrivacyReportTests TunnelStatsTests ProtectionStatusTests LocalHardeningTests StorageAuditTests ExtensionResourcesTests TunnelCCTests TrackerShieldTests KeyExchangeRowsTests StartPipelineTests HysteriaRemovalTests RomeLinkTests RomeSessionRowsTests ConfigurationMirrorBindingTests LocalNetworkGuardTests DualProtocolTests ServerHintsTests"
 mkdir -p $D/tests $D/stubs
 rm -f $D/tests/*.swift
 for t in $TESTS; do grep -v '^@testable import Cuven' $R/Tests/$t.swift > $D/tests/$t.swift; done
@@ -38,7 +38,7 @@ SOURCES="$R/App/Diagnostics/MessageLedger.swift $R/App/Diagnostics/CodeSignature
 $R/App/Diagnostics/DiagnosticsVerdict.swift $R/App/Diagnostics/DiagnosticsDocument.swift $R/App/Diagnostics/DiagnosticsChecks.swift $R/App/ProviderRequest.swift
 $R/App/ConfigurationChoice.swift $R/App/Screens/Monitor/StatsReadOutcome.swift $R/App/Screens/Monitor/StatsDerivation.swift
 $R/Shared/AppMessageRoute.swift $R/Shared/ExemptionSettings.swift $R/Shared/NotificationPreferences.swift
-$R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift $R/Shared/ProtocolSettings.swift $R/Shared/LastStopRecord.swift $R/Shared/ConfigurationMirror.swift $R/Shared/HysteriaMigration.swift
+$R/Shared/TunnelStats.swift $R/Shared/VPNProfile.swift $R/Shared/ProtocolSettings.swift $R/Shared/ServerHints.swift $R/Shared/LastStopRecord.swift $R/Shared/ConfigurationMirror.swift $R/Shared/HysteriaMigration.swift
 $R/Shared/Mailbox.swift $R/Shared/MailboxCipher.swift $R/App/Screens/Monitor/StatsMailbox.swift
 $R/App/ServerConfiguration.swift $R/App/RomeLink.swift $R/Shared/ProtocolSwitch.swift $R/App/ProtocolChoice.swift $R/App/State/CoreFeatures.swift $R/App/CuvenPayload.swift
 $R/App/Screens/Monitor/TrafficFormat.swift

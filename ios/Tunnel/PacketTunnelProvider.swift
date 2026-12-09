@@ -374,6 +374,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let ticketGroup = KeychainCredential.accessGroup(reference: credential)
         session.tickets = ticketGroup.map { SessionTicketKeychain(accessGroup: $0) }
         session.romeTickets = ticketGroup.map { SessionTicketKeychain.rome(accessGroup: $0) }
+        session.hints = ticketGroup.map { SessionTicketKeychain.hints(accessGroup: $0) }
         session.lastStop = lastStop
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
@@ -566,6 +567,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let wakeRedial = session.wakeRedialEnabled
         let tickets = session.tickets
         let romeTickets = session.romeTickets
+        let hints = session.hints
         let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
@@ -591,6 +593,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // ignored in 高安全模式.
                 engine.setSessionTickets(tickets?.read())
                 engine.setRomeTickets(romeTickets?.read())
+                // The server's grant of the speculative first flight, kept from the last connect: without it the
+                // core never speculates.
+                MobileSetRelayGrantedSpeculative(ServerHints.decode(hints?.read()).speculativeGranted)
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
                 // Multi-pinned-IP: hand the core the relay's alternate addresses (the code's "ha" field) so its
@@ -1448,6 +1453,8 @@ private final class Session {
     var tickets: SessionTicketKeychain?
     /// Where Cuven Rome's resumption state is kept.
     var romeTickets: SessionTicketKeychain?
+    /// Where what the server granted is kept between connections (`ServerHints`).
+    var hints: SessionTicketKeychain?
     /// 诊断's 「上次结束」 record (nil without the credential's access group).
     var lastStop: LastStopKeychain?
 
@@ -1457,9 +1464,21 @@ private final class Session {
         let solomon = current.solomon != nil ? tickets : nil
         let rome = current.romeLink != nil ? romeTickets : nil
         guard solomon != nil || rome != nil else { return nil }
+        // The grant is Cuven Solomon's: read it only while a Solomon session is the live one.
+        let hints = current.solomon != nil && current.profile.transport != .rome ? hints : nil
         return { engine in
             solomon?.save(engine.sessionTickets())
             rome?.save(engine.romeTickets())
+            if let hints {
+                // Only a grant is written: the engine also answers false while no carrier is up (as at a stop),
+                // which says nothing about the server. A server that stops granting simply refuses the first
+                // flight, and the core falls back.
+                var kept = ServerHints.decode(hints.read())
+                if !kept.speculativeGranted, engine.relayGrantedSpeculative() {
+                    kept.speculativeGranted = true
+                    hints.save(kept.encoded)
+                }
+            }
         }
     }
     /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.

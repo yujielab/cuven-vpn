@@ -16,6 +16,8 @@ import Security
 struct SessionTicketKeychain: Sendable {
     static let service = "dev.cuven.vpn.session-tickets"
     static let romeService = "dev.cuven.vpn.rome-tickets"
+    /// What the app keeps about the server between connections (`ServerHints`), the same kind of item.
+    static let hintsService = "dev.cuven.vpn.server-hints"
     static let account = "cuven"
     /// The core's bound (wg.MaxTicketExport) plus the profile key; anything larger is never kept.
     static let maxBytes = (16 << 10) + 32
@@ -26,6 +28,11 @@ struct SessionTicketKeychain: Sendable {
     /// The Cuven Rome item in `accessGroup`.
     static func rome(accessGroup: String) -> Self {
         Self(accessGroup: accessGroup, service: romeService)
+    }
+
+    /// The server hints item in `accessGroup`.
+    static func hints(accessGroup: String) -> Self {
+        Self(accessGroup: accessGroup, service: hintsService)
     }
 
     /// The item's attributes. Never synchronized; accessibility is set when it is added.
@@ -79,9 +86,9 @@ struct SessionTicketKeychain: Sendable {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
     }
 
-    /// Removes both items, Solomon's and Rome's, in every access group.
+    /// Removes the items (Solomon's tickets, Rome's, the server hints), in every access group.
     static func removeAll() {
-        for service in [service, romeService] {
+        for service in [service, romeService, hintsService] {
             SecItemDelete(removalQuery(service: service) as CFDictionary)
         }
     }

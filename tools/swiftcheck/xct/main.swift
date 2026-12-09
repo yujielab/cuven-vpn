@@ -425,6 +425,10 @@ XCTMain([
         ("testTheMirrorBindsATwoInOneProfile", DualProtocolTests.testTheMirrorBindsATwoInOneProfile),
     ]),
     testCase([
+        ("testNothingKeptChangesNothing", ServerHintsTests.testNothingKeptChangesNothing),
+        ("testAGrantRoundTrips", ServerHintsTests.testAGrantRoundTrips),
+    ]),
+    testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
         ("testObfuscationLevelMissingOrUnknownLoadsAsBalanced", VPNProfileTransportTests.testObfuscationLevelMissingOrUnknownLoadsAsBalanced),
         ("testAlternateInheritsTheObfuscationLevel", VPNProfileTransportTests.testAlternateInheritsTheObfuscationLevel),

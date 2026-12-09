@@ -131,6 +131,10 @@ enum StorageManifest {
         KeychainService(service: "dev.cuven.vpn.rome-tickets", site: .app, title: "Cuven Rome 恢复票据",
                         detail: "Cuven Rome 用于下次快速恢复连接的票据和 TLS 会话状态，以二维码中的密钥加密，只对应当前服务器；高安全模式不保存，删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
+        // SessionTicketKeychain.hints: written by the tunnel extension in the credential's group (ServerHints).
+        KeychainService(service: "dev.cuven.vpn.server-hints", site: .app, title: "服务器提示",
+                        detail: "服务器在连接后告知的信息：是否允许更快的首次连接。只对应当前服务器，每次连接刷新，删除服务器时删除",
+                        holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
         // ConfigurationMirrorKeychain: written by the app on every save, read by the extension only
         // when iOS starts it with a configuration that lost its providerConfiguration.
         // Version 2 adds the statistics mailbox key K and 例外规则, so it is listed as a secret: with a
