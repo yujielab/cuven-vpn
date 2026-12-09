@@ -44,7 +44,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # Rome-all's client).
 ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
   pipeline early-flows t-lowat
-  cc:losstol cc-rttconfirm cc-drain cc-lt-police cc-lt-bias=3 cc-resume cexp:up-cc=losstol
+  cc:losstol cc-rttconfirm cc-drain cc-lt-police cc-resume cexp:up-cc=losstol
   recover-keep recover-probe recover-probe-relay recover-fresh recover-retry recover-redial recover-return-q
   pmtu1500 ackdec ackdec-loss rexp:nofullpad
   udpfec
