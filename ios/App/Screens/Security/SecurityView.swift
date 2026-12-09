@@ -1,11 +1,10 @@
 import SwiftUI
 
-// 诊断与安全 (SPEC11 §1, VISUAL11 §3.2): the panel page header (a 28 pt title and one line of
-// description; the inline bar title fades in once it scrolls away), 16 pt, then the pill segmented
-// control (ref R1: a grey track with a white selected pill that slides) over four sections —
-// 监控, 诊断, 安全组件 and 模型. The last section is remembered per scene (`@SceneStorage`).
-// Switching sections cross-fades (no horizontal slide); 监控 polls the tunnel only while it is the
-// visible section.
+// 设置 › 诊断 (APP.md): the panel page header (the inline bar title fades in once it scrolls away),
+// 16 pt, then the pill segmented control (ref R1: a grey track with a white selected pill that
+// slides) over three sections — 诊断, 安全组件 and 模型. The last section is remembered per scene
+// (`@SceneStorage`). Switching sections cross-fades (no horizontal slide). 监控 moved to 主屏幕's
+// status line.
 
 struct SecurityView: View {
     @EnvironmentObject private var vpn: VPNController
@@ -26,8 +25,7 @@ struct SecurityView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
                 VStack(alignment: .leading, spacing: Space.m) {
-                    PanelPageHeader("诊断与安全", description: "连接、诊断、安全组件和模型",
-                                    level: .root)
+                    PanelPageHeader("诊断", description: "检查、安全组件和模型", level: .sub)
                         .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
                     PillSegmentedControl(
                         "分区",
@@ -49,7 +47,7 @@ struct SecurityView: View {
         .panelReportsBarBottom($barBottom)
         .background(PageColor.canvas.ignoresSafeArea())
         .cuvenSoftScrollEdges()
-        .modifier(PanelInlineTitle(title: "诊断与安全", shown: titleUnderBar))
+        .modifier(PanelInlineTitle(title: "诊断", shown: titleUnderBar))
         .panelToast($toast)
         .onChange(of: modules.applied?.serial) { _, _ in
             showApplied()
@@ -72,9 +70,6 @@ struct SecurityView: View {
     private var sectionContent: some View {
         ZStack(alignment: .topLeading) {
             switch section {
-            case .monitor:
-                MonitorSection(availableWidth: contentWidth, visible: router.selection == .security)
-                    .transition(.opacity)
             case .diagnostics:
                 DiagnosticsSection(model: diagnostics)
                     .transition(.opacity)
@@ -99,7 +94,7 @@ struct SecurityView: View {
             return problems > 0 ? problems : nil
         case .models:
             return modules.pendingCount > 0 ? modules.pendingCount : nil
-        case .monitor, .components:
+        case .components:
             return nil
         }
     }

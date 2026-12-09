@@ -61,6 +61,11 @@ struct HomeView: View {
                 .accessibilityIdentifier("scan")
             }
         }
+        .navigationDestination(for: HomeRoute.self) { route in
+            switch route {
+            case .monitor: MonitorPage()
+            }
+        }
         .sensoryFeedback(.success, trigger: connectedFeedback)
         .sensoryFeedback(.impact(weight: .light), trigger: disconnectedFeedback)
         .sensoryFeedback(.error, trigger: failedFeedback)
@@ -102,11 +107,23 @@ struct HomeView: View {
             }
             if let server = vpn.displayedServer {
                 ServerSummaryCard(server: server)
+                monitorLink
             } else if vpn.loaded {
                 // The QR code is the only way in; say what it holds.
                 PanelFootnote("支持 Cuven Solomon（CUVEN1）和 Cuven Rome（ROME1）二维码，也可以从照片或截图识别。Cuven 没有账号和文本输入；二维码含连接密钥，请像密码一样保管。")
             }
         }
+    }
+
+    /// 监控 lives behind this one quiet link.
+    private var monitorLink: some View {
+        Button {
+            router.showMonitor()
+        } label: {
+            PanelPillLabel("连接详情", systemImage: "waveform.path.ecg")
+        }
+        .buttonStyle(PagePillStyle(kind: .secondary, height: PageMetrics.smallPillHeight, fullWidth: false))
+        .accessibilityIdentifier("monitor")
     }
 
     /// 「滑动以启动」 above the tab bar: 16 pt margins, 12 pt above the bar, a 24 pt canvas fade

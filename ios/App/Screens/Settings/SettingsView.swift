@@ -530,6 +530,7 @@ struct SettingsView: View {
                     }
                 }
                 experimentalRow
+                PanelLinkRow("诊断", route: SettingsRoute.diagnostics)
                 PanelLinkRow("隐私说明", route: SettingsRoute.privacy)
                 PanelLinkRow("开源许可", route: SettingsRoute.licenses)
                 PanelRow(PanelRowText(title: "版本")) {
@@ -565,6 +566,8 @@ struct SettingsView: View {
     @ViewBuilder
     private func destination(_ route: SettingsRoute) -> some View {
         switch route {
+        case .diagnostics:
+            SecurityView()
         case .protocolPicker:
             ProtocolPickerView()
         case .exemptions:
@@ -619,7 +622,7 @@ extension VPNController {
 }
 
 extension AppRouter {
-    /// Opens 诊断 from a 设置 page (例外网络's signature notices): 诊断与安全 › 诊断 (SPEC11 §1).
+    /// Opens 诊断 from a 设置 page (例外网络's signature notices): 设置 › 诊断.
     func openDiagnosticsFromSettings() {
         showSecurity(.diagnostics)
     }

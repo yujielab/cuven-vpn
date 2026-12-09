@@ -4,8 +4,8 @@ import SwiftUI
 /// The app's root. It owns the navigation chrome, keeps the controller in step with iOS (the
 /// lifecycle the former single-screen app had), and hosts what every destination shares: the
 /// scanner sheet, 主屏幕's server sheet and the 外观 setting (the privacy cover is a window of its
-/// own, `PrivacyCoverWindows`). Three pages
-/// (SPEC11 §1): 主屏幕, 诊断与安全 and 设置; the app opens on 主屏幕. The always-on disconnect confirmation
+/// own, `PrivacyCoverWindows`). Two pages
+/// (APP.md): 主屏幕 and 设置; the app opens on 主屏幕. The always-on disconnect confirmation
 /// is anchored to the connect control that asks for it (GUIDELINES-UI §6.3).
 ///
 /// Chrome (iPhone Duo HIG; GUIDELINES-UI §0.1 and §2.3):
@@ -109,7 +109,7 @@ private struct ShellRoot: View {
             .cuvenAppearance()
             // 「仍然显示」 while the screen is recorded or mirrored (DESIGN13 H3); each sheet has its own.
             .cuvenRedactionScope()
-            // One accent on all three pages (VISUAL11 C6).
+            // One accent on every page (VISUAL11 C6).
             .tint(PageColor.accent)
             .environmentObject(vpn)
             .environmentObject(router)
@@ -166,7 +166,7 @@ private struct ShellRoot: View {
             }
         }
         .background {
-            // ⌘1–⌘3 with the tab bar too (the rail's items carry their own).
+            // ⌘1–⌘2 with the tab bar too (the rail's items carry their own).
             if !rail {
                 ShellKeyboardShortcuts(selection: $router.selection)
             }
@@ -179,11 +179,6 @@ private struct ShellRoot: View {
         case .home:
             NavigationStack(path: $router.homePath) {
                 HomeView()
-            }
-            .modifier(CaptureBarHost())
-        case .security:
-            NavigationStack(path: $router.securityPath) {
-                SecurityView()
             }
             .modifier(CaptureBarHost())
         case .settings:
@@ -230,7 +225,7 @@ private struct ShellRoot: View {
     }
 }
 
-/// Invisible buttons that give the three destinations ⌘1–⌘3 while the system tab bar is shown
+/// Invisible buttons that give the two destinations ⌘1–⌘2 while the system tab bar is shown
 /// (the floating rail's items carry the same shortcuts). They take no space and are hidden from
 /// VoiceOver; the shortcuts show in the hardware keyboard's ⌘ overlay.
 private struct ShellKeyboardShortcuts: View {

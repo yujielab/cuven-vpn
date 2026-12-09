@@ -38,7 +38,7 @@ struct ComponentsSection: View {
                     subtitle: "各模式下的保护 · 在设置中修改",
                     model: SecurityMatrix.model(groups),
                     currentColumn: mode.rawValue,
-                    onSelectRow: { id in router.securityPath.append(SecurityRoute.component(id)) }
+                    onSelectRow: { id in router.pushSecurity(.component(id)) }
                 )
             } else if vpn.configuredProfile == nil {
                 emptyState

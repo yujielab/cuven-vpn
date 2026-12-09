@@ -2,21 +2,28 @@ import Observation
 import SwiftUI
 
 extension Destination {
-    /// ⌘1–⌘3 on the floating rail and, with the tab bar, from the hardware keyboard.
+    /// ⌘1–⌘2 on the floating rail and, with the tab bar, from the hardware keyboard.
     var keyEquivalent: KeyEquivalent { KeyEquivalent(shortcutDigit) }
 }
 
+/// Pushes inside 主屏幕. HomeView registers `.navigationDestination(for: HomeRoute.self)`.
+enum HomeRoute: Hashable {
+    /// 监控, from the status line.
+    case monitor
+}
+
 /// Pushes inside 设置. SettingsView registers `.navigationDestination(for: SettingsRoute.self)`.
-/// The pages 设置 pushes. 自动连接, DNS, 混淆强度, 传输方式 and 外观 are edited in place on 设置
-/// (SPEC11 §2.2), and 诊断 moved to 诊断与安全 (`AppRouter.showSecurity(.diagnostics)`).
+/// DNS, 混淆强度, 传输方式 and 外观 are edited in place on 设置.
 enum SettingsRoute: Hashable {
+    /// 关于 › 诊断: 诊断, 安全组件 and 模型 (`AppRouter.showSecurity`).
+    case diagnostics
     case protocolPicker
     case exemptions
     case exemptionRules
     case privacy
     case licenses
     case license(String)
-    /// 通用 › 实验性功能, and its 对比测试.
+    /// The hidden 开发者 section: 实验性功能, and its 对比测试.
     case experimental
     case comparison
 }
@@ -40,10 +47,9 @@ final class AppRouter: ObservableObject {
 
     // Each destination's NavigationStack path. RootView owns the stacks.
     var homePath = NavigationPath()
-    var securityPath = NavigationPath()
     var settingsPath = NavigationPath()
 
-    /// A section of 诊断与安全 to show, set by a link from elsewhere (for example 「查看诊断」 on
+    /// A section of 设置 › 诊断 to show, set by a link from elsewhere (for example 「查看诊断」 on
     /// 监控's stale callout). The page takes it into its own stored selection and clears it.
     var requestedSecuritySection: SecuritySection?
 
@@ -60,11 +66,23 @@ final class AppRouter: ObservableObject {
         selection = destination
     }
 
-    /// Selects 诊断与安全 on one of its sections.
+    /// Shows 设置 › 诊断 on one of its sections.
     func showSecurity(_ section: SecuritySection) {
         requestedSecuritySection = section
-        securityPath = NavigationPath()
-        selection = .security
+        open(.diagnostics)
+    }
+
+    /// Pushes a page of the 诊断 page (a component, the details of a check) on 设置's stack.
+    func pushSecurity(_ route: SecurityRoute) {
+        settingsPath.append(route)
+    }
+
+    /// Pushes 监控 on 主屏幕.
+    func showMonitor() {
+        selection = .home
+        var path = NavigationPath()
+        path.append(HomeRoute.monitor)
+        homePath = path
     }
 
     /// Selects 设置 and shows one of its pages.
@@ -88,7 +106,6 @@ final class AppRouter: ObservableObject {
     func popToRoot(_ destination: Destination) {
         switch destination {
         case .home: homePath = NavigationPath()
-        case .security: securityPath = NavigationPath()
         case .settings: settingsPath = NavigationPath()
         }
     }

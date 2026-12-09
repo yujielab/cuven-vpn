@@ -2,17 +2,17 @@ import Foundation
 import XCTest
 @testable import Cuven
 
-/// SPEC11 §1: three pages in a fixed order with ⌘1–⌘3, 主屏幕 at launch, and the four sections of
-/// 诊断与安全. Replaces the four-tab structure (连接, 监控, 服务器, 设置).
+/// APP.md: two pages in a fixed order with ⌘1–⌘2, 主屏幕 at launch, and the three sections of
+/// 设置 › 诊断. Replaces the three-page structure (主屏幕, 诊断与安全, 设置).
 final class ShellNavigationTests: XCTestCase {
-    func testThreePagesInOrder() {
-        XCTAssertEqual(Destination.allCases, [.home, .security, .settings])
-        XCTAssertEqual(Destination.allCases.map(\.title), ["主屏幕", "诊断与安全", "设置"])
-        XCTAssertEqual(Destination.allCases.map(\.systemImage), ["house", "checkmark.shield", "gearshape"])
+    func testTwoPagesInOrder() {
+        XCTAssertEqual(Destination.allCases, [.home, .settings])
+        XCTAssertEqual(Destination.allCases.map(\.title), ["主屏幕", "设置"])
+        XCTAssertEqual(Destination.allCases.map(\.systemImage), ["house", "gearshape"])
     }
 
-    func testShortcutsAreCommandOneToThree() {
-        XCTAssertEqual(Destination.allCases.map(\.shortcutDigit), ["1", "2", "3"])
+    func testShortcutsAreCommandOneToTwo() {
+        XCTAssertEqual(Destination.allCases.map(\.shortcutDigit), ["1", "2"])
         XCTAssertEqual(Set(Destination.allCases.map(\.shortcutDigit)).count, Destination.allCases.count)
     }
 
@@ -20,18 +20,20 @@ final class ShellNavigationTests: XCTestCase {
         XCTAssertEqual(Destination.launch, .home)
     }
 
-    func testSecuritySectionsInOrder() {
-        XCTAssertEqual(SecuritySection.allCases, [.monitor, .diagnostics, .components, .models])
-        XCTAssertEqual(SecuritySection.allCases.map(\.title), ["监控", "诊断", "安全组件", "模型"])
-        XCTAssertEqual(SecuritySection.initial, .monitor)
+    func testDiagnosticsSectionsInOrder() {
+        XCTAssertEqual(SecuritySection.allCases, [.diagnostics, .components, .models])
+        XCTAssertEqual(SecuritySection.allCases.map(\.title), ["诊断", "安全组件", "模型"])
+        XCTAssertEqual(SecuritySection.initial, .diagnostics)
     }
 
     func testStoredSectionIsRestored() {
         for section in SecuritySection.allCases {
             XCTAssertEqual(SecuritySection.restored(section.rawValue), section)
         }
-        // A value from another version, or nothing stored yet, opens the first section.
-        XCTAssertEqual(SecuritySection.restored(""), .monitor)
-        XCTAssertEqual(SecuritySection.restored("neural"), .monitor)
+        // A value from another version (「monitor」 from before 监控 moved to 主屏幕 included), or
+        // nothing stored yet, opens the first section.
+        XCTAssertEqual(SecuritySection.restored(""), .diagnostics)
+        XCTAssertEqual(SecuritySection.restored("monitor"), .diagnostics)
+        XCTAssertEqual(SecuritySection.restored("neural"), .diagnostics)
     }
 }
