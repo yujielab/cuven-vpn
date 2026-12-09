@@ -75,17 +75,28 @@ func (b *hyBrutal) Window() int {
 func (b *hyBrutal) CanSend(inFlight int) bool { return inFlight < b.Window() }
 
 // romeFinal is scripts/lab/final.sh's ROME_ALL_SWITCHES as far as a bulk transfer sees them: pmtu1500, ackdec,
-// nofullpad, udpfec's envelope, and losstol on both ends with the cc switches of the final row.
+// ackdec-loss, nofullpad, udpfec's envelope, and losstol on both ends with the cc switches of the final row;
+// romeFinal("prev") is the row before rome-goodput2 added ackdec-loss and cc-lt-bias=3.
 func romeFinal(extra string) row {
 	r := romeRow("Rome final", true, true, true)
 	r.datagramPrefix = udpfecPrefix
 	r.cc = "losstol"
-	r.exp = "pmtu1500,ackdec,nofullpad,udpfec,cc-rttconfirm,cc-drain,cc-lt-police,cc-resume,losstol"
+	r.exp = "pmtu1500,ackdec,ackdec-loss,nofullpad,udpfec,cc-rttconfirm,cc-drain,cc-lt-police,cc-lt-bias=3,cc-resume,losstol"
+	r.client.AckDecimationLossPause, r.server.AckDecimationLossPause = true, true // ackdec-loss, as the ends set it
+	if extra == "prev" { // the final row before rome-goodput2: no ackdec-loss, no cc-lt-bias
+		r.name = "Rome final (before)"
+		r.exp = "pmtu1500,ackdec,nofullpad,udpfec,cc-rttconfirm,cc-drain,cc-lt-police,cc-resume,losstol"
+		r.client.AckDecimationLossPause, r.server.AckDecimationLossPause = false, false
+		return r
+	}
 	if strings.Contains(extra, "noackdec") { // an A/B arm: the row without ackdec
 		r.client.AckDecimation, r.server.AckDecimation = false, false
 		r.exp = strings.Replace(r.exp, "ackdec,", "", 1)
 		extra = strings.Trim(strings.Replace(extra, "noackdec", "", 1), ",")
 		r.name += "-ackdec"
+	}
+	if strings.Contains(extra, "ackdec-loss") { // quic-go patch 52, as the relay and the client set it
+		r.client.AckDecimationLossPause, r.server.AckDecimationLossPause = true, true
 	}
 	if extra != "" {
 		r.name += "+" + extra
@@ -97,13 +108,19 @@ func romeFinal(extra string) row {
 func hy2Brutal() row {
 	r := hy2Row()
 	r.name = "HY2-brutal"
-	r.ctrl = func() congestion.Controller { return newHyBrutal(rateBps / 8) } // the lab's config: the path's rate
+	line := float64(rateBps)
+	if policedPath {
+		line = policedLine
+	}
+	r.ctrl = func() congestion.Controller { return newHyBrutal(line / 8) } // the lab's config: the path's rate
 	return r
 }
 
 // TestGoodputLoss is the lab's loss paths (ROME_GOODPUT_LOSS, default 0.10: Bernoulli loss each way before the
-// queue, as advlab/emulate drops) with the real quic-go stacks: HY2-bbr, HY2-brutal at the line's rate, and Rome's
-// final row. It reports goodput over the lab's window, the paired difference against Brutal with its 95 % CI, the
+// queue, as advlab/emulate drops; ROME_GOODPUT_POLICED=1: the policed path) with the real quic-go stacks: HY2-bbr,
+// HY2-brutal at the line's rate, and Rome's final row before and after rome-goodput2. ROME_GOODPUT_EXTRA adds rows
+// (switch sets separated by ';', "noackdec" drops ackdec); ROME_GOODPUT_SEED moves the seeds; ROME_GOODPUT_CELLS=down
+// runs the download alone. It reports goodput over the lab's window, the paired difference against Brutal with its 95 % CI, the
 // sender's queue (SRTT − min RTT) and the bytes it sent per payload byte delivered.
 //
 // Run: ROME_GOODPUT_N=6 go test -tags sim -run TestGoodputLoss -v ./internal/romegoodput
@@ -117,7 +134,16 @@ func TestGoodputLoss(t *testing.T) {
 	if v, err := strconv.ParseFloat(os.Getenv("ROME_GOODPUT_LOSS"), 64); err == nil && v >= 0 {
 		loss = v
 	}
-	rows := []row{hy2Brutal(), hy2Row(), romeFinal("")}
+	seed0 := uint64(2000)
+	if v, err := strconv.Atoi(os.Getenv("ROME_GOODPUT_SEED")); err == nil && v > 0 {
+		seed0 = uint64(v)
+	}
+	policedPath = os.Getenv("ROME_GOODPUT_POLICED") != ""
+	t.Cleanup(func() { policedPath = false })
+	rows := []row{hy2Brutal(), hy2Row(), romeFinal("prev"), romeFinal("")}
+	if os.Getenv("ROME_GOODPUT_ROMEONLY") != "" {
+		rows = rows[3:]
+	}
 	for _, x := range strings.Split(os.Getenv("ROME_GOODPUT_EXTRA"), ";") {
 		if x != "" {
 			rows = append(rows, romeFinal(x))
@@ -126,6 +152,9 @@ func TestGoodputLoss(t *testing.T) {
 	dirs := []bool{false, true}
 	if os.Getenv("ROME_GOODPUT_CELLS") == "down" {
 		dirs = dirs[:1]
+	}
+	if policedPath {
+		t.Logf("policed: 10 Mbit/s token bucket (30 KB) on a 50 Mbit/s line; Brutal told the line's rate")
 	}
 	t.Logf("20 Mbit/s, 80 ms, 1 BDP queue, %.0f %% loss each way before the queue, n=%d; ceiling %.2f Mbit/s", loss*100, n, ceiling(1452))
 	for _, up := range dirs {
@@ -139,7 +168,8 @@ func TestGoodputLoss(t *testing.T) {
 			exp.Set(r.exp)
 			var g, q, w, lost []float64
 			for s := range n {
-				res := bulk(t, r, uint64(2000+s), up)
+				t.Logf("run %s %s seed %d", cell, r.name, seed0+uint64(s))
+				res := bulk(t, r, seed0+uint64(s), up)
 				g, q = append(g, res.full), append(q, res.queueMs)
 				w = append(w, float64(res.sentBytes)/float64(max(res.payload, 1)))
 				lost = append(lost, float64(res.lost))

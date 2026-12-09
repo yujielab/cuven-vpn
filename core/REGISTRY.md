@@ -190,7 +190,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 45 | a jittered probe ceiling (`Config.ProbeCeilingJitter`: patch 37's capped intervals drawn uniformly over ceiling ± jitter; Cuven Solomon's 断网快速恢复) | solomon (reconnect) | landed |
 | 46 | — | — | free |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
-| 48–99 | — | — | free |
+| 48–51 | — | — | free |
+| 52 | ACK decimation paused on loss (`Config.AckDecimationLossPause`: every 2 packets again while ≥ 1 % of a 256-packet window is missing; Cuven Rome's ackdec-loss), and patch 19's pacing guard taking a zero deadline as now | rome (goodput) | landed |
+| 53–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

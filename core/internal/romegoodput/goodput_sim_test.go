@@ -204,10 +204,19 @@ func (dfEndpoint) CuvenDropsOversize() bool { return true }
 
 func path(seed uint64) *sim.Path { return lossyPath(seed, 0) }
 
+// policedPath makes lossyPath the lab's policed path (speed.MatrixPaths): a 10 Mbit/s token bucket of 30 KB on a
+// 50 Mbit/s line. TestGoodputLoss sets it.
+var policedPath bool
+
+const policedLine, policedRate = 50_000_000, 10_000_000
+
 // lossyPath is path with random loss each way, applied before the queue as the lab's emulate link does.
 func lossyPath(seed uint64, loss float64) *sim.Path {
 	imp := sim.Impairment{RateBps: rateBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond,
 		Loss: loss}
+	if policedPath {
+		imp.RateBps, imp.PolicerBps, imp.PolicerBurst = policedLine, policedRate, 30_000
+	}
 	return sim.NewPath(imp, imp, seed)
 }
 

@@ -16,6 +16,8 @@ import (
 const (
 	expPMTU1500 = "pmtu1500"
 	expAckDec   = "ackdec"
+	// ackdec-loss: quic-go patch 52, as the relay's (cuventransport/rome_goodput.go).
+	expAckDecLoss = "ackdec-loss"
 )
 
 // pmtu1500Size is the largest UDP payload of a 1500-byte IPv4 path.
@@ -29,5 +31,8 @@ func applyGoodputSwitches(qc *quic.Config) {
 	}
 	if exp.On(expAckDec) {
 		qc.AckDecimation = true
+	}
+	if exp.On(expAckDecLoss) {
+		qc.AckDecimationLossPause = true
 	}
 }
