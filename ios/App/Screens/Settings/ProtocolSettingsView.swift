@@ -9,8 +9,8 @@ import SwiftUI
 /// - 传输方式 and 混淆强度 have no row at their defaults; each shows while it is not the default (in the draft
 ///   or in the saved profile), so a setting that is on is never hidden.
 ///
-/// Cuven Rome shows 模式 without 智能 and 混淆强度 (while not default). It has no 传输方式: it races its two
-/// carriers itself. Its server sees every destination in every mode, and its copy says so.
+/// Cuven Rome shows 模式 without 智能 and nothing else: it races its two carriers itself (no 传输方式) and the
+/// engine passes it no 混淆强度. Its server sees every destination in every mode, and its copy says so.
 struct ProtocolSettingsView: View {
     /// Cuven Solomon's page (false: Cuven Rome's).
     let solomon: Bool
@@ -35,7 +35,7 @@ struct ProtocolSettingsView: View {
 
     private var modeField: SettingsField { solomon ? .solomonMode : .romeMode }
     private var transportField: SettingsField { .solomonTransport }
-    private var obfuscationField: SettingsField { solomon ? .solomonObfuscation : .romeObfuscation }
+    private var obfuscationField: SettingsField { .solomonObfuscation }
 
     private var hostIsIP: Bool {
         guard let server = vpn.server else { return true }
@@ -50,7 +50,7 @@ struct ProtocolSettingsView: View {
                 PanelCard {
                     modeRow
                     if solomon && showsTransport { transportRow }
-                    if showsObfuscation { obfuscationSlider }
+                    if solomon && showsObfuscation { obfuscationSlider }
                 }
             }
         }
@@ -175,7 +175,7 @@ struct ProtocolSettingsView: View {
         StepSlider(
             "混淆强度",
             stops: ObfuscationLevel.allCases.map { level in
-                StepSliderStop(level, title: level.title, hint: ObfuscationCopy.hint(level, transport: solomon ? .cuvenWG : .rome),
+                StepSliderStop(level, title: level.title, hint: ObfuscationCopy.hint(level, transport: .cuvenWG),
                                hintSymbol: ObfuscationCopy.symbol(level))
             },
             selection: Binding(

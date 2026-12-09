@@ -183,8 +183,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
         let solomonBlock = solomonSettings ?? flat
         var romeBlock = romeSettings ?? flat
         romeBlock.smartMode = false
-        // Cuven Rome races its two carriers itself: 传输方式 is Cuven Solomon's.
+        // Cuven Rome races its two carriers itself, and the engine passes it no 混淆强度: both are Cuven
+        // Solomon's. An older saved Rome value goes back to the defaults.
         romeBlock.transportPreference = .auto
+        romeBlock.obfuscationLevel = .balanced
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isHost(host), (1...65535).contains(port) else {
             throw ProfileError.endpoint

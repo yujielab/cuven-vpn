@@ -18,14 +18,13 @@ enum SettingsField: String, CaseIterable, Hashable, Sendable {
     case solomonMode
     case solomonTransport
     case solomonObfuscation
-    /// Cuven Rome's page: 模式 and 混淆强度 (no 传输方式).
+    /// Cuven Rome's page: 模式 only.
     case romeMode
-    case romeObfuscation
 
     /// The rows of one protocol's page, for the dot on the link that opens it.
     static func page(solomon: Bool) -> Set<SettingsField> {
         solomon ? [.solomonMode, .solomonTransport, .solomonObfuscation]
-            : [.romeMode, .romeObfuscation]
+            : [.romeMode]
     }
 }
 
@@ -56,6 +55,7 @@ struct SettingsValues: Equatable, Sendable {
         var rome = rome
         rome.smartMode = false
         rome.transportPreference = .auto
+        rome.obfuscationLevel = .balanced
         self.rome = rome
     }
 
@@ -100,7 +100,6 @@ enum SettingsChanges {
         if draft.solomon.transportPreference != saved.solomon.transportPreference { fields.insert(.solomonTransport) }
         if draft.solomon.obfuscationLevel != saved.solomon.obfuscationLevel { fields.insert(.solomonObfuscation) }
         if draft.rome.highSecurity != saved.rome.highSecurity { fields.insert(.romeMode) }
-        if draft.rome.obfuscationLevel != saved.rome.obfuscationLevel { fields.insert(.romeObfuscation) }
         if fields.isEmpty { fields.insert(.protocolChoice) }
         return fields
     }
