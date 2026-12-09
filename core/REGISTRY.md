@@ -191,7 +191,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 46 | — | — | free |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
 | 48–50 | — | — | free |
-| 51 | a receive stream's data hook (`http3.Stream.SetDataHook`, `TryRead`, `WaitReadable`, `Buffered`; quic `ReceiveStream.SetDataHook`, `TryRead`, `WaitReadable`): a stream's arrived bytes taken on the connection's goroutine once per batch of packets (Cuven Rome's inline-relay) | rome (relaycost) | landed |
+| 51 | a receive stream's data hook (`http3.Stream.SetDataHook`, `TryRead`, `WaitReadable`, `Buffered`; quic `ReceiveStream.SetDataHook`, `TryRead`, `WaitReadable`): a stream's arrived bytes taken on the connection's goroutine once per batch of packets (Cuven Rome's inline-relay); `Config.InlineSend`, small batches sent on the connection's goroutine (sendinline-relay) | rome (relaycost) | landed |
 | 52–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
