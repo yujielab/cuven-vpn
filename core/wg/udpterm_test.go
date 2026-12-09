@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -336,22 +338,22 @@ func TestUDPTermCarrierChange(t *testing.T) {
 	}
 }
 
-// An inner QUIC h3 download through terminated flows: an HTTP/3 client on the device fetches 4 MiB from an
-// HTTP/3 server on the host, every byte crossing the relay as UDP-TERM datagrams.
-func TestUDPTermQUICDownload(t *testing.T) {
-	env := udpTermStart(t, udpTermOffer, nil)
+// udpTermDownload fetches size bytes over HTTP/3 from a server on the host, from a QUIC client on the device,
+// through the tunnel; it returns the elapsed time.
+func udpTermDownload(t *testing.T, env *itestEnv, size int) (*Tunnel, time.Duration) {
+	t.Helper()
 	own, _ := hostAddr()
 	serverTLS, roots, _ := newTLSConfig(t, testServerName)
 	serverTLS = serverTLS.Clone()
 	serverTLS.NextProtos = []string{http3.NextProtoH3}
-	body := make([]byte, 4<<20)
+	body := make([]byte, size)
 	_, _ = rand.Read(body)
 	udp, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(own, 0)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The device's TUN is 1280 (1252 B UDP payloads): both ends start below it, as apps behind a 1280 TUN do.
-	quicConf := &quic.Config{InitialPacketSize: 1200}
+	quicConf := &quic.Config{InitialPacketSize: udpTermInnerPacket}
 	server := &http3.Server{TLSConfig: serverTLS, QUICConfig: quicConf, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(body)
 	})}
@@ -386,11 +388,42 @@ func TestUDPTermQUICDownload(t *testing.T) {
 	if err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("download: %d bytes, %v", len(got), err)
 	}
-	elapsed := time.Since(started)
-	t.Logf("4 MiB in %v (%.1f Mbit/s, loopback)", elapsed, float64(len(body))*8/elapsed.Seconds()/1e6)
+	return tunnel, time.Since(started)
+}
+
+// An inner QUIC h3 download through terminated flows: an HTTP/3 client on the device fetches 4 MiB from an
+// HTTP/3 server on the host, every byte crossing the relay as UDP-TERM datagrams.
+func TestUDPTermQUICDownload(t *testing.T) {
+	env := udpTermStart(t, udpTermOffer, nil)
+	tunnel, elapsed := udpTermDownload(t, env, 4<<20)
+	t.Logf("4 MiB in %v (%.1f Mbit/s, loopback)", elapsed, float64(4<<20)*8/elapsed.Seconds()/1e6)
 	if terminated, _ := udpTermFlows(tunnel); terminated != 1 {
 		t.Fatalf("%d terminated flows, want 1", terminated)
 	}
+}
+
+// The clean h3 cell's ceiling in process: the downstream wire bytes (outer IP/UDP included) per byte of the inner
+// h3 body, with the lean wire on (the final row), and the goodput ceiling that implies on a 20 Mbit/s link.
+// Logged, not asserted: the lab decides. Solomon over WireGuard is ≈17.61 at its ceiling (solomon-goodput.md).
+func TestUDPTermWireOverhead(t *testing.T) {
+	lean := cuventransport.LeanWire()
+	cuventransport.SetLeanWire(true)
+	t.Cleanup(func() { cuventransport.SetLeanWire(lean) })
+	env := udpTermStart(t, udpTermOffer, nil)
+	var down, packets atomic.Int64
+	observe := func(up bool, size int) {
+		if !up {
+			down.Add(int64(size + 28))
+			packets.Add(1)
+		}
+	}
+	env.quic.observe.Store(&observe)
+	const size = 8 << 20
+	_, elapsed := udpTermDownload(t, env, size)
+	ratio := float64(down.Load()) / size
+	t.Logf("%d MiB: %d downstream packets, %d wire bytes, %.4f wire bytes per body byte, mean packet %d B; "+
+		"20 Mbit/s ceiling %.2f Mbit/s (%v)", size>>20, packets.Load(), down.Load(), ratio,
+		down.Load()/max(packets.Load(), 1), 20/ratio, elapsed)
 }
 
 // A flow whose first packet the netstack dropped (here: a bad IPv4 header checksum) is not black-holed: once
@@ -419,3 +452,12 @@ func TestUDPTermUnopenedFlowFallsBack(t *testing.T) {
 		t.Fatalf("%d flows fallen back, want 1", fallback)
 	}
 }
+
+// udpTermInnerPacket is the test apps' QUIC packet size: 1200 (QUIC's minimum), or UDPTERM_INNER for the overhead
+// measurement (1252 fills a 1280 TUN, as apps that probe the path do).
+var udpTermInnerPacket = func() uint16 {
+	if n, err := strconv.Atoi(os.Getenv("UDPTERM_INNER")); err == nil && n >= 1200 && n <= 1252 {
+		return uint16(n)
+	}
+	return 1200
+}()
