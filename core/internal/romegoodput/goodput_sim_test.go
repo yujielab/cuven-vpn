@@ -42,9 +42,15 @@ import (
 	"github.com/yujielab/cuven-vpn/core/shaping/profile"
 )
 
+// oneWay and queueBytes are the path's one-way delay and bottleneck queue (0: one BDP). TestGoodputLoss sets them
+// from ROME_GOODPUT_RTT_MS and ROME_GOODPUT_QUEUE_BYTES for the lab's rtt150, rtt300 and bloated paths.
+var (
+	oneWay     = 40 * time.Millisecond
+	queueBytes int
+)
+
 const (
 	rateBps   = 20_000_000
-	oneWay    = 40 * time.Millisecond
 	ipv4UDP   = 28
 	mtu1500   = 1500 - ipv4UDP
 	chunk     = 32 << 10
@@ -213,7 +219,7 @@ const policedLine, policedRate = 50_000_000, 10_000_000
 // lossyPath is path with random loss each way, applied before the queue as the lab's emulate link does.
 func lossyPath(seed uint64, loss float64) *sim.Path {
 	imp := sim.Impairment{RateBps: rateBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond,
-		Loss: loss}
+		Loss: loss, QueueBytes: queueBytes}
 	if policedPath {
 		imp.RateBps, imp.PolicerBps, imp.PolicerBurst = policedLine, policedRate, 30_000
 	}

@@ -43,7 +43,8 @@ import (
 //
 //	go test -tags rpmlab ./internal/rometest/rpmlab -run TestRPM -v -timeout 2h
 //
-// RPMLAB_ROWS picks rows by name, RPMLAB_ROW adds rows ("name:sender:exp;..."), RPMLAB_N sets the runs (3),
+// The loss paths (loss1, loss3, loss10) drop at random before the queue, as the lab's emulate link does. RPMLAB_ROWS
+// picks rows by name, RPMLAB_ROW adds rows ("name:sender:exp;..."), RPMLAB_N sets the runs (3),
 // RPMLAB_PATHS and RPMLAB_DIRS the cells.
 
 const (
@@ -163,6 +164,7 @@ func newLabOn(t *testing.T, sender string, queue int, carrier romeclient.Carrier
 	}
 	udp, upstream := listen(), listen()
 	p := newPath(newBottleneck(labRate, labOWD, queue), newBottleneck(labRate, labOWD, queue))
+	p.up.loss, p.down.loss = labLoss, labLoss
 	var tcp net.Listener
 	var ns string
 	if carrier == romeclient.CarrierT {
@@ -367,9 +369,14 @@ func measureRPM(t *testing.T, lb *lab, dir string) (rpmResult, error) {
 type labPath struct {
 	name  string
 	queue int
+	loss  float64
 }
 
-var labPaths = []labPath{{"clean", labBDP}, {"bloat", labRate / 8}}
+var labPaths = []labPath{{"clean", labBDP, 0}, {"bloat", labRate / 8, 0},
+	{"loss1", labBDP, 0.01}, {"loss3", labBDP, 0.03}, {"loss10", labBDP, 0.10}}
+
+// labLoss is the running path's random loss each way (newLabOn reads it; testRPM sets it per path).
+var labLoss float64
 
 func setExp(t *testing.T, csv string) {
 	exp.Set(csv)
@@ -383,7 +390,9 @@ func TestRPMCarrierT(t *testing.T) { testRPM(t, romeclient.CarrierT, "T ") }
 
 func testRPM(t *testing.T, carrier romeclient.CarrierKind, tag string) {
 	dirs := pick("RPMLAB_DIRS", []string{"idle", "down", "up"}, func(s string) string { return s })
+	t.Cleanup(func() { labLoss = 0 })
 	for _, p := range pick("RPMLAB_PATHS", labPaths, func(p labPath) string { return p.name }) {
+		labLoss = p.loss
 		for _, dir := range dirs {
 			for _, r := range pick("RPMLAB_ROWS", rows, func(r row) string { return r.name }) {
 				t.Run(p.name+"/"+dir+"/"+r.name, func(t *testing.T) {

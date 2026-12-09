@@ -1,6 +1,7 @@
 package rpmlab
 
 import (
+	mrand "math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -16,6 +17,7 @@ type bottleneck struct {
 	rate  float64 // bytes per second; 0: unlimited, no queue
 	delay time.Duration
 	limit int
+	loss  float64 // random loss before the queue, as the lab's emulate link drops (the loss paths)
 
 	mu      sync.Mutex
 	departs []depart // packets in the queue, by the time each leaves it
@@ -44,6 +46,9 @@ func (b *bottleneck) admit(now time.Time, n int) (time.Time, bool) {
 	n += ipUDPHeader
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.loss > 0 && mrand.Float64() < b.loss {
+		return time.Time{}, false
+	}
 	i := 0
 	for i < len(b.departs) && !b.departs[i].at.After(now) {
 		b.queued -= b.departs[i].size

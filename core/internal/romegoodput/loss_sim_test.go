@@ -105,6 +105,18 @@ func romeFinal(extra string) row {
 	return r
 }
 
+// romeDefaults is Rome as it ships after rome-builtin2: the built-in switches only (core/rome/exp's builtin
+// table: ackdec with ackdec-loss, losstol both ways with cc-rttconfirm, cc-drain and cc-lt-police), FullPad, no
+// pmtu1500 or nofullpad (held), the client's rwin=6144 receive window.
+func romeDefaults() row {
+	r := romeRow("Rome defaults", false, true, false)
+	r.cc = "losstol"
+	r.exp = "" // the builtin table
+	r.client.AckDecimationLossPause, r.server.AckDecimationLossPause = true, true
+	r.client.MaxStreamReceiveWindow = 6144 << 10
+	return r
+}
+
 func hy2Brutal() row {
 	r := hy2Row()
 	r.name = "HY2-brutal"
@@ -139,13 +151,29 @@ func TestGoodputLoss(t *testing.T) {
 		seed0 = uint64(v)
 	}
 	policedPath = os.Getenv("ROME_GOODPUT_POLICED") != ""
-	t.Cleanup(func() { policedPath = false })
-	rows := []row{hy2Brutal(), hy2Row(), romeFinal("prev"), romeFinal("")}
+	t.Cleanup(func() { policedPath, oneWay, queueBytes = false, 40*time.Millisecond, 0 })
+	if v, err := strconv.Atoi(os.Getenv("ROME_GOODPUT_RTT_MS")); err == nil && v > 0 {
+		oneWay = time.Duration(v) * time.Millisecond / 2
+	}
+	if v, err := strconv.Atoi(os.Getenv("ROME_GOODPUT_QUEUE_BYTES")); err == nil && v > 0 {
+		queueBytes = v // the lab's bloated path: 2500000 (1 s at 20 Mbit/s)
+	}
+	rows := []row{hy2Brutal(), hy2Row(), romeFinal("prev"), romeFinal(""), romeDefaults()}
 	if os.Getenv("ROME_GOODPUT_ROMEONLY") != "" {
 		rows = rows[3:]
 	}
+	sweep := os.Getenv("ROME_GOODPUT_SWEEP") != ""
+	if sweep { // HY2-brutal, HY2-bbr and Rome's defaults; ROME_GOODPUT_EXTRA rows are the defaults plus switches
+		rows = []row{hy2Brutal(), hy2Row(), romeDefaults()}
+	}
 	for _, x := range strings.Split(os.Getenv("ROME_GOODPUT_EXTRA"), ";") {
-		if x != "" {
+		switch {
+		case x == "":
+		case sweep:
+			r := romeDefaults()
+			r.name, r.exp = "defaults+"+x, x
+			rows = append(rows, r)
+		default:
 			rows = append(rows, romeFinal(x))
 		}
 	}
@@ -156,7 +184,8 @@ func TestGoodputLoss(t *testing.T) {
 	if policedPath {
 		t.Logf("policed: 10 Mbit/s token bucket (30 KB) on a 50 Mbit/s line; Brutal told the line's rate")
 	}
-	t.Logf("20 Mbit/s, 80 ms, 1 BDP queue, %.0f %% loss each way before the queue, n=%d; ceiling %.2f Mbit/s", loss*100, n, ceiling(1452))
+	t.Logf("20 Mbit/s, %v RTT, queue %d B (0: 1 BDP), %.0f %% loss each way before the queue, n=%d; ceiling %.2f Mbit/s",
+		2*oneWay, queueBytes, loss*100, n, ceiling(1452))
 	for _, up := range dirs {
 		cell := "down"
 		if up {
