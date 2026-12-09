@@ -141,6 +141,8 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	dueDataHooks []*ReceiveStream // Cuven: patch 51 (cuven_datahook.go)
+
 	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
 	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
 	cuvenNoDatagrams atomic.Bool
@@ -718,6 +720,7 @@ runLoop:
 					processedUndecryptablePacket = true
 				}
 			}
+			c.runDataHooks() // Cuven: patch 51
 			if processedUndecryptablePacket {
 				// if we processed any undecryptable packets, jump to the resetting of the timers directly
 				continue
@@ -1159,6 +1162,7 @@ func (c *Conn) handleHandshakeConfirmed(now monotime.Time) error {
 const maxPacketsToProcess = 32
 
 func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
+	defer c.runDataHooks() // Cuven: patch 51
 	// Process packets from the receivedPackets queue.
 	// Limit the number of packets to process to maxPacketsToProcess,
 	// so we eventually get a chance to send out an ACK when receiving a lot of packets.

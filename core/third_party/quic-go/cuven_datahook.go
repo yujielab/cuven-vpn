@@ -1,0 +1,134 @@
+package quic
+
+// Cuven: patch 51. A receive stream's data hook lets its reader take what arrives on the connection's goroutine,
+// without a wakeup of the goroutine that reads: when a STREAM frame is queued, the hook runs (instead of the signal
+// that wakes a blocked Read) once the stream's mutex is released, and when it returns false the reader is woken as
+// before. The hook reads with TryRead, which never waits, and waits with WaitReadable, which consumes nothing. A
+// stream without a hook is unchanged.
+
+// SetDataHook sets the hook run on the connection's goroutine whenever a STREAM frame is queued on the stream (nil
+// removes it). The hook must not block; it returns true when the reader need not be woken (it took what it could
+// use and will be called again on the next frame), false to wake a blocked Read or WaitReadable as without a hook.
+func (s *ReceiveStream) SetDataHook(hook func() bool) {
+	s.mutex.Lock()
+	s.dataHook = hook
+	pending := s.hookDue
+	s.hookDue = false
+	s.mutex.Unlock()
+	if pending || hook == nil {
+		s.signalRead() // nothing queued for the hook is left unannounced
+	}
+}
+
+// takeDataHook returns the hook when a frame arrived for it; the caller holds the mutex.
+func (s *ReceiveStream) takeDataHook() func() bool {
+	if !s.hookDue {
+		return nil
+	}
+	s.hookDue = false
+	return s.dataHook
+}
+
+// TryRead is Read without waiting: it returns what is already queued (0 and no error when nothing is), and the
+// stream's end or error when that is next. It returns 0 at once while a Read is in progress.
+func (s *ReceiveStream) TryRead(p []byte) (int, error) {
+	select {
+	case s.readOnce <- struct{}{}:
+	default:
+		return 0, nil
+	}
+	defer func() { <-s.readOnce }()
+
+	s.mutex.Lock()
+	queuedStreamWindowUpdate, queuedConnWindowUpdate, n, err := s.readImpl(p, true)
+	completed := s.isNewlyCompleted()
+	s.mutex.Unlock()
+
+	if completed {
+		s.sender.onStreamCompleted(s.streamID)
+	}
+	if queuedStreamWindowUpdate {
+		s.sender.onHasStreamControlFrame(s.streamID, s)
+	}
+	if queuedConnWindowUpdate {
+		s.sender.onHasConnectionData()
+	}
+	return n, err
+}
+
+// WaitReadable returns when a Read would not block (data is queued, or the stream ended, was canceled or closed)
+// or after the stream's reader was signalled, which may be spurious: the caller checks again. It consumes nothing
+// and ignores the read deadline.
+func (s *ReceiveStream) WaitReadable() {
+	s.mutex.Lock()
+	if s.currentFrame == nil || s.readPosInFrame >= len(s.currentFrame) {
+		s.dequeueNextFrame()
+	}
+	ready := s.currentFrame != nil || s.currentFrameIsLast || s.errorRead || s.closeForShutdownErr != nil ||
+		s.cancelledLocally || s.isRemoteCancellationEffective()
+	s.mutex.Unlock()
+	if !ready {
+		<-s.readChan
+	}
+}
+
+// SetDataHook is [ReceiveStream.SetDataHook] (Cuven: patch 51), with one difference: the hook runs once after the
+// connection has handled the packets it had received, not once per frame, so the frames of packets that arrived
+// together are taken in one call.
+func (s *Stream) SetDataHook(hook func() bool) {
+	if d, ok := s.sender.(dataHookDeferrer); ok {
+		s.receiveStr.mutex.Lock()
+		s.receiveStr.hookDeferrer = d
+		s.receiveStr.mutex.Unlock()
+	}
+	s.receiveStr.SetDataHook(hook)
+}
+
+// dataHookDeferrer runs a stream's data hook later on the connection's goroutine: the Conn, after a batch of packets.
+type dataHookDeferrer interface {
+	deferDataHook(*ReceiveStream)
+}
+
+// runOrDeferHook runs the hook that a frame was queued for, or has the connection run it after its batch.
+func (s *ReceiveStream) runOrDeferHook(hook func() bool) {
+	if s.hookDeferrer != nil {
+		s.hookDeferrer.deferDataHook(s)
+		return
+	}
+	if !hook() {
+		s.signalRead()
+	}
+}
+
+// runDeferredHook runs the stream's current hook; without one (removed meanwhile) the reader is woken.
+func (s *ReceiveStream) runDeferredHook() {
+	s.mutex.Lock()
+	hook := s.dataHook
+	s.mutex.Unlock()
+	if hook == nil || !hook() {
+		s.signalRead()
+	}
+}
+
+func (c *Conn) deferDataHook(s *ReceiveStream) {
+	if !s.hookQueued {
+		s.hookQueued = true
+		c.dueDataHooks = append(c.dueDataHooks, s)
+	}
+}
+
+// runDataHooks runs the hooks deferred while packets were handled; on the connection's goroutine.
+func (c *Conn) runDataHooks() {
+	for i, s := range c.dueDataHooks {
+		s.hookQueued = false
+		c.dueDataHooks[i] = nil
+		s.runDeferredHook()
+	}
+	c.dueDataHooks = c.dueDataHooks[:0]
+}
+
+// TryRead is [ReceiveStream.TryRead] (Cuven: patch 51).
+func (s *Stream) TryRead(p []byte) (int, error) { return s.receiveStr.TryRead(p) }
+
+// WaitReadable is [ReceiveStream.WaitReadable] (Cuven: patch 51).
+func (s *Stream) WaitReadable() { s.receiveStr.WaitReadable() }
