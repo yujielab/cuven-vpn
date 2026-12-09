@@ -26,7 +26,6 @@ final class SecurityMatrixTests: XCTestCase {
 
     /// The core's list: four modules, then the eight fixed components (core/modules definitions.go).
     private static let entries: [ModuleEntry] = [
-        ModuleEntry(id: "shaper", title: "神经网络流量整形模型", kind: .model, group: "智能模块"),
         ModuleEntry(id: "domain-risk", title: "域名风险模型", kind: .model, group: "智能模块"),
         ModuleEntry(id: "exemption-guard", title: "例外网络防护名单", kind: .ruleset, group: "智能模块"),
         ModuleEntry(id: "throttle", title: "限速检测参数", kind: .params, group: "智能模块"),
@@ -94,9 +93,6 @@ final class SecurityMatrixTests: XCTestCase {
     }
 
     func testModulesFollowWhereTheyRun() throws {
-        // 报文大小整形 exists only in smart mode over Cuven Solomon, and no setting turns it on.
-        XCTAssertEqual(try cells("shaper", try Self.cuven(smart: true)), [.standard: .unavailable, .smart: .off, .high: .unavailable])
-        XCTAssertEqual(try cells("shaper", try Self.hysteria())[.smart], .unavailable)
         // 例外网络 never applies in high security mode (ExemptionGate).
         for id in ["domain-risk", "exemption-guard"] {
             XCTAssertEqual(try cells(id, try Self.cuven()), [.standard: .locked, .smart: .locked, .high: .unavailable])
@@ -114,12 +110,12 @@ final class SecurityMatrixTests: XCTestCase {
         let profile = try Self.cuven(smart: true)
         let groups = SecurityMatrix.groups(entries: Self.entries, profile: profile)
         XCTAssertEqual(groups.map(\.title), ["传输加密", "防泄漏", "隐私", "智能模块"], "SPEC11's order, not the core's")
-        XCTAssertEqual(groups.map { $0.rows.count }, [3, 4, 1, 4])
+        XCTAssertEqual(groups.map { $0.rows.count }, [3, 4, 1, 3])
         // Smart mode over Cuven: everything applies except post-quantum (TLS 1.3 negotiates it).
         let smart = SecurityMatrix.summary(groups, mode: .smart)
-        XCTAssertEqual(smart.total, 11)
-        XCTAssertEqual(smart.on, 10, "the shaper is off: no setting turns it on")
-        // Standard: no shaper, no LAN blocking by default.
+        XCTAssertEqual(smart.total, 10)
+        XCTAssertEqual(smart.on, 10)
+        // Standard: no LAN blocking by default.
         let standard = SecurityMatrix.summary(groups, mode: .standard)
         XCTAssertEqual(standard.total, 10)
         XCTAssertEqual(standard.on, 9)

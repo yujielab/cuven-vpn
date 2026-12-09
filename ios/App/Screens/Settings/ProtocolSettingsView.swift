@@ -9,8 +9,8 @@ import SwiftUI
 /// - 传输方式 and 混淆强度 have no row at their defaults; each shows while it is not the default (in the draft
 ///   or in the saved profile), so a setting that is on is never hidden.
 ///
-/// Cuven Rome shows only what exists for it today: 模式 without 智能, and the two rows above. The Rome
-/// protocol session decides what else belongs here.
+/// Cuven Rome shows 模式 without 智能 and 混淆强度 (while not default). It has no 传输方式: it races its two
+/// carriers itself. Its server sees every destination in every mode, and its copy says so.
 struct ProtocolSettingsView: View {
     /// Cuven Solomon's page (false: Cuven Rome's).
     let solomon: Bool
@@ -34,7 +34,7 @@ struct ProtocolSettingsView: View {
     private var changes: Set<SettingsField> { vpn.settingsChanges }
 
     private var modeField: SettingsField { solomon ? .solomonMode : .romeMode }
-    private var transportField: SettingsField { solomon ? .solomonTransport : .romeTransport }
+    private var transportField: SettingsField { .solomonTransport }
     private var obfuscationField: SettingsField { solomon ? .solomonObfuscation : .romeObfuscation }
 
     private var hostIsIP: Bool {
@@ -49,7 +49,7 @@ struct ProtocolSettingsView: View {
             PanelSection {
                 PanelCard {
                     modeRow
-                    if showsTransport { transportRow }
+                    if solomon && showsTransport { transportRow }
                     if showsObfuscation { obfuscationSlider }
                 }
             }
@@ -84,7 +84,7 @@ struct ProtocolSettingsView: View {
         let recommended = ModeChoice.recommended(allowing: allowed)
         return PanelMenuRow(
             "模式",
-            description: selected.line,
+            description: selected.line(solomon: solomon),
             value: selected == recommended ? selected.title + " · 推荐" : selected.title,
             lock: lock,
             changed: changes.contains(modeField)
@@ -100,7 +100,7 @@ struct ProtocolSettingsView: View {
                     }
                 )) {
                     Text(mode == recommended ? mode.title + "（推荐）" : mode.title)
-                    Text(reason ?? mode.line)
+                    Text(reason ?? mode.line(solomon: solomon))
                 }
                 // The mode in use stays selectable: a setting that is on is never locked away.
                 .disabled(reason != nil && mode != selected)

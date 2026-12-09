@@ -208,7 +208,7 @@ XCTMain([
         ("testAnOldProfileCopiesItsSingleValuesIntoBothProtocols", SettingsChangesTests.testAnOldProfileCopiesItsSingleValuesIntoBothProtocols),
         ("testTheProtocolInUseDecidesTheProfilesOwnAnswers", SettingsChangesTests.testTheProtocolInUseDecidesTheProfilesOwnAnswers),
         ("testTheTunnelUsesTheStricterOfTheTwoPages", SettingsChangesTests.testTheTunnelUsesTheStricterOfTheTwoPages),
-        ("testCuvenRomeNeverGetsSmart", SettingsChangesTests.testCuvenRomeNeverGetsSmart),
+        ("testCuvenRomeNeverGetsSmartOrATransportChoice", SettingsChangesTests.testCuvenRomeNeverGetsSmartOrATransportChoice),
         ("testOnlyTheCuvenSolomonPageNeedsAnIPHost", SettingsChangesTests.testOnlyTheCuvenSolomonPageNeedsAnIPHost),
         ("testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem", SettingsChangesTests.testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem),
     ]),

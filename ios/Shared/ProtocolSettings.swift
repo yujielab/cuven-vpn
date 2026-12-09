@@ -79,6 +79,18 @@ enum ModeChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// One plain line on Cuven Rome's page: its server dials every destination for the device in every
+    /// mode, so it sees which sites you connect to (never the content of HTTPS traffic).
+    var romeLine: String {
+        switch self {
+        case .standard: "速度最快。服务器代你连接网站，能看到你访问哪些网站。"
+        case .smart: "Cuven Rome 没有智能。"
+        case .high: "设置最严格：连接和重连稍慢，不保存会话记录。服务器仍能看到你访问哪些网站。"
+        }
+    }
+
+    func line(solomon: Bool) -> String { solomon ? line : romeLine }
+
     /// One plain line: what the mode protects and what it costs.
     var line: String {
         switch self {

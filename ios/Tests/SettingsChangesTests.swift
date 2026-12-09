@@ -78,7 +78,6 @@ final class SettingsChangesTests: XCTestCase {
             (.solomonTransport, { $0.solomon.transportPreference = .https3Only }),
             (.solomonObfuscation, { $0.solomon.obfuscationLevel = .off }),
             (.romeMode, { $0.rome = ModeChoice.high.applying(to: $0.rome) }),
-            (.romeTransport, { $0.rome.transportPreference = .preferTCP }),
             (.romeObfuscation, { $0.rome.obfuscationLevel = .strong }),
         ]
         for (field, edit) in edits {
@@ -97,7 +96,7 @@ final class SettingsChangesTests: XCTestCase {
 
     func testAProtocolPageOwnsItsDots() {
         XCTAssertEqual(SettingsField.page(solomon: true), [.solomonMode, .solomonTransport, .solomonObfuscation])
-        XCTAssertEqual(SettingsField.page(solomon: false), [.romeMode, .romeTransport, .romeObfuscation])
+        XCTAssertEqual(SettingsField.page(solomon: false), [.romeMode, .romeObfuscation])
     }
 
     // MARK: Rows that show only while not at their default
@@ -170,7 +169,9 @@ final class SettingsChangesTests: XCTestCase {
         let decoded = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
         let expected = ProtocolSettings(highSecurity: true, obfuscationLevel: .strong, transportPreference: .preferTCP)
         XCTAssertEqual(decoded.solomonSettings, expected)
-        XCTAssertEqual(decoded.romeSettings, expected, "nothing changes: both protocols start from today's values")
+        var romeExpected = expected
+        romeExpected.transportPreference = .auto
+        XCTAssertEqual(decoded.romeSettings, romeExpected, "both protocols start from today's values; Rome has no 传输方式")
         XCTAssertTrue(decoded.highSecurity)
         // An old smart profile: Cuven Rome has no 智能, so it keeps the rest.
         fields["smartMode"] = true
@@ -216,9 +217,10 @@ final class SettingsChangesTests: XCTestCase {
         XCTAssertFalse(solomonOnly.tunnelStrict)
     }
 
-    func testCuvenRomeNeverGetsSmart() throws {
-        let profile = try Self.twoInOne(rome: ProtocolSettings(smartMode: true))
+    func testCuvenRomeNeverGetsSmartOrATransportChoice() throws {
+        let profile = try Self.twoInOne(rome: ProtocolSettings(smartMode: true, transportPreference: .preferTCP))
         XCTAssertFalse(profile.romeSettings.smartMode)
+        XCTAssertEqual(profile.romeSettings.transportPreference, .auto, "Rome races its carriers itself")
         let wireGuard = try WireGuardProfile(tunnelAddresses: ["10.66.0.2/32"], peerPublicKey: Self.peer).validated()
         XCTAssertThrowsError(try VPNProfile(
             host: "203.0.113.3", transport: .rome, wireGuard: wireGuard, rome: RomeSummary(entrances: 2, sni: "a.example.com", pinned: false, carriers: "qt"),

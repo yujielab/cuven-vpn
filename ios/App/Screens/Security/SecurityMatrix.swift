@@ -61,7 +61,6 @@ enum SecurityComponentID {
     static let preventBypass = "prevent-bypass"
     static let lanBlocking = "lan-blocking"
     static let coverTraffic = "cover-traffic"
-    static let shaper = "shaper"
     static let domainRisk = "domain-risk"
     static let exemptionGuard = "exemption-guard"
     static let throttle = "throttle"
@@ -141,10 +140,6 @@ enum SecurityMatrix {
         case SecurityComponentID.coverTraffic:
             // No mode forces it; 混淆强度 decides (Hysteria 2 randomizes keepalives only).
             return profile.obfuscationLevel == .off ? .off : .on
-        case SecurityComponentID.shaper:
-            // 报文大小整形 exists only in smart mode over Cuven Solomon, and no setting turns it on.
-            guard cuven, mode == .smart else { return .unavailable }
-            return .off
         case SecurityComponentID.domainRisk, SecurityComponentID.exemptionGuard:
             return exemptionsApply ? .locked : .unavailable
         case SecurityComponentID.throttle:
