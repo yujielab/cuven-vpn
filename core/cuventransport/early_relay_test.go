@@ -466,6 +466,48 @@ func TestOnceCache(t *testing.T) {
 	}
 }
 
+// A cache grows with its entries (rome-relaycost), across a wrapped ring, to its bound and no further; entries still
+// leave oldest first and repeats are still refused.
+func TestOnceCacheGrows(t *testing.T) {
+	const size = 1000
+	c := newOnceCache[int](size)
+	if len(c.ring) > onceCacheStart {
+		t.Fatalf("a new cache holds a ring of %d", len(c.ring))
+	}
+	now := time.Now()
+	// Wrap the small ring first: 40 in, the oldest 30 expire, then fill to the bound.
+	for i := range 40 {
+		if !c.admit(i, now.Add(time.Duration(i)*time.Second)) {
+			t.Fatalf("%d refused", i)
+		}
+	}
+	later := now.Add(earlyCacheLifetime + 30*time.Second)
+	for i := 40; i < 40+size-10; i++ {
+		if !c.admit(i, later) {
+			t.Fatalf("%d refused with %d kept", i, c.n)
+		}
+	}
+	if c.n != size || len(c.ring) != size {
+		t.Fatalf("%d kept in a ring of %d; want %d in %d", c.n, len(c.ring), size, size)
+	}
+	if c.admit(-1, later) {
+		t.Fatal("a full cache admitted a new key")
+	}
+	for _, k := range []int{35, 39, 40, 500, 40 + size - 11} {
+		if c.admit(k, later) {
+			t.Fatalf("a kept key %d admitted again", k)
+		}
+	}
+	// Once the oldest kept entries (30..39) expire, their places take new keys; those admitted later stay.
+	t2 := now.Add(39*time.Second + earlyCacheLifetime + time.Second)
+	if !c.admit(5, t2) || !c.admit(-2, t2) {
+		t.Fatal("expired entries did not leave oldest first")
+	}
+	if c.admit(40, t2) {
+		t.Fatal("an entry newer than the expired ones left")
+	}
+}
+
 func TestEarlyTicketAdmission(t *testing.T) {
 	e := newEarlyData()
 	mono := e.start.Add(time.Hour) // monotonic, as time.Now is

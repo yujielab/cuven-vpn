@@ -18,7 +18,7 @@ const (
 	simBDP  = 200_000
 )
 
-// simRow is a sender as the lab would configure it: -rome-quic-cc and -rome-exp.
+// simRow is a sender as the lab would configure it: -rome-quic-cc and -rome-exp (with builtin=off).
 type simRow struct {
 	name, sender, exp string
 	brutal            float64 // Hysteria 2's Brutal at this rate instead
@@ -28,7 +28,7 @@ func (r simRow) make() congestion.Controller {
 	if r.brutal > 0 {
 		return newSimBrutal(r.brutal)
 	}
-	exp.Set(r.exp)
+	exp.Set("builtin=off," + r.exp) // a row names every switch it has; the built-in ones are not added to it
 	defer exp.Set("")
 	return New(r.sender)
 }

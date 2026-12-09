@@ -162,8 +162,9 @@ func (s *controllerSender) TimeUntilSend() monotime.Time {
 			t = monotime.FromTime(s.selfPaced.TimeUntilSend())
 			// A self-pacing controller that just found no budget yet names a deadline that has passed (or none)
 			// would make the run loop spin (SendPacingLimited, then sending at once): minPacingWait later
-			// instead, as quic-go's pacer waits.
-			if !s.noBudgetAt.IsZero() && !t.After(s.noBudgetAt) {
+			// instead, as quic-go's pacer waits. Patch 52: no deadline (zero) is "now" too, whatever the clock's
+			// epoch (under synctest monotime is negative, and zero was after every check: the run loop spun).
+			if !s.noBudgetAt.IsZero() && (t.IsZero() || !t.After(s.noBudgetAt)) {
 				t = s.noBudgetAt.Add(minPacingWait)
 			}
 		} else {

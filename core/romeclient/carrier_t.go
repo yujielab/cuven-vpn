@@ -99,7 +99,7 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 			_ = uc.Close()
 			return nil, errors.New("romeclient: the server did not negotiate X25519MLKEM768")
 		}
-		if cc, err = chrometls.NewHTTP2ClientConnWindow(uc, maxReceiveWindow); err != nil {
+		if cc, err = chrometls.NewHTTP2ClientConnWindow(uc, int(receiveWindowCap())); err != nil {
 			_ = uc.Close()
 			return nil, err
 		}
@@ -159,8 +159,8 @@ func (p prefixedCache) Put(key string, cs *tls.ClientSessionState) {
 func newH2ClientConn(c net.Conn) (*http2.ClientConn, error) {
 	// x/net/http2 takes receive windows only from a net/http Transport's HTTP2Config; this one never dials.
 	carrier := &http.Transport{HTTP2: &http.HTTP2Config{
-		MaxReceiveBufferPerConnection: maxReceiveWindow,
-		MaxReceiveBufferPerStream:     maxReceiveWindow,
+		MaxReceiveBufferPerConnection: int(receiveWindowCap()),
+		MaxReceiveBufferPerStream:     int(receiveWindowCap()),
 	}}
 	transport, err := http2.ConfigureTransports(carrier)
 	if err != nil {
