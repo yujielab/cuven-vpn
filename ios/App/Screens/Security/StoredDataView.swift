@@ -161,7 +161,7 @@ struct StoredDataView: View {
         }
         switch area {
         case .keychain:
-            parts.append("都只保存在本机、不同步，首次解锁后可读（对比测试的密钥仅在解锁时可读）。卸载应用不会删除它们，请先用「删除配置和密钥」。")
+            parts.append("都只保存在本机、不同步，首次解锁后可读（对比测试的密钥仅在解锁时可读）。卸载应用不会删除它们，请先用「删除服务器」。")
         case .defaults:
             parts.append("偏好设置文件会进入设备备份。")
             if report.systemDefaults > 0 { parts.append("另有 \(report.systemDefaults) 项是 iOS 写入的。") }

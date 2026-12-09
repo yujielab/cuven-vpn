@@ -92,17 +92,10 @@ struct ComponentsSection: View {
             Text("尚未添加服务器")
                 .font(.headline)
                 .foregroundStyle(CuvenColor.panelText)
-            Text("扫描服务器二维码后，这里显示各模式下的保护。")
+            Text("在主屏幕扫描二维码后，这里显示各模式下的保护。")
                 .font(.subheadline)
                 .foregroundStyle(CuvenColor.panelTextSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button {
-                router.scan(.primary)
-            } label: {
-                PanelPillLabel("扫描二维码", systemImage: "qrcode.viewfinder")
-            }
-            .buttonStyle(PanelButtonStyle(kind: .grey))
-            .padding(.top, Space.xs)
         }
         .padding(PanelMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)

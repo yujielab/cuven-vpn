@@ -127,22 +127,22 @@ enum StorageManifest {
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain: written by the tunnel extension in the credential's group (DECISIONS.md #7).
         KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",
-                        detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
+                        detail: "Cuven Solomon 用于下次快速恢复连接的 TLS 会话票据，只对应当前服务器；高安全模式不保存，删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain.rome: written by the tunnel extension in the credential's group (ROME-CLIENT §4).
         KeychainService(service: "dev.cuven.vpn.rome-tickets", site: .app, title: "Cuven Rome 恢复票据",
-                        detail: "Cuven Rome 用于下次快速恢复连接的票据和 TLS 会话状态，以二维码中的密钥加密，只对应当前服务器；高安全模式不保存，删除配置和密钥时删除",
+                        detail: "Cuven Rome 用于下次快速恢复连接的票据和 TLS 会话状态，以二维码中的密钥加密，只对应当前服务器；高安全模式不保存，删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // ConfigurationMirrorKeychain: written by the app on every save, read by the extension only
         // when iOS starts it with a configuration that lost its providerConfiguration.
         // Version 2 adds the statistics mailbox key K and 例外规则, so it is listed as a secret: with a
         // wildcard keychain group, apps signed with the same certificate can read it.
         KeychainService(service: "dev.cuven.vpn.config-mirror", site: .app, title: "VPN 配置副本",
-                        detail: "为兼容重签名保存的一份 VPN 配置：服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用（不含连接密钥）；删除配置和密钥时删除",
+                        detail: "为兼容重签名保存的一份 VPN 配置：服务器地址、端口、证书指纹和开关、通知与追踪器放行设置、例外规则、统计中转密钥，以及凭据的引用（不含连接密钥）；删除服务器时删除",
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // LastStopKeychain: written by the tunnel extension in the credential's group, for 诊断.
         KeychainService(service: "dev.cuven.vpn.last-stop", site: .app, title: "上次结束记录",
-                        detail: "隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除配置和密钥时删除",
+                        detail: "隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除服务器时删除",
                         holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
         // ComparisonDayKeychain: in the app's own group, only while a 对比测试 runs.
         KeychainService(service: "dev.cuven.vpn.comparison", site: .app, title: "对比测试密钥",

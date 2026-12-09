@@ -109,12 +109,8 @@ struct SettingsView: View {
                 .transition(.opacity)
         }
         if vpn.loaded && vpn.server == nil {
-            PanelBanner("扫描二维码后可修改连接设置。", title: "尚未添加服务器", glyph: .symbol("qrcode"),
-                        actionTitle: "扫描二维码", actionImage: "qrcode.viewfinder") {
-                router.scan(.primary)
-            }
-            .disabled(!vpn.canEdit)
-            .transition(.opacity)
+            PanelBanner("在主屏幕扫描二维码后，才能改这些设置。", title: "还没有服务器", glyph: .symbol("qrcode"))
+                .transition(.opacity)
         }
         if let error = vpn.error {
             PanelStrip(error, tone: .critical)
