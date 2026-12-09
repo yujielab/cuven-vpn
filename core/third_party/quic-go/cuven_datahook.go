@@ -1,5 +1,10 @@
 package quic
 
+import (
+	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/udp"
+)
+
 // Cuven: patch 51. A receive stream's data hook lets its reader take what arrives on the connection's goroutine,
 // without a wakeup of the goroutine that reads: when a STREAM frame is queued, the hook runs (instead of the signal
 // that wakes a blocked Read) once the stream's mutex is released, and when it returns false the reader is woken as
@@ -132,3 +137,28 @@ func (s *Stream) TryRead(p []byte) (int, error) { return s.receiveStr.TryRead(p)
 
 // WaitReadable is [ReceiveStream.WaitReadable] (Cuven: patch 51).
 func (s *Stream) WaitReadable() { s.receiveStr.WaitReadable() }
+
+// setInlineSend turns Config.InlineSend on for a connection's send queue (Cuven: patch 51).
+func setInlineSend(s sender, on bool) {
+	if q, ok := s.(*sendQueue); ok {
+		q.inline = on
+	}
+}
+
+// sendInline writes p on the caller's goroutine, the connection's, which is the queue's only producer: with
+// nothing queued or being written (inflight is 0, and only Send raises it), no earlier packet can be overtaken. A
+// write error that Run would return is queued for Run to return. False when Run has stopped: Send then drops p as
+// it would have.
+func (h *sendQueue) sendInline(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) bool {
+	select {
+	case <-h.runStopped:
+		return false
+	default:
+	}
+	if err := h.conn.Write(p.Data, gsoSize, ecn); err != nil && !udp.IsSendMsgSizeErr(err) {
+		h.inflight.Add(1)
+		h.queue <- queueEntry{err: err} // the queue is empty: this does not block
+	}
+	p.Release()
+	return true
+}

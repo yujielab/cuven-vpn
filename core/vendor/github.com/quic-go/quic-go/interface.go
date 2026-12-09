@@ -228,6 +228,13 @@ type Config struct {
 	// acknowledgements cost the peer less to receive and this side less to
 	// send; the advertised max_ack_delay does not change.
 	AckDecimation bool
+	// Cuven: patch 51. InlineSend writes a packet on the connection's
+	// goroutine when no earlier packet is queued or being written, instead of
+	// handing it to the send queue's goroutine: one goroutine wakeup fewer per
+	// batch of packets sent. A write that finds the socket's buffer full waits
+	// there, as the send queue's goroutine would. Packets leave in the same
+	// order.
+	InlineSend bool
 	// Cuven: patch 37. ProbeCeiling, if positive, stops the growth of the
 	// interval between application-data PTO probes at this value (never
 	// below the path's own unscaled PTO) for ProbeCeilingWindow (zero: 15 s)

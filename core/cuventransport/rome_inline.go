@@ -17,6 +17,13 @@ import (
 // what is counted for ROME_FLOW_ACK are unchanged.
 const romeInlineExp = "inline-relay"
 
+// sendinline-relay (rome-relaycost): the listener's connections write a batch of packets on the connection's
+// goroutine when nothing earlier is queued or being written (quic-go patch 51, Config.InlineSend), instead of
+// waking the send queue's goroutine for it: one wakeup fewer per batch sent, an upload's acknowledgements or a
+// download's data. Packets leave in the same order. The QUIC listener is shared, so, like ackdec, it applies to
+// every connection on it, Solomon's included.
+const romeSendInlineExp = "sendinline-relay"
+
 // romeInline is one attachment's uplink taken inline. mu serializes everything that reads the stream (the hook and
 // the uplink goroutine) and guards the fields below.
 type romeInline struct {

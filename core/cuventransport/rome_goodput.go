@@ -35,6 +35,9 @@ func romeGoodputQUIC(config *quic.Config) {
 	if exp.On(romeExpAckDec) {
 		config.AckDecimation = true
 	}
+	if exp.On(romeSendInlineExp) {
+		config.InlineSend = true
+	}
 }
 
 // romeNoFullPad reports the nofullpad switch. https3QUICConfig reads it where it builds the packet size policy, so

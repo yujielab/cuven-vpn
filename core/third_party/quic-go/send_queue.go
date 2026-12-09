@@ -2,6 +2,7 @@ package quic
 
 import (
 	"net"
+	"sync/atomic"
 
 	"github.com/quic-go/quic-go/internal/protocol"
 	"github.com/quic-go/quic-go/internal/udp"
@@ -20,6 +21,7 @@ type queueEntry struct {
 	buf     *udp.PacketBuffer
 	gsoSize uint16
 	ecn     protocol.ECN
+	err     error // Cuven: patch 51: an inline write's error, for Run to return
 }
 
 type sendQueue struct {
@@ -28,6 +30,9 @@ type sendQueue struct {
 	runStopped  chan struct{} // runStopped when the run loop returns
 	available   chan struct{}
 	conn        sendConn
+
+	inline   bool         // Cuven: patch 51 (Config.InlineSend)
+	inflight atomic.Int32 // Cuven: patch 51: entries queued or being written by Run
 }
 
 var _ sender = &sendQueue{}
@@ -48,6 +53,10 @@ func newSendQueue(conn sendConn) sender {
 // Callers need to make sure that there's actually space in the send queue by calling WouldBlock.
 // Otherwise Send will panic.
 func (h *sendQueue) Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) {
+	if h.inline && h.inflight.Load() == 0 && h.sendInline(p, gsoSize, ecn) { // Cuven: patch 51
+		return
+	}
+	h.inflight.Add(1)
 	select {
 	case h.queue <- queueEntry{buf: p, gsoSize: gsoSize, ecn: ecn}:
 		// clear available channel if we've reached capacity
@@ -58,6 +67,7 @@ func (h *sendQueue) Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) 
 			}
 		}
 	case <-h.runStopped:
+		h.inflight.Add(-1)
 	default:
 		panic("sendQueue.Send would have blocked")
 	}
@@ -88,6 +98,9 @@ func (h *sendQueue) Run() error {
 			// make sure that all queued packets are actually sent out
 			shouldClose = true
 		case e := <-h.queue:
+			if e.err != nil { // Cuven: patch 51
+				return e.err
+			}
 			if err := h.conn.Write(e.buf.Data, e.gsoSize, e.ecn); err != nil {
 				// This additional check enables:
 				// 1. Checking for "datagram too large" message from the kernel, as such,
@@ -98,6 +111,7 @@ func (h *sendQueue) Run() error {
 				}
 			}
 			e.buf.Release()
+			h.inflight.Add(-1) // Cuven: patch 51
 			select {
 			case h.available <- struct{}{}:
 			default:

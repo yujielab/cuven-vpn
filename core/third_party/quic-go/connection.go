@@ -603,6 +603,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.largestRcvdAppData = protocol.InvalidPacketNumber
 	c.cryptoStreamManager = newCryptoStreamManager(c.perspective)
 	c.sendQueue = newSendQueue(c.conn)
+	setInlineSend(c.sendQueue, c.config.InlineSend) // Cuven: patch 51
 	c.retransmissionQueue = newRetransmissionQueue()
 	c.frameParser = *wire.NewFrameParser(
 		c.config.EnableDatagrams,
@@ -1083,6 +1084,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	}
 	c.sendQueue.Close()
 	c.sendQueue = newSendQueue(c.conn)
+	setInlineSend(c.sendQueue, c.config.InlineSend) // Cuven: patch 51
 	go func() {
 		if err := c.sendQueue.Run(); err != nil {
 			c.destroyImpl(err)
