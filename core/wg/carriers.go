@@ -946,6 +946,7 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		m.curve.Store(uint32(stats.keyExchange))
 	}
 	m.coverLevel.Store(uint32(clampLevel(ac.conn.relayFeatures().CoverLevel)))
+	m.learnAlternates(ac.conn.relayFeatures()) // 备用服务器地址, delivered inside the tunnel (alternates.go)
 	m.noteChange()
 	m.freshAt.Store(time.Now().UnixNano())
 	m.installedAt.Store(time.Now().UnixNano())

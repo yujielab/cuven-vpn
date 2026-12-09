@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -49,6 +50,10 @@ const (
 	MachineDigestSize = 8
 	// HopSecretSize is the length of RelayExtras.HopSecret.
 	HopSecretSize = 32
+	// MaxRelayAlternates bounds RelayExtras.Alternates.
+	MaxRelayAlternates = 4
+	// alternateEntrySize is one ae entry: the address as 16 bytes (IPv4 mapped) and the port, big endian.
+	alternateEntrySize = 18
 )
 
 // NegBit is a position in the 64-bit negotiation sets of WP-NEG: the x=<16 hex> item a client adds to ClientHeader
@@ -85,6 +90,7 @@ const (
 	NegSpc   NegBit = 23 // r18 cold connect: with trm, the relay serves CONNECT streams sent before the session's 200
 	NegUtm   NegBit = 24 // UDP-TERM (docs/design/UDP-TERM.md): with trm, the relay terminates UDP flows on CONNECT-UDP requests
 	NegUfec  NegBit = 25 // UDP-TERM loss repair (udpterm_fec.go): with utm, FEC on terminated flows' own context IDs
+	NegAlt   NegBit = 26 // 备用服务器地址 (security review M6): the relay sends its alternate addresses (ae) inside the tunnel
 	// NegRC is R18 robustness's PROPOSAL (not assigned by the lead yet; a high position so it cannot collide with a
 	// lane taking the next free one): reliable carriage, the session's envelopes as capsules on the request stream
 	// under a loss-tolerant controller (reliable_carriage.go). HTTPS/3 only.
@@ -102,7 +108,7 @@ var negBitNames = [...]string{
 	NegMorph: "morph", NegCW: "cw", NegCMR: "cmr", NegPQR: "pqr", NegBoot: "boot", NegCH: "ch", NegHop: "hop",
 	NegTCC: "tcc", NegWSH: "wsh", NegRot: "rot", NegShp: "shp", NegPrs: "prs", NegRel: "rel",
 	NegBB3: "bb3", NegPQI: "pqi", NegFEC: "fec", NegDup: "dup", NegSpl: "spl", NegEV4: "ev4", NegE4C: "e4c", NegTrm: "trm", NegBB1: "bb1", NegSpc: "spc",
-	NegUtm: "utm", NegUfec: "ufec",
+	NegUtm: "utm", NegUfec: "ufec", NegAlt: "alt",
 	NegOrd: "ord", NegRC: "rc",
 }
 
@@ -316,8 +322,8 @@ func ParseRelayHeaders(header http.Header, client ClientFeatures) RelayFeatures 
 }
 
 // dropUngranted clears the optional items whose position e does not grant:
-// hs, he, v6p and hr belong to hop, hops to ch, cg to cmr. tw has no position
-// (it is DESIGN14 P3's endpoint) and stays.
+// hs, he, v6p and hr belong to hop, hops to ch, cg to cmr, ae to alt. tw has no
+// position (it is DESIGN14 P3's endpoint) and stays.
 func (e *RelayExtras) dropUngranted() {
 	if !e.Granted.Has(NegHop) {
 		e.HopSecret, e.HopEpoch, e.V6Prefix, e.HopPorts = [HopSecretSize]byte{}, 0, netip.Prefix{}, PortRange{}
@@ -327,6 +333,9 @@ func (e *RelayExtras) dropUngranted() {
 	}
 	if !e.Granted.Has(NegCMR) {
 		e.CoverGrant = 0
+	}
+	if !e.Granted.Has(NegAlt) {
+		e.Alternates = [MaxRelayAlternates]netip.AddrPort{}
 	}
 }
 
@@ -422,6 +431,71 @@ type RelayExtras struct {
 	// Twin is the tw item: the address of the relay's Origin Twin endpoint
 	// (DESIGN14 P3 shape T). The zero AddrPort means absent.
 	Twin netip.AddrPort
+	// Alternates is the ae item, belonging to alt: the relay's alternate addresses (备用服务器地址), the same relay
+	// identity and keys at other addresses, in the relay's order; zero entries are absent and come last. Sent inside
+	// the tunnel only, to an authorized session that asked for alt, so no code carries them (security review M6).
+	// The item is base64url (no padding) of alternateEntrySize bytes per entry.
+	Alternates [MaxRelayAlternates]netip.AddrPort
+}
+
+// AlternateList returns e's alternates.
+func (e RelayExtras) AlternateList() []netip.AddrPort {
+	var out []netip.AddrPort
+	for _, a := range e.Alternates {
+		if a.IsValid() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// validAlternate reports whether a may be an ae entry: a port, no zone, not IPv4-mapped, and not unspecified,
+// multicast or link-local. Loopback and private addresses pass: the client drops an alternate whose scope differs
+// from its primary's (core/wg alternates.go).
+func validAlternate(a netip.AddrPort) bool {
+	addr := a.Addr()
+	return a.IsValid() && a.Port() != 0 && addr.Zone() == "" && !addr.Is4In6() && !addr.IsUnspecified() &&
+		!addr.IsMulticast() && !addr.IsLinkLocalUnicast() && !addr.IsLinkLocalMulticast()
+}
+
+// formatAlternates encodes the valid, distinct entries of list, or "" when there is none.
+func formatAlternates(list [MaxRelayAlternates]netip.AddrPort) string {
+	var raw []byte
+	var seen []netip.AddrPort
+	for _, a := range list {
+		if !validAlternate(a) || slices.Contains(seen, a) {
+			continue
+		}
+		seen = append(seen, a)
+		addr := a.Addr().As16()
+		raw = append(raw, addr[:]...)
+		raw = binary.BigEndian.AppendUint16(raw, a.Port())
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// parseAlternates decodes an ae value: 1 to MaxRelayAlternates valid, distinct entries.
+func parseAlternates(v string) (out [MaxRelayAlternates]netip.AddrPort, ok bool) {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(v)
+	if err != nil || len(raw) == 0 || len(raw)%alternateEntrySize != 0 || len(raw)/alternateEntrySize > MaxRelayAlternates {
+		return out, false
+	}
+	for i := range len(raw) / alternateEntrySize {
+		entry := raw[i*alternateEntrySize : (i+1)*alternateEntrySize]
+		addr := netip.AddrFrom16([16]byte(entry[:16]))
+		if addr.Is4In6() {
+			addr = addr.Unmap()
+		}
+		a := netip.AddrPortFrom(addr, binary.BigEndian.Uint16(entry[16:]))
+		if !validAlternate(a) || slices.Contains(out[:i], a) {
+			return [MaxRelayAlternates]netip.AddrPort{}, false
+		}
+		out[i] = a
+	}
+	return out, true
 }
 
 // Header formats e. Present is implied. Invalid optional items (a prefix that
@@ -462,6 +536,10 @@ func (e RelayExtras) Header() string {
 	if validTwin(e.Twin) {
 		b.WriteString(", tw=")
 		b.WriteString(e.Twin.String())
+	}
+	if ae := formatAlternates(e.Alternates); ae != "" {
+		b.WriteString(", ae=")
+		b.WriteString(ae)
 	}
 	return b.String()
 }
@@ -524,6 +602,11 @@ func ParseRelayExtras(value string) RelayExtras {
 			return RelayExtras{}
 		}
 		e.Twin = twin
+	}
+	if v, present := items["ae"]; present {
+		if e.Alternates, ok = parseAlternates(v); !ok {
+			return RelayExtras{}
+		}
 	}
 	return e
 }
