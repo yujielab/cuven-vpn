@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/rome"
+	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
 // romeLostWait is how long a flow whose stream failed waits to learn whether its session lost the connection (and
@@ -174,9 +175,10 @@ func (f *romeTCPFlow) pump() {
 	var scratch *[]byte // the pump's own buffer once the flow is not resumable
 	defer func() {
 		if scratch != nil {
-			romeBuffers.Put(scratch)
+			romePutChunk(scratch)
 		}
 	}()
+	bulkOK, bulk := exp.On(romeBulkReadExp), false // bulk: the last read was large (bulkread-relay)
 	for {
 		f.mu.Lock()
 		for f.out == nil && !f.done && (!f.resumable || f.chunks.n >= f.limit || !f.sess.bufferRoom()) {
@@ -189,15 +191,20 @@ func (f *romeTCPFlow) pump() {
 		keep := f.resumable
 		var dst []byte
 		if keep {
-			dst = f.chunks.space()
+			dst = f.chunks.space(bulk)
 		} else {
+			if scratch != nil && (cap(*scratch) == romeBulkBuffer) != bulk {
+				romePutChunk(scratch)
+				scratch = nil
+			}
 			if scratch == nil {
-				scratch = romeBuffers.Get().(*[]byte)
+				scratch = romeGetChunk(bulk)
 			}
 			dst = (*scratch)[:cap(*scratch)]
 		}
 		f.mu.Unlock()
 		n, err := f.dest.Read(dst)
+		bulk = bulkOK && (n == len(dst) || n >= romeCopyBuffer)
 		if n > 0 {
 			if !f.sess.downlink(n) {
 				return
@@ -487,7 +494,7 @@ func (f *romeTCPFlow) releaseIfSilent() {
 	f.end(false)
 }
 
-// keepLocked keeps the n bytes the pump just read into f.chunks.space(); f.mu is held. On a live stream, a flow that
+// keepLocked keeps the n bytes the pump just read into f.chunks.space; f.mu is held. On a live stream, a flow that
 // would go over its own buffer or the session's or server's bound stops being resumable and keeps its speed. A
 // detached flow keeps them: its reads wait for room (pump), so it goes over by at most one read.
 func (f *romeTCPFlow) keepLocked(n int) {
@@ -523,15 +530,15 @@ type romeChunks struct {
 // romeChunkMinRead is the least free room in the last buffer worth reading into; below it the pump takes a new one.
 const romeChunkMinRead = 4 << 10
 
-// space returns room to read into after the last kept byte. The caller reads into it and then calls grow, or
-// leaves it unused.
-func (c *romeChunks) space() []byte {
+// space returns room to read into after the last kept byte, in a new buffer of romeBulkBuffer bytes when bulk and
+// one is needed. The caller reads into it and then calls grow, or leaves it unused.
+func (c *romeChunks) space(bulk bool) []byte {
 	if k := len(c.list); k > 0 {
 		if last := *c.list[k-1]; cap(last)-len(last) >= romeChunkMinRead {
 			return last[len(last):cap(last)]
 		}
 	}
-	bp := romeBuffers.Get().(*[]byte)
+	bp := romeGetChunk(bulk)
 	*bp = (*bp)[:0]
 	c.list = append(c.list, bp)
 	return (*bp)[:cap(*bp)]
@@ -583,11 +590,37 @@ func (c *romeChunks) drop() {
 	*c = romeChunks{}
 }
 
-// romePutChunk returns a buffer to romeBuffers at its full length, as the pool's other users take them.
+// romeGetChunk takes a downlink buffer: romeBulkBuffer bytes when bulk, else romeCopyBuffer.
+func romeGetChunk(bulk bool) *[]byte {
+	if bulk {
+		return romeBulkBuffers.Get().(*[]byte)
+	}
+	return romeBuffers.Get().(*[]byte)
+}
+
+// romePutChunk returns a buffer to its pool (romeBuffers or romeBulkBuffers, by its size) at its full length, as the
+// pools' other users take them.
 func romePutChunk(bp *[]byte) {
 	*bp = (*bp)[:cap(*bp)]
+	if cap(*bp) == romeBulkBuffer {
+		romeBulkBuffers.Put(bp)
+		return
+	}
 	romeBuffers.Put(bp)
 }
+
+// bulkread-relay (rome-cpu2): a flow's downlink is read from the destination into 128 KiB buffers instead of 32 KiB
+// while its reads come back large (a read that fills its room or returns at least romeCopyBuffer bytes); a smaller
+// read goes back to 32 KiB buffers, so an idle or interactive flow keeps the small ones. Each read is then also one
+// http3 DATA frame and one wakeup of the QUIC connection's goroutine (and one of the pump when the packer has taken
+// it): at max download a quarter of the reads and handoffs per byte. The bytes, the resume buffer's bound and what is
+// acknowledged are unchanged.
+const romeBulkReadExp = "bulkread-relay"
+
+// romeBulkBuffer is a bulk read's buffer size (bulkread-relay).
+const romeBulkBuffer = 128 << 10
+
+var romeBulkBuffers = sync.Pool{New: func() any { b := make([]byte, romeBulkBuffer); return &b }}
 
 // romeBudget is a bound on resume buffer bytes, shared by flows.
 type romeBudget struct {
