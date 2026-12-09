@@ -81,3 +81,45 @@ Warm connect takes 1 RTT, with the switch off and on:
 - **Archive lab, n=10, at 150 ms RTT:** 标准 151.73 ms, TUIC 151.66.
 
 Solomon is at the limit in every case. Its secondary metric (recovery after an outage) is outside this task.
+
+## 4. Stealth cell: the browser-template opening (SGT 2026-12-09)
+
+All numbers here are in-process. Every arm runs against headless Chromium loading the same relay's decoy site over
+HTTP/3, through the test forwarder (100 ms RTT, a 1 s window), n=30 per arm. The classifier is the advlab battery
+(`TestSpeculativeOpeningTell`, `CUVEN_SPEC_TELL_K`).
+
+**Opening AUC against Chromium** (the first K records; 95 % intervals in the run's TELL.md):
+
+| Arm | first 2 | first 4 | first 6 | first 8 | first 10 | first 15 | opening (30) |
+|---|---|---|---|---|---|---|---|
+| Solomon off | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| template (`CUVEN_BROWSER_OPENING=1`) | 0.883 | 0.872 | 0.856 | 0.963 | 0.983 | 0.983 | 0.983 |
+| template + Chrome QUIC persona | 0.841 | 0.813 | 0.806 | 0.956 | 0.972 | 1.000 | 1.000 |
+| HY2-Salamander (v2.14.0) | 1.000 | 0.999 | 0.983 | 0.999 | 0.999 | 1.000 | 1.000 |
+
+The existing tools on their own (persona, the 智能 neural shaper, both) stay at 1.000.
+
+**What the template does.**
+- **Sizes:** its Initial datagrams are 1250 B, Chromium's size, instead of quic-go's 1200. With that, the first 6
+  records match Chromium's sizes.
+- **First divergence:** the client flight after the handshake. Solomon sends 3 datagrams there (about 45 B, then about
+  900 B: the CONNECT-UDP request with the coalesced WireGuard handshake), where Chromium sends 2 (1250 + 467).
+- **Second divergence:** the relay's padded answer is 5 datagrams, where the decoy answers with 2.
+- **Residual tell:** in the first 2 records, the sizes are equal, so the classifier can only be reading the timing
+  between the two Initials, which is how the two stacks pace them.
+
+**Cost.**
+- **Latency:** no added round trip.
+- **Bytes:** about 150 B per connection.
+- **Small-MTU paths:** a 1250 B Initial does not cross a 1280-byte MTU (IPv6's minimum, a 464XLAT path to an IPv4
+  relay). On such a path the QUIC attempt fails and Solomon falls back to its TCP carrier, as Chromium falls back to
+  TCP. Solomon keeps 1200 for that reason when the switch is off. The fallback time on such paths has not been
+  measured.
+
+**Reality arm** (`scripts/lab/final-tell-reality.sh`, called by final-tell.sh as root). VLESS-Reality-Vision is
+compared against Chromium over TLS/TCP to the same site, served by `cuven-advlab site`. Status in this container:
+- The xray Reality server and client connect in the namespace.
+- Chromium loads the site over TCP through Reality's fallback.
+- tcpdump captured packets only intermittently here; most runs got 0, even without a filter. The script retries each
+  capture 3 times, then stops rather than score an empty trace.
+- It needs one `TELL_N=5` smoke run on a lab host before the final run.

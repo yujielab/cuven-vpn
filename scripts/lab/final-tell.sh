@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# The speculative first flight's opening-classifier tell check, for the single final run (lead, SGT 2026-12-09).
-# The switch (CUVEN_SPECULATIVE / -tcp-termination-speculative) stays off by default until this decides it.
+# The stealth cell and the speculative first flight's tell check, for the single final run (lead, SGT 2026-12-09):
+# each protocol's opening against the real browser traffic it imitates, on opening AUC (advlab battery).
+#   - HTTP/3 arms (in process, below): Solomon off, spec, template (the browser-template opening), HY2-Salamander
+#     (when FIELDLAB_BIN/hysteria exists), each against headless Chromium over HTTP/3 to the same server.
+#   - Reality arm (final-tell-reality.sh, as root): VLESS-Reality-Vision against Chromium over TLS/TCP to the same
+#     site; skipped with a note when not root or xray is missing.
+# The speculative switch stays off by default until this decides it; the stealth cell is a lead only if Solomon's
+# opening AUC (template arm) beats Reality's against their browsers.
 #
 #   scripts/lab/final-tell.sh check        # what it needs on this host, and the plan
 #   scripts/lab/final-tell.sh OUT          # the check (final.sh standalone OUT final-tell.sh); "run OUT" is the same
@@ -10,9 +16,11 @@
 #
 # What it measures (core/wg/tcpterm_speculative_tell_test.go, TestSpeculativeOpeningTell): a cold connect's first
 # WINDOW as an on-path observer sees it at the wg test forwarder (100 ms round trip, UDP payload sizes and times),
-# for three arms against the same in-process relay serving a generated decoy site:
+# for these arms against the same in-process relay serving a generated decoy site:
 #   off      Solomon 标准 with TCP-TERM, obf:1, the speculative first flight off;
 #   spec     the same with it on (the final row's switch);
+#   template off plus the browser-template opening (wg.SetBrowserOpening; final row env CUVEN_BROWSER_OPENING=1);
+#   hy2      Hysteria 2 with Salamander through the same forwarder (FIELDLAB_BIN/hysteria; left out without it);
 #   browser  headless Chromium loading the decoy site over HTTP/3 (a real browser opening, same server).
 # The advlab battery (classify.Best: logistic, stumps; 5 folds, bootstrap 95 % interval) scores spec vs off,
 # off vs browser and spec vs browser, on the Opening features and on every feature set.
@@ -22,16 +30,20 @@
 # already at the ceiling, this check cannot show a change in either direction: report it as undecided, not a pass.
 #
 # Needs: Go (the repository's toolchain), Chromium (CUVEN_CHROMIUM, default Playwright's
-# /opt/pw-browsers/chromium-1243/chrome-linux64/chrome), one non-loopback IPv4 address on the host. No root, no
-# network namespaces, no rivals; it can run beside the matrix but is better run before or after it (CPU timing).
-# Time: about 1.6 s per round of three arms; TELL_N=100 rounds and two windows ≈ 6 min plus the build: 0.1 h in
-# final.sh's STANDALONE. Host: Chromium must be installed (see Needs); run under sudo it needs the same Go on PATH.
+# /opt/pw-browsers/chromium-1243/chrome-linux64/chrome), one non-loopback IPv4 address on the host; for the rival
+# arms FIELDLAB_BIN/hysteria and FIELDLAB_BIN/xray (build-rivals.sh), and for the Reality arm root, ip, tc and
+# tcpdump. Better run before or after the matrix than beside it (CPU timing).
+# Time: about 5.5 s per round of the five HTTP/3 arms, TELL_N=100 at two windows ≈ 19 min; the Reality arm ≈ 9 min;
+# with the build ≈ 0.5 h (final.sh STANDALONE final-tell.sh:0.5). Run under sudo it needs the same Go on PATH.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 N=${TELL_N:-100}
 WINDOWS=${TELL_WINDOWS:-"350ms 1s"}
 OBF=${TELL_OBF:-1}
 CHROMIUM=${CUVEN_CHROMIUM:-/opt/pw-browsers/chromium-1243/chrome-linux64/chrome}
+BIN=${FIELDLAB_BIN:-$HOME/.cache/cuven-fieldlab/bin}
+ARMS=${TELL_ARMS:-off,spec,template,browser}
+[ -x "$BIN/hysteria" ] && [ -z "${TELL_ARMS:-}" ] && ARMS+=",hy2"
 
 check() {
 	local ok=0
@@ -46,7 +58,12 @@ check() {
 		echo "missing: a non-loopback IPv4 address (the device's destination in the test)" >&2
 		ok=1
 	fi
-	echo "plan: N=$N rounds of off, spec, browser; windows: $WINDOWS; Solomon obfuscation level $OBF"
+	echo "plan: N=$N rounds of $ARMS; windows: $WINDOWS; Solomon obfuscation level $OBF"
+	if [ "$(id -u)" = 0 ] && [ -x "$BIN/xray" ]; then
+		echo "reality arm: yes ($BIN/xray)"
+	else
+		echo "reality arm: skipped (needs root and $BIN/xray)"
+	fi
 	return $ok
 }
 
@@ -74,6 +91,7 @@ check)
 		echo "window $w: $N rounds" >&2
 		(cd "$ROOT/core" && CUVEN_SPEC_TELL=1 CUVEN_SPEC_TELL_N="$N" CUVEN_SPEC_TELL_WINDOW="$w" \
 			CUVEN_SPEC_TELL_OBF="$OBF" CUVEN_CHROMIUM="$CHROMIUM" CUVEN_SPEC_TELL_OUT="$out/w$w" \
+			CUVEN_SPEC_TELL_ARMS="$ARMS" CUVEN_SPEC_TELL_K=2,6,10 CUVEN_HYSTERIA="$BIN/hysteria" \
 			go test -tags advlab -count=1 -timeout 3h -run '^TestSpeculativeOpeningTell$' -v ./wg) >"$out/w$w.log" 2>&1 || {
 			echo "window $w failed: see $out/w$w.log" >&2
 			exit 1
@@ -83,6 +101,14 @@ check)
 			exit 1
 		}
 	done
+	reality=""
+	if [ "$(id -u)" = 0 ] && [ -x "$BIN/xray" ]; then
+		if TELL_N="$N" FIELDLAB_BIN="$BIN" CUVEN_CHROMIUM="$CHROMIUM" "$ROOT/scripts/lab/final-tell-reality.sh" "$out/reality" >"$out/reality.log" 2>&1; then
+			reality="$out/reality"
+		else
+			echo "the Reality arm failed: see $out/reality.log" >&2
+		fi
+	fi
 	# The summaries at the top of OUT, for final.sh merge.
 	{
 		echo "# final-tell: the speculative first flight's opening-classifier tell check"
@@ -95,6 +121,12 @@ check)
 			echo
 			sed -n '/^| Pair/,$p' "$out/w$w/TELL.md"
 		done
+		echo
+		if [ -n "$reality" ]; then
+			cat "$reality/reality.md"
+		else
+			echo "Reality arm: not run (needs root and $BIN/xray, or it failed: see reality.log)."
+		fi
 	} >"$out/final-tell.md"
 	{
 		printf '{"commit":"%s","n":%s,"windows":{' "$(cat "$out/COMMIT")" "$N"
@@ -103,7 +135,7 @@ check)
 			printf '%s"%s":%s' "$sep" "$w" "$(cat "$out/w$w/TELL.json")"
 			sep=","
 		done
-		printf '}}\n'
+		printf '},"reality":%s}\n' "$([ -n "$reality" ] && cat "$reality/reality.json" || echo null)"
 	} >"$out/final-tell.json"
 	cat "$out/final-tell.md"
 	;;

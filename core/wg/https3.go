@@ -333,6 +333,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	// The persona's Initial size (1280 in builtin.json) would bring back the 1280-byte path MTU failure: capped at
 	// 1200 as the speed test caps it (a stated persona residual: its first flight is 1200 B).
 	quicConfig.InitialPacketSize = min(quicConfig.InitialPacketSize, quicInitialPacketSize)
+	applyBrowserOpening(quicConfig) // the browser-template opening (browser_opening.go), off by default
 	// LOSSY-5 careful resume: start from the window last measured to this relay on this network.
 	var resume *carrierResume
 	if CarefulResume() {

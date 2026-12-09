@@ -404,3 +404,6 @@ func (p *notFoundPage) Write(b []byte) (int, error) {
 }
 
 func (p *notFoundPage) Unwrap() http.ResponseWriter { return p.ResponseWriter }
+
+// Handler serves the site as the relay's decoy does (the lab's tell check serves it over TLS on TCP too).
+func (s *GeneratedSite) Handler() http.Handler { return generatedSiteHandler(s) }

@@ -4,13 +4,20 @@ package wg
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -91,6 +98,8 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 		SetSpeculativeFirstFlight(arm == "spec")
 		// Stealth arms: off plus the Chrome QUIC persona, plus the 智能 neural size shaper, or both.
 		persona := strings.Contains(arm, "persona")
+		SetBrowserOpening(strings.Contains(arm, "template"))
+		defer SetBrowserOpening(false)
 		chrometls.SetQUICPersona(persona)
 		defer chrometls.SetQUICPersona(false)
 		echo := specEchoServer(t)
@@ -118,7 +127,13 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 		env.quic.observe.Store(&observe)
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 		defer cancel()
+		if arm == "hy2" {
+			// Hysteria 2 with Salamander behind its own forwarder (same delay, same observer).
+			env.quic.observe.Store(nil)
+			tellHysteria(t, ctx, &observe, echo)
+		}
 		switch arm {
+		case "hy2":
 		case "browser":
 			profile := t.TempDir()
 			port := strconv.Itoa(int(env.endpoint.Port()))
@@ -163,7 +178,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-		case "off", "spec", "persona", "shaper", "persona-shaper":
+		case "off", "spec", "persona", "shaper", "persona-shaper", "template", "template-persona":
 			cfg := env.cfg
 			cfg.Obfuscation = obf
 			if strings.Contains(arm, "shaper") {
@@ -235,16 +250,29 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 	var rows []row
 	var pairs [][2]string
 	for _, p := range [][2]string{{"spec", "off"}, {"off", "browser"}, {"spec", "browser"}, {"off", "h3"}, {"spec", "h3"},
-		{"persona", "browser"}, {"shaper", "browser"}, {"persona-shaper", "browser"}} {
+		{"persona", "browser"}, {"shaper", "browser"}, {"persona-shaper", "browser"},
+		{"template", "browser"}, {"template-persona", "browser"}, {"template", "off"}, {"hy2", "browser"}} {
 		if traces[p[0]] != nil && traces[p[1]] != nil {
 			pairs = append(pairs, p)
 		}
 	}
+	featureSets := []struct {
+		name string
+		f    classify.Features
+	}{{"opening", classify.Opening}, {"all", all}}
+	// CUVEN_SPEC_TELL_K: also the opening's first K records only (sizes with directions, and gaps), for each K
+	// listed: how far into the opening a classifier must read to tell the arms apart.
+	if v := os.Getenv("CUVEN_SPEC_TELL_K"); v != "" {
+		for _, ks := range strings.Split(v, ",") {
+			k, _ := strconv.Atoi(ks)
+			featureSets = append(featureSets, struct {
+				name string
+				f    classify.Features
+			}{fmt.Sprintf("first %d", k), openingFirst(k)})
+		}
+	}
 	for _, pair := range pairs {
-		for _, fs := range []struct {
-			name string
-			f    classify.Features
-		}{{"opening", classify.Opening}, {"all", all}} {
+		for _, fs := range featureSets {
 			model, r, err := classify.Best(classify.Samples(fs.f, traces[pair[0]], traces[pair[1]]), 5, 200, 1)
 			if err != nil {
 				t.Fatal(err)
@@ -290,4 +318,146 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], " | ")
+}
+
+// openingFirst is classify.Opening read over the first k records only.
+func openingFirst(k int) classify.Features {
+	return func(t *trace.Trace) []float64 {
+		v := make([]float64, 2*k)
+		for i, r := range t.Records {
+			if i == k {
+				break
+			}
+			v[i] = float64(r.Size) * float64(r.Dir)
+			if i > 0 {
+				v[k+i] = (r.T - t.Records[i-1].T).Seconds() * 1000
+			}
+		}
+		return v
+	}
+}
+
+// tellHysteria runs one Hysteria 2 (Salamander) opening: a server on loopback behind a forwarder with specDelay each
+// way whose datagrams observe sees, a client started with a SOCKS5 listener, and the arm's workload (one TCP
+// connection to echo through SOCKS5: 517 bytes each way). CUVEN_HYSTERIA names the binary (scripts/lab
+// build-rivals.sh builds it).
+func tellHysteria(t *testing.T, ctx context.Context, observe *func(up bool, size int), echo string) {
+	t.Helper()
+	binary := os.Getenv("CUVEN_HYSTERIA")
+	if binary == "" {
+		t.Skip("CUVEN_HYSTERIA names the hysteria binary for the hy2 arm")
+	}
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	writeTellCert(t, certFile, keyFile)
+	serverUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverAddr := serverUDP.LocalAddr().(*net.UDPAddr).AddrPort()
+	_ = serverUDP.Close() // hysteria binds it
+	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd := itestForward(t, front, serverAddr)
+	fwd.delay.Store(int64(specDelay))
+	fwd.observe.Store(observe)
+	socks, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socksAddr := socks.Addr().String()
+	_ = socks.Close()
+	server := fmt.Sprintf("listen: %s\ntls:\n  cert: %s\n  key: %s\nauth:\n  type: password\n  password: tell\n"+
+		"obfs:\n  type: salamander\n  salamander:\n    password: tellobfs\n", serverAddr, certFile, keyFile)
+	client := fmt.Sprintf("server: %s\nauth: tell\ntls:\n  sni: %s\n  insecure: true\n"+
+		"obfs:\n  type: salamander\n  salamander:\n    password: tellobfs\nsocks5:\n  listen: %s\n",
+		front.LocalAddr(), testServerName, socksAddr)
+	for name, body := range map[string]string{"server.yaml": server, "client.yaml": client} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := exec.CommandContext(ctx, binary, "server", "-c", filepath.Join(dir, "server.yaml"))
+	srv.Env = append(os.Environ(), "HYSTERIA_DISABLE_UPDATE_CHECK=1")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+	time.Sleep(300 * time.Millisecond) // the server's listener
+	cli := exec.CommandContext(ctx, binary, "client", "-c", filepath.Join(dir, "client.yaml"))
+	cli.Env = append(os.Environ(), "HYSTERIA_DISABLE_UPDATE_CHECK=1")
+	if err := cli.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cli.Process.Kill(); _ = cli.Wait() })
+	var conn net.Conn
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if conn, err = socks5Dial(socksAddr, echo); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hysteria SOCKS5: %v", err)
+		}
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := conn.Write(make([]byte, 517)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(conn, make([]byte, 517)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// socks5Dial opens target through a SOCKS5 proxy without authentication.
+func socks5Dial(proxy, target string) (net.Conn, error) {
+	c, err := net.DialTimeout("tcp4", proxy, time.Second)
+	if err != nil {
+		return nil, err
+	}
+	ap, err := netip.ParseAddrPort(target)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	ip := ap.Addr().As4()
+	req := append([]byte{5, 1, 0, 5, 1, 0, 1}, ip[:]...)
+	req = append(req, byte(ap.Port()>>8), byte(ap.Port()))
+	if _, err := c.Write(req); err != nil {
+		c.Close()
+		return nil, err
+	}
+	reply := make([]byte, 2+10)
+	if _, err := io.ReadFull(c, reply); err != nil || reply[1] != 0 || reply[3] != 0 {
+		c.Close()
+		return nil, fmt.Errorf("socks5 refused: % x %v", reply, err)
+	}
+	return c, nil
+}
+
+// writeTellCert writes a self-signed ECDSA certificate for testServerName.
+func writeTellCert(t *testing.T, certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: testServerName},
+		DNSNames: []string{testServerName}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
