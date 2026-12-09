@@ -247,9 +247,9 @@ func TestTCPTermNotOfferedWithRemoteUpstream(t *testing.T) {
 // WireGuard); a session whose 128 places are taken closes its longest-idle stream for a newcomer instead (R1).
 func TestTCPTermLimits(t *testing.T) {
 	// R1's formula at the 32 KiB copy buffers it was written for (TestTCPTermLimitsBuffer covers larger ones).
-	saved := TCPTermCopyBuffer
-	TCPTermCopyBuffer = 32 << 10
-	t.Cleanup(func() { TCPTermCopyBuffer = saved })
+	saved := TCPTermCopyBuffer.Load()
+	TCPTermCopyBuffer.Store(32 << 10)
+	t.Cleanup(func() { TCPTermCopyBuffer.Store(saved) })
 	term := newTCPTermination(1, 3*tcpTermStreamCost, newEgressPolicy(), nil)
 	if term.limit != 3 {
 		t.Fatalf("limit %d, want min(1 × 128, budget / 64 KiB) = 3", term.limit)
@@ -872,9 +872,9 @@ func TestTCPTermBoundExitRefusesOwnAddress(t *testing.T) {
 
 // A larger copy buffer counts its real cost against the global cap: 2 × TCPTermCopyBuffer per stream.
 func TestTCPTermLimitsBuffer(t *testing.T) {
-	saved := TCPTermCopyBuffer
-	TCPTermCopyBuffer = 64 << 10
-	t.Cleanup(func() { TCPTermCopyBuffer = saved })
+	saved := TCPTermCopyBuffer.Load()
+	TCPTermCopyBuffer.Store(64 << 10)
+	t.Cleanup(func() { TCPTermCopyBuffer.Store(saved) })
 	if term := newTCPTermination(1, 6*tcpTermStreamCost, newEgressPolicy(), nil); term.limit != 3 {
 		t.Fatalf("limit %d, want budget / 128 KiB = 3", term.limit)
 	}

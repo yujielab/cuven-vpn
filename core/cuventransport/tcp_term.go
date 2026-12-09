@@ -52,8 +52,9 @@ var TCPTermDestinationCC = "bbr"
 
 // TCPTermCopyBuffer is each direction's copy buffer (r17, -tcp-termination-buffer): 64 KiB by default (32 KiB before),
 // so one read from a fast destination fills larger QUIC stream writes with half the system calls. Set before the
-// relay starts; the pool takes the value at first use.
-var TCPTermCopyBuffer = 64 << 10
+// relay starts; the pool takes the value at first use. Atomic: a test may change it while another test's handlers
+// still allocate buffers.
+var TCPTermCopyBuffer = func() *atomic.Int64 { var n atomic.Int64; n.Store(64 << 10); return &n }()
 
 // TCPTermReadAhead (Solomon CPU, -tcp-termination-readahead; off by default) reads each CONNECT stream's upload
 // through quic-go patch 44 (http3.Stream.SetReadAhead), as Rome's readahead-relay does for its flows: the client
@@ -92,7 +93,7 @@ type tcpTermination struct {
 // newTCPTermination returns the relay-wide state for maxPeers sessions: the global cap is min(maxPeers × 128,
 // carrierWindowBudget() / 64 KiB) streams (R1: from host memory).
 func newTCPTermination(maxPeers int, budget int64, egress *egressPolicy, counters *RelayCounters) *tcpTermination {
-	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*int64(TCPTermCopyBuffer)))
+	limit := min(int64(maxPeers)*tcpTermSessionStreams, budget/max(tcpTermStreamCost, 2*TCPTermCopyBuffer.Load()))
 	dialer := tcpTermDialer()
 	return &tcpTermination{
 		limit: max(limit, 1), holders: map[*tcpTermSession]struct{}{}, egress: egress, counters: counters, now: time.Now,
@@ -401,7 +402,7 @@ func refuseConnect(w http.ResponseWriter, status int) {
 	_ = http.NewResponseController(w).Flush()
 }
 
-var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, max(TCPTermCopyBuffer, 4<<10)); return &b }}
+var tcpTermBuffers = sync.Pool{New: func() any { b := make([]byte, max(int(TCPTermCopyBuffer.Load()), 4<<10)); return &b }}
 
 // splice copies both ways until both are done or ctx ends: a FIN becomes a FIN (stream close, CloseWrite), an
 // error or a cancellation an abort of both sides (RST_STREAM, a TCP reset).
