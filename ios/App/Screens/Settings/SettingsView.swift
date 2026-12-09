@@ -37,7 +37,7 @@ struct SettingsView: View {
     @State private var unlockHaptics = 0
 
     var body: some View {
-        PanelPage("设置", eyebrow: eyebrow, description: "改完后点「保存」。", level: .root) {
+        PanelPage("设置", eyebrow: eyebrow, description: "改完后点「保存设置」。", level: .root) {
             banners
         } content: {
             connectionSection
