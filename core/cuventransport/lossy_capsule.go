@@ -45,12 +45,15 @@ type LossyMeter struct {
 	reliable, primed bool
 }
 
-// NewLossyMeter returns a meter with the switch's threshold, or nil when the switch is off.
+// NewLossyMeter returns a meter with the switch's threshold, or nil when the switch is off. A new meter starts
+// reliable, until its first sample: an inner sender's slow start that meets the path's raw loss before the first
+// sample is cut to a small window it then regains slowly (the repro's bimodal 2 vs 12 Mbit/s); on a clean path the
+// first quarter second of capsules costs nothing.
 func NewLossyMeter() *LossyMeter {
 	if lossyCapsuleThreshold <= 0 {
 		return nil
 	}
-	return &LossyMeter{threshold: lossyCapsuleThreshold}
+	return &LossyMeter{threshold: lossyCapsuleThreshold, reliable: true}
 }
 
 const (
@@ -81,6 +84,7 @@ func (m *LossyMeter) Reliable(now time.Time, stats func() (sent, lost uint64)) b
 	sample := min(float64(dl)/float64(ds), 1)
 	if !m.primed {
 		m.rate, m.primed = sample, true
+		m.reliable = sample > m.threshold/2 // the first sample decides the start's state
 	} else {
 		m.rate += lossyMeterAlpha * (sample - m.rate)
 	}

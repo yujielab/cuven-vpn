@@ -55,11 +55,11 @@ func TestLossyMeter(t *testing.T) {
 		now = now.Add(lossyMeterInterval)
 		return m.Reliable(now, stats)
 	}
-	if step(0, 0) { // the first read only primes the counts
-		t.Fatal("reliable before a sample")
+	if !step(0, 0) { // the first read only primes the counts; a new meter starts reliable
+		t.Fatal("not reliable before a sample")
 	}
 	if step(100, 1) {
-		t.Fatal("1 % loss turned it on")
+		t.Fatal("a first sample of 1 % loss kept it on")
 	}
 	reliable := false
 	for range 20 {
@@ -68,11 +68,11 @@ func TestLossyMeter(t *testing.T) {
 	if !reliable {
 		t.Fatal("10 % loss did not turn it on")
 	}
-	if !step(5, 0) { // too few packets: no sample, the state holds
-		t.Fatal("a short window changed the state")
-	}
 	if !m.Reliable(now.Add(time.Millisecond), func() (uint64, uint64) { panic("read within the interval") }) {
 		t.Fatal("state changed within the interval")
+	}
+	if !step(5, 0) { // too few packets: no sample, the state holds
+		t.Fatal("a short window changed the state")
 	}
 	for range 3 {
 		if !step(100, 2) { // 2 %: between half the threshold and the threshold, it stays on
