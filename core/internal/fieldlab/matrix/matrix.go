@@ -696,6 +696,7 @@ func writeSettings(o Options) error {
 func Merge(dirs []string, out string, extraFiles []string) error {
 	var first *settings
 	byKey := map[string]*fieldlab.Scorecard{}
+	joined := map[string]bool{}
 	var rows []Contender
 	for _, d := range dirs {
 		data, err := os.ReadFile(filepath.Join(d, "settings.json"))
@@ -734,6 +735,7 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 			// A path measured in two directories (an added measure, or rows run on another host) joins cell by
 			// cell; the same cell with the same row twice is refused.
 			if prev := byKey[mp.Key]; prev != nil {
+				joined[mp.Key] = true
 				for _, c := range sc.Cells {
 					if err := joinCellMode(prev, c, Supersede); err != nil {
 						return fmt.Errorf("path %s: %w", mp.Key, err)
@@ -754,6 +756,32 @@ func Merge(dirs []string, out string, extraFiles []string) error {
 	if first == nil {
 		return fmt.Errorf("no directories to merge")
 	}
+	// A path joined from several directories (rows run apart: plan's (path, row) jobs, or the rivals' run and the
+	// own rows' run) gets the cell checks a single run applies once every row is in: the void rates against the
+	// reference row, which no single directory could compare. Nothing measured changes; a cell may gain the
+	// not-comparable note.
+	for _, mp := range speed.MatrixPaths() {
+		if sc := byKey[mp.Key]; sc != nil && joined[mp.Key] {
+			for i := range sc.Cells {
+				speed.Judge(&sc.Cells[i], mp.Path)
+			}
+		}
+	}
+	// Rows in a fixed order, whatever order the directories came in: Rome, Solomon, the rivals as DefaultRivals
+	// lists them, then any other row; within a group as first seen.
+	rank := func(name string) int {
+		switch {
+		case strings.HasPrefix(name, "Rome"):
+			return 0
+		case strings.HasPrefix(name, "Solomon"):
+			return 1
+		}
+		if i := slices.Index(DefaultRivals, name); i >= 0 {
+			return 2 + i
+		}
+		return 2 + len(DefaultRivals)
+	}
+	slices.SortStableFunc(rows, func(a, b Contender) int { return rank(a.Name) - rank(b.Name) })
 	var cards []*fieldlab.Scorecard
 	var missing, commits []string
 	for _, mp := range speed.MatrixPaths() {

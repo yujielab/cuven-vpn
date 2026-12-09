@@ -25,7 +25,8 @@ command -v certutil >/dev/null || need+=(libnss3-tools)
 if [ ${#need[@]} -gt 0 ]; then
 	apt-get install -y "${need[@]}" >/dev/null 2>&1 || { apt-get update >/dev/null && apt-get install -y "${need[@]}" >/dev/null; }
 fi
-"$ROOT/scripts/lab/build-rivals.sh" "$BIN"
+# MATRIX_RIVALS=0 (final.sh, for a job with no rival row): the rivals are not built; nothing else needs them.
+[ "${MATRIX_RIVALS:-1}" = 0 ] || "$ROOT/scripts/lab/build-rivals.sh" "$BIN"
 mkdir -p "$OUT"
 # A run that was cut (a session's 2 h job limit, a reclaimed shell) leaves its lab behind: stop its processes and
 # remove its namespaces before resuming, so the new run's bridge names and ports are free.

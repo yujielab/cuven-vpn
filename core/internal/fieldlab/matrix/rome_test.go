@@ -129,9 +129,11 @@ func TestRomeFinalRows(t *testing.T) {
 		t.Fatalf("rows %q: %d, %v", spec, len(rows), err)
 	}
 	all, today := rows[0].(romelab.Rome), rows[1].(romelab.Rome)
-	if all.Name() != "Rome-all" || !all.Reference() || all.RomeCC != "losstol" || !slices.Contains(all.ClientExp, "up-cc=losstol") ||
-		slices.Contains(all.RelayExp, "up-cc=losstol") || !slices.Contains(all.RelayExp, "nofullpad") || slices.Contains(all.ClientExp, "nofullpad") ||
-		!slices.Contains(all.ClientExp, "pipeline") || !slices.Contains(all.RelayExp, "pipeline") {
+	// The switches built into Rome left the list (rome-builtin2); the held ones stay: pmtu1500 on both ends,
+	// nofullpad relay only, procs=1 client only.
+	if all.Name() != "Rome-all" || !all.Reference() || all.Carrier != "auto" || !slices.Contains(all.RelayExp, "nofullpad") ||
+		slices.Contains(all.ClientExp, "nofullpad") || !slices.Contains(all.ClientExp, "procs=1") || slices.Contains(all.RelayExp, "procs=1") ||
+		!slices.Contains(all.ClientExp, "pmtu1500") || !slices.Contains(all.RelayExp, "pmtu1500") {
 		t.Errorf("Rome-all: %+v", all)
 	}
 	if today.Name() != "Rome" || today.Reference() || len(today.ClientExp)+len(today.RelayExp) != 0 {

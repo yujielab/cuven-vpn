@@ -10,17 +10,19 @@
 #   COPYBAR-today.md, COPYBAR-solomon-today.md, COPYBAR-socks.md   today's rows, and Rome's SOCKS client
 #
 #   scripts/lab/final.sh check                    # the switch lists against this checkout, the rows, the rivals
-#   scripts/lab/final.sh plan HOSTS               # each host's paths and its estimated hours
+#   scripts/lab/final.sh plan HOSTS               # each host's (path, row) jobs and its estimated hours
 #   sudo scripts/lab/final.sh run OUT [PATHS]     # the matrix (PATHS: comma list; default all 9)
 #   sudo scripts/lab/final.sh socks OUT [PATHS]   # Rome's SOCKS lab client in the cost cells (same PATHS as run)
-#   sudo scripts/lab/final.sh extra OUT LABEL     # one restricted row (EXTRA_ROWS) on its own paths and measures
+#   sudo scripts/lab/final.sh extra OUT LABEL [PATHS] # one restricted row (EXTRA_ROWS) on its paths (or PATHS of them)
 #   sudo scripts/lab/final.sh standalone OUT NAME # one standalone script (STANDALONE): scripts/lab/NAME OUT
 #   scripts/lab/final.sh merge FINAL OUT [OUT...] # one table and every copy-bar file from all the OUT directories;
 #                                                 # standalone OUTs (no settings.json): summaries to FINAL/standalone/
 #
 # One host: run OUT, socks OUT-socks, merge FINAL OUT OUT-socks. Several hosts (same commit, same machine type): plan
-# N prints each host's commands; copy every OUT directory to one place and merge them all. A cut run resumes when the
-# same command runs again (cuven-matrix checkpoints); -stop-after works as in README.md for capped job sessions.
+# N prints each host's commands, one job per (path, row), so 20-45 hosts finish in 1-2 h; copy every OUT directory to
+# one place and merge them all. RIVALS=" " leaves the rivals out (the own-row run, merged with the rivals' saved
+# OUT directories: docs/research/final-run-runbook.md). A cut run resumes when the same command runs again
+# (cuven-matrix checkpoints); -stop-after works as in README.md for capped job sessions.
 # WG_COST=1 on one host (plan puts it on host 1) also runs core/wg's paced CPU cost cell (Solomon's upload CPU against
 # WireGuard), about 12 min.
 #
@@ -93,7 +95,9 @@ STANDALONE=${STANDALONE:-"
 
 ALL_PATHS=clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock
 MEASURES=down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime
-RIVALS=hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,naive
+# RIVALS: the rival rows, comma-separated; " " (a space) runs none, as FINAL_ROWS=" " runs no own row. The own-row
+# run after the rivals' run (runbook) sets RIVALS=" " and merges with the rivals' saved OUT directories.
+RIVALS=${RIVALS:-hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,naive}
 SOLOMON_BASE="obf:1,transport:0,cc:0"
 # FINAL_ROWS: which of the own rows run (the switched rows are needed by both bars; the defaults only feed
 # COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
@@ -134,6 +138,8 @@ solomon_spec() {
 }
 
 own_rows() { wc -w <<<"$FINAL_ROWS"; }
+rivals() { tr ',' '\n' <<<"$RIVALS" | tr -d '[:space:]' | grep . || true; } # one per line; none for " "
+rival_count() { rivals | grep -c . || true; }
 
 # exp_hint prints, for each env: key whose switch also has a 实验性功能 row (core/mobile/experimental_*.go), the exp:ID
 # that turns it on as the app does: the app's own path, which the run then measures.
@@ -206,8 +212,17 @@ matrix() { # matrix OUT RIVALS ARGS...: scripts/lab/matrix.sh builds the rivals,
 	shift 2
 	# FINAL_MATRIX_ARGS: extra cuven-matrix flags, e.g. "-stop-after 75m" in sessions whose jobs are capped (exit 3:
 	# checkpointed; the same command continues).
+	# MATRIX_RIVALS=0: no rival row in this job, so matrix.sh skips building them (the binaries only run as rival rows).
+	# FINAL_DRY=1 prints the command instead (plan's split is checked against it: core/internal/fieldlab/matrix).
+	local build=1
+	[ -n "${rivals//[[:space:],]/}" ] || build=0
+	if [ "${FINAL_DRY:-0}" = 1 ]; then
+		# One argument per line (none holds a new line), then --end--.
+		printf '%s\n' MATRIX_COST="${WG_COST:-0}" MATRIX_RIVALS="$build" matrix.sh "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" ${FINAL_MATRIX_ARGS:-} "$@" --end--
+		return
+	fi
 	# shellcheck disable=SC2086
-	MATRIX_COST=${WG_COST:-0} MATRIX_COST_ENV="$(cost_env)" "$ROOT/scripts/lab/matrix.sh" "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" ${FINAL_MATRIX_ARGS:-} "$@"
+	MATRIX_RIVALS=$build MATRIX_COST=${WG_COST:-0} MATRIX_COST_ENV="$(cost_env)" "$ROOT/scripts/lab/matrix.sh" "$out" -n "$N" -client-cpus "$CLIENT_CPUS" -rivals "$rivals" ${FINAL_MATRIX_ARGS:-} "$@"
 }
 
 copybar() { # copybar FINAL OUT...: every verdict file into FINAL
@@ -225,7 +240,7 @@ copybar() { # copybar FINAL OUT...: every verdict file into FINAL
 # (≈190 s: the six default measures ≈100 s, README's Duration, plus rpm, rpm-up, h3 and realtime ≈90 s) × 1.1 for
 # void runs, scaled per path as README's estimates (page loads at loss and long RTT are slower).
 path_hours() { # path_hours KEY
-	local rows=$(($(own_rows) + $(tr ',' '\n' <<<"$RIVALS" | grep -c .)))
+	local rows=$(($(own_rows) + $(rival_count)))
 	local f
 	case "$1" in
 	loss10) f=2.0 ;; rtt300) f=1.67 ;; loss3) f=1.33 ;; clean | udpblock) f=1.0 ;; *) f=1.17 ;;
@@ -287,43 +302,72 @@ check)
 	;;
 plan)
 	hosts=${1:?plan HOSTS}
-	# Jobs: each path (its matrix rows and its socks cost row), each restricted row and each standalone script. The
-	# longest goes first to the least loaded host (LPT); host 1 also runs the paced cost cell (≈0.2 h).
-	{
-		for p in ${ALL_PATHS//,/ }; do echo "$(path_hours "$p") path $p"; done
-		while IFS='|' read -r label _; do [ -n "$label" ] && echo "$(extra_hours "$label") extra $label"; done < <(extra_rows)
-		for t in $(standalones); do echo "${t#*:} standalone ${t%%:*}"; done
-	} | sort -rn >"${TMPDIR:-/tmp}/final-plan.$$"
-	declare -a load paths jobs
-	for ((h = 0; h < hosts; h++)); do load[h]=0; paths[h]=""; jobs[h]=""; done
-	load[0]=0.2
-	total=0
-	while read -r hrs kind name; do
-		best=0
-		for ((h = 1; h < hosts; h++)); do
-			if awk -v a="${load[h]}" -v b="${load[best]}" 'BEGIN { exit !(a < b) }'; then best=$h; fi
+	# Jobs: one per (path, row), so many hosts finish together. A row is an own row of FINAL_ROWS, a rival of RIVALS,
+	# Rome's socks cost row or a restricted row (EXTRA_ROWS); each standalone script is a job. A row never splits
+	# within a path: merge refuses a row seen in two directories, and a row's runs pair with every other row's by
+	# seed (speed.RunSeed), whichever host ran it. The longest job goes first to the least loaded host (LPT); host 1
+	# carries the paced cost cell (≈0.2 h). A host's jobs of one row share one OUT directory (OUT-hK-<row>), since a
+	# directory's settings name its rows.
+	plan_rows() { # hours, kind, row, path: tab-separated
+		local p f tok r line label paths measures keys secs m
+		for p in ${ALL_PATHS//,/ }; do
+			f=$(path_factor "$p")
+			for tok in $FINAL_ROWS; do
+				awk -v n="$N" -v f="$f" -v t="$tok" -v p="$p" 'BEGIN { printf "%.3f\trow\t%s\t%s\n", n * 190 * 1.1 * f / 3600, t, p }'
+			done
+			for r in $(rivals); do
+				awk -v n="$N" -v f="$f" -v t="$r" -v p="$p" 'BEGIN { printf "%.3f\trival\t%s\t%s\n", n * 190 * 1.1 * f / 3600, t, p }'
+			done
+			[ "${FINAL_SOCKS:-1}" = 0 ] ||
+				awk -v n="$N" -v f="$f" -v s="$(measure_secs cost)" -v p="$p" 'BEGIN { printf "%.3f\tsocks\tsocks\t%s\n", n * s * 1.1 * f / 3600, p }'
 		done
-		load[best]=$(awk -v a="${load[best]}" -v b="$hrs" 'BEGIN { printf "%.1f", a + b }')
-		total=$(awk -v a="$total" -v b="$hrs" 'BEGIN { printf "%.1f", a + b }')
-		o="OUT-h$((best + 1))"
-		case "$kind" in
-		path) paths[best]+="${paths[best]:+,}$name" ;;
-		extra) jobs[best]+=" && sudo scripts/lab/final.sh extra $o-x-${name// /_} '$name'" ;;
-		standalone) jobs[best]+=" && sudo scripts/lab/final.sh standalone $o-${name%.sh} $name" ;;
-		esac
-	done <"${TMPDIR:-/tmp}/final-plan.$$"
-	rm -f "${TMPDIR:-/tmp}/final-plan.$$"
-	echo "estimated total ≈ ${total} h ($(($(own_rows) + $(tr ',' '\n' <<<"$RIVALS" | grep -c .))) matrix rows: $FINAL_ROWS and the rivals; n=$N; 9 paths; restricted rows and standalone scripts as listed by check), plus ≈1 h of socks cost runs and ≈0.2 h of the paced cost cell"
-	for ((h = 0; h < hosts; h++)); do
-		o="OUT-h$((h + 1))" wg="" cmds=""
-		[ "$h" = 0 ] && wg="WG_COST=1 "
-		if [ -n "${paths[h]}" ]; then
-			cmds="sudo ${wg}scripts/lab/final.sh run $o ${paths[h]} && sudo scripts/lab/final.sh socks $o-socks ${paths[h]}"
-		fi
-		cmds="${cmds}${jobs[h]}"
-		echo "host $((h + 1)) (≈ ${load[h]} h): ${cmds# && }"
-	done
-	echo "then: scripts/lab/final.sh merge FINAL <every OUT directory of every host>"
+		while IFS='|' read -r label paths measures keys; do
+			[ -n "$label" ] || continue
+			secs=0
+			for m in ${measures//,/ }; do secs=$((secs + $(measure_secs "$m"))); done
+			for p in ${paths//,/ }; do
+				awk -v n="$N" -v f="$(path_factor "$p")" -v s="$secs" -v l="$label" -v p="$p" 'BEGIN { printf "%.3f\textra\t%s\t%s\n", n * s * 1.1 * f / 3600, l, p }'
+			done
+		done < <(extra_rows)
+		for t in $(standalones); do printf '%s\tstandalone\t%s\t-\n' "${t#*:}" "${t%%:*}"; done
+	}
+	plan_rows | sort -t$'\t' -s -k1,1rn | awk -F'\t' -v H="$hosts" -v rows="$FINAL_ROWS" -v riv="$RIVALS" -v n="$N" '
+	BEGIN { for (h = 1; h <= H; h++) load[h] = 0; load[1] = 0.2; total = 0.2 }
+	{
+		best = 1
+		for (h = 2; h <= H; h++) if (load[h] < load[best] - 1e-9) best = h
+		load[best] += $1; total += $1; jobs++
+		if ($1 > longest) longest = $1
+		key = $2 SUBSEP $3
+		if (!((best, key) in paths)) { order[best, ++nk[best]] = key }
+		if ($4 != "-") paths[best, key] = (((best, key) in paths) && paths[best, key] != "") ? paths[best, key] "," $4 : $4
+		else paths[best, key] = ""
+	}
+	END {
+		if (riv ~ /^[ ,]*$/) riv = "none"
+		max = 0
+		for (h = 1; h <= H; h++) if (load[h] > max) max = load[h]
+		printf "estimated total ≈ %.1f host-hours in %d jobs (own rows: %s; rivals: %s; n=%d; socks, restricted rows and standalone scripts as listed by check; the paced cost cell); longest job ≈ %.1f h; longest host ≈ %.1f h\n", total, jobs, rows, riv, n, longest, max
+		wg = 0
+		for (h = 1; h <= H; h++) {
+			cmds = ""
+			for (i = 1; i <= nk[h]; i++) {
+				split(order[h, i], kv, SUBSEP); kind = kv[1]; name = kv[2]; ps = paths[h, order[h, i]]
+				o = "OUT-h" h
+				if (kind == "row" || kind == "rival") {
+					w = ""
+					if (!wg) { w = "WG_COST=1 "; wg = 1 }
+					if (kind == "row") c = "sudo " w "FINAL_ROWS=" name " RIVALS=\" \" scripts/lab/final.sh run " o "-" name " " ps
+					else c = "sudo " w "FINAL_ROWS=\" \" RIVALS=" name " scripts/lab/final.sh run " o "-" name " " ps
+				} else if (kind == "socks") c = "sudo scripts/lab/final.sh socks " o "-socks " ps
+				else if (kind == "extra") { d = name; gsub(/ /, "_", d); c = "sudo scripts/lab/final.sh extra " o "-x-" d " \x27" name "\x27 " ps }
+				else { d = name; sub(/\.sh$/, "", d); c = "sudo scripts/lab/final.sh standalone " o "-" d " " name }
+				cmds = cmds (cmds == "" ? "" : " && ") c
+			}
+			printf "host %d (≈ %.1f h): %s\n", h, load[h], cmds
+		}
+	}'
+	echo "then: scripts/lab/final.sh merge FINAL <every OUT directory of every host, and the rivals' saved OUT directories when RIVALS=\" \">"
 	;;
 run)
 	out=${1:?run OUT [PATHS]}
@@ -335,11 +379,18 @@ socks)
 	WG_COST=0 matrix "$out" "" -solomon none -rome "Rome-socks=impl:lab,carrier:auto" -paths "${2:-$ALL_PATHS}" -measures cost
 	;;
 extra)
-	out=${1:?extra OUT LABEL}
-	label=${2:?extra OUT LABEL}
+	out=${1:?extra OUT LABEL [PATHS]}
+	label=${2:?extra OUT LABEL [PATHS]}
+	only=${3:-}
 	line=$(extra_rows | awk -F'|' -v l="$label" '$1 == l')
 	[ -n "$line" ] || { echo "no restricted row $label in EXTRA_ROWS" >&2; exit 2; }
 	IFS='|' read -r label paths measures keys <<<"$line"
+	if [ -n "$only" ]; then # PATHS: the row's own paths that plan put on this host
+		for p in ${only//,/ }; do
+			case ",$paths," in *",$p,"*) ;; *) echo "restricted row $label does not run on $p (its paths: $paths)" >&2; exit 2 ;; esac
+		done
+		paths=$only
+	fi
 	check_switches
 	WG_COST=0 matrix "$out" "" -rome "" -solomon "$label=$keys" -paths "$paths" -measures "$measures"
 	;;
@@ -376,7 +427,7 @@ merge)
 	echo "$final: MATRIX.md, COPYBAR.md (Rome), COPYBAR-solomon.md (Solomon), COPYBAR-today.md, COPYBAR-solomon-today.md, COPYBAR-socks.md"
 	;;
 *)
-	sed -n '2,29p' "$0"
+	sed -n '2,31p' "$0"
 	exit 2
 	;;
 esac

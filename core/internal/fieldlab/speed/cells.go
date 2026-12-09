@@ -521,3 +521,6 @@ func joinNames(ps []Protocol) string {
 	}
 	return strings.Join(names, ", ")
 }
+
+// RunSeed is the seed of run index i: the same for every row, host and directory, so rows run apart pair by seed.
+func RunSeed(i int) uint64 { return seeds(i) }
