@@ -20,10 +20,14 @@ import (
 //     the path's maximum, about 11 % fewer bytes on the wire. The cost is R17's tell: full tunnel packets sit in
 //     their own size class, not real H3's.
 const (
-	romeExpPMTU1500  = "pmtu1500"
-	romeExpAckDec    = "ackdec"
-	romeExpNoFullPad = "nofullpad"
-	romePMTU1500     = 1472
+	romeExpPMTU1500 = "pmtu1500"
+	romeExpAckDec   = "ackdec"
+	// ackdec-loss (with ackdec): quic-go patch 52 pauses the decimation while at least 1 % of the peer's packets
+	// are missing, judged every 256 received. At 10 % loss decimated ACKs cost a BBR sender about 2 % of the line
+	// (internal/romegoodput TestGoodputLoss); a clean path keeps ackdec as it is.
+	romeExpAckDecLoss = "ackdec-loss"
+	romeExpNoFullPad  = "nofullpad"
+	romePMTU1500      = 1472
 )
 
 // romeGoodputQUIC applies the switches to the listener's configuration.
@@ -37,6 +41,9 @@ func romeGoodputQUIC(config *quic.Config) {
 	}
 	if exp.On(romeSendInlineExp) {
 		config.InlineSend = true
+	}
+	if exp.On(romeExpAckDecLoss) {
+		config.AckDecimationLossPause = true
 	}
 }
 

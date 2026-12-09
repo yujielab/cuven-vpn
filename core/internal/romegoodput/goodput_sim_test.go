@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/internal/sim"
@@ -58,14 +59,16 @@ const (
 type row struct {
 	name             string
 	client, server   quic.Config
-	h3Data           bool   // each write is an HTTP/3 DATA frame
-	fullPad          bool   // the relay's FullPad policy on the server's packets
-	bulkKeep         bool   // nofullpad: packets of 1100 B and more keep their size, smaller ones get the wire policy
-	wire             bool   // the relay's profile wire policy (on by default), under FullPad when both
-	datagramPrefix   int    // bytes before a UDP payload in a DATAGRAM frame
-	receivePacketMax int    // quic.SetMaxReceivePacketSize (0: 1452)
-	cc               string // romecc sender on both ends (the relay's -rome-quic-cc, the client's up-cc); "": BBRv1
-	exp              string // core/rome/exp switches in force while the row runs (read by romecc.New)
+	h3Data           bool                         // each write is an HTTP/3 DATA frame
+	fullPad          bool                         // the relay's FullPad policy on the server's packets
+	bulkKeep         bool                         // nofullpad: packets of 1100 B and more keep their size, smaller ones get the wire policy
+	wire             bool                         // the relay's profile wire policy (on by default), under FullPad when both
+	datagramPrefix   int                          // bytes before a UDP payload in a DATAGRAM frame
+	receivePacketMax int                          // quic.SetMaxReceivePacketSize (0: 1452)
+	cc               string                       // romecc sender on both ends (the relay's -rome-quic-cc, the client's up-cc); "": BBRv1
+	exp              string                       // core/rome/exp switches in force while the row runs (read by romecc.New)
+	ctrl             func() congestion.Controller // a controller on both ends instead of cc (Hysteria's Brutal)
+	loss             float64                      // the path's random loss each way, before the queue (the lab's emulate order)
 }
 
 func romeRow(name string, pmtu1500, ackdec, nofullpad bool) row {
@@ -87,17 +90,21 @@ func romeRow(name string, pmtu1500, ackdec, nofullpad bool) row {
 }
 
 // romeAllOn is the final row's combination as far as the emulation reaches it: pmtu1500, ackdec and nofullpad;
-// udpfec's envelope on every UDP payload (FEC data flow ID 2^32 as an 8-byte varint, sequence number 4, TLV length
-// 1, then the flow ID: 15 bytes behind the quarter stream ID instead of 2; no repairs on a clean path); and the cc
+// udpfec's envelope on every UDP payload (quarter stream ID 1, FEC flow ID 0 as a 1-byte varint, kind 1, sequence
+// number 4, TLV length 1, then the flow ID 1: 9 bytes instead of 2; no repairs on a clean path. It was modelled as 15
+// while rome.FECFlowID was 2^32); and the cc
 // session's losstol sender with its switches, uplink and downlink. connect, recovery and page switches change nothing
 // on a clean bulk path.
 func romeAllOn() row {
 	r := romeRow("Rome all-on (udpfec, losstol)", true, true, true)
-	r.datagramPrefix = 15
+	r.datagramPrefix = udpfecPrefix
 	r.cc = "losstol"
 	r.exp = "pmtu1500,ackdec,nofullpad,udpfec,cc-rttconfirm,cc-lt-probe=64,cc-lt-police,low-queue,losstol"
 	return r
 }
+
+// udpfecPrefix is the bytes ahead of a UDP payload in an HTTP Datagram under udpfec (romeAllOn).
+const udpfecPrefix = 9
 
 func hy2Row() row {
 	c := quic.Config{InitialPacketSize: 1252, EnableDatagrams: true, CongestionControlBBR: true,
@@ -118,6 +125,7 @@ type result struct {
 	wireData    uint64  // wire bytes on the data direction
 	lost        uint64  // sender's lost packets
 	maxSize     int     // the data sender's packet size at the end
+	sentBytes   uint64  // the data sender's UDP payload bytes sent (ConnectionStats.BytesSent), from the start
 }
 
 // meter counts payload bytes as they arrive.
@@ -194,8 +202,21 @@ type dfEndpoint struct{ *sim.Endpoint }
 
 func (dfEndpoint) CuvenDropsOversize() bool { return true }
 
-func path(seed uint64) *sim.Path {
-	imp := sim.Impairment{RateBps: rateBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond}
+func path(seed uint64) *sim.Path { return lossyPath(seed, 0) }
+
+// policedPath makes lossyPath the lab's policed path (speed.MatrixPaths): a 10 Mbit/s token bucket of 30 KB on a
+// 50 Mbit/s line. TestGoodputLoss sets it.
+var policedPath bool
+
+const policedLine, policedRate = 50_000_000, 10_000_000
+
+// lossyPath is path with random loss each way, applied before the queue as the lab's emulate link does.
+func lossyPath(seed uint64, loss float64) *sim.Path {
+	imp := sim.Impairment{RateBps: rateBps, Delay: oneWay, Overhead: ipv4UDP, MaxPayload: mtu1500, Jitter: time.Millisecond,
+		Loss: loss}
+	if policedPath {
+		imp.RateBps, imp.PolicerBps, imp.PolicerBurst = policedLine, policedRate, 30_000
+	}
 	return sim.NewPath(imp, imp, seed)
 }
 
@@ -244,9 +265,14 @@ func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln 
 	if server == nil {
 		t.Fatal("not accepted")
 	}
-	if r.cc != "" {
+	if r.cc != "" || r.ctrl != nil {
 		for _, c := range []*quic.Conn{client, server} {
-			ctrl := romecc.New(r.cc)
+			var ctrl congestion.Controller
+			if r.ctrl != nil {
+				ctrl = r.ctrl()
+			} else {
+				ctrl = romecc.New(r.cc)
+			}
 			for {
 				err := c.SetInitialCongestionControl(ctrl)
 				if !errors.Is(err, quic.ErrHandshakeNotConfirmed) {
@@ -306,7 +332,7 @@ func drain(r io.Reader, m *meter, h3 bool) {
 // bulk runs one bulk transfer, up (client sends) or down.
 func bulk(t *testing.T, r row, seed uint64, up bool) (res result) {
 	synctest.Test(t, func(t *testing.T) {
-		p := path(seed)
+		p := lossyPath(seed, r.loss)
 		client, server := connect(t, r, p)
 		sender, receiver := server, client
 		if up {
@@ -343,7 +369,7 @@ func bulk(t *testing.T, r row, seed uint64, up bool) (res result) {
 			queueMs:  float64(stats.SmoothedRTT-stats.MinRTT) / 1e6,
 			dataPkts: data.Sent - dataB.Sent, revPkts: rev.Sent - revB.Sent,
 			wireData: data.BytesDelivered - dataB.BytesDelivered, lost: stats.PacketsLost,
-			maxSize: sender.MaxDatagramPayload()}
+			maxSize: sender.MaxDatagramPayload(), sentBytes: stats.BytesSent}
 		res.toLine = m.toLine(ceiling(1452))
 		client.CloseWithError(0, "")
 		server.CloseWithError(0, "")

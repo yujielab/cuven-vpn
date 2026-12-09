@@ -236,6 +236,13 @@ type Config struct {
 	// socket's buffer may fill, still go through the queue. Packets leave in
 	// the same order.
 	InlineSend bool
+	// Cuven: patch 52. AckDecimationLossPause pauses patch 28's (and patch
+	// 36's) decimation while the peer's packets arrive with gaps: judged over
+	// every 256 packets received, at least 1 % missing acknowledges every 2
+	// ack-eliciting packets again until a window with fewer. On a lossy path
+	// decimated ACKs cost a BBR sender about 2 % of the line (Cuven Rome's
+	// in-process loss runs, 10 % loss); on a clean one nothing changes.
+	AckDecimationLossPause bool
 	// Cuven: patch 37. ProbeCeiling, if positive, stops the growth of the
 	// interval between application-data PTO probes at this value (never
 	// below the path's own unscaled PTO) for ProbeCeilingWindow (zero: 15 s)
