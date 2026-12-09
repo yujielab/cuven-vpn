@@ -62,6 +62,7 @@ func TestH3LossLab(t *testing.T) {
 	cuventransport.DownlinkSwitch = ccDownlinkSwitch
 	if os.Getenv("H3LAB_DOWN") == "losstol" { // a bb1 grant served by losstol, as CUVEN_R18_DOWN_LOSSTOL on a trm relay
 		cuventransport.DownlinkSwitch = func(conn *quic.Conn, c cuventransport.NegBit) error {
+			h3LabRelayConn.Store(conn)
 			if c == cuventransport.NegBB1 {
 				return conn.SetCongestionControl(solcc.LossTol())
 			}
@@ -100,6 +101,9 @@ func TestH3LossLab(t *testing.T) {
 	}
 	t.Logf("SUMMARY loss %.0f %%, n=%d: %d collapsed (< %.1f Mbit/s)", loss*100, n, collapsed, collapse)
 }
+
+// h3LabRelayConn is the relay's connection of the current run (the downlink switch stores it).
+var h3LabRelayConn atomic.Pointer[quic.Conn]
 
 func envInt(name string, def int) int {
 	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
@@ -182,6 +186,11 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	from, begin := count.Load(), time.Now()
 	time.Sleep(measure)
 	mbit := float64(count.Load()-from) * 8 / time.Since(begin).Seconds() / 1e6
+	if c := h3LabRelayConn.Load(); c != nil {
+		st := c.ConnectionStats()
+		t.Logf("outer relay: cwnd %d B, srtt %v, sent %d packets, lost %d", st.CongestionWindow, st.SmoothedRTT,
+			st.PacketsSent, st.PacketsLost)
+	}
 	if c := serverConn.Load(); c != nil {
 		st := c.ConnectionStats()
 		t.Logf("inner sender: cwnd %d B, srtt %v, sent %d packets, lost %d, PTOs?", st.CongestionWindow, st.SmoothedRTT,
