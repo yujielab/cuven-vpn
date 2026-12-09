@@ -25,6 +25,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/yujielab/cuven-vpn/core/cover"
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 )
 
@@ -36,7 +37,8 @@ import (
 //
 //	CUVEN_PERF=1 H3LAB_N=30 go test -tags advlab ./wg -run '^TestH3LossLab$' -count=1 -timeout 0 -v
 //
-// H3LAB_LOSS (0.10), H3LAB_SECONDS (10), H3LAB_COVER (1: 平衡, the app default; 0: off).
+// H3LAB_LOSS (0.10), H3LAB_SECONDS (10), H3LAB_COVER (1: 平衡, the app default; 0: off), H3LAB_CC (a TestCCLab
+// controller: newreno by default; bbr1 is BBRv1 both ways, as 标准's bb1), H3LAB_INNER (the inner UDP payload, 1252).
 func TestH3LossLab(t *testing.T) {
 	perfRequire(t)
 	n := envInt("H3LAB_N", 10)
@@ -53,6 +55,15 @@ func TestH3LossLab(t *testing.T) {
 	if os.Getenv("H3LAB_COVER") == "0" {
 		level = cover.Off
 	}
+	saved := cuventransport.DownlinkSwitch
+	cuventransport.DownlinkSwitch = ccDownlinkSwitch
+	t.Cleanup(func() { cuventransport.DownlinkSwitch = saved })
+	ctrl := ccController{name: "newreno"}
+	for _, c := range ccControllers() {
+		if c.name == os.Getenv("H3LAB_CC") {
+			ctrl = c
+		}
+	}
 	collapsed := 0
 	for i := range n {
 		cfg := ccSymmetric(80*time.Millisecond, 20_000_000, loss)
@@ -60,12 +71,15 @@ func TestH3LossLab(t *testing.T) {
 		var mbit float64
 		var c string
 		t.Run(fmt.Sprintf("run%d", i), func(t *testing.T) {
-			p := ccPath(ccController{name: "newreno"}, upLink, downLink, nil)
+			p := ccPath(ctrl, upLink, downLink, nil)
 			p.level = level
+			rc := &cuventransport.RelayCounters{}
+			p.relayOptions = func(o *cuventransport.HTTPS3Options) { o.Counters = rc }
 			env := perfStart(t, p)
 			mbit = h3LossRun(t, env, 3*time.Second, measure)
 			k := env.client.Counters()
-			c = fmt.Sprintf("capsules %d (drops %d), datagrams %d", k.CapsulesSent, k.CapsuleDrops, k.DatagramsSent)
+			c = fmt.Sprintf("client capsules %d datagrams %d; relay capsules %d dropped %d", k.CapsulesSent, k.DatagramsSent,
+				rc.CarrierCapsulesSent.Load(), rc.CarrierCapsuleDropped.Load())
 		})
 		if mbit < collapse {
 			collapsed++
@@ -86,7 +100,6 @@ func envInt(name string, def int) int {
 func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	client, server := netip.MustParseAddr(itestClient), netip.MustParseAddr(itestServer)
 	serverPC := newTunPacketConn(ctx, netip.AddrPortFrom(server, 443), env.server.tun.inject,
 		func(ctx context.Context) ([]byte, error) {
@@ -99,9 +112,13 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 		})
 	clientPC := newTunPacketConn(ctx, netip.AddrPortFrom(client, 40000), env.client.WritePacket, env.client.ReadPacket)
 	filler := make([]byte, 32<<10)
+	// The lab's inner quic-go runs PMTUD on a real TUN of MTU 1280, so its packets grow to 1252 B of UDP payload;
+	// this adapter is no *net.UDPConn (no PMTUD), so the size is set (H3LAB_INNER, default 1252).
+	inner := uint16(envInt("H3LAB_INNER", 1252))
+	innerConf := &quic.Config{InitialPacketSize: inner, DisablePathMTUDiscovery: true}
 	srv := &http3.Server{
 		TLSConfig:  http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{h3LabCert(t)}}),
-		QUICConfig: &quic.Config{InitialPacketSize: 1200},
+		QUICConfig: innerConf,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			for {
@@ -116,7 +133,7 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	tr := &quic.Transport{Conn: clientPC}
 	t.Cleanup(func() { _ = tr.Close() })
 	h3 := &http3.Transport{
-		QUICConfig:      &quic.Config{InitialPacketSize: 1200},
+		QUICConfig:      innerConf,
 		TLSClientConfig: &tls.Config{ServerName: "origin.lab", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, //nolint:gosec // lab origin
 		Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
 			return tr.DialEarly(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, 443)), tlsCfg, cfg)
@@ -124,9 +141,12 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	}
 	t.Cleanup(func() { _ = h3.Close() })
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://origin.lab/bulk", nil)
-	rsp, err := h3.RoundTrip(req)
+	reqCtx, reqCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer reqCancel()
+	rsp, err := h3.RoundTrip(req.WithContext(reqCtx))
 	if err != nil {
 		t.Logf("h3 request: %v", err)
+		cancel()
 		return 0
 	}
 	defer rsp.Body.Close()
@@ -144,7 +164,9 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	time.Sleep(warm)
 	from, begin := count.Load(), time.Now()
 	time.Sleep(measure)
-	return float64(count.Load()-from) * 8 / time.Since(begin).Seconds() / 1e6
+	mbit := float64(count.Load()-from) * 8 / time.Since(begin).Seconds() / 1e6
+	cancel() // before the cleanups: the transports' read loops end with ctx
+	return mbit
 }
 
 func h3LabCert(t *testing.T) tls.Certificate {
