@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,13 @@ var udpTermOffer = cuventransport.NegSetOf(cuventransport.NegTrm, cuventransport
 // when not nil) and returns the environment with a 标准 TCP-TERM and UDP-TERM configuration on HTTPS/3.
 func udpTermStart(t *testing.T, offer cuventransport.NegSet, egress cuventransport.UDPTermEgress) *itestEnv {
 	t.Helper()
+	return udpTermStartWith(t, offer, egress, cuventransport.HTTPS3Options{})
+}
+
+// udpTermStartWith is udpTermStart with the relay's HTTPS/3 options.
+func udpTermStartWith(t *testing.T, offer cuventransport.NegSet, egress cuventransport.UDPTermEgress,
+	opts cuventransport.HTTPS3Options) *itestEnv {
+	t.Helper()
 	own, ok := hostAddr()
 	if !ok {
 		t.Skip("this host has no non-loopback IPv4 address for the device's destination")
@@ -38,7 +46,7 @@ func udpTermStart(t *testing.T, offer cuventransport.NegSet, egress cuventranspo
 		Negotiation:   cuventransport.Negotiation{Offer: offer},
 		EgressAllow:   []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.PrefixFrom(own, 32)},
 		UDPTermEgress: egress,
-	}, cuventransport.HTTPS3Options{})
+	}, opts)
 	env.cfg.TCPTermination, env.cfg.UDPTermination, env.cfg.Mode = true, true, ModeStandard
 	env.cfg.Carriers = []Carrier{CarrierHTTPS3}
 	return env
@@ -303,6 +311,100 @@ func TestUDPTermUnverifiedGetsDecoy(t *testing.T) {
 			t.Fatalf("unverified request (%q): %d, want the decoy's answer", bad, got)
 		}
 	}
+}
+
+// udpTermAnswer sends a UDP-TERM-shaped request with authorization on c's connection and returns the answer's
+// status, header (Date left out) and body.
+func udpTermAnswer(t *testing.T, c *https3Carrier, authorization string) (int, http.Header, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream, err := c.client.OpenRequestStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.CancelRead(0)
+	if err := stream.SendRequestHeader((&http.Request{
+		Method: http.MethodConnect, Proto: cuventransport.ConnectUDPProtocol, Host: c.authority,
+		URL: &url.URL{Scheme: "https", Host: c.authority, Path: cuventransport.UDPTermPath(
+			netip.MustParseAddrPort("192.0.2.9:4433"))},
+		Header: http.Header{http3.CapsuleProtocolHeader: {"?1"}, "Authorization": {authorization}},
+	}).WithContext(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Close()
+	response, err := stream.ReadResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	header := response.Header.Clone()
+	header.Del("Date")
+	return response.StatusCode, header, body
+}
+
+// Byte for byte, an unverified UDP-TERM request gets what it got before UDP-TERM existed: the same answer from a
+// relay with -udp-termination as from one without it (status, headers and body), for a missing and a wrong bearer.
+func TestUDPTermDecoyUnchanged(t *testing.T) {
+	answers := map[bool][][]any{}
+	for _, offer := range []bool{false, true} {
+		set := cuventransport.NegSetOf(cuventransport.NegTrm)
+		if offer {
+			set = udpTermOffer
+		}
+		env := udpTermStart(t, set, nil)
+		tunnel, _ := udpTermOpen(t, env)
+		if tunnel.RelayGranted().Has(cuventransport.NegUtm) != offer {
+			t.Fatalf("offer %v: granted %v", offer, tunnel.RelayGranted())
+		}
+		c := tunnel.mgr.current.Load().conn.(*https3Carrier)
+		for _, authorization := range []string{"", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"} {
+			status, header, body := udpTermAnswer(t, c, authorization)
+			answers[offer] = append(answers[offer], []any{status, header, body})
+		}
+	}
+	for i := range answers[false] {
+		before, after := answers[false][i], answers[true][i]
+		if before[0] != after[0] || !reflect.DeepEqual(before[1], after[1]) || !bytes.Equal(before[2].([]byte), after[2].([]byte)) {
+			t.Fatalf("request %d: without utm %v %v (%d B), with utm %v %v (%d B)", i, before[0], before[1],
+				len(before[2].([]byte)), after[0], after[1], len(after[2].([]byte)))
+		}
+		t.Logf("request %d: %v, %d B body", i, after[0], len(after[2].([]byte)))
+		if s := after[0].(int); s == http.StatusOK || s == http.StatusServiceUnavailable || s == http.StatusForbidden {
+			t.Fatalf("request %d: %d is not the decoy's", i, s)
+		}
+	}
+}
+
+// The relay keeps no destination: UDP-TERM's counters are a fixed set of totals, the same keys before and after
+// flows to two destinations, and a closed flow leaves no state behind.
+func TestUDPTermRelayKeepsNoDestination(t *testing.T) {
+	counters := &cuventransport.RelayCounters{}
+	env := udpTermStartWith(t, udpTermOffer, nil, cuventransport.HTTPS3Options{Counters: counters})
+	before := counters.Snapshot()
+	tunnel, device := udpTermOpen(t, env)
+	for range 2 {
+		echo := udpEchoServer(t)
+		conn, err := device.DialUDP(echo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		udpEcho(t, conn, []byte("x"))
+		conn.Close()
+	}
+	after := counters.Snapshot()
+	if len(after) != len(before) {
+		t.Fatalf("counter keys changed: %d before, %d after", len(before), len(after))
+	}
+	for key := range after {
+		if _, ok := before[key]; !ok {
+			t.Fatalf("new counter %q", key)
+		}
+	}
+	if after["udp_term_flows"] != 2 {
+		t.Fatalf("udp_term_flows %d, want 2", after["udp_term_flows"])
+	}
+	_ = tunnel
 }
 
 // A carrier change: the terminated flow's request ends with its connection and its routing is forgotten; the app's
