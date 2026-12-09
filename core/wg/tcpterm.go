@@ -136,6 +136,9 @@ func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.Clien
 		}
 		if t.udpWanted() {
 			f.Bits = f.Bits.With(cuventransport.NegUtm) // udpterm.go
+			if cuventransport.UDPTermFECOn() {
+				f.Bits = f.Bits.With(cuventransport.NegUfec) // UDP-TERM loss repair (cuventransport/udpterm_fec.go)
+			}
 		}
 	}
 	return f
