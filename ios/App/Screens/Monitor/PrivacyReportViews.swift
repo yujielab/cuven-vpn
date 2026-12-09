@@ -1,101 +1,49 @@
 import SwiftUI
 
-// 隐私报告 and 追踪器拦截 (DESIGN13 §3.6, ROADMAP16 W3): the 监控 card, the report page and the 设置
-// row. They show `PrivacyReportCard` (State/PrivacyReportModel.swift) and call back for pause and
-// 放行; the controller delivers those to the extension. Shown only while `CoreFeatures.trackerShield`
+// 隐私报告 and 追踪器拦截 (DESIGN13 §3.6, ROADMAP16 W3): the report page (opened from 监控's 保护
+// card, MonitorCards.swift) and the 设置 row. They show `PrivacyReportCard`
+// (State/PrivacyReportModel.swift) and call back for pause and 放行; the controller delivers those
+// to the extension. Shown only while `CoreFeatures.trackerShield`
 // is on, which waits for shield's core and the extension wiring.
-
-/// 监控 › 隐私报告: the count, the category line, 「暂停 10 分钟」 and the way into the page.
-struct PrivacyReportCardView: View {
-    let card: PrivacyReportCard
-    /// 「未送达，下次连接生效」 after a change the extension has not confirmed.
-    var deliveryNote: String?
-    let onPause: () -> Void
-    let onOpen: () -> Void
-
-    var body: some View {
-        CuvenCard("隐私报告", accessory: {
-            MonitorStatePill(text: pillText, tone: tone, glyph: glyph)
-        }) {
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(card.headline)
-                        .font(.title3.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(CuvenColor.panelText)
-                        .contentTransition(.numericText())
-                    if let line = card.categoryLine {
-                        Text(line)
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(CuvenColor.panelTextSecondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("查看按服务商的拦截次数")
-            if let hint = card.hint {
-                PanelFootnote(hint)
-            }
-            if let deliveryNote {
-                PanelFootnote(deliveryNote)
-            }
-            if card.canPause {
-                Button(action: onPause) {
-                    PanelPillLabel("暂停 10 分钟", systemImage: "pause")
-                }
-                .buttonStyle(PanelButtonStyle(kind: .grey))
-                .padding(.top, Space.xs)
-            }
-        }
-    }
-
-    private var pillText: String {
-        switch card.state {
-        case .on: "拦截中"
-        case .off: "已关闭"
-        case .paused: "已暂停"
-        case .fault: "出错"
-        case .disconnected: "未连接"
-        case .reading: "读取中"
-        }
-    }
-
-    private var tone: StatusTone {
-        switch card.state {
-        case .on: .success
-        case .paused: .warning
-        case .fault: .critical
-        case .off, .disconnected, .reading: .neutral
-        }
-    }
-
-    private var glyph: GlyphState? {
-        switch card.state {
-        case .on: .done
-        case .paused: .paused
-        case .fault: .failed
-        case .reading: .progress(nil)
-        case .off, .disconnected: nil
-        }
-    }
-}
 
 /// The report page: services by blocks with 放行, then the checks and the limits.
 struct PrivacyReportView: View {
     let card: PrivacyReportCard
+    /// 「未送达，下次连接生效」 after a change the extension has not confirmed.
+    var deliveryNote: String?
+    /// 「暂停 10 分钟」, offered while blocking runs outside 高安全模式.
+    var onPause: (() -> Void)?
     /// Lets a service through (or blocks it again); remembered unless in 高安全模式.
     let onAllow: (_ service: Int, _ allowed: Bool) -> Void
 
     private static let limits = "次数只保存在隧道扩展的内存里，断开即清零，不记录你访问的域名。" + PrivacyReportCard.limits
         + "应用无法知道请求来自哪个 App。"
 
+    /// The retry hint and the delivery note, under the category line.
+    private var notes: String? {
+        let lines = [card.hint, deliveryNote].compactMap { $0 }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     var body: some View {
         PanelPage("隐私报告", description: card.headline) {
             EmptyView()
         } content: {
+            if let categoryLine = card.categoryLine {
+                PanelSection(footnote: notes) {
+                    PanelCard {
+                        PanelRow(PanelRowText(title: categoryLine))
+                    }
+                }
+            } else if let notes {
+                PanelFootnote(notes)
+            }
+            if card.canPause, let onPause {
+                Button(action: onPause) {
+                    PanelPillLabel("暂停 10 分钟", systemImage: "pause")
+                }
+                .buttonStyle(PanelButtonStyle(kind: .grey))
+            }
             if !card.services.isEmpty {
                 PanelSection("服务商", footnote: card.strict
                              ? "高安全模式下，放行只对本次连接有效。"
@@ -149,48 +97,5 @@ struct TrackerShieldRow: View {
         PanelToggleRow("追踪器拦截", description: "拦截名单内的广告、统计、归因和指纹服务器",
                        badge: experimental ? .experimental : nil, info: Self.info, isOn: $isOn, lock: lock,
                        changed: changed)
-    }
-}
-
-/// 监控's 隐私报告 card for the running tunnel, with the report page as a sheet. Reads the report
-/// from `cuven.stats.v1` (TunnelStatsModel) and the names from the shield's reply.
-struct MonitorPrivacySection: View {
-    @EnvironmentObject private var vpn: VPNController
-    @State private var showsReport = false
-
-    private var model: PrivacyShieldModel { PrivacyShieldModel.shared }
-
-    private var connected: Bool { vpn.status == .connected || vpn.status == .reasserting }
-
-    private var card: PrivacyReportCard {
-        let profile = vpn.configuredProfile
-        let snapshot = TunnelStatsModel.shared.snapshot
-        return .make(report: snapshot?.privacy, connected: connected, enabled: profile?.trackerBlocking ?? false,
-                     settings: vpn.trackerSettings, session: model.sessionAllowed,
-                     strict: profile?.highSecurity ?? false, alwaysOn: profile?.alwaysOn ?? false,
-                     dnsPath: snapshot?.protection.dnsPath, name: model.name)
-    }
-
-    var body: some View {
-        let card = card
-        PrivacyReportCardView(card: card, deliveryNote: model.deliveryNote,
-                              onPause: { Task { await model.pause(vpn: vpn) } },
-                              onOpen: { showsReport = true })
-            .task(id: connected) {
-                // The names of the shield's catalogue, once per connection.
-                if connected { await model.refresh(vpn: vpn) }
-            }
-            .sheet(isPresented: $showsReport) {
-                NavigationStack {
-                    PrivacyReportView(card: self.card) { id, allowed in
-                        Task { await model.setAllowed(id, allowed, strict: self.card.strict, vpn: vpn) }
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { showsReport = false }
-                        }
-                    }
-                }
-            }
     }
 }

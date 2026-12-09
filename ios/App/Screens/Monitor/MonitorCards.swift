@@ -1,584 +1,530 @@
 import NetworkExtension
 import SwiftUI
 
-// The sections of 监控 (DESIGN-UI §2.2 a–e, SPEC-UI §8.8). Each live section reads only the
-// `TunnelStatsModel` properties it shows, so the 1 s tick redraws the numbers and nothing else:
-// the path diagram and the header pills follow properties that change only with the connection.
-// Cards stay solid (no glass on content); live numbers use tabular digits and roll on change.
+// The cards of 监控 (MonitorView.swift). Each card reads only the `MonitorDisplay` fields it
+// shows, and each live number sits in its own small view, so a tick redraws the numbers that
+// changed and nothing else. Numbers use tabular digits in fields whose width is reserved with a
+// hidden template, so a value going from 「9.9」 to 「10」 or from KB/s to MB/s never moves
+// anything. Nothing here animates on the tick.
 
-// MARK: - a. 实时
+// MARK: - Fixed-width fields
 
-/// Four stat tiles (rates and totals), the stale-data callout with its reason line (or, while the
-/// statistics come through the keychain mailbox, the mailbox's line) and the 60-second throughput
-/// chart.
-struct MonitorRealtimeSection: View {
-    /// The width of the column the tiles sit in, for the tile count per row.
-    let availableWidth: CGFloat
+/// The widest value `TrafficFormat.speed` and `TrafficFormat.bytes` produce (four characters,
+/// one of them a dot); reserved so the field never changes width.
+private let valueTemplate = "000.0"
 
-    @EnvironmentObject private var vpn: VPNController
-    @EnvironmentObject private var router: AppRouter
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .title) private var tileMin: CGFloat = Layout.tileMinWidth
-
-    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
-
-    var body: some View {
-        let count = MonitorLayout.tileColumns(for: availableWidth, minimum: tileMin, spacing: MonitorLayout.tileGap)
-        let columns = Array(repeating: GridItem(.flexible(), spacing: MonitorLayout.tileGap, alignment: .top),
-                            count: count)
-        let stale = stats.isStale
-        let mailboxLine = stats.mailboxLine
-        CardSection("实时", trailing: AnyView(Text("本次连接").cuvenFont(.caption))) {
-            VStack(alignment: .leading, spacing: Layout.cardGap) {
-                LazyVGrid(columns: columns, alignment: .leading, spacing: MonitorLayout.tileGap) {
-                    ForEach(tiles) { tile in
-                        StatTile(tile.label, value: tile.value, unit: tile.unit, footnote: tile.footnote,
-                                 systemImage: tile.systemImage, numericValue: tile.numericValue)
-                    }
-                }
-                if let mailboxLine {
-                    // SPEC8-mailbox: the mailbox's state replaces the stale callout; the header pill
-                    // still says when reads keep failing.
-                    MonitorMailboxLine(line: mailboxLine) { router.showSecurity(.diagnostics) }
-                        .transition(Motion.insert(reduceMotion))
-                } else if stale {
-                    // The reason names only the failure kind (and a system error's domain and code).
-                    // When 诊断's verdict is that the signature refuses messages, it says so and links there.
-                    let signature = SigningState.shared.blocksMessages
-                    Callout("暂时读不到隧道统计数据", tone: .neutral,
-                            detail: signature ? "签名不允许读取统计" : stats.lastFailure?.reason,
-                            actionTitle: signature ? "查看诊断" : nil) {
-                        router.showSecurity(.diagnostics)
-                    }
-                    .transition(Motion.insert(reduceMotion))
-                }
-                // The tiles carry the numbers; at accessibility sizes the chart is left out.
-                if !dynamicTypeSize.isAccessibilitySize {
-                    MonitorThroughputCard()
-                }
-            }
-            .animation(reduceMotion ? Motion.reduced : Motion.reveal, value: stale)
-            .animation(reduceMotion ? Motion.reduced : Motion.reveal, value: mailboxLine)
-        }
-        .task(id: stale) {
-            // The signature is read once per process, and only once reads keep failing.
-            if stale { await SigningState.shared.load() }
-        }
-    }
-
-    /// Rates (「—」 until two samples), totals of this tunnel session, and a footnote on every tile
-    /// so the tiles in a row keep one height: the recent peak under a rate, the packet count
-    /// under a total.
-    private var tiles: [MonitorTileContent] {
-        guard let snapshot = stats.snapshot else {
-            return MonitorTileContent.Kind.allCases.map { MonitorTileContent.loading($0) }
-        }
-        // While reconnecting nothing moves: the rates read 0 and the totals keep their values.
-        let reconnecting = snapshot.phase == "reconnecting" || vpn.status == .reasserting
-        let rates = reconnecting ? TrafficRates(up: 0, down: 0) : stats.rates
-        let history = stats.history
-        let peakUp = history.map(\.up).max()
-        let peakDown = history.map(\.down).max()
-        return [
-            .rate(.uploadRate, rates?.up, peak: peakUp),
-            .rate(.downloadRate, rates?.down, peak: peakDown),
-            .total(.uploaded, bytes: snapshot.up.payload, packets: snapshot.up.packets),
-            .total(.downloaded, bytes: snapshot.down.payload, packets: snapshot.down.packets),
-        ]
-    }
-}
-
-/// The small secondary line while 监控 reads the keychain mailbox (SPEC8-mailbox), with a link to
-/// 诊断 when the line is about the signature or the mailbox stays silent.
-private struct MonitorMailboxLine: View {
-    let line: MailboxLine
-    let showDiagnostics: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
-            Text(line.text)
-                .cuvenFont(.reason)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if line.linksDiagnostics {
-                Button("诊断", action: showDiagnostics)
-                    .font(.footnote.weight(.semibold))
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: Layout.minTapTarget)
-                    .accessibilityHint("打开诊断页")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-/// One stat tile's content.
-struct MonitorTileContent: Identifiable, Equatable {
-    enum Kind: String, CaseIterable {
-        case uploadRate, downloadRate, uploaded, downloaded
-
-        var label: String {
-            switch self {
-            case .uploadRate: "上传速率"
-            case .downloadRate: "下载速率"
-            case .uploaded: "已上传"
-            case .downloaded: "已下载"
-            }
-        }
-
-        var systemImage: String {
-            switch self {
-            case .uploadRate: "arrow.up"
-            case .downloadRate: "arrow.down"
-            case .uploaded: "arrow.up.to.line"
-            case .downloaded: "arrow.down.to.line"
-            }
-        }
-    }
-
-    static let readingFootnote = "正在读取统计…"
-
-    let kind: Kind
-    let value: String
+/// A number right-aligned in a field as wide as `template`, then its unit in a field as wide as
+/// the widest of `units`. Unknown reads 「—」 with the unit field kept empty.
+private struct MonitorFixedValue: View {
+    let value: String?
     let unit: String?
-    let footnote: String?
-    let numericValue: Double?
-
-    var id: Kind { kind }
-    var label: String { kind.label }
-    var systemImage: String { kind.systemImage }
-
-    static func loading(_ kind: Kind) -> MonitorTileContent {
-        MonitorTileContent(kind: kind, value: "—", unit: nil, footnote: readingFootnote, numericValue: nil)
-    }
-
-    static func rate(_ kind: Kind, _ bytesPerSecond: Double?, peak: Double?) -> MonitorTileContent {
-        guard let bytesPerSecond else { return loading(kind) }
-        let formatted = TrafficFormat.rate(bytesPerSecond)
-        let footnote = peak.map { "峰值 \(TrafficFormat.rateText($0))" } ?? readingFootnote
-        return MonitorTileContent(kind: kind, value: formatted.value, unit: formatted.unit, footnote: footnote,
-                                  numericValue: bytesPerSecond)
-    }
-
-    static func total(_ kind: Kind, bytes: Int64, packets: Int64) -> MonitorTileContent {
-        let formatted = TrafficFormat.bytes(bytes)
-        return MonitorTileContent(kind: kind, value: formatted.value, unit: formatted.unit,
-                                  footnote: "\(max(0, packets).formatted(.number)) 个数据包",
-                                  numericValue: Double(max(0, bytes)))
-    }
-}
-
-/// 吞吐量 · 最近 60 秒: redrawn once a second, never animated, hidden from VoiceOver (the tiles
-/// carry the numbers).
-private struct MonitorThroughputCard: View {
-    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
+    let units: [String]
+    let valueFont: Font
+    let unitFont: Font
+    var valueColor: Color = CuvenColor.panelText
+    var unitColor: Color = CuvenColor.panelTextSecondary
 
     var body: some View {
-        CuvenCard("吞吐量 · 最近 60 秒") {
-            ThroughputChart(
-                samples: stats.history.map {
-                    ThroughputChart.Sample(id: Int(truncatingIfNeeded: $0.t), up: $0.up, down: $0.down)
-                },
-                format: { TrafficFormat.rateText($0) }
-            )
-        }
-    }
-}
-
-// MARK: - b. 连接
-
-/// Facts about the running connection, as key-value rows. Phase-2 counters appear only once the
-/// extension reports them.
-struct MonitorConnectionSection: View {
-    @EnvironmentObject private var vpn: VPNController
-
-    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
-
-    var body: some View {
-        let snapshot = stats.snapshot
-        let reconnecting = snapshot?.phase == "reconnecting" || vpn.status == .reasserting
-        CuvenCard("连接", accessory: {
-            MonitorStatePill(text: reconnecting ? "重连中" : "已连接",
-                             tone: reconnecting ? .warning : .success,
-                             glyph: reconnecting ? .progress(nil) : .done)
-        }) {
-            MonitorUptimeRow(connectedDate: vpn.connectedDate)
-            KeyValueRow("协议", value: transportTitle(snapshot))
-            MonitorChannelRow(chip: CarrierLabel.chip(snapshot?.carrier) ?? "—", session: snapshot?.session ?? "")
-            if let draining = snapshot?.protocolSwitch?.drainingTransport {
-                // After a switch: flows in progress finish on the old protocol, new ones use the new one.
-                KeyValueRow("进行中的连接", value: "在 \(draining.title) 上完成中")
-            }
-            KeyValueRow("延迟", value: TrafficFormat.milliseconds(snapshot?.rttMs),
-                        footnote: minimumRTT(snapshot), numericValue: rtt(snapshot))
-            ForEach(KeyExchangeRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,
-                                         tlsGroup: snapshot?.keyExchange), id: \.title) { row in
-                KeyValueRow(row.title, value: row.value)
-            }
-            ForEach(RomeSessionRows.rows(transport: snapshot?.transport, carrier: snapshot?.carrier,
-                                         rome: snapshot?.rome), id: \.title) { row in
-                KeyValueRow(row.title, value: row.value, footnote: row.footnote)
-            }
-            KeyValueRow("重连", value: snapshot.map { "\($0.reconnects)" } ?? "—",
-                        footnote: snapshot?.connectedFor.map { "本次连接 \(TrafficFormat.duration($0))" },
-                        numericValue: snapshot.map { Double($0.reconnects) })
-            if let snapshot {
-                counterRow("协议切换", snapshot.transportSwitches)
-                counterRow("通道内重连", snapshot.carrierReconnects)
-                counterRow("网络切换", snapshot.migrations)
-                counterRow("通道切换", snapshot.carrierFallbacks)
-                if let cc = snapshot.tunnelCC {
-                    KeyValueRow(TunnelCCLine.title, value: TunnelCCLine.value(cc, carrier: snapshot.carrier),
-                                footnote: TunnelCCLine.footnote(cc))
-                }
-            }
-        }
-    }
-
-    private func transportTitle(_ snapshot: TunnelStatsSnapshot?) -> String {
-        if let snapshot {
-            return VPNTransport(rawValue: snapshot.transport)?.title ?? "—"
-        }
-        // With fallback saved and no answer from the extension, the primary is not assumed.
-        if vpn.activeTransportUnknown { return "未知" }
-        return (vpn.activeTransport ?? vpn.displayedServer?.transport)?.title ?? "—"
-    }
-
-    private func rtt(_ snapshot: TunnelStatsSnapshot?) -> Double? {
-        guard let value = snapshot?.rttMs, value >= 0 else { return nil }
-        return Double(value)
-    }
-
-    private func minimumRTT(_ snapshot: TunnelStatsSnapshot?) -> String? {
-        guard let value = snapshot?.minRttMs, value >= 0 else { return nil }
-        return "最低 \(value) ms"
-    }
-
-    /// A counter row shown only while the counter is reported and above zero.
-    @ViewBuilder
-    private func counterRow(_ title: String, _ value: Int64?) -> some View {
-        if let value, value > 0 {
-            KeyValueRow(title, value: "\(value)", numericValue: Double(value))
-        }
-    }
-}
-
-/// 运行时间 since iOS reported the session connected, ticking once a second while shown.
-private struct MonitorUptimeRow: View {
-    let connectedDate: Date?
-
-    var body: some View {
-        if let connectedDate {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let seconds = Int64(max(0, context.date.timeIntervalSince(connectedDate)))
-                KeyValueRow("运行时间", value: TrafficFormat.duration(seconds), numericValue: Double(seconds))
-                    .accessibilityAddTraits(.updatesFrequently)
-            }
-        } else {
-            KeyValueRow("运行时间", value: "—")
-        }
-    }
-}
-
-/// The 通道 row: a neutral chip with the carrier and an antenna symbol that bounces once when a
-/// new tunnel session starts (not under Reduce Motion). Laid out like KeyValueRow.
-private struct MonitorChannelRow: View {
-    let chip: String
-    let session: String
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
-                key
-                Spacer(minLength: Space.s)
-                chipView
-            }
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                key
-                chipView
-            }
-        }
-        .padding(.vertical, MonitorLayout.keyValueRowPadding)
-        .frame(maxWidth: .infinity, minHeight: Layout.minTapTarget, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("通道"))
-        .accessibilityValue(Text(chip))
-        .cuvenCardRow()
-    }
-
-    private var key: some View {
-        Text("通道")
-            .font(.subheadline)
-            .foregroundStyle(CuvenColor.textSecondary)
-    }
-
-    private var chipView: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .imageScale(.small)
-                .symbolEffect(.bounce, value: reduceMotion ? "" : session)
-            Text(chip)
-                .lineLimit(1)
+            ZStack(alignment: .trailing) {
+                Text(verbatim: valueTemplate)
+                    .hidden()
+                Text(verbatim: value ?? "—")
+                    .foregroundStyle(value == nil ? CuvenColor.panelTextTertiary : valueColor)
+            }
+            .font(valueFont)
+            ZStack(alignment: .leading) {
+                ForEach(units, id: \.self) { unit in
+                    Text(verbatim: unit)
+                        .hidden()
+                }
+                Text(verbatim: value == nil ? "" : (unit ?? ""))
+                    .foregroundStyle(unitColor)
+            }
+            .font(unitFont)
         }
-        .cuvenFont(.chip, color: CuvenColor.neutralText)
-        // A value chip with a leading symbol: 2 pt less on the symbol side (GUIDELINES-UI §3.2).
-        .padding(.leading, ValueChip.sidePadding - Space.hair)
-        .padding(.trailing, ValueChip.sidePadding)
-        .padding(.vertical, Space.xxs)
-        .background(CuvenColor.neutralBG, in: Capsule())
+        .monospacedDigit()
+        .lineLimit(1)
+        .fixedSize()
     }
 }
 
-// MARK: - c. 加密路径
+private let byteUnits = ["B", "KB", "MB", "GB", "TB"]
 
-/// The encrypted path: this device to the server over the carrier; the server to the website is
-/// protected by the site's own HTTPS. Reads only the carrier and key exchange, which change with
-/// the connection, not with the tick.
-struct MonitorPathSection: View {
+// MARK: - 1. 状态
+
+/// Connected or not, the server and the time connected. The dot and the words change only with
+/// the connection; the uptime is its own view.
+struct MonitorStatusCard: View {
+    let display: MonitorDisplay
+
     @EnvironmentObject private var vpn: VPNController
 
-    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
-
     var body: some View {
-        let carrier = stats.carrier ?? expectedCarrier
-        let keyExchange = stats.keyExchange
-        let postQuantum = keyExchange?.uppercased().contains("MLKEM") == true
-        // The pill names the level of the path's key exchange, so it is tinted (a level, not a
-        // state).
-        CuvenCard("加密路径", accessory: {
-            if postQuantum {
-                MonitorStatePill(text: "后量子", tone: .success, glyph: .done, appearance: .tinted)
-            } else if keyExchange != nil {
-                MonitorStatePill(text: "TLS 1.3", tone: .neutral, glyph: nil, appearance: .tinted)
-            } else if carrier == "udp" {
-                MonitorStatePill(text: "WireGuard", tone: .neutral, glyph: nil, appearance: .tinted)
-            }
-        }) {
-            FlowDiagram(carrier: CarrierLabel.flowCaption(carrier), postQuantum: postQuantum)
-        }
-    }
-
-    /// Before the first snapshot: the carrier the displayed server's profile starts with.
-    private var expectedCarrier: String? {
-        guard !vpn.activeTransportUnknown, let server = vpn.displayedServer else { return nil }
-        return CarrierLabel.expected(vpn.activeTransport ?? server.transport, https3: server.https3)
-    }
-}
-
-// MARK: - d. 流量构成
-
-/// What the bytes on the wire are made of, for Cuven Solomon over HTTP/3 (or TCP in phase 2):
-/// the total (metricXL), 12, the stacked bar spanning K2 → K4, 12, and one legend row per part
-/// (dot on K2, value on K4; GUIDELINES-UI §2.3 "Stacked bar"). Hidden when there is no
-/// composition.
-struct MonitorCompositionSection: View {
-    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
-
-    var body: some View {
-        if let composition = stats.composition {
-            let total = TrafficFormat.bytes(composition.totalWireBytes)
-            CuvenCard("流量构成", accessory: { ValueChip("本次连接") }) {
-                VStack(alignment: .leading, spacing: Space.s) {
-                    VStack(alignment: .leading, spacing: Space.xxs) {
-                        Text("合计")
-                            .cuvenFont(.rowDetail)
-                        MetricValue(total.value, unit: total.unit, numericValue: Double(composition.totalWireBytes),
-                                    style: .metricXL)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text("合计"))
-                    .accessibilityValue(Text("\(total.value) \(TrafficFormat.spokenUnit(total.unit))"))
-                    .accessibilityAddTraits(.updatesFrequently)
-
-                    StackedBar(composition.segments.map(Self.barSegment))
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(composition.segments) { segment in
-                            LegendRow(label: segment.label, color: Self.color(segment.part),
-                                      value: TrafficFormat.percent(segment.fraction),
-                                      numericValue: segment.fraction * 100)
-                        }
-                    }
-
-                    Text(footer(composition))
-                        .cuvenFont(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
+        let look = MonitorStatusLook(display.state)
+        PanelCard(.content) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    Circle()
+                        .fill(look.dot)
+                        .frame(width: 10, height: 10)
+                        .cuvenCenterOnFirstLine(of: .title3)
+                        .accessibilityHidden(true)
+                    Text(look.title)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(CuvenColor.panelText)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.s)
+                    MonitorUptimeText(display: display)
                 }
-            }
-        }
-    }
-
-    /// Bar widths in steps of half a percent, so the bar only animates when the mix really
-    /// shifts, not on every byte (GUIDELINES-UI §5.2 `meter`). A nonzero part never drops to 0.
-    private static func barSegment(_ segment: TrafficComposition.Segment) -> StackedBar.Segment {
-        let steps = (segment.fraction * 200).rounded()
-        let value = segment.bytes > 0 ? max(steps, 1) : 0
-        return StackedBar.Segment(id: segment.part.rawValue, label: segment.label, value: value,
-                                  color: color(segment.part))
-    }
-
-    private static func color(_ part: TrafficComposition.Part) -> Color {
-        switch part {
-        case .payload: CuvenColor.dataPayload
-        case .padding: CuvenColor.dataPadding
-        case .cover: CuvenColor.dataCover
-        case .overhead: CuvenColor.dataOverhead
-        }
-    }
-
-    private func footer(_ composition: TrafficComposition) -> String {
-        Self.footer(composition, protection: stats.snapshot?.protection, carrier: stats.carrier)
-    }
-
-    /// The footer text. 「流量混淆：{level}」 names the effective level the extension reports
-    /// (strong runs as balanced in Low Data Mode).
-    static func footer(_ composition: TrafficComposition, protection: TunnelStatsSnapshot.Protection?,
-                       carrier: String?) -> String {
-        let level = protection?.obfuscation.flatMap(ObfuscationLevel.init(rawValue:))
-        let levelText = level.map { "流量混淆：\($0.title)。" } ?? ""
-        guard composition.hasObfuscationTraffic else {
-            let carrierOverhead = carrier == "tcp" ? "TLS" : "QUIC"
-            let overhead = composition.paddingReported
-                ? "「协议开销」包括 WireGuard、Cuven Solomon 封装和 \(carrierOverhead) 的开销。"
-                : "「协议开销与填充」包括 WireGuard、Cuven Solomon 封装、填充和 \(carrierOverhead) 的开销。"
-            return overhead + levelText + "数据只在本机计算。"
-        }
-        var text = "填充和掩护流量用来隐藏报文大小和时序特征，会多用流量。\(levelText)"
-        if protection?.relayCover == 0, let level, level != .off {
-            text += "服务器未升级：只混淆上行流量。"
-        }
-        return text + "数据只在本机计算。"
-    }
-}
-
-// MARK: - e. 保护
-
-/// The live checklist from the snapshot; before the first snapshot, the configuration's rows
-/// under 「正在读取统计…」.
-struct MonitorLiveProtectionSection: View {
-    let fallback: ProtectionSummary?
-
-    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
-
-    var body: some View {
-        if let summary {
-            MonitorProtectionCard(summary: summary)
-        }
-    }
-
-    private var summary: ProtectionSummary? {
-        if let snapshot = stats.snapshot {
-            return ProtectionStatus.live(snapshot)
-        }
-        guard let fallback else { return nil }
-        return ProtectionSummary(rows: fallback.rows, enabledCount: fallback.enabledCount,
-                                 header: MonitorTileContent.readingFootnote, configured: true)
-    }
-}
-
-/// The 保护 card: header strip with the count (or 「未连接 · 下次连接时生效」) and one checklist row
-/// per protection, each with a StatusGlyph pill. A redraw with unchanged rows never restarts the
-/// glyphs' drawing.
-struct MonitorProtectionCard: View {
-    let summary: ProtectionSummary
-
-    var body: some View {
-        CuvenCard("保护", accessory: {
-            MonitorStatePill(text: summary.header, tone: headerTone, glyph: nil)
-        }) {
-            ProtectionChecklist(summary.rows.map(Self.item))
-        }
-    }
-
-    private var headerTone: StatusTone {
-        if summary.configured { return .neutral }
-        if summary.rows.contains(where: { $0.level == .intercepting }) { return .warning }
-        return summary.enabledCount == summary.rows.count ? .success : .neutral
-    }
-
-    /// SPEC-UI §8.1: level → tone and glyph; kind → SF Symbol.
-    static func item(_ row: ProtectionRow) -> ProtectionChecklist.Item {
-        let tone: StatusTone
-        let glyph: GlyphState
-        switch row.level {
-        case .on:
-            tone = .success
-            glyph = .done
-        case .partial:
-            tone = .warning
-            glyph = .paused
-        case .off, .unavailable:
-            tone = .neutral
-            glyph = .idle
-        case .intercepting:
-            tone = .warning
-            glyph = .blocked
-        }
-        return ProtectionChecklist.Item(id: row.kind.rawValue, systemImage: symbol(row.kind), title: row.title,
-                                        detail: row.detail, pill: row.pill, tone: tone, glyph: glyph)
-    }
-
-    static func symbol(_ kind: ProtectionRow.Kind) -> String {
-        switch kind {
-        case .killSwitch: "shield.checkered"
-        case .bypass: "arrow.triangle.branch"
-        case .dns: "network"
-        case .postQuantum: "atom"
-        case .obfuscation: "eye.slash"
-        case .ipv6: "6.circle"
-        }
-    }
-}
-
-// MARK: - Connecting and not connected
-
-/// While iOS brings the tunnel up: the connecting glyph and one line of explanation.
-struct MonitorConnectingCard: View {
-    @ScaledMetric(relativeTo: .title3) private var glyphSize: CGFloat = 24
-
-    var body: some View {
-        CuvenCard {
-            HStack(alignment: .firstTextBaseline, spacing: Keyline.iconGap) {
-                StatusGlyph(.connecting, size: min(glyphSize, MonitorLayout.cardGlyphCap))
-                    .cuvenCenterOnFirstLine(of: .title3)
-                VStack(alignment: .leading, spacing: Layout.rowTextSpacing) {
-                    Text("正在连接")
-                        .cuvenFont(.cardTitle)
-                        .foregroundStyle(CuvenColor.textPrimary)
-                    Text("连接建立后显示实时数据。")
-                        .cuvenFont(.rowDetail)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(vpn.displayedServer?.title ?? "未添加服务器")
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-// MARK: - Shared
+/// The words and dot of each state. Status is never colour alone: every state has its words.
+struct MonitorStatusLook {
+    let title: String
+    let dot: Color
 
-/// A state pill whose text blur-swaps when it changes (Reduce Motion: crossfade). States use the
-/// dot appearance; levels pass `.tinted`.
-struct MonitorStatePill: View {
-    let text: String
-    let tone: StatusTone
-    let glyph: GlyphState?
-    var alignment: Alignment = .trailing
-    var appearance: StatusPill.Appearance = .dot
+    init(_ state: MonitorState) {
+        switch state {
+        case .notConnected:
+            title = "未连接"
+            dot = CuvenColor.neutral
+        case .connecting:
+            title = "正在连接…"
+            dot = CuvenColor.neutral
+        case .reconnecting:
+            title = "正在重新连接…"
+            dot = CuvenColor.warning
+        case .waiting, .live, .quiet:
+            title = "已连接"
+            dot = CuvenColor.success
+        }
+    }
+}
 
+/// 「1:23:45」 since iOS reported the connection; 「—」 otherwise. Width follows the digits only.
+private struct MonitorUptimeText: View {
+    let display: MonitorDisplay
+
+    var body: some View {
+        let uptime = display.uptime
+        Text(verbatim: uptime.map(TrafficFormat.duration) ?? "—")
+            .font(.body)
+            .monospacedDigit()
+            .foregroundStyle(uptime == nil ? CuvenColor.panelTextTertiary : CuvenColor.panelTextSecondary)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityLabel(Text(uptime.map { "已连接 \(TrafficFormat.duration($0))" } ?? ""))
+    }
+}
+
+// MARK: - 2. 速度
+
+enum MonitorDirection {
+    case down, up
+
+    var title: String { self == .down ? "下载" : "上传" }
+    var systemImage: String { self == .down ? "arrow.down" : "arrow.up" }
+    var color: Color { self == .down ? CuvenColor.dataDownload : CuvenColor.dataUpload }
+}
+
+/// Down and up now, the chart of the last 60 seconds and one caption line.
+struct MonitorSpeedSection: View {
+    let display: MonitorDisplay
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var chartHeight: CGFloat = 112
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.m))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: Space.m))
+        PanelSection("速度") {
+            PanelCard(.content) {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    layout {
+                        MonitorSpeedValue(direction: .down, display: display)
+                        MonitorSpeedValue(direction: .up, display: display)
+                    }
+                    MonitorChart(display: display)
+                        .frame(height: min(chartHeight, 160))
+                    MonitorChartCaption(display: display)
+                }
+            }
+        }
+    }
+}
+
+/// One direction: the coloured arrow and its word, then the speed in a fixed field.
+private struct MonitorSpeedValue: View {
+    let direction: MonitorDirection
+    let display: MonitorDisplay
+
+    var body: some View {
+        let rate = direction == .down ? display.down : display.up
+        let formatted = rate.map(TrafficFormat.speed)
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            HStack(spacing: Space.xxs) {
+                Image(systemName: direction.systemImage)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(direction.color)
+                Text(direction.title)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+            }
+            MonitorFixedValue(value: formatted?.value, unit: formatted?.unit, units: TrafficFormat.speedUnits,
+                              valueFont: .title.weight(.semibold), unitFont: .subheadline)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("\(direction.title)速度"))
+        .accessibilityValue(Text(formatted.map { "\($0.value) \(TrafficFormat.spokenUnit($0.unit))" } ?? "未知"))
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// The last 60 seconds: a fixed window of 60 slots (new values enter on the right), a grid at
+/// 0, half and the top, the top's label above its line. Drawn in one Canvas without animation;
+/// hidden from VoiceOver (the values above carry the numbers).
+private struct MonitorChart: View {
+    let display: MonitorDisplay
+
+    /// Room above the top line for its label.
+    @ScaledMetric(relativeTo: .caption2) private var labelBand: CGFloat = 16
+
+    var body: some View {
+        let down = display.downSeries
+        let up = display.upSeries
+        let top = display.scaleTop
+        let band = labelBand
+        let grid = CuvenColor.panelHairline
+        let downColor = MonitorDirection.down.color
+        let upColor = MonitorDirection.up.color
+        Canvas { context, size in
+            let plot = CGRect(x: 0, y: band, width: size.width, height: max(1, size.height - band))
+            for fraction in [0.0, 0.5, 1.0] {
+                var line = Path()
+                let y = plot.maxY - plot.height * fraction
+                line.move(to: CGPoint(x: plot.minX, y: y))
+                line.addLine(to: CGPoint(x: plot.maxX, y: y))
+                context.stroke(line, with: .color(grid),
+                               style: StrokeStyle(lineWidth: 1, dash: fraction == 0 ? [] : [3, 4]))
+            }
+            for run in MonitorChartGeometry.runs(down) {
+                let points = run.map { MonitorChartGeometry.point($0, in: plot, top: top) }
+                context.fill(MonitorChartGeometry.area(points, baseline: plot.maxY), with: .color(downColor.opacity(0.14)))
+                context.stroke(MonitorChartGeometry.line(points), with: .color(downColor),
+                               style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            }
+            for run in MonitorChartGeometry.runs(up) {
+                let points = run.map { MonitorChartGeometry.point($0, in: plot, top: top) }
+                context.stroke(MonitorChartGeometry.line(points), with: .color(upColor),
+                               style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            Text(verbatim: MonitorScale.label(top))
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(CuvenColor.panelTextTertiary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Where the series' points go. A run is a stretch of consecutive known values; a single known
+/// value between gaps still draws as a short flat stroke.
+enum MonitorChartGeometry {
+    struct Slot: Equatable {
+        let index: Int
+        let value: Double
+    }
+
+    static func runs(_ values: [Double?]) -> [[Slot]] {
+        var runs: [[Slot]] = []
+        var current: [Slot] = []
+        for (index, value) in values.enumerated() {
+            if let value {
+                current.append(Slot(index: index, value: value))
+            } else if !current.isEmpty {
+                runs.append(current)
+                current = []
+            }
+        }
+        if !current.isEmpty {
+            runs.append(current)
+        }
+        return runs
+    }
+
+    /// Slot `index` of `TickSeries.capacity` across the plot; values above the top are clipped.
+    static func point(_ slot: Slot, in plot: CGRect, top: Double) -> CGPoint {
+        let span = Double(max(1, TickSeries.capacity - 1))
+        let x = plot.minX + plot.width * CGFloat(Double(slot.index) / span)
+        let share = top > 0 ? min(max(slot.value / top, 0), 1) : 0
+        return CGPoint(x: x, y: plot.maxY - plot.height * CGFloat(share))
+    }
+
+    static func line(_ points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        if points.count == 1 {
+            path.addLine(to: CGPoint(x: first.x + 1, y: first.y))
+        }
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        return path
+    }
+
+    static func area(_ points: [CGPoint], baseline: CGFloat) -> Path {
+        var path = Path()
+        guard let first = points.first, let last = points.last, points.count > 1 else { return path }
+        path.move(to: CGPoint(x: first.x, y: baseline))
+        for point in points {
+            path.addLine(to: point)
+        }
+        path.addLine(to: CGPoint(x: last.x, y: baseline))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// The line under the chart: what it shows, or calmly why it shows nothing new.
+private struct MonitorChartCaption: View {
+    let display: MonitorDisplay
+
+    var body: some View {
+        Text(Self.text(display.state))
+            .font(.footnote)
+            .foregroundStyle(CuvenColor.panelTextSecondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func text(_ state: MonitorState) -> String {
+        switch state {
+        case .notConnected: "连接后显示速度"
+        case .connecting: "连接后显示速度"
+        case .waiting: "正在获取数据…"
+        case .live: "最近 60 秒"
+        case .reconnecting: "正在重新连接，暂无流量"
+        case .quiet: "暂时读不到实时数据"
+        }
+    }
+}
+
+// MARK: - 3. 本次用量
+
+/// Data downloaded and uploaded in this connection.
+struct MonitorUsageSection: View {
+    let display: MonitorDisplay
+
+    var body: some View {
+        PanelSection("本次用量") {
+            PanelCard {
+                MonitorUsageRow(direction: .down, display: display)
+                MonitorUsageRow(direction: .up, display: display)
+            }
+        }
+    }
+}
+
+private struct MonitorUsageRow: View {
+    let direction: MonitorDirection
+    let display: MonitorDisplay
+
+    var body: some View {
+        let bytes = direction == .down ? display.downloaded : display.uploaded
+        let formatted = bytes.map(TrafficFormat.bytes)
+        PanelRow(PanelRowText(title: direction == .down ? "已下载" : "已上传")) {
+            MonitorFixedValue(value: formatted?.value, unit: formatted?.unit, units: byteUnits,
+                              valueFont: .body, unitFont: .body,
+                              valueColor: CuvenColor.panelTextSecondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(direction == .down ? "已下载" : "已上传"))
+        .accessibilityValue(Text(formatted.map { "\($0.value) \(TrafficFormat.spokenUnit($0.unit))" } ?? "未知"))
+    }
+}
+
+// MARK: - 4. 保护
+
+/// How many protections are on, and the trackers blocked; the report opens as a sheet. Both rows
+/// are always there.
+struct MonitorProtectionSection: View {
+    let display: MonitorDisplay
+    /// The configuration's protections, until the tunnel reports its own.
+    let configured: ProtectionSummary?
+
+    @EnvironmentObject private var vpn: VPNController
+    @State private var showsReport = false
+
+    private var shield: PrivacyShieldModel { PrivacyShieldModel.shared }
+
+    private var connected: Bool { display.state.connected }
+
+    var body: some View {
+        let card = trackerCard
+        PanelSection("保护") {
+            PanelCard {
+                PanelRow(PanelRowText(title: "保护功能")) {
+                    PanelValueText(protectionValue)
+                }
+                if CoreFeatures.trackerShield {
+                    PanelButtonRow("追踪器拦截", value: card.headline) {
+                        showsReport = true
+                    }
+                }
+            }
+        }
+        .task(id: connected) {
+            // The names of the shield's catalogue, once per connection.
+            if connected, CoreFeatures.trackerShield { await shield.refresh(vpn: vpn) }
+        }
+        .sheet(isPresented: $showsReport) {
+            NavigationStack {
+                PrivacyReportView(card: trackerCard, deliveryNote: shield.deliveryNote,
+                                  onPause: { Task { await shield.pause(vpn: vpn) } }) { id, allowed in
+                    Task { await shield.setAllowed(id, allowed, strict: trackerCard.strict, vpn: vpn) }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { showsReport = false }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 「5 项已开启」 from the running tunnel; before its first report 「正在读取…」; not
+    /// connected 「未连接」.
+    private var protectionValue: String {
+        if let live = display.protection {
+            return live.header
+        }
+        if connected {
+            return "正在读取…"
+        }
+        return configured == nil ? "—" : "未连接"
+    }
+
+    private var trackerCard: PrivacyReportCard {
+        let profile = vpn.configuredProfile
+        return .make(report: display.privacy, connected: connected, enabled: profile?.trackerBlocking ?? false,
+                     settings: vpn.trackerSettings, session: shield.sessionAllowed,
+                     strict: profile?.highSecurity ?? false, alwaysOn: profile?.alwaysOn ?? false,
+                     dnsPath: display.dnsPath, name: shield.name)
+    }
+}
+
+// MARK: - 5. 详细信息
+
+/// Everything else, folded and closed by default: one row each, in plain words.
+struct MonitorDetailsSection: View {
+    let display: MonitorDisplay
+    let configured: ProtectionSummary?
+
+    @State private var disclosure = PanelDisclosureState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack(alignment: alignment) {
-            StatusPill(text, tone: tone, glyph: glyph, appearance: appearance)
-                .id(text)
-                .transition(Motion.swap(reduceMotion))
+        PanelCard {
+            Button {
+                PanelDisclosure.toggle($disclosure, reduceMotion: reduceMotion)
+            } label: {
+                PanelRow(PanelRowText(title: "详细信息")) {
+                    PanelDisclosureChevron(expanded: disclosure.expanded)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PanelRowButtonStyle())
+            .accessibilityValue(disclosure.expanded ? "已展开" : "已收起")
+            .accessibilityHint("显示连接方式、延迟、加密和各项保护")
+            if disclosure.expanded {
+                MonitorDetailRows(display: display, configured: configured)
+                    .panelDisclosureContent(disclosure, reduceMotion: reduceMotion)
+            }
         }
-        .animation(reduceMotion ? Motion.reduced : Motion.standard, value: text)
+    }
+}
+
+private struct MonitorDetailRows: View {
+    let display: MonitorDisplay
+    let configured: ProtectionSummary?
+
+    @EnvironmentObject private var router: AppRouter
+
+    private var stats: TunnelStatsModel { TunnelStatsModel.shared }
+
+    var body: some View {
+        let details = display.details
+        let protection = display.protection ?? configured
+        VStack(alignment: .leading, spacing: 0) {
+            valueRow("连接方式", details.route)
+            MonitorLatencyRow(display: display)
+            valueRow("加密", details.encryption)
+            valueRow("断线重连", details.reconnects)
+            valueRow("网络切换", details.networkChanges)
+            PanelRow(PanelRowText(title: "额外流量", description: "加密和伪装占用的流量比例")) {
+                PanelValueText(details.extraTraffic)
+            }
+            ForEach(protection?.rows ?? []) { row in
+                valueRow(row.title, row.pill)
+            }
+            PanelRow(PanelRowText(title: "实时数据", description: dataDetail)) {
+                PanelValueText(dataValue)
+            }
+            PanelButtonRow("查看诊断") {
+                router.showSecurity(.diagnostics)
+            }
+        }
+    }
+
+    private func valueRow(_ title: String, _ value: String) -> some View {
+        PanelRow(PanelRowText(title: title)) {
+            PanelValueText(value)
+        }
+    }
+
+    /// How the figures arrive: 「正常」, 「备用方式」 (the keychain mailbox) or 「暂时读不到」.
+    private var dataValue: String {
+        switch display.state {
+        case .notConnected, .connecting: "未连接"
+        case .waiting: "正在获取"
+        case .quiet: "暂时读不到"
+        case .live, .reconnecting: stats.channel == .mailbox ? "备用方式" : "正常"
+        }
+    }
+
+    private var dataDetail: String? {
+        if display.state == .quiet {
+            if SigningState.shared.blocksMessages { return "签名不允许读取统计" }
+            return stats.lastFailure?.reason ?? stats.mailboxLine?.text
+        }
+        return stats.channel == .mailbox ? stats.mailboxLine?.text : nil
+    }
+}
+
+/// 「42 ms」; its own view, since it changes with most replies.
+private struct MonitorLatencyRow: View {
+    let display: MonitorDisplay
+
+    var body: some View {
+        PanelRow(PanelRowText(title: "延迟")) {
+            PanelValueText(TrafficFormat.milliseconds(display.latencyMs))
+        }
     }
 }

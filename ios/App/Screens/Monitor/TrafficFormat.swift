@@ -27,6 +27,42 @@ enum TrafficFormat {
         return "\(formatted.value) \(formatted.unit)"
     }
 
+    /// The units of `speed`: never bytes, so a line going idle does not flip to 「B/s」.
+    static let speedUnits = ["KB/s", "MB/s", "GB/s"]
+
+    /// A live speed for 监控, in KB/s at least: below 10 KB/s one decimal (「0」, 「0.4」, 「9.9」),
+    /// then whole KB/s (「10」 … 「999」), then three significant digits in MB/s and GB/s (「1.00」,
+    /// 「12.4」, 「124」). The value never has more than four characters below 10 000 GB/s.
+    /// Negative, NaN or infinite → 「0」.
+    static func speed(_ bytesPerSecond: Double) -> (value: String, unit: String) {
+        let kilobytes = (bytesPerSecond.isFinite ? max(0, bytesPerSecond) : 0) / 1000
+        let tenths = round(kilobytes, decimals: 1)
+        if tenths < 10 {
+            return (tenths == 0 ? "0" : fixed(tenths, decimals: 1), speedUnits[0])
+        }
+        let whole = kilobytes.rounded(.toNearestOrAwayFromZero)
+        if whole < 1000 {
+            return (fixed(whole, decimals: 0), speedUnits[0])
+        }
+        var value = kilobytes / 1000
+        var index = 1
+        while true {
+            let (text, rounded) = significant(value)
+            if rounded >= 1000, index < speedUnits.count - 1 {
+                value /= 1000
+                index += 1
+                continue
+            }
+            return (text, speedUnits[index])
+        }
+    }
+
+    /// 「12.4 MB/s」.
+    static func speedText(_ bytesPerSecond: Double) -> String {
+        let formatted = speed(bytesPerSecond)
+        return "\(formatted.value) \(formatted.unit)"
+    }
+
     /// 「1.02 GB」.
     static func bytesText(_ v: Int64) -> String {
         let formatted = bytes(v)
