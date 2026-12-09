@@ -38,8 +38,18 @@ const QUICProbeCeilingDefault = 200 * time.Millisecond
 // backoff.
 func SetQUICProbeCeiling(d time.Duration) { quicProbeCeiling.Store(int64(max(d, 0))) }
 
+// quicProbeSplit is P7's bounded probing (quic-go patch 46, docs/research/solomon-security-review.md M3): one probe
+// per PTO, doubling every second one, so an outage never sees more probe packets than quic-go's doubling pairs, while
+// the gaps between them are probed; the first packet heard while PTOs run is answered at once. The ceiling, if set,
+// wins.
+var quicProbeSplit atomic.Bool
+
+// SetQUICProbeSplit turns split probe pairs on for HTTPS/3 carriers dialled from now on.
+func SetQUICProbeSplit(on bool) { quicProbeSplit.Store(on) }
+
 // applyProbeCeiling sets the switch's ceiling on a carrier's QUIC configuration.
 func applyProbeCeiling(c *quic.Config) {
+	c.ProbeSplit = quicProbeSplit.Load() // quic-go patch 46
 	if d := time.Duration(quicProbeCeiling.Load()); d > 0 {
 		c.ProbeCeiling, c.ProbeCeilingWindow = d, quicProbeWindow
 		c.ProbeCeilingJitter = d / quicProbeJitterDivisor
@@ -115,7 +125,7 @@ func (m *carrierManager) touchProbeDemand(now time.Time) {
 	}
 }
 
-// 封锁快速切换 (Solomon reconnect track, "survives a QUIC block" with a time; off by default, lab env
+// 封锁快速切换 (Solomon reconnect track, "survives a QUIC block" with a time; built in, on by default (builtin.go); lab env
 // CUVEN_STALL_TCP_LEG=1, app 实验性功能's stall-tcp-leg): the pre-dial a QUIC stall starts beside its confirming probe
 // dials the relay's TCP carrier too, even on a network where QUIC worked. Without it that pre-dial is QUIC alone, so
 // when the network starts dropping UDP the swap waits for the failed QUIC legs and then the usual race's head start
@@ -126,7 +136,7 @@ var stallTCPLeg atomic.Bool
 // EnableStallTCPLeg turns 封锁快速切换 on or off for stalls from now on.
 func EnableStallTCPLeg(on bool) { stallTCPLeg.Store(on) }
 
-// term-watch (lab env CUVEN_TERM_WATCH=1, part of the app's block-switch; off by default; ported from the archived
+// term-watch (lab env CUVEN_TERM_WATCH=1, part of the app's block-switch; built in, on by default; ported from the archived
 // ipblock prototype 92ac8842's EnableTermWatch): a TCP-TERM connection's sends (its CONNECT request, the app's bytes)
 // arm the stall watchdog as an envelope does. In shipped 标准 new TCP connections ride TCP-TERM streams, which bypass
 // the carrier manager's send bookkeeping, so a network that starts dropping UDP is never seen as a stall: in the lab

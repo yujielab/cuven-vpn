@@ -13,7 +13,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// The browser answer (stealth cell, 实验性, off by default; cuven-wg-relay -browser-answer). The relay's half of the
+// The browser answer (stealth cell, built in, on by default; cuven-wg-relay -browser-answer=false turns it off). The relay's half of the
 // browser flight (wg browser_opening.go, CUVEN_BROWSER_FLIGHT=1). The decoy answers a browser's GET for its front
 // page with 2 datagrams after the handshake: one with the handshake's 1-RTT frames (HANDSHAKE_DONE, the ticket,
 // connection IDs, ACKs), sized by the relay's wire policy, then the front page's HEADERS and DATA (1097 B for the

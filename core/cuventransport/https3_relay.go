@@ -157,6 +157,10 @@ type HTTPS3Options struct {
 	// CoverPauseSilent (outage_recover.go) skips a Solomon session's downstream cover while nothing has arrived from
 	// the client for max(3·SRTT, 500 ms), so an outage does not fill the congestion window with cover.
 	CoverPauseSilent bool
+	// ProbeSplit (quic-go patch 46, outage_recover.go) gives every connection of the listener split probe pairs:
+	// one probe per PTO, never ahead of upstream's two per doubling PTO, the gaps between them probed. ProbeCeiling,
+	// if set, wins for the connections it arms.
+	ProbeSplit bool
 	// BBRCongestionControl sends with BBR (the local quic-go's port of
 	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
 	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
@@ -398,6 +402,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	if d, ok := romeProbeCeiling(); ok {
 		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
 	}
+	config.ProbeSplit = opts.ProbeSplit // quic-go patch 46 (outage_recover.go)
+
 	if opts.ProbeCeiling > 0 { // 断网快速恢复 (outage_recover.go): Solomon's ceiling, armed per connection
 		config.ProbeCeiling, config.ProbeCeilingWindow = opts.ProbeCeiling, solomonProbeWindow
 		config.ProbeCeilingJitter = opts.ProbeCeiling / 4 // quic-go patch 45: 150–250 ms at 200
@@ -1674,11 +1680,15 @@ func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 // sendCover queues envelope behind any data; it reports false when the cover
 // queue is full. The connection keeps envelope.
-func (c *h3EnvelopeConn) sendCover(envelope []byte) bool {
+func (c *h3EnvelopeConn) sendCover(envelope []byte) bool { return c.sendCoverAs(envelope, 0) }
+
+// sendCoverAs is sendCover for an envelope sized as a Data message of asData bytes: the writer sends it the way it
+// sends such a data envelope (P6, reliable_carriage.go).
+func (c *h3EnvelopeConn) sendCoverAs(envelope []byte, asData int) bool {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return false
 	}
-	return c.queue.PushCover(envelope)
+	return c.queue.PushCoverTag(envelope, CoverTag(asData))
 }
 
 // writeLoop hands the queued envelopes to quic-go, data first, until done.
@@ -1710,6 +1720,12 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			c.answer.beforeEnvelope() // -browser-answer: the second datagram waits for its gap
 		}
 		switch {
+		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
+			// P6 (reliable_carriage.go): cover a data envelope of its size would ride the stream as rides it too;
+			// without room it is dropped, never sent another way.
+			if rs, ok := any(c.stream).(ReliableStream); ok {
+				SendCoverCapsule(rs, envelope, c.reliableBacklog(), &capsule)
+			}
 		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])

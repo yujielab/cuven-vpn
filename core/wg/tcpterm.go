@@ -140,7 +140,9 @@ func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.Clien
 		}
 		if t.udpWanted() {
 			f.Bits = f.Bits.With(cuventransport.NegUtm) // udpterm.go
-			if cuventransport.UDPTermFECOn() {
+			// Built in with UDP-TERM (builtin.go): asked unless the lab turns "udp-fec" off; CUVEN_R18_UDPFEC=1 or
+			// "always" still asks for it.
+			if cuventransport.UDPTermFECOn() || !BuiltinOff("udp-fec") {
 				f.Bits = f.Bits.With(cuventransport.NegUfec) // UDP-TERM loss repair (cuventransport/udpterm_fec.go)
 			}
 		}

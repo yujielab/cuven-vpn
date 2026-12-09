@@ -122,8 +122,6 @@ var smartExclusions = map[string]string{
 	experimentTCPTerm: "relay-blind: the relay would see each TCP connection's destination and bytes",
 	// The same for UDP flows (review M5).
 	experimentUDPTerm: "relay-blind: the relay would see each UDP flow's destination and datagrams",
-	// A fixed smaller MSS is one more bit a site can read about the network, and can show the feature is in use.
-	experimentSegmentFit: "a site can read the fixed MSS: a fingerprint of the network and of the feature",
 	// 智能's profile pair may route and resolve differently, so settings installed early could be the wrong ones.
 	experimentEarlySettings: "the 智能 pair's second profile may use different routes and DNS",
 }
@@ -132,8 +130,7 @@ var smartExclusions = map[string]string{
 //   - ack-shape: client-side only; it moves the uplink's ACK rate toward a browser's (a stealth gain), the relay is
 //     not involved.
 //   - fast-resume: 0-RTT carries the connect request only, never user data; the tickets are kept as in 标准.
-//   - lossrepair: repair datagrams carry WireGuard ciphertext; the relay stays blind.
-var smartAdmitted = map[string]bool{experimentACKShape: true, experimentFastResume: true, experimentLossRepair: true}
+var smartAdmitted = map[string]bool{experimentACKShape: true, experimentFastResume: true}
 
 // modeExcludes returns e's exclusions under SetSolomonMode: its Excludes without 智能 for a row smartAdmitted names.
 func (e experiment) modeExcludes() []string {

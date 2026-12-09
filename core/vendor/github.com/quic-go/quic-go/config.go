@@ -154,6 +154,7 @@ func populateConfig(config *Config) *Config {
 		ProbeCeiling:                         config.ProbeCeiling,                         // Cuven: patch 37
 		ProbeCeilingWindow:                   config.ProbeCeilingWindow,                   // Cuven: patch 37
 		ProbeCeilingJitter:                   config.ProbeCeilingJitter,                   // Cuven: patch 45
+		ProbeSplit:                           config.ProbeSplit,                           // Cuven: patch 46
 		AckDecimation:                        config.AckDecimation,                        // Cuven: patch 28
 		MaxPacketSize:                        config.MaxPacketSize,                        // Cuven: patch 41
 		FastPMTUD:                            config.FastPMTUD,                            // Cuven: patch 41

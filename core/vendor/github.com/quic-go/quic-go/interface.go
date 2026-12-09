@@ -246,6 +246,14 @@ type Config struct {
 	// ceiling), drawn again after every PTO, so a silent path does not see
 	// a fixed probe period. Zero is patch 37's fixed ceiling.
 	ProbeCeilingJitter time.Duration
+	// Cuven: patch 46. ProbeSplit sends one application-data probe packet
+	// per PTO instead of two and doubles the interval at every second PTO
+	// (b, b, b, 2b, 2b, 4b, ... from the path's unscaled PTO b), so its
+	// packets never run ahead of upstream's two per doubling PTO while it
+	// probes the gaps between them; the first packet heard from the peer
+	// while PTOs run sends one probe at once (as with ProbeCeiling).
+	// ProbeCeiling, if set, wins. False is upstream.
+	ProbeSplit bool
 	// Cuven: patch 41. MaxPacketSize is the largest UDP payload this side
 	// announces (max_udp_payload_size) and lets DPLPMTUD reach: 0 is
 	// upstream's 1452 (a 1500-byte IPv6 path), at most 1472 (a 1500-byte
