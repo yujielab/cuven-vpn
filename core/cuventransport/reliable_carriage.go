@@ -106,6 +106,9 @@ var _ ReliableStream = (*http3.Stream)(nil)
 // reliable stream under NewReno would only move the collapse from the inner TCP to the outer window. A failed
 // switch leaves the connection's controller as it was.
 func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
+	if reliableKeepController.Load() {
+		return false
+	}
 	if !(granted.bits.Has(NegRC) || granted.bits.Has(NegOrd)) || granted.bits&downlinkCC != 0 || conn == nil || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) {
 		return false
 	}
@@ -123,6 +126,13 @@ func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
 	}
 	return ok
 }
+
+// reliableKeepController is a lab arm (solomon-loss2): an rc session keeps the connection's controller (NewReno
+// unless the relay runs another), as 高安全's rule (DESIGN17 E4) asks. Never set in production.
+var reliableKeepController atomic.Bool
+
+// SetReliableKeepController sets reliableKeepController (lab only).
+func SetReliableKeepController(on bool) { reliableKeepController.Store(on) }
 
 // labReliableDebug is a lab aid: a file every HTTPS/3 session started afterwards appends one line per second to
 // (CUVEN_R18_DEBUG in the relay's environment, read by cuven-wg-relay's -reliable-carriage extension). Nil: off.

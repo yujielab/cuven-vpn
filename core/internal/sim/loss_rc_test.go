@@ -40,6 +40,9 @@ func applySimPacketSize(t *testing.T) int {
 	}
 	cuventransport.SetSimInitialPacketSize(uint16(n))
 	t.Cleanup(func() { cuventransport.SetSimInitialPacketSize(0) })
+	if os.Getenv("SIM_NOMTU") != "" {
+		return 0 // no path MTU: the carriers' PMTUD probes pass
+	}
 	return n + 20
 }
 
@@ -55,6 +58,8 @@ func lossArm(arm string) (relay func(*cuventransport.RelayConfig), reset func())
 	relay = func(*cuventransport.RelayConfig) {}
 	reset = func() {
 		wg.SetReliableCarriage(false)
+		wg.LabReliableNewReno(false)
+		cuventransport.SetReliableKeepController(false)
 		SetLossArmExtra(arm, false)
 	}
 	base, _, _ := strings.Cut(arm, "+")
@@ -86,6 +91,9 @@ func SetLossArmExtra(arm string, on bool) {
 				n = 8
 			}
 			cuventransport.SetReliableAQMScale(n)
+		case x == "reno": // rc under the connection's own controller (高安全's NewReno)
+			wg.LabReliableNewReno(on)
+			cuventransport.SetReliableKeepController(on)
 		case strings.HasPrefix(x, "min"):
 			n, _ := strconv.Atoi(x[3:])
 			if !on {
@@ -96,7 +104,19 @@ func SetLossArmExtra(arm string, on bool) {
 	}
 }
 
+// runLossCellWire is runLossCell's goodput with the path's delivered bytes (IP and UDP headers included) per
+// goodput byte in the transfer's direction.
+func runLossCellWire(t *testing.T, arm, dir string, loss float64, secs int, seed uint64) (mbit, wire float64) {
+	mbit, _, _, wire = runLossCellStats(t, arm, dir, loss, secs, seed)
+	return mbit, wire
+}
+
 func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uint64) (mbit float64, retx int, warmup time.Duration) {
+	mbit, retx, warmup, _ = runLossCellStats(t, arm, dir, loss, secs, seed)
+	return mbit, retx, warmup
+}
+
+func runLossCellStats(t *testing.T, arm, dir string, loss float64, secs int, seed uint64) (mbit float64, retx int, warmup time.Duration, wire float64) {
 	relayOpt, reset := lossArm(arm)
 	defer reset()
 	synctest.Test(t, func(t *testing.T) {
@@ -124,7 +144,16 @@ func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uin
 		if dir == "down" {
 			receiver, sender = client, server
 		}
-		r := TCPTransfer(receiver, sender, TCPOptions{Bytes: 1 << 30, MSS: 1200, CC: Cubic, Deadline: time.Duration(secs) * time.Second, Trace: lossTrace(), NoHyStart: os.Getenv("SIM_NOHYSTART") == "1"})
+		up0, down0 := path.Stats()
+		r := TCPTransfer(receiver, sender, TCPOptions{Bytes: 1 << 30, MSS: envInt("SIM_MSS", 1200), CC: Cubic, Deadline: time.Duration(secs) * time.Second, Trace: lossTrace(), NoHyStart: os.Getenv("SIM_NOHYSTART") == "1"})
+		up1, down1 := path.Stats()
+		delivered := down1.BytesDelivered - down0.BytesDelivered
+		if dir == "up" {
+			delivered = up1.BytesDelivered - up0.BytesDelivered
+		}
+		if r.Bytes > 0 {
+			wire = float64(delivered) / float64(r.Bytes)
+		}
 		cancel()
 		stack.Close()
 		_ = path.Endpoint(0).Close()
@@ -132,7 +161,7 @@ func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uin
 		synctest.Wait()
 		mbit, retx = r.Goodput()/1e6, r.Retransmits*1000+r.Timeouts
 	})
-	return mbit, retx, warmup
+	return mbit, retx, warmup, wire
 }
 
 func TestLossRC(t *testing.T) {
