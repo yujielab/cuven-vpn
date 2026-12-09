@@ -612,8 +612,13 @@ func TestCost(t *testing.T) {
 					r0, w0s := sys.server.syscalls(t)
 					stopTrace := traceSyscalls(t, sys.server, fmt.Sprintf("%s-%s-%d", name, c.name, run))
 					stopHY2Profile := func() {}
-					if dir := os.Getenv("ROMECOST_PROFILE"); dir != "" && name == "hy2" && c.rate > 0 {
-						seconds := int(float64(c.size*scale*8)/float64(c.rate)) - 1
+					// An unpaced cell's length is unknown: ROMECOST_HY2_PROFILE_SECONDS profiles its first seconds.
+					fixed, _ := strconv.Atoi(os.Getenv("ROMECOST_HY2_PROFILE_SECONDS"))
+					if dir := os.Getenv("ROMECOST_PROFILE"); dir != "" && name == "hy2" && (c.rate > 0 || fixed > 0) {
+						seconds := fixed
+						if c.rate > 0 {
+							seconds = int(float64(c.size*scale*8)/float64(c.rate)) - 1
+						}
 						stopHY2Profile = fetchHY2Profile(t, filepath.Join(dir, fmt.Sprintf("hy2-server-%s-%d.cpu.pprof", c.name, run)), seconds)
 					}
 					var bytes int64
