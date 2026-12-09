@@ -67,3 +67,29 @@ func TestUDPTermConfigGate(t *testing.T) {
 		t.Fatal("the lab's env did not take the switch's path")
 	}
 }
+
+// The app's 智能 start (ExperimentalSet with "cuven,https3,smart" and StartWireGuard's highSecurity = profile.strict)
+// gives the engine no TCP or UDP termination and no push loss features, even with both switches saved and the lab's
+// env set: what the fieldlab's 智能 row (matrix smart:1) runs.
+func TestSmartStartTerminatesNothing(t *testing.T) {
+	savedTCP, savedUDP := tcpTermination.Load(), udpTermination.Load()
+	t.Cleanup(func() {
+		tcpTermination.Store(savedTCP)
+		udpTermination.Store(savedUDP)
+		ExperimentalSet("", "", "")
+	})
+	t.Setenv(wg.UDPTermEnv, "1")
+	ExperimentalSet("tcp-term,udp-term", "", "cuven,https3,smart")
+	for _, highSecurity := range []bool{true, false} { // the app passes true; false checks the smart condition alone
+		termOn, mode := tcpTermConfig(true, highSecurity)
+		if termOn || mode == wg.ModeStandard {
+			t.Fatalf("highSecurity %v: TCP 加速 on in 智能", highSecurity)
+		}
+		if udpTermConfig(termOn, transportAuto) {
+			t.Fatalf("highSecurity %v: UDP 加速 on in 智能", highSecurity)
+		}
+		if repair, dup := pushLossFeatures(true, highSecurity); repair || dup {
+			t.Fatalf("highSecurity %v: push loss features in 智能", highSecurity)
+		}
+	}
+}

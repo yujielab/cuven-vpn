@@ -97,9 +97,14 @@ ALL_PATHS=clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock
 MEASURES=down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime
 RIVALS=hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,naive
 SOLOMON_BASE="obf:1,transport:0,cc:0"
-# FINAL_ROWS: which of the four own rows run (the switched rows are needed by both bars; the defaults only feed
+# FINAL_ROWS: which of the own rows run (the switched rows are needed by both bars; the defaults only feed
 # COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
-FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon"}
+# smart-all is "Solomon 智能 all" (lead 12/9: the app's 模式 offers 智能 · 标准 · 高安全, and 智能 may become the default):
+# 智能模式 as the app starts it (cuven-matrix smart:1: the engine's highSecurity, as the app's profile.strict passes it,
+# and ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
+# the keys of features 智能 never gets (TCP 加速, UDP 加速 and what rides on them) with a note on stderr
+# (core/internal/fieldlab/matrix/smart.go). One more own row: ≈ 6.8 host-hours at N=10 over the 9 paths.
+FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon smart-all"}
 N=${N:-10}
 CLIENT_CPUS=${CLIENT_CPUS:-2}
 
@@ -121,6 +126,12 @@ solomon_spec() {
 	for t in $SOLOMON_ALL_SWITCHES; do spec+=",$t"; done
 	case " $FINAL_ROWS " in *" solomon-all "*) ;; *) spec="" ;; esac
 	case " $FINAL_ROWS " in *" solomon "*) spec+="${spec:+;}标准=$SOLOMON_BASE" ;; esac
+	case " $FINAL_ROWS " in *" smart-all "*)
+		local smart="智能 all=$SOLOMON_BASE,smart:1"
+		for t in $SOLOMON_ALL_SWITCHES; do smart+=",$t"; done
+		spec+="${spec:+;}$smart"
+		;;
+	esac
 	echo "${spec:-none}"
 }
 
