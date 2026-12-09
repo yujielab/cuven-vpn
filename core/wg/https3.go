@@ -669,7 +669,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		// R18 reliable carriage (reliable.go): capsules on the request stream, under the loss-tolerant upload
 		// controller (installed as TCP-TERM's is; prototype: UplinkCCStatus reports it as TCPTermination).
 		carrier.reliable, carrier.lossHidden = true, true
-		if carrier.trm == nil {
+		if carrier.trm == nil && !labReliableNewReno.Load() {
 			carrier.trm = func() bool { return true }
 		}
 	} else if mode == reliableOrdered && carrier.features.Granted(cuventransport.NegOrd) {

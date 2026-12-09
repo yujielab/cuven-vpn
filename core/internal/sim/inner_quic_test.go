@@ -21,10 +21,19 @@ import (
 // Solomon loss bug 2 (efficiency handoff: "Solomon collapses to ~0.34 Mbit/s in some 10 %-loss h3 runs", 2 of 27 in
 // the matrix): an inner QUIC download (quic-go, its default controller) through the real stack on the lab's
 // 20 Mbit/s, 80 ms path with random loss, many seeds, so a collapse shows as an outlier. Arms: plain, fec (隧道丢包修复,
-// NEG fec). Run: SIM_LOSS=0.10 SIM_N=20 go test -tags sim -run TestInnerQUICLoss ./internal/sim -v
+// NEG fec), std (标准's push on a lossy network: fec, dup, losstol up, bb1 down). Run: SIM_LOSS=0.10 SIM_N=20 go test -tags sim -run TestInnerQUICLoss ./internal/sim -v
 
 func innerQUICCell(t *testing.T, arm string, loss float64, secs int, seed uint64) (mbit float64, note string) {
 	relay := func(*cuventransport.RelayConfig) {}
+	var config func(*wg.Config)
+	if arm == "std" {
+		// 标准 as shipped on a lossy network 自动 has not seen: loss repair, flow-start duplication, the lossy
+		// uploader (losstol) and the BBRv1 downlink it asks for (bb1).
+		config = func(c *wg.Config) { c.LossRepair, c.FlowDuplication, c.TunnelCC = true, true, wg.TunnelCCLossTol }
+		relay = func(c *cuventransport.RelayConfig) {
+			c.Negotiation.Offer = c.Negotiation.Offer.With(cuventransport.NegFEC).With(cuventransport.NegDup).With(cuventransport.NegBB1)
+		}
+	}
 	if arm == "fec" {
 		wg.EnableLossRepair(true)
 		defer wg.EnableLossRepair(false)
@@ -39,7 +48,7 @@ func innerQUICCell(t *testing.T, arm string, loss float64, secs int, seed uint64
 			_ = path.Endpoint(0).Close()
 			_ = path.Endpoint(1).Close()
 		}()
-		stack, err := StartStackWith(path, StackOptions{Relay: relay})
+		stack, err := StartStackWith(path, StackOptions{Relay: relay, Config: config})
 		if err != nil {
 			note = "start: " + err.Error()
 			return
@@ -117,7 +126,7 @@ func TestInnerQUICLoss(t *testing.T) {
 		for _, arm := range envList("SIM_ARMS", "plain,fec") {
 			var vals []float64
 			for i := range n {
-				v, note := innerQUICCell(t, arm, loss, secs, uint64(3000+i))
+				v, note := innerQUICCell(t, arm, loss, secs, uint64(3000+envInt("SIM_SEED0", 0)+i))
 				vals = append(vals, v)
 				t.Logf("run loss=%.2f arm=%s seed=%d: %.2f Mbit/s %s", loss, arm, 3000+i, v, note)
 			}

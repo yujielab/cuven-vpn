@@ -174,6 +174,12 @@ type Config struct {
 	// asks for ChaCha20-Poly1305 (e4c). The early data of 快速恢复连接 stays version 3. The ask is made only when
 	// HTTPS/3 is configured (Config.HTTPS3); it then covers the TCP carrier too, which sends the r-form bearer.
 	EnvelopeV4 bool
+	// ReliableDownload (高安全's download under loss; DESIGN19 §3 #1, docs/research/solomon-loss2.md §1) asks an
+	// HTTPS/3 relay for NEG rc: the relay sends this session's downlink as DATAGRAM capsules on the request stream
+	// under plain BBRv1, so QUIC recovers carrier loss and the inner TCP sees delay instead of loss. The upload is
+	// unchanged: DATAGRAMs under the connection's own controller (NewReno in 高安全). The relay still carries only
+	// WireGuard ciphertext. A relay that does not grant rc changes nothing.
+	ReliableDownload bool
 	// LossRepair (DESIGN19 LOSSY-1, 实验性, off by default) asks an HTTPS/3 relay for NEG fec: Data messages go as
 	// SeqData envelopes with repairs sized to the loss the relay measures, and a bounded retransmission. The app
 	// must not set it in 高安全 or 智能. A relay that does not grant it changes nothing.
