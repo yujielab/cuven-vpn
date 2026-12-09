@@ -38,8 +38,18 @@ const QUICProbeCeilingDefault = 200 * time.Millisecond
 // backoff.
 func SetQUICProbeCeiling(d time.Duration) { quicProbeCeiling.Store(int64(max(d, 0))) }
 
+// quicProbeSplit is P7's bounded probing (quic-go patch 46, docs/research/solomon-security-review.md M3): one probe
+// per PTO, doubling every second one, so an outage never sees more probe packets than quic-go's doubling pairs, while
+// the gaps between them are probed; the first packet heard while PTOs run is answered at once. The ceiling, if set,
+// wins.
+var quicProbeSplit atomic.Bool
+
+// SetQUICProbeSplit turns split probe pairs on for HTTPS/3 carriers dialled from now on.
+func SetQUICProbeSplit(on bool) { quicProbeSplit.Store(on) }
+
 // applyProbeCeiling sets the switch's ceiling on a carrier's QUIC configuration.
 func applyProbeCeiling(c *quic.Config) {
+	c.ProbeSplit = quicProbeSplit.Load() // quic-go patch 46
 	if d := time.Duration(quicProbeCeiling.Load()); d > 0 {
 		c.ProbeCeiling, c.ProbeCeilingWindow = d, quicProbeWindow
 		c.ProbeCeilingJitter = d / quicProbeJitterDivisor

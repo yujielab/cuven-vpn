@@ -810,8 +810,24 @@ func (m *carrierManager) sendCover(body []byte, dataLen int) (int, bool) {
 	if ac == nil {
 		return 0, false
 	}
+	asData := max(dataLen, len(body))
+	if ac.fec != nil && ac.fec.SendCover(asData) {
+		// P6: numbered as a Data message of its size would be (cuventransport/fec_cover.go)
+		now := time.Now()
+		m.lastAct.Store(now.UnixNano())
+		m.idle.noteSend(now, false)
+		return asData + envelopeOverhead + cuventransport.SeqDataHeader, true
+	}
 	envelope, err := ac.codec.SealCover(cuventransport.ClientToServer, body, dataLen, ac.conn.maxEnvelope())
-	if err != nil || !ac.conn.writeCover(envelope) {
+	if err != nil {
+		return 0, false
+	}
+	write := ac.conn.writeCover
+	if w, ok := ac.conn.(interface{ writeCoverAs([]byte, int) bool }); ok {
+		// P6: the path a data envelope of its size takes (cuventransport/reliable_carriage.go)
+		write = func(e []byte) bool { return w.writeCoverAs(e, asData) }
+	}
+	if !write(envelope) {
 		return 0, false
 	}
 	now := time.Now()

@@ -48,6 +48,11 @@ func TestOutageLab(t *testing.T) {
 		SetQUICProbeCeiling(time.Duration(v) * time.Millisecond)
 		t.Cleanup(func() { SetQUICProbeCeiling(0) })
 	}
+	if os.Getenv("CUVEN_QUIC_PROBE_SPLIT") == "1" { // P7 (outage_recover.go): both sides
+		SetQUICProbeSplit(true)
+		testHTTPS3Options.ProbeSplit = true
+		t.Cleanup(func() { SetQUICProbeSplit(false) })
+	}
 	rtt := envDuration("CUVEN_OUTAGE_RTT", 80*time.Millisecond)
 	cases := []string{"reconnect", "blackout"}
 	if v := os.Getenv("CUVEN_OUTAGE_CASES"); v != "" {

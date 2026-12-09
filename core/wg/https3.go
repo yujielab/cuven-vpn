@@ -889,11 +889,15 @@ func (s *https3Carrier) pushTagged(envelope []byte, eligible bool, tag sendq.Tag
 
 // writeCover queues envelope behind any data; it reports false when the
 // cover queue is full. The carrier keeps envelope.
-func (s *https3Carrier) writeCover(envelope []byte) bool {
+func (s *https3Carrier) writeCover(envelope []byte) bool { return s.writeCoverAs(envelope, 0) }
+
+// writeCoverAs is writeCover for an envelope sized as a Data message of asData bytes: the writer sends it the way it
+// sends such a data envelope (P6, cuventransport/reliable_carriage.go).
+func (s *https3Carrier) writeCoverAs(envelope []byte, asData int) bool {
 	if s.ctx.Err() != nil || len(envelope) == 0 || len(envelope) > cuventransport.MaxDatagramSize {
 		return false
 	}
-	return s.queue.PushCover(envelope)
+	return s.queue.PushCoverTag(envelope, cuventransport.CoverTag(asData))
 }
 
 // writeLoop hands the queued envelopes to quic-go, data first, until the
@@ -928,11 +932,16 @@ func (s *https3Carrier) writeLoop() {
 			}
 			s.queue.SetRTT(rtt)
 		}
-		reliable := !cover && lossy.ReliableFor(len(envelope), time.Now(), lossStats)
+		reliable := (!cover || cuventransport.CoverFollowsData() && (tag&tagStream == 0 || !s.reliable)) &&
+			lossy.ReliableFor(len(envelope), time.Now(), lossStats)
 		s.writeMu.Lock()
 		switch {
 		case tag&tagSealed != 0:
 			s.sendSealed(envelope, eligible, reliable)
+		case cover && (reliable || tag&tagStream != 0 && s.reliable):
+			// P6 (cuventransport/reliable_carriage.go): cover a data envelope of its size would ride the stream as
+			// rides it too; without room it is dropped, never sent another way.
+			cuventransport.SendCoverCapsule(s.stream, envelope, s.reliableBacklog(), &capsule)
 		case cover:
 			// One QUIC DATAGRAM and never the capsule fallback; an envelope
 			// that does not fit teaches the limiter the limit and is

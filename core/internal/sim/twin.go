@@ -81,6 +81,8 @@ type StackOptions struct {
 	// ToServer, when set, sees every WireGuard message the relay forwards to the server, when it arrives (the
 	// field lab marks the handshake initiation in its traces with it).
 	ToServer func(msg []byte)
+	// HTTPS3 is the relay's HTTPS/3 options (zero: no cover, as before).
+	HTTPS3 cuventransport.HTTPS3Options
 }
 
 // StartStackWith is StartStack with options.
@@ -134,11 +136,10 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 			udp, _ := relayConn.(*net.UDPConn)
 			tcpTLS := serverTLS.Clone()
 			tcpTLS.NextProtos = nil // the relay sets the TCP carrier's ALPN
-			s.relay <- cuventransport.ServeHTTPSRelay(ctx, udp, o.TCPListener, serverTLS, tcpTLS, relayCfg,
-				cuventransport.HTTPS3Options{})
+			s.relay <- cuventransport.ServeHTTPSRelay(ctx, udp, o.TCPListener, serverTLS, tcpTLS, relayCfg, o.HTTPS3)
 			return
 		}
-		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS, relayCfg, cuventransport.HTTPS3Options{})
+		s.relay <- cuventransport.ServeHTTPS3RelayOver(ctx, relayConn, serverTLS, relayCfg, o.HTTPS3)
 	}()
 	leaf := sha256.Sum256(serverTLS.Certificates[0].Certificate[0])
 	if carriers == nil {

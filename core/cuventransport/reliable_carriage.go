@@ -209,3 +209,50 @@ func ReliableMin() int { return int(reliableMin.Load()) }
 
 // tagStream marks a queued data envelope that goes as a capsule on the request stream (relay writeLoop).
 const tagStream = 4
+
+// P6 (docs/research/solomon-security-review.md, M2): cover takes the path data takes. Under rc (and the lab's
+// reliableAll) and under the lossy capsule switch, a data envelope that QUIC would retransmit rides the request
+// stream, and cover used to stay a QUIC DATAGRAM. An on-path observer who drops a few packets then saw a size-matched
+// resend about one RTT later after the drops of data and none after the drops of cover: drops alone told the two
+// apart. Now a cover envelope sized as a Data message longer than ReliableMin (CoverStream) follows the data rule of
+// its session and its writer: on the stream wherever such a data envelope would be, a DATAGRAM wherever it would not.
+// Which packets QUIC retransmits then depends on their size and the session's state, both of which cover shares with
+// data, and never on whether they carry data.
+
+// coverFollowsData is P6's lab switch: on (the default) cover takes the path data of its size takes; off, the former
+// rule (cover always a plain Cover DATAGRAM), for the tell's test and the cost measurement only.
+var coverFollowsData atomic.Bool
+
+func init() { coverFollowsData.Store(true) }
+
+// SetCoverFollowsData is the lab switch (coverFollowsData). Never cleared in production.
+func SetCoverFollowsData(on bool) { coverFollowsData.Store(on) }
+
+// CoverFollowsData reports coverFollowsData.
+func CoverFollowsData() bool { return coverFollowsData.Load() }
+
+// CoverStream reports whether a cover envelope sized as a Data message of asData bytes falls under the rule that
+// puts a Data message of that size on the reliable stream (ReliableMin).
+func CoverStream(asData int) bool { return coverFollowsData.Load() && asData > ReliableMin() }
+
+// CoverTag is the send-queue tag of a cover envelope sized as asData (tagStream when CoverStream).
+func CoverTag(asData int) uint8 {
+	if CoverStream(asData) {
+		return tagStream
+	}
+	return 0
+}
+
+// SendCoverCapsule writes a cover envelope as a capsule on stream, never waiting: when the stream's unsent backlog
+// has no room for it, or the stream refuses it, the cover is dropped, which shows nothing on the wire (data waits
+// in SendReliable instead). It reports whether the capsule was written.
+func SendCoverCapsule(stream ReliableStream, envelope []byte, backlog int, scratch *[]byte) bool {
+	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return false
+	}
+	*scratch = AppendDatagramCapsule((*scratch)[:0], envelope)
+	if stream.UnsentBytes()+len(*scratch) > backlog {
+		return false
+	}
+	return stream.TryWriteAll(*scratch) == nil
+}
