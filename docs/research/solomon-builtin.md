@@ -1,0 +1,69 @@
+# Solomon built-ins: one verdict per switch (SGT 2026-12-09)
+
+Branch `solomon-builtin2`. The owner's direction (12/9) is that the app has no experimental switches. A switch
+that helps Solomon is built into the protocol, and the app's Solomon page has one choice, 模式: 智能 · 标准 · 高安全
+(core `mobile.SetSolomonMode`). Every switch below got one verdict:
+
+- **BUILT IN:** it helps on paired evidence and hurts no other cell, and it is clean. It is on by default in the
+  modes its design allows, and its relay side is on by default (flag default and installer). The lab can still turn
+  it off with `CUVEN_LAB_OFF=name+name` or `relay:-flag=false`; the app cannot.
+- **HELD:** it helps but has an open finding, so it stays off until that finding is fixed.
+- **REMOVED:** it has no measured help. Its row is deleted. Its code goes too, unless a research reason is stated.
+
+Evidence is in-process or from earlier lab runs. The single final lab run decides every cell.
+
+## Modes
+
+| | 标准 | 智能 | 高安全 |
+|---|---|---|---|
+| Relay terminates TCP/UDP | yes | no (relay-blind) | no |
+| Packet policy (plain DNS refused, inbound filtered) | no | yes | yes |
+| 0-RTT, ACK shaping, loss repair, flow duplication, 自动 CC, carrier engine | yes | yes | no |
+| PQ rotation | alongside the first handshake | alongside, in the carrier only | before the handshake, fail-closed when granted |
+
+智能's remaining exclusions, each with its reason, are in `core/mobile/solomon_mode.go` (`smartExclusions`).
+`TestSolomonModeEffectiveConfig` pins each mode's effective configuration.
+
+## Verdicts
+
+| Switch | Verdict | Evidence | Clean | Modes |
+|---|---|---|---|---|
+| TCP 加速 (`tcp-term`, `-tcp-termination`) | BUILT IN (shipped) | lab n=10: 19 Mbit/s at 1–3 % loss vs WireGuard 0.6–1.2 | review table, M1 copy fixed | 标准 |
+| UDP 加速 + FEC (`udp-term`, `-udp-termination`, `-udp-termination-fec`) | BUILT IN (lead's decision) | h3 lead needs it (solomon-goodput.md: cap 18.4–18.8) | M5 copy in README; M4 relay buffers to watch | 标准 |
+| Speculative first flight (`CUVEN_SPECULATIVE`, `-tcp-termination-speculative`) | BUILT IN | archive lab n=10: 177 vs TUIC 225 ms | pin-only rule; tell undecided in-process (final-tell.sh decides) | 标准 (the app persists the relay's grant) |
+| `-handshake-replay` | BUILT IN | lost-response connect 5.26 s → 0.26 s (n=10) | solomon-connect.md §1; FuzzHandshakeReplay | all |
+| Browser opening, flight, `-browser-answer` | BUILT IN (lead's decision) | stealth cell: first 6 records match Chromium | H1 fixed (quic-go patch 55: hold only with a request); L7 fixed | all; 1280-MTU paths fall back to TCP |
+| `-cover-pause-silent` | BUILT IN | reconnect after 10 s outage 1602 → 82 ms (n=5) | review L6: removes a tell | all |
+| 封锁快速切换 (stall TCP leg, fast stall, term watch) | BUILT IN | UDP block recovery 2.8 → 1.2 s; TCP-TERM saw no stall for 19 s without term watch | review L5 | all |
+| Gap-hold (`CUVEN_R18_GAPHOLD`) | BUILT IN | first packet after a redial: 27/30 lost → 0/30 | review L4 | all |
+| 闲置时减少心跳 (`idle-keepers`) | BUILT IN | tlab n=3: 534 → 180 wakes/h | review L4; the idle-rhythm tell is not measurable in process, so final-idle.sh decides | 标准, 智能 (高安全 keeps today's rhythm) |
+| solcc `drain+confirm+ltmax=40+ltpolice+ltfast` (client, `-solomon-cc`) | BUILT IN | cclab n=3: bloated RPM 433 → 678; loss30 down 2.1 → 18.7 | CC only; yields share to CUBIC (no cell) | where the controller is BBRv1/losstol (not 高安全) |
+| `-down-losstol` (`CUVEN_R18_DOWN_LOSSTOL`) | BUILT IN | the fix to shipped 标准: loss30 2.1 → 16.5 alone | CC only | 标准 (trm sessions) |
+| 快速恢复连接 (`fast-resume`) | BUILT IN | 298 → 216 ms to first byte | 0-RTT carries the connect request only | 标准, 智能 |
+| 确认包整形 (`ack-shape`) | BUILT IN | uplink ACK rate at a browser's | client-only | 标准, 智能 |
+| 握手合并, 连接端口立即复用, 唤醒后立即重连, 提前安装隧道设置 | BUILT IN (shipped defaults) | solomon-connect.md, STATUS | reviewed | per their rows (Rome unchanged) |
+| 后量子前向安全 | BUILT IN, no connect cost | TestPQConnectTimeCell (25 ms each way, n=20): alongside 120.9 ms, none 118.6, before-handshake 222.3 | review PQ section; pqpsk formal model and chaos gates | 标准/智能 alongside; 高安全 before the handshake when granted; installer `--pq-psk` on for new installs |
+| 断网快速恢复, `-quic-probe-ceiling`, probe split | HELD | reconnect 82 ms (cover-pause alone gives it) | M3: the probe count and timing still tell (privacy session: split AUC 1.00 on timing) | off |
+| Lossy capsules, reliable carriage (rc) | HELD | 高安全 loss 0.7 → 8.3–9.7 Mbit/s | M2 fixed (solomon-privacy ffb9a2e, P6); waiting for the HOL measurement and the loss session's call on 高安全 | off |
+| 备用服务器地址 (`alt-relay`) | BUILT IN (failover session, solomon 6fa38d0) | IP block 2.30 s all / 2.92 s alt vs urltest ≈97 s (n=10) | H2, M6, M7, L11 fixed; alternates in-tunnel (NEG 26 `alt`) | every HTTPS/3 mode |
+| 闲置时休眠 (`idle-hibernate`) | HELD | 486 → 0 wakes/h | a sleeping tunnel cannot receive (inbound pushes wait for the next device packet); unmeasured on a device | off |
+| Lean wire (`CUVEN_R18_LEANWIRE`) | HELD | h3 15.24 → 16.36 (sim) | R17 tell (full packets in their own size class); relay-wide, so 高安全 sessions get it | off |
+| CoDel share (`CUVEN_R18_CODEL_SHARE`) | HELD with the lean wire | only measured together with it | — | off |
+| 精简确认包 (`ack-thinning`) | REMOVED | 0–34 % fewer uplink packets, no throughput change; ACK shaping covers it | — | engine seam kept: its device gate never ran |
+| 公平排队 (`fairqueue`) | REMOVED | no cell shows it | — | wg seam kept for FQ-TUNNEL's download half |
+| iPhone 握手外观 | REMOVED | none; may be easier to tell apart | — | chrometls kept for FP-0's captures |
+| QUIC 握手伪装, TCP 分段适配 | REMOVED | never wired | — | rows deleted |
+| 隧道丢包修复 row (`lossrepair`) | REMOVED (row) | duplicated the push default (`pushLossRepair`) | — | the default stays |
+| 低排队拥塞控制 (`cc-drain`) | REMOVED (row) | folded into the built-in solcc | — | — |
+| 隧道拥塞控制 picker | REMOVED (row) | 自动 is the default; 断路器 never installs | — | SetTunnelCC stays for the lab |
+| 报文大小整形 | REMOVED | stealth cell: AUC 1.000 with and without it | fails closed | `core/shaping` kept for research |
+| `CUVEN_R18_PROCS` | REMOVED from Solomon all | client CPU 25.3±1.9 vs 22.6±2.7 (intervals overlap) | — | code kept for a device check |
+| `-tcp-termination-readahead` | REMOVED from Solomon all | no gain in process (59.7 vs 65.0 CPU-s/GB) | — | flag kept: Rome measured a gain at 40 ms |
+
+## The final run
+
+`scripts/lab/final.sh`: `SOLOMON_ALL_SWITCHES` is empty, so "Solomon all" is 标准 as shipped. The "Solomon 标准"
+row is dropped, because the pre-built-in behaviour is no longer a configuration anyone runs. "Solomon 智能 all" is
+the mode API's 智能. The lab relay gets the installer's new defaults (`-udp-termination`, `-udp-termination-fec`).
+The lab relay has no root helper, so it leaves out `-pq-psk-rotation`; the PQ connect cost is the in-process cell
+above.

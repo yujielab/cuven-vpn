@@ -125,7 +125,7 @@ func (m *carrierManager) touchProbeDemand(now time.Time) {
 	}
 }
 
-// 封锁快速切换 (Solomon reconnect track, "survives a QUIC block" with a time; off by default, lab env
+// 封锁快速切换 (Solomon reconnect track, "survives a QUIC block" with a time; built in, on by default (builtin.go); lab env
 // CUVEN_STALL_TCP_LEG=1, app 实验性功能's stall-tcp-leg): the pre-dial a QUIC stall starts beside its confirming probe
 // dials the relay's TCP carrier too, even on a network where QUIC worked. Without it that pre-dial is QUIC alone, so
 // when the network starts dropping UDP the swap waits for the failed QUIC legs and then the usual race's head start
@@ -136,7 +136,7 @@ var stallTCPLeg atomic.Bool
 // EnableStallTCPLeg turns 封锁快速切换 on or off for stalls from now on.
 func EnableStallTCPLeg(on bool) { stallTCPLeg.Store(on) }
 
-// term-watch (lab env CUVEN_TERM_WATCH=1, part of the app's block-switch; off by default; ported from the archived
+// term-watch (lab env CUVEN_TERM_WATCH=1, part of the app's block-switch; built in, on by default; ported from the archived
 // ipblock prototype 92ac8842's EnableTermWatch): a TCP-TERM connection's sends (its CONNECT request, the app's bytes)
 // arm the stall watchdog as an envelope does. In shipped 标准 new TCP connections ride TCP-TERM streams, which bypass
 // the carrier manager's send bookkeeping, so a network that starts dropping UDP is never seen as a stall: in the lab

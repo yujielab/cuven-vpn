@@ -77,11 +77,9 @@ func newPQRotator(cfg Config, m *carrierManager, relayKey []byte, keys *peerKeys
 	r := &pqRotator{
 		endpoint: m.currentEndpoint, hint: m.currentHint, serverName: tlsServerName(cfg.Endpoint, cfg.ServerName),
 		roots: cfg.RootCAs, pin: cfg.CertificatePin, relayKey: relayKey, dh: dh,
-		inCarrier: m.pqInCarrier, inCarrierOnly: cfg.PQPresharedKeyRotation && cfg.PQInCarrierOnly,
+		inCarrier: m.pqInCarrier, inCarrierOnly: (cfg.PQPresharedKeyRotation || cfg.PQRotateAlongside || cfg.PQEarlyIfGranted) && cfg.PQInCarrierOnly,
 	}
-	if m.caches != nil {
-		r.sessionCache = m.caches.utls
-	}
+	r.caches = m.caches
 	copy(r.device[:], priv.PublicKey().Bytes())
 	if keys.hasPSK {
 		r.static = bytes.Clone(keys.preshared[:])
@@ -133,15 +131,15 @@ type pqRotator struct {
 	// hint and sessionCache are the TCP carrier's: the rotation connection leaves on the carrier's path, outside
 	// the tunnel, with the carrier's ClientHello and resumption, so it looks like the browser's second connection
 	// to the same site.
-	hint         func() netpath.Hint
-	sessionCache utls.ClientSessionCache
-	serverName   string
-	roots        *x509.CertPool
-	pin          []byte
-	relayKey     []byte
-	device       [pqpsk.KeySize]byte
-	dh           []byte // DH(device private, server public)
-	static       []byte // The static pre-shared key, nil for none.
+	hint       func() netpath.Hint
+	caches     *SessionCaches
+	serverName string
+	roots      *x509.CertPool
+	pin        []byte
+	relayKey   []byte
+	device     [pqpsk.KeySize]byte
+	dh         []byte // DH(device private, server public)
+	static     []byte // The static pre-shared key, nil for none.
 	// inCarrier returns the carrier connection when it can carry the request (PRIV-1); nil in tests of the
 	// separate connection. inCarrierOnly refuses the separate connection.
 	inCarrier     func() (sideRequester, bool)
@@ -177,12 +175,17 @@ func (r *pqRotator) requestSeparate(ctx context.Context, sign func(ekm []byte) (
 	if r.hint != nil {
 		hint = r.hint()
 	}
-	raw, err := netpath.DialTCP(ctx, r.endpoint(), hint)
+	endpoint := r.endpoint()
+	raw, err := netpath.DialTCP(ctx, endpoint, hint)
 	if err != nil {
 		return nil, err
 	}
+	var sessionCache utls.ClientSessionCache
+	if r.caches != nil {
+		sessionCache = r.caches.forEndpoint(endpoint).utls // per address (caches_scope.go)
+	}
 	uconn, err := chrometls.Client(ctx, raw, chrometls.Options{
-		ServerName: r.serverName, RootCAs: r.roots, Pin: r.pin, SessionCache: r.sessionCache,
+		ServerName: r.serverName, RootCAs: r.roots, Pin: r.pin, SessionCache: sessionCache,
 	})
 	if err != nil {
 		return nil, err

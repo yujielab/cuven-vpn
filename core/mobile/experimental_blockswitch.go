@@ -29,7 +29,10 @@ func init() {
 		Requires:   []string{experimentNeedsCuven, experimentNeedsHTTPS3},
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		order:      89,
-		apply:      &setBlockSwitch,
+		// Built in, every mode (docs/research/solomon-builtin.md): a faster move to the same relay's TCP carrier,
+		// the same crypto (review L5).
+		DefaultOn: true,
+		order:     89,
+		apply:     &setBlockSwitch,
 	})
 }

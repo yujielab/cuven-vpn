@@ -31,7 +31,7 @@ func TestUDPTermClaims(t *testing.T) {
 			t.Errorf("claims %q", wrong)
 		}
 	}
-	if row.DefaultOn || row.Comparable || row.RelayBit != int(cuventransport.NegUtm) ||
+	if !row.DefaultOn || row.Comparable || row.RelayBit != int(cuventransport.NegUtm) ||
 		!slices.Contains(row.Excludes, experimentHighSecurity) || !slices.Contains(row.Excludes, experimentNeedsSmart) ||
 		!slices.Contains(row.Requires, experimentNeedsHTTPS3) || !slices.Contains(row.Requires, experimentNeedsCuven) {
 		t.Errorf("row gates: %+v", row)

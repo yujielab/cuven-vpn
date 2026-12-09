@@ -124,8 +124,12 @@ func TestExperimentalListShape(t *testing.T) {
 			}
 		}
 	}
-	if !seen[experimentShaping] {
-		t.Error("报文大小整形 left the page")
+	// REMOVED (docs/research/solomon-builtin.md): no measured help.
+	for _, gone := range []string{experimentShaping, "ack-thinning", "fairqueue", "iphone-persona", "quic-persona",
+		"segment-fit", "lossrepair", "cc-drain"} {
+		if seen[gone] {
+			t.Errorf("%s was removed but is listed", gone)
+		}
 	}
 }
 
@@ -154,7 +158,7 @@ func TestExperimentalSet(t *testing.T) {
 		{ID: "unwired", RelayBit: experimentNoRelayBit, Comparable: true, apply: &unwired},
 	}, saved...)
 
-	if got := ExperimentalSet(" b ,a,,newer-app-feature,unwired,"+experimentShaping, "", "cuven,smart"); got != "a,b" {
+	if got := ExperimentalSet(" b ,a,,newer-app-feature,unwired,"+experimentShaping+",ack-thinning", "", "cuven,smart"); got != "a,b" {
 		t.Fatalf("on = %q, want catalogue order without unknown, unwired or profile ids", got)
 	}
 	if !experimentOn("a") || !experimentOn("b") || !switches["a"] || !switches["b"] {
@@ -204,7 +208,7 @@ func TestExperimentsAreOrdered(t *testing.T) {
 			t.Errorf("%s (order %d) after %s (order %d)", e.ID, e.order, experiments[i-1].ID, experiments[i-1].order)
 		}
 	}
-	want := []string{experimentShaping, experimentQUICPersona, experimentACKThinning, experimentPQForward}
+	want := []string{experimentPQForward}
 	for i, id := range want {
 		if i >= len(experiments) || experiments[i].ID != id {
 			t.Fatalf("page order %v, want %v first", ids(experiments), want)
@@ -247,15 +251,15 @@ func TestRealCatalogueWired(t *testing.T) {
 		ExperimentalSet("", "", "")
 	})
 	experimentsReachExtension = false
-	if got := ExperimentalSet(experimentQUICPersona, "", "cuven,https3"); got != "" || strings.Contains(ExperimentalList(), experimentQUICPersona) {
+	if got := ExperimentalSet(experimentBlockSwitch, "", "cuven,https3"); got != "" || strings.Contains(ExperimentalList(), experimentBlockSwitch) {
 		t.Fatalf("before the extension is reached: on %q", got)
 	}
 	experimentsReachExtension = true
-	if got := ExperimentalSet(experimentQUICPersona, "", "cuven,rawudp"); got != "" {
-		t.Errorf("persona without HTTPS/3: on %q", got)
+	if got := ExperimentalSet(experimentBlockSwitch, "", "cuven,rawudp"); got != "" {
+		t.Errorf("block-switch without HTTPS/3: on %q", got)
 	}
-	if got := ExperimentalSet("", experimentPQForward+","+experimentQUICPersona, "cuven,https3"); got != experimentQUICPersona {
-		t.Errorf("arm turned on %q, want only the persona", got)
+	if got := ExperimentalSet("", experimentPQForward+","+experimentBlockSwitch, "cuven,https3"); got != experimentBlockSwitch {
+		t.Errorf("arm turned on %q, want only block-switch", got)
 	}
 	if got := ExperimentalSet(experimentPQForward, "", "cuven,https3,smart"); got != experimentPQForward {
 		t.Errorf("saved PQ in smart mode: on %q", got)
@@ -268,63 +272,13 @@ func TestRealCatalogueWired(t *testing.T) {
 	}
 }
 
-// The 精简确认包 switch really reaches edge's ackThinning, and never through an arm in 高安全模式.
-func TestExperimentalSetFlipsACKThinning(t *testing.T) {
-	reach, was := experimentsReachExtension, ackThinning.Load()
-	experimentsReachExtension = true
-	t.Cleanup(func() {
-		ExperimentalSet("", "", "")
-		experimentsReachExtension = reach
-		ackThinning.Store(was)
-	})
-	if ExperimentalSet(experimentACKThinning, "", "cuven"); !ackThinning.Load() {
-		t.Fatal("saved 精简确认包 left ackThinning off")
-	}
-	if ExperimentalSet("", "", "cuven"); ackThinning.Load() {
-		t.Fatal("ackThinning stayed on without the switch")
-	}
-	if ExperimentalSet("", experimentACKThinning, "cuven,high"); ackThinning.Load() {
-		t.Fatal("an arm turned ackThinning on in 高安全模式")
-	}
-}
-
 // The extension hands every start to ExperimentalSet, so wired switches are listed by default.
 func TestWiredSwitchesAreListedByDefault(t *testing.T) {
 	if !experimentsReachExtension {
 		t.Fatal("experimentsReachExtension is off: the extension wiring (PacketTunnelProvider.begin) is in place")
 	}
-	if !strings.Contains(ExperimentalList(), `"id":"`+experimentACKThinning+`"`) {
-		t.Fatal("精简确认包 is wired but not listed")
-	}
-}
-
-// The 报文大小整形 copy is tied to the shaper mode 1 runs: while the Info promises 「不会小于默认填充」,
-// no size the policy draws is below the deterministic bucket of its envelope.
-func TestShapingCopyMatchesTheFloor(t *testing.T) {
-	var info string
-	for _, e := range experiments {
-		if e.ID == experimentShaping {
-			info = e.Info
-		}
-	}
-	if !strings.Contains(info, "不会小于默认填充") {
-		t.Skip("the copy makes no floor claim")
-	}
-	policy, err := selectSizePolicy(shapingNeural)
-	if err != nil || policy == nil {
-		t.Fatalf("mode 1 policy: %v", err)
-	}
-	const maxWire = 1400
-	draws := 0
-	for i := 0; draws < 10000; i++ {
-		minWire := 40 + i%1300
-		for _, direction := range []cuventransport.Direction{cuventransport.ClientToServer, cuventransport.ServerToClient} {
-			size := policy.TargetSize(direction, cuventransport.Data, minWire, maxWire)
-			if floor := cuventransport.BucketSize(1, minWire, maxWire); size < floor {
-				t.Fatalf("minWire %d: drew %d, below the default bucket %d, yet the copy says 「不会小于默认填充」", minWire, size, floor)
-			}
-			draws++
-		}
+	if !strings.Contains(ExperimentalList(), `"id":"`+experimentACKShape+`"`) {
+		t.Fatal("确认包整形 is wired but not listed")
 	}
 }
 
@@ -390,38 +344,6 @@ func TestExperimentalSetPicker(t *testing.T) {
 	if len(listed) != 2 || listed[0].ID != "cc" || listed[1].ID != "fit" {
 		t.Errorf("listed %+v, want the wired picker and the switch only", listed)
 	}
-}
-
-// The extension maps the on choice to Engine.SetTunnelCC's mode by its place in the picker
-// (ios/Shared/ExperimentalStart.swift tunnelCCMode): 1 断路器, 2 BBRv3; the first choice (no id) calls nothing, so the
-// engine's default (自动) holds (DESIGN17 E7).
-func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
-	for _, e := range experiments {
-		if e.ID != experimentTunnelCC {
-			continue
-		}
-		want := []string{"", "tunnel-cc-breaker", "tunnel-cc-bbr3"}
-		if len(e.Choices) != len(want) {
-			t.Fatalf("choices %+v", e.Choices)
-		}
-		for mode, c := range e.Choices {
-			if c.ID != want[mode] {
-				t.Errorf("mode %d is %q, want %q", mode, c.ID, want[mode])
-			}
-		}
-		if e.Choices[0].Title != "自动（默认）" {
-			t.Errorf("the default choice reads %q, want 自动（默认）", e.Choices[0].Title)
-		}
-		if !strings.Contains(e.Info, "HTTP/3") || !strings.Contains(e.Info, "尚未经过实地测试") ||
-			!strings.Contains(e.Info, "服务器支持") {
-			t.Error("the ⓘ says it is HTTP/3 only, untested in the field, and download needs the server")
-		}
-		if len(e.Excludes) != 1 || e.Excludes[0] != experimentHighSecurity {
-			t.Error("高安全模式 never changes the controller (E4)")
-		}
-		return
-	}
-	t.Fatal("隧道拥塞控制 is not in the catalogue")
 }
 
 // 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, on for Hysteria 2 only,
@@ -567,78 +489,6 @@ func TestFastResumeClaims(t *testing.T) {
 	}
 }
 
-// 隧道拥塞控制 is listed with its three choices (自动 the default, no separate 自动 choice), and BBRv3's ⓘ says it runs NewReno until it passes its gate (no
-// sentence about behaviour users do not get).
-func TestTunnelCCListedAndHonest(t *testing.T) {
-	list := ExperimentalList()
-	for _, id := range []string{`"id":"tunnel-cc"`, `"tunnel-cc-breaker"`, `"tunnel-cc-bbr3"`, `"title":"自动（默认）"`} {
-		if !strings.Contains(list, id) {
-			t.Errorf("not listed: %s", id)
-		}
-	}
-	for _, wrong := range []string{`"tunnel-cc-auto"`, "NewReno（默认）", "自动（实验性）"} {
-		if strings.Contains(list, wrong) {
-			t.Errorf("listed: %s", wrong)
-		}
-	}
-	var info string
-	for _, e := range experiments {
-		if e.ID == experimentTunnelCC {
-			info = e.Info
-		}
-	}
-	// What each choice runs today: the relay never installs 断路器; BBRv3 runs experimentally under the push; 自动
-	// follows the lead's table (policer NewReno; lossy or long: the loss-tolerant uploader up, BBRv1 down; else BBRv3 up,
-	// BBRv1 down).
-	want := []string{"断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
-		"受到限速时用 NewReno", "丢包多或线路本身的往返延迟在 80 毫秒以上时上传用能容忍丢包的 BBRv1（按测得的随机丢包多发相应的数据，最多 25%），下载用 BBRv1",
-		"其他情况上传用 BBRv3，下载请服务器用 BBRv1", "下载从下次连接起生效", "监控页显示实际使用的算法",
-		"选择断路器时下载方向保持服务器默认算法",
-		tunnelCCWithTCPTerm}
-	if pushAutoCC {
-		want = append(want, "BBRv3：上传用 BBRv3（尚未通过实验室门槛，按实验性启用）")
-	} else {
-		want = append(want, tunnelCCBBR3Gated)
-	}
-	for _, w := range want {
-		if !strings.Contains(info, w) {
-			t.Errorf("info lacks %q", w)
-		}
-	}
-	for _, wrong := range []string{"在干净的线路上可能更慢", "丢包时可能更稳定", "改用自研 BBRv3", tunnelCCAutoAsNewReno,
-		"改用断路器"} {
-		if strings.Contains(info, wrong) {
-			t.Errorf("info claims %q", wrong)
-		}
-	}
-}
-
-// TestTunnelCCGatedChoicesAreNotArmable: an arm never turns on a choice the relay would refuse (断路器: the relay does
-// not install it) or one excluded in 高安全 or 智能; the choice that runs (BBRv3 under the push) arms in 标准 only.
-// A saved choice is kept either way.
-func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
-	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
-	t.Cleanup(func() { ExperimentalSet("", "", "") })
-	runs := map[string]bool{experimentTunnelCCBreaker: false, experimentTunnelCCBBR3: pushAutoCC}
-	for id, armable := range runs {
-		if got := ExperimentalSet("", id, "cuven,https3"); strings.Contains(got, id) != armable {
-			t.Errorf("arm %s in 标准: %q, armable %v", id, got, armable)
-		}
-		for _, conditions := range []string{"cuven,https3,high"} { // the row's Excludes (高安全, E4)
-			if got := ExperimentalSet("", id, conditions); strings.Contains(got, id) {
-				t.Errorf("arm %s accepted with %s: %q", id, conditions, got)
-			}
-		}
-		if got := ExperimentalSet(id, "", "cuven,https3"); !strings.Contains(got, id) {
-			t.Errorf("saved %s refused: %q", id, got)
-		}
-	}
-	list := ExperimentalList()
-	if strings.Contains(list, `"id":"tunnel-cc-breaker","title":"断路器（实验性）","armable":true`) {
-		t.Errorf("断路器 is listed armable: %s", list)
-	}
-}
-
 // 唤醒后立即重连's claims follow the core that owns the redial (wg/idle.go): the carrier's idle timeout, only the carrier
 // replaced (no new WireGuard handshake), a fresh carrier kept; none of the app-side redial's old claims.
 func TestWakeRedialClaims(t *testing.T) {
@@ -742,7 +592,10 @@ func TestTunnelCCNoChoiceIsAuto(t *testing.T) {
 	if got := NewEngine().tunnelCCMode(); got != tunnelCCAuto {
 		t.Fatalf("a new engine's tunnel CC is %d, want 自动 (%d)", got, tunnelCCAuto)
 	}
-	if got := ExperimentalSet(experimentTunnelCCAuto, "", "cuven,https3"); strings.Contains(got, "tunnel-cc") {
-		t.Fatalf("a saved tunnel-cc-auto turned on %q; the extension would then call SetTunnelCC", got)
+	// The picker row is removed (自动 is built in; docs/research/solomon-builtin.md): no saved choice turns anything on.
+	for _, saved := range []string{"tunnel-cc-auto", "tunnel-cc-breaker", "tunnel-cc-bbr3"} {
+		if got := ExperimentalSet(saved, "", "cuven,https3"); strings.Contains(got, "tunnel-cc") {
+			t.Fatalf("a saved %s turned on %q; the extension would then call SetTunnelCC", saved, got)
+		}
 	}
 }

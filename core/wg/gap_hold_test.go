@@ -42,13 +42,13 @@ func TestGapHoldBoundsAndAge(t *testing.T) {
 
 // Without the switch a manager with no carrier holds nothing (the shipped behaviour); with it, the message waits.
 func TestGapHoldSwitch(t *testing.T) {
+	EnableGapHold(false)
 	m := &carrierManager{closing: make(chan struct{})}
 	m.sendDataTagged([]byte("data"), sendq.Tag{})
 	if m.gap.Held.Load() != 0 {
 		t.Fatal("held with the switch off")
 	}
-	EnableGapHold(true)
-	defer EnableGapHold(false)
+	EnableGapHold(true) // the built-in default (builtin.go)
 	m.sendDataTagged([]byte("data"), sendq.Tag{})
 	if m.gap.Held.Load() != 1 {
 		t.Fatal("not held with the switch on")

@@ -232,16 +232,32 @@ valid_exit_addresses() {
     done
 }
 
-# valid_extra_addresses accepts one or two comma-separated numeric IP addresses: the code's "ha" alternates for
-# multi-address IP-block failover. They need not differ in family (two IPv4 relays are fine); the payload encoder
-# checks that each is distinct from the host and one another.
+# valid_extra_addresses accepts one or two comma-separated numeric IP addresses, distinct, that a client can dial:
+# the relay's alternate addresses (备用服务器地址), sent inside the tunnel (-alternate-endpoint), never in codes. They
+# need not differ in family (two IPv4 relays are fine). The whole value is checked before it is split (security
+# review L11): no space, newline or other character outside an address, so nothing else reaches the settings file.
 valid_extra_addresses() {
-    local list=$1 address count=0
-    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
-    for address in ${list//,/ }; do
+    local list=$1 address seen=, parts
+    [[ $list =~ ^[0-9A-Fa-f:.]+(,[0-9A-Fa-f:.]+)?$ ]] || return 1
+    IFS=, read -ra parts <<<"$list"
+    ((${#parts[@]} >= 1 && ${#parts[@]} <= 2)) || return 1
+    for address in "${parts[@]}"; do
         valid_ip "$address" || return 1
-        ((count++ < 2)) || return 1
+        dialable_ip "$address" || return 1
+        [[ $seen != *",${address,,},"* ]] || return 1
+        seen+=${address,,},
     done
+}
+
+# dialable_ip refuses the addresses no client can reach a relay at: unspecified, loopback, multicast, link-local
+# and broadcast (the address is valid_ip already).
+dialable_ip() {
+    local a=${1,,}
+    if valid_ipv4 "$a"; then
+        [[ ! $a =~ ^(0|127)\. && ! $a =~ ^(22[4-9]|23[0-9]|24[0-9]|25[0-5])\. && ! $a =~ ^169\.254\. ]]
+        return
+    fi
+    [[ ! $a =~ ^(0*:)*:?0*$ && ! $a =~ ^(0*:)*:?0*1$ && ! $a =~ ^ff && ! $a =~ ^fe[89ab][0-9a-f]?: && ! $a =~ ^::ffff: ]]
 }
 
 # exit_address_for prints the exit address of a family (4 or 6) from the list
@@ -632,17 +648,19 @@ Options:
                     server, not --host
   --no-exit-address traffic leaves from the entry address again
   --extra-address A[,A2]
-                    embed one or two extra numeric relay addresses in every
-                    code ("ha"), which the client races alongside --host for
-                    fast recovery if --host is IP-blocked. Unlike --exit-address
+                    one or two alternate numeric addresses of this relay that
+                    connected devices fail over to if --host is IP-blocked.
+                    They are sent inside the tunnel after a device's first
+                    connect, never written into codes. Unlike --exit-address
                     these may be on other hosts (a second relay sharing the
-                    code's keys), so they are not checked against this server.
-                    Reissue codes after changing this (cuvenctl code show)
+                    keys and certificate), so they are not checked against
+                    this server
   --no-extra-address  drop the stored extra addresses
-  --pq-psk          experimental: let clients with 后量子前向安全 rotate
-                    their WireGuard pre-shared key with ML-KEM-768 (off by
-                    default; it passed its formal model and fault-injection
-                    gates in CI, not yet in the field). The rotation rides the
+  --pq-psk          let clients rotate their WireGuard pre-shared key with
+                    ML-KEM-768 (后量子前向安全; on by default for a new
+                    installation, an existing one keeps its setting; it
+                    passed its formal model and fault-injection gates in CI,
+                    not yet in the field). The rotation rides the
                     client's own connection when the relay was built with
                     Go 1.24 or later (release builds are), which negotiates
                     the hybrid X25519MLKEM768 key exchange
@@ -664,13 +682,14 @@ Options:
                     the server's TCP. On by default for new installations;
                     an existing installation keeps its setting
   --no-tcp-termination  turn it off
-  --udp-termination experimental, needs --tcp-termination: the relay also sends
-                    the UDP datagrams (DNS excepted) of 标准模式 clients that
-                    ask for it from its own sockets, under an egress policy
-                    and per-client caps. The relay then sees each UDP flow's
-                    destination address, port and datagrams (in its memory).
-                    Off by default; a rerun keeps the setting
-  --no-udp-termination  turn it off (the default)
+  --udp-termination needs --tcp-termination: the relay also sends the UDP
+                    datagrams (DNS excepted) of 标准模式 clients that ask for
+                    it from its own sockets, with loss repair, under an egress
+                    policy and per-client caps. The relay then sees each UDP
+                    flow's destination address, port and datagrams (in its
+                    memory). On by default with TCP termination for a new
+                    installation; a rerun keeps the setting
+  --no-udp-termination  turn it off
   --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
                     reconnects within 10 minutes); the connect request sent in
                     0-RTT has no forward secrecy. On by default for a new
@@ -1203,8 +1222,8 @@ resolve_options() {
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
         done
     fi
-    # Multi-address failover alternates embedded in every code as "ha": up to two numeric relay addresses the
-    # client races alongside --host. --no-extra-address clears any stored list.
+    # 备用服务器地址: up to two numeric relay addresses the relay sends to connected devices inside the tunnel
+    # (-alternate-endpoint); codes never carry them. --no-extra-address clears any stored list.
     EXTRA_ADDRESS=${OPT_EXTRA_ADDRESS:-$S_EXTRA_ADDRESS}
     ((OPT_NO_EXTRA_ADDRESS == 0)) || EXTRA_ADDRESS=''
     if [[ -n $OPT_EXTRA_ADDRESS ]]; then
@@ -1212,7 +1231,7 @@ resolve_options() {
             usage_error "--extra-address takes one or two numeric IP addresses, separated by a comma"
         local extra
         for extra in ${OPT_EXTRA_ADDRESS//,/ }; do
-            [[ $extra != "${OPT_HOST:-$S_HOST}" ]] ||
+            [[ ${extra,,} != "${OPT_HOST:-$S_HOST}" ]] ||
                 die "--extra-address $extra is the primary address (--host); an alternate must be a different relay address"
         done
     fi
@@ -1262,6 +1281,9 @@ resolve_options() {
     ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
     ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
+    # 后量子前向安全 is built into the clients (they rotate when the relay grants pqr): a new install offers it;
+    # an existing install keeps its saved choice. --no-pq-psk turns it off.
+    ((HAVE_PREVIOUS || OPT_NO_PQ_PSK || !PQ_PSK_GATE)) || PQ_PSK=1
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
         PQ_PSK=1
@@ -1280,7 +1302,7 @@ resolve_options() {
     ((HAVE_PREVIOUS || OPT_NO_FLOW_DUP)) || FLOW_DUP=1
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
-    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
+    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0 UDP_TERM_DEFAULTED=0
     TCP_TERM_DEFAULTED=0
     if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
         TCP_TERM=1 TCP_TERM_DEFAULTED=1
@@ -1292,9 +1314,16 @@ resolve_options() {
     fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
-    # UDP-TERM (实验性, docs/design/UDP-TERM.md): opt-in, kept on rerun.
+    # UDP-TERM (docs/design/UDP-TERM.md): built into 标准 with TCP-TERM (lead, SGT 12/9). A new install turns it
+    # on with TCP-TERM, with its loss repair; an existing install keeps its saved choice. --no-udp-termination
+    # turns it off.
+    if ((!HAVE_PREVIOUS && TCP_TERM && !OPT_NO_UDP_TERM && !OPT_UDP_TERM)); then
+        UDP_TERM=1 UDP_TERM_DEFAULTED=1
+    fi
     ((OPT_UDP_TERM == 0)) || UDP_TERM=1
     ((OPT_NO_UDP_TERM == 0)) || UDP_TERM=0
+    # UDP-TERM follows TCP-TERM unless asked for by name: turning TCP-TERM off turns it off too.
+    ((TCP_TERM || OPT_UDP_TERM)) || UDP_TERM=0
     ((UDP_TERM == 0 || TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
     ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
     ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
@@ -1975,6 +2004,11 @@ check_relay_features() {
     if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
         warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
+    fi
+    if ((UDP_TERM && UDP_TERM_DEFAULTED)) && ! relay_has_flag udp-termination "$1"; then
+        warn "this relay build has no -udp-termination; UDP termination stays off (update the relay to turn it on)"
+        UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
@@ -2290,6 +2324,7 @@ write_unit() {
         ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
         warn "TCP termination needs -https3 and a loopback upstream; it stays off"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)); then
         [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
@@ -2300,6 +2335,10 @@ write_unit() {
     if ((UDP_TERM)); then
         ((TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
         arguments+=" -udp-termination"
+        # Its loss repair (NEG ufec) goes with it, on builds that have it.
+        if relay_has_flag udp-termination-fec; then
+            arguments+=" -udp-termination-fec"
+        fi
     fi
     # The relay's -early-data defaults on in newer builds, so "off" is passed
     # explicitly to any build that has the flag.
@@ -2337,6 +2376,22 @@ EOF
             arguments+=" -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock"
         else
             warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
+        fi
+    fi
+    # 备用服务器地址: the alternates go to connected devices inside the tunnel, on this relay's port.
+    if [[ -n $EXTRA_ADDRESS ]]; then
+        if relay_has_flag alternate-endpoint; then
+            local extra extras
+            IFS=, read -ra extras <<<"$EXTRA_ADDRESS"
+            for extra in "${extras[@]}"; do
+                if [[ $extra == *:* ]]; then
+                    arguments+=" -alternate-endpoint [$extra]:$PORT"
+                else
+                    arguments+=" -alternate-endpoint $extra:$PORT"
+                fi
+            done
+        else
+            warn "this relay build has no -alternate-endpoint; --extra-address takes effect after an update"
         fi
     fi
     # Entry/exit split: the WireGuard path's SNAT is cuvenctl firewall-up's; the

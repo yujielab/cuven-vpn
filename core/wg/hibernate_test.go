@@ -18,13 +18,20 @@ func TestHibernation(t *testing.T) {
 	}
 }
 
-// TestHibernationOffByDefault: nothing in the build turns hibernation or the idle keepers on.
+// TestHibernationOffByDefault: hibernation is held (off: a sleeping tunnel cannot receive); the idle keepers are
+// built in (builtin.go), and the lab's kill-switch turns them off.
 func TestHibernationOffByDefault(t *testing.T) {
 	if hibernation.Load() {
 		t.Fatal("hibernation is on by default")
 	}
-	if idleKeepers.Load() {
-		t.Fatal("idle keepers are on by default")
+	t.Cleanup(func() { applyBuiltins("") })
+	applyBuiltins("")
+	if !idleKeepers.Load() {
+		t.Fatal("idle keepers are off by default")
+	}
+	applyBuiltins("gap-hold+idle-keepers")
+	if idleKeepers.Load() || gapHoldOn.Load() || !termWatch.Load() {
+		t.Fatal("CUVEN_LAB_OFF did not turn exactly the named built-ins off")
 	}
 }
 

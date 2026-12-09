@@ -9,7 +9,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// The browser-template opening (stealth cell, 实验性, off by default; lab env CUVEN_BROWSER_OPENING=1). An opening
+// The browser-template opening (stealth cell, built in, on by default in every mode: builtin.go; lab kill-switch CUVEN_LAB_OFF=browser-opening). An opening
 // classifier reads the first datagrams of a connection: their sizes, directions and rhythm. Against headless
 // Chromium loading a page over HTTP/3 from the same server, Solomon's opening separated on single features
 // (advlab battery, in-process, AUC 1.000). The template brings the first flights to Chromium's shape, piece by
@@ -21,7 +21,7 @@ import (
 //     falls back to TCP after its QUIC attempt, as Chromium falls back to TCP. Off, Solomon keeps 1200 for exactly
 //     that path (https3.go, quicInitialPacketSize).
 //
-// The browser flight (a second switch on top of the template, off by default; lab env CUVEN_BROWSER_FLIGHT=1):
+// The browser flight (a second switch on top of the template, built in, on by default; lab kill-switch CUVEN_LAB_OFF=browser-flight):
 //
 //   - Chromium's client flight after the handshake is 2 datagrams: the padded 1250 B one that carries its Finished,
 //     then its GET (about 465 B). Solomon's was 3: the Finished's, a control-stream packet of about 40 B, and the

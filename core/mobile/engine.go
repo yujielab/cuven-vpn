@@ -586,7 +586,9 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	if err != nil {
 		return backendSpec{}, err
 	}
-	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: highSecurity, filterInbound: highSecurity}
+	// The mode (solomon_mode.go): mode.high carries 高安全's exclusions; without SetSolomonMode it is highSecurity.
+	mode := effectiveSolomonMode(highSecurity)
+	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: mode.strictPolicy, filterInbound: mode.strictPolicy}
 	carrier := carrierUDP
 	if https3 {
 		carrier = carrierHTTPS3
@@ -598,15 +600,15 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 		label = "cuven/wg/https3"
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
-	e.useTicketCaches(caches, highSecurity)
+	e.useTicketCaches(caches, mode.high)
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
-	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
+	tunnelCC, ccChooser := e.tunnelCCConfig(mode.high)
 	applyShaperCost(sizePolicy)
-	termOn, termMode := tcpTermConfig(https3, highSecurity)
+	termOn, termMode := tcpTermConfig(https3, mode.high)
 	flowFair := flowFairQueue.Load()
-	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
-	pq := pqForwardConfig(https3, highSecurity)
+	lossRepair, flowDup := pushLossFeatures(https3, mode.high)
+	pq := pqForwardConfig(https3, mode)
 	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:           endpoint,
@@ -626,7 +628,7 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			TunnelCC:           tunnelCC,
 			CCChooser:          ccChooser,
 			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
-			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
+			// 智能模式; the mode is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
 			// UDP 加速 (experimental_udpterm.go): only with TCP 加速 in effect, never 优先 TCP; the row or the lab's env.
 			UDPTermination: udpTermConfig(termOn, e.transportPreference()),
@@ -639,11 +641,13 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			LossRepair:      lossRepair,
 			FlowDuplication: flowDup,
 			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
-			NoACKShape: !ackShapeOn(highSecurity),
-			// 后量子前向安全 (experimental_pqforward.go): off by default; fails closed.
+			NoACKShape: !ackShapeOn(mode.high),
+			// 后量子前向安全 (experimental_pqforward.go): built in on HTTPS/3 when the relay grants pqr.
 			PQPresharedKeyRotation: pq.rotation,
 			RawUDPPostQuantum:      pq.rawUDP,
 			PQInCarrierOnly:        pq.inCarrierOnly,
+			PQRotateAlongside:      pq.alongside,
+			PQEarlyIfGranted:       pq.earlyIfGranted,
 		}, int(mtu))
 		if err != nil {
 			return stack, nil, err

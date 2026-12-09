@@ -33,7 +33,9 @@ func init() {
 		Locked:     "高安全模式下不可用：闲置时流量节奏的变化尚未测量。",
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
-		order:      87,
-		apply:      &setIdleKeepers,
+		// Built in for 标准 and 智能 (docs/research/solomon-builtin.md); 高安全 keeps today's idle rhythm.
+		DefaultOn: true,
+		order:     87,
+		apply:     &setIdleKeepers,
 	})
 }

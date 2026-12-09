@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The ONE final lab run, both protocols (the owner allows a single one): Cuven Rome and Cuven Solomon, each with every
-# final switch ("Rome-all", "Solomon all") and with today's defaults ("Rome", "Solomon 标准"), against Solomon's rivals:
+# final switch ("Rome-all", "Solomon all": Solomon's built-in defaults) and Rome with today's defaults ("Rome"), plus
+# "Solomon 智能 all", against Solomon's rivals:
 # Hysteria 2 with BBR and with Brutal, TUIC v5, WireGuard, VLESS+REALITY+Vision and NaiveProxy (reported "not built"
 # when build-rivals.sh has no binary for it). The matrix has no plain-HTTP/3 rival row; HTTP/3 is a measure (h3). All
 # 9 paths, n=10, every measure. Then the verdicts per cell:
@@ -58,17 +59,13 @@ ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
 #   relay:-flag=value   one relay flag;  env:KEY=VALUE   for the client engine and the relay
 #   obf:N transport:N cc:N hs:0|1 fq:0|1 losstol:0|1 shaping:N   the app's mode settings (a later key wins)
 # Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss, goodput, UDP-TERM (标准 only, as TCP 加速).
-SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
-  env:CUVEN_SPECULATIVE=1 env:CUVEN_SPECULATIVE_GRANTED=1 relay:-tcp-termination-speculative relay:-handshake-replay
-  env:CUVEN_BROWSER_OPENING=1
-  relay:-cover-pause-silent relay:-quic-probe-ceiling=200 env:CUVEN_QUIC_PROBE_CEILING=200
-  env:CUVEN_STALL_TCP_LEG=1 env:CUVEN_FAST_STALL=1 env:CUVEN_TERM_WATCH=1
-  env:CUVEN_R18_SOLCC=drain+confirm+ltmax=40+ltpolice+ltfast env:CUVEN_R18_DOWN_LOSSTOL=1
-  exp:idle-keepers exp:idle-hibernate env:CUVEN_R18_PROCS=1 relay:-tcp-termination-readahead
-  env:CUVEN_R18_GAPHOLD=1 env:CUVEN_R18_LOSSY_CAPSULE=3
-  env:CUVEN_R18_LEANWIRE=1 env:CUVEN_R18_CODEL_SHARE=0.25
-  env:CUVEN_R18_UDPTERM=1 relay:-udp-termination env:CUVEN_R18_UDPFEC=1 relay:-udp-termination-fec
-"}
+# Built in (SGT 12/9, docs/research/solomon-builtin.md): every switch that was here is now a protocol default in its
+# modes (relay flags default on, the client's wg/builtin.go and mobile rows), or held off until its finding is fixed
+# (lossy capsules and rc: review M2; the probe ceiling: M3; the lean wire: R17's tell; hibernation; alternate relay
+# addresses: H2), or removed. So "Solomon all" is the protocol as shipped: its defaults. A held switch goes back
+# here only once it is fixed and built in. The lab turns a built-in off with env:CUVEN_LAB_OFF=name+name (names in
+# wg/builtin.go and the mobile row ids) or relay:-flag=false.
+SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-""}
 #
 # Restricted rows: extra Solomon rows that run only some paths and measures (e.g. 高安全/优先TCP under loss), one
 # per line: LABEL|PATHS|MEASURES|KEYS, KEYS as cuven-matrix -solomon takes them (comma-separated; the row is named
@@ -100,12 +97,15 @@ RIVALS=hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,nai
 SOLOMON_BASE="obf:1,transport:0,cc:0"
 # FINAL_ROWS: which of the own rows run (the switched rows are needed by both bars; the defaults only feed
 # COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
+# "Solomon 标准" (row solomon) is dropped: with every switch built in, "Solomon all" is 标准 as shipped, and the
+# pre-built-in behaviour is no longer a configuration anyone runs. Add "solomon" back to FINAL_ROWS with
+# SOLOMON_ALL_SWITCHES set to env:CUVEN_LAB_OFF=... and relay:-flag=false keys to measure an older baseline.
 # smart-all is "Solomon 智能 all" (lead 12/9: the app's 模式 offers 智能 · 标准 · 高安全, and 智能 may become the default):
-# 智能模式 as the app starts it (cuven-matrix smart:1: the engine's highSecurity, as the app's profile.strict passes it,
-# and ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
+# 智能模式 as the app starts it (cuven-matrix smart:1: mobile.SetSolomonMode("smart") without highSecurity, and
+# ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
 # the keys of features 智能 never gets (TCP 加速, UDP 加速 and what rides on them) with a note on stderr
 # (core/internal/fieldlab/matrix/smart.go). One more own row: ≈ 6.8 host-hours at N=10 over the 9 paths.
-FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon smart-all"}
+FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all smart-all"}
 N=${N:-10}
 CLIENT_CPUS=${CLIENT_CPUS:-2}
 
@@ -147,7 +147,6 @@ exp_hint() {
 		k=${t#env:}
 		k=${k%%=*}
 		case "$k" in
-		CUVEN_LOSSREPAIR) id=lossrepair ;;
 		CUVEN_QUIC_PROBE_CEILING) id=outage-recover ;;
 		CUVEN_STALL_TCP_LEG | CUVEN_FAST_STALL | CUVEN_TERM_WATCH) id=block-switch ;;
 		CUVEN_NO_TIMEWAIT) id=no-timewait ;;
@@ -221,7 +220,9 @@ copybar() { # copybar FINAL OUT...: every verdict file into FINAL
 	cb -rome Rome -base Rome-all "$@" >"$final/COPYBAR-today.md"
 	cb -rome Rome-socks -base Rome "$@" >"$final/COPYBAR-socks.md"
 	cb -bar solomon "$@" >"$final/COPYBAR-solomon.md"
-	cb -bar solomon -rome "Solomon 标准" -base "Solomon all" "$@" >"$final/COPYBAR-solomon-today.md"
+	case " $FINAL_ROWS " in *" solomon "*)
+		cb -bar solomon -rome "Solomon 标准" -base "Solomon all" "$@" >"$final/COPYBAR-solomon-today.md" ;;
+	esac
 }
 
 # Estimated hours of one path on one host: rows × n × the seconds one run of every measure takes on the clean path

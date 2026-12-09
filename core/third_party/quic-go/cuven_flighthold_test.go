@@ -55,7 +55,8 @@ func TestCuvenFlightHold(t *testing.T) {
 			defer ln.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			c, err := DialAddr(ctx, udp.LocalAddr().String(), clientTLS, &Config{})
+			// The client sends its Finished with its request (the browser flight): the hold arms only then.
+			c, err := DialAddr(ctx, udp.LocalAddr().String(), clientTLS, &Config{FlightHold: 2 * time.Second})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -67,6 +68,7 @@ func TestCuvenFlightHold(t *testing.T) {
 			if _, err := st.Write([]byte("hello")); err != nil {
 				t.Fatal(err)
 			}
+			c.ReleaseFlight(nil)
 			s, err := ln.Accept(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -121,6 +123,42 @@ func TestCuvenFlightHold(t *testing.T) {
 				t.Fatalf("PadPing sent %v, want a 555 B datagram first", pinged)
 			}
 		})
+	}
+}
+
+// Cuven: patch 55, security review H1. A client that completes the handshake and sends no request in its Finished
+// datagram (a prober without the key) gets the server's post-handshake flight at once: no hold arms.
+func TestCuvenFlightHoldNeedsRequest(t *testing.T) {
+	serverTLS, clientTLS := cuvenTestTLS(t)
+	// sentAfter dials a server with hold, completes the handshake without a request, and returns how many datagrams
+	// the server sent by 300 ms after it accepted the connection.
+	sentAfter := func(hold time.Duration) int {
+		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &flightRecorder{PacketConn: udp}
+		ln, err := Listen(rec, serverTLS, &Config{FlightHold: hold})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		c, err := DialAddr(ctx, udp.LocalAddr().String(), clientTLS, &Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseWithError(0, "")
+		if _, err := ln.Accept(ctx); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return len(rec.sent())
+	}
+	plain, held := sentAfter(0), sentAfter(2*time.Second)
+	if held < plain {
+		t.Fatalf("with FlightHold the server sent %d datagrams after a request-less handshake, %d without: it held them", held, plain)
 	}
 }
 
