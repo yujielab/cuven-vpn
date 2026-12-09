@@ -77,7 +77,7 @@ func newPQRotator(cfg Config, m *carrierManager, relayKey []byte, keys *peerKeys
 	r := &pqRotator{
 		endpoint: m.currentEndpoint, hint: m.currentHint, serverName: tlsServerName(cfg.Endpoint, cfg.ServerName),
 		roots: cfg.RootCAs, pin: cfg.CertificatePin, relayKey: relayKey, dh: dh,
-		inCarrier: m.pqInCarrier, inCarrierOnly: cfg.PQPresharedKeyRotation && cfg.PQInCarrierOnly,
+		inCarrier: m.pqInCarrier, inCarrierOnly: (cfg.PQPresharedKeyRotation || cfg.PQRotateAlongside || cfg.PQEarlyIfGranted) && cfg.PQInCarrierOnly,
 	}
 	if m.caches != nil {
 		r.sessionCache = m.caches.utls

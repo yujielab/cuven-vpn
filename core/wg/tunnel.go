@@ -200,6 +200,18 @@ type Config struct {
 	// such a rotation fails closed (ErrPostQuantumUnavailable). The app should
 	// set it in 智能 and 高安全 (handoff/wire.md); nothing sets it yet.
 	PQInCarrierOnly bool
+	// PQRotateAlongside (后量子前向安全, built into 标准 and 智能; pq_alongside.go): when the relay grants pqr, the
+	// first rotation is sent alongside the first WireGuard handshake rather than before it, so the connect costs no
+	// round trip and 握手合并 and the speculative first flight stay on; once its answer arrives the session
+	// re-handshakes on the rotated key, then rotates every two hours. It does not fail closed: without the grant, or
+	// when the first rotation fails, the session runs on the static key (PostQuantumRotated reports which).
+	// PQInCarrierOnly applies to it as to PQPresharedKeyRotation. Ignored with PQPresharedKeyRotation.
+	PQRotateAlongside bool
+	// PQEarlyIfGranted (后量子前向安全, built into 高安全) is PQPresharedKeyRotation when the relay grants pqr: the
+	// rotation before the first handshake, failing closed if it fails. A relay without the grant leaves the session
+	// on the static key (an old relay keeps working; PostQuantumRotated reports it). Like PQPresharedKeyRotation it
+	// turns 握手合并 off, since the handshake must wait for the rotation.
+	PQEarlyIfGranted bool
 	// RelayGrantedSpeculative is the app's word that this relay granted NEG spc the last time it connected
 	// (Tunnel.RelayGranted; one bit the app keeps per saved server, the core stores nothing). With
 	// SetSpeculativeFirstFlight on, in 标准 with TCPTermination, Open then returns after the HTTPS/3 handshake and
@@ -364,6 +376,8 @@ type Tunnel struct {
 	health    healthConfig
 	// failure records why the tunnel closed itself.
 	failure atomic.Pointer[error]
+	// pqRotated is set once the session's pre-shared key has been rotated with ML-KEM-768 (either mode).
+	pqRotated atomic.Bool
 }
 
 // peerKeys holds decoded WireGuard keys so they can be cleared in one place.
@@ -481,7 +495,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
 	// the relay before the first handshake.
-	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)
+	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation && !cfg.PQEarlyIfGranted)
 	m.relayID = relayFingerprint(relayKey)
 	// The Solomon push: REL-A runs by default (addressRaceDefault); Config.AddressRace still turns it on alone.
 	m.addressRace = (cfg.AddressRace || !addressRaceOff.Load()) && !cfg.SequentialCarriers
@@ -657,7 +671,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			}
 			defer rotator.clear()
 		}
-		if cfg.PQPresharedKeyRotation {
+		// early: rotate before the first handshake (PQPresharedKeyRotation, or PQEarlyIfGranted with the grant).
+		early := cfg.PQPresharedKeyRotation || cfg.PQEarlyIfGranted && rotator != nil
+		if early {
 			// Fail closed: no rotation, no WireGuard packet.
 			if rotator == nil {
 				return errPQRotation
@@ -669,6 +685,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			copy(keys.preshared[:], psk)
 			clear(psk)
 			keys.hasPSK = true
+			t.pqRotated.Store(true)
 		}
 		crash.Go("wg/tunnel:585 obf.run", func() { obf.run(lifetime) })
 		// Adding the peer with a persistent keepalive sends the first
@@ -678,6 +695,13 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			if err := configurePeer(dev, wgEndpoint, &keys, persistentKeepalive); err != nil {
 				return errors.New("could not configure WireGuard peer")
 			}
+		}
+		alongside := rotator != nil && cfg.PQRotateAlongside && !early
+		if alongside {
+			// pq_alongside.go: its own copy of the keys, since rotator is cleared when Open returns.
+			r := *rotator
+			r.dh, r.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
+			crash.Go("wg/tunnel t.rotateAlongside", func() { t.rotateAlongside(lifetime, &r, keys.public) })
 		}
 		if peer := dev.LookupPeer(keys.public); peer != nil {
 			// Look the peer up on each use rather than keeping peer.SendKeepalive:
@@ -711,7 +735,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				peer.SendKeepalive()
 			}
 		}
-		if rotator != nil && !cfg.PQPresharedKeyRotation {
+		if rotator != nil && !early && !alongside {
 			// A relay may still hold a rotated key for this device from a
 			// session with the switch on: restore the static key when the first
 			// handshake is slow to come. The goroutine has its own copy of the
@@ -770,7 +794,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			t.device.Close()
 		}
 		applied = true
-		if cfg.PQPresharedKeyRotation {
+		if early {
 			periodic := *rotator
 			periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
 			crash.Go("wg/tunnel:666 t.rotatePeriodically", func() { t.rotatePeriodically(lifetime, &periodic, keys.public) })

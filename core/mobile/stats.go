@@ -42,6 +42,10 @@ type Stats struct {
 	// The TLS key exchange group the carrier negotiated, for example
 	// "X25519MLKEM768"; "" for the plain UDP carrier or when unknown.
 	KeyExchange string
+	// PostQuantumPSK: the Cuven Solomon session's WireGuard pre-shared key has been rotated with ML-KEM-768
+	// (后量子前向安全, built in when the relay grants it). False on the static key: an old relay, a failed first
+	// rotation in 标准 or 智能, raw UDP, Rome and Hysteria 2.
+	PostQuantumPSK bool
 	// Obfuscation and recovery counters, cumulative for the engine; 0 before
 	// Start and -1 when the transport does not count them.
 	PaddingBytesSent, PaddingBytesReceived int64 // Cuven WG envelope padding (bucket or neural); -1 for HY2
@@ -156,6 +160,11 @@ func (e *Engine) Stats() *Stats {
 	stats.WireBytesSent, stats.WireBytesReceived = wire.sent, wire.received
 	stats.SmoothedRTTMillis, stats.MinRTTMillis = wire.srttMillis, wire.minRTTMillis
 	stats.Carrier, stats.KeyExchange = wire.carrier, wire.keyExchange
+	if live != nil {
+		if pq, ok := live.tunnel.(interface{ PostQuantumRotated() bool }); ok {
+			stats.PostQuantumPSK = pq.PostQuantumRotated()
+		}
+	}
 	c := wire.counters
 	stats.PaddingBytesSent, stats.PaddingBytesReceived = c.PaddingBytesSent, c.PaddingBytesReceived
 	stats.CoverBytesSent, stats.CoverBytesReceived = c.CoverBytesSent, c.CoverBytesReceived

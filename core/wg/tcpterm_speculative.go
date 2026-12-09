@@ -85,7 +85,7 @@ type termSpec struct {
 func earlyReady(cfg Config, carriers []Carrier, coalescing bool) bool {
 	return tcpTermSpeculative.Load() && tcpTermOptimistic.Load() && cfg.HTTPS3 && cfg.TCPTermination &&
 		len(cfg.CertificatePin) != 0 &&
-		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && coalescing &&
+		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && !cfg.PQEarlyIfGranted && coalescing &&
 		len(carriers) > 0 && carriers[0] == CarrierHTTPS3
 }
 

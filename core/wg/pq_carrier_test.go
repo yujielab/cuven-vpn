@@ -156,10 +156,12 @@ func TestPQConnectTimeCell(t *testing.T) {
 		t.Skip("set CUVEN_PQ_CELL=N to run the connect-time cell")
 	}
 	for _, arm := range []struct {
-		name  string
-		offer cuventransport.NegSet
-		on    bool
-	}{{"off", pqBoth, false}, {"on, separate connection", cuventransport.NegSetOf(cuventransport.NegPQR), true}, {"on, in carrier", pqBoth, true}} {
+		name      string
+		offer     cuventransport.NegSet
+		on        bool
+		alongside bool
+	}{{"off", pqBoth, false, false}, {"on, separate connection", cuventransport.NegSetOf(cuventransport.NegPQR), true, false},
+		{"on, in carrier", pqBoth, true, false}, {"alongside, in carrier", pqBoth, false, true}} {
 		var times []time.Duration
 		for range n {
 			env := startPQEnvDelayed(t, arm.offer, 25*time.Millisecond)
@@ -167,6 +169,7 @@ func TestPQConnectTimeCell(t *testing.T) {
 			cfg := env.cfg
 			cfg.Carriers = []Carrier{CarrierHTTPS3}
 			cfg.PQPresharedKeyRotation = arm.on
+			cfg.PQRotateAlongside, cfg.PQInCarrierOnly = arm.alongside, arm.alongside
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			start := time.Now()
 			client, err := open(ctx, cfg, 1280, itestHealth())

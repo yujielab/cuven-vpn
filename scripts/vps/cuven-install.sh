@@ -639,10 +639,11 @@ Options:
                     code's keys), so they are not checked against this server.
                     Reissue codes after changing this (cuvenctl code show)
   --no-extra-address  drop the stored extra addresses
-  --pq-psk          experimental: let clients with 后量子前向安全 rotate
-                    their WireGuard pre-shared key with ML-KEM-768 (off by
-                    default; it passed its formal model and fault-injection
-                    gates in CI, not yet in the field). The rotation rides the
+  --pq-psk          let clients rotate their WireGuard pre-shared key with
+                    ML-KEM-768 (后量子前向安全; on by default for a new
+                    installation, an existing one keeps its setting; it
+                    passed its formal model and fault-injection gates in CI,
+                    not yet in the field). The rotation rides the
                     client's own connection when the relay was built with
                     Go 1.24 or later (release builds are), which negotiates
                     the hybrid X25519MLKEM768 key exchange
@@ -1263,6 +1264,9 @@ resolve_options() {
     ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
     ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
+    # 后量子前向安全 is built into the clients (they rotate when the relay grants pqr): a new install offers it;
+    # an existing install keeps its saved choice. --no-pq-psk turns it off.
+    ((HAVE_PREVIOUS || OPT_NO_PQ_PSK || !PQ_PSK_GATE)) || PQ_PSK=1
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
         PQ_PSK=1
