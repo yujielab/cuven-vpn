@@ -1,0 +1,18 @@
+{
+  "N": 10,
+  "MaxRuns": 30,
+  "PageLoads": 10,
+  "Sender": "cubic",
+  "Measure": 20000000000,
+  "Outage": 10000000000,
+  "Solomon": "none",
+  "Rivals": [
+    "hysteria2-bbr",
+    "hysteria2-brutal",
+    "tuic-v5",
+    "wireguard",
+    "vless-reality-vision",
+    "naive"
+  ],
+  "ClientCPUs": 2
+}
