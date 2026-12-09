@@ -105,6 +105,9 @@ func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters)
 	// The loss-tolerant controller first: -trm-cc losstol is the trm downlink's own switch, while TrmBBR3 follows the
 	// relay-wide BBRv3 rule (-bbr3-experimental), which may be on for bb3 grants. -trm-cc bbr1 hands it back.
 	if TrmLossTolerant != nil && TrmLossTolerant() {
+		if trmRomeFlavour() { // solomon_goodput.go: Rome's losstol flavour, experiment switch, off by default
+			return police.Wrap(trmRomeController()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
+		}
 		// Guarded like the BBRv1 arm (police.Wrap), so the two arms differ only in the controller.
 		return police.Wrap(solcc.LossTol()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
 	}
@@ -242,7 +245,8 @@ var GuardDefault func() congestion.Controller
 // once its handshake is confirmed (patch 19 refuses a change before). A failed switch or a panic leaves the
 // connection's controller as it was.
 func (h *relayHub) applyGuardDownlink(ctx context.Context, conn *quic.Conn, granted grant, early bool) {
-	if GuardDefault == nil || conn == nil || granted.bits&downlinkCC != 0 || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) {
+	if GuardDefault == nil || conn == nil || granted.bits&downlinkCC != 0 || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) ||
+		granted.bits.Has(NegRC) || granted.bits.Has(NegOrd) { // rc and ord installed its own loss-tolerant controller (reliable_carriage.go)
 		return
 	}
 	install := func() {

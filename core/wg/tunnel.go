@@ -790,6 +790,11 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	go func() {
 		defer crash.Guard("wg/tunnel: speculative opening")
 		err := complete(opening)
+		if err != nil {
+			// Refuse first: endSpeculation forgets the link, and reset could then no longer cancel the streams
+			// still waiting for an answer, leaving their device flows to whatever the netstack's close does.
+			m.trm.refuseSpeculation()
+		}
 		m.trm.endSpeculation()
 		if err != nil {
 			// As a tunnel that fails later: the reason is kept, the device closes and Done is closed.
@@ -1195,6 +1200,13 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 }
 
 func (t *Tunnel) ReadPacket(ctx context.Context) ([]byte, error) {
+	// A packet already queued for the device goes first, even once the tunnel is done: the resets of flows the
+	// tunnel ended on its way down are queued just before it closes.
+	select {
+	case packet := <-t.tun.egress:
+		return packet, nil
+	default:
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

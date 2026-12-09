@@ -142,6 +142,8 @@ var envelopeBuffers = sync.Pool{New: func() any { return new([cuventransport.Max
 // replaces them under the unchanged WireGuard device, feeds the bind and
 // implements coverLink.
 type carrierManager struct {
+	// gap holds WireGuard data messages sent while no carrier is current (gap_hold.go; EnableGapHold).
+	gap gapHold
 	// demandAt is when touchProbeDemand last passed its throttle (Unix nanoseconds; outage_recover.go).
 	demandAt atomic.Int64
 	// flowFair runs the HTTPS/3 carrier's send queue in fair mode (flow_sched.go, Config.FlowFairQueue).
@@ -284,7 +286,7 @@ func newCarrierManager(spec string, endpoints []netip.AddrPort, hint netpath.Hin
 		caches:       caches,
 		health:       health,
 		sink:         make(chan inboundItem, sinkQueueSize),
-		fecQueue:     make(chan []byte, fecRecovered),
+		fecQueue:     make(chan []byte, fecQueueSize()),
 		closing:      make(chan struct{}),
 		waiters:      make(map[[cuventransport.TokenSize]byte]chan struct{}),
 		stallCh:      make(chan struct{}, 1),
@@ -485,6 +487,11 @@ func (m *carrierManager) receive(closed <-chan struct{}, endpoint conn.Endpoint,
 		if count == 0 {
 			select {
 			case item = <-m.sink:
+			case msg := <-m.fecQueue: // a release by the FEC session's timer (ordered repair) with nothing arriving
+				sizes[count] = copy(packets[count], msg)
+				endpoints[count] = endpoint
+				count++
+				continue
 			case <-closed:
 				return 0, net.ErrClosed
 			}
@@ -677,6 +684,12 @@ func (m *carrierManager) sendFramedAs(ac *activeCarrier, kind cuventransport.Kin
 		// envelope whose WireGuard message is transport data with content (type
 		// 4, more than 32 bytes). Keepalives (the keepers' included), handshakes,
 		// probes, cover, capsules, split pieces and stream frames stay under the window.
+		// R18 reliable carriage (reliable.go): a Data message longer than ReliableMinMessage rides the request stream
+		// of a carrier granted rc; everything else (bare ACKs, probes, keepalives) stays a DATAGRAM.
+		if rw, ok := ac.conn.(reliableWriter); ok && kind == cuventransport.Data && len(payload) > cuventransport.ReliableMin() &&
+			rw.writeReliable(envelope, tag) {
+			return m.sentFramed(kind, payload, len(envelope), ac.codec.Overhead(), copied)
+		}
 		write := ac.conn.writePacket
 		if w, ok := ac.conn.(bypassEligibleWriter); ok && eligible {
 			write = w.writeBypassEligible
@@ -764,7 +777,16 @@ func (m *carrierManager) sendWireGuardTagged(buffers [][]byte, tags []sendq.Tag)
 func (m *carrierManager) sendData(payload []byte) { m.sendDataTagged(payload, sendq.Tag{}) }
 
 func (m *carrierManager) sendDataTagged(payload []byte, tag sendq.Tag) {
-	m.sendDataOn(m.current.Load(), payload, tag)
+	ac := m.current.Load()
+	if ac == nil && gapHoldOn.Load() && !m.isClosed() && m.gap.hold(payload, tag, time.Now()) {
+		// Held for the next carrier (gap_hold.go). A carrier installed since the Load may have flushed already: send
+		// what is held on it now.
+		if ac := m.current.Load(); ac != nil {
+			m.flushGapHold(ac)
+		}
+		return
+	}
+	m.sendDataOn(ac, payload, tag)
 }
 
 // sendDataOn is sendDataTagged on ac.
@@ -940,6 +962,7 @@ func (m *carrierManager) install(ac *activeCarrier, reason swapReason) {
 		// shutdown ran meanwhile and missed the new carrier.
 		m.retire(ac, 0)
 	}
+	m.flushGapHold(ac) // data sent while there was no carrier (gap_hold.go), before anything the install sends
 	previous := m.lastKind
 	if old != nil {
 		previous = old.conn.kind()

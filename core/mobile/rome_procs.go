@@ -29,6 +29,12 @@ func romeProcsAcquire() (release func()) {
 	if !ok || err != nil || n < 1 {
 		return func() {}
 	}
+	return procsAcquire(n)
+}
+
+// procsAcquire sets GOMAXPROCS to n for one backend (Rome's procs, Solomon's CUVEN_R18_PROCS); the returned release
+// undoes it (idempotent), and the value from before the first holder comes back once the last one releases.
+func procsAcquire(n int) (release func()) {
 	romeProcs.mu.Lock()
 	if romeProcs.users == 0 {
 		romeProcs.prev = runtime.GOMAXPROCS(n)

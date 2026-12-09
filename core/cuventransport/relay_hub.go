@@ -272,6 +272,19 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		if !quic || granted.bits.Has(NegFEC) && !FECWithSplit {
 			granted.bits &^= NegSetOf(NegSpl)
 		}
+		// R18 reliable carriage (reliable_carriage.go): HTTPS/3 only (the TCP carrier is reliable already). A session
+		// granted rc sends nothing as a DATAGRAM, so loss repair, split envelopes and flow-start copies have no
+		// work: they are withdrawn rather than run over a reliable stream.
+		if !quic {
+			granted.bits &^= NegSetOf(NegRC, NegOrd)
+		}
+		if granted.bits.Has(NegRC) {
+			granted.bits &^= NegSetOf(NegFEC, NegSpl, NegDup, NegOrd)
+		}
+		// R18 ordered loss repair (fec_order.go) is a way to run fec: never without it.
+		if !granted.bits.Has(NegFEC) {
+			granted.bits &^= NegSetOf(NegOrd)
+		}
 		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
 		if !quic {
 			granted.bits &^= NegSetOf(NegTrm)
@@ -427,16 +440,10 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			return err
 		}
 		if ok {
-			// The pieces carry their message's bulk mark (CUVEN_R18_LOSSY_CAPSULE_MIN: the size before splitting).
-			send := s.conn.send
-			if b, isBulk := s.conn.(bulkSender); isBulk && lossyCapsuleMin > 0 {
-				bulk := len(data) >= lossyCapsuleMin
-				send = func(e []byte) error { return b.sendBulk(e, bulk) }
-			}
-			if err := send(first); err != nil {
+			if err := s.conn.send(first); err != nil {
 				return err
 			}
-			if err := send(second); err != nil {
+			if err := s.conn.send(second); err != nil {
 				return err
 			}
 			s.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitPiecesSent }, 2)
@@ -452,16 +459,14 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if b, ok := s.conn.(bulkSender); ok && kind == Data && lossyCapsuleMin > 0 {
-		// CUVEN_R18_LOSSY_CAPSULE_MIN: the size before padding decides whether the envelope is bulk (lossy_capsule.go).
-		return b.sendBulk(packet, len(data) >= lossyCapsuleMin)
+	// R18 reliable carriage: a Data message longer than ReliableMinMessage rides the request stream of a session
+	// granted rc; everything else stays a DATAGRAM (reliable_carriage.go).
+	if kind == Data && len(data) > ReliableMin() {
+		if r, ok := s.conn.(interface{ sendStream([]byte) bool }); ok && r.sendStream(packet) {
+			return nil
+		}
 	}
 	return s.conn.send(packet)
-}
-
-// bulkSender is a carrier connection that takes the lossy-capsule scope's bulk mark with an envelope.
-type bulkSender interface {
-	sendBulk(envelope []byte, bulk bool) error
 }
 
 func (s *hubSession) sendData(payload []byte) error { return s.send(Data, payload) }
@@ -491,6 +496,9 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 			codec = codec.WithSizePolicy(policy)
 		}
 	}
+	if _, h3 := conn.(*h3EnvelopeConn); h3 && LeanWire() && !granted.bits.Has(NegShp) {
+		codec = codec.WithSizePolicy(LeanEnvelopePolicy{Inner: codec.policy}) // leanwire.go
+	}
 	session := &hubSession{conn: conn, codec: codec, granted: granted.bits, counters: h.counters}
 	var splits *SplitReassembler
 	var splitRTT func() time.Duration
@@ -503,6 +511,20 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		session.fec = NewFECSession(relayFECPort{session, h3}, h.fecSlots, &FECRelayCounters, false)
 		defer session.fec.Close()
 	}
+	if h3, ok := conn.(*h3EnvelopeConn); ok && labReliableDebug.Load() != nil {
+		go h3.labDebugLoop(ctx.Done(), session.fec) // a lab aid (reliable_carriage.go)
+	}
+	// R18 ordered loss repair: packets a gap's deadline releases come from the session's timer (fec_order.go).
+	var fecAsync chan []byte
+	if session.fec != nil && granted.bits.Has(NegOrd) {
+		fecAsync = make(chan []byte, fecOrderWindow)
+		session.fec.SetOrdered(func(m []byte) {
+			select {
+			case fecAsync <- m:
+			default:
+			}
+		})
+	}
 	relayed := &relayedOnce{counters: h.counters} // PROBE-E's carrier_relayed
 	rc := newRelayCover(granted.cover, session, h.limiter)
 	// LOSSY-E (relay_dup.go): only for a client that asked for dup, on the HTTPS/3 carrier.
@@ -512,7 +534,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		dup.counter = h.dupCopies
 		defer dup.stop()
 	}
-	replay := newHandshakeReplay() // -handshake-replay (relay_hsreplay.go); nil when off
+	replay := newHandshakeReplay() // duplicate initiations, and -handshake-replay (relay_hsreplay.go)
 	var workers sync.WaitGroup
 	var peer io.ReadWriteCloser
 	defer func() {
@@ -556,7 +578,11 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		if !isWireGuardFrame(payload) {
 			return nil
 		}
-		if response := replay.upstream(payload); response != nil {
+		response, drop := replay.upstream(payload)
+		if drop {
+			return nil // an unanswered duplicate initiation: wireguard-go could accept both
+		}
+		if response != nil {
 			// A resent initiation the server already answered: its response again, not the copy upstream.
 			return session.send(Data, response)
 		}
@@ -602,6 +628,10 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		select {
 		case <-ctx.Done():
 			return
+		case m := <-fecAsync:
+			if forward(m) != nil {
+				return
+			}
 		case in := <-incoming:
 			kind, payload, err := codec.openInbound(ClientToServer, cleartext[:0], in)
 			if err != nil {

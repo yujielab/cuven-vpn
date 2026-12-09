@@ -142,6 +142,51 @@ func (t *tcpTerm) endSpeculation() {
 	t.spec.Store(nil)
 }
 
+// refuseSpeculation refuses the tunnel's speculation, if any: its waiting streams are cancelled and their flows
+// reset (the opening failed).
+func (t *tcpTerm) refuseSpeculation() {
+	if t == nil {
+		return
+	}
+	spec := t.spec.Load()
+	if spec == nil {
+		return
+	}
+	spec.refuse()
+	t.awaitFlowsEnded()
+}
+
+// awaitFlowsEnded lets the flows of a refused speculation end at the device before the netstack and its pump go.
+// Their streams fail (cancelled here, or with the connection of a failed opening), each termConn ends, the netstack
+// closes the device's connection, and the pump carries that packet to the device: it returns once no terminated flow
+// is open and the pump has been quiet for resetQuiet, or after resetWait. Without it, the device's side of the
+// tunnel could close with the close still queued, and the device's connection hung until its own timeout.
+func (t *tcpTerm) awaitFlowsEnded() {
+	start := time.Now()
+	for {
+		t.mu.Lock()
+		open := 0
+		for _, flow := range t.flows {
+			if flow.open {
+				open++
+			}
+		}
+		t.mu.Unlock()
+		quiet := time.Since(time.Unix(0, t.pumped.Load())) >= resetQuiet && time.Since(start) >= resetQuiet
+		if (open == 0 && quiet) || time.Since(start) >= resetWait {
+			return
+		}
+		time.Sleep(resetQuiet / 3)
+	}
+}
+
+const (
+	// resetQuiet is how long the netstack's pump must be idle for the closes of refused flows to count as sent.
+	resetQuiet = 30 * time.Millisecond
+	// resetWait bounds awaitFlowsEnded.
+	resetWait = 500 * time.Millisecond
+)
+
 // prewarm creates the netstack before the first SYN, so the speculative flight does not pay for it.
 func (t *tcpTerm) prewarm() {
 	if t == nil {
@@ -174,7 +219,7 @@ func (s *termSpec) resolve(carrier *https3Carrier) {
 
 // refuse ends the speculation: the streams still waiting for an answer are cancelled (their flows reset), no new
 // one opens, and the carrier this connection became, if any, terminates no more TCP.
-func (s *termSpec) refuse() {
+func (s *termSpec) refuse() int {
 	s.mu.Lock()
 	s.state = specRefused
 	carrier := s.carrier
@@ -188,6 +233,7 @@ func (s *termSpec) refuse() {
 		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 	}
+	return len(streams)
 }
 
 // track records a speculative stream until its answer is read; false when the speculation was refused meanwhile.

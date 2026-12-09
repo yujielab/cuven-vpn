@@ -466,6 +466,9 @@ func TestSpeculativeFirstFlightFailsClosed(t *testing.T) {
 	if tunnel.Carrier() != "" {
 		t.Fatal("a carrier was installed")
 	}
+	// The flow is reset, not left to hang: the failed opening refuses its streams, waits for their flows' resets to
+	// reach the device, and only then stops the netstack (tcpTerm.reset, awaitResets); queued packets are read before
+	// the closed device's error (Tunnel.ReadPacket).
 	awaitReset(t, conn)
 	select {
 	case packet := <-env.server.tun.egress:

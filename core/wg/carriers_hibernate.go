@@ -100,6 +100,16 @@ func (m *carrierManager) hibernateHoldMessage(data []byte) bool {
 		hibernateCounters.dropped.Add(1)
 		return true
 	}
+	if isWireGuardInitiation(data) && m.opening.coalescing() {
+		// The bind already gave it to the opening scheduler (bind.go: no carrier is up), and the redial sends that
+		// copy, in its request flight or right after its probe (carriers_race.go). A second copy from here reached
+		// the relay in the same millisecond, wireguard-go accepted both (its timestamp check is not atomic with the
+		// update) and answered twice, and the client's data under the first answer's keys was dropped: the
+		// first-datagram loss after a resume, 1 in 120 resumes idle and 4 in 60 under load.
+		hibernateCounters.dropped.Add(1)
+		post(m.hib.wakeCh)
+		return true
+	}
 	m.hib.mu.Lock()
 	if !m.hib.on.Load() {
 		// The resume took the held messages and cleared on between the check above and here: a message appended

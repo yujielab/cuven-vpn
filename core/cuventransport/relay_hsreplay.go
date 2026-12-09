@@ -41,22 +41,38 @@ const (
 	wgResponseSize   = 92
 )
 
-// handshakeReplay is one session's memory. The zero value is ready; a nil one does nothing.
-type handshakeReplay struct {
-	now func() time.Time
+// Duplicate initiations (on by default, a bug fix; Solomon idle session, solomon-idle 8d3d6558). Two byte-identical
+// initiations that reach wireguard-go within the same moment can both be accepted: its replay check (the TAI64N
+// timestamp) is not atomic with the update, so both get a response, with two responder indices; the client keys to
+// one, the server keeps the other, and the session's data is dropped until the next handshake. Any path that
+// forwards a copy can do it: flow-start duplication, the coalesced handshake beside the bind's own send, a resend.
+// So a session forwards an initiation byte-identical to the one it forwarded less than DuplicateInitiationWindow ago
+// only once that one is answered (then -handshake-replay may answer it from memory, or the server drops it as a
+// replay); an unanswered copy within the window is dropped (DuplicateInitiationsDropped). A later copy is forwarded:
+// the first may never have reached the server.
 
-	mu         sync.Mutex
-	initiation [wgInitiationSize]byte
-	held       bool
-	response   []byte
-	answeredAt time.Time
+// DuplicateInitiationWindow is how long after forwarding an initiation an unanswered byte-identical copy is dropped.
+const DuplicateInitiationWindow = time.Second
+
+// DuplicateInitiationsDropped counts the copies relays in this process dropped.
+var DuplicateInitiationsDropped atomic.Uint64
+
+// handshakeReplay is one session's handshake memory: the latest initiation it forwarded, when, and the response that
+// answers it. It drops unanswered duplicates always and, with -handshake-replay, answers a resend from memory.
+type handshakeReplay struct {
+	now    func() time.Time
+	replay bool // -handshake-replay, read at the session's start
+
+	mu          sync.Mutex
+	initiation  [wgInitiationSize]byte
+	held        bool
+	forwardedAt time.Time
+	response    []byte
+	answeredAt  time.Time
 }
 
 func newHandshakeReplay() *handshakeReplay {
-	if !HandshakeReplay.Load() {
-		return nil
-	}
-	return &handshakeReplay{now: time.Now}
+	return &handshakeReplay{now: time.Now, replay: HandshakeReplay.Load()}
 }
 
 func isWGInitiation(msg []byte) bool {
@@ -67,25 +83,36 @@ func isWGResponse(msg []byte) bool {
 	return len(msg) == wgResponseSize && binary.LittleEndian.Uint32(msg) == wgMessageResponse
 }
 
-// upstream sees a message from the client before it is forwarded. It returns the kept response when msg resends the
-// answered initiation (the caller sends that instead of forwarding msg), or nil.
-func (r *handshakeReplay) upstream(msg []byte) []byte {
+// upstream sees a message from the client before it is forwarded. drop says the caller must not forward msg (an
+// unanswered duplicate); a non-nil response says it sends that to the client instead of forwarding msg (a resend of
+// the answered initiation, with -handshake-replay). Otherwise msg is forwarded.
+func (r *handshakeReplay) upstream(msg []byte) (response []byte, drop bool) {
 	if r == nil || !isWGInitiation(msg) {
-		return nil
+		return nil, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := r.now()
 	if r.held && bytes.Equal(r.initiation[:], msg) {
-		if r.response != nil && r.now().Sub(r.answeredAt) < HandshakeReplayWindow {
-			HandshakeReplays.Add(1)
-			return append([]byte(nil), r.response...)
+		if r.response == nil {
+			if now.Sub(r.forwardedAt) < DuplicateInitiationWindow {
+				DuplicateInitiationsDropped.Add(1)
+				return nil, true
+			}
+			r.forwardedAt = now // the first may never have reached the server
+			return nil, false
 		}
-		return nil
+		if r.replay && now.Sub(r.answeredAt) < HandshakeReplayWindow {
+			HandshakeReplays.Add(1)
+			return append([]byte(nil), r.response...), false
+		}
+		return nil, false
 	}
 	copy(r.initiation[:], msg)
 	r.held = true
+	r.forwardedAt = now
 	r.response = nil
-	return nil
+	return nil, false
 }
 
 // downstream sees a message from the WireGuard server on its way to the client, and keeps the response that answers
