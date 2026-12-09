@@ -38,7 +38,7 @@ func TestSolomonEnvSwitchesSurviveExperimentalSet(t *testing.T) {
 	applySolomonSwitches(solomonConfig{LossTolerantCC: &off})
 	s := currentSolomonSwitches(exp)
 	for k, want := range map[string]string{"wg.loss-repair": "true", "wg.quic-ack-decimation": "true",
-		"wg.tcp-term-early-window": "true", "wg.speculative-first-flight": "true",
+		"wg.tcp-term-early-window": "true", "wg.speculative-first-flight": "true", "mobile.relay-granted-speculative": "true",
 		"wg.quic-probe-ceiling": "200ms", "wg.stall-tcp-leg": "true", "wg.fast-stall": "true", "wg.term-watch": "true",
 		"wg.loss-tolerant-cc": "false", "tunnel.no-timewait": "false"} {
 		if got := s.Effective[k]; got != want {
