@@ -609,12 +609,12 @@ func romePutChunk(bp *[]byte) {
 	romeBuffers.Put(bp)
 }
 
-// bulkread-relay (rome-cpu2): a flow's downlink is read from the destination into 128 KiB buffers instead of 32 KiB
-// while its reads come back large (a read that fills its room or returns at least romeCopyBuffer bytes); a smaller
-// read goes back to 32 KiB buffers, so an idle or interactive flow keeps the small ones. Each read is then also one
-// http3 DATA frame and one wakeup of the QUIC connection's goroutine (and one of the pump when the packer has taken
-// it): at max download a quarter of the reads and handoffs per byte. The bytes, the resume buffer's bound and what is
-// acknowledged are unchanged.
+// bulkread-relay (rome-cpu2; built in, core/rome/exp): a flow's downlink is read from the destination into 128 KiB
+// buffers instead of 32 KiB while its reads come back large (a read that fills its room or returns at least
+// romeCopyBuffer bytes); a smaller read goes back to 32 KiB buffers, so an idle or interactive flow keeps the small
+// ones. Each read is one http3 DATA frame and one wakeup of the QUIC connection's goroutine (and one of the pump
+// when the packer has taken it): at max download a quarter of the reads and handoffs per byte. The bytes, the resume
+// buffer's bound and what is acknowledged are unchanged.
 const romeBulkReadExp = "bulkread-relay"
 
 // romeBulkBuffer is a bulk read's buffer size (bulkread-relay).

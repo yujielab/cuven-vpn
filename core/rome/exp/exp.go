@@ -60,6 +60,7 @@ var builtin = map[string]string{
 	"readahead-relay":  "",
 	"inline-relay":     "",
 	"sendinline-relay": "",
+	"bulkread-relay":   "",
 	"rwin":             "6144",
 }
 
