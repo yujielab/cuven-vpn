@@ -299,6 +299,60 @@ save.
 It failed on CPU, so rpm-up and page load were not measured. It is not in the final row, and the code was not
 committed.
 
+## The relay's cost is wakeups (rome-relaycost, 12/9)
+
+Measured in core/internal/romecost against the real hysteria v2.14.0 server, built at the pinned commit on the
+same host. 40 ms each way, Rome with the final row's switches. The host is noisy, so only paired, interleaved
+comparisons are quoted.
+
+### What changed since "What is left"
+
+- **The 2-versus-4 batching is gone.** Under strace on ul20, the two servers make the same syscalls: destination
+  writes 9.5k against 9.2k, recvmmsg 17.4k against 16.6k, futex 43k against 44k. Rome sends a third as many
+  sendmsg.
+- **Bytes and packets don't set the cost.** Writes that fill packets (1400 B: 11 % fewer packets) left relay
+  CPU/GB unchanged, 53.4 against 54.0. The profiles of both servers are mostly futex, thread start and sysmon
+  wakeups. GC is under 1 %.
+
+### inline-relay and sendinline-relay (quic-go patch 51)
+
+- **rexp:inline-relay** (needs readahead-relay). A carrier Q upload is written to the destination on the QUIC
+  connection's goroutine, once per batch of received packets (`http3.Stream.SetDataHook`, `TryRead`), with a
+  write that never waits. The flow's uplink goroutine wakes only for a full socket, a split frame header, another
+  frame or the stream's end. Destination writes fall below the old count, because a batch is one write.
+- **rexp:sendinline-relay.** A batch of at most 2 packets is sent on the connection's goroutine when nothing is
+  queued (`Config.InlineSend`); larger GSO batches still go through the send queue.
+  - The first version had no size bound. At max download it blocked the connection's goroutine on a full UDP
+    socket: twice HY2's futex calls and 16.7 CPU-s where it spent 13.1 without the switch. With the 2-packet bound
+    that is gone.
+
+### cexp:rwin
+
+The max-download gap was the client's 2 MiB stream receive window. A single flow then tops out near 160 Mbit/s at
+80 ms. With cexp:rwin=6144, Rome reaches 371–396 Mbit/s against HY2's 355–379.
+
+The connection window (16 MiB on carrier Q) still bounds the client's buffering. On flows10 the client's peak is
+59.6 MiB against HY2's 79.3.
+
+### The anti-replay cache
+
+The relay's 0-RTT once-cache allocated about 6 MB up front for its bound. It now grows with use.
+
+### Results
+
+Relay CPU-s/GB, paired against HY2, n=5. dl150 is a new optional cell: a download paced at 150 Mbit/s, so that both
+servers' peak memory is compared at the same rate.
+
+| Cell | Before | After | HY2 | After vs HY2 |
+|---|---|---|---|---|
+| ul20 | +6.0 % behind | 51.9 | 55.9 | −7.3 % ± 2.8 % |
+| dl20 | −6.4 % | 69.2 | 78.4 | −11.7 % |
+| flows10 | −2.9 % | 4.86 | 5.00 | −2.8 % (n.s.) |
+| dlmax (rwin) | 9.3 at 160 Mbit/s | 5.93 at ~380 | 5.47 | +8.5 % |
+| dl150 peak, MiB | 35.9 | 32.1 | 38.3 | −16.2 % |
+
+The dlmax CPU gap is not closed.
+
 ## The fair cost cell
 
 The smoke compared two different things. Rome ran as the product client: a kernel TUN, the engine and gVisor. HY2
