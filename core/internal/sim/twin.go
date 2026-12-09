@@ -191,7 +191,19 @@ func (s *Stack) Close() {
 	s.up.close()
 	netpath.SimRoute(nil)
 	cuventransport.SimUpstream(nil)
+	keptMu.Lock()
+	keptStacks = append(keptStacks, s)
+	keptMu.Unlock()
 }
+
+// keptStacks holds every closed stack for the test binary's life. wireguard-go sets finalizers on its queues
+// (device.flushInboundQueue) that receive from channels made in the bubble; a finalizer runs outside any bubble, so Go
+// aborts the binary ("receive on synctest channel from outside bubble", seen once in CI's -tags sim run). Kept
+// reachable, the devices are never finalized.
+var (
+	keptMu     sync.Mutex
+	keptStacks []*Stack
+)
 
 // upstream is the relay's in-memory link to the WireGuard server: every relay session dials its own pair; the
 // server's bind receives from all of them and answers each on its own.
