@@ -193,7 +193,7 @@ func TestOperatorCounters(t *testing.T) {
 			"carrier_relayed 0\ncarrier_sendq_codel 0\ncarrier_sendq_overflow 0\ncarrier_sessions 0\n"+
 			"carrier_split_incomplete 0\ncarrier_split_pieces_received 0\ncarrier_split_pieces_sent 0\n"+
 			"carrier_tcp_dial_failed 0\ncarrier_tcp_refused 0\ncarrier_tcp_streams 0\n"+
-			"carrier_too_early 0\ncarrier_udp_flows 0\ncarrier_udp_refused 0\ncarrier_window_budget_full 0\n") {
+			"carrier_too_early 0\ncarrier_window_budget_full 0\n") {
 		t.Fatalf("counters:\n%s", body)
 	}
 	// Only GET and HEAD.

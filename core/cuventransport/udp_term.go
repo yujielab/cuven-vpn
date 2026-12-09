@@ -36,9 +36,10 @@ const UDPTermCapsuleDatagram http3.CapsuleType = 0
 // UDPTermMaxPayload bounds one UDP payload either way (the largest UDP payload over IPv4).
 const UDPTermMaxPayload = 65507
 
-// UDPTermIdle closes a flow with no datagram either way for this long (session B may change it before the relay
-// starts). Nanoseconds.
-var UDPTermIdle = func() *atomic.Int64 { var n atomic.Int64; n.Store(int64(2 * time.Minute)); return &n }()
+// UDPTermIdle is a backstop: it closes a flow with no datagram either way for this long. The egress's NAT
+// timeouts (session B: 30 s without a reply, 120 s after one) close flows first, through ReadFromDestination's
+// net.ErrClosed. Nanoseconds.
+var UDPTermIdle = func() *atomic.Int64 { var n atomic.Int64; n.Store(int64(5 * time.Minute)); return &n }()
 
 // UDPTermPath returns the request path of a flow to destination (an address, never a name).
 func UDPTermPath(destination netip.AddrPort) string {
@@ -170,6 +171,45 @@ type UDPTermFlowIO interface {
 	Send(contextID uint64, payload []byte) error
 	Receive(ctx context.Context) (contextID uint64, payload []byte, err error)
 }
+
+// UDPTermFlowPath is optional on the UDPTermFlowIO given to UDPTermWrap: the carrier connection's state (session C's
+// loss gate and FEC room).
+type UDPTermFlowPath interface {
+	DatagramRoom() int                 // largest HTTP/3 datagram payload after the context ID (0 if unknown)
+	RTT() (srtt, minRTT time.Duration) // the carrier connection's
+	Packets() (sent, lost uint64)      // the carrier connection's QUIC ConnectionStats counts
+}
+
+// udpTermRoom is the datagram room after the quarter stream ID and a 1-byte context ID; 0 without a connection.
+func udpTermRoom(stream interface{ StreamID() quic.StreamID }, conn *quic.Conn) int {
+	if conn == nil {
+		return 0
+	}
+	return max(conn.MaxDatagramPayload()-quicvarint.Len(uint64(stream.StreamID())/4)-1, 0)
+}
+
+func udpTermRTT(conn *quic.Conn) (time.Duration, time.Duration) {
+	if conn == nil {
+		return 0, 0
+	}
+	st := conn.ConnectionStats()
+	return st.SmoothedRTT, st.MinRTT
+}
+
+func udpTermPackets(conn *quic.Conn) (uint64, uint64) {
+	if conn == nil {
+		return 0, 0
+	}
+	st := conn.ConnectionStats()
+	return st.PacketsSent, st.PacketsLost
+}
+
+// UDPTermRoom, UDPTermRTT and UDPTermPackets are the same for the client (wg).
+func UDPTermRoom(stream interface{ StreamID() quic.StreamID }, conn *quic.Conn) int {
+	return udpTermRoom(stream, conn)
+}
+func UDPTermRTT(conn *quic.Conn) (time.Duration, time.Duration) { return udpTermRTT(conn) }
+func UDPTermPackets(conn *quic.Conn) (uint64, uint64)           { return udpTermPackets(conn) }
 
 // UDPTermWrap, nil by default, wraps a flow's datagram path on the relay (session C: FEC). An implementation may
 // send on its own context IDs (the relay's are odd, RFC 9298 §4) and must pass context 0 through.
@@ -318,7 +358,6 @@ func (h *https3Relay) serveConnectUDPTerm(w http.ResponseWriter, r *http.Request
 	authorization, ok := trm.awaitAuthorization(r.Context())
 	if !ok || authorization == "" {
 		// As serveConnectTCP: this connection's carrier session was authorized, so 503, never the decoy's.
-		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierUDPRefused })
 		refuseConnect(w, http.StatusServiceUnavailable)
 		return true
 	}
@@ -327,11 +366,10 @@ func (h *https3Relay) serveConnectUDPTerm(w http.ResponseWriter, r *http.Request
 	}
 	grant := trm.udp.Load()
 	if grant == nil {
-		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierUDPRefused })
 		refuseConnect(w, http.StatusServiceUnavailable)
 		return true
 	}
-	trm.serveUDP(w, r, w.(http3.HTTPStreamer).HTTPStream(), grant, destination, h.hub.counters)
+	trm.serveUDP(w, r, w.(http3.HTTPStreamer).HTTPStream(), grant, destination, slot.connection())
 	return true
 }
 
@@ -349,8 +387,13 @@ func (s *tcpTermSession) grantUDP(egress UDPTermEgress) {
 // relayFlowIO is a flow's datagram path on the relay: HTTP/3 datagrams, DATAGRAM capsules when one does not fit.
 type relayFlowIO struct {
 	stream *http3.Stream
+	conn   *quic.Conn // the carrier connection (UDPTermFlowPath); nil when unknown
 	mu     sync.Mutex // serialises capsule writes
 }
+
+func (f *relayFlowIO) DatagramRoom() int                   { return udpTermRoom(f.stream, f.conn) }
+func (f *relayFlowIO) RTT() (time.Duration, time.Duration) { return udpTermRTT(f.conn) }
+func (f *relayFlowIO) Packets() (uint64, uint64)           { return udpTermPackets(f.conn) }
 
 func (f *relayFlowIO) Send(contextID uint64, payload []byte) error {
 	b := AppendUDPTermDatagram(make([]byte, 0, 8+len(payload)), contextID, payload)
@@ -380,14 +423,13 @@ func (f *relayFlowIO) Receive(ctx context.Context) (uint64, []byte, error) {
 // UDPTermIdle, or the session ends. 403: the egress policy; 503: a limit (the device sends the flow through
 // WireGuard); 502: the socket could not be opened.
 func (s *tcpTermSession) serveUDP(w http.ResponseWriter, r *http.Request, stream *http3.Stream, grant *udpTermGrant,
-	destination netip.AddrPort, counters *RelayCounters) {
+	destination netip.AddrPort, conn *quic.Conn) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
 	flow, err := grant.egress.Open(ctx, grant.ref, destination)
 	if err != nil {
-		counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierUDPRefused })
 		switch {
 		case errors.Is(err, ErrUDPTermPolicy):
 			refuseConnect(w, http.StatusForbidden)
@@ -399,13 +441,12 @@ func (s *tcpTermSession) serveUDP(w http.ResponseWriter, r *http.Request, stream
 		return
 	}
 	defer flow.Close()
-	counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierUDPFlows })
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
 		return
 	}
-	var flowIO UDPTermFlowIO = &relayFlowIO{stream: stream}
+	var flowIO UDPTermFlowIO = &relayFlowIO{stream: stream, conn: conn}
 	if wrap := UDPTermWrap; wrap != nil {
 		flowIO = wrap(flowIO)
 	}

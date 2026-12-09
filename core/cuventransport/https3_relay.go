@@ -1451,8 +1451,8 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		} else {
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)
 		}
-		if granted.bits.Has(NegUtm) && h.hub.udpEgress != nil {
-			trm.grantUDP(h.hub.udpEgress) // UDP-TERM (udp_term.go): before the session is visible to its requests
+		if granted.bits.Has(NegUtm) && h.hub.udpTerm != nil {
+			trm.grantUDP(h.hub.udpTerm) // UDP-TERM (udp_term.go): before the session is visible to its requests
 		}
 		slot.trm.Store(trm)
 		if n := TCPTermRaiseStreams.Load(); n > 0 {

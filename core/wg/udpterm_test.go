@@ -461,3 +461,5 @@ var udpTermInnerPacket = func() uint16 {
 	}
 	return 1200
 }()
+
+var _ cuventransport.UDPTermFlowPath = (*udpTermSession)(nil)

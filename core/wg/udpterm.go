@@ -417,3 +417,14 @@ func (s *udpTermSession) Close() error {
 	})
 	return nil
 }
+
+// DatagramRoom, RTT and Packets make the session a cuventransport.UDPTermFlowPath for UDPTermWrap (session C).
+func (s *udpTermSession) DatagramRoom() int {
+	return cuventransport.UDPTermRoom(s.stream, s.carrier.conn)
+}
+func (s *udpTermSession) RTT() (time.Duration, time.Duration) {
+	return cuventransport.UDPTermRTT(s.carrier.conn)
+}
+func (s *udpTermSession) Packets() (uint64, uint64) {
+	return cuventransport.UDPTermPackets(s.carrier.conn)
+}

@@ -61,7 +61,7 @@ func TestUDPTermGrant(t *testing.T) {
 	if _, _, g, _ := hub(loopback, both).negotiate(ask); !g.bits.Has(NegUtm) || !g.bits.Has(NegTrm) {
 		t.Fatalf("HTTPS/3, both offered: %v", g.bits)
 	}
-	if h := hub(loopback, both); h.udpEgress == nil {
+	if h := hub(loopback, both); h.udpTerm == nil {
 		t.Fatal("no egress where utm is offered")
 	}
 	if _, _, g, _ := hub(loopback, both).negotiateTCP(ask); g.bits.Has(NegUtm) {
@@ -70,7 +70,7 @@ func TestUDPTermGrant(t *testing.T) {
 	if _, _, g, _ := hub(loopback, both).negotiate(ClientFeatures{Negotiates: true, Bits: NegSetOf(NegUtm)}.Header()); g.bits.Has(NegUtm) {
 		t.Fatalf("utm without trm asked: %v", g.bits)
 	}
-	if h := hub(loopback, NegSetOf(NegUtm)); h.negotiation.Offer.Has(NegUtm) || h.udpEgress != nil {
+	if h := hub(loopback, NegSetOf(NegUtm)); h.negotiation.Offer.Has(NegUtm) || h.udpTerm != nil {
 		t.Fatal("utm offered without trm")
 	}
 	if h := hub(netip.MustParseAddrPort("192.0.2.1:51820"), both); h.negotiation.Offer.Has(NegUtm) {
@@ -80,3 +80,5 @@ func TestUDPTermGrant(t *testing.T) {
 		t.Fatalf("utm granted without the flag: %v", g.bits)
 	}
 }
+
+var _ UDPTermFlowPath = (*relayFlowIO)(nil)

@@ -42,9 +42,6 @@ type RelayCounters struct {
 	// their destination); CarrierTCPRefused those refused (403 egress policy, 503 limits); CarrierTCPDialFailed those
 	// whose destination refused or did not answer (502). Descriptive; no destination is kept.
 	CarrierTCPStreams, CarrierTCPRefused, CarrierTCPDialFailed atomic.Uint64
-	// CarrierUDPFlows counts UDP flows the relay terminated (UDP-TERM, 标准, CONNECT-UDP requests forwarded to their
-	// destination); CarrierUDPRefused those refused (403, 502, 503). Descriptive; no destination is kept.
-	CarrierUDPFlows, CarrierUDPRefused atomic.Uint64
 	// CarrierCCBBR1 counts sessions whose downlink controller was switched to BBRv1 because they were granted trm
 	// (TCP-TERM's loss-tolerant controller, downlink_cc.go). Descriptive.
 	CarrierCCBBR1 atomic.Uint64
@@ -96,8 +93,6 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_tcp_streams":           c.CarrierTCPStreams.Load(),
 		"carrier_tcp_refused":           c.CarrierTCPRefused.Load(),
 		"carrier_tcp_dial_failed":       c.CarrierTCPDialFailed.Load(),
-		"carrier_udp_flows":             c.CarrierUDPFlows.Load(),
-		"carrier_udp_refused":           c.CarrierUDPRefused.Load(),
 		"carrier_cc_bbr1":               c.CarrierCCBBR1.Load(),
 		"carrier_cc_bbr3":               c.CarrierCCBBR3.Load(),
 		"cc_trm_losstol":                c.CCTrmLossTol.Load(),

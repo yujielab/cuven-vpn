@@ -71,8 +71,8 @@ type relayHub struct {
 	counters *RelayCounters
 	// tcpTerm is TCP-TERM's relay-wide state (tcp_term.go); nil unless trm is offered.
 	tcpTerm *tcpTermination
-	// udpEgress is UDP-TERM's egress (udp_term.go); nil unless utm is offered.
-	udpEgress UDPTermEgress
+	// udpTerm is UDP-TERM's egress (udp_term.go); nil unless utm is offered.
+	udpTerm UDPTermEgress
 	// speculative: spc is offered (-tcp-termination-speculative): CONNECT streams sent before their session's 200 are
 	// served (tcp_term_speculative.go).
 	speculative bool
@@ -140,7 +140,7 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 	}
 	return &relayHub{
 		tcpTerm:            tcpTerm,
-		udpEgress:          udpEgress,
+		udpTerm:            udpEgress,
 		speculative:        negotiation.Offer.Has(NegSpc),
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
