@@ -245,8 +245,11 @@ func (t *tcpTerm) openUDPFlow(ctx context.Context, source, destination netip.Add
 		in: make(chan []byte, udpTermQueue), done: make(chan struct{}),
 	}
 	s.io = cuventransport.UDPTermFlowIO(s)
+	if c.relayFeatures().Granted(cuventransport.NegUfec) {
+		s.io = cuventransport.UDPTermFECClientWrap(s.io) // UDP-TERM loss repair (session C)
+	}
 	if wrap := UDPTermWrap; wrap != nil {
-		s.io = wrap(s)
+		s.io = wrap(s.io)
 	}
 	s.stopCarrier = context.AfterFunc(c.conn.Context(), func() { _ = s.Close() })
 	crash.Go("wg/udpterm s.await", s.await)

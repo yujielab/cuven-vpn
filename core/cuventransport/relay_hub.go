@@ -140,6 +140,9 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 	} else {
 		negotiation.Offer &^= NegSetOf(NegUtm)
 	}
+	if !negotiation.Offer.Has(NegUtm) {
+		negotiation.Offer &^= NegSetOf(NegUfec) // UDP-TERM loss repair only with UDP-TERM
+	}
 	if tcpTerm == nil {
 		// spc only means something with TCP-TERM.
 		negotiation.Offer &^= NegSetOf(NegSpc)
@@ -309,6 +312,9 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		// spc (speculative CONNECT streams, tcp_term_speculative.go) only with trm.
 		if !granted.bits.Has(NegTrm) {
 			granted.bits &^= NegSetOf(NegSpc, NegUtm)
+		}
+		if !granted.bits.Has(NegUtm) {
+			granted.bits &^= NegSetOf(NegUfec)
 		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
