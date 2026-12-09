@@ -228,8 +228,11 @@ type Conn struct {
 	flightSentOnce  sync.Once
 	flightPings     int
 	flightPadPings  chan int
-	firstSentAt     time.Time // Cuven: patch 55, when a client queued its first datagram (Config.InitialGap)
-	initialGapDone  bool
+	// flightStreamSeen is set when a STREAM frame arrives (patch 55's server rule: a hold armed by a datagram without
+	// 1-RTT stream data ends when that datagram is done).
+	flightStreamSeen bool
+	firstSentAt      time.Time // Cuven: patch 55, when a client queued its first datagram (Config.InitialGap)
+	initialGapDone   bool
 
 	undecryptablePackets          []receivedPacketWithChecksum // undecryptable packets, waiting for a change in encryption level
 	undecryptablePacketsToProcess []receivedPacketWithChecksum
@@ -1251,6 +1254,18 @@ func (c *Conn) handleOnePacket(
 		return false, c.handleVersionNegotiationPacket(rp)
 	}
 
+	// Cuven: patch 55. On a server, the hold is armed only by a datagram that completes the handshake AND carries 1-RTT
+	// stream data (a browser's Finished flight carries its request); otherwise it ends when the datagram is done, so a
+	// prober that completes the handshake and sends nothing sees no hold (security review H1).
+	holdFree := c.perspective == protocol.PerspectiveServer && c.flightHoldUntil.IsZero()
+	c.flightStreamSeen = false
+	defer func() {
+		if holdFree && !c.flightHoldUntil.IsZero() && !c.flightStreamSeen {
+			c.flightHoldUntil = 0
+			c.flightSentOnce.Do(func() { close(c.flightSent) })
+		}
+	}()
+
 	var counter uint8
 	var lastConnID protocol.ConnectionID
 	data := rp.data
@@ -2115,6 +2130,7 @@ func (c *Conn) handleFrames(
 				continue
 			}
 			wire.LogFrame(c.logger, streamFrame, false)
+			c.flightStreamSeen = true // Cuven: patch 55
 			handleErr = c.streamsMap.HandleStreamFrame(streamFrame, rcvTime)
 		} else if frameType.IsAckFrameType() {
 			ackFrame, l, err := c.frameParser.ParseAckFrame(frameType, data, encLevel, c.version)
