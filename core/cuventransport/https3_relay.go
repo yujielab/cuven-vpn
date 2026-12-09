@@ -370,7 +370,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// The smallest QUIC allows (RFC 9000 §14.1): the handshake fits a 1280-byte path MTU, IPv6's minimum and
 		// what a cellular 464XLAT path to an IPv4 server leaves (the owner's 5G); PMTUD grows it afterwards. At
 		// quic-go's default 1280 the server's first flight is 1308-1328 B on the wire and such a path drops it.
-		InitialPacketSize:              1200,
+		InitialPacketSize:              max(1200, SimInitialPacketSize()),
 		EnableDatagrams:                true,
 		CongestionControlBBR:           opts.BBRCongestionControl,
 		AckDecimation:                  opts.AckDecimation, // quic-go patch 28
@@ -1408,6 +1408,25 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
+	if granted.bits.Has(NegRC) || granted.bits.Has(NegOrd) {
+		// R18 reliable carriage: the downlink goes as capsules (rc), or as LOSSY-1 SeqData released in order (ord),
+		// under the loss-tolerant controller (an early session's once its handshake is confirmed: patch 19 refuses
+		// a change before).
+		carrier.reliable.Store(granted.bits.Has(NegRC))
+		carrier.ordered.Store(granted.bits.Has(NegOrd))
+		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierReliable })
+		if !early {
+			h.hub.applyReliableDownlink(conn, granted)
+		} else {
+			go func() {
+				select {
+				case <-conn.HandshakeComplete():
+					h.hub.applyReliableDownlink(conn, granted)
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
 		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
@@ -1515,8 +1534,22 @@ type h3EnvelopeConn struct {
 	// Unix nanoseconds.
 	migrationChecked atomic.Int64
 	closed           sync.Once
+	// reliable: this session's downlink goes as capsules on the request stream (R18 reliable carriage, granted
+	// NegRC; reliable_carriage.go).
+	reliable atomic.Bool
+	// ordered: the session runs LOSSY-1 with ordered release (granted NegOrd; fec_order.go).
+	ordered atomic.Bool
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
+}
+
+// reliableBacklog is the unsent stream data a reliable downlink leaves in quic-go (ReliableBacklog).
+func (c *h3EnvelopeConn) reliableBacklog() int {
+	if c.conn == nil {
+		return reliableMinBacklog
+	}
+	stats := c.conn.ConnectionStats()
+	return ReliableBacklog(stats.CongestionWindow, stats.SmoothedRTT)
 }
 
 func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
@@ -1589,6 +1622,16 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	return nil
 }
 
+// sendStream is send for an envelope that rides the reliable request stream (R18 reliable carriage); it reports
+// false when the session was not granted rc (the caller then sends it as usual).
+func (c *h3EnvelopeConn) sendStream(envelope []byte) bool {
+	if !c.reliable.Load() || len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return false
+	}
+	c.queue.PushDataTag(envelope, tagStream) // Dropped when full.
+	return true
+}
+
 // full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
 // under overload, Solomon push). A drop it reports is counted as a queue overflow.
 func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
@@ -1606,19 +1649,33 @@ func (c *h3EnvelopeConn) sendCover(envelope []byte) bool {
 func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	var datagram [1 + MaxDatagramSize]byte
 	var rttUpdated time.Time
+	var capsule []byte
 	for {
-		envelope, cover, ok := c.queue.Pop(done)
+		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
-			c.queue.SetRTT(c.conn.ConnectionStats().SmoothedRTT)
+			rtt := c.conn.ConnectionStats().SmoothedRTT
+			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() {
+				rtt *= time.Duration(ReliableAQMScale()) // the inner round trip behind loss recovery (reliable_carriage.go)
+			}
+			c.queue.SetRTT(rtt)
 		}
-		if cover {
+		switch {
+		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
-		} else {
+		case tag&tagStream != 0 || reliableAll.Load():
+			// R18 reliable carriage (reliable_carriage.go): the envelope goes as a capsule on the request stream.
+			if rs, ok := any(c.stream).(ReliableStream); ok {
+				SendReliable(rs, envelope, c.reliableBacklog, done, &capsule)
+				c.writer.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsulesSent })
+			} else {
+				_ = SendConnectUDP(c.writer, envelope)
+			}
+		default:
 			_ = SendConnectUDP(c.writer, envelope)
 		}
 		c.queue.Written()

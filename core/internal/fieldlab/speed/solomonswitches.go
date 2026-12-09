@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 	"github.com/yujielab/cuven-vpn/core/mobile"
 	"github.com/yujielab/cuven-vpn/core/tunnel"
@@ -28,6 +29,29 @@ func applySolomonSwitches(c solomonConfig) {
 	}
 	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
 		wg.SetQUICAckDecimation(true)
+	}
+	switch os.Getenv("CUVEN_R18_RC") { // R18 robustness: reliable carriage (wg/reliable.go)
+	case "1":
+		wg.SetReliableCarriage(true)
+	case "force":
+		wg.LabForceReliableCarriage()
+	case "ord":
+		wg.SetOrderedRepair(true)
+	}
+	if p := os.Getenv("CUVEN_R18_DEBUG"); p != "" { // a lab aid: one line per second per carrier
+		wg.LabReliableDebug(p)
+	}
+	if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_MIN")); err == nil { // lab: 0 orders every Data message
+		cuventransport.SetReliableMin(n)
+	}
+	if n, err := strconv.Atoi(os.Getenv("CUVEN_R18_AQM")); err == nil { // lab: the reliable sender's CoDel RTT scale
+		cuventransport.SetReliableAQMScale(n)
+	}
+	if os.Getenv("CUVEN_R18_LTCC") == "1" { // control arm: the loss-tolerant upload controller alone
+		wg.LabLossTolerantUplink(true)
+	}
+	if os.Getenv("CUVEN_R18_GAPHOLD") == "1" { // Solomon loss: hold data sent between carriers (wg/gap_hold.go)
+		wg.EnableGapHold(true)
 	}
 	if c.LossTolerantCC != nil {
 		wg.LossTolerantCC(*c.LossTolerantCC)

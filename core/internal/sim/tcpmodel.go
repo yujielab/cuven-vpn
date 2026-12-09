@@ -42,6 +42,8 @@ type TCPOptions struct {
 	CC  CC
 	// InitialWindow is in segments; 0 selects 10 (RFC 6928).
 	InitialWindow int
+	// NoHyStart turns CUBIC's HyStart delay exit off (slow start then ends at the first loss only).
+	NoHyStart bool
 	// Deadline, when not zero, ends the transfer after that much virtual time, delivered or not.
 	Deadline time.Duration
 	// Trace, when not nil, is called after every ACK and timeout with the virtual time since the start, the
@@ -527,7 +529,7 @@ func (s *sender) sample(rtt time.Duration) {
 	}
 	s.roundSamples++
 	// HyStart++ checks within the round, as soon as it has 8 samples.
-	if s.opts.CC == Cubic && s.cwnd < s.ssthresh && s.cwnd >= 16 && s.roundSamples >= 8 && s.lastRoundMin > 0 &&
+	if s.opts.CC == Cubic && !s.opts.NoHyStart && s.cwnd < s.ssthresh && s.cwnd >= 16 && s.roundSamples >= 8 && s.lastRoundMin > 0 &&
 		s.roundMin >= s.lastRoundMin+min(max(s.lastRoundMin/8, 4*time.Millisecond), 16*time.Millisecond) {
 		s.ssthresh = s.cwnd
 	}

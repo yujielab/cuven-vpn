@@ -242,7 +242,8 @@ var GuardDefault func() congestion.Controller
 // once its handshake is confirmed (patch 19 refuses a change before). A failed switch or a panic leaves the
 // connection's controller as it was.
 func (h *relayHub) applyGuardDownlink(ctx context.Context, conn *quic.Conn, granted grant, early bool) {
-	if GuardDefault == nil || conn == nil || granted.bits&downlinkCC != 0 || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) {
+	if GuardDefault == nil || conn == nil || granted.bits&downlinkCC != 0 || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) ||
+		granted.bits.Has(NegRC) || granted.bits.Has(NegOrd) { // rc and ord installed its own loss-tolerant controller (reliable_carriage.go)
 		return
 	}
 	install := func() {

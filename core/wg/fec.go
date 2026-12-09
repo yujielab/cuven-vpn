@@ -18,14 +18,24 @@ import (
 // fecRecovered bounds the messages a repair or a SeqData recovered beyond the one open returns, waiting for receive.
 const fecRecovered = 256
 
+// fecRecoveredOrdered is fecRecovered while R18's ordered loss repair is switched on: a filled gap releases every
+// packet held behind it at once (cuventransport/fec_order.go holds up to 2048).
+const fecRecoveredOrdered = 4096
+
 // newCarrierFEC gives ac its FECSession when its carrier is HTTPS/3 and the relay granted fec; it closes with the
 // carrier.
 func (m *carrierManager) newCarrierFEC(ac *activeCarrier) {
 	c, h3 := ac.conn.(*https3Carrier)
+	if h3 && labReliableDebug.Load() != nil {
+		go c.labDebugLoop(m) // a lab aid (reliable_debug.go)
+	}
 	if !h3 || !ac.conn.relayFeatures().Granted(cuventransport.NegFEC) {
 		return
 	}
 	ac.fec = cuventransport.NewFECSession(clientFECPort{m: m, ac: ac, c: c}, nil, &m.fecCounters, m.currentHint().Constrained())
+	if ac.conn.relayFeatures().Granted(cuventransport.NegOrd) {
+		ac.fec.SetOrdered(m.queueFEC) // R18 ordered loss repair (cuventransport/fec_order.go)
+	}
 	go func() {
 		<-ac.conn.done()
 		ac.fec.Close()
