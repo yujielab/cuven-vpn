@@ -600,6 +600,8 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
 			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
+			// UDP-TERM (docs/design/UDP-TERM.md, 实验性, off): only with TCP 加速 in effect; the lab's env switch.
+			UDPTermination: termOn && wg.UDPTermFromEnv(),
 			Mode:           termMode,
 			// The speculative first flight (speculative.go): only with TCP 加速 in effect and the app's word.
 			RelayGrantedSpeculative: speculativeConfig(termOn),

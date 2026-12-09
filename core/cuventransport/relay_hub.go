@@ -71,6 +71,8 @@ type relayHub struct {
 	counters *RelayCounters
 	// tcpTerm is TCP-TERM's relay-wide state (tcp_term.go); nil unless trm is offered.
 	tcpTerm *tcpTermination
+	// udpEgress is UDP-TERM's egress (udp_term.go); nil unless utm is offered.
+	udpEgress UDPTermEgress
 	// speculative: spc is offered (-tcp-termination-speculative): CONNECT streams sent before their session's 200 are
 	// served (tcp_term_speculative.go).
 	speculative bool
@@ -125,11 +127,20 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 		}
 	}
 	if tcpTerm == nil {
-		// spc only means something with TCP-TERM.
-		negotiation.Offer &^= NegSetOf(NegSpc)
+		// spc and utm only mean something with TCP-TERM.
+		negotiation.Offer &^= NegSetOf(NegSpc, NegUtm)
+	}
+	var udpEgress UDPTermEgress
+	if negotiation.Offer.Has(NegUtm) {
+		// UDP-TERM (udp_term.go): only where TCP-TERM is offered, so under the same loopback-upstream rule.
+		if udpEgress = cfg.UDPTermEgress; udpEgress == nil {
+			udpEgress = newUDPTermEgress(tcpTerm.egress, cfg.ExitAddresses, cfg.MaxPeers,
+				int64(min(carrierWindowBudget(), 1<<62)))
+		}
 	}
 	return &relayHub{
 		tcpTerm:            tcpTerm,
+		udpEgress:          udpEgress,
 		speculative:        negotiation.Offer.Has(NegSpc),
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
@@ -291,7 +302,7 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		}
 		// spc (speculative CONNECT streams, tcp_term_speculative.go) only with trm.
 		if !granted.bits.Has(NegTrm) {
-			granted.bits &^= NegSetOf(NegSpc)
+			granted.bits &^= NegSetOf(NegSpc, NegUtm)
 		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}

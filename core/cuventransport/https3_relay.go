@@ -1185,7 +1185,7 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.awaitHandshake(r) {
 		return
 	}
-	if h.serveConnectTCP(w, r) {
+	if h.serveConnectTCP(w, r) || h.serveConnectUDPTerm(w, r) {
 		return
 	}
 	if h.hub.speed.serve(w, r) {
@@ -1450,6 +1450,9 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 			}()
 		} else {
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)
+		}
+		if granted.bits.Has(NegUtm) && h.hub.udpEgress != nil {
+			trm.grantUDP(h.hub.udpEgress) // UDP-TERM (udp_term.go): before the session is visible to its requests
 		}
 		slot.trm.Store(trm)
 		if n := TCPTermRaiseStreams.Load(); n > 0 {

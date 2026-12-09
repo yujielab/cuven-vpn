@@ -2,7 +2,7 @@
 
 Owner decision: SGT 2026-12-09. Every Solomon cell must lead the best rival by 5 % or more, and the owner approved UDP
 termination for that. Branch `solomon-udpterm`. Sibling sessions: B (relay egress and abuse limits) and C (FEC on
-terminated flows, and the evaluation). Status: design. Everything here is 实验性 and off by default on both sides.
+terminated flows, and the evaluation). Status: implemented on both ends (in-process tests); the lab has not run it. Everything here is 实验性 and off by default on both sides.
 
 ## Why
 
@@ -102,8 +102,11 @@ TCP-TERM's own (`core/tunnel`, one per tunnel), now with a real `OpenUDP`.
   - Every UDP packet while `utm` is not granted.
   - Flows that fell back with 503.
   - A flow seen on WireGuard recently. While the switch is on, the client remembers the UDP 4-tuples it sent through
-    WireGuard: at most 4096, each for 60 s. Such a flow does not move to the relay in the middle of its life, which
-    would change its source port as seen by the destination.
+    a working WireGuard path (a carrier installed that does not grant `utm`): at most 4096, each for 60 s after its
+    last packet. Such a flow does not move to the relay in the middle of its life, which would change its source port
+    as seen by the destination. Packets sent while no carrier is installed (a reconnect) are not remembered.
+  - A flow the netstack has not opened 5 s after its first packet (a packet it dropped, a full flow pool): WireGuard
+    for its life, so a flow is never black-holed.
 - **Opening.** `tunnel.Relay.OpenUDPFlow(ctx, source, destination)`, a new optional hook in core/tunnel (shared
   code). The netstack passes the flow's 4-tuple. `OpenUDP` keeps working for Rome and HY2. The session opens the
   request stream at once, sends the headers and the first payloads as capsules, then datagrams once the 200 arrives.

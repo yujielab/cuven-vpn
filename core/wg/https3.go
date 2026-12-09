@@ -198,6 +198,8 @@ type https3Carrier struct {
 	// trmRefused: a TCP-TERM CONNECT on this carrier got an answer TCP-TERM never gives (the decoy's); the
 	// carrier terminates no more TCP (tcpTerm.granted) and its flows ride WireGuard.
 	trmRefused atomic.Bool
+	// utmRefused: the same for a UDP-TERM request (udpterm.go): the carrier's later UDP flows ride WireGuard.
+	utmRefused atomic.Bool
 	features   cuventransport.RelayFeatures
 	// bypass is D15-I14's per-connection policy (WP-CC, agile's): with it on
 	// and tcc granted by the relay, data envelopes go out with quic-go
