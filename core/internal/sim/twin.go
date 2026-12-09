@@ -51,6 +51,8 @@ type Stack struct {
 	up     *upstream
 	cancel context.CancelFunc
 	relay  chan error
+	// restoreDownlink undoes installDownlinkSwitch (downlink.go).
+	restoreDownlink func()
 }
 
 // StartStack builds the stack over path inside the caller's bubble. carriers is the client's carrier list (nil: 仅
@@ -125,6 +127,7 @@ func StartStackWith(path *Path, o StackOptions) (*Stack, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.restoreDownlink = installDownlinkSwitch()
 	relayCfg := cuventransport.RelayConfig{Key: relayKey, Upstream: upstreamAddr, MaxPeersPerIP: 64}
 	if o.Relay != nil {
 		o.Relay(&relayCfg)
@@ -187,6 +190,9 @@ func (s *Stack) Close() {
 	}
 	s.cancel()
 	<-s.relay
+	if s.restoreDownlink != nil {
+		s.restoreDownlink()
+	}
 	s.server.Close()
 	s.up.close()
 	netpath.SimRoute(nil)

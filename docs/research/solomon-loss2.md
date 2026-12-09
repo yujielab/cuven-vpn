@@ -20,8 +20,14 @@ sim's TCP model (CUBIC, MSS 1200), which reads low against Linux; compare arms, 
 
 Sim defects found on the way (not product changes):
 
-- `cuventransport.DownlinkSwitch` is set only by cuven-wg-relay's main, so in process every downlink controller
-  grant (bb1, bb3, tcc) was withdrawn and the relay sent with NewReno. `TestRealtimeGE` sets the relay's bb1 switch.
+- `cuventransport.DownlinkSwitch` was set only by cuven-wg-relay's main, so in process every downlink controller
+  grant (bb1, bb3) was withdrawn and the relay sent with NewReno. Fixed: `StartStackWith` installs the relay's
+  switch (internal/sim/downlink.go; `SIM_NO_DOWNLINK=1` restores the old behaviour for before/after rows). No earlier
+  sim cell asked for a downlink controller, so no earlier figure ran NewReno *in place of* bb1. But the one cell meant
+  to stand for 标准, `TestInnerQUICLoss` (solomon-loss.md §4), ran 标准's repair without 标准's controllers. With
+  them (arm `std`: fec, dup, losstol up, bb1 down) it reaches the lab's regime. In-tunnel h3 download at 10 % loss,
+  n=10, Mbit/s: plain 0.39 ± 0.02, fec 0.37 ± 0.02, std without the fix 0.35 ± 0.02, **std 6.33 ± 0.99** (lab
+  10.36). The "collapse at 10 % loss" that solomon-loss.md could not tell apart was the sim's NewReno downlink.
 - With `SIM_PKT` set, the path's MaxPayload (SIM_PKT + 20) drops the carriers' PMTUD probes. Under loss a carrier then
   spins in quic-go's `maybeSendAckOnlyPacket` without virtual time advancing (`SIM_NOMTU=1` lifts the limit). Whether
   a real path that black-holes PMTUD probes makes a busy loop in real time is not tested.
@@ -58,7 +64,8 @@ Why no arm can lead within 高安全's rules:
 Secondary metric: end-to-end inner TCP. The relay never terminates it; the only rival that also keeps it is
 WireGuard (lab 0.70–0.79 Mbit/s at 3 %).
 
-Proposal for the lead: 高安全's download over rc with plain BBRv1 (no loss compensation; its FOCI response is that
+**Ruled (lead, SGT 12/9): approved.** DESIGN19 §3 #1 carries the exception; the Solomon defaults session builds it
+in. The proposal as made: 高安全's download over rc with plain BBRv1 (no loss compensation; its FOCI response is that
 of a BBR server, inside DESIGN19's baseline population of nginx, Caddy and quiche servers), the upload unchanged.
 That is a change to "高安全 stays on NewReno" for the download only, and is not a default until decided. M2 is fixed
 (solomon-privacy P6), so rc no longer separates data from cover.

@@ -9,8 +9,8 @@ import (
 	"math"
 	"os"
 	"sort"
-	"strings"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -44,16 +44,16 @@ type brutal struct {
 
 func newBrutal(bitsPerSecond float64) *brutal { return &brutal{bps: bitsPerSecond / 8, ackRate: 1} }
 
-func (b *brutal) Start(s congestion.State) { b.rtt, b.datagram = s.RTT, s.MaxDatagramSize }
-func (b *brutal) OnPacketSent(congestion.SentPacket)  {}
-func (b *brutal) OnRTTUpdated()                       {}
-func (b *brutal) OnSpuriousLoss(int64)                {}
-func (b *brutal) OnPTO(time.Time)                     {}
-func (b *brutal) SetMaxDatagramSize(n int)            { b.datagram = n }
-func (b *brutal) OnCongestionEvent(int64, bool)       {}
-func (b *brutal) OnPacketAcked(int64, int)            {}
-func (b *brutal) PacingRate() float64                 { return b.bps / b.ackRate }
-func (b *brutal) CanSend(inFlight int) bool           { return inFlight < b.Window() }
+func (b *brutal) Start(s congestion.State)           { b.rtt, b.datagram = s.RTT, s.MaxDatagramSize }
+func (b *brutal) OnPacketSent(congestion.SentPacket) {}
+func (b *brutal) OnRTTUpdated()                      {}
+func (b *brutal) OnSpuriousLoss(int64)               {}
+func (b *brutal) OnPTO(time.Time)                    {}
+func (b *brutal) SetMaxDatagramSize(n int)           { b.datagram = n }
+func (b *brutal) OnCongestionEvent(int64, bool)      {}
+func (b *brutal) OnPacketAcked(int64, int)           {}
+func (b *brutal) PacingRate() float64                { return b.bps / b.ackRate }
+func (b *brutal) CanSend(inFlight int) bool          { return inFlight < b.Window() }
 func (b *brutal) Window() int {
 	rtt := b.rtt.SmoothedRTT()
 	if rtt <= 0 {
@@ -109,7 +109,7 @@ func runHY2Cell(t *testing.T, arm, dir string, loss float64, secs int, seed uint
 		pkt := uint16(envInt("SIM_PKT", 1200))
 		cfg := func() *quic.Config {
 			if os.Getenv("SIM_HY2_PLAIN") != "" {
-				return &quic.Config{MaxIdleTimeout: time.Hour, InitialPacketSize: pkt, }
+				return &quic.Config{MaxIdleTimeout: time.Hour, InitialPacketSize: pkt}
 			}
 			return &quic.Config{MaxIdleTimeout: time.Hour, InitialPacketSize: pkt, DisablePathMTUDiscovery: true,
 				// Hysteria 2's defaults: 8 MiB stream and 20 MiB connection receive windows.

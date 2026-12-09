@@ -14,10 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/quic-go/quic-go"
-
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
-	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -30,19 +27,8 @@ import (
 //
 // Run: SIM_N=5 SIM_ARMS=plain,std go test -tags sim -run TestRealtimeGE ./internal/sim -v
 
-// simDownlinkSwitch is cuven-wg-relay's DownlinkSwitch for bb1 (the binary sets it in main; without it every
-// downlink grant is withdrawn in process).
-func simDownlinkSwitch(conn *quic.Conn, controller cuventransport.NegBit) error {
-	if controller != cuventransport.NegBB1 {
-		return fmt.Errorf("no downlink controller for NEG position %d in the sim", controller)
-	}
-	return conn.SetCongestionControl(solcc.BBRv1())
-}
-
 func realtimeArm(arm string) (opts StackOptions, reset func()) {
-	prev := cuventransport.DownlinkSwitch
-	cuventransport.DownlinkSwitch = simDownlinkSwitch
-	reset = func() { cuventransport.DownlinkSwitch = prev }
+	reset = func() {}
 	switch arm {
 	case "plain":
 	case "bbr": // the loss-tolerant controllers alone, no repair
