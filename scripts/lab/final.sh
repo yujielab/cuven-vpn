@@ -57,8 +57,15 @@ ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
 #   exp:ID       a saved 实验性功能 id the app turns on (mobile.ExperimentalSet), e.g. exp:fast-resume
 #   relay:-flag=value   one relay flag;  env:KEY=VALUE   for the client engine and the relay
 #   obf:N transport:N cc:N hs:0|1 fq:0|1 losstol:0|1 shaping:N   the app's mode settings (a later key wins)
-# To be filled from the Solomon sessions' reports (reconnect, connect, cc, goodput, loss, idle).
+# Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss. goodput's LEANWIRE and CODEL_SHARE,
+# connect's BROWSER_OPENING and cc's LOSSY_CAPSULE join when their code lands on solomon (check refuses unknown keys).
 SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
+  env:CUVEN_SPECULATIVE=1 env:CUVEN_SPECULATIVE_GRANTED=1 relay:-tcp-termination-speculative relay:-handshake-replay
+  relay:-cover-pause-silent relay:-quic-probe-ceiling=200 env:CUVEN_QUIC_PROBE_CEILING=200
+  env:CUVEN_STALL_TCP_LEG=1 env:CUVEN_FAST_STALL=1 env:CUVEN_TERM_WATCH=1
+  env:CUVEN_R18_SOLCC=drain+confirm+ltmax=40+ltpolice+ltfast env:CUVEN_R18_DOWN_LOSSTOL=1
+  exp:idle-keepers exp:idle-hibernate env:CUVEN_R18_PROCS=1 relay:-tcp-termination-readahead
+  env:CUVEN_R18_GAPHOLD=1
 "}
 #
 # Restricted rows: extra Solomon rows that run only some paths and measures (e.g. 高安全/优先TCP under loss), one
@@ -67,6 +74,9 @@ SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
 # the rivals' by seed. Example:
 #   高安全-loss|loss1,loss3,loss10|down,up|obf:1,transport:0,hs:1
 EXTRA_ROWS=${EXTRA_ROWS:-"
+高安全-loss|loss1,loss3,loss10|down,up|obf:1,transport:0,hs:1
+高安全-rc|loss1,loss3,loss10|down,up|obf:1,transport:0,hs:1,relay:-reliable-carriage=on,env:CUVEN_R18_RC=1,env:CUVEN_R18_GAPHOLD=1
+优先TCP-loss|loss1,loss3,loss10|down,up|obf:1,transport:1
 "}
 #
 # Standalone scripts (scripts/lab/NAME, each called as NAME OUT, writing a summary .json or .md under OUT), with
