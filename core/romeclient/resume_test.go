@@ -225,6 +225,7 @@ func TestResumeBufferInstalled(t *testing.T) {
 // The receive window: ¾ of RESUME_BUFFER, at most 2 MiB; the full 2 MiB when SETTINGS carry no RESUME_BUFFER (nothing
 // is resumable then); no growth before SETTINGS. A session's limit follows the SETTINGS it received.
 func TestStreamWindowLimit(t *testing.T) {
+	withExp(t, "rwin=off") // the built-in rwin raises the 2 MiB cap (TestReceiveWindowSwitch)
 	for _, c := range []struct{ buffer, want uint64 }{
 		{0, maxReceiveWindow}, {1 << 20, 768 << 10}, {2 << 20, 3 << 19}, {8 << 20, maxReceiveWindow},
 	} {

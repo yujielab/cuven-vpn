@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/netip"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,6 +136,8 @@ type Engine struct {
 	// with HTTPS/3: transportAuto, transportPreferTCP or
 	// transportHTTPS3Only.
 	transport int64
+	// alternateEndpoints are the profile's alternate relay endpoints for the next start (SetAlternateEndpoints).
+	alternateEndpoints []string
 	// tunnelCC is the 隧道拥塞控制 choice for the next start (SetTunnelCC); auto is 自动's state when it is 3.
 	tunnelCC int64
 	auto     ccAuto
@@ -352,6 +356,25 @@ func newEngineTunnelCC() int64 {
 	return defaultTunnelCC
 }
 
+// SetAlternateEndpoints records the Solomon profile's alternate relay endpoints for the next start: numeric
+// "host:port" addresses of the same relay identity and keys (a second IP on the same server, or a second server that
+// shares the key), separated by commas, spaces or newlines. They are used only while 备用服务器地址 is on
+// (实验性功能), and only when the primary endpoint looks IP-blocked; entries that are not numeric are ignored. An
+// empty list (the default) gives none.
+func (e *Engine) SetAlternateEndpoints(list string) error {
+	quiet()
+	alternates := strings.FieldsFunc(list, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
+	})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state != engineIdle {
+		return errEngineUsed
+	}
+	e.alternateEndpoints = alternates
+	return nil
+}
+
 // SetObfuscationLevel selects the traffic obfuscation for the next Start or
 // StartWireGuard: 0 off, 1 balanced, 2 strong. A new engine uses 1. It returns an error
 // for other values and once the engine has started.
@@ -552,6 +575,9 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 		p.presharedKey, p.transportKey
 	mtu, blockLAN, highSecurity, https3 := p.mtu, p.blockLAN, p.highSecurity, p.https3
 	serverName, certificatePin, shaping := p.serverName, p.certificatePin, p.shaping
+	e.mu.Lock()
+	alternates := slices.Clone(e.alternateEndpoints)
+	e.mu.Unlock()
 	pin, err := parseCertificatePin(certificatePin)
 	if err != nil {
 		return backendSpec{}, err
@@ -560,7 +586,9 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	if err != nil {
 		return backendSpec{}, err
 	}
-	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: highSecurity, filterInbound: highSecurity}
+	// The mode (solomon_mode.go): mode.high carries 高安全's exclusions; without SetSolomonMode it is highSecurity.
+	mode := effectiveSolomonMode(highSecurity)
+	policy := packetPolicy{blockLAN: blockLAN, blockPlainDNS: mode.strictPolicy, filterInbound: mode.strictPolicy}
 	carrier := carrierUDP
 	if https3 {
 		carrier = carrierHTTPS3
@@ -572,34 +600,38 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 		label = "cuven/wg/https3"
 	}
 	caches := cachesFor(label, []byte(endpoint), []byte(serverName), pin, secretDigest(transportKey))
-	e.useTicketCaches(caches, highSecurity)
+	e.useTicketCaches(caches, mode.high)
 	e.notePriorStart(https3, caches.wg)
 	shaper, _ := sizePolicy.(shaperStatsSource)
-	tunnelCC, ccChooser := e.tunnelCCConfig(highSecurity)
+	tunnelCC, ccChooser := e.tunnelCCConfig(mode.high)
 	applyShaperCost(sizePolicy)
-	termOn, termMode := tcpTermConfig(https3, highSecurity)
+	termOn, termMode := tcpTermConfig(https3, mode.high)
 	flowFair := flowFairQueue.Load()
-	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
+	lossRepair, flowDup := pushLossFeatures(https3, mode.high)
+	pq := pqForwardConfig(https3, mode.pqInCarrier)
 	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
-			Endpoint:       endpoint,
-			PrivateKey:     privateKey,
-			PeerPublicKey:  peerPublicKey,
-			PresharedKey:   presharedKey,
-			TransportKey:   transportKey,
-			HTTPS3:         https3,
-			ServerName:     serverName,
-			CertificatePin: pin,
-			SizePolicy:     sizePolicy,
-			Carriers:       carriers,
-			Hint:           currentHint(),
-			SessionCaches:  caches.wg,
-			Obfuscation:    level,
-			TunnelCC:       tunnelCC,
-			CCChooser:      ccChooser,
+			Endpoint:           endpoint,
+			AlternateEndpoints: alternates,
+			PrivateKey:         privateKey,
+			PeerPublicKey:      peerPublicKey,
+			PresharedKey:       presharedKey,
+			TransportKey:       transportKey,
+			HTTPS3:             https3,
+			ServerName:         serverName,
+			CertificatePin:     pin,
+			SizePolicy:         sizePolicy,
+			Carriers:           carriers,
+			Hint:               currentHint(),
+			SessionCaches:      caches.wg,
+			Obfuscation:        level,
+			TunnelCC:           tunnelCC,
+			CCChooser:          ccChooser,
 			// TCP 加速 (experimental_tcpterm.go): 标准模式 only. ExperimentalSet keeps the switch off in 高安全模式 and
-			// 智能模式; highSecurity is checked here as well, so the engine never asks for trm there.
+			// 智能模式; the mode is checked here as well, so the engine never asks for trm there.
 			TCPTermination: termOn,
+			// UDP 加速 (experimental_udpterm.go): only with TCP 加速 in effect, never 优先 TCP; the row or the lab's env.
+			UDPTermination: udpTermConfig(termOn, e.transportPreference()),
 			Mode:           termMode,
 			// The speculative first flight (speculative.go): only with TCP 加速 in effect and the app's word.
 			RelayGrantedSpeculative: speculativeConfig(termOn),
@@ -609,7 +641,11 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			LossRepair:      lossRepair,
 			FlowDuplication: flowDup,
 			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
-			NoACKShape: !ackShapeOn(highSecurity),
+			NoACKShape: !ackShapeOn(mode.high),
+			// 后量子前向安全 (experimental_pqforward.go): off by default; fails closed.
+			PQPresharedKeyRotation: pq.rotation,
+			RawUDPPostQuantum:      pq.rawUDP,
+			PQInCarrierOnly:        pq.inCarrierOnly,
 		}, int(mtu))
 		if err != nil {
 			return stack, nil, err

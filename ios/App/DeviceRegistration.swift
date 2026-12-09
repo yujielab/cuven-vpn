@@ -377,7 +377,7 @@ enum RegistrationResult {
                 tunnelAddresses: addresses, peerPublicKey: code.peerPublicKey
             ).validated()
             let server = ServerDetails(
-                transport: .cuvenWG, name: name, host: code.host, port: code.port,
+                transport: .cuvenWG, name: name, host: code.host, altHosts: code.altHosts, port: code.port,
                 serverName: code.serverName, certificatePin: code.certificatePin,
                 wireGuard: wireGuard, https3: true, rome: rome
             )

@@ -167,7 +167,10 @@ type carrierManager struct {
 	// ipBlocked is set when the IP-freeze rule marks the relay address likely blocked (ServerIPLikelyBlocked).
 	ipBlocked    atomic.Bool
 	endpointSpec string
-	allowed      [4]bool // indexed by Carrier
+	// alt is 备用服务器地址's state (alternates.go): the profile's alternate relay endpoints, empty unless
+	// EnableAlternateRelays was on at Open.
+	alt     alternateState
+	allowed [4]bool // indexed by Carrier
 	// preferred is the first of Config.Carriers: the carrier the race starts
 	// with and the supervisor returns to.
 	preferred Carrier

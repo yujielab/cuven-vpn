@@ -4,6 +4,10 @@ package mobile
 // HTTPS/3 carrier. The extension reads the choice from ExperimentalSet's result and hands it to the engine as a start
 // parameter (decide's Engine.SetTunnelCC: 0 NewReno, 1 断路器, 2 BBRv3, 3 自动). The TCP carrier rides the kernel's
 // controller and raw UDP has none, so the picker needs HTTPS/3; 高安全模式 always keeps NewReno (E4).
+//
+// The first choice (no id) is the engine's default, 自动 (defaultTunnelCC, the Solomon push): the extension calls
+// SetTunnelCC only when another choice is on. There is no separate 自动 choice, so a configuration that saved
+// "tunnel-cc-auto" (experimentTunnelCCAuto, kept so the id is never reused) is ignored and gets the same default.
 
 import (
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
@@ -64,7 +68,7 @@ func tunnelCCInfo() string {
 		auto = tunnelCCAutoAsNewReno
 	}
 	return "只用于 HTTP/3 通道：TCP 通道使用系统的算法，UDP 通道没有外层拥塞控制。\n" + breaker + "\n" + bbr + "\n" + auto + "\n" +
-		"选择 NewReno 或断路器时下载方向保持服务器默认算法。" + tunnelCCWithTCPTerm + "都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
+		"选择断路器时下载方向保持服务器默认算法。" + tunnelCCWithTCPTerm + "都尚未经过实地测试。监控页显示实际使用的算法。下次连接时生效。"
 }
 
 // tunnelCCBBR3Gated is BBRv3's ⓘ sentence while it has not passed its gate (pinned by TestTunnelCCListedAndHonest).
@@ -88,10 +92,9 @@ func init() {
 		RelayBit:   experimentNoRelayBit,
 		Comparable: true,
 		Choices: []experimentChoice{
-			{ID: "", Title: "NewReno（默认）"},
+			{ID: "", Title: "自动（默认）"},
 			{ID: experimentTunnelCCBreaker, Title: "断路器（实验性）", Armable: tunnelCCBreakerArmable},
 			{ID: experimentTunnelCCBBR3, Title: "BBRv3（实验性）", Armable: tunnelCCBBR3Armable},
-			{ID: experimentTunnelCCAuto, Title: "自动（实验性）", Armable: tunnelCCAutoArmable},
 		},
 		order:  50,
 		engine: &tunnelCCInEngine,
