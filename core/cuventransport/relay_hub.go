@@ -427,10 +427,16 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 			return err
 		}
 		if ok {
-			if err := s.conn.send(first); err != nil {
+			// The pieces carry their message's bulk mark (CUVEN_R18_LOSSY_CAPSULE_MIN: the size before splitting).
+			send := s.conn.send
+			if b, isBulk := s.conn.(bulkSender); isBulk && lossyCapsuleMin > 0 {
+				bulk := len(data) >= lossyCapsuleMin
+				send = func(e []byte) error { return b.sendBulk(e, bulk) }
+			}
+			if err := send(first); err != nil {
 				return err
 			}
-			if err := s.conn.send(second); err != nil {
+			if err := send(second); err != nil {
 				return err
 			}
 			s.counters.addN(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierSplitPiecesSent }, 2)
