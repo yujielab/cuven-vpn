@@ -152,6 +152,9 @@ func (s *Stream) Write(p []byte) (int, error) {
 	return s.sendStr.Write(p)
 }
 
+// WriteKept is [SendStream.WriteKept] (Cuven: patch 56).
+func (s *Stream) WriteKept(p []byte) (int, error) { return s.sendStr.WriteKept(p) }
+
 // WriteDeferred queues p without waking the sender (Cuven: patch 43). See [SendStream.WriteDeferred].
 func (s *Stream) WriteDeferred(p []byte) (int, error) {
 	return s.sendStr.WriteDeferred(p)

@@ -61,7 +61,10 @@ var builtin = map[string]string{
 	"inline-relay":     "",
 	"sendinline-relay": "",
 	"bulkread-relay":   "",
-	"rwin":             "6144",
+	// The relay process's GC target (rome-cpu2): GOGC 50, process-wide; Cuven Solomon's relay cost was measured
+	// with it and is unchanged (rome-builtin.md).
+	"gc-relay": "50",
+	"rwin":     "6144",
 	// Inner packet size (rome-mtu): an inner QUIC connection's path MTU probe above the datagram room is dropped, so
 	// its packets settle on one datagram each (internal/pmtufit; relay and client).
 	"fit": "",

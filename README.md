@@ -847,7 +847,7 @@ Cuven Rome 是新的代理协议，借鉴 Hysteria 2 的模型（基于 QUIC 的
 | `-rome-turbo-max-mbps N` | 极速模式下行速率的服务器上限，0–100000 Mbit/s；0（默认）不提供极速模式 |
 | `-rome-0rtt` | 接受 QUIC 0-RTT 数据中的票据登录。中继的 QUIC 监听因此接受 0-RTT；Solomon 的 CONNECT-UDP 只在握手完成后受理（「快速恢复连接」在 0-RTT 中发出的请求也在握手完成后直接受理，每个请求随机数只用一次，不再回 425），转发给 `-decoy-url` 源站的 0-RTT 请求带 `Early-Data: 1`（RFC 8470），源站可回 425 |
 | `-rome-quic-cc losstol\|bbrq\|bbr1\|newreno` | Rome 连接默认模式的拥塞控制：`losstol`（默认：在 `bbrq` 的基础上按路径的随机丢包率补发，最多 25 %，并带排队和限速器保护）、`bbrq`（BBRv1，但在 RTT 探测期保留约 0.75 倍带宽时延积在途，不降到 4 个包，同 QUICHE 的 `probe_rtt_based_on_bdp`）、`bbr1`（BBRv1，移植自 Hysteria 2 v2.14.0，也是它的默认算法）或 `newreno`。连接通过认证时换用，此前的握手报文按中继的 `-quic-cc` 发送；不影响 Cuven Solomon 的会话 |
-| `-rome-exp 名称,名称=值` | Cuven Rome 的开关（`core/rome/exp`）。经过测量的开关已内置在协议中、默认开启，不需要这个参数；这里只用于实验室：点名研究中的实验开关（默认关闭，未经实地验证，不建议在生产中使用），或用 `名称=off`、`builtin=off` 关闭内置开关做对比 |
+| `-rome-exp 名称,名称=值` | Cuven Rome 的开关（`core/rome/exp`）。经过测量的开关已内置在协议中、默认开启，不需要这个参数；这里只用于实验室：点名研究中的实验开关（默认关闭，未经实地验证，不建议在生产中使用），或用 `名称=off`、`builtin=off` 关闭内置开关做对比。内置的 `gc-relay=50` 把整个中继进程的 GC 目标设为 GOGC 50（Solomon 会话同在一个进程，测得其中继 CPU 不变，进程峰值内存下降），`gc-relay=off` 恢复 Go 默认 |
 | `-rome-resume-grace 时长` | 连接断开后会话保留多久等待客户端恢复，默认 `30s`，0 表示不恢复，最多 `2m` |
 | `-rome-resume-buffer-kb N` | 每个 TCP 流为恢复保留的未确认下行数据，64–65536 KiB，默认 8192（8 MiB） |
 | `-rome-resume-session-kb N` | 一个会话所有流合计的恢复缓冲，不小于 `-rome-resume-buffer-kb`，最多 1048576 KiB；默认 0，取 8192（8 MiB）与 `-rome-resume-buffer-kb` 中较大者 |
