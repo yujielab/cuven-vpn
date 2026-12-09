@@ -1,7 +1,7 @@
 // Package quiet keeps Cuven's gomobile frameworks silent (DESIGN13 H1). gomobile sends Go's standard logger to the
 // system log (os_log, subsystem org.golang.mobile), where one line could carry an address or a name, and the
 // vendored gVisor stack and the quic-go fork write through loggers of their own. Every exported entry of the mobile
-// packages (core/mobile, mobileenroll, mobileexempt, mobilespeed, mobilemodules) calls Silence first.
+// packages (core/mobile, mobileenroll, mobileexempt, mobilemodules) calls Silence first.
 package quiet
 
 import (

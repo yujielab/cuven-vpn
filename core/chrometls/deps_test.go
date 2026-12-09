@@ -17,7 +17,7 @@ func TestShippingBuildLinksNoStageBNorAdvlab(t *testing.T) {
 	}
 	for _, target := range []string{"", "ios/arm64"} {
 		// Every framework scripts/build-core.sh ships, and the relay.
-		cmd := exec.Command("go", "list", "-deps", "./mobile/...", "./mobileenroll", "./mobileexempt", "./mobilespeed",
+		cmd := exec.Command("go", "list", "-deps", "./mobile/...", "./mobileenroll", "./mobileexempt",
 			"./mobilemodules", "./cmd/cuven-wg-relay")
 		cmd.Dir = ".."
 		cmd.Env = os.Environ()

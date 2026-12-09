@@ -47,7 +47,7 @@ go mod download
 go mod verify
 # CuvenCore (./mobile) goes into the tunnel extension. CuvenEnroll goes into the app only: the
 # device registration client of multi-device codes (./mobileenroll), the 例外网络 rule validator
-# (./mobileexempt), the relay speed test client (./mobilespeed) and the module registry
+# (./mobileexempt), the module registry
 # (./mobilemodules, which shares one Go runtime with ./mobileexempt so that an activated module
 # changes its checks at once), and the app's Cuven Rome link summary (./mobilerome: only the extension
 # links CuvenCore). Both are bound with the same flags, and both are built before
@@ -55,7 +55,7 @@ go mod verify
 GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
     -o "$build_dir/CuvenCore.xcframework" ./mobile
 GOFLAGS=-mod=readonly gomobile bind -target=ios,iossimulator -iosversion=17.0 -trimpath \
-    -o "$build_dir/CuvenEnroll.xcframework" ./mobileenroll ./mobileexempt ./mobilespeed ./mobilemodules ./mobilerome
+    -o "$build_dir/CuvenEnroll.xcframework" ./mobileenroll ./mobileexempt ./mobilemodules ./mobilerome
 
 for name in CuvenCore CuvenEnroll; do
     framework="$vendor_dir/$name.xcframework"
