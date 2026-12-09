@@ -1,17 +1,18 @@
 import SwiftUI
 import UserNotifications
 
-/// 设置 (SPEC11 §2): four groups in the Panels language (refs R1–R7, VISUAL11 §3.3).
+/// 设置 (APP.md): the few choices everyone needs, with the rest folded into 高级. Panels language
+/// (refs R1–R7, VISUAL11 §3.3).
 ///
-/// 1. 连接: 协议 (menu), 传输方式 (segmented with the selected option's line), 始终开启,
-///    自动连接 (menu), DNS (menu).
-/// 2. 安全: 智能模式 first; when a mode includes settings, the rows it enforces collapse into one
-///    quiet 「已包含：…」 line that expands to show them (ST8); then 高安全模式, 后量子加密,
-///    阻止局域网访问, 防止应用绕过 VPN.
-/// 3. 隐私与流量: 混淆强度 (step slider), 例外网络, 通知.
-/// 4. 通用: 外观 (menu), 实验性功能, 隐私说明, 开源许可, 版本.
-/// Every 实验性 switch lives on 实验性功能 (ROADMAP16 decision 30, D-05); 报文大小整形 moved there.
-/// 诊断 moved to 诊断与安全 (SPEC11 §1).
+/// 1. 连接: 始终开启, 智能模式, and 协议 for a 2-in-1 code only.
+/// 2. 通用: 例外网络, 通知, 外观.
+/// 3. 高级 (folded; its header carries the changed dot when a hidden row changed): 传输方式, DNS,
+///    the security rows (高安全模式, 后量子加密, 阻止局域网访问, 防止应用绕过 VPN; the ones a mode
+///    enforces collapse into one quiet 「已包含：…」 line, ST8), 混淆强度, 追踪器拦截.
+/// 4. 关于: 诊断, 隐私说明, 开源许可, 版本. Tapping 版本 seven times shows 5.
+/// 5. 开发者 (hidden; `DeveloperMenu`): 实验性功能 and 对比测试, the owner's field tools. Shown once
+///    unlocked, and whenever an experiment is on in the draft, so a switch that is on is never hidden.
+/// 自动连接 is gone: 始终开启 covers it, and turning 始终开启 off sets the draft's 自动连接 to 关闭.
 ///
 /// The VPN rows edit the draft, which the floating bar saves exactly as before (SaveBar.swift):
 /// a switch can only make a code's requirements stricter, a forced switch shows on while the
@@ -26,20 +27,32 @@ struct SettingsView: View {
     /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
     @SceneRedaction private var redaction
 
+    @AppStorage(DeveloperMenu.storageKey) private var developerUnlocked = false
+
     @State private var included = PanelDisclosureState()
+    @State private var advanced = PanelDisclosureState()
     @State private var selectionHaptics = 0
+    /// Taps on 版本 toward the developer menu.
+    @State private var versionTaps = 0
+    @State private var unlockHaptics = 0
 
     var body: some View {
-        PanelPage("设置", eyebrow: eyebrow, description: "连接、安全和隐私选项。修改后保存即可生效。", level: .root) {
+        PanelPage("设置", eyebrow: eyebrow, description: "改完后点「保存」。", level: .root) {
             banners
         } content: {
             connectionSection
-            securitySection
-            privacySection
             generalSection
+            advancedSection
+            aboutSection
+            if showsDeveloper {
+                developerSection
+                    .transition(.opacity)
+            }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: bannerKeys)
         .sensoryFeedback(.selection, trigger: selectionHaptics)
+        .sensoryFeedback(.success, trigger: unlockHaptics)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: showsDeveloper)
         .onChange(of: vpn.smartMode) { included = PanelDisclosureState() }
         .onChange(of: vpn.highSecurity) { included = PanelDisclosureState() }
         .navigationDestination(for: SettingsRoute.self) { route in
@@ -122,11 +135,11 @@ struct SettingsView: View {
     private var connectionSection: some View {
         PanelSection("连接") {
             PanelCard {
-                protocolRow
-                transportRow
                 alwaysOnRow
-                autoConnectRow
-                dnsRow
+                smartModeRow
+                if vpn.server?.hasBothProtocols == true {
+                    protocolRow
+                }
             }
         }
     }
@@ -233,38 +246,18 @@ struct SettingsView: View {
             description: "断线时流量保持阻断，不会绕过 VPN 发出",
             badge: .recommended,
             info: "在所有网络上自动连接，并强制防绕过。隧道运行时断线，流量保持阻断，不会绕过 VPN 发出。",
-            isOn: $vpn.alwaysOn,
+            isOn: Binding(
+                get: { vpn.alwaysOn },
+                set: { on in
+                    vpn.alwaysOn = on
+                    // 自动连接 has no row any more: without 始终开启, the app connects when asked.
+                    if !on { vpn.autoConnect = .off }
+                }
+            ),
             lock: lock,
             disabledReason: heldOn && lock == .none ? "连接期间保持开启。点「断开连接」会在确认后关闭它。" : nil,
             changed: changed(.alwaysOn)
         )
-    }
-
-    private var autoConnectRow: some View {
-        let paused = !vpn.alwaysOn && vpn.autoConnectPaused && vpn.autoConnect != .off
-        return PanelMenuRow(
-            "自动连接",
-            description: paused ? "手动断开已暂停自动连接。保存设置或重新连接即可恢复。" : "在所选网络上由 iOS 按需连接",
-            descriptionTone: paused ? .warning : nil,
-            value: vpn.alwaysOn ? "所有网络" : vpn.autoConnect.title,
-            lock: lock,
-            disabledReason: vpn.alwaysOn && lock == .none ? "由「始终开启」决定。" : nil,
-            changed: changed(.autoConnect)
-        ) {
-            ForEach(AutoConnect.allCases) { mode in
-                Toggle(isOn: Binding(
-                    get: { vpn.autoConnect == mode },
-                    set: { isOn in
-                        guard isOn, vpn.autoConnect != mode else { return }
-                        vpn.autoConnect = mode
-                        selectionHaptics += 1
-                    }
-                )) {
-                    Text(mode.title)
-                    Text(AutoConnectCopy.detail(mode))
-                }
-            }
-        }
     }
 
     private var dnsRow: some View {
@@ -298,45 +291,100 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 2. 安全
+    // MARK: 3. 高级
 
-    private var securitySection: some View {
-        PanelSection("安全") {
+    /// The rows 高级 folds away.
+    private static let advancedFields: Set<SettingsField> = [
+        .transportPreference, .dns, .highSecurity, .postQuantum, .blockLAN, .preventBypass, .obfuscation,
+        .trackerBlocking,
+    ]
+
+    private var advancedSection: some View {
+        PanelSection("高级") {
             PanelCard {
-                smartModeRow
-                if vpn.smartMode {
-                    includedLine(Self.smartIncludes(vpn.transport),
-                                 changed: !changes.isDisjoint(with: [.highSecurity, .postQuantum, .blockLAN, .preventBypass]))
+                advancedHeader
+                if advanced.expanded {
+                    VStack(alignment: .leading, spacing: 0) {
+                        transportRow
+                        dnsRow
+                        securityRows
+                        obfuscationSlider
+                        if CoreFeatures.trackerShield {
+                            TrackerShieldRow(isOn: $vpn.trackerBlocking, lock: lock, changed: changed(.trackerBlocking),
+                                             experimental: !(vpn.preventBypass || vpn.strict || vpn.alwaysOn))
+                        }
+                    }
+                    .panelDisclosureContent(advanced, reduceMotion: reduceMotion)
+                }
+            }
+            .animation(PanelMotion.adaptive(PanelMotion.expand, reduceMotion), value: advanced.expanded)
+        }
+    }
+
+    /// 「显示高级设置」 with a chevron; the chevron carries the changed dot when a folded row differs
+    /// from what is saved.
+    private var advancedHeader: some View {
+        let hiddenChange = !changes.isDisjoint(with: Self.advancedFields)
+        return Button {
+            PanelDisclosure.toggle($advanced, reduceMotion: reduceMotion)
+        } label: {
+            HStack(alignment: .center, spacing: Space.s) {
+                VStack(alignment: .leading, spacing: PanelMetrics.rowTextSpacing) {
+                    Text(advanced.expanded ? "收起高级设置" : "显示高级设置")
+                        .font(.body)
+                        .foregroundStyle(CuvenColor.panelText)
+                    Text("大多数人不需要改")
+                        .font(.footnote)
+                        .foregroundStyle(CuvenColor.panelTextSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                PanelDisclosureChevron(expanded: advanced.expanded)
+                    .panelChangedDot(hiddenChange)
+            }
+            .padding(.vertical, PanelMetrics.rowPaddingSingle)
+            .frame(maxWidth: .infinity, minHeight: PanelMetrics.minTapTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PanelRowButtonStyle())
+        .accessibilityValue(advanced.expanded ? "已展开" : "已收起")
+        .accessibilityHint(hiddenChange ? "包含未保存的更改" : "")
+        .panelRow()
+    }
+
+    private var securityRows: some View {
+        Group {
+            if vpn.smartMode {
+                includedLine(Self.smartIncludes(vpn.transport),
+                             changed: !changes.isDisjoint(with: [.highSecurity, .postQuantum, .blockLAN, .preventBypass]))
+                if included.expanded {
+                    VStack(alignment: .leading, spacing: 0) {
+                        includedRow("高安全模式", by: "由智能模式启用")
+                        includedRow("阻止局域网访问", by: "由智能模式启用")
+                        includedRow("防止应用绕过 VPN", by: "由智能模式启用")
+                    }
+                    .panelDisclosureContent(included, reduceMotion: reduceMotion)
+                }
+            } else {
+                highSecurityRow
+                postQuantumRow
+                if vpn.highSecurity {
+                    includedLine(["阻止局域网访问", "防止应用绕过 VPN"],
+                                 changed: !changes.isDisjoint(with: [.blockLAN, .preventBypass]))
                     if included.expanded {
                         VStack(alignment: .leading, spacing: 0) {
-                            includedRow("高安全模式", by: "由智能模式启用")
-                            includedRow("阻止局域网访问", by: "由智能模式启用")
-                            includedRow("防止应用绕过 VPN", by: "由智能模式启用")
+                            includedRow("阻止局域网访问", by: "由高安全模式启用")
+                            includedRow("防止应用绕过 VPN", by: "由高安全模式启用")
                         }
                         .panelDisclosureContent(included, reduceMotion: reduceMotion)
                     }
                 } else {
-                    highSecurityRow
-                    postQuantumRow
-                    if vpn.highSecurity {
-                        includedLine(["阻止局域网访问", "防止应用绕过 VPN"],
-                                     changed: !changes.isDisjoint(with: [.blockLAN, .preventBypass]))
-                        if included.expanded {
-                            VStack(alignment: .leading, spacing: 0) {
-                                includedRow("阻止局域网访问", by: "由高安全模式启用")
-                                includedRow("防止应用绕过 VPN", by: "由高安全模式启用")
-                            }
-                            .panelDisclosureContent(included, reduceMotion: reduceMotion)
-                        }
-                    } else {
-                        blockLANRow
-                        bypassRow
-                    }
+                    blockLANRow
+                    bypassRow
                 }
             }
-            .animation(PanelMotion.adaptive(PanelMotion.expand, reduceMotion), value: vpn.smartMode)
-            .animation(PanelMotion.adaptive(PanelMotion.expand, reduceMotion), value: vpn.highSecurity)
         }
+        .animation(PanelMotion.adaptive(PanelMotion.expand, reduceMotion), value: vpn.smartMode)
+        .animation(PanelMotion.adaptive(PanelMotion.expand, reduceMotion), value: vpn.highSecurity)
     }
 
     /// What smart mode enforces, in row order.
@@ -452,21 +500,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 3. 隐私与流量
-
-    private var privacySection: some View {
-        PanelSection("隐私与流量") {
-            PanelCard {
-                obfuscationSlider
-                if CoreFeatures.trackerShield {
-                    TrackerShieldRow(isOn: $vpn.trackerBlocking, lock: lock, changed: changed(.trackerBlocking),
-                                     experimental: !(vpn.preventBypass || vpn.strict || vpn.alwaysOn))
-                }
-                exemptionsRow
-                notificationsRow
-            }
-        }
-    }
 
     /// 混淆强度: applies to both protocols; smart and high-security mode do not force a level.
     private var obfuscationSlider: some View {
@@ -507,11 +540,13 @@ struct SettingsView: View {
                             route: NotificationSettingsRoute.notifications)
     }
 
-    // MARK: 4. 通用
+    // MARK: 2. 通用
 
     private var generalSection: some View {
         PanelSection("通用") {
             PanelCard {
+                exemptionsRow
+                notificationsRow
                 PanelMenuRow("外观", value: appearance.title) {
                     ForEach(AppAppearance.allCases, id: \.self) { value in
                         Toggle(isOn: Binding(
@@ -529,27 +564,67 @@ struct SettingsView: View {
                         }
                     }
                 }
-                experimentalRow
-                PanelLinkRow("诊断", route: SettingsRoute.diagnostics)
+            }
+        }
+    }
+
+    // MARK: 4. 关于
+
+    private var aboutSection: some View {
+        PanelSection("关于") {
+            PanelCard {
+                PanelLinkRow("诊断", description: "检查问题、安全组件和模型", route: SettingsRoute.diagnostics)
                 PanelLinkRow("隐私说明", route: SettingsRoute.privacy)
                 PanelLinkRow("开源许可", route: SettingsRoute.licenses)
                 PanelRow(PanelRowText(title: "版本")) {
                     PanelValueText(Self.versionText)
                         .textSelection(.enabled)
                 }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: tapVersion)
                 .accessibilityElement(children: .combine)
             }
         }
     }
 
-    /// 实验性功能: the value counts the switches on in the draft; a changed one carries the dot.
-    private var experimentalRow: some View {
+    /// Seven taps on 版本 unlock 开发者 for good (until the app is deleted).
+    private func tapVersion() {
+        guard !developerUnlocked else { return }
+        versionTaps += 1
+        if DeveloperMenu.unlocks(afterTaps: versionTaps) {
+            developerUnlocked = true
+            unlockHaptics += 1
+        }
+    }
+
+    // MARK: 5. 开发者
+
+    private var showsDeveloper: Bool {
+        developerUnlocked || experimentsOn > 0
+    }
+
+    private var developerSection: some View {
+        PanelSection("开发者") {
+            PanelCard {
+                experimentalRow
+                PanelLinkRow("对比测试", route: SettingsRoute.comparison)
+            }
+        }
+    }
+
+    /// The 实验性功能 switches on in the draft.
+    private var experimentsOn: Int {
         let values = vpn.settingsDraftValues
-        let on = ExperimentalCatalog.onCount(
+        return ExperimentalCatalog.onCount(
             ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
             in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode,
                                                   https3: vpn.server?.https3 == true, fallback: false)
         )
+    }
+
+    /// 实验性功能: the value counts the switches on in the draft; a changed one carries the dot.
+    private var experimentalRow: some View {
+        let on = experimentsOn
         return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
                             value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,
                             changed: changed(.shaping) || changed(.experiments))
