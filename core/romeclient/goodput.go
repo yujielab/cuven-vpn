@@ -1,6 +1,8 @@
 package romeclient
 
 import (
+	"strconv"
+
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
@@ -30,4 +32,24 @@ func applyGoodputSwitches(qc *quic.Config) {
 	if exp.On(expAckDec) {
 		qc.AckDecimation = true
 	}
+}
+
+// rwin=KiB (rome-relaycost; 2048 to 16384, off by default): a stream's receive window may grow to that much
+// instead of maxReceiveWindow (2 MiB), still at most ¾ of the server's RESUME_BUFFER, so a resumable flow stays
+// resumable. One flow's download is bounded by its window per round trip: 2 MiB over an 80 ms path is about
+// 200 Mbit/s, and window auto-tuning keeps it lower. The window is credit, not memory: the bytes are buffered
+// only while the app reads slower than they arrive. It applies to both carriers.
+const expReceiveWindow = "rwin"
+
+// receiveWindowCap is maxReceiveWindow or the rwin switch's value.
+func receiveWindowCap() uint64 {
+	v, ok := exp.Value(expReceiveWindow)
+	if !ok {
+		return maxReceiveWindow
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 2048 || n > 16384 {
+		return maxReceiveWindow
+	}
+	return uint64(n) << 10
 }
