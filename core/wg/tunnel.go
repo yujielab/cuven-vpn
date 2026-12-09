@@ -1200,6 +1200,13 @@ func (t *Tunnel) WritePacket(packet []byte) error {
 }
 
 func (t *Tunnel) ReadPacket(ctx context.Context) ([]byte, error) {
+	// A packet already queued for the device goes first, even once the tunnel is done: the resets of flows the
+	// tunnel ended on its way down are queued just before it closes.
+	select {
+	case packet := <-t.tun.egress:
+		return packet, nil
+	default:
+	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
