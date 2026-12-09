@@ -26,7 +26,7 @@ Severity scale:
 | H2 | High | solomon-multiendpoint | the alternate is dialled with the primary's session ticket and QUIC token, so one packet links the addresses | open, fix before merge |
 | M1 | Medium | solomon (app, README) | 隐私说明 called TCP 加速 opt-in, but it is on by default in 标准 | **fixed** (copy) |
 | M2 | Medium | solomon, behind switches; fec in shipped 标准 | lossy capsules, rc, fec and ord: retransmission tells data from cover | **fixed** (P6, solomon-privacy) |
-| M3 | Medium | solomon, behind switch | `-quic-probe-ceiling`: the probe rate is a tell to a censor who blackholes a flow | count closed by P7 (patch 46, `-quic-probe-split`); a timing tell remains, see M3 |
+| M3 | Medium | solomon, behind switch | `-quic-probe-ceiling`: the probe rate is a tell to a censor who blackholes a flow | open: the ceiling stays off; P7's split (patch 46, `-quic-probe-split`) closes the count but is **held: residual tell** (timing, AUC 1.00) |
 | M4 | Medium | solomon-udpterm-relay | 128 KiB of buffers per flow, so the relay-wide cap is about 2.1 GB | open, fix before merge |
 | M5 | Medium | solomon-udpterm | the copy doesn't say the relay sees UDP payloads | open, before any app switch |
 | M6 | Medium | solomon-multiendpoint | every code carries every alternate | open, owner's design choice |
@@ -262,6 +262,19 @@ cover.
   down 4.46 vs 4.53. Every difference is inside its 95 % CI (±0.4 to ±2.0). ord 10 % is the largest drop (up 2.55 vs
   3.11, down 2.26 vs 2.68). Bulk transfers leave cover little room, so these figures do not cover the head-of-line
   delay that a lost cover adds to interactive traffic under rc.
+- **Head-of-line delay (sim, internal/sim TestCoverHOL):** a 172-byte UDP flow every 20 ms both ways, cover level 1,
+  20 Mbit/s, 80 ms RTT, n=10 per arm. Mean p95 one-way delay ±95 % CI, P6 vs old rule, up / down in ms:
+
+  | Loss | rc | lossy | fec | ord |
+  |---|---|---|---|---|
+  | 1 % | 54±8 / 61±10 vs 56±9 / 54±8 | 42±4 / 40.5 vs 40.4 / 42±4 | 40.3 / 40.2 vs 40.3 / 40.2 | 66±10 / 62±10 vs 58±12 / 53±8 |
+  | 3 % | 118±4 / 120 vs 118±4 / 117±5 | 115±7 / 120±1 vs 116±5 / 120±2 | 40.3 / 40.4 vs 40.4 / 41±1 | 97±6 / 91±5 vs 100±7 / 95±7 |
+  | 10 % | 170±7 / 179±9 vs 174±10 / 166±6 | 178±9 / 215±34 vs 177±13 / 252±67 | 65±2 / 100±19 vs 67±3 / 114±17 | 170±16 / 150±10 vs 163±16 / 157±12 |
+
+  The p50 is the path's 40 ms in every arm except rc and lossy at 10 % (42–50 ms, with or without P6). No pair
+  differs beyond its CIs; the largest gap is rc down at 10 % (+12.5 ms, CIs just overlap). P6 adds no material
+  head-of-line delay: the delay in the table is rc's and ord's own, which the flow pays with or without cover on the
+  stream (without recovery the same flow loses 1, 3 and 10 % of its packets at p95 40 ms). No fix is proposed.
 
 ### M3. The probe ceiling has a rate tell (open)
 
@@ -299,6 +312,9 @@ in 5 s, against 4 to 5 with doubling. That marks the flow as an authorized Cuven
   schedule: quiche's code snapshots show 2 probes per PTO by default and 1 with k1PTO, but its current defaults were
   not confirmed, so no Chrome AUC is claimed. Split is stealthier than the ceiling (a count is a coarser feature
   than a gap pattern), but it is not invisible.
+- **Decision (lead, SGT 12/9): held: residual tell.** An active blackhole alone separates split by its timing (AUC
+  1.00), the kind of tell we don't ship. Split is not built in, and `-quic-probe-split` and `wg.SetQUICProbeSplit`
+  stay off. The ceiling stays off too.
 
 ### L1. Speculative first flight (spc): clean, with one hardening note
 
