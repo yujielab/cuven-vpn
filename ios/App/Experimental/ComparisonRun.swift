@@ -2,8 +2,8 @@ import Foundation
 
 // 实验性功能 › 对比测试 (ROADMAP16 §4, field A/B protocol): the app alternates arm A (today) and
 // arm B (one experimental feature) at the connections it starts, at most one change per 10
-// minutes, and keeps a per-arm table: connections, failures, drops, handshake time, TCP switches
-// and relay-segment speed. Nothing is uploaded; the owner copies the table by hand. The table
+// minutes, and keeps a per-arm table: connections, failures, drops, handshake time and TCP switches.
+// Nothing is uploaded; the owner copies the table by hand. The table
 // holds counts and durations only: no server, address, site, key, date or time of day. Between
 // launches it is kept as a `ComparisonRecord` (the feature id, the per-arm aggregates and an opaque
 // keyed token of each arm's latest day; the lead approved this storage, 2026-12-02).
@@ -418,7 +418,6 @@ struct ComparisonRun: Equatable, Sendable {
     var rows: [Row] {
         let a = tally(.a), b = tally(.b)
         func ms(_ value: Int?) -> String { value.map { "\($0) ms" } ?? "—" }
-        func mbps(_ value: Double?) -> String { value.map { String(format: "%.1f Mbit/s", $0) } ?? "—" }
         var rows = [
             Row(title: "轮次", a: "\(a.periods)", b: "\(b.periods)"),
             Row(title: "连接", a: "\(a.connections)", b: "\(b.connections)"),
@@ -426,7 +425,6 @@ struct ComparisonRun: Equatable, Sendable {
             Row(title: "中断", a: "\(a.drops)", b: "\(b.drops)"),
             Row(title: "握手中位数", a: ms(a.medianHandshakeMillis), b: ms(b.medianHandshakeMillis)),
             Row(title: "TCP 切换", a: "\(a.tcpSwitches)", b: "\(b.tcpSwitches)"),
-            Row(title: "中转测速中位数", a: mbps(a.medianRelayMbps), b: mbps(b.medianRelayMbps)),
             Row(title: "天数", a: "\(a.dayCount)", b: "\(b.dayCount)"),
         ]
         if gated, (a.notCounted ?? 0) + (b.notCounted ?? 0) > 0 {
@@ -452,7 +450,7 @@ struct ComparisonRun: Equatable, Sendable {
             "状态：" + (remainingText ?? "已完成"),
         ]
         if carrierOnly == "https3" {
-            lines.append("只计入在 HTTP/3 通道上的连接；中转测速只计入开始前和结束后都在 HTTP/3 上、其间未切换通道的结果")
+            lines.append("只计入在 HTTP/3 通道上的连接")
         }
         if solomonOnly {
             lines.append("只计入在 Cuven Solomon（WireGuard）上运行、且 B 组开启了该功能的连接")

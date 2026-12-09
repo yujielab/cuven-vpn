@@ -19,7 +19,7 @@
 # On the sources (ios/App, ios/Shared, ios/Tunnel; tests are not shipped):
 #   src-logging     no print, debugPrint, dump, NSLog, os_log, Logger, OSLog or stdout/stderr writes, also when
 #                   written with their module (Swift.print, Foundation.NSLog, os.os_log)
-#   src-urlsession  URLSession only in the speed test (ios/App/SpeedTest) and the module updater's services
+#   src-urlsession  URLSession only in the module updater's services
 #   src-pasteboard  pasteboard writes only through setItems with .localOnly and .expirationDate; text selection
 #                   only on the allowlisted pages (D13-H4)
 #   src-defaults    every UserDefaults key the code uses is listed in ios/Shared/StorageManifest.swift; no shared
@@ -131,7 +131,7 @@ CATEGORIES = {
     'NSPrivacyAccessedAPICategorySystemBootTime': {
         'symbols': re.compile(r'^_mach_absolute_time$'),
         'selectors': {'systemUptime'},
-        # 35F9.1: elapsed time between events in the app (timers, the speed test); never sent off the device.
+        # 35F9.1: elapsed time between events in the app (timers); never sent off the device.
         'reasons': {'35F9.1'},
     },
     'NSPrivacyAccessedAPICategoryUserDefaults': {
@@ -176,7 +176,7 @@ LOGGING_ALLOWED = re.compile(
 )
 
 SOURCE_ROOTS = ('ios/App', 'ios/Shared', 'ios/Tunnel')
-URLSESSION_FILES = re.compile(r'^ios/App/SpeedTest/[^/]+\.swift$|^ios/App/Modules/ModuleServices\.swift$')
+URLSESSION_FILES = re.compile(r'^ios/App/Modules/ModuleServices\.swift$')
 TEXT_SELECTION_FILES = {
     'ios/App/Screens/Settings/LicensesView.swift',  # licence texts
     'ios/App/Screens/Settings/SettingsView.swift',  # the version number
@@ -551,9 +551,9 @@ def check_source_urlsession(files):
     found = [f.where(m.start()) for f in files if not URLSESSION_FILES.match(f.rel)
              for m in re.finditer(r'\bURLSession\b', f.code)]
     if found:
-        fail('src-urlsession', 'URLSession outside the speed test and the module updater: %s' % ', '.join(found))
+        fail('src-urlsession', 'URLSession outside the module updater: %s' % ', '.join(found))
     else:
-        ok('src-urlsession', 'URLSession only in the speed test and the module updater')
+        ok('src-urlsession', 'URLSession only in the module updater')
 
 
 PASTEBOARD_ASSIGN = re.compile(r'UIPasteboard[\w.\s]*?\.(string|strings|url|urls|image|images|color|colors|items)\s*=(?!=)')

@@ -20,7 +20,9 @@ protocol ComparisonDayKeyStoring {
     func remove()
 }
 
-/// The one running 对比测试, fed by the controller and the speed test (ComparisonRun.swift).
+/// The one running 对比测试, fed by the controller (ComparisonRun.swift). The speed test that fed its
+/// relay-speed samples is gone from the app; `relayStarted` and `observe(relayMbps:)` stay, with no
+/// caller in the app, so records written before keep decoding and the gating rules keep their tests.
 ///
 /// Only connections the app starts take part: an on-demand start or one from iOS Settings passes
 /// no options, so it runs with the saved configuration and is not counted. Arm B adds the feature
@@ -58,26 +60,18 @@ final class ComparisonRecorder {
     @ObservationIgnored var now: () -> Date = Date.init
     /// Reads one statistics snapshot of the running tunnel (`VPNController` asks the extension), for
     /// a run that counts only on one carrier (`ComparisonRun.carrierOnly`): when its connection
-    /// comes up and before a speed test result is kept. nil: only 监控's readings are seen, and
-    /// such a run keeps no speed test result.
+    /// comes up. nil: only 监控's readings are seen.
     @ObservationIgnored var statsRequest: (@MainActor () async -> TunnelStatsSnapshot?)?
     @ObservationIgnored var calendar = Calendar.current
 
     /// - Parameters:
-    ///   - speedTest: the model whose finished relay segments this recorder takes.
     ///   - store: where the record is kept; nil keeps it in memory only.
     ///   - dayKeys: where the day-token key is kept; nil keeps it in memory only.
     ///   - catalogue: the features a stored record may name; a record naming another is removed.
-    init(speedTest: SpeedTestModel? = nil, store: ComparisonStoring? = nil, dayKeys: ComparisonDayKeyStoring? = nil,
+    init(store: ComparisonStoring? = nil, dayKeys: ComparisonDayKeyStoring? = nil,
          catalogue: [ExperimentalFeature] = []) {
         self.store = store
         self.dayKeys = dayKeys
-        speedTest?.onRelayFinished = { [weak self] mbps in
-            self?.observe(relayMbps: mbps)
-        }
-        speedTest?.onRelayStarted = { [weak self] in
-            self?.relayStarted()
-        }
         restore(catalogue)
     }
 

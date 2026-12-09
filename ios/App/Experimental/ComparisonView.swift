@@ -6,10 +6,10 @@ import UniformTypeIdentifiers
 /// take part. During a run: which arm the next connection uses, what is still needed, the per-arm
 /// table, 拷贝 and 结束对比. The table holds counts and durations only (ComparisonRecorder).
 extension ComparisonRecorder {
-    /// The app's one recorder, following the app's speed test, kept in Application Support.
+    /// The app's one recorder, kept in Application Support.
     /// A run that counts on one carrier reads it from one `cuven.stats.v1` request.
     static let shared: ComparisonRecorder = {
-        let recorder = ComparisonRecorder(speedTest: .shared, store: ComparisonFileStore(),
+        let recorder = ComparisonRecorder(store: ComparisonFileStore(),
                                           dayKeys: ComparisonDayKeychain(), catalogue: ExperimentalCatalog.current)
         recorder.statsRequest = {
             let outcome = await VPNController.shared.providerRequest(TunnelStatsSnapshot.messageData,
@@ -104,7 +104,7 @@ struct ComparisonView: View {
                 }
                 if !recorder.paused {
                     PanelRow(PanelRowText(title: "下一次连接",
-                                          description: "只统计从应用发起的连接；在主屏幕测速会记录到中继的速度。")) {
+                                          description: "只统计从应用发起的连接。")) {
                         PanelValueText(nextArmText(run))
                     }
                 }

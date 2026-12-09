@@ -797,26 +797,6 @@ final class VPNController: ObservableObject {
             excludesDeviceCommunication: DeviceCommunication.included(in: configuration).map { !$0 })
     }
 
-    /// The relay segment of 测速 (SPEC11 §5) for the tunnel running now, or nil when there is none:
-    /// only a connected Cuven Solomon tunnel on its HTTPS relay has one. The relay key stays in the keychain until the
-    /// segment starts; it is read then, passed to the core once and never logged.
-    func relaySpeedRequest() -> RelaySegmentRequest? {
-        // A running protocol the controller does not know is never assumed to be the primary.
-        guard !activeTransportUnknown, (activeTransport ?? savedProfile?.transport) == .cuvenWG,
-              let enrollment = enrollments[.cuvenWG],
-              let target = RelaySpeedTarget.make(profile: enrollment.profile, connected: status == .connected,
-                                                 activeTransport: activeTransport,
-                                                 transportUnknown: activeTransportUnknown),
-              let client = LiveRelaySpeedClient() else { return nil }
-        let reference = enrollment.reference
-        return RelaySegmentRequest(client: client) { limited in
-            guard let credential = try? WireGuardCredential.decode(KeychainCredential.load(reference: reference)) else {
-                return nil
-            }
-            return target.params(relayKey: credential.relayKey, limited: limited).json()
-        }
-    }
-
     /// 「立即重新连接」 after a module change (SPEC11 §3.5) can run: the tunnel is up and only a
     /// restart that keeps traffic blocked is offered, the same one a save while connected runs (始终开启
     /// saved and not paused, on-demand on, so iOS blocks traffic until the tunnel is back).

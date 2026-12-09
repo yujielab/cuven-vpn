@@ -40,8 +40,8 @@ final class URLSessionModuleTransport: NSObject, ModuleTransport, URLSessionData
         configuration.timeoutIntervalForRequest = Self.timeout
         configuration.timeoutIntervalForResource = Self.timeout * 4
         configuration.httpAdditionalHeaders = [
-            // The same generic value as the speed test; nothing identifies the device or the app.
-            "User-Agent": URLSessionSpeedTestClient.userAgent,
+            // A generic value; nothing identifies the device or the app.
+            "User-Agent": "Mozilla/5.0",
             "Accept-Language": "*",
         ]
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
