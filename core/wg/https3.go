@@ -15,7 +15,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -837,6 +839,16 @@ func (s *https3Carrier) writeCover(envelope []byte) bool {
 	return s.queue.PushCover(envelope)
 }
 
+// lossyUpMin is the upload's scope of CUVEN_R18_LOSSY_CAPSULE (CUVEN_R18_LOSSY_CAPSULE_MIN_UP=B bytes after
+// padding; 0, the default: every data envelope). The download's scope is the relay's CUVEN_R18_LOSSY_CAPSULE_MIN.
+var lossyUpMin = func() int {
+	n, err := strconv.Atoi(os.Getenv("CUVEN_R18_LOSSY_CAPSULE_MIN_UP"))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}()
+
 // writeLoop hands the queued envelopes to quic-go, data first, until the
 // carrier closes. Writes go through this goroutine because SendDatagram
 // blocks once quic-go has 32 datagrams queued, until its congestion
@@ -864,7 +876,7 @@ func (s *https3Carrier) writeLoop() {
 			rttUpdated = time.Now()
 			s.queue.SetRTT(s.srtt())
 		}
-		reliable := !cover && lossy.ReliableFor(len(envelope), time.Now(), lossStats)
+		reliable := !cover && len(envelope) >= lossyUpMin && lossy.Reliable(time.Now(), lossStats)
 		s.writeMu.Lock()
 		switch {
 		case tag&tagSealed != 0:
