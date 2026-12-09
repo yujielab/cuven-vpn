@@ -94,9 +94,9 @@ enum ModeChoice: String, CaseIterable, Identifiable, Sendable {
     /// One plain line: what the mode protects and what it costs.
     var line: String {
         switch self {
-        case .standard: "速度最快。服务器代你处理 TCP（以后还有 UDP），能看到你访问哪些网站。"
-        case .smart: "服务器看不到你访问哪些网站，其余全部自动设置。"
-        case .high: "设置最严格：连接稍慢，闲置后服务器的推送会被丢弃，例外网络不可用。"
+        case .standard: "速度最快：服务器替你建立每个连接，能接触连接中的数据（加密网站的内容仍然加密）。"
+        case .smart: "服务器只转发加密数据，不替你建立连接；线路和速度自动调节。"
+        case .high: "最严格：固定保守的设置，连接和重连较慢。"
         }
     }
 
