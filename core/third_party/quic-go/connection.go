@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -216,6 +217,22 @@ type Conn struct {
 	ctx                   context.Context
 	ctxCancel             context.CancelCauseFunc
 	handshakeCompleteChan chan struct{}
+
+	// Cuven: patch 55 (Config.FlightHold). flightHoldUntil is set while the first post-handshake flight is held
+	// (run loop only); flightRelease carries ReleaseFlight's sizes to the run loop; flightSent is closed once the
+	// released flight was sent (or nothing was held); flightPings is the number of PING packets still owed to the
+	// released sizes.
+	flightHoldUntil monotime.Time
+	flightRelease   chan []int
+	flightSent      chan struct{}
+	flightSentOnce  sync.Once
+	flightPings     int
+	flightPadPings  chan int
+	// flightStreamSeen is set when a STREAM frame arrives (patch 55's server rule: a hold armed by a datagram without
+	// 1-RTT stream data ends when that datagram is done).
+	flightStreamSeen bool
+	firstSentAt      time.Time // Cuven: patch 55, when a client queued its first datagram (Config.InitialGap)
+	initialGapDone   bool
 
 	undecryptablePackets          []receivedPacketWithChecksum // undecryptable packets, waiting for a change in encryption level
 	undecryptablePacketsToProcess []receivedPacketWithChecksum
@@ -639,6 +656,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.ccRequests = make(chan ccRequest, 1)         // Cuven: patch 19
 	c.resumeRequests = make(chan resumeRequest, 1) // Cuven: LOSSY-5
 	c.handshakeCompleteChan = make(chan struct{})
+	c.flightRelease = make(chan []int, 1) // Cuven: patch 55
+	c.flightSent = make(chan struct{})
+	c.flightPadPings = make(chan int, 8)
 
 	now := monotime.Now()
 	c.lastPacketReceivedTime = now
@@ -831,10 +851,32 @@ runLoop:
 			break runLoop
 		}
 
+		c.takePadPings() // Cuven: patch 55
+		released := false
+		if !c.flightHoldUntil.IsZero() { // Cuven: patch 55
+			select {
+			case sizes := <-c.flightRelease:
+				c.releaseFlight(sizes)
+				released = true
+			default:
+				if now.Before(c.flightHoldUntil) {
+					c.blocked = blockModeNone
+					c.pacingDeadline = c.flightHoldUntil
+					continue
+				}
+				c.releaseFlight(nil)
+				released = true
+			}
+		}
+
 		c.blocked = blockModeNone // sending might set it back to true if we're congestion limited
 		if err := c.triggerSending(now); err != nil {
 			c.setCloseError(&closeError{err: err})
 			break runLoop
+		}
+		if released || c.flightPings > 0 { // Cuven: patch 55
+			c.flightSentOnce.Do(func() { close(c.flightSent) })
+			c.owePing()
 		}
 		if c.sendQueue.WouldBlock() {
 			// The send queue is still busy sending out packets. Wait until there's space to enqueue new packets.
@@ -1089,6 +1131,11 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 
 func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 	defer close(c.handshakeCompleteChan)
+	if c.config.FlightHold > 0 { // Cuven: patch 55
+		c.flightHoldUntil = now.Add(c.config.FlightHold)
+	} else {
+		c.flightSentOnce.Do(func() { close(c.flightSent) })
+	}
 	// Once the handshake completes, we have derived 1-RTT keys.
 	// There's no point in queueing undecryptable packets for later decryption anymore.
 	c.undecryptablePackets = nil
@@ -1206,6 +1253,18 @@ func (c *Conn) handleOnePacket(
 	if wire.IsVersionNegotiationPacket(rp.data) {
 		return false, c.handleVersionNegotiationPacket(rp)
 	}
+
+	// Cuven: patch 55. On a server, the hold is armed only by a datagram that completes the handshake AND carries 1-RTT
+	// stream data (a browser's Finished flight carries its request); otherwise it ends when the datagram is done, so a
+	// prober that completes the handshake and sends nothing sees no hold (security review H1).
+	holdFree := c.perspective == protocol.PerspectiveServer && c.flightHoldUntil.IsZero()
+	c.flightStreamSeen = false
+	defer func() {
+		if holdFree && !c.flightHoldUntil.IsZero() && !c.flightStreamSeen {
+			c.flightHoldUntil = 0
+			c.flightSentOnce.Do(func() { close(c.flightSent) })
+		}
+	}()
 
 	var counter uint8
 	var lastConnID protocol.ConnectionID
@@ -2071,6 +2130,7 @@ func (c *Conn) handleFrames(
 				continue
 			}
 			wire.LogFrame(c.logger, streamFrame, false)
+			c.flightStreamSeen = true // Cuven: patch 55
 			handleErr = c.streamsMap.HandleStreamFrame(streamFrame, rcvTime)
 		} else if frameType.IsAckFrameType() {
 			ackFrame, l, err := c.frameParser.ParseAckFrame(frameType, data, encLevel, c.version)
@@ -2845,9 +2905,21 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		c.framer.QueueControlFrame(&wire.MaxDataFrame{MaximumData: offset})
 	}
 	if !c.handshakeConfirmed {
+		// Cuven: patch 55, a client's second datagram waits Config.InitialGap after its first.
+		if c.sentFirstPacket && !c.initialGapDone && c.perspective == protocol.PerspectiveClient && c.config.InitialGap != nil {
+			c.initialGapDone = true
+			due := c.firstSentAt.Add(c.config.InitialGap()) // in the past by the next flight: no wait
+			for time.Now().Before(due) {
+				runtime.Gosched()
+			}
+			now = monotime.Now()
+		}
 		packet, err := c.packer.PackCoalescedPacket(false, c.maxPacketSize(), now, c.version)
 		if err != nil || packet == nil {
 			return err
+		}
+		if !c.sentFirstPacket {
+			c.firstSentAt = time.Now() // Cuven: patch 55
 		}
 		if !c.sentFirstPacket && c.perspective == protocol.PerspectiveClient && c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateAttempted})
@@ -3292,6 +3364,77 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 }
 
 // scheduleSending signals that we have data for sending
+// Cuven: ReleaseFlight ends Config.FlightHold's hold (patch 55): the held flight leaves at once, and its next
+// ack-eliciting 1-RTT packets sent alone in a datagram are padded to sizes, in order (clamped to the path's maximum;
+// one that is already larger keeps its size; 0 leaves the packet to Config.PacketSizePolicy). Sizes no packet of the flight used go out as PING packets of those
+// sizes, so the flight has as many datagrams as sizes. The returned channel is closed once the flight was sent; it
+// is closed already when nothing was held. Only the first call counts. Safe for concurrent use.
+func (c *Conn) ReleaseFlight(sizes []int) <-chan struct{} {
+	select {
+	case c.flightRelease <- slices.Clone(sizes):
+		c.scheduleSending()
+	default:
+	}
+	return c.flightSent
+}
+
+// Cuven: PadPing sends one PING packet padded to size (clamped to the path's maximum) as soon as the connection may
+// send (patch 55): the second datagram of a flight, at a time the caller chose. If other ack-eliciting data leaves
+// first, that packet takes the size instead. Calls beyond 8 waiting are dropped. Safe for concurrent use.
+func (c *Conn) PadPing(size int) {
+	select {
+	case c.flightPadPings <- size:
+		c.scheduleSending()
+	default:
+	}
+}
+
+// Cuven: takePadPings queues PadPing's packets (patch 55); run loop only.
+func (c *Conn) takePadPings() {
+	fp, ok := c.packer.(flightPacker)
+	for {
+		select {
+		case size := <-c.flightPadPings:
+			if ok {
+				fp.addFlightSize(size)
+				c.framer.QueueControlFrame(&wire.PingFrame{})
+			}
+		default:
+			return
+		}
+	}
+}
+
+// Cuven: flightPacker is the packer's side of patch 55 (an assertion, so the packer mock stays upstream's).
+type flightPacker interface {
+	setFlightSizes([]int)
+	addFlightSize(int)
+	flightSizesLeft() int
+}
+
+// Cuven: releaseFlight ends the hold in the run loop (patch 55).
+func (c *Conn) releaseFlight(sizes []int) {
+	c.flightHoldUntil = 0
+	if fp, ok := c.packer.(flightPacker); ok {
+		fp.setFlightSizes(sizes)
+		c.flightPings = len(sizes)
+		c.takePadPings()
+	}
+}
+
+// Cuven: owePing queues a PING for the next flight size no packet used (patch 55), one per round of the run loop.
+func (c *Conn) owePing() {
+	c.flightPings = 0
+	if fp, ok := c.packer.(flightPacker); ok {
+		c.flightPings = fp.flightSizesLeft()
+	}
+	if c.flightPings == 0 {
+		return
+	}
+	c.framer.QueueControlFrame(&wire.PingFrame{})
+	c.scheduleSending()
+}
+
 func (c *Conn) scheduleSending() {
 	select {
 	case c.sendingScheduled <- struct{}{}:

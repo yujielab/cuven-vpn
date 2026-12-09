@@ -393,13 +393,14 @@ func TestExperimentalSetPicker(t *testing.T) {
 }
 
 // The extension maps the on choice to Engine.SetTunnelCC's mode by its place in the picker
-// (ios/Shared/ExperimentalStart.swift tunnelCCMode): 0 NewReno, 1 断路器, 2 BBRv3, 3 自动 (DESIGN17 E7).
+// (ios/Shared/ExperimentalStart.swift tunnelCCMode): 1 断路器, 2 BBRv3; the first choice (no id) calls nothing, so the
+// engine's default (自动) holds (DESIGN17 E7).
 func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 	for _, e := range experiments {
 		if e.ID != experimentTunnelCC {
 			continue
 		}
-		want := []string{"", "tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto"}
+		want := []string{"", "tunnel-cc-breaker", "tunnel-cc-bbr3"}
 		if len(e.Choices) != len(want) {
 			t.Fatalf("choices %+v", e.Choices)
 		}
@@ -407,6 +408,9 @@ func TestTunnelCCChoicesAreEngineModes(t *testing.T) {
 			if c.ID != want[mode] {
 				t.Errorf("mode %d is %q, want %q", mode, c.ID, want[mode])
 			}
+		}
+		if e.Choices[0].Title != "自动（默认）" {
+			t.Errorf("the default choice reads %q, want 自动（默认）", e.Choices[0].Title)
 		}
 		if !strings.Contains(e.Info, "HTTP/3") || !strings.Contains(e.Info, "尚未经过实地测试") ||
 			!strings.Contains(e.Info, "服务器支持") {
@@ -563,13 +567,18 @@ func TestFastResumeClaims(t *testing.T) {
 	}
 }
 
-// 隧道拥塞控制 is listed with all four choices, and BBRv3's ⓘ says it runs NewReno until it passes its gate (no
+// 隧道拥塞控制 is listed with its three choices (自动 the default, no separate 自动 choice), and BBRv3's ⓘ says it runs NewReno until it passes its gate (no
 // sentence about behaviour users do not get).
 func TestTunnelCCListedAndHonest(t *testing.T) {
 	list := ExperimentalList()
-	for _, id := range []string{`"id":"tunnel-cc"`, `"tunnel-cc-breaker"`, `"tunnel-cc-bbr3"`, `"tunnel-cc-auto"`} {
+	for _, id := range []string{`"id":"tunnel-cc"`, `"tunnel-cc-breaker"`, `"tunnel-cc-bbr3"`, `"title":"自动（默认）"`} {
 		if !strings.Contains(list, id) {
 			t.Errorf("not listed: %s", id)
+		}
+	}
+	for _, wrong := range []string{`"tunnel-cc-auto"`, "NewReno（默认）", "自动（实验性）"} {
+		if strings.Contains(list, wrong) {
+			t.Errorf("listed: %s", wrong)
 		}
 	}
 	var info string
@@ -584,7 +593,7 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 	want := []string{"断路器：需要服务器支持，目前的服务器尚不提供，选择后按 NewReno 运行。",
 		"受到限速时用 NewReno", "丢包多或线路本身的往返延迟在 80 毫秒以上时上传用能容忍丢包的 BBRv1（按测得的随机丢包多发相应的数据，最多 25%），下载用 BBRv1",
 		"其他情况上传用 BBRv3，下载请服务器用 BBRv1", "下载从下次连接起生效", "监控页显示实际使用的算法",
-		"选择 NewReno 或断路器时下载方向保持服务器默认算法",
+		"选择断路器时下载方向保持服务器默认算法",
 		tunnelCCWithTCPTerm}
 	if pushAutoCC {
 		want = append(want, "BBRv3：上传用 BBRv3（尚未通过实验室门槛，按实验性启用）")
@@ -605,12 +614,12 @@ func TestTunnelCCListedAndHonest(t *testing.T) {
 }
 
 // TestTunnelCCGatedChoicesAreNotArmable: an arm never turns on a choice the relay would refuse (断路器: the relay does
-// not install it) or one excluded in 高安全 or 智能; the choices that run (BBRv3 under the push, 自动) arm in 标准 only.
+// not install it) or one excluded in 高安全 or 智能; the choice that runs (BBRv3 under the push) arms in 标准 only.
 // A saved choice is kept either way.
 func TestTunnelCCGatedChoicesAreNotArmable(t *testing.T) {
 	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)
 	t.Cleanup(func() { ExperimentalSet("", "", "") })
-	runs := map[string]bool{experimentTunnelCCBreaker: false, experimentTunnelCCBBR3: pushAutoCC, experimentTunnelCCAuto: true}
+	runs := map[string]bool{experimentTunnelCCBreaker: false, experimentTunnelCCBBR3: pushAutoCC}
 	for id, armable := range runs {
 		if got := ExperimentalSet("", id, "cuven,https3"); strings.Contains(got, id) != armable {
 			t.Errorf("arm %s in 标准: %q, armable %v", id, got, armable)
@@ -721,5 +730,19 @@ func TestCCNameReportsBBR1(t *testing.T) {
 	}
 	if got := ccName(tunnelCCAuto); got != "" {
 		t.Errorf("ccName(auto) = %q, want none (never in effect)", got)
+	}
+}
+
+// TestTunnelCCNoChoiceIsAuto: with no 隧道拥塞控制 choice on, the extension calls no SetTunnelCC
+// (ios/Tunnel/PacketTunnelProvider.swift), so a new engine's mode holds, and that is 自动; a configuration saved with
+// the withdrawn "tunnel-cc-auto" turns nothing on and gets the same default.
+func TestTunnelCCNoChoiceIsAuto(t *testing.T) {
+	withoutExperimentDefaults(t)
+	t.Cleanup(func() { ExperimentalSet("", "", "") })
+	if got := NewEngine().tunnelCCMode(); got != tunnelCCAuto {
+		t.Fatalf("a new engine's tunnel CC is %d, want 自动 (%d)", got, tunnelCCAuto)
+	}
+	if got := ExperimentalSet(experimentTunnelCCAuto, "", "cuven,https3"); strings.Contains(got, "tunnel-cc") {
+		t.Fatalf("a saved tunnel-cc-auto turned on %q; the extension would then call SetTunnelCC", got)
 	}
 }

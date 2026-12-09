@@ -49,9 +49,10 @@ func TestQuietAtEveryEntry(t *testing.T) {
 	t.Cleanup(sharedResolver.Close)
 
 	quiettest.Run(t, ".", map[string]func(){
-		"NewEngine":                  func() { NewEngine().Stop() },
-		"Engine.SetObfuscationLevel": func() { _ = NewEngine().SetObfuscationLevel(1) },
-		"Engine.RelayCoverLevel":     func() { engine.RelayCoverLevel() },
+		"NewEngine":                    func() { NewEngine().Stop() },
+		"Engine.SetObfuscationLevel":   func() { _ = NewEngine().SetObfuscationLevel(1) },
+		"Engine.SetAlternateEndpoints": func() { _ = NewEngine().SetAlternateEndpoints("") },
+		"Engine.RelayCoverLevel":       func() { engine.RelayCoverLevel() },
 		"Engine.SetTransportPreference": func() {
 			_ = NewEngine().SetTransportPreference(transportAuto)
 		},
@@ -75,6 +76,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
 		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
 		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
+		"SetSolomonMode":              func() { _ = SetSolomonMode("") },
 		"Engine.RelayGrantedSpeculative": func() {
 			engine.RelayGrantedSpeculative()
 		},

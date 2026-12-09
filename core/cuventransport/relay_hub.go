@@ -71,6 +71,9 @@ type relayHub struct {
 	counters *RelayCounters
 	// tcpTerm is TCP-TERM's relay-wide state (tcp_term.go); nil unless trm is offered.
 	tcpTerm *tcpTermination
+	// udpTerm is UDP-TERM's outbound side (udp_term_egress.go, RelayConfig.UDPTermEgress): nil unless the relay
+	// offers utm, which it does only where it serves trm.
+	udpTerm UDPTermEgress
 	// speculative: spc is offered (-tcp-termination-speculative): CONNECT streams sent before their session's 200 are
 	// served (tcp_term_speculative.go).
 	speculative bool
@@ -124,12 +127,29 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 			negotiation.Offer &^= NegSetOf(NegTrm)
 		}
 	}
+	var udpTermOut UDPTermEgress
+	if tcpTerm != nil && negotiation.Offer.Has(NegUtm) {
+		// UDP-TERM: only where TCP-TERM is served (a loopback upstream, no chain); the default egress unless the
+		// relay command set one.
+		udpTermOut = cfg.UDPTermEgress
+		if udpTermOut == nil {
+			egress := newEgress()
+			egress.allow = append([]netip.Prefix(nil), cfg.EgressAllow...)
+			udpTermOut = newUDPTerm(egress, cfg.ExitAddresses, opts.Counters)
+		}
+	} else {
+		negotiation.Offer &^= NegSetOf(NegUtm)
+	}
+	if !negotiation.Offer.Has(NegUtm) {
+		negotiation.Offer &^= NegSetOf(NegUfec) // UDP-TERM loss repair only with UDP-TERM
+	}
 	if tcpTerm == nil {
 		// spc only means something with TCP-TERM.
 		negotiation.Offer &^= NegSetOf(NegSpc)
 	}
 	return &relayHub{
 		tcpTerm:            tcpTerm,
+		udpTerm:            udpTermOut,
 		speculative:        negotiation.Offer.Has(NegSpc),
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
@@ -291,7 +311,10 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		}
 		// spc (speculative CONNECT streams, tcp_term_speculative.go) only with trm.
 		if !granted.bits.Has(NegTrm) {
-			granted.bits &^= NegSetOf(NegSpc)
+			granted.bits &^= NegSetOf(NegSpc, NegUtm)
+		}
+		if !granted.bits.Has(NegUtm) {
+			granted.bits &^= NegSetOf(NegUfec)
 		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
@@ -426,6 +449,11 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
+	if kind == Data {
+		if a, ok := s.conn.(interface{ answerReady() }); ok {
+			a.answerReady() // -browser-answer (browser_answer.go): the answer flight ends with this envelope
+		}
+	}
 	// RelaySkipSealWhenFull: an envelope the carrier would drop anyway is not sealed (no counter, no AEAD work).
 	if kind == Data && RelaySkipSealWhenFull {
 		if f, ok := s.conn.(interface{ full() bool }); ok && f.full() {

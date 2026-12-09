@@ -23,7 +23,8 @@ var setACKShaping = ackShaping.Store
 // ackShapeOn reports whether a Cuven Solomon start shapes its ACKs: the switch is on, and in 标准 (not 高安全模式, not
 // 智能模式, checked here as well). The tunnel does the work (wg.Config.NoACKShape).
 func ackShapeOn(highSecurity bool) bool {
-	return ackShaping.Load() && !highSecurity && !experimentsSmart.Load()
+	// Under SetSolomonMode 智能 runs it too (smartAdmitted): before it, 智能 ran as 高安全.
+	return ackShaping.Load() && !highSecurity && (solomonModeSet() || !experimentsSmart.Load())
 }
 
 func init() {

@@ -577,9 +577,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // protocol's own (switchProtocol).
                 // 传输方式: the carrier order (Solomon over HTTPS/3; Rome: Q only / T first).
                 try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                // 隧道拥塞控制 (实验性): the engine applies it only over Solomon's HTTPS/3. Not a reason to
-                // fail the connection: an engine that refuses keeps NewReno.
-                try? engine.setTunnelCC(tunnelCC)
+                // 隧道拥塞控制: only a choice the core turned on (none today: mode 0). With none the engine keeps its
+                // own default, 自动. The engine applies it only over Solomon's HTTPS/3. Not a reason to fail the
+                // connection.
+                if tunnelCC != 0 { try? engine.setTunnelCC(tunnelCC) }
                 // 唤醒后立即重连 (实验性, DESIGN19 REL-B): the core owns the wake redial.
                 engine.setWakeRedial(wakeRedial)
                 // Each protocol's resumption state, bound by the core to its own server and key, and
@@ -588,6 +589,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 engine.setRomeTickets(romeTickets?.read())
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
+                // Multi-pinned-IP: hand the core the relay's alternate addresses (the code's "ha" field) so its
+                // REL-A address race can fail over to them in EVERY mode — including 高安全/智能, where the
+                // endpoints stay numeric. Empty string ⇒ unchanged single-endpoint behaviour. Not a reason to fail
+                // the connection.
+                try? engine.setAlternateEndpoints(connection.profile.alternateEndpointsString)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 let profile = connection.profile
@@ -1431,7 +1437,8 @@ private final class Session {
     let alwaysOn: Bool
     /// The configuration's routing flags, for the protection facts in `cuven.stats.v1`.
     let routing: TunnelRoutingPolicy
-    /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
+    /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 when nothing was chosen (the engine's
+    /// default, 自动, is not set from here).
     var tunnelCC: Int64 = 0
     /// Where TLS session tickets are kept (nil without the credential's access group).
     var tickets: SessionTicketKeychain?

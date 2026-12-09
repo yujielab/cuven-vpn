@@ -61,6 +61,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// credential in the keychain; `host` is `romeHost`.
     let rome: RomeSummary?
     let host: String
+    /// Up to two additional numeric relay addresses (the code's "ha" field) the core races alongside `host` in
+    /// every mode, for multi-address IP-block recovery. Numeric, so 高安全/智能 accept them like `host`. Empty by
+    /// default; stored unbracketed like `host`.
+    let altHosts: [String]
     let port: Int
     let serverName: String?
     let customDNSServers: [String]
@@ -134,6 +138,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
 
     init(
         host: String,
+        altHosts: [String] = [],
         transport: VPNTransport = .cuvenWG,
         wireGuard: WireGuardProfile? = nil,
         rome: RomeSummary? = nil,
@@ -160,6 +165,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         romeSettings: ProtocolSettings? = nil
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
+        let altHosts = altHosts.map { Self.unbracket($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         // A server may carry both protocols (a 2-in-1 code): `transport` is the one in use, and the
         // other stays ready for a switch. A Rome-only server's host is `romeHost`.
         if let rome { _ = try rome.validated() }
@@ -187,6 +193,16 @@ struct VPNProfile: Codable, Sendable, Equatable {
            !Self.isIP(host) && host != Self.romeHost {
             throw ProfileError.numericSecurityEndpoint
         }
+        // Alternates are always numeric (so they are valid in every mode), at most two, and distinct from the
+        // primary host and one another.
+        if !altHosts.isEmpty {
+            guard altHosts.count <= 2 else { throw ProfileError.endpoint }
+            var seen = Set([host])
+            for alt in altHosts {
+                guard Self.isIP(alt), !seen.contains(alt) else { throw ProfileError.endpoint }
+                seen.insert(alt)
+            }
+        }
         if let serverName, !serverName.isEmpty, !Self.isHost(serverName) {
             throw ProfileError.serverName
         }
@@ -201,6 +217,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.wireGuard = transport == .hy2 ? nil : wireGuard
         self.rome = transport == .hy2 ? nil : rome
         self.host = host
+        self.altHosts = altHosts
         self.port = port
         self.serverName = serverName.flatMap { $0.isEmpty ? nil : $0 }
         self.customDNSServers = useCustomDNS ? customDNSServers : Self.defaultDNSServers
@@ -231,8 +248,14 @@ struct VPNProfile: Codable, Sendable, Equatable {
         host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
+    /// The alternates as "host:port" (IPv6 bracketed), joined by newlines, for Engine.setAlternateEndpoints. Empty
+    /// when there are no alternates, so the core's default single-endpoint behaviour is unchanged.
+    var alternateEndpointsString: String {
+        altHosts.map { $0.contains(":") ? "[\($0)]:\(port)" : "\($0):\(port)" }.joined(separator: "\n")
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case transport, wireGuard, rome, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
+        case transport, wireGuard, rome, host, altHosts, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, https3Camouflage, encryptedDNS
         case certificatePin, name, alwaysOn, trackerBlocking, localNetworkDefault
         case solomonSettings, romeSettings
@@ -258,6 +281,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         )
         try self.init(
             host: saved.decode(String.self, forKey: .host),
+            altHosts: saved.decodeIfPresent([String].self, forKey: .altHosts) ?? [],
             transport: saved.decode(VPNTransport.self, forKey: .transport),
             wireGuard: saved.decodeIfPresent(WireGuardProfile.self, forKey: .wireGuard)?.validated(),
             rome: saved.decodeIfPresent(RomeSummary.self, forKey: .rome),
@@ -285,7 +309,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// This profile with 始终开启 set to `alwaysOn` and every other field unchanged.
     func withAlwaysOn(_ alwaysOn: Bool) throws -> VPNProfile {
         try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
+            host: host, altHosts: altHosts, transport: transport, wireGuard: wireGuard, rome: rome, port: port,
+            serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
@@ -301,7 +326,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// every other field unchanged. Throws when the server lacks that protocol.
     func withTransport(_ transport: VPNTransport) throws -> VPNProfile {
         try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
+            host: host, altHosts: altHosts, transport: transport, wireGuard: wireGuard, rome: rome, port: port,
+            serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
@@ -324,7 +350,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
     func migratingLocalNetworkDefault() throws -> VPNProfile? {
         guard localNetworkDefault < Self.currentLocalNetworkDefault, !blockLAN else { return nil }
         return try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
+            host: host, altHosts: altHosts, transport: transport, wireGuard: wireGuard, rome: rome, port: port,
+            serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: true, preventBypass: preventBypass,
             https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,

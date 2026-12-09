@@ -101,6 +101,9 @@ type tcpTerm struct {
 	hint      bool
 	spec      atomic.Pointer[termSpec]
 	firstDone atomic.Bool
+	// udp is Config.UDPTermination (UDP-TERM, udpterm.go); udpState is its routing, guarded by mu.
+	udp      bool
+	udpState udpTermState
 
 	mu    sync.Mutex
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
@@ -120,6 +123,7 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 		now: time.Now, after: time.AfterFunc}
 	t.standard.Store(cfg.Mode == ModeStandard)
 	t.hint = cfg.RelayGrantedSpeculative
+	t.udp = cfg.UDPTermination
 	return t
 }
 
@@ -129,6 +133,12 @@ func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.Clien
 		f.Bits = f.Bits.With(cuventransport.NegTrm)
 		if tcpTermSpeculative.Load() {
 			f.Bits = f.Bits.With(cuventransport.NegSpc) // tcpterm_speculative.go
+		}
+		if t.udpWanted() {
+			f.Bits = f.Bits.With(cuventransport.NegUtm) // udpterm.go
+			if cuventransport.UDPTermFECOn() {
+				f.Bits = f.Bits.With(cuventransport.NegUfec) // UDP-TERM loss repair (cuventransport/udpterm_fec.go)
+			}
 		}
 	}
 	return f
@@ -165,6 +175,8 @@ func (t *tcpTerm) reset() {
 	stack, stop := t.stack, t.stop
 	t.stack, t.stop = nil, nil
 	clear(t.flows)
+	clear(t.udpState.flows)
+	clear(t.udpState.seen)
 	t.mu.Unlock()
 	if stop != nil {
 		stop()
@@ -227,7 +239,7 @@ func (t *tcpTerm) route(packet []byte) bool {
 	}
 	key, syn, ok := parseTCP(packet)
 	if !ok {
-		return false
+		return t.udp && t.routeUDP(packet) // UDP-TERM (udpterm.go)
 	}
 	now := t.now()
 	t.mu.Lock()
@@ -272,10 +284,14 @@ func (t *tcpTerm) stackLocked() (*tunnel.Tunnel, error) {
 		return t.stack, nil
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	stack, err := tunnel.OpenRelay(ctx, tunnel.Relay{
+	relay := tunnel.Relay{
 		OpenTCP: t.openTCP,
 		OpenUDP: func() (tunnel.UDPSession, error) { return nil, errors.New("TCP-TERM carries TCP only") },
-	}, tunnel.Options{MTU: uint32(t.mtu), DialFirst: true})
+	}
+	if t.udp {
+		relay.OpenUDPFlow = t.openUDPFlow // UDP-TERM (udpterm.go)
+	}
+	stack, err := tunnel.OpenRelay(ctx, relay, tunnel.Options{MTU: uint32(t.mtu), DialFirst: true})
 	if err != nil {
 		stop()
 		return nil, err

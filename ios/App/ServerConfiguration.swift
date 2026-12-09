@@ -6,6 +6,9 @@ struct ServerDetails: Equatable, Sendable {
     let transport: VPNTransport
     let name: String?
     let host: String
+    /// Up to two additional numeric relay addresses (the code's "ha"); empty without them. Defaulted so existing
+    /// construction sites are unchanged.
+    var altHosts: [String] = []
     let port: Int
     let serverName: String?
     let certificatePin: String?
@@ -57,7 +60,7 @@ struct ServerDetails: Equatable, Sendable {
     /// with 始终开启 on.
     func defaultProfile() throws -> VPNProfile {
         try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
+            host: host, altHosts: altHosts, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             https3Camouflage: https3, certificatePin: certificatePin, name: name, alwaysOn: true,
             solomonSettings: ModeChoice.defaultSettings(allowing: allowedModes(solomon: true)),
             romeSettings: ModeChoice.defaultSettings(allowing: allowedModes(solomon: false))
@@ -119,7 +122,8 @@ extension ServerDetails {
 extension ServerDetails {
     init(profile: VPNProfile) {
         self.init(
-            transport: profile.transport, name: profile.name, host: profile.host, port: profile.port,
+            transport: profile.transport, name: profile.name, host: profile.host, altHosts: profile.altHosts,
+            port: profile.port,
             serverName: profile.serverName, certificatePin: profile.certificatePin,
             wireGuard: profile.wireGuard, https3: profile.https3Camouflage, rome: profile.rome
         )
@@ -153,7 +157,8 @@ extension ScannedConfiguration {
     init(payload: CuvenPayload, summarize: (String) throws -> String = RomeLink.coreSummary) throws {
         let rome = try payload.romeLink.map { try RomeLink.decode($0, summarize: summarize).summary }
         let server = ServerDetails(
-            transport: .cuvenWG, name: payload.name, host: payload.host, port: payload.port,
+            transport: .cuvenWG, name: payload.name, host: payload.host, altHosts: payload.altHosts,
+            port: payload.port,
             serverName: payload.serverName, certificatePin: payload.certificatePin,
             wireGuard: WireGuardProfile(
                 tunnelAddresses: payload.tunnelAddresses, peerPublicKey: payload.peerPublicKey
@@ -222,7 +227,7 @@ extension VPNProfile {
     /// protocol keeps its own settings block from `settings`.
     func withSwitches(of settings: VPNProfile) throws -> VPNProfile {
         try VPNProfile(
-            host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
+            host: host, altHosts: altHosts, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: settings.customDNSServers, useCustomDNS: settings.useCustomDNS,
             autoConnect: settings.autoConnect,
             requirePostQuantum: settings.transport == transport ? settings.requirePostQuantum : requirePostQuantum,
