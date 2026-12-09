@@ -145,6 +145,16 @@ func setInlineSend(s sender, on bool) {
 	}
 }
 
+// inlineSendMax is the most packets a batch sent inline holds: an upload's acknowledgements and a paced flow's
+// packets. A larger batch means the connection sends at a high rate, where a write may find the socket's buffer
+// full and wait; the send queue's goroutine waits for it instead, so the connection goes on handling packets.
+const inlineSendMax = 2
+
+// inlineSize reports whether p is a batch small enough to send inline.
+func inlineSize(p *udp.PacketBuffer, gsoSize uint16) bool {
+	return gsoSize == 0 || len(p.Data) <= inlineSendMax*int(gsoSize)
+}
+
 // sendInline writes p on the caller's goroutine, the connection's, which is the queue's only producer: with
 // nothing queued or being written (inflight is 0, and only Send raises it), no earlier packet can be overtaken. A
 // write error that Run would return is queued for Run to return. False when Run has stopped: Send then drops p as

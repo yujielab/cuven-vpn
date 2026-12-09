@@ -228,12 +228,13 @@ type Config struct {
 	// acknowledgements cost the peer less to receive and this side less to
 	// send; the advertised max_ack_delay does not change.
 	AckDecimation bool
-	// Cuven: patch 51. InlineSend writes a packet on the connection's
-	// goroutine when no earlier packet is queued or being written, instead of
-	// handing it to the send queue's goroutine: one goroutine wakeup fewer per
-	// batch of packets sent. A write that finds the socket's buffer full waits
-	// there, as the send queue's goroutine would. Packets leave in the same
-	// order.
+	// Cuven: patch 51. InlineSend writes a batch of at most 2 packets on the
+	// connection's goroutine when no earlier packet is queued or being
+	// written, instead of handing it to the send queue's goroutine: one
+	// goroutine wakeup fewer per small batch (acknowledgements, a paced
+	// flow's packets). Larger (GSO) batches, sent at high rates where the
+	// socket's buffer may fill, still go through the queue. Packets leave in
+	// the same order.
 	InlineSend bool
 	// Cuven: patch 37. ProbeCeiling, if positive, stops the growth of the
 	// interval between application-data PTO probes at this value (never

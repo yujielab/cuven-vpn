@@ -53,7 +53,7 @@ func newSendQueue(conn sendConn) sender {
 // Callers need to make sure that there's actually space in the send queue by calling WouldBlock.
 // Otherwise Send will panic.
 func (h *sendQueue) Send(p *udp.PacketBuffer, gsoSize uint16, ecn protocol.ECN) {
-	if h.inline && h.inflight.Load() == 0 && h.sendInline(p, gsoSize, ecn) { // Cuven: patch 51
+	if h.inline && h.inflight.Load() == 0 && inlineSize(p, gsoSize) && h.sendInline(p, gsoSize, ecn) { // Cuven: patch 51
 		return
 	}
 	h.inflight.Add(1)
