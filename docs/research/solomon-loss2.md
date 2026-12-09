@@ -114,9 +114,16 @@ so this cell has no in-process measurement. The bound:
   5.7 / 6.0 Mbit/s at 4 / 8 / 12 / 16 connections, against VLESS's 0.88. Each connection stays CUBIC, so the
   stripes answer loss as a browser does. Above the six connections a browser opens per host, the connection count
   itself becomes a tell.
-- **Download.** The relay's sockets already run BBR. The archived rows show 6.9–8.5 Mbit/s at 3 %, against 18.2 for
-  VLESS with a BBR server. The gap is the inner TCP's own recovery behind the outer TCP's head-of-line delay (the same
-  HyStart exit as rc, docs/research/solomon-loss.md §2).
+- **Download.** The relay's sockets already run BBR, and the HTTP/2 windows are not the limit (the client grants
+  4 MiB, the relay 1 MiB). The archived rows show 6.9–8.5 Mbit/s at 3 %, against 18.2 for VLESS with a BBR server.
+  The difference is termination: TCP-TERM is HTTP/3-only (mobile/experimental_tcpterm.go requires the HTTP/3
+  carrier), so on the TCP carrier the inner TCP always runs end to end over the outer TCP. The outer TCP repairs the
+  loss and the inner CUBIC sees head-of-line delay and leaves slow start early (the HyStart exit of rc,
+  docs/research/solomon-loss.md §2). VLESS terminates at the server and sends one BBR flow.
+  - Lever, 标准 only: TCP-TERM on the TCP carrier (the relay terminates the inner TCP and sends its bytes on the
+    carrier's HTTP/2 connection). Expected near VLESS-on-BBR. It is design work (TCP-TERM.md covers HTTP/3 only),
+    the sim cannot measure it (no outer TCP in process), and it changes nothing in 高安全, which never terminates.
+  - 高安全 on 优先TCP keeps the end-to-end limit by its own rule.
 
 Verdict: against Hysteria 2 (UDP) this cell cannot lead within the mode's rule (TCP carrier, kernel TCP on the
 device). Against TCP-only rivals the upload leads with stripes (about 3× at 6 connections, n=3, archive). The
