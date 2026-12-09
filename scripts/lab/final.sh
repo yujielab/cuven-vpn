@@ -74,8 +74,10 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 # their outputs into FINAL/standalone/. The hours are placeholders until each script's owner states them.
 # final-tell.sh: 0.1 h measured (N=100, two windows); needs Chromium on the host (CUVEN_CHROMIUM, default Playwright's
 # /opt/pw-browsers/chromium-1243) and a non-loopback IPv4 address.
+# final-idle.sh: 0.6 h estimated (N=3 repetitions side by side, three 600 s phases each, ≈32 min, plus the build;
+# a 20 s smoke took 2.7 min); needs the hysteria binary (CUVEN_HYSTERIA_BIN or build-rivals.sh's BIN).
 STANDALONE=${STANDALONE:-"
-  final-idle.sh:1.5 final-block.sh:1.0 final-tell.sh:0.1
+  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.1
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
