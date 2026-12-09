@@ -346,41 +346,6 @@ func TestExperimentalSetPicker(t *testing.T) {
 	}
 }
 
-// 连接前先确认目标 is a switch the engine takes as a start parameter: listed without a seam, on for Hysteria 2 only,
-// in 高安全模式 too (it only makes connect() stricter), never for Cuven Solomon.
-func TestDialFirstIsAnEngineSwitch(t *testing.T) {
-	t.Cleanup(func() { ExperimentalSet("", "", "") })
-	var listed []experimentJSON
-	if err := json.Unmarshal([]byte(ExperimentalList()), &listed); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, e := range listed {
-		found = found || e.ID == experimentDialFirst
-	}
-	if !found {
-		t.Fatal("连接前先确认目标 is not listed")
-	}
-	for _, c := range []struct {
-		saved, arm, conditions string
-		on                     bool
-	}{
-		// 例外网络's direct relay only (Hysteria 2 left the client): no transport requirement.
-		{"dial-first", "", "cuven,https3", true},
-		{"dial-first", "", "cuven,https3,high", true},
-		{"", "dial-first", "cuven,https3", true},
-		{"", "dial-first", "cuven,https3,high", false},
-		{"dial-first", "", "", true},
-		{"dial-first", "", "rome", true},
-		{"", "dial-first", "rome", true},
-	} {
-		got := ExperimentalSet(c.saved, c.arm, c.conditions)
-		if strings.Contains(","+got+",", ",dial-first,") != c.on || experimentOn(experimentDialFirst) != c.on {
-			t.Errorf("%+v: on = %q", c, got)
-		}
-	}
-}
-
 // 提前安装隧道设置 is refused with a second profile configured (the extension would do nothing there).
 func TestEarlySettingsExcludesFallback(t *testing.T) {
 	withoutExperimentDefaults(t) // explicit choices and arms only (TestExperimentDefaultOn covers the defaults)

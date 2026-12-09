@@ -185,9 +185,6 @@ func (e *romeEgress) dialer(addr netip.Addr, tcp bool) *net.Dialer {
 		if err != nil || !e.allowed(ap.Addr(), ap.Port(), tcp) {
 			return errProhibited
 		}
-		if cc := romeEgressCC(); tcp && cc != "" {
-			romeSetEgressCC(raw, cc)
-		}
 		return nil
 	}
 	return d
