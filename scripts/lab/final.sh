@@ -71,11 +71,12 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 #
 # Standalone scripts (scripts/lab/NAME, each called as NAME OUT, writing a summary .json or .md under OUT), with
 # their estimated hours: NAME:HOURS, separated by spaces or new lines. plan schedules them onto hosts, merge collects
-# their outputs into FINAL/standalone/. The hours are placeholders until each script's owner states them.
-# final-tell.sh: 0.1 h measured (N=100, two windows); needs Chromium on the host (CUVEN_CHROMIUM, default Playwright's
+# their outputs into FINAL/standalone/. final-tell.sh and final-block.sh are set (12/9); final-idle.sh's is
+# a placeholder until the idle session states it.
+# final-tell.sh: 0.1 h measured (N=100, two windows), scheduled at 0.5 h (lead, 12/9); needs Chromium on the host (CUVEN_CHROMIUM, default Playwright's
 # /opt/pw-browsers/chromium-1243) and a non-loopback IPv4 address.
 STANDALONE=${STANDALONE:-"
-  final-idle.sh:1.5 final-block.sh:1.0 final-tell.sh:0.1
+  final-idle.sh:1.5 final-block.sh:1.0 final-tell.sh:0.5
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
