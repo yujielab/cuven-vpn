@@ -448,6 +448,47 @@ type romeControl struct {
 
 	// room is the largest HTTP Datagram payload the path takes now (carrier Q with datagrams; nil otherwise).
 	room func() int
+
+	// exp:capband's batch (rome_goodput.go): whole capsules held for at most capBandHold, so the stream sends them
+	// in full packets rather than one capsule per FullPad-padded packet.
+	batch      []byte
+	batchTimer *time.Timer
+}
+
+// sendBatched queues one whole capsule in the batch and writes the batch once it holds capBandBatch bytes, or
+// capBandHold after its first capsule.
+func (c *romeControl) sendBatched(capsule []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errRomeDetached
+	}
+	c.batch = append(c.batch, capsule...)
+	if len(c.batch) >= capBandBatch {
+		return c.flushBatchLocked()
+	}
+	if c.batchTimer == nil {
+		c.batchTimer = time.AfterFunc(capBandHold, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if !c.closed {
+				_ = c.flushBatchLocked()
+			}
+		})
+	} else if len(c.batch) == len(capsule) {
+		c.batchTimer.Reset(capBandHold)
+	}
+	return nil
+}
+
+// flushBatchLocked writes the batch; c.mu is held.
+func (c *romeControl) flushBatchLocked() error {
+	if len(c.batch) == 0 {
+		return nil
+	}
+	err := c.write(c.batch)
+	c.batch = c.batch[:0]
+	return err
 }
 
 func (c *romeControl) send(b []byte) error {
@@ -492,7 +533,7 @@ func (c *romeControl) sendUDP(id uint64, payload []byte, fit *pmtufit.Fit) error
 	b := rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload)
 	if c.datagram != nil && c.room != nil && romeCapBand() && romeInPadBand(len(b), c.room()) {
 		RomeCapBand.Add(1)
-		return c.send(rome.AppendCapsule(make([]byte, 0, 16+len(b)), rome.CapsuleDatagram, b))
+		return c.sendBatched(rome.AppendCapsule(make([]byte, 0, 16+len(b)), rome.CapsuleDatagram, b))
 	}
 	if c.datagram != nil {
 		c.mu.Lock()

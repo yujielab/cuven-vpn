@@ -422,6 +422,16 @@ type tunnelConn struct {
 	overflow atomic.Int64
 	fit      *pmtufit.Fit // exp:fit: the inner flow's probes over the room are dropped; nil: off
 	capband  bool         // exp:capband (cuventransport.romeInPadBand's rule, with the 2-byte prefix the room counts)
+	batch    []byte       // capband's batch: flushed at 8 KiB or 3 ms after its first capsule, as the relay does
+	bt       *time.Timer
+}
+
+// flushBatch writes capband's batch; d.wmu is held.
+func (d *tunnelConn) flushBatch() {
+	if len(d.batch) > 0 {
+		_, _ = d.capsules.Write(d.batch)
+		d.batch = d.batch[:0]
+	}
 }
 
 type tunAddr struct{}
@@ -523,10 +533,22 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	if d.capband && d.capsules != nil {
 		pad := room - len(b)
 		if pad > 64 && pad <= cuventransport.FullPadReach && len(b)+d.prefix >= 1100 {
-			msg := make([]byte, 4+len(b))
-			msg[1], msg[2] = byte(len(b)>>8), byte(len(b))
-			copy(msg[4:], b)
-			_, _ = d.capsules.Write(msg)
+			first := len(d.batch) == 0
+			d.batch = append(d.batch, 0, byte(len(b)>>8), byte(len(b)), 0)
+			d.batch = append(d.batch, b...)
+			if len(d.batch) >= 8<<10 {
+				d.flushBatch()
+			} else if first {
+				if d.bt == nil {
+					d.bt = time.AfterFunc(3*time.Millisecond, func() {
+						d.wmu.Lock()
+						defer d.wmu.Unlock()
+						d.flushBatch()
+					})
+				} else {
+					d.bt.Reset(3 * time.Millisecond)
+				}
+			}
 			return len(b), nil
 		}
 	}
@@ -560,8 +582,16 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	return len(b), nil
 }
 
-func (d *tunnelConn) CuvenDropsOversize() bool         { return true }
-func (d *tunnelConn) Close() error                     { d.cancel(); return nil }
+func (d *tunnelConn) CuvenDropsOversize() bool { return true }
+func (d *tunnelConn) Close() error {
+	d.wmu.Lock()
+	if d.bt != nil {
+		d.bt.Stop()
+	}
+	d.wmu.Unlock()
+	d.cancel()
+	return nil
+}
 func (d *tunnelConn) LocalAddr() net.Addr              { return tunAddr{} }
 func (d *tunnelConn) SetDeadline(time.Time) error      { return nil }
 func (d *tunnelConn) SetReadDeadline(time.Time) error  { return nil }

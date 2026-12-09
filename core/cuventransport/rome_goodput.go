@@ -1,6 +1,8 @@
 package cuventransport
 
 import (
+	"time"
+
 	"github.com/quic-go/quic-go"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
@@ -57,6 +59,13 @@ func romeGoodputQUIC(config *quic.Config) {
 		config.AckDecimationLossPause = true
 	}
 }
+
+// capBandBatch and capBandHold bound exp:capband's batch: about six full packets, or 3 ms (at 20 Mbit/s a
+// 1252-byte payload arrives every 0.5 ms).
+const (
+	capBandBatch = 8 << 10
+	capBandHold  = 3 * time.Millisecond
+)
 
 // capBandSlack is the padding FullPad may add to a datagram before exp:capband sends the payload in a capsule.
 const capBandSlack = 64
