@@ -32,6 +32,8 @@ Sim defects found on the way (not product changes):
   spins in quic-go's `maybeSendAckOnlyPacket` without virtual time advancing (`SIM_NOMTU=1` lifts the limit). Whether
   a real path that black-holes PMTUD probes makes a busy loop in real time is not tested.
 - quic-go's BBRv1 on a bulk stream spins under synctest, so the Hysteria 2 arm uses Brutal.
+- Real-time runs: `SIM_NOMTU=1 SIM_PKT=1300` (a 1000-byte packet needs about 1120 B of carrier; at 1200 it falls back
+  to stream capsules). Some runs still livelock and are dropped by the driver's timeout; n is given per row.
 
 ## 1. 高安全 under loss: capped
 
@@ -70,35 +72,36 @@ of a BBR server, inside DESIGN19's baseline population of nginx, Caddy and quich
 That is a change to "高安全 stays on NewReno" for the download only, and is not a default until decided. M2 is fixed
 (solomon-privacy P6), so rc no longer separates data from cover.
 
-## 2. Real-time jitter under loss: the p95 threshold
+## 2. Real-time jitter under loss: BBRv1's PROBE_RTT, then the p95 threshold
 
-The lab's jitter is p95 − min of the round trips of the packets that arrive. A sender that repairs nothing (Brutal)
-loses its lost packets from the sample, so its p95 is the path's own spread (lab: 0.6 ms). A sender that recovers
-every packet adds each recovered packet to the sample late. Once the round-trip loss, about 2p, passes 5 %, p95 lands
-among the recovered packets and the jitter becomes the recovery delay:
+**The cause was not repair.** 标准 sends with BBRv1 both ways (自动's lossy pick: losstol, whose core is BBRv1, up;
+bb1 down). A 2 Mbit/s real-time flow is application-limited, its minimum RTT expires every 10 s, and PROBE_RTT cuts
+the window to four packets for 200 ms or more: at 250 packets per second the flow queues behind it and some of it
+is dropped. On a clean path that alone gives 标准 0.42 % loss and 145 ms jitter (n=1). The lab's 89 ms on the bursty
+cell, where recovered packets stay under 5 % and cannot reach p95, fits this and not repair.
 
-| Random loss per direction | Round-trip loss (2p) | Repairing sender's p95 lands on |
-|---|---|---|
-| 1 % | ≈2 % | the path's spread (a tie on jitter, a lead on loss) |
-| 3 % | ≈5.9 % | the recovery delay: a NACK resend, about an RTT (lab 89 ms) |
-| 10 % | ≈19 % | the recovery delay |
+quic-go patch 36's MinRTTConfirm (solcc `confirm`: an RTT sample within max(minRTT/32, 1 ms) of the minimum renews
+it, so PROBE_RTT is skipped while the path's queue is already empty) removes it. It is off in the product today; only
+the final lab row's CUVEN_R18_SOLCC sets it. In-process, 20 Mbit/s, 80 ms, random loss both ways, n=10 (fewer where
+runs hit the sim livelock below), loss % / jitter ms:
 
-In-process, Gilbert-Elliott bursts (lab `bursty`, ≈1.9 % per direction), n=1: 标准 0.00 % loss and 0.6 ms jitter;
-no repair (BBRv1 both ways) 4.8 % and 0.1 ms. At 3 % random loss, n=1: 标准 0.00 % and 88 ms, which reproduces the
-lab's 89 ms. The n=10 random-loss runs did not complete: with PMTUD live, even the no-repair arm shows 130–180 ms in
-the sim, far from the lab's 0.6 ms, so those runs are not evidence.
+| Arm | 1 % | 3 % | 10 % |
+|---|---|---|---|
+| 标准 shipped (confirm off) | 0.00 / 135 ± 15 (n=4) | all runs hung | 0.00 / 180 ± 107 (n=4) |
+| 标准 + confirm | 0.00 / 0.54 ± 0.15 (n=8) | 0.00 / 6.72 ± 1.37 (n=8) | 0.00 / 18.0 ± 1.4 (n=4) |
+| 标准 + drain + confirm | 0.00 / 0.46 ± 0.23 (n=7) | 0.00 / 6.40 ± 1.21 (n=7) | 0.00 / 18.3 ± 1.9 (n=4) |
+| no repair (BBRv1 + confirm; the Hysteria 2 shape) | 1.95 / 0.10 | 5.75 / 0.10 | 19.0 / 8.7 ± 4.5 (n=3) |
 
-What could lead, and what it costs (a decision for the lead, not built):
+`confirm` alone does it; `drain` adds nothing here and has a known fairness cost beside CUBIC, so the proposal is
+`confirm` alone, on both ends (the client's uploader and the relay's BBRv1 downlink).
 
-- **Recovery faster than the path's spread.** Only a copy sent back to back with the original can do that. At
-  20 Mbit/s a 1100-byte copy arrives 0.44 ms later, so p95 − min ≈ the spread + 0.44 ms against Brutal's spread alone.
-  At best that is a tie, and it costs 2× the flow's bytes. The relay sees only ciphertext and cannot pick out a
-  real-time flow, so the downlink copy would need a client hint (a NEG position and a message-length hint): a wire
-  change.
-- **A receiver-side constant hold for real-time flows.** Every packet of the flow is released at the sender's time +
-  D, with D covering one recovery (about an RTT + 20 ms, or a few ms with copies), so recovered and on-time packets
-  leave alike. Jitter goes to about 0 and loss stays 0, but latency rises by D. It needs sender timestamps in the
-  envelope (a wire change) and a relay-side hold for the uplink.
+**What remains is the p95 threshold.** The lab's jitter is p95 − min over the packets that arrive. A sender that
+repairs nothing loses its lost packets from the sample; one that recovers everything adds each recovered packet late.
+Once round-trip loss (≈2p) passes 5 %, p95 lands on the recovered packets and the jitter is the recovery delay: 6.7
+ms at 3 % (LOSSY-1's repair, well under an RTT) and 18 ms at 10 %. At 1 % (≈2 % round trip) 标准 is at the path's
+spread. Closing the rest would need a copy sent back to back with each packet (at best a tie, 2× the flow's bytes, a
+wire change for the downlink copy) or a receiver-side constant hold (jitter ≈0, latency + one recovery, sender
+timestamps on the wire). Neither is built.
 
 ## 3. 优先TCP under loss: bound by the device's kernel TCP
 
