@@ -1031,6 +1031,9 @@ test_tcp_term_default() {
     CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven --host 203.0.113.10 --single-device
     expect_grep '^ExecStart=.* -upstream 127\.0\.0\.1:51820 .* -tcp-termination( |$)' "$unit"
     expect_grep '^tcp_termination=1$' "$settings"
+    # UDP-TERM and its loss repair come with the TCP-TERM default (built into 标准, SGT 12/9).
+    expect_grep '^ExecStart=.* -tcp-termination -udp-termination -udp-termination-fec( |$)' "$unit"
+    expect_grep '^udp_termination=1$' "$settings"
     expect_status 0 install_cuven --no-tcp-termination
     expect_no_grep 'tcp-termination' "$unit"
     CUVEN_TCP_TERM_NEW_DEFAULT=1 expect_status 0 install_cuven
@@ -1152,8 +1155,11 @@ test_udp_term() {
     expect_grep '^udp termination \(experimental\): on$' "$env/out"
     expect_status 0 install_cuven
     expect_grep ' -udp-termination( |$)' "$unit"
-    # Turning TCP-TERM off while UDP-TERM is saved on is refused until UDP-TERM is turned off too.
-    expect_status 1 install_cuven --no-tcp-termination
+    # UDP-TERM follows TCP-TERM: turning TCP-TERM off turns it off too (built into 标准 with TCP-TERM, SGT 12/9).
+    expect_status 0 install_cuven --no-tcp-termination
+    expect_no_grep 'udp-termination' "$unit"
+    expect_grep '^udp_termination=0$' "$settings"
+    expect_status 0 install_cuven --tcp-termination --udp-termination
     expect_grep ' -udp-termination( |$)' "$unit"
     expect_status 0 install_cuven --no-udp-termination
     expect_no_grep 'udp-termination' "$unit"

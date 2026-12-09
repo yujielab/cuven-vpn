@@ -664,13 +664,14 @@ Options:
                     the server's TCP. On by default for new installations;
                     an existing installation keeps its setting
   --no-tcp-termination  turn it off
-  --udp-termination experimental, needs --tcp-termination: the relay also sends
-                    the UDP datagrams (DNS excepted) of 标准模式 clients that
-                    ask for it from its own sockets, under an egress policy
-                    and per-client caps. The relay then sees each UDP flow's
-                    destination address, port and datagrams (in its memory).
-                    Off by default; a rerun keeps the setting
-  --no-udp-termination  turn it off (the default)
+  --udp-termination needs --tcp-termination: the relay also sends the UDP
+                    datagrams (DNS excepted) of 标准模式 clients that ask for
+                    it from its own sockets, with loss repair, under an egress
+                    policy and per-client caps. The relay then sees each UDP
+                    flow's destination address, port and datagrams (in its
+                    memory). On by default with TCP termination for a new
+                    installation; a rerun keeps the setting
+  --no-udp-termination  turn it off
   --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
                     reconnects within 10 minutes); the connect request sent in
                     0-RTT has no forward secrecy. On by default for a new
@@ -1280,7 +1281,7 @@ resolve_options() {
     ((HAVE_PREVIOUS || OPT_NO_FLOW_DUP)) || FLOW_DUP=1
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
-    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
+    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0 UDP_TERM_DEFAULTED=0
     TCP_TERM_DEFAULTED=0
     if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
         TCP_TERM=1 TCP_TERM_DEFAULTED=1
@@ -1292,9 +1293,16 @@ resolve_options() {
     fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
-    # UDP-TERM (实验性, docs/design/UDP-TERM.md): opt-in, kept on rerun.
+    # UDP-TERM (docs/design/UDP-TERM.md): built into 标准 with TCP-TERM (lead, SGT 12/9). A new install turns it
+    # on with TCP-TERM, with its loss repair; an existing install keeps its saved choice. --no-udp-termination
+    # turns it off.
+    if ((!HAVE_PREVIOUS && TCP_TERM && !OPT_NO_UDP_TERM && !OPT_UDP_TERM)); then
+        UDP_TERM=1 UDP_TERM_DEFAULTED=1
+    fi
     ((OPT_UDP_TERM == 0)) || UDP_TERM=1
     ((OPT_NO_UDP_TERM == 0)) || UDP_TERM=0
+    # UDP-TERM follows TCP-TERM unless asked for by name: turning TCP-TERM off turns it off too.
+    ((TCP_TERM || OPT_UDP_TERM)) || UDP_TERM=0
     ((UDP_TERM == 0 || TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
     ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
     ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
@@ -1975,6 +1983,11 @@ check_relay_features() {
     if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
         warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
+    fi
+    if ((UDP_TERM && UDP_TERM_DEFAULTED)) && ! relay_has_flag udp-termination "$1"; then
+        warn "this relay build has no -udp-termination; UDP termination stays off (update the relay to turn it on)"
+        UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
@@ -2290,6 +2303,7 @@ write_unit() {
         ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
         warn "TCP termination needs -https3 and a loopback upstream; it stays off"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)); then
         [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
@@ -2300,6 +2314,10 @@ write_unit() {
     if ((UDP_TERM)); then
         ((TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
         arguments+=" -udp-termination"
+        # Its loss repair (NEG ufec) goes with it, on builds that have it.
+        if relay_has_flag udp-termination-fec; then
+            arguments+=" -udp-termination-fec"
+        fi
     fi
     # The relay's -early-data defaults on in newer builds, so "off" is passed
     # explicitly to any build that has the flag.

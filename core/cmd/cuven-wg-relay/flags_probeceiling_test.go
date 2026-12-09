@@ -22,11 +22,11 @@ func TestProbeCeilingFlag(t *testing.T) {
 	if err := apply("-https3"); err != nil || relayProbeCeiling != 0 {
 		t.Fatalf("default: %v, %v", relayProbeCeiling, err)
 	}
-	if relayCoverPauseSilent {
-		t.Fatal("-cover-pause-silent on by default")
+	if !relayCoverPauseSilent {
+		t.Fatal("-cover-pause-silent off by default (it is built in)")
 	}
-	if err := apply("-https3", "-cover-pause-silent"); err != nil || !relayCoverPauseSilent {
-		t.Fatalf("-cover-pause-silent: %v, %v", relayCoverPauseSilent, err)
+	if err := apply("-https3", "-cover-pause-silent=false"); err != nil || relayCoverPauseSilent {
+		t.Fatalf("-cover-pause-silent=false: %v, %v", relayCoverPauseSilent, err)
 	}
 	if err := apply("-https3", "-quic-probe-ceiling=200"); err != nil || relayProbeCeiling != 200*time.Millisecond {
 		t.Fatalf("200: %v, %v", relayProbeCeiling, err)

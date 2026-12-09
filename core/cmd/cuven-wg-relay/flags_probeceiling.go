@@ -44,7 +44,7 @@ func init() {
 	registerRelayExtension(relayExtension{
 		name: "cover-pause-silent",
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("cover-pause-silent", false,
+			on := fs.Bool("cover-pause-silent", true, // built in: reconnect after a 10 s outage 1602 → 82 ms (n=5)
 				"with -https3: pause a Solomon session's downstream cover while the client is silent (an outage)")
 			return func(_ *cuventransport.Negotiation, _ bool) error {
 				relayCoverPauseSilent = *on
