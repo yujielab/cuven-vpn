@@ -26,8 +26,6 @@ enum ExperimentalStart {
                    highSecurity: profile.highSecurity) + (fallback ? ["fallback"] : [])
     }
 
-    /// 连接前先确认目标 (core/mobile/experimental_dialfirst.go).
-    static let dialFirst = "dial-first"
     /// 提前安装隧道设置 (core/mobile/experimental_earlysettings.go).
     static let earlySettings = "early-settings"
     /// 唤醒后立即重连 (core/mobile/experimental_wakeredial.go).

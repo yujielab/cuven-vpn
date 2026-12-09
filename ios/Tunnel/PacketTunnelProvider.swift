@@ -375,8 +375,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.tickets = ticketGroup.map { SessionTicketKeychain(accessGroup: $0) }
         session.romeTickets = ticketGroup.map { SessionTicketKeychain.rome(accessGroup: $0) }
         session.lastStop = lastStop
-        // 连接前先确认目标: the 例外网络 layer's direct relay, and Cuven Rome's flows.
-        session.dialFirst = ExperimentalStart.isOn(ExperimentalStart.dialFirst, in: experimentsOn)
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
         session.wakeRedialEnabled = ExperimentalStart.isOn(ExperimentalStart.wakeRedial, in: experimentsOn)
@@ -447,7 +445,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             "ipv4": true,
             "ipv6": true,
             "mtu": TunnelConfiguration.mtu,
-            "dialFirst": session.dialFirst,
+            // 连接前先确认目标 was removed from the core: never on.
+            "dialFirst": false,
         ]
         guard let json = try? JSONSerialization.data(withJSONObject: config) else { return nil }
         var error: NSError?
@@ -565,7 +564,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let blockLAN = session.blockLAN
         let tunnelCC = session.tunnelCC
         let wakeRedial = session.wakeRedialEnabled
-        let dialFirst = session.dialFirst
         let tickets = session.tickets
         let romeTickets = session.romeTickets
         let shield = session.shield
@@ -583,8 +581,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // protocol's own (switchProtocol).
                 // 传输方式: the carrier order (Solomon over HTTPS/3; Rome: Q only / T first).
                 try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
-                // 连接前先确认目标 (实验性): Rome's flows are established only once CONNECT is answered.
-                engine.setDialFirst(dialFirst)
                 // 隧道拥塞控制 (实验性): the engine applies it only over Solomon's HTTPS/3. Not a reason to
                 // fail the connection: an engine that refuses keeps NewReno.
                 try? engine.setTunnelCC(tunnelCC)
@@ -1459,8 +1455,6 @@ private final class Session {
             rome?.save(engine.romeTickets())
         }
     }
-    /// 连接前先确认目标 (实验性), as the core accepted it for this session.
-    var dialFirst = false
     /// 提前安装隧道设置 (实验性, REL-5), as the core accepted it for this session.
     var earlySettingsEnabled = false
     /// 唤醒后立即重连 is on for this connection (ExperimentalSet's result).
