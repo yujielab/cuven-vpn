@@ -169,6 +169,9 @@ type packetPacker struct {
 	planned           bool
 	// Cuven: handshakePolicy is Config.HandshakeSizePolicy (patch 13).
 	handshakePolicy PacketSizePolicy
+	// Cuven: flightSizes are the wire sizes of the next ack-eliciting 1-RTT packets sent alone in a datagram, set by
+	// Conn.ReleaseFlight (patch 55); each such packet takes the first one, ahead of sizePolicy.
+	flightSizes []int
 }
 
 var _ packer = &packetPacker{}
@@ -314,7 +317,7 @@ func (p *packetPacker) packConnectionClose(
 		if encLevel == protocol.Encryption1RTT {
 			// Cuven: patch 11 pads a 1-RTT CONNECTION_CLOSE alone in its datagram.
 			var padding protocol.ByteCount
-			if p.sizePolicy != nil && numLongHdrPackets == 0 {
+			if p.padsOneRTT() && numLongHdrPackets == 0 {
 				padding = p.policyPadding(size, maxPacketSize, payloads[i])
 			}
 			shp, err := p.appendShortHeaderPacket(buffer, connID, oneRTTPacketNumber, oneRTTPacketNumberLen, keyPhase, payloads[i], padding, maxPacketSize, sealers[i], false, v)
@@ -522,7 +525,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 	} else if oneRTTPayload.length > 0 {
 		// Cuven: patch 11 pads a 1-RTT packet that has the datagram to itself.
 		var padding protocol.ByteCount
-		if p.sizePolicy != nil && len(packet.longHdrPackets) == 0 {
+		if p.padsOneRTT() && len(packet.longHdrPackets) == 0 {
 			padding = p.policyPadding(size, maxSize, oneRTTPayload)
 		} else if handshakePadding > 0 { // Cuven: patch 13
 			padding = handshakePadding
@@ -572,7 +575,7 @@ func (p *packetPacker) appendPacket(
 
 	// Cuven: patch 11, the packet size policy pads 1-RTT packets.
 	var padding protocol.ByteCount
-	if p.sizePolicy != nil {
+	if p.padsOneRTT() {
 		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
 	}
 	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, kp, pl, padding, maxPacketSize, sealer, false, v)
@@ -675,7 +678,7 @@ func (p *packetPacker) AppendBypassPacket(
 		return shortHeaderPacket{}, errNothingToPack
 	}
 	var padding protocol.ByteCount
-	if p.sizePolicy != nil { // patch 11 pads bypass packets like any other
+	if p.padsOneRTT() { // patch 11 pads bypass packets like any other
 		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(sealer.Overhead()), maxPacketSize, pl)
 	}
 	return p.appendShortHeaderPacket(buf, connID, pn, pnLen, sealer.KeyPhase(), pl, padding, maxPacketSize, sealer, false, v)
@@ -685,8 +688,29 @@ func (p *packetPacker) AppendBypassPacket(
 // size of a 1-RTT packet of the given size and returns the PADDING it needs,
 // clamped so that the packet neither shrinks nor exceeds maxPacketSize.
 func (p *packetPacker) policyPadding(size, maxPacketSize protocol.ByteCount, pl payload) protocol.ByteCount {
+	if len(p.flightSizes) > 0 && (pl.ack == nil || len(pl.frames) > 0 || len(pl.streamFrames) > 0) { // Cuven: patch 55
+		target := protocol.ByteCount(p.flightSizes[0])
+		p.flightSizes = p.flightSizes[1:]
+		if target > 0 { // 0: the size policy decides this packet
+			if target <= size || size >= maxPacketSize {
+				return 0
+			}
+			return min(target, maxPacketSize) - size
+		}
+	}
+	if p.sizePolicy == nil {
+		return 0
+	}
 	return p.paddingFor(p.sizePolicy, size, maxPacketSize, pl)
 }
+
+// Cuven: setFlightSizes and flightSizesLeft are patch 55's (Conn.ReleaseFlight); run loop only.
+func (p *packetPacker) setFlightSizes(sizes []int) { p.flightSizes = sizes }
+func (p *packetPacker) flightSizesLeft() int       { return len(p.flightSizes) }
+
+// Cuven: padsOneRTT says whether a 1-RTT packet alone in its datagram may be padded (patch 11's policy, or patch 55's
+// flight sizes).
+func (p *packetPacker) padsOneRTT() bool { return p.sizePolicy != nil || len(p.flightSizes) > 0 }
 
 // Cuven: paddingFor asks policy (patch 11 or 13) for the size of a datagram.
 func (p *packetPacker) paddingFor(policy PacketSizePolicy, size, maxPacketSize protocol.ByteCount, pl payload) protocol.ByteCount {
@@ -1289,7 +1313,7 @@ func (p *packetPacker) packPTOProbePacket1RTT(maxPacketSize protocol.ByteCount, 
 	}
 	// Cuven: patch 11 pads probe packets like every other 1-RTT packet.
 	var padding protocol.ByteCount
-	if p.sizePolicy != nil {
+	if p.padsOneRTT() {
 		padding = p.policyPadding(p.shortHeaderPacketLength(connID, pnLen, pl)+protocol.ByteCount(s.Overhead()), maxPacketSize, pl)
 	}
 	buffer := udp.GetPacketBuffer()

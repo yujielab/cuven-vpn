@@ -190,7 +190,9 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 45 | a jittered probe ceiling (`Config.ProbeCeilingJitter`: patch 37's capped intervals drawn uniformly over ceiling ± jitter; Cuven Solomon's 断网快速恢复) | solomon (reconnect) | landed |
 | 46 | — | — | free |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
-| 48–99 | — | — | free |
+| 48–54 | — | — | free |
+| 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
+| 56–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 

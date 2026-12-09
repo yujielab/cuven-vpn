@@ -217,6 +217,16 @@ type Conn struct {
 	ctxCancel             context.CancelCauseFunc
 	handshakeCompleteChan chan struct{}
 
+	// Cuven: patch 55 (Config.FlightHold). flightHoldUntil is set while the first post-handshake flight is held
+	// (run loop only); flightRelease carries ReleaseFlight's sizes to the run loop; flightSent is closed once the
+	// released flight was sent (or nothing was held); flightPings is the number of PING packets still owed to the
+	// released sizes.
+	flightHoldUntil monotime.Time
+	flightRelease   chan []int
+	flightSent      chan struct{}
+	flightSentOnce  sync.Once
+	flightPings     int
+
 	undecryptablePackets          []receivedPacketWithChecksum // undecryptable packets, waiting for a change in encryption level
 	undecryptablePacketsToProcess []receivedPacketWithChecksum
 
@@ -639,6 +649,8 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.ccRequests = make(chan ccRequest, 1)         // Cuven: patch 19
 	c.resumeRequests = make(chan resumeRequest, 1) // Cuven: LOSSY-5
 	c.handshakeCompleteChan = make(chan struct{})
+	c.flightRelease = make(chan []int, 1) // Cuven: patch 55
+	c.flightSent = make(chan struct{})
 
 	now := monotime.Now()
 	c.lastPacketReceivedTime = now
@@ -831,10 +843,31 @@ runLoop:
 			break runLoop
 		}
 
+		released := false
+		if !c.flightHoldUntil.IsZero() { // Cuven: patch 55
+			select {
+			case sizes := <-c.flightRelease:
+				c.releaseFlight(sizes)
+				released = true
+			default:
+				if now.Before(c.flightHoldUntil) {
+					c.blocked = blockModeNone
+					c.pacingDeadline = c.flightHoldUntil
+					continue
+				}
+				c.releaseFlight(nil)
+				released = true
+			}
+		}
+
 		c.blocked = blockModeNone // sending might set it back to true if we're congestion limited
 		if err := c.triggerSending(now); err != nil {
 			c.setCloseError(&closeError{err: err})
 			break runLoop
+		}
+		if released || c.flightPings > 0 { // Cuven: patch 55
+			c.flightSentOnce.Do(func() { close(c.flightSent) })
+			c.owePing()
 		}
 		if c.sendQueue.WouldBlock() {
 			// The send queue is still busy sending out packets. Wait until there's space to enqueue new packets.
@@ -1089,6 +1122,11 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 
 func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 	defer close(c.handshakeCompleteChan)
+	if c.config.FlightHold > 0 { // Cuven: patch 55
+		c.flightHoldUntil = now.Add(c.config.FlightHold)
+	} else {
+		c.flightSentOnce.Do(func() { close(c.flightSent) })
+	}
 	// Once the handshake completes, we have derived 1-RTT keys.
 	// There's no point in queueing undecryptable packets for later decryption anymore.
 	c.undecryptablePackets = nil
@@ -3292,6 +3330,48 @@ func (c *Conn) newFlowController(id protocol.StreamID) *streamFlowController {
 }
 
 // scheduleSending signals that we have data for sending
+// Cuven: ReleaseFlight ends Config.FlightHold's hold (patch 55): the held flight leaves at once, and its next
+// ack-eliciting 1-RTT packets sent alone in a datagram are padded to sizes, in order (clamped to the path's maximum;
+// one that is already larger keeps its size; 0 leaves the packet to Config.PacketSizePolicy). Sizes no packet of the flight used go out as PING packets of those
+// sizes, so the flight has as many datagrams as sizes. The returned channel is closed once the flight was sent; it
+// is closed already when nothing was held. Only the first call counts. Safe for concurrent use.
+func (c *Conn) ReleaseFlight(sizes []int) <-chan struct{} {
+	select {
+	case c.flightRelease <- slices.Clone(sizes):
+		c.scheduleSending()
+	default:
+	}
+	return c.flightSent
+}
+
+// Cuven: flightPacker is the packer's side of patch 55 (an assertion, so the packer mock stays upstream's).
+type flightPacker interface {
+	setFlightSizes([]int)
+	flightSizesLeft() int
+}
+
+// Cuven: releaseFlight ends the hold in the run loop (patch 55).
+func (c *Conn) releaseFlight(sizes []int) {
+	c.flightHoldUntil = 0
+	if fp, ok := c.packer.(flightPacker); ok {
+		fp.setFlightSizes(sizes)
+		c.flightPings = len(sizes)
+	}
+}
+
+// Cuven: owePing queues a PING for the next flight size no packet used (patch 55), one per round of the run loop.
+func (c *Conn) owePing() {
+	c.flightPings = 0
+	if fp, ok := c.packer.(flightPacker); ok {
+		c.flightPings = fp.flightSizesLeft()
+	}
+	if c.flightPings == 0 {
+		return
+	}
+	c.framer.QueueControlFrame(&wire.PingFrame{})
+	c.scheduleSending()
+}
+
 func (c *Conn) scheduleSending() {
 	select {
 	case c.sendingScheduled <- struct{}{}:

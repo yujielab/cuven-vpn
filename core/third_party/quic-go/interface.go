@@ -323,6 +323,12 @@ type Config struct {
 	// Handshake. A Handshake CONNECTION_CLOSE keeps upstream's size, and
 	// datagrams with an Initial are already padded to the Initial size.
 	HandshakeSizePolicy PacketSizePolicy
+	// Cuven: FlightHold, if positive, holds everything this side would send once its handshake completes (ACKs
+	// included) until Conn.ReleaseFlight is called or FlightHold has passed, so the application's first answer
+	// leaves in one flight with the handshake's last packets (patch 55). On a client the held flight carries the
+	// handshake's Finished: 1-RTT data written before the release rides in the padded datagram with it. Zero is
+	// upstream.
+	FlightHold time.Duration
 	// Cuven: ServerHelloTap, if set on a server, is given the complete first
 	// ClientHello (the Initial CRYPTO data, before the TLS stack sees it)
 	// and decides once which tls.Config the connection uses and whether its
