@@ -87,8 +87,9 @@ func TestH3LossLab(t *testing.T) {
 			env := perfStart(t, p)
 			mbit = h3LossRun(t, env, 3*time.Second, measure)
 			k := env.client.Counters()
-			c = fmt.Sprintf("client capsules %d datagrams %d; relay capsules %d dropped %d", k.CapsulesSent, k.DatagramsSent,
-				rc.CarrierCapsulesSent.Load(), rc.CarrierCapsuleDropped.Load())
+			c = fmt.Sprintf("client capsules %d datagrams %d; relay capsules %d dropped %d; downlink bb1 %d withdrawn %d trm-lt %d",
+				k.CapsulesSent, k.DatagramsSent, rc.CarrierCapsulesSent.Load(), rc.CarrierCapsuleDropped.Load(),
+				rc.CarrierDownlinkBBR1.Load(), rc.CarrierDownlinkWithdrawn.Load(), rc.CCTrmLossTol.Load())
 		})
 		if mbit < collapse {
 			collapsed++
