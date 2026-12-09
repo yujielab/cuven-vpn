@@ -347,6 +347,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         Self.importModules(credential: credential)
         // Nothing is switched on by hand: no saved ids and no arm, so only the core's own defaults for
         // this configuration apply.
+        // Cuven Solomon's own 模式 (标准, 智能 or 高安全) for the core, before the start; the strictest of it and
+        // the conditions below wins. A core that refuses it keeps its old behaviour, which only the
+        // conditions describe.
+        try? MobileSetSolomonMode(ModeChoice(profile.solomonSettings).rawValue)
         let experimentsOn = MobileExperimentalSet("", "", ExperimentalStart.conditions(profile).joined(separator: ","))
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
