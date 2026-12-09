@@ -18,6 +18,9 @@ type bottleneck struct {
 	delay time.Duration
 	limit int
 	loss  float64 // random loss before the queue, as the lab's emulate link drops (the loss paths)
+	// police is a token bucket before the queue (the policed path: 10 Mbit/s, 30 KB on a 50 Mbit/s line); 0: none.
+	police, burst, tokens float64
+	filled                time.Time
 
 	mu      sync.Mutex
 	departs []depart // packets in the queue, by the time each leaves it
@@ -48,6 +51,19 @@ func (b *bottleneck) admit(now time.Time, n int) (time.Time, bool) {
 	defer b.mu.Unlock()
 	if b.loss > 0 && mrand.Float64() < b.loss {
 		return time.Time{}, false
+	}
+	if b.police > 0 {
+		if b.filled.IsZero() {
+			b.tokens = b.burst
+		} else {
+			b.tokens = min(b.burst, b.tokens+b.police*now.Sub(b.filled).Seconds())
+		}
+		b.filled = now
+		if b.tokens < float64(n) {
+			b.dropped++
+			return time.Time{}, false
+		}
+		b.tokens -= float64(n)
 	}
 	i := 0
 	for i < len(b.departs) && !b.departs[i].at.After(now) {

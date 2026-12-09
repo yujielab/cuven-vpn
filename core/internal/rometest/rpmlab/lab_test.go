@@ -163,8 +163,20 @@ func newLabOn(t *testing.T, sender string, queue int, carrier romeclient.Carrier
 		return c
 	}
 	udp, upstream := listen(), listen()
-	p := newPath(newBottleneck(labRate, labOWD, queue), newBottleneck(labRate, labOWD, queue))
-	p.up.loss, p.down.loss = labLoss, labLoss
+	rate, owd := int64(labRate), labOWD
+	if labCur.owd > 0 {
+		owd = labCur.owd
+	}
+	if labCur.police > 0 {
+		rate = 50_000_000 // the policed path: a 10 Mbit/s policer on a 50 Mbit/s line
+	}
+	p := newPath(newBottleneck(rate, owd, queue), newBottleneck(rate, owd, queue))
+	for _, b := range []*bottleneck{p.up, p.down} {
+		b.loss = labCur.loss
+		if labCur.police > 0 {
+			b.police, b.burst = labCur.police/8, 30_000
+		}
+	}
 	var tcp net.Listener
 	var ns string
 	if carrier == romeclient.CarrierT {
@@ -367,16 +379,22 @@ func measureRPM(t *testing.T, lb *lab, dir string) (rpmResult, error) {
 }
 
 type labPath struct {
-	name  string
-	queue int
-	loss  float64
+	name   string
+	queue  int
+	loss   float64
+	owd    time.Duration // one-way delay; 0: labOWD
+	police float64       // bits per second of a token bucket before the queue; 0: none
 }
 
-var labPaths = []labPath{{"clean", labBDP, 0}, {"bloat", labRate / 8, 0},
-	{"loss1", labBDP, 0.01}, {"loss3", labBDP, 0.03}, {"loss10", labBDP, 0.10}}
+var labPaths = []labPath{{name: "clean", queue: labBDP}, {name: "bloat", queue: labRate / 8},
+	{name: "loss1", queue: labBDP, loss: 0.01}, {name: "loss3", queue: labBDP, loss: 0.03},
+	{name: "loss10", queue: labBDP, loss: 0.10},
+	{name: "rtt150", queue: labRate / 8 * 150 / 1000, owd: 75 * time.Millisecond},
+	{name: "rtt300", queue: labRate / 8 * 300 / 1000, owd: 150 * time.Millisecond},
+	{name: "policed", queue: 50_000_000 / 8 * 80 / 1000, police: 10_000_000}}
 
-// labLoss is the running path's random loss each way (newLabOn reads it; testRPM sets it per path).
-var labLoss float64
+// labCur is the running path (newLabOn reads its loss, delay and policer; testRPM sets it per path).
+var labCur labPath
 
 func setExp(t *testing.T, csv string) {
 	exp.Set(csv)
@@ -390,9 +408,9 @@ func TestRPMCarrierT(t *testing.T) { testRPM(t, romeclient.CarrierT, "T ") }
 
 func testRPM(t *testing.T, carrier romeclient.CarrierKind, tag string) {
 	dirs := pick("RPMLAB_DIRS", []string{"idle", "down", "up"}, func(s string) string { return s })
-	t.Cleanup(func() { labLoss = 0 })
+	t.Cleanup(func() { labCur = labPath{} })
 	for _, p := range pick("RPMLAB_PATHS", labPaths, func(p labPath) string { return p.name }) {
-		labLoss = p.loss
+		labCur = p
 		for _, dir := range dirs {
 			for _, r := range pick("RPMLAB_ROWS", rows, func(r row) string { return r.name }) {
 				t.Run(p.name+"/"+dir+"/"+r.name, func(t *testing.T) {
@@ -410,9 +428,9 @@ func testRPM(t *testing.T, carrier romeclient.CarrierKind, tag string) {
 						rpms = append(rpms, res.rpm)
 						line += fmt.Sprintf("  [%.0f: p50 %.1f p90 %.0f ms, queue p50 up %.1f down %.1f, rest %.1f ms, %.1f Mbit/s]",
 							res.rpm, ms(res.median), ms(res.p90), res.qUp, res.qDown,
-							ms(res.median)-ms(2*labOWD)-res.qUp-res.qDown, res.mbit)
+							ms(res.median)-ms(2*max(labOWD, p.owd))-res.qUp-res.qDown, res.mbit)
 					}
-					t.Logf(tag+"RPM %-5s %-4s %-14s median %4.0f of 750 (n=%d)%s", p.name, dir, r.name, median(rpms), len(rpms), line)
+					t.Logf(tag+"RPM %-5s %-4s %-14s median %4.0f of %.0f (n=%d)%s", p.name, dir, r.name, median(rpms), 60000/ms(2*max(labOWD, p.owd)), len(rpms), line)
 				})
 			}
 		}
