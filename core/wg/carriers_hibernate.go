@@ -2,7 +2,6 @@ package wg
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -191,13 +190,4 @@ func (m *carrierManager) hibernateResume(ctx context.Context, s *supervisor) {
 		m.sendData(data)
 	}
 	drain(m.hib.wakeCh)
-}
-
-// hibDebug traces hibernation events to stderr (CUVEN_HIB_DEBUG, lab only).
-var hibDebug = os.Getenv("CUVEN_HIB_DEBUG") != ""
-
-func dbg(format string, args ...any) {
-	if hibDebug {
-		fmt.Fprintf(os.Stderr, time.Now().Format("05.000 ")+format+"\n", args...)
-	}
 }

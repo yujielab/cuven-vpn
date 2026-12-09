@@ -1,0 +1,28 @@
+=== RUN   TestCCLab
+    lab_test.go:393: bloat-up       std-bbr1     run 1: RPM   431  goodput 18.64 Mbit/s  queue   58.8 ms  lost 0
+    lab_test.go:393: bloat-up       std-losstol  run 1: RPM   435  goodput 18.65 Mbit/s  queue   58.4 ms  lost 0
+    lab_test.go:393: bloat-up       dc-bbr1      run 1: RPM   672  goodput 19.15 Mbit/s  queue    7.3 ms  lost 0
+    lab_test.go:393: bloat-up       dc-losstol   run 1: RPM   676  goodput 19.16 Mbit/s  queue    6.5 ms  lost 0
+    lab_test.go:393: bloat-up       std-bbr1     run 2: RPM   429  goodput 18.57 Mbit/s  queue   60.9 ms  lost 0
+    lab_test.go:393: bloat-up       std-losstol  run 2: RPM   436  goodput 18.60 Mbit/s  queue   58.6 ms  lost 0
+    lab_test.go:393: bloat-up       dc-bbr1      run 2: RPM   684  goodput 19.18 Mbit/s  queue    6.5 ms  lost 0
+    lab_test.go:393: bloat-up       dc-losstol   run 2: RPM   680  goodput 19.14 Mbit/s  queue    6.3 ms  lost 0
+    lab_test.go:393: bloat-up       std-bbr1     run 3: RPM   421  goodput 18.59 Mbit/s  queue   62.2 ms  lost 0
+    lab_test.go:393: bloat-up       std-losstol  run 3: RPM   428  goodput 18.64 Mbit/s  queue   69.8 ms  lost 0
+    lab_test.go:393: bloat-up       dc-bbr1      run 3: RPM   677  goodput 19.18 Mbit/s  queue    6.2 ms  lost 0
+    lab_test.go:393: bloat-up       dc-losstol   run 3: RPM   678  goodput 19.18 Mbit/s  queue    6.0 ms  lost 0
+    lab_test.go:401: SUMMARY bloat-up       std-bbr1     n=3  RPM  426.9 [ 420.7– 431.3]  Mbit/s   18.6 [  18.6–  18.6]  queue ms   60.7 [  58.8–  62.2]
+    lab_test.go:401: SUMMARY bloat-up       std-losstol  n=3  RPM  433.3 [ 428.2– 436.5]  Mbit/s   18.6 [  18.6–  18.6]  queue ms   62.3 [  58.4–  69.8]
+    lab_test.go:401: SUMMARY bloat-up       dc-bbr1      n=3  RPM  677.7 [ 672.2– 683.7]  Mbit/s   19.2 [  19.2–  19.2]  queue ms    6.7 [   6.2–   7.3]
+    lab_test.go:401: SUMMARY bloat-up       dc-losstol   n=3  RPM  678.0 [ 675.8– 680.5]  Mbit/s   19.2 [  19.1–  19.2]  queue ms    6.2 [   6.0–   6.5]
+    lab_test.go:393: bloat-down     std-bbr1     run 1: RPM   435  goodput 18.64 Mbit/s  queue   58.7 ms  lost 0
+    lab_test.go:393: bloat-down     std-losstol  run 1: RPM   420  goodput 18.59 Mbit/s  queue   62.5 ms  lost 0
+    lab_test.go:393: bloat-down     dc-bbr1      run 1: RPM   679  goodput 19.17 Mbit/s  queue    5.8 ms  lost 0
+    lab_test.go:393: bloat-down     dc-losstol   run 1: RPM   667  goodput 19.16 Mbit/s  queue    6.7 ms  lost 0
+    lab_test.go:393: bloat-down     std-bbr1     run 2: RPM   439  goodput 18.58 Mbit/s  queue   56.3 ms  lost 0
+    lab_test.go:393: bloat-down     std-losstol  run 2: RPM   426  goodput 18.60 Mbit/s  queue   61.7 ms  lost 0
+    lab_test.go:393: bloat-down     dc-bbr1      run 2: RPM   681  goodput 19.18 Mbit/s  queue    5.7 ms  lost 0
+    lab_test.go:393: bloat-down     dc-losstol   run 2: RPM   677  goodput 19.18 Mbit/s  queue    6.0 ms  lost 0
+    lab_test.go:393: bloat-down     std-bbr1     run 3: RPM   429  goodput 18.58 Mbit/s  queue   59.9 ms  lost 0
+    lab_test.go:393: bloat-down     std-losstol  run 3: RPM   440  goodput 18.64 Mbit/s  queue   56.3 ms  lost 0
+    lab_test.go:393: bloat-down     dc-bbr1      run 3: RPM   680  goodput 19.18 Mbit/s  queue    5.9 ms  lost 0
