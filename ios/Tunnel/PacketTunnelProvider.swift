@@ -350,7 +350,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // Cuven Solomon's own 模式 (标准, 智能 or 高安全) for the core, before the start; the strictest of it and
         // the conditions below wins. A core that refuses it keeps its old behaviour, which only the
         // conditions describe.
-        try? MobileSetSolomonMode(ModeChoice(profile.solomonSettings).rawValue)
+        // A top-level gomobile function: its error comes back through the pointer. Not a reason to fail the start.
+        var modeError: NSError?
+        _ = MobileSetSolomonMode(ModeChoice(profile.solomonSettings).rawValue, &modeError)
         let experimentsOn = MobileExperimentalSet("", "", ExperimentalStart.conditions(profile).joined(separator: ","))
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
@@ -375,6 +377,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.tickets = ticketGroup.map { SessionTicketKeychain(accessGroup: $0) }
         session.romeTickets = ticketGroup.map { SessionTicketKeychain.rome(accessGroup: $0) }
         session.hints = ticketGroup.map { SessionTicketKeychain.hints(accessGroup: $0) }
+        session.alternates = ticketGroup.map { SessionTicketKeychain.alternates(accessGroup: $0) }
         session.lastStop = lastStop
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
@@ -568,6 +571,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let tickets = session.tickets
         let romeTickets = session.romeTickets
         let hints = session.hints
+        let alternates = session.alternates
         let shield = session.shield
         let path = session.path
         // What this engine's first sockets bind to, for the first path update after the routes
@@ -598,11 +602,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 MobileSetRelayGrantedSpeculative(ServerHints.decode(hints?.read()).speculativeGranted)
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
-                // Multi-pinned-IP: hand the core the relay's alternate addresses (the code's "ha" field) so its
-                // REL-A address race can fail over to them in EVERY mode — including 高安全/智能, where the
-                // endpoints stay numeric. Empty string ⇒ unchanged single-endpoint behaviour. Not a reason to fail
-                // the connection.
-                try? engine.setAlternateEndpoints(connection.profile.alternateEndpointsString)
+                // The relay's alternate addresses, as the server sent them inside the tunnel at the last connect
+                // (codes no longer carry them). Empty: the core's single-endpoint behaviour. Not a reason to
+                // fail the connection.
+                let stored = alternates?.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                try? engine.setAlternateEndpoints(stored)
                 // Records the physical path the first sockets bind to; an idle engine returns false.
                 if let path { _ = self.report(path, to: engine) }
                 let profile = connection.profile
@@ -1455,6 +1459,8 @@ private final class Session {
     var romeTickets: SessionTicketKeychain?
     /// Where what the server granted is kept between connections (`ServerHints`).
     var hints: SessionTicketKeychain?
+    /// Where the alternate relay addresses the server sent in the tunnel are kept between connections.
+    var alternates: SessionTicketKeychain?
     /// 诊断's 「上次结束」 record (nil without the credential's access group).
     var lastStop: LastStopKeychain?
 
@@ -1465,10 +1471,19 @@ private final class Session {
         let rome = current.romeLink != nil ? romeTickets : nil
         guard solomon != nil || rome != nil else { return nil }
         // The grant is Cuven Solomon's: read it only while a Solomon session is the live one.
-        let hints = current.solomon != nil && current.profile.transport != .rome ? hints : nil
+        let solomonLive = current.solomon != nil && current.profile.transport != .rome
+        let hints = solomonLive ? hints : nil
+        let alternates = solomonLive ? alternates : nil
         return { engine in
             solomon?.save(engine.sessionTickets())
             rome?.save(engine.romeTickets())
+            if let alternates {
+                // "" means the server has none: clear what was kept. An error (no carrier yet, or the feature
+                // off) keeps it.
+                if let learned = try? engine.learnedAlternateEndpoints(), learned.utf8.count <= 512 {
+                    alternates.save(learned.isEmpty ? nil : Data(learned.utf8))
+                }
+            }
             if let hints {
                 // Only a grant is written: the engine also answers false while no carrier is up (as at a stop),
                 // which says nothing about the server. A server that stops granting simply refuses the first

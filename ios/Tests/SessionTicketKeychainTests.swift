@@ -56,7 +56,7 @@ final class SessionTicketKeychainTests: XCTestCase {
         XCTAssertEqual(rome[kSecAttrService as String] as? String, "dev.cuven.vpn.rome-tickets")
         XCTAssertNil(rome[kSecAttrAccessGroup as String])
         let shared = try String(contentsOf: root.appendingPathComponent("ios/Shared/SessionTicketKeychain.swift"), encoding: .utf8)
-        XCTAssertTrue(shared.contains("for service in [service, romeService, hintsService]"), "removeAll removes Rome's and the hints item too")
+        XCTAssertTrue(shared.contains("for service in [service, romeService, hintsService, alternatesService]"), "removeAll removes Rome's and the hints item too")
     }
 
     func testTheBoundIsTheCoresExportAndTheProfileKey() {

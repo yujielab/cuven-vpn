@@ -16,6 +16,7 @@ open class MobileEngine {
     open func pathAtRisk() -> Bool { false }
     open func setObfuscationLevel(_ level: Int64) throws {}
     open func relayGrantedSpeculative() -> Bool { false }
+    open func learnedAlternateEndpoints() throws -> String { "" }
     open func setAlternateEndpoints(_ endpoints: String?) throws {}
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}
@@ -102,7 +103,7 @@ public func MobileModulesList() -> String { "[]" }
 public func MobileModulesImport(_ blob: Data?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobileModulesImportWithFloor(_ blob: Data?, _ floor: Int64, _ ret0_: UnsafeMutablePointer<Int64>?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobileSetRelayGrantedSpeculative(_ granted: Bool) {}
-public func MobileSetSolomonMode(_ mode: String?) throws {}
+public func MobileSetSolomonMode(_ mode: String?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobileExperimentalSet(_ saved: String?, _ arm: String?, _ conditions: String?) -> String { "" }
 public func MobileModulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
 public func MobileModulesSourceDefault() -> String { "" }

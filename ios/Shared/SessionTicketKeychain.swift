@@ -18,6 +18,9 @@ struct SessionTicketKeychain: Sendable {
     static let romeService = "dev.cuven.vpn.rome-tickets"
     /// What the app keeps about the server between connections (`ServerHints`), the same kind of item.
     static let hintsService = "dev.cuven.vpn.server-hints"
+    /// The alternate relay addresses the server sent inside the tunnel: "host:port" separated by commas, as the
+    /// core returns them (`Engine.learnedAlternateEndpoints`).
+    static let alternatesService = "dev.cuven.vpn.alternate-endpoints"
     static let account = "cuven"
     /// The core's bound (wg.MaxTicketExport) plus the profile key; anything larger is never kept.
     static let maxBytes = (16 << 10) + 32
@@ -33,6 +36,11 @@ struct SessionTicketKeychain: Sendable {
     /// The server hints item in `accessGroup`.
     static func hints(accessGroup: String) -> Self {
         Self(accessGroup: accessGroup, service: hintsService)
+    }
+
+    /// The alternate endpoints item in `accessGroup`.
+    static func alternates(accessGroup: String) -> Self {
+        Self(accessGroup: accessGroup, service: alternatesService)
     }
 
     /// The item's attributes. Never synchronized; accessibility is set when it is added.
@@ -86,9 +94,9 @@ struct SessionTicketKeychain: Sendable {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
     }
 
-    /// Removes the items (Solomon's tickets, Rome's, the server hints), in every access group.
+    /// Removes the items (Solomon's tickets, Rome's, the server hints, the alternate endpoints), in every access group.
     static func removeAll() {
-        for service in [service, romeService, hintsService] {
+        for service in [service, romeService, hintsService, alternatesService] {
             SecItemDelete(removalQuery(service: service) as CFDictionary)
         }
     }

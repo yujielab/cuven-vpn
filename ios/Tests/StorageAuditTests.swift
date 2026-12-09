@@ -35,6 +35,7 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertNotNil(StorageManifest.keychainService(TunnelConfiguration.moduleService))
         XCTAssertNotNil(StorageManifest.keychainService(DeviceIdentityStore.service))
         XCTAssertNotNil(StorageManifest.keychainService(SessionTicketKeychain.hintsService))
+        XCTAssertNotNil(StorageManifest.keychainService(SessionTicketKeychain.alternatesService))
         #endif
         // What 实验性功能 and 对比测试 stored is retired: nothing declares it any more.
         XCTAssertNil(StorageManifest.keychainService(StorageManifest.Retired.comparisonKeychainService))
