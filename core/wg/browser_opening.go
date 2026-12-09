@@ -1,7 +1,9 @@
 package wg
 
 import (
+	mrand "math/rand/v2"
 	"sync/atomic"
+	"time"
 
 	"github.com/quic-go/quic-go"
 )
@@ -18,6 +20,18 @@ import (
 //     falls back to TCP after its QUIC attempt, as Chromium falls back to TCP. Off, Solomon keeps 1200 for exactly
 //     that path (https3.go, quicInitialPacketSize).
 //
+// The browser flight (a second switch on top of the template, off by default; lab env CUVEN_BROWSER_FLIGHT=1):
+//
+//   - Chromium's client flight after the handshake is 2 datagrams: the padded 1250 B one that carries its Finished,
+//     then its GET (about 465 B). Solomon's was 3: the Finished's, a control-stream packet of about 40 B, and the
+//     CONNECT-UDP request with the coalesced WireGuard initiation, padded by wire shaping to about 1100 B. With the
+//     flight on, quic-go holds the Finished's datagram (patch 55, Config.FlightHold, at most browserFlightHold) until
+//     the request and the initiation are written, so they ride in its padding, and then sends one PING packet of a
+//     Chromium GET's size: 1250 + about 465, as Chromium. Nothing waits on the network, so no round trip is added;
+//     the hold is the time the client takes to write the request (well under a millisecond). Cost: one ~465 B
+//     datagram per connection.
+//   - The relay's half is cuven-wg-relay -browser-answer (cuventransport.HTTPS3Options.BrowserAnswer).
+//
 // Off, the HTTP/3 carrier's QUIC configuration is unchanged.
 
 // browserOpening is SetBrowserOpening's switch.
@@ -25,6 +39,26 @@ var browserOpening atomic.Bool
 
 // SetBrowserOpening turns the browser-template opening on or off for HTTP/3 carriers dialled afterwards.
 func SetBrowserOpening(on bool) { browserOpening.Store(on) }
+
+// browserFlight is SetBrowserFlight's switch.
+var browserFlight atomic.Bool
+
+// SetBrowserFlight turns the browser flight on or off for HTTP/3 carriers dialled afterwards. It acts only together
+// with SetBrowserOpening.
+func SetBrowserFlight(on bool) { browserFlight.Store(on) }
+
+// browserFlightHold bounds how long the Finished's datagram waits for the request (patch 55).
+const browserFlightHold = 5 * time.Millisecond
+
+// chromiumGETSizes are the UDP payload sizes of Chromium's GET datagram after its Finished, against the decoy site
+// (Chromium 1243 build, wg TestSpeculativeOpeningTell browser arm, n=30): the flight's second datagram draws one.
+var chromiumGETSizes = []int{462, 466, 467, 467, 468, 468}
+
+// browserFlightSizes is the size list the client hands ReleaseFlight: one Chromium GET-sized datagram.
+func browserFlightSizes() []int { return []int{chromiumGETSizes[mrand.IntN(len(chromiumGETSizes))]} }
+
+// browserFlightOn reports whether a carrier dialled now uses the browser flight.
+func browserFlightOn() bool { return browserOpening.Load() && browserFlight.Load() }
 
 // chromiumInitialSize is the UDP payload size of Chromium's Initial datagrams (and its starting maximum).
 const chromiumInitialSize = 1250
@@ -35,4 +69,7 @@ func applyBrowserOpening(c *quic.Config) {
 		return
 	}
 	c.InitialPacketSize = chromiumInitialSize
+	if browserFlight.Load() {
+		c.FlightHold = browserFlightHold
+	}
 }

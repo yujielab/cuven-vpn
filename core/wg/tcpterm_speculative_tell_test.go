@@ -51,7 +51,9 @@ import (
 //   - spec:    Solomon, the switch on;
 //   - browser: headless Chromium (fingerprint.ChromiumBinary, CUVEN_CHROMIUM) loading the decoy site's front page
 //     over HTTP/3, a real browser opening against the same server;
-//   - h3:      quic-go's HTTP/3 client fetching / and one more path (CUVEN_SPEC_TELL_ARMS adds it; not a browser).
+//   - h3:      quic-go's HTTP/3 client fetching / and one more path (CUVEN_SPEC_TELL_ARMS adds it; not a browser);
+//   - flight:  the browser-template opening plus the browser flight, the client's (SetBrowserFlight) and the relay's
+//     (HTTPS3Options.BrowserAnswer).
 //
 // CUVEN_SPEC_TELL_N openings per arm (default 40), CUVEN_SPEC_TELL_OBF the Solomon arms' obfuscation level (default
 // 1, the final row's obf:1), CUVEN_SPEC_TELL_OUT a directory for TELL.md and the traces (JSON lines per arm). The
@@ -93,13 +95,17 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 	}
 
 	capture := func(arm string, i int) *trace.Trace {
+		// flight: the browser flight, the client's (CUVEN_BROWSER_FLIGHT) and the relay's (-browser-answer).
+		flight := strings.HasPrefix(arm, "flight")
 		env := specStartWith(t, cuventransport.NegSetOf(cuventransport.NegTrm, cuventransport.NegSpc),
-			cuventransport.HTTPS3Options{DecoySite: site})
+			cuventransport.HTTPS3Options{DecoySite: site, BrowserAnswer: flight})
 		SetSpeculativeFirstFlight(arm == "spec")
 		// Stealth arms: off plus the Chrome QUIC persona, plus the 智能 neural size shaper, or both.
 		persona := strings.Contains(arm, "persona")
-		SetBrowserOpening(strings.Contains(arm, "template"))
+		SetBrowserOpening(strings.Contains(arm, "template") || flight)
 		defer SetBrowserOpening(false)
+		SetBrowserFlight(flight)
+		defer SetBrowserFlight(false)
 		chrometls.SetQUICPersona(persona)
 		defer chrometls.SetQUICPersona(false)
 		echo := specEchoServer(t)
@@ -178,7 +184,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-		case "off", "spec", "persona", "shaper", "persona-shaper", "template", "template-persona":
+		case "off", "spec", "persona", "shaper", "persona-shaper", "template", "template-persona", "flight":
 			cfg := env.cfg
 			cfg.Obfuscation = obf
 			if strings.Contains(arm, "shaper") {
@@ -251,7 +257,8 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 	var pairs [][2]string
 	for _, p := range [][2]string{{"spec", "off"}, {"off", "browser"}, {"spec", "browser"}, {"off", "h3"}, {"spec", "h3"},
 		{"persona", "browser"}, {"shaper", "browser"}, {"persona-shaper", "browser"},
-		{"template", "browser"}, {"template-persona", "browser"}, {"template", "off"}, {"hy2", "browser"}} {
+		{"template", "browser"}, {"template-persona", "browser"}, {"template", "off"}, {"flight", "browser"},
+		{"flight", "template"}, {"hy2", "browser"}} {
 		if traces[p[0]] != nil && traces[p[1]] != nil {
 			pairs = append(pairs, p)
 		}

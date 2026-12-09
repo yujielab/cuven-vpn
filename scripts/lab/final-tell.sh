@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The stealth cell and the speculative first flight's tell check, for the single final run (lead, SGT 2026-12-09):
 # each protocol's opening against the real browser traffic it imitates, on opening AUC (advlab battery).
-#   - HTTP/3 arms (in process, below): Solomon off, spec, template (the browser-template opening), HY2-Salamander
+#   - HTTP/3 arms (in process, below): Solomon off, spec, template (the browser-template opening), flight (template
+#     plus the browser flight and the relay's -browser-answer), HY2-Salamander
 #     (when FIELDLAB_BIN/hysteria exists), each against headless Chromium over HTTP/3 to the same server.
 #   - Reality arm (final-tell-reality.sh, as root): VLESS-Reality-Vision against Chromium over TLS/TCP to the same
 #     site; skipped with a note when not root or xray is missing.
@@ -20,6 +21,9 @@
 #   off      Solomon 标准 with TCP-TERM, obf:1, the speculative first flight off;
 #   spec     the same with it on (the final row's switch);
 #   template off plus the browser-template opening (wg.SetBrowserOpening; final row env CUVEN_BROWSER_OPENING=1);
+#   flight   template plus the browser flight: the client's (wg.SetBrowserFlight, env CUVEN_BROWSER_FLIGHT=1) and the
+#            relay's (-browser-answer), quic-go patch 55: Chromium's 2-datagram flight after the handshake and the
+#            decoy's 2-datagram answer;
 #   hy2      Hysteria 2 with Salamander through the same forwarder (FIELDLAB_BIN/hysteria; left out without it);
 #   browser  headless Chromium loading the decoy site over HTTP/3 (a real browser opening, same server).
 # The advlab battery (classify.Best: logistic, stumps; 5 folds, bootstrap 95 % interval) scores spec vs off,
@@ -33,7 +37,7 @@
 # /opt/pw-browsers/chromium-1243/chrome-linux64/chrome), one non-loopback IPv4 address on the host; for the rival
 # arms FIELDLAB_BIN/hysteria and FIELDLAB_BIN/xray (build-rivals.sh), and for the Reality arm root, ip, tc and
 # tcpdump. Better run before or after the matrix than beside it (CPU timing).
-# Time: about 5.5 s per round of the five HTTP/3 arms, TELL_N=100 at two windows ≈ 19 min; the Reality arm ≈ 9 min;
+# Time: about 6 s per round of the six HTTP/3 arms, TELL_N=100 at two windows ≈ 21 min; the Reality arm ≈ 9 min;
 # with the build ≈ 0.5 h (final.sh STANDALONE final-tell.sh:0.5). Run under sudo it needs the same Go on PATH.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -42,7 +46,7 @@ WINDOWS=${TELL_WINDOWS:-"350ms 1s"}
 OBF=${TELL_OBF:-1}
 CHROMIUM=${CUVEN_CHROMIUM:-/opt/pw-browsers/chromium-1243/chrome-linux64/chrome}
 BIN=${FIELDLAB_BIN:-$HOME/.cache/cuven-fieldlab/bin}
-ARMS=${TELL_ARMS:-off,spec,template,browser}
+ARMS=${TELL_ARMS:-off,spec,template,flight,browser}
 [ -x "$BIN/hysteria" ] && [ -z "${TELL_ARMS:-}" ] && ARMS+=",hy2"
 
 check() {
@@ -91,7 +95,7 @@ check)
 		echo "window $w: $N rounds" >&2
 		(cd "$ROOT/core" && CUVEN_SPEC_TELL=1 CUVEN_SPEC_TELL_N="$N" CUVEN_SPEC_TELL_WINDOW="$w" \
 			CUVEN_SPEC_TELL_OBF="$OBF" CUVEN_CHROMIUM="$CHROMIUM" CUVEN_SPEC_TELL_OUT="$out/w$w" \
-			CUVEN_SPEC_TELL_ARMS="$ARMS" CUVEN_SPEC_TELL_K=2,6,10 CUVEN_HYSTERIA="$BIN/hysteria" \
+			CUVEN_SPEC_TELL_ARMS="$ARMS" CUVEN_SPEC_TELL_K=${TELL_K:-2,4,6,8,10,15} CUVEN_HYSTERIA="$BIN/hysteria" \
 			go test -tags advlab -count=1 -timeout 3h -run '^TestSpeculativeOpeningTell$' -v ./wg) >"$out/w$w.log" 2>&1 || {
 			echo "window $w failed: see $out/w$w.log" >&2
 			exit 1

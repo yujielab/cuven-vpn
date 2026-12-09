@@ -239,6 +239,9 @@ type HTTPS3Options struct {
 	H2liteRelay bool
 	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
 	FirstFlightPadding bool
+	// BrowserAnswer shapes the relay's answer to a CONNECT-UDP request like the decoy's answer to a browser's GET
+	// (browser_answer.go, 实验性, off by default): one flight of 2 datagrams. It needs quic-go patch 55.
+	BrowserAnswer bool
 	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
 	MirageReport func(MirageCoverage)
 	// Rome serves Cuven Rome (ROME-v1) on both ports, between the Solomon carrier and the website; nil: none. With
@@ -298,6 +301,9 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
 	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0,
 		coverPauseSilent: opts.CoverPauseSilent}
+	if opts.BrowserAnswer || BrowserAnswerAll.Load() {
+		relay.answer = newBrowserAnswer(decoy, opts.DecoyURL == "")
+	}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -420,6 +426,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	}
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
+	}
+	if opts.BrowserAnswer || BrowserAnswerAll.Load() {
+		config.FlightHold = browserAnswerHold // quic-go patch 55 (browser_answer.go)
 	}
 	if router := opts.datagramMark; router != nil {
 		config.ServerHelloTap = datagramMarkTap(router.check, opts.datagramTickets)
@@ -1155,6 +1164,8 @@ type https3Relay struct {
 	rome   *RomeServer // May be nil.
 	// probeCeiling is HTTPS3Options.ProbeCeiling > 0: an authorized Solomon session's connection probes at it.
 	probeCeiling bool
+	// answer is HTTPS3Options.BrowserAnswer's state (browser_answer.go); nil when off.
+	answer *browserAnswer
 	// coverPauseSilent is HTTPS3Options.CoverPauseSilent.
 	coverPauseSilent bool
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
@@ -1176,7 +1187,12 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) || h.rome.serveH3(w, r, slot) {
+	r, answer := h.answer.hold(r) // -browser-answer (browser_answer.go); nil when off
+	served := h.serveConnectUDP(w, r)
+	if answer != nil && !answer.armed {
+		answer.release(nil) // not an authorized session: the decoy's own shape
+	}
+	if served || h.rome.serveH3(w, r, slot) {
 		return
 	}
 	// REL-1b: with 0-RTT accepted, any other request (TCP-TERM, the speed test, the routes, enrollment, the decoy)
@@ -1470,6 +1486,11 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
+	if answer := flightAnswerOf(r); answer != nil && !early {
+		// -browser-answer: the 200 waits for the first envelope back, then both leave as the decoy's answer.
+		answer.armed = true
+		carrier.answer = answer
+	}
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		carrier.reject(http3.ErrCodeRequestCanceled)
@@ -1545,7 +1566,14 @@ type h3EnvelopeConn struct {
 	ordered atomic.Bool
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
+	// answer is -browser-answer's hold (browser_answer.go), released once the first Data envelope back is written
+	// (answered, set by the session as it sends it); nil when off. The writer goroutine owns answer.
+	answer   *flightAnswer
+	answered atomic.Bool
 }
+
+// answerReady implements the session's -browser-answer hook: a Data envelope is on its way.
+func (c *h3EnvelopeConn) answerReady() { c.answered.Store(true) }
 
 // reliableBacklog is the unsent stream data a reliable downlink leaves in quic-go (ReliableBacklog).
 func (c *h3EnvelopeConn) reliableBacklog() int {
@@ -1688,6 +1716,12 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			_, _ = SendConnectUDPCapsule(c.writer, envelope)
 		default:
 			_ = SendConnectUDP(c.writer, envelope)
+		}
+		if c.answer != nil && !cover && c.answered.Load() {
+			// -browser-answer: the first Data envelope back (the WireGuard response) is queued, so the answer is
+			// complete: the probe's reply, the 200 and the response leave as one flight.
+			c.answer.release(c.answer.sizes)
+			c.answer = nil
 		}
 		c.queue.Written()
 	}
