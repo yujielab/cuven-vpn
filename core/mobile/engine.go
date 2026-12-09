@@ -611,7 +611,14 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
 			NoACKShape: !ackShapeOn(highSecurity),
 		}, int(mtu))
-		return stack, nil, err
+		if err != nil {
+			return stack, nil, err
+		}
+		// CUVEN_R18_PROCS (solomon_procs.go): nil, as before, when unset.
+		if procs := solomonProcsAcquire(); procs != nil {
+			return stack, procs, nil
+		}
+		return stack, nil, nil
 	}}, nil
 }
 
