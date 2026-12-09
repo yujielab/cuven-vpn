@@ -34,6 +34,7 @@ func TestRomeMTUFitPaired(t *testing.T) {
 	arms := map[string]labArm{
 		"base":      {"base", "", ""},
 		"fit":       {"fit", "fit", ""},
+		"capband":   {"capband", "fit,capband", ""},
 		"final":     {"final", romeFinalExp, "losstol"},
 		"final-fit": {"final-fit", romeFinalExp + ",fit", "losstol"},
 		// final-fit with the relay's default FullPad (no nofullpad): the size-class tell stays closed.
@@ -44,8 +45,11 @@ func TestRomeMTUFitPaired(t *testing.T) {
 	warm, measure := 3*time.Second, 12*time.Second
 	for _, origin := range origins {
 		maxPacket := 0
-		if origin == "1200" {
+		switch origin {
+		case "1200":
 			maxPacket = 1200
+		case "1252":
+			maxPacket = 1252 // quic-go's and Chrome's initial size class, without PMTUD
 		}
 		for _, pn := range names {
 			spec := paths[pn]

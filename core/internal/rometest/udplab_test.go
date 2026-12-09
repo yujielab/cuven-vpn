@@ -358,8 +358,8 @@ func originQUIC(t testing.TB, maxPacket int) string {
 	_ = c.SetWriteBuffer(4 << 20)
 	conf := &quic.Config{InitialPacketSize: 1200, MaxIdleTimeout: 10 * time.Second}
 	if maxPacket > 0 {
-		conf.InitialPacketSize = uint16(min(maxPacket, 1200))
-		conf.DisablePathMTUDiscovery = maxPacket <= 1200
+		conf.InitialPacketSize = uint16(maxPacket)
+		conf.DisablePathMTUDiscovery = true
 	}
 	tr := &quic.Transport{Conn: c}
 	ln, err := tr.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{innerALPN}}, conf)

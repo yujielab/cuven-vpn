@@ -475,6 +475,9 @@ func (c *romeControl) shut(fn func()) {
 // HTTP Datagram, and RomeFitDrops the inner path MTU probes exp:fit dropped (process-wide).
 var RomeUDPOverRoom, RomeFitDrops atomic.Uint64
 
+// RomeCapBand counts payloads exp:capband sent in capsules instead of padded datagrams (process-wide).
+var RomeCapBand atomic.Uint64
+
 func (c *romeControl) sendUDP(id uint64, payload []byte, fit *pmtufit.Fit) error {
 	if c.sendFEC(id, payload) {
 		return nil
@@ -487,6 +490,10 @@ func (c *romeControl) sendUDP(id uint64, payload []byte, fit *pmtufit.Fit) error
 		return nil
 	}
 	b := rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload)
+	if c.datagram != nil && c.room != nil && romeCapBand() && romeInPadBand(len(b), c.room()) {
+		RomeCapBand.Add(1)
+		return c.send(rome.AppendCapsule(make([]byte, 0, 16+len(b)), rome.CapsuleDatagram, b))
+	}
 	if c.datagram != nil {
 		c.mu.Lock()
 		if c.closed {

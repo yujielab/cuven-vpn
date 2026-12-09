@@ -137,6 +137,6 @@ func TestRomeUDPLabRealtime(t *testing.T) {
 // relayFEC is the relay's udpfec counters so far (process-wide, cumulative across cells).
 func relayFEC() string {
 	c := &cuventransport.RomeFECCounters
-	return fmt.Sprintf("{over room %d, fit drops %d, repairs %d, retransmits %d, recovered %d, local drops %d, split %d}", cuventransport.RomeUDPOverRoom.Load(), cuventransport.RomeFitDrops.Load(), c.RepairsSent.Load(),
+	return fmt.Sprintf("{over room %d, fit drops %d, capband %d, repairs %d, retransmits %d, recovered %d, local drops %d, split %d}", cuventransport.RomeUDPOverRoom.Load(), cuventransport.RomeFitDrops.Load(), cuventransport.RomeCapBand.Load(), c.RepairsSent.Load(),
 		c.Retransmits.Load(), c.Recovered.Load(), c.LocalDrops.Load(), cuventransport.RomeFECSplit.Load())
 }

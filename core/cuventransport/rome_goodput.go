@@ -31,8 +31,14 @@ const (
 	// the client's HTTP Datagram room, so the origin's search settles on packets that travel whole in one datagram
 	// instead of in DATAGRAM capsules on the session stream. Only probes (a short-header packet larger than any
 	// the flow sent before), at most 3 per flow in 10 s, and not while udpfec sends; nothing on the wire changes.
-	romeExpFit   = "fit"
-	romePMTU1500 = 1472
+	romeExpFit = "fit"
+	// capband (rome-mtu): while udpfec's gate is off (a clean path), a UDP payload whose HTTP Datagram FullPad would
+	// pad by more than capBandSlack bytes to the path maximum goes in a DATAGRAM capsule on the session stream
+	// instead, where it shares full-size stream packets: no padding spent, and the observer still sees full-size
+	// packets only (FullPad's size class). Real H3 retransmits what is lost, as the stream does. A lossy path turns
+	// the gate on, and payloads go back to datagrams under FEC.
+	romeExpCapBand = "capband"
+	romePMTU1500   = 1472
 )
 
 // romeGoodputQUIC applies the switches to the listener's configuration.
@@ -50,6 +56,21 @@ func romeGoodputQUIC(config *quic.Config) {
 	if exp.On(romeExpAckDecLoss) {
 		config.AckDecimationLossPause = true
 	}
+}
+
+// capBandSlack is the padding FullPad may add to a datagram before exp:capband sends the payload in a capsule.
+const capBandSlack = 64
+
+// romeCapBand reports the capband switch.
+func romeCapBand() bool { return exp.On(romeExpCapBand) }
+
+// romeInPadBand reports whether an HTTP Datagram payload of n bytes, at a room of room bytes, would be padded by
+// FullPad by more than capBandSlack: the packet is at least fullPadFloor bytes and within FullPadReach of the
+// maximum. The packet is n plus its header, tag and frame type, so checking fullPadFloor against n alone errs
+// towards the datagram: a payload FullPad would not pad never takes the capsule.
+func romeInPadBand(n, room int) bool {
+	pad := room - n
+	return pad > capBandSlack && pad <= FullPadReach && n >= fullPadFloor
 }
 
 // romeFit reports the fit switch (read when a UDP flow opens).
