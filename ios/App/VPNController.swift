@@ -35,13 +35,10 @@ final class VPNController: ObservableObject {
     @Published var requirePostQuantum = false
     @Published var blockLAN = false
     @Published var preventBypass = true
-    @Published var highSecurity = false
-    @Published var smartMode = false
-    /// 流量混淆 in the draft. Saving follows the other switches: edited while disconnected, or
-    /// saved and applied by restarting an always-on tunnel.
-    @Published var obfuscationLevel = ObfuscationLevel.balanced
-    /// 传输方式 in the draft; saved and applied like 流量混淆. Only Cuven Solomon over HTTPS/3 uses it.
-    @Published var transportPreference = TransportPreference.auto
+    /// Cuven Solomon's and Cuven Rome's own settings in the draft (模式, 混淆强度, 传输方式): one page each in
+    /// 设置, so neither touches the other.
+    @Published var solomonSettings = ProtocolSettings()
+    @Published var romeSettings = ProtocolSettings()
     /// The saved profile connects on demand, but on-demand is off: a manual disconnect paused it,
     /// or iOS turned it off, for example when the VPN was disconnected in Settings.
     @Published private(set) var autoConnectPaused = false
@@ -229,8 +226,19 @@ final class VPNController: ObservableObject {
         canEdit && server != nil && (hasCredential || hasNewCredential)
     }
 
-    /// High-security or smart mode is selected in the draft.
-    var strict: Bool { highSecurity || smartMode }
+    /// The draft's settings of the protocol in use.
+    var activeSettings: ProtocolSettings { transport == .rome ? romeSettings : solomonSettings }
+    var smartMode: Bool { activeSettings.smartMode }
+    var highSecurity: Bool { activeSettings.highSecurity }
+    var obfuscationLevel: ObfuscationLevel { activeSettings.obfuscationLevel }
+    var transportPreference: TransportPreference { activeSettings.transportPreference }
+
+    /// A strict mode (智能 or 高安全) is selected on the page of a protocol the code carries. LAN blocking,
+    /// 防止应用绕过 VPN and DNS over HTTPS follow the stricter of the two pages.
+    var strict: Bool {
+        guard let server else { return activeSettings.strict }
+        return (server.carriesSolomon && solomonSettings.strict) || (server.rome != nil && romeSettings.strict)
+    }
 
     var hasSavedConfiguration: Bool { savedProfile != nil || !enrollments.isEmpty }
 
@@ -276,7 +284,7 @@ final class VPNController: ObservableObject {
     /// 追踪器拦截 in the draft: the user's choice, or D-11's default (on where 防止应用绕过 VPN is
     /// in force, as `VPNProfile` decides it).
     var trackerBlocking: Bool {
-        get { trackerBlockingChoice ?? (preventBypass || highSecurity || smartMode || alwaysOn) }
+        get { trackerBlockingChoice ?? (preventBypass || strict || alwaysOn) }
         set { trackerBlockingChoice = newValue }
     }
 
@@ -1260,12 +1268,12 @@ final class VPNController: ObservableObject {
             port: server.port,
             serverName: server.serverName, customDNSServers: dns.servers, useCustomDNS: dns.useCustom,
             autoConnect: autoConnect, requirePostQuantum: requirePostQuantum,
-            blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
+            blockLAN: blockLAN, preventBypass: preventBypass,
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
-            smartMode: smartMode, certificatePin: server.certificatePin,
+            certificatePin: server.certificatePin,
             name: server.name, alwaysOn: alwaysOn,
-            obfuscationLevel: obfuscationLevel, transportPreference: transportPreference,
-            trackerBlocking: trackerBlockingChoice
+            trackerBlocking: trackerBlockingChoice,
+            solomonSettings: solomonSettings, romeSettings: romeSettings
         )
     }
 
@@ -1285,13 +1293,11 @@ final class VPNController: ObservableObject {
         requirePostQuantum = false
         blockLAN = true
         preventBypass = true
-        highSecurity = false
-        // A 2-in-1 server starts in 标准: 智能模式 has no Rome pairing, and switching is the point.
-        smartMode = server?.transport == .cuvenWG && server?.https3 == true && server?.hasBothProtocols != true
+        // Each protocol's page starts in the recommended mode where the code allows it.
+        solomonSettings = ModeChoice.defaultSettings(allowing: server?.allowedModes(solomon: true) ?? [.standard])
+        romeSettings = ModeChoice.defaultSettings(allowing: server?.allowedModes(solomon: false) ?? [.standard])
         // D-11: follows the draft's 防止应用绕过 VPN until the user sets the row.
         trackerBlockingChoice = nil
-        obfuscationLevel = .balanced
-        transportPreference = .auto
         dnsPreset = .cloudflare
         savedCustomDNS = nil
     }
@@ -1307,11 +1313,9 @@ final class VPNController: ObservableObject {
         requirePostQuantum = profile.requirePostQuantum
         blockLAN = profile.blockLAN
         preventBypass = profile.preventBypass
-        highSecurity = profile.highSecurity
-        smartMode = profile.smartMode
+        solomonSettings = profile.solomonSettings
+        romeSettings = profile.romeSettings
         trackerBlockingChoice = profile.trackerBlocking
-        obfuscationLevel = profile.obfuscationLevel
-        transportPreference = profile.transportPreference
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil

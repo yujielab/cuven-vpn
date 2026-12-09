@@ -44,14 +44,23 @@ struct ServerDetails: Equatable, Sendable {
             wireGuard == profile.wireGuard && rome == profile.rome
     }
 
-    /// A profile for this server with default switches. Cuven WG over HTTPS/3 comes from a Cuven
-    /// server, so it starts in smart mode, the strictest setting. A new profile from a scan starts
+    /// The code carries Cuven Solomon (everything but a Cuven Rome–only code).
+    var carriesSolomon: Bool { transport == .hy2 || wireGuard != nil }
+
+    /// The modes one protocol's page allows for this code.
+    func allowedModes(solomon: Bool) -> Set<ModeChoice> {
+        ModeChoice.allowed(solomon: solomon, hostIsIP: VPNProfile.isIP(host) || host == VPNProfile.romeHost, https3: https3)
+    }
+
+    /// A profile for this server with default switches: each protocol starts in the recommended
+    /// mode where the code allows it. A new profile from a scan starts
     /// with 始终开启 on.
     func defaultProfile() throws -> VPNProfile {
         try VPNProfile(
             host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
-            https3Camouflage: https3, smartMode: transport == .cuvenWG && https3 && !hasBothProtocols,
-            certificatePin: certificatePin, name: name, alwaysOn: true
+            https3Camouflage: https3, certificatePin: certificatePin, name: name, alwaysOn: true,
+            solomonSettings: ModeChoice.defaultSettings(allowing: allowedModes(solomon: true)),
+            romeSettings: ModeChoice.defaultSettings(allowing: allowedModes(solomon: false))
         )
     }
 }
@@ -209,24 +218,20 @@ enum ScannedCode {
 
 extension VPNProfile {
     /// This profile's server with the switches of `settings`, the primary profile. Requirements
-    /// of the server's own code, such as the HTTPS/3 carrier and the certificate pin, stay. A
-    /// switch that only one protocol has keeps this profile's value when `settings` is the other
-    /// protocol. The obfuscation level applies to both protocols, so the alternate inherits it; the
-    /// transport preference exists only for Cuven Solomon over HTTPS/3.
+    /// of the server's own code, such as the HTTPS/3 carrier and the certificate pin, stay. Each
+    /// protocol keeps its own settings block from `settings`.
     func withSwitches(of settings: VPNProfile) throws -> VPNProfile {
-        let sameProtocol = settings.transport == transport
-        return try VPNProfile(
+        try VPNProfile(
             host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: settings.customDNSServers, useCustomDNS: settings.useCustomDNS,
             autoConnect: settings.autoConnect,
-            requirePostQuantum: sameProtocol ? settings.requirePostQuantum : requirePostQuantum,
+            requirePostQuantum: settings.transport == transport ? settings.requirePostQuantum : requirePostQuantum,
             blockLAN: settings.blockLAN, preventBypass: settings.preventBypass,
-            highSecurity: settings.highSecurity, https3Camouflage: https3Camouflage,
-            encryptedDNS: settings.encryptedDNS, smartMode: settings.smartMode,
+            https3Camouflage: https3Camouflage, encryptedDNS: settings.encryptedDNS,
             certificatePin: certificatePin,
-            name: name, alwaysOn: settings.alwaysOn, obfuscationLevel: settings.obfuscationLevel,
-            transportPreference: sameProtocol ? settings.transportPreference : transportPreference,
-            trackerBlocking: settings.trackerBlocking
+            name: name, alwaysOn: settings.alwaysOn,
+            trackerBlocking: settings.trackerBlocking,
+            solomonSettings: settings.solomonSettings, romeSettings: settings.romeSettings
         )
     }
 }

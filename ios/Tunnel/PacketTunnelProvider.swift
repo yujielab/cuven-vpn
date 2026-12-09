@@ -275,6 +275,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let failure: String?
             do {
                 try engine.switchProtocol(name)
+                // The engine keeps one 混淆强度 and one 传输方式: the new protocol's own settings.
+                try? engine.setObfuscationLevel(next.profile.obfuscationLevel.coreValue)
+                try? engine.setTransportPreference(next.profile.transportPreference.coreValue)
                 failure = nil
             } catch {
                 failure = (error as NSError).localizedDescription
@@ -568,11 +571,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         session.enginePath = path
         worker.async {
             let connected: Bool
-            // Whether the other protocol of a 2-in-1 server was registered (never in 智能模式).
+            // Whether the other protocol of a 2-in-1 server was registered.
             var otherReady = false
             do {
                 try engine.setObfuscationLevel(connection.profile.obfuscationLevel.coreValue)
-                // Set for both protocols: the engine may switch between them during the session.
+                // The engine holds one value of each, for the protocol in use; a live switch sets the new
+                // protocol's own (switchProtocol).
                 // 传输方式: the carrier order (Solomon over HTTPS/3; Rome: Q only / T first).
                 try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
                 // 连接前先确认目标 (实验性): Rome's flows are established only once CONNECT is answered.
@@ -600,19 +604,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         otherReady = (try? engine.setSolomonParams(
                             profile.endpoint, privateKey: solomon.keys.privateKey, peerPublicKey: solomon.peerPublicKey,
                             presharedKey: solomon.keys.presharedKey ?? "", transportKey: solomon.keys.relayKey,
-                            mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN, highSecurity: profile.strict,
-                            https3: profile.https3Camouflage, serverName: profile.serverName ?? profile.host,
+                            mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
+                            highSecurity: profile.solomonSettings.strict, https3: profile.https3Camouflage, serverName: profile.serverName ?? profile.host,
                             certificatePin: profile.certificatePin ?? "", shaping: 0
                         )) != nil
                     }
                     try engine.startRome(link, mtu: Int64(TunnelConfiguration.mtu), blockLAN: blockLAN,
-                                         highSecurity: profile.strict)
+                                         highSecurity: profile.romeSettings.strict)
                 default:
                     guard let solomon = connection.solomon else { throw TunnelFailure.configuration }
-                    // Rome registered before the start (flow tracking from the first flow); never in
-                    // 智能模式, which has no Rome pairing.
-                    if let link = connection.romeLink, !profile.smartMode {
-                        otherReady = (try? engine.setRomeLink(link, highSecurity: profile.strict)) != nil
+                    // Rome registered before the start (flow tracking from the first flow), with its own
+                    // page's mode.
+                    if let link = connection.romeLink {
+                        otherReady = (try? engine.setRomeLink(link, highSecurity: profile.romeSettings.strict)) != nil
                     }
                     try engine.startWireGuard(
                         endpoint,
@@ -622,7 +626,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         transportKey: solomon.keys.relayKey,
                         mtu: Int64(TunnelConfiguration.mtu),
                         blockLAN: blockLAN,
-                        highSecurity: profile.strict,
+                        highSecurity: profile.solomonSettings.strict,
                         https3: profile.https3Camouflage,
                         serverName: profile.serverName ?? profile.host,
                         certificatePin: profile.certificatePin ?? "",

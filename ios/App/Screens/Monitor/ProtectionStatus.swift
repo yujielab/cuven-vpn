@@ -71,7 +71,7 @@ struct ConfiguredProtection: Equatable, Sendable {
     init(_ profile: VPNProfile, exemptionsEnabled: Bool) {
         self.init(alwaysOn: profile.alwaysOn,
                   preventsBypass: profile.preventsBypass,
-                  strict: profile.strict,
+                  strict: profile.tunnelStrict,
                   postQuantumRequired: false,
                   exemptionResolver: ExemptionGate.installsResolver(enabled: exemptionsEnabled, profile: profile))
     }

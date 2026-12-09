@@ -31,7 +31,7 @@ struct TunnelRoutingPolicy: Equatable, Sendable {
         includeAllNetworks = allNetworks
         enforceRoutes = blockLAN && !allNetworks
         excludeLocalNetworks = !blockLAN && !(allNetworks && localNetwork == .block)
-        includeSystemServices = profiles.contains { $0.strict }
+        includeSystemServices = profiles.contains { $0.tunnelStrict }
         includeDeviceCommunication = includeSystemServices
     }
 
@@ -44,7 +44,7 @@ struct TunnelRoutingPolicy: Equatable, Sendable {
     /// Whether these flags give `profile` the routing it asks for.
     func satisfies(_ profile: VPNProfile) -> Bool {
         let routesLocalNetworks = includeAllNetworks && !excludeLocalNetworks
-        if profile.strict && !(routesLocalNetworks && includeSystemServices) { return false }
+        if profile.tunnelStrict && !(routesLocalNetworks && includeSystemServices) { return false }
         if profile.preventsBypass && !includeAllNetworks { return false }
         return !profile.blocksLAN || enforceRoutes || routesLocalNetworks
     }

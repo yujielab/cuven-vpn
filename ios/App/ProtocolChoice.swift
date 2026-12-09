@@ -67,12 +67,12 @@ enum ProtocolChoice: String, Hashable, CaseIterable, Identifiable {
             let choice = concrete(transport: code.transport, https3: code.https3)
             return [ProtocolOption(choice: choice, title: choice.title, detail: choice.detail, reason: nil)]
         }
-        // A 2-in-1 code: both protocols, switchable at any time (智能模式 has no Rome pairing).
+        // A 2-in-1 code: both protocols, switchable at any time.
         let solomon = concrete(https3: code.https3)
         return [
             ProtocolOption(choice: solomon, title: solomon.title, detail: solomon.detail, reason: nil),
             ProtocolOption(choice: .cuvenRome, title: ProtocolChoice.cuvenRome.title, detail: ProtocolChoice.cuvenRome.detail,
-                           reason: code.smartMode ? ProfileError.romeSmart.localizedDescription : nil),
+                           reason: nil),
         ]
     }
 
@@ -95,7 +95,6 @@ struct ProtocolCode: Equatable {
     var transport: VPNTransport = .cuvenWG
     /// A 2-in-1 code: both protocols.
     var both = false
-    var smartMode = false
 }
 
 /// A row of the 协议 picker.

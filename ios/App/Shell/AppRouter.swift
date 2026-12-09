@@ -18,6 +18,9 @@ enum SettingsRoute: Hashable {
     /// 关于 › 诊断: 诊断, 安全组件 and 模型 (`AppRouter.showSecurity`).
     case diagnostics
     case protocolPicker
+    /// 设置 › Cuven Solomon and Cuven Rome: each protocol's own page.
+    case solomon
+    case rome
     case exemptions
     case exemptionRules
     case privacy

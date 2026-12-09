@@ -252,7 +252,8 @@ final class VPNProfileTests: XCTestCase {
             let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2, alwaysOn: true, obfuscationLevel: level)
             let data = try JSONEncoder().encode(profile)
             let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            XCTAssertEqual(fields["obfuscationLevel"] as? String, level.rawValue)
+            let block = try XCTUnwrap(fields["solomonSettings"] as? [String: Any])
+            XCTAssertEqual(block["obfuscationLevel"] as? String, level.rawValue)
             XCTAssertEqual(try VPNProfile.decode(data), profile)
             // 始终开启 keeps the level.
             XCTAssertEqual(try profile.withAlwaysOn(false).obfuscationLevel, level)
@@ -266,7 +267,9 @@ final class VPNProfileTests: XCTestCase {
         var fields = try XCTUnwrap(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any]
         )
-        fields.removeValue(forKey: "obfuscationLevel")
+        // A profile from before each protocol had its own settings: no blocks, and no level.
+        fields.removeValue(forKey: "solomonSettings")
+        fields.removeValue(forKey: "romeSettings")
         let older = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
         XCTAssertEqual(older.obfuscationLevel, .balanced)
 
@@ -303,7 +306,8 @@ final class VPNProfileTests: XCTestCase {
             let profile = try Self.cuvenHTTPS3(alwaysOn: true, transportPreference: preference)
             let data = try JSONEncoder().encode(profile)
             let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            XCTAssertEqual(fields["transportPreference"] as? String, preference.rawValue)
+            let block = try XCTUnwrap(fields["solomonSettings"] as? [String: Any])
+            XCTAssertEqual(block["transportPreference"] as? String, preference.rawValue)
             XCTAssertEqual(try VPNProfile.decode(data), profile)
             // 始终开启 keeps the preference.
             XCTAssertEqual(try profile.withAlwaysOn(false).transportPreference, preference)
@@ -323,7 +327,8 @@ final class VPNProfileTests: XCTestCase {
         var fields = try XCTUnwrap(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any]
         )
-        fields.removeValue(forKey: "transportPreference")
+        fields.removeValue(forKey: "solomonSettings")
+        fields.removeValue(forKey: "romeSettings")
         let older = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
         XCTAssertEqual(older.transportPreference, .auto)
         XCTAssertEqual(older.obfuscationLevel, profile.obfuscationLevel)
@@ -335,13 +340,12 @@ final class VPNProfileTests: XCTestCase {
         }
     }
 
-    func testTransportPreferenceFollowsOnlyTheSameProtocol() throws {
-        // A Hysteria 2 alternate keeps its own value, and so does a Cuven Solomon alternate of a
-        // Hysteria 2 primary: only Cuven Solomon over HTTPS/3 has the setting.
+    func testTransportPreferenceTravelsWithItsProtocolBlock() throws {
+        // `withSwitches` carries each protocol's own block; Hysteria 2 shares Cuven Solomon's.
         let hy2 = try VPNProfile(host: "203.0.113.2", transport: .hy2)
         let cuven = try Self.cuvenHTTPS3(transportPreference: .preferTCP)
-        XCTAssertEqual(try hy2.withSwitches(of: cuven).transportPreference, .auto)
-        XCTAssertEqual(try cuven.withSwitches(of: hy2).transportPreference, .preferTCP)
+        XCTAssertEqual(try hy2.withSwitches(of: cuven).transportPreference, .preferTCP)
+        XCTAssertEqual(try cuven.withSwitches(of: hy2).transportPreference, .auto)
         // Settings of the same protocol carry it.
         let other = try Self.cuvenHTTPS3(transportPreference: .https3Only)
         XCTAssertEqual(try cuven.withSwitches(of: other).transportPreference, .https3Only)
@@ -383,6 +387,25 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertTrue(routing.includeSystemServices)
         XCTAssertTrue(routing.includeDeviceCommunication, "AirPlay, CarPlay and device traffic too (F7)")
         XCTAssertTrue(routing.satisfies(wg))
+    }
+
+    /// The tunnel's routing follows the stricter of the two protocol pages.
+    func testRoutingFollowsTheStricterProtocolPage() throws {
+        let link = RomeSummary(entrances: 2, sni: "rome.example.com", pinned: false, carriers: "qt")
+        func profile(solomon: ProtocolSettings, rome: ProtocolSettings) throws -> VPNProfile {
+            try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), rome: link, port: 443,
+                           blockLAN: false, preventBypass: false, https3Camouflage: true,
+                           solomonSettings: solomon, romeSettings: rome)
+        }
+        let relaxed = try profile(solomon: ProtocolSettings(), rome: ProtocolSettings())
+        XCTAssertFalse(TunnelRoutingPolicy(profiles: [relaxed]).includeSystemServices)
+        XCTAssertFalse(TunnelRoutingPolicy(profiles: [relaxed]).includeAllNetworks)
+        let romeHigh = try profile(solomon: ProtocolSettings(), rome: ProtocolSettings(highSecurity: true))
+        let routing = TunnelRoutingPolicy(profiles: [romeHigh])
+        XCTAssertTrue(routing.includeSystemServices, "Cuven Rome's 高安全 counts while Cuven Solomon is in use")
+        XCTAssertTrue(routing.includeAllNetworks)
+        XCTAssertFalse(routing.excludeLocalNetworks)
+        XCTAssertTrue(routing.satisfies(romeHigh))
     }
 
     func testCertificatePinIsNormalisedAndValidated() throws {

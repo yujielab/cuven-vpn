@@ -57,7 +57,7 @@ struct TunnelNetworkPlan {
         let hasIPv4 = ipv4 != nil
         let hasIPv6 = ipv6 != nil
         let servers: [String]
-        if profile.strict {
+        if profile.tunnelStrict {
             if let resolver = profile.encryptedDNS {
                 dnsOverHTTPSURL = resolver.url
                 servers = resolver.bootstrapServers

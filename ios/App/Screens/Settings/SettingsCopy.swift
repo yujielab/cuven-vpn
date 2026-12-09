@@ -79,7 +79,7 @@ enum ObfuscationCopy {
     }
 }
 
-/// 设置 › 高级 › 传输方式 (SPEC8-transport §3): the draft's preference; the floating bar saves it, and a
+/// 设置 › Cuven Solomon / Cuven Rome › 传输方式 (SPEC8-transport §3): the draft's preference; the floating bar saves it, and a
 /// running always-on tunnel restarts with it. Only Cuven Solomon over HTTPS/3 uses it.
 enum TransportPreferenceCopy {
     static let onlyHTTPS3Reason = "这台服务器用不到这项设置。"

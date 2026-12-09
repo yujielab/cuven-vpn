@@ -69,10 +69,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
     let requirePostQuantum: Bool
     let blockLAN: Bool
     let preventBypass: Bool
-    let highSecurity: Bool
     let https3Camouflage: Bool
     let encryptedDNS: EncryptedDNSProfile?
-    let smartMode: Bool
     /// Lowercase hex SHA-256 of the server's leaf certificate (DER). When set, the core
     /// authenticates the server by this pin alone, without the CA chain or the host name, so a
     /// self-signed certificate on a bare IP works. Used by HY2 and by the Cuven WG HTTPS/3 carrier.
@@ -83,13 +81,11 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// iOS blocks traffic while the tunnel reconnects. Profiles saved before this switch existed
     /// load with it off.
     let alwaysOn: Bool
-    /// 流量混淆: cover traffic and randomized timing in the core. Profiles saved before this
-    /// setting existed load with the default, 平衡. Smart and high-security mode do not force it.
-    let obfuscationLevel: ObfuscationLevel
-    /// 传输方式: the carrier order of Cuven Solomon over HTTPS/3. Every profile stores it, but only
-    /// Cuven Solomon over HTTPS/3 uses it; Hysteria 2 and raw UDP ignore it. Profiles saved before
-    /// this setting existed load with the default, 自动.
-    let transportPreference: TransportPreference
+    /// Cuven Solomon's and Cuven Rome's own settings (模式, 混淆强度, 传输方式), one page each in 设置. A
+    /// profile saved before the pages were separate loads with its single values in both. Rome never
+    /// has 智能 (ROME-CLIENT §9).
+    let solomonSettings: ProtocolSettings
+    let romeSettings: ProtocolSettings
     /// 追踪器拦截 (DESIGN13 C3–C6). Profiles saved before this switch load with the default of D-11:
     /// on where 防止应用绕过 VPN is in force, off otherwise (until device gate G1 has run).
     let trackerBlocking: Bool
@@ -104,13 +100,29 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// TCP is the carrier the user chose (Cuven Solomon with 传输方式 优先 TCP), not a fallback.
     var prefersTCPCarrier: Bool { transport == .cuvenWG && transportPreference == .preferTCP }
 
+    /// The settings of the protocol in use.
+    var settings: ProtocolSettings { transport == .rome ? romeSettings : solomonSettings }
+    var smartMode: Bool { settings.smartMode }
+    var highSecurity: Bool { settings.highSecurity }
+    var obfuscationLevel: ObfuscationLevel { settings.obfuscationLevel }
+    var transportPreference: TransportPreference { settings.transportPreference }
+
+    /// The code carries Cuven Solomon (it always does, but a Cuven Rome–only code).
+    var carriesSolomon: Bool { transport == .hy2 || wireGuard != nil }
+    var carriesRome: Bool { rome != nil }
+
     /// High-security and smart mode share one policy: numeric server IP, HTTPS DNS, all-network
-    /// routing with LAN blocking, and the strict packet policy in the core.
-    var strict: Bool { highSecurity || smartMode }
-    var blocksLAN: Bool { blockLAN || strict }
+    /// routing with LAN blocking, and the strict packet policy in the core. This is the protocol in use.
+    var strict: Bool { settings.strict }
+    /// What the whole tunnel does for a strict mode: LAN blocking, 防止应用绕过 VPN and HTTPS DNS follow
+    /// the stricter of the two protocol pages, since iOS has one setting for each.
+    var tunnelStrict: Bool {
+        (carriesSolomon && solomonSettings.strict) || (carriesRome && romeSettings.strict)
+    }
+    var blocksLAN: Bool { blockLAN || tunnelStrict }
     /// Always-on also forces all-network routing, so iOS blocks traffic instead of sending it
     /// directly while the tunnel reconnects.
-    var preventsBypass: Bool { preventBypass || strict || alwaysOn }
+    var preventsBypass: Bool { preventBypass || tunnelStrict || alwaysOn }
     /// Whether iOS starts this profile on demand.
     var connectsOnDemand: Bool { alwaysOn || autoConnect != .off }
 
@@ -143,7 +155,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
         obfuscationLevel: ObfuscationLevel = .balanced,
         transportPreference: TransportPreference = .auto,
         trackerBlocking: Bool? = nil,
-        localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault
+        localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault,
+        solomonSettings: ProtocolSettings? = nil,
+        romeSettings: ProtocolSettings? = nil
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
         // A server may carry both protocols (a 2-in-1 code): `transport` is the one in use, and the
@@ -154,13 +168,21 @@ struct VPNProfile: Codable, Sendable, Equatable {
             // IP addresses (rome.ParseLink refuses a name in "h"), so 高安全模式 needs no lookup check.
             // 智能模式 has no Rome pairing in v1: refused rather than weakened.
             guard rome != nil, wireGuard != nil || host == Self.romeHost else { throw ProfileError.rome }
-            if smartMode { throw ProfileError.romeSmart }
+            if romeSettings?.smartMode ?? smartMode { throw ProfileError.romeSmart }
         }
+        // The single values of the older profile and of the callers that set one mode go to both
+        // protocols; Cuven Rome never has 智能.
+        let flat = ProtocolSettings(smartMode: smartMode, highSecurity: highSecurity,
+                                    obfuscationLevel: obfuscationLevel, transportPreference: transportPreference)
+        let solomonBlock = solomonSettings ?? flat
+        var romeBlock = romeSettings ?? flat
+        romeBlock.smartMode = false
         let serverName = serverName?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isHost(host), (1...65535).contains(port) else {
             throw ProfileError.endpoint
         }
-        if (highSecurity || smartMode) && !Self.isIP(host) && host != Self.romeHost {
+        if solomonBlock.strict && (wireGuard != nil || transport == .hy2),
+           !Self.isIP(host) && host != Self.romeHost {
             throw ProfileError.numericSecurityEndpoint
         }
         if let serverName, !serverName.isEmpty, !Self.isHost(serverName) {
@@ -182,24 +204,24 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.customDNSServers = useCustomDNS ? customDNSServers : Self.defaultDNSServers
         self.useCustomDNS = useCustomDNS
         self.autoConnect = autoConnect
-        self.requirePostQuantum = transport == .hy2 && (requirePostQuantum || smartMode)
+        self.requirePostQuantum = transport == .hy2 && (requirePostQuantum || solomonBlock.smartMode)
         self.blockLAN = blockLAN
         self.preventBypass = preventBypass
-        self.highSecurity = highSecurity
-        self.smartMode = smartMode
+        self.solomonSettings = solomonBlock
+        self.romeSettings = romeBlock
         // A Cuven WG code requires the HTTPS/3 carrier, so it stays on in every mode once set;
         // smart mode always uses it.
         // Kept for Solomon while Rome is in use, so switching back finds the code's carrier.
-        let https3 = self.wireGuard != nil && (smartMode || https3Camouflage)
+        let https3 = self.wireGuard != nil && (solomonBlock.smartMode || https3Camouflage)
         self.https3Camouflage = https3
         self.encryptedDNS = try encryptedDNS?.validated()
         let pin = try certificatePin.flatMap(Self.normalizedCertificatePin)
         self.certificatePin = (transport == .hy2 || https3) ? pin : nil
         self.name = name
         self.alwaysOn = alwaysOn
-        self.obfuscationLevel = obfuscationLevel
-        self.transportPreference = transportPreference
-        self.trackerBlocking = trackerBlocking ?? (preventBypass || highSecurity || smartMode || alwaysOn)
+        let tunnelStrict = (self.wireGuard != nil || transport == .hy2) && solomonBlock.strict
+            || self.rome != nil && romeBlock.strict
+        self.trackerBlocking = trackerBlocking ?? (preventBypass || tunnelStrict || alwaysOn)
         self.localNetworkDefault = localNetworkDefault
     }
 
@@ -209,13 +231,29 @@ struct VPNProfile: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case transport, wireGuard, rome, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
-        case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
-        case smartMode, certificatePin, name, alwaysOn, obfuscationLevel
-        case transportPreference, trackerBlocking, localNetworkDefault
+        case requirePostQuantum, blockLAN, preventBypass, https3Camouflage, encryptedDNS
+        case certificatePin, name, alwaysOn, trackerBlocking, localNetworkDefault
+        case solomonSettings, romeSettings
+    }
+
+    /// The single values of a profile saved before each protocol had its own page: read only, and
+    /// copied into both protocols' settings.
+    private enum SingleValueKeys: String, CodingKey {
+        case highSecurity, smartMode, obfuscationLevel, transportPreference
     }
 
     init(from decoder: any Decoder) throws {
         let saved = try decoder.container(keyedBy: CodingKeys.self)
+        let single = try decoder.container(keyedBy: SingleValueKeys.self)
+        // An absent or unknown level or preference never makes a saved profile unreadable.
+        let solomonSaved = try? saved.decodeIfPresent(ProtocolSettings.self, forKey: .solomonSettings)
+        let romeSaved = try? saved.decodeIfPresent(ProtocolSettings.self, forKey: .romeSettings)
+        let singleValues = ProtocolSettings(
+            smartMode: (try? single.decodeIfPresent(Bool.self, forKey: .smartMode)) ?? false,
+            highSecurity: (try? single.decodeIfPresent(Bool.self, forKey: .highSecurity)) ?? false,
+            obfuscationLevel: (try? single.decodeIfPresent(ObfuscationLevel.self, forKey: .obfuscationLevel)) ?? .balanced,
+            transportPreference: (try? single.decodeIfPresent(TransportPreference.self, forKey: .transportPreference)) ?? .auto
+        )
         try self.init(
             host: saved.decode(String.self, forKey: .host),
             transport: saved.decode(VPNTransport.self, forKey: .transport),
@@ -229,21 +267,16 @@ struct VPNProfile: Codable, Sendable, Equatable {
             requirePostQuantum: saved.decode(Bool.self, forKey: .requirePostQuantum),
             blockLAN: saved.decode(Bool.self, forKey: .blockLAN),
             preventBypass: saved.decode(Bool.self, forKey: .preventBypass),
-            highSecurity: saved.decodeIfPresent(Bool.self, forKey: .highSecurity) ?? false,
             https3Camouflage: saved.decodeIfPresent(Bool.self, forKey: .https3Camouflage) ?? false,
             encryptedDNS: saved.decodeIfPresent(EncryptedDNSProfile.self, forKey: .encryptedDNS),
-            smartMode: saved.decodeIfPresent(Bool.self, forKey: .smartMode) ?? false,
             certificatePin: saved.decodeIfPresent(String.self, forKey: .certificatePin),
             name: saved.decodeIfPresent(String.self, forKey: .name),
             alwaysOn: saved.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false,
-            // An absent or unknown level never makes a saved profile unreadable.
-            obfuscationLevel: (try? saved.decodeIfPresent(ObfuscationLevel.self, forKey: .obfuscationLevel)) ?? .balanced,
-            // Likewise for the transport preference.
-            transportPreference: (try? saved.decodeIfPresent(
-                TransportPreference.self, forKey: .transportPreference
-            )) ?? .auto,
             trackerBlocking: try? saved.decodeIfPresent(Bool.self, forKey: .trackerBlocking),
-            localNetworkDefault: (try? saved.decodeIfPresent(Int.self, forKey: .localNetworkDefault)) ?? 1
+            localNetworkDefault: (try? saved.decodeIfPresent(Int.self, forKey: .localNetworkDefault)) ?? 1,
+            solomonSettings: solomonSaved ?? singleValues,
+            romeSettings: romeSaved.map { var block = $0; block.smartMode = false; return block }
+                ?? { var block = singleValues; block.smartMode = false; return block }()
         )
     }
 
@@ -253,26 +286,28 @@ struct VPNProfile: Codable, Sendable, Equatable {
             host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
-            highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
-            smartMode: smartMode, certificatePin: certificatePin,
-            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, trackerBlocking: trackerBlocking,
-            localNetworkDefault: localNetworkDefault
+            https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            certificatePin: certificatePin,
+            name: name, alwaysOn: alwaysOn,
+            trackerBlocking: trackerBlocking,
+            localNetworkDefault: localNetworkDefault,
+            solomonSettings: solomonSettings, romeSettings: romeSettings
         )
     }
 
     /// This server with `transport` in use (a protocol switch between the two a 2-in-1 code carries);
-    /// every other field unchanged. Throws when the server lacks that protocol, or for Rome in 智能模式.
+    /// every other field unchanged. Throws when the server lacks that protocol.
     func withTransport(_ transport: VPNTransport) throws -> VPNProfile {
         try VPNProfile(
             host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
-            highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
-            smartMode: smartMode, certificatePin: certificatePin,
-            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, trackerBlocking: trackerBlocking,
-            localNetworkDefault: localNetworkDefault
+            https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            certificatePin: certificatePin,
+            name: name, alwaysOn: alwaysOn,
+            trackerBlocking: trackerBlocking,
+            localNetworkDefault: localNetworkDefault,
+            solomonSettings: solomonSettings, romeSettings: romeSettings
         )
     }
 
@@ -290,10 +325,11 @@ struct VPNProfile: Codable, Sendable, Equatable {
             host: host, transport: transport, wireGuard: wireGuard, rome: rome, port: port, serverName: serverName,
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: true, preventBypass: preventBypass,
-            highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
-            smartMode: smartMode, certificatePin: certificatePin,
-            name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, trackerBlocking: trackerBlocking
+            https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
+            certificatePin: certificatePin,
+            name: name, alwaysOn: alwaysOn,
+            trackerBlocking: trackerBlocking,
+            solomonSettings: solomonSettings, romeSettings: romeSettings
         )
     }
 
