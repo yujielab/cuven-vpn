@@ -241,6 +241,11 @@ type Config struct {
 	// answers within a ceiling of the path's return. Zero is upstream.
 	ProbeCeiling       time.Duration
 	ProbeCeilingWindow time.Duration
+	// Cuven: patch 45. ProbeCeilingJitter spreads each interval held at
+	// ProbeCeiling uniformly over ProbeCeiling ± this (at most half the
+	// ceiling), drawn again after every PTO, so a silent path does not see
+	// a fixed probe period. Zero is patch 37's fixed ceiling.
+	ProbeCeilingJitter time.Duration
 	// Cuven: patch 41. MaxPacketSize is the largest UDP payload this side
 	// announces (max_udp_payload_size) and lets DPLPMTUD reach: 0 is
 	// upstream's 1452 (a 1500-byte IPv6 path), at most 1472 (a 1500-byte

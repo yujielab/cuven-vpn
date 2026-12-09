@@ -29,10 +29,13 @@ type cuvenProbeCeiling struct {
 	last            uint32        // ptoCount at the last application-data PTO
 	since           monotime.Time // the first PTO of this run
 	heard           bool          // a packet arrived since the last PTO and its probe was queued
+	// Cuven: patch 45. jitter spreads each capped interval uniformly over ceiling ± jitter; cur is the one in
+	// effect (the ceiling itself without jitter).
+	jitter, cur time.Duration
 }
 
 func (h *sentPacketHandler) SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool) {
-	h.cuvenProbe = cuvenProbeCeiling{ceiling: ceiling, window: window, demand: demand}
+	h.cuvenProbe = cuvenProbeCeiling{ceiling: ceiling, window: window, demand: demand, cur: ceiling}
 }
 
 // cuvenCapped reports whether the ceiling holds now.
@@ -58,7 +61,7 @@ func (h *sentPacketHandler) cuvenScaledPTO(now monotime.Time) time.Duration {
 		}
 	}
 	if h.cuvenCapped(now) {
-		pto = min(pto, max(c.ceiling, base))
+		pto = min(pto, max(c.cur, base))
 	}
 	return pto
 }
@@ -74,6 +77,7 @@ func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
 		c.exp, c.since = h.ptoCount-1, now // a new run of PTOs (upstream's exponent so far)
 	}
 	c.last, c.heard = h.ptoCount, false
+	c.cur = c.ceiling + cuvenJitter(c.jitter) // patch 45
 	if base := h.rttStats.PTO(true); h.cuvenCapped(now) && (c.exp >= 16 || base<<c.exp >= max(c.ceiling, base)) {
 		return true
 	}
