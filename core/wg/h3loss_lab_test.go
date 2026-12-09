@@ -128,9 +128,11 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	// this adapter is no *net.UDPConn (no PMTUD), so the size is set (H3LAB_INNER, default 1252).
 	inner := uint16(envInt("H3LAB_INNER", 1252))
 	innerConf := &quic.Config{InitialPacketSize: inner, DisablePathMTUDiscovery: true}
+	var serverConn atomic.Pointer[quic.Conn]
 	srv := &http3.Server{
-		TLSConfig:  http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{h3LabCert(t)}}),
-		QUICConfig: innerConf,
+		ConnContext: func(ctx context.Context, c *quic.Conn) context.Context { serverConn.Store(c); return ctx },
+		TLSConfig:   http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{h3LabCert(t)}}),
+		QUICConfig:  innerConf,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			for {
@@ -180,6 +182,11 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	from, begin := count.Load(), time.Now()
 	time.Sleep(measure)
 	mbit := float64(count.Load()-from) * 8 / time.Since(begin).Seconds() / 1e6
+	if c := serverConn.Load(); c != nil {
+		st := c.ConnectionStats()
+		t.Logf("inner sender: cwnd %d B, srtt %v, sent %d packets, lost %d, PTOs?", st.CongestionWindow, st.SmoothedRTT,
+			st.PacketsSent, st.PacketsLost)
+	}
 	if c := innerConn.Load(); c != nil {
 		st := c.ConnectionStats()
 		t.Logf("inner: srtt %v minrtt %v rttvar %v, received %d packets, sent %d (lost %d)", st.SmoothedRTT, st.MinRTT,
