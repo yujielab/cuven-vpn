@@ -75,7 +75,7 @@ func TestGoldenVector(t *testing.T) {
 	// "r" (payload_rome_test.go): the vector is a code from before it.
 	value := reflect.ValueOf(want)
 	for i := range value.NumField() {
-		if value.Type().Field(i).Name != "RomeLink" && value.Type().Field(i).Name != "HostAlternates" && value.Field(i).IsZero() {
+		if value.Type().Field(i).Name != "RomeLink" && value.Field(i).IsZero() {
 			t.Fatalf("golden vector leaves %s empty", value.Type().Field(i).Name)
 		}
 	}
@@ -146,8 +146,8 @@ func goldenFields(t testing.TB) []field {
 		}
 		fields = append(fields, field{key.(string), string(raw)})
 	}
-	if len(fields) != reflect.ValueOf(golden).NumField()-2 {
-		t.Fatal("golden.json does not hold every key but r and ha")
+	if len(fields) != reflect.ValueOf(golden).NumField()-1 {
+		t.Fatal("golden.json does not hold every key but r")
 	}
 	return fields
 }
@@ -641,12 +641,12 @@ func TestEnrollGoldenVector(t *testing.T) {
 	// own tests in payload_rome_test.go): every other field is set.
 	value := reflect.ValueOf(want)
 	for i := range value.NumField() {
-		if value.Type().Field(i).Name != "RomeLink" && value.Type().Field(i).Name != "HostAlternates" && value.Field(i).IsZero() {
+		if value.Type().Field(i).Name != "RomeLink" && value.Field(i).IsZero() {
 			t.Fatalf("enroll golden vector leaves %s empty", value.Type().Field(i).Name)
 		}
 	}
-	if fields := objectFields(t, compact); len(fields) != value.NumField()-2 {
-		t.Fatal("enroll-golden.json does not hold every key but r and ha")
+	if fields := objectFields(t, compact); len(fields) != value.NumField()-1 {
+		t.Fatal("enroll-golden.json does not hold every key but r")
 	}
 }
 

@@ -311,12 +311,16 @@ func newTestEnvWithName(t *testing.T, https3 bool, version cuventransport.Versio
 // them restores them.
 var testHTTPS3Options cuventransport.HTTPS3Options
 
+// testRelayNegotiation is the test relay's WP-NEG offer (zero: none); a test that changes it restores it.
+var testRelayNegotiation cuventransport.Negotiation
+
 func (env *testEnv) startRelay(t *testing.T, listener *net.UDPConn) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	relayErr := make(chan error, 1)
 	cfg := cuventransport.RelayConfig{
 		Key: env.relayKey, Upstream: env.server.addr, Version: env.version, MaxPeersPerIP: 64,
+		Negotiation: testRelayNegotiation,
 	}
 	go func() {
 		if env.https3 {

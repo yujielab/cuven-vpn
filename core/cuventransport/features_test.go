@@ -3,6 +3,7 @@ package cuventransport
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
@@ -179,14 +180,14 @@ func TestRelayHeaderFrozen(t *testing.T) {
 	}
 }
 
-// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 25 to 63 unassigned,
+// TestNegBitNames checks the assigned positions of core/REGISTRY.md: unique names, bit 0 and 27 to 63 unassigned,
 // apart from the R18 proposals listed in proposed (each has its REGISTRY.md row, marked as not assigned by the lead).
 func TestNegBitNames(t *testing.T) {
 	proposed := map[NegBit]bool{NegOrd: true, NegRC: true}
 	seen := map[string]NegBit{}
 	for b := NegBit(0); b <= MaxNegBit; b++ {
 		name := b.String()
-		if (b == 0 || b > NegUfec && !proposed[b]) != (name == "") {
+		if (b == 0 || b > NegAlt && !proposed[b]) != (name == "") {
 			t.Fatalf("bit %d has name %q", b, name)
 		}
 		if name == "" {
@@ -197,7 +198,7 @@ func TestNegBitNames(t *testing.T) {
 		}
 		seen[name] = b
 	}
-	if len(seen) != 25+len(proposed) || NegBit(MaxNegBit+1).String() != "" {
+	if len(seen) != 26+len(proposed) || NegBit(MaxNegBit+1).String() != "" {
 		t.Fatalf("assigned bits: %v", seen)
 	}
 }
@@ -342,6 +343,12 @@ func widestRelayExtras() RelayExtras {
 		Hops:       9,
 		CoverGrant: ^uint32(0),
 		Twin:       netip.MustParseAddrPort("[efff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535"),
+		Alternates: [MaxRelayAlternates]netip.AddrPort{
+			netip.MustParseAddrPort("[efff:ffff:ffff:ffff:ffff:ffff:ffff:fff1]:65535"),
+			netip.MustParseAddrPort("[efff:ffff:ffff:ffff:ffff:ffff:ffff:fff2]:65535"),
+			netip.MustParseAddrPort("[efff:ffff:ffff:ffff:ffff:ffff:ffff:fff3]:65535"),
+			netip.MustParseAddrPort("[efff:ffff:ffff:ffff:ffff:ffff:ffff:fff4]:65535"),
+		},
 	}
 }
 
@@ -353,7 +360,7 @@ func TestRelayXMaximumWidth(t *testing.T) {
 	if len(value) > MaxRelayXHeader {
 		t.Fatalf("widest Cuven-Relay-X has %d bytes, budget %d: %q", len(value), MaxRelayXHeader, value)
 	}
-	for _, key := range []string{"x=", "hs=", "he=", "v6p=", "hr=", "hops=", "cg=", "tw="} {
+	for _, key := range []string{"x=", "hs=", "he=", "v6p=", "hr=", "hops=", "cg=", "tw=", "ae="} {
 		if !strings.Contains(value, " "+key) {
 			t.Fatalf("widest value lacks %s: %q", key, value)
 		}
@@ -361,9 +368,9 @@ func TestRelayXMaximumWidth(t *testing.T) {
 	if got := ParseRelayExtras(value); got != e {
 		t.Fatalf("%q parsed as %+v", value, got)
 	}
-	// Leave a margin for later items: half the budget.
-	if len(value) > MaxRelayXHeader/2 {
-		t.Fatalf("widest Cuven-Relay-X has %d bytes; more than half of the budget", len(value))
+	// Leave a margin for later items: five eighths of the budget (ae, four IPv6 alternates, takes 101 B of it).
+	if len(value) > MaxRelayXHeader*5/8 {
+		t.Fatalf("widest Cuven-Relay-X has %d bytes; more than five eighths of the budget", len(value))
 	}
 }
 
@@ -374,6 +381,8 @@ func TestRelayExtrasRoundTripAndRejects(t *testing.T) {
 		{Present: true, Granted: NegSetOf(NegCH), Hops: 2},
 		{Present: true, Twin: netip.MustParseAddrPort("192.0.2.1:443")},
 		{Present: true, V6Prefix: netip.MustParsePrefix("2001:db8:1:2::/64")},
+		{Present: true, Granted: NegSetOf(NegAlt), Alternates: [MaxRelayAlternates]netip.AddrPort{
+			netip.MustParseAddrPort("198.51.100.7:443"), netip.MustParseAddrPort("[2001:db8::7]:8443")}},
 	} {
 		if got := ParseRelayExtras(e.Header()); got != e {
 			t.Fatalf("%+v → %q → %+v", e, e.Header(), got)
@@ -658,5 +667,51 @@ func TestShapeGrant(t *testing.T) {
 		if size, x := downstreamSize(f, features); size == MaxDatagramSize || ParseRelayExtras(x).Granted.Has(NegShp) {
 			t.Fatalf("%s: size %d, Relay-X %q", name, size, x)
 		}
+	}
+}
+
+// TestRelayAlternatesItem: ae carries at most MaxRelayAlternates valid, distinct alternates; any bad entry voids the
+// whole header; it is dropped unless alt is granted; formatting skips invalid and repeated entries.
+func TestRelayAlternatesItem(t *testing.T) {
+	enc := func(entries ...string) string {
+		var raw []byte
+		for _, e := range entries {
+			a := netip.MustParseAddrPort(e)
+			addr := a.Addr().As16()
+			raw = append(raw, addr[:]...)
+			raw = binary.BigEndian.AppendUint16(raw, a.Port())
+		}
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	for name, v := range map[string]string{
+		"empty":       "",
+		"five":        enc("192.0.2.1:1", "192.0.2.2:1", "192.0.2.3:1", "192.0.2.4:1", "192.0.2.5:1"),
+		"repeat":      enc("192.0.2.1:443", "192.0.2.1:443"),
+		"port zero":   enc("192.0.2.1:0"),
+		"unspecified": enc("0.0.0.0:443"),
+		"multicast":   enc("[ff02::1]:443"),
+		"link-local":  enc("[fe80::1]:443"),
+		"short":       enc("192.0.2.1:443")[:10],
+		"padded":      enc("192.0.2.1:443") + "=",
+	} {
+		if got := ParseRelayExtras("v=1, x=" + formatNegSet(NegSetOf(NegAlt)) + ", ae=" + v); got.Present {
+			t.Errorf("%s: ae accepted: %+v", name, got)
+		}
+	}
+	e := RelayExtras{Present: true, Granted: NegSetOf(NegAlt), Alternates: [MaxRelayAlternates]netip.AddrPort{
+		netip.MustParseAddrPort("0.0.0.0:443"), netip.MustParseAddrPort("192.0.2.9:443"),
+		netip.MustParseAddrPort("192.0.2.9:443"), netip.MustParseAddrPort("127.0.0.2:443")}}
+	got := ParseRelayExtras(e.Header())
+	if want := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.9:443"), netip.MustParseAddrPort("127.0.0.2:443")}; !slices.Equal(got.AlternateList(), want) {
+		t.Fatalf("alternates %v, want %v", got.AlternateList(), want)
+	}
+	header := http.Header{}
+	header.Set(RelayHeader, RelayFeatures{}.Header())
+	header.Set(RelayXHeader, e.Header())
+	if f := ParseRelayHeaders(header, ClientFeatures{Bits: NegSetOf(NegFEC)}); len(f.X.AlternateList()) != 0 {
+		t.Fatal("alternates kept for a client that did not ask for alt")
+	}
+	if f := ParseRelayHeaders(header, ClientFeatures{Bits: NegSetOf(NegAlt)}); len(f.X.AlternateList()) != 2 {
+		t.Fatal("alternates dropped for a client that asked for alt")
 	}
 }
