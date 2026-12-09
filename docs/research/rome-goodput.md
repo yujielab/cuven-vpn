@@ -270,3 +270,82 @@ would add about 0.5 % (18.67, +4.1 %); it is not built.
 Against the lab's measured HY2 in-tunnel H3 (smoke, n=1: 17.7 bbr, 17.6 brutal), 18.57 would be +5 % to +5.5 %. A
 5 % lead in this cell therefore depends on HY2 measuring in the lab as it did in the smoke; the physics leaves no
 margin beyond that.
+
+## 9. Physical limits after the owner's push (SGT 2026-12-09, afternoon)
+
+The owner asked the working group to approach the physical limits and lead HY2 by a wide margin. These are the
+goodput session's findings.
+
+### 9.1 Where the bulk cells stand
+
+Rome's final row now sits at the payload ceiling on clean, loss1 and loss3 bulk, both ways (19.2 of 19.23; §8.3).
+At loss10 it is 0.99 of the ceiling. The last 1 % costs a standing queue (cc-lt-bias), which the lead declined for
+RPM. Brutal is within 0.5–1 % of the ceiling on every bulk path, so none of these cells can show a 10 % lead.
+
+### 9.2 In-tunnel H3, clean: bimodal, decided by the origin's PMTUD
+
+Real-stack UDP lab (internal/rometest), PMTUD origin, clean, 15 s windows, n=2 each:
+
+| Mode in a run | Goodput (Mbit/s) | Link bytes per app byte |
+|---|---|---|
+| The origin's packets stay at 1252 B, in HTTP Datagrams | 17.93–17.97 | 1.07 |
+| The origin's PMTUD reached 1452 B, carried in DATAGRAM capsules on the session stream | 18.37–18.43 | 1.058–1.061 |
+
+udpfec's gate stayed off (GateOns 0), so clean payloads carry the 2-byte prefix, not the 9-byte envelope.
+
+The cc switches of Rome-all don't move this. The 17.99 against 18.44 in R18-rome-udpfec.md was this bimodality:
+with cc switches alone, at n=2, both modes appear in both arms.
+
+The packet ceiling of the datagram mode is 18.67. The capsule mode packs 1452-byte inner packets into full-size
+outer packets, which is the most payload per wire byte available at the lab's 1280 TUN.
+
+### 9.3 udp-fit, tried and dropped
+
+The idea: while udpfec carries a session, drop a QUIC flow's new short-header sizes that exceed one envelope, so
+that the origin's DPLPMTUD stops at the room instead of every packet being split. Same lab, PMTUD origin, n=2,
+Mbit/s:
+
+| Loss | udpfec | udpfec + udp-fit |
+|---|---|---|
+| clean | 17.93 / 18.43 | 17.94 / 18.41 |
+| 1 % | 14.33 / 12.64 | 6.96 / 6.81 |
+| 3 % | 13.87 / 12.94 | 3.59 / 4.84 |
+| 10 % | 9.98 / 7.68 | 1.42 / 1.75 |
+
+The probes were dropped and nothing was split, as designed, but FEC recovered far less. At 1 % the client
+recovered 58 payloads by FEC, and 82 needed NACKs, against 459 FEC-recovered when payloads were split.
+
+Splitting doubles the message rate, so FEC blocks of 32 close twice as fast, and repairs win the race against the
+receiver's 10 ms NACK and the inner sender's loss detection. Whole ~1390-byte payloads at about 790 messages/s
+take about 40 ms per block.
+
+For the FEC owner: on lossy H3 the lever is FEC recovery latency, not packet size. With loss before the
+bottleneck (the lab's emulate order) lost packets never use the line. The physical limit of FEC'd H3 at loss10 is
+therefore close to the clean ceiling, about 18.5. Rome gets 8–10 there with the PMTUD origin; HY2 gets 0.36 in the lab.
+
+### 9.4 The TUN MTU: a CPU lever
+
+iOS sets the TUN MTU to 1280 for every protocol (ios/Shared/VPNProfile.swift), and the lab runner mirrors it.
+Rome terminates TCP in its own netstack, so for TCP the MTU only sets the device-side segment size.
+
+internal/romecpu TestClientCPU, with the MTU raised by a temporary edit (not committed), GOMAXPROCS=2. The cells are
+CPU-s/GB, MTU 1280 → 9000:
+
+| Shape | Unpaced, 8 MB | 20 Mbit/s, 80 ms, 48 MB, n=2 |
+|---|---|---|
+| Product engine, down | 14.1 → 8.1 | 49.8 → 41.7 (−16 %) |
+| Product engine, up | 20.4 → 12.6 | 35.0 → 30.1 (−14 %) |
+| Netstack floor, down | 11.0 → 5.2 | 40.9 → 31.2 (−24 %) |
+| Netstack floor, up | 10.8 → 7.5 | 19.0 → 13.9 (−27 %) |
+| SOCKS shape (control) | — | 18.5 down / 23.4 up whatever the MTU |
+
+At 20 Mbit/s data reaches the netstack in packet-sized pieces, so segments stay small and the gain is smaller than
+unpaced.
+
+A product change needs:
+- a Rome-only MTU on iOS (shared PacketTunnelProvider and VPNProfile code);
+- a check of the NE memory limit and the accepted utun MTU on a device;
+- a UDP rule so that inner QUIC PMTUD can't climb past the DATAGRAM room into capsules, which the bimodality above
+  shows matters.
+
+sing-box's and Hysteria's own TUN modes default to MTU 9000. In the lab, HY2 runs as SOCKS5 with no TUN at all.
