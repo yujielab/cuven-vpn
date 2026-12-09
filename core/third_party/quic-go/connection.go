@@ -3780,6 +3780,7 @@ func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDema
 // armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 37).
 func (c *Conn) armProbeCeiling() {
 	if c.config.ProbeCeiling <= 0 {
+		c.sentPacketHandler.SetProbeSplit(c.config.ProbeSplit) // Cuven: patch 46
 		return
 	}
 	window := c.config.ProbeCeilingWindow

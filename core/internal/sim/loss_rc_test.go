@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
@@ -21,7 +22,8 @@ import (
 // 80 ms RTT, with random loss on both directions, and the TCP model's CUBIC bulk transfer inside the tunnel. Arms:
 // plain (shipped 高安全), rc (reliable carriage, NEG 39). The goodput is reported against the (1−p) limit of the
 // link's payload rate. Run: go test -tags sim -run TestLossRC ./internal/sim -v
-// with SIM_LOSS=0.01,0.03,0.10 SIM_ARMS=plain,rc SIM_DIRS=up,down SIM_N=3 SIM_SECS=20.
+// with SIM_LOSS=0.01,0.03,0.10 SIM_ARMS=plain,rc SIM_DIRS=up,down SIM_N=3 SIM_SECS=20 (SIM_COVER=1: cover as shipped;
+// arm suffix +p6off: cover by the former rule, for P6's cost).
 
 func envList(key, def string) []string {
 	v := os.Getenv(key)
@@ -86,6 +88,8 @@ func SetLossArmExtra(arm string, on bool) {
 				n = 8
 			}
 			cuventransport.SetReliableAQMScale(n)
+		case x == "p6off":
+			cuventransport.SetCoverFollowsData(!on) // P6's lab switch: cover as before (always a DATAGRAM)
 		case strings.HasPrefix(x, "min"):
 			n, _ := strconv.Atoi(x[3:])
 			if !on {
@@ -103,7 +107,14 @@ func runLossCell(t *testing.T, arm, dir string, loss float64, secs int, seed uin
 		imp := Impairment{RateBps: 20e6, Delay: time.Duration(envInt("SIM_OWD_MS", 40)) * time.Millisecond, Loss: loss, Overhead: 28,
 			MaxPayload: applySimPacketSize(t)}
 		path := NewPath(imp, imp, seed)
-		stack, err := StartStackWith(path, StackOptions{Relay: relayOpt})
+		// SIM_COVER=L: cover at level L both ways (the client's 混淆 level, the relay's cover cap), as shipped (1).
+		var o StackOptions
+		o.Relay = relayOpt
+		if c := envInt("SIM_COVER", 0); c > 0 {
+			o.HTTPS3.MaxCoverLevel = c
+			o.Config = func(cfg *wg.Config) { cfg.Obfuscation = cover.Level(c) }
+		}
+		stack, err := StartStackWith(path, o)
 		if err != nil {
 			t.Errorf("start: %v", err)
 			_ = path.Endpoint(0).Close()

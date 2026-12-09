@@ -190,7 +190,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 43 | `SendStream.WriteDeferred`: a few bytes queued for the next write's first STREAM frame, without waking the sender (Cuven Rome's coalesce) | rome (recovery) | landed |
 | 44 | `http3.Stream.SetReadAhead`: frame headers parsed from a 32 KiB read-ahead buffer, one Read returns every buffered DATA frame (Cuven Rome's readahead-relay) | rome (cpu) | landed |
 | 45 | a jittered probe ceiling (`Config.ProbeCeilingJitter`: patch 37's capped intervals drawn uniformly over ceiling ± jitter; Cuven Solomon's 断网快速恢复) | solomon (reconnect) | landed |
-| 46 | — | — | free |
+| 46 | split probe pairs (`Config.ProbeSplit`: one application-data PTO probe per timeout, the interval doubling every second one, never more packets than upstream's pairs; Cuven Solomon's bounded 断网快速恢复, review M3/P7) | solomon (privacy) | landed |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
 | 48–54 | — | — | free |
 | 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; `Conn.PadPing(size)`, a padded PING at a chosen time; `Config.InitialGap`, the gap between a client's two Initial datagrams; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
