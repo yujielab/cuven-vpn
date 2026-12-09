@@ -142,6 +142,17 @@ func (t *tcpTerm) endSpeculation() {
 	t.spec.Store(nil)
 }
 
+// refuseSpeculation refuses the tunnel's speculation, if any: its waiting streams are cancelled and their flows
+// reset (the opening failed).
+func (t *tcpTerm) refuseSpeculation() {
+	if t == nil {
+		return
+	}
+	if spec := t.spec.Load(); spec != nil {
+		spec.refuse()
+	}
+}
+
 // prewarm creates the netstack before the first SYN, so the speculative flight does not pay for it.
 func (t *tcpTerm) prewarm() {
 	if t == nil {
