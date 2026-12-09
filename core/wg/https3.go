@@ -864,7 +864,7 @@ func (s *https3Carrier) writeLoop() {
 			rttUpdated = time.Now()
 			s.queue.SetRTT(s.srtt())
 		}
-		reliable := !cover && lossy.Reliable(time.Now(), lossStats)
+		reliable := !cover && lossy.ReliableFor(len(envelope), time.Now(), lossStats)
 		s.writeMu.Lock()
 		switch {
 		case tag&tagSealed != 0:

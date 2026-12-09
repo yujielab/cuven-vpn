@@ -25,6 +25,21 @@ import (
 // more than the backlog bound unsent is dropped as before.
 var lossyCapsuleThreshold = parseLossyCapsule(os.Getenv("CUVEN_R18_LOSSY_CAPSULE"))
 
+// lossyCapsuleMin (CUVEN_R18_LOSSY_CAPSULE_MIN=B bytes; 0: every data envelope) scopes the switch to envelopes of at
+// least B bytes: full-size inner packets are bulk (an inner QUIC or TCP download), while a real-time flow's smaller
+// packets keep going as datagrams, so they keep their latency (in the in-process real-time measure at 10 % loss,
+// reliable carriage took the one-way p50 from 41 to about 125 ms and the jitter from 7 to 290 ms).
+var lossyCapsuleMin = func() int {
+	n, err := strconv.Atoi(os.Getenv("CUVEN_R18_LOSSY_CAPSULE_MIN"))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}()
+
+// SetLossyCapsuleMin sets the switch's smallest envelope (bytes; 0: every data envelope) for meters made afterwards.
+func SetLossyCapsuleMin(n int) { lossyCapsuleMin = max(n, 0) }
+
 func parseLossyCapsule(v string) float64 {
 	if p, err := strconv.ParseFloat(v, 64); err == nil && p > 0 && p <= 50 {
 		return p / 100
@@ -39,6 +54,7 @@ func SetLossyCapsule(threshold float64) { lossyCapsuleThreshold = max(threshold,
 // concurrent use: one writer goroutine owns it.
 type LossyMeter struct {
 	threshold        float64
+	min              int // the smallest envelope the switch applies to
 	sent, lost       uint64
 	at               time.Time
 	rate             float64
@@ -53,7 +69,13 @@ func NewLossyMeter() *LossyMeter {
 	if lossyCapsuleThreshold <= 0 {
 		return nil
 	}
-	return &LossyMeter{threshold: lossyCapsuleThreshold, reliable: true}
+	return &LossyMeter{threshold: lossyCapsuleThreshold, min: lossyCapsuleMin, reliable: true}
+}
+
+// ReliableFor reports whether an envelope of n bytes goes as a capsule now: Reliable, for envelopes of at least the
+// switch's smallest size.
+func (m *LossyMeter) ReliableFor(n int, now time.Time, stats func() (sent, lost uint64)) bool {
+	return m != nil && n >= m.min && m.Reliable(now, stats)
 }
 
 const (

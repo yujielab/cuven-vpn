@@ -79,6 +79,12 @@ func TestLossyMeter(t *testing.T) {
 			t.Fatal("turned off above half the threshold")
 		}
 	}
+	SetLossyCapsuleMin(1200)
+	t.Cleanup(func() { SetLossyCapsuleMin(0) })
+	scoped := NewLossyMeter()
+	if scoped.ReliableFor(1000, now, stats) || !scoped.ReliableFor(1300, now, stats) {
+		t.Fatal("the size scope: a 1000 B envelope must stay a datagram, a 1300 B one go reliable (a new meter)")
+	}
 	for range 30 {
 		reliable = step(100, 0)
 	}

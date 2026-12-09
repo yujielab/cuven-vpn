@@ -1624,7 +1624,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
-		case lossy.Reliable(time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
+		case lossy.ReliableFor(len(envelope), time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
 			_, _ = SendConnectUDPCapsule(c.writer, envelope)
 		default:
 			_ = SendConnectUDP(c.writer, envelope)
