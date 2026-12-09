@@ -127,7 +127,10 @@ type https3Options struct {
 	// persona resumes the QUIC persona's handshake; per profile, its
 	// caches may be nil.
 	persona personaCaches
-	client  cuventransport.ClientFeatures
+	// cacheScope files the 快速恢复连接 memory under the relay address (caches_scope.go); the caches above are
+	// already scoped.
+	cacheScope string
+	client     cuventransport.ClientFeatures
 	// cc is the tunnel congestion controller resolved for this connection
 	// (DESIGN17 E7): its upload half is applied after authorization, its
 	// download half is in client's NEG bits.

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -363,7 +364,7 @@ func TestFastResumeNewNetworkUDPBlocked(t *testing.T) {
 	if first.Carrier() != "https3" {
 		t.Fatalf("first carrier %q", first.Carrier())
 	}
-	key := earlyKey(https3Options{authority: cfg.Endpoint}, testServerName)
+	key := earlyKey(https3Options{authority: cfg.Endpoint, cacheScope: endpointScope(netip.MustParseAddrPort(cfg.Endpoint))}, testServerName)
 	deadline := time.Now().Add(5 * time.Second)
 	for cfg.SessionCaches.persona.early.get(key) == nil {
 		if time.Now().After(deadline) {
@@ -434,7 +435,7 @@ func TestFastResumeMissReconnectsOverQUIC(t *testing.T) {
 	defer cancel()
 	first := itestOpen(t, ctx, cfg, itestHealth())
 	deadline := time.Now().Add(5 * time.Second)
-	for cfg.SessionCaches.persona.early.get(earlyKey(https3Options{authority: cfg.Endpoint}, testServerName)) == nil {
+	for cfg.SessionCaches.persona.early.get(earlyKey(https3Options{authority: cfg.Endpoint, cacheScope: endpointScope(netip.MustParseAddrPort(cfg.Endpoint))}, testServerName)) == nil {
 		if time.Now().After(deadline) {
 			t.Fatal("no remembered SETTINGS after the first connect")
 		}
