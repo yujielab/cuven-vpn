@@ -63,7 +63,33 @@ full (79 ms in every bulk cell above), so HY2-bbr is the better HY2 row for rpm.
 |---|---|---|---|
 | clean | 423 / 665 | 429 / 677 | ahead (+57 %) |
 | bloated | 429 / 664 | 443 / 673 | ahead (+52 %) |
-| loss1, loss3, loss10, rtt150, rtt300, policed | — | — | not yet measured (rpmlab gained the loss paths in this commit) |
+| loss1 | 613 / 662 | 624 / 671 | ahead (+8 %) |
+| loss3 | 702 / 664 | 705 / 674 | **BEHIND** (−5.4 % / −4.4 %) |
+| loss10 | 708 / 653 | 709 / 661 | **BEHIND** (−7.8 % / −6.8 %) |
+| rtt150, rtt300, policed | — | — | not yet measured |
+
+Where the loss3/loss10 gap comes from (per-run breakdown, n=3): the bottleneck queue. Rome keeps 7–8 ms at clean and at
+loss10 (BBR's probe cycle). HY2-bbr keeps 49–60 ms clean but 1.4 ms at loss10, because there it delivers only
+17.2 Mbit/s against Rome's 19.0. The rest (end hosts) is 3–4 ms for both. cc-lt-bias=3 makes rpm worse (616–634).
+
+### loss10: goodput and rpm pull apart
+
+At 10 % random loss before the queue the arrivals are thinned at random. Keeping the line at Brutal's ceiling needs a
+few packets queued (about 4 ms or more), while an rpm tie with HY2-bbr needs about 1.5 ms. A prototype that capped the
+inner BBR's probe gain and trimmed its rate (cc-lt-quiet, measured and reverted) shows it, n=6 sim:
+
+| Row, loss10 | down vs Brutal, queue | up vs Brutal, queue |
+|---|---|---|
+| defaults | −0.56 % [−1.67, 0.56], 9.0 ms | −1.21 % [−2.75, 0.33], 9.4 ms |
+| gain ≤ 1.0 | −2.42 % [−4.56, −0.28], 3.0 ms | −0.64 % [−2.20, 0.91], 3.6 ms |
+| gain ≤ 1.0, −2 % | −3.79 % [−9.37, 1.79], 2.4 ms | −2.43 % [−4.60, −0.26], 2.7 ms |
+| gain ≤ 1.05, −1 % | −2.89 % [−5.89, 0.11], 3.5 ms | −1.09 % [−2.01, −0.17], 3.8 ms |
+
+HY2-bbr's queue in the same runs is 1.6–3.3 ms. On a clean path the quiet rows do not shrink the queue reliably (the
+window, not the pacing, sets it there). Across seed sets, the defaults' loss10 goodput lands between a tie and −1.8 %.
+No single sender setting wins both loss10 cells. The open options are a flow-aware sender (quiet only while a short
+request/response flow is active, which the rpm cell has and the goodput cell doesn't) or the owner's call on which cell
+the bar is read against. The lab's rival rows (final-run/rivals) will say how far apart the two HY2 rows really are.
 
 ## Cost
 
@@ -88,14 +114,14 @@ cells ran one system after the other, n=5 each.
 
 ## Not yet measured
 
-connect, reconnect and page per path; rpm on the loss, rtt and policed paths; realtime. h3 is the goodput session's
+connect, reconnect and page per path; rpm on the rtt and policed paths; realtime. h3 is the goodput session's
 (capsule-band, fit).
 
 ## Owners of the BEHIND cells
 
 | Cell | Owner |
 |---|---|
-| loss10 down and up (bulk) | rome-builtin2 (this session): a queue-gated bias in romecc, checked against loss10 rpm |
+| loss10 down and up (bulk), rpm and rpm-up on loss3 and loss10 | rome-builtin2 (this session): a flow-aware losstol is the candidate; see "loss10: goodput and rpm pull apart" |
 | dlmax relay CPU and peak | the relay-CPU session (rome-cpu2), as assigned |
 | dl20 relay CPU | proposed: the relay-CPU session (rome-cpu2) |
 | ul20 client CPU | proposed: a client-CPU session (the client's upload path), or rome-cpu2 if it has room |
