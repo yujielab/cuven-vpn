@@ -24,7 +24,7 @@ import (
 // stay near 0.5 in every mode; with P6 off (the former rule) rc, lossy capsules, fec and ord give it away.
 func TestCoverRetransmissionTell(t *testing.T) {
 	if testing.Short() {
-		t.Skip("3 to 8 s per arm")
+		t.Skip("3 to 15 s per arm")
 	}
 	for _, mode := range []string{"rc", "lossy", "fec", "ord"} {
 		for _, on := range []bool{false, true} {
@@ -35,7 +35,7 @@ func TestCoverRetransmissionTell(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				auc, n := coverTellRun(t, mode, on)
 				t.Logf("%s: weighted per-size AUC of resent-if-dropped, data against cover, %.3f (%d data, %d cover)", name, auc, n[0], n[1])
-				if n[0] < 100 || n[1] < 15 {
+				if n[0] < 100 || n[1] < 40 {
 					t.Fatalf("too few envelopes: %d data, %d cover", n[0], n[1])
 				}
 				switch {
@@ -66,7 +66,9 @@ func coverTellRun(t *testing.T, mode string, p6 bool) (float64, [2]int) {
 		offer, ask = NegSetOf(NegRC), NegSetOf(NegRC)
 	case "lossy":
 		was := lossyCapsuleThreshold
-		SetLossyCapsule(0.01)
+		// A threshold just above zero: once the observer's drops show in a sample the meter stays reliable, so the
+		// arm measures the rule and not the meter's state changes under a loaded machine (the control's power).
+		SetLossyCapsule(1e-6)
 		t.Cleanup(func() { SetLossyCapsule(was) })
 	case "fec":
 		offer, ask = NegSetOf(NegFEC), NegSetOf(NegFEC)
@@ -163,7 +165,7 @@ func coverTellRun(t *testing.T, mode string, p6 bool) (float64, [2]int) {
 		}
 		return n
 	}
-	for i := 0; time.Since(start) < 3*time.Second || covers() < 20 && time.Since(start) < 8*time.Second; i++ {
+	for i := 0; time.Since(start) < 3*time.Second || covers() < 40 && time.Since(start) < 15*time.Second; i++ {
 		if _, err := f.upstream.WriteToUDP(wgTransportMessage(32+16*rng.IntN(75)), relayAddr); err != nil {
 			t.Fatal(err)
 		}
