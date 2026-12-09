@@ -112,6 +112,25 @@ solomon_spec() {
 
 own_rows() { wc -w <<<"$FINAL_ROWS"; }
 
+# exp_hint prints, for each env: key whose switch also has a 实验性功能 row (core/mobile/experimental_*.go), the exp:ID
+# that turns it on as the app does: the app's own path, which the run then measures.
+exp_hint() {
+	local t k id
+	for t in $SOLOMON_ALL_SWITCHES; do
+		[ "${t%%:*}" = env ] || continue
+		k=${t#env:}
+		k=${k%%=*}
+		case "$k" in
+		CUVEN_LOSSREPAIR) id=lossrepair ;;
+		CUVEN_QUIC_PROBE_CEILING) id=outage-recover ;;
+		CUVEN_STALL_TCP_LEG | CUVEN_FAST_STALL | CUVEN_TERM_WATCH) id=block-switch ;;
+		CUVEN_NO_TIMEWAIT) id=no-timewait ;;
+		*) continue ;;
+		esac
+		echo "hint: $t has a 实验性功能 row; exp:$id turns it on as the app does (the env key still works: the harness applies it after ExperimentalSet)" >&2
+	done
+}
+
 # cost_env is Solomon all's env: keys as the paced cost cell's environment (core/wg runs Solomon in-process, so the
 # relay and the client both read them). It prints, to stderr, the keys the cell cannot apply: exp: (the app's
 # 实验性功能, which the in-process test does not call), relay: (no relay flag set there) and the mode keys.
@@ -143,6 +162,7 @@ check_switches() {
 		case "$t" in
 		exp:* | rexp:* | cexp:*) name=${t#*:} ;;
 		relay:-*) name=${t#relay:-} ;;
+		env:* | relayenv:*) name=${t#*:} ;; # an env key must be read somewhere in core
 		*:*) continue ;;
 		*) name=$t ;;
 		esac
@@ -225,6 +245,7 @@ shift || true
 case "$cmd" in
 check)
 	check_switches
+	exp_hint
 	echo "paced cost cell env: $(cost_env)"
 	echo "rome rows: $(rome_spec)"
 	echo "solomon rows: $(solomon_spec)"

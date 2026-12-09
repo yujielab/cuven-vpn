@@ -154,6 +154,9 @@ type HTTPS3Options struct {
 	// ProbeCeiling (断网快速恢复, quic-go patch 37; outage_recover.go) is the probe ceiling of the connections that
 	// carry an authorized Cuven Solomon session; zero (the default) keeps quic-go's backoff.
 	ProbeCeiling time.Duration
+	// CoverPauseSilent (outage_recover.go) skips a Solomon session's downstream cover while nothing has arrived from
+	// the client for max(3·SRTT, 500 ms), so an outage does not fill the congestion window with cover.
+	CoverPauseSilent bool
 	// BBRCongestionControl sends with BBR (the local quic-go's port of
 	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
 	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
@@ -293,7 +296,8 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // budget, and they never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
-	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0}
+	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0,
+		coverPauseSilent: opts.CoverPauseSilent}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -390,6 +394,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	}
 	if opts.ProbeCeiling > 0 { // 断网快速恢复 (outage_recover.go): Solomon's ceiling, armed per connection
 		config.ProbeCeiling, config.ProbeCeilingWindow = opts.ProbeCeiling, solomonProbeWindow
+		config.ProbeCeilingJitter = opts.ProbeCeiling / 4 // quic-go patch 45: 150–250 ms at 200
 	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
@@ -1146,6 +1151,8 @@ type https3Relay struct {
 	rome   *RomeServer // May be nil.
 	// probeCeiling is HTTPS3Options.ProbeCeiling > 0: an authorized Solomon session's connection probes at it.
 	probeCeiling bool
+	// coverPauseSilent is HTTPS3Options.CoverPauseSilent.
+	coverPauseSilent bool
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
 	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
 	allow0RTT bool
@@ -1355,7 +1362,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// closes it.
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
-		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
+		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue), silence: h.coverSilence(),
 		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
 			payload: conn.MaxDatagramPayload, counters: h.hub.counters,
 			backlog: func() int {
@@ -1508,6 +1515,8 @@ type h3EnvelopeConn struct {
 	// Unix nanoseconds.
 	migrationChecked atomic.Int64
 	closed           sync.Once
+	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
+	silence *coverSilence
 }
 
 func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
@@ -1644,7 +1653,7 @@ func (c *h3EnvelopeConn) busy() bool {
 		return true
 	}
 	stats := c.conn.ConnectionStats()
-	return cover.Congested(stats.SmoothedRTT, stats.MinRTT)
+	return cover.Congested(stats.SmoothedRTT, stats.MinRTT) || c.silence.silent(stats, time.Now())
 }
 
 func (c *h3EnvelopeConn) close() { c.reject(http3.ErrCodeNoError) }

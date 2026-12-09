@@ -302,3 +302,6 @@ func (t *Tunnel) Close() error {
 	})
 	return nil
 }
+
+// NoTimeWait reports SetNoTimeWait's switch (the lab's switch dump).
+func NoTimeWait() bool { return noTimeWait.Load() }

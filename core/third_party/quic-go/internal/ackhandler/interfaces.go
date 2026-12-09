@@ -62,4 +62,6 @@ type SentPacketHandler interface {
 	FeedbackStopped(now monotime.Time) bool
 	// Cuven: patch 37. SetProbeCeiling arms the probe ceiling (Config.ProbeCeiling): demand is read on every PTO.
 	SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool)
+	// Cuven: patch 45. SetProbeJitter spreads each capped interval over ceiling ± jitter (Config.ProbeCeilingJitter).
+	SetProbeJitter(jitter time.Duration)
 }

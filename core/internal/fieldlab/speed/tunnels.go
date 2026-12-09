@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +27,6 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/yujielab/cuven-vpn/core/mobile"
-	"github.com/yujielab/cuven-vpn/core/tunnel"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -131,8 +129,19 @@ type solomonConfig struct {
 func dumpStats(e *mobile.Engine, dir, label string) {
 	name := filepath.Join(dir, fmt.Sprintf("%s-%d.json", strings.NewReplacer("/", "_", " ", "_").Replace(label), os.Getpid()))
 	started := time.Now()
+	var last string
 	for {
 		time.Sleep(time.Second)
+		// A line per change of carrier or of its reconnect and fallback counters: when the carrier moved.
+		if st := e.Stats(); st != nil {
+			if now := fmt.Sprintf("%s reconnects %d fallbacks %d migrations %d", st.Carrier, st.CarrierReconnects, st.CarrierFallbacks, st.PathMigrations); now != last {
+				last = now
+				if f, err := os.OpenFile(name+".log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+					fmt.Fprintf(f, "%s +%v %s\n", time.Now().UTC().Format("15:04:05.000"), time.Since(started).Round(time.Second), now)
+					f.Close()
+				}
+			}
+		}
 		b, err := json.Marshal(struct {
 			Started, At time.Time
 			Stats       *mobile.Stats
@@ -159,46 +168,15 @@ func serveSolomon(spec string) error {
 		return err
 	}
 	wg.EnableFairQueue(c.FairQueue)
-	// Track switches an A/B row turns on through its Env (CUVEN_FIELDLAB_UDP_ROWS): 隧道丢包修复 and quic-go patch
-	// 28's ACK decimation.
-	if os.Getenv("CUVEN_LOSSREPAIR") == "1" {
-		wg.EnableLossRepair(true)
-	}
-	if os.Getenv("CUVEN_QUIC_ACKDEC") == "1" {
-		wg.SetQUICAckDecimation(true)
-	}
-	// 断网快速恢复 (Solomon reconnect track): the carrier's probe ceiling in ms (quic-go patch 37); the relay's side is
-	// relay:-quic-probe-ceiling=ms.
-	if ms, err := strconv.Atoi(os.Getenv("CUVEN_QUIC_PROBE_CEILING")); err == nil && ms > 0 {
-		wg.SetQUICProbeCeiling(time.Duration(ms) * time.Millisecond)
-	}
-	if c.LossTolerantCC != nil {
-		wg.LossTolerantCC(*c.LossTolerantCC)
-	}
-	// r18 latency's proposals, each off unless its row's Env turns it on.
-	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
-		wg.SetTCPTermEarlyWindow(true)
-	}
-	// r18 cold connect: the speculative first flight. CUVEN_SPECULATIVE=1 turns the switch on;
-	// CUVEN_SPECULATIVE_GRANTED=1 is the app's remembered bit ("this relay granted spc last time").
-	if os.Getenv("CUVEN_SPECULATIVE") == "1" {
-		mobile.SetSpeculativeFirstFlight(true)
-	}
-	if os.Getenv("CUVEN_SPECULATIVE_GRANTED") == "1" {
-		mobile.SetRelayGrantedSpeculative(true)
-	}
+	exp := ""
 	if x := c.Experiments; x != nil {
-		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", mobile.ExperimentalSet(x.Saved, "", x.Conditions))
+		exp = mobile.ExperimentalSet(x.Saved, "", x.Conditions)
+		fmt.Fprintf(os.Stderr, "fieldlab solomon: experiments on: %s\n", exp)
 	}
-	// The 68 s page stall: the netstack keeps no TIME_WAIT (tunnel.SetNoTimeWait); after
-	// ExperimentalSet, which turns every feature it was not given off, its no-timewait row included).
-	// On by default; CUVEN_NO_TIMEWAIT=0 keeps gVisor's 60 s (a row of the old behaviour).
-	switch os.Getenv("CUVEN_NO_TIMEWAIT") {
-	case "1":
-		tunnel.SetNoTimeWait(true)
-	case "0":
-		tunnel.SetNoTimeWait(false)
-	}
+	// Every env-driven switch after ExperimentalSet, which turns every feature it was not given off (its rows drive
+	// some of the same switches: lossrepair, outage-recover, block-switch, no-timewait); then the effective state.
+	applySolomonSwitches(c)
+	dumpSolomonSwitches(exp)
 	e := mobile.NewEngine()
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
