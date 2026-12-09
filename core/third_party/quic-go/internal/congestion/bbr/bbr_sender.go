@@ -324,6 +324,9 @@ type bbrSender struct {
 	// If true, will not exit low gain mode until bytes_in_flight drops below BDP
 	// or it's time for high gain mode.
 	drainToTarget bool
+	// Cuven: patch 47. drainMaxRounds, when above 0, bounds drainToTarget's hold: at most this many gain-cycle
+	// phases past the 0.75 one stay at low gain; drainHeld counts them in the current cycle.
+	drainMaxRounds, drainHeld int
 
 	// If true, slow down pacing rate in STARTUP when overshooting is detected.
 	detectOvershooting bool
@@ -778,6 +781,12 @@ func (b *bbrSender) SetMinRTTConfirm(on bool) { b.minRttConfirm = on }
 // which the port had only in its conservative profile).
 func (b *bbrSender) SetDrainToTarget(on bool) { b.drainToTarget = on }
 
+// SetDrainMaxRounds (Cuven: patch 47) bounds SetDrainToTarget's hold to n
+// gain-cycle phases past the drain phase (0: unbounded, QUICHE's): a flow
+// sharing the bottleneck with a queue-filling flow (CUBIC) never sees its bytes
+// in flight down to its BDP, and would otherwise spend 7 phases in 8 at 0.75.
+func (b *bbrSender) SetDrainMaxRounds(n int) { b.drainMaxRounds = max(n, 0) }
+
 // Phase (Cuven: patch 36) reports whether the sender has yet to leave STARTUP
 // and DRAIN, whether it is in PROBE_RTT, and its current pacing gain.
 func (b *bbrSender) Phase() (startup, probeRtt bool, pacingGain float64) {
@@ -878,9 +887,12 @@ func (b *bbrSender) updateGainCyclePhase(now monotime.Time, priorInFlight protoc
 		// Low gain mode will be exited immediately when the target BDP is achieved.
 		if b.drainToTarget && b.pacingGain < 1 &&
 			pacingGain[b.cycleCurrentOffset] == 1 &&
-			b.bytesInFlight > b.getTargetCongestionWindow(1) {
+			b.bytesInFlight > b.getTargetCongestionWindow(1) &&
+			(b.drainMaxRounds <= 0 || b.drainHeld < b.drainMaxRounds) { // Cuven: patch 47
+			b.drainHeld++
 			return
 		}
+		b.drainHeld = 0
 		b.pacingGain = pacingGain[b.cycleCurrentOffset]
 	}
 }
