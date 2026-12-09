@@ -54,6 +54,9 @@ type experiment struct {
 	// Locked is what the app shows while one of them holds.
 	Excludes []string `json:"excludes"`
 	Locked   string   `json:"locked"`
+	// ModeExcludes is Excludes once the app has called SetSolomonMode (solomon_mode.go): 智能 no longer runs as
+	// 高安全, so rows that excluded it for that reason alone run in it. ExperimentalList fills it.
+	ModeExcludes []string `json:"modeExcludes"`
 	// Choices makes the row a picker rather than a switch: the first choice is today's behaviour and has no id;
 	// each other choice has an id of its own ("<feature id>-<choice>"), which the configuration saves and
 	// 对比测试's arm adds like a switch's id. At most one choice of a picker is on.
@@ -179,6 +182,7 @@ func ExperimentalList() string {
 	listed := []experiment{}
 	for _, e := range experiments {
 		if e.listed() {
+			e.ModeExcludes = e.modeExcludes()
 			listed = append(listed, e)
 		}
 	}
@@ -207,6 +211,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 	quiet()
 	experimentsSetMu.Lock()
 	defer experimentsSetMu.Unlock()
+	lastExperimentalSet.mu.Lock()
+	lastExperimentalSet.called, lastExperimentalSet.args = true, [3]string{saved, arm, conditions}
+	lastExperimentalSet.mu.Unlock()
 	fromSaved, fromArm := experimentIDs(saved), experimentIDs(arm)
 	met := map[string]bool{}
 	for c := range experimentIDs(conditions) {
@@ -214,12 +221,25 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			met[c] = true
 		}
 	}
+	// SetSolomonMode (solomon_mode.go): the mode is a condition too, the strictest one winning, and rows that
+	// excluded 智能 only because it ran as 高安全 run in it.
+	modeSet := solomonModeSet()
+	switch solomonMode.Load() {
+	case solomonModeHigh:
+		met[experimentHighSecurity] = true
+	case solomonModeSmart:
+		met[experimentNeedsSmart] = true
+	}
 	experimentsSmart.Store(met[experimentNeedsSmart])
+	experimentsHigh.Store(met[experimentHighSecurity])
 	active := map[string]bool{}
 	var on []string
 	for _, e := range experiments {
 		if e.Profile || !e.listed() {
 			continue
+		}
+		if modeSet {
+			e.Excludes = e.modeExcludes()
 		}
 		armable := e.Comparable && !e.FailsClosed && !met[experimentHighSecurity]
 		if e.Choices != nil {

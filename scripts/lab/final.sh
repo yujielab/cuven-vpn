@@ -54,7 +54,7 @@ ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
 #   exp:ID       a saved 实验性功能 id the app turns on (mobile.ExperimentalSet), e.g. exp:fast-resume
 #   relay:-flag=value   one relay flag;  env:KEY=VALUE   for the client engine and the relay
 #   obf:N transport:N cc:N hs:0|1 fq:0|1 losstol:0|1 shaping:N   the app's mode settings (a later key wins)
-# Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss, goodput.
+# Per each session's report (lead, 12/9): connect, reconnect, cc, idle, loss, goodput, UDP-TERM (标准 only, as TCP 加速).
 SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
   env:CUVEN_SPECULATIVE=1 env:CUVEN_SPECULATIVE_GRANTED=1 relay:-tcp-termination-speculative relay:-handshake-replay
   env:CUVEN_BROWSER_OPENING=1
@@ -64,6 +64,7 @@ SOLOMON_ALL_SWITCHES=${SOLOMON_ALL_SWITCHES:-"
   exp:idle-keepers exp:idle-hibernate env:CUVEN_R18_PROCS=1 relay:-tcp-termination-readahead
   env:CUVEN_R18_GAPHOLD=1 env:CUVEN_R18_LOSSY_CAPSULE=3
   env:CUVEN_R18_LEANWIRE=1 env:CUVEN_R18_CODEL_SHARE=0.25
+  env:CUVEN_R18_UDPTERM=1 relay:-udp-termination env:CUVEN_R18_UDPFEC=1 relay:-udp-termination-fec
 "}
 #
 # Restricted rows: extra Solomon rows that run only some paths and measures (e.g. 高安全/优先TCP under loss), one
@@ -86,7 +87,7 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 # final-idle.sh: 0.6 h estimated (N=3 repetitions side by side, three 600 s phases each, ≈32 min, plus the build;
 # a 20 s smoke took 2.7 min); needs the hysteria binary (CUVEN_HYSTERIA_BIN or build-rivals.sh's BIN).
 STANDALONE=${STANDALONE:-"
-  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5
+  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5 final-ipblock.sh:0.1
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -94,9 +95,14 @@ ALL_PATHS=clean,loss1,loss3,loss10,rtt150,rtt300,policed,bloated,udpblock
 MEASURES=down,up,connect,reconnect,page,cost,rpm,rpm-up,h3,realtime
 RIVALS=hysteria2-bbr,hysteria2-brutal,tuic-v5,wireguard,vless-reality-vision,naive
 SOLOMON_BASE="obf:1,transport:0,cc:0"
-# FINAL_ROWS: which of the four own rows run (the switched rows are needed by both bars; the defaults only feed
+# FINAL_ROWS: which of the own rows run (the switched rows are needed by both bars; the defaults only feed
 # COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
-FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon"}
+# smart-all is "Solomon 智能 all" (lead 12/9: the app's 模式 offers 智能 · 标准 · 高安全, and 智能 may become the default):
+# 智能模式 as the app starts it (cuven-matrix smart:1: mobile.SetSolomonMode("smart") without highSecurity, and
+# ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
+# the keys of features 智能 never gets (TCP 加速, UDP 加速 and what rides on them) with a note on stderr
+# (core/internal/fieldlab/matrix/smart.go). One more own row: ≈ 6.8 host-hours at N=10 over the 9 paths.
+FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon smart-all"}
 N=${N:-10}
 CLIENT_CPUS=${CLIENT_CPUS:-2}
 
@@ -118,6 +124,12 @@ solomon_spec() {
 	for t in $SOLOMON_ALL_SWITCHES; do spec+=",$t"; done
 	case " $FINAL_ROWS " in *" solomon-all "*) ;; *) spec="" ;; esac
 	case " $FINAL_ROWS " in *" solomon "*) spec+="${spec:+;}标准=$SOLOMON_BASE" ;; esac
+	case " $FINAL_ROWS " in *" smart-all "*)
+		local smart="智能 all=$SOLOMON_BASE,smart:1"
+		for t in $SOLOMON_ALL_SWITCHES; do smart+=",$t"; done
+		spec+="${spec:+;}$smart"
+		;;
+	esac
 	echo "${spec:-none}"
 }
 

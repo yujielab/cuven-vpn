@@ -148,8 +148,15 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 		}
 		m := &speed.SolomonMode{Label: label}
 		installer, appExp := true, true
+		smart := smartRow(kv)
 		for _, f := range strings.Split(kv, ",") {
 			k, v, _ := strings.Cut(strings.TrimSpace(f), ":")
+			if smart {
+				if why := SmartRefuses(k, v); why != "" {
+					fmt.Fprintf(os.Stderr, "matrix: Solomon %s (智能) leaves out %s:%s: %s\n", label, k, v, why)
+					continue
+				}
+			}
 			switch k {
 			case "installer": // installer:0 leaves out InstallerRelayArgs (the bare relay)
 				installer = v != "0"
@@ -192,6 +199,9 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 				m.Shaping = n
 			case "ref":
 				m.Reference = n != 0
+			case "smart":
+				// 智能模式 as the app starts it (smart.go in this package says what the lab cannot reproduce).
+				m.Smart = n != 0
 			default:
 				return nil, fmt.Errorf("solomon row %q: unknown key %q", label, k)
 			}

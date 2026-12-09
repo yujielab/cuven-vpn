@@ -361,15 +361,15 @@ func hibernateOnce(t *testing.T, rekey bool) time.Duration {
 	}
 	defer client.Close()
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 600)
-	for !client.mgr.hib.on.Load() {
+	// Hibernation sets its flag first, then turns the keepalive off, pauses the watchdog and drops the carrier
+	// (carriers_hibernate.go): wait for the whole transition, the carrier gone included, not the flag alone (under
+	// -race the steps between can outlast one poll). A carrier that never goes still fails.
+	for !client.mgr.hib.on.Load() || client.Carrier() != "" {
 		select {
 		case <-ctx.Done():
-			t.Fatal("the tunnel did not hibernate")
+			t.Fatalf("the tunnel did not hibernate: on=%v carrier %q", client.mgr.hib.on.Load(), client.Carrier())
 		case <-time.After(50 * time.Millisecond):
 		}
-	}
-	if got := client.Carrier(); got != "" {
-		t.Fatalf("hibernated with carrier %q", got)
 	}
 	if rekey {
 		public, _ := base64.StdEncoding.DecodeString(env.cfg.PeerPublicKey)

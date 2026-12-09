@@ -30,7 +30,9 @@ func init() {
 
 // pushLossFeatures returns the push's loss features for a connection: on for 标准 over HTTPS/3 only.
 func pushLossFeatures(https3, highSecurity bool) (lossRepair, flowDuplication bool) {
-	if !https3 || highSecurity || experimentsSmart.Load() {
+	// Under SetSolomonMode 智能 runs them too: repair and duplicates carry WireGuard ciphertext, so the relay stays
+	// blind (solomon_mode.go).
+	if !https3 || highSecurity || (!solomonModeSet() && experimentsSmart.Load()) {
 		return false, false
 	}
 	return pushLossRepair, pushFlowDuplication

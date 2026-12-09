@@ -339,3 +339,22 @@ func TestEnrollAdminRecoverAndLock(t *testing.T) {
 func curve25519PublicKey(private []byte) ([]byte, error) {
 	return curve25519.X25519(private, curve25519.Basepoint)
 }
+
+// TestEnrollAdminAltHost checks that -alt-host embeds the "ha" alternates in a code and that invalid alternates
+// are rejected (multi-pinned-IP, R18 ip-block).
+func TestEnrollAdminAltHost(t *testing.T) {
+	f := newAdminFixture(t)
+	stdout, _ := f.ok(append(append([]string{"code-add"}, serverArgs...),
+		"-alt-host", "198.51.100.7", "-alt-host", "198.51.100.8", "office")...)
+	payload, err := cuvenpayload.DecodeEnroll(strings.TrimSpace(stdout))
+	if err != nil {
+		t.Fatalf("payload %v", err)
+	}
+	if len(payload.HostAlternates) != 2 || payload.HostAlternates[0] != "198.51.100.7" || payload.HostAlternates[1] != "198.51.100.8" {
+		t.Fatalf("HostAlternates = %v, want the two alternates", payload.HostAlternates)
+	}
+	// A third alternate, and a non-numeric one, are rejected (reported against "ha").
+	f.fails("ha", append(append([]string{"code-add"}, serverArgs...),
+		"-alt-host", "198.51.100.7", "-alt-host", "198.51.100.8", "-alt-host", "198.51.100.9", "three")...)
+	f.fails("ha", append(append([]string{"code-add"}, serverArgs...), "-alt-host", "relay.example.com", "name")...)
+}
