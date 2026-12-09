@@ -413,8 +413,9 @@ func TestHTTPS3EarlyProbeWrongKey(t *testing.T) {
 // With wire shaping on, the HTTP/3 carrier still connects, authorizes and
 // carries the early probe, with and without the QUIC persona.
 func TestHTTPS3WireShaping(t *testing.T) {
+	was := WireShaping()
 	SetWireShaping(true)
-	t.Cleanup(func() { SetWireShaping(false) })
+	t.Cleanup(func() { SetWireShaping(was) }) // restore, not off: the default is on (2026-12 Solomon push)
 	t.Run("stock", TestHTTPS3EarlyProbe)
 	chrometls.SetQUICPersona(true)
 	t.Cleanup(func() { chrometls.SetQUICPersona(false) })

@@ -131,9 +131,28 @@ The lead stopped this work on 2026-12-09 SGT. It costs too much risk for the gai
   it fixed. After a carrier change, or when PMTUD finds a smaller room, oversize messages go as Split (NEG spl) or
   as capsules. The MSS clamp follows the TUN MTU.
 
+## CPU per GB at the same throughput
+
+The cost cell (wg TestPerfCostCell) on loopback: HTTPS/3, 1280 B packets, a fixed 150 Mbit/s, n=5, mean ± 95 % CI
+in CPU-s/GB. The lean wire is off, then on.
+
+| Direction | Role | Lean off | Lean on |
+|---|---|---|---|
+| Down | Relay | 16.1±2.0 | 16.4±1.8 |
+| Down | Client | 12.3±1.1 | 13.3±0.9 |
+| Down | All | 45.3±4.8 | 47.3±1.7 |
+| Up | Relay | 11.3±1.1 | 11.8±1.2 |
+| Up | Client | 18.4±1.0 | 18.9±1.4 |
+| Up | All | 45.7±1.9 | 46.6±1.7 |
+
+- **Result.** Every role's interval overlaps between off and on, so the lean wire does not change CPU.
+- **Why.** The lean wire saves wire bytes, about 6 % per bulk packet, not cryptography or system calls: the padding
+  it removes is AEAD'd zeros and QUIC padding.
+- **Rivals.** The secondary metric against them comes from the final run's comparative cost cell. The efficiency
+  track's earlier data, n=6 at 80 % load: Solomon down 6.67±1.08 CPU-s/GB against HY2 10.43±0.95.
+
 ## Left
 
-- CPU per GB at the same throughput (the cost cell, lean on/off).
 - The lab's verdict against the real HY2.
 - A larger h3 lead needs UDP termination. The estimate went to the lead: a cap of 18.4–18.8 Mbit/s, FEC to be
   ported from Rome's rome_udpfec.go, and about 3–5 sessions.
