@@ -1467,6 +1467,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		} else {
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)
 		}
+		trm.repeat.Store(granted.bits.Has(NegDup)) // LOSSY-E's flow-start copy, on its CONNECT streams too
 		if granted.bits.Has(NegUtm) && h.hub.udpTerm != nil {
 			trm.grantUDP(h.hub.udpTerm) // UDP-TERM (udp_term.go): before the session is visible to its requests
 		}

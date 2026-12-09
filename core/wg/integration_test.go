@@ -471,6 +471,11 @@ type itestForwarder struct {
 	delay   atomic.Int64 // time.Duration in each direction; 0 forwards at once.
 	mtu     atomic.Int64 // drops UDP payloads larger than this in each direction; 0 drops none.
 	loss    atomic.Int64 // drops this many datagrams per million at random, in each direction (LOSSY-1's test)
+	// rate, with a delay, serializes each direction at this many bits per second (0: no limit; the warm-connect
+	// copy's page check). free is when each direction's link is next free, guarded by mu.
+	rate atomic.Int64
+	free [2]time.Time
+	paced [2]chan itestDelayed // each direction's own queue under a rate, so one does not wait behind the other
 	// observe, when set, sees each datagram the forwarder accepts as it arrives: its direction and size.
 	observe atomic.Pointer[func(up bool, size int)]
 	delayed chan itestDelayed
@@ -494,13 +499,42 @@ func itestForward(t *testing.T, front *net.UDPConn, relay netip.AddrPort) *itest
 		front:   front,
 		relay:   net.UDPAddrFromAddrPort(relay),
 		delayed: make(chan itestDelayed, 4096),
+		paced:   [2]chan itestDelayed{make(chan itestDelayed, 4096), make(chan itestDelayed, 4096)},
 		done:    make(chan struct{}),
 		flows:   make(map[netip.AddrPort]*net.UDPConn),
 	}
 	f.workers.Go(f.run)
-	f.workers.Go(f.runDelayed)
+	f.workers.Go(func() { f.runQueue(f.delayed) })
+	f.workers.Go(func() { f.runQueue(f.paced[0]) })
+	f.workers.Go(func() { f.runQueue(f.paced[1]) })
 	t.Cleanup(f.close)
 	return f
+}
+
+// sendDir is send in direction dir (0 up, 1 down): with a rate, the packet leaves once the direction's link has
+// serialized the packets before it, then takes the delay (the delay queue stays in order: departures only grow).
+func (f *itestForwarder) sendDir(dir int, packet []byte, write func([]byte)) {
+	rate := f.rate.Load()
+	if rate <= 0 || f.delay.Load() <= 0 {
+		f.send(packet, write)
+		return
+	}
+	if loss := f.loss.Load(); loss > 0 && mrand.Int64N(1_000_000) < loss {
+		return
+	}
+	f.mu.Lock()
+	now := time.Now()
+	start := now
+	if f.free[dir].After(now) {
+		start = f.free[dir]
+	}
+	f.free[dir] = start.Add(time.Duration(int64(len(packet)+28) * 8 * int64(time.Second) / rate))
+	at := f.free[dir].Add(time.Duration(f.delay.Load()))
+	f.mu.Unlock()
+	select {
+	case f.paced[dir] <- itestDelayed{at: at, packet: slices.Clone(packet), write: write}:
+	default:
+	}
 }
 
 // send writes packet now, or after the delay; a full delay queue drops it.
@@ -519,7 +553,7 @@ func (f *itestForwarder) send(packet []byte, write func([]byte)) {
 	}
 }
 
-func (f *itestForwarder) runDelayed() {
+func (f *itestForwarder) runQueue(queue chan itestDelayed) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -527,7 +561,7 @@ func (f *itestForwarder) runDelayed() {
 		select {
 		case <-f.done:
 			return
-		case d = <-f.delayed:
+		case d = <-queue:
 		}
 		if wait := time.Until(d.at); wait > 0 {
 			timer.Reset(wait)
@@ -555,7 +589,7 @@ func (f *itestForwarder) run() {
 			(*observe)(true, n)
 		}
 		if upstream := f.flow(client); upstream != nil {
-			f.send(buf[:n], func(packet []byte) { _, _ = upstream.Write(packet) })
+			f.sendDir(0, buf[:n], func(packet []byte) { _, _ = upstream.Write(packet) })
 		}
 	}
 }
@@ -587,7 +621,7 @@ func (f *itestForwarder) flow(client netip.AddrPort) *net.UDPConn {
 			if observe := f.observe.Load(); observe != nil {
 				(*observe)(false, n)
 			}
-			f.send(buf[:n], func(packet []byte) { _, _ = f.front.WriteToUDPAddrPort(packet, client) })
+			f.sendDir(1, buf[:n], func(packet []byte) { _, _ = f.front.WriteToUDPAddrPort(packet, client) })
 		}
 	})
 	return upstream

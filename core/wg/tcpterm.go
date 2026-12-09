@@ -104,6 +104,9 @@ type tcpTerm struct {
 	// udp is Config.UDPTermination (UDP-TERM, udpterm.go); udpState is its routing, guarded by mu.
 	udp      bool
 	udpState udpTermState
+	// dup is Config.FlowDuplication: with it (or EnableFlowDuplicationByDefault), a CONNECT stream's first
+	// cuventransport.TCPTermRepeat bytes are sent once more after the flow-start copy's spacing (quic-go patch 38).
+	dup bool
 
 	mu    sync.Mutex
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
@@ -124,6 +127,7 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 	t.standard.Store(cfg.Mode == ModeStandard)
 	t.hint = cfg.RelayGrantedSpeculative
 	t.udp = cfg.UDPTermination
+	t.dup = cfg.FlowDuplication
 	return t
 }
 
@@ -360,6 +364,11 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	stream, err := client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, t.fallback(key)
+	}
+	if n := cuventransport.TCPTermRepeat.Load(); n > 0 && spec == nil && (t.dup || flowDupOn.Load()) {
+		// LOSSY-E's flow-start copy for a TCP-TERM flow: the request and the app's first bytes, a warm connect's
+		// whole upward flight, leave twice. Not on the speculative opening, whose shape is the stealth cell's.
+		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
 	}
 	err = stream.SendRequestHeader((&http.Request{
 		Method: http.MethodConnect,

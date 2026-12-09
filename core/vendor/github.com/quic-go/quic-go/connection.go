@@ -3489,6 +3489,9 @@ func (c *Conn) onHasStreamData(id protocol.StreamID, str *SendStream) {
 	c.scheduleSending()
 }
 
+// bytesSentSoFar is the connection's bytes sent, for patch 38's busy rule (Cuven).
+func (c *Conn) bytesSentSoFar() uint64 { return c.connStats.BytesSent.Load() }
+
 func (c *Conn) onHasStreamRetransmission(id protocol.StreamID, str *SendStream) {
 	c.framer.AddStreamWithRetransmission(id, str)
 	c.scheduleSending()
