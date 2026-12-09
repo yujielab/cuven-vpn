@@ -302,18 +302,7 @@ func TestConnectTimeRoundTrips(t *testing.T) {
 	// Each row adds its switches to builtin=off (the protocol before they were built in); "" is today's defaults.
 	rows := []string{"builtin=off", "builtin=off,pipeline", "builtin=off,pipeline,early-flows", "builtin=off,pipeline,early-flows=any",
 		"builtin=off,pipeline,early-flows=any,early-gate", ""}
-	got := map[string]map[cell]float64{}
-	for _, switches := range rows {
-		got[switches] = map[cell]float64{}
-		line := fmt.Sprintf("%-50q", switches)
-		for _, c := range cells {
-			n := measure(switches, c)
-			got[switches][c] = n
-			line += fmt.Sprintf("  %s/%s %.2f RTT (%3.0f ms)", c.state, c.payload, n, n*rtt/float64(time.Millisecond))
-		}
-		t.Log(line)
-	}
-	// Round trips expected (each ±0.45: scheduling and the handshake's own computation on a loaded machine).
+	// Round trips expected (each -0.1/+0.45: scheduling and the handshake's own computation on a loaded machine).
 	want := map[string][4]float64{
 		"builtin=off":                                     {3, 3, 2, 2},
 		"builtin=off,pipeline":                            {2, 2, 2, 2},
@@ -321,6 +310,23 @@ func TestConnectTimeRoundTrips(t *testing.T) {
 		"builtin=off,pipeline,early-flows=any":            {2, 2, 1, 1},
 		"builtin=off,pipeline,early-flows=any,early-gate": {2, 2, 2, 1},
 		"": {2, 2, 2, 1}, // the defaults: pipeline, early-flows (safe subset) and early-gate built in
+	}
+	got := map[string]map[cell]float64{}
+	for _, switches := range rows {
+		got[switches] = map[cell]float64{}
+		line := fmt.Sprintf("%-50q", switches)
+		for i, c := range cells {
+			// Load only ever adds time: a cell above its band is measured again, up to twice, and its fastest run
+			// kept (CI run 48278842161 under -race: every cell 0.2-0.47 RTT slow, one 2.47 against 2). An extra
+			// round trip is 1.0 and still fails; the band is unchanged.
+			n := measure(switches, c)
+			for retry := 0; retry < 2 && n > want[switches][i]+0.45; retry++ {
+				n = min(n, measure(switches, c))
+			}
+			got[switches][c] = n
+			line += fmt.Sprintf("  %s/%s %.2f RTT (%3.0f ms)", c.state, c.payload, n, n*rtt/float64(time.Millisecond))
+		}
+		t.Log(line)
 	}
 	for _, switches := range rows {
 		for i, c := range cells {

@@ -39,7 +39,8 @@ Compatibility. Every built-in switch is local to one end or negotiated:
 | cc-rttconfirm, cc-drain | BUILT IN | RPM down/up 467/459 → 676/679 (rpmlab, n=3); skips BBR's PROBE_RTT dip (+2.8 % of the line). |
 | cc-lt-police | BUILT IN | Under a policer, bytes sent per payload byte 1.29 → 1.12 at equal goodput (sim; 498cdb9); implies cc-lt-ptest. |
 | cc-resume | BUILT IN | First second after resume: up 12.2 → 17.0, down 14.3 → 16.9 Mbit/s (n=3); a quarter-rate path recovers within 2 s (rome-goodput §7). |
-| recover-keep, recover-probe, recover-probe-relay, recover-fresh, recover-retry, recover-redial, recover-return-q | BUILT IN | Reconnect after a 10 s outage on Q 1642 → 84 ms (limit ~80), auto back on Q 3/3 (recoverylab n=3; de8f23e). Both bugs in the handoff (early-unheard dial, stuck on T) were fixed in de8f23e. Cost: ~5 small probes/s for at most 15 s, only during an outage with demand. |
+| recover-keep, recover-fresh, recover-retry, recover-redial, recover-return-q | BUILT IN | Reconnect after a 10 s outage on Q 1642 → 83 ms with recover-keep (HANDOFF-rome §8); auto with all recovery switches 84 ms and back on Q 3/3 (recoverylab n=3; de8f23e). Both bugs in the handoff (early-unheard dial, stuck on T) were fixed in de8f23e. Retry and redial only re-dial while a flow waits on a dead path, as an application retrying would. |
+| recover-probe, recover-probe-relay | HELD | A 3 s blackout's stall 3.3–4.3 → 3.1 s (HANDOFF-rome §8), little beyond recover-keep. Open issue: a tell. A blackholed flow shows one probe every 200 ms for up to 15 s where stock quic-go (HY2, TUIC, H3) doubles (docs/research/solomon-reconnect.md, "The tell"); Rome's ceiling is not even jittered. |
 | ackdec, ackdec-loss | BUILT IN | Reverse packets per data packet 0.53 → 0.16, bulk +0.2 % (emulation n=3); ackdec-loss makes loss10 level with no-ackdec (§8.3, CIs overlap). Acknowledges as Chromium does, closer to a browser than quic-go's default. |
 | udpfec | BUILT IN | Real-time loss at 10 % 19.4 → 0.17 %; inner QUIC at 1 / 3 / 10 % 2.5 / 1.1 / 0.5 → 15.7 / 14.8 / 12.1 Mbit/s (n=3; a95a48f). Loss gate: plain on a clean path, no cost there. Negotiated. |
 | coalesce, coalesce-relay | BUILT IN | Relay CPU per GB on a download 32.4 → 27.5 s; tiny relay packets 1575 → 0 per 25 MB (1bc1d36). Fewer tiny packets is closer to real H3. |
@@ -60,6 +61,23 @@ Compatibility. Every built-in switch is local to one end or negotiated:
 | egress-cc (relay) | REMOVED, code deleted | No measurement of it in any cell. |
 | 连接前先确认目标 (dial-first, 实验性功能 row) | REMOVED (row deleted) | No measured help in any cell. On Rome it costs a round trip per flow (connect() waits for the relay's answer, so the first bytes can't ride with the CONNECT). Engine.SetDialFirst and the tunnel's DialFirst stay: the iOS extension still calls them (ios/ is the app session's), and ROME-v1 keeps truthful connect semantics as a client option. |
 | cc-lt-plain, cc-lt-ptest, cc-lt-probe, cc-lt-max, udpfec-always, udpfec-levels, early-flows=any | Lab knobs, kept | A/B and research parameters of the switches above; never on in a product. |
+
+## Tells, switch by switch
+
+Checked against rome-goodput.md §3, solomon-reconnect.md ("The tell"), ROME-v1's persona notes and README's 隐私 list:
+- **Recorded tells, so held:** pmtu1500 (1472 B packets, more than any browser sends), nofullpad (R17's size class for
+  UDP flows), recover-probe and recover-probe-relay (a 200 ms probe series into an outage).
+- **Closer to a browser than before:** ackdec (Chromium's ACK rate) and coalesce/coalesce-relay (no lone 2–5 B
+  DATA-header packets).
+- **Not on the wire, or inside the encryption:** t-lowat and rwin (local socket and window limits), readahead, inline
+  and sendinline (relay scheduling), ack-every (flow ACKs inside streams), udpfec (its envelope is inside the QUIC
+  datagram; repairs exist only once loss appears, sized like the data), cc-resume (a paced jump within 2× of a
+  remembered window).
+- **0-RTT:** pipeline and early-flows send nothing a browser's H3 0-RTT does not. 0-RTT itself is unchanged: 标准
+  only and off with the persona. That the relay accepts 0-RTT was already listed (-rome-0rtt).
+- **losstol:** it keeps BBR's response to congestion and pays back only random loss, at most 25 %. It is not
+  Turbo's fixed rate. An observer sees it only by dropping packets itself, which is active probing. HY2-brutal goes
+  further.
 
 ## The app's Rome page
 

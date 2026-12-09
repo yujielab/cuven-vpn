@@ -40,14 +40,13 @@ var builtin = map[string]string{
 	"cc-drain":      "",
 	"cc-lt-police":  "",
 	"cc-resume":     "",
-	// Recovery after an outage.
-	"recover-keep":        "",
-	"recover-probe":       "",
-	"recover-probe-relay": "",
-	"recover-fresh":       "",
-	"recover-retry":       "",
-	"recover-redial":      "",
-	"recover-return-q":    "",
+	// Recovery after an outage. recover-probe and recover-probe-relay are held: a fixed 200 ms probe series into
+	// an outage is a tell (docs/research/solomon-reconnect.md, "The tell").
+	"recover-keep":     "",
+	"recover-fresh":    "",
+	"recover-retry":    "",
+	"recover-redial":   "",
+	"recover-return-q": "",
 	// Goodput and cost on the wire: Chromium-like ACK decimation that pauses under loss (both ends), UDP FEC
 	// behind its loss gate (negotiated in ROME_SETTINGS), DATA-frame headers coalesced, fewer flow ACKs.
 	"ackdec":          "",

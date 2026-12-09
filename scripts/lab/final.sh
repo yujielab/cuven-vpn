@@ -43,10 +43,11 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # -rome-resume-session-kb 8192 defaults) are on in every Rome row and left this list (rome-builtin2, 12/9): the
 # "Rome" row measures the defaults. What is left are the HELD switches (docs/research/rome-builtin.md), on top of
 # the defaults: pmtu1500 and nofullpad (each adds a tell), procs=1 (an iPhone's single-core ceiling unmeasured),
-# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured). procs=1 overrides the fair cost
+# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured), recover-probe and
+# recover-probe-relay (a 200 ms probe series into an outage is a tell). procs=1 overrides the fair cost
 # cell's GOMAXPROCS for Rome-all's client. A built-in switch is turned off for an A/B with name=off (no commas).
 ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
-  pmtu1500 rexp:nofullpad cexp:procs=1 rexp:gc-relay=50
+  pmtu1500 rexp:nofullpad cexp:procs=1 rexp:gc-relay=50 cexp:recover-probe rexp:recover-probe-relay
 "}
 #
 # Solomon all's switches ("Solomon all" in the tables): cuven-matrix -solomon keys, on top of today's 标准 (obf:1,transport:0,cc:0).
