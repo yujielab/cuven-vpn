@@ -27,6 +27,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cover"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
 // TestH3LossLab reproduces the matrix's in-tunnel HTTP/3 cell at 10 % loss in process: a Solomon client and relay
@@ -57,6 +58,14 @@ func TestH3LossLab(t *testing.T) {
 	}
 	saved := cuventransport.DownlinkSwitch
 	cuventransport.DownlinkSwitch = ccDownlinkSwitch
+	if os.Getenv("H3LAB_DOWN") == "losstol" { // a bb1 grant served by losstol, as CUVEN_R18_DOWN_LOSSTOL on a trm relay
+		cuventransport.DownlinkSwitch = func(conn *quic.Conn, c cuventransport.NegBit) error {
+			if c == cuventransport.NegBB1 {
+				return conn.SetCongestionControl(solcc.LossTol())
+			}
+			return ccDownlinkSwitch(conn, c)
+		}
+	}
 	t.Cleanup(func() { cuventransport.DownlinkSwitch = saved })
 	ctrl := ccController{name: "newreno"}
 	for _, c := range ccControllers() {
@@ -130,13 +139,16 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	}
 	go func() { _ = srv.Serve(serverPC) }()
 	t.Cleanup(func() { _ = srv.Close() })
+	var innerConn atomic.Pointer[quic.Conn]
 	tr := &quic.Transport{Conn: clientPC}
 	t.Cleanup(func() { _ = tr.Close() })
 	h3 := &http3.Transport{
 		QUICConfig:      innerConf,
 		TLSClientConfig: &tls.Config{ServerName: "origin.lab", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, //nolint:gosec // lab origin
 		Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
-			return tr.DialEarly(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, 443)), tlsCfg, cfg)
+			c, err := tr.DialEarly(ctx, net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, 443)), tlsCfg, cfg)
+			innerConn.Store(c)
+			return c, err
 		},
 	}
 	t.Cleanup(func() { _ = h3.Close() })
@@ -165,6 +177,11 @@ func h3LossRun(t *testing.T, env *perfEnv, warm, measure time.Duration) float64 
 	from, begin := count.Load(), time.Now()
 	time.Sleep(measure)
 	mbit := float64(count.Load()-from) * 8 / time.Since(begin).Seconds() / 1e6
+	if c := innerConn.Load(); c != nil {
+		st := c.ConnectionStats()
+		t.Logf("inner: srtt %v minrtt %v rttvar %v, received %d packets, sent %d (lost %d)", st.SmoothedRTT, st.MinRTT,
+			st.MeanDeviation, st.PacketsReceived, st.PacketsSent, st.PacketsLost)
+	}
 	cancel() // before the cleanups: the transports' read loops end with ctx
 	return mbit
 }
