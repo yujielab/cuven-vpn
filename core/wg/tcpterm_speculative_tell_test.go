@@ -53,7 +53,7 @@ import (
 //     over HTTP/3, a real browser opening against the same server;
 //   - h3:      quic-go's HTTP/3 client fetching / and one more path (CUVEN_SPEC_TELL_ARMS adds it; not a browser);
 //   - flight:  the browser-template opening plus the browser flight, the client's (SetBrowserFlight) and the relay's
-//     (HTTPS3Options.BrowserAnswer).
+//     (HTTPS3Options.BrowserAnswer); flight-spec: the same with the speculative first flight (the final row).
 //
 // CUVEN_SPEC_TELL_N openings per arm (default 40), CUVEN_SPEC_TELL_OBF the Solomon arms' obfuscation level (default
 // 1, the final row's obf:1), CUVEN_SPEC_TELL_OUT a directory for TELL.md and the traces (JSON lines per arm). The
@@ -99,7 +99,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 		flight := strings.HasPrefix(arm, "flight")
 		env := specStartWith(t, cuventransport.NegSetOf(cuventransport.NegTrm, cuventransport.NegSpc),
 			cuventransport.HTTPS3Options{DecoySite: site, BrowserAnswer: flight})
-		SetSpeculativeFirstFlight(arm == "spec")
+		SetSpeculativeFirstFlight(arm == "spec" || strings.HasSuffix(arm, "-spec"))
 		// Stealth arms: off plus the Chrome QUIC persona, plus the 智能 neural size shaper, or both.
 		persona := strings.Contains(arm, "persona")
 		SetBrowserOpening(strings.Contains(arm, "template") || flight)
@@ -184,7 +184,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-		case "off", "spec", "persona", "shaper", "persona-shaper", "template", "template-persona", "flight":
+		case "off", "spec", "persona", "shaper", "persona-shaper", "template", "template-persona", "flight", "flight-spec":
 			cfg := env.cfg
 			cfg.Obfuscation = obf
 			if strings.Contains(arm, "shaper") {
@@ -258,7 +258,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 	for _, p := range [][2]string{{"spec", "off"}, {"off", "browser"}, {"spec", "browser"}, {"off", "h3"}, {"spec", "h3"},
 		{"persona", "browser"}, {"shaper", "browser"}, {"persona-shaper", "browser"},
 		{"template", "browser"}, {"template-persona", "browser"}, {"template", "off"}, {"flight", "browser"},
-		{"flight", "template"}, {"hy2", "browser"}} {
+		{"flight", "template"}, {"flight-spec", "browser"}, {"hy2", "browser"}} {
 		if traces[p[0]] != nil && traces[p[1]] != nil {
 			pairs = append(pairs, p)
 		}

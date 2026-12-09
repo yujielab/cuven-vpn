@@ -146,76 +146,73 @@ Two switches on top of the template. Both are off by default.
 - Client: `CUVEN_BROWSER_FLIGHT=1` (wg.SetBrowserFlight). It acts only together with `CUVEN_BROWSER_OPENING=1`.
 - Relay: `-browser-answer`.
 
-Both use quic-go patch 55: `Config.FlightHold` and `Conn.ReleaseFlight(sizes)`.
+Both use quic-go patch 55: `Config.FlightHold`, `Conn.ReleaseFlight`, `Conn.PadPing` and `Config.InitialGap`.
 
 **What changed on the wire** (in process, same forwarder and decoy as section 4):
 
 | Flight | Chromium / decoy | template | flight |
 |---|---|---|---|
-| Client, after the handshake | 1250, ~467 | 1250, 35–140, 525–1160 (sometimes a second 1250) | 1250, 462–468 |
-| Relay's answer | 2: policy-sized (466–1167), then 1097 or 1200 | 5–6, each padded on its own | 2: policy-sized, then 1097 or 1200 |
+| Client's two Initials, gap (median) | 126 µs | 85 µs | Chromium's deciles |
+| Client, after the handshake | 1250, ~467 (0.5–0.6 ms apart) | 1250, 35–140, 525–1160 | 1250, 462–468 (Chromium's gaps) |
+| Relay's answer | 2: policy-sized, then 1097 or 1200 (~0.35 ms apart) | 5–6, each padded on its own | 2: policy-sized, then 1097 or 1200 |
 
 - **Client.** Wire shaping padded the 493 B request (CONNECT-UDP headers, probe capsule and WireGuard initiation) to
   about 1100 B, in a datagram of its own. The control stream's SETTINGS also went alone. Now quic-go holds the
-  Finished's datagram until the request is written. The request then rides in that datagram's Initial padding, and
-  one PING datagram of a Chromium GET's size follows.
-- **Relay.** It held nothing, so HANDSHAKE_DONE and the ticket, MAX_DATA, the 200, the probe reply and the WireGuard
-  response each left in a packet that wire shaping padded on its own. Now quic-go holds them until the first Data
-  envelope back (the WireGuard response) is queued, and they leave as one datagram sized by the wire policy. A PING
-  datagram of the decoy front page answer's size follows. The relay computes that size from its own decoy at start:
-  983 B body + 114 = 1097, or the path's maximum where full-size padding takes it. Every other request (the decoy,
-  probers) is released at once.
+  Finished's datagram until the request is written, so the request rides in that datagram's Initial padding. One PING
+  datagram of a Chromium GET's size follows, after a gap drawn from Chromium's (deciles from these captures).
+- **The Initials.** The two Initials leave a gap apart that is drawn from Chromium's (patch 55's InitialGap).
+- **Relay.** It held nothing, so each frame (HANDSHAKE_DONE and the ticket, MAX_DATA, the 200, the probe reply, the
+  WireGuard response) left in its own padded packet. Now quic-go holds everything until the first envelope back (the
+  probe reply), and it leaves as one datagram sized by the wire policy. The WireGuard response is the second
+  datagram. Its packet is padded to the size of the decoy's front page answer, which the relay computes from its own
+  decoy at start (983 B + 114 = 1097, or the path's maximum where full-size padding takes it). It leaves no earlier
+  than a decoy-like gap after the first. A PING of that size stands in when the response is already in the first
+  datagram, or does not come within 4 ms. Every other request (the decoy, probers) is released at once.
 
-**Opening AUC against Chromium** (n=30 per arm, 1 s window, advlab battery; one run, all arms interleaved):
+**Opening AUC against Chromium** (n=30 per arm, 1 s window, advlab battery; one run, all arms interleaved; 95 %
+intervals about ±0.13):
 
 | Arm | first 2 | first 4 | first 6 | first 8 | first 10 | first 15 | opening |
 |---|---|---|---|---|---|---|---|
 | Solomon off | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| template | 0.720 | 0.709 | 0.699 | 0.969 | 0.962 | 1.000 | 1.000 |
-| template + flight | 0.746 | 0.687 | 0.721 | 0.936 | 0.950 | 1.000 | 1.000 |
+| spec | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| template | 0.669 | 0.691 | 0.652 | 0.940 | 0.926 | 1.000 | 1.000 |
+| template + flight | 0.507 | 0.529 | 0.588 | 0.860 | 0.970 | 1.000 | 1.000 |
+| template + flight + spec (final row) | 0.564 | 0.499 | 0.536 | 0.958 | 0.986 | 1.000 | 1.000 |
 | HY2-Salamander | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
 
-The template's numbers are lower than in section 4 (0.72 against 0.88 at K=2). That is run-to-run spread at n=30:
-the intervals are about ±0.12.
+Through the first 6 records (both Initials, the server's handshake datagrams, the client's 1250 B datagram), the
+flight is at chance against Chromium: every interval includes 0.5.
 
-**What still separates them is timing, not size.** Single-feature AUCs, flight against browser, over the first 10
-records:
+**What still separates them** (single features over the first 10 records):
 
-| Feature | AUC | flight | Chromium |
-|---|---|---|---|
-| Gap between the two Initials (g1) | 0.83 | 0.087 ms | 0.131 ms |
-| Gap from the 1250 to the GET-sized datagram (g6) | 0.77 | 0.036 ms | 0.649 ms |
-| Relay's think time before answering (g7) | 0.80 | about 3 ms | about 0.05 ms |
-| Gap between the answer's 2 datagrams (g8) | 0.86 | 0.019 ms | 0.668 ms |
-| The answer's first size (s7) | 0.68 | median 1099 | median 772 |
-| Client's next datagram (s9; the tunnel's workload begins) | 0.78 | 74 B | 27 B |
+- **flight:**
+  - the client's next datagram, where the tunnel's traffic begins (s9: 0.97, 78 B against Chromium's 27 B ACK);
+  - the relay's time to answer (g7: 0.80, about 0.9 ms more than the decoy's);
+  - the gap between the answer's two datagrams (g8: 0.77, 0.78 ms against 0.43).
 
-Every size from record 1 to 9 is now at an AUC of 0.50–0.59, except s7.
+  g7 and g8 are mostly the in-process WireGuard server's 1–2 ms response time. The relay waits for it, and a kernel
+  WireGuard on a relay host answers much faster. That is not measured here.
+- **flight + spec:**
+  - the speculative TCP-TERM stream (a CONNECT request and the first data, about 1.3 KB) leaves right after the
+    GET-sized datagram;
+  - the relay's answers to it are in the same round trip (s7, s8, g7: 0.93–0.99).
+
+  Chromium sends its next request only after the first response. So with spec on, the opening matches Chromium only
+  through record 6, and that comes with the cold-connect lead. This is the trade-off: spec's one round trip against
+  the shape of records 7–10.
 
 **Cold connect** (in process, 80 ms RTT, n=10 per arm, median; TestBrowserFlightColdConnect):
 
 | Arm | without spec | with spec |
 |---|---|---|
-| off | 265.5 ms (3.32 RTT) | 170.7 ms (2.13 RTT) |
-| template | 264.0 ms (3.30 RTT) | 170.0 ms (2.12 RTT) |
-| flight | 266.1 ms (3.33 RTT) | 169.6 ms (2.12 RTT) |
+| off | 264.9 ms (3.31 RTT) | 169.2 ms (2.11 RTT) |
+| template | 264.6 ms (3.31 RTT) | 169.6 ms (2.12 RTT) |
+| flight | 264.7 ms (3.31 RTT) | 171.0 ms (2.14 RTT) |
 
-No round trip is added. The client's hold waits for its own request write (well under 1 ms). The relay's hold
-waits for its WireGuard server (at most 4 ms).
+No round trip is added. The waits are local: the client writing its request (under 1 ms), a gap under 2 ms, and the
+relay's WireGuard response (at most 4 ms).
 
-**Next steps.**
-1. **Pace the second datagrams.** Send the GET-sized PING about 0.65 ms after the 1250, as Chromium does. Send the
-   relay's second datagram about 0.67 ms after its first, as the decoy does. This needs a patch-55 call that pads one
-   PING on demand, so the sender chooses when.
-2. **The relay's ~3 ms.** Of this, 1.3 ms is the WireGuard response (in process). The rest is session setup before
-   the 200, and it has not been profiled.
-3. **The Initial gap (g1).** quic-go's gap is 0.087 ms and Chromium's is 0.131 ms. Pacing the second Initial is the
-   template's own item.
-4. **The answer's first size.** It is larger than the decoy's because it carries more: the 200, the probe reply and
-   the WireGuard response.
-5. **Not shapeable here.** From record 9 on, the tunnel's own traffic (the device's TCP connection through
-   WireGuard) follows. Chromium instead sends an ACK and its next GET. This is the workload, not the opening, and
-   neither the template nor the flight changes it. That is why every arm reaches 1.000 by K=15 and on the whole
-   opening.
-6. **Not measured.** The flight with the speculative first flight on, in the tell battery. Its early TCP-TERM streams
-   share the held datagram and may overflow 1250 B into a third datagram. The cold-connect test ran with it.
+**Not shapeable by the opening.** From record 9 on, the tunnel's own traffic (the device's TCP connection through
+WireGuard) follows, where Chromium sends an ACK and its next GET. That is the workload. It is why every arm reaches
+1.000 by K=15 and on the whole opening.

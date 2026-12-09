@@ -567,9 +567,11 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	}
 	if !early && p.flightHold {
 		// The browser flight (browser_opening.go): the request is written, so the held Finished's datagram leaves
-		// with it, then one Chromium GET-sized datagram. Waiting for the release costs no round trip.
+		// with it; one Chromium GET-sized datagram follows a Chromium-like gap later. Waiting for the release costs
+		// no round trip.
 		select {
-		case <-connection.ReleaseFlight(browserFlightSizes()):
+		case <-connection.ReleaseFlight(nil):
+			crash.Go("wg/https3 sendBrowserGET", func() { sendBrowserGET(connection) })
 		case <-ctx.Done():
 		}
 	}

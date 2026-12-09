@@ -707,6 +707,9 @@ func (p *packetPacker) policyPadding(size, maxPacketSize protocol.ByteCount, pl 
 // Cuven: setFlightSizes and flightSizesLeft are patch 55's (Conn.ReleaseFlight); run loop only.
 func (p *packetPacker) setFlightSizes(sizes []int) { p.flightSizes = sizes }
 func (p *packetPacker) flightSizesLeft() int       { return len(p.flightSizes) }
+func (p *packetPacker) addFlightSize(size int)     { p.flightSizes = append(p.flightSizes, size) }
+
+var _ flightPacker = &packetPacker{}
 
 // Cuven: padsOneRTT says whether a 1-RTT packet alone in its datagram may be padded (patch 11's policy, or patch 55's
 // flight sizes).

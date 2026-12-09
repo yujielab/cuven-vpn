@@ -191,7 +191,7 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 46 | — | — | free |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
 | 48–54 | — | — | free |
-| 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
+| 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; `Conn.PadPing(size)`, a padded PING at a chosen time; `Config.InitialGap`, the gap between a client's two Initial datagrams; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
 | 56–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters

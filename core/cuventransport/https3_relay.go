@@ -1190,7 +1190,7 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	r, answer := h.answer.hold(r) // -browser-answer (browser_answer.go); nil when off
 	served := h.serveConnectUDP(w, r)
 	if answer != nil && !answer.armed {
-		answer.release(nil) // not an authorized session: the decoy's own shape
+		answer.release() // not an authorized session: the decoy's own shape
 	}
 	if served || h.rome.serveH3(w, r, slot) {
 		return
@@ -1566,8 +1566,8 @@ type h3EnvelopeConn struct {
 	ordered atomic.Bool
 	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
 	silence *coverSilence
-	// answer is -browser-answer's hold (browser_answer.go), released once the first Data envelope back is written
-	// (answered, set by the session as it sends it); nil when off. The writer goroutine owns answer.
+	// answer is -browser-answer's hold (browser_answer.go), released once the first envelope back is written;
+	// answered is set by the session as it sends a Data envelope; nil when off. The writer goroutine owns answer.
 	answer   *flightAnswer
 	answered atomic.Bool
 }
@@ -1700,6 +1700,11 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			}
 			c.queue.SetRTT(rtt)
 		}
+		data := false
+		if c.answer != nil && !cover {
+			data = c.answered.Load()
+			c.answer.beforeEnvelope() // -browser-answer: the second datagram waits for its gap
+		}
 		switch {
 		case cover:
 			// Context ID 0, then the envelope; never a capsule.
@@ -1717,11 +1722,8 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		default:
 			_ = SendConnectUDP(c.writer, envelope)
 		}
-		if c.answer != nil && !cover && c.answered.Load() {
-			// -browser-answer: the first Data envelope back (the WireGuard response) is queued, so the answer is
-			// complete: the probe's reply, the 200 and the response leave as one flight.
-			c.answer.release(c.answer.sizes)
-			c.answer = nil
+		if c.answer != nil && !cover && c.answer.afterEnvelope(data) {
+			c.answer = nil // -browser-answer (browser_answer.go): the answer's 2 datagrams are decided
 		}
 		c.queue.Written()
 	}

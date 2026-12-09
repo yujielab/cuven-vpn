@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func (r *flightRecorder) sent() []int {
 // Cuven: patch 55. With FlightHold on a server, nothing leaves after the handshake until ReleaseFlight; then the
 // held flight (the handshake's 1-RTT frames, the ACK and the answer) leaves as one datagram sized by the policy, and
 // a second size no packet used goes out as a PING packet of exactly that size. Without a release the hold ends by
-// itself after FlightHold.
+// itself after FlightHold. PadPing sends one PING datagram of a given size.
 func TestCuvenFlightHold(t *testing.T) {
 	serverTLS, clientTLS := cuvenTestTLS(t)
 	for _, release := range []bool{true, false} {
@@ -112,6 +113,60 @@ func TestCuvenFlightHold(t *testing.T) {
 			if again := s.ReleaseFlight([]int{900}); again == nil {
 				t.Fatal("a second release returned no channel")
 			}
+			// PadPing: one PING datagram of the given size, when the caller chooses.
+			mark := len(rec.sent())
+			s.PadPing(555)
+			time.Sleep(50 * time.Millisecond)
+			if pinged := rec.sent()[mark:]; len(pinged) == 0 || pinged[0] != 555 {
+				t.Fatalf("PadPing sent %v, want a 555 B datagram first", pinged)
+			}
 		})
 	}
 }
+
+// Cuven: patch 55's InitialGap: a client's two Initial datagrams are the given time apart.
+func TestCuvenInitialGap(t *testing.T) {
+	serverTLS, clientTLS := cuvenTestTLS(t)
+	ln, err := ListenAddr("127.0.0.1:0", serverTLS, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var at []time.Time
+	rec := &stampConn{PacketConn: udp, stamp: func() { mu.Lock(); at = append(at, time.Now()); mu.Unlock() }}
+	tr := &Transport{Conn: rec}
+	defer tr.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// A ClientHello padded past one Initial, so the first flight is 2 datagrams.
+	clientTLS = clientTLS.Clone()
+	clientTLS.ServerName = strings.Repeat("a", 1500) + ".example"
+	c, err := tr.Dial(ctx, ln.Addr(), clientTLS, &Config{InitialGap: func() time.Duration { return 3 * time.Millisecond }})
+	if err == nil {
+		c.CloseWithError(0, "")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(at) < 2 {
+		t.Fatalf("%d datagrams", len(at))
+	}
+	if gap := at[1].Sub(at[0]); gap < 3*time.Millisecond || gap > 50*time.Millisecond {
+		t.Fatalf("Initial gap %v, want about 3 ms", gap)
+	}
+}
+
+type stampConn struct {
+	net.PacketConn
+	stamp func()
+}
+
+func (c *stampConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	c.stamp()
+	return c.PacketConn.WriteTo(b, addr)
+}
+

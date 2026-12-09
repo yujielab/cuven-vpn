@@ -329,6 +329,10 @@ type Config struct {
 	// handshake's Finished: 1-RTT data written before the release rides in the padded datagram with it. Zero is
 	// upstream.
 	FlightHold time.Duration
+	// Cuven: InitialGap, if set on a client, is asked once for the time between its first two Initial datagrams;
+	// the second waits for it, measured from when the first was queued (patch 55). A yielding wait in the run loop,
+	// so sub-millisecond gaps keep their size; give it at most a few milliseconds. Nil is upstream.
+	InitialGap func() time.Duration
 	// Cuven: ServerHelloTap, if set on a server, is given the complete first
 	// ClientHello (the Initial CRYPTO data, before the TLS stack sees it)
 	// and decides once which tls.Config the connection uses and whether its

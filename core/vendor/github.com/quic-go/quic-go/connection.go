@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -226,6 +227,9 @@ type Conn struct {
 	flightSent      chan struct{}
 	flightSentOnce  sync.Once
 	flightPings     int
+	flightPadPings  chan int
+	firstSentAt     time.Time // Cuven: patch 55, when a client queued its first datagram (Config.InitialGap)
+	initialGapDone  bool
 
 	undecryptablePackets          []receivedPacketWithChecksum // undecryptable packets, waiting for a change in encryption level
 	undecryptablePacketsToProcess []receivedPacketWithChecksum
@@ -651,6 +655,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.handshakeCompleteChan = make(chan struct{})
 	c.flightRelease = make(chan []int, 1) // Cuven: patch 55
 	c.flightSent = make(chan struct{})
+	c.flightPadPings = make(chan int, 8)
 
 	now := monotime.Now()
 	c.lastPacketReceivedTime = now
@@ -843,6 +848,7 @@ runLoop:
 			break runLoop
 		}
 
+		c.takePadPings() // Cuven: patch 55
 		released := false
 		if !c.flightHoldUntil.IsZero() { // Cuven: patch 55
 			select {
@@ -2883,9 +2889,21 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		c.framer.QueueControlFrame(&wire.MaxDataFrame{MaximumData: offset})
 	}
 	if !c.handshakeConfirmed {
+		// Cuven: patch 55, a client's second datagram waits Config.InitialGap after its first.
+		if c.sentFirstPacket && !c.initialGapDone && c.perspective == protocol.PerspectiveClient && c.config.InitialGap != nil {
+			c.initialGapDone = true
+			due := c.firstSentAt.Add(c.config.InitialGap()) // in the past by the next flight: no wait
+			for time.Now().Before(due) {
+				runtime.Gosched()
+			}
+			now = monotime.Now()
+		}
 		packet, err := c.packer.PackCoalescedPacket(false, c.maxPacketSize(), now, c.version)
 		if err != nil || packet == nil {
 			return err
+		}
+		if !c.sentFirstPacket {
+			c.firstSentAt = time.Now() // Cuven: patch 55
 		}
 		if !c.sentFirstPacket && c.perspective == protocol.PerspectiveClient && c.qlogger != nil {
 			c.qlogger.RecordEvent(qlog.ConnectionStateUpdated{State: qlog.ConnectionStateAttempted})
@@ -3344,9 +3362,37 @@ func (c *Conn) ReleaseFlight(sizes []int) <-chan struct{} {
 	return c.flightSent
 }
 
+// Cuven: PadPing sends one PING packet padded to size (clamped to the path's maximum) as soon as the connection may
+// send (patch 55): the second datagram of a flight, at a time the caller chose. If other ack-eliciting data leaves
+// first, that packet takes the size instead. Calls beyond 8 waiting are dropped. Safe for concurrent use.
+func (c *Conn) PadPing(size int) {
+	select {
+	case c.flightPadPings <- size:
+		c.scheduleSending()
+	default:
+	}
+}
+
+// Cuven: takePadPings queues PadPing's packets (patch 55); run loop only.
+func (c *Conn) takePadPings() {
+	fp, ok := c.packer.(flightPacker)
+	for {
+		select {
+		case size := <-c.flightPadPings:
+			if ok {
+				fp.addFlightSize(size)
+				c.framer.QueueControlFrame(&wire.PingFrame{})
+			}
+		default:
+			return
+		}
+	}
+}
+
 // Cuven: flightPacker is the packer's side of patch 55 (an assertion, so the packer mock stays upstream's).
 type flightPacker interface {
 	setFlightSizes([]int)
+	addFlightSize(int)
 	flightSizesLeft() int
 }
 
@@ -3356,6 +3402,7 @@ func (c *Conn) releaseFlight(sizes []int) {
 	if fp, ok := c.packer.(flightPacker); ok {
 		fp.setFlightSizes(sizes)
 		c.flightPings = len(sizes)
+		c.takePadPings()
 	}
 }
 

@@ -2,6 +2,7 @@ package wg
 
 import (
 	mrand "math/rand/v2"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -27,7 +28,8 @@ import (
 //     CONNECT-UDP request with the coalesced WireGuard initiation, padded by wire shaping to about 1100 B. With the
 //     flight on, quic-go holds the Finished's datagram (patch 55, Config.FlightHold, at most browserFlightHold) until
 //     the request and the initiation are written, so they ride in its padding, and then sends one PING packet of a
-//     Chromium GET's size: 1250 + about 465, as Chromium. Nothing waits on the network, so no round trip is added;
+//     Chromium GET's size, a Chromium-like gap later (chromiumGETGaps): 1250 + about 465, as Chromium.
+//   - Its two Initial datagrams leave a Chromium-like gap apart (patch 55's InitialGap, chromiumInitialGaps). Nothing waits on the network, so no round trip is added;
 //     the hold is the time the client takes to write the request (well under a millisecond). Cost: one ~465 B
 //     datagram per connection.
 //   - The relay's half is cuven-wg-relay -browser-answer (cuventransport.HTTPS3Options.BrowserAnswer).
@@ -54,8 +56,44 @@ const browserFlightHold = 5 * time.Millisecond
 // (Chromium 1243 build, wg TestSpeculativeOpeningTell browser arm, n=30): the flight's second datagram draws one.
 var chromiumGETSizes = []int{462, 466, 467, 467, 468, 468}
 
-// browserFlightSizes is the size list the client hands ReleaseFlight: one Chromium GET-sized datagram.
-func browserFlightSizes() []int { return []int{chromiumGETSizes[mrand.IntN(len(chromiumGETSizes))]} }
+// chromiumInitialGaps are the deciles, in microseconds, of the time between Chromium's two Initial datagrams (same
+// captures, n=78; the top decile cut at 1 ms: quic-go's wait for it runs in its run loop). quic-go's own gap is
+// shorter (median 85 µs against 126).
+var chromiumInitialGaps = [...]int{78, 89, 94, 102, 110, 126, 137, 148, 248, 526, 1000}
+
+// initialGapBias is quic-go's own time from the first Initial to the second's send (packing, sealing, the send
+// queue), measured in process: the drawn gap less it lands on Chromium's.
+const initialGapBias = 35 * time.Microsecond
+
+// chromiumGETSize draws the GET datagram's size.
+func chromiumGETSize() int { return chromiumGETSizes[mrand.IntN(len(chromiumGETSizes))] }
+
+// chromiumGETGaps are the deciles, in microseconds, of the time from Chromium's 1250 B Finished datagram to its GET
+// (same captures, n=57). The flight's second datagram leaves after a gap drawn from them (uniform within a decile;
+// the top decile is cut at 2 ms, so a long tail never delays the tunnel).
+var chromiumGETGaps = [...]int{14, 294, 357, 390, 453, 516, 570, 691, 824, 1042, 2000}
+
+// drawGap draws a gap from deciles.
+func drawGap(deciles []int) time.Duration {
+	i := mrand.IntN(len(deciles) - 1)
+	lo, hi := deciles[i], deciles[i+1]
+	return time.Duration(lo+mrand.IntN(hi-lo+1)) * time.Microsecond
+}
+
+// sendBrowserGET sends the flight's second datagram: a Chromium GET-sized PING, a Chromium-like gap after the
+// released Finished's datagram (patch 55's PadPing). It runs on its own goroutine, so nothing waits for it.
+func sendBrowserGET(conn interface{ PadPing(int) }) {
+	due := time.Now().Add(drawGap(chromiumGETGaps[:]))
+	// The timer's slack here is about a millisecond: sleep all but the last 1.5 ms, then yield until due, so
+	// sub-millisecond gaps keep their size. Once per connection.
+	if d := time.Until(due) - 1500*time.Microsecond; d > 0 {
+		time.Sleep(d)
+	}
+	for time.Now().Before(due) {
+		runtime.Gosched()
+	}
+	conn.PadPing(chromiumGETSize())
+}
 
 // browserFlightOn reports whether a carrier dialled now uses the browser flight.
 func browserFlightOn() bool { return browserOpening.Load() && browserFlight.Load() }
@@ -71,5 +109,6 @@ func applyBrowserOpening(c *quic.Config) {
 	c.InitialPacketSize = chromiumInitialSize
 	if browserFlight.Load() {
 		c.FlightHold = browserFlightHold
+		c.InitialGap = func() time.Duration { return max(0, drawGap(chromiumInitialGaps[:])-initialGapBias) }
 	}
 }

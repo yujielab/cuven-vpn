@@ -168,6 +168,7 @@ func populateConfig(config *Config) *Config {
 		InitialPlan:                          config.InitialPlan,                          // Cuven: see Config.
 		HandshakeSizePolicy:                  config.HandshakeSizePolicy,                  // Cuven: see Config.
 		FlightHold:                           config.FlightHold,                           // Cuven: see Config.
+		InitialGap:                           config.InitialGap,                           // Cuven: see Config.
 		ServerHelloTap:                       config.ServerHelloTap,                       // Cuven: see Config.
 		CarefulResume:                        config.CarefulResume,                        // Cuven: see Config.
 		ResumeOnMigration:                    config.ResumeOnMigration,                    // Cuven: see Config.
