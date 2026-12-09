@@ -36,16 +36,16 @@ Evidence is in-process or from earlier lab runs. The single final lab run decide
 | `-cover-pause-silent` | BUILT IN | reconnect after 10 s outage 1602 → 82 ms (n=5) | review L6: removes a tell | all |
 | 封锁快速切换 (stall TCP leg, fast stall, term watch) | BUILT IN | UDP block recovery 2.8 → 1.2 s; TCP-TERM saw no stall for 19 s without term watch | review L5 | all |
 | Gap-hold (`CUVEN_R18_GAPHOLD`) | BUILT IN | first packet after a redial: 27/30 lost → 0/30 | review L4 | all |
-| 闲置时减少心跳 (`idle-keepers`) | BUILT IN | tlab n=3: 534 → 180 wakes/h | review L4 | 标准, 智能 (高安全: idle rhythm unmeasured) |
+| 闲置时减少心跳 (`idle-keepers`) | BUILT IN | tlab n=3: 534 → 180 wakes/h | review L4; the idle-rhythm tell is not measurable in process, so final-idle.sh decides | 标准, 智能 (高安全 keeps today's rhythm) |
 | solcc `drain+confirm+ltmax=40+ltpolice+ltfast` (client, `-solomon-cc`) | BUILT IN | cclab n=3: bloated RPM 433 → 678; loss30 down 2.1 → 18.7 | CC only; yields share to CUBIC (no cell) | where the controller is BBRv1/losstol (not 高安全) |
 | `-down-losstol` (`CUVEN_R18_DOWN_LOSSTOL`) | BUILT IN | the fix to shipped 标准: loss30 2.1 → 16.5 alone | CC only | 标准 (trm sessions) |
 | 快速恢复连接 (`fast-resume`) | BUILT IN | 298 → 216 ms to first byte | 0-RTT carries the connect request only | 标准, 智能 |
 | 确认包整形 (`ack-shape`) | BUILT IN | uplink ACK rate at a browser's | client-only | 标准, 智能 |
 | 握手合并, 连接端口立即复用, 唤醒后立即重连, 提前安装隧道设置 | BUILT IN (shipped defaults) | solomon-connect.md, STATUS | reviewed | per their rows (Rome unchanged) |
 | 后量子前向安全 | BUILT IN, no connect cost | TestPQConnectTimeCell (25 ms each way, n=20): alongside 120.9 ms, none 118.6, before-handshake 222.3 | review PQ section; pqpsk formal model and chaos gates | 标准/智能 alongside; 高安全 before the handshake when granted; installer `--pq-psk` on for new installs |
-| 断网快速恢复, `-quic-probe-ceiling` | HELD | reconnect 82 ms | M3: the probe rate is a tell | off |
-| Lossy capsules, reliable carriage (rc) | HELD | 高安全 loss 0.7 → 8.3–9.7 Mbit/s | M2: retransmission tells data from cover | off |
-| 备用服务器地址 (`alt-relay`) | HELD | IP block 2.42 s vs urltest ≈97 s | H2 (alternate dialled with the primary's ticket), M6, M7 | off |
+| 断网快速恢复, `-quic-probe-ceiling`, probe split | HELD | reconnect 82 ms (cover-pause alone gives it) | M3: the probe count and timing still tell (privacy session: split AUC 1.00 on timing) | off |
+| Lossy capsules, reliable carriage (rc) | HELD | 高安全 loss 0.7 → 8.3–9.7 Mbit/s | M2 fixed (solomon-privacy ffb9a2e, P6); waiting for the HOL measurement and the loss session's call on 高安全 | off |
+| 备用服务器地址 (`alt-relay`) | BUILT IN (failover session, solomon 6fa38d0) | IP block 2.30 s all / 2.92 s alt vs urltest ≈97 s (n=10) | H2, M6, M7, L11 fixed; alternates in-tunnel (NEG 26 `alt`) | every HTTPS/3 mode |
 | 闲置时休眠 (`idle-hibernate`) | HELD | 486 → 0 wakes/h | a sleeping tunnel cannot receive (inbound pushes wait for the next device packet); unmeasured on a device | off |
 | Lean wire (`CUVEN_R18_LEANWIRE`) | HELD | h3 15.24 → 16.36 (sim) | R17 tell (full packets in their own size class); relay-wide, so 高安全 sessions get it | off |
 | CoDel share (`CUVEN_R18_CODEL_SHARE`) | HELD with the lean wire | only measured together with it | — | off |

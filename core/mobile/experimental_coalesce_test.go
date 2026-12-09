@@ -67,7 +67,7 @@ func TestExperimentDefaultOn(t *testing.T) {
 	if on := ExperimentalSet("no-"+experimentFastResume, "", "cuven,https3"); has(on, experimentFastResume) {
 		t.Errorf("no-fast-resume left it on: %q", on)
 	}
-	if on := ExperimentalSet("", "", "cuven,https3"); has(on, experimentHibernate) || has(on, experimentAltRelay) {
+	if on := ExperimentalSet("", "", "cuven,https3"); has(on, experimentHibernate) || has(on, experimentOutageRecover) {
 		t.Errorf("a held row is on by default: %q", on)
 	}
 	// Built in (docs/research/solomon-builtin.md): idle keepers in 标准 and 智能, not 高安全; UDP 加速 in 标准 only.
