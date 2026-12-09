@@ -106,6 +106,32 @@ final class SecurityMatrixTests: XCTestCase {
         XCTAssertEqual(try cells("cover-traffic", try Self.cuven(obfuscation: .strong))[.high], .on)
     }
 
+    /// With Cuven Sulfur enabled it replaces the modules it supersedes; shaper is never listed.
+    func testSulfurStandsInForTheRowsItSupersedes() throws {
+        let sulfur = ModuleEntry(id: "sulfur", title: "Cuven Sulfur", kind: .model, group: "智能模块",
+                                 supersedes: ["domain-risk", "throttle"])
+        let entries = [
+            ModuleEntry(id: "shaper", title: "整形", kind: .model, group: "智能模块"),
+            ModuleEntry(id: "domain-risk", title: "域名风险模型", kind: .model, group: "智能模块", supersededBy: "sulfur"),
+            ModuleEntry(id: "throttle", title: "限速检测参数", kind: .params, group: "智能模块", supersededBy: "sulfur"),
+            ModuleEntry(id: "exemption-guard", title: "例外网络防护名单", kind: .ruleset, group: "智能模块"),
+            sulfur,
+        ]
+        XCTAssertEqual(SecurityMatrix.shown(entries).map(\.id), ["exemption-guard", "sulfur"])
+        // Without Sulfur the older rows stay (except shaper).
+        let older = [
+            ModuleEntry(id: "shaper", title: "整形", kind: .model, group: "智能模块"),
+            ModuleEntry(id: "domain-risk", title: "域名风险模型", kind: .model, group: "智能模块"),
+            ModuleEntry(id: "throttle", title: "限速检测参数", kind: .params, group: "智能模块"),
+        ]
+        XCTAssertEqual(SecurityMatrix.shown(older).map(\.id), ["domain-risk", "throttle"])
+        let profile = try Self.cuven(smart: false)
+        XCTAssertEqual(SecurityMatrix.cell(sulfur, mode: .standard, profile: profile), .locked)
+        XCTAssertEqual(SecurityMatrix.cell(sulfur, mode: .high, profile: try Self.cuven(https3: false)), .unavailable,
+                       "no 例外网络 in 高安全 and no HTTPS/3 carrier: neither head applies")
+        XCTAssertEqual(SecurityMatrix.cell(sulfur, mode: .smart, profile: try Self.cuven(https3: false)), .locked)
+    }
+
     func testGroupsAndSummary() throws {
         let profile = try Self.cuven(smart: true)
         let groups = SecurityMatrix.groups(entries: Self.entries, profile: profile)

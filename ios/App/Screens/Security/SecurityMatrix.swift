@@ -64,6 +64,8 @@ enum SecurityComponentID {
     static let domainRisk = "domain-risk"
     static let exemptionGuard = "exemption-guard"
     static let throttle = "throttle"
+    /// Dropped from the matrix: no setting turns it on.
+    static let shaper = "shaper"
 }
 
 struct SecurityMatrixRow: Equatable, Identifiable, Sendable {
@@ -86,9 +88,20 @@ enum SecurityMatrix {
     /// The row groups SPEC11 §3.5 names, in its order; a group a newer core adds follows them.
     static let groupOrder = ["传输加密", "防泄漏", "隐私", "智能模块"]
 
+    /// The rows the matrix lists: 报文大小整形 is gone (the app never turns it on), and while Cuven Sulfur
+    /// is enabled it stands in for the modules it supersedes, so each protection is listed once.
+    static func shown(_ entries: [ModuleEntry]) -> [ModuleEntry] {
+        let sulfur = entries.first { $0.id == ModuleEntry.sulfurID }
+        return entries.filter { entry in
+            if entry.id == SecurityComponentID.shaper { return false }
+            if let sulfur, sulfur.supersedes.contains(entry.id) { return false }
+            return entry.supersededBy != ModuleEntry.sulfurID
+        }
+    }
+
     /// The row groups, each row with its three cells.
     static func groups(entries: [ModuleEntry], profile: VPNProfile) -> [SecurityMatrixGroup] {
-        let made = ComponentGroups.make(entries)
+        let made = ComponentGroups.make(shown(entries))
         let ordered = made.enumerated().sorted { a, b in
             let rankA = groupOrder.firstIndex(of: a.element.title) ?? groupOrder.count + a.offset
             let rankB = groupOrder.firstIndex(of: b.element.title) ?? groupOrder.count + b.offset
@@ -146,6 +159,11 @@ enum SecurityMatrix {
             // The throttle controller measures the HTTPS/3 carrier, which smart mode always uses.
             guard cuven else { return .unavailable }
             return profile.https3Camouflage || mode == .smart ? .locked : .unavailable
+        case ModuleEntry.sulfurID:
+            // One model with the two heads of the rows it replaces: 识别可疑域名 (where 例外网络 applies) and
+            // 发现限速 (the HTTPS/3 carrier).
+            let throttle = cuven && (profile.https3Camouflage || mode == .smart)
+            return exemptionsApply || throttle ? .locked : .unavailable
         default:
             return entry.kind == .fixed ? .locked : .unavailable
         }

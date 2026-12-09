@@ -224,6 +224,7 @@ XCTMain([
         ("testAlwaysOnComponentsAreLockedEverywhere", SecurityMatrixTests.testAlwaysOnComponentsAreLockedEverywhere),
         ("testProtocolSpecificComponents", SecurityMatrixTests.testProtocolSpecificComponents),
         ("testModulesFollowWhereTheyRun", SecurityMatrixTests.testModulesFollowWhereTheyRun),
+        ("testSulfurStandsInForTheRowsItSupersedes", SecurityMatrixTests.testSulfurStandsInForTheRowsItSupersedes),
         ("testGroupsAndSummary", SecurityMatrixTests.testGroupsAndSummary),
         ("testFallbacksAreTheModulesThatFellBack", SecurityMatrixTests.testFallbacksAreTheModulesThatFellBack),
     ]),
