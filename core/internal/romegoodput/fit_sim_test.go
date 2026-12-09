@@ -34,16 +34,32 @@ func TestH3Fit(t *testing.T) {
 			losses = append(losses, x)
 		}
 	}
+	// pmtu1500 is held (a tell), so the Rome rows run without it unless ROME_FIT_PMTU1500 is set.
+	noPMTU1500 := func(r row) row {
+		if os.Getenv("ROME_FIT_PMTU1500") != "" {
+			return r
+		}
+		r.receivePacketMax = 0
+		r.client.MaxPacketSize, r.client.FastPMTUD = 0, false
+		r.server.MaxPacketSize, r.server.FastPMTUD = 0, false
+		r.exp = strings.Replace(r.exp, "pmtu1500,", "", 1)
+		return r
+	}
 	pad := func(name string, fit bool) row {
-		r := romeFinal("")
+		r := noPMTU1500(romeFinal(""))
 		r.name, r.fit = name, fit
 		r.fullPad, r.bulkKeep = true, false
 		r.exp = strings.Replace(r.exp, "nofullpad,", "", 1)
 		return r
 	}
-	nopadFit := romeFinal("")
+	nopadFit := noPMTU1500(romeFinal(""))
 	nopadFit.name, nopadFit.fit = "Rome final+fit, nofullpad", true
-	rows := []row{hy2Row(), hy2Brutal(), pad("Rome final+fit, FullPad", true), nopadFit, pad("Rome final, FullPad, no fit", false)}
+	capband := pad("Rome final+fit+capband, FullPad", true)
+	capband.capband = true
+	rows := []row{hy2Row(), hy2Brutal(), pad("Rome final+fit, FullPad", true), nopadFit, pad("Rome final, FullPad, no fit", false), capband}
+	if os.Getenv("ROME_FIT_ROWS") == "capband" {
+		rows = []row{hy2Row(), hy2Brutal(), pad("Rome final+fit, FullPad", true), capband}
+	}
 	cells := []struct {
 		name     string
 		innerMax int

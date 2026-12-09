@@ -71,6 +71,7 @@ type row struct {
 	ctrl             func() congestion.Controller // a controller on both ends instead of cc (Hysteria's Brutal)
 	loss             float64                      // the path's random loss each way, before the queue (the lab's emulate order)
 	fit              bool                         // exp:fit on both tunnel ends (internal/pmtufit)
+	capband          bool                         // exp:capband: payloads FullPad would pad by more than 64 B go in capsules
 }
 
 func romeRow(name string, pmtu1500, ackdec, nofullpad bool) row {
@@ -420,6 +421,7 @@ type tunnelConn struct {
 	frags    map[uint16][][]byte
 	overflow atomic.Int64
 	fit      *pmtufit.Fit // exp:fit: the inner flow's probes over the room are dropped; nil: off
+	capband  bool         // exp:capband (cuventransport.romeInPadBand's rule, with the 2-byte prefix the room counts)
 }
 
 type tunAddr struct{}
@@ -518,6 +520,16 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	if d.fit != nil && d.fit.Drop(b, room) {
 		return len(b), nil
 	}
+	if d.capband && d.capsules != nil {
+		pad := room - len(b)
+		if pad > 64 && pad <= cuventransport.FullPadReach && len(b)+d.prefix >= 1100 {
+			msg := make([]byte, 4+len(b))
+			msg[1], msg[2] = byte(len(b)>>8), byte(len(b))
+			copy(msg[4:], b)
+			_, _ = d.capsules.Write(msg)
+			return len(b), nil
+		}
+	}
 	if len(b) <= room {
 		msg := make([]byte, d.prefix+len(b))
 		if d.capsules == nil { // Hysteria's packet ID, one fragment
@@ -578,6 +590,7 @@ func tunnel(t *testing.T, r row, seed uint64, innerMax int) (res result) {
 		if r.fit {
 			inC.fit, inS.fit = new(pmtufit.Fit), new(pmtufit.Fit)
 		}
+		inC.capband, inS.capband = r.capband, r.capband
 		serverTLS, clientTLS, err := sim.SelfSigned()
 		if err != nil {
 			t.Fatal(err)
