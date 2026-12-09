@@ -60,3 +60,55 @@ Notes on the table:
 - **Policer:**
   - Wire bytes per delivered byte: final 1.13–1.18; shipped losstol 1.30; Brutal at line rate 6.25.
   - Goodput is at the token rate for all of them.
+
+## In-tunnel h3 at 10 % loss: the scoreboard's lead was not robust
+
+The scoreboard records 10.36 Mbit/s against HY2's 0.36, with "2 of 27 crashed". That lead came from an accident.
+Shipped Solomon collapses on this cell.
+
+**Cause.** A data envelope goes as a QUIC DATAGRAM whenever it fits the outer connection's datagram room. Otherwise
+it goes as a DATAGRAM capsule on the request stream, which QUIC retransmits.
+- The room follows PMTUD. At 10 % loss PMTUD's probes are mostly lost, so full-size (1280 B) inner packets did not
+  fit and rode reliable capsules. The inner h3 then saw no random loss.
+- When PMTUD succeeded, the same packets went as datagrams. The inner QUIC then saw the path's 10 % loss and fell to
+  HY2's level. Those are the "crashed" runs.
+
+**Repro.** wg/h3loss_lab_test.go, TestH3LossLab, build tags advlab, CUVEN_PERF=1. The setup:
+- a real Solomon client and relay (HTTPS/3) over advlab/emulate at 20 Mbit/s and 80 ms, with 10 % loss both ways;
+- BBRv1 both ways (bb1), or the loss-tolerant downlink (`H3LAB_DOWN=losstol`);
+- an inner quic-go HTTP/3 download over raw IPv4/UDP through the tunnel.
+
+Results:
+
+| Configuration | n | Throughput | Collapses (< 1 Mbit/s) |
+|---|---|---|---|
+| shipped (bb1) | 5 | 0.36–0.69 Mbit/s | 5 of 5 |
+| `CUVEN_R18_LOSSY_CAPSULE=3` with the final row's switches | 30 | median 12.0 Mbit/s [IQR 4.4–13.4; range 2.3–16.1] | 0 of 30 |
+
+Still open: 9 of the 30 runs are slow, at 2.3–4.9 Mbit/s. In those runs neither the outer nor the inner congestion
+window is the limit, and no capsules were dropped. The cause is not known.
+
+**Fix.** `CUVEN_R18_LOSSY_CAPSULE=P` (cuventransport/lossy_capsule.go, used by the relay and by wg/https3.go):
+- Each end measures its outer connection's loss as an EWMA over 250 ms windows.
+- Above P %, data envelopes go as capsules whatever their size. Below P/2 they go back to datagrams.
+- A new meter starts reliable until its first sample. Without this the result was bimodal, about 2.5 or about
+  12 Mbit/s, because the inner slow start met the raw loss.
+- Cover envelopes are never sent as capsules.
+
+**Cost on real-time UDP.** TestRTLossLab is the matrix's udp-rt measure: loss is a packet with no echo within 1 s;
+jitter is the round trip's p95 − min. n=3, mean.
+
+| Path | Arm | Loss | Jitter | One-way p50 / p99, up and down |
+|---|---|---|---|---|
+| 3 % | shipped | 5.6 % | 2.7 ms | 41 / 43–47 ms |
+| 3 % | P=3 | 3.2 % | 93 ms | 41–45 / 121–199 ms |
+| 10 % | shipped | 18.6 % (HY2 in the lab: 18.8 %) | 6.9 ms | 41 / 47–53 ms |
+| 10 % | P=3 | 0 % | 292 ms | 118–130 / 278–328 ms |
+
+Two scopes were tried, and both failed:
+- **A minimum envelope size** (`CUVEN_R18_LOSSY_CAPSULE_MIN`, built, off).
+  - At 1200 B the relay's padding still lets the real-time download through.
+  - At 1330 B real-time keeps its latency, but h3 falls to about 1.5 Mbit/s.
+- **P=8.** Real-time at 3 % keeps shipped behaviour, but h3 at 10 % becomes bimodal: 1.4–13.7 Mbit/s.
+
+The relay cannot classify inner flows, because it sees only WireGuard ciphertext.
