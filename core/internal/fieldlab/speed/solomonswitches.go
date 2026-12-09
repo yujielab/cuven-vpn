@@ -117,6 +117,8 @@ func currentSolomonSwitches(exp string) solomonSwitches {
 	// The app's remembered spc grant (mobile.SetRelayGrantedSpeculative) has no package-level getter: env
 	// CUVEN_SPECULATIVE_GRANTED records it, and the carrier line's granted=…+spc the relay's grant.
 	s.Effective["solcc"] = fmt.Sprintf("%+v", solcc.Current())
+	// UDP-TERM's loss repair (cuventransport/udpterm_fec.go): "" off, "1" on, "always" with the gate held on.
+	s.Effective["cuventransport.udpfec"] = cuventransport.UDPTermFECSwitch
 	return s
 }
 

@@ -87,6 +87,27 @@ type row struct {
 	noSocket       bool              // HY2: SendDatagram straight from the origin's writes (no socket buffer)
 	tun            int               // the TUN's MTU (0: tunMTU)
 	pmtu1500       bool              // quic-go patch 41 on the carrier: 1472 B packets, fast PMTUD (Rome's pmtu1500)
+	// UDP-TERM (solomon-udpterm): the relay terminates the inner UDP flow, so a tunnel packet is the HTTP Datagram
+	// prefix, the envelope and udpterm bytes of flow ID before the inner UDP payload: no WireGuard, no inner IPv4+UDP
+	// header, no padding to 16. 0: the WireGuard path.
+	udpterm int
+	// fecHeader is what loss repair adds to every UDP-TERM packet while its gate is on (the SeqData header and the
+	// envelope's kind byte); the gate is off on a clean path, so the clean rows leave it 0 and this row bounds the cost
+	// of a gate held on (no repairs: their share is the level's Repairs/Step on top).
+	fecHeader int
+	// innerMax is the largest inner UDP payload a UDP-TERM row carries (0: whatever the datagram room takes; the
+	// inner PMTUD finds it). The client's TUN of 1280 limits it to 1252 B.
+	innerMax int
+	// envelope is the bytes a UDP-TERM datagram's envelope adds (21: version 4; 0: QUIC's own protection only).
+	envelope int
+}
+
+// prefix is the bytes before the inner payload in one tunnel datagram.
+func (r row) prefix() int {
+	if r.udpterm > 0 {
+		return 2 + r.envelope + r.udpterm + r.fecHeader
+	}
+	return solomonPrefix
 }
 
 func (r row) tunMTU() int {
@@ -167,6 +188,19 @@ func solomonFinalSolcc() row {
 func solomonFinalAckDec() row {
 	r := solomonFinal()
 	r.name, r.server.AckDecimation = "Solomon final + ackdec", true
+	return r
+}
+
+// udpTerm is solomonFinal with UDP-TERM's framing (flow ID bytes: flow), inner payloads up to innerMax.
+func udpTerm(name string, base row, flow, fecHeader, innerMax int) row {
+	r := base
+	r.name, r.udpterm, r.fecHeader, r.innerMax, r.envelope = name, flow, fecHeader, innerMax, 21
+	return r
+}
+
+// noEnvelope carries r's UDP-TERM datagrams with no envelope of their own (QUIC's protection only, as HY2 and Rome).
+func noEnvelope(r row) row {
+	r.envelope = 0
 	return r
 }
 
@@ -503,7 +537,7 @@ func (d *tunnelConn) readDatagrams() {
 		}
 		if d.r.solomon {
 			n := int(data[0])<<8 | int(data[1]) // the emulation's own length field, inside the envelope's bytes
-			d.deliver(data[solomonPrefix : solomonPrefix+n])
+			d.deliver(data[d.r.prefix() : d.r.prefix()+n])
 			continue
 		}
 		id, frag, count := uint16(data[0])<<8|uint16(data[1]), int(data[2]), int(data[3])
@@ -549,6 +583,25 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	d.wmu.Lock()
 	defer d.wmu.Unlock()
 	room := d.conn.MaxDatagramPayload()
+	if d.r.solomon && d.r.udpterm > 0 {
+		if d.r.innerMax > 0 && len(b) > d.r.innerMax {
+			return len(b), nil // the client's TUN (the inner PMTUD's probes)
+		}
+		envelope := d.r.envelope + d.r.udpterm + d.r.fecHeader + len(b)
+		if d.relay && d.r.bucketDown {
+			envelope = cuventransport.BucketSize(d.rng.Uint64(), envelope, min(room-2, cuventransport.MaxDatagramSize))
+		}
+		size := 2 + envelope
+		if size > room {
+			d.overflow.Add(1) // also the inner PMTUD's probes over the room
+			return len(b), nil
+		}
+		msg := make([]byte, size)
+		msg[0], msg[1] = byte(len(b)>>8), byte(len(b))
+		copy(msg[d.r.prefix():], b)
+		d.send(msg)
+		return len(b), nil
+	}
 	if d.r.solomon {
 		tun := d.r.tunMTU()
 		if len(b)+ipv4UDP > tun {
@@ -599,7 +652,14 @@ func h3Down(t *testing.T, r row, seed uint64) (res result) {
 		client, server := connect(t, r, p)
 		// The lab's tunnel is up and warm before the cell starts: wait for the outer PMTUD (Solomon carries what does
 		// not fit yet in a capsule or Split, which the emulation leaves out).
-		for i := 0; i < 300 && min(client.MaxDatagramPayload(), server.MaxDatagramPayload()) < 2+21+32+r.tunMTU(); i++ {
+		want := 2 + 21 + 32 + r.tunMTU()
+		if r.udpterm > 0 {
+			want = r.prefix() + r.innerMax
+			if r.innerMax == 0 {
+				want = r.prefix() + 1252
+			}
+		}
+		for i := 0; i < 300 && min(client.MaxDatagramPayload(), server.MaxDatagramPayload()) < want; i++ {
 			_ = client.SendDatagram([]byte{0, 0})
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -706,6 +766,16 @@ func TestSolomonGoodput(t *testing.T) {
 		rows []row
 	}{
 		{"h3", h3Down, []row{hy2Row(), hy2NoSocket(), solomonShipped(), solomonNoFullPad(), solomonLean(), solomonFinal(), solomonFinalSolcc(), solomonFinalMTU(1376)}},
+		{"h3term", h3Down, []row{
+			udpTerm("UDP-TERM shipped pad, 1252", solomonShipped(), 2, 0, 1252),
+			udpTerm("UDP-TERM lean, 1252", solomonFinal(), 2, 0, 1252),
+			udpTerm("UDP-TERM lean, 1252, gate on", solomonFinal(), 2, 6, 1252),
+			udpTerm("UDP-TERM lean, room", solomonFinal(), 2, 0, 0),
+			udpTerm("UDP-TERM lean, 1472, room", solomonFinalMTU(1280), 2, 0, 0),
+			udpTerm("UDP-TERM lean, 1472, room, 1 B", solomonFinalMTU(1280), 1, 0, 0),
+			noEnvelope(udpTerm("UDP-TERM no envelope, 1252", solomonFinal(), 2, 0, 1252)),
+			noEnvelope(udpTerm("UDP-TERM no envelope, 1472, room", solomonFinalMTU(1280), 2, 0, 0)),
+		}},
 		{"down", bulkDown, []row{hy2Row(), solomonShipped(), solomonRomeCC(), solomonFinal(), solomonFinalSolcc()}},
 	}
 	lean := solomonPrefix + tunMTU + 26

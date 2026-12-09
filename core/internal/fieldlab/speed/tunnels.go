@@ -123,6 +123,22 @@ type solomonConfig struct {
 	// withdrew the grant, e.g. an early session) and LOSSY-1's counters, for the run's record.
 	StatsDir   string `json:",omitempty"`
 	StatsLabel string `json:",omitempty"`
+	// Smart is SolomonMode.Smart: the engine's SetSmartCarrier is called with it (智能's carrier engine; inert while
+	// HighSecurity is set, as in the app).
+	Smart bool `json:",omitempty"`
+}
+
+// SolomonConditions are the ExperimentalSet conditions of a mode, as the app's ExperimentalStart.conditions gives
+// them for the same profile: "cuven,https3", then "smart" in 智能模式, or "high" in 高安全模式.
+func SolomonConditions(m *SolomonMode) string {
+	cond := "cuven,https3"
+	switch {
+	case m.Smart:
+		cond += ",smart"
+	case m.HighSecurity:
+		cond += ",high"
+	}
+	return cond
 }
 
 // dumpStats writes e's Stats to dir every second until the process ends.
@@ -178,6 +194,9 @@ func serveSolomon(spec string) error {
 	applySolomonSwitches(c)
 	dumpSolomonSwitches(exp)
 	e := mobile.NewEngine()
+	if c.Smart {
+		e.SetSmartCarrier(true)
+	}
 	if err := e.SetObfuscationLevel(c.Obfuscation); err != nil {
 		return err
 	}
@@ -471,6 +490,9 @@ type SolomonMode struct {
 	// HighSecurity and Shaping are StartWireGuard's arguments of those names (高安全模式; 流量整形).
 	HighSecurity bool
 	Shaping      int64
+	// Smart is 智能模式 as the app starts it (matrix smart:1, which also sets HighSecurity: the app passes
+	// profile.strict): ExperimentalSet's conditions hold "smart" and not "high", and SetSmartCarrier is on.
+	Smart bool
 	// FairQueue is the client's upstream fair queue (FQ-TUNNEL U).
 	FairQueue bool
 	// LossTolerantCC, when set, is the client's wg.LossTolerantCC (TCP-TERM's upload controller); nil: the build's
@@ -606,13 +628,11 @@ func (s Solomon) Start(b *Bridge) (Session, error) {
 		conf.HighSecurity, conf.Shaping, conf.FairQueue = m.HighSecurity, m.Shaping, m.FairQueue
 		conf.LossTolerantCC = m.LossTolerantCC
 		if m.AppExperiments {
-			cond := "cuven,https3"
-			if m.HighSecurity {
-				cond += ",high"
-			}
-			conf.Experiments = &solomonExperiments{Saved: m.ExperimentsSaved, Conditions: cond}
+			conf.Experiments = &solomonExperiments{Saved: m.ExperimentsSaved, Conditions: SolomonConditions(m)}
 		}
+		conf.Smart = m.Smart
 	}
+
 	spec, _ := json.Marshal(conf)
 	client0 := clientRestarter(func() (func(), error) {
 		return startRole(b, b.ClientNS, "solomon", string(spec), 30*time.Second, extraEnv...)

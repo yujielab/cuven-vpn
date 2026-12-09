@@ -1128,6 +1128,55 @@ WRAP
     expect_grep 'no -early-data' "$env/err"
 }
 
+# test_udp_term: --udp-termination (实验性, opt-in) needs --tcp-termination, passes -udp-termination, is kept on
+# rerun, is cleared by --no-udp-termination, shows in cuvenctl status, and is refused by a relay build without it.
+test_udp_term() {
+    new_env udp-term
+    local unit=$root/etc/systemd/system/cuven-relay.service settings=$root/etc/cuven/cuven.conf
+    expect_status 2 install_cuven --udp-termination --no-udp-termination
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_no_grep 'udp-termination' "$unit"
+    expect_grep '^udp_termination=0$' "$settings"
+    expect_status 0 ctl status
+    expect_grep '^udp termination \(experimental\): off$' "$env/out"
+    # Without TCP-TERM: refused, nothing changed.
+    expect_status 1 install_cuven --no-tcp-termination --udp-termination
+    expect_grep 'needs --tcp-termination' "$env/err"
+    expect_grep '^udp_termination=0$' "$settings"
+    expect_status 0 install_cuven --tcp-termination --udp-termination
+    expect_grep '^ExecStart=.* -tcp-termination -udp-termination( |$)' "$unit"
+    expect_grep 'destination address, port and datagrams' "$env/err"
+    expect_grep '中继会看到经它终结的 UDP 流的目的地址、端口和数据报' "$env/err"
+    expect_grep '^udp_termination=1$' "$settings"
+    expect_status 0 ctl status
+    expect_grep '^udp termination \(experimental\): on$' "$env/out"
+    expect_status 0 install_cuven
+    expect_grep ' -udp-termination( |$)' "$unit"
+    # Turning TCP-TERM off while UDP-TERM is saved on is refused until UDP-TERM is turned off too.
+    expect_status 1 install_cuven --no-tcp-termination
+    expect_grep ' -udp-termination( |$)' "$unit"
+    expect_status 0 install_cuven --no-udp-termination
+    expect_no_grep 'udp-termination' "$unit"
+    expect_grep ' -tcp-termination( |$)' "$unit"
+    expect_grep '^udp_termination=0$' "$settings"
+
+    # A relay build without the flag: refused before anything changes.
+    cat >"$env/relay-noutm" <<WRAP
+#!/usr/bin/env bash
+if [[ \${1:-} == -h ]]; then
+    "$relay" -h 2>&1 | grep -Ev '^  -udp-termination( |\$)' || true
+    exit 0
+fi
+exec "$relay" "\$@"
+WRAP
+    chmod 755 "$env/relay-noutm"
+    cp "$unit" "$env/unit-before"
+    expect_status 1 bash "$vps/cuven-install.sh" --binary "$env/relay-noutm" --cuvenctl "$vps/cuvenctl" --yes --udp-termination
+    expect_grep 'no -udp-termination' "$env/err"
+    expect_grep '^udp_termination=0$' "$settings"
+    cmp -s "$env/unit-before" "$unit" || fail "a refused run changed the unit"
+}
+
 test_address_detection() {
     new_env detect-public
     expect_status 0 install_cuven
@@ -2822,7 +2871,7 @@ test_extra_address() {
 tests=(
     test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
-    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_tcp_term_default test_address_detection
+    test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_udp_term test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall
     test_tuning test_tuning_raise_only test_tuning_after_uninstall test_tuning_module_algorithms
     test_tuning_without_bbr test_quic_bbr test_quic_cc test_fingerprint_advice test_release_signature test_peer_privacy test_perf test_decoy test_hop test_r2 test_pq_psk test_installer_first_code test_upgrade_creates_no_code test_codes test_device_revoke test_name_namespace
