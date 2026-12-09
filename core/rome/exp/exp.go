@@ -60,6 +60,7 @@ var builtin = map[string]string{
 	"readahead-relay":  "",
 	"inline-relay":     "",
 	"sendinline-relay": "",
+	"bulkread-relay":   "",
 	"rwin":             "6144",
 	// Inner packet size (rome-mtu): an inner QUIC connection's path MTU probe above the datagram room is dropped, so
 	// its packets settle on one datagram each (internal/pmtufit; relay and client).
