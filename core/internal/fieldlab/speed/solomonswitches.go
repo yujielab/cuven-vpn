@@ -86,7 +86,8 @@ func currentSolomonSwitches(exp string) solomonSwitches {
 		}
 	}
 	s.Effective["tunnel.no-timewait"] = strconv.FormatBool(tunnel.NoTimeWait())
-	s.Effective["mobile.relay-granted-speculative"] = strconv.FormatBool(mobile.RelayGrantedSpeculative())
+	// The app's remembered spc grant (mobile.SetRelayGrantedSpeculative) has no package-level getter: env
+	// CUVEN_SPECULATIVE_GRANTED records it, and the carrier line's granted=…+spc the relay's grant.
 	s.Effective["solcc"] = fmt.Sprintf("%+v", solcc.Current())
 	return s
 }
