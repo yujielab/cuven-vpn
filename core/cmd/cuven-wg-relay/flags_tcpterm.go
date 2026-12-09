@@ -18,13 +18,14 @@ func init() {
 				"sees nothing new (docs/roadmap/TCP-TERM.md)")
 			cc := fs.String("tcp-termination-cc", cuventransport.TCPTermDestinationCC, "with -tcp-termination: the "+
 				"congestion control of the relay's TCP connections to destinations (\"\" keeps the system default)")
-			buffer := fs.Int("tcp-termination-buffer", cuventransport.TCPTermCopyBuffer, "with -tcp-termination: "+
+			buffer := fs.Int("tcp-termination-buffer", int(cuventransport.TCPTermCopyBuffer.Load()), "with -tcp-termination: "+
 				"each direction's copy buffer in bytes (4096 to 1048576)")
 			return func(n *cuventransport.Negotiation, https bool) error {
 				if *buffer < 4<<10 || *buffer > 1<<20 {
 					return fmt.Errorf("-tcp-termination-buffer %d: want 4096 to 1048576", *buffer)
 				}
-				cuventransport.TCPTermDestinationCC, cuventransport.TCPTermCopyBuffer = *cc, *buffer
+				cuventransport.TCPTermDestinationCC = *cc
+				cuventransport.TCPTermCopyBuffer.Store(int64(*buffer))
 				if *on && https {
 					n.Offer = n.Offer.With(cuventransport.NegTrm)
 				}

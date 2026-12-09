@@ -23,7 +23,6 @@ func testResponse(sender, receiver uint32) []byte {
 	return m
 }
 
-
 func testMemory(replay bool, now *time.Time) *handshakeReplay {
 	return &handshakeReplay{now: func() time.Time { return *now }, replay: replay}
 }
