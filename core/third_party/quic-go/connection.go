@@ -3661,6 +3661,7 @@ func (c *Conn) armProbeCeiling() {
 	}
 	c.probeDemand.Store(!c.probeNoDemand.Load())
 	c.sentPacketHandler.SetProbeCeiling(c.config.ProbeCeiling, window, &c.probeDemand)
+	c.sentPacketHandler.SetProbeJitter(c.config.ProbeCeilingJitter) // Cuven: patch 45
 }
 
 func (c *Conn) SetCongestionControl(ctrl congestion.Controller) error {

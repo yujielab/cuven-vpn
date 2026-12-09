@@ -32,11 +32,15 @@ type BBROptions struct {
 	MinRTTConfirm bool
 	// DrainToTarget keeps PROBE_BW's low gain until the bytes in flight are down to the estimated BDP.
 	DrainToTarget bool
+	// DrainMaxRounds (Cuven: patch 47), with DrainToTarget, holds the low gain for at most this many gain-cycle
+	// phases past the drain phase; 0: until the bytes in flight are down to the BDP (patch 36).
+	DrainMaxRounds int
 }
 
 // BBRv1With is BBRv1 with o (Cuven: patch 36).
 func BBRv1With(o BBROptions) Controller {
-	return &builtin{bbr: true, probeRttGain: o.ProbeRTTGain, rttConfirm: o.MinRTTConfirm, drainToTarget: o.DrainToTarget}
+	return &builtin{bbr: true, probeRttGain: o.ProbeRTTGain, rttConfirm: o.MinRTTConfirm, drainToTarget: o.DrainToTarget,
+		drainMaxRounds: o.DrainMaxRounds}
 }
 
 // BBRPhaser is implemented by the BBRv1 controllers (Cuven: patch 36): startup is true until the sender has left
@@ -58,8 +62,9 @@ type builtin struct {
 	probeRttGain float64 // BBRv1BDPProbe
 	// Cuven: patch 36 (BBROptions).
 	rttConfirm, drainToTarget bool
-	s            builtinSender
-	ex           icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
+	drainMaxRounds            int // Cuven: patch 47
+	s                         builtinSender
+	ex                        icc.SendAlgorithmEx // s, when it takes the bytes in flight and ACK events (BBR)
 	// skipped are the probe-abandoned losses not forwarded, in the ack handler's order and bound (MaxAbandoned), so
 	// their spurious reports are not forwarded either: the sender run directly hears of neither.
 	skipped []int64
@@ -80,6 +85,7 @@ func (b *builtin) Start(st State) {
 		s.SetMinRTTConfirm(b.rttConfirm) // Cuven: patch 36
 		if b.drainToTarget {
 			s.SetDrainToTarget(true)
+			s.SetDrainMaxRounds(b.drainMaxRounds) // Cuven: patch 47
 		}
 		b.s, b.ex = s, s
 		return
