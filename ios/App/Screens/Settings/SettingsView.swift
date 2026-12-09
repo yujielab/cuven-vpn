@@ -93,7 +93,6 @@ struct SettingsView: View {
     }
 
     private static let needsIPReason = "需要服务器地址为 IP 的二维码。"
-    private static let tcpFallbackNote = CoreFeatures.tcpFallback ? "（受阻时改用 TCP 备用通道，传输方式为「仅 HTTPS/3」时除外）" : ""
 
     // MARK: Banners
 
@@ -239,9 +238,9 @@ struct SettingsView: View {
         let heldOn = vpn.tunnelRunning && vpn.alwaysOn
         return PanelToggleRow(
             "始终开启",
-            description: "断线时流量保持阻断，不会绕过 VPN 发出",
+            description: "断线时也不会漏出流量",
             badge: .recommended,
-            info: "在所有网络上自动连接，并强制防绕过。隧道运行时断线，流量保持阻断，不会绕过 VPN 发出。",
+            info: "在所有网络上自动连接。断线时流量先暂停，恢复后再发出，不会绕过 VPN。",
             isOn: Binding(
                 get: { vpn.alwaysOn },
                 set: { on in
@@ -251,7 +250,7 @@ struct SettingsView: View {
                 }
             ),
             lock: lock,
-            disabledReason: heldOn && lock == .none ? "连接期间保持开启。点「断开连接」会在确认后关闭它。" : nil,
+            disabledReason: heldOn && lock == .none ? "连接时保持开启。点「断开连接」可以关闭。" : nil,
             changed: changed(.alwaysOn)
         )
     }
@@ -424,9 +423,9 @@ struct SettingsView: View {
         let needsIP = !hostIsIP && !vpn.smartMode
         return PanelToggleRow(
             "智能模式",
-            description: "全部流量经隧道，启用最严格的保护",
+            description: "所有流量都走 VPN，保护最强",
             badge: .recommended,
-            info: "启用 Cuven Solomon 最严格的设置：全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）并阻止局域网，DNS 使用隧道内 HTTPS（开启例外网络时除外），Cuven Solomon 使用 HTTPS/3 载体\(Self.tcpFallbackNote)。服务器地址需为 IP。加密仍由标准 TLS 1.3 和 WireGuard 完成，网络仍能看到连接目标、流量时序和总量。隧道建立后若连接中断，Cuven Solomon 保留路由并持续重连，期间流量被丢弃，直到恢复或你断开连接。",
+            info: "所有流量都走 VPN，包括系统服务和隔空播放、CarPlay 等设备通信，并阻止访问局域网。DNS 查询加密（开启例外网络时除外）。需要服务器地址为 IP 的二维码。断线时流量暂停，直到恢复或你断开连接。网络仍能看到你连接的服务器、时间和流量多少。",
             isOn: $vpn.smartMode,
             lock: lock,
             disabledReason: lock != .none ? nil
@@ -441,9 +440,8 @@ struct SettingsView: View {
         let needsIP = !isRome && !hostIsIP && !vpn.highSecurity
         return PanelToggleRow(
             "高安全模式",
-            description: "全部流量经隧道，阻止局域网，DNS 加密",
-            info: "强制全部流量经隧道（包括系统服务，以及 iOS 17.4 及以上的 AirPlay、CarPlay 等设备通信）、阻止局域网，DNS 使用隧道内 HTTPS。"
-                + "服务器地址需为 IP。更新 Cuven Solomon 时 iOS 会停止隧道，隧道重新启动前网络会被阻断。",
+            description: "所有流量走 VPN，阻止局域网",
+            info: "所有流量都走 VPN，包括系统服务和设备通信，阻止访问局域网，DNS 查询加密。需要服务器地址为 IP 的二维码。更新应用时网络会短暂中断。",
             isOn: $vpn.highSecurity,
             lock: lock,
             disabledReason: lock != .none ? nil
@@ -462,8 +460,8 @@ struct SettingsView: View {
     private var postQuantumNotApplicable: some View {
         PanelRow(PanelRowText(
             title: "后量子加密",
-            description: "由 TLS 1.3 协商",
-            info: "Cuven Solomon 的密钥交换由 TLS 1.3 协商，实际结果见「诊断与安全」。"
+            description: "自动协商",
+            info: "由加密连接自动协商，结果见主屏幕的「连接详情」。"
         )) {
             PanelValueText("不适用")
         }
@@ -472,7 +470,7 @@ struct SettingsView: View {
     private var blockLANRow: some View {
         PanelToggleRow(
             "阻止局域网访问",
-            description: "关闭后可使用打印机和 AirPlay，但在不可信的 Wi-Fi 上部分流量可能绕过 VPN",
+            description: "关闭后可用打印机和隔空播放，但部分流量可能不走 VPN",
             isOn: $vpn.blockLAN,
             lock: lock,
             changed: changed(.blockLAN)
@@ -486,9 +484,8 @@ struct SettingsView: View {
         } else {
             PanelToggleRow(
                 "防止应用绕过 VPN",
-                description: "由 iOS 强制应用经隧道，系统例外除外",
-                info: "由 iOS 强制所有应用经隧道。DHCP、强制门户登录、VoLTE 等系统例外仍会绕过。"
-                    + "更新 Cuven Solomon 时 iOS 会停止隧道；开启此项后，隧道重新启动前网络会被阻断。",
+                description: "让所有应用都走 VPN",
+                info: "由 iOS 让所有应用走 VPN。少数系统功能，如登录 Wi-Fi 的网页和 VoLTE 通话，仍会绕过。开启后，更新应用时网络会短暂中断。",
                 isOn: $vpn.preventBypass,
                 lock: lock,
                 changed: changed(.preventBypass)
@@ -526,7 +523,7 @@ struct SettingsView: View {
         } else {
             value = "\(vpn.exemptions.rules.count) 条"
         }
-        return PanelLinkRow("例外网络", description: "指定的网站和应用直接连接", value: value, valueTone: tone,
+        return PanelLinkRow("例外网络", description: "这些网站和应用不走 VPN", value: value, valueTone: tone,
                             route: SettingsRoute.exemptions)
     }
 
@@ -555,7 +552,7 @@ struct SettingsView: View {
                         )) {
                             Text(value.title)
                             if value == .system {
-                                Text("跟随 iOS 的浅色或深色外观")
+                                Text("跟随 iOS")
                             }
                         }
                     }
@@ -621,7 +618,7 @@ struct SettingsView: View {
     /// 实验性功能: the value counts the switches on in the draft; a changed one carries the dot.
     private var experimentalRow: some View {
         let on = experimentsOn
-        return PanelLinkRow("实验性功能", description: "尚在验证的功能，默认关闭",
+        return PanelLinkRow("实验性功能", description: "还在验证的功能，默认关闭",
                             value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,
                             changed: changed(.shaping) || changed(.experiments))
     }

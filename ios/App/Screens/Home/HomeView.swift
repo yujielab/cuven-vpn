@@ -74,7 +74,7 @@ struct HomeView: View {
                 monitorLink
             } else if vpn.loaded {
                 // The QR code is the only way in; say what it holds.
-                PanelFootnote("支持 Cuven Solomon（CUVEN1）和 Cuven Rome（ROME1）二维码，也可以从照片或截图识别。Cuven 没有账号和文本输入；二维码含连接密钥，请像密码一样保管。")
+                PanelFootnote("扫描服务器管理员给你的二维码，也可以从照片里选。二维码就是密钥，别给别人看。")
             }
         }
     }

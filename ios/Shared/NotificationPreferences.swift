@@ -327,7 +327,7 @@ enum StatusNoticeCopy {
     }
 
     static func blocking() -> StatusNotice {
-        notice(.blocking, "断网保护正在拦截流量", "连接仍未恢复。为防止流量绕过加密连接，应用暂时无法联网，正在继续自动重试。",
+        notice(.blocking, "流量已暂停", "连接仍未恢复。为防止漏出，暂时无法上网，正在自动重试。",
                .active, sound: true, relevance: 1.0)
     }
 
@@ -379,7 +379,7 @@ enum StatusNoticeCopy {
     }
 
     static func tcpFallback() -> StatusNotice {
-        notice(.tcpFallback, "已改用备用通道", "当前网络限制了 UDP，已改用 TCP 备用通道。连接仍受保护，速度可能变慢。",
+        notice(.tcpFallback, "已改用备用通道", "当前网络受限，已换用备用通道。连接仍受保护，可能会慢一些。",
                .passive, sound: false, relevance: 0.2)
     }
 

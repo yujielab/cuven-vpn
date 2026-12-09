@@ -36,16 +36,16 @@ struct NotificationSettingsView: View {
     /// only while the core has the TCP fallback carrier (otherwise that notice never fires).
     private static let kinds: [KindItem] = {
         var kinds = [
-            KindItem(kind: .reconnecting, title: "正在重新连接", detail: "连接中断超过 8 秒时提醒", glyph: .progress(nil)),
-            KindItem(kind: .blocking, title: "断网保护拦截", detail: "中断超过 40 秒、流量被拦截时提醒", glyph: .blocked),
-            KindItem(kind: .restored, title: "已恢复连接", detail: "发过中断提醒后，恢复时静默更新", glyph: .done),
-            KindItem(kind: .unexpectedStop, title: "意外断开", detail: "iOS 或其他 VPN 结束连接时提醒", glyph: .failed),
-            KindItem(kind: .alwaysOnPaused, title: "始终开启已暂停", detail: "VPN 在 Cuven Solomon 之外被断开时提醒", glyph: .paused),
-            KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接因配置、密钥或服务器问题失败时提醒", glyph: .failed),
-            KindItem(kind: .localNetwork, title: "局域网可能绕过 VPN", detail: "允许局域网访问时，Wi-Fi 把公网地址当作局域网时提醒", glyph: .blocked),
+            KindItem(kind: .reconnecting, title: "正在重新连接", detail: "断线超过 8 秒时", glyph: .progress(nil)),
+            KindItem(kind: .blocking, title: "流量已暂停", detail: "断线超过 40 秒时", glyph: .blocked),
+            KindItem(kind: .restored, title: "已恢复连接", detail: "断线后恢复时，静默更新", glyph: .done),
+            KindItem(kind: .unexpectedStop, title: "意外断开", detail: "被 iOS 或其他 VPN 断开时", glyph: .failed),
+            KindItem(kind: .alwaysOnPaused, title: "始终开启已暂停", detail: "在本应用之外断开 VPN 时", glyph: .paused),
+            KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接没有成功时", glyph: .failed),
+            KindItem(kind: .localNetwork, title: "部分流量可能不走 VPN", detail: "所在 Wi-Fi 设置异常时", glyph: .blocked),
         ]
         if CoreFeatures.tcpFallback {
-            kinds.append(KindItem(kind: .tcpFallback, title: "TCP 备用通道", detail: "网络限制 UDP、改用 TCP 时静默提醒（优先 TCP 时不提醒）", glyph: .done))
+            kinds.append(KindItem(kind: .tcpFallback, title: "已换用备用通道", detail: "网络受限、自动换用时，静默提醒", glyph: .done))
         }
         return kinds
     }()
@@ -53,7 +53,7 @@ struct NotificationSettingsView: View {
     private static let masterOffHint = "先开启「状态通知」。"
 
     var body: some View {
-        PanelPage("通知", description: "连接出现问题时提醒你，即使应用没有打开。") {
+        PanelPage("通知", description: "连接出问题时提醒你。") {
             systemBanner
             if vpn.mirroredChangesAwaitReconnect {
                 MirroredChangesCallout()
@@ -62,23 +62,23 @@ struct NotificationSettingsView: View {
             PanelCard {
                 PanelToggleRow(
                     "状态通知",
-                    description: "即使 Cuven Solomon 没有打开，也会在连接出现问题时提醒你。",
+                    description: "应用没打开时也会提醒",
                     isOn: masterBinding,
                     lock: updating ? .busy : .none
                 )
             }
-            PanelSection("提醒类型", footnote: "同一时间只保留一条 Cuven Solomon 状态通知，状态变化时原地更新，连接恢复后自动清除。短暂中断不会提醒，频繁中断时后续更新改为静默。") {
+            PanelSection("提醒类型", footnote: "只保留一条通知，恢复后自动清除。短暂断线不会提醒。") {
                 PanelCard {
                     ForEach(Array(Self.kinds.enumerated()), id: \.element.kind) { index, item in
                         kindRow(item, index: index)
                     }
                 }
             }
-            PanelSection("锁屏与隐私", footnote: "通知由本机的隧道扩展生成，不经过推送服务或任何服务器，内容不含服务器地址、名称或密钥。") {
+            PanelSection("锁屏与隐私", footnote: "通知在本机生成，不经过任何服务器，不含服务器地址或名称。") {
                 PanelCard {
-                    systemSettingRow("锁屏预览", description: "建议选「解锁时」：锁屏只显示「状态有更新」。", value: previewsTitle)
+                    systemSettingRow("锁屏预览", description: "建议选「解锁时」", value: previewsTitle)
                     if system.timeSensitive != .notSupported {
-                        systemSettingRow("时间敏感通知", description: "断开后流量不经 VPN 时，可在专注模式下仍然提醒。",
+                        systemSettingRow("时间敏感通知", description: "专注模式下也能提醒",
                                          value: system.timeSensitive == .enabled ? "开" : "关")
                     }
                 }
@@ -102,9 +102,9 @@ struct NotificationSettingsView: View {
     /// With 显示预览 at 始终 the lock screen shows a notice in full, so the explanation also
     /// recommends 解锁时 before iOS asks.
     private var permissionExplanation: String {
-        let explanation = "VPN 中断、拦截流量或在 Cuven Solomon 之外被断开时，Cuven Solomon 会发送本机通知提醒你，即使应用没有打开。通知只含通用文字。接下来 iOS 会请求你的许可。"
+        let explanation = "VPN 断线或被断开时，应用会提醒你。接下来 iOS 会请求你的许可。"
         guard system.showPreviews == .always else { return explanation }
-        return explanation + "建议在 iOS 设置中把“显示预览”设为“解锁时”，锁屏只显示“状态有更新”。"
+        return explanation + "建议在 iOS 设置里把「显示预览」设为「解锁时」。"
     }
 
     // MARK: State
@@ -118,11 +118,11 @@ struct NotificationSettingsView: View {
     @ViewBuilder
     private var systemBanner: some View {
         if denied {
-            PanelStrip("通知已在系统设置中关闭。打开后，Cuven Solomon 会按下面的设置提醒你。",
+            PanelStrip("通知已在 iOS 设置里关闭。",
                        tone: .warning, systemImage: "bell.slash",
                        actionTitle: "打开系统设置", action: openNotificationSettings)
         } else if enabled && system.canPost && system.allLocationsOff {
-            PanelStrip("iOS 设置中关闭了 Cuven Solomon 通知的所有显示位置。",
+            PanelStrip("iOS 设置里关闭了本应用通知的所有显示位置。",
                        tone: .warning, systemImage: "bell.slash",
                        actionTitle: "打开系统设置", action: openNotificationSettings)
         }
@@ -168,7 +168,7 @@ struct NotificationSettingsView: View {
     private func systemSettingRow(_ title: String, description: String, value: String) -> some View {
         PanelButtonRow(title, description: description, value: value, chevron: .external,
                        action: openNotificationSettings)
-            .accessibilityHint("在 iOS 设置中打开 Cuven Solomon 的通知设置。")
+            .accessibilityHint("打开 iOS 设置中的通知设置")
     }
 
     private var previewsTitle: String {

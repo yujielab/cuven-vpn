@@ -18,7 +18,7 @@ extension VPNController {
     /// Why settings and codes cannot change now, or nil when `canEdit`.
     var editBlockReason: String? {
         if canEdit { return nil }
-        if !loaded { return busy ? "正在读取 VPN 配置…" : "无法读取 VPN 配置。在“主屏幕”重新读取。" }
+        if !loaded { return busy ? "正在读取 VPN 配置…" : "读不到 VPN 配置。在主屏幕点「重新读取配置」。" }
         if deviceRegistration?.isRunning == true { return "正在登记设备…" }
         if applyingSettings { return "正在应用设置…" }
         if busy { return "正在保存…" }
@@ -26,7 +26,7 @@ extension VPNController {
         if syncingNotifications { return "正在更新通知设置…" }
         if status == .disconnecting { return "正在断开连接…" }
         if tunnelRunning && !savedAlwaysOn {
-            return "连接期间不能修改。先断开连接；开启并保存“始终开启”后，连接期间也可以修改和扫描。"
+            return "连接时不能修改。先断开连接，或开启「始终开启」后再改。"
         }
         return nil
     }
@@ -43,7 +43,7 @@ extension VPNController {
         if canStart { return nil }
         if let reason = editBlockReason { return reason }
         if server != nil && !hasCredential && !hasNewCredential {
-            return "读不到钥匙串中的连接密钥，请重新扫描二维码。"
+            return "找不到连接密钥。请重新扫描二维码。"
         }
         return nil
     }
@@ -63,38 +63,38 @@ extension VPNController {
     private func makeHeroState(reassertingSince: Date?, now: Date) -> HeroState {
         if !loaded {
             if busy {
-                return HeroState(title: "读取 VPN 配置", subtitle: "正在读取系统 VPN 配置…", glyph: .progress(nil),
+                return HeroState(title: "读取 VPN 配置", subtitle: "请稍候…", glyph: .progress(nil),
                                  pill: nil, tone: .neutral)
             }
             return HeroState(title: "无法读取配置", subtitle: error ?? "无法读取系统 VPN 配置。", glyph: .failed,
                              pill: nil, tone: .critical)
         }
         if applyingSettings {
-            return HeroState(title: "正在应用设置", subtitle: "始终开启时由 iOS 拦截流量，直到隧道重新连接",
+            return HeroState(title: "正在应用设置", subtitle: "完成前流量暂停，不会漏出",
                              glyph: .progress(applyingFraction), pill: "应用设置中", tone: .neutral, halo: true)
         }
         guard server != nil else {
-            return HeroState(title: "未配置", subtitle: "扫描服务器提供的二维码开始使用", glyph: .idle,
+            return HeroState(title: "未配置", subtitle: "扫描二维码开始使用", glyph: .idle,
                              pill: "未配置", tone: .neutral)
         }
         switch status {
         case .connected:
             // Without an answer from the extension and with fallback saved, the protocol is unknown.
             let subtitle = activeTransportUnknown
-                ? "流量经加密隧道传输，当前协议未知"
-                : "流量经 \(displayedServer?.protocolTitle ?? transport.title) 加密传输"
+                ? "流量已加密"
+                : "流量已加密"
             return HeroState(title: "已连接", subtitle: subtitle, glyph: .done, pill: "受保护", tone: .success)
         case .connecting:
-            return HeroState(title: "正在连接", subtitle: "正在建立加密通道", glyph: .connecting,
+            return HeroState(title: "正在连接", subtitle: "请稍候", glyph: .connecting,
                              pill: "连接中", tone: .neutral, halo: true)
         case .reasserting:
             let since = reassertingSince ?? statusChangedAt
             if now.timeIntervalSince(since) >= HeroState.blockedAfter {
                 // The block is lasting: no more breathing, only the steady blocked glyph.
-                return HeroState(title: "断网保护拦截中", subtitle: "连接恢复前，流量保持阻断", glyph: .blocked,
+                return HeroState(title: "等待网络恢复", subtitle: "恢复前流量暂停，不会漏出", glyph: .blocked,
                                  pill: "已阻断", tone: .warning)
             }
-            return HeroState(title: "正在重新连接", subtitle: "流量已阻断，不会绕过 VPN 发出", glyph: .progress(nil),
+            return HeroState(title: "正在重新连接", subtitle: "期间流量暂停，不会漏出", glyph: .progress(nil),
                              pill: "已阻断", tone: .warning, halo: true)
         case .disconnecting:
             return HeroState(title: "正在断开", subtitle: nil, glyph: .progress(nil), pill: nil, tone: .neutral)
@@ -102,7 +102,7 @@ extension VPNController {
             break
         }
         if alwaysOnPaused {
-            return HeroState(title: "始终开启已暂停", subtitle: "iOS 关闭了按需连接。恢复前流量不经 VPN",
+            return HeroState(title: "始终开启已暂停", subtitle: "恢复前流量不受保护",
                              glyph: .paused, pill: "未受保护", tone: .critical)
         }
         if let error {
@@ -110,10 +110,10 @@ extension VPNController {
                              showsError: true)
         }
         if savedAlwaysOn {
-            return HeroState(title: "等待自动连接", subtitle: "iOS 将在网络可用时自动连接", glyph: .idle,
+            return HeroState(title: "等待连接", subtitle: "有网络时会自动连接", glyph: .idle,
                              pill: "按需连接", tone: .neutral)
         }
-        return HeroState(title: "未连接", subtitle: "流量未经 VPN 直接发出", glyph: .idle, pill: "未受保护",
+        return HeroState(title: "未连接", subtitle: "流量不受保护", glyph: .idle, pill: "未受保护",
                          tone: .critical)
     }
 

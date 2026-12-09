@@ -19,13 +19,13 @@ struct ExemptionsView: View {
     private static let previewCount = 3
 
     var body: some View {
-        PanelPage("例外网络", description: "这些网站和应用不经过 VPN，直接连接。") {
+        PanelPage("例外网络", description: "这些网站和应用不走 VPN。") {
             banners
         } content: {
             PanelCard {
                 PanelToggleRow(
                     "例外网络",
-                    description: "开启后，规则里的域名直接连接；其他流量照常经过 VPN",
+                    description: "其他流量照常走 VPN",
                     isOn: switchBinding,
                     lock: vpn.exemptionsUpdating ? .busy : .none,
                     disabledReason: vpn.exemptionsSwitchBlockReason
@@ -61,7 +61,7 @@ struct ExemptionsView: View {
             }
             Button("取消", role: .cancel) { confirmsRestart = nil }
         } message: {
-            Text("VPN 会重新连接一次以切换 DNS，期间流量保持拦截。")
+            Text("VPN 会重新连接一次，期间流量暂停。")
         }
     }
 
@@ -80,10 +80,10 @@ struct ExemptionsView: View {
             .transition(.opacity)
         }
         if !vpn.exemptionsAllowed {
-            PanelBanner("高安全模式下例外网络不生效：所有流量都必须经过 VPN。规则会保留，离开高安全模式后可以重新开启。",
+            PanelBanner("高安全模式下，所有流量都必须走 VPN。规则会保留，关闭高安全模式后可再开启。",
                         glyph: .symbol("lock.fill"))
         } else if vpn.exemptions.enabled && vpn.exemptions.rules.isEmpty {
-            PanelStrip("还没有规则。添加规则后，规则里的域名才会直接连接。", tone: .accent, systemImage: "plus.circle")
+            PanelStrip("还没有规则。添加网站后才会生效。", tone: .accent, systemImage: "plus.circle")
         }
         if !vpn.exemptions.rules.isEmpty {
             RedactionNotice(hiding: "域名")
@@ -105,7 +105,7 @@ struct ExemptionsView: View {
             }
             PanelCard {
                 if rules.isEmpty {
-                    PanelLinkRow("添加规则", description: "添加、修改或删除直接连接的域名", route: SettingsRoute.exemptionRules)
+                    PanelLinkRow("添加规则", description: "管理不走 VPN 的网站", route: SettingsRoute.exemptionRules)
                 } else {
                     ForEach(rules.prefix(Self.previewCount)) { rule in
                         NavigationLink(value: SettingsRoute.exemptionRules) {
@@ -188,11 +188,11 @@ struct ExemptionsView: View {
         switch capture.phase {
         case .capturing, .starting:
             let count = capture.status?.names ?? 0
-            return "正在采集：已记录 \(count) 个域名。现在去打开在 VPN 下无法使用的应用或网站，操作完成后回来点「停止采集」。"
+            return "已记录 \(count) 个网站。去打开在 VPN 下用不了的应用，用完回来点「停止采集」。"
         case .stopping:
             return "正在整理采集结果…"
         default:
-            return "开始后，打开在 VPN 下无法使用的应用或网站并正常操作，再回来停止。Cuven Solomon 会整理出它们用到的域名，过滤可疑域名后请你确认。域名只保存在本机内存中，最长采集 15 分钟。"
+            return "开始后，打开在 VPN 下用不了的应用，再回来停止。应用会列出它用到的网站，请你确认后再添加。记录只在内存中，最长 15 分钟。"
         }
     }
 
@@ -212,11 +212,11 @@ struct ExemptionsView: View {
     }
 
     private static let facts = [
-        "例外网站会看到你的真实 IP，网络运营商也能看到你访问了它们。",
-        "开启后，其他网站的 DNS 经隧道发往你选的 DNS 服务，以明文出隧道（智能模式也不再用加密 DNS）。",
-        "VPN 重连或断网保护拦截期间，例外网站仍可直接连接；其他流量照常被拦截。",
-        "规则的增删改即时生效；没能即时送达隧道扩展时，页面顶部会说明。应用已缓存的地址可能要几分钟才切换。",
-        "HTTP/3（QUIC）会改用 TCP；公共 DNS、STUN 和查询 IP 的服务不能设为例外，也不会被例外规则带出 VPN。",
+        "例外网站能看到你的真实 IP，运营商也能看到你访问了它们。",
+        "开启后，其他网站的 DNS 查询不再加密（仍走 VPN）。",
+        "VPN 重连期间，例外网站仍能直接打开；其他流量照常暂停。",
+        "改动立即生效，个别应用可能要几分钟才切换。",
+        "公共 DNS 和查询 IP 的服务不能设为例外。",
     ]
 }
 
@@ -232,7 +232,7 @@ struct ExemptionsDeferredCallout: View {
             MirroredChangesCallout()
         } else if SigningState.shared.blocksMessages {
             PanelStrip(VPNController.exemptionsDeferredNotice, tone: .warning,
-                       detail: "当前签名不允许应用与隧道扩展通信。", actionTitle: "查看诊断") {
+                       detail: "这个安装包的签名有问题。", actionTitle: "查看诊断") {
                 router.openDiagnosticsFromSettings()
             }
         } else {
@@ -252,7 +252,7 @@ struct MirroredChangesCallout: View {
 
     var body: some View {
         PanelStrip(VPNController.mirroredChangesNotice, tone: .warning,
-                   detail: "签名把应用和隧道扩展设成了同一个 App ID，iOS 拒收两者之间的消息。", actionTitle: "重新连接") {
+                   detail: "这个安装包是重新签名的。", actionTitle: "重新连接") {
             Task { await vpn.reconnectToApplyMirroredChanges() }
         }
     }

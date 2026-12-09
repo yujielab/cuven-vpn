@@ -220,7 +220,7 @@ private struct ShellRoot: View {
         }
         if vpn.alwaysOnPaused { return RailStatus(glyph: .paused, label: "始终开启已暂停") }
         if vpn.error != nil { return RailStatus(glyph: .failed, label: "连接失败") }
-        if vpn.savedAlwaysOn { return RailStatus(glyph: .idle, label: "等待自动连接") }
+        if vpn.savedAlwaysOn { return RailStatus(glyph: .idle, label: "等待连接") }
         return RailStatus(glyph: .idle, label: "未连接")
     }
 }

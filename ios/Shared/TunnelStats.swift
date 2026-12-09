@@ -174,7 +174,7 @@ struct TunnelStatsSnapshot: Codable, Equatable, Sendable {
     }
 
     /// 「服务器 IP 可能已被封锁」, as 诊断 and the connection card show it while the mark holds.
-    static let serverIPBlockedText = "服务器 IP 可能已被封锁：连接多次在收到少量数据后中断。可在服务器上更换 IP 或使用其他服务器。"
+    static let serverIPBlockedText = "服务器的 IP 可能被封锁了。请让管理员更换 IP，或换一台服务器。"
 
     struct HTTP3Packets: Codable, Equatable, Sendable {
         let datagrams: Int64

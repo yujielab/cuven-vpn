@@ -40,8 +40,8 @@ struct ConnectionAppearance: Equatable {
         case .applying:
             return ConnectionAppearance(tone: .neutral, symbol: .progress, title: hero.title, subtitle: hero.subtitle)
         case .noServer:
-            return ConnectionAppearance(tone: .neutral, symbol: .system("qrcode"), title: "尚未添加服务器",
-                                        subtitle: "扫描服务器二维码即可开始")
+            return ConnectionAppearance(tone: .neutral, symbol: .system("qrcode"), title: "还没有服务器",
+                                        subtitle: "扫描二维码开始使用")
         case .connected:
             // The subtitle is the uptime, drawn by the card.
             return ConnectionAppearance(tone: .success, symbol: .system("checkmark.shield.fill"), title: hero.title,
@@ -308,7 +308,7 @@ struct ConnectionCard: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             if strips.paused {
                 PageStrip(
-                    text: "始终开启已暂停：iOS 关闭了按需连接，例如在“设置”中断开了 VPN。恢复前 Cuven Solomon 不会自动连接，断开时流量不经 VPN 直接发出。",
+                    text: "始终开启已暂停，可能是在 iOS 设置里断开了 VPN。点「恢复」重新保护。",
                     tone: .warning, systemImage: "pause.fill",
                     actionTitle: vpn.canResume ? "恢复" : nil,
                     action: vpn.canResume ? { Task { await vpn.resumeOnDemand() } } : nil
@@ -373,7 +373,7 @@ struct ConnectionCard: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("断开连接会关闭「始终开启」。之后流量不经 VPN 直接发出，网站和所在网络会看到你的真实 IP 地址。需要时可重新开启。")
+                Text("断开后，网站和你所在的网络能看到你的真实 IP。需要时可再开启。")
             }
             if let footnote = model.footnote {
                 Text(footnote)

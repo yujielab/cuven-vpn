@@ -403,7 +403,7 @@ final class VPNController: ObservableObject {
                 }
                 if VPNProfile.containsRemovedSettings(data),
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
-                    notice = "早期版本的「阻止应用 UDP」设置已移除。应用 UDP（包括 WebRTC）现在经 VPN 隧道传输，目标站点看到的是 VPN 出口地址。"
+                    notice = "旧版的「阻止应用 UDP」已移除。现在所有应用流量都走 VPN。"
                 }
                 // A restored 对比测试 run may adopt only the configuration read here.
                 ComparisonRecorder.shared.adoptLoaded(profile)
@@ -1869,7 +1869,7 @@ extension VPNController {
 
     /// A live rule change did not reach the extension, for example because the signature does
     /// not allow messages (诊断), and the tunnel was not restarted with it.
-    static let exemptionsDeferredNotice = "规则已保存，但没能即时送达隧道扩展：断开 VPN 之前，隧道仍按原来的规则直接连接；下次连接时生效。"
+    static let exemptionsDeferredNotice = "规则已保存，下次连接时生效。在那之前仍按原来的规则。"
 
     /// Sends the settings again while the tunnel is connected and the extension has not stored the
     /// current revision. Called when the status becomes connected and when the scene becomes active.
@@ -2139,7 +2139,7 @@ extension VPNController {
         if running { await restartTunnel(manager) }
     }
 
-    static let localNetworkDefaultNotice = "为防止在不可信的 Wi-Fi 上有流量绕过 VPN，现已默认阻止局域网访问。需要使用打印机、AirPlay 等设备时，可在设置中关闭「阻止局域网访问」。"
+    static let localNetworkDefaultNotice = "现在默认阻止访问局域网，更安全。要用打印机或隔空播放，可在「设置 › 高级」关闭「阻止局域网访问」。"
 }
 
 // MARK: - Re-signed installs (ConfigurationMirror)
@@ -2189,7 +2189,7 @@ extension VPNController {
         )
     }
 
-    static let mirroredChangesNotice = "重签名模式下，改动在重新连接后生效"
+    static let mirroredChangesNotice = "改动在重新连接后生效"
 
     /// The settings revisions the running session reported through the mailbox, taken as its
     /// acknowledgements (they only ever grow within a session). Revisions only.
