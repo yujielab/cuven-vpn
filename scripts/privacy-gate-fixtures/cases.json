@@ -15,7 +15,7 @@
    "ops": [{"op": "source", "path": "ios/App/Feature.swift", "text": "func f() { Swift.print(\"192.0.2.1\") }"}]},
   {"name": "swift-logger-qualified", "expect": "ios/Shared/Log.swift:2 os.Logger(",
    "ops": [{"op": "source", "path": "ios/Shared/Log.swift", "text": "let log = os.Logger(subsystem: \"dev.cuven\", category: \"tunnel\")"}]},
-  {"name": "urlsession-in-extension", "expect": "FAIL src-urlsession: URLSession outside the speed test and the module updater: ios/Tunnel/Fetch.swift:2",
+  {"name": "urlsession-in-extension", "expect": "FAIL src-urlsession: URLSession outside the module updater: ios/Tunnel/Fetch.swift:2",
    "ops": [{"op": "source", "path": "ios/Tunnel/Fetch.swift", "text": "let shared = URLSession.shared"}]},
   {"name": "pasteboard-string", "expect": "sets .string, which reaches Universal Clipboard",
    "ops": [{"op": "source", "path": "ios/App/Copy.swift", "text": "func copyAddress(_ a: String) { UIPasteboard.general.string = a }"}]},
