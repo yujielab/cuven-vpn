@@ -25,8 +25,8 @@ Severity scale:
 | H1 | High | solomon-stealth2 | `-browser-answer` holds HANDSHAKE_DONE and ACKs for about 4 ms on every connection, so a prober without the key can see it | open, fix before merge |
 | H2 | High | solomon-multiendpoint | the alternate is dialled with the primary's session ticket and QUIC token, so one packet links the addresses | open, fix before merge |
 | M1 | Medium | solomon (app, README) | 隐私说明 called TCP 加速 opt-in, but it is on by default in 标准 | **fixed** (copy) |
-| M2 | Medium | solomon, behind switches | lossy capsules and rc: retransmission tells data from cover | open, proposal P6 |
-| M3 | Medium | solomon, behind switch | `-quic-probe-ceiling`: the probe rate is a tell to a censor who blackholes a flow | open, proposal P7 |
+| M2 | Medium | solomon, behind switches; fec in shipped 标准 | lossy capsules, rc, fec and ord: retransmission tells data from cover | **fixed** (P6, solomon-privacy) |
+| M3 | Medium | solomon, behind switch | `-quic-probe-ceiling`: the probe rate is a tell to a censor who blackholes a flow | count closed by P7 (patch 46, `-quic-probe-split`); a timing tell remains, see M3 |
 | M4 | Medium | solomon-udpterm-relay | 128 KiB of buffers per flow, so the relay-wide cap is about 2.1 GB | open, fix before merge |
 | M5 | Medium | solomon-udpterm | the copy doesn't say the relay sees UDP payloads | open, before any app switch |
 | M6 | Medium | solomon-multiendpoint | every code carries every alternate | open, owner's design choice |
@@ -248,6 +248,20 @@ cover.
 - **Not fixed:** a fix changes the switches' cost.
 - **Proposal (P6):** while a session carries data reliably, send cover the same way, or drop cover in that state and
   say so. Before either switch defaults on, add a lab cell in which the classifier is allowed to drop packets.
+- **Also found:** LOSSY-1 (fec, on by default in 标准 HTTPS/3) has the same tell: SeqData is repaired and NACK-resent,
+  Cover never is; ord likewise.
+- **Fix (P6, SGT 12/9):** cover sized as a Data message takes the path such data takes. Under rc and lossy capsules
+  it rides the request stream (`SendCoverCapsule`, never waiting: no room drops it). Under fec and ord it is a
+  numbered SeqData of zero bytes (`FECSession.SendCover`), which the receiver drops before delivery and does not
+  count as an arrival. `cuventransport.SetCoverFollowsData(false)` restores the old rule, for A/B only.
+- **Test:** `TestCoverRetransmissionTell`: an observer drops 3 % each way; the weighted per-size AUC of
+  "resent if dropped" between data and cover is 0.88–1.00 with the old rule and 0.49–0.59 with P6, in each of rc,
+  lossy, fec and ord (n=3 runs per arm, 20–40 cover and 220–400 data envelopes per run).
+- **Cost (sim, 20 Mbit/s, 80 ms, cover level 1, inner CUBIC bulk, n=10 per arm, Mbit/s P6 vs old rule):** rc
+  1 %: up 10.79 vs 10.51, down 9.93 vs 10.35; 3 %: up 8.65 vs 9.04, down 8.63 vs 8.76; 10 %: up 5.39 vs 4.95,
+  down 4.46 vs 4.53. Every difference is inside its 95 % CI (±0.4 to ±2.0). ord 10 % is the largest drop (up 2.55 vs
+  3.11, down 2.26 vs 2.68). Bulk transfers leave cover little room, so these figures do not cover the head-of-line
+  delay that a lost cover adds to interactive traffic under rc.
 
 ### M3. The probe ceiling has a rate tell (open)
 
@@ -263,6 +277,28 @@ in 5 s, against 4 to 5 with doubling. That marks the flow as an authorized Cuven
 - **Exposure:** the switch is off by default, and the client's side is an 实验性 row.
 - **Proposal (P7):** cap the number of dense probes (for example the first 4, then doubling), which keeps most of the
   reconnect gain. Or start the dense phase only once the client's own probe arrives, which needs a client hint.
+- **Fix (P7, quic-go patch 46, SGT 12/9):** split probe pairs (`Config.ProbeSplit`; relay `-quic-probe-split`, client
+  `wg.SetQUICProbeSplit`). quic-go sends 2 packets per PTO at b, 3b, 7b, 15b; split sends 1 at b, 2b, 3b, 5b, 7b,
+  11b, 15b. Its k-th packet never leaves before quic-go's k-th, so the count over any window from the outage's start
+  never exceeds quic-go's. Patch 37's answer to the first packet heard comes with it.
+- **Measured (wg TestOutageLab blackout, 80 ms RTT, a download, n=10 per arm, mean ±95 % CI of the first byte after
+  the path is back):**
+
+  | Outage | quic-go doubling | ceiling 200 ms | split |
+  |---|---|---|---|
+  | 1 s | 190 ±9 ms | 114 ±28 ms | 191 ±7 ms |
+  | 3 s | 815 ±10 ms | 108 ±32 ms | 435 ±21 ms |
+  | 5 s | 2279 ±27 ms | 182 ±32 ms | 221 ±55 ms |
+
+  AUC of the packets counted during the blackout (relay, then relay and client together), against quic-go's
+  doubling: ceiling 0.61 and 0.63 at 1 s, 0.83 and 0.99 at 3 s, 1.00 and 1.00 at 5 s. Split: 0.53 and 0.47 at 1 s,
+  0.42 and 0.45 at 3 s, 0.65 and 0.59 at 5 s, with every bootstrap CI including 0.5.
+- **Not closed:** timing. quic-go's 2 packets per PTO leave back to back. Split's leave one at a time, so a classifier
+  that counts send events (gaps of 50 ms or more) separates split from quic-go with AUC 1.00 at every outage, as it
+  does the ceiling. Closing that would mean sending pairs at quic-go's times, which gives back the gain. Chrome-like
+  schedule: quiche's code snapshots show 2 probes per PTO by default and 1 with k1PTO, but its current defaults were
+  not confirmed, so no Chrome AUC is claimed. Split is stealthier than the ceiling (a count is a coarser feature
+  than a gap pattern), but it is not invisible.
 
 ### L1. Speculative first flight (spc): clean, with one hardening note
 
