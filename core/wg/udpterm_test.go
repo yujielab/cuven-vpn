@@ -2,10 +2,10 @@ package wg
 
 import (
 	"bytes"
-	"encoding/binary"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -131,7 +131,7 @@ func (e *countingEgress) Open(_ context.Context, _ cuventransport.UDPTermSession
 
 type udpConnFlow struct{ *net.UDPConn }
 
-func (f udpConnFlow) WriteToDestination(p []byte) error        { _, err := f.Write(p); return err }
+func (f udpConnFlow) WriteToDestination(p []byte) error         { _, err := f.Write(p); return err }
 func (f udpConnFlow) ReadFromDestination(p []byte) (int, error) { return f.Read(p) }
 
 // An inner UDP echo through a terminated flow: the relay grants utm, the flow is the netstack's (not WireGuard's),
