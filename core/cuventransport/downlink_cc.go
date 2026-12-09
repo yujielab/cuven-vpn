@@ -105,6 +105,9 @@ func trmController(conn *quic.Conn) (congestion.Controller, func(*RelayCounters)
 	// The loss-tolerant controller first: -trm-cc losstol is the trm downlink's own switch, while TrmBBR3 follows the
 	// relay-wide BBRv3 rule (-bbr3-experimental), which may be on for bb3 grants. -trm-cc bbr1 hands it back.
 	if TrmLossTolerant != nil && TrmLossTolerant() {
+		if trmRomeFlavour() { // solomon_goodput.go: Rome's losstol flavour, experiment switch, off by default
+			return police.Wrap(trmRomeController()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
+		}
 		// Guarded like the BBRv1 arm (police.Wrap), so the two arms differ only in the controller.
 		return police.Wrap(solcc.LossTol()), func(c *RelayCounters) *atomic.Uint64 { return &c.CCTrmLossTol }
 	}

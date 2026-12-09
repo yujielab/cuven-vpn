@@ -87,12 +87,30 @@ const probeRTTGain = 0.75
 
 // bbr is BBRv1 with PROBE_RTT at gain of the BDP (0: BBRv1's four packets). Without a switch it is exactly
 // congestion.BBRv1 or congestion.BBRv1BDPProbe.
-func bbr(gain float64) congestion.Controller {
+func bbr(gain float64) congestion.Controller { return bbrWith(gain, Options{}) }
+
+// Options turn on switches of the experiment set for one controller, whatever the set says (solomon-goodput: a
+// Solomon relay's TCP-TERM downlink, cuventransport/solomon_goodput.go, which runs without -rome-exp).
+type Options struct {
+	RTTConfirm bool // as cc-rttconfirm
+	Drain      bool // as cc-drain
+}
+
+func bbrWith(gain float64, o Options) congestion.Controller {
 	return congestion.BBRv1With(congestion.BBROptions{
 		ProbeRTTGain:  gain,
-		MinRTTConfirm: exp.On("cc-rttconfirm"),
-		DrainToTarget: exp.On("cc-drain"),
+		MinRTTConfirm: o.RTTConfirm || exp.On("cc-rttconfirm"),
+		DrainToTarget: o.Drain || exp.On("cc-drain"),
 	})
+}
+
+// NewLossTolerant is New(LossTol) with o's switches on as well.
+func NewLossTolerant(o Options) congestion.Controller {
+	c := lossTolerantWith(o)
+	if exp.On("cc-qcap") {
+		c = qcap.Wrap(c, qcap.Config{Futile: true})
+	}
+	return c
 }
 
 // lossTolerant is Rome's losstol: losstol.BBR1 over bbrq, which pays the random loss of queue-free rounds back by
@@ -106,12 +124,14 @@ func bbr(gain float64) congestion.Controller {
 //     path in the simulation's 20 kB buffer);
 //   - the floor decays only in rounds with a standing queue, where it cannot be learned, not in every round, which
 //     held it under the measured loss (by 11 % of it with the rule above) and the goodput under the line's.
-func lossTolerant() congestion.Controller {
+func lossTolerant() congestion.Controller { return lossTolerantWith(Options{}) }
+
+func lossTolerantWith(o Options) congestion.Controller {
 	if exp.On("cc-lt-plain") {
 		return losstol.NewQUIC()
 	}
 	cfg := losstol.Config{
-		Inner:         func() congestion.Controller { return bbr(probeRTTGain) },
+		Inner:         func() congestion.Controller { return bbrWith(probeRTTGain, o) },
 		ScaleInFlight: true,
 		PhaseAware:    true,
 		DecayOnQueue:  true,

@@ -409,6 +409,10 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		if inner != nil {
 			config.PacketSizePolicy = romeBulkKeep{inner}
 		}
+	case LeanWire(): // leanwire.go: Solomon's lean wire, experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = NewLeanBulkPolicy(inner)
+		}
 	case !opts.NoFullPad:
 		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
 	case inner != nil:
@@ -1362,7 +1366,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	// closes it.
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
-		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue), silence: h.coverSilence(),
+		conn: conn, stream: stream, slot: slot, queue: newH3SessionQueue(), silence: h.coverSilence(),
 		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
 			payload: conn.MaxDatagramPayload, counters: h.hub.counters,
 			backlog: func() int {
