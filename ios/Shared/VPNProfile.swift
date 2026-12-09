@@ -61,6 +61,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// credential in the keychain; `host` is `romeHost`.
     let rome: RomeSummary?
     let host: String
+    /// Up to two additional numeric relay addresses (the code's "ha" field) the core races alongside `host` in
+    /// every mode, for multi-address IP-block recovery. Numeric, so 高安全/智能 accept them like `host`. Empty by
+    /// default; stored unbracketed like `host`.
+    let altHosts: [String]
     let port: Int
     let serverName: String?
     let customDNSServers: [String]
@@ -127,6 +131,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
 
     init(
         host: String,
+        altHosts: [String] = [],
         transport: VPNTransport = .cuvenWG,
         wireGuard: WireGuardProfile? = nil,
         rome: RomeSummary? = nil,
@@ -153,6 +158,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault
     ) throws {
         let host = Self.unbracket(host.trimmingCharacters(in: .whitespacesAndNewlines))
+        let altHosts = altHosts.map { Self.unbracket($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         // A server may carry both protocols (a 2-in-1 code): `transport` is the one in use, and the
         // other stays ready for a switch. A Rome-only server's host is `romeHost`.
         if let rome { _ = try rome.validated() }
@@ -170,6 +176,16 @@ struct VPNProfile: Codable, Sendable, Equatable {
         if (highSecurity || smartMode) && !Self.isIP(host) && host != Self.romeHost {
             throw ProfileError.numericSecurityEndpoint
         }
+        // Alternates are always numeric (so they are valid in every mode), at most two, and distinct from the
+        // primary host and one another.
+        if !altHosts.isEmpty {
+            guard altHosts.count <= 2 else { throw ProfileError.endpoint }
+            var seen = Set([host])
+            for alt in altHosts {
+                guard Self.isIP(alt), !seen.contains(alt) else { throw ProfileError.endpoint }
+                seen.insert(alt)
+            }
+        }
         if let serverName, !serverName.isEmpty, !Self.isHost(serverName) {
             throw ProfileError.serverName
         }
@@ -184,6 +200,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.wireGuard = transport == .hy2 ? nil : wireGuard
         self.rome = transport == .hy2 ? nil : rome
         self.host = host
+        self.altHosts = altHosts
         self.port = port
         self.serverName = serverName.flatMap { $0.isEmpty ? nil : $0 }
         self.customDNSServers = useCustomDNS ? customDNSServers : Self.defaultDNSServers
@@ -231,8 +248,14 @@ struct VPNProfile: Codable, Sendable, Equatable {
         host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
+    /// The alternates as "host:port" (IPv6 bracketed), joined by newlines, for Engine.setAlternateEndpoints. Empty
+    /// when there are no alternates, so the core's default single-endpoint behaviour is unchanged.
+    var alternateEndpointsString: String {
+        altHosts.map { $0.contains(":") ? "[\($0)]:\(port)" : "\($0):\(port)" }.joined(separator: "\n")
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case transport, wireGuard, rome, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
+        case transport, wireGuard, rome, host, altHosts, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
         case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
         case transportPreference, experiments, trackerBlocking, localNetworkDefault
@@ -242,6 +265,7 @@ struct VPNProfile: Codable, Sendable, Equatable {
         let saved = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             host: saved.decode(String.self, forKey: .host),
+            altHosts: saved.decodeIfPresent([String].self, forKey: .altHosts) ?? [],
             transport: saved.decode(VPNTransport.self, forKey: .transport),
             wireGuard: saved.decodeIfPresent(WireGuardProfile.self, forKey: .wireGuard)?.validated(),
             rome: saved.decodeIfPresent(RomeSummary.self, forKey: .rome),
