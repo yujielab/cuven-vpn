@@ -8,8 +8,12 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/congestion"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/quicvarint"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
 // R18 robustness, a PROPOSAL behind a switch (default off): reliable carriage ("稳固承载") on the HTTPS/3 carrier.
@@ -102,7 +106,7 @@ func SendReliable(stream ReliableStream, envelope []byte, backlog func() int, do
 var _ ReliableStream = (*http3.Stream)(nil)
 
 // applyReliableDownlink gives a session granted rc, and no downlink controller of its own (tcc, bb3, bb1) and no
-// trm (which installs the same controller), TCP-TERM's loss-tolerant downlink controller (trmController: -trm-cc). A
+// trm (which installs its own), plain BBRv1 (reliableController), never the loss-compensating -trm-cc losstol. A
 // reliable stream under NewReno would only move the collapse from the inner TCP to the outer window. A failed
 // switch leaves the connection's controller as it was.
 func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
@@ -112,7 +116,10 @@ func (h *relayHub) applyReliableDownlink(conn *quic.Conn, granted grant) bool {
 	if !(granted.bits.Has(NegRC) || granted.bits.Has(NegOrd)) || granted.bits&downlinkCC != 0 || conn == nil || (granted.bits.Has(NegTrm) && h.tcpTerm != nil) {
 		return false
 	}
-	controller, counter := trmController(conn)
+	// Plain BBRv1, whatever -trm-cc says (lead, SGT 12/9; docs/research/solomon-loss2.md §1): rc is what 高安全
+	// asks for, and its download must answer loss as a BBR server does, never with loss compensation (losstol). Its
+	// FOCI ratio is then a BBR server's, inside DESIGN19's baseline population.
+	controller, counter := reliableController()
 	ok := func() (ok bool) {
 		defer func() {
 			if recover() != nil {
@@ -133,6 +140,12 @@ var reliableKeepController atomic.Bool
 
 // SetReliableKeepController sets reliableKeepController (lab only).
 func SetReliableKeepController(on bool) { reliableKeepController.Store(on) }
+
+// reliableController is an rc session's downlink controller: police.Wrap(solcc.BBRv1()), as a bb1 grant gets
+// (the relay's -solomon-cc BBRv1 switches apply; none of them compensates loss).
+func reliableController() (congestion.Controller, func(*RelayCounters) *atomic.Uint64) {
+	return police.Wrap(solcc.BBRv1()), func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCCBBR1 }
+}
 
 // labReliableDebug is a lab aid: a file every HTTPS/3 session started afterwards appends one line per second to
 // (CUVEN_R18_DEBUG in the relay's environment, read by cuven-wg-relay's -reliable-carriage extension). Nil: off.

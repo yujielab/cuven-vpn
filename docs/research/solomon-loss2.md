@@ -66,8 +66,14 @@ Why no arm can lead within 高安全's rules:
 Secondary metric: end-to-end inner TCP. The relay never terminates it; the only rival that also keeps it is
 WireGuard (lab 0.70–0.79 Mbit/s at 3 %).
 
-**Ruled (lead, SGT 12/9): approved.** DESIGN19 §3 #1 carries the exception; the Solomon defaults session builds it
-in. The proposal as made: 高安全's download over rc with plain BBRv1 (no loss compensation; its FOCI response is that
+**Ruled (lead, SGT 12/9): approved, and built on solomon-loss2.** DESIGN19 §3 #1 carries the exception.
+`wg.Config.ReliableDownload` asks rc and leaves the upload as it was; the relay gives every rc session
+`police.Wrap(solcc.BBRv1())` whatever `-trm-cc` says (`TestReliableDownload`, `TestReliableDownlinkIsPlainBBRv1`,
+REGISTRY row 39 landed). The Solomon defaults session turns it on: the relay's `-reliable-carriage` default and
+installer, 高安全 setting the field in core/mobile, and README. 智能 is its own mode (mobile/solomon_mode.go) and does
+not take this. Cost: a real-time UDP flow in 高安全 shares the reliable stream downstream, so its lost packets wait
+for QUIC's recovery: the privacy session's TestCoverHOL measured about +120 ms p95 one-way delay at 3 % loss and
++175 ms at 10 % for rc. 标准 and 智能 never ask rc. The proposal as made: 高安全's download over rc with plain BBRv1 (no loss compensation; its FOCI response is that
 of a BBR server, inside DESIGN19's baseline population of nginx, Caddy and quiche servers), the upload unchanged.
 That is a change to "高安全 stays on NewReno" for the download only, and is not a default until decided. M2 is fixed
 (solomon-privacy P6), so rc no longer separates data from cover.
@@ -124,6 +130,10 @@ so this cell has no in-process measurement. The bound:
     carrier's HTTP/2 connection). Expected near VLESS-on-BBR. It is design work (TCP-TERM.md covers HTTP/3 only),
     the sim cannot measure it (no outer TCP in process), and it changes nothing in 高安全, which never terminates.
   - 高安全 on 优先TCP keeps the end-to-end limit by its own rule.
+
+**Framing (lead, SGT 12/9).** 优先TCP is built for networks that block UDP, where Hysteria 2 and the other QUIC
+protocols do not run at all. Its comparison is with the TCP rivals (VLESS+REALITY, NaiveProxy). There the stripes
+lead the upload by about 3× at 6 connections (archive, n=3), and the download is the open item above.
 
 Verdict: against Hysteria 2 (UDP) this cell cannot lead within the mode's rule (TCP carrier, kernel TCP on the
 device). Against TCP-only rivals the upload leads with stripes (about 3× at 6 connections, n=3, archive). The
