@@ -71,6 +71,9 @@ type relayHub struct {
 	counters *RelayCounters
 	// tcpTerm is TCP-TERM's relay-wide state (tcp_term.go); nil unless trm is offered.
 	tcpTerm *tcpTermination
+	// speculative: spc is offered (-tcp-termination-speculative): CONNECT streams sent before their session's 200 are
+	// served (tcp_term_speculative.go).
+	speculative bool
 	// negotiation is the relay's WP-NEG offer.
 	negotiation Negotiation
 	// dialUpstream opens a session's upstream: the loopback WireGuard, or
@@ -121,8 +124,13 @@ func newRelayHub(ring *KeyRing, cfg RelayConfig, opts HTTPS3Options, tcpCarrier 
 			negotiation.Offer &^= NegSetOf(NegTrm)
 		}
 	}
+	if tcpTerm == nil {
+		// spc only means something with TCP-TERM.
+		negotiation.Offer &^= NegSetOf(NegSpc)
+	}
 	return &relayHub{
 		tcpTerm:            tcpTerm,
+		speculative:        negotiation.Offer.Has(NegSpc),
 		ring:               ring,
 		dupCopies:          cfg.FlowDupCopies,
 		fecSlots:           NewFECSlots(fecMaxSessions(cfg)),
@@ -267,6 +275,10 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		// TCP-TERM slice 1: CONNECT streams on HTTPS/3 only (the HTTP/2 carrier follows).
 		if !quic {
 			granted.bits &^= NegSetOf(NegTrm)
+		}
+		// spc (speculative CONNECT streams, tcp_term_speculative.go) only with trm.
+		if !granted.bits.Has(NegTrm) {
+			granted.bits &^= NegSetOf(NegSpc)
 		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}
@@ -485,6 +497,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		dup.counter = h.dupCopies
 		defer dup.stop()
 	}
+	replay := newHandshakeReplay() // -handshake-replay (relay_hsreplay.go); nil when off
 	var workers sync.WaitGroup
 	var peer io.ReadWriteCloser
 	defer func() {
@@ -528,6 +541,10 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 		if !isWireGuardFrame(payload) {
 			return nil
 		}
+		if response := replay.upstream(payload); response != nil {
+			// A resent initiation the server already answered: its response again, not the copy upstream.
+			return session.send(Data, response)
+		}
 		if peer == nil {
 			var err error
 			if peer, err = h.upstreamConn(ctx); err != nil {
@@ -540,6 +557,7 @@ func (h *relayHub) runSession(ctx context.Context, cancel context.CancelFunc, co
 					if !isWireGuardFrame(response) || rc.downstream(response) {
 						return true
 					}
+					replay.downstream(response)
 					if session.send(Data, response) != nil {
 						return false
 					}

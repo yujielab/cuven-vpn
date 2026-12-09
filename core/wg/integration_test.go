@@ -2,6 +2,7 @@ package wg
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -345,6 +346,10 @@ type itestEnv struct {
 	endpoint netip.AddrPort
 	quic     *itestForwarder
 	cfg      Config
+	// pin is the SHA-256 of the relay's leaf certificate (Config.CertificatePin's form).
+	pin []byte
+	// leaf is the relay's leaf certificate (DER).
+	leaf []byte
 }
 
 // itestStart starts the WireGuard server and the relay. relay and opts are
@@ -358,8 +363,11 @@ func itestStart(t *testing.T, relay cuventransport.RelayConfig, opts cuventransp
 		server:   startWireGuardServer(t, serverKey, clientKey.PublicKey(), psk),
 		relayKey: randomSharedKey(t),
 	}
-	serverTLS, roots, _ := newTLSConfig(t, testServerName)
+	serverTLS, roots, leaf := newTLSConfig(t, testServerName)
 	env.roots = roots
+	digest := sha256.Sum256(leaf)
+	env.pin = digest[:]
+	env.leaf = leaf
 	relayUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -463,6 +471,8 @@ type itestForwarder struct {
 	delay   atomic.Int64 // time.Duration in each direction; 0 forwards at once.
 	mtu     atomic.Int64 // drops UDP payloads larger than this in each direction; 0 drops none.
 	loss    atomic.Int64 // drops this many datagrams per million at random, in each direction (LOSSY-1's test)
+	// observe, when set, sees each datagram the forwarder accepts as it arrives: its direction and size.
+	observe atomic.Pointer[func(up bool, size int)]
 	delayed chan itestDelayed
 	done    chan struct{}
 	mu      sync.Mutex
@@ -541,6 +551,9 @@ func (f *itestForwarder) run() {
 		if err != nil || f.blocked.Load() || f.tooLarge(n) {
 			continue
 		}
+		if observe := f.observe.Load(); observe != nil {
+			(*observe)(true, n)
+		}
 		if upstream := f.flow(client); upstream != nil {
 			f.send(buf[:n], func(packet []byte) { _, _ = upstream.Write(packet) })
 		}
@@ -570,6 +583,9 @@ func (f *itestForwarder) flow(client netip.AddrPort) *net.UDPConn {
 			}
 			if err != nil || f.blocked.Load() || f.tooLarge(n) {
 				continue
+			}
+			if observe := f.observe.Load(); observe != nil {
+				(*observe)(false, n)
 			}
 			f.send(buf[:n], func(packet []byte) { _, _ = f.front.WriteToUDPAddrPort(packet, client) })
 		}
