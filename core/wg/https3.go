@@ -189,8 +189,10 @@ func certificateFailure(err error) bool {
 
 // https3Carrier is an authorized CONNECT-UDP request stream.
 type https3Carrier struct {
-	qc     *netpath.QUICConn
-	conn   *quic.Conn
+	qc   *netpath.QUICConn
+	conn *quic.Conn
+	// demand arms the probe ceiling while inner data crosses (outage_recover.go); nil without the ceiling.
+	demand *probeDemand
 	stream *http3.RequestStream
 	writer *datagramLimiter
 	// trmRefused: a TCP-TERM CONNECT on this carrier got an answer TCP-TERM never gives (the decoy's); the
@@ -597,6 +599,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 		srtt:   func() time.Duration { return connection.ConnectionStats().SmoothedRTT },
 		resume: p.resume,
 		sealed: hotSealedDatagram.Load(), qsid: uint64(stream.StreamID() / 4), owned: connection,
+		demand: newProbeDemand(connection, liveCtx), // 断网快速恢复's demand (outage_recover.go); nil while off
 	}
 	// ENVELOPE-V4: with ev4 granted, everything after the request flight (sealed above under the v3 exporter-bound
 	// codec, which the relay accepts for at most those envelopes) uses the version 4 codec of this request.

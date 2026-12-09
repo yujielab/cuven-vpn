@@ -34,3 +34,22 @@ func init() {
 		},
 	})
 }
+
+// -cover-pause-silent (Solomon reconnect track; off by default): a Solomon session's downstream cover pauses while the
+// client is silent (cuventransport.HTTPS3Options.CoverPauseSilent), so an outage does not fill the congestion window
+// with cover that blocks the first answers after the path's return.
+var relayCoverPauseSilent bool
+
+func init() {
+	registerRelayExtension(relayExtension{
+		name: "cover-pause-silent",
+		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
+			on := fs.Bool("cover-pause-silent", false,
+				"with -https3: pause a Solomon session's downstream cover while the client is silent (an outage)")
+			return func(_ *cuventransport.Negotiation, _ bool) error {
+				relayCoverPauseSilent = *on
+				return nil
+			}
+		},
+	})
+}
