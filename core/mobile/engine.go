@@ -606,6 +606,7 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 	termOn, termMode := tcpTermConfig(https3, highSecurity)
 	flowFair := flowFairQueue.Load()
 	lossRepair, flowDup := pushLossFeatures(https3, highSecurity)
+	pq := pqForwardConfig(https3, highSecurity)
 	return backendSpec{blockLAN: blockLAN, highSecurity: highSecurity, carrier: carrier, mtu: mtu, policy: policy, shaper: shaper, open: func(ctx context.Context) (packetTunnel, io.Closer, error) {
 		stack, err := openWireGuard(ctx, wg.Config{
 			Endpoint:           endpoint,
@@ -639,6 +640,10 @@ func (e *Engine) solomonSpec(p solomonParams) (backendSpec, error) {
 			FlowDuplication: flowDup,
 			// 确认包整形 (experimental_ackshape.go): 标准模式 only, unless "no-ack-shape".
 			NoACKShape: !ackShapeOn(highSecurity),
+			// 后量子前向安全 (experimental_pqforward.go): off by default; fails closed.
+			PQPresharedKeyRotation: pq.rotation,
+			RawUDPPostQuantum:      pq.rawUDP,
+			PQInCarrierOnly:        pq.inCarrierOnly,
 		}, int(mtu))
 		if err != nil {
 			return stack, nil, err
