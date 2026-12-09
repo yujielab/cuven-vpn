@@ -11,13 +11,14 @@ import (
 
 // 智能模式 rows (smart:1). The app's 智能 profile (ios/Shared/VPNProfile.swift, ios/Tunnel/PacketTunnelProvider.swift)
 // does to the engine:
-//   - StartWireGuard's highSecurity is profile.strict (高安全 or 智能), so the core runs 智能 as it runs 高安全: plain DNS
-//     refused, inbound filtered, no session tickets, no TCP 加速, UDP 加速, loss repair or flow duplication, and
-//     智能's carrier engine (mobile/smart.go startSmart) stays off. smart:1 sets SolomonMode.HighSecurity for this;
+//   - SetSolomonMode("smart") (mobile/solomon_mode.go): relay-blind (no TCP 加速, UDP 加速 or what rides on them),
+//     智能's carrier engine (mobile/smart.go startSmart) and 自动's controller on, every other default the core does
+//     not exclude for 智能 (smartExclusions), plain DNS refused and inbound filtered. smart:1 is Smart without
+//     HighSecurity: the mode, not highSecurity, makes it 智能;
 //   - HTTPS/3 always (the harness's StartWireGuard always passes https3);
 //   - ExperimentalSet's conditions are "cuven,https3,smart" (no "high": profile.highSecurity is false), so rows that
 //     exclude 智能 stay off and rows that exclude only 高安全 stay on, exactly as the app's call;
-//   - SetSmartCarrier is on (the engine's default; the harness calls it), inert while highSecurity is set;
+//   - SetSmartCarrier is on (the engine's default; the harness calls it);
 //   - the profile's obfuscation, transport preference and 流量整形 (experimentalShaping, 智能 only) go through as the
 //     row's obf:, transport: and shaping: keys.
 //
@@ -78,7 +79,8 @@ func SmartRefuses(k, v string) string {
 	var rows []struct {
 		ID       string   `json:"id"`
 		Requires []string `json:"requires"`
-		Excludes []string `json:"excludes"`
+		// The row's exclusions under SetSolomonMode, which the harness calls.
+		Excludes []string `json:"modeExcludes"`
 	}
 	if json.Unmarshal([]byte(mobile.ExperimentalList()), &rows) != nil {
 		return ""

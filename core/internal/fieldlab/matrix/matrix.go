@@ -202,7 +202,6 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 			case "smart":
 				// 智能模式 as the app starts it (smart.go in this package says what the lab cannot reproduce).
 				m.Smart = n != 0
-				m.HighSecurity = m.HighSecurity || m.Smart
 			default:
 				return nil, fmt.Errorf("solomon row %q: unknown key %q", label, k)
 			}

@@ -11,7 +11,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/mobile"
 )
 
-// The 智能 row's engine configuration is the app's for 智能模式: highSecurity (profile.strict), the app's
+// The 智能 row's engine configuration is the app's for 智能模式: SetSolomonMode("smart") without highSecurity, the app's
 // ExperimentalSet conditions (ExperimentalStart.conditions: "cuven", "https3", "smart"; no "high"), the same
 // ExperimentalSet result, and no TCP or UDP termination asked for (their switches left out with a note).
 func TestSmartRowIsTheAppsSmart(t *testing.T) {
@@ -25,7 +25,7 @@ func TestSmartRowIsTheAppsSmart(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := rows[0].(speed.Solomon).Mode
-	if !m.Smart || !m.HighSecurity || !m.AppExperiments {
+	if !m.Smart || m.HighSecurity || !m.AppExperiments {
 		t.Fatalf("mode: smart %v, highSecurity %v, app experiments %v", m.Smart, m.HighSecurity, m.AppExperiments)
 	}
 	if got := speed.SolomonConditions(m); got != "cuven,https3,smart" {
@@ -52,6 +52,10 @@ func TestSmartRowIsTheAppsSmart(t *testing.T) {
 	}
 	// The same ExperimentalSet result as the app's call for this profile: the row's saved list plus the ids the
 	// row left out, under the app's conditions, turn on the same features; none of them terminates.
+	if err := mobile.SetSolomonMode("smart"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mobile.SetSolomonMode(""); mobile.ExperimentalSet("", "", "") })
 	app := mobile.ExperimentalSet("idle-keepers,tcp-term,udp-term", "", "cuven,https3,smart")
 	lab := mobile.ExperimentalSet(m.ExperimentsSaved, "", speed.SolomonConditions(m))
 	if app != lab {
@@ -60,6 +64,12 @@ func TestSmartRowIsTheAppsSmart(t *testing.T) {
 	for _, id := range strings.Split(lab, ",") {
 		if id == "tcp-term" || id == "udp-term" {
 			t.Fatalf("ExperimentalSet turned %s on in 智能", id)
+		}
+	}
+	// 智能 is no longer 高安全: the defaults it does not exclude run (mobile/solomon_mode.go smartAdmitted).
+	for _, id := range []string{"fast-resume", "ack-shape"} {
+		if !slices.Contains(strings.Split(lab, ","), id) {
+			t.Errorf("%s off in 智能: %q", id, lab)
 		}
 	}
 }

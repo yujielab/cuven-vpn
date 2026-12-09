@@ -101,8 +101,8 @@ SOLOMON_BASE="obf:1,transport:0,cc:0"
 # FINAL_ROWS: which of the own rows run (the switched rows are needed by both bars; the defaults only feed
 # COPYBAR-today.md, COPYBAR-solomon-today.md and the "vs today" columns). Leaving the defaults out saves 2 of 10 rows.
 # smart-all is "Solomon 智能 all" (lead 12/9: the app's 模式 offers 智能 · 标准 · 高安全, and 智能 may become the default):
-# 智能模式 as the app starts it (cuven-matrix smart:1: the engine's highSecurity, as the app's profile.strict passes it,
-# and ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
+# 智能模式 as the app starts it (cuven-matrix smart:1: mobile.SetSolomonMode("smart") without highSecurity, and
+# ExperimentalSet's "smart" condition) plus every SOLOMON_ALL_SWITCHES key 智能 allows. The harness leaves out
 # the keys of features 智能 never gets (TCP 加速, UDP 加速 and what rides on them) with a note on stderr
 # (core/internal/fieldlab/matrix/smart.go). One more own row: ≈ 6.8 host-hours at N=10 over the 9 paths.
 FINAL_ROWS=${FINAL_ROWS:-"rome-all rome solomon-all solomon smart-all"}

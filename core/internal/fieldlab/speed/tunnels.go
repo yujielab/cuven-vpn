@@ -123,8 +123,8 @@ type solomonConfig struct {
 	// withdrew the grant, e.g. an early session) and LOSSY-1's counters, for the run's record.
 	StatsDir   string `json:",omitempty"`
 	StatsLabel string `json:",omitempty"`
-	// Smart is SolomonMode.Smart: the engine's SetSmartCarrier is called with it (智能's carrier engine; inert while
-	// HighSecurity is set, as in the app).
+	// Smart is SolomonMode.Smart: mobile.SetSolomonMode("smart") before ExperimentalSet, as the app calls it, and the
+	// engine's SetSmartCarrier on (智能's carrier engine).
 	Smart bool `json:",omitempty"`
 }
 
@@ -184,6 +184,17 @@ func serveSolomon(spec string) error {
 		return err
 	}
 	wg.EnableFairQueue(c.FairQueue)
+	// The app's mode call (mobile/solomon_mode.go): 智能, 高安全 or 标准.
+	mode := "standard"
+	switch {
+	case c.Smart:
+		mode = "smart"
+	case c.HighSecurity:
+		mode = "high"
+	}
+	if err := mobile.SetSolomonMode(mode); err != nil {
+		return fmt.Errorf("harness configuration: mode: %w", err)
+	}
 	exp := ""
 	if x := c.Experiments; x != nil {
 		exp = mobile.ExperimentalSet(x.Saved, "", x.Conditions)
@@ -490,8 +501,8 @@ type SolomonMode struct {
 	// HighSecurity and Shaping are StartWireGuard's arguments of those names (高安全模式; 流量整形).
 	HighSecurity bool
 	Shaping      int64
-	// Smart is 智能模式 as the app starts it (matrix smart:1, which also sets HighSecurity: the app passes
-	// profile.strict): ExperimentalSet's conditions hold "smart" and not "high", and SetSmartCarrier is on.
+	// Smart is 智能模式 as the app starts it (matrix smart:1): SetSolomonMode("smart"), ExperimentalSet's conditions
+	// hold "smart" and not "high", and SetSmartCarrier is on. HighSecurity stays as the row's hs: key sets it.
 	Smart bool
 	// FairQueue is the client's upstream fair queue (FQ-TUNNEL U).
 	FairQueue bool

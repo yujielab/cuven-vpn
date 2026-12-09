@@ -107,7 +107,8 @@ func TestRomeFinalRows(t *testing.T) {
 		t.Error("check did not list the restricted row")
 	}
 	srows, err := ParseSolomon(solomon, "")
-	if err != nil || len(srows) != 2 || srows[0].Name() != "Solomon all" || srows[1].Name() != "Solomon 标准" {
+	if err != nil || len(srows) != 3 || srows[0].Name() != "Solomon all" || srows[1].Name() != "Solomon 标准" ||
+		srows[2].Name() != "Solomon 智能 all" || !srows[2].(speed.Solomon).Mode.Smart {
 		t.Fatalf("solomon rows %q: %v", solomon, err)
 	}
 	if m := srows[0].(speed.Solomon).Mode; m.ExperimentsSaved != "fast-resume" || !slices.Contains(m.RelayArgs, "-trm-cc=bbr1") ||

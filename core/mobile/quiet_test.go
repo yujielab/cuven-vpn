@@ -76,6 +76,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"SetTCPTermOptimistic":        func() { SetTCPTermOptimistic(true) },
 		"SetSpeculativeFirstFlight":   func() { SetSpeculativeFirstFlight(false) },
 		"SetRelayGrantedSpeculative":  func() { SetRelayGrantedSpeculative(false) },
+		"SetSolomonMode":              func() { _ = SetSolomonMode("") },
 		"Engine.RelayGrantedSpeculative": func() {
 			engine.RelayGrantedSpeculative()
 		},
