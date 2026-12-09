@@ -37,6 +37,7 @@ import (
 	"github.com/quic-go/quic-go/congestion"
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
+	"github.com/yujielab/cuven-vpn/core/internal/pmtufit"
 	"github.com/yujielab/cuven-vpn/core/internal/sim"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 	"github.com/yujielab/cuven-vpn/core/shaping/profile"
@@ -69,6 +70,8 @@ type row struct {
 	exp              string                       // core/rome/exp switches in force while the row runs (read by romecc.New)
 	ctrl             func() congestion.Controller // a controller on both ends instead of cc (Hysteria's Brutal)
 	loss             float64                      // the path's random loss each way, before the queue (the lab's emulate order)
+	fit              bool                         // exp:fit on both tunnel ends (internal/pmtufit)
+	capband          bool                         // exp:capband: payloads FullPad would pad by more than 64 B go in capsules
 }
 
 func romeRow(name string, pmtu1500, ackdec, nofullpad bool) row {
@@ -198,7 +201,25 @@ func (b bulkKeep) PacketSize(size, max int, ackOnly bool) int {
 
 // dfEndpoint is a sim endpoint that tells quic-go it drops oversize packets (quic-go patch 41), as a UDP socket
 // with DF set does, so DPLPMTUD runs.
-type dfEndpoint struct{ *sim.Endpoint }
+type dfEndpoint struct {
+	*sim.Endpoint
+	sizes *sizeCount // the server's datagram sizes (tunnel); nil: not counted
+}
+
+// sizeCount counts datagrams by size.
+type sizeCount struct {
+	mu sync.Mutex
+	n  map[int]uint64
+}
+
+func (e dfEndpoint) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if e.sizes != nil {
+		e.sizes.mu.Lock()
+		e.sizes.n[len(b)]++
+		e.sizes.mu.Unlock()
+	}
+	return e.Endpoint.WriteTo(b, addr)
+}
 
 func (dfEndpoint) CuvenDropsOversize() bool { return true }
 
@@ -219,6 +240,9 @@ func lossyPath(seed uint64, loss float64) *sim.Path {
 	}
 	return sim.NewPath(imp, imp, seed)
 }
+
+// serverSizes, when set, counts the server's datagram sizes (TestH3Fit's size classes).
+var serverSizes *sizeCount
 
 // connect dials r's client to r's server over p.
 func connect(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn) {
@@ -247,7 +271,7 @@ func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln 
 	if r.bulkKeep && wire != nil {
 		sc.PacketSizePolicy = bulkKeep{wire}
 	}
-	ln, err = quic.Listen(dfEndpoint{p.Endpoint(1)}, serverTLS, sc)
+	ln, err = quic.Listen(dfEndpoint{p.Endpoint(1), serverSizes}, serverTLS, sc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +281,7 @@ func connectLn(t *testing.T, r row, p *sim.Path) (client, server *quic.Conn, ln 
 		c, _ := ln.Accept(context.Background())
 		accepted <- c
 	}()
-	client, err = quic.Dial(context.Background(), dfEndpoint{p.Endpoint(0)}, p.Endpoint(0).RemoteAddr(), clientTLS, r.client.Clone())
+	client, err = quic.Dial(context.Background(), dfEndpoint{Endpoint: p.Endpoint(0)}, p.Endpoint(0).RemoteAddr(), clientTLS, r.client.Clone())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,6 +420,8 @@ type tunnelConn struct {
 	pktID    uint16
 	frags    map[uint16][][]byte
 	overflow atomic.Int64
+	fit      *pmtufit.Fit // exp:fit: the inner flow's probes over the room are dropped; nil: off
+	capband  bool         // exp:capband (cuventransport.romeInPadBand's rule, with the 2-byte prefix the room counts)
 }
 
 type tunAddr struct{}
@@ -491,6 +517,19 @@ func (d *tunnelConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	d.wmu.Lock()
 	defer d.wmu.Unlock()
 	room := d.conn.MaxDatagramPayload() - d.prefix
+	if d.fit != nil && d.fit.Drop(b, room) {
+		return len(b), nil
+	}
+	if d.capband && d.capsules != nil {
+		pad := room - len(b)
+		if pad > 64 && pad <= cuventransport.FullPadReach && len(b)+d.prefix >= 1100 {
+			msg := make([]byte, 4+len(b))
+			msg[1], msg[2] = byte(len(b)>>8), byte(len(b))
+			copy(msg[4:], b)
+			_, _ = d.capsules.Write(msg)
+			return len(b), nil
+		}
+	}
 	if len(b) <= room {
 		msg := make([]byte, d.prefix+len(b))
 		if d.capsules == nil { // Hysteria's packet ID, one fragment
@@ -532,7 +571,7 @@ func (d *tunnelConn) SetWriteDeadline(time.Time) error { return nil }
 // the outer connection's datagrams.
 func tunnel(t *testing.T, r row, seed uint64, innerMax int) (res result) {
 	synctest.Test(t, func(t *testing.T) {
-		p := path(seed)
+		p := lossyPath(seed, r.loss)
 		client, server := connect(t, r, p)
 		var capC, capS *quic.Stream
 		if r.h3Data { // Rome: the session stream carries DATAGRAM capsules
@@ -548,6 +587,10 @@ func tunnel(t *testing.T, r row, seed uint64, innerMax int) (res result) {
 		}
 		inC, inS := newTunnelConn(client, r.datagramPrefix, capC), newTunnelConn(server, r.datagramPrefix, capS)
 		inC.innerMax, inS.innerMax = innerMax, innerMax
+		if r.fit {
+			inC.fit, inS.fit = new(pmtufit.Fit), new(pmtufit.Fit)
+		}
+		inC.capband, inS.capband = r.capband, r.capband
 		serverTLS, clientTLS, err := sim.SelfSigned()
 		if err != nil {
 			t.Fatal(err)

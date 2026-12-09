@@ -134,6 +134,7 @@ func TestQuietAtEveryEntry(t *testing.T) {
 		"Shield.Close":        func() { newShield().Close() },
 		"Shield.ServicesJSON": func() { newShield().ServicesJSON() },
 		"TrackerServicesJSON": func() { TrackerServicesJSON() },
+		"TunnelMTU":           func() { TunnelMTU(ProtocolRome) },
 
 		"NewLeakCheck":               func() { _, _ = NewLeakCheck("not json") },
 		"LeakCheck.Control":          func() { (&LeakCheck{closed: true}).Control() },

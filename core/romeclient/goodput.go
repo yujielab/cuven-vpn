@@ -20,6 +20,10 @@ const (
 	expAckDec   = "ackdec"
 	// ackdec-loss: quic-go patch 52, as the relay's (cuventransport/rome_goodput.go).
 	expAckDecLoss = "ackdec-loss"
+	// fit (rome-mtu): the client drops a device QUIC connection's path MTU probe that would cross carrier Q's HTTP
+	// Datagram room, as the relay's fit does for the origin's (cuventransport/rome_goodput.go, internal/pmtufit).
+	// It matters once the TUN MTU lets the device send more than the room.
+	expFit = "fit"
 )
 
 // pmtu1500Size is the largest UDP payload of a 1500-byte IPv4 path.
