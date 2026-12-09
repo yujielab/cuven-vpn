@@ -5,6 +5,7 @@ work happens on two long-lived branches. A session reads only its own protocol's
 
 - On `rome`, or a branch that merges into it: read `docs/branches/ROME.md` first.
 - On `solomon`, or a branch that merges into it: read `docs/branches/SOLOMON.md` first.
+- On `app`, or a branch that merges into it: read `docs/branches/APP.md` first. It is the iOS app's redesign, not a protocol.
 
 ## Rules
 
@@ -17,7 +18,7 @@ work happens on two long-lived branches. A session reads only its own protocol's
 
   Change shared code on a protocol branch only when that protocol needs the change. Keep it small, and say so in the
   commit message. The other branch gets it when main is merged into it.
-- **CI.** Pushes to main, rome and solomon run CI (.github/workflows/ci.yml). The hour-long jobs run only on main and on
+- **CI.** Pushes to main, rome, solomon and app run CI (.github/workflows/ci.yml). The hour-long jobs run only on main and on
   version tags.
 - **Merging.** Merge a protocol branch into main when its CI is green, then merge main back into both protocol branches.
 - **Releases.** Only the owner pushes `v*` tags; release.yml publishes the release from them.
