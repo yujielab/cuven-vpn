@@ -61,7 +61,12 @@ func (h *sentPacketHandler) cuvenScaledPTO(now monotime.Time) time.Duration {
 		}
 	}
 	if h.cuvenCapped(now) {
-		pto = min(pto, max(c.cur, base))
+		// Patch 45: once the doubling reaches the jitter range's floor the drawn interval is used as it is, above
+		// the doubled value too (a min with it would hold every higher draw at one exact interval); below the
+		// floor the doubling goes on. Without a jitter this is patch 37's min(pto, max(ceiling, base)).
+		if cur := max(c.cur, base); pto >= max(c.ceiling-c.jitter, base) || pto > cur {
+			pto = cur
+		}
 	}
 	return pto
 }
@@ -77,7 +82,7 @@ func (h *sentPacketHandler) cuvenOnPTO(now monotime.Time) bool {
 		c.exp, c.since = h.ptoCount-1, now // a new run of PTOs (upstream's exponent so far)
 	}
 	c.last, c.heard = h.ptoCount, false
-	c.cur = c.ceiling + cuvenJitter(c.jitter) // patch 45
+	c.cur = cuvenDraw(c.ceiling, c.jitter, h.rttStats.PTO(true)) // patch 45
 	if base := h.rttStats.PTO(true); h.cuvenCapped(now) && (c.exp >= 16 || base<<c.exp >= max(c.ceiling, base)) {
 		return true
 	}
