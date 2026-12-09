@@ -258,6 +258,7 @@ func TestRomeDefaultCCLossTol(t *testing.T) {
 		t.Fatalf("losstol: %T, want *losstol.BBR1", s.defaultCC())
 	}
 	s.opts.QUICSender, s.bbr = romecc.BBR1, true
+	exp.Set("builtin=off") // cc-rttconfirm and cc-drain are built in
 	if !s.relayHasDefault() {
 		t.Fatal("bbr1 on a bbr relay: want the relay's own sender kept")
 	}

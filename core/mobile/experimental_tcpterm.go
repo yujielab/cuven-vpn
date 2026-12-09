@@ -43,7 +43,7 @@ var experimentsSmart atomic.Bool
 // on, on the HTTPS/3 carrier and never in 高安全模式 or 智能模式 (ExperimentalSet keeps the switch off there too;
 // this is the engine's own check). Off, the mode is left unset, so the tunnel behaves as before.
 func tcpTermConfig(https3, highSecurity bool) (bool, wg.Mode) {
-	if !https3 || highSecurity || experimentsSmart.Load() || !tcpTermination.Load() {
+	if !https3 || highSecurity || smartInEffect() || !tcpTermination.Load() {
 		return false, wg.ModeUnset
 	}
 	return true, wg.ModeStandard

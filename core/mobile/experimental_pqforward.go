@@ -11,13 +11,25 @@ import "sync/atomic"
 
 const experimentPQForward = "pq-forward"
 
-// postQuantumForward is what the engine reads at StartWireGuard for both fields once the wire and engine hooks merge;
-// setPostQuantumForward stays nil, and the row unlisted, until then:
-// func init() { setPostQuantumForward = postQuantumForward.Store }.
+// postQuantumForward is what the engine reads at StartWireGuard for both fields (engine.go, pqForwardConfig). Wired
+// in the security review (SGT 12/9): the wire track's client (core/wg pq_psk.go, pq_carrier.go) and the relay's
+// -pq-psk-rotation were complete and only this seam was nil, so the row was unlisted. Off by default.
 var (
 	postQuantumForward    atomic.Bool
-	setPostQuantumForward func(on bool)
+	setPostQuantumForward func(on bool) = postQuantumForward.Store
 )
+
+// pqForward is a Solomon start's post-quantum configuration: the PSK rotation on HTTPS carriers, the envelope key
+// exchange on raw UDP, and, in 高安全模式 and 智能模式 (highSecurity), the rotation kept on the carrier connection so no
+// separate connection shows (wg.Config.PQInCarrierOnly; DESIGN19 PRIV-1). All false while the switch is off.
+type pqForward struct{ rotation, rawUDP, inCarrierOnly bool }
+
+func pqForwardConfig(https3, highSecurity bool) pqForward {
+	if !postQuantumForward.Load() {
+		return pqForward{}
+	}
+	return pqForward{rotation: https3, rawUDP: !https3, inCarrierOnly: https3 && highSecurity}
+}
 
 func init() {
 	registerExperiment(experiment{

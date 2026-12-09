@@ -21,6 +21,9 @@ struct CuvenPayload: Equatable, Sendable {
         case kind = "t"
         case name = "n"
         case host = "h"
+        /// Up to two additional numeric relay addresses for multi-address IP-block recovery (optional). A pre-"ha"
+        /// app rejects a code that has it (unknown key), like the later "r".
+        case altHosts = "ha"
         case port = "p"
         case serverName = "sni"
         case certificatePin = "pin"
@@ -40,6 +43,7 @@ struct CuvenPayload: Equatable, Sendable {
             case .kind: "服务器类型"
             case .name: "名称"
             case .host: "服务器地址"
+            case .altHosts: "备用服务器地址"
             case .port: "端口"
             case .serverName: "证书域名"
             case .certificatePin: "证书指纹"
@@ -73,6 +77,9 @@ struct CuvenPayload: Equatable, Sendable {
     let name: String?
     /// Numeric IPv4 or IPv6 address, without brackets or zone.
     let host: String
+    /// Up to two additional numeric relay addresses (optional), each the rules of `host`, distinct from `host`
+    /// and one another. Empty when the code has no "ha".
+    let altHosts: [String]
     let port: Int
     /// Lowercase DNS name the server certificate is issued for.
     let serverName: String?
@@ -135,6 +142,7 @@ struct CuvenPayload: Equatable, Sendable {
         let server = try fields.server()
         name = server.name
         host = server.host
+        altHosts = try fields.hostAlternates(host: server.host)
         port = server.port
         serverName = server.serverName
         certificatePin = server.certificatePin
@@ -265,6 +273,8 @@ struct CuvenPayload: Equatable, Sendable {
 struct MultiDeviceCode: Equatable, Sendable {
     let name: String?
     let host: String
+    /// Up to two additional numeric relay addresses (optional), as CuvenPayload.altHosts.
+    let altHosts: [String]
     let port: Int
     let serverName: String?
     let certificatePin: String?
@@ -277,6 +287,7 @@ struct MultiDeviceCode: Equatable, Sendable {
         let server = try fields.server()
         name = server.name
         host = server.host
+        altHosts = try fields.hostAlternates(host: server.host)
         port = server.port
         serverName = server.serverName
         certificatePin = server.certificatePin
@@ -352,6 +363,26 @@ private struct PayloadFields {
         guard let text = try string(field) else { return nil }
         guard CuvenPayload.isKey(text) else { throw CuvenPayloadError.field(field) }
         return text
+    }
+
+    /// The optional "ha": up to two numeric relay alternates, each the rules of "h", distinct from `host` and one
+    /// another. Absent gives []; present-but-empty, more than two, non-numeric, zoned or duplicate is invalid.
+    /// Mirrors the Go `validHostAlternates`.
+    func hostAlternates(host: String) throws -> [String] {
+        switch self[.altHosts] {
+        case nil:
+            return []
+        case .strings(let alts)?:
+            guard !alts.isEmpty, alts.count <= 2 else { throw CuvenPayloadError.field(.altHosts) }
+            var seen = Set([host])
+            for alt in alts {
+                guard VPNProfile.isIP(alt), !seen.contains(alt) else { throw CuvenPayloadError.field(.altHosts) }
+                seen.insert(alt)
+            }
+            return alts
+        default:
+            throw CuvenPayloadError.field(.altHosts)
+        }
     }
 
     /// The optional "r": a whole ROME1: link within its bound (the core validates it at import).

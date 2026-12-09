@@ -48,11 +48,15 @@ var (
 // Config describes one Cuven WireGuard profile. Every envelope uses version 3,
 // so the relay must run version 3 as well.
 type Config struct {
-	Endpoint      string
-	PrivateKey    string
-	PeerPublicKey string
-	PresharedKey  string
-	TransportKey  string
+	Endpoint string
+	// AlternateEndpoints are the profile's alternate relay endpoints: numeric "host:port" addresses of the same
+	// relay identity and keys (备用服务器地址, alternates.go). They are used only while EnableAlternateRelays is on,
+	// and only when the primary endpoint looks IP-blocked. Empty by default.
+	AlternateEndpoints []string
+	PrivateKey         string
+	PeerPublicKey      string
+	PresharedKey       string
+	TransportKey       string
 	// HTTPS3 carries the envelopes over an authenticated CONNECT-UDP
 	// request. ServerName overrides the TLS server name taken from
 	// Endpoint; without a pin the certificate must be valid for it and
@@ -138,6 +142,10 @@ type Config struct {
 	// Mode is ModeStandard (the core-side gate, R1): in any other mode trm is never asked for and nothing is split;
 	// Tunnel.SetMode applies a change.
 	TCPTermination bool
+	// UDPTermination (UDP-TERM, docs/design/UDP-TERM.md, 实验性, off by default), with TCPTermination in 标准:
+	// the device's non-DNS UDP flows are terminated too, each carried as one CONNECT-UDP request to a relay that
+	// grants utm (udpterm.go). Lab switch: CUVEN_R18_UDPTERM=1 (UDPTermFromEnv).
+	UDPTermination bool
 	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
 	Mode Mode
 	// NoACKShape turns off 确认包整形 (DESIGN19 anti-classification, on by default; core/internal/ackthin Holder):
@@ -468,6 +476,9 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 		caches = NewSessionCaches()
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
+	if alternatesOn.Load() {
+		m.alt.list = parseAlternateEndpoints(cfg.AlternateEndpoints)
+	}
 	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
 	// the relay before the first handshake.
 	m.opening = newTunnelOpeningScheduler(coalescing.Load() && !cfg.PQPresharedKeyRotation)

@@ -47,7 +47,7 @@ type RomeOptions struct {
 	ResumeSessionBuffer, ResumeTotalBuffer int
 	// QUICSender is the sender of Rome's carrier Q connections in default mode: "bbrq" (BBRv1 whose PROBE_RTT keeps
 	// 0.75 of the BDP in flight, as QUICHE's does; quic-go patch 29), "bbr1" (the fork's BBRv1 as ported from
-	// Hysteria 2, whose default it is), "newreno" or "losstol" (romecc's loss-tolerant bbrq); "" selects bbrq. Cuven Solomon's connections keep the relay's
+	// Hysteria 2, whose default it is), "newreno" or "losstol" (romecc's loss-tolerant bbrq, built in); "" selects losstol. Cuven Solomon's connections keep the relay's
 	// -quic-cc.
 	QUICSender string
 	// finishLinger is how long a finished flow waits for its last ROME_FLOW_ACK while its connection lives; zero
@@ -81,7 +81,7 @@ const (
 	romeMaxResumeGrace    = 120 * time.Second
 	// Resume buffers (§6.5): per flow, per session, and for the whole server.
 	romeDefaultResumeBuffer  = 8 << 20
-	romeDefaultSessionBuffer = 32 << 20
+	romeDefaultSessionBuffer = 8 << 20 // built in from the final row (relaycost: peak memory under HY2's)
 	romeDefaultTotalBuffer   = 256 << 20
 	romeMinTotalBuffer       = 16 << 20
 	// romeLimitsRetrySpreadMS bounds the random retry_after of the ROME_GOAWAY (maintenance) that ends a session
@@ -140,7 +140,7 @@ func NewRomeServer(opts RomeOptions) (*RomeServer, error) {
 		return nil, errors.New("Rome resume buffers must grow from flow to session to server")
 	}
 	if opts.QUICSender == "" {
-		opts.QUICSender = romecc.BBRQ
+		opts.QUICSender = romecc.LossTol
 	} else if !romecc.Valid(opts.QUICSender) {
 		return nil, errors.New("Rome QUIC sender must be " + romecc.Names)
 	}

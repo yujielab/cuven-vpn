@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,7 +79,9 @@ type Tunnel struct {
 type relayTransport struct {
 	openTCP func(context.Context, string) (net.Conn, error)
 	openUDP func() (udpSession, error)
-	done    <-chan struct{}
+	// openUDPFlow is Relay.OpenUDPFlow (nil: openUDP).
+	openUDPFlow func(ctx context.Context, source, destination netip.AddrPort) (UDPSession, error)
+	done        <-chan struct{}
 }
 
 // Relay is what the packet pipeline needs from a proxy transport, such as
@@ -88,6 +91,10 @@ type Relay struct {
 	OpenTCP func(context.Context, string) (net.Conn, error)
 	// OpenUDP opens a session for one local UDP flow.
 	OpenUDP func() (UDPSession, error)
+	// OpenUDPFlow, when set, replaces OpenUDP: it opens the session of the local UDP flow from source to destination,
+	// for a transport that carries each flow to one destination (UDP-TERM). ctx ends with the flow. A session's Send
+	// is then always to destination.
+	OpenUDPFlow func(ctx context.Context, source, destination netip.AddrPort) (UDPSession, error)
 	// Done is closed when the transport can no longer proxy traffic; the
 	// pipeline then closes. Nil means never.
 	Done <-chan struct{}
@@ -95,10 +102,11 @@ type Relay struct {
 
 // OpenRelay starts a packet pipeline on a relay. The caller owns the relay.
 func OpenRelay(ctx context.Context, relay Relay, options Options) (*Tunnel, error) {
-	if relay.OpenTCP == nil || relay.OpenUDP == nil {
+	if relay.OpenTCP == nil || relay.OpenUDP == nil && relay.OpenUDPFlow == nil {
 		return nil, errors.New("missing proxy transport")
 	}
-	return open(ctx, relayTransport{openTCP: relay.OpenTCP, openUDP: relay.OpenUDP, done: relay.Done}, options)
+	return open(ctx, relayTransport{openTCP: relay.OpenTCP, openUDP: relay.OpenUDP, openUDPFlow: relay.OpenUDPFlow,
+		done: relay.Done}, options)
 }
 
 // Open starts a packet pipeline on an authenticated client. The caller owns client.

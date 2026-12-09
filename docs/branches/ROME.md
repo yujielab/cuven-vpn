@@ -13,8 +13,8 @@ Source: docs/roadmap/handoff/2026-12-08/COPY-BAR.md.
 
 ## Code
 
-- **Protocol:** core/rome. It imports nothing from the module. core/rome/exp holds the experiment switches, all off
-  by default.
+- **Protocol:** core/rome. It imports nothing from the module. core/rome/exp holds the switches: the built-in ones, on by
+  default (docs/research/rome-builtin.md), and research experiments, off unless named.
 - **Client:** core/romeclient. It holds carrier Q (QUIC), carrier T (TCP), the race, resume and UDP.
 - **Binding:** core/mobilerome (gomobile).
 - **Server:** core/cuventransport/rome_*.go, 8 files inside the shared relay package.

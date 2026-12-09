@@ -87,12 +87,14 @@ enum ExperimentalStart {
     }
 
     /// 隧道拥塞控制 (core/mobile/experimental_tunnelcc.go): the choice ids in the order of the
-    /// engine's modes, `Engine.setTunnelCC`: 0 NewReno (no id), 1 断路器, 2 BBRv3, 3 自动.
+    /// engine's modes, `Engine.setTunnelCC`: 1 断路器, 2 BBRv3, 3 自动. The picker's first choice has no id and is
+    /// the engine's default (自动): mode 0 means "call nothing". The core no longer lists "tunnel-cc-auto" and never
+    /// turns it on; it stays here harmlessly.
     static let tunnelCCChoices = ["tunnel-cc-breaker", "tunnel-cc-bbr3", "tunnel-cc-auto"]
 
     /// The engine's tunnel congestion control mode for `on`, the ids `ExperimentalSet` returned:
-    /// the mode of the one choice it turned on, otherwise 0 (NewReno). The core turns on at most one,
-    /// never in 高安全模式 and only over HTTPS/3.
+    /// the mode of the one choice it turned on, otherwise 0 (no choice: the extension leaves the engine's
+    /// default, 自动). The core turns on at most one, never in 高安全模式 and only over HTTPS/3.
     static func tunnelCCMode(on: String) -> Int64 {
         let ids = Set(on.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let chosen = tunnelCCChoices.indices.filter { ids.contains(tunnelCCChoices[$0]) }
