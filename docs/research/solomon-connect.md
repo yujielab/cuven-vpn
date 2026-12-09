@@ -123,3 +123,18 @@ compared against Chromium over TLS/TCP to the same site, served by `cuven-advlab
 - tcpdump captured packets only intermittently here; most runs got 0, even without a filter. The script retries each
   capture 3 times, then stops rather than score an empty trace.
 - It needs one `TELL_N=5` smoke run on a lab host before the final run.
+
+**Decision (lead, 2026-12-09).** The final row sets `env:CUVEN_BROWSER_OPENING=1`. The switch stays off by default
+because of the 1280-MTU fallback risk. The Reality smoke run on a lab host is the final run's first pre-flight step.
+
+**Next steps (not in this push).** The template stops matching Chromium at the 8th record. Three things still
+separate the two openings:
+
+1. **The client's flight after the handshake.** Solomon sends 3 datagrams (about 45 B, then about 900 B: the
+   CONNECT-UDP request with the coalesced WireGuard handshake), where Chromium sends 2 (1250 + 467, its GET). Splitting
+   the coalesced handshake would match it, but would cost the cold-connect lead (one round trip). Packing the 45 B
+   frame into the request's datagram, or sizing the request like a GET, may not.
+2. **The relay's answer.** The relay answers the CONNECT-UDP request with 5 padded datagrams, where the decoy site
+   answers a GET with 2. Shaping that answer is relay work and was out of the 2 h box.
+3. **Pacing.** The two Initials have equal sizes but different spacing, which is how quic-go and Chromium each pace a
+   flight. It is the only signal left in the first 2 records (AUC 0.88).
