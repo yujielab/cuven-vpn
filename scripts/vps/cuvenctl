@@ -222,6 +222,18 @@ valid_exit_addresses() {
     done
 }
 
+# valid_extra_addresses accepts one or two comma-separated numeric IP addresses: the code's "ha" alternates for
+# multi-address IP-block failover. They need not differ in family (two IPv4 relays are fine); the payload encoder
+# checks that each is distinct from the host and one another.
+valid_extra_addresses() {
+    local list=$1 address count=0
+    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
+    for address in ${list//,/ }; do
+        valid_ip "$address" || return 1
+        ((count++ < 2)) || return 1
+    done
+}
+
 # exit_address_for prints the exit address of a family (4 or 6) from the list
 # $1, if any.
 exit_address_for() {
@@ -249,7 +261,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -271,6 +283,7 @@ load_settings() {
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
         r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         exit_address) [[ -z $value ]] || valid_exit_addresses "$value" || die "$SETTINGS: invalid exit_address" ;;
+        extra_address) [[ -z $value ]] || valid_extra_addresses "$value" || die "$SETTINGS: invalid extra_address" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
@@ -309,6 +322,7 @@ load_settings() {
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
+        extra_address) S_EXTRA_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
         rome_offered) S_ROME_OFFERED=$value ;;
         mirage) S_MIRAGE=$value ;;
@@ -598,8 +612,14 @@ admin() {
 # server_arguments prints the admin flags that describe the server in a
 # code's payload, one per line.
 server_arguments() {
-    local pin
+    local pin address
     printf '%s\n' -host "$S_HOST" -port "$S_PORT"
+    # The code's "ha" alternates (multi-address failover), one -alt-host per address.
+    if [[ -n $S_EXTRA_ADDRESS ]]; then
+        for address in ${S_EXTRA_ADDRESS//,/ }; do
+            printf '%s\n' -alt-host "$address"
+        done
+    fi
     if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
         printf '%s\n' -sni "$(server_name)"
     else
@@ -807,6 +827,10 @@ cmd_add_client() {
         allowed+=,$ipv6/128
         payload_arguments+=(-payload-address "$ipv6/128")
     fi
+    local extra
+    for extra in ${S_EXTRA_ADDRESS//,/ }; do
+        payload_arguments+=(-payload-alt-host "$extra")
+    done
     server_key=$(wg show "$WG_IF" public-key) || die "could not read the server's WireGuard public key"
     if [[ -n $S_DOMAIN$S_WILDCARD_DOMAIN ]]; then
         payload_arguments+=(-payload-sni "$(server_name)")

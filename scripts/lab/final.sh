@@ -89,7 +89,7 @@ EXTRA_ROWS=${EXTRA_ROWS:-"
 # final-idle.sh: 0.6 h estimated (N=3 repetitions side by side, three 600 s phases each, ≈32 min, plus the build;
 # a 20 s smoke took 2.7 min); needs the hysteria binary (CUVEN_HYSTERIA_BIN or build-rivals.sh's BIN).
 STANDALONE=${STANDALONE:-"
-  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5
+  final-idle.sh:0.6 final-block.sh:1.0 final-tell.sh:0.5 final-ipblock.sh:0.1
 "}
 # ---------------------------------------------------------------------------------------------------------------
 
