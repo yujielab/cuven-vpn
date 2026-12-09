@@ -11,7 +11,9 @@ import (
 // passed StartWireGuard's highSecurity as profile.strict (智能 or 高安全), so 智能 ran exactly as 高安全. With the
 // mode set:
 //   - 高安全 is exactly as before (highSecurity true).
-//   - 智能 is relay-blind and runs its carrier engine (smart.go). Every default runs in 智能 except the ones
+//   - 智能 is relay-blind (the relay process terminates nothing and forwards WireGuard ciphertext; the VPS's own
+//     WireGuard still decrypts and routes, so the host sees destinations in every mode) and runs its carrier engine
+//     (smart.go). Every default runs in 智能 except the ones
 //     smartExclusions lists, each with its reason. Its packet policy stays 高安全's (plain DNS refused, inbound
 //     filtered: device-side privacy, no relay involvement), and 后量子前向安全 stays in the carrier.
 //   - 标准 runs every default.

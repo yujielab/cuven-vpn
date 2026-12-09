@@ -16,7 +16,7 @@ Evidence is in-process or from earlier lab runs. The single final lab run decide
 
 | | 标准 | 智能 | 高安全 |
 |---|---|---|---|
-| Relay terminates TCP/UDP | yes | no (relay-blind) | no |
+| Relay terminates TCP/UDP | yes | no (the relay process forwards WireGuard ciphertext; the VPS's WireGuard still sees destinations, as in every mode) | no |
 | Packet policy (plain DNS refused, inbound filtered) | no | yes | yes |
 | 0-RTT, ACK shaping, loss repair, flow duplication, 自动 CC, carrier engine | yes | yes | no |
 | PQ rotation | alongside the first handshake | alongside, in the carrier only | before the handshake, fail-closed when granted |
