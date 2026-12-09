@@ -139,7 +139,13 @@ func waitUntil(t time.Time) {
 	if d := time.Until(t) - 1500*time.Microsecond; d > 0 {
 		time.Sleep(d)
 	}
-	for time.Now().Before(t) {
+	// Bounded: a clock that does not advance while this spins (testing/synctest's) must not livelock it; in real
+	// time the wait ends long before 10000 rounds.
+	for spins := 0; time.Now().Before(t); spins++ {
+		if spins >= 10000 {
+			time.Sleep(time.Until(t))
+			return
+		}
 		runtime.Gosched()
 	}
 }

@@ -80,6 +80,9 @@ func drawGap(deciles []int) time.Duration {
 	return time.Duration(lo+mrand.IntN(hi-lo+1)) * time.Microsecond
 }
 
+// yieldSpins bounds a yielding wait before it sleeps the rest: in real time the wait ends long before it.
+const yieldSpins = 10000
+
 // sendBrowserGET sends the flight's second datagram: a Chromium GET-sized PING, a Chromium-like gap after the
 // released Finished's datagram (patch 55's PadPing). It runs on its own goroutine, so nothing waits for it.
 func sendBrowserGET(conn interface{ PadPing(int) }) {
@@ -89,7 +92,12 @@ func sendBrowserGET(conn interface{ PadPing(int) }) {
 	if d := time.Until(due) - 1500*time.Microsecond; d > 0 {
 		time.Sleep(d)
 	}
-	for time.Now().Before(due) {
+	// Bounded (yieldSpins): a clock that does not advance while this spins (testing/synctest's) must not livelock it.
+	for spins := 0; time.Now().Before(due); spins++ {
+		if spins >= yieldSpins {
+			time.Sleep(time.Until(due))
+			break
+		}
 		runtime.Gosched()
 	}
 	conn.PadPing(chromiumGETSize())

@@ -674,9 +674,10 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			}
 			defer rotator.clear()
 		}
-		// early: rotate before the first handshake (PQPresharedKeyRotation, or PQEarlyIfGranted with the grant).
-		early := cfg.PQPresharedKeyRotation || cfg.PQEarlyIfGranted && rotator != nil
-		if early {
+		// pqEarly: rotate before the first handshake (PQPresharedKeyRotation, or PQEarlyIfGranted with the grant). Not
+		// "early", which is the speculative opening's flag in the enclosing scope (shapeACKs below reads it).
+		pqEarly := cfg.PQPresharedKeyRotation || cfg.PQEarlyIfGranted && rotator != nil
+		if pqEarly {
 			// Fail closed: no rotation, no WireGuard packet.
 			if rotator == nil {
 				return errPQRotation
@@ -699,7 +700,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				return errors.New("could not configure WireGuard peer")
 			}
 		}
-		alongside := rotator != nil && cfg.PQRotateAlongside && !early
+		alongside := rotator != nil && cfg.PQRotateAlongside && !pqEarly
 		if alongside {
 			// pq_alongside.go: its own copy of the keys, since rotator is cleared when Open returns.
 			r := *rotator
@@ -738,7 +739,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				peer.SendKeepalive()
 			}
 		}
-		if rotator != nil && !early && !alongside {
+		if rotator != nil && !pqEarly && !alongside {
 			// A relay may still hold a rotated key for this device from a
 			// session with the switch on: restore the static key when the first
 			// handshake is slow to come. The goroutine has its own copy of the
@@ -797,7 +798,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			t.device.Close()
 		}
 		applied = true
-		if early {
+		if pqEarly {
 			periodic := *rotator
 			periodic.dh, periodic.static = bytes.Clone(rotator.dh), bytes.Clone(rotator.static)
 			crash.Go("wg/tunnel:666 t.rotatePeriodically", func() { t.rotatePeriodically(lifetime, &periodic, keys.public) })
