@@ -145,3 +145,128 @@ over its first second, with 210 lost packets.
 
 The lab discards its 5 s warm-up, so startup shows only in measures without warm-up, such as page loads, short
 flows and RPM.
+
+## 8. Against the better HY2 row (rome-goodput2, SGT 2026-12-09)
+
+The copy bar compares Rome with the better of HY2-bbr and HY2-brutal in each cell. Sections 4–7 compared with an
+HY2 shape running BBRv1. On the bulk cells the better row is Brutal, and the lab already has it at the line.
+
+### 8.1 What the lab archive says
+
+The archive's matrix-final A run (80b7b415, `core/internal/fieldlab/results/matrix-final/a/`, n=10, hysteria
+v2.14.0) gives these Mbit/s. The payload ceiling is 19.23.
+
+| Path | HY2-brutal down / up | HY2-bbr down / up |
+|---|---|---|
+| clean | 19.2 [19.2, 19.3] / 19.1 | 18.7 / 18.6 |
+| loss1 | 19.1 / 19.1 | 18.9 / 19.0 |
+| loss10 | 19.1 [19.0, 19.1] / 19.0 | 17.2 / 17.2 |
+
+The rome-t1-bulk run (fe3e2b23) agrees: Brutal 19.14 down and 19.13 up at loss10.
+
+The emulated link (advlab/emulate) applies its stages in this order: random loss, then the policer, then the
+drop-tail queue (1 BDP), then the delay. Brutal is configured at the path's rate (configs/protocols.go). Brutal's
+rate counts QUIC packet bytes, not IP or UDP headers, so it overshoots the line by about 2 %, fills the queue
+(79 ms) and pays its own overflow back through the ack rate. The line stays busy whatever the loss, so Brutal
+reaches the ceiling on every bulk path. **Clean and lossy bulk are capped cells: no sender can lead Brutal by 5 %
+there.**
+
+### 8.2 Why HY2-bbr is about 3 % short on a clean path
+
+HY2-bbr runs BBRv1, a port of quic-go's. Every 10 s it enters PROBE_RTT: four packets in flight for 200 ms plus
+about one RTT. That is roughly 280 ms at near-zero rate in every 10 s, or about 2.8 % of the line, which is all of
+its shortfall (18.66 against 19.23 in the emulation, 18.7 against 19.2 in the lab).
+
+Rome's `cc-rttconfirm` renews the minimum RTT from samples within 1/32 of it, so Rome skips PROBE_RTT while the
+queue is seen empty. That explains the +2.5 % against HY2-bbr in §6, but it is no lead against Brutal: in the
+emulation Brutal measures 19.13 down and Rome 19.25, which is +0.7 %, within the ceiling's noise.
+
+### 8.3 In-process loss paths with the real stacks (TestGoodputLoss)
+
+`internal/romegoodput/loss_sim_test.go` runs the following rows over Cuven Sim, with Bernoulli loss each way
+before the queue as the lab drops it:
+
+- HY2-brutal: a port of Hysteria's Brutal at the line's rate, with its 5-slot ack rate, 0.8 floor and 2×BDP window;
+- HY2-bbr;
+- Rome's final row before this work;
+- Rome's final row now.
+
+It reproduces the lab: Brutal 18.9–19.15 and HY2-bbr 16.9–17.0 at loss10.
+
+The table gives n=8 paired seeds, as Mbit/s and as the difference against Brutal with its 95 % CI. "before" is
+the old final row. "+ackdec-loss,bias3" is this branch's final row: quic-go patch 52 plus `cc-lt-bias=3`.
+
+| Path | Dir | Brutal | before | + ackdec-loss | + bias3 | + ackdec-loss, bias3 | no ackdec + bias3 |
+|---|---|---|---|---|---|---|---|
+| clean | down | 19.13 | +0.66 % [0.37, 0.95] | +0.72 % | +0.65 % | **+0.72 % [0.43, 1.00]** | +0.72 % |
+| clean | up | 18.97 | +1.26 % | +1.33 % | +1.26 % | **+1.33 % [1.00, 1.65]** | +1.33 % |
+| loss1 | down | 19.08 | +0.94 % | +1.03 % | +0.85 % | **+0.98 % [0.54, 1.41]** | +1.00 % |
+| loss1 | up | 18.91 | +1.32 % | +1.65 % | +1.44 % | **+1.69 % [1.05, 2.32]** | +1.68 % |
+| loss3 | down | 19.02 | +0.61 % | +1.04 % | +0.86 % | **+0.95 % [0.52, 1.39]** | +1.06 % |
+| loss3 | up | 18.90 | +1.07 % | +1.27 % | +1.30 % | **+1.58 % [0.38, 2.79]** | +1.68 % |
+| loss10 | down | 19.15 | −2.86 % [−4.29, −1.44] | −1.02 % | −1.94 % | **−0.77 % [−1.89, 0.35]** | −0.25 % |
+| loss10 | up | 19.10 | −2.72 % [−3.36, −2.09] | −2.55 % | −1.62 % | **−0.55 % [−1.29, 0.18]** | −0.31 % |
+
+Secondary metrics, Rome's final row against Brutal:
+- Queue (SRTT − min RTT): 6–19 ms against 79 ms at every loss level; it was 5–11 ms before bias3.
+- Bytes sent per payload byte: 1.143 against 1.256 at loss10; 1.06 against 1.16 at loss3; 1.022 against 1.120
+  clean. Brutal sends its overflow and the ack rate's overshoot for nothing.
+
+Policed path (10 Mbit/s token bucket on 50 Mbit/s, n=6): every row gets the token rate (Rome 9.65, Brutal 9.39–9.44,
+HY2-bbr 9.46). Rome sends 1.19–1.21 bytes per payload byte, Brutal 7.4–7.5.
+
+The run also showed that patch 19's pacing guard took a zero deadline as later than every check under synctest,
+whose monotime is negative, so the run loop spun (seed 2006). Patch 52 makes zero mean "now". The production
+clock is positive, so the relay never spun there.
+
+### 8.4 The two changes, both off by default
+
+- **`ackdec-loss` (quic-go patch 52, client and relay).** ACK decimation pauses while at least 1 % of a
+  256-packet window of the peer's packet numbers is missing, so every second ack-eliciting packet is
+  acknowledged again until a window with fewer. Decimated ACKs cost a BBR sender about 2 % of the line at 10 %
+  loss.
+  - quic-go skips at most one packet number per 256, so a clean path never pauses: clean behaviour and relay CPU
+    are unchanged.
+  - Reordering counts as gaps, so a path that reorders 1 % of packets acknowledges as quic-go's default.
+- **`cc-lt-bias=3` (existing switch, now in the final row).** losstol paces 3 % above the compensated rate while it
+  pays random loss back. That keeps a few milliseconds queued against random shortfalls of arrivals.
+  - In romecc's simulation (n=12) loss10 goes from 0.9896 to 0.9938 of the line with loss before the bottleneck,
+    and from 0.9988 to 0.9989 with loss after it.
+  - Cost: in the simulation the mean queue at loss rises from 1.5–3.2 ms to 7–8 ms, and simulated RPM falls from
+    721–736 to 683–688 (Brutal 616–697, HY2-bbr 743). Under a policer at 3 % loss the bytes per delivered byte rise
+    from 1.16 to 1.20 (Brutal at the line's rate: 6.25).
+  - A clean path has no floor, so nothing changes there.
+
+Tried and dropped:
+- A loss probe held until a queue covers it (`ProbeOnQueue`): at n=12 it is within noise of bias3 alone.
+- `cc-lt-probe=0`, which reaches 0.997 in the simulation: it gives up the policer guard.
+- `cc-lt-bias=5`: no better than 3.
+
+### 8.5 H3 in the tunnel, corrected
+
+udpfec's envelope is 9 B per payload, not 15 as §6 modelled: rome.FECFlowID is 0, a 1-byte varint. Each part
+counts as follows:
+- quarter stream ID: 1 B;
+- FEC flow ID: 1 B;
+- kind: 1 B;
+- sequence number: 4 B;
+- TLV length: 1 B;
+- flow ID: 1 B.
+
+With the lab's 1280 TUN a full packet carries:
+- 1252 B of inner payload (1223 B of goodput behind the inner QUIC header);
+- the DATAGRAM type: 1 B;
+- the envelope: 9 B;
+- the outer short header with the persona's 8-byte CID: 11 B;
+- the AEAD tag: 16 B;
+- the IP and UDP headers: 28 B.
+
+That makes 1317 B on the wire, and a ceiling of 18.57 Mbit/s.
+
+In the emulation (n=3) Rome all-on gets 18.57 against HY2-shape's 17.94, which is +3.5 %. HY2's own packet ceiling
+is about 18.4 (a 24 B header); its BBRv1 PROBE_RTT costs it the rest. Sending udpfec's envelope only on lossy paths
+would add about 0.5 % (18.67, +4.1 %); it is not built.
+
+Against the lab's measured HY2 in-tunnel H3 (smoke, n=1: 17.7 bbr, 17.6 brutal), 18.57 would be +5 % to +5.5 %. A
+5 % lead in this cell therefore depends on HY2 measuring in the lab as it did in the smoke; the physics leaves no
+margin beyond that.

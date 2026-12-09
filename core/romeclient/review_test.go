@@ -163,7 +163,8 @@ func TestCloseDuringStart(t *testing.T) {
 	ctrl := <-c.opened
 	_ = s.Close()
 	answer(ctrl, http.StatusOK)
-	if err := <-started; err == nil {
+	// With pipelining (built in) Start may already have returned at the offer; without it, it fails after Close.
+	if err := <-started; err == nil && !s.pipeline {
 		t.Fatal("Start returned nil after Close")
 	}
 	select {
@@ -713,6 +714,7 @@ func TestEarlyBlackHoleFallsBackToT(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatal(err)
 	}
+	waitInstalled(t, s)
 	if st := s.Stats(); st.Carrier != CarrierT {
 		t.Fatalf("carrier %v, want t", st.Carrier)
 	}

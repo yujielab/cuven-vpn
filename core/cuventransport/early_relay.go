@@ -264,6 +264,7 @@ type onceCache[K comparable] struct {
 	ring     []onceEntry[K]
 	head     int // the oldest entry
 	n        int
+	size     int // the most entries kept: ring grows to it as entries arrive (it starts small)
 	seen     map[K]struct{}
 }
 
@@ -272,8 +273,22 @@ type onceEntry[K comparable] struct {
 	at  time.Time
 }
 
+// newOnceCache keeps up to size entries. Its memory grows with the entries kept, not with size: a relay that
+// sees few early connections keeps a small cache (a cache sized up front was about 6 MB of a relay's heap).
 func newOnceCache[K comparable](size int) *onceCache[K] {
-	return &onceCache[K]{ring: make([]onceEntry[K], size), seen: make(map[K]struct{}, size)}
+	return &onceCache[K]{ring: make([]onceEntry[K], min(size, onceCacheStart)), size: size, seen: make(map[K]struct{})}
+}
+
+// onceCacheStart is a new cache's ring.
+const onceCacheStart = 64
+
+// grow doubles a full ring, up to size, keeping the entries oldest first.
+func (c *onceCache[K]) grow() {
+	ring := make([]onceEntry[K], min(c.size, 2*len(c.ring)))
+	for i := range c.n {
+		ring[i] = c.ring[(c.head+i)%len(c.ring)]
+	}
+	c.ring, c.head = ring, 0
 }
 
 type onceResult int
@@ -305,6 +320,9 @@ func (c *onceCache[K]) admitOrFull(key K, now time.Time) onceResult {
 	}
 	if _, ok := c.seen[key]; ok {
 		return onceSeen
+	}
+	if c.n == len(c.ring) && len(c.ring) < c.size {
+		c.grow()
 	}
 	if c.n == len(c.ring) {
 		return onceFull

@@ -399,7 +399,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
 	}
-	if d, ok := romeProbeCeiling(); ok {
+	if d, ok := romeProbeCeiling(); ok && opts.Rome != nil { // a relay that serves Rome
 		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
 	}
 	config.ProbeSplit = opts.ProbeSplit // quic-go patch 46 (outage_recover.go)
@@ -443,7 +443,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
 		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
 		config.Allow0RTT = opts.Rome.opts.EarlyData
-		romeGoodputQUIC(config) // rome_goodput.go: experiment switches, off by default
+		romeGoodputQUIC(config) // rome_goodput.go: Rome's goodput switches (built-in and experimental)
 	}
 	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a
@@ -1473,6 +1473,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		} else {
 			trm = h.hub.tcpTerm.newSession(ctx, bearer)
 		}
+		trm.repeat.Store(granted.bits.Has(NegDup)) // LOSSY-E's flow-start copy, on its CONNECT streams too
 		if granted.bits.Has(NegUtm) && h.hub.udpTerm != nil {
 			trm.grantUDP(h.hub.udpTerm) // UDP-TERM (udp_term.go): before the session is visible to its requests
 		}
