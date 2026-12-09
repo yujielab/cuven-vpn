@@ -585,9 +585,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 try engine.setTransportPreference(connection.profile.transportPreference.coreValue)
                 // 连接前先确认目标 (实验性): Rome's flows are established only once CONNECT is answered.
                 engine.setDialFirst(dialFirst)
-                // 隧道拥塞控制 (实验性): the engine applies it only over Solomon's HTTPS/3. Not a reason to
-                // fail the connection: an engine that refuses keeps NewReno.
-                try? engine.setTunnelCC(tunnelCC)
+                // 隧道拥塞控制 (实验性): only a choice the user made. With none (mode 0) the engine keeps its own
+                // default, 自动 (core/mobile defaultTunnelCC), which is what the lab measures. The engine applies it
+                // only over Solomon's HTTPS/3. Not a reason to fail the connection: an engine that refuses keeps
+                // its default.
+                if tunnelCC != 0 { try? engine.setTunnelCC(tunnelCC) }
                 // 唤醒后立即重连 (实验性, DESIGN19 REL-B): the core owns the wake redial.
                 engine.setWakeRedial(wakeRedial)
                 // Each protocol's resumption state, bound by the core to its own server and key, and
@@ -1444,7 +1446,8 @@ private final class Session {
     let alwaysOn: Bool
     /// The configuration's routing flags, for the protection facts in `cuven.stats.v1`.
     let routing: TunnelRoutingPolicy
-    /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
+    /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 when nothing was chosen (the engine's
+    /// default, 自动, is not set from here).
     var tunnelCC: Int64 = 0
     /// The ids ExperimentalSet turned on for this session (saved ones and 对比测试's arm).
     var experimentsOn: [String] = []
