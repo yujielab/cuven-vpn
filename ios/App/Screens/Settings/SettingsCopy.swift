@@ -5,6 +5,18 @@ import Foundation
 // sits behind ⓘ. They follow APP.md's copy rules. Plain values only, so the tests check the words on
 // every platform.
 
+/// 设置 › 高级 › 自动连接, shown only for a profile from before that still uses it.
+enum AutoConnectCopy {
+    static func detail(_ mode: AutoConnect) -> String {
+        switch mode {
+        case .off: "只在你点「连接」时连接。"
+        case .all: "在任何网络上自动连接。"
+        case .wifi: "连上 Wi-Fi 时自动连接，其他网络上断开。"
+        case .cellular: "用蜂窝网络时自动连接，其他网络上断开。"
+        }
+    }
+}
+
 /// 设置 › 高级 › DNS. 「已保存的自定义 DNS」 is offered only while a profile from an earlier version
 /// carries it; choosing a preset replaces it for good.
 enum DNSCopy {

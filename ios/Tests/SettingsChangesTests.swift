@@ -129,4 +129,16 @@ final class SettingsChangesTests: XCTestCase {
             XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: base, draftDiffers: true), [field], "\(field)")
         }
     }
+
+    /// 自动连接 has no row of its own any more; it shows in 高级 only while a profile from before still
+    /// uses it, so a setting that is on is never hidden.
+    func testAutoConnectShowsOnlyWhileItIsUsed() {
+        XCTAssertFalse(SettingsChanges.showsAutoConnect(alwaysOn: false, draft: .off, saved: .off))
+        XCTAssertFalse(SettingsChanges.showsAutoConnect(alwaysOn: false, draft: .off, saved: nil))
+        XCTAssertTrue(SettingsChanges.showsAutoConnect(alwaysOn: false, draft: .wifi, saved: .wifi))
+        // Switched to 关闭 but not saved yet: the row stays, with its dot.
+        XCTAssertTrue(SettingsChanges.showsAutoConnect(alwaysOn: false, draft: .off, saved: .cellular))
+        // 始终开启 decides while it is on.
+        XCTAssertFalse(SettingsChanges.showsAutoConnect(alwaysOn: true, draft: .wifi, saved: .wifi))
+    }
 }

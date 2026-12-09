@@ -79,6 +79,13 @@ struct SettingsValues: Equatable, Sendable {
 }
 
 enum SettingsChanges {
+    /// 设置 › 高级 › 自动连接 shows only where it still does something or was just changed: 始终开启
+    /// off, and 自动连接 on in the draft or in the saved profile (so a row switched to 关闭 stays, with
+    /// its dot, until it is saved). A setting that is on is never hidden.
+    static func showsAutoConnect(alwaysOn: Bool, draft: AutoConnect, saved: AutoConnect?) -> Bool {
+        !alwaysOn && (draft != .off || (saved ?? .off) != .off)
+    }
+
     /// The rows whose draft value differs from the saved one.
     ///
     /// - Parameters:

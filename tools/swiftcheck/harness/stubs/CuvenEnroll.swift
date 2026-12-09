@@ -33,15 +33,3 @@ public func MobilemodulesHistory() -> String { "[]" }
 public func MobilemodulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
 public func MobilemodulesSourceDefault() -> String { "" }
 public func MobileromeLinkSummary(_ link: String?, _ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
-
-// SPEC11 §5: core/mobilespeed (the relay segment of the speed test), as gobind spells it:
-// - (nullable MobilespeedRelaySpeedTest*)MobilespeedNewRelaySpeedTest(void);
-// - (BOOL)start:(NSString* _Nullable)paramsJSON error:(NSError* _Nullable* _Nullable)error;
-// - (NSString* _Nonnull)snapshot; - (void)stop;
-open class MobilespeedRelaySpeedTest: NSObject {
-    public override init() {}
-    open func start(_ paramsJSON: String?) throws {}
-    open func snapshot() -> String { "" }
-    open func stop() {}
-}
-public func MobilespeedNewRelaySpeedTest() -> MobilespeedRelaySpeedTest? { MobilespeedRelaySpeedTest() }

@@ -12,7 +12,9 @@ import UserNotifications
 /// 4. 关于: 诊断, 隐私说明, 开源许可, 版本. Tapping 版本 seven times shows 5.
 /// 5. 开发者 (hidden; `DeveloperMenu`): 实验性功能 and 对比测试, the owner's field tools. Shown once
 ///    unlocked, and whenever an experiment is on in the draft, so a switch that is on is never hidden.
-/// 自动连接 is gone: 始终开启 covers it, and turning 始终开启 off sets the draft's 自动连接 to 关闭.
+/// 自动连接 is covered by 始终开启. Its row shows (first in 高级) only for a profile from before that
+/// still uses it, 始终开启 off and 自动连接 on, so a setting that is on is never hidden
+/// (`SettingsChanges.showsAutoConnect`).
 ///
 /// The VPN rows edit the draft, which the floating bar saves exactly as before (SaveBar.swift):
 /// a switch can only make a code's requirements stricter, a forced switch shows on while the
@@ -241,18 +243,42 @@ struct SettingsView: View {
             description: "断线时也不会漏出流量",
             badge: .recommended,
             info: "在所有网络上自动连接。断线时流量先暂停，恢复后再发出，不会绕过 VPN。",
-            isOn: Binding(
-                get: { vpn.alwaysOn },
-                set: { on in
-                    vpn.alwaysOn = on
-                    // 自动连接 has no row any more: without 始终开启, the app connects when asked.
-                    if !on { vpn.autoConnect = .off }
-                }
-            ),
+            isOn: $vpn.alwaysOn,
             lock: lock,
             disabledReason: heldOn && lock == .none ? "连接时保持开启。点「断开连接」可以关闭。" : nil,
             changed: changed(.alwaysOn)
         )
+    }
+
+    private var showsAutoConnect: Bool {
+        SettingsChanges.showsAutoConnect(alwaysOn: vpn.alwaysOn, draft: vpn.autoConnect,
+                                         saved: vpn.configuredProfile?.autoConnect)
+    }
+
+    private var autoConnectRow: some View {
+        let paused = vpn.autoConnectPaused && vpn.autoConnect != .off
+        return PanelMenuRow(
+            "自动连接",
+            description: paused ? "手动断开后已暂停。保存设置或重新连接即可恢复。" : "旧版设置。开启「始终开启」可代替它",
+            descriptionTone: paused ? .warning : nil,
+            value: vpn.autoConnect.title,
+            lock: lock,
+            changed: changed(.autoConnect)
+        ) {
+            ForEach(AutoConnect.allCases) { mode in
+                Toggle(isOn: Binding(
+                    get: { vpn.autoConnect == mode },
+                    set: { isOn in
+                        guard isOn, vpn.autoConnect != mode else { return }
+                        vpn.autoConnect = mode
+                        selectionHaptics += 1
+                    }
+                )) {
+                    Text(mode.title)
+                    Text(AutoConnectCopy.detail(mode))
+                }
+            }
+        }
     }
 
     private var dnsRow: some View {
@@ -290,7 +316,7 @@ struct SettingsView: View {
 
     /// The rows 高级 folds away.
     private static let advancedFields: Set<SettingsField> = [
-        .transportPreference, .dns, .highSecurity, .postQuantum, .blockLAN, .preventBypass, .obfuscation,
+        .autoConnect, .transportPreference, .dns, .highSecurity, .postQuantum, .blockLAN, .preventBypass, .obfuscation,
         .trackerBlocking,
     ]
 
@@ -300,6 +326,9 @@ struct SettingsView: View {
                 advancedHeader
                 if advanced.expanded {
                     VStack(alignment: .leading, spacing: 0) {
+                        if showsAutoConnect {
+                            autoConnectRow
+                        }
                         transportRow
                         dnsRow
                         securityRows
