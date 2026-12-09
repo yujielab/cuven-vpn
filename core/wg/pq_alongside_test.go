@@ -67,7 +67,6 @@ func TestPQRotateAlongsideWithoutGrant(t *testing.T) {
 	itestOpenUntilEnd(t, client)
 }
 
-
 // TestPQEarlyIfGranted (高安全's built-in): with the grant the rotation runs before the first handshake, so the
 // first handshake already uses the rotated key; without it the session connects on the static key.
 func TestPQEarlyIfGranted(t *testing.T) {

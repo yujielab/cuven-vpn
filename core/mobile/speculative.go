@@ -7,7 +7,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
-// The speculative first flight (r18 cold connect; wg/tcpterm_speculative.go; off by default). With the switch on,
+// The speculative first flight (r18 cold connect; wg/tcpterm_speculative.go; built in, on by default: wg/builtin.go). With the switch on,
 // in 标准模式 with TCP 加速 on the HTTP/3 carrier, to a server that granted it last time, a Cuven Solomon start
 // returns as soon as the connection to the server is authenticated, and the device's first TCP connections leave in
 // the same flight as the carrier request: one round trip less to the first byte after a cold start. Until the
@@ -20,7 +20,7 @@ import (
 // relayGrantedSpeculative is SetRelayGrantedSpeculative's value, process-wide, read at each Cuven Solomon start.
 var relayGrantedSpeculative atomic.Bool
 
-// SetSpeculativeFirstFlight turns the speculative first flight on or off for the next start. Off by default.
+// SetSpeculativeFirstFlight turns the speculative first flight on or off for the next start. On by default (built in, 标准 only: it needs TCP 加速).
 func SetSpeculativeFirstFlight(on bool) {
 	quiet()
 	wg.SetSpeculativeFirstFlight(on)

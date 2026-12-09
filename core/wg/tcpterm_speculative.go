@@ -11,7 +11,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// The speculative first flight (r18 cold connect, 实验性, off by default; SetSpeculativeFirstFlight).
+// The speculative first flight (r18 cold connect, built in, on by default: builtin.go; SetSpeculativeFirstFlight).
 //
 // A cold connect spends three round trips before the first byte of the device's first TCP connection: the QUIC
 // handshake; the CONNECT-UDP request with the probe and the WireGuard initiation; and that connection's TCP-TERM

@@ -128,8 +128,13 @@ func (o *Options) defaults() {
 // InstallerRelayArgs are the relay flags a new install of scripts/vps/cuven-install.sh adds by default that change
 // what a session gets (03c51d21: TCP termination, 0-RTT early data and flow duplication on; the TCP decoy as the
 // unit runs it). Every Solomon row gets them unless it says installer:0, so the matrix measures what users run. The
-// relay-wide controller stays NewReno and no -tunnel-cc-allow is set, as in a default install.
-var InstallerRelayArgs = []string{"-tcp-decoy=true", "-tcp-termination", "-early-data", "-flow-duplication"}
+// relay-wide controller stays NewReno and no -tunnel-cc-allow is set, as in a default install. UDP termination and its
+// loss repair follow TCP termination (built into 标准, SGT 12/9). -pq-psk-rotation is left out: the lab's relay has
+// no root helper, so a rotation could not complete (its connect cost is measured in process, wg TestPQConnectTimeCell).
+// The relay's own built-in defaults (-browser-answer, -handshake-replay, -cover-pause-silent,
+// -tcp-termination-speculative, -solomon-cc, -down-losstol) need no flag.
+var InstallerRelayArgs = []string{"-tcp-decoy=true", "-tcp-termination", "-udp-termination", "-udp-termination-fec",
+	"-early-data", "-flow-duplication"}
 
 // ParseSolomon parses DefaultSolomon's format.
 func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
@@ -207,7 +212,13 @@ func ParseSolomon(spec, relay string) ([]speed.Protocol, error) {
 			}
 		}
 		if installer {
-			m.RelayArgs = append(slices.Clone(InstallerRelayArgs), m.RelayArgs...)
+			args := slices.Clone(InstallerRelayArgs)
+			if m.Smart {
+				// 智能 is never granted UDP-TERM (relay-blind): leave out the installer flags it cannot use, as a
+				// 智能 row leaves out the switches it refuses (smart.go).
+				args = slices.DeleteFunc(args, func(a string) bool { return SmartRefuses("relay", a) != "" })
+			}
+			m.RelayArgs = append(args, m.RelayArgs...)
 		}
 		m.AppExperiments = appExp
 		m.Note = "Solomon mode " + label

@@ -47,7 +47,7 @@ type coverLink interface {
 	innerIdle() bool
 }
 
-// idleKeepers is the 实验性 idle-keeper switch (EnableIdleKeepers), off by default.
+// idleKeepers is the idle-keeper switch (EnableIdleKeepers), built in and on by default (builtin.go; not 高安全: mobile row).
 var idleKeepers atomic.Bool
 
 // idleRampMin and idleRampMax bound the randomized ramp over which the keepers widen after the idle boundary.
@@ -59,7 +59,7 @@ var idleRampMin, idleRampMax = 30 * time.Second, 120 * time.Second
 // today's ranges to cover.IdleKeeperMin–IdleKeeperMax; at the end of the ramp the WireGuard keepalive is the single
 // keeper (it refreshes the relay session, QUIC's idle timer and the NAT binding alike), and the QUIC keeper's cover
 // stops. The first inner packet returns both to today's ranges at once. The connect and idle-end episodes are
-// unchanged. Off by default: it changes the idle rhythm, so it needs the classifier cells before it can be listed.
+// unchanged. On by default (built in, 标准 and 智能): 高安全 keeps today's idle rhythm (the mobile row excludes it).
 func EnableIdleKeepers(on bool) { idleKeepers.Store(on) }
 
 const (
