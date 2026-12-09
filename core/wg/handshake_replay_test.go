@@ -2,7 +2,10 @@ package wg
 
 import (
 	"context"
+	"encoding/base64"
+	"golang.zx2c4.com/wireguard/device"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,5 +75,56 @@ func TestHandshakeReplayOffWaitsForRekey(t *testing.T) {
 	t.Logf("replay off: first data %v after the start", took)
 	if took < 4*time.Second {
 		t.Fatalf("first data %v: the lost response did not cost WireGuard's retransmission (is the test dropping it?)", took)
+	}
+}
+
+// Two byte-identical initiations reaching the relay together (as flow-start duplication, or the coalesced handshake
+// beside the bind's own send, can produce) must not both reach wireguard-go: its replay check is not atomic with the
+// update, so both could be accepted with two responder indices and the session's data dropped (solomon-idle
+// 8d3d6558). The relay drops the unanswered copy (on by default): one response, and data flows.
+func TestDuplicateInitiationDroppedAtRelay(t *testing.T) {
+	var responses atomic.Int32
+	testDropReceived = func(payload []byte) bool {
+		if isWireGuardResponse(payload) {
+			responses.Add(1)
+		}
+		return false
+	}
+	t.Cleanup(func() { testDropReceived = nil; testDuplicateInitiation.Store(false) })
+	env := newTestEnv(t, true, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	client, err := Open(ctx, env.cfg, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+	public, err := base64.StdEncoding.DecodeString(env.cfg.PeerPublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key device.NoisePublicKey
+	copy(key[:], public)
+	peer := client.device.LookupPeer(key)
+	if peer == nil {
+		t.Fatal("no WireGuard peer")
+	}
+	// From here every initiation goes out twice at once, on the running carrier.
+	testDuplicateInitiation.Store(true)
+	for round := range 3 {
+		time.Sleep(3 * device.HandshakeInitationRate) // clear of the server's flood and replay limits
+		dropped := cuventransport.DuplicateInitiationsDropped.Load()
+		responses.Store(0)
+		peer.ExpireCurrentKeypairs()
+		for range 3 {
+			assertPacketRoundTrip(t, ctx, client, env.server.tun, "192.0.2.2", "198.51.100.8", 1280)
+		}
+		if got := cuventransport.DuplicateInitiationsDropped.Load() - dropped; got == 0 {
+			t.Fatalf("round %d: the relay dropped no duplicate initiation", round)
+		}
+		if got := responses.Load(); got != 1 {
+			t.Fatalf("round %d: %d handshake responses, want 1", round, got)
+		}
 	}
 }
