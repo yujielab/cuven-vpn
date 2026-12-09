@@ -2801,8 +2801,26 @@ test_installer_lock() {
 
 # ---- runner ----------------------------------------------------------------
 
+# test_extra_address checks that --extra-address embeds the "ha" alternates in codes, --no-extra-address drops
+# them, and a non-numeric alternate is refused (R18 multi-pinned-IP).
+test_extra_address() {
+    new_env extra_address
+    expect_status 0 install_cuven --host 203.0.113.10 --extra-address 198.51.100.7,198.51.100.8 --single-device
+    expect_status 0 ctl add-client phone --payload-only
+    local json
+    json=$(decode "$(cat "$env/out")")
+    expect_eq "$(sed -nE 's/.*"ha":\[([^]]*)\].*/\1/p' <<<"$json")" '"198.51.100.7","198.51.100.8"' "payload ha"
+    # Dropping the alternates removes "ha" from new codes.
+    expect_status 0 install_cuven --host 203.0.113.10 --no-extra-address --single-device
+    expect_status 0 ctl add-client phone2 --payload-only
+    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "ha present after --no-extra-address"
+    # A non-numeric alternate is refused at install (exit status 2).
+    expect_status 2 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain \
+        --host 203.0.113.10 --extra-address relay.example.com
+}
+
 tests=(
-    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation
+    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall

@@ -232,6 +232,18 @@ valid_exit_addresses() {
     done
 }
 
+# valid_extra_addresses accepts one or two comma-separated numeric IP addresses: the code's "ha" alternates for
+# multi-address IP-block failover. They need not differ in family (two IPv4 relays are fine); the payload encoder
+# checks that each is distinct from the host and one another.
+valid_extra_addresses() {
+    local list=$1 address count=0
+    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
+    for address in ${list//,/ }; do
+        valid_ip "$address" || return 1
+        ((count++ < 2)) || return 1
+    done
+}
+
 # exit_address_for prints the exit address of a family (4 or 6) from the list
 # $1, if any.
 exit_address_for() {
@@ -259,7 +271,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -281,6 +293,7 @@ load_settings() {
         hop_ports) [[ -z $value ]] || valid_port_range "$value" || die "$SETTINGS: invalid hop_ports" ;;
         r2_host) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid r2_host" ;;
         exit_address) [[ -z $value ]] || valid_exit_addresses "$value" || die "$SETTINGS: invalid exit_address" ;;
+        extra_address) [[ -z $value ]] || valid_extra_addresses "$value" || die "$SETTINGS: invalid extra_address" ;;
         version) [[ $value =~ ^[A-Za-z0-9._+-]*$ ]] || die "$SETTINGS: invalid version" ;;
         firewall) [[ $value =~ ^(none|ufw|firewalld)$ ]] || die "$SETTINGS: invalid firewall" ;;
         quic_cc) [[ $value =~ ^(|newreno|bbr1|bbr3)$ ]] || die "$SETTINGS: invalid quic_cc" ;;
@@ -319,6 +332,7 @@ load_settings() {
         wildcard_label) S_WILDCARD_LABEL=$value ;;
         wildcard_mode) S_WILDCARD_MODE=$value ;;
         exit_address) S_EXIT_ADDRESS=$value ;;
+        extra_address) S_EXTRA_ADDRESS=$value ;;
         rome) S_ROME=$value ;;
         rome_offered) S_ROME_OFFERED=$value ;;
         mirage) S_MIRAGE=$value ;;
@@ -616,6 +630,14 @@ Options:
                     IP from your provider; each must be an address of this
                     server, not --host
   --no-exit-address traffic leaves from the entry address again
+  --extra-address A[,A2]
+                    embed one or two extra numeric relay addresses in every
+                    code ("ha"), which the client races alongside --host for
+                    fast recovery if --host is IP-blocked. Unlike --exit-address
+                    these may be on other hosts (a second relay sharing the
+                    code's keys), so they are not checked against this server.
+                    Reissue codes after changing this (cuvenctl code show)
+  --no-extra-address  drop the stored extra addresses
   --pq-psk          experimental: let clients with 后量子前向安全 rotate
                     their WireGuard pre-shared key with ML-KEM-768 (off by
                     default; it passed its formal model and fault-injection
@@ -737,6 +759,7 @@ BBR3_GATE=0
 RELEASE_SIGNED_REQUIRED=0
 OPT_DECOY_DIR='' OPT_DECOY_URL='' OPT_NO_DECOY=0 OPT_HOP_PREFIX='' OPT_HOP_PORTS='' OPT_NO_HOP=0 OPT_R2_HOST='' OPT_NO_R2=0
 OPT_EXIT_ADDRESS='' OPT_NO_EXIT_ADDRESS=0
+OPT_EXTRA_ADDRESS='' OPT_NO_EXTRA_ADDRESS=0
 
 parse_args() {
     local option value
@@ -748,14 +771,14 @@ parse_args() {
             value=${option#*=}
             option=${option%%=*}
             ;;
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --extra-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
             (($# >= 2)) || usage_error "$option requires a value"
             value=$2
             shift
             ;;
         esac
         case $option in
-        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
+        --domain | --host | --port | --name | --version | --binary | --cuvenctl | --devices | --expires | --decoy-dir | --decoy-url | --hop-prefix | --hop-ports | --r2-host | --quic-cc | --tunnel-cc-allow | --exit-address | --extra-address | --wildcard-domain | --dns-provider | --dns-token-file | --wildcard-cert | --wildcard-key | --rome-turbo-mbps)
             [[ -n $value ]] || usage_error "$option requires a value"
             ;;
         esac
@@ -775,6 +798,7 @@ parse_args() {
         --hop-ports) OPT_HOP_PORTS=$value ;;
         --r2-host) OPT_R2_HOST=${value,,} ;;
         --exit-address) OPT_EXIT_ADDRESS=${value,,} ;;
+        --extra-address) OPT_EXTRA_ADDRESS=${value,,} ;;
         --quic-cc) OPT_QUIC_CC=${value,,} ;;
         --tunnel-cc-allow) OPT_TUNNEL_CC_ALLOW=${value,,} ;;
         --rome-turbo-mbps) OPT_ROME_TURBO=$value ;;
@@ -783,7 +807,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -795,6 +819,7 @@ parse_args() {
             --no-hop) OPT_NO_HOP=1 ;;
             --no-r2) OPT_NO_R2=1 ;;
             --no-exit-address) OPT_NO_EXIT_ADDRESS=1 ;;
+            --no-extra-address) OPT_NO_EXTRA_ADDRESS=1 ;;
             --pq-psk) OPT_PQ_PSK=1 ;;
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
             --peer-scrub) OPT_PEER_SCRUB=1 ;;
@@ -1165,6 +1190,19 @@ resolve_options() {
                 die "--exit-address $exit is the entry address (--host); the exit must be a second address of this server"
             host_has_address "$exit" ||
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
+        done
+    fi
+    # Multi-address failover alternates embedded in every code as "ha": up to two numeric relay addresses the
+    # client races alongside --host. --no-extra-address clears any stored list.
+    EXTRA_ADDRESS=${OPT_EXTRA_ADDRESS:-$S_EXTRA_ADDRESS}
+    ((OPT_NO_EXTRA_ADDRESS == 0)) || EXTRA_ADDRESS=''
+    if [[ -n $OPT_EXTRA_ADDRESS ]]; then
+        valid_extra_addresses "$OPT_EXTRA_ADDRESS" ||
+            usage_error "--extra-address takes one or two numeric IP addresses, separated by a comma"
+        local extra
+        for extra in ${OPT_EXTRA_ADDRESS//,/ }; do
+            [[ $extra != "${OPT_HOST:-$S_HOST}" ]] ||
+                die "--extra-address $extra is the primary address (--host); an alternate must be a different relay address"
         done
     fi
     DEFAULT_SITE=$S_DEFAULT_SITE
@@ -1593,6 +1631,7 @@ write_settings() {
         printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$EARLY_DATA"
+        printf 'extra_address=%s\n' "$EXTRA_ADDRESS"
         printf 'rome=%s\nrome_offered=%s\nrome_0rtt=%s\nrome_turbo_mbps=%s\n' "$ROME" "$ROME_OFFERED" "$ROME_0RTT" "$ROME_TURBO"
         printf 'mirage=%s\nmirage_strict=%s\n' "$MIRAGE" "$MIRAGE_STRICT"
         printf 'default_site=%s\n' "$DEFAULT_SITE"
