@@ -1650,6 +1650,11 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	var datagram [1 + MaxDatagramSize]byte
 	var rttUpdated time.Time
 	var capsule []byte
+	lossy := NewLossyMeter()
+	var lossStats func() (uint64, uint64)
+	if lossy != nil {
+		lossStats = ConnLossStats(c.conn)
+	}
 	for {
 		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
@@ -1675,6 +1680,8 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			} else {
 				_ = SendConnectUDP(c.writer, envelope)
 			}
+		case lossy.ReliableFor(len(envelope), time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
+			_, _ = SendConnectUDPCapsule(c.writer, envelope)
 		default:
 			_ = SendConnectUDP(c.writer, envelope)
 		}

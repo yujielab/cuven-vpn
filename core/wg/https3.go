@@ -808,17 +808,20 @@ func (s *https3Carrier) releaseWake() { s.queue.Release() }
 // sendSealed sends one sealed buffer (H1): the CONNECT-UDP prefix is written into its room and quic-go takes the
 // buffer (patch 31). A datagram too large for the path teaches the limiter the limit and goes as a capsule, as
 // SendConnectUDPPath sends it.
-func (s *https3Carrier) sendSealed(buf []byte, bypass bool) {
+func (s *https3Carrier) sendSealed(buf []byte, bypass, reliable bool) {
 	prefix := s.writer.prefix
 	quicvarint.Append(buf[:0], s.qsid)
 	buf[prefix-1] = 0 // context ID
-	err := s.owned.SendDatagramOwned(buf, bypass && s.bypassing())
-	tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
-	if !ok {
-		s.count(cuventransport.SentDatagram, err)
-		return
+	// reliable: a capsule whatever the size (CUVEN_R18_LOSSY_CAPSULE).
+	if !reliable {
+		err := s.owned.SendDatagramOwned(buf, bypass && s.bypassing())
+		tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
+		if !ok {
+			s.count(cuventransport.SentDatagram, err)
+			return
+		}
+		s.writer.learn(tooLarge)
 	}
-	s.writer.learn(tooLarge)
 	// The capsule carries the context ID and the envelope: buf[prefix-1:], behind its own header.
 	data := buf[prefix-1:]
 	var header [16]byte
@@ -884,6 +887,11 @@ func (s *https3Carrier) writeLoop() {
 	var rttUpdated time.Time
 	var popped uint64
 	var capsule []byte
+	lossy := cuventransport.NewLossyMeter() // CUVEN_R18_LOSSY_CAPSULE; nil: off
+	var lossStats func() (uint64, uint64)
+	if lossy != nil {
+		lossStats = cuventransport.ConnLossStats(s.conn)
+	}
 	for {
 		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
@@ -899,26 +907,29 @@ func (s *https3Carrier) writeLoop() {
 			}
 			s.queue.SetRTT(rtt)
 		}
+		reliable := !cover && lossy.ReliableFor(len(envelope), time.Now(), lossStats)
 		s.writeMu.Lock()
 		switch {
 		case tag&tagSealed != 0:
-			s.sendSealed(envelope, eligible)
+			s.sendSealed(envelope, eligible, reliable)
 		case cover:
 			// One QUIC DATAGRAM and never the capsule fallback; an envelope
 			// that does not fit teaches the limiter the limit and is
 			// dropped.
 			_ = s.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
+		case tag&tagStream != 0:
+			// R18 reliable carriage (reliable.go), ahead of the lossy capsule: the envelope goes as a capsule on the request stream.
+			if cuventransport.SendReliable(s.stream, envelope, s.reliableBacklog, s.ctx.Done(), &capsule) {
+				s.capsules.Add(1)
+			}
+		case reliable:
+			s.count(cuventransport.SendConnectUDPCapsule(s.writer, envelope))
 		case eligible && s.bypassing():
 			// Only envelopes the carrier manager marked eligible: Data
 			// carrying a WireGuard transport message with content (type 4,
 			// more than 32 bytes). Keepalives, handshakes, probes, cover,
 			// capsules and stream frames stay under the congestion window.
 			s.count(cuventransport.SendConnectUDPPath(bypassWriter{s.writer}, envelope))
-		case tag&tagStream != 0:
-			// R18 reliable carriage (reliable.go): the envelope goes as a capsule on the request stream.
-			if cuventransport.SendReliable(s.stream, envelope, s.reliableBacklog, s.ctx.Done(), &capsule) {
-				s.capsules.Add(1)
-			}
 		default:
 			s.count(cuventransport.SendConnectUDPPath(s.writer, envelope))
 		}
