@@ -102,3 +102,52 @@ TCP-TERM streams too. 高安全 has no TCP-TERM and never asks for dup, so its e
 | warm connect | udpblock | lead: the rivals do not run |
 | reconnect | clean, rtt150, rtt300 | physically tied at driver start + 1 RTT; Solomon at the floor (92 vs 93) |
 | reconnect | loss3, loss10 | the same flight as warm: the copy removes most of the +100 ms re-attempts; lead expected, same n caveat |
+
+## 6. Round 2 (lead, SGT 12/9 evening): the copy count, reconnect on the loss paths, n for the final run
+
+**Two copies** (`cuventransport.TCPTermRepeatCopies`, now 2; patch 38's `SetRepeatCopies`). Each copy leaves 8–15 ms
+after the one before, and the busy, acknowledgement and reset rules are checked before each.
+- Warm connect, 80 ms, 10 % loss, n=400 paired: 1 copy 92 ms, 2 copies 88 ms (−3.2 ± 2.7). Tails over 1.5 RTT:
+  16 → 3.
+- 3 % loss: unchanged (84 vs 84, n=200).
+- Page load at 20 Mbit/s, n=20 paired against no copy: +13.7 ± 2.0 kB (+0.65 %), time +12 ± 18 ms (within noise).
+- loss1: 1 % loss hits a 2–4 packet flight in about 4 % of connects. TUIC's clean and loss1 means are within 0.5 ms
+  (82.6, 83.1), so loss1 stays tied for both.
+- Margin at loss10: 88 against TUIC's archive 98.8 (n=10, one tail) is 11 %; against its expected ≈ 113 it is 22 %.
+  The in-process floor is about 2 ms above the lab's, so the lab estimate is ≈ 86–88.
+
+**Reconnect on the loss paths** (`wg TestReconnectLossLab`). The lab cell in process: cover granted,
+-cover-pause-silent, a 10 s outage, a new connection every 100 ms. The lab's driver start (≈ 10 ms) is not in it.
+n=20 per arm, alternated:
+
+| Path | 2 copies | no copy | paired (no copy − copies) | est. lab (+10) | TUIC archive |
+|---|---|---|---|---|---|
+| loss1, 80 ms | 83 | 87 | +4.4 ± 9.1 | ≈ 93 | 92.0 |
+| loss3, 80 ms | 85 | 97 | +11.7 ± 16.0 | ≈ 95 | 102.5 |
+| loss10, 80 ms | 92 (median 94) | 112 | +20.0 ± 21.4 | ≈ 102 | 101.7 (n=10, 1 tail; expected ≈ 110) |
+| rtt300, clean | 303 | 303 | −0.1 ± 0.3 | ≈ 313 | HY2 612; TUIC ≈ 310 expected |
+
+- Reconnect at rtt300 is a physical tie (1 RTT + 3 ms).
+- On the loss paths the copies remove the +100 ms re-attempts. Still, at loss10 half the runs pay one spacing
+  (median 94): after the outage the first flight carries more frames than a warm connect's. Against TUIC's archive
+  sample that is a tie. Against TUIC's expected tail rate it is a lead of about 7 %.
+
+**n for the final run** (Monte Carlo, 2000 trials). Models: TUIC as 2 loss-critical packets with PTO tails (archive
+costs: +165 ms at loss10, +330 at loss3, +100 in the reconnect cell). Solomon from the in-process distributions
+above. Power is the chance that the paired interval excludes 0 with a lead ≥ 5 %:
+
+| Cell | n=10 | n=30 | n=60 | n=150 |
+|---|---|---|---|---|
+| warm, loss10 | 6 % | 50 % | 91 % | 100 % |
+| warm, loss10, if TUIC tails at the archive's 10 % | 0 % | 7 % | 29 % | 79 % |
+| warm, loss3 | 0 % | 5 % | 28 % | 90 % |
+| reconnect, loss10 | 3 % | 33 % | 73 % | 99 % |
+| reconnect, loss3 | 0 % | 2 % | 14 % | 47 % (≈ 5 % expected lead: a tie in practice) |
+
+**Recommendation:** connect and reconnect only, on loss10 and loss3, at **n=60**, for the "Solomon all" and tuic-v5
+rows (the best rival in both cells).
+- Cost: (60 − 10) × 2 rows × (4 + 18) s × 1.1 × (2.0 + 1.33) ≈ 2.2 host-hours.
+- loss10 alone: ≈ 1.3 host-hours.
+- n=150 on loss10 alone (≈ 3.8 host-hours) is what makes warm loss10 decidable even if TUIC's tail rate is as low
+  as the archive's.
+- At n=10 neither cell can show a lead with the paired interval excluding 0, so the verdict would be a tie.
