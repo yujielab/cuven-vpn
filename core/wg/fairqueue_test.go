@@ -10,7 +10,7 @@ import (
 )
 
 // FQ-TUNNEL U end to end over HTTPS/3: with Config.FairQueue the client's packets pass the fair queue (two flows
-// seen), a bulk burst and a sparse flow's packet all reach the server, and nothing is lost on a clean path.
+// seen), and a sparse flow's packet reaches the server through a bulk burst, nearly all of which arrives too.
 func TestFairQueueTunnel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -55,7 +55,11 @@ func TestFairQueueTunnel(t *testing.T) {
 	}
 	counts := map[uint16]int{}
 	timeout := time.After(10 * time.Second)
-	for counts[1000] < bulk || counts[2000] < 1 {
+	// Loopback UDP drops datagrams when a receiver stalls behind a full socket buffer (the kernel's RcvbufErrors;
+	// seen under a loaded test run, 288 and 299 of 300 arrived). What this tests is the fair queue: both flows pass
+	// it and the sparse packet is not starved by the burst. So a few bulk datagrams may be lost; nearly all must
+	// arrive.
+	for counts[1000] < bulk*95/100 || counts[2000] < 1 {
 		select {
 		case port := <-got:
 			counts[port]++
