@@ -100,6 +100,7 @@ public func MobileModulesInit(_ dir: String?, _ error: UnsafeMutablePointer<NSEr
 public func MobileModulesList() -> String { "[]" }
 public func MobileModulesImport(_ blob: Data?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobileModulesImportWithFloor(_ blob: Data?, _ floor: Int64, _ ret0_: UnsafeMutablePointer<Int64>?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
+public func MobileSetSolomonMode(_ mode: String?) throws {}
 public func MobileExperimentalSet(_ saved: String?, _ arm: String?, _ conditions: String?) -> String { "" }
 public func MobileModulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
 public func MobileModulesSourceDefault() -> String { "" }
