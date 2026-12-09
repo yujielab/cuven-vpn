@@ -54,6 +54,12 @@ struct ModuleEntry: Decodable, Equatable, Identifiable, Sendable {
     let notice: String
     /// The throttle module's parameters in use, with their allowed ranges.
     let params: [ModuleParam]
+    /// Cuven Sulfur's parts and what runs for each now; empty for every other row.
+    let heads: [ModuleHead]
+    /// The modules Cuven Sulfur's parts replace while it is enabled.
+    let supersedes: [String]
+    /// The enabled module whose part runs in this module's place ("sulfur"), or empty.
+    let supersededBy: String
 
     /// Replaceable: it has versions the user can download, activate and roll back.
     var isReplaceable: Bool {
@@ -76,13 +82,17 @@ struct ModuleEntry: Decodable, Equatable, Identifiable, Sendable {
         stagedVersions.filter { $0 > activeVersion }.max()
     }
 
+    /// The id of Cuven Sulfur's row.
+    static let sulfurID = "sulfur"
+
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, group, notes, builtinVersion, activeVersion, stagedVersions, status, notice, params
+        case heads, supersedes, supersededBy
     }
 
     init(id: String, title: String, kind: Kind, group: String = "", notes: String = "", builtinVersion: Int64 = 1,
          activeVersion: Int64 = 1, stagedVersions: [Int64] = [], status: Status = .builtin, notice: String = "",
-         params: [ModuleParam] = []) {
+         params: [ModuleParam] = [], heads: [ModuleHead] = [], supersedes: [String] = [], supersededBy: String = "") {
         self.id = id
         self.title = title
         self.kind = kind
@@ -94,6 +104,9 @@ struct ModuleEntry: Decodable, Equatable, Identifiable, Sendable {
         self.status = status
         self.notice = notice
         self.params = params
+        self.heads = heads
+        self.supersedes = supersedes
+        self.supersededBy = supersededBy
     }
 
     init(from decoder: Decoder) throws {
@@ -109,6 +122,38 @@ struct ModuleEntry: Decodable, Equatable, Identifiable, Sendable {
         status = Status(try c.decodeIfPresent(String.self, forKey: .status) ?? "builtin")
         notice = try c.decodeIfPresent(String.self, forKey: .notice) ?? ""
         params = try c.decodeIfPresent([ModuleParam].self, forKey: .params) ?? []
+        heads = try c.decodeIfPresent([ModuleHead].self, forKey: .heads) ?? []
+        supersedes = try c.decodeIfPresent([String].self, forKey: .supersedes) ?? []
+        supersededBy = try c.decodeIfPresent(String.self, forKey: .supersededBy) ?? ""
+    }
+}
+
+/// One part of Cuven Sulfur: its job in plain words (「识别可疑域名」), where it runs, and which
+/// module and version runs for it now (Sulfur's own once enabled, else the earlier module's).
+struct ModuleHead: Decodable, Equatable, Sendable, Identifiable {
+    let id: String
+    let job: String
+    let site: String
+    let module: String
+    let version: Int64
+
+    init(id: String, job: String, site: String = "", module: String = "", version: Int64 = 1) {
+        self.id = id
+        self.job = job
+        self.site = site
+        self.module = module
+        self.version = version
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, job, site, module, version }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        job = try c.decodeIfPresent(String.self, forKey: .job) ?? id
+        site = try c.decodeIfPresent(String.self, forKey: .site) ?? ""
+        module = try c.decodeIfPresent(String.self, forKey: .module) ?? ""
+        version = try c.decodeIfPresent(Int64.self, forKey: .version) ?? 0
     }
 }
 

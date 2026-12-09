@@ -92,8 +92,10 @@ func TestPublishedModules(t *testing.T) {
 			}
 		}
 	}
+	// Cuven Sulfur's built-in v1 has no payload of its own (it names the legacy modules in use), so it is not
+	// published; old apps ignore a later "sulfur" entry.
 	for _, id := range moduleOrder {
-		if !seen[id] {
+		if !seen[id] && id != Sulfur {
 			t.Errorf("%s v1 is not published", id)
 		}
 	}
@@ -121,7 +123,7 @@ func TestPublishedModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(check.Available) != len(moduleOrder) {
+	if len(check.Available) != len(moduleOrder)-1 {
 		t.Fatalf("available %+v", check.Available)
 	}
 	// The shaper's published v1 entry keeps the title it was signed with; the module was renamed when mode 1 moved to

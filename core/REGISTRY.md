@@ -268,10 +268,16 @@ of inflated payload in the extension, enforced from W2 at `ModulesActivate` and 
 ≤ 2 MiB compressed and ≤ 4 MiB inflated (KTX). New payload formats need `minCore` 2; BoundsVersion becomes per module
 in the manifest (W2).
 
+`sulfur` (Cuven Sulfur, `modules/kind_sulfur.go`) is one package with two heads, each with its own files, site and
+cap: names (app, 512 KiB: the domain-risk model and lists) and throttle (ext, 32 KiB). Its cap here covers only the
+extension heads; the extension hashes the whole package (transfer limit: every head's cap) but decodes only those.
+While active its heads supersede `domain-risk` and `throttle`; at its built-in v1 those two run as before.
+
 <!-- table:modules -->
 | Order | ID | Kind | Site | Cap KiB | Owner | Status |
 |---|---|---|---|---|---|---|
 | 10 | `shaper` | model | ext | 56 | N5, N8 | landed |
+| 15 | `sulfur` | model | both | 32 | SULFUR | landed |
 | 20 | `domain-risk` | model | app | 0 | N6, N8 | landed |
 | 30 | `exemption-guard` | ruleset | both | 64 | N8 | landed |
 | 40 | `throttle` | params | ext | 32 | N7, N8 | landed |

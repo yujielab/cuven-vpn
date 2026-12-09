@@ -8,6 +8,9 @@
 | `domain-risk` | 域名风险模型 | model | `model.bin` 和五个名单（`core/exempt/clean`） | 应用（采集清理） |
 | `exemption-guard` | 例外网络防护名单 | ruleset | 七个拒绝名单（`core/exempt/names/data`） | 应用和隧道扩展 |
 | `throttle` | 限速检测参数 | params | `params.json`（`core/wg` 的 `ThrottleParams`） | 隧道扩展 |
+| `sulfur` | Cuven Sulfur | model | 两部分：names（`names-model.bin` 和五个名单）、throttle（`throttle-params.json`，可选 `throttle-rule.json`、`throttle-plan.json`、`throttle.cvnn`） | 各部分各自的位置 |
+
+Cuven Sulfur 把域名风险模型和限速检测参数放进一个签名包：一个版本、一次更新。每部分保留自己的文件、上限、边界和用例；没有一部分是神经网络。内置 v1 没有自己的数据，只指向正在使用的 `domain-risk` 和 `throttle`，所以这里不发布 `sulfur-1`。启用 v2 及以后的版本后，它的两部分取代这两个模块；撤销或回落时原样恢复它们。用 `core/cmd/cuven-sulfur` 打包、查看和校验，然后照常用 `cuven-module index`、`sign`、`verify` 发布。详见 `docs/research/cuven-sulfur.md`。
 
 应用内置的数据就是每个模块的 v1，始终编译在应用里；这里发布的 v1 与内置数据逐字节相同（`core/modules` 的测试会检查），所以检查更新时显示「已是最新」。证书固定、v3 信封加密、后量子加密、断开时阻止流量、始终阻止的地址、防止应用绕过 VPN、阻止局域网访问和掩护流量是固定组件，不能替换。
 

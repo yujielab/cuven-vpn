@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yujielab/cuven-vpn/core/exempt/clean"
 	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
@@ -266,23 +267,46 @@ func (r *Registry) applyAll() {
 	}
 }
 
-// apply hands the payload in use for id to its consumer package.
+// apply hands the payload in use for id to its consumer package. A module superseded by an active multi-head
+// module (Cuven Sulfur) is not applied: the heads are. A multi-head module that is not active re-applies the modules
+// it would supersede, exactly as they are.
 func (r *Registry) apply(id string) {
-	if !r.publish {
+	if !r.publish || r.supersededBy(id) != "" {
 		return
 	}
 	def := definitions[id]
-	if lm := r.live[id]; lm.status == StatusActive {
+	lm := r.live[id]
+	switch {
+	case lm.status == StatusActive:
 		def.apply(lm.payload)
-		return
+	case def.heads != nil:
+		for _, legacy := range def.supersedes() {
+			r.apply(legacy)
+		}
+	default:
+		def.apply(nil)
 	}
-	def.apply(nil)
 }
 
-// payload returns the payload of lm, loading a built-in one on first use.
+// supersededBy returns the id of the active multi-head module whose heads replace module id, or "".
+func (r *Registry) supersededBy(id string) string {
+	for _, other := range moduleOrder {
+		def := definitions[other]
+		if def.heads != nil && slices.Contains(def.supersedes(), id) && r.live[other] != nil && r.live[other].status == StatusActive {
+			return other
+		}
+	}
+	return ""
+}
+
+// payload returns the payload of lm, loading a built-in one on first use. A multi-head module's built-in version has
+// no payload of its own: it is the payloads in use of the modules it would supersede, read afresh each time.
 func (r *Registry) payload(id string, lm *liveModule) (any, error) {
 	if lm.payload != nil {
 		return lm.payload, nil
+	}
+	if id == Sulfur {
+		return r.sulfurBuiltin()
 	}
 	payload, err := definitions[id].builtin()
 	if err != nil {
@@ -290,6 +314,19 @@ func (r *Registry) payload(id string, lm *liveModule) (any, error) {
 	}
 	lm.payload = payload
 	return payload, nil
+}
+
+// sulfurBuiltin is Sulfur's built-in version: the domain-risk and throttle payloads in use.
+func (r *Registry) sulfurBuiltin() (any, error) {
+	names, err := r.payload(DomainRisk, r.live[DomainRisk])
+	if err != nil {
+		return nil, err
+	}
+	throttle, err := r.payload(Throttle, r.live[Throttle])
+	if err != nil {
+		return nil, err
+	}
+	return &sulfurPayload{names: names.(*clean.Reference), throttle: throttle.(wg.ThrottleParams)}, nil
 }
 
 func (r *Registry) liveVersion(id string) (*version, error) {
@@ -419,24 +456,19 @@ func (r *Registry) verifyPackage(sp *signedPackage, wantID string, wantNumber in
 	if m.Version <= def.builtinVersion {
 		return m.ID, nil, ErrBuiltin
 	}
-	if err := rerunProofs(def, p); err != nil {
+	extension := cases == importCases
+	if err := rerunProofs(def, p, extension); err != nil {
 		return m.ID, nil, err
 	}
-	payload, err := def.load(p.payload())
+	payload, err := def.loadFor(p.payload(), extension)
 	if err != nil {
 		return m.ID, nil, err
 	}
-	inflated := 0
-	for _, f := range p.Files {
-		inflated += len(f.Data)
-	}
-	lm := &liveModule{number: m.Version, payload: payload, cases: p.Cases, notes: m.Notes, status: StatusActive, raw: sp, inflated: inflated}
+	lm := &liveModule{number: m.Version, payload: payload, cases: p.Cases, notes: m.Notes, status: StatusActive, raw: sp, inflated: extensionPayload(def, p)}
 	if cases != noCases {
 		v := &version{number: m.Version, payload: payload, cases: p.Cases}
-		required := requiredCases(def, v)
-		if cases == loadCases {
-			required = slices.DeleteFunc(required, func(c Case) bool { return !c.inExtension() })
-		}
+		// Both scopes skip the app-only cases.
+		required := slices.DeleteFunc(requiredCases(def, v), func(c Case) bool { return !c.inExtension() })
 		if blocking := failedRequired(def, v, required); len(blocking) > 0 {
 			return m.ID, nil, requiredCaseError(blocking[0])
 		}
@@ -451,12 +483,15 @@ const (
 	// noCases: signature, hash, structure, bounds and proofs only (staging, evaluation of a staged version).
 	noCases caseScope = iota
 	// loadCases: the required cases without the app-only heavy ones, which ran once at activation on the bytes the
-	// signed hash binds (ROADMAP16 decision 29): re-verification at load, rollback and the extension's import.
+	// signed hash binds (ROADMAP16 decision 29): re-verification at load and rollback.
 	loadCases
+	// importCases: loadCases in the tunnel extension, which also decodes only the payload it uses (a multi-head
+	// module's extension heads).
+	importCases
 )
 
 // extensionCases is the scope of the extension's import.
-const extensionCases = loadCases
+const extensionCases = importCases
 
 // verifyRecord reads and verifies the stored package of id and number.
 func (r *Registry) verifyRecord(id string, number int64, cases caseScope) (*liveModule, error) {
@@ -925,6 +960,12 @@ type ListEntry struct {
 	Notice         string  `json:"notice"`
 	Reason         string  `json:"reason,omitempty"`
 	Params         []Param `json:"params,omitempty"`
+	// Heads are a multi-head module's parts (Cuven Sulfur) and what runs for each now; Supersedes are the modules
+	// its heads replace while it is active.
+	Heads      []HeadEntry `json:"heads,omitempty"`
+	Supersedes []string    `json:"supersedes,omitempty"`
+	// SupersededBy names the active multi-head module whose heads run in this module's place.
+	SupersededBy string `json:"supersededBy,omitempty"`
 }
 
 // List returns the modules, then the fixed components.
@@ -966,6 +1007,17 @@ func (r *Registry) List() []ListEntry {
 				entry.Params = throttleParams(payload.(wg.ThrottleParams))
 			}
 		}
+		if def.heads != nil {
+			entry.Supersedes = def.supersedes()
+			for _, h := range def.heads {
+				he := HeadEntry{ID: h.id, Job: h.job, Site: h.site, Module: id, Version: lm.number}
+				if lm.status != StatusActive {
+					he.Module, he.Version = h.legacy, r.live[h.legacy].number
+				}
+				entry.Heads = append(entry.Heads, he)
+			}
+		}
+		entry.SupersededBy = r.supersededBy(id)
 		out = append(out, entry)
 	}
 	for _, c := range fixedComponents {

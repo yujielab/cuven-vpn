@@ -220,7 +220,7 @@ func TestCaseSites(t *testing.T) {
 	if err := extension.Import(blob); err != nil {
 		t.Fatalf("the extension ran an app-only case: %v", err)
 	}
-	if extension.List()[3].Status != StatusActive {
+	if listLegacy(extension)[3].Status != StatusActive {
 		t.Fatal("not active")
 	}
 
@@ -231,7 +231,7 @@ func TestCaseSites(t *testing.T) {
 	if err := extension.Import(handBlob(t, index, sig, pub2.packages[packageName(Throttle, 2)])); err == nil {
 		t.Fatal("the extension skipped a case that runs at both sites")
 	}
-	if entry := extension.List()[3]; entry.Status != StatusFallback || entry.Reason != ErrRequiredCase.Code {
+	if entry := listLegacy(extension)[3]; entry.Status != StatusFallback || entry.Reason != ErrRequiredCase.Code {
 		t.Fatalf("%+v", entry)
 	}
 }
@@ -290,10 +290,10 @@ func TestProofs(t *testing.T) {
 	if err := checkProofs(def, wrong); err != nil {
 		t.Fatalf("checkProofs ran a check: %v", err)
 	}
-	if err := rerunProofs(def, wrong); !errors.Is(err, ErrBounds) {
+	if err := rerunProofs(def, wrong, false); !errors.Is(err, ErrBounds) {
 		t.Fatalf("cheap re-check: %v", err)
 	}
-	if err := rerunProofs(def, pkg(monotone, isolation)); err != nil {
+	if err := rerunProofs(def, pkg(monotone, isolation), false); err != nil {
 		t.Fatal(err)
 	}
 	// Proofs need bounds 2.
@@ -337,7 +337,7 @@ func TestImportSeqFloor(t *testing.T) {
 		t.Fatalf("first import: floor %d, %v", floor, err)
 	}
 	floor, err = extension.ImportWithFloor(current, floor)
-	if err != nil || floor != 2 || extension.List()[3].ActiveVersion != 3 {
+	if err != nil || floor != 2 || listLegacy(extension)[3].ActiveVersion != 3 {
 		t.Fatalf("second import: floor %d, %v", floor, err)
 	}
 	// The extension re-exports the head it imported.
@@ -349,7 +349,7 @@ func TestImportSeqFloor(t *testing.T) {
 	if !errors.Is(err, ErrRollback) || kept != floor {
 		t.Fatalf("replay: floor %d, %v", kept, err)
 	}
-	for _, entry := range extension.List()[:4] {
+	for _, entry := range listLegacy(extension)[:4] {
 		if entry.ID == DomainRisk {
 			continue
 		}
@@ -374,7 +374,7 @@ func TestImportSeqFloor(t *testing.T) {
 	// A blob written before N8a (no head) is admitted only before any floor exists, and never raises it.
 	parsed.Head = nil
 	legacy, _ := json.Marshal(parsed)
-	if kept, err := extension.ImportWithFloor(legacy, 0); err != nil || kept != 0 || extension.List()[3].ActiveVersion != 3 {
+	if kept, err := extension.ImportWithFloor(legacy, 0); err != nil || kept != 0 || listLegacy(extension)[3].ActiveVersion != 3 {
 		t.Fatalf("a legacy blob at floor 0: %d, %v", kept, err)
 	}
 	if kept, err := extension.ImportWithFloor(legacy, floor); !errors.Is(err, ErrRollback) || kept != floor {
@@ -388,7 +388,7 @@ func TestImportSeqFloor(t *testing.T) {
 	if kept, err := extension.ImportWithFloor(attack, floor); !errors.Is(err, ErrRollback) || kept != floor {
 		t.Fatalf("a headless blob with an unreferenced newer index: %d, %v", kept, err)
 	}
-	for _, entry := range extension.List()[:4] {
+	for _, entry := range listLegacy(extension)[:4] {
 		if entry.Status == StatusActive {
 			t.Fatalf("after the attack: %+v", entry)
 		}
@@ -427,13 +427,13 @@ func TestImportHeadListing(t *testing.T) {
 		t.Fatalf("withdrawn version: floor %d, %v", floor, err)
 	}
 	// The app says so too: still active (it was activated while listed), with a notice and a reason.
-	if entry := app.List()[3]; entry.Status != StatusActive || entry.Reason != ErrNotInIndex.Code || entry.Notice == "" {
+	if entry := listLegacy(app)[3]; entry.Status != StatusActive || entry.Reason != ErrNotInIndex.Code || entry.Notice == "" {
 		t.Fatalf("the app's entry for a withdrawn version: %+v", entry)
 	}
-	if entry := app.List()[0]; entry.Reason != "" {
+	if entry := listLegacy(app)[0]; entry.Reason != "" {
 		t.Fatalf("a listed version has a reason: %+v", entry)
 	}
-	list := extension.List()
+	list := listLegacy(extension)
 	if list[3].Status != StatusFallback || list[3].Reason != ErrNotInIndex.Code || list[0].Status != StatusActive {
 		t.Fatalf("after a withdrawn version: %+v / %+v", list[3], list[0])
 	}
@@ -443,7 +443,7 @@ func TestImportHeadListing(t *testing.T) {
 	_ = json.Unmarshal(current, &cur)
 	spliced.Head = cur.Head
 	data, _ := json.Marshal(spliced)
-	if _, err := extension.ImportWithFloor(data, floor); err == nil || extension.List()[3].Status == StatusActive {
+	if _, err := extension.ImportWithFloor(data, floor); err == nil || listLegacy(extension)[3].Status == StatusActive {
 		t.Fatal("a spliced blob brought back a withdrawn version")
 	}
 	// A head that does not verify, in a blob without packages: built-ins, no error, floor unchanged, head forgotten.
@@ -498,7 +498,7 @@ func TestAppCasesRunOnceAtActivation(t *testing.T) {
 		t.Fatalf("activation ran the app case %d times", calls)
 	}
 	again := reopen(t, r, false)
-	if calls != 2 || again.List()[3].Status != StatusActive {
+	if calls != 2 || listLegacy(again)[3].Status != StatusActive {
 		t.Fatalf("a restart ran the app case again (%d)", calls)
 	}
 }
@@ -540,7 +540,7 @@ func TestListUnreadableIndexIsNotWithdrawal(t *testing.T) {
 			if err := os.Remove(app.path(file(app.st.Seq))); err != nil {
 				t.Fatal(err)
 			}
-			entry := app.List()[3]
+			entry := listLegacy(app)[3]
 			if entry.Status != StatusActive || entry.Reason == ErrNotInIndex.Code || entry.Reason == "" ||
 				entry.Notice != "无法读取已接受的更新索引，更新索引恢复前无法确认这个版本" {
 				t.Fatalf("%+v", entry)

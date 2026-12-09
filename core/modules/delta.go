@@ -393,11 +393,12 @@ const (
 // maxRawHeader bounds a raw form beyond its payload: its manifest, proofs, file names and up to maxCases cases.
 const maxRawHeader = 1 << 20
 
-// payloadLimit is the most payload a package of module id may carry: its extension cap (definition.capBytes, the
-// cap Package.check enforces) for a module the extension uses, MaxPackageSize otherwise.
+// payloadLimit is the most payload a package of module id may carry: its extension transfer limit
+// (definition.transferBytes: the cap Package.check enforces, or every head's cap for a multi-head module) for a
+// module the extension uses, MaxPackageSize otherwise.
 func payloadLimit(id string) int {
-	if def, ok := definitions[id]; ok && def.capBytes() > 0 {
-		return def.capBytes()
+	if def, ok := definitions[id]; ok && def.transferBytes() > 0 {
+		return def.transferBytes()
 	}
 	return MaxPackageSize
 }
