@@ -29,8 +29,9 @@ jobs:
   core:
     name: Core tests
     runs-on: ubuntu-24.04
-    # The stage-B, tracker, Adversary Lab and controller-lab steps add several minutes to the race suite.
-    timeout-minutes: 25
+    # The stage-B, tracker, Adversary Lab and controller-lab steps add several minutes to the race suite. 40, not 25: on
+    # a slow runner the race suite alone took 20 min after the Solomon push (12/9), and the job was cancelled at 25.
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
