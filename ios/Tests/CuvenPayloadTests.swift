@@ -231,9 +231,11 @@ final class CuvenPayloadTests: XCTestCase {
         assertRejected(["ha": #"["198.51.100.7","198.51.100.7"]"#], .field(.altHosts))
         assertRejected(["ha": #""198.51.100.7""#], .field(.altHosts))
 
-        let profile = try VPNProfile(host: "203.0.113.10", altHosts: two.altHosts, port: 443)
+        // A Cuven Solomon profile needs its WireGuard part (ProfileError.wireGuard otherwise).
+        let wireGuard = WireGuardProfile(tunnelAddresses: two.tunnelAddresses, peerPublicKey: two.peerPublicKey)
+        let profile = try VPNProfile(host: "203.0.113.10", altHosts: two.altHosts, wireGuard: wireGuard, port: 443)
         XCTAssertEqual(profile.alternateEndpointsString, "198.51.100.7:443\n[2001:db8::7]:443")
-        XCTAssertEqual(try VPNProfile(host: "203.0.113.10", port: 443).alternateEndpointsString, "")
+        XCTAssertEqual(try VPNProfile(host: "203.0.113.10", wireGuard: wireGuard, port: 443).alternateEndpointsString, "")
         let saved = try JSONDecoder().decode(VPNProfile.self, from: JSONEncoder().encode(profile))
         XCTAssertEqual(saved.altHosts, two.altHosts)
     }
