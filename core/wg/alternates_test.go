@@ -8,8 +8,11 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
 func TestParseAlternateEndpoints(t *testing.T) {
@@ -47,26 +50,38 @@ func TestAlternateStateBoundsProbes(t *testing.T) {
 
 // altEnv is a relay reachable at two addresses on one port (127.0.0.1 and 127.0.0.2), each through a UDP proxy
 // that can blackhole it, and a config with the first as the primary endpoint and the second as its alternate.
+//
+// The relay sends the alternate inside the tunnel (-alternate-endpoint, NegAlt) while relayAlternates holds it;
+// a test sets relayAlternates to change what it sends.
 type altEnv struct {
 	*testEnv
-	a1, a2 netip.AddrPort
-	p1, p2 *udpDrop
-	cfg    Config
+	a1, a2          netip.AddrPort
+	p1, p2          *udpDrop
+	cfg             Config
+	relayAlternates atomic.Pointer[[cuventransport.MaxRelayAlternates]netip.AddrPort]
 }
 
 func newAltEnv(t *testing.T) *altEnv {
 	t.Helper()
-	env := newTestEnv(t, true, 0)
 	pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := pc.LocalAddr().(*net.UDPAddr).AddrPort().Port()
 	pc.Close()
-	e := &altEnv{testEnv: env,
+	e := &altEnv{
 		a1: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port),
 		a2: netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), port),
 	}
+	e.relayAlternates.Store(&[cuventransport.MaxRelayAlternates]netip.AddrPort{e.a2})
+	saved := testRelayNegotiation
+	testRelayNegotiation = cuventransport.Negotiation{Offer: cuventransport.NegSetOf(cuventransport.NegAlt),
+		Extras: func(cuventransport.NegSet) cuventransport.RelayExtras {
+			return cuventransport.RelayExtras{Alternates: *e.relayAlternates.Load()}
+		}}
+	env := newTestEnv(t, true, 0)
+	testRelayNegotiation = saved
+	e.testEnv = env
 	e.p1 = startUDPDrop(t, e.a1, env.relayAddr)
 	e.p2 = startUDPDrop(t, e.a2, env.relayAddr)
 	e.cfg = env.cfg
@@ -125,8 +140,8 @@ func TestAlternatesOffIsInert(t *testing.T) {
 	defer cancel()
 	client := failoverOpen(t, ctx, e.cfg)
 	assertPacketRoundTrip(t, ctx, client, e.server.tun, "192.0.2.2", "198.51.100.8", 1280)
-	if len(client.mgr.alt.list) != 0 {
-		t.Fatalf("alternates %v kept with the switch off", client.mgr.alt.list)
+	if len(client.mgr.alt.addresses()) != 0 {
+		t.Fatalf("alternates %v kept with the switch off", client.mgr.alt.addresses())
 	}
 	client.mgr.endpointsMu.Lock()
 	has := slices.Contains(client.mgr.endpoints, e.a2)

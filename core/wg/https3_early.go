@@ -85,7 +85,7 @@ const maxRememberedNetworks = 8
 func newEarlyMemory() *earlyMemory { return &earlyMemory{relay: map[string]earlyRelay{}} }
 
 func earlyKey(opts https3Options, serverName string) string {
-	return opts.authority + "\x00" + serverName
+	return opts.authority + "\x00" + serverName + opts.cacheScope
 }
 
 // get returns the remembered SETTINGS, or nil.

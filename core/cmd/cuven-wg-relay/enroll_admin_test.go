@@ -340,21 +340,17 @@ func curve25519PublicKey(private []byte) ([]byte, error) {
 	return curve25519.X25519(private, curve25519.Basepoint)
 }
 
-// TestEnrollAdminAltHost checks that -alt-host embeds the "ha" alternates in a code and that invalid alternates
-// are rejected (multi-pinned-IP, R18 ip-block).
-func TestEnrollAdminAltHost(t *testing.T) {
+// TestEnrollAdminNoAlternates pins security review M6 for enrolment codes, which are made to be shared: the admin
+// has no flag that puts an alternate relay address in a code, and its codes carry none.
+func TestEnrollAdminNoAlternates(t *testing.T) {
 	f := newAdminFixture(t)
-	stdout, _ := f.ok(append(append([]string{"code-add"}, serverArgs...),
-		"-alt-host", "198.51.100.7", "-alt-host", "198.51.100.8", "office")...)
-	payload, err := cuvenpayload.DecodeEnroll(strings.TrimSpace(stdout))
+	f.fails("invalid flags", append(append([]string{"code-add"}, serverArgs...), "-alt-host", "198.51.100.7", "office")...)
+	stdout, _ := f.ok(append(append([]string{"code-add"}, serverArgs...), "office")...)
+	body, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(strings.TrimSpace(stdout), cuvenpayload.Prefix))
 	if err != nil {
-		t.Fatalf("payload %v", err)
+		t.Fatal(err)
 	}
-	if len(payload.HostAlternates) != 2 || payload.HostAlternates[0] != "198.51.100.7" || payload.HostAlternates[1] != "198.51.100.8" {
-		t.Fatalf("HostAlternates = %v, want the two alternates", payload.HostAlternates)
+	if strings.Contains(string(body), `"ha"`) {
+		t.Fatalf("an enrolment code carries alternates: %s", body)
 	}
-	// A third alternate, and a non-numeric one, are rejected (reported against "ha").
-	f.fails("ha", append(append([]string{"code-add"}, serverArgs...),
-		"-alt-host", "198.51.100.7", "-alt-host", "198.51.100.8", "-alt-host", "198.51.100.9", "three")...)
-	f.fails("ha", append(append([]string{"code-add"}, serverArgs...), "-alt-host", "relay.example.com", "name")...)
 }

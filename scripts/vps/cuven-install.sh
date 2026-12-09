@@ -232,16 +232,32 @@ valid_exit_addresses() {
     done
 }
 
-# valid_extra_addresses accepts one or two comma-separated numeric IP addresses: the code's "ha" alternates for
-# multi-address IP-block failover. They need not differ in family (two IPv4 relays are fine); the payload encoder
-# checks that each is distinct from the host and one another.
+# valid_extra_addresses accepts one or two comma-separated numeric IP addresses, distinct, that a client can dial:
+# the relay's alternate addresses (备用服务器地址), sent inside the tunnel (-alternate-endpoint), never in codes. They
+# need not differ in family (two IPv4 relays are fine). The whole value is checked before it is split (security
+# review L11): no space, newline or other character outside an address, so nothing else reaches the settings file.
 valid_extra_addresses() {
-    local list=$1 address count=0
-    [[ $list =~ ^[^,]+(,[^,]+)?$ ]] || return 1
-    for address in ${list//,/ }; do
+    local list=$1 address seen=, parts
+    [[ $list =~ ^[0-9A-Fa-f:.]+(,[0-9A-Fa-f:.]+)?$ ]] || return 1
+    IFS=, read -ra parts <<<"$list"
+    ((${#parts[@]} >= 1 && ${#parts[@]} <= 2)) || return 1
+    for address in "${parts[@]}"; do
         valid_ip "$address" || return 1
-        ((count++ < 2)) || return 1
+        dialable_ip "$address" || return 1
+        [[ $seen != *",${address,,},"* ]] || return 1
+        seen+=${address,,},
     done
+}
+
+# dialable_ip refuses the addresses no client can reach a relay at: unspecified, loopback, multicast, link-local
+# and broadcast (the address is valid_ip already).
+dialable_ip() {
+    local a=${1,,}
+    if valid_ipv4 "$a"; then
+        [[ ! $a =~ ^(0|127)\. && ! $a =~ ^(22[4-9]|23[0-9]|24[0-9]|25[0-5])\. && ! $a =~ ^169\.254\. ]]
+        return
+    fi
+    [[ ! $a =~ ^(0*:)*:?0*$ && ! $a =~ ^(0*:)*:?0*1$ && ! $a =~ ^ff && ! $a =~ ^fe[89ab][0-9a-f]?: && ! $a =~ ^::ffff: ]]
 }
 
 # exit_address_for prints the exit address of a family (4 or 6) from the list
@@ -632,12 +648,13 @@ Options:
                     server, not --host
   --no-exit-address traffic leaves from the entry address again
   --extra-address A[,A2]
-                    embed one or two extra numeric relay addresses in every
-                    code ("ha"), which the client races alongside --host for
-                    fast recovery if --host is IP-blocked. Unlike --exit-address
+                    one or two alternate numeric addresses of this relay that
+                    connected devices fail over to if --host is IP-blocked.
+                    They are sent inside the tunnel after a device's first
+                    connect, never written into codes. Unlike --exit-address
                     these may be on other hosts (a second relay sharing the
-                    code's keys), so they are not checked against this server.
-                    Reissue codes after changing this (cuvenctl code show)
+                    keys and certificate), so they are not checked against
+                    this server
   --no-extra-address  drop the stored extra addresses
   --pq-psk          let clients rotate their WireGuard pre-shared key with
                     ML-KEM-768 (后量子前向安全; on by default for a new
@@ -1205,8 +1222,8 @@ resolve_options() {
                 die "--exit-address $exit is not an address of this server; add it to an interface first (your provider's second IP)"
         done
     fi
-    # Multi-address failover alternates embedded in every code as "ha": up to two numeric relay addresses the
-    # client races alongside --host. --no-extra-address clears any stored list.
+    # 备用服务器地址: up to two numeric relay addresses the relay sends to connected devices inside the tunnel
+    # (-alternate-endpoint); codes never carry them. --no-extra-address clears any stored list.
     EXTRA_ADDRESS=${OPT_EXTRA_ADDRESS:-$S_EXTRA_ADDRESS}
     ((OPT_NO_EXTRA_ADDRESS == 0)) || EXTRA_ADDRESS=''
     if [[ -n $OPT_EXTRA_ADDRESS ]]; then
@@ -1214,7 +1231,7 @@ resolve_options() {
             usage_error "--extra-address takes one or two numeric IP addresses, separated by a comma"
         local extra
         for extra in ${OPT_EXTRA_ADDRESS//,/ }; do
-            [[ $extra != "${OPT_HOST:-$S_HOST}" ]] ||
+            [[ ${extra,,} != "${OPT_HOST:-$S_HOST}" ]] ||
                 die "--extra-address $extra is the primary address (--host); an alternate must be a different relay address"
         done
     fi
@@ -2359,6 +2376,22 @@ EOF
             arguments+=" -pq-psk-rotation -pq-psk-socket /run/cuven-enroll.sock"
         else
             warn "this relay build has no post-quantum key rotation; --pq-psk takes effect after an update"
+        fi
+    fi
+    # 备用服务器地址: the alternates go to connected devices inside the tunnel, on this relay's port.
+    if [[ -n $EXTRA_ADDRESS ]]; then
+        if relay_has_flag alternate-endpoint; then
+            local extra extras
+            IFS=, read -ra extras <<<"$EXTRA_ADDRESS"
+            for extra in "${extras[@]}"; do
+                if [[ $extra == *:* ]]; then
+                    arguments+=" -alternate-endpoint [$extra]:$PORT"
+                else
+                    arguments+=" -alternate-endpoint $extra:$PORT"
+                fi
+            done
+        else
+            warn "this relay build has no -alternate-endpoint; --extra-address takes effect after an update"
         fi
     fi
     # Entry/exit split: the WireGuard path's SNAT is cuvenctl firewall-up's; the

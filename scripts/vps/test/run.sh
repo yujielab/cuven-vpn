@@ -2861,22 +2861,31 @@ test_installer_lock() {
 
 # ---- runner ----------------------------------------------------------------
 
-# test_extra_address checks that --extra-address embeds the "ha" alternates in codes, --no-extra-address drops
-# them, and a non-numeric alternate is refused (R18 multi-pinned-IP).
+# test_extra_address checks that --extra-address reaches the relay as -alternate-endpoint (sent inside the tunnel)
+# and never a code (security review M6), --no-extra-address drops it, and the address checks of L11.
 test_extra_address() {
     new_env extra_address
-    expect_status 0 install_cuven --host 203.0.113.10 --extra-address 198.51.100.7,198.51.100.8 --single-device
+    expect_status 0 install_cuven --host 203.0.113.10 --extra-address 198.51.100.7,2001:db8::7 --single-device
+    expect_grep '^extra_address=198\.51\.100\.7,2001:db8::7$' "$root/etc/cuven/cuven.conf"
+    expect_grep '-alternate-endpoint 198\.51\.100\.7:443 -alternate-endpoint \[2001:db8::7\]:443' \
+        "$root/etc/systemd/system/cuven-relay.service"
     expect_status 0 ctl add-client phone --payload-only
-    local json
-    json=$(decode "$(cat "$env/out")")
-    expect_eq "$(sed -nE 's/.*"ha":\[([^]]*)\].*/\1/p' <<<"$json")" '"198.51.100.7","198.51.100.8"' "payload ha"
-    # Dropping the alternates removes "ha" from new codes.
+    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "a client code carries alternates"
+    [[ $(decode "$(cat "$env/out")") != *198.51.100.7* ]] || fail "a client code carries an alternate address"
+    expect_status 0 ctl code add office --payload-only
+    [[ $(decode "$(cat "$env/out")") != *198.51.100.7* ]] || fail "an enrolment code carries an alternate address"
     expect_status 0 install_cuven --host 203.0.113.10 --no-extra-address --single-device
-    expect_status 0 ctl add-client phone2 --payload-only
-    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "ha present after --no-extra-address"
-    # A non-numeric alternate is refused at install (exit status 2).
-    expect_status 2 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain \
-        --host 203.0.113.10 --extra-address relay.example.com
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+    # L11: the value is checked whole before it is split; nothing but one or two dialable addresses passes.
+    local bad
+    for bad in 'relay.example.com' ' ' '198.51.100.7 198.51.100.8' '198.51.100.7, 198.51.100.8' '::' '0.0.0.0' \
+        $'198.51.100.7\nextra=1' '198.51.100.7,198.51.100.7' '198.51.100.7,198.51.100.8,198.51.100.9' '127.0.0.1' \
+        'fe80::1' '224.0.0.1' '::ffff:198.51.100.7' '198.51.100.7,' ',198.51.100.7'; do
+        expect_status 2 bash "$vps/cuven-install.sh" --binary "$relay" --cuvenctl "$vps/cuvenctl" --yes --no-domain \
+            --host 203.0.113.10 --extra-address "$bad"
+    done
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
 }
 
 tests=(
