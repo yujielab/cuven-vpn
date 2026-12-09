@@ -1285,6 +1285,14 @@ public struct GraphicsContext {
     public struct DrawingOptions: OptionSet, Sendable { public let rawValue: UInt32; public init(rawValue: UInt32) { self.rawValue = rawValue }; public static let disablesSubpixelQuantization = DrawingOptions(rawValue: 1) }
     public mutating func addFilter(_ filter: Filter, options: FilterOptions = FilterOptions()) {}
     public mutating func translateBy(x: CGFloat, y: CGFloat) {}
+    public struct Shading { public static func color(_ color: Color) -> Shading { Shading() } }
+    public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle) {}
+    public func stroke(_ path: Path, with shading: Shading, lineWidth: CGFloat = 1) {}
+    public func fill(_ path: Path, with shading: Shading) {}
+}
+public struct Canvas<Symbols>: View {
+    public init(opaque: Bool = false, rendersAsynchronously: Bool = false, renderer: @escaping (inout GraphicsContext, CGSize) -> Void) where Symbols == EmptyView {}
+    public var body: some View { _V() }
 }
 extension Text {
     @available(iOS 18.0, *)

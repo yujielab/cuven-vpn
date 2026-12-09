@@ -135,10 +135,12 @@ struct ConnectionCard: View {
         .onChange(of: look.title) { _, title in
             announce(title)
         }
-        .task(id: scenePhase == .active && vpn.status == .connected) {
-            await watchServerIP(active: scenePhase == .active && vpn.status == .connected)
+        .task(id: serverIPActive) {
+            await watchServerIP(active: serverIPActive)
         }
     }
+
+    private var serverIPActive: Bool { scenePhase == .active && vpn.status == .connected }
 
     /// Reads the mark now and every minute while `active`; clears it otherwise.
     private func watchServerIP(active: Bool) async {
