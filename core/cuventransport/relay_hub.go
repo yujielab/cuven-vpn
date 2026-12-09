@@ -446,7 +446,16 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	if err != nil {
 		return err
 	}
+	if b, ok := s.conn.(bulkSender); ok && kind == Data && lossyCapsuleMin > 0 {
+		// CUVEN_R18_LOSSY_CAPSULE_MIN: the size before padding decides whether the envelope is bulk (lossy_capsule.go).
+		return b.sendBulk(packet, len(data) >= lossyCapsuleMin)
+	}
 	return s.conn.send(packet)
+}
+
+// bulkSender is a carrier connection that takes the lossy-capsule scope's bulk mark with an envelope.
+type bulkSender interface {
+	sendBulk(envelope []byte, bulk bool) error
 }
 
 func (s *hubSession) sendData(payload []byte) error { return s.send(Data, payload) }

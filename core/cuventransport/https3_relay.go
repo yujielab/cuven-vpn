@@ -1589,6 +1589,23 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	return nil
 }
 
+// tagBulk marks a data envelope whose message before padding reaches CUVEN_R18_LOSSY_CAPSULE_MIN (bit 0 is the
+// queue's own mark).
+const tagBulk = 2
+
+// sendBulk is send with the lossy-capsule scope's mark: only marked envelopes may go as capsules.
+func (c *h3EnvelopeConn) sendBulk(envelope []byte, bulk bool) error {
+	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return errFrame
+	}
+	var tag uint8
+	if bulk {
+		tag = tagBulk
+	}
+	c.queue.PushDataTag(envelope, tag) // Dropped when full.
+	return nil
+}
+
 // full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
 // under overload, Solomon push). A drop it reports is counted as a queue overflow.
 func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
@@ -1612,10 +1629,12 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		lossStats = ConnLossStats(c.conn)
 	}
 	for {
-		envelope, cover, ok := c.queue.Pop(done)
+		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
+		// The scope: with CUVEN_R18_LOSSY_CAPSULE_MIN, only envelopes marked bulk before padding (sendBulk).
+		scoped := lossyCapsuleMin == 0 || tag&tagBulk != 0
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
 			c.queue.SetRTT(c.conn.ConnectionStats().SmoothedRTT)
@@ -1624,7 +1643,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
-		case lossy.ReliableFor(len(envelope), time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
+		case scoped && lossy.Reliable(time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
 			_, _ = SendConnectUDPCapsule(c.writer, envelope)
 		default:
 			_ = SendConnectUDP(c.writer, envelope)
