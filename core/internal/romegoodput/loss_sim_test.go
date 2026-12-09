@@ -83,7 +83,7 @@ func romeFinal(extra string) row {
 	r.cc = "losstol"
 	r.exp = "pmtu1500,ackdec,ackdec-loss,nofullpad,udpfec,cc-rttconfirm,cc-drain,cc-lt-police,cc-lt-bias=3,cc-resume,losstol"
 	r.client.AckDecimationLossPause, r.server.AckDecimationLossPause = true, true // ackdec-loss, as the ends set it
-	if extra == "prev" { // the final row before rome-goodput2: no ackdec-loss, no cc-lt-bias
+	if extra == "prev" {                                                          // the final row before rome-goodput2: no ackdec-loss, no cc-lt-bias
 		r.name = "Rome final (before)"
 		r.exp = "pmtu1500,ackdec,nofullpad,udpfec,cc-rttconfirm,cc-drain,cc-lt-police,cc-resume,losstol"
 		r.client.AckDecimationLossPause, r.server.AckDecimationLossPause = false, false

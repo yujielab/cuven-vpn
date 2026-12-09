@@ -59,14 +59,14 @@ const (
 type row struct {
 	name             string
 	client, server   quic.Config
-	h3Data           bool   // each write is an HTTP/3 DATA frame
-	fullPad          bool   // the relay's FullPad policy on the server's packets
-	bulkKeep         bool   // nofullpad: packets of 1100 B and more keep their size, smaller ones get the wire policy
-	wire             bool   // the relay's profile wire policy (on by default), under FullPad when both
-	datagramPrefix   int    // bytes before a UDP payload in a DATAGRAM frame
-	receivePacketMax int    // quic.SetMaxReceivePacketSize (0: 1452)
-	cc               string // romecc sender on both ends (the relay's -rome-quic-cc, the client's up-cc); "": BBRv1
-	exp              string // core/rome/exp switches in force while the row runs (read by romecc.New)
+	h3Data           bool                         // each write is an HTTP/3 DATA frame
+	fullPad          bool                         // the relay's FullPad policy on the server's packets
+	bulkKeep         bool                         // nofullpad: packets of 1100 B and more keep their size, smaller ones get the wire policy
+	wire             bool                         // the relay's profile wire policy (on by default), under FullPad when both
+	datagramPrefix   int                          // bytes before a UDP payload in a DATAGRAM frame
+	receivePacketMax int                          // quic.SetMaxReceivePacketSize (0: 1452)
+	cc               string                       // romecc sender on both ends (the relay's -rome-quic-cc, the client's up-cc); "": BBRv1
+	exp              string                       // core/rome/exp switches in force while the row runs (read by romecc.New)
 	ctrl             func() congestion.Controller // a controller on both ends instead of cc (Hysteria's Brutal)
 	loss             float64                      // the path's random loss each way, before the queue (the lab's emulate order)
 }
