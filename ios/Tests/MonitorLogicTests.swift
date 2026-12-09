@@ -321,17 +321,58 @@ final class MonitorLogicTests: XCTestCase {
 
     func testDetailsInPlainWords() throws {
         let s = try JSONDecoder().decode(TunnelStatsSnapshot.self, from: Data(TunnelStatsTests.sampleJSON.utf8))
-        let details = MonitorDetails.make(s, expectedTransport: nil)
-        XCTAssertEqual(details.route, "Cuven Solomon · HTTPS/3")
-        XCTAssertEqual(details.encryption, "抗量子加密")
+        let details = MonitorDetails.make(s)
+        XCTAssertEqual(details.line, "主线路")
+        XCTAssertEqual(details.encryption, "抗量子", "the session reports X25519MLKEM768")
         XCTAssertEqual(details.reconnects, "1 次")
         XCTAssertEqual(details.networkChanges, "—", "not reported by this snapshot")
-        // wire 12 240 000, payload 11 080 400: 9.5 % is not the user's own data.
-        XCTAssertEqual(details.extraTraffic, "9.5%")
-        XCTAssertEqual(MonitorDetails.make(nil, expectedTransport: nil), .empty)
-        XCTAssertEqual(MonitorDetails.encryption("classical"), "标准加密")
-        XCTAssertEqual(MonitorDetails.encryption("something"), "—")
+        XCTAssertEqual(details.protections.map(\.title), ["断线时阻断流量", "防止应用绕过", "加密域名查询", "IPv6 防泄漏"])
+        XCTAssertEqual(details.protections.map(\.value), ["已开启", "已开启", "已开启", "已开启"])
         XCTAssertEqual(MonitorDetails.times(-2), "0 次")
+        XCTAssertEqual(MonitorDetails.line("tcp"), "备用线路")
+        XCTAssertEqual(MonitorDetails.line("rome-t"), "备用线路")
+        XCTAssertEqual(MonitorDetails.line(nil), "—")
+    }
+
+    /// Truth over settings: nothing reads as on before the session says so.
+    func testDetailsBeforeTheSessionReportsAreUnknown() {
+        let details = MonitorDetails.make(nil)
+        XCTAssertEqual(details, .empty)
+        XCTAssertEqual(details.encryption, "—")
+        XCTAssertFalse(details.protections.isEmpty)
+        XCTAssertTrue(details.protections.allSatisfy { $0.value == "—" })
+    }
+
+    /// 抗量子 only when the session reports a post-quantum handshake.
+    func testEncryptionFollowsTheReportedHandshake() {
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: "X25519MLKEM768", postQuantum: "negotiated"), "抗量子")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: "x25519mlkem768", postQuantum: "classical"), "抗量子")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: "X25519", postQuantum: "negotiated"), "标准",
+                       "a setting or a claim is not a handshake")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: nil, postQuantum: "required"), "—")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: nil, postQuantum: "negotiated"), "—")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: "", postQuantum: "unknown"), "—")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: nil, postQuantum: "classical"), "标准")
+        XCTAssertEqual(MonitorDetails.encryption(keyExchange: nil, postQuantum: "notApplicable"), "标准")
+    }
+
+    func testProtectionValuesArePlain() {
+        XCTAssertEqual(MonitorDetails.value(.on), "已开启")
+        XCTAssertEqual(MonitorDetails.value(.partial), "部分")
+        XCTAssertEqual(MonitorDetails.value(.off), "未开启")
+        XCTAssertEqual(MonitorDetails.value(.unavailable), "—")
+        XCTAssertEqual(MonitorDetails.value(.intercepting), "拦截中")
+        XCTAssertFalse(MonitorDetails.protections(ProtectionSummary(rows: [], enabledCount: 0, header: "", configured: false))
+            .contains { $0.id == .postQuantum })
+    }
+
+    func testModeShowsOnlyWhileConnected() {
+        XCTAssertEqual(MonitorProtectionMode.title(connected: true, smartMode: true, highSecurity: false), "智能模式")
+        XCTAssertEqual(MonitorProtectionMode.title(connected: true, smartMode: true, highSecurity: true), "智能模式")
+        XCTAssertEqual(MonitorProtectionMode.title(connected: true, smartMode: false, highSecurity: true), "高安全模式")
+        XCTAssertEqual(MonitorProtectionMode.title(connected: true, smartMode: false, highSecurity: false), "标准模式")
+        XCTAssertEqual(MonitorProtectionMode.title(connected: false, smartMode: true, highSecurity: false), "—")
+        XCTAssertEqual(MonitorProtectionMode.title(connected: true, smartMode: nil, highSecurity: nil), "—")
     }
 
     // MARK: Formatting widths

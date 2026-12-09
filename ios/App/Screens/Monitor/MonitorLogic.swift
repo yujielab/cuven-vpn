@@ -378,51 +378,107 @@ struct MonitorTicker: Sendable {
 
 // MARK: - Details in plain words
 
-/// The folded 详细信息: each line in plain words, from the newest snapshot. Equatable, so the
-/// page republishes it only when a line changes.
+/// The folded 详细信息: each line in plain words (APP.md copy rules: no protocol, crypto or
+/// product names), and only what the running session reports in `cuven.stats.v1`, never what a
+/// setting says; 「—」 when the session has not said. Equatable, so the page republishes it only
+/// when a line changes.
 struct MonitorDetails: Equatable, Sendable {
-    /// 「Cuven Solomon · HTTPS/3」.
-    var route: String
-    /// 「抗量子加密」, 「标准加密」 …
+    /// 「主线路」, or 「备用线路」 while the fallback carrier is in use.
+    var line: String
+    /// 「抗量子」 only when the session reports a post-quantum key exchange; 「标准」 for a classical
+    /// one.
     var encryption: String
     /// 「1 次」.
     var reconnects: String
     var networkChanges: String
-    /// The share of the wire bytes that is not the user's own data: 「12%」.
-    var extraTraffic: String
+    /// Each protection as the session enforces it.
+    var protections: [Protection]
 
-    static let empty = MonitorDetails(route: "—", encryption: "—", reconnects: "—", networkChanges: "—",
-                                      extraTraffic: "—")
+    struct Protection: Equatable, Sendable, Identifiable {
+        let id: ProtectionRow.Kind
+        let title: String
+        let value: String
+    }
 
-    static func make(_ s: TunnelStatsSnapshot?, expectedTransport: VPNTransport?) -> MonitorDetails {
-        guard let s else {
-            return MonitorDetails(route: expectedTransport?.title ?? "—", encryption: "—", reconnects: "—",
-                                  networkChanges: "—", extraTraffic: "—")
-        }
-        let transport = VPNTransport(rawValue: s.transport)
-        let extra = TrafficComposition.make(s).map { composition -> String in
-            let payload = composition.segments.first { $0.part == .payload }?.fraction ?? 1
-            return TrafficFormat.percent(max(0, 1 - payload))
-        }
+    static let empty = MonitorDetails(line: "—", encryption: "—", reconnects: "—", networkChanges: "—",
+                                      protections: placeholderProtections)
+
+    static func make(_ s: TunnelStatsSnapshot?) -> MonitorDetails {
+        guard let s else { return .empty }
         return MonitorDetails(
-            route: transport.map { CarrierLabel.route($0, carrier: s.carrier) } ?? "—",
-            encryption: encryption(s.protection.postQuantum),
+            line: line(s.carrier),
+            encryption: encryption(keyExchange: s.keyExchange, postQuantum: s.protection.postQuantum),
             reconnects: times(s.reconnects),
             networkChanges: s.migrations.map(times) ?? "—",
-            extraTraffic: extra ?? "—"
+            protections: protections(ProtectionStatus.live(s))
         )
     }
 
-    static func encryption(_ postQuantum: String) -> String {
-        switch postQuantum {
-        case "required", "negotiated": "抗量子加密"
-        case "classical": "标准加密"
-        case "notApplicable": "WireGuard 加密"
+    static func line(_ carrier: String?) -> String {
+        switch carrier {
+        case "tcp", "rome-t": "备用线路"
+        case "https3", "rome-q", "rome", "udp", "hy2": "主线路"
         default: "—"
+        }
+    }
+
+    /// From the handshake the session reports: an ML-KEM group is post-quantum. Without a
+    /// reported group only a classical or not-applicable report reads 「标准」; anything else is
+    /// unknown.
+    static func encryption(keyExchange: String?, postQuantum: String) -> String {
+        if let keyExchange, !keyExchange.isEmpty {
+            return keyExchange.uppercased().contains("MLKEM") ? "抗量子" : "标准"
+        }
+        switch postQuantum {
+        case "classical", "notApplicable": return "标准"
+        default: return "—"
         }
     }
 
     static func times(_ count: Int64) -> String {
         "\(max(0, count)) 次"
+    }
+
+    /// The live rows in plain words. Post-quantum is the 加密 line, so it is not repeated.
+    static func protections(_ summary: ProtectionSummary) -> [Protection] {
+        summary.rows.filter { $0.kind != .postQuantum }.map {
+            Protection(id: $0.kind, title: title($0.kind), value: value($0.level))
+        }
+    }
+
+    /// Before the session reports: the same rows, each 「—」, so opening the fold early shows
+    /// nothing that is not true.
+    static let placeholderProtections: [Protection] = ProtectionRow.Kind.allCases
+        .filter { $0 != .postQuantum && $0 != .obfuscation }
+        .map { Protection(id: $0, title: title($0), value: "—") }
+
+    static func title(_ kind: ProtectionRow.Kind) -> String {
+        switch kind {
+        case .killSwitch: "断线时阻断流量"
+        case .bypass: "防止应用绕过"
+        case .dns: "加密域名查询"
+        case .postQuantum: "抗量子"
+        case .obfuscation: "流量伪装"
+        case .ipv6: "IPv6 防泄漏"
+        }
+    }
+
+    static func value(_ level: ProtectionLevel) -> String {
+        switch level {
+        case .on: "已开启"
+        case .partial: "部分"
+        case .off: "未开启"
+        case .unavailable: "—"
+        case .intercepting: "拦截中"
+        }
+    }
+}
+
+/// The running mode for 「保护」: what the session was started with, shown only while connected.
+enum MonitorProtectionMode {
+    static func title(connected: Bool, smartMode: Bool?, highSecurity: Bool?) -> String {
+        guard connected, let smartMode, let highSecurity else { return "—" }
+        if smartMode { return "智能模式" }
+        return highSecurity ? "高安全模式" : "标准模式"
     }
 }

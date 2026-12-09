@@ -24,8 +24,6 @@ final class MonitorDisplay {
     private(set) var uploaded: Int64?
     private(set) var latencyMs: Int64?
     private(set) var details: MonitorDetails = .empty
-    /// What the running tunnel enforces; nil before the first snapshot.
-    private(set) var protection: ProtectionSummary?
     /// The tracker shield's report from the newest snapshot.
     private(set) var privacy: PrivacyReport?
     /// The DNS path the extension reports, for the report's 「系统 DNS 经本机解析」.
@@ -67,8 +65,7 @@ final class MonitorDisplay {
         assign(\.uploaded, frame.uploaded)
         assign(\.uptime, Self.uptime(state: frame.state, connectedDate: vpn.connectedDate, now: now))
         assign(\.latencyMs, frame.state == .live ? snapshot?.rttMs.flatMap { $0 >= 0 ? $0 : nil } : nil)
-        assign(\.details, MonitorDetails.make(snapshot, expectedTransport: vpn.displayedServer?.transport))
-        assign(\.protection, snapshot.map { ProtectionStatus.live($0) })
+        assign(\.details, MonitorDetails.make(snapshot))
         assign(\.privacy, snapshot?.privacy)
         assign(\.dnsPath, snapshot?.protection.dnsPath)
     }

@@ -25,6 +25,16 @@ private struct MonitorFixedValue: View {
     var unitColor: Color = CuvenColor.panelTextSecondary
 
     var body: some View {
+        // The reserved fields while they fit; at the largest text sizes the value and its unit
+        // wrap onto two lines instead of being clipped. Which one fits depends on the text size,
+        // not on the value, so the choice never changes on a tick.
+        ViewThatFits(in: .horizontal) {
+            fixed
+            wrapping
+        }
+    }
+
+    private var fixed: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xxs) {
             ZStack(alignment: .trailing) {
                 Text(verbatim: valueTemplate)
@@ -46,6 +56,21 @@ private struct MonitorFixedValue: View {
         .monospacedDigit()
         .lineLimit(1)
         .fixedSize()
+    }
+
+    private var wrapping: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: value ?? "—")
+                .font(valueFont)
+                .foregroundStyle(value == nil ? CuvenColor.panelTextTertiary : valueColor)
+            if let unit, value != nil {
+                Text(verbatim: unit)
+                    .font(unitFont)
+                    .foregroundStyle(unitColor)
+            }
+        }
+        .monospacedDigit()
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -362,12 +387,10 @@ private struct MonitorUsageRow: View {
 
 // MARK: - 4. 保护
 
-/// How many protections are on, and the trackers blocked; the report opens as a sheet. Both rows
-/// are always there.
+/// The running mode and the trackers blocked; the report opens as a sheet. Both rows are always
+/// there. Each protection's own state is in 详细信息.
 struct MonitorProtectionSection: View {
     let display: MonitorDisplay
-    /// The configuration's protections, until the tunnel reports its own.
-    let configured: ProtectionSummary?
 
     @EnvironmentObject private var vpn: VPNController
     @State private var showsReport = false
@@ -380,8 +403,8 @@ struct MonitorProtectionSection: View {
         let card = trackerCard
         PanelSection("保护") {
             PanelCard {
-                PanelRow(PanelRowText(title: "保护功能")) {
-                    PanelValueText(protectionValue)
+                PanelRow(PanelRowText(title: "模式")) {
+                    PanelValueText(modeValue)
                 }
                 if CoreFeatures.trackerShield {
                     PanelButtonRow("追踪器拦截", value: card.headline) {
@@ -409,16 +432,12 @@ struct MonitorProtectionSection: View {
         }
     }
 
-    /// 「5 项已开启」 from the running tunnel; before its first report 「正在读取…」; not
-    /// connected 「未连接」.
-    private var protectionValue: String {
-        if let live = display.protection {
-            return live.header
-        }
-        if connected {
-            return "正在读取…"
-        }
-        return configured == nil ? "—" : "未连接"
+    /// The mode the running session was started with (its saved profile); 「—」 when not
+    /// connected.
+    private var modeValue: String {
+        let profile = vpn.configuredProfile
+        return MonitorProtectionMode.title(connected: connected, smartMode: profile?.smartMode,
+                                           highSecurity: profile?.highSecurity)
     }
 
     private var trackerCard: PrivacyReportCard {
@@ -435,7 +454,6 @@ struct MonitorProtectionSection: View {
 /// Everything else, folded and closed by default: one row each, in plain words.
 struct MonitorDetailsSection: View {
     let display: MonitorDisplay
-    let configured: ProtectionSummary?
 
     @State private var disclosure = PanelDisclosureState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -452,9 +470,9 @@ struct MonitorDetailsSection: View {
             }
             .buttonStyle(PanelRowButtonStyle())
             .accessibilityValue(disclosure.expanded ? "已展开" : "已收起")
-            .accessibilityHint("显示连接方式、延迟、加密和各项保护")
+            .accessibilityHint("显示线路、延迟、加密和各项保护")
             if disclosure.expanded {
-                MonitorDetailRows(display: display, configured: configured)
+                MonitorDetailRows(display: display)
                     .panelDisclosureContent(disclosure, reduceMotion: reduceMotion)
             }
         }
@@ -463,7 +481,6 @@ struct MonitorDetailsSection: View {
 
 private struct MonitorDetailRows: View {
     let display: MonitorDisplay
-    let configured: ProtectionSummary?
 
     @EnvironmentObject private var router: AppRouter
 
@@ -471,18 +488,14 @@ private struct MonitorDetailRows: View {
 
     var body: some View {
         let details = display.details
-        let protection = display.protection ?? configured
         VStack(alignment: .leading, spacing: 0) {
-            valueRow("连接方式", details.route)
+            valueRow("线路", details.line)
             MonitorLatencyRow(display: display)
             valueRow("加密", details.encryption)
             valueRow("断线重连", details.reconnects)
             valueRow("网络切换", details.networkChanges)
-            PanelRow(PanelRowText(title: "额外流量", description: "加密和伪装占用的流量比例")) {
-                PanelValueText(details.extraTraffic)
-            }
-            ForEach(protection?.rows ?? []) { row in
-                valueRow(row.title, row.pill)
+            ForEach(details.protections) { row in
+                valueRow(row.title, row.value)
             }
             PanelRow(PanelRowText(title: "实时数据", description: dataDetail)) {
                 PanelValueText(dataValue)
