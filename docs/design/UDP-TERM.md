@@ -196,6 +196,9 @@ TCP-TERM's own (`core/tunnel`, one per tunnel), now with a real `OpenUDP`.
   - Wires it in `cmd/cuven-wg-relay` (`flags_udpterm.go`) via `RelayConfig.UDPTermEgress`, with README lines for any
     new flag.
   - May change `UDPTermIdle`.
+  - Socket buffers set the downstream queue. The relay's downstream send blocks in quic-go's datagram queue (8
+    frames, patch-shortened), so a flow's standing queue is its socket's kernel receive buffer: about 200 KiB by
+    default, roughly 80 ms at 20 Mbit/s. A smaller SO_RCVBUF (for example 64 KiB) bounds that delay.
   - B's module must not log (internal/nolog) and must return the three error classes above.
 - **Session C (FEC on terminated flows, and the evaluation).**
   - Both sides route a flow's datagram I/O through a `UDPTermFlowIO` value:

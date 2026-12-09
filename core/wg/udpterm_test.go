@@ -392,3 +392,30 @@ func TestUDPTermQUICDownload(t *testing.T) {
 		t.Fatalf("%d terminated flows, want 1", terminated)
 	}
 }
+
+// A flow whose first packet the netstack dropped (here: a bad IPv4 header checksum) is not black-holed: once
+// udpTermOpenWait has passed without an open, its packets go through WireGuard.
+func TestUDPTermUnopenedFlowFallsBack(t *testing.T) {
+	env := udpTermStart(t, udpTermOffer, nil)
+	tunnel, _ := udpTermOpen(t, env)
+	trm := tunnel.mgr.trm
+	var offset atomic.Int64
+	trm.mu.Lock()
+	trm.now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	trm.mu.Unlock()
+	packet := udpTestPacket(netip.MustParseAddrPort("192.0.2.2:40001"), netip.MustParseAddrPort("198.51.100.8:443"), 200)
+	packet[10] ^= 0xff // the netstack drops it
+	if !trm.route(packet) {
+		t.Fatal("the first packet was not terminated")
+	}
+	if !trm.route(packet) {
+		t.Fatal("a packet within the open wait left the netstack")
+	}
+	offset.Store(int64(udpTermOpenWait + time.Second))
+	if trm.route(packet) {
+		t.Fatal("an unopened flow still went to the netstack after the open wait")
+	}
+	if _, fallback := udpTermFlows(tunnel); fallback != 1 {
+		t.Fatalf("%d flows fallen back, want 1", fallback)
+	}
+}
