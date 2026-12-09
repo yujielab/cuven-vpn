@@ -308,7 +308,7 @@ func (h *relayHub) negotiateCarrier(value string, quic bool) (ClientFeatures, bo
 		}
 		// spc (speculative CONNECT streams, tcp_term_speculative.go) only with trm.
 		if !granted.bits.Has(NegTrm) {
-			granted.bits &^= NegSetOf(NegSpc)
+			granted.bits &^= NegSetOf(NegSpc, NegUtm)
 		}
 		headers.x = relayExtrasHeader(h.negotiation, granted.bits)
 	}

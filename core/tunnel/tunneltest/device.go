@@ -130,3 +130,15 @@ func (d *Device) DialTCP(ctx context.Context, to netip.AddrPort) (net.Conn, erro
 	return gonet.DialTCPWithBind(ctx, d.Stack, tcpip.FullAddress{},
 		tcpip.FullAddress{NIC: d.nic, Addr: tcpip.AddrFromSlice(to.Addr().AsSlice()), Port: to.Port()}, d.proto)
 }
+
+// DialUDP opens a UDP socket on the device connected to to through the pipe, as an app's connect() on a UDP socket
+// does. The result is also a net.PacketConn (gonet.UDPConn), so a QUIC client can run on it.
+func (d *Device) DialUDP(to netip.AddrPort) (*gonet.UDPConn, error) {
+	return gonet.DialUDP(d.Stack, nil,
+		&tcpip.FullAddress{NIC: d.nic, Addr: tcpip.AddrFromSlice(to.Addr().AsSlice()), Port: to.Port()}, d.proto)
+}
+
+// ListenUDP opens an unconnected UDP socket on the device (a QUIC client's), bound to an ephemeral port.
+func (d *Device) ListenUDP() (*gonet.UDPConn, error) {
+	return gonet.DialUDP(d.Stack, &tcpip.FullAddress{NIC: d.nic}, nil, d.proto)
+}

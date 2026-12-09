@@ -2,7 +2,7 @@
 
 Owner decision: SGT 2026-12-09. Every Solomon cell must lead the best rival by 5 % or more, and the owner approved UDP
 termination for that. Branch `solomon-udpterm`. Sibling sessions: B (relay egress and abuse limits) and C (FEC on
-terminated flows, and the evaluation). Status: design. Everything here is 实验性 and off by default on both sides.
+terminated flows, and the evaluation). Status: implemented on both ends (in-process tests); the lab has not run it. Everything here is 实验性 and off by default on both sides.
 
 ## Why
 
@@ -102,8 +102,11 @@ TCP-TERM's own (`core/tunnel`, one per tunnel), now with a real `OpenUDP`.
   - Every UDP packet while `utm` is not granted.
   - Flows that fell back with 503.
   - A flow seen on WireGuard recently. While the switch is on, the client remembers the UDP 4-tuples it sent through
-    WireGuard: at most 4096, each for 60 s. Such a flow does not move to the relay in the middle of its life, which
-    would change its source port as seen by the destination.
+    a working WireGuard path (a carrier installed that does not grant `utm`): at most 4096, each for 60 s after its
+    last packet. Such a flow does not move to the relay in the middle of its life, which would change its source port
+    as seen by the destination. Packets sent while no carrier is installed (a reconnect) are not remembered.
+  - A flow the netstack has not opened 5 s after its first packet (a packet it dropped, a full flow pool): WireGuard
+    for its life, so a flow is never black-holed.
 - **Opening.** `tunnel.Relay.OpenUDPFlow(ctx, source, destination)`, a new optional hook in core/tunnel (shared
   code). The netstack passes the flow's 4-tuple. `OpenUDP` keeps working for Rome and HY2. The session opens the
   request stream at once, sends the headers and the first payloads as capsules, then datagrams once the 200 arrives.
@@ -163,16 +166,17 @@ TCP-TERM's own (`core/tunnel`, one per tunnel), now with a real `OpenUDP`.
   ```
 
   The relay command sets it with `cuventransport.RelayConfig.UDPTermEgress`; nil uses the default. Idle closing is
-  the relay handler's job, not the egress's: a flow with no datagram either way for `UDPTermIdle` (2 min; B may
-  change the variable) ends with FIN.
+  the egress's (B: 30 s without a reply, 120 s after one): it closes the socket, `ReadFromDestination` returns
+  `net.ErrClosed`, and the handler ends the request with FIN. `UDPTermIdle` (5 min) is only a backstop.
 - **Forwarding.** Two loops per flow:
   - client → destination: http3 datagrams (`stream.ReceiveDatagram`) and DATAGRAM capsules from the request body;
   - destination → client: `stream.SendDatagram`, or a DATAGRAM capsule when it does not fit.
 
   The downstream datagrams go through the connection's send queue like the carrier's, under the session's
   loss-tolerant downlink controller (granted with `trm`).
-- **Counters (descriptive).** `carrier_udp_flows`, `carrier_udp_refused`. No destination, no address, nothing logged
-  or persisted (internal/nolog).
+- **Counters (descriptive).** Session B's, in its egress module: `udp_term_flows`, `udp_term_refused`,
+  `udp_term_flow_limited`, `udp_term_dial_failed`, `udp_term_dropped_up`, `udp_term_dropped_down`,
+  `udp_term_idle_reaped`. No destination, no address, nothing logged or persisted (internal/nolog).
 - **Stream limit.** UDP-TERM streams count against the connection's raised concurrent stream limit (patch 27,
   `TCPTermRaiseStreams`, 128). The client's TCP flows (96) and UDP flows (48) fit within 128 + 16 in practice. A
   refused stream open on the client is a 503-equivalent: fallback to WireGuard.
@@ -192,7 +196,11 @@ TCP-TERM's own (`core/tunnel`, one per tunnel), now with a real `OpenUDP`.
     socket buffers.
   - Wires it in `cmd/cuven-wg-relay` (`flags_udpterm.go`) via `RelayConfig.UDPTermEgress`, with README lines for any
     new flag.
-  - May change `UDPTermIdle`.
+  - Owns the default egress (`udp_term_egress.go`, replacing this branch's placeholder in `udp_term.go`), the
+    flag file `flags_udpterm.go`, and the hub's `relayHub.udpTerm`.
+  - Socket buffers set the downstream queue. The relay's downstream send blocks in quic-go's datagram queue (8
+    frames, patch-shortened), so a flow's standing queue is its socket's kernel receive buffer: about 200 KiB by
+    default, roughly 80 ms at 20 Mbit/s. A smaller SO_RCVBUF (for example 64 KiB) bounds that delay.
   - B's module must not log (internal/nolog) and must return the three error classes above.
 - **Session C (FEC on terminated flows, and the evaluation).**
   - Both sides route a flow's datagram I/O through a `UDPTermFlowIO` value:
@@ -209,7 +217,10 @@ TCP-TERM's own (`core/tunnel`, one per tunnel), now with a real `OpenUDP`.
     var UDPTermWrap func(flow UDPTermFlowIO) UDPTermFlowIO
     ```
 
-    C negotiates its own use of it: a new NEG bit, or a request header on the CONNECT-UDP request.
+    The `UDPTermFlowIO` given to the wrap also implements `UDPTermFlowPath` (`DatagramRoom`, `RTT`, `Packets`: the
+    carrier connection's state, for the loss gate). Base `Receive` returns every context ID, so the wrap sees its
+    own; without a wrap, non-zero context IDs are dropped. C's context IDs: client 2 (FEC data) and 4 (repair),
+    relay 1 and 3. C negotiates it with NEG bit 25 `ufec` (only with `utm`; lab switch `CUVEN_R18_UDPFEC=1`).
   - The evaluation takes the in-process harness in `wg/udpterm_test.go`: an inner QUIC h3 download through
     terminated flows. C extends it, and also `internal/solomongoodput` for the 17.6 → 18.7 ceiling check.
 - **Ports from Rome.** The FEC codec and the gate (`rome_udpfec.go`, `internal/fec`) are reusable through

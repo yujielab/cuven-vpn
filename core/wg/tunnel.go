@@ -138,6 +138,10 @@ type Config struct {
 	// Mode is ModeStandard (the core-side gate, R1): in any other mode trm is never asked for and nothing is split;
 	// Tunnel.SetMode applies a change.
 	TCPTermination bool
+	// UDPTermination (UDP-TERM, docs/design/UDP-TERM.md, 实验性, off by default), with TCPTermination in 标准:
+	// the device's non-DNS UDP flows are terminated too, each carried as one CONNECT-UDP request to a relay that
+	// grants utm (udpterm.go). Lab switch: CUVEN_R18_UDPTERM=1 (UDPTermFromEnv).
+	UDPTermination bool
 	// Mode is the app's effective protection mode, for TCP-TERM's gate. The zero value is not 标准.
 	Mode Mode
 	// NoACKShape turns off 确认包整形 (DESIGN19 anti-classification, on by default; core/internal/ackthin Holder):

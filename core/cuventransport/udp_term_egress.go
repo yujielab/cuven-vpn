@@ -24,37 +24,7 @@ import (
 // Nothing here blocks one flow on another: a datagram over a cap is dropped and counted, never queued. Nothing here
 // logs: denials and drops are only counted in RelayCounters.
 
-// UDPTermEgress opens terminated UDP flows toward destinations (UDP-TERM). The default (RelayConfig.UDPTermEgress
-// nil) is udp_term_egress.go's: TCP-TERM's and Rome's egress rules, blocked reflection ports, per-session and
-// relay-wide caps, idle timeouts, a connected UDP socket from the exit address.
-type UDPTermEgress interface {
-	// Open admits one flow of session to dst and returns its socket. It refuses with an error wrapping
-	// ErrUDPTermPolicy (403) or ErrUDPTermLimit (503); any other error answers 502.
-	Open(ctx context.Context, session UDPTermSession, dst netip.AddrPort) (UDPTermFlow, error)
-}
-
-// UDPTermSession identifies the carrier session a flow belongs to (for per-session limits and accounting).
-type UDPTermSession interface {
-	ID() uint64            // unique per carrier session for the relay's life
-	Done() <-chan struct{} // closed when the carrier session ends
-}
-
-// UDPTermFlow is one flow's socket toward its destination.
-type UDPTermFlow interface {
-	// WriteToDestination sends one datagram. A rate limit may drop it (nil error: a UDP loss).
-	WriteToDestination(p []byte) error
-	// ReadFromDestination reads one datagram from the destination only (other sources are filtered).
-	ReadFromDestination(p []byte) (int, error)
-	// Close frees the flow's place and its socket.
-	Close() error
-}
-
 var (
-	// ErrUDPTermPolicy: the egress policy refuses the destination (403).
-	ErrUDPTermPolicy = errors.New("udp termination: destination prohibited")
-	// ErrUDPTermLimit: a flow cap refuses the flow (503: the client falls back to WireGuard).
-	ErrUDPTermLimit = errors.New("udp termination: flow limit")
-
 	errUDPTermProhibited = ErrUDPTermPolicy
 	errUDPTermLimit      = ErrUDPTermLimit
 	errUDPTermClosed     = errors.New("udp termination: session closed")

@@ -131,6 +131,8 @@ type tcpTermSession struct {
 	// streams and closed are guarded by term.mu.
 	streams map[*termStream]struct{}
 	closed  bool
+	// udp is set when the session was granted utm (UDP-TERM, udp_term.go).
+	udp atomic.Pointer[udpTermGrant]
 }
 
 type termStream struct {
