@@ -112,7 +112,7 @@ func TestStageVerification(t *testing.T) {
 	if err := r.Stage("nope", 2, good); !errors.Is(err, ErrUnknownModule) {
 		t.Fatalf("unknown module: %v", err)
 	}
-	if list := r.List(); len(list[3].StagedVersions) != 0 {
+	if list := listLegacy(r); len(list[3].StagedVersions) != 0 {
 		t.Fatalf("a refused package was staged: %+v", list[3])
 	}
 	if err := r.Stage(Throttle, 2, good); err != nil {
@@ -121,7 +121,7 @@ func TestStageVerification(t *testing.T) {
 	if err := r.Stage(Throttle, 2, good); err != nil {
 		t.Fatalf("staging twice: %v", err)
 	}
-	entry := r.List()[3]
+	entry := listLegacy(r)[3]
 	if entry.ID != Throttle || !slices.Equal(entry.StagedVersions, []int64{2}) || entry.Status != StatusBuiltin {
 		t.Fatalf("list entry %+v", entry)
 	}
@@ -469,7 +469,7 @@ func TestActivateRollbackHistory(t *testing.T) {
 	if err := r.Activate(Throttle, 2); err != nil {
 		t.Fatal(err)
 	}
-	entry := r.List()[3]
+	entry := listLegacy(r)[3]
 	if entry.Status != StatusActive || entry.ActiveVersion != 2 || !slices.Equal(entry.StagedVersions, []int64{3}) || entry.Params[4].Value != 2 {
 		t.Fatalf("after activating v2: %+v", entry)
 	}
@@ -483,13 +483,13 @@ func TestActivateRollbackHistory(t *testing.T) {
 	// The state survives a restart.
 	r = reopen(t, r, false)
 	r.now = func() time.Time { return testNow.Add(3 * time.Minute) }
-	if entry := r.List()[3]; entry.ActiveVersion != 3 || entry.Status != StatusActive || len(entry.StagedVersions) != 0 {
+	if entry := listLegacy(r)[3]; entry.ActiveVersion != 3 || entry.Status != StatusActive || len(entry.StagedVersions) != 0 {
 		t.Fatalf("after a restart: %+v", entry)
 	}
 	if err := r.Rollback(Throttle); err != nil {
 		t.Fatal(err)
 	}
-	if entry := r.List()[3]; entry.ActiveVersion != 2 || entry.Status != StatusActive {
+	if entry := listLegacy(r)[3]; entry.ActiveVersion != 2 || entry.Status != StatusActive {
 		t.Fatalf("after the first rollback: %+v", entry)
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, packageFileName(Throttle, 3))); !os.IsNotExist(err) {
@@ -498,7 +498,7 @@ func TestActivateRollbackHistory(t *testing.T) {
 	if err := r.Rollback(Throttle); err != nil {
 		t.Fatal(err)
 	}
-	if entry := r.List()[3]; entry.ActiveVersion != builtinOf(Throttle) || entry.Status != StatusBuiltin || entry.Params[4].Value != 1.5 {
+	if entry := listLegacy(r)[3]; entry.ActiveVersion != builtinOf(Throttle) || entry.Status != StatusBuiltin || entry.Params[4].Value != 1.5 {
 		t.Fatalf("after the second rollback: %+v", entry)
 	}
 	if err := r.Rollback(Throttle); err != nil {
@@ -558,7 +558,7 @@ func TestWithdrawnVersionIsNotActivated(t *testing.T) {
 	if _, err := r.CheckIndex(index, sig); err != nil {
 		t.Fatal(err)
 	}
-	entry := r.List()[3]
+	entry := listLegacy(r)[3]
 	if entry.Status != StatusActive || entry.ActiveVersion != 2 || len(entry.StagedVersions) != 0 {
 		t.Fatalf("after the withdrawing index: %+v", entry)
 	}
@@ -572,7 +572,7 @@ func TestWithdrawnVersionIsNotActivated(t *testing.T) {
 		t.Fatalf("the withdrawn package is still stored: %v", err)
 	}
 	r = reopen(t, r, false)
-	if entry := r.List()[3]; entry.Status != StatusActive || entry.ActiveVersion != 2 || len(entry.StagedVersions) != 0 {
+	if entry := listLegacy(r)[3]; entry.Status != StatusActive || entry.ActiveVersion != 2 || len(entry.StagedVersions) != 0 {
 		t.Fatalf("after a restart: %+v", entry)
 	}
 	// A version republished with another package is withdrawn too.
@@ -584,7 +584,7 @@ func TestWithdrawnVersionIsNotActivated(t *testing.T) {
 	if _, err := r.CheckIndex(index, sig); err != nil {
 		t.Fatal(err)
 	}
-	if entry := r.List()[3]; len(entry.StagedVersions) != 0 {
+	if entry := listLegacy(r)[3]; len(entry.StagedVersions) != 0 {
 		t.Fatalf("the republished version's old package is still staged: %+v", entry)
 	}
 }
@@ -617,7 +617,7 @@ func TestActivateNeedsTheLatestIndex(t *testing.T) {
 	if err := r.Activate(Throttle, 2); !errors.Is(err, ErrNotInIndex) {
 		t.Fatalf("activating a version the latest index does not list: %v", err)
 	}
-	if entry := r.List()[3]; entry.Status != StatusBuiltin || entry.ActiveVersion != builtinOf(Throttle) {
+	if entry := listLegacy(r)[3]; entry.Status != StatusBuiltin || entry.ActiveVersion != builtinOf(Throttle) {
 		t.Fatalf("after the refusal: %+v", entry)
 	}
 	if h := r.History(); len(h) == 0 || h[0].Kind != EventRefused || h[0].To != 2 {

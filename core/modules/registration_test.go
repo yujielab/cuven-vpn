@@ -14,7 +14,7 @@ import (
 // TestRegistration checks the kinds' self-registration against the slots of core/REGISTRY.md: today's four modules
 // in today's order, every slot with its own order key, and the extension flag agreeing with the site.
 func TestRegistration(t *testing.T) {
-	if want := []string{Shaper, DomainRisk, ExemptionGuard, Throttle}; !slices.Equal(moduleOrder, want) {
+	if want := []string{Shaper, Sulfur, DomainRisk, ExemptionGuard, Throttle}; !slices.Equal(moduleOrder, want) {
 		t.Fatalf("module order %v, want %v", moduleOrder, want)
 	}
 	if len(definitions) != len(moduleOrder) {
@@ -72,7 +72,7 @@ func TestRegisterRefuses(t *testing.T) {
 		}
 	}
 	// Registration order does not matter: the order keys decide.
-	for _, def := range []*definition{throttleDefinition(), shaperDefinition(), guardDefinition(), domainRiskDefinition()} {
+	for _, def := range []*definition{throttleDefinition(), shaperDefinition(), sulfurDefinition(), guardDefinition(), domainRiskDefinition()} {
 		register(def)
 	}
 	if !slices.Equal(moduleOrder, savedOrder) {
@@ -98,11 +98,11 @@ func TestPerDefinitionBuiltinVersion(t *testing.T) {
 	if _, err := r.CheckIndex(index, sig); err != nil {
 		t.Fatal(err)
 	}
-	entry := r.List()[3]
+	entry := listLegacy(r)[3]
 	if entry.BuiltinVersion != 2 || entry.ActiveVersion != 2 || entry.Status != StatusBuiltin || entry.Reason != "" {
 		t.Fatalf("throttle entry %+v", entry)
 	}
-	if shaper := r.List()[0]; shaper.BuiltinVersion != 1 {
+	if shaper := listLegacy(r)[0]; shaper.BuiltinVersion != 1 {
 		t.Fatalf("shaper entry %+v", shaper)
 	}
 	if err := r.Stage(Throttle, 2, good); !errors.Is(err, ErrBuiltin) {
@@ -113,7 +113,7 @@ func TestPerDefinitionBuiltinVersion(t *testing.T) {
 	if err := r.Import(blob); err == nil {
 		t.Fatal("imported a package at the built-in version")
 	}
-	entry = r.List()[3]
+	entry = listLegacy(r)[3]
 	if entry.Status != StatusFallback || entry.ActiveVersion != 2 || entry.Reason != ErrBuiltin.Code || !strings.Contains(entry.Notice, "内置 v2") {
 		t.Fatalf("fallback entry %+v", entry)
 	}
@@ -140,7 +140,8 @@ func TestReasonOf(t *testing.T) {
 func TestBuiltinPayloadsFitExtensionCaps(t *testing.T) {
 	total := 0
 	for _, r := range Registered() {
-		if r.Site == SiteApp {
+		if r.Site == SiteApp || r.ID == Sulfur {
+			// Sulfur's built-in v1 has no package of its own; TestSulfurBuiltinsPack packs its heads.
 			continue
 		}
 		p, err := ParsePackage(repoFile(t, fmt.Sprintf("modules/packages/%s-%d.json", r.ID, r.BuiltinVersion)))

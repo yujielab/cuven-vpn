@@ -46,7 +46,7 @@ func (p *publisher) add(id string, number int64, files map[string][]byte, cases 
 	p.t.Helper()
 	def := definitions[id]
 	// BoundsVersion 1 unless the package needs 2: a file outside the v1 set, or a case site.
-	bounds := 1
+	bounds := max(1, def.minBounds)
 	for name := range files {
 		if !def.hasFile(name) {
 			bounds = 2
@@ -206,4 +206,15 @@ func builtinOf(id string) int64 {
 		return def.builtinVersion
 	}
 	return 0
+}
+
+// listLegacy returns r.List() without Cuven Sulfur's row, so the four legacy modules keep their positions.
+func listLegacy(r *Registry) []ListEntry {
+	var out []ListEntry
+	for _, e := range r.List() {
+		if e.ID != Sulfur {
+			out = append(out, e)
+		}
+	}
+	return out
 }

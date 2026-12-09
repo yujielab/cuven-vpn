@@ -66,7 +66,7 @@ func TestImportFloodFailsClosed(t *testing.T) {
 			if got := after.TotalAlloc - before.TotalAlloc; got > uint64(len(blob))+4<<20 {
 				t.Fatalf("%d-byte blob: import allocated %.1f MiB", len(blob), float64(got)/(1<<20))
 			}
-			for _, e := range r.List() {
+			for _, e := range listLegacy(r) {
 				if e.Status != StatusBuiltin && e.Status != StatusFallback {
 					t.Errorf("%s is %s", e.ID, e.Status)
 				}

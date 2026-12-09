@@ -214,7 +214,7 @@ func TestExportV2Import(t *testing.T) {
 		t.Fatalf("import: %v", err)
 	}
 	want := map[string]string{Shaper: StatusActive, DomainRisk: StatusBuiltin, ExemptionGuard: StatusActive, Throttle: StatusActive}
-	for _, entry := range extension.List()[:4] {
+	for _, entry := range listLegacy(extension)[:4] {
 		if entry.Status != want[entry.ID] || entry.Reason != "" {
 			t.Fatalf("imported %+v", entry)
 		}
@@ -278,7 +278,7 @@ func TestImportV2Refusals(t *testing.T) {
 	if err == nil {
 		t.Fatal("a changed package was accepted")
 	}
-	list := extension.List()
+	list := listLegacy(extension)
 	if list[3].Status != StatusFallback || list[3].Reason != ErrHash.Code || list[0].Status != StatusActive || list[2].Status != StatusActive {
 		t.Fatalf("after a changed package: %+v / %+v", list[3], list[0])
 	}
@@ -290,8 +290,8 @@ func TestImportV2Refusals(t *testing.T) {
 		return guardFiles(t, func(l *names.Lists) { l.STUN = append(l.STUN, "stun.example.org") })
 	})
 	extension, err = importAll(t, pub, container)
-	if err == nil || extension.List()[2].Status != StatusFallback || extension.List()[0].Status != StatusActive {
-		t.Fatalf("a delta against another base: %v %+v", err, extension.List()[2])
+	if err == nil || listLegacy(extension)[2].Status != StatusFallback || listLegacy(extension)[0].Status != StatusActive {
+		t.Fatalf("a delta against another base: %v %+v", err, listLegacy(extension)[2])
 	}
 	withGuardBase(t)
 
@@ -307,7 +307,7 @@ func TestImportV2Refusals(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
-		for _, e := range extension.List()[:4] {
+		for _, e := range listLegacy(extension)[:4] {
 			if e.ID != DomainRisk && (e.Status != StatusFallback || e.Reason != ReasonTransfer) {
 				t.Fatalf("%s: %+v", name, e)
 			}
@@ -376,8 +376,8 @@ func TestExtensionCaps(t *testing.T) {
 		t.Fatalf("limits %d %d", payloadLimit(Throttle), payloadLimit(DomainRisk))
 	}
 	for id, def := range definitions {
-		if payloadLimit(id) != def.capBytes() && def.capBytes() != 0 {
-			t.Fatalf("%s: decoder limit %d, cap %d", id, payloadLimit(id), def.capBytes())
+		if payloadLimit(id) != def.transferBytes() && def.capBytes() != 0 {
+			t.Fatalf("%s: decoder limit %d, transfer limit %d", id, payloadLimit(id), def.transferBytes())
 		}
 	}
 	big := throttleFiles(t, nil)
@@ -505,7 +505,7 @@ func TestImportUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	extension.ImportUnavailable(ReasonLocked)
-	for _, e := range extension.List()[:4] {
+	for _, e := range listLegacy(extension)[:4] {
 		wantReason := ReasonLocked
 		if e.ID == DomainRisk {
 			wantReason = ""
@@ -518,7 +518,7 @@ func TestImportUnavailable(t *testing.T) {
 		t.Fatal("locked extension kept a module")
 	}
 	extension.ImportUnavailable(ReasonTransfer)
-	if e := extension.List()[0]; e.Status != StatusFallback || e.Reason != ReasonTransfer || e.Notice == "" {
+	if e := listLegacy(extension)[0]; e.Status != StatusFallback || e.Reason != ReasonTransfer || e.Notice == "" {
 		t.Fatalf("transfer: %+v", e)
 	}
 }
@@ -715,7 +715,7 @@ func TestExtensionTotals(t *testing.T) {
 		}
 	}
 	for _, def := range definitions {
-		defSum += def.capBytes()
+		defSum += def.transferBytes()
 	}
 	if slotSum > ExtensionTotalInflated || maxBody() != defSum+maxContainerOverhead+prefixSlack {
 		t.Fatalf("the slot caps sum to %d bytes (total %d), maxBody %d", slotSum, ExtensionTotalInflated, maxBody())
@@ -765,7 +765,7 @@ func TestContainerHead(t *testing.T) {
 	if floor, err := extension.ImportWithFloor(container, seq+1); !errors.Is(err, ErrRollback) || floor != seq+1 {
 		t.Fatalf("a container below the floor: %d, %v", floor, err)
 	}
-	for _, e := range extension.List()[:4] {
+	for _, e := range listLegacy(extension)[:4] {
 		if e.ID != DomainRisk && (e.Status != StatusFallback || e.Reason != ErrRollback.Code) {
 			t.Fatalf("after a container below the floor: %+v", e)
 		}
@@ -792,7 +792,7 @@ func TestContainerHead(t *testing.T) {
 	}
 	// A head byte other than 0 or 1 is a broken container.
 	broken := rewriteBody(t, headless, func(body []byte) []byte { body[len(body)-1] = 2; return body })
-	if floor, err := extension.ImportWithFloor(broken, 3); err == nil || floor != 3 || extension.List()[3].Reason != ReasonTransfer {
+	if floor, err := extension.ImportWithFloor(broken, 3); err == nil || floor != 3 || listLegacy(extension)[3].Reason != ReasonTransfer {
 		t.Fatalf("a broken head byte: %d, %v", floor, err)
 	}
 }
@@ -911,7 +911,7 @@ func TestContainerFailedPackages(t *testing.T) {
 		return r
 	}
 	guardEntry := func(r *Registry) ListEntry {
-		for _, e := range r.List() {
+		for _, e := range listLegacy(r) {
 			if e.ID == ExemptionGuard {
 				return e
 			}
@@ -998,16 +998,27 @@ func atCap(t *testing.T, rng *rand.Rand, id string) []byte { return atCapWith(t,
 func atCapWith(t *testing.T, rng *rand.Rand, id string, cases []Case) []byte {
 	t.Helper()
 	def := definitions[id]
-	names := def.required(1)
 	files := map[string][]byte{}
-	for i, name := range names {
-		n := def.capBytes() / len(names)
-		if i == 0 {
-			n += def.capBytes() % len(names)
+	fill := func(names []string, limit int) {
+		for i, name := range names {
+			n := limit / len(names)
+			if i == 0 {
+				n += limit % len(names)
+			}
+			files[name] = randomText(rng, n)
 		}
-		files[name] = randomText(rng, n)
 	}
-	p, err := NewPackage(Manifest{ID: id, Version: 9, Title: def.title, Kind: def.kind, Bounds: 1}, files, cases)
+	bounds := 1
+	if def.heads != nil {
+		// A multi-head module at its transfer limit: every head at its own cap (bounds 2, as the module requires).
+		bounds = 2
+		for _, h := range def.heads {
+			fill(h.required, h.capKiB<<10)
+		}
+	} else {
+		fill(def.required(1), def.capBytes())
+	}
+	p, err := NewPackage(Manifest{ID: id, Version: 9, Title: def.title, Kind: def.kind, Bounds: bounds}, files, cases)
 	if err != nil {
 		t.Fatalf("%s at its cap: %v", id, err)
 	}
@@ -1112,7 +1123,7 @@ func TestImportPeakWorstCase(t *testing.T) {
 			} else {
 				raw = atCap(t, rng, id)
 			}
-			used += len(raw) - definitions[id].capBytes()
+			used += len(raw) - definitions[id].transferBytes()
 			parts = append(parts, containerPart{formRaw, 0, raw})
 		}
 		// The rest of the overhead: copies of modules already carried (refused as duplicates, charged in full).
@@ -1133,7 +1144,13 @@ func TestImportPeakWorstCase(t *testing.T) {
 				accepted++
 			}
 		}
-		if want := map[string]int{"ascii": 3, "invalid utf-8": 2}[variant]; accepted != want {
+		extensionModules := 0
+		for _, id := range moduleOrder {
+			if definitions[id].extension {
+				extensionModules++
+			}
+		}
+		if want := map[string]int{"ascii": extensionModules, "invalid utf-8": extensionModules - 1}[variant]; accepted != want {
 			t.Fatalf("%s: %d of %d packages accepted, want %d", variant, accepted, len(parts), want)
 		}
 		extension, err := Open(Options{Keys: newPublisher(t).keys(), Publish: true})
@@ -1398,8 +1415,8 @@ func TestRefuseAllNoReparse(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	_, err = r.AdmitWithFloor(head, packages, 0)
 	runtime.ReadMemStats(&after)
-	if !errors.Is(err, ErrSignature) || r.List()[3].Status != StatusFallback {
-		t.Fatalf("an unsigned head: %v %+v", err, r.List()[3])
+	if !errors.Is(err, ErrSignature) || listLegacy(r)[3].Status != StatusFallback {
+		t.Fatalf("an unsigned head: %v %+v", err, listLegacy(r)[3])
 	}
 	// Parsing the three at-cap packages again would cost their payloads (152 KiB) several times over.
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 64<<10 {
