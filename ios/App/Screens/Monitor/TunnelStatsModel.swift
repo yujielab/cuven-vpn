@@ -10,8 +10,9 @@ import Observation
 ///
 /// Cadence: 监控 polls once a second only while it is on screen, the scene is active and the
 /// tunnel is connected or reconnecting (`poll` runs in the view's `.task(id:)`, which SwiftUI
-/// cancels on disappear). At most one request is in flight; the next one goes out `interval`
-/// after the previous reply or its 2-second timeout. A reply that comes after its timeout still
+/// cancels on disappear). Requests start on the page's one-second grid (`pollLive`), at most one
+/// in flight; a tick that finds one still waiting (up to its 2-second timeout) starts none. A
+/// reply that comes after its timeout still
 /// counts when it is the newest, so a slow extension is never shown as unreadable for good.
 ///
 /// When reads fail, `lastFailure` says why (StatsReadOutcome.swift), for the reason line under
@@ -278,16 +279,36 @@ final class TunnelStatsModel {
         }
     }
 
-    /// What 监控 runs while it is on screen: `resume`, then `poll`. This is one page session: it
-    /// starts on the provider message and, when it ends, deletes the mailbox's items.
-    func pollLive(_ vpn: VPNController, every interval: Duration) async {
+    /// What 监控 runs while it is on screen: `resume`, then the page tick. This is one page
+    /// session: it starts on the provider message and, when it ends, deletes the mailbox's items.
+    ///
+    /// The tick is a fixed grid a second apart (`MonitorTick`), not the replies: on every tick
+    /// `onTick` runs first (the page publishes its frame from the newest snapshot), then a
+    /// request starts unless the previous one is still in flight. A slow reply never shifts the
+    /// grid; it only means that tick shows the figures it already had.
+    func pollLive(_ vpn: VPNController, every interval: Duration, onTick: @MainActor () -> Void = {}) async {
         pageSession &+= 1
         let session = pageSession
         endPageSession()
         // The gate check decides how soon a nil moves the session to the mailbox; read once per process.
         Task { await SigningState.shared.load() }
         resume(connectedSince: vpn.connectedDate)
-        await poll(vpn, every: interval)
+        let start = ContinuousClock.now
+        var offset = Duration.zero
+        var request: Task<Void, Never>?
+        while !Task.isCancelled {
+            onTick()
+            if !requestInFlight {
+                request = Task { _ = await self.refreshOnce(vpn) }
+            }
+            offset = MonitorTick.nextOffset(after: offset, elapsed: ContinuousClock.now - start, interval: interval)
+            do {
+                try await Task.sleep(until: start + offset, clock: .continuous)
+            } catch {
+                break
+            }
+        }
+        request?.cancel()
         // A newer page session may have started meanwhile; it owns the state now.
         if pageSession == session { endPageSession() }
     }
