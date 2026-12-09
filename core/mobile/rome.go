@@ -212,8 +212,9 @@ func (e *Engine) fillRome(stats *Stats, carrier string) {
 	stats.RomeFlowsLost = int64(st.FlowsLost)
 }
 
-// SetRomeExperiments names Cuven Rome's experiment switches (core/rome/exp: R18 research prototypes, all off by
-// default) as a comma-separated list, for the next StartRome. The app does not call it; the field lab does.
+// SetRomeExperiments names Cuven Rome's switches (core/rome/exp: research experiments, off unless named; name=off
+// or builtin=off turns built-in ones off) as a comma-separated list, for the next StartRome. The app does not call
+// it: the built-in switches are on without it. The field lab does.
 func SetRomeExperiments(csv string) {
 	quiet()
 	exp.Set(csv)

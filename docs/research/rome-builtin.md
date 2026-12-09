@@ -1,0 +1,69 @@
+# Rome switches: built in, held or removed (rome-builtin2, SGT 2026-12-09)
+
+The owner's direction (12/9): the app has no experimental switches; what helps Rome is built into the protocol. Every
+Rome switch got a verdict here, from evidence already measured (no new measurements, as asked):
+
+- **BUILT IN**: helps on paired evidence and hurts no other cell; adds no tell or leak; on by default on both ends and
+  compatible both ways with old clients and old relays. A lab-only kill-switch stays.
+- **HELD**: helps, with an open issue. Off until the issue is fixed; still in final.sh's Rome-all row so the final
+  lab run measures it on top of the defaults.
+- **REMOVED**: no measured help. Deleted with its code unless a research reason is stated.
+
+## Mechanism
+
+`core/rome/exp` has a `builtin` table: those switches are on unless named `name=off`, and `builtin=off` turns them
+all off (lab only; the app never names either). The table is read by both ends, so the relay needs no flag and the
+VPS installer (which never wrote `-rome-exp`) installs the defaults as it is. Two relay flag defaults changed:
+`-rome-quic-cc losstol` (was `bbrq`) and `-rome-resume-session-kb` 0 now means 8192 KiB (was 32768); the lab turns
+them back with the flags. The "Rome" row of final.sh now measures the defaults; Rome-all keeps only the held switches.
+
+Compatibility. Every built-in switch is local to one end or negotiated:
+- udpfec is offered in ROME_SETTINGS, so an old peer never sees an envelope;
+- pipelining and 0-RTT flows are in ROME-v1 (§5, §8.3), which every relay serves;
+- early-gate only holds a 0-RTT flight's bytes past a ClientHello until the handshake completes, at no cost to an
+  honest client;
+- ack-every and ack-every-relay only space ROME_FLOW_ACKs (the 250 ms tick stays; 192 KiB is under the client's
+  256 KiB uplink buffer);
+- the rest (CC, ACK decimation, coalescing, read-ahead, inline writes, the receive window, recovery timers) change
+  how one end schedules its own packets and reads.
+
+## Verdicts
+
+| Switch | Verdict | Evidence |
+|---|---|---|
+| pipeline | BUILT IN | Cold connect 3.09 → 2.05 RTT (in-process, 100 ms, n=3; 7eaabcf). Flows pipelined behind the session request are in ROME-v1. |
+| early-flows (safe subset) | BUILT IN | 0-RTT connect 2.05 → 1.03 RTT (n=3). Only the CONNECT and a TLS ClientHello ride 0-RTT; 0-RTT itself stays 标准-only and off with the persona (mobile/rome.go). `early-flows=any` stays lab-only (it measures what the safe subset costs). |
+| early-gate (relay) | BUILT IN | Security, no cost: a replayed 0-RTT flight delivers at most a ClientHello to a destination (rome_early_gate.go). Pairs with early-flows. |
+| t-lowat | BUILT IN | Carrier T rpm-up 71 → 441 clean, 483 bloated (rpmlab, real stack, n=3; f7be667); goodput unchanged. A local socket option. |
+| cc:losstol, up-cc=losstol | BUILT IN | Bulk +2.5 % against HY2-bbr shape (emulation n=3, rome-goodput §6); against Brutal +0.7 to +1.7 % on clean/loss1/loss3 with a 6–19 ms queue against 79 (§8.3, n=8 paired). Loss10 −1.0/−2.5 % against a Brutal at the ceiling (a capped cell). No new tell beyond HY2-brutal's: not backing off on random loss is visible only to an observer that injects loss. |
+| cc-rttconfirm, cc-drain | BUILT IN | RPM down/up 467/459 → 676/679 (rpmlab, n=3); skips BBR's PROBE_RTT dip (+2.8 % of the line). |
+| cc-lt-police | BUILT IN | Under a policer, bytes sent per payload byte 1.29 → 1.12 at equal goodput (sim; 498cdb9); implies cc-lt-ptest. |
+| cc-resume | BUILT IN | First second after resume: up 12.2 → 17.0, down 14.3 → 16.9 Mbit/s (n=3); a quarter-rate path recovers within 2 s (rome-goodput §7). |
+| recover-keep, recover-probe, recover-probe-relay, recover-fresh, recover-retry, recover-redial, recover-return-q | BUILT IN | Reconnect after a 10 s outage on Q 1642 → 84 ms (limit ~80), auto back on Q 3/3 (recoverylab n=3; de8f23e). Both bugs in the handoff (early-unheard dial, stuck on T) were fixed in de8f23e. Cost: ~5 small probes/s for at most 15 s, only during an outage with demand. |
+| ackdec, ackdec-loss | BUILT IN | Reverse packets per data packet 0.53 → 0.16, bulk +0.2 % (emulation n=3); ackdec-loss makes loss10 level with no-ackdec (§8.3, CIs overlap). Acknowledges as Chromium does, closer to a browser than quic-go's default. |
+| udpfec | BUILT IN | Real-time loss at 10 % 19.4 → 0.17 %; inner QUIC at 1 / 3 / 10 % 2.5 / 1.1 / 0.5 → 15.7 / 14.8 / 12.1 Mbit/s (n=3; a95a48f). Loss gate: plain on a clean path, no cost there. Negotiated. |
+| coalesce, coalesce-relay | BUILT IN | Relay CPU per GB on a download 32.4 → 27.5 s; tiny relay packets 1575 → 0 per 25 MB (1bc1d36). Fewer tiny packets is closer to real H3. |
+| ack-every=256, ack-every-relay=192 | BUILT IN | Server peak memory at or under HY2's (flows10 69.2 against 80.9 MiB, n=5; daa7054, bea17c9). |
+| relay:-rome-resume-session-kb=8192 | BUILT IN (flag default) | Part of the same n=5 cost row; dlmax at ~380 Mbit/s unchanged with it (rome-cpu, relaycost). |
+| readahead-relay | BUILT IN | Relay ul20 CPU 56.5 → 50.4 s/GB; no regression on dl20, flows10, dlmax (n=3; rome-cpu). |
+| inline-relay, sendinline-relay (relaycost) | BUILT IN | Relay CPU against HY2: ul20 −7.3 %, dl20 −11.7 %, dl150 peak −16 % (n=5 paired; rome-cpu "relay's cost is wakeups"). |
+| rwin=6144 (relaycost) | BUILT IN | Max download 160 → 371–396 Mbit/s (HY2 355–379); client peak on flows10 59.6 against HY2's 79.3 MiB. |
+| 0-RTT anti-replay cache growing with use (relaycost) | Already the default | Not a switch. |
+| pmtu1500 | HELD | Bulk +0.2 % (emulation). Open issue: a tell. 1472-byte packets where browsers send at most 1452, and the relay announces 1472. |
+| nofullpad (relay) | HELD | H3 in the tunnel 15.86 → 18.23 Mbit/s (+15 %, emulation n=3), the cell the copy bar's H3 lead depends on. Open issue: it brings back R17's tell for UDP flows (full tunnel packets in a 1280–1310 B class). That is no worse than HY2+Salamander, but it is a new tell against today's Rome. The owner decides; it is in Rome-all so the final run prices it. |
+| procs=1 (client) | HELD | Client CPU −16 to −30 % (n=3). Open issue: an iPhone's single-core ceiling is unmeasured (rome-cpu: measure on a device first). |
+| gc-relay=50 | HELD | Server peak memory under HY2's (n=3). Open issue: it sets GC for the whole relay process, Cuven Solomon's sessions included, unmeasured there. |
+| t-frame | HELD | rpm-up on T 487 → 514–536 with t-lowat (n=1 only). Open issue: no paired n≥3 run. |
+| cc-qcap | HELD | Simulated RPM at 10–20 ms ACK aggregation 555/479 → 579/514 over cc-drain. Open issue: simulation only, never in a lab row. |
+| cc-lt-bias=3 | HELD | Loss10 goodput level with Brutal, but lossy-path RPM −7.5 % (51b932b): it hurts another cell. |
+| recover-swift-relay | REMOVED from the inventory; code kept | Never measured on its own. Research reason: it is the only fix proposed for carrier T's 1 s GOAWAY wait, for recoverylab to price. |
+| egress-cc (relay) | REMOVED, code deleted | No measurement of it in any cell. |
+| 连接前先确认目标 (dial-first, 实验性功能 row) | REMOVED (row deleted) | No measured help in any cell. On Rome it costs a round trip per flow (connect() waits for the relay's answer, so the first bytes can't ride with the CONNECT). Engine.SetDialFirst and the tunnel's DialFirst stay: the iOS extension still calls them (ios/ is the app session's), and ROME-v1 keeps truthful connect semantics as a client option. |
+| cc-lt-plain, cc-lt-ptest, cc-lt-probe, cc-lt-max, udpfec-always, udpfec-levels, early-flows=any | Lab knobs, kept | A/B and research parameters of the switches above; never on in a product. |
+
+## The app's Rome page
+
+What a user must decide: 高安全模式 only (it trades 0-RTT, resume tickets and plain DNS for a slower connect).
+The transport preference is not needed: Rome races carrier Q and carrier T and recovers between them itself. Rome's
+server sees every flow's destination (a name or an address, and its port) in every mode, 高安全模式 included, because
+it dials them; it does not see the content of TLS traffic inside a flow.

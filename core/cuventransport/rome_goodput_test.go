@@ -16,7 +16,7 @@ func TestRomeGoodputSwitches(t *testing.T) {
 	if c := https3QUICConfig(RelayConfig{}, HTTPS3Options{}); c.MaxPacketSize != 0 || c.FastPMTUD || c.AckDecimation {
 		t.Fatal("switches applied to a relay without Rome")
 	}
-	exp.Set("")
+	exp.Set("builtin=off")
 	var off quic.Config
 	romeGoodputQUIC(&off)
 	if off.MaxPacketSize != 0 || off.FastPMTUD || off.AckDecimation {

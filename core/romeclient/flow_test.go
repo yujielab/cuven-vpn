@@ -26,7 +26,26 @@ func startSession(t *testing.T, cfg Config, c *fakeCarrier) (*Session, *fakeStre
 		t.Fatal(err)
 	}
 	go func() { _, _ = io.Copy(io.Discard, ctrl.upR) }() // the session stream's uplink (acks, pings)
+	waitInstalled(t, s)
 	return s, ctrl
+}
+
+// waitInstalled waits for the session's attachment: with pipelining (built in) Start returns once the session
+// request is written, before the 200 installs it.
+func waitInstalled(t *testing.T, s *Session) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		s.mu.Lock()
+		a := s.att
+		s.mu.Unlock()
+		if a != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not installed")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // R2: a flow carries bytes both ways with optimistic data, half-closes become FINs, and the flow is forgotten once
@@ -135,7 +154,7 @@ func TestFlowResetOnLossWithoutResumeBuffer(t *testing.T) {
 		t.Fatal("the flow survived without a resume buffer")
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for s.Stats().FlowsLost == 0 && time.Now().Before(deadline) {
+	for (s.Stats().FlowsLost == 0 || s.Stats().Resumed == 0) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if st := s.Stats(); st.FlowsLost != 1 || st.Resumed != 1 {

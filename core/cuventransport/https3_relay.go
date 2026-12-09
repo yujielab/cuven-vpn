@@ -389,7 +389,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
 	}
-	if d, ok := romeProbeCeiling(); ok {
+	if d, ok := romeProbeCeiling(); ok && opts.Rome != nil { // a relay that serves Rome
 		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
 	}
 	if opts.ProbeCeiling > 0 { // 断网快速恢复 (outage_recover.go): Solomon's ceiling, armed per connection
@@ -428,7 +428,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
 		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
 		config.Allow0RTT = opts.Rome.opts.EarlyData
-		romeGoodputQUIC(config) // rome_goodput.go: experiment switches, off by default
+		romeGoodputQUIC(config) // rome_goodput.go: Rome's goodput switches (built-in and experimental)
 	}
 	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a

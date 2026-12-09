@@ -299,11 +299,13 @@ func TestConnectTimeRoundTrips(t *testing.T) {
 		return float64(elapsed) / rtt
 	}
 	cells := []cell{{"cold", "probe"}, {"ticket", "probe"}, {"0rtt", "probe"}, {"0rtt", "hello"}}
-	rows := []string{"", "pipeline", "pipeline,early-flows", "pipeline,early-flows=any", "pipeline,early-flows=any,early-gate"}
+	// Each row adds its switches to builtin=off (the protocol before they were built in); "" is today's defaults.
+	rows := []string{"builtin=off", "builtin=off,pipeline", "builtin=off,pipeline,early-flows", "builtin=off,pipeline,early-flows=any",
+		"builtin=off,pipeline,early-flows=any,early-gate", ""}
 	got := map[string]map[cell]float64{}
 	for _, switches := range rows {
 		got[switches] = map[cell]float64{}
-		line := fmt.Sprintf("%-38q", switches)
+		line := fmt.Sprintf("%-50q", switches)
 		for _, c := range cells {
 			n := measure(switches, c)
 			got[switches][c] = n
@@ -313,11 +315,12 @@ func TestConnectTimeRoundTrips(t *testing.T) {
 	}
 	// Round trips expected (each ±0.45: scheduling and the handshake's own computation on a loaded machine).
 	want := map[string][4]float64{
-		"":                                    {3, 3, 2, 2},
-		"pipeline":                            {2, 2, 2, 2},
-		"pipeline,early-flows":                {2, 2, 2, 1},
-		"pipeline,early-flows=any":            {2, 2, 1, 1},
-		"pipeline,early-flows=any,early-gate": {2, 2, 2, 1},
+		"builtin=off":                                     {3, 3, 2, 2},
+		"builtin=off,pipeline":                            {2, 2, 2, 2},
+		"builtin=off,pipeline,early-flows":                {2, 2, 2, 1},
+		"builtin=off,pipeline,early-flows=any":            {2, 2, 1, 1},
+		"builtin=off,pipeline,early-flows=any,early-gate": {2, 2, 2, 1},
+		"": {2, 2, 2, 1}, // the defaults: pipeline, early-flows (safe subset) and early-gate built in
 	}
 	for _, switches := range rows {
 		for i, c := range cells {

@@ -19,8 +19,8 @@ import (
 func TestUpCCName(t *testing.T) {
 	t.Cleanup(func() { exp.Set("") })
 	for _, tc := range []struct{ set, want string }{
-		{"", ""}, {"cc-rttconfirm", ""}, {"up-cc", romecc.BBRQ}, {"up-cc=losstol", romecc.LossTol},
-		{"up-cc=bbr1", romecc.BBR1}, {"up-cc=newreno", romecc.NewReno}, {"up-cc=brutal", ""},
+		{"", romecc.LossTol}, {"builtin=off", ""}, {"up-cc=off", ""}, {"builtin=off,cc-rttconfirm", ""}, {"up-cc", romecc.BBRQ}, {"up-cc=losstol", romecc.LossTol},
+		{"up-cc=bbr1", romecc.BBR1}, {"up-cc=newreno", romecc.NewReno}, {"up-cc=brutal", ""}, // built in: losstol
 	} {
 		exp.Set(tc.set)
 		if got := upCCName(); got != tc.want {
@@ -49,7 +49,7 @@ func TestCarrierQUpCC(t *testing.T) {
 	for _, tc := range []struct {
 		set  string
 		want congestion.Controller
-	}{{"up-cc=losstol,cc-rttconfirm", &losstol.BBR1{}}, {"", nil},
+	}{{"up-cc=losstol,cc-rttconfirm", &losstol.BBR1{}}, {"builtin=off", nil}, {"", &losstol.BBR1{}},
 		// the final row's client list: every session's switches together
 		{"pipeline,early-flows,recover-keep,udpfec,up-cc=losstol,cc-rttconfirm,cc-drain,cc-lt-police", &losstol.BBR1{}}} {
 		exp.Set(tc.set)
