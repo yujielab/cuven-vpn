@@ -74,6 +74,14 @@ type RelayCounters struct {
 	CarrierDownlinkBreaker, CarrierDownlinkBBR3, CarrierDownlinkWithdrawn atomic.Uint64
 	// CarrierDownlinkBBR1 counts HTTPS/3 sessions granted bb1 whose switch to BBRv1 took (Solomon push).
 	CarrierDownlinkBBR1 atomic.Uint64
+	// UDPTermFlows counts UDP flows the relay opened for UDP-TERM (udp_term_egress.go); UDPTermRefused those the
+	// egress policy refused; UDPTermFlowLimited those refused by a cap (a session's open flows, its rate of new
+	// flows, or the relay's open flows); UDPTermDialFailed those with no socket. UDPTermDroppedUp and
+	// UDPTermDroppedDown count datagrams dropped toward the destination and toward the client (a rate cap, the
+	// unanswered or reply-ratio guard, an oversize reply, a closed flow); UDPTermIdleReaped counts flows closed for
+	// idleness. Descriptive; no destination is kept.
+	UDPTermFlows, UDPTermRefused, UDPTermFlowLimited, UDPTermDialFailed atomic.Uint64
+	UDPTermDroppedUp, UDPTermDroppedDown, UDPTermIdleReaped             atomic.Uint64
 }
 
 // Snapshot returns the counters by name, for the operator endpoint.
@@ -109,6 +117,13 @@ func (c *RelayCounters) Snapshot() map[string]uint64 {
 		"carrier_downlink_bbr3":         c.CarrierDownlinkBBR3.Load(),
 		"carrier_downlink_bbr1":         c.CarrierDownlinkBBR1.Load(),
 		"carrier_downlink_withdrawn":    c.CarrierDownlinkWithdrawn.Load(),
+		"udp_term_flows":                c.UDPTermFlows.Load(),
+		"udp_term_refused":              c.UDPTermRefused.Load(),
+		"udp_term_flow_limited":         c.UDPTermFlowLimited.Load(),
+		"udp_term_dial_failed":          c.UDPTermDialFailed.Load(),
+		"udp_term_dropped_up":           c.UDPTermDroppedUp.Load(),
+		"udp_term_dropped_down":         c.UDPTermDroppedDown.Load(),
+		"udp_term_idle_reaped":          c.UDPTermIdleReaped.Load(),
 		// LOSSY-1 (fec_session.go), process-wide like FlowDupCopies: the operator A/B of -fec.
 		"fec_repairs_sent":     FECRelayCounters.RepairsSent.Load(),
 		"fec_repair_bytes":     FECRelayCounters.RepairBytes.Load(),
