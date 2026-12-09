@@ -56,8 +56,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let origin: StartOrigin =
             (options?[TunnelConfiguration.startOriginKey] as? String) == TunnelConfiguration.appStartOrigin
             ? .app : .system
-        // 对比测试's arm B, only on starts the app makes.
-        let experimentsOption = ExperimentalStart.armOption(options)
         state.async {
             // A new configuration (after 「删除配置和密钥」): clear this container's copies first, before
             // the notifier or the start reads them (ExtensionErasure).
@@ -67,7 +65,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // Smart mode's protocol counts of earlier versions (Hysteria 2 pairing) are not used.
             LegacyTransportOutcomes.remove()
             do {
-                try self.begin(origin: origin, experimentsOption: experimentsOption, completionHandler: completionHandler)
+                try self.begin(origin: origin, completionHandler: completionHandler)
                 self.startMailbox()
             } catch {
                 self.lastStop?.write(LastStopRecord(event: .startFailed, code: (error as NSError).code, at: Date()))
@@ -315,7 +313,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
-    private func begin(origin: StartOrigin, experimentsOption: String?,
+    private func begin(origin: StartOrigin,
                        completionHandler: @escaping (Error?) -> Void) throws {
         // A re-signed install can start the extension with a configuration iOS returns without its
         // providerConfiguration, or as a plain NEVPNProtocol: the app's keychain mirror stands in
@@ -344,12 +342,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let profile = try VPNProfile.decode(profileData)
         // Before the exemption guard and the engine read any module (SPEC11 §3.5).
         Self.importModules(credential: credential)
-        // 实验性功能 for this connection: the saved ones and 对比测试's arm, which the core holds to its
-        // rules (requirements, never an arm in 高安全模式 or for a fail-closed feature).
-        let experiments = ExperimentalStart.coreArguments(
-            profile: profile, option: experimentsOption,
-            fallback: false)
-        let experimentsOn = MobileExperimentalSet(experiments.saved, experiments.arm, experiments.conditions)
+        // Nothing is switched on by hand: no saved ids and no arm, so only the core's own defaults for
+        // this configuration apply.
+        let experimentsOn = MobileExperimentalSet("", "", ExperimentalStart.conditions(profile).joined(separator: ","))
         notices.send(.started(origin: origin, alwaysOn: profile.alwaysOn))
         let routing = TunnelRoutingPolicy(
             includeAllNetworks: configuration.includeAllNetworks,
@@ -366,9 +361,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                               completion: completionHandler)
         // 隧道拥塞控制: the choice the core accepted for this session's connections.
         session.tunnelCC = ExperimentalStart.tunnelCCMode(on: experimentsOn)
-        // 对比测试 counts a connection only while the feature under test was on (ComparisonRun).
-        session.experimentsOn = experimentsOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
         // TLS session tickets kept across restarts (DECISIONS.md #7), in the credential's access group.
         // Cuven Rome's resumption state is a separate item of the same kind (ROME-CLIENT §4).
         // Each protocol's item: the engine may switch between them during the session.
@@ -634,7 +626,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         https3: profile.https3Camouflage,
                         serverName: profile.serverName ?? profile.host,
                         certificatePin: profile.certificatePin ?? "",
-                        shaping: profile.experimentalShaping ? 1 : 0
+                        shaping: 0
                     )
                 }
                 connected = true
@@ -1441,8 +1433,6 @@ private final class Session {
     let routing: TunnelRoutingPolicy
     /// 隧道拥塞控制's engine mode (`ExperimentalStart.tunnelCCMode`): 0 NewReno.
     var tunnelCC: Int64 = 0
-    /// The ids ExperimentalSet turned on for this session (saved ones and 对比测试's arm).
-    var experimentsOn: [String] = []
     /// Where TLS session tickets are kept (nil without the credential's access group).
     var tickets: SessionTicketKeychain?
     /// Where Cuven Rome's resumption state is kept.
@@ -1683,7 +1673,6 @@ private final class Session {
             ipv6Tunneled: current.plan.ipv6 != nil,
             constrainedPath: path.map { $0.flags & PhysicalPath.constrained != 0 } ?? false,
             tunnelCC: tunnelCC,
-            experiments: experimentsOn,
             shield: shield,
             shieldWanted: shieldWanted,
             running: running,

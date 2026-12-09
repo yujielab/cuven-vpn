@@ -37,9 +37,6 @@ final class VPNController: ObservableObject {
     @Published var preventBypass = true
     @Published var highSecurity = false
     @Published var smartMode = false
-    @Published var experimentalShaping = false
-    /// 实验性功能 without a field of their own (VPNProfile.experiments).
-    @Published var experiments: Set<String> = []
     /// 流量混淆 in the draft. Saving follows the other switches: edited while disconnected, or
     /// saved and applied by restarting an always-on tunnel.
     @Published var obfuscationLevel = ObfuscationLevel.balanced
@@ -133,14 +130,7 @@ final class VPNController: ObservableObject {
         let reference: Data
     }
 
-    private var savedProfile: VPNProfile? {
-        // 对比测试 belongs to one saved configuration.
-        didSet {
-            ComparisonRecorder.shared.configurationSaved(savedProfile)
-            // The app process dials too (enrollment, the relay speed test).
-            ExperimentalCore.apply(savedProfile)
-        }
-    }
+    private var savedProfile: VPNProfile?
     private var enrollments: [VPNTransport: Enrollment] = [:]
     private var connectionRequested = false
     /// DNS settings of a saved profile that match no preset.
@@ -405,8 +395,6 @@ final class VPNController: ObservableObject {
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
                     notice = "旧版的「阻止应用 UDP」已移除。现在所有应用流量都走 VPN。"
                 }
-                // A restored 对比测试 run may adopt only the configuration read here.
-                ComparisonRecorder.shared.adoptLoaded(profile)
                 savedProfile = profile
                 apply(profile)
                 refreshCredential()
@@ -439,9 +427,6 @@ final class VPNController: ObservableObject {
                     await removeHysteriaConfiguration(existing)
                 }
             }
-            // No configuration of this app was read (none exists, or it is unreadable): a restored
-            // 对比测试 run belongs to none and ends.
-            if savedProfile == nil { ComparisonRecorder.shared.adoptLoaded(nil) }
             loaded = true
             refreshStatus()
             // Runs once load has returned and `busy` is false again.
@@ -508,7 +493,6 @@ final class VPNController: ObservableObject {
         }
         switch next {
         case .connected:
-            ComparisonRecorder.shared.connected(since: connectedDate)
             connectionRequested = true
             error = nil
             queryActiveTransport()
@@ -522,9 +506,6 @@ final class VPNController: ObservableObject {
             }
         case .disconnected, .invalid:
             if previous != next {
-                ExperimentalCore.apply(savedProfile)
-                let appStopped = appStopRequestedAt.map { Date().timeIntervalSince($0) <= Self.appStopWindow } ?? false
-                ComparisonRecorder.shared.ended(requestedByApp: appStopped || applyingSettings)
                 // This connection's 放行 and control revisions end with its shield.
                 PrivacyShieldModel.shared.reset()
             }
@@ -845,19 +826,10 @@ final class VPNController: ObservableObject {
     /// Starts the tunnel and shows it as connecting until iOS reports its status.
     private func startTunnel(_ manager: NETunnelProviderManager) throws {
         // Starts the app makes itself report their failures in the app, not as notifications.
-        var options: [String: NSObject] = [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
-        // 对比测试: arm B turns its feature on for this connection only.
-        if let experiments = ComparisonRecorder.shared.experimentsForAppStart(saved: savedProfile) {
-            options[TunnelConfiguration.experimentsKey] = experiments as NSString
-            // The relay speed test of this connection runs with the arm's switches too.
-            ExperimentalCore.apply(savedProfile, arm: experiments)
-        }
+        let options: [String: NSObject] = [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
         do {
             try manager.connection.startVPNTunnel(options: options)
         } catch {
-            ComparisonRecorder.shared.cancelAppStart()
-            // The arm's switches of the app process go back to the saved ones.
-            ExperimentalCore.apply(savedProfile)
             throw error
         }
         connectionRequested = true
@@ -1016,8 +988,6 @@ final class VPNController: ObservableObject {
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
-        // 对比测试's record (counts only), with the configuration it belonged to.
-        ComparisonRecorder.shared.clear()
         let ownTag = KeychainCredential.ownerTag
         do {
             try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }
@@ -1293,9 +1263,9 @@ final class VPNController: ObservableObject {
             blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
             smartMode: smartMode, certificatePin: server.certificatePin,
-            experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn,
+            name: server.name, alwaysOn: alwaysOn,
             obfuscationLevel: obfuscationLevel, transportPreference: transportPreference,
-            experiments: Array(experiments), trackerBlocking: trackerBlockingChoice
+            trackerBlocking: trackerBlockingChoice
         )
     }
 
@@ -1318,8 +1288,6 @@ final class VPNController: ObservableObject {
         highSecurity = false
         // A 2-in-1 server starts in 标准: 智能模式 has no Rome pairing, and switching is the point.
         smartMode = server?.transport == .cuvenWG && server?.https3 == true && server?.hasBothProtocols != true
-        experimentalShaping = false
-        experiments = []
         // D-11: follows the draft's 防止应用绕过 VPN until the user sets the row.
         trackerBlockingChoice = nil
         obfuscationLevel = .balanced
@@ -1341,8 +1309,6 @@ final class VPNController: ObservableObject {
         preventBypass = profile.preventBypass
         highSecurity = profile.highSecurity
         smartMode = profile.smartMode
-        experimentalShaping = profile.experimentalShaping
-        experiments = Set(profile.experiments)
         trackerBlockingChoice = profile.trackerBlocking
         obfuscationLevel = profile.obfuscationLevel
         transportPreference = profile.transportPreference

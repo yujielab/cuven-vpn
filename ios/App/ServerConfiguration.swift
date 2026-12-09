@@ -224,10 +224,9 @@ extension VPNProfile {
             highSecurity: settings.highSecurity, https3Camouflage: https3Camouflage,
             encryptedDNS: settings.encryptedDNS, smartMode: settings.smartMode,
             certificatePin: certificatePin,
-            experimentalShaping: sameProtocol ? settings.experimentalShaping : experimentalShaping,
             name: name, alwaysOn: settings.alwaysOn, obfuscationLevel: settings.obfuscationLevel,
             transportPreference: sameProtocol ? settings.transportPreference : transportPreference,
-            experiments: settings.experiments, trackerBlocking: settings.trackerBlocking
+            trackerBlocking: settings.trackerBlocking
         )
     }
 }

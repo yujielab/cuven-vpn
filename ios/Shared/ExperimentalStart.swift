@@ -1,61 +1,13 @@
 import Foundation
 
-// 实验性功能 at tunnel start (ROADMAP16 decision 30): which experimental features one connection
-// runs with. The extension hands the list to the core's `ExperimentalSet` before the engine starts;
-// the core ignores ids it does not have, so a list can never turn on something this build lacks.
-
-extension TunnelConfiguration {
-    /// startVPNTunnel option key: experimental feature ids, comma-separated, to turn on for this
-    /// connection only, on top of the saved configuration's. 对比测试's arm B; the app passes it
-    /// only for connections it starts itself.
-    static let experimentsKey = "cuven.experiments"
-}
+// The core's own switches at tunnel start. The app has no switches for them: the extension hands the core's
+// `ExperimentalSet` only the conditions of the configuration (no saved ids, no arm), so the core's defaults
+// decide, and reads back which of its features are on.
 
 enum ExperimentalStart {
-    /// The longest option value the extension reads; ids are short tokens.
-    static let maxLength = 512
-
-    /// The ids of the start option `value`: comma-separated tokens of letters, digits and "-",
-    /// without repeats, in order. Anything else (too long, other characters) is dropped, so a
-    /// malformed option turns nothing on.
-    static func ids(fromOption value: Any?) -> [String] {
-        guard let text = value as? String, text.utf8.count <= maxLength else { return [] }
-        var seen = Set<String>()
-        return text.split(separator: ",").compactMap { part in
-            let id = part.trimmingCharacters(in: .whitespaces)
-            guard !id.isEmpty, id.unicodeScalars.allSatisfy(isTokenScalar), seen.insert(id).inserted else { return nil }
-            return id
-        }
-    }
-
-    /// The core's `ExperimentalSet` arguments for a connection with `profile`: the saved ids, the
-    /// option's arm ids (kept apart so the core can hold them to its stricter rule) and the
-    /// conditions the profile meets.
-    /// `fallback`: the configuration has a second profile (automatic fallback, or a smart pair).
-    static func coreArguments(profile: VPNProfile, option: Any?, fallback: Bool = false)
-        -> (saved: String, arm: String, conditions: String) {
-        (profile.experiments.joined(separator: ","), ids(fromOption: option).joined(separator: ","),
-         conditions(profile, fallback: fallback).joined(separator: ","))
-    }
-
-    /// The arguments of the app process's `ExperimentalSet`: none without a configuration,
-    /// otherwise the same as the extension's for `arm`.
-    static func appArguments(_ profile: VPNProfile?, arm: String) -> (saved: String, arm: String, conditions: String) {
-        guard let profile else { return ("", "", "") }
-        return coreArguments(profile: profile, option: arm)
-    }
-
-    /// 对比测试's arm in the start options: only on a start the app made itself (its origin key),
-    /// never on an on-demand start or one from iOS Settings.
-    static func armOption(_ options: [String: Any]?) -> String? {
-        guard let options, options[TunnelConfiguration.startOriginKey] as? String == TunnelConfiguration.appStartOrigin
-        else { return nil }
-        return options[TunnelConfiguration.experimentsKey] as? String
-    }
-
     /// The condition keys of core/mobile/experimental.go that a configuration meets: "cuven"
     /// (Cuven Solomon), "rome" (Cuven Rome), "smart" (智能模式), the carrier ("https3" or "rawudp"), and "high"
-    /// (高安全模式, where the core accepts no 对比测试 arm). `https3` is the server code's HTTPS/3
+    /// (高安全模式). `https3` is the server code's HTTPS/3
     /// requirement; smart mode always uses that carrier.
     static func conditions(transport: VPNTransport?, smartMode: Bool, https3: Bool, highSecurity: Bool = false) -> [String] {
         var keys: [String] = []

@@ -3,19 +3,19 @@ import XCTest
 @testable import Cuven
 
 /// 诊断与安全 › 安全组件 (SPEC11 §3.5): the matrix never claims more than the profile's own rules
-/// (VPNProfile.strict, blocksLAN, preventsBypass, experimentalShaping, ExemptionGate).
+/// (VPNProfile.strict, blocksLAN, preventsBypass, ExemptionGate).
 final class SecurityMatrixTests: XCTestCase {
     private static let pin = String(repeating: "ab", count: 32)
     private static let peer = Data(repeating: 7, count: 32).base64EncodedString()
 
     private static func cuven(smart: Bool = false, high: Bool = false, https3: Bool = true, blockLAN: Bool = false,
-                              preventBypass: Bool = true, alwaysOn: Bool = false, shaping: Bool = false,
+                              preventBypass: Bool = true, alwaysOn: Bool = false,
                               obfuscation: ObfuscationLevel = .balanced) throws -> VPNProfile {
         try VPNProfile(
             host: "203.0.113.7", transport: .cuvenWG,
             wireGuard: WireGuardProfile(tunnelAddresses: ["10.7.0.2/32"], peerPublicKey: peer),
             blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: high, https3Camouflage: https3,
-            smartMode: smart, certificatePin: pin, experimentalShaping: shaping, alwaysOn: alwaysOn,
+            smartMode: smart, certificatePin: pin, alwaysOn: alwaysOn,
             obfuscationLevel: obfuscation
         )
     }
@@ -94,10 +94,8 @@ final class SecurityMatrixTests: XCTestCase {
     }
 
     func testModulesFollowWhereTheyRun() throws {
-        // 报文大小整形 exists only in smart mode over Cuven Solomon.
-        let smartShaped = try Self.cuven(smart: true, shaping: true)
-        XCTAssertEqual(try cells("shaper", smartShaped), [.standard: .unavailable, .smart: .on, .high: .unavailable])
-        XCTAssertEqual(try cells("shaper", try Self.cuven(smart: true))[.smart], .off)
+        // 报文大小整形 exists only in smart mode over Cuven Solomon, and no setting turns it on.
+        XCTAssertEqual(try cells("shaper", try Self.cuven(smart: true)), [.standard: .unavailable, .smart: .off, .high: .unavailable])
         XCTAssertEqual(try cells("shaper", try Self.hysteria())[.smart], .unavailable)
         // 例外网络 never applies in high security mode (ExemptionGate).
         for id in ["domain-risk", "exemption-guard"] {
@@ -113,14 +111,14 @@ final class SecurityMatrixTests: XCTestCase {
     }
 
     func testGroupsAndSummary() throws {
-        let profile = try Self.cuven(smart: true, shaping: true)
+        let profile = try Self.cuven(smart: true)
         let groups = SecurityMatrix.groups(entries: Self.entries, profile: profile)
         XCTAssertEqual(groups.map(\.title), ["传输加密", "防泄漏", "隐私", "智能模块"], "SPEC11's order, not the core's")
         XCTAssertEqual(groups.map { $0.rows.count }, [3, 4, 1, 4])
         // Smart mode over Cuven: everything applies except post-quantum (TLS 1.3 negotiates it).
         let smart = SecurityMatrix.summary(groups, mode: .smart)
         XCTAssertEqual(smart.total, 11)
-        XCTAssertEqual(smart.on, 11)
+        XCTAssertEqual(smart.on, 10, "the shaper is off: no setting turns it on")
         // Standard: no shaper, no LAN blocking by default.
         let standard = SecurityMatrix.summary(groups, mode: .standard)
         XCTAssertEqual(standard.total, 10)
@@ -128,7 +126,7 @@ final class SecurityMatrixTests: XCTestCase {
         let model = SecurityMatrix.model(groups)
         XCTAssertEqual(model.columns.map(\.id), ["standard", "smart", "high"])
         XCTAssertEqual(model.columns.map(\.spokenTitle), ["标准模式", "智能模式", "高安全模式"])
-        XCTAssertEqual(MatrixMath.count(model.cells(column: "smart")).on, 11)
+        XCTAssertEqual(MatrixMath.count(model.cells(column: "smart")).on, 10)
     }
 
     func testFallbacksAreTheModulesThatFellBack() {

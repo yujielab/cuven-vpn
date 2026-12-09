@@ -13,6 +13,8 @@ final class ShellAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         // 诊断 measures the process's age from here.
         _ = AppProcess.launchUptime
+        // What earlier versions stored for 实验性功能 and 对比测试 goes (StorageManifest.Retired).
+        LegacyCleanup.run()
         // One cover window per scene while it is not active (DESIGN13 H2).
         PrivacyCoverWindows.shared.install()
         let center = UNUserNotificationCenter.current()

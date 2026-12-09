@@ -34,13 +34,11 @@ final class StorageAuditTests: XCTestCase {
         #if canImport(Security)
         XCTAssertNotNil(StorageManifest.keychainService(TunnelConfiguration.moduleService))
         XCTAssertNotNil(StorageManifest.keychainService(DeviceIdentityStore.service))
-        XCTAssertEqual(StorageManifest.keychainService(ComparisonDayKeychain.service)?.accessibility,
-                       .whenUnlockedThisDeviceOnly)
         #endif
-        XCTAssertTrue(StorageManifest.files.contains {
-            $0.path == "Library/Application Support"
-                && $0.names == [ComparisonFileStore.fileName, ComparisonFileStore.temporaryName]
-        })
+        // What 实验性功能 and 对比测试 stored is retired: nothing declares it any more.
+        XCTAssertNil(StorageManifest.keychainService(StorageManifest.Retired.comparisonKeychainService))
+        XCTAssertNil(StorageManifest.defaultsKey(named: StorageManifest.Retired.developerFlag))
+        XCTAssertFalse(StorageManifest.files.contains { $0.names.contains(StorageManifest.Retired.comparisonFiles[0]) })
         #if canImport(UIKit)
         XCTAssertEqual(StorageManifest.defaultsKey(named: AppAppearance.storageKey)?.site, .app)
         #endif
@@ -104,16 +102,15 @@ final class StorageAuditTests: XCTestCase {
         XCTAssertEqual(place("Library/HTTPStorages/dev.cuven.vpn/httpstorages.sqlite"), .undeclared("网络存储"))
         XCTAssertEqual(place("Documents/export.json"), .undeclared("文稿"))
         XCTAssertEqual(place("Library/Application Support/servers.json"), .undeclared("应用支持文件夹"))
-        XCTAssertEqual(place("Library/Application Support/Comparison.json"), .declared(1))
+        XCTAssertEqual(place("Library/Application Support/Comparison.json"), .undeclared("应用支持文件夹"), "retired")
         XCTAssertEqual(place("Library/Application Support/Modules/state.json"), .declared(0), "the deeper area wins")
-        XCTAssertEqual(place("Library/Application Support/Comparison.json.tmp"), .declared(1))
         XCTAssertEqual(place("Library/Application Support/com.apple.foo/bar"), .system,
                        "a framework's folder under Application Support stays the system's")
         XCTAssertEqual(place("Library/Application Support/Modules/com.apple.x.json"), .undeclared("模块文件夹"),
                        "nothing hides in a folder the app owns")
         XCTAssertEqual(place("Library/Application Support/Modules/com.apple.dir/package-1.json"), .undeclared("模块文件夹"))
-        XCTAssertEqual(place("Library/Application Support/com.apple.x.json"), .undeclared("应用支持文件夹"),
-                       "only a com.apple. folder, not a file")
+        XCTAssertEqual(place("Library/Application Support/com.apple.x.json"), .system,
+                       "the app declares no file directly in Application Support, so a com.apple. name there is the system's")
         XCTAssertEqual(place("Library/Logs/run.log"), .undeclared("资料库"))
     }
 

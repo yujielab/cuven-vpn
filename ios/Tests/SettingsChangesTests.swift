@@ -4,13 +4,13 @@ import XCTest
 /// Changed-dot tracking on 设置 (SPEC11 §2.2): which rows the unsaved draft changes, compared the
 /// way `VPNProfile` stores the values, and the floating bar's count.
 final class SettingsChangesTests: XCTestCase {
-    private static func cuven(smartMode: Bool = true, alwaysOn: Bool = true, shaping: Bool = false,
+    private static func cuven(smartMode: Bool = true, alwaysOn: Bool = true,
                               obfuscation: ObfuscationLevel = .balanced) throws -> VPNProfile {
         let key = Data(repeating: 1, count: 32).base64EncodedString()
         let peer = try WireGuardProfile(tunnelAddresses: ["10.66.0.2/32"], peerPublicKey: key).validated()
         return try VPNProfile(
             host: "203.0.113.3", transport: .cuvenWG, wireGuard: peer, port: 443, https3Camouflage: true,
-            smartMode: smartMode, experimentalShaping: shaping, alwaysOn: alwaysOn, obfuscationLevel: obfuscation
+            smartMode: smartMode, alwaysOn: alwaysOn, obfuscationLevel: obfuscation
         )
     }
 
@@ -27,7 +27,7 @@ final class SettingsChangesTests: XCTestCase {
             smartMode: values.smartMode, highSecurity: values.highSecurity,
             requirePostQuantum: values.requirePostQuantum, blockLAN: values.blockLAN,
             preventBypass: values.preventBypass, obfuscation: values.obfuscation,
-            transportPreference: values.transportPreference, shaping: values.shaping
+            transportPreference: values.transportPreference
         )
     }
 
@@ -62,9 +62,8 @@ final class SettingsChangesTests: XCTestCase {
             transport: .hy2, alwaysOn: saved.alwaysOn, autoConnect: saved.autoConnect, dns: DNSPreset(profile: saved),
             smartMode: true, highSecurity: false, requirePostQuantum: false, blockLAN: saved.blockLAN,
             preventBypass: saved.preventBypass, obfuscation: saved.obfuscationLevel,
-            transportPreference: saved.transportPreference, shaping: true
+            transportPreference: saved.transportPreference
         )
-        XCTAssertFalse(draft.shaping, "shaping only applies to Cuven Solomon")
         XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: SettingsValues(profile: saved), draftDiffers: true),
                        [.protocolChoice], "nothing a row shows differs, so the change belongs to 协议")
     }
@@ -77,15 +76,6 @@ final class SettingsChangesTests: XCTestCase {
         }
         let fields = SettingsChanges.fields(draft: draft, saved: SettingsValues(profile: saved), draftDiffers: true)
         XCTAssertEqual(fields, [.smartMode, .postQuantum])
-    }
-
-    func testShapingFollowsSmartModeAndTheProtocol() throws {
-        let saved = try Self.cuven(smartMode: true, shaping: true)
-        XCTAssertTrue(SettingsValues(profile: saved).shaping)
-        let draft = Self.draft(saved) { $0.smartMode = false }
-        XCTAssertFalse(draft.shaping, "the profile drops shaping outside smart mode")
-        XCTAssertEqual(SettingsChanges.fields(draft: draft, saved: SettingsValues(profile: saved), draftDiffers: true),
-                       [.smartMode, .shaping])
     }
 
     func testAnotherServerMarksTheProtocol() throws {
@@ -140,5 +130,18 @@ final class SettingsChangesTests: XCTestCase {
         XCTAssertTrue(SettingsChanges.showsAutoConnect(alwaysOn: false, draft: .off, saved: .cellular))
         // 始终开启 decides while it is on.
         XCTAssertFalse(SettingsChanges.showsAutoConnect(alwaysOn: true, draft: .wifi, saved: .wifi))
+    }
+
+    func testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem() throws {
+        let profile = try VPNProfile(host: "203.0.113.2", transport: .hy2)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any])
+        fields["experiments"] = ["early-settings"]
+        fields["experimentalShaping"] = true
+        let decoded = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
+        XCTAssertEqual(decoded, profile)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
+        for name in StorageManifest.Retired.profileFields {
+            XCTAssertNil(saved[name], name)
+        }
     }
 }

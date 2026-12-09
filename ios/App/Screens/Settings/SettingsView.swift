@@ -9,9 +9,7 @@ import UserNotifications
 /// 3. 高级 (folded; its header carries the changed dot when a hidden row changed): 传输方式, DNS,
 ///    the security rows (高安全模式, 后量子加密, 阻止局域网访问, 防止应用绕过 VPN; the ones a mode
 ///    enforces collapse into one quiet 「已包含：…」 line, ST8), 混淆强度, 追踪器拦截.
-/// 4. 关于: 诊断, 隐私说明, 开源许可, 版本. Tapping 版本 seven times shows 5.
-/// 5. 开发者 (hidden; `DeveloperMenu`): 实验性功能 and 对比测试, the owner's field tools. Shown once
-///    unlocked, and whenever an experiment is on in the draft, so a switch that is on is never hidden.
+/// 4. 关于: 诊断, 隐私说明, 开源许可, 版本.
 /// 自动连接 is covered by 始终开启. Its row shows (first in 高级) only for a profile from before that
 /// still uses it, 始终开启 off and 自动连接 on, so a setting that is on is never hidden
 /// (`SettingsChanges.showsAutoConnect`).
@@ -29,14 +27,9 @@ struct SettingsView: View {
     /// A server name that reads like an address is hidden while the screen is recorded (DESIGN13 H3).
     @SceneRedaction private var redaction
 
-    @AppStorage(DeveloperMenu.storageKey) private var developerUnlocked = false
-
     @State private var included = PanelDisclosureState()
     @State private var advanced = PanelDisclosureState()
     @State private var selectionHaptics = 0
-    /// Taps on 版本 toward the developer menu.
-    @State private var versionTaps = 0
-    @State private var unlockHaptics = 0
 
     var body: some View {
         PanelPage("设置", eyebrow: eyebrow, description: "改完后点「保存设置」。", level: .root) {
@@ -46,15 +39,9 @@ struct SettingsView: View {
             generalSection
             advancedSection
             aboutSection
-            if showsDeveloper {
-                developerSection
-                    .transition(.opacity)
-            }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: bannerKeys)
         .sensoryFeedback(.selection, trigger: selectionHaptics)
-        .sensoryFeedback(.success, trigger: unlockHaptics)
-        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: showsDeveloper)
         .onChange(of: vpn.smartMode) { included = PanelDisclosureState() }
         .onChange(of: vpn.highSecurity) { included = PanelDisclosureState() }
         .navigationDestination(for: SettingsRoute.self) { route in
@@ -602,54 +589,9 @@ struct SettingsView: View {
                     PanelValueText(Self.versionText)
                         .textSelection(.enabled)
                 }
-                .contentShape(Rectangle())
-                .onTapGesture(perform: tapVersion)
                 .accessibilityElement(children: .combine)
             }
         }
-    }
-
-    /// Seven taps on 版本 unlock 开发者 for good (until the app is deleted).
-    private func tapVersion() {
-        guard !developerUnlocked else { return }
-        versionTaps += 1
-        if DeveloperMenu.unlocks(afterTaps: versionTaps) {
-            developerUnlocked = true
-            unlockHaptics += 1
-        }
-    }
-
-    // MARK: 5. 开发者
-
-    private var showsDeveloper: Bool {
-        developerUnlocked || experimentsOn > 0
-    }
-
-    private var developerSection: some View {
-        PanelSection("开发者") {
-            PanelCard {
-                experimentalRow
-                PanelLinkRow("对比测试", route: SettingsRoute.comparison)
-            }
-        }
-    }
-
-    /// The 实验性功能 switches on in the draft.
-    private var experimentsOn: Int {
-        let values = vpn.settingsDraftValues
-        return ExperimentalCatalog.onCount(
-            ExperimentalCatalog.current, experiments: values.experiments, shaping: values.shaping,
-            in: ExperimentalCatalog.Configuration(transport: values.transport, smartMode: values.smartMode,
-                                                  https3: vpn.server?.https3 == true, fallback: false)
-        )
-    }
-
-    /// 实验性功能: the value counts the switches on in the draft; a changed one carries the dot.
-    private var experimentalRow: some View {
-        let on = experimentsOn
-        return PanelLinkRow("实验性功能", description: "还在验证的功能，默认关闭",
-                            value: on == 0 ? "关" : "\(on) 项", route: SettingsRoute.experimental,
-                            changed: changed(.shaping) || changed(.experiments))
     }
 
     /// 「{CFBundleShortVersionString} ({CFBundleVersion})」.
@@ -677,10 +619,6 @@ struct SettingsView: View {
             LicensesView()
         case .license(let module):
             LicenseDetailView(module: module)
-        case .experimental:
-            ExperimentalView()
-        case .comparison:
-            ComparisonView()
         }
     }
 }
@@ -703,8 +641,7 @@ extension VPNController {
             transport: transport, alwaysOn: alwaysOn, autoConnect: autoConnect, dns: dnsPreset,
             smartMode: smartMode, highSecurity: highSecurity, requirePostQuantum: requirePostQuantum,
             blockLAN: blockLAN, preventBypass: preventBypass, obfuscation: obfuscationLevel,
-            transportPreference: transportPreference, shaping: experimentalShaping,
-            experiments: experiments, trackerBlocking: trackerBlocking
+            transportPreference: transportPreference, trackerBlocking: trackerBlocking
         )
     }
 

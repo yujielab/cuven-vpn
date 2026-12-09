@@ -77,7 +77,6 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// authenticates the server by this pin alone, without the CA chain or the host name, so a
     /// self-signed certificate on a bare IP works. Used by HY2 and by the Cuven WG HTTPS/3 carrier.
     let certificatePin: String?
-    let experimentalShaping: Bool
     /// Display name from the scanned code, if it had one.
     let name: String?
     /// 始终开启: iOS connects on demand on every network, and all-network routing is forced so
@@ -91,10 +90,6 @@ struct VPNProfile: Codable, Sendable, Equatable {
     /// Cuven Solomon over HTTPS/3 uses it; Hysteria 2 and raw UDP ignore it. Profiles saved before
     /// this setting existed load with the default, 自动.
     let transportPreference: TransportPreference
-    /// 实验性功能 the user turned on (core/mobile/experimental.go ids), sorted, for the features
-    /// without a field of their own. The extension hands them to the core, which ignores ids it does
-    /// not have. Profiles saved before this list existed load with none.
-    let experiments: [String]
     /// 追踪器拦截 (DESIGN13 C3–C6). Profiles saved before this switch load with the default of D-11:
     /// on where 防止应用绕过 VPN is in force, off otherwise (until device gate G1 has run).
     let trackerBlocking: Bool
@@ -143,12 +138,10 @@ struct VPNProfile: Codable, Sendable, Equatable {
         encryptedDNS: EncryptedDNSProfile? = nil,
         smartMode: Bool = false,
         certificatePin: String? = nil,
-        experimentalShaping: Bool = false,
         name: String? = nil,
         alwaysOn: Bool = false,
         obfuscationLevel: ObfuscationLevel = .balanced,
         transportPreference: TransportPreference = .auto,
-        experiments: [String] = [],
         trackerBlocking: Bool? = nil,
         localNetworkDefault: Int = VPNProfile.currentLocalNetworkDefault
     ) throws {
@@ -202,29 +195,12 @@ struct VPNProfile: Codable, Sendable, Equatable {
         self.encryptedDNS = try encryptedDNS?.validated()
         let pin = try certificatePin.flatMap(Self.normalizedCertificatePin)
         self.certificatePin = (transport == .hy2 || https3) ? pin : nil
-        self.experimentalShaping = smartMode && transport == .cuvenWG && experimentalShaping
         self.name = name
         self.alwaysOn = alwaysOn
         self.obfuscationLevel = obfuscationLevel
         self.transportPreference = transportPreference
-        self.experiments = Self.experimentIDs(experiments)
         self.trackerBlocking = trackerBlocking ?? (preventBypass || highSecurity || smartMode || alwaysOn)
         self.localNetworkDefault = localNetworkDefault
-    }
-
-    /// The longest list `experiments` keeps.
-    static let maxExperiments = 32
-
-    /// `ids` as the profile stores them: tokens of letters, digits and "-" (at most 64 bytes),
-    /// without repeats, sorted, at most `maxExperiments`. Anything else is dropped, so a saved list
-    /// never makes a profile unreadable and never names more than a feature id.
-    static func experimentIDs(_ ids: [String]) -> [String] {
-        let valid = ids.filter { id in
-            !id.isEmpty && id.utf8.count <= 64 && id.unicodeScalars.allSatisfy {
-                ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-"
-            }
-        }
-        return Array(Set(valid).sorted().prefix(maxExperiments))
     }
 
     var endpoint: String {
@@ -234,8 +210,8 @@ struct VPNProfile: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case transport, wireGuard, rome, host, port, serverName, customDNSServers, useCustomDNS, autoConnect
         case requirePostQuantum, blockLAN, preventBypass, highSecurity, https3Camouflage, encryptedDNS
-        case smartMode, certificatePin, experimentalShaping, name, alwaysOn, obfuscationLevel
-        case transportPreference, experiments, trackerBlocking, localNetworkDefault
+        case smartMode, certificatePin, name, alwaysOn, obfuscationLevel
+        case transportPreference, trackerBlocking, localNetworkDefault
     }
 
     init(from decoder: any Decoder) throws {
@@ -258,7 +234,6 @@ struct VPNProfile: Codable, Sendable, Equatable {
             encryptedDNS: saved.decodeIfPresent(EncryptedDNSProfile.self, forKey: .encryptedDNS),
             smartMode: saved.decodeIfPresent(Bool.self, forKey: .smartMode) ?? false,
             certificatePin: saved.decodeIfPresent(String.self, forKey: .certificatePin),
-            experimentalShaping: saved.decodeIfPresent(Bool.self, forKey: .experimentalShaping) ?? false,
             name: saved.decodeIfPresent(String.self, forKey: .name),
             alwaysOn: saved.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false,
             // An absent or unknown level never makes a saved profile unreadable.
@@ -267,7 +242,6 @@ struct VPNProfile: Codable, Sendable, Equatable {
             transportPreference: (try? saved.decodeIfPresent(
                 TransportPreference.self, forKey: .transportPreference
             )) ?? .auto,
-            experiments: (try? saved.decodeIfPresent([String].self, forKey: .experiments)) ?? [],
             trackerBlocking: try? saved.decodeIfPresent(Bool.self, forKey: .trackerBlocking),
             localNetworkDefault: (try? saved.decodeIfPresent(Int.self, forKey: .localNetworkDefault)) ?? 1
         )
@@ -280,9 +254,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
-            smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
+            smartMode: smartMode, certificatePin: certificatePin,
             name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, experiments: experiments, trackerBlocking: trackerBlocking,
+            transportPreference: transportPreference, trackerBlocking: trackerBlocking,
             localNetworkDefault: localNetworkDefault
         )
     }
@@ -295,9 +269,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: blockLAN, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
-            smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
+            smartMode: smartMode, certificatePin: certificatePin,
             name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, experiments: experiments, trackerBlocking: trackerBlocking,
+            transportPreference: transportPreference, trackerBlocking: trackerBlocking,
             localNetworkDefault: localNetworkDefault
         )
     }
@@ -317,9 +291,9 @@ struct VPNProfile: Codable, Sendable, Equatable {
             customDNSServers: customDNSServers, useCustomDNS: useCustomDNS, autoConnect: autoConnect,
             requirePostQuantum: requirePostQuantum, blockLAN: true, preventBypass: preventBypass,
             highSecurity: highSecurity, https3Camouflage: https3Camouflage, encryptedDNS: encryptedDNS,
-            smartMode: smartMode, certificatePin: certificatePin, experimentalShaping: experimentalShaping,
+            smartMode: smartMode, certificatePin: certificatePin,
             name: name, alwaysOn: alwaysOn, obfuscationLevel: obfuscationLevel,
-            transportPreference: transportPreference, experiments: experiments, trackerBlocking: trackerBlocking
+            transportPreference: transportPreference, trackerBlocking: trackerBlocking
         )
     }
 

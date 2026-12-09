@@ -59,8 +59,6 @@ enum StorageManifest {
     static let defaults: [DefaultsKey] = [
         DefaultsKey(name: "cuven.appearance", site: .app, title: "外观",
                     detail: "浅色、深色或跟随系统", holds: .setting),
-        DefaultsKey(name: "cuven.developer", site: .app, title: "开发者选项",
-                    detail: "是否在设置中显示开发者选项", holds: .setting),
         DefaultsKey(name: "RemovedSettingsNoticeShown", site: .app, title: "提示已读",
                     detail: "是否看过「旧版设置已移除」的提示", holds: .setting),
         DefaultsKey(name: "PendingCredentialWipe", site: .app, title: "待完成的删除",
@@ -144,11 +142,24 @@ enum StorageManifest {
         KeychainService(service: "dev.cuven.vpn.last-stop", site: .app, title: "上次结束记录",
                         detail: "隧道最近一次启动或停止的结果（事件、代码和时间，精确到分钟），供诊断显示；删除服务器时删除",
                         holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
-        // ComparisonDayKeychain: in the app's own group, only while a 对比测试 runs.
-        KeychainService(service: "dev.cuven.vpn.comparison", site: .app, title: "对比测试密钥",
-                        detail: "让对比测试区分天数而不保存日期的随机密钥，结束对比时删除", holds: .secret,
-                        accessibility: .whenUnlockedThisDeviceOnly),
     ]
+
+    // MARK: Retired items (removed with 实验性功能 and 对比测试, 2026-12-09)
+
+    /// What earlier versions stored for 实验性功能 and 对比测试. `LegacyCleanup` deletes each once at the
+    /// next launch; none is written any more, so a copy left behind shows up in 本机保存的内容 as
+    /// undeclared.
+    enum Retired {
+        /// The preference that remembered the unlocked 开发者 section.
+        static let developerFlag = "cuven.developer"
+        /// 对比测试's day key: a keychain generic password of this service in the app's private group.
+        static let comparisonKeychainService = "dev.cuven.vpn.comparison"
+        /// 对比测试's record and its temporary file in Library/Application Support.
+        static let comparisonFiles = ["Comparison.json", "Comparison.json.tmp"]
+        /// VPNProfile fields dropped from the saved configuration at its next save: the experimental
+        /// switches' ids and the shaping switch.
+        static let profileFields = ["experiments", "experimentalShaping"]
+    }
 
     // MARK: Files (the app's container)
 
@@ -185,10 +196,6 @@ enum StorageManifest {
                  names: ["state.json", "history.json", "package-*.json", "index-*.json", "index-*.sig", ".tmp-*"],
                  title: "模块文件", detail: "已下载的模块、更新索引和启用记录", place: "模块文件夹", holds: .modules,
                  protection: .complete, excludedFromBackup: true),
-        // ComparisonFileStore: only while a 对比测试 runs (the lead approved it, 2026-12-02).
-        FileArea(path: "Library/Application Support", names: ["Comparison.json", "Comparison.json.tmp"],
-                 title: "对比测试的统计", detail: "所测功能的编号，两组的次数、时长、测速结果和天数，以及只有本机密钥才能核对的最近一天标记（不是日期）；不含地址或网站",
-                 place: "应用支持文件夹", holds: .setting, protection: .complete, excludedFromBackup: true),
     ]
 
     /// The app's preferences file, written by iOS for UserDefaults (the names above). It goes

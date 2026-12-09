@@ -358,28 +358,23 @@ final class VPNProfileTests: XCTestCase {
         XCTAssertThrowsError(try VPNProfile(host: "edge.example.com", transport: .hy2, smartMode: true))
         let hy2 = try VPNProfile(
             host: "203.0.113.2", transport: .hy2, serverName: "edge.example.com", preventBypass: false,
-            smartMode: true, experimentalShaping: true
+            smartMode: true
         )
         XCTAssertTrue(hy2.strict)
         XCTAssertTrue(hy2.requirePostQuantum)
         XCTAssertTrue(hy2.blocksLAN)
         XCTAssertTrue(hy2.preventsBypass)
         XCTAssertFalse(hy2.https3Camouflage)
-        XCTAssertFalse(hy2.experimentalShaping)
 
         let wg = try VPNProfile(
             host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), port: 443,
-            serverName: "relay.example.com", smartMode: true, experimentalShaping: true
+            serverName: "relay.example.com", smartMode: true
         )
         XCTAssertTrue(wg.https3Camouflage)
-        XCTAssertTrue(wg.experimentalShaping)
         XCTAssertFalse(wg.requirePostQuantum)
         XCTAssertEqual(try VPNProfile.decode(JSONEncoder().encode(wg)), wg)
 
-        let plainWG = try VPNProfile(
-            host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer(), experimentalShaping: true
-        )
-        XCTAssertFalse(plainWG.experimentalShaping)
+        let plainWG = try VPNProfile(host: "203.0.113.3", transport: .cuvenWG, wireGuard: Self.peer())
         XCTAssertFalse(plainWG.https3Camouflage)
 
         let routing = TunnelRoutingPolicy(profiles: [wg])
@@ -415,11 +410,9 @@ final class VPNProfileTests: XCTestCase {
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         fields.removeValue(forKey: "smartMode")
         fields.removeValue(forKey: "certificatePin")
-        fields.removeValue(forKey: "experimentalShaping")
         let decoded = try VPNProfile.decode(JSONSerialization.data(withJSONObject: fields))
         XCTAssertFalse(decoded.smartMode)
         XCTAssertNil(decoded.certificatePin)
-        XCTAssertFalse(decoded.experimentalShaping)
         XCTAssertEqual(decoded.host, profile.host)
         XCTAssertEqual(decoded.preventBypass, profile.preventBypass)
     }

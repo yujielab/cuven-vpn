@@ -688,11 +688,7 @@ UNCHECKED_WRITE = re.compile(r'\bFileHandle\s*\(\s*for(?:Writing|Updating)|\bOut
                              r'(?:rename|renameat|renamex_np|renameatx_np|link|linkat|symlink|symlinkat)\s*\((?!\s*\w+\s*:)')
 
 # Reviewed exceptions to UNCHECKED_WRITE: (file, call) -> why the moved or linked file is protected anyway.
-REVIEWED_WRITES = {
-    ('ios/App/Experimental/ComparisonFileStore.swift', 'rename'):
-        'Comparison.json is written to a declared .tmp with .completeFileProtection and backup exclusion first; '
-        'rename(2) keeps both attributes with the file (reviewed 2026-12-03, app 0133fd9)',
-}
+REVIEWED_WRITES = {}
 
 
 def check_source_protection(files):

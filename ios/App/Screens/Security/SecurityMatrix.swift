@@ -7,7 +7,7 @@ import Foundation
 // - `.on` (blue check): on because of the user's own settings, which that mode leaves alone;
 // - `.off` (empty box): off with the current settings;
 // - `.unavailable` (nothing, M11): does not apply to this server's protocol or in that mode.
-// The rules mirror VPNProfile's own (`strict`, `blocksLAN`, `preventsBypass`, `experimentalShaping`,
+// The rules mirror VPNProfile's own (`strict`, `blocksLAN`, `preventsBypass`,
 // `ExemptionGate`), so the matrix never claims more than the tunnel does. Foundation only, so the
 // Linux XCTests run.
 
@@ -142,9 +142,9 @@ enum SecurityMatrix {
             // No mode forces it; 混淆强度 decides (Hysteria 2 randomizes keepalives only).
             return profile.obfuscationLevel == .off ? .off : .on
         case SecurityComponentID.shaper:
-            // 报文大小整形 exists only in smart mode over Cuven Solomon.
+            // 报文大小整形 exists only in smart mode over Cuven Solomon, and no setting turns it on.
             guard cuven, mode == .smart else { return .unavailable }
-            return profile.experimentalShaping ? .on : .off
+            return .off
         case SecurityComponentID.domainRisk, SecurityComponentID.exemptionGuard:
             return exemptionsApply ? .locked : .unavailable
         case SecurityComponentID.throttle:
