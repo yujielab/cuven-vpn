@@ -16,7 +16,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -280,3 +282,151 @@ func (c *tunPacketConn) LocalAddr() net.Addr              { return &c.local }
 func (c *tunPacketConn) SetDeadline(time.Time) error      { return nil }
 func (c *tunPacketConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *tunPacketConn) SetWriteDeadline(time.Time) error { return nil }
+
+// TestRTLossLab is the matrix's real-time UDP measure (fieldlab speed udp-rt) on the same in-process path: 250
+// packets a second of 1000 B echoed by a server behind the WireGuard server; loss is the share without an echo within
+// 1 s, jitter the echoes' round trip p95 − min, and the one-way delays (one clock: the server stamps its receive
+// time) p50 and p99 each way. H3LAB_N runs; H3LAB_LOSS, H3LAB_CC, H3LAB_DOWN and the switches as TestH3LossLab.
+func TestRTLossLab(t *testing.T) {
+	perfRequire(t)
+	n := envInt("H3LAB_N", 3)
+	loss := 0.10
+	if v, err := strconv.ParseFloat(os.Getenv("H3LAB_LOSS"), 64); err == nil {
+		loss = v
+	}
+	saved := cuventransport.DownlinkSwitch
+	cuventransport.DownlinkSwitch = ccDownlinkSwitch
+	if os.Getenv("H3LAB_DOWN") == "losstol" {
+		cuventransport.DownlinkSwitch = func(conn *quic.Conn, c cuventransport.NegBit) error {
+			if c == cuventransport.NegBB1 {
+				return conn.SetCongestionControl(solcc.LossTol())
+			}
+			return ccDownlinkSwitch(conn, c)
+		}
+	}
+	t.Cleanup(func() { cuventransport.DownlinkSwitch = saved })
+	ctrl := ccController{name: "newreno"}
+	for _, c := range ccControllers() {
+		if c.name == os.Getenv("H3LAB_CC") {
+			ctrl = c
+		}
+	}
+	var all [6][]float64 // loss %, jitter, up p50, up p99, down p50, down p99 (ms)
+	for i := range n {
+		cfg := ccSymmetric(80*time.Millisecond, 20_000_000, loss)
+		upLink, downLink := emulate.NewLink(cfg, uint64(2*i+301)), emulate.NewLink(cfg, uint64(2*i+302))
+		t.Run(fmt.Sprintf("run%d", i), func(t *testing.T) {
+			p := ccPath(ctrl, upLink, downLink, nil)
+			p.level = cover.Balanced
+			env := perfStart(t, p)
+			r := rtRun(t, env, 2*time.Second, time.Duration(envInt("H3LAB_SECONDS", 10))*time.Second)
+			for k := range all {
+				all[k] = append(all[k], r[k])
+			}
+			t.Logf("run %2d: loss %5.2f %%  jitter %6.1f ms  up p50/p99 %5.1f/%6.1f ms  down p50/p99 %5.1f/%6.1f ms",
+				i, r[0], r[1], r[2], r[3], r[4], r[5])
+		})
+	}
+	t.Logf("SUMMARY loss %.0f %%, n=%d: loss %.2f %%  jitter %.1f ms  up p50/p99 %.1f/%.1f  down p50/p99 %.1f/%.1f (means)",
+		loss*100, n, meanOf(all[0]), meanOf(all[1]), meanOf(all[2]), meanOf(all[3]), meanOf(all[4]), meanOf(all[5]))
+}
+
+func meanOf(v []float64) float64 {
+	s := 0.0
+	for _, x := range v {
+		s += x
+	}
+	return s / float64(max(len(v), 1))
+}
+
+func rtRun(t *testing.T, env *perfEnv, warm, measure time.Duration) [6]float64 {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client, server := netip.MustParseAddr(itestClient), netip.MustParseAddr(itestServer)
+	serverPC := newTunPacketConn(ctx, netip.AddrPortFrom(server, 5004), env.server.tun.inject,
+		func(ctx context.Context) ([]byte, error) {
+			select {
+			case p := <-env.server.tun.egress:
+				return p, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+	clientPC := newTunPacketConn(ctx, netip.AddrPortFrom(client, 40004), env.client.WritePacket, env.client.ReadPacket)
+	go func() { // the echo: stamps its receive time
+		buf := make([]byte, 2048)
+		for {
+			k, from, err := serverPC.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if k >= 20 {
+				binary.BigEndian.PutUint64(buf[12:], uint64(time.Now().UnixNano()))
+				_, _ = serverPC.WriteTo(buf[:k], from)
+			}
+		}
+	}()
+	const rate, size = 250, 1000
+	total := int((warm + measure).Seconds() * rate)
+	sent := make([]int64, total)
+	type echo struct{ up, down, rtt float64 }
+	got := make([]*echo, total)
+	var mu sync.Mutex
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			k, _, err := clientPC.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			now := time.Now().UnixNano()
+			if k < 20 {
+				continue
+			}
+			i := int(binary.BigEndian.Uint32(buf))
+			at, srv := int64(binary.BigEndian.Uint64(buf[4:])), int64(binary.BigEndian.Uint64(buf[12:]))
+			mu.Lock()
+			if i < total && got[i] == nil && now-at <= int64(time.Second) {
+				got[i] = &echo{up: float64(srv-at) / 1e6, down: float64(now-srv) / 1e6, rtt: float64(now-at) / 1e6}
+			}
+			mu.Unlock()
+		}
+	}()
+	dst := net.UDPAddrFromAddrPort(netip.AddrPortFrom(server, 5004))
+	pkt := make([]byte, size)
+	start := time.Now()
+	for i := range total {
+		if d := time.Until(start.Add(time.Duration(i) * time.Second / rate)); d > 0 {
+			time.Sleep(d)
+		}
+		binary.BigEndian.PutUint32(pkt, uint32(i))
+		now := time.Now().UnixNano()
+		binary.BigEndian.PutUint64(pkt[4:], uint64(now))
+		mu.Lock()
+		sent[i] = now
+		mu.Unlock()
+		_, _ = clientPC.WriteTo(pkt, dst)
+	}
+	time.Sleep(time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	first := int(warm.Seconds() * rate)
+	var up, down, rtt []float64
+	lost := 0
+	for i := first; i < total; i++ {
+		if got[i] == nil {
+			lost++
+			continue
+		}
+		up, down, rtt = append(up, got[i].up), append(down, got[i].down), append(rtt, got[i].rtt)
+	}
+	q := func(v []float64, p float64) float64 {
+		if len(v) == 0 {
+			return 0
+		}
+		s := slices.Clone(v)
+		slices.Sort(s)
+		return s[min(len(s)-1, int(p*float64(len(s))))]
+	}
+	return [6]float64{100 * float64(lost) / float64(total-first), q(rtt, 0.95) - q(rtt, 0), q(up, 0.5), q(up, 0.99), q(down, 0.5), q(down, 0.99)}
+}

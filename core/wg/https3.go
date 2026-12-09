@@ -771,7 +771,8 @@ func (s *https3Carrier) sendSealed(buf []byte, bypass, reliable bool) {
 	prefix := s.writer.prefix
 	quicvarint.Append(buf[:0], s.qsid)
 	buf[prefix-1] = 0 // context ID
-	if !reliable { // reliable: a capsule whatever the size (CUVEN_R18_LOSSY_CAPSULE)
+	// reliable: a capsule whatever the size (CUVEN_R18_LOSSY_CAPSULE).
+	if !reliable {
 		err := s.owned.SendDatagramOwned(buf, bypass && s.bypassing())
 		tooLarge, ok := errors.AsType[*quic.DatagramTooLargeError](err)
 		if !ok {
