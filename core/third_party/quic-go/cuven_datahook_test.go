@@ -3,11 +3,13 @@ package quic
 import (
 	"bytes"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go/internal/monotime"
 	"github.com/quic-go/quic-go/internal/protocol"
+	"github.com/quic-go/quic-go/internal/udp"
 	"github.com/quic-go/quic-go/internal/utils"
 	"github.com/quic-go/quic-go/internal/wire"
 )
@@ -152,5 +154,82 @@ func TestCuvenDataHookDeferred(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("the removed hook ran")
+	}
+}
+
+// orderConn records the first byte of every packet written, on whichever goroutine; a write can be held.
+type orderConn struct {
+	sendConn
+	mu   sync.Mutex
+	got  []byte
+	hold chan struct{}
+}
+
+func (c *orderConn) Write(b []byte, _ uint16, _ protocol.ECN) error {
+	if c.hold != nil && b[0] == 1 {
+		<-c.hold
+	}
+	c.mu.Lock()
+	c.got = append(c.got, b[0])
+	c.mu.Unlock()
+	return nil
+}
+
+func numbered(n byte, size int) *udp.PacketBuffer {
+	p := udp.GetPacketBuffer()
+	p.Data = append(p.Data[:0], make([]byte, size)...)
+	p.Data[0] = n
+	return p
+}
+
+// Cuven: patch 51. With InlineSend a small batch is written on the caller's goroutine when nothing is queued or
+// being written, a larger one goes through the queue, and a packet never overtakes one queued before it, even
+// while the queue's goroutine is held in a write.
+func TestCuvenInlineSendOrder(t *testing.T) {
+	c := &orderConn{hold: make(chan struct{})}
+	q := newSendQueue(c).(*sendQueue)
+	setInlineSend(q, true)
+	go func() { _ = q.Run() }()
+	defer q.Close()
+
+	q.Send(numbered(0, 100), 0, protocol.ECNNon) // nothing queued: inline
+	c.mu.Lock()
+	inline := len(c.got) == 1
+	c.mu.Unlock()
+	if !inline {
+		t.Fatal("a single packet with nothing queued was not written inline")
+	}
+	q.Send(numbered(1, 3*400), 400, protocol.ECNNon) // 3 packets: queued; its write is held
+	time.Sleep(20 * time.Millisecond)
+	for i := byte(2); i < 6; i++ {
+		q.Send(numbered(i, 100), 0, protocol.ECNNon) // behind it: queued too
+	}
+	close(c.hold)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		n := len(c.got)
+		got := append([]byte(nil), c.got...)
+		c.mu.Unlock()
+		if n == 6 {
+			if !bytes.Equal(got, []byte{0, 1, 2, 3, 4, 5}) {
+				t.Fatalf("packets left in order %v", got)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %v written", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if q.inflight.Load() != 0 {
+		t.Fatalf("inflight %d after the queue drained", q.inflight.Load())
+	}
+	q.Send(numbered(6, 100), 0, protocol.ECNNon) // drained: inline again
+	c.mu.Lock()
+	last := c.got[len(c.got)-1]
+	c.mu.Unlock()
+	if last != 6 {
+		t.Fatal("a packet after the queue drained was not written inline")
 	}
 }
