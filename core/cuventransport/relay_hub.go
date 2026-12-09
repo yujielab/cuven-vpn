@@ -449,6 +449,11 @@ func (s *hubSession) send(kind Kind, data []byte) error {
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
+	if kind == Data {
+		if a, ok := s.conn.(interface{ answerReady() }); ok {
+			a.answerReady() // -browser-answer (browser_answer.go): the answer flight ends with this envelope
+		}
+	}
 	// RelaySkipSealWhenFull: an envelope the carrier would drop anyway is not sealed (no counter, no AEAD work).
 	if kind == Data && RelaySkipSealWhenFull {
 		if f, ok := s.conn.(interface{ full() bool }); ok && f.full() {

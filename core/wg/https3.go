@@ -151,6 +151,8 @@ type https3Pending struct {
 	stockTLS bool
 	// resume is careful resume's state (LOSSY-5, careful_resume.go); nil when off.
 	resume *carrierResume
+	// flightHold: the browser flight's hold is armed on this connection (patch 55; browser_opening.go).
+	flightHold bool
 }
 
 // dropUnmarkedTicket forgets the relay's crypto/tls ticket after a driverless dial the relay treated as unmarked (no
@@ -404,7 +406,7 @@ func dialHTTPS3(ctx context.Context, opts https3Options) (*https3Pending, error)
 	}
 	client := transport.NewClientConn(connection)
 	pending := &https3Pending{qc: qc, client: client, transport: transport, opts: opts, serverName: serverName, port: port,
-		stockTLS: quicConfig.ClientTLSDriver == nil, resume: resume}
+		stockTLS: quicConfig.ClientTLSDriver == nil, resume: resume, flightHold: quicConfig.FlightHold > 0}
 	if remembered != nil && connection.ConnectionState().Offered0RTT {
 		// 快速恢复连接: the request goes out with the probe in phase 2, as
 		// 0-RTT data; nothing has been sent yet.
@@ -563,6 +565,16 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 				return nil, nil, fmt.Errorf("Cuven HTTPS/3 early probe: %w", err)
 			}
 			stopped = true
+		}
+	}
+	if !early && p.flightHold {
+		// The browser flight (browser_opening.go): the request is written, so the held Finished's datagram leaves
+		// with it; one Chromium GET-sized datagram follows a Chromium-like gap later. Waiting for the release costs
+		// no round trip.
+		select {
+		case <-connection.ReleaseFlight(nil):
+			crash.Go("wg/https3 sendBrowserGET", func() { sendBrowserGET(connection) })
+		case <-ctx.Done():
 		}
 	}
 	var resolve func(*https3Carrier)

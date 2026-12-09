@@ -61,6 +61,9 @@ func applySolomonSwitches(c solomonConfig) {
 	if os.Getenv("CUVEN_BROWSER_OPENING") == "1" {
 		wg.SetBrowserOpening(true)
 	}
+	if os.Getenv("CUVEN_BROWSER_FLIGHT") == "1" { // with CUVEN_BROWSER_OPENING; the relay's half is -browser-answer
+		wg.SetBrowserFlight(true)
+	}
 	if os.Getenv("CUVEN_TRM_EARLY_WINDOW") == "1" {
 		wg.SetTCPTermEarlyWindow(true)
 	}
