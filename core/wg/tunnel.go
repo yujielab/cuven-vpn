@@ -477,7 +477,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	}
 	m := newCarrierManager(cfg.Endpoint, endpoints, cfg.Hint, caches, health)
 	if alternatesOn.Load() {
-		m.alt.list = parseAlternateEndpoints(cfg.AlternateEndpoints)
+		m.alt.primaries = slices.Clone(endpoints)
+		m.alt.set(parseAlternateEndpoints(cfg.AlternateEndpoints))
 	}
 	// DESIGN15 I2b / DESIGN19 REL-1a, 握手合并 (wg/opening.go): not with the post-quantum PSK rotation, which needs
 	// the relay before the first handshake.
@@ -512,7 +513,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 	features := cuventransport.ClientFeatures{
 		SessionID:     carrierSessionID(relayKey, &keys.private),
 		CoverLevel:    int(cfg.Obfuscation),
-		Bits:          (pqBits(cfg) | m.opening.bits()) &^ 1,
+		Bits:          (pqBits(cfg) | m.opening.bits() | alternateBits()) &^ 1,
 		MachineDigest: cfg.MachineDigest,
 		// PSKEpoch (pqe=) is reserved and always zero (REGISTRY §1).
 	}
@@ -523,6 +524,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 			// upload controller follow the same answer.
 			resolved := cfg
 			resolved.TunnelCC = resolveTunnelCC(cfg)
+			scoped := caches.forEndpoint(endpoint)
 			pending, err := dialHTTPS3(ctx, https3Options{
 				headStart:     m.headStart,
 				endpoint:      endpoint,
@@ -539,9 +541,10 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				flight:        flight,
 				idleTimeout:   health.quicIdle,
 				keepAlive:     quicKeepAlive,
-				sessionCache:  caches.quicTLS,
-				tokenStore:    caches.tokens,
-				persona:       caches.persona,
+				sessionCache:  scoped.quicTLS,
+				tokenStore:    scoped.tokens,
+				persona:       scoped.persona,
+				cacheScope:    scoped.scope,
 				client:        m.trm.features(quicFeatures(cfg, resolved.TunnelCC, features)),
 				cc:            resolved.TunnelCC,
 			})
@@ -560,7 +563,7 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				relayKey:     relayKey,
 				policy:       cfg.SizePolicy,
 				hint:         hint,
-				sessionCache: caches.utls,
+				sessionCache: caches.forEndpoint(endpoint).utls,
 				// ev4 only toward a relay known to know it (envelope_v4.go tcpFeatures).
 				client: tcpFeatures(features, m.relayID+"|"+endpoint.String()),
 			})

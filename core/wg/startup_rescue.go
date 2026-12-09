@@ -43,6 +43,7 @@ func (m *carrierManager) rescueStartup(ctx context.Context, dev *device.Device, 
 		}
 		hint := m.currentHint()
 		m.caches.memory.setImpaired(hint.Key(), true)
+		m.notePrimaryFailure() // the relay did not answer the probe (alternates.go altGate)
 		next, err := m.connectAny(ctx, hint, false)
 		if err != nil {
 			continue

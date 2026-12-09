@@ -43,11 +43,18 @@ const (
 
 // The keys each kind allows, in encoder order. allKeys is their union: any
 // other key is unknown to every kind.
+//
+// legacyAlternatesKey ("ha") once carried alternate relay addresses (备用服务器地址). Codes no longer carry them
+// (security review M6: one leaked code exposed every alternate); the relay sends them inside the tunnel after the
+// first connect instead (cuventransport NegAlt). No struct field holds "ha", so no encoder can write it; the
+// decoders still read it, so a code issued while it existed imports, and drop its addresses.
 var (
 	wireGuardKeys = []string{"v", "t", "n", "h", "ha", "p", "sni", "pin", "k", "pk", "psk", "rk", "a", "r"}
 	enrollKeys    = []string{"v", "t", "n", "h", "ha", "p", "sni", "pin", "k", "pk", "r"}
 	allKeys       = wireGuardKeys
 )
+
+const legacyAlternatesKey = "ha"
 
 // ErrInvalid is wrapped by every error that Encode, Decode and Validate return.
 var ErrInvalid = errors.New("invalid Cuven QR payload")
@@ -85,14 +92,6 @@ type Payload struct {
 	// Host is the relay's numeric IPv4 or IPv6 address, without brackets or
 	// zone.
 	Host string `json:"h"`
-	// HostAlternates holds up to two additional numeric relay addresses the
-	// client may fail over to when Host is blocked, each the rules of Host, all
-	// distinct from Host and one another. Optional and absent by default; an
-	// app built before "ha" existed rejects a code that has it (unknown key),
-	// so it is issued only to clients known to understand it. REL-A races the
-	// full endpoint set, so the alternates give multi-address recovery in every
-	// client mode (they stay numeric, which 高安全/智能 require).
-	HostAlternates []string `json:"ha,omitempty"`
 	// Port is the relay's UDP port.
 	Port int `json:"p"`
 	// ServerName is the optional TLS server name: a lowercase DNS name.
@@ -122,8 +121,8 @@ type Payload struct {
 
 // String describes p without its secret keys or Rome link.
 func (p Payload) String() string {
-	return fmt.Sprintf("cuvenpayload.Payload{v:%d t:%q n:%q h:%q ha:%q p:%d sni:%q pin:%q k:%s pk:%q psk:%s rk:%s a:%q r:%s}",
-		p.Version, p.Type, p.Name, p.Host, p.HostAlternates, p.Port, p.ServerName, p.CertificatePin,
+	return fmt.Sprintf("cuvenpayload.Payload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q psk:%s rk:%s a:%q r:%s}",
+		p.Version, p.Type, p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin,
 		redacted(p.PrivateKey), p.PeerPublicKey, redacted(p.PresharedKey), redacted(p.RelayKey), p.Addresses,
 		redacted(p.RomeLink))
 }
@@ -154,10 +153,6 @@ type EnrollPayload struct {
 	Name string `json:"n,omitempty"`
 	// Host is the relay's numeric IPv4 or IPv6 address.
 	Host string `json:"h"`
-	// HostAlternates holds up to two additional numeric relay addresses, as
-	// Payload.HostAlternates. Optional; an app built before "ha" existed rejects
-	// a code that has it (unknown key).
-	HostAlternates []string `json:"ha,omitempty"`
 	// Port is the relay's UDP and TCP port.
 	Port int `json:"p"`
 	// ServerName is the optional TLS server name.
@@ -179,8 +174,8 @@ type EnrollPayload struct {
 
 // String describes p without its code secret or Rome link.
 func (p EnrollPayload) String() string {
-	return fmt.Sprintf("cuvenpayload.EnrollPayload{v:%d t:%q n:%q h:%q ha:%q p:%d sni:%q pin:%q k:%s pk:%q r:%s}",
-		p.Version, p.Type, p.Name, p.Host, p.HostAlternates, p.Port, p.ServerName, p.CertificatePin,
+	return fmt.Sprintf("cuvenpayload.EnrollPayload{v:%d t:%q n:%q h:%q p:%d sni:%q pin:%q k:%s pk:%q r:%s}",
+		p.Version, p.Type, p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin,
 		redacted(p.CodeSecret), p.PeerPublicKey, redacted(p.RomeLink))
 }
 
@@ -345,6 +340,7 @@ func decodeFields(text, kind string) (rawFields, string, error) {
 // decodeWireGuard decodes and validates the members of a "wg" object.
 func decodeWireGuard(fields rawFields) (Payload, error) {
 	var p Payload
+	var legacyAlternates []string // "ha": read and dropped (legacyAlternatesKey)
 	for _, key := range wireGuardKeys {
 		raw, present := fields[key]
 		if !present {
@@ -361,7 +357,7 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 		case "h":
 			p.Host, err = decodeString(raw)
 		case "ha":
-			p.HostAlternates, err = decodeStrings(raw)
+			legacyAlternates, err = decodeStrings(raw)
 		case "p":
 			p.Port, err = decodeInteger(raw)
 		case "sni":
@@ -386,7 +382,8 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 		}
 	}
 	// "ha" is optional; its joined value makes a present-but-empty "ha":[] fail as "must not be empty when present".
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey, "r": p.RomeLink, "ha": strings.Join(p.HostAlternates, ",")}
+	// Its addresses are dropped (legacyAlternatesKey).
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "psk": p.PresharedKey, "r": p.RomeLink, "ha": strings.Join(legacyAlternates, ",")}
 	if err := checkPresence(fields, wireGuardKeys, optional); err != nil {
 		return Payload{}, err
 	}
@@ -399,6 +396,7 @@ func decodeWireGuard(fields rawFields) (Payload, error) {
 // decodeEnroll decodes and validates the members of an "enroll" object.
 func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 	var p EnrollPayload
+	var legacyAlternates []string // "ha": read and dropped (legacyAlternatesKey)
 	for _, key := range enrollKeys {
 		raw, present := fields[key]
 		if !present {
@@ -415,7 +413,7 @@ func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 		case "h":
 			p.Host, err = decodeString(raw)
 		case "ha":
-			p.HostAlternates, err = decodeStrings(raw)
+			legacyAlternates, err = decodeStrings(raw)
 		case "p":
 			p.Port, err = decodeInteger(raw)
 		case "sni":
@@ -434,7 +432,8 @@ func decodeEnroll(fields rawFields) (EnrollPayload, error) {
 		}
 	}
 	// "ha" is optional; its joined value makes a present-but-empty "ha":[] fail as "must not be empty when present".
-	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "r": p.RomeLink, "ha": strings.Join(p.HostAlternates, ",")}
+	// Its addresses are dropped (legacyAlternatesKey).
+	optional := map[string]string{"n": p.Name, "sni": p.ServerName, "pin": p.CertificatePin, "r": p.RomeLink, "ha": strings.Join(legacyAlternates, ",")}
 	if err := checkPresence(fields, enrollKeys, optional); err != nil {
 		return EnrollPayload{}, err
 	}
@@ -578,9 +577,6 @@ func (p Payload) Validate() error {
 	if err := validateServer(p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin); err != nil {
 		return err
 	}
-	if !validHostAlternates(p.Host, p.HostAlternates) {
-		return fieldError("ha", "must hold one or two numeric addresses, all distinct from \"h\" and one another")
-	}
 	for _, key := range []struct {
 		name, value string
 		optional    bool
@@ -616,9 +612,6 @@ func (p EnrollPayload) Validate() error {
 	}
 	if err := validateServer(p.Name, p.Host, p.Port, p.ServerName, p.CertificatePin); err != nil {
 		return err
-	}
-	if !validHostAlternates(p.Host, p.HostAlternates) {
-		return fieldError("ha", "must hold one or two numeric addresses, all distinct from \"h\" and one another")
 	}
 	if !ValidKey(p.CodeSecret) {
 		return fieldError("k", "must be a 32-byte nonzero key in padded standard base64")
@@ -679,31 +672,6 @@ func validName(name string) bool {
 func validHost(host string) bool {
 	addr, err := netip.ParseAddr(host)
 	return err == nil && addr.Zone() == ""
-}
-
-// validHostAlternates reports whether alts is a valid optional list of relay address alternates: empty (absent),
-// or one or two numeric addresses (the rules of validHost), all distinct from host and one another. Distinctness
-// is by parsed address, so "::1" and "0:0:0:0:0:0:0:1" count as the same.
-func validHostAlternates(host string, alts []string) bool {
-	if len(alts) == 0 {
-		return true
-	}
-	if len(alts) > 2 {
-		return false
-	}
-	primary, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	seen := map[netip.Addr]bool{primary: true}
-	for _, a := range alts {
-		addr, err := netip.ParseAddr(a)
-		if err != nil || addr.Zone() != "" || seen[addr] {
-			return false
-		}
-		seen[addr] = true
-	}
-	return true
 }
 
 // ValidServerName reports whether name is a lowercase DNS name of at most 253

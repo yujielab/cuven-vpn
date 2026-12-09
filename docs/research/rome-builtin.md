@@ -48,6 +48,7 @@ Compatibility. Every built-in switch is local to one end or negotiated:
 | relay:-rome-resume-session-kb=8192 | BUILT IN (flag default) | Part of the same n=5 cost row; dlmax at ~380 Mbit/s unchanged with it (rome-cpu, relaycost). |
 | readahead-relay | BUILT IN | Relay ul20 CPU 56.5 → 50.4 s/GB; no regression on dl20, flows10, dlmax (n=3; rome-cpu). |
 | inline-relay, sendinline-relay (relaycost) | BUILT IN | Relay CPU against HY2: ul20 −7.3 %, dl20 −11.7 %, dl150 peak −16 % (n=5 paired; rome-cpu "relay's cost is wakeups"). |
+| bulkread-relay (rome-cpu2) | BUILT IN | A bulk flow's download read in 128 KiB buffers, not 32 KiB; small reads go back to 32 KiB. Relay CPU against HY2 (romecost, paired, with the final row's switches): dlmax +8.5 % → −2.0 % ± 4.0 % (n=10), flows10 −2.8 % → −7.6 % ± 3.0 % (n=10); relay peak dlmax −12.0 % ± 0.8 %, flows10 −17.6 % ± 1.4 %. Against off (n=4): dl20, ul20, idle CPU level; dl150 −6.6 % ± 6.5 %; relay peak +1 to +2.5 % (about 0.5 MiB). |
 | rwin=6144 (relaycost) | BUILT IN | Max download 160 → 371–396 Mbit/s (HY2 355–379); client peak on flows10 59.6 against HY2's 79.3 MiB. |
 | fit (rome-mtu, relay and client) | BUILT IN | H3 in the tunnel, PMTUD origin, clean: 18.19 → 18.56 Mbit/s, +2.0 % [+0.4, +3.7] over the built-ins without pmtu1500 (rometest TestRomeMTUFitPaired, real stack, n=6 paired). The built-ins alone are bimodal: in 4 of 6 runs the origin's packets outgrow the datagram room and ride DATAGRAM capsules (18.0). rtt150 and 1200-B origins unchanged (CIs span 0). No tell: it drops only an inner QUIC probe above the datagram room (at most 3 per flow in 10 s, never a size the flow uses, never a non-QUIC flow, never while udpfec sends) and adds no outer size or packet. Pinned by TestRomeFitDropsOnlyProbes and TestFitDropsOnlyProbes. |
 | 0-RTT anti-replay cache growing with use (relaycost) | Already the default | Not a switch. |
@@ -71,7 +72,7 @@ Checked against rome-goodput.md §3, solomon-reconnect.md ("The tell"), ROME-v1'
 - **Closer to a browser than before:** ackdec (Chromium's ACK rate) and coalesce/coalesce-relay (no lone 2–5 B
   DATA-header packets).
 - **Not on the wire, or inside the encryption:** t-lowat and rwin (local socket and window limits), readahead, inline
-  and sendinline (relay scheduling), ack-every (flow ACKs inside streams), udpfec (its envelope is inside the QUIC
+  sendinline and bulkread (relay scheduling; bulkread's larger DATA frames are inside the encryption, the packets and their pacing are unchanged), ack-every (flow ACKs inside streams), udpfec (its envelope is inside the QUIC
   datagram; repairs exist only once loss appears, sized like the data), cc-resume (a paced jump within 2× of a
   remembered window).
 - **0-RTT:** pipeline and early-flows send nothing a browser's H3 0-RTT does not. 0-RTT itself is unchanged: 标准
