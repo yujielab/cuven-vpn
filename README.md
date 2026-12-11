@@ -1,4 +1,97 @@
-# Cuven Solomon
+# Cuven
+
+Cuven 是一个自研的 iOS VPN 项目，包括两个私有协议 Cuven Solomon 和 Cuven Rome、同时服务这两个协议的 Linux 中继 `cuven-wg-relay`，以及 iOS 应用（在主屏幕上显示为 Cuven Solomon）。
+
+本页前半部分是项目概览：现状、目录结构、构建和测试，以及文档在哪里。后半部分是[使用手册](#使用手册)，讲应用界面、一键部署、配置格式、中继参数和测试细节。
+
+## 现状
+
+截至 2026-12-09 的 main 分支。两个协议的最新进展在各自的长期分支上，main 只包含已经合并的部分。
+
+| 部分 | 状态 | 详情 |
+| --- | --- | --- |
+| Cuven Solomon | WireGuard 经 Cuven Solomon v3 封装，由 HTTP/3（QUIC）承载，UDP 受阻时改用 TCP 上的 HTTP/2。中继 v0.2.1 已于 2026-12-08 发布，可一键部署。`solomon` 分支正在提升性能，目标是对照测量表中每一项都领先对手。 | [docs/branches/SOLOMON.md](docs/branches/SOLOMON.md) |
+| Cuven Rome | 借鉴 Hysteria 2 模型、但与它不兼容的 QUIC 代理协议。服务端已在中继中（安装时加 `--rome`）；应用代码从 2026-12-07 起能导入 `ROME1:` 链接并连接，但还没有正式发布的客户端。还没有 n≥10 的测量，所以不声称领先 Hysteria 2。 | [docs/branches/ROME.md](docs/branches/ROME.md)、[规范](docs/protocol/ROME-v1.md) |
+| iOS 应用 | iOS 17 及以上，版本 0.2.1。CI 构建未签名的 IPA，需要自己重签后安装。 | [iOS 客户端](#ios-客户端) |
+| Hysteria 2 | 2026-12-07 起按所有者决定从应用中移除：`hysteria2://` 链接会被拒绝，早期保存的配置在更新后删除。`core/hy2` 的代码仍在仓库中。 | [交接清单](docs/roadmap/handoff/app-nohy2-readme.md) |
+
+## 目录结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `core/` | Go 模块（工具链版本见 `core/go.mod`）：协议、中继、客户端数据面、gomobile 绑定和测量实验室。依赖 vendor 在 `core/vendor`，quic-go 的分支在 `core/third_party` |
+| `core/cmd/cuven-wg-relay` | 中继，两个协议共用同一个进程、端口和证书 |
+| `core/wg`、`core/cuventransport` | Solomon 的客户端数据面；中继的载体和封装（其中的 `rome_*.go` 是 Rome 的服务端） |
+| `core/rome`、`core/romeclient`、`core/mobilerome` | Rome 的协议、客户端和 gomobile 绑定 |
+| `core/mobile`、`core/tunnel` | 两个协议共用的 gomobile 绑定和用户态网络栈 |
+| `core/internal/fieldlab` | 与其他协议对照测量的实验室 |
+| `ios/` | SwiftUI 应用（`App`）、Packet Tunnel 扩展（`Tunnel`）、两者共用的代码（`Shared`）和单元测试（`Tests`）。Xcode 工程由根目录的 `project.yml` 经 XcodeGen 生成，不入库 |
+| `modules/` | 签名发布的可更新安全组件和模型，见 [modules/README.md](modules/README.md) |
+| `scripts/` | `build-core.sh` 编译 iOS 用的 xcframework，`vps/` 是一键部署脚本和 `cuvenctl`，`release/` 是发布签名和可复现构建，`lab/` 是对照测量矩阵，`privacy-gate.sh` 是 IPA 的隐私检查 |
+| `tools/` | `swiftcheck` 在 Linux 上检查 Swift 代码；`lead` 是会话工作流脚本，不参与构建 |
+| `docs/` | 设计、规范、研究记录和交接文档，索引见 [docs/README.md](docs/README.md) |
+| `.github/workflows/` | `ci.yml`（测试、实验室、隐私检查、VPS 端到端、iOS 构建）和 `release.yml`（发布中继） |
+
+## 构建与测试
+
+Go 部分在 Linux 或 macOS 上都能构建和测试：
+
+```sh
+cd core
+go test ./...                      # CI 运行 go test -race -timeout 30m ./...，并在没有竞态检测时再跑几组长测试
+go vet ./...
+go build ./cmd/cuven-wg-relay      # 中继
+```
+
+只改一个协议时，先跑它自己的测试：
+
+```sh
+cd core && go test ./rome/... ./romeclient/... ./mobilerome/... && go test ./cuventransport -run Rome   # Rome
+cd core && go test ./cuventransport/... ./wg/... ./tunnel/... ./cmd/cuven-wg-relay                     # Solomon
+```
+
+iOS 应用需要 macOS、Xcode 和 XcodeGen，步骤见[构建](#构建)：
+
+```sh
+./scripts/build-core.sh
+xcodegen generate
+open Cuven.xcodeproj
+```
+
+在 Linux 上可以用 [tools/swiftcheck](tools/swiftcheck/README.md) 检查 Swift 代码能否通过类型检查。部署服务器见[一键部署服务器](#一键部署服务器)，完整的测试说明（端到端、互操作、iOS 单元测试和真机检查项）见[测试](#测试)。
+
+`core/cmd/cuven-wg-relay` 的 `TestREADMEDocumentsEveryFlag` 检查本页是否写到了中继的每个参数和安装脚本的每个选项，新增参数时要在同一个改动里补上说明。应用的「诊断」文案会指向本页的「诊断」一节，改标题时要一起改应用。
+
+## 分支与发布
+
+- `main` 是集成分支。协议开发在两个长期分支上进行：`solomon` 和 `rome`。某个协议分支的 CI 通过后合并进 main，再把 main 合并回两个协议分支。规则见 [CLAUDE.md](CLAUDE.md)。
+- 推送到 main、rome 和 solomon 会运行 CI。耗时一小时的任务只在 main 和版本标签上运行。
+- 只有所有者推送 `v*` 标签。`release.yml` 据此构建 amd64 和 arm64 中继，并把安装脚本、`cuvenctl` 和 `SHA256SUMS` 一起发布到 GitHub Release。
+- 2026-12-08 之前的旧分支已经关闭，未合并的提交保存在 `archive` 分支上，那里的 ARCHIVE.md 列出每个分支和它的最后一个提交。
+
+## 文档
+
+- [docs/README.md](docs/README.md)：所有文档的索引。
+- [docs/branches/SOLOMON.md](docs/branches/SOLOMON.md)、[docs/branches/ROME.md](docs/branches/ROME.md)：每个协议的代码范围、测试命令、当前测量结果和下一步。
+- [docs/protocol/ROME-v1.md](docs/protocol/ROME-v1.md)：Rome 的线上格式规范。
+- [docs/roadmap/handoff/2026-12-08/](docs/roadmap/handoff/2026-12-08/RESUME-PLAN.md)：2026-12-08 暂停时的状态、记分表和恢复计划。
+- [core/REGISTRY.md](core/REGISTRY.md)：协商位、报文类型、标签和模块编号的登记表。
+- [scripts/lab/README.md](scripts/lab/README.md)：对照测量矩阵怎么运行。
+
+## 使用手册
+
+本节以下是应用、服务器和协议的完整说明。
+
+- [界面](#界面)、[状态通知](#状态通知)、[例外网络](#例外网络)、[高安全模式](#高安全模式)、[智能模式](#智能模式)、[实验性功能](#实验性功能)
+- [一键部署服务器](#一键部署服务器)、[多设备二维码](#多设备二维码)、[导入配置](#导入配置)、[证书指纹](#证书指纹)
+- [断线后保持阻断](#断线后保持阻断)、[流量混淆](#流量混淆)、[实验性报文大小整形](#实验性报文大小整形)、[传输方式](#传输方式)
+- [iOS 客户端](#ios-客户端)（[构建](#构建)、[诊断](#诊断)）
+- [配置 Cuven Solomon](#配置-cuven-solomon)（含[中继命令行](#中继命令行)）、[Cuven Rome](#cuven-rome)、[配置 Hysteria 2](#配置-hysteria-2)
+- [仍可被观察的信息](#仍可被观察的信息)、[依赖与供应链](#依赖与供应链)、[测试](#测试)
+
+> 手册中有些段落写于 2026-12-07 之前，仍按 Hysteria 2 加 Cuven Solomon 的双协议应用来描述，例如下面的协议表和「配置 Hysteria 2」一节。应用现在的协议见上面的[现状](#现状)；还要改的句子列在 [docs/roadmap/handoff/app-nohy2-readme.md](docs/roadmap/handoff/app-nohy2-readme.md)。
+
+### 应用概述
 
 Cuven Solomon 是面向 iOS 17 及以上的双协议 VPN 客户端，使用原生 SwiftUI 和 Network Extension，在 Packet Tunnel 扩展中批量收发 IP 包。连接信息只能通过扫描二维码导入。没有账号、分析、遥测或广告。监控数据在本机内存中计算；只有 iOS 拒绝应用与隧道扩展直接通信时，统计才经本机钥匙串中的一个加密临时项转交（见[统计中转](#统计中转)）。
 
