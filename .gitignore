@@ -3,15 +3,20 @@
 /ios/Generated/
 /DerivedData/
 /Vendor/
-/core/cuven-wg-relay
-/core/cuven-shaper-train
-/core/cuven-exempt-train
+# Binaries from `go build ./cmd/...` in core (cuven-wg-relay, cuven-shaper-train and the rest)
+/core/cuven-*
 *.xcuserstate
 *.xcarchive
 *.ipa
 *.ipa.sha256
 /ipa/
 .DS_Store
+
+# Go test binaries and profiles, and editor settings
+*.test
+*.prof
+.idea/
+.vscode/
 
 # Release signing keys (scripts/release/sign-release.sh) belong on the owner's offline computer, never here.
 # keygen accepts only names ending in release-key.pem; release.seq is the sequence record.
