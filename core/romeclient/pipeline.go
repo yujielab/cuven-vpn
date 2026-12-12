@@ -119,16 +119,19 @@ func (s *Session) startOffering(ctx context.Context) error {
 // udpOfferWait bounds how long a UDP payload waits for an offered attachment to be installed.
 const udpOfferWait = 3 * time.Second
 
-// awaitOffered waits while an attachment is offered and none is installed, until it is installed or given up: UDP
-// flows open on installed attachments only, and without the wait a payload sent in that round trip would be dropped.
+// awaitOffered waits until the offered attachment is ready for UDP or given up.
+// install moves it from pre to att before udp.attach, so check both places.
 func (s *Session) awaitOffered() {
 	if !s.pipeline && s.earlyFlows == earlyOff {
 		return
 	}
 	s.mu.Lock()
-	p, installed := s.pre, s.att != nil
+	p := s.att
+	if p == nil {
+		p = s.pre
+	}
 	s.mu.Unlock()
-	if p == nil || installed {
+	if p == nil || p.isReady() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, udpOfferWait)
