@@ -26,6 +26,7 @@ open class MobileEngine {
     open func setRomeTickets(_ data: Data?) {}
     open func romeTickets() -> Data? { nil }
     open func setShield(_ s: MobileShield?) {}
+    open func setAlternateEndpoints(_ list: String?) throws {}
     open func relayCoverLevel() -> Int64 { -1 }
 }
 public func MobileNewEngine() -> MobileEngine? { MobileEngine() }
