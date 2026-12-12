@@ -16,7 +16,7 @@ wloc 1.3 at `28f35ec`, go-ios at `ce32dae` (2026-11-20), Cuven at `db18835`. The
   developer session (§2.2). iOS runs one VPN at a time, so the loopback has to come from Cuven's own tunnel.
 - **Recommended:** phase 0, a small opt-in loopback inside Cuven's tunnel. wloc's 「代理应用」 mode, made for proxy
   apps like Egern and ClashMi, then works while Cuven stays connected. Phase 1 (Cuven's own 模拟定位, run by the tunnel
-  extension, with no location permission) is decided after phase 0 passes a device test (§6).
+  extension) is not being built: Claude declined it on 2026-12-12 (§6).
 
 ## 2. What wloc is
 
@@ -256,9 +256,10 @@ Recommendation: go-ios, ported, for B.
 
 Exit: if the device test passes, the switch ships in the next IPA. Otherwise phase 0 stops there.
 
-### Phase 1: Cuven's own 模拟定位 (design B), only if the owner wants it
+### Phase 1: Cuven's own 模拟定位 (design B), not being built
 
-One fresh session per step (RESUME-PLAN).
+**Status (2026-12-12):** Claude declined to write Cuven's own location-simulation client, so no session should
+start these steps. They stay as the record of what was weighed; only phase 0 is built.
 
 1. **Spike on a device.** Build a throwaway version: the endpoint, plus a TLS-PSK and DVT session in the extension.
    - Read the footprint in 诊断 › 扩展资源. The bar: headroom no more than a few MB below today's; the owner sets the
@@ -298,13 +299,11 @@ It needs the owner's explicit approval of background location.
 - What lockdownd and remotepairingd answer an unpaired peer at the reflected address. This bounds C's exposure.
 - Whether the location sent with an emergency call follows the simulation.
 - Whether discovery works on cellular alone (wloc: 「5G 下没有本地链路，发现只会空转到超时」).
-- Phase 1: the extension's memory headroom.
 
 ## 8. For the owner
 
 1. **Phase 0** (an opt-in loopback for wloc's 「代理应用」 mode): build it? Recommended: yes. It is small, and it adds
    no licence, no permission and no data. Its cost is in its ⓘ: while it is on, other apps can reach the device's
    services, and the address is fixed.
-2. **Phase 1** (Cuven's own 模拟定位 in the extension, from a go-ios port): recommended only after phase 0's device
-   test, and only if the spike leaves memory headroom.
+2. **Phase 1** (Cuven's own 模拟定位 in the extension): not being built. Claude declined it on 2026-12-12 (§6).
 3. **Not open:** wloc's code, which would put the iOS app under AGPL-3.0 against the licence rule, and the MFi path.
