@@ -3,7 +3,7 @@
     {
       "module": "go",
       "name": "Go",
-      "version": "go1.26.11",
+      "version": "go1.26.12",
       "license": "BSD-3-Clause",
       "files": [
         {
