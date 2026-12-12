@@ -107,7 +107,7 @@
     {
       "module": "golang.org/x/crypto",
       "name": "crypto",
-      "version": "v0.59.0",
+      "version": "v0.60.0",
       "license": "BSD-3-Clause",
       "files": [
         {
@@ -155,7 +155,7 @@
     {
       "module": "golang.org/x/net",
       "name": "net",
-      "version": "v0.63.0",
+      "version": "v0.64.0",
       "license": "BSD-3-Clause",
       "files": [
         {
@@ -243,7 +243,7 @@
     {
       "module": "publicsuffix.org/list",
       "name": "Public Suffix List",
-      "version": "golang.org/x/net v0.63.0",
+      "version": "golang.org/x/net v0.64.0",
       "license": "MPL-2.0",
       "files": [
         {
