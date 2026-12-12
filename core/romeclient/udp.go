@@ -406,7 +406,7 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 
 // sendUDPPayload sends one payload as an HTTP Datagram when it fits the path, otherwise as a DATAGRAM capsule.
 func sendUDPPayload(a Attachment, id uint64, payload []byte) {
-	b := rome.AppendDatagramPayload(nil, id, payload)
+	b := rome.AppendDatagramPayload(make([]byte, 0, quicvarint.Len(id)+len(payload)), id, payload)
 	if a.Kind() == CarrierQ && len(b) <= a.MaxDatagramPayload() {
 		if err := a.SendDatagram(b); err == nil {
 			return

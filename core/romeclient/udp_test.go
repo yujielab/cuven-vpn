@@ -554,3 +554,17 @@ func TestUDPPendingClose(t *testing.T) {
 		t.Fatalf("new session: %d capsules", len(caps))
 	}
 }
+
+// Discard without a copy so only the client's framing costs are counted.
+type discardUDPAttachment struct{ *fakeAttachment }
+
+func (discardUDPAttachment) SendDatagram([]byte) error { return nil }
+
+func BenchmarkSendUDPPayload(b *testing.B) {
+	var a Attachment = discardUDPAttachment{&fakeAttachment{kind: CarrierQ, room: 1400}}
+	payload := make([]byte, 1200)
+	b.ReportAllocs()
+	for b.Loop() {
+		sendUDPPayload(a, 65, payload)
+	}
+}
