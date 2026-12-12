@@ -222,13 +222,21 @@ Recommendation: go-ios, ported, for B.
   back (`AF_INET`), and count them for 诊断.
 - **Standing down:** no reflection when `10.7.0.1` is in an on-link prefix (`LocalNetworkGuard`) or in the plan's
   tunnel addresses.
-- **The switch:** in 「设置 › 通用 › 实验性功能」, off by default, saved with the configuration, and applied through
-  `AppMessageRoute` without reconnecting. Its ⓘ says:
+- **The switch:** in 「设置 › 通用 › 实验性功能」, off by default. It is a core-catalogue switch
+  (`core/mobile/experimental_loopback.go`, id `loopback-reflect`), because that catalogue drives the page; it is
+  implemented in the extension (an `engine` row the extension reads from `ExperimentalSet`'s result), saved in the
+  profile's `experiments`, and takes effect on the next connection, like every other experiment. (Not a live
+  `AppMessageRoute` toggle: that was the first sketch, but the page is core-driven and every other row is
+  reconnect-to-apply; disconnecting the VPN stops the reflection at once.) Its ⓘ says:
   - what it does;
   - that while it is on, every app on the device can reach the device's own services at `10.7.0.1`, and the address
     is a tell;
   - how to use it with wloc's 「代理应用」 mode;
   - the location-simulation notes of §3.
+- **Implemented as:** `ios/Shared/LoopbackReflector.swift` (the pure reflect/stand-down logic),
+  `LocalNetworkGuard.Prefix.contains`, `ExperimentalStart.loopbackReflect`, the gate and hook in
+  `PacketTunnelProvider` (`Session.loopbackReflect`, `schedulePacketRead`), `core/mobile/experimental_loopback.go`,
+  and the README 实验性功能 entry. CI compiles and runs the iOS tests; the Go catalogue test and README sync run here.
 - **Tests** (`ios/Tests`):
   - only the addresses change, and both checksums stay valid (the test recomputes them);
   - IPv6, other destinations, UDP, port 62078 and malformed headers pass through untouched;
