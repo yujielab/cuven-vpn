@@ -43,7 +43,7 @@ type RelayCounters struct {
 	// whose destination refused or did not answer (502). Descriptive; no destination is kept.
 	CarrierTCPStreams, CarrierTCPRefused, CarrierTCPDialFailed atomic.Uint64
 	// CarrierCCBBR1 counts sessions whose downlink controller was switched to BBRv1 because they were granted trm
-	// (TCP-TERM's loss-tolerant controller, downlink_cc.go). Descriptive.
+	// (TCP-TERM's loss-tolerant controller, downlink_cc.go) or rc (高安全's download, reliable_carriage.go). Descriptive.
 	CarrierCCBBR1 atomic.Uint64
 	// CarrierCCBBR3 counts the same with BBRv3 (TrmBBR3: the gate passed or -bbr3-experimental). Descriptive.
 	CarrierCCBBR3 atomic.Uint64

@@ -30,8 +30,9 @@ import (
 
 var (
 	hibernation atomic.Bool
-	// hibernateAfter is the idle time before the carrier is closed. A variable for the lab.
-	hibernateAfter = 45 * time.Second
+	// hibernateAfterNs is the idle time before the carrier is closed (hibernateAfter). Atomic: the lab and tests
+	// change it while a closed tunnel's supervisor may still read it.
+	hibernateAfterNs = func() *atomic.Int64 { var d atomic.Int64; d.Store(int64(45 * time.Second)); return &d }()
 	// hibernateSettle delays the held messages after the redial (lab only, 0 by default).
 	hibernateSettle time.Duration
 )
@@ -41,11 +42,17 @@ var (
 // The app's 实验性功能 switches (idle-hibernate, idle-keepers) do the same.
 func init() { applyIdleEnv(os.Getenv) }
 
+// hibernateAfter is the idle time before the carrier is closed.
+func hibernateAfter() time.Duration { return time.Duration(hibernateAfterNs.Load()) }
+
+// setHibernateAfter changes it (the lab's CUVEN_R18_HIBERNATE=N and tests).
+func setHibernateAfter(d time.Duration) { hibernateAfterNs.Store(int64(d)) }
+
 func applyIdleEnv(getenv func(string) string) {
 	if v := getenv("CUVEN_R18_HIBERNATE"); v != "" && v != "0" {
 		EnableHibernation(true)
 		if n, err := strconv.Atoi(v); err == nil && n > 1 {
-			hibernateAfter = time.Duration(n) * time.Second
+			setHibernateAfter(time.Duration(n) * time.Second)
 		}
 	}
 	if v := getenv("CUVEN_R18_IDLE_KEEPERS"); v != "" && v != "0" {
@@ -135,7 +142,7 @@ func (m *carrierManager) hibernateTimer(s *supervisor, ac *activeCarrier) <-chan
 		return nil
 	}
 	if s.hibTimer == nil {
-		wait := hibernateAfter - time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load())
+		wait := hibernateAfter() - time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load())
 		s.hibTimer = time.NewTimer(max(wait, time.Second))
 	}
 	return s.hibTimer.C
@@ -148,7 +155,7 @@ func (m *carrierManager) hibernate(s *supervisor) {
 	if ac == nil || !hibernation.Load() || s.throttle.trial != nil {
 		return
 	}
-	if time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load()) < hibernateAfter {
+	if time.Duration(time.Now().UnixNano()-m.idle.lastInner.Load()) < hibernateAfter() {
 		return // the next loop turn arms the timer for the rest
 	}
 	m.hib.on.Store(true)

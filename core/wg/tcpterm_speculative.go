@@ -11,7 +11,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// The speculative first flight (r18 cold connect, 实验性, off by default; SetSpeculativeFirstFlight).
+// The speculative first flight (r18 cold connect, built in, on by default: builtin.go; SetSpeculativeFirstFlight).
 //
 // A cold connect spends three round trips before the first byte of the device's first TCP connection: the QUIC
 // handshake; the CONNECT-UDP request with the probe and the WireGuard initiation; and that connection's TCP-TERM
@@ -85,7 +85,7 @@ type termSpec struct {
 func earlyReady(cfg Config, carriers []Carrier, coalescing bool) bool {
 	return tcpTermSpeculative.Load() && tcpTermOptimistic.Load() && cfg.HTTPS3 && cfg.TCPTermination &&
 		len(cfg.CertificatePin) != 0 &&
-		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && coalescing &&
+		cfg.Mode == ModeStandard && cfg.RelayGrantedSpeculative && !cfg.PQPresharedKeyRotation && !cfg.PQEarlyIfGranted && coalescing &&
 		len(carriers) > 0 && carriers[0] == CarrierHTTPS3
 }
 

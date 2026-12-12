@@ -44,10 +44,31 @@ func init() {
 	registerRelayExtension(relayExtension{
 		name: "cover-pause-silent",
 		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
-			on := fs.Bool("cover-pause-silent", false,
+			on := fs.Bool("cover-pause-silent", true, // built in: reconnect after a 10 s outage 1602 → 82 ms (n=5)
 				"with -https3: pause a Solomon session's downstream cover while the client is silent (an outage)")
 			return func(_ *cuventransport.Negotiation, _ bool) error {
 				relayCoverPauseSilent = *on
+				return nil
+			}
+		},
+	})
+}
+
+// -quic-probe-split (P7, quic-go patch 46; off by default): every connection of the HTTPS/3 listener sends one PTO
+// probe per timeout and doubles every second one (cuventransport.HTTPS3Options.ProbeSplit). During an outage it never
+// sends more probe packets than quic-go's two per doubling timeout, so a censor who blackholes a flow counts the same,
+// while the gaps of quic-go's series are probed and the first packet heard is answered at once. -quic-probe-ceiling,
+// if set, wins for the sessions it arms.
+var relayProbeSplit bool
+
+func init() {
+	registerRelayExtension(relayExtension{
+		name: "quic-probe-split",
+		register: func(fs *flag.FlagSet) func(*cuventransport.Negotiation, bool) error {
+			on := fs.Bool("quic-probe-split", false,
+				"with -https3: one QUIC probe per timeout, doubling every second one, never more than quic-go's pairs (quic-go patch 46)")
+			return func(_ *cuventransport.Negotiation, _ bool) error {
+				relayProbeSplit = *on
 				return nil
 			}
 		},

@@ -8,8 +8,15 @@ import (
 
 // Off (the default) the carrier's QUIC configuration keeps 1200-byte Initials; on, Chromium's 1250.
 func TestBrowserOpeningInitialSize(t *testing.T) {
-	if browserOpening.Load() {
-		t.Fatal("the browser-template opening is on by default")
+	// Built in (builtin.go): on by default; the lab's kill-switch turns it off.
+	applyBuiltins("")
+	if !browserOpening.Load() || !browserFlight.Load() {
+		t.Fatal("the browser-template opening or flight is off by default")
+	}
+	applyBuiltins("browser-opening")
+	t.Cleanup(func() { applyBuiltins("") })
+	if browserOpening.Load() || !browserFlight.Load() {
+		t.Fatal("CUVEN_LAB_OFF=browser-opening did not turn the opening alone off")
 	}
 	c := &quic.Config{InitialPacketSize: quicInitialPacketSize}
 	applyBrowserOpening(c)

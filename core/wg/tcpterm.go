@@ -104,6 +104,9 @@ type tcpTerm struct {
 	// udp is Config.UDPTermination (UDP-TERM, udpterm.go); udpState is its routing, guarded by mu.
 	udp      bool
 	udpState udpTermState
+	// dup is Config.FlowDuplication: with it (or EnableFlowDuplicationByDefault), a CONNECT stream's first
+	// cuventransport.TCPTermRepeat bytes are sent once more after the flow-start copy's spacing (quic-go patch 38).
+	dup bool
 
 	mu    sync.Mutex
 	stack *tunnel.Tunnel // the netstack, created on the first terminated SYN
@@ -124,6 +127,7 @@ func newTCPTerm(cfg Config, mgr *carrierManager, tun *memoryTUN, relayKey []byte
 	t.standard.Store(cfg.Mode == ModeStandard)
 	t.hint = cfg.RelayGrantedSpeculative
 	t.udp = cfg.UDPTermination
+	t.dup = cfg.FlowDuplication
 	return t
 }
 
@@ -136,7 +140,9 @@ func (t *tcpTerm) features(f cuventransport.ClientFeatures) cuventransport.Clien
 		}
 		if t.udpWanted() {
 			f.Bits = f.Bits.With(cuventransport.NegUtm) // udpterm.go
-			if cuventransport.UDPTermFECOn() {
+			// Built in with UDP-TERM (builtin.go): asked unless the lab turns "udp-fec" off; CUVEN_R18_UDPFEC=1 or
+			// "always" still asks for it.
+			if cuventransport.UDPTermFECOn() || !BuiltinOff("udp-fec") {
 				f.Bits = f.Bits.With(cuventransport.NegUfec) // UDP-TERM loss repair (cuventransport/udpterm_fec.go)
 			}
 		}
@@ -360,6 +366,12 @@ func (t *tcpTerm) openTCP(ctx context.Context, address string) (net.Conn, error)
 	stream, err := client.OpenRequestStream(ctx)
 	if err != nil {
 		return nil, t.fallback(key)
+	}
+	if n := cuventransport.TCPTermRepeat.Load(); n > 0 && spec == nil && (t.dup || flowDupOn.Load()) {
+		// LOSSY-E's flow-start copy for a TCP-TERM flow: the request and the app's first bytes, a warm connect's
+		// whole upward flight, leave twice. Not on the speculative opening, whose shape is the stealth cell's.
+		stream.SetRepeat(int(n), cuventransport.FlowDupSpacing, cuventransport.TCPTermRepeatBusy)
+		stream.SetRepeatCopies(int(cuventransport.TCPTermRepeatCopies.Load()))
 	}
 	err = stream.SendRequestHeader((&http.Request{
 		Method: http.MethodConnect,

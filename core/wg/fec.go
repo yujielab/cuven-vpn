@@ -33,6 +33,7 @@ func (m *carrierManager) newCarrierFEC(ac *activeCarrier) {
 		return
 	}
 	ac.fec = cuventransport.NewFECSession(clientFECPort{m: m, ac: ac, c: c}, nil, &m.fecCounters, m.currentHint().Constrained())
+	ac.fec.SetCoverMessages(true) // P6 (cuventransport/fec_cover.go)
 	if ac.conn.relayFeatures().Granted(cuventransport.NegOrd) {
 		ac.fec.SetOrdered(m.queueFEC) // R18 ordered loss repair (cuventransport/fec_order.go)
 	}

@@ -2918,7 +2918,14 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		if c.sentFirstPacket && !c.initialGapDone && c.perspective == protocol.PerspectiveClient && c.config.InitialGap != nil {
 			c.initialGapDone = true
 			due := c.firstSentAt.Add(c.config.InitialGap()) // in the past by the next flight: no wait
-			for time.Now().Before(due) {
+			// A yielding wait for precision (the gap is about 126 µs, under the timers' granularity), bounded: a clock
+			// that does not advance while the run loop spins (testing/synctest's) would spin forever, so after
+			// initialGapSpins rounds the rest is slept. In real time the spin ends long before the bound.
+			for spins := 0; time.Now().Before(due); spins++ {
+				if spins >= initialGapSpins {
+					time.Sleep(time.Until(due))
+					break
+				}
 				runtime.Gosched()
 			}
 			now = monotime.Now()
@@ -3421,6 +3428,9 @@ type flightPacker interface {
 	flightSizesLeft() int
 }
 
+// Cuven: initialGapSpins bounds Config.InitialGap's yielding wait (patch 55) before it sleeps the rest.
+const initialGapSpins = 10000
+
 // Cuven: releaseFlight ends the hold in the run loop (patch 55).
 func (c *Conn) releaseFlight(sizes []int) {
 	c.flightHoldUntil = 0
@@ -3497,6 +3507,9 @@ func (c *Conn) onHasStreamData(id protocol.StreamID, str *SendStream) {
 	c.framer.AddActiveStream(id, str)
 	c.scheduleSending()
 }
+
+// bytesSentSoFar is the connection's bytes sent, for patch 38's busy rule (Cuven).
+func (c *Conn) bytesSentSoFar() uint64 { return c.connStats.BytesSent.Load() }
 
 func (c *Conn) onHasStreamRetransmission(id protocol.StreamID, str *SendStream) {
 	c.framer.AddStreamWithRetransmission(id, str)
@@ -3805,6 +3818,7 @@ func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDema
 // armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 37).
 func (c *Conn) armProbeCeiling() {
 	if c.config.ProbeCeiling <= 0 {
+		c.sentPacketHandler.SetProbeSplit(c.config.ProbeSplit) // Cuven: patch 46
 		return
 	}
 	window := c.config.ProbeCeilingWindow

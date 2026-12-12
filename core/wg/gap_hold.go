@@ -23,7 +23,7 @@ import (
 
 var gapHoldOn atomic.Bool
 
-// EnableGapHold is the process-wide switch (lab: CUVEN_R18_GAPHOLD=1). Off by default.
+// EnableGapHold is the process-wide switch (lab: CUVEN_R18_GAPHOLD=1). On by default (built in: builtin.go).
 func EnableGapHold(on bool) { gapHoldOn.Store(on) }
 
 const (
