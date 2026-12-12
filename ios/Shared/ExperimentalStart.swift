@@ -80,6 +80,9 @@ enum ExperimentalStart {
     static let earlySettings = "early-settings"
     /// 唤醒后立即重连 (core/mobile/experimental_wakeredial.go).
     static let wakeRedial = "wake-redial"
+    /// 本机回环（模拟定位）(core/mobile/experimental_loopback.go). The provider reflects the device's own TCP
+    /// packets to 10.7.0.1 (LoopbackReflector); kept in step with `LoopbackReflector.experimentID`.
+    static let loopbackReflect = "loopback-reflect"
 
     /// Whether `on`, the ids `ExperimentalSet` returned, names `id`.
     static func isOn(_ id: String, in on: String) -> Bool {

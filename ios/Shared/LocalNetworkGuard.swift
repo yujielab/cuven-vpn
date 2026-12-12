@@ -41,6 +41,12 @@ enum LocalNetworkGuard {
         }
 
         var isIPv6: Bool { address.count == 16 }
+
+        /// Whether `candidate` (of the same address family) lies inside this prefix.
+        func contains(_ candidate: [UInt8]) -> Bool {
+            guard candidate.count == address.count else { return false }
+            return LocalNetworkGuard.matches(candidate, address, bits: length)
+        }
     }
 
     /// What the guard decides for the current network.

@@ -381,6 +381,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 提前安装隧道设置 (REL-5): install the settings while the first carrier dials.
         session.earlySettingsEnabled = ExperimentalStart.isOn(ExperimentalStart.earlySettings, in: experimentsOn)
         session.wakeRedialEnabled = ExperimentalStart.isOn(ExperimentalStart.wakeRedial, in: experimentsOn)
+        // 本机回环（模拟定位）: reflect 10.7.0.1 only when the switch is on and it does not clash with a real on-link
+        // 10.7.0.1 or the tunnel's own address (LoopbackReflector.standsDown).
+        var loopbackTunnelAddresses = [session.current.plan.interfaceIPv4.host]
+        if let tunnelIPv4 = session.current.plan.ipv4?.host { loopbackTunnelAddresses.append(tunnelIPv4) }
+        session.loopbackReflect = ExperimentalStart.isOn(ExperimentalStart.loopbackReflect, in: experimentsOn)
+            && !LoopbackReflector.standsDown(onLinkPrefixes: LocalNetworkGuard.currentPrefixes(),
+                                             tunnelIPv4Addresses: loopbackTunnelAddresses)
         let saved = (values[TunnelConfiguration.exemptionsKey] as? Data).flatMap(ExemptionSettings.decode)
         let cached = exemptionCache.load()
         let exemptions = ExemptionSettings.newest(saved, cached)
@@ -846,10 +853,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.state.async {
                 self.packetReadPending = false
                 if let session = self.session, session.id == sessionID {
-                    if let bypass = session.exemptions?.bypass {
-                        self.writeToBypass(packets, session: session, bypass: bypass)
-                    } else if session.ready, let engine = session.engine {
-                        self.writeToCore(packets, session: session, engine: engine)
+                    var packets = packets
+                    // 本机回环（模拟定位）: bounce this session's TCP packets to 10.7.0.1 straight back to the device
+                    // and keep them out of the tunnel; the rest go on as before (LoopbackReflector).
+                    if session.loopbackReflect {
+                        let split = LoopbackReflector.split(packets)
+                        if !split.reflected.isEmpty {
+                            let protocols = [NSNumber](repeating: NSNumber(value: AF_INET),
+                                                       count: split.reflected.count)
+                            _ = self.packetFlow.writePackets(split.reflected, withProtocols: protocols)
+                            packets = split.forward
+                        }
+                    }
+                    if !packets.isEmpty {
+                        if let bypass = session.exemptions?.bypass {
+                            self.writeToBypass(packets, session: session, bypass: bypass)
+                        } else if session.ready, let engine = session.engine {
+                            self.writeToCore(packets, session: session, engine: engine)
+                        }
                     }
                 }
                 self.schedulePacketRead()
@@ -1475,6 +1496,10 @@ private final class Session {
     var earlySettingsEnabled = false
     /// 唤醒后立即重连 is on for this connection (ExperimentalSet's result).
     var wakeRedialEnabled = false
+    /// 本机回环（模拟定位）(实验性): reflect this session's TCP packets to 10.7.0.1 back to the device
+    /// (LoopbackReflector). On only when ExperimentalSet turned the switch on and reflection does not stand down for
+    /// this session's network and plan. Computed once at start.
+    var loopbackReflect = false
     var earlySettings = StartPipeline.EarlySettings.off
     /// A connection that came up while the early install was pending; it finishes on the answer.
     var awaitingSettings: MobileEngine?

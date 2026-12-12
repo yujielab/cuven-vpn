@@ -60,6 +60,7 @@ XCTMain([
         ("testLastStopRecord", DiagnosticsTests.testLastStopRecord),
         ("testCorePanicRowAndBound", DiagnosticsTests.testCorePanicRowAndBound),
         ("testReSignedConnectedTellsTheTruth", DiagnosticsTests.testReSignedConnectedTellsTheTruth),
+        ("testProtocolSwitchRow", DiagnosticsTests.testProtocolSwitchRow),
         ("testLocalNetworkExposureRow", DiagnosticsTests.testLocalNetworkExposureRow),
         ("testSharedApplicationIdentifierIsNamed", DiagnosticsTests.testSharedApplicationIdentifierIsNamed),
         ("testStartConfigurationFallsBackToTheMirrorOnly", DiagnosticsTests.testStartConfigurationFallsBackToTheMirrorOnly),
@@ -540,6 +541,7 @@ XCTMain([
         ("testHysteriaLinksAreRefusedWithTheNotice", HysteriaRemovalTests.testHysteriaLinksAreRefusedWithTheNotice),
         ("testTheDefaultTransportIsCuvenSolomon", HysteriaRemovalTests.testTheDefaultTransportIsCuvenSolomon),
         ("testOnlyAnHysteriaPrimaryIsRemoved", HysteriaRemovalTests.testOnlyAnHysteriaPrimaryIsRemoved),
+        ("testASolomonAlternateBehindAnHysteriaPrimaryBecomesThePrimary", HysteriaRemovalTests.testASolomonAlternateBehindAnHysteriaPrimaryBecomesThePrimary),
         ("testNoHysteriaConditionReachesTheCore", HysteriaRemovalTests.testNoHysteriaConditionReachesTheCore),
     ]),
     testCase([
@@ -563,6 +565,26 @@ XCTMain([
     testCase([
         ("testOnlyNonRoutablePrefixesAreAllowed", LocalNetworkGuardTests.testOnlyNonRoutablePrefixesAreAllowed),
         ("testVerdict", LocalNetworkGuardTests.testVerdict),
+    ]),
+    testCase([
+        ("testReflectsTCPToTargetAndKeepsChecksumsAndPorts", LoopbackReflectorTests.testReflectsTCPToTargetAndKeepsChecksumsAndPorts),
+        ("testDoesNotReflectNonMatching", LoopbackReflectorTests.testDoesNotReflectNonMatching),
+        ("testDoesNotReflectMalformedOrIPv6", LoopbackReflectorTests.testDoesNotReflectMalformedOrIPv6),
+        ("testSplitPartitionsAndReflectsInPlace", LoopbackReflectorTests.testSplitPartitionsAndReflectsInPlace),
+        ("testSplitWithoutMatchesForwardsEverything", LoopbackReflectorTests.testSplitWithoutMatchesForwardsEverything),
+        ("testStandsDownOnConflicts", LoopbackReflectorTests.testStandsDownOnConflicts),
+        ("testPrefixContains", LoopbackReflectorTests.testPrefixContains),
+        ("testExperimentIDMatchesStartConstant", LoopbackReflectorTests.testExperimentIDMatchesStartConstant),
+    ]),
+    testCase([
+        ("testATwoInOneCodeImportsOneServerWithBothProtocols", DualProtocolTests.testATwoInOneCodeImportsOneServerWithBothProtocols),
+        ("testSolomonOnlyAndBareRomeStillImport", DualProtocolTests.testSolomonOnlyAndBareRomeStillImport),
+        ("testAnEnrollCodeCarriesTheRomeLinkToo", DualProtocolTests.testAnEnrollCodeCarriesTheRomeLinkToo),
+        ("testTheCoresVectorsStillHold", DualProtocolTests.testTheCoresVectorsStillHold),
+        ("testABadRomeLinkInAnOtherwiseValidCodeIsRefused", DualProtocolTests.testABadRomeLinkInAnOtherwiseValidCodeIsRefused),
+        ("testThePickerOffersBothOnATwoInOneServer", DualProtocolTests.testThePickerOffersBothOnATwoInOneServer),
+        ("testSwitchMessagesAndReplies", DualProtocolTests.testSwitchMessagesAndReplies),
+        ("testTheMirrorBindsATwoInOneProfile", DualProtocolTests.testTheMirrorBindsATwoInOneProfile),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),
