@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -63,6 +64,12 @@ func TestAltGateNeedsRealPrimaryFailure(t *testing.T) {
 // shortest jittered altStagger apart, in an order that changes from race to race; a failed alternate hands its turn
 // on at once.
 func TestAltGateNoBurst(t *testing.T) {
+	// Measure the gate's intervals without charging a worker for time
+	// the host scheduler took to run it after a timer fired.
+	synctest.Test(t, checkAltGateNoBurst)
+}
+
+func checkAltGateNoBurst(t *testing.T) {
 	alts := gateAlts(maxAlternates)
 	firsts := map[netip.AddrPort]int{}
 	for range 12 {
@@ -139,4 +146,38 @@ func TestAltGateHeldWindow(t *testing.T) {
 			t.Fatalf("alternate %v dialed outside its probe window", a)
 		}
 	}
+}
+
+// The address race can start a lower-ranked worker before the first one.
+// Delays before the first dial must not consume the following dial's stagger.
+func TestAltGateLateFirstDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		alts := gateAlts(2)
+		g := newAltGate(1, alts, true, func() bool { return true })
+		defer g.stop()
+		first, second := alts[0], alts[1]
+		if g.rank[first] != 0 {
+			first, second = second, first
+		}
+		g.openNow()
+		next := make(chan time.Time, 1)
+		go func() {
+			if g.wait(t.Context(), second) {
+				next <- time.Now()
+			}
+		}()
+		time.Sleep(2 * altStagger)
+		if !g.wait(t.Context(), first) {
+			t.Fatal("first dial held")
+		}
+		start := time.Now()
+		select {
+		case at := <-next:
+			if gap := at.Sub(start); gap < altStagger*3/4 {
+				t.Fatalf("next dial started %v after the first", gap)
+			}
+		case <-time.After(2 * altStagger):
+			t.Fatal("second dial never released")
+		}
+	})
 }
