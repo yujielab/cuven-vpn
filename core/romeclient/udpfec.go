@@ -11,7 +11,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
-// The R18 experiment udpfec (exp:udpfec, off by default; not in ROME-v1): loss repair for UDP flows on carrier Q,
+// UDP FEC (exp:udpfec, on by default; negotiated per attachment): loss repair for UDP flows on carrier Q,
 // with Solomon's LOSSY-1 machinery (cuventransport.FECSession over internal/fec) unchanged. The server offers it
 // with ROME_SETTINGS UDP_FEC=1; a client with the switch on takes it up with its own ROME_SETTINGS UDP_FEC=1. From
 // then on each side sends every UDP payload that fits the datagram room as a numbered envelope on the HTTP Datagram
@@ -104,75 +104,75 @@ func (p *udpFECPort) NoteFEC(int) {}
 // udpFECSettings is the client's ROME_SETTINGS value taking FEC up.
 var udpFECSettings = quicvarint.Append(quicvarint.Append(nil, rome.SettingUDPFEC), 1)
 
+// The relay starts numbering fragments from scratch on each new connection,
+// even when the flow IDs survive. Keep the joiner and sender with the codec.
+type udpFEC struct {
+	session *cuventransport.FECSession
+	gate    *cuventransport.RomeFECGate
+	tx      cuventransport.RomeFECSender
+	rx      cuventransport.RomeFECJoiner
+	send    bool // guarded by udpFlows.mu
+}
+
 // startFECLocked gives a new attachment its FECSession (carrier Q, switch on); m.mu is held.
 func (m *udpFlows) startFECLocked(a Attachment) {
-	offered := m.fecOffer == a
 	m.stopFECLocked()
 	if !exp.On(expUDPFEC) || a.Kind() != CarrierQ {
 		return
 	}
-	m.fec = cuventransport.NewRomeFECSession(&udpFECPort{a: a}, nil, &m.fecCounters)
-	m.fecGate = cuventransport.NewRomeFECGate(lossStats(a))
-	m.fecGate.Total = &m.fecGateOns
-	m.fecGate.OnLoss = m.fec.SeedLoss
-	if offered {
-		m.takeFECLocked(a)
+	f := &udpFEC{
+		session: cuventransport.NewRomeFECSession(&udpFECPort{a: a}, nil, &m.fecCounters),
+		gate:    cuventransport.NewRomeFECGate(lossStats(a)),
 	}
+	f.tx.Total = &m.fecSplit
+	f.gate.Total = &m.fecGateOns
+	f.gate.OnLoss = f.session.SeedLoss
+	m.fec = f
 }
 
 // stopFECLocked ends the attachment's FECSession; m.mu is held.
 func (m *udpFlows) stopFECLocked() {
 	if m.fec != nil {
-		m.fec.Close()
-	}
-	m.fec, m.fecGate, m.fecSend, m.fecOffer = nil, nil, false, nil
-}
-
-// takeFECLocked answers the server's offer and starts sending through FEC; m.mu is held.
-func (m *udpFlows) takeFECLocked(a Attachment) {
-	if m.fecSend {
-		return
-	}
-	// The settings capsule goes ahead of any envelope on the stream; an envelope may still reach the server first
-	// (datagrams and the stream are read apart): the server takes envelopes once it offered.
-	if a.PostCapsules([]Capsule{{rome.CapsuleSettings, udpFECSettings}}) {
-		m.fecSend = true
+		m.fec.session.Close()
+		m.fec = nil
 	}
 }
 
-// settings takes the server's ROME_SETTINGS on attachment a (its readCapsules, which may run before the attach).
-func (m *udpFlows) settings(a Attachment, set rome.Settings) {
-	if set.Get(rome.SettingUDPFEC, 0) != 1 || !exp.On(expUDPFEC) {
-		return
-	}
+// offerFEC answers the current attachment's offer once. Settings can arrive
+// before install, in which case install repeats the notification.
+func (m *udpFlows) offerFEC(a Attachment) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.att == a && m.fec != nil {
-		m.takeFECLocked(a)
+	if m.att != a || m.fec == nil || m.fec.send {
 		return
 	}
-	m.fecOffer = a
+	if a.PostCapsules([]Capsule{{rome.CapsuleSettings, udpFECSettings}}) {
+		m.fec.send = true
+	}
 }
 
-// fecDatagram takes an envelope from the server and delivers the payloads it yields.
-func (m *udpFlows) fecDatagram(b []byte) {
+// fecDatagram takes an envelope only on the connection that numbered it.
+func (m *udpFlows) fecDatagram(a Attachment, b []byte) {
 	m.mu.Lock()
-	s := m.fec
+	f := m.fec
+	current := m.att == a
 	m.mu.Unlock()
-	if s == nil {
-		return // not taken up on this attachment: unknown flows are dropped (§7.2)
+	if !current || f == nil {
+		return
 	}
 	kind, b, ok := cuventransport.RomeFECEnvelope(b)
 	if !ok {
 		return
 	}
-	s.Receive(kind, b, func(msg []byte) { m.fecRx.Message(msg, m.deliver) })
+	f.session.Receive(kind, b, func(msg []byte) {
+		f.rx.Message(msg, func(id uint64, p []byte) { m.deliver(a, id, p) })
+	})
 }
 
-// sendFEC sends a flow's payload through s on a, whole or split; false when it must go plain (s nil, or too large).
-func (m *udpFlows) sendFEC(s *cuventransport.FECSession, a Attachment, id uint64, payload []byte) bool {
-	if s == nil {
+// sendPayload sends a flow's payload whole or split; false when it must go plain.
+func (f *udpFEC) sendPayload(a Attachment, id uint64, payload []byte) bool {
+	if f == nil {
 		return false
 	}
-	return m.fecTx.Send(s, rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload), a.MaxDatagramPayload())
+	return f.tx.Send(f.session, rome.AppendDatagramPayload(make([]byte, 0, 8+len(payload)), id, payload), a.MaxDatagramPayload())
 }

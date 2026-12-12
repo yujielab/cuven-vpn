@@ -245,11 +245,11 @@ type udpMux interface {
 	// detach stops sending: the connection is gone (payloads meanwhile are dropped, spec §7.3).
 	detach()
 	// datagram delivers one UDP payload (an HTTP Datagram or a DATAGRAM capsule, flow_id already parsed).
-	datagram(flowID uint64, payload []byte)
+	datagram(a Attachment, flowID uint64, payload []byte)
 	// capsule delivers ROME_UDP_STATUS and ROME_UDP_CLOSE.
-	capsule(typ uint64, value []byte)
-	// settings delivers the server's ROME_SETTINGS on an attachment (exp:udpfec), possibly before its attach.
-	settings(a Attachment, set rome.Settings)
+	capsule(a Attachment, typ uint64, value []byte)
+	// offerFEC reports UDP_FEC=1 on a, possibly before its attach.
+	offerFEC(a Attachment)
 	// counters returns the UDP counters for Stats.
 	counters() UDPStats
 	// close ends every UDP flow (session over).
@@ -264,13 +264,13 @@ type noUDP struct{}
 func (noUDP) open() (tunnel.UDPSession, error) {
 	return nil, errors.New("romeclient: UDP not implemented (D1)")
 }
-func (noUDP) attach(Attachment)                  {}
-func (noUDP) detach()                            {}
-func (noUDP) datagram(uint64, []byte)            {}
-func (noUDP) capsule(uint64, []byte)             {}
-func (noUDP) close()                             {}
-func (noUDP) settings(Attachment, rome.Settings) {}
-func (noUDP) counters() UDPStats                 { return UDPStats{} }
+func (noUDP) attach(Attachment)                   {}
+func (noUDP) detach()                             {}
+func (noUDP) datagram(Attachment, uint64, []byte) {}
+func (noUDP) capsule(Attachment, uint64, []byte)  {}
+func (noUDP) close()                              {}
+func (noUDP) offerFEC(Attachment)                 {}
+func (noUDP) counters() UDPStats                  { return UDPStats{} }
 
 // Capsule is one capsule for the session stream.
 type Capsule struct {

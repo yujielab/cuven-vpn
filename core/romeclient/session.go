@@ -409,6 +409,11 @@ func (s *Session) install(a *attachment) bool {
 		f.reattach(a, a.resumed)
 	}
 	s.udp.attach(a)
+	// readCapsules starts before install. An early offer belongs to this
+	// attachment even when other connections are still being read.
+	if a.fecOffered.Load() {
+		s.udp.offerFEC(a)
+	}
 	if a.ready != nil {
 		// The session's 200 and the verified handshake: flows requested on a while it was offered (pipeline.go) may
 		// be read and send anything, and UDP waiting for it goes.
@@ -677,7 +682,10 @@ func (s *Session) readCapsules(a *attachment) {
 			s.windowLimit.Store(streamWindowLimit(set))
 			s.settingsSeen.Store(true)
 			s.tickets.Remember(set, a.c.ServerH3Settings())
-			s.udp.settings(a, set)
+			if set.Get(rome.SettingUDPFEC, 0) == 1 {
+				a.fecOffered.Store(true)
+				s.udp.offerFEC(a)
+			}
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)
 			if err != nil {
@@ -726,10 +734,10 @@ func (s *Session) readCapsules(a *attachment) {
 				a.requestReconnect(ReconnectGoAway)
 			}
 		case rome.CapsuleUDPStatus, rome.CapsuleUDPClose:
-			s.udp.capsule(typ, value)
+			s.udp.capsule(a, typ, value)
 		case rome.CapsuleDatagram:
 			if id, payload, err := rome.ParseDatagramPayload(value); err == nil {
-				s.udp.datagram(id, payload)
+				s.udp.datagram(a, id, payload)
 			}
 		}
 	}
@@ -752,7 +760,7 @@ func (s *Session) readDatagrams(a *attachment) {
 			return
 		}
 		if id, payload, err := rome.ParseDatagramPayload(b); err == nil {
-			s.udp.datagram(id, payload)
+			s.udp.datagram(a, id, payload)
 		}
 	}
 }
@@ -1006,6 +1014,7 @@ type attachment struct {
 	resumed    bool
 	early      bool
 	gen        uint64
+	fecOffered atomic.Bool
 	goaway     atomic.Bool  // the server sent GOAWAY on this attachment (a reconnect it asked for)
 	retryAfter atomic.Int64 // GOAWAY 4's retry_after (ns): written by readCapsules, read by run
 	wmu        sync.Mutex   // session stream writes

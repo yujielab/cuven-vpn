@@ -136,8 +136,8 @@ func TestUDPOpenPerDestination(t *testing.T) {
 		t.Fatalf("an IPv4-mapped destination opened its own flow: %#x %d", caps[4].typ, id)
 	}
 
-	m.datagram(o.FlowID, []byte("answer"))
-	m.datagram(999, []byte("stray"))
+	m.datagram(a, o.FlowID, []byte("answer"))
+	m.datagram(a, 999, []byte("stray"))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	b, from, err := u.Receive(ctx)
@@ -188,20 +188,20 @@ func TestUDPStatusAndClose(t *testing.T) {
 	caps, _ := a.take()
 	first := mustOpen(t, caps[0]).FlowID
 
-	m.capsule(rome.CapsuleUDPStatus, statusValue(first, 200, rome.UDPErrNone))
+	m.capsule(a, rome.CapsuleUDPStatus, statusValue(first, 200, rome.UDPErrNone))
 	_ = u.Send([]byte("b"), "192.0.2.1:9")
 	if caps, _ := a.take(); len(caps) != 1 || caps[0].typ != rome.CapsuleDatagram {
 		t.Fatalf("after 200: %d capsules", len(caps))
 	}
-	m.capsule(rome.CapsuleUDPStatus, statusValue(first, 502, rome.UDPErrDNS)) // not held
+	m.capsule(a, rome.CapsuleUDPStatus, statusValue(first, 502, rome.UDPErrDNS)) // not held
 	_ = u.Send([]byte("c"), "192.0.2.1:9")
 	caps, _ = a.take()
 	second := mustOpen(t, caps[0]).FlowID
 	if second == first {
 		t.Fatal("a refused flow was reused")
 	}
-	m.capsule(rome.CapsuleUDPClose, closeValue(second))
-	m.datagram(second, []byte("late"))
+	m.capsule(a, rome.CapsuleUDPClose, closeValue(second))
+	m.datagram(a, second, []byte("late"))
 	_ = u.Send([]byte("d"), "192.0.2.1:9")
 	caps, _ = a.take()
 	if third := mustOpen(t, caps[0]).FlowID; third == second {
@@ -238,12 +238,25 @@ func TestUDPResume(t *testing.T) {
 	if r.FlowID != o.FlowID || r.Authority != o.Authority || r.Flags != rome.UDPResumable|rome.UDPResume {
 		t.Fatalf("resume open %+v, first %+v", r, o)
 	}
+	// The previous connection can still be draining while b takes over.
+	m.datagram(a, o.FlowID, []byte("stale"))
+	m.capsule(a, rome.CapsuleUDPStatus, statusValue(o.FlowID, 403, rome.UDPErrProhibited))
+	m.capsule(a, rome.CapsuleUDPClose, closeValue(o.FlowID))
+	m.datagram(b, o.FlowID, []byte("current"))
+	select {
+	case p := <-u.(*udpSocket).in:
+		if string(p.b) != "current" {
+			t.Fatalf("stale datagram after resume: %q", p.b)
+		}
+	default:
+		t.Fatal("old connection retired the resumed flow")
+	}
 	_ = u.Send([]byte("b"), "192.0.2.1:9")
 	if caps, dgs := b.take(); len(caps) != 0 || len(dgs) != 1 {
 		t.Fatalf("after resume: %d capsules, %d datagrams", len(caps), len(dgs))
 	}
 	// The server no longer had it: 410 forgets it.
-	m.capsule(rome.CapsuleUDPStatus, statusValue(o.FlowID, 410, rome.UDPErrTerminated))
+	m.capsule(b, rome.CapsuleUDPStatus, statusValue(o.FlowID, 410, rome.UDPErrTerminated))
 	_ = u.Send([]byte("c"), "192.0.2.1:9")
 	caps, _ = b.take()
 	if n := mustOpen(t, caps[0]); n.FlowID == o.FlowID || n.Flags != rome.UDPResumable {
@@ -423,7 +436,7 @@ func TestUDPRefusedHold(t *testing.T) {
 		if opens(caps) != 1 {
 			t.Fatalf("%s: %d opens before the refusal", dest, opens(caps))
 		}
-		m.capsule(rome.CapsuleUDPStatus, statusValue(mustOpen(t, caps[0]).FlowID, status, code))
+		m.capsule(a, rome.CapsuleUDPStatus, statusValue(mustOpen(t, caps[0]).FlowID, status, code))
 	}
 	burst := func(dest string) int {
 		for range 10 {
@@ -449,7 +462,7 @@ func TestUDPRefusedHold(t *testing.T) {
 	}
 	clock.add(time.Millisecond)
 	caps := func() []sent { _ = u.Send([]byte("z"), "192.0.2.2:9"); c, _ := a.take(); return c }()
-	m.capsule(rome.CapsuleUDPStatus, statusValue(mustOpen(t, caps[0]).FlowID, 429, rome.UDPErrLimit))
+	m.capsule(a, rome.CapsuleUDPStatus, statusValue(mustOpen(t, caps[0]).FlowID, 429, rome.UDPErrLimit))
 	clock.add(udpLimitHold)
 	if n := burst("192.0.2.2:9"); n != 0 {
 		t.Fatalf("%d opens within the doubled limit hold", n)

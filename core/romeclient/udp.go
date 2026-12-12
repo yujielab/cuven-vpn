@@ -68,16 +68,11 @@ type udpFlows struct {
 	held    map[string]udpHeld // refused authorities (session-wide)
 	pending []uint64           // flows closed while detached: ROME_UDP_CLOSE after a resume
 
-	// exp:udpfec (udpfec.go): the attachment's FECSession, whether payloads go through it, and the attachment whose
-	// server offered FEC before it was attached.
-	fec         *cuventransport.FECSession
-	fecSend     bool
-	fecOffer    Attachment
+	// FEC state belongs to one attachment. Only counters survive a resume.
+	fec         *udpFEC
 	fecCounters cuventransport.FECCounters
-	fecTx       cuventransport.RomeFECSender
-	fecRx       cuventransport.RomeFECJoiner
-	fecGate     *cuventransport.RomeFECGate
-	fecGateOns  atomic.Uint64 // the gates of past attachments, summed at their end
+	fecSplit    atomic.Uint64
+	fecGateOns  atomic.Uint64
 	// drops counts received payloads dropped because the socket's queue (udpQueue) was full.
 	drops atomic.Uint64
 	// fitDrops counts device QUIC probes exp:fit dropped.
@@ -179,17 +174,22 @@ func (m *udpFlows) detach() {
 	m.mu.Unlock()
 }
 
-func (m *udpFlows) datagram(flowID uint64, payload []byte) {
+func (m *udpFlows) datagram(a Attachment, flowID uint64, payload []byte) {
 	if flowID == rome.FECFlowID {
-		m.fecDatagram(payload)
+		m.fecDatagram(a, payload)
 		return
 	}
-	m.deliver(flowID, payload)
+	m.deliver(a, flowID, payload)
 }
 
 // deliver queues one received payload of a flow for its socket.
-func (m *udpFlows) deliver(flowID uint64, payload []byte) {
+func (m *udpFlows) deliver(a Attachment, flowID uint64, payload []byte) {
 	m.mu.Lock()
+	// The old reader can outlive a resume, including a pending FEC callback.
+	if a != m.att {
+		m.mu.Unlock()
+		return
+	}
 	f := m.byID[flowID]
 	m.mu.Unlock()
 	if f == nil {
@@ -203,15 +203,18 @@ func (m *udpFlows) deliver(flowID uint64, payload []byte) {
 	}
 }
 
-func (m *udpFlows) capsule(typ uint64, value []byte) {
+func (m *udpFlows) capsule(a Attachment, typ uint64, value []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a != m.att {
+		return
+	}
 	switch typ {
 	case rome.CapsuleUDPStatus:
 		st, err := rome.ParseUDPStatus(value)
 		if err != nil {
 			return
 		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
 		f := m.byID[st.FlowID]
 		if f == nil {
 			return
@@ -229,11 +232,9 @@ func (m *udpFlows) capsule(typ uint64, value []byte) {
 		if err != nil {
 			return
 		}
-		m.mu.Lock()
 		if f := m.byID[id]; f != nil {
 			m.forget(f)
 		}
-		m.mu.Unlock()
 	}
 }
 
@@ -381,8 +382,8 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 		m.byID[f.id] = f
 	}
 	f.used = u.sends
-	var fs *cuventransport.FECSession
-	if m.fecSend && m.fecGate.On() {
+	var fs *udpFEC
+	if m.fec != nil && m.fec.send && m.fec.gate.On() {
 		fs = m.fec
 	}
 	m.mu.Unlock()
@@ -392,7 +393,7 @@ func (u *udpSocket) Send(payload []byte, destination string) error {
 			return nil
 		}
 	}
-	if m.sendFEC(fs, a, f.id, payload) {
+	if fs.sendPayload(a, f.id, payload) {
 		return nil
 	}
 	if f.fit != nil && a.Kind() == CarrierQ && f.fit.Drop(payload, a.MaxDatagramPayload()-quicvarint.Len(f.id)) {
@@ -456,7 +457,7 @@ func (u *udpSocket) Close() error {
 func (m *udpFlows) counters() UDPStats {
 	c := &m.fecCounters
 	return UDPStats{QueueDrops: m.drops.Load(), FECRepairs: c.RepairsSent.Load(), FECRetransmits: c.Retransmits.Load(),
-		FECRecovered: c.Recovered.Load(), FECSplit: m.fecTx.Split.Load(), FECGateOns: m.fecGateOns.Load(),
+		FECRecovered: c.Recovered.Load(), FECSplit: m.fecSplit.Load(), FECGateOns: m.fecGateOns.Load(),
 		FitDrops: m.fitDrops.Load()}
 }
 
