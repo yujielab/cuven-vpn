@@ -12,7 +12,7 @@ import (
 // netchange-rekey: 5003 ms in 10 of 10 runs). The guard resends the initiation on the migrated path.
 func TestInitiationResendAfterNetworkChange(t *testing.T) {
 	for run := range 3 {
-		if took := reconnectSpeedCase(t, "netchange-rekey", false); took > 2*time.Second {
+		if took := reconnectSpeedCase(t, "netchange-rekey"); took > 2*time.Second {
 			t.Fatalf("run %d: first data %v after the network change, want well under WireGuard's 5 s retransmission", run+1, took)
 		}
 	}
@@ -25,7 +25,7 @@ func TestInitiationResendAfterNetworkChange(t *testing.T) {
 func TestInitiationResendNoDoubleHandshake(t *testing.T) {
 	for _, c := range []string{"wake-rekey", "restart-rekey"} {
 		for run := range 10 {
-			if took := reconnectSpeedCase(t, c, true); took > 2*time.Second {
+			if took := reconnectSpeedCase(t, c); took > 2*time.Second {
 				t.Fatalf("%s run %d: first data after %v", c, run+1, took)
 			}
 		}

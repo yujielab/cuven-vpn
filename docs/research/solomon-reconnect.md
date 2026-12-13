@@ -113,3 +113,31 @@ in a blackout keeps its ~0.8 s stall.
 - No lab run.
 - Field outages may not cut both directions as the emulation does.
 - The fast stall may raise false stalls on jittery cellular paths, as the robustness track noted.
+
+## Relay restart on the same UDP port (2026-12-13)
+
+A reconnect could finish its QUIC handshake with the old relay after HTTP/3 had stopped accepting requests.
+The client then waited up to five seconds for SETTINGS. The shared relay now closes the QUIC listener first,
+which stops new handshakes before HTTP/3 closes active connections. This requires no client timeout change.
+`TestHTTPS3ShutdownStopsNewHandshakes` holds a handler open during shutdown to reproduce the overlap.
+
+The restart cases measure time from starting the replacement relay to the first inner packet received by the
+WireGuard server. The client can redial throughout shutdown and rebinding. Each row below covers 50 Linux
+loopback runs. The rekey case expires the WireGuard keypairs at restart.
+
+| Restart case | Relay | p50 ms | p95 ms | max ms | >2 s |
+|---|---|---:|---:|---:|---:|
+| Existing keys | Before | 11 | 17 | 5011 | 1 |
+| Existing keys | Listener closed first | 11 | 41 | 204 | 0 |
+| Rekey | Before | 4 | 5007 | 5018 | 4 |
+| Rekey | Listener closed first | 42 | 209 | 225 | 0 |
+
+The five-second stalls disappeared in this sample. The median with rekey and the p95 with existing keys
+increased. Scheduling and the time to rebind the port affect these local timings. Field recovery remains unmeasured.
+
+Run from `core` with the same test harness for both relay versions.
+
+```sh
+CUVEN_PERF=1 CUVEN_PERF_RUNS=50 CUVEN_RECONNECT_CASES=restart,restart-rekey \
+  go test ./wg -count=1 -run '^TestReconnectSpeedLab$' -v
+```

@@ -52,7 +52,7 @@ func TestReconnectSpeedLab(t *testing.T) {
 		var samples []time.Duration
 		for run := range n {
 			t.Run(fmt.Sprintf("%s/run%d", c, run+1), func(t *testing.T) {
-				samples = append(samples, reconnectSpeedCase(t, c, false))
+				samples = append(samples, reconnectSpeedCase(t, c))
 			})
 		}
 		p50, p95, worst, slow := reconnectQuantiles(samples)
@@ -88,9 +88,7 @@ func reconnectQuantiles(samples []time.Duration) (p50, p95, worst time.Duration,
 }
 
 // reconnectSpeedCase runs one case and returns the time from the event to the first inner packet at the server.
-// The lab includes any dial started while the relay was down. The handshake
-// regression test can instead isolate the rekey with a stable restart endpoint.
-func reconnectSpeedCase(t *testing.T, c string, stableRestart bool) time.Duration {
+func reconnectSpeedCase(t *testing.T, c string) time.Duration {
 	env := newTestEnv(t, true, 0)
 	cfg := env.cfg
 	rekey := strings.HasSuffix(c, "-rekey")
@@ -141,24 +139,13 @@ func reconnectSpeedCase(t *testing.T, c string, stableRestart bool) time.Duratio
 		start = time.Now()
 		client.Wake(true)
 	case "restart":
-		func() {
-			if stableRestart {
-				// Shutdown can wake the supervisor before the port is rebound.
-				// A QUIC dial to the dying listener can then spend phaseOneTimeout
-				// waiting for SETTINGS before the WireGuard guard has a carrier.
-				// Hold endpoint selection only until the socket returns. The dial
-				// and rekey both remain inside the measured window.
-				client.mgr.endpointsMu.Lock()
-				defer client.mgr.endpointsMu.Unlock()
-			}
-			env.stopRelay()
-			listener, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(env.relayAddr))
-			if err != nil {
-				t.Skipf("relay port was reused: %v", err)
-			}
-			env.startRelay(t, listener)
-			start = time.Now()
-		}()
+		env.stopRelay()
+		listener, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(env.relayAddr))
+		if err != nil {
+			t.Skipf("relay port was reused: %v", err)
+		}
+		env.startRelay(t, listener)
+		start = time.Now()
 	}
 	if rekey {
 		peer.ExpireCurrentKeypairs()
