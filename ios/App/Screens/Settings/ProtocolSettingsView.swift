@@ -84,7 +84,7 @@ struct ProtocolSettingsView: View {
         let recommended = ModeChoice.recommended(allowing: allowed)
         return PanelMenuRow(
             "模式",
-            description: selected.line(solomon: solomon),
+            description: selected.shortLine(solomon: solomon),
             value: selected == recommended ? selected.title + " · 推荐" : selected.title,
             lock: lock,
             changed: changes.contains(modeField)

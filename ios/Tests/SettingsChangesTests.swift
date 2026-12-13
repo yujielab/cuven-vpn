@@ -253,4 +253,20 @@ final class SettingsChangesTests: XCTestCase {
             XCTAssertNil(saved[name], name)
         }
     }
+
+    /// The 模式 row's help is one short line (APP.md); the full line, with what the server can see, stays on each
+    /// choice in the menu. Cuven Rome's lines keep saying the server sees which sites you visit.
+    func testModeRowLineIsShortAndTheMenuKeepsTheFullLine() {
+        for mode in ModeChoice.allCases {
+            for solomon in [true, false] where solomon || mode != .smart {
+                let short = mode.shortLine(solomon: solomon)
+                XCTAssertLessThanOrEqual(short.count, 20, short)
+                XCTAssertGreaterThan(mode.line(solomon: solomon).count, short.count)
+            }
+            if mode != .smart {
+                XCTAssertTrue(mode.shortLine(solomon: false).contains("能看到"), mode.title)
+                XCTAssertTrue(mode.line(solomon: false).contains("能看到你访问哪些网站"), mode.title)
+            }
+        }
+    }
 }

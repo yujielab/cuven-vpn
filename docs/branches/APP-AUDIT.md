@@ -48,6 +48,8 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
 16. ios/App/Screens/Settings/ExemptionsView.swift:36,195. The page body holds five 须知 paragraphs, and the idle capture text
     has three sentences. **Fixed:** 须知 goes behind the switch's ⓘ, and the switch's help says 「例外网站能看到你的真实 IP」.
 17. ExemptionRulesView.swift:201,203 and RuleEditorSheet.swift:173-176 say 「隧道扩展」. **Fixed:** plain words.
+18. ios/App/Screens/Settings/ProtocolSettingsView.swift:87. The 模式 row's help is the full mode line (up to 40 characters).
+    **Fixed:** a short line (≤20, tested). The full line stays on each choice in the menu.
 
 ## Checked and left as is
 - 设置 has one 连接 section: 协议 (2-in-1 servers only), each protocol's page, 始终开启, 允许访问局域网设备; the rest only when changed.
