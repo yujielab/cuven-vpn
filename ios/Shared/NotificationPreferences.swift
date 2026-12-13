@@ -339,7 +339,7 @@ enum StatusNoticeCopy {
 
     /// Another VPN or iOS Settings disabled or removed the configuration.
     static func replaced() -> StatusNotice {
-        notice(.unexpectedStop, "保护已停止", "另一个 VPN 或 iOS 设置断开了连接。流量现在不受保护。",
+        notice(.unexpectedStop, "保护已停止", "另一个配置或 iOS 设置断开了连接。流量现在不受保护。",
                .urgent, sound: true, relevance: 0.9, repeatKey: "unexpectedStop.replaced", interval: 1800)
     }
 
@@ -352,7 +352,7 @@ enum StatusNoticeCopy {
     }
 
     static func alwaysOnPaused() -> StatusNotice {
-        notice(.alwaysOnPaused, "始终开启已暂停", "VPN 在应用之外被断开，流量现在不受保护。打开应用可恢复。",
+        notice(.alwaysOnPaused, "始终开启已暂停", "连接在应用之外被断开，流量现在不受保护。打开应用可恢复。",
                .urgent, sound: true, relevance: 0.95)
     }
 
@@ -384,7 +384,7 @@ enum StatusNoticeCopy {
     }
 
     static func localNetwork() -> StatusNotice {
-        notice(.localNetwork, "部分流量可能不走 VPN", "当前 Wi-Fi 把公网地址当作局域网。打开应用后，局域网流量也会受到保护。",
+        notice(.localNetwork, "局域网流量可能未受保护", "当前 Wi-Fi 把公网地址当作局域网。打开应用后，局域网流量也会受到保护。",
                .active, sound: false, relevance: 0.7, repeatKey: "localNetwork", interval: 3600)
     }
 

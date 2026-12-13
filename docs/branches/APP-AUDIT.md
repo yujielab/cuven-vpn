@@ -41,7 +41,7 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
     while the scanner says 「iOS 设置」. **Fixed:** 「iOS 设置」.
 14. The notification titles and the rows under 设置 › 通知 name the same event differently: 已改用/已换用备用通道,
     连接已恢复/已恢复连接, 局域网流量可能未受保护/部分流量可能不走 VPN (NotificationPreferences.swift:336,382,387;
-    NotificationSettingsView.swift:41,45,48). **Fixed:** the notification's title is used for both.
+    NotificationSettingsView.swift:41,45,48). **Fixed:** the notification's title is used for both (notices never say VPN).
 
 ## 设置, first section
 
