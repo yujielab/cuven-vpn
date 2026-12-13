@@ -121,7 +121,7 @@ enum StorageManifest {
                         detail: "已启用模块的签名数据", holds: .modules,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         KeychainService(service: "dev.cuven.vpn.mailbox", site: .both, title: "统计中转",
-                        detail: "打开「监控」时的一次请求和回复，已加密，用完即删", holds: .setting,
+                        detail: "打开「连接详情」时的一次请求和回复，已加密，用完即删", holds: .setting,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain: written by the tunnel extension in the credential's group (DECISIONS.md #7).
         KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",

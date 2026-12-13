@@ -1384,7 +1384,7 @@ final class VPNController: ObservableObject {
     /// The 通知 row's value: 开 / 关 / 已在系统设置中关闭.
     var notificationSummary: String {
         guard notificationPreferences.enabled else { return "关" }
-        return notificationSystemStatus.authorization == .denied ? "已在系统设置中关闭" : "开"
+        return notificationSystemStatus.authorization == .denied ? "已在 iOS 设置中关闭" : "开"
     }
 
     /// Reads what iOS currently allows. Call it when 通知 appears and when the scene becomes
@@ -2110,7 +2110,7 @@ extension VPNController {
         if running { await restartTunnel(manager) }
     }
 
-    static let localNetworkDefaultNotice = "现在默认阻止访问局域网，更安全。要用打印机或隔空播放，可在「设置 › 高级」关闭「阻止局域网访问」。"
+    static let localNetworkDefaultNotice = "现在默认不能访问局域网设备，更安全。要用打印机或隔空播放，在「设置」打开「允许访问局域网设备」。"
 }
 
 // MARK: - Re-signed installs (ConfigurationMirror)

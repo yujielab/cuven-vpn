@@ -12,7 +12,7 @@ struct MonitorPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
-                PanelPageHeader("监控", level: .sub)
+                PanelPageHeader("连接详情", level: .sub)
                     .panelTracksHeader(barBottom: barBottom, $titleUnderBar)
                 MonitorSection(availableWidth: contentWidth, visible: router.selection == .home)
             }
@@ -26,6 +26,6 @@ struct MonitorPage: View {
         .panelReportsBarBottom($barBottom)
         .background(PageColor.canvas.ignoresSafeArea())
         .cuvenSoftScrollEdges()
-        .modifier(PanelInlineTitle(title: "监控", shown: titleUnderBar))
+        .modifier(PanelInlineTitle(title: "连接详情", shown: titleUnderBar))
     }
 }

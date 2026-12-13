@@ -210,7 +210,7 @@ struct SettingsView: View {
         let paused = vpn.autoConnectPaused && vpn.autoConnect != .off
         return PanelMenuRow(
             "自动连接",
-            description: paused ? "手动断开后已暂停。保存设置或重新连接即可恢复。" : "旧版设置。开启「始终开启」可代替它",
+            description: paused ? "已暂停，重新连接即可恢复" : "旧版设置。开启「始终开启」可代替它",
             descriptionTone: paused ? .warning : nil,
             value: vpn.autoConnect.title,
             lock: lock,
