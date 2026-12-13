@@ -107,7 +107,7 @@ extension VPNController {
         }
         if savedAlwaysOn {
             return HeroState(title: "等待连接", subtitle: "有网络时会自动连接", glyph: .idle,
-                             pill: "自动连接", tone: .neutral)
+                             pill: "始终开启", tone: .neutral)
         }
         return HeroState(title: "未连接", subtitle: "流量不受保护", glyph: .idle, pill: "未受保护",
                          tone: .critical)

@@ -20,8 +20,8 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
 
 ## 主屏幕 and alerts
 
-6. ios/App/VPNController+Presentation.swift:114. The pill says 「按需连接」 (on-demand). The setting is called 自动连接.
-   **Fixed.**
+6. ios/App/VPNController+Presentation.swift:114. With 始终开启 saved, the pill says 「按需连接」 (on-demand). The setting is called
+   始终开启. **Fixed.**
 7. ios/App/VPNController+Presentation.swift:84. Both branches of the ternary are the same string. **Fixed** (dead code).
 8. ios/App/Screens/Home/ConnectionCard.swift:313. The 始终开启已暂停 strip has three sentences. **Fixed:** two.
 9. ios/Tunnel/PacketTunnelProvider.swift:1762-1771 and ios/Shared/LastStopRecord.swift:58-63. The reasons 主屏幕 shows after

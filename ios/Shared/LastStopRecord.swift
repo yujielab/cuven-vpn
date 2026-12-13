@@ -68,7 +68,7 @@ struct LastStopRecord: Codable, Equatable, Sendable {
     /// what to do. 诊断 keeps `failureText`.
     static func plainFailureText(_ code: Int) -> String {
         switch code {
-        case 1, 8: "这台服务器的设置没有生效。请在「设置」里重新保存。"
+        case 1, 8: "这台服务器的设置没有生效。请重新扫描二维码。"
         case 2: "找不到服务器。请检查网络后重试。"
         case 3: "连不上服务器。请检查网络，或联系服务器管理员。"
         case 4: "iOS 没有接受 VPN 设置。请重试。"

@@ -30,14 +30,9 @@ struct HomeView: View {
         // The tab bar names the page; the connection card is the focal point (VISUAL11 §3.1).
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                // Before the first scan the connection card's own 扫描二维码 is the one way in.
-                if vpn.displayedServer != nil {
-                    scanButton
-                }
-            }
-        }
+        // Before the first scan the connection card's own 扫描二维码 is the one way in: no toolbar item at all,
+        // so no empty capsule either.
+        .modifier(ScanToolbar(shown: vpn.displayedServer != nil, button: scanButton))
         .navigationDestination(for: HomeRoute.self) { route in
             switch route {
             case .monitor: MonitorPage()
@@ -160,6 +155,22 @@ struct HomeClock<Content: View>: View {
 
     private var ticking: Bool {
         scenePhase == .active && (vpn.status == .connected || vpn.status == .reasserting)
+    }
+}
+
+/// The toolbar's 扫描二维码, present only while `shown`.
+private struct ScanToolbar<Label: View>: ViewModifier {
+    let shown: Bool
+    let button: Label
+
+    func body(content: Content) -> some View {
+        if shown {
+            content.toolbar {
+                ToolbarItem(placement: .primaryAction) { button }
+            }
+        } else {
+            content
+        }
     }
 }
 
