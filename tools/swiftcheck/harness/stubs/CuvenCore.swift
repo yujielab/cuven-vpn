@@ -16,7 +16,8 @@ open class MobileEngine {
     open func pathAtRisk() -> Bool { false }
     open func setObfuscationLevel(_ level: Int64) throws {}
     open func relayGrantedSpeculative() -> Bool { false }
-    open func learnedAlternateEndpoints() throws -> String { "" }
+    // Non-optional NSString* plus NSError**: Swift imports it as non-throwing, the error through the pointer.
+    open func learnedAlternateEndpoints(_ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
     open func setAlternateEndpoints(_ endpoints: String?) throws {}
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}

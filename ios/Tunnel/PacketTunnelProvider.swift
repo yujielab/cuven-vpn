@@ -1480,7 +1480,11 @@ private final class Session {
             if let alternates {
                 // "" means the server has none: clear what was kept. An error (no carrier yet, or the feature
                 // off) keeps it.
-                if let learned = try? engine.learnedAlternateEndpoints(), learned.utf8.count <= 512 {
+                // A gomobile method returning a non-optional string: Swift does not import it as throwing, so its
+                // error comes back through the pointer.
+                var learnedError: NSError?
+                let learned = engine.learnedAlternateEndpoints(&learnedError)
+                if learnedError == nil, learned.utf8.count <= 512 {
                     alternates.save(learned.isEmpty ? nil : Data(learned.utf8))
                 }
             }
