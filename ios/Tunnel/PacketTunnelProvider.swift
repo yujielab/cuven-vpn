@@ -1744,7 +1744,7 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
 
     static let errorDomain = TunnelConfiguration.tunnelErrorDomain
     var errorCode: Int { rawValue }
-    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "隧道错误。"] }
+    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? LastStopRecord.plainFailureText(0)] }
 
     /// A network or server problem, which a later attempt can get past. Configuration, credential
     /// and routing errors stay until the configuration changes.
@@ -1757,20 +1757,8 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
         }
     }
 
-    var errorDescription: String? {
-        switch self {
-        case .configuration: "VPN 配置无效，请在 Cuven Solomon 中重新保存。"
-        case .resolution: "无法解析 VPN 服务器地址。"
-        case .connection: "无法连接 VPN 服务器，请检查地址、凭据和服务端配置。"
-        case .settings: "无法应用系统 VPN 路由或 DNS 设置。"
-        case .disconnected: "VPN 连接已断开，且无法恢复。"
-        case .packetFormat: "隧道核心返回了无效的数据包。"
-        case .cancelled: "VPN 连接已取消。"
-        case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven Solomon 中重新保存。"
-        case .keychainAccess:
-            "隧道扩展读不到钥匙串中的连接密钥。主应用和隧道扩展的 keychain-access-groups 可能不一致，请用同一个组重新签名两者。"
-        }
-    }
+    /// The reason 主屏幕 shows (VPNController.showLastDisconnectError); the same words as the 「上次结束」 card.
+    var errorDescription: String? { LastStopRecord.plainFailureText(rawValue) }
 }
 
 /// What a start failure means for the status notice (DESIGN5-notify §1.3); nil when there is
