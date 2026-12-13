@@ -1,10 +1,9 @@
 # App audit against APP.md (SGT 12/13)
 
 Base: `app-next` (origin/app plus origin/main). File:line refers to that base. "Fixed" means it is fixed on app-next.
-Owner tools (诊断 and its details pages) and the 协议说明 page are exempt from the copy rules and are not listed here.
+Owner tools (诊断 and its details pages) and 协议说明 are exempt from the copy rules and not listed.
 
 ## First run, as someone who has never used a VPN
-
 Empty state → 扫描二维码 → device registration → 保存并连接 → the iOS prompt → connected.
 
 1. ios/App/Screens/Home/HomeView.swift:38. Before the first scan, the toolbar shows a second 「扫描二维码」 next to the card's
@@ -19,7 +18,6 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
    sentences, each ending with what to do.
 
 ## 主屏幕 and alerts
-
 6. ios/App/VPNController+Presentation.swift:114. With 始终开启 saved, the pill says 「按需连接」 (on-demand). The setting is called
    始终开启. **Fixed.**
 7. ios/App/VPNController+Presentation.swift:84. Both branches of the ternary are the same string. **Fixed** (dead code).
@@ -31,7 +29,6 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
     主屏幕 says 「流量暂停，不会漏出」. **Fixed:** the same words, at most two sentences.
 
 ## Name things one way
-
 11. ios/App/Screens/Home/MonitorPage.swift:15,29. The link says 「连接详情」 but the page it opens is titled 「监控」.
     诊断 and 隐私说明 also point to 「监控」 (DiagnosticsDocument.swift:493,727; ExtensionResources.swift:41,54,58;
     PrivacyView.swift:27; StorageManifest.swift:124). **Fixed:** 连接详情 everywhere.
@@ -44,16 +41,16 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
     NotificationSettingsView.swift:41,45,48). **Fixed:** the notification's title is used for both (notices never say VPN).
 
 ## 设置, first section
-
 15. ios/App/Screens/Settings/SettingsView.swift:213. The paused-state help under 自动连接 has two sentences, more than one
     line. **Fixed:** 「已暂停，重新连接即可恢复」.
 
-## Checked and left as is
+## 例外网络
+16. ios/App/Screens/Settings/ExemptionsView.swift:36,195. The page body holds five 须知 paragraphs, and the idle capture text
+    has three sentences. **Fixed:** 须知 goes behind the switch's ⓘ, and the switch's help says 「例外网站能看到你的真实 IP」.
+17. ExemptionRulesView.swift:201,203 and RuleEditorSheet.swift:173-176 say 「隧道扩展」. **Fixed:** plain words.
 
-- 设置 has one 连接 section: 协议 (2-in-1 servers only), a page for each protocol, 始终开启 and 允许访问局域网设备.
-  DNS, 防止应用绕过 VPN and 自动连接 appear only when they differ from the default.
-- 连接详情 keeps 线路, 加密 and the per-protection rows inside the folded 「详细信息」. Their technical words stay folded.
-- The 协议 menu shows product names, which the rules allow there. 协议说明 is a details page.
-- Go strings: the experiment titles in core/mobile/experimental_*.go no longer reach the app (the switches were removed).
-  Module titles appear only under 诊断 › 模型. Errors from rome/link.go are in English, and the app replaces them with its
-  own text (VPNProfile.swift:703).
+## Checked and left as is
+- 设置 has one 连接 section: 协议 (2-in-1 servers only), each protocol's page, 始终开启, 允许访问局域网设备; the rest only when changed.
+- 连接详情 folds 线路, 加密 and protections into 「详细信息」. The 协议 menu may name products; 协议说明 is a details page.
+- Go strings: experiment titles (core/mobile/experimental_*.go) no longer reach the app; module titles only in 诊断 › 模型;
+  rome/link.go errors are replaced by the app's own text (VPNProfile.swift:703).

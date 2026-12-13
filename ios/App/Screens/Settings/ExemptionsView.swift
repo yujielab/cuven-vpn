@@ -25,7 +25,8 @@ struct ExemptionsView: View {
             PanelCard {
                 PanelToggleRow(
                     "例外网络",
-                    description: "其他流量照常走 VPN",
+                    description: "例外网站能看到你的真实 IP",
+                    info: Self.facts.joined(separator: "\n\n"),
                     isOn: switchBinding,
                     lock: vpn.exemptionsUpdating ? .busy : .none,
                     disabledReason: vpn.exemptionsSwitchBlockReason
@@ -33,19 +34,6 @@ struct ExemptionsView: View {
             }
             rulesSection
             captureSection
-            PanelSection("须知") {
-                PanelCard {
-                    ForEach(Self.facts, id: \.self) { fact in
-                        Text(fact)
-                            .font(.subheadline)
-                            .foregroundStyle(CuvenColor.panelTextSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, PanelMetrics.rowPaddingSingle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .panelRow()
-                    }
-                }
-            }
         }
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: vpn.exemptionsNotice)
         .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: vpn.exemptionsDeliveryDeferred)
@@ -192,7 +180,7 @@ struct ExemptionsView: View {
         case .stopping:
             return "正在整理采集结果…"
         default:
-            return "开始后，打开在 VPN 下用不了的应用，再回来停止。应用会列出它用到的网站，请你确认后再添加。记录只在内存中，最长 15 分钟。"
+            return "打开在 VPN 下用不了的应用，再回来停止。你确认后才会添加。"
         }
     }
 
@@ -211,12 +199,15 @@ struct ExemptionsView: View {
         )
     }
 
-    private static let facts = [
+    /// 须知, behind the switch's ⓘ (APP.md: details folded, safety details kept). The first one is also the
+    /// switch's help line.
+    static let facts = [
         "例外网站能看到你的真实 IP，运营商也能看到你访问了它们。",
         "开启后，其他网站的 DNS 查询不再加密（仍走 VPN）。",
         "VPN 重连期间，例外网站仍能直接打开；其他流量照常暂停。",
         "改动立即生效，个别应用可能要几分钟才切换。",
         "公共 DNS 和查询 IP 的服务不能设为例外。",
+        "自动采集的记录只在内存中，最长 15 分钟。",
     ]
 }
 
