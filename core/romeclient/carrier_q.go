@@ -99,7 +99,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		InitialPacketSize:          quicInitialPacketSize,
 		EnableDatagrams:            true,
 		MaxIdleTimeout:             quicIdleTimeout,
-		MaxStreamReceiveWindow:     maxReceiveWindow,
+		MaxStreamReceiveWindow:     receiveWindowCap(),
 		MaxConnectionReceiveWindow: quicConnectionWindow,
 		MaxIncomingStreams:         -1,
 		CongestionControlBBR:       true,

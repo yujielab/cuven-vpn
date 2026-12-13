@@ -115,11 +115,15 @@ func readErr(t *testing.T, conn net.Conn) error {
 	}
 }
 
-// Off by default, and never in 高安全模式: without the switches Start waits for the 200 as before.
+// Built in (the safe subset of early flows), never in 高安全模式; with builtin=off Start waits for the 200 as before.
 func TestPipelineSwitches(t *testing.T) {
 	link, _ := testLink(t)
+	if s := New(Config{Link: link, AllowEarly: true}); !s.pipeline || s.earlyFlows != earlySafe {
+		t.Fatal("not built in")
+	}
+	withExp(t, "builtin=off")
 	if s := New(Config{Link: link, AllowEarly: true}); s.pipeline || s.earlyFlows != earlyOff {
-		t.Fatal("on without a switch")
+		t.Fatal("on with builtin=off")
 	}
 	withExp(t, "pipeline,early-flows")
 	if s := New(Config{Link: link, AllowEarly: true}); !s.pipeline || s.earlyFlows != earlySafe {
@@ -132,7 +136,7 @@ func TestPipelineSwitches(t *testing.T) {
 		t.Fatal("early flows without AllowEarly")
 	}
 	exp.Set("early-flows=any")
-	if s := New(Config{Link: link, AllowEarly: true}); s.pipeline || s.earlyFlows != earlyAny {
+	if s := New(Config{Link: link, AllowEarly: true}); !s.pipeline || s.earlyFlows != earlyAny {
 		t.Fatal("early-flows=any")
 	}
 }

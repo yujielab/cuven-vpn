@@ -21,7 +21,7 @@ func TestTLowatSwitch(t *testing.T) {
 		set  string
 		want int
 	}{
-		{"", 0}, {"t-lowat", 16 << 10}, {"t-lowat=4096", 4096}, {"t-lowat=1", 4 << 10}, {"t-lowat=99999999", 1 << 20},
+		{"", 16 << 10}, {"builtin=off", 0}, {"t-lowat=off", 0}, {"t-lowat", 16 << 10}, {"t-lowat=4096", 4096}, {"t-lowat=1", 4 << 10}, {"t-lowat=99999999", 1 << 20},
 		{"t-lowat=x", 16 << 10},
 	} {
 		withExp(t, tc.set)

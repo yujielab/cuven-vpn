@@ -271,63 +271,79 @@ func (f *romeTCPFlow) uplink(st *romeFlowStream, r io.Reader) {
 	bp := romeBuffers.Get().(*[]byte)
 	defer romeBuffers.Put(bp)
 	buf := *bp
-	// current reports whether st's bytes still count; the caller holds f.mu.
-	current := func() bool { return st.gen == f.upGen && !f.done }
 	for {
 		n, err := r.Read(buf)
-		if n > 0 {
-			// Counted as received when taken off the stream (§6.5), so a resume during a slow write to the destination
-			// reports them; f.umu keeps the destination's writes in order across attachments.
-			f.umu.Lock()
-			f.mu.Lock()
-			ok := current()
-			if ok {
-				f.recv += uint64(n)
-			}
-			due := f.recv-f.reported >= romeAckThreshold()
-			f.mu.Unlock()
-			if !ok {
-				f.umu.Unlock()
-				return // a resume took the offset before these bytes: the client sends them again
-			}
-			_, werr := f.dest.Write(buf[:n])
-			f.umu.Unlock()
-			if werr != nil {
-				f.abort()
-				return
-			}
-			if due {
-				f.sess.requestAck()
-			}
-		}
-		if err == io.EOF {
-			f.umu.Lock()
-			f.mu.Lock()
-			ok := current()
-			if ok {
-				f.upEnd = true
-			}
-			f.mu.Unlock()
-			if ok {
-				romeCloseWrite(f.dest)
-			}
-			f.umu.Unlock()
-			if ok {
-				f.sess.requestAck()
-				f.maybeDone()
-			}
+		if n > 0 && !f.upWrite(st, buf[:n]) {
 			return
 		}
 		if err != nil {
-			select {
-			case <-st.ended:
-				// This side ended the attachment: on HTTP/2 the destination's end closes the request body. The flow
-				// is finished or elsewhere, not lost.
-			default:
-				f.lost(st)
-			}
+			f.upFinish(st, err)
 			return
 		}
+	}
+}
+
+// upCount counts n uplink bytes of st as received; the caller holds f.umu. ok is false when st's bytes no longer
+// count (a resume took the offset before them: the client sends them again); due asks for a ROME_FLOW_ACK.
+func (f *romeTCPFlow) upCount(st *romeFlowStream, n int) (ok, due bool) {
+	// Counted as received when taken off the stream (§6.5), so a resume during a slow write to the destination
+	// reports them; f.umu keeps the destination's writes in order across attachments.
+	f.mu.Lock()
+	ok = st.gen == f.upGen && !f.done
+	if ok {
+		f.recv += uint64(n)
+	}
+	due = f.recv-f.reported >= romeAckThreshold()
+	f.mu.Unlock()
+	return ok, due
+}
+
+// upWrite writes uplink bytes of st to the destination; false when the uplink is over.
+func (f *romeTCPFlow) upWrite(st *romeFlowStream, p []byte) bool {
+	f.umu.Lock()
+	ok, due := f.upCount(st, len(p))
+	if !ok {
+		f.umu.Unlock()
+		return false
+	}
+	_, werr := f.dest.Write(p)
+	f.umu.Unlock()
+	if werr != nil {
+		f.abort()
+		return false
+	}
+	if due {
+		f.sess.requestAck()
+	}
+	return true
+}
+
+// upFinish ends st's uplink on its stream's error: the client's FIN (io.EOF) or a failed stream.
+func (f *romeTCPFlow) upFinish(st *romeFlowStream, err error) {
+	if err == io.EOF {
+		f.umu.Lock()
+		f.mu.Lock()
+		ok := st.gen == f.upGen && !f.done
+		if ok {
+			f.upEnd = true
+		}
+		f.mu.Unlock()
+		if ok {
+			romeCloseWrite(f.dest)
+		}
+		f.umu.Unlock()
+		if ok {
+			f.sess.requestAck()
+			f.maybeDone()
+		}
+		return
+	}
+	select {
+	case <-st.ended:
+		// This side ended the attachment: on HTTP/2 the destination's end closes the request body. The flow
+		// is finished or elsewhere, not lost.
+	default:
+		f.lost(st)
 	}
 }
 

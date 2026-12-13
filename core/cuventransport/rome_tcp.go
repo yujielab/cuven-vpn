@@ -173,7 +173,9 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 			str.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
 			return
 		}
-		go f.uplink(st, s.earlyGate(rc, sess, str))
+		if up := s.earlyGate(rc, sess, str); !exp.On(romeInlineExp) || up != io.Reader(str) || !romeStartInline(f, st, str) {
+			go f.uplink(st, up)
+		}
 		<-st.ended
 		return
 	}

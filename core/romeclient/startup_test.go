@@ -33,8 +33,9 @@ func TestUplinkResumeMemory(t *testing.T) {
 	}
 }
 
-// Off by default: startUplinkResume neither arms nor samples (a nil connection would panic if it did).
+// Off (builtin=off): startUplinkResume neither arms nor samples (a nil connection would panic if it did).
 func TestUplinkResumeOff(t *testing.T) {
-	exp.Set("")
+	t.Cleanup(func() { exp.Set("") })
+	exp.Set("builtin=off")
 	startUplinkResume(nil, netip.MustParseAddrPort("192.0.2.1:443"), nil)
 }

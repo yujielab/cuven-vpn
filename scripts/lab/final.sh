@@ -39,18 +39,15 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 #   rexp:name    relay only;  cexp:name  client only
 #   cc:NAME      the relay's Rome sender (-rome-quic-cc: bbrq, bbr1, newreno, losstol)
 #   relay:-flag=value / client:ARG / env:K=V / relayenv:K=V   as cuven-matrix -rome takes them (no commas)
-# Per each session's report (lead, 2026-12-08): connect, cc, recovery (and its server-cost line), goodput, FEC, CPU
-# (procs=1: the client's GOMAXPROCS while a Rome backend runs, which overrides the fair cost cell's GOMAXPROCS for
-# Rome-all's client).
+# The switches built into Rome (core/rome/exp's builtin table, the relay's -rome-quic-cc losstol and
+# -rome-resume-session-kb 8192 defaults) are on in every Rome row and left this list (rome-builtin2, 12/9): the
+# "Rome" row measures the defaults. What is left are the HELD switches (docs/research/rome-builtin.md), on top of
+# the defaults: pmtu1500 and nofullpad (each adds a tell), procs=1 (an iPhone's single-core ceiling unmeasured),
+# gc-relay=50 (process-wide: Cuven Solomon's sessions on the relay, unmeasured), recover-probe and
+# recover-probe-relay (a 200 ms probe series into an outage is a tell). procs=1 overrides the fair cost
+# cell's GOMAXPROCS for Rome-all's client. A built-in switch is turned off for an A/B with name=off (no commas).
 ROME_ALL_SWITCHES=${ROME_ALL_SWITCHES:-"
-  pipeline early-flows t-lowat
-  cc:losstol cc-rttconfirm cc-drain cc-lt-police cc-resume cexp:up-cc=losstol
-  recover-keep recover-probe recover-probe-relay recover-fresh recover-retry recover-redial recover-return-q
-  pmtu1500 ackdec rexp:nofullpad
-  udpfec
-  cexp:procs=1
-  cexp:coalesce rexp:coalesce-relay cexp:ack-every=256 rexp:ack-every-relay=192 rexp:gc-relay=50 relay:-rome-resume-session-kb=8192
-  rexp:readahead-relay
+  pmtu1500 rexp:nofullpad cexp:procs=1 rexp:gc-relay=50 cexp:recover-probe rexp:recover-probe-relay
 "}
 #
 # Solomon all's switches ("Solomon all" in the tables): cuven-matrix -solomon keys, on top of today's 标准 (obf:1,transport:0,cc:0).

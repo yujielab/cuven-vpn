@@ -45,10 +45,10 @@ func (o *romeFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&o.maxSessions, "rome-max-sessions", 4096, "Rome sessions of all users together")
 	fs.DurationVar(&o.resume, "rome-resume-grace", 30*time.Second, "how long a Rome session whose connection was lost keeps its flows for the client to resume (0: no resumption, at most 2m)")
 	fs.IntVar(&o.resumeKB, "rome-resume-buffer-kb", 8192, "KiB of a Rome TCP flow's downlink the server keeps until the client acknowledges them, per flow; a flow with more than this unacknowledged goes on at full speed but cannot be resumed (64 to 65536). A flow stays resumable whatever its speed and its reader when this is at least the client's stream receive window plus what it acknowledges late")
-	fs.IntVar(&o.sessionKB, "rome-resume-session-kb", 0, "KiB of resume buffers of one Rome session's flows together (at least -rome-resume-buffer-kb, at most 1048576); 0: 32768 or -rome-resume-buffer-kb, the larger")
+	fs.IntVar(&o.sessionKB, "rome-resume-session-kb", 0, "KiB of resume buffers of one Rome session's flows together (at least -rome-resume-buffer-kb, at most 1048576); 0: 8192 or -rome-resume-buffer-kb, the larger")
 	fs.IntVar(&o.totalMB, "rome-resume-total-mb", 0, "MiB of downlink data all Rome sessions together keep for resumption (16 to 65536); 0: an eighth of the host's memory (a quarter of GOMEMLIMIT when set), 16 to 256, and at least one session's. The allocations holding it add some more")
-	fs.StringVar(&o.quicSender, "rome-quic-cc", "bbrq", "QUIC sender of Rome connections in default mode: bbrq (BBRv1 with QUICHE's PROBE_RTT at 0.75 of the BDP), bbr1 (BBRv1 as Hysteria 2 has it), newreno or losstol (bbrq that paces the path's random loss back, capped at 25 %; R18 research); Cuven Solomon's connections keep -quic-cc")
-	fs.StringVar(&o.experiments, "rome-exp", "", "comma-separated Cuven Rome experiment switches (research prototypes, all off by default; core/rome/exp)")
+	fs.StringVar(&o.quicSender, "rome-quic-cc", "losstol", "QUIC sender of Rome connections in default mode: losstol (the default: bbrq that paces the path's random loss back, capped at 25 %), bbrq (BBRv1 with QUICHE's PROBE_RTT at 0.75 of the BDP), bbr1 (BBRv1 as Hysteria 2 has it) or newreno; Cuven Solomon's connections keep -quic-cc")
+	fs.StringVar(&o.experiments, "rome-exp", "", "comma-separated Cuven Rome switches (core/rome/exp): research experiments, off unless named; name=off or builtin=off turns built-in ones off (lab only)")
 	if romeLabRegister != nil {
 		romeLabRegister(fs, o)
 	}

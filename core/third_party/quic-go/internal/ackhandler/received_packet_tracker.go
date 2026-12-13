@@ -114,6 +114,15 @@ type appDataReceivedPacketTracker struct {
 	decimateRTT          func() time.Duration
 	ackElicitingReceived int
 
+	// Cuven: patch 52. lossPause, when set, pauses decimation while the
+	// peer's packets show gaps: every lossWindow packets received, paused is
+	// set when the gaps were at least lossPauseShare of them, and cleared
+	// otherwise.
+	lossPause        bool
+	winPkts, winGaps int
+	paused           bool
+	pauseSeen        bool // a packet was counted
+
 	logger utils.Logger
 }
 
@@ -140,6 +149,9 @@ func (h *appDataReceivedPacketTracker) ReceivedPacket(pn protocol.PacketNumber, 
 		case pn < h.largestObserved:
 			h.missing.Add(-1)
 		}
+	}
+	if h.lossPause { // Cuven: patch 52
+		h.notePause(pn)
 	}
 	if pn >= h.largestObserved {
 		h.largestObserved = pn
@@ -171,9 +183,31 @@ func (h *appDataReceivedPacketTracker) ReceivedPacket(pn protocol.PacketNumber, 
 	return nil
 }
 
-// decimating reports whether ACK decimation is on and has started (patch 28).
+// decimating reports whether ACK decimation is on and has started (patch 28),
+// and is not paused for loss (patch 52).
 func (h *appDataReceivedPacketTracker) decimating() bool {
-	return h.decimateRTT != nil && h.ackElicitingReceived >= ackDecimationAfter
+	return h.decimateRTT != nil && h.ackElicitingReceived >= ackDecimationAfter && !h.paused
+}
+
+// Cuven: patch 52. The window and the share of gaps that pause decimation.
+const (
+	lossWindow     = 256
+	lossPauseShare = 0.01
+)
+
+// notePause counts pn, received before largestObserved takes it, in the loss
+// window, and judges the window once it is full (patch 52).
+func (h *appDataReceivedPacketTracker) notePause(pn protocol.PacketNumber) {
+	h.winPkts++
+	if h.pauseSeen && pn > h.largestObserved+1 {
+		h.winGaps += int(pn - h.largestObserved - 1)
+	}
+	h.pauseSeen = true
+	if h.winPkts < lossWindow {
+		return
+	}
+	h.paused = float64(h.winGaps) >= lossPauseShare*float64(h.winPkts)
+	h.winPkts, h.winGaps = 0, 0
 }
 
 // ackDelay is how long an ack-eliciting packet may wait for its ACK. While

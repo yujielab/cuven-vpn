@@ -37,7 +37,7 @@ func TestUDPFECOff(t *testing.T) {
 		kind      CarrierKind
 		offer     rome.Settings
 	}{
-		{"switch off", "", CarrierQ, fecOffer},
+		{"switch off", "udpfec=off", CarrierQ, fecOffer},
 		{"not offered", "udpfec", CarrierQ, rome.Settings{rome.SettingMaxFlows: 96}},
 		{"carrier T", "udpfec", CarrierT, fecOffer},
 	} {

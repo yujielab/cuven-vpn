@@ -196,7 +196,10 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 45 | a jittered probe ceiling (`Config.ProbeCeilingJitter`: patch 37's capped intervals drawn uniformly over ceiling ± jitter; Cuven Solomon's 断网快速恢复) | solomon (reconnect) | landed |
 | 46 | — | — | free |
 | 47 | bounded drain-to-target (`BBROptions.DrainMaxRounds`: patch 36's low gain held for at most N gain-cycle phases; Cuven Solomon's solcc `drainmax`) | solomon (cc) | landed |
-| 48–54 | — | — | free |
+| 48–50 | — | — | free |
+| 51 | a receive stream's data hook (`http3.Stream.SetDataHook`, `TryRead`, `WaitReadable`, `Buffered`; quic `ReceiveStream.SetDataHook`, `TryRead`, `WaitReadable`): a stream's arrived bytes taken on the connection's goroutine once per batch of packets (Cuven Rome's inline-relay); `Config.InlineSend`, small batches sent on the connection's goroutine (sendinline-relay) | rome (relaycost) | landed |
+| 52 | ACK decimation paused on loss (`Config.AckDecimationLossPause`: every 2 packets again while ≥ 1 % of a 256-packet window is missing; Cuven Rome's ackdec-loss), and patch 19's pacing guard taking a zero deadline as now | rome (goodput) | landed |
+| 53–54 | — | — | free |
 | 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; `Conn.PadPing(size)`, a padded PING at a chosen time; `Config.InitialGap`, the gap between a client's two Initial datagrams; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
 | 56–99 | — | — | free |
 
