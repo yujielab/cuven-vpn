@@ -31,9 +31,9 @@ struct HomeView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            // Before the first scan the connection card's own 扫描二维码 is the one way in.
-            if vpn.displayedServer != nil {
-                ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
+                // Before the first scan the connection card's own 扫描二维码 is the one way in.
+                if vpn.displayedServer != nil {
                     scanButton
                 }
             }
