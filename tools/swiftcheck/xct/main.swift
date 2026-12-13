@@ -217,6 +217,7 @@ XCTMain([
         ("testCuvenRomeNeverGetsSmartOrATransportChoice", SettingsChangesTests.testCuvenRomeNeverGetsSmartOrATransportChoice),
         ("testOnlyTheCuvenSolomonPageNeedsAnIPHost", SettingsChangesTests.testOnlyTheCuvenSolomonPageNeedsAnIPHost),
         ("testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem", SettingsChangesTests.testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem),
+        ("testModeRowLineIsShortAndTheMenuKeepsTheFullLine", SettingsChangesTests.testModeRowLineIsShortAndTheMenuKeepsTheFullLine),
     ]),
     testCase([
         ("testModeOfAProfile", SecurityMatrixTests.testModeOfAProfile),

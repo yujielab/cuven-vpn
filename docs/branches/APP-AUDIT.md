@@ -44,7 +44,7 @@ Empty state → 扫描二维码 → device registration → 保存并连接 → 
 15. ios/App/Screens/Settings/SettingsView.swift:213. The paused-state help under 自动连接 has two sentences, more than one
     line. **Fixed:** 「已暂停，重新连接即可恢复」.
 
-## 例外网络
+## 例外网络 and the protocol pages
 16. ios/App/Screens/Settings/ExemptionsView.swift:36,195. The page body holds five 须知 paragraphs, and the idle capture text
     has three sentences. **Fixed:** 须知 goes behind the switch's ⓘ, and the switch's help says 「例外网站能看到你的真实 IP」.
 17. ExemptionRulesView.swift:201,203 and RuleEditorSheet.swift:173-176 say 「隧道扩展」. **Fixed:** plain words.
