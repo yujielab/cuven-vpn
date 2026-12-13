@@ -67,8 +67,8 @@ type Config struct {
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 
-	// streamWindow is the session's receive window limit for its streams (S1, resume.go): New sets it, the carriers'
-	// window growth asks it.
+	// streamWindow is the receive window limit for this dial (S1, resume.go).
+	// attachWith binds it to the connection before starting the carrier race.
 	streamWindow func() (limit uint64, known bool)
 	// demand reports whether something waits for the session (recover.go: recover-redial); New sets it.
 	demand func() bool
