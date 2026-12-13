@@ -79,11 +79,7 @@ extension VPNController {
         }
         switch status {
         case .connected:
-            // Without an answer from the extension and with fallback saved, the protocol is unknown.
-            let subtitle = activeTransportUnknown
-                ? "流量已加密"
-                : "流量已加密"
-            return HeroState(title: "已连接", subtitle: subtitle, glyph: .done, pill: "受保护", tone: .success)
+            return HeroState(title: "已连接", subtitle: "流量已加密", glyph: .done, pill: "受保护", tone: .success)
         case .connecting:
             return HeroState(title: "正在连接", subtitle: "请稍候", glyph: .connecting,
                              pill: "连接中", tone: .neutral, halo: true)
@@ -111,7 +107,7 @@ extension VPNController {
         }
         if savedAlwaysOn {
             return HeroState(title: "等待连接", subtitle: "有网络时会自动连接", glyph: .idle,
-                             pill: "按需连接", tone: .neutral)
+                             pill: "自动连接", tone: .neutral)
         }
         return HeroState(title: "未连接", subtitle: "流量不受保护", glyph: .idle, pill: "未受保护",
                          tone: .critical)

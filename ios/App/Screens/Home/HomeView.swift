@@ -31,15 +31,11 @@ struct HomeView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    router.scan(.primary)
-                } label: {
-                    Label("扫描二维码", systemImage: "qrcode.viewfinder")
+            // Before the first scan the connection card's own 扫描二维码 is the one way in.
+            if vpn.displayedServer != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    scanButton
                 }
-                .disabled(!vpn.canEdit)
-                .accessibilityHint(vpn.editBlockReason ?? "")
-                .accessibilityIdentifier("scan")
             }
         }
         .navigationDestination(for: HomeRoute.self) { route in
@@ -74,12 +70,24 @@ struct HomeView: View {
                 monitorLink
             } else if vpn.loaded {
                 // The QR code is the only way in; say what it holds.
-                PanelFootnote("扫描服务器管理员给你的二维码，也可以从照片里选。二维码就是密钥，别给别人看。")
+                PanelFootnote("扫描管理员给你的二维码。二维码就是密钥，别给别人看。")
             }
         }
     }
 
-    /// 监控 lives behind this one quiet link.
+    /// Adds or replaces a server once one exists.
+    private var scanButton: some View {
+        Button {
+            router.scan(.primary)
+        } label: {
+            Label("扫描二维码", systemImage: "qrcode.viewfinder")
+        }
+        .disabled(!vpn.canEdit)
+        .accessibilityHint(vpn.editBlockReason ?? "")
+        .accessibilityIdentifier("scan")
+    }
+
+    /// 连接详情 lives behind this one quiet link.
     private var monitorLink: some View {
         Button {
             router.showMonitor()
