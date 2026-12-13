@@ -150,7 +150,9 @@ jobs:
     # add no wall time to a pull request.
     name: Labs and interop variants
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Its steps take 19-20 min on this runner (two full ./wg passes of ~9 min each); 20 cancelled a run whose
+    # steps had all passed (run 48336679389).
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
