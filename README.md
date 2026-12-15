@@ -243,7 +243,7 @@ curl -fsSL https://github.com/yujielab/cuven-vpn/releases/latest/download/cuven-
 | `list` | 多设备二维码（状态 `open`、`closed`、`expired` 或 `full`，已用名额，新设备截止时间，已吊销的设备数），以及客户端和设备的名称、所属二维码、机型、地址、添加日期和最近一次握手（`wg-cuven` 未运行时握手显示为 `unknown`）。已吊销二维码的设备在二维码名后标 `*` |
 | `remove 名称` | 吊销单设备客户端：删除其 WireGuard Peer 和封装密钥；名称是设备时等同 `device revoke` |
 | `status` | 服务和登记助手状态、地址和端口、证书（指纹或域名）、客户端、设备、二维码和密钥数量、`wg show` |
-| `perf [秒数]` | 在给定时长内（5–300 秒，默认 30）采样中继、登记助手和软中断的 CPU 占用（单核的百分比）以及默认路由网卡的收发速率（Mbit/s），采样期间在 iPhone 上做[到中继的测速](#测速)。只输出数值，读不到的项（如采样时没有运行的登记助手）显示 `unknown`，不保存任何内容 |
+| `perf [秒数]` | 在给定时长内（5–300 秒，默认 30）采样中继、登记助手和软中断的 CPU 占用（单核的百分比）以及默认路由网卡的收发速率（Mbit/s），采样期间在 iPhone 上经 VPN 下载或上传一个大文件。只输出数值，读不到的项（如采样时没有运行的登记助手）显示 `unknown`，不保存任何内容 |
 | `uninstall [--yes]` | 确认后先停止并移除登记助手，再移除服务、接口、全部密钥和配置（包括 `/etc/sysctl.d/99-cuven.conf` 和 `/etc/modules-load.d/cuven.conf`）、系统用户、防火墙规则和 ufw/firewalld 端口。wireguard-tools 和 qrencode 保留，IP 转发和网络调优到重启前保持 |
 
 添加或删除客户端不再重启中继，已连接的其他设备不受影响：`cuvenctl` 让中继重新读取密钥文件（`systemctl reload`），并等待中继在 `/var/lib/cuven-relay/reload-status` 中确认读到的正是这些文件（最多 3 秒），没有确认时命令失败并提示查看 `journalctl -u cuven-relay.service`。吊销设备时，只有确认之后才报告“连接已断开”。既没有密钥也没有多设备二维码时中继停止，下次添加时再启动。
