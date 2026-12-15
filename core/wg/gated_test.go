@@ -8,17 +8,20 @@ import (
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 )
 
-// TestSmartGatedBuiltIn: "smart-rcg" is a built-in default with a lab opt-out, and only Config.ReliableGated asks
-// rcg, never beside rc.
-func TestSmartGatedBuiltIn(t *testing.T) {
-	t.Cleanup(func() { applyBuiltins("") })
+// TestSmartGatedHeld: 智能's gated reliable carriage is held: off by default and not a built-in (CUVEN_LAB_OFF has
+// no name for it); the lab's opt-in turns it on. Only Config.ReliableGated asks rcg, never beside rc.
+func TestSmartGatedHeld(t *testing.T) {
+	t.Cleanup(func() { EnableSmartGatedCarriage(false) })
 	applyBuiltins("")
-	if !SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "true" {
-		t.Fatal("smart-rcg is not on by default")
-	}
-	applyBuiltins("smart-rcg")
 	if SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "false" {
-		t.Fatal("CUVEN_LAB_OFF=smart-rcg left it on")
+		t.Fatal("smart-rcg is on by default; it is held")
+	}
+	if _, builtin := builtinSwitches["smart-rcg"]; builtin {
+		t.Fatal("smart-rcg is still a built-in switch")
+	}
+	EnableSmartGatedCarriage(true)
+	if !SmartGatedCarriage() || LabSwitches()["wg.smart-rcg"] != "true" {
+		t.Fatal("the opt-in did not turn smart-rcg on")
 	}
 	ask := func(cfg Config) cuventransport.NegSet {
 		return quicFeatures(cfg, TunnelCCBBR1, cuventransport.ClientFeatures{}).Bits

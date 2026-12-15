@@ -126,8 +126,8 @@ The plan is RESUME-PLAN.md, in the same folder.
      connections, so both rules need loss across the whole 3 s horizon (one 1.5 s burst is not a signature), and a
      move whose TCP dial fails holds the fast path off on that network (from switchDwell, doubling to 10 min).
    - The client's bb1 request overrides the relay's losstol downlink.
-4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs. 智能's gated reliable carriage (NEG `rcg`, built-in
-   `smart-rcg`, r21-robustness) is unit-tested only: its lossy cells (bulk at 1–10 % loss, and a real-time flow
+4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs. 智能's gated reliable carriage (NEG `rcg`, r21-robustness) is HELD, off by
+   default (lab opt-in `CUVEN_R18_SMART_RCG=1`), unit-tested and simulated only: its lossy cells (bulk at 1–10 % loss, and a real-time flow
    beside a bulk transfer) need an n≥10 run before any gain is claimed.
 
 ## Archived track work

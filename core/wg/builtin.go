@@ -35,7 +35,6 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"throttle-fast":   &throttleFast,      // the policer-signature path to the TCP A/B (throttle_fast.go)
 	"gap-hold":        &gapHoldOn,         // the first data packet after a new carrier (gap_hold.go)
 	"idle-keepers":    &idleKeepers,
-	"smart-rcg":       &smartRCG,     // 智能's gated reliable carriage, NEG rcg (gated.go)
 	"idle-sampler":    &idleSampler,  // careful resume's sampler holds no timer on an idle tunnel (careful_resume.go)
 	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }

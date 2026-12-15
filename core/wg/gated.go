@@ -1,9 +1,16 @@
 package wg
 
-import "sync/atomic"
+import (
+	"os"
+	"sync/atomic"
+)
 
-// Gated reliable carriage for 智能 (NEG rcg, cuventransport/gated_carriage.go; built in, lab kill-switch name
-// "smart-rcg"). 智能 keeps its loss repair, flow-start duplicates and 自动 controller; with rcg granted each side
+// Gated reliable carriage for 智能 (NEG rcg, cuventransport/gated_carriage.go). HELD: off by default, not a
+// built-in; the lab turns it on with CUVEN_R18_SMART_RCG=1 (SmartRCGEnv), tests with EnableSmartGatedCarriage. It is
+// held because its gain is unshown: an inner TCP the loss has already cut below the path's rate does not fill the
+// connection, so the gate reads it as application-limited and leaves it on DATAGRAMs; the gate acts only for
+// transfers that fill the connection despite the loss. It goes on only after an n≥10 lab cell shows a gain.
+// 智能 keeps its loss repair, flow-start duplicates and 自动 controller; with rcg granted each side
 // sends its data envelopes as DATAGRAM capsules on the request stream while its own direction is both lossy and
 // backlogged (internal/gatemeter: loss over 1 %, off under 0.5 %; a send queue that has not emptied for about
 // 1.75 s, i.e. the connection is the limit), and as DATAGRAMs otherwise and at the start. The whole session switches
@@ -19,5 +26,13 @@ import "sync/atomic"
 // with the real senders (romecc TestGateSimAppLimitedAndBulk); what it does not catch is in gated_carriage.go.
 var smartRCG atomic.Bool
 
-// SmartGatedCarriage reports whether 智能 asks for gated reliable carriage (the built-in "smart-rcg").
-func SmartGatedCarriage() bool { return smartRCG.Load() && !BuiltinOff("smart-rcg") }
+// SmartRCGEnv is the lab's opt-in for 智能's gated reliable carriage ("1"), read once at start.
+const SmartRCGEnv = "CUVEN_R18_SMART_RCG"
+
+func init() { smartRCG.Store(os.Getenv(SmartRCGEnv) == "1") }
+
+// EnableSmartGatedCarriage turns 智能's ask for rcg on or off for tunnels started afterwards (tests and lab tools).
+func EnableSmartGatedCarriage(on bool) { smartRCG.Store(on) }
+
+// SmartGatedCarriage reports whether 智能 asks for gated reliable carriage (off unless opted in).
+func SmartGatedCarriage() bool { return smartRCG.Load() }
