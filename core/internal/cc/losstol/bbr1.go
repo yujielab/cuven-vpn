@@ -56,6 +56,9 @@ type BBR1 struct {
 	// Config.FastFloor: the rounds the floor has learned from, up to 1/floorAlpha.
 	learned int
 
+	// book refunds spurious losses and keeps outages out of the floor (lossbook.go).
+	book lossBook
+
 	pace pacer
 }
 
@@ -99,8 +102,11 @@ func (b *BBR1) SetAmbientLoss(p float64) {
 
 func (b *BBR1) AmbientLoss() float64 { return math.Float64frombits(b.published.Load()) }
 
-func (b *BBR1) floorEff() float64 {
-	f := math.Max(b.floor, math.Float64frombits(b.hint.Load()))
+func (b *BBR1) floorEff() float64 { return b.effOf(b.floor) }
+
+// effOf is floorEff for a floor of floor.
+func (b *BBR1) effOf(floor float64) float64 {
+	f := math.Max(floor, math.Float64frombits(b.hint.Load()))
 	if f < b.cfg.DetectFloor {
 		return 0
 	}
@@ -209,8 +215,37 @@ func (b *BBR1) Resume(cwnd int, rtt time.Duration) {
 
 func (b *BBR1) OnCongestionEvent(pn int64, ecn bool) { b.inner.OnCongestionEvent(pn, ecn) }
 func (b *BBR1) OnPacketAcked(pn int64, prior int)    { b.inner.OnPacketAcked(pn, b.seen(prior)) }
-func (b *BBR1) OnSpuriousLoss(pn int64)              { b.inner.OnSpuriousLoss(pn) }
-func (b *BBR1) OnPTO(now time.Time)                  { b.inner.OnPTO(now) }
+
+// OnSpuriousLoss takes a loss that was only a late packet back out of the loss model (lossbook.go): out of the
+// round that counted it, if that round is the current one or the one waiting to be learned, and out of the loss
+// probe's count.
+func (b *BBR1) OnSpuriousLoss(pn int64) {
+	b.inner.OnSpuriousLoss(pn)
+	e, ok := b.book.refund(pn)
+	if !ok {
+		return
+	}
+	switch int(e.round) {
+	case b.rounds:
+		b.roundLost -= int(e.bytes)
+		b.roundAcked += int(e.bytes)
+	case b.rounds - 1:
+		if f, ok := b.book.refundPrev(int(e.bytes), b.cfg.MaxLoss); ok {
+			b.floor = f
+			b.published.Store(math.Float64bits(b.floorEff()))
+		}
+	}
+	if e.probe && b.probeLost > 0 {
+		b.probeLost--
+		b.probeAcked++
+	}
+}
+
+func (b *BBR1) OnPTO(now time.Time) {
+	b.book.pto()
+	b.inner.OnPTO(now)
+}
+
 func (b *BBR1) SetMaxDatagramSize(size int) {
 	b.inner.SetMaxDatagramSize(size)
 	if size > 0 {
@@ -227,6 +262,9 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 		b.inner.OnAckEvent(e)
 	}
 	b.notePhase()
+	if len(e.Acked) > 0 {
+		b.book.acked()
+	}
 	for _, a := range e.Acked {
 		b.roundAcked += a.Bytes
 		b.roundPkts++
@@ -240,9 +278,11 @@ func (b *BBR1) OnAckEvent(e congestion.AckEvent) {
 		}
 		b.roundLost += l.Bytes
 		b.roundPkts++
-		if b.inProbe(l.PacketNumber) {
+		probe := b.inProbe(l.PacketNumber)
+		if probe {
 			b.probeLost++
 		}
+		b.book.lost(l.PacketNumber, l.Bytes, b.rounds, probe)
 	}
 	if b.rtt != nil {
 		if r := b.rtt.LatestRTT(); r > 0 && (b.minRTT == 0 || r <= b.minRTT || e.Time.Sub(b.minRTTStamp) > minRTTWindow) {
@@ -268,18 +308,27 @@ func (b *BBR1) inProbe(pn int64) bool {
 // during them; with the RTT's lag that is mostly what the previous round sent, which only blurs the probe.
 func (b *BBR1) endRound(now time.Time) {
 	clear := b.roundRTTMin > 0 && b.roundRTTMin-b.minRTT <= b.minRTT/8+2*time.Millisecond
+	// lossbook.go: an outage's rounds are not learned, and the round before one is unlearned.
+	eligible := b.roundPkts >= minRoundPackets && clear && !b.probing && !b.hot && !b.wasHot
+	loss, learn, undo := b.book.judge(b.roundAcked, b.roundLost, eligible, b.cfg.MaxLoss)
+	if undo {
+		b.floor = b.book.prev.before
+		if b.book.prev.fast {
+			b.learned--
+		}
+	}
 	if !b.cfg.DecayOnQueue || (b.roundRTTMin > 0 && !clear) {
 		b.floor *= floorDecay
 	}
-	if b.roundPkts >= minRoundPackets && clear && !b.probing && !b.hot && !b.wasHot {
-		loss := float64(b.roundLost) / float64(b.roundAcked+b.roundLost)
-		alpha := floorAlpha
+	before, alpha, fast := b.floor, floorAlpha, false
+	if learn {
 		if b.cfg.FastFloor && b.learned < int(1/floorAlpha) {
 			b.learned++
-			alpha = 1 / float64(b.learned)
+			alpha, fast = 1/float64(b.learned), true
 		}
 		b.floor += alpha * (math.Min(loss, b.cfg.MaxLoss) - b.floor)
 	}
+	b.book.close(b.roundAcked, b.roundLost, learn, before, b.floor, alpha, fast)
 	if b.cfg.PoliceHold && now.Before(b.holdUntil) {
 		b.floor = math.Min(b.floor, b.holdFloor)
 	}
@@ -295,9 +344,12 @@ func (b *BBR1) endRound(now time.Time) {
 	if b.probing && !wasProbing {
 		b.probeLo, b.probeHi = -1, -1 // a new probe: the last one's packets have long been decided
 	}
-	if n := b.probeAcked + b.probeLost; !b.probing && n > 0 {
-		b.checkProbe(n, now)
+	// The verdict waits one round past the probe, as the floor's learning does: the probe's spurious losses have
+	// been refunded by then (lossbook.go).
+	if n := b.probeAcked + b.probeLost; !b.probing && !wasProbing && n > 0 {
+		b.checkProbeAt(n, now, b.effOf(before))
 	}
+	b.book.touched(b.floor)
 	b.roundStart, b.roundAcked, b.roundLost, b.roundPkts, b.roundRTTMin = now, 0, 0, 0, 0
 	b.published.Store(math.Float64bits(b.floorEff()))
 }
@@ -316,8 +368,12 @@ func (b *BBR1) endRound(now time.Time) {
 // With Config.PoliceHold a reset also holds the floor at most at the probe's loss for a while (policeHoldMin,
 // doubling up to policeHoldMax while resets keep coming): loss that goes away when the sender stops paying it back
 // was the compensation's own, a token-bucket policer's drops, and learning it again at once only brings them back.
-func (b *BBR1) checkProbe(n int, now time.Time) {
-	f := b.floorEff()
+func (b *BBR1) checkProbe(n int, now time.Time) { b.checkProbeAt(n, now, b.floorEff()) }
+
+// checkProbeAt is checkProbe against the floor f. A round's end judges the probe against the floor before the round
+// that just ended was learned: that round's spurious losses have not been refunded yet (lossbook.go) and would
+// otherwise decide whether and how the probe is judged.
+func (b *BBR1) checkProbeAt(n int, now time.Time, f float64) {
 	if f == 0 {
 		b.probeAcked, b.probeLost = 0, 0
 		return
