@@ -30,6 +30,8 @@ type dialScript struct {
 	dials   []dialRecord
 	closed  []*raceCarrier
 	earlies map[CarrierKind]bool
+	// made, when set, receives every connection a fake dial returns (a session test answers its requests).
+	made chan *raceCarrier
 }
 
 type dialKey struct {
@@ -81,6 +83,9 @@ func (d *dialScript) install(t *testing.T) {
 			d.closed = append(d.closed, c)
 			d.mu.Unlock()
 		}()
+		if d.made != nil {
+			d.made <- c
+		}
 		return c, nil
 	}
 	dialers = map[CarrierKind]DialFunc{CarrierQ: fake, CarrierT: fake}

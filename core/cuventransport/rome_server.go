@@ -21,9 +21,11 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/romecc"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
+	"github.com/yujielab/cuven-vpn/core/rome/flowcopy"
 	"github.com/yujielab/cuven-vpn/core/rome/sched"
 )
 
@@ -333,6 +335,32 @@ type romeConn struct {
 	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched, carrier Q); nil with
 	// the switch off and on carrier T.
 	budget *sched.Budget
+	// losses dates the connection's declared losses for the flow-start copies (core/rome/flowcopy; carrier Q).
+	losses flowcopy.Watch
+}
+
+// flowCopy makes a new flow's response stream send its start twice more when the flow is armed (flowcopy.Arm:
+// flowcopy-relay, a completed handshake, and a loss this connection declared in the last flowcopy.Window, or the
+// lab's flowcopy-always). Call it before the stream's first write (the 200).
+func (rc *romeConn) flowCopy(str *http3.Stream) {
+	if rc.carrier != romeQ || rc.quic == nil || str == nil {
+		return
+	}
+	complete := false
+	select {
+	case <-rc.quic.HandshakeComplete():
+		complete = true
+	default:
+	}
+	if !flowcopy.Arm(exp.On(flowcopy.Relay), complete, exp.On(flowcopy.Always), &rc.losses,
+		rc.quic.ConnectionStats().PacketsLost, time.Now()) {
+		return
+	}
+	if q := str.QUICStream(); q != nil {
+		q.SetRepeat(flowcopy.Below, FlowDupSpacing, flowcopy.Busy)
+		q.SetRepeatCopies(flowcopy.Copies)
+		flowcopy.RelayArmed.Add(1)
+	}
 }
 
 // close ends the connection: an authorized connection is exempt from eviction, so it must not outlive its session.

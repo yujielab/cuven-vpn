@@ -564,6 +564,8 @@ func openWith(ctx context.Context, cfg Config, mtu int, health healthConfig, dia
 				ackDecimation: carrierAckDecimation(cfg),
 				trm:           m.trm.wanted,
 				gated:         cfg.ReliableGated && !cfg.ReliableDownload,
+				innerIdle:     m.innerIdle,
+				innerWait:     m.waitInner,
 				flight:        flight,
 				idleTimeout:   health.quicIdle,
 				keepAlive:     quicKeepAlive,

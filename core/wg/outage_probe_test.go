@@ -14,9 +14,9 @@ import (
 // probeNow makes the failover tests' carrier a pathProber that counts the requests.
 func (c *failoverCarrier) probeNow() { c.pathProbes.Add(1) }
 
-// TestPathEventProbes (R20): an OS path event that says a network is available asks the current carrier for one
-// probe (quic-go patch 58 decides whether one is due); an event without a network asks for none, and the lab's
-// kill-switch turns the request off.
+// TestPathEventProbes (R20, R21 stealth-2): an OS path event asks the current carrier for one probe (quic-go patch
+// 58 decides whether one is due) only when a network is available and either the previous report had none or the
+// interface or network changed. A cost-only update asks for none, and the lab's kill-switch turns the request off.
 func TestPathEventProbes(t *testing.T) {
 	old := probeOnHeard.Load()
 	t.Cleanup(func() { probeOnHeard.Store(old) })
@@ -34,29 +34,36 @@ func TestPathEventProbes(t *testing.T) {
 	}
 	m.install(ac, swapFirst)
 
-	wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi}
-	m.networkChanged(wifi)
-	if got := probing.pathProbes.Load(); got != 1 {
-		t.Fatalf("%d probe requests after a path event with a network, want 1", got)
+	wifi := netpath.Hint{Available: true, Name: "en0", Index: 4, Type: netpath.InterfaceWiFi, Network: "home"}
+	step := func(what string, h netpath.Hint, want int64) {
+		t.Helper()
+		m.networkChanged(h)
+		if got := probing.pathProbes.Load(); got != want {
+			t.Fatalf("%s: %d probe requests so far, want %d", what, got, want)
+		}
 	}
-	m.networkChanged(netpath.Hint{Available: false})
-	if got := probing.pathProbes.Load(); got != 1 {
-		t.Fatalf("%d probe requests after the network went away, want still 1", got)
-	}
-	m.networkChanged(wifi) // the same network is back: the outage's end
-	if got := probing.pathProbes.Load(); got != 2 {
-		t.Fatalf("%d probe requests after the network came back, want 2", got)
-	}
-	if m.pathProbes.Load() != 2 {
-		t.Fatalf("pathProbes %d, want 2", m.pathProbes.Load())
+	step("the first report (nothing to compare it with)", wifi, 0)
+	step("the same report again", wifi, 0)
+	// R21 stealth-2: an update that changes only cost or family flags says nothing about the path.
+	costly := wifi
+	costly.Flags |= netpath.FlagConstrained | netpath.FlagExpensive
+	step("a cost-only change (Low Data Mode on)", costly, 0)
+	step("a cost-only change back", wifi, 0)
+	step("the network went away", netpath.Hint{Available: false}, 0)
+	// The probe that matters most: the same Wi-Fi returns, so interface and network names are the old ones.
+	step("the same Wi-Fi back after an outage", wifi, 1)
+	other := wifi
+	other.Network = "office"
+	step("another network on the same interface", other, 2)
+	cell := netpath.Hint{Available: true, Name: "pdp_ip0", Index: 7, Type: netpath.InterfaceCellular}
+	step("another interface", cell, 3)
+	if m.pathProbes.Load() != 3 {
+		t.Fatalf("pathProbes %d, want 3", m.pathProbes.Load())
 	}
 
 	probeOnHeard.Store(false) // CUVEN_LAB_OFF=probe-heard
-	m.networkChanged(netpath.Hint{Available: false})
-	m.networkChanged(wifi)
-	if got := probing.pathProbes.Load(); got != 2 {
-		t.Fatalf("%d probe requests with the switch off, want still 2", got)
-	}
+	step("switch off: the network went away", netpath.Hint{Available: false}, 3)
+	step("switch off: the network came back", cell, 3)
 }
 
 // TestProbeOnHeardBuiltIn (R20): the reactive probe is a built-in default of every HTTPS/3 carrier, the probe

@@ -229,6 +229,9 @@ type Controller struct {
 
 	inflight    int
 	initialCwnd int
+
+	// book refunds spurious losses and keeps outages out of the floor (lossbook.go).
+	book lossBook
 }
 
 var _ congestion.AppLimitedAware = (*Controller)(nil)
@@ -378,9 +381,28 @@ func (c *Controller) OnCongestionEvent(_ int64, ecn bool) {
 
 func (c *Controller) OnPacketAcked(int64, int) {}
 
-func (c *Controller) OnSpuriousLoss(int64) {}
+// OnSpuriousLoss takes a loss that was only a late packet back out of the loss model (lossbook.go).
+func (c *Controller) OnSpuriousLoss(pn int64) {
+	e, ok := c.book.refund(pn)
+	if !ok {
+		return
+	}
+	switch int64(e.round) {
+	case c.round:
+		c.roundLost -= int(e.bytes)
+		c.roundAcked += int(e.bytes)
+	case c.round - 1:
+		if f, ok := c.book.refundPrev(int(e.bytes), c.cfg.MaxLoss); ok {
+			c.floor = f
+		}
+	}
+	if e.probe && c.probeLost > 0 {
+		c.probeLost--
+		c.probeAcked++
+	}
+}
 
-func (c *Controller) OnPTO(time.Time) {}
+func (c *Controller) OnPTO(time.Time) { c.book.pto() }
 
 func (c *Controller) SetMaxDatagramSize(size int) {
 	if size > 0 {
@@ -404,6 +426,9 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 		resolved    int
 	)
 	ackedBytes := 0
+	if len(e.Acked) > 0 {
+		c.book.acked()
+	}
 	for _, a := range e.Acked {
 		p, ok := c.take(a.PacketNumber)
 		if !ok {
@@ -457,6 +482,7 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 		if probe {
 			c.probeLost++
 		}
+		c.book.lost(l.PacketNumber, l.Bytes, int(c.round), probe)
 	}
 	c.inflight = max(e.PriorInFlight-resolved, 0)
 	c.updateAckHeight(e.Time, ackedBytes)
@@ -536,7 +562,6 @@ func (c *Controller) endRound() {
 		c.roundAcked, c.roundLost, c.roundPkts, c.roundRTTSum, c.roundRTTN, c.roundCE = 0, 0, 0, 0, 0, false
 		c.roundRTTMin = 0
 	}()
-	c.floor *= floorDecay
 	queued, clear := false, false
 	if c.roundRTTN > 0 && c.minRTT > 0 {
 		// The round's smallest RTT sample is its standing queue: receivers delay ACKs (QUIC's max_ack_delay, up to
@@ -545,6 +570,19 @@ func (c *Controller) endRound() {
 		queued = standing > c.minRTT/4+2*time.Millisecond
 		clear = standing <= c.minRTT/8+2*time.Millisecond
 	}
+	// A queue-free round's loss is the path's, not the bottleneck's. Startup and probe-up rounds are left out: their
+	// overshoot is ours. An outage's rounds are not learned, and the round before one is unlearned (lossbook.go).
+	eligible := c.roundPkts >= minRoundPackets && clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1
+	pathLoss, learn, undo := c.book.judge(c.roundAcked, c.roundLost, eligible, c.cfg.MaxLoss)
+	if undo {
+		c.floor = c.book.prev.before
+	}
+	c.floor *= floorDecay
+	before := c.floor
+	if learn {
+		c.floor += floorAlpha * (math.Min(pathLoss, c.cfg.MaxLoss) - c.floor)
+	}
+	c.book.close(c.roundAcked, c.roundLost, learn, before, c.floor, floorAlpha, false)
 	if queued {
 		c.queueRounds++
 	} else {
@@ -555,11 +593,6 @@ func (c *Controller) endRound() {
 		loss := float64(c.roundLost) / float64(c.roundAcked+c.roundLost)
 		f := c.floorEff()
 		excess := loss > 1.5*f+c.cfg.Margin
-		// A queue-free round's loss is the path's, not the bottleneck's. Startup and probe-up rounds are left
-		// out: their overshoot is ours.
-		if clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1 {
-			c.floor += floorAlpha * (math.Min(loss, c.cfg.MaxLoss) - c.floor)
-		}
 		if excess && clear {
 			c.excessRounds++
 		} else {
