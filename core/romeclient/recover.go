@@ -458,6 +458,7 @@ func (s *Session) quicProof() <-chan struct{} {
 func (s *Session) forgetQUIC() {
 	s.qSeen.Store(false)
 	s.qTried.Store(false)
+	s.qTriedLeft.Store(0)
 	s.qProofMu.Lock()
 	s.qGen++
 	s.qProof = make(chan struct{})
@@ -553,10 +554,12 @@ func (s *Session) dropSpare() {
 // returnToQ starts recover-return-q's tries for a, an attachment on carrier T: ready closes when a Q attachment is
 // waiting in s.returned. stop ends the tries and waits for them, so run sees every attachment they made.
 //
-// The tries need a reason to think QUIC works here: carrier Q carried the session on this network (qSeen), or a
-// 0-RTT flight on Q merely went unheard before T took over (qTried), or, for a session that T won at its start,
-// the losing Q connection completed its handshake within the race's grace (quicProof). A network remembered as
-// blocking QUIC, or whose Q dial failed or stayed silent through the grace, gives none of them: T stays, no tries.
+// The tries need a reason to think QUIC works here: carrier Q carried the session on this network (qSeen), or,
+// for a session that T won at its start, the losing Q connection completed its handshake within the race's grace
+// (quicProof), or a 0-RTT flight on Q merely went unheard before T took over (qTried). The last is the weakest:
+// the same silence marks the network as blocking QUIC, so it buys returnTries tries in all for the network (until
+// the path changes), not for every T attachment. A network remembered as blocking QUIC, or whose Q dial failed or
+// stayed silent through the grace, gives none of them: T stays, no tries.
 func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) {
 	first, ok := expMillis(expReturnQ, returnFirstDef, 100*time.Millisecond, time.Minute)
 	order := carrierOrder(&s.cfg)
@@ -619,6 +622,12 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 			wait *= 2
 			if !s.canResume() {
 				continue // the session has flows and no ticket to resume them with: T keeps them
+			}
+			if !s.qSeen.Load() && !proven(proof) && s.qTriedLeft.Add(-1) < 0 {
+				// The only reason to try is an unheard 0-RTT flight (qTried), and that mark's tries are spent. An
+				// unheard flight also marks the network as blocking QUIC, and on one that does block it every T
+				// attachment would otherwise start returnTries more dials into the void.
+				return
 			}
 			trying.Store(true)
 			next, err := s.attachOnly(ctx, CarrierQ)
@@ -725,6 +734,16 @@ func (s *Session) canResume() bool {
 
 // movable reports whether next may take the session over from T.
 func (s *Session) movable(next *attachment) bool { return next.resumed || !s.hasFlows() }
+
+// proven reports whether proof is closed.
+func proven(proof <-chan struct{}) bool {
+	select {
+	case <-proof:
+		return true
+	default:
+		return false
+	}
+}
 
 // takeReturned is the Q attachment returnToQ left for run, if any.
 func (s *Session) takeReturned() *attachment {
