@@ -1723,6 +1723,19 @@ test_conntrack_timeout() {
     [[ ! -e $modules ]] || expect_no_grep '^nf_conntrack$' "$modules"
     # Mutually exclusive.
     expect_status 2 install_cuven --conntrack-timeout --no-conntrack-timeout
+    # G1-5: --conntrack-timeout lowers only; it never overrides a shorter timeout the operator already set.
+    fake_sysctl net.netfilter.nf_conntrack_tcp_timeout_established 3600
+    expect_status 0 install_cuven --conntrack-timeout
+    expect_no_grep 'nf_conntrack_tcp_timeout_established' "$file"
+    expect_grep 'Conntrack timeout: left your shorter' "$env/err"
+    expect_grep '^conntrack_timeout=1$' "$settings"
+    # G1-4: --no-conntrack-timeout after an opt-in resets the running kernel from 7440 back to the default (sysctl -p
+    # never touches the removed key), only when it still holds 7440.
+    fake_sysctl net.netfilter.nf_conntrack_tcp_timeout_established 7440
+    : >"$STUB_LOG"
+    expect_status 0 install_cuven --no-conntrack-timeout
+    expect_grep 'sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=432000' "$STUB_LOG"
+    expect_grep '^conntrack_timeout=0$' "$settings"
 }
 
 # cuvenctl perf (D17-A6a) prints the relay's CPU, softirq and the default interface's traffic over its window

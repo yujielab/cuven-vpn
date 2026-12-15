@@ -1987,6 +1987,14 @@ cmd_uninstall() {
         done < <(find "$STATE_DIR" -type f -print0)
     fi
     rm -rf -- "$DECOY_DEST" "$CONF_DIR" "$STATE_DIR"
+    # G1-4: if the host-wide conntrack timeout was turned on, reset the running kernel to the default now (removing
+    # the sysctl file only takes effect at the next reboot), but only when it still holds Cuven's value.
+    if ((${S_CONNTRACK_TIMEOUT:-0})); then
+        ct=$(cat "$ROOT/proc/sys/net/netfilter/nf_conntrack_tcp_timeout_established" 2>/dev/null || true)
+        if [[ $ct == 7440 ]]; then
+            sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=432000 >/dev/null 2>&1 || true
+        fi
+    fi
     rm -f -- "$SYSCTL_FILE" "$MODULES_FILE"
     if getent passwd "$RELAY_USER" >/dev/null; then
         userdel "$RELAY_USER" >/dev/null 2>&1 || warn "could not delete the user $RELAY_USER"
