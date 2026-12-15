@@ -182,7 +182,7 @@ func TestPingGaps(t *testing.T) {
 	var at []time.Time
 	for range 4 * 3600 {
 		now = now.Add(tick)
-		if p.due(now) {
+		if p.due(now, now) { // every ping answered
 			at = append(at, now)
 		}
 	}
@@ -198,9 +198,9 @@ func TestPingGaps(t *testing.T) {
 		t.Fatalf("polled every %v: only %d different gaps %v: a fixed beat", tick, len(gaps), gaps)
 	}
 	// After a pause (no flow active) the next ping is a whole gap away, not at once.
-	p.due(now)
+	p.due(now, now)
 	now = now.Add(time.Minute)
-	if p.due(now) {
+	if p.due(now, now) {
 		t.Fatal("a ping at the first tick after a pause")
 	}
 }
@@ -216,5 +216,41 @@ func TestProbeHeardSwitch(t *testing.T) {
 	exp.Set("probe-heard=off,recover-probe=200")
 	if exp.On(expProbeHeard) {
 		t.Fatal("probe-heard=off left it on")
+	}
+}
+
+// With gaps of up to 1.5 s and deadAfter at 3 s, one lost PING or PONG on a slow path must not get the path
+// declared dead: an unanswered ping is followed after 0.5 to 1 s. The model: a 600 ms round trip, the 250 ms tick,
+// every 5th ping (and, in a second pass, every 4th) lost; the longest stretch without an answer stays under
+// deadAfter in every run.
+func TestPingLossDoesNotKillASlowPath(t *testing.T) {
+	const rtt = 600 * time.Millisecond
+	for _, every := range []int{5, 4} {
+		worst := time.Duration(0)
+		for run := range 300 {
+			var p pinger
+			now := time.Unix(1000, int64(run)*7919)
+			heard := now
+			var pongs []time.Time // when the answers to pings in flight arrive
+			sent := 0
+			for range 4 * 120 { // two minutes
+				now = now.Add(tick)
+				for len(pongs) > 0 && !pongs[0].After(now) {
+					heard, pongs = pongs[0], pongs[1:]
+				}
+				worst = max(worst, now.Sub(heard))
+				if now.Sub(heard) > deadAfter {
+					t.Fatalf("every %dth ping lost, run %d: %v without an answer on a path with a %v round trip (deadAfter %v)",
+						every, run, now.Sub(heard), rtt, deadAfter)
+				}
+				if p.due(now, heard) {
+					sent++
+					if sent%every != 0 {
+						pongs = append(pongs, now.Add(rtt))
+					}
+				}
+			}
+		}
+		t.Logf("every %dth ping lost on a %v round trip: the longest stretch without an answer was %v (deadAfter %v)", every, rtt, worst, deadAfter)
 	}
 }

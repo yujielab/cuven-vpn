@@ -74,9 +74,16 @@ func pingGap() time.Duration {
 
 // pinger says when the next ROME_PING is due. Gaps are counted from the last due time, not from the tick that
 // noticed it, so the coarse ticks that poll it do not stretch the average.
+//
+// A ping that got no answer is followed sooner: with gaps of up to 1.5 s (1.75 s on a 250 ms tick) and deadAfter
+// at 3 s, one PING or PONG lost on a slow path (a 600 ms round trip) would leave no time for the next one's answer
+// and the path would be declared dead. While nothing has arrived since the last ping, the next goes after
+// 0.5 to 1 s, whatever gap was drawn.
 type pinger struct {
-	next time.Time
-	gap  func() time.Duration // a test's draws; nil: pingGap
+	next  time.Time
+	gap   func() time.Duration // a test's draws; nil: pingGap
+	sent  time.Time            // the last ping
+	retry time.Duration        // how long that ping may stay unanswered before the next goes
 }
 
 func (p *pinger) draw() time.Duration {
@@ -86,15 +93,20 @@ func (p *pinger) draw() time.Duration {
 	return pingGap()
 }
 
-func (p *pinger) due(now time.Time) bool {
+// due reports whether a ping goes now; heard is when the server's last capsule arrived.
+func (p *pinger) due(now, heard time.Time) bool {
 	if p.next.IsZero() || now.Sub(p.next) > 2*time.Second { // the first, or after a pause: count from now
-		p.next = now.Add(p.draw())
+		p.next, p.sent = now.Add(p.draw()), time.Time{}
 		return false
+	}
+	if !p.sent.IsZero() && !heard.After(p.sent) && now.Sub(p.sent) >= p.retry && now.Before(p.next) {
+		p.next = now // unanswered: do not wait out the gap
 	}
 	if now.Before(p.next) {
 		return false
 	}
 	p.next = p.next.Add(p.draw())
+	p.sent, p.retry = now, 500*time.Millisecond+time.Duration(rand.Int64N(int64(500*time.Millisecond)))
 	return true
 }
 
@@ -273,7 +285,7 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 			if ticks%uint64(tick/standbyTick) == 0 {
 				s.sendAcks(a)
 			}
-			if pings.due(s.cfg.Now()) {
+			if pings.due(s.cfg.Now(), a.life()) {
 				pingID++
 				a.post(rome.AppendPing(nil, rome.CapsulePing, 1<<32|pingID, randomPadding(16)))
 			}

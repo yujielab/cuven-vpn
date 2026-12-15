@@ -66,7 +66,7 @@ func (s *Session) superviseBefore(a *attachment, fired *int) ReconnectReason {
 			if now.Sub(time.Unix(0, a.pong.Load())) > deadAfter {
 				return ReconnectDeadPath
 			}
-			if pings.due(now) {
+			if pings.due(now, a.life()) {
 				pingID++
 				a.post(rome.AppendPing(nil, rome.CapsulePing, pingID, randomPadding(16)))
 			}
