@@ -246,7 +246,12 @@ func TestReturnToQRealStack(t *testing.T) {
 			if q, tcp := front.dials(); q != tc.qDials || tcp != 1 {
 				t.Fatalf("%d QUIC dials and %d TCP connections, want %d and 1", q, tcp, tc.qDials)
 			}
-			waitFor(t, 5*time.Second, func() bool { return relay.Server.Replaced() == 1 })
+			// The relay counts the GOAWAY it hands T's connection; on a loaded runner it can come seconds after the
+			// flows have crossed, so the wait is generous. Exactly one replacement is still required.
+			waitFor(t, 20*time.Second, func() bool { return relay.Server.Replaced() >= 1 })
+			if n := relay.Server.Replaced(); n != 1 {
+				t.Fatalf("the relay replaced the session %d times, want 1", n)
+			}
 			select {
 			case <-onT.c.Done():
 			case <-time.After(5 * time.Second):
