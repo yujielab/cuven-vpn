@@ -1715,30 +1715,23 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	if lossy != nil {
 		lossStats = ConnLossStats(c.conn)
 	}
-	var gate *GatedMeter // rcg (gated_carriage.go); nil: not granted
-	var gateStats func() GatedStats
+	var gate *GatedLane // rcg (gated_carriage.go); nil: not granted
 	if c.gated.Load() && c.conn != nil {
-		gate, gateStats = NewGatedMeter(), ConnGatedStats(c.conn)
+		unsent := func() int { return 0 }
+		if rs, ok := any(c.stream).(ReliableStream); ok {
+			unsent = rs.UnsentBytes
+		}
+		gate = NewGatedLane(ConnGatedStats(c.conn), unsent, &c.gateState)
 	}
-	gateStream, _ := any(c.stream).(ReliableStream)
-	gatedNow := false // the lane of the envelope before this one
 	for {
+		if gate != nil && c.queue.DataQueued() == 0 {
+			gate.Waiting(time.Now())
+		}
 		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
-		if gate != nil {
-			// The sender's own state (gatemeter): on the stream lane its unsent bytes, on the DATAGRAM lane a send
-			// queue that is not empty although the writer just took from it.
-			busy := c.queue.DataQueued() > 0
-			if gatedNow {
-				busy = gateStream != nil && gateStream.UnsentBytes() >= GatedStreamBusy
-			}
-			now := time.Now()
-			gate.Busy(now, busy)
-			gatedNow = gate.Reliable(now, gateStats)
-			c.gateState.Set(gatedNow, gate.Loss())
-		}
+		gatedNow := gate != nil && gate.Took(time.Now(), c.queue.DataQueued())
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
 			rtt := c.conn.ConnectionStats().SmoothedRTT
