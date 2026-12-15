@@ -34,7 +34,7 @@ import (
 // Options name the rows and the thresholds.
 type Options struct {
 	// Rome is the row judged — the shipped row, "Rome" (its built-in defaults, what a user gets); Base the held row,
-	// "Rome-held" (the shipped row plus the HELD switches nofullpad, procs=1 and gc-relay=50), shown so the copy bar prices
+	// "Rome-held" (the shipped row plus the HELD switches nofullpad and procs=1), shown so the copy bar prices
 	// what holding them would add; Rivals the rows whose better one is the reference (Hysteria 2 with BBR and Brutal).
 	Rome, Base string
 	Rivals     []string
