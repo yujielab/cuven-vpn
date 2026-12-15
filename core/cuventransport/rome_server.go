@@ -309,10 +309,10 @@ func (s *RomeServer) UsersDigest() string { return s.users.Load().digest }
 // Users returns the number of users in the users file.
 func (s *RomeServer) Users() int { return len(s.users.Load().byID) }
 
-// Sessions returns the number of live sessions.
 // Replaced returns how many connections were told, with ROME_GOAWAY 3, that their session moved to another one.
 func (s *RomeServer) Replaced() uint64 { return s.replaced.Load() }
 
+// Sessions returns the number of live sessions.
 func (s *RomeServer) Sessions() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
