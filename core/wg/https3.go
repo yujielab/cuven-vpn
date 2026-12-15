@@ -98,6 +98,8 @@ type https3Options struct {
 	ackDecimation bool
 	// trm reports whether the tunnel wants TCP-TERM now (标准 and Config.TCPTermination); nil: never.
 	trm func() bool
+	// gated: the tunnel asked for gated reliable carriage (Config.ReliableGated, gated.go).
+	gated bool
 	// flight, when set, runs once the 1-RTT CONNECT-UDP request and its capsules have been written, before the
 	// relay's answer (the speculative first flight, tcpterm_speculative.go). The function it returns takes the
 	// request's outcome: the carrier, or nil when it failed.
@@ -222,6 +224,9 @@ type https3Carrier struct {
 	// lossHidden: the carrier hides its loss from the inner stack (reliable carriage or ordered loss repair), so
 	// the inner round trip is longer than the carrier's: the send queue's CoDel is scaled for it (writeLoop).
 	lossHidden bool
+	// gated: rcg was asked and granted (gated.go): the writer sends data envelopes on the request stream while the
+	// upload is lossy and backlogged. No controller follows from it.
+	gated bool
 	// connID is UplinkCCStatus.Conn.
 	connID uint64
 	// srtt is the connection's smoothed RTT, which the writer gives its queue
@@ -665,6 +670,7 @@ func (p *https3Pending) exchange(ctx context.Context, stream *http3.RequestStrea
 	if p.opts.trm != nil && carrier.features.Granted(cuventransport.NegTrm) {
 		carrier.trm = p.opts.trm
 	}
+	carrier.gated = p.opts.gated && carrier.features.Granted(cuventransport.NegRCG) && !carrier.features.Granted(cuventransport.NegRC)
 	if mode := reliableCarriage.Load(); mode == reliableForce || (mode == reliableOn && carrier.features.Granted(cuventransport.NegRC)) {
 		// R18 reliable carriage (reliable.go): capsules on the request stream, under the loss-tolerant upload
 		// controller (installed as TCP-TERM's is; prototype: UplinkCCStatus reports it as TCPTermination).
@@ -917,23 +923,35 @@ func (s *https3Carrier) writeLoop() {
 	if lossy != nil {
 		lossStats = cuventransport.ConnLossStats(s.conn)
 	}
+	var gate *cuventransport.GatedMeter // rcg (gated.go); nil: not granted
+	var gateStats func() cuventransport.GatedStats
+	if s.gated && !s.reliable {
+		gate, gateStats = cuventransport.NewGatedMeter(), cuventransport.ConnGatedStats(s.conn, s.queue.DataQueued)
+	}
 	for {
 		envelope, cover, tag, ok := s.queue.PopTag(s.ctx.Done())
 		if !ok {
 			return
 		}
 		eligible := tag&1 != 0
+		gatedNow := false
+		if gate != nil {
+			if !cover {
+				gate.Note(len(envelope))
+			}
+			gatedNow = gate.Reliable(time.Now(), gateStats)
+		}
 		// H8 (hotpath.go): the clock is read for this check on one envelope in rttCheckEvery, not on each.
 		if popped++; (popped%rttCheckEvery == 1 || !hotFewerClocks.Load()) && time.Since(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = time.Now()
 			rtt := s.srtt()
-			if s.lossHidden {
+			if s.lossHidden || gatedNow {
 				rtt *= time.Duration(cuventransport.ReliableAQMScale()) // the inner round trip behind loss recovery
 			}
 			s.queue.SetRTT(rtt)
 		}
 		reliable := (!cover || cuventransport.CoverFollowsData() && (tag&tagStream == 0 || !s.reliable)) &&
-			lossy.ReliableFor(len(envelope), time.Now(), lossStats)
+			(gatedNow || lossy.ReliableFor(len(envelope), time.Now(), lossStats)) // gatedNow: rcg, every envelope
 		s.writeMu.Lock()
 		switch {
 		case tag&tagSealed != 0:

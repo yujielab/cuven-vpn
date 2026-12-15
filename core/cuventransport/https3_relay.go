@@ -1748,7 +1748,7 @@ func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 			c.answer.beforeEnvelope() // -browser-answer: the second datagram waits for its gap
 		}
 		switch {
-		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
+		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || gatedNow || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
 			// P6 (reliable_carriage.go): cover a data envelope of its size would ride the stream as rides it too;
 			// without room it is dropped, never sent another way.
 			if rs, ok := any(c.stream).(ReliableStream); ok {
