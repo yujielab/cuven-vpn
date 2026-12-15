@@ -56,10 +56,13 @@ func SetTCPTermOptimistic(on bool) { tcpTermOptimistic.Store(on) }
 // tcpTermEarlyWindow is SetTCPTermEarlyWindow's switch.
 var tcpTermEarlyWindow atomic.Bool
 
-// SetTCPTermEarlyWindow (r18 proposal, off by default) makes an optimistic open raise the stream's receive window
-// right after the CONNECT request instead of after the relay's 200: the relay may then send more than the initial
-// 64 KiB in the stream's first round trip (a document over 64 KiB otherwise waits one more). The connection's
-// window bounds the total as before, and the relay is the pinned, authorized one either way.
+// SetTCPTermEarlyWindow (built in, on by default: builtin.go "early-window") makes an optimistic open raise the
+// stream's receive window right after the CONNECT request instead of after the relay's 200: the relay may then send
+// more than the initial 64 KiB in the stream's first round trip (a response over 64 KiB otherwise waits one more:
+// 80 to 300 ms on the matrix's paths). The connection's window bounds the total as before (quicConnectionWindow),
+// so the memory a relay can make the device hold is unchanged, and the stream is on a carrier the relay has
+// already authorized. Nothing changes on the wire but the moment one MAX_STREAM_DATA frame leaves, inside 1-RTT
+// packets. Argued from the flow-control arithmetic and covered by tests; no lab figure of its own.
 func SetTCPTermEarlyWindow(on bool) { tcpTermEarlyWindow.Store(on) }
 
 // tcpTermOptimisticHold is how long a 503 turns the optimistic open off.
