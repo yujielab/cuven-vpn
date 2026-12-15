@@ -266,8 +266,9 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 	if err != nil {
 		return nil, err
 	}
-	// Only a new TCP flow's first request (flow.go marks it): not the session request, a resumed flow's request
-	// or a flow asked for again, which the relay does not arm either.
+	// Only a request that asks the relay for a new flow (flow.go and pipeline.go mark them: a flow's first
+	// request, and one sent again as a fresh request after its attachment was given up or its resume found the
+	// relay never saw it). The relay arms exactly those. The session request and a resumed flow's request are not.
 	if ctx.Value(newFlowKey{}) != nil && q.armFlowCopy(time.Now()) {
 		// The flow's start leaves in at most Copies more packets, each one frame with the stream's first bytes sent
 		// by then: the request, and the flow's first bytes when they follow within the spacing (core/rome/flowcopy;
@@ -303,7 +304,7 @@ func (q *qCarrier) Open(ctx context.Context, req *http.Request) (Stream, error) 
 // armFlowCopy reports whether a stream opened now sends its start twice: the flowcopy switch, a completed
 // handshake (never a 0-RTT packet) and a loss this connection declared in the last flowcopy.Window, or the lab's
 // flowcopy-always.
-// newFlowKey marks, in the context of Carrier.Open, the first request of a new TCP flow.
+// newFlowKey marks, in the context of Carrier.Open, a request that asks for a new TCP flow (not a resume).
 type newFlowKey struct{}
 
 func (q *qCarrier) armFlowCopy(now time.Time) bool {

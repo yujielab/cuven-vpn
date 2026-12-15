@@ -331,7 +331,8 @@ func (f *flow) unanswered() bool {
 // the uplink was not kept whole.
 func (f *flow) reopenFresh(ctx context.Context, a *attachment, gen uint64) {
 	h := f.header()
-	str, err := a.c.Open(ctx, request(f.target, a.auth, h))
+	// A fresh request, to the relay a new flow: armed like a first one (core/rome/flowcopy).
+	str, err := a.c.Open(context.WithValue(ctx, newFlowKey{}, true), request(f.target, a.auth, h))
 	if err != nil {
 		if !f.staleResume(a, gen) {
 			f.lose(err)

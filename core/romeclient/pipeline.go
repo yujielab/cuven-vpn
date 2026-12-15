@@ -197,7 +197,8 @@ func (f *flow) header() http.Header {
 func (f *flow) restart(a *attachment, gen uint64) {
 	ctx, cancel := context.WithTimeout(f.s.ctx, 15*time.Second)
 	defer cancel()
-	str, err := a.c.Open(ctx, request(f.target, a.auth, f.header()))
+	// A fresh request, to the relay a new flow: armed like a first one (core/rome/flowcopy).
+	str, err := a.c.Open(context.WithValue(ctx, newFlowKey{}, true), request(f.target, a.auth, f.header()))
 	if err != nil {
 		if !f.staleResume(a, gen) {
 			f.lose(err)
