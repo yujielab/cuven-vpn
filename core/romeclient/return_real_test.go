@@ -231,6 +231,9 @@ func TestReturnToQRealStack(t *testing.T) {
 			if t.Failed() {
 				return
 			}
+			if !onQ.resumed {
+				t.Fatal("the session on Q is not the resumed one: the return did not log in with the session's ticket")
+			}
 
 			// A flow opened after the move.
 			after, err := s.OpenTCP(ctx, origin)
