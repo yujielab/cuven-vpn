@@ -37,6 +37,7 @@ var builtinSwitches = map[string]*atomic.Bool{
 	"idle-keepers":    &idleKeepers,
 	"idle-sampler":    &idleSampler,  // careful resume's sampler holds no timer on an idle tunnel (careful_resume.go)
 	"rc-unpadded":     &rcUnpadded,   // no envelope padding on a backlogged reliable stream (reliable.go)
+	"smart-rcg":       &smartRCG,     // 智能's gated reliable carriage, NEG rcg (gated.go)
 	"probe-heard":     &probeOnHeard, // the reactive probe after an outage (outage_recover.go, quic-go patch 58)
 }
 

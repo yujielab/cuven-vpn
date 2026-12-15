@@ -23,5 +23,6 @@ func LabSwitches() map[string]string {
 		"wg.term-watch":               strconv.FormatBool(termWatch.Load()),
 		"wg.throttle-arm":             strconv.FormatBool(throttleStreamArm.Load()),
 		"wg.throttle-fast":            strconv.FormatBool(throttleFast.Load()),
+		"wg.smart-rcg":                strconv.FormatBool(smartRCG.Load()),
 	}
 }
