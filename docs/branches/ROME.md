@@ -62,6 +62,8 @@ There is no n≥10 measurement yet, so no lead is claimed. A smoke run gave the 
 - After an outage the session stays on carrier T.
 - The client no longer drops a received UDP payload when its reader is 64 payloads behind: each UDP socket keeps a
   backlog of up to 512 KiB (2 MiB per session) and drops the oldest beyond it (R20, unit-tested, not lab-measured).
+- On a lossy path a slow real-time UDP flow gets a repair behind every packet (`udpfec-sparse`, R21; synthetic-clock
+  unit tests only).
 - A cold start that carrier T won goes back to Q once QUIC is shown to work (`cold-return-q`, R21; fake-dialer unit
   tests only).
 - Flows on carrier Q are scheduled interactive first on both ends (`sched`, core/rome/sched; R20). In-process
