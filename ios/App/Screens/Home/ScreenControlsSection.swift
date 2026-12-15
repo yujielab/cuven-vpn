@@ -173,3 +173,42 @@ struct FoldedGroup<Content: View>: View {
         }
     }
 }
+
+/// One of 「其它」's pages opened in place: a card with its title, and when open the page's own banners and sections
+/// below it (`PanelPage` in its inline form), so no card sits inside another.
+struct FoldedPage<Content: View>: View {
+    private let title: String
+    private let value: String?
+    private let content: Content
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(_ title: String, value: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.value = value
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
+            PanelCard {
+                Button {
+                    withAnimation(reduceMotion ? nil : PanelMotion.expand) { expanded.toggle() }
+                } label: {
+                    PanelRow(PanelRowText(title: title)) {
+                        HStack(spacing: Space.xs) {
+                            if let value { PanelValueText(value) }
+                            PanelDisclosureChevron(expanded: expanded)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "已展开" : "已收起")
+            }
+            if expanded {
+                content
+                    .environment(\.panelPageInline, true)
+            }
+        }
+    }
+}

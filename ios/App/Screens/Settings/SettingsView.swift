@@ -17,13 +17,25 @@ struct OtherSection: View {
     @State private var confirmsDeletion = false
 
     var body: some View {
-        PanelSection("其它") {
-            PanelCard {
-                FoldedGroup("服务器", value: vpn.server.map { redaction.serverName($0.displayName) }) {
-                    serverRows
+        VStack(alignment: .leading, spacing: PanelMetrics.sectionGap) {
+            PanelSection("其它") {
+                PanelCard {
+                    FoldedGroup("服务器", value: vpn.server.map { redaction.serverName($0.displayName) }) {
+                        serverRows
+                    }
                 }
-                exemptionsRow
-                notificationsRow
+            }
+            // Opened in place: each page's own banners and sections, without a page of its own.
+            FoldedPage("例外网络", value: exemptionsValue.text) {
+                ExemptionsView()
+            }
+            FoldedPage("通知", value: vpn.notificationSummary) {
+                NotificationSettingsView()
+            }
+            FoldedPage("隐私说明") {
+                PrivacyView()
+            }
+            PanelCard {
                 FoldedGroup("高级") {
                     alwaysOnRow
                     allowLANRow
@@ -37,7 +49,6 @@ struct OtherSection: View {
                     appearanceRow
                 }
                 FoldedGroup("关于") {
-                    PanelLinkRow("隐私说明", route: SettingsRoute.privacy)
                     PanelLinkRow("诊断", description: "检查问题、安全组件和模型", route: SettingsRoute.diagnostics)
                     PanelLinkRow("开源许可", route: SettingsRoute.licenses)
                     PanelRow(PanelRowText(title: "版本")) {
@@ -261,26 +272,11 @@ struct OtherSection: View {
         )
     }
 
-    /// 例外网络: not part of the draft, so a code never locks it and it never needs the bar.
-    private var exemptionsRow: some View {
-        let value: String
-        var tone: PanelStrip.Tone?
-        if !vpn.exemptions.enabled {
-            value = "关"
-        } else if !vpn.exemptionsAllowed {
-            value = "未生效"
-            tone = .warning
-        } else {
-            value = "\(vpn.exemptions.rules.count) 条"
-        }
-        return PanelLinkRow("例外网络", description: "这些网站和应用不走 VPN", value: value, valueTone: tone,
-                            route: SettingsRoute.exemptions)
-    }
-
-    private var notificationsRow: some View {
-        let denied = vpn.notificationPreferences.enabled && vpn.notificationSystemStatus.authorization == .denied
-        return PanelLinkRow("通知", value: vpn.notificationSummary, valueTone: denied ? .warning : nil,
-                            route: NotificationSettingsRoute.notifications)
+    /// 例外网络's value on its folded row: 关, 未生效 or the number of rules.
+    private var exemptionsValue: (text: String, warns: Bool) {
+        if !vpn.exemptions.enabled { return ("关", false) }
+        if !vpn.exemptionsAllowed { return ("未生效", true) }
+        return ("\(vpn.exemptions.rules.count) 条", false)
     }
 
     /// 「{CFBundleShortVersionString} ({CFBundleVersion})」.
