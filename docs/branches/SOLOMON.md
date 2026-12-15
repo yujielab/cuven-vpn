@@ -103,7 +103,12 @@ The plan is RESUME-PLAN.md, in the same folder.
 2. **68 s page stall.** The client fix is 0e4b288, inside the archived latency head. It needs one independent review,
    then it goes into the next IPA with c8d3e2b1.
 3. **Two fixes to shipped 标准:**
-   - TCP-TERM streams don't arm the stall watchdog or throttle rule R1. The fix switches are on the robustness track.
+   - TCP-TERM streams didn't arm the stall watchdog or throttle rule R1. Both are now built in and on by default:
+     the watchdog as `term-watch`, and R1's windows as `throttle-arm` (r20-robustness; `CUVEN_LAB_OFF` names turn
+     them off in the lab). Unit-tested only: the lab cell that showed the bug (UDP policed to 1 Mbit/s mid-download,
+     no move to TCP in 120 s, n=10) has not been re-run with the fix.
+   - A faster path to the TCP A/B on a policer signature exists behind `wg.EnableFastThrottle`, off by default.
+     Its guard against random loss is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run.
    - The client's bb1 request overrides the relay's losstol downlink.
 4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs.
 
