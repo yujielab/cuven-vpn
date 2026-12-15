@@ -62,6 +62,9 @@ There is no n≥10 measurement yet, so no lead is claimed. A smoke run gave the 
 - After an outage the session stays on carrier T.
 - The client no longer drops a received UDP payload when its reader is 64 payloads behind: each UDP socket keeps a
   backlog of up to 512 KiB (2 MiB per session) and drops the oldest beyond it (R20, unit-tested, not lab-measured).
+- An idle session's timers are quiet (`quiet`, `quiet-relay`; R21): supervise, the uplink sampler, carrier T's watch
+  and the relay's acknowledger do not wake for ticks without work. The schedule on the wire is pinned by golden tests
+  against the previous loops. Unit tests only; the saving is not measured.
 - Flows on carrier Q are scheduled interactive first on both ends (`sched`, core/rome/sched; R20). In-process
   emulation only: a 256 KiB object beside four bulk flows, about 640 → 210–320 ms. Not lab-measured.
 

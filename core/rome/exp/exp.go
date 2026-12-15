@@ -73,6 +73,11 @@ var builtin = map[string]string{
 	// An exception to this table's criterion: built in on the owner's R20 order with in-process emulation as its
 	// only evidence (rometest TestRomeSchedShortFlowAheadOfBulk); no paired lab row exists yet.
 	"sched": "",
+	// Quiet timers (R21 efficiency-5; romeclient/quiet.go, cuventransport/rome_quiet.go): an idle session's loops
+	// do not wake for ticks without work. Nothing moves on the wire (the schedule's golden tests). An exception to
+	// this table's criterion like sched: unit tests in virtual time are its only evidence; no lab or device row.
+	"quiet":       "",
+	"quiet-relay": "",
 }
 
 var current atomic.Pointer[map[string]string]

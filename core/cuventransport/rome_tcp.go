@@ -119,6 +119,7 @@ func (s *RomeServer) serveResumableFlow(w http.ResponseWriter, r *http.Request, 
 		}
 		sess.tcp[fh.ID] = f
 		sess.mu.Unlock()
+		sess.flowOpened() // rome_quiet.go
 		go f.pump()
 	} else {
 		sess.mu.Lock()
