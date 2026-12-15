@@ -9,7 +9,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// The browser-template opening (stealth cell, 实验性, off by default; lab env CUVEN_BROWSER_OPENING=1). An opening
+// The browser-template opening (stealth cell, built in, on by default in every mode: builtin.go; lab kill-switch CUVEN_LAB_OFF=browser-opening). An opening
 // classifier reads the first datagrams of a connection: their sizes, directions and rhythm. Against headless
 // Chromium loading a page over HTTP/3 from the same server, Solomon's opening separated on single features
 // (advlab battery, in-process, AUC 1.000). The template brings the first flights to Chromium's shape, piece by
@@ -21,7 +21,7 @@ import (
 //     falls back to TCP after its QUIC attempt, as Chromium falls back to TCP. Off, Solomon keeps 1200 for exactly
 //     that path (https3.go, quicInitialPacketSize).
 //
-// The browser flight (a second switch on top of the template, off by default; lab env CUVEN_BROWSER_FLIGHT=1):
+// The browser flight (a second switch on top of the template, built in, on by default; lab kill-switch CUVEN_LAB_OFF=browser-flight):
 //
 //   - Chromium's client flight after the handshake is 2 datagrams: the padded 1250 B one that carries its Finished,
 //     then its GET (about 465 B). Solomon's was 3: the Finished's, a control-stream packet of about 40 B, and the
@@ -73,6 +73,9 @@ func chromiumGETSize() int { return chromiumGETSizes[mrand.IntN(len(chromiumGETS
 // the top decile is cut at 2 ms, so a long tail never delays the tunnel).
 var chromiumGETGaps = [...]int{14, 294, 357, 390, 453, 516, 570, 691, 824, 1042, 2000}
 
+// browserGETGap draws the time from the Finished's datagram to the GET-sized one; tests replace it.
+var browserGETGap = func() time.Duration { return drawGap(chromiumGETGaps[:]) }
+
 // drawGap draws a gap from deciles.
 func drawGap(deciles []int) time.Duration {
 	i := mrand.IntN(len(deciles) - 1)
@@ -80,16 +83,24 @@ func drawGap(deciles []int) time.Duration {
 	return time.Duration(lo+mrand.IntN(hi-lo+1)) * time.Microsecond
 }
 
+// yieldSpins bounds a yielding wait before it sleeps the rest: in real time the wait ends long before it.
+const yieldSpins = 10000
+
 // sendBrowserGET sends the flight's second datagram: a Chromium GET-sized PING, a Chromium-like gap after the
 // released Finished's datagram (patch 55's PadPing). It runs on its own goroutine, so nothing waits for it.
 func sendBrowserGET(conn interface{ PadPing(int) }) {
-	due := time.Now().Add(drawGap(chromiumGETGaps[:]))
+	due := time.Now().Add(browserGETGap())
 	// The timer's slack here is about a millisecond: sleep all but the last 1.5 ms, then yield until due, so
 	// sub-millisecond gaps keep their size. Once per connection.
 	if d := time.Until(due) - 1500*time.Microsecond; d > 0 {
 		time.Sleep(d)
 	}
-	for time.Now().Before(due) {
+	// Bounded (yieldSpins): a clock that does not advance while this spins (testing/synctest's) must not livelock it.
+	for spins := 0; time.Now().Before(due); spins++ {
+		if spins >= yieldSpins {
+			time.Sleep(time.Until(due))
+			break
+		}
 		runtime.Gosched()
 	}
 	conn.PadPing(chromiumGETSize())

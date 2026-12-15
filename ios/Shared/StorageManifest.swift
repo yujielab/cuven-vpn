@@ -59,6 +59,8 @@ enum StorageManifest {
     static let defaults: [DefaultsKey] = [
         DefaultsKey(name: "cuven.appearance", site: .app, title: "外观",
                     detail: "浅色、深色或跟随系统", holds: .setting),
+        DefaultsKey(name: "screen.romeAutomatic", site: .app, title: "智能模式（Cuven Rome）",
+                    detail: "Cuven Rome 是否由应用自动设置：开、关或未选择", holds: .setting),
         DefaultsKey(name: "RemovedSettingsNoticeShown", site: .app, title: "提示已读",
                     detail: "是否看过「旧版设置已移除」的提示", holds: .setting),
         DefaultsKey(name: "PendingCredentialWipe", site: .app, title: "待完成的删除",
@@ -121,7 +123,7 @@ enum StorageManifest {
                         detail: "已启用模块的签名数据", holds: .modules,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         KeychainService(service: "dev.cuven.vpn.mailbox", site: .both, title: "统计中转",
-                        detail: "打开「监控」时的一次请求和回复，已加密，用完即删", holds: .setting,
+                        detail: "读取统计时的一次请求和回复，已加密，用完即删", holds: .setting,
                         accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain: written by the tunnel extension in the credential's group (DECISIONS.md #7).
         KeychainService(service: "dev.cuven.vpn.session-tickets", site: .app, title: "TLS 会话票据",
@@ -133,7 +135,7 @@ enum StorageManifest {
                         holds: .secret, accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain.hints: written by the tunnel extension in the credential's group (ServerHints).
         KeychainService(service: "dev.cuven.vpn.server-hints", site: .app, title: "服务器提示",
-                        detail: "服务器在连接后告知的信息：是否允许更快的首次连接。只对应当前服务器，每次连接刷新，删除服务器时删除",
+                        detail: "服务器在连接后告知的信息：是否允许更快的首次连接（是或否），以及给出这项许可的服务器的 WireGuard 公钥（不是密钥）。服务器不再允许时清除，删除服务器时删除",
                         holds: .setting, accessibility: .afterFirstUnlockThisDeviceOnly),
         // SessionTicketKeychain.alternates: written by the tunnel extension in the credential's group.
         KeychainService(service: "dev.cuven.vpn.alternate-endpoints", site: .app, title: "备用中继地址",

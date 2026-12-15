@@ -23,8 +23,10 @@ func loadDecoySite(opts relayOptions) (*cuventransport.GeneratedSite, error) {
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		seed := make([]byte, 32)
-		rand.Read(seed)
+		// New installs seed generator v2: a leading version byte then 32 entropy bytes (cuventransport.decoySiteV2).
+		seed := make([]byte, 33)
+		seed[0] = 2
+		rand.Read(seed[1:])
 		if err := os.WriteFile(path, []byte(hex.EncodeToString(seed)+"\n"), 0o600); err != nil {
 			return nil, fmt.Errorf("-decoy-site-seed: %w", err)
 		}
@@ -36,6 +38,11 @@ func loadDecoySite(opts relayOptions) (*cuventransport.GeneratedSite, error) {
 	seed, err := hex.DecodeString(strings.TrimSpace(string(data)))
 	if err != nil {
 		return nil, errors.New("-decoy-site-seed: the file must hold the seed in hex")
+	}
+	// A legacy seed file holds 32 bytes with no version byte: read it as generator v1 by prepending the v1 byte,
+	// without rewriting the file (its modification time is the site's build date).
+	if len(seed) == 32 {
+		seed = append([]byte{1}, seed...)
 	}
 	info, err := os.Stat(path)
 	if err != nil {

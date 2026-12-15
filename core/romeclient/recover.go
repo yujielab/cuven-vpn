@@ -3,6 +3,7 @@ package romeclient
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"sync"
@@ -16,10 +17,11 @@ import (
 
 // Recovery after an outage (R18 research prototypes; every one is off unless core/rome/exp names it):
 //
-//   - recover-probe[=ms]: carrier Q's connections keep probing a silent path every ms (200) for at most
-//     probeWindow while the session has demand (a flow open, or UDP in the last second), instead of quic-go's
-//     doubling interval, and answer the first packet heard with a probe at once (quic-go patch 37). The relay's
-//     side is recover-probe-relay.
+//   - probe-heard (built in, R21): carrier Q's connections answer the first packet heard from the server while
+//     their probe timeouts run with one probe at once (quic-go patch 58), instead of at the backed-off timer. The
+//     timer itself is quic-go's: a path that is silent both ways is probed at quic-go's times and in its number.
+//     The relay's side has the same name. (recover-probe, a probe every 200 ms into an outage, was held for that
+//     fixed series and is removed.)
 //   - recover-keep: a path that is silent for deadAfter does not detach the session. The connection stays the
 //     session's while a second one is attached in the background with the usual backoff (never in 0-RTT: its
 //     session request must not leave before the old connection had its chance); whichever answers first wins. A
@@ -34,15 +36,13 @@ import (
 //   - recover-return-q[=ms]: a session that an outage moved from carrier Q to T tries Q alone again after ms (1000),
 //     then at doubling intervals, and moves back when Q attaches (returnToQ, below).
 const (
-	expProbe  = "recover-probe"
+	expProbeHeard = "probe-heard"
+
 	expKeep   = "recover-keep"
 	expFresh  = "recover-fresh"
 	expRetry  = "recover-retry"
 	expRedial = "recover-redial"
 
-	probeCeilingDefault = 200 * time.Millisecond
-	// probeWindow bounds the probing of one silent stretch: after it the interval doubles again.
-	probeWindow = 15 * time.Second
 	// retryCapDefault and retryWindow bound recover-retry: at most one attach per cap, for this long.
 	retryCapDefault = 3 * time.Second
 	retryWindow     = 30 * time.Second
@@ -66,30 +66,56 @@ func expMillis(name string, def, lo, hi time.Duration) (time.Duration, bool) {
 	return def, true
 }
 
-// probeCeiling is recover-probe's interval.
-func probeCeiling() (time.Duration, bool) {
-	return expMillis(expProbe, probeCeilingDefault, 50*time.Millisecond, 5*time.Second)
+// pingGap is the wait between two ROME_PINGs while flows are active: uniform over 0.5 to 1.5 s, 1 s on average
+// (it was exactly 1 s: a fixed beat on an otherwise silent path).
+func pingGap() time.Duration {
+	return 500*time.Millisecond + time.Duration(rand.Int64N(int64(time.Second)))
 }
 
-// demandCarrier is a carrier that probes a silent path only while told the session has demand (recover-probe).
-type demandCarrier interface{ SetDemand(on bool) }
+// pinger says when the next ROME_PING is due. Gaps are counted from the last due time, not from the tick that
+// noticed it, so the coarse ticks that poll it do not stretch the average.
+//
+// A ping that got no answer is followed sooner: with gaps of up to 1.5 s (1.75 s on a 250 ms tick) and deadAfter
+// at 3 s, one PING or PONG lost on a slow path (a 600 ms round trip) would leave no time for the next one's answer
+// and the path would be declared dead. While nothing has arrived since the last ping, the next goes after
+// 0.5 to 1 s, whatever gap was drawn.
+type pinger struct {
+	next  time.Time
+	gap   func() time.Duration // a test's draws; nil: pingGap
+	sent  time.Time            // the last ping
+	retry time.Duration        // how long that ping may stay unanswered before the next goes
+}
 
-// heardCounter is a carrier that counts what it received from the server: packets on Q, bytes on T (recover-keep).
-type heardCounter interface{ Received() uint64 }
-
-// setDemand tells a's carrier whether the session has demand.
-func (a *attachment) setDemand(on bool) {
-	if d, ok := a.c.(demandCarrier); ok {
-		d.SetDemand(on)
+func (p *pinger) draw() time.Duration {
+	if p.gap != nil {
+		return p.gap()
 	}
+	return pingGap()
 }
 
-func (a *attachment) received() uint64 {
-	if h, ok := a.c.(heardCounter); ok {
-		return h.Received()
+// due reports whether a ping goes now; heard is when the server's last capsule arrived.
+func (p *pinger) due(now, heard time.Time) bool {
+	if p.next.IsZero() || now.Sub(p.next) > 2*time.Second { // the first, or after a pause: count from now
+		p.next, p.sent = now.Add(p.draw()), time.Time{}
+		return false
 	}
-	return 0
+	if !p.sent.IsZero() && !heard.After(p.sent) && now.Sub(p.sent) >= p.retry && now.Before(p.next) {
+		p.next = now // unanswered: do not wait out the gap
+	}
+	if now.Before(p.next) {
+		return false
+	}
+	p.next = p.next.Add(p.draw())
+	p.sent, p.retry = now, 500*time.Millisecond+time.Duration(rand.Int64N(int64(500*time.Millisecond)))
+	return true
 }
+
+// life is when the server last answered on a: the last capsule on the session's stream (a PONG, a flow
+// acknowledgement), read as it arrives. Nothing else counts. A QUIC packet alone does not: an ACK-only packet can
+// answer a probe from a server that has lost the session, or acknowledge late something sent before the outage.
+// A flow's bytes do not either: what the device reads now can have arrived before the outage and waited in the
+// stream's buffer for a slow reader, so counting them stood the standby down on a dead path, over and over.
+func (a *attachment) life() time.Time { return time.Unix(0, a.pong.Load()) }
 
 // demand reports whether something waits for the session: a flow, recent UDP, or an open waiting for an attachment.
 func (s *Session) demand() bool { return s.waiting.Load() > 0 || s.active() }
@@ -191,7 +217,7 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 			}
 		}
 	})
-	since, heard := s.cfg.Now(), a.received()
+	since := s.cfg.Now()
 	ticker := time.NewTicker(standbyTick)
 	defer ticker.Stop()
 	dead, gone := a.dead, a.c.Done()
@@ -203,6 +229,11 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 		}
 	}
 	var pingID, ticks uint64
+	var pings pinger
+	// A ping at once: the stand-down needs the server's answer on the session's stream, and the next due ping can
+	// be a second and a half away.
+	pingID++
+	a.post(rome.AppendPing(nil, rome.CapsulePing, 1<<32|pingID, randomPadding(16)))
 	for {
 		select {
 		case r := <-done:
@@ -245,7 +276,7 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 				continue
 			}
 			ticks++
-			if !stood && (a.received() != heard || time.Unix(0, a.pong.Load()).After(since)) && gate.standDown() {
+			if !stood && a.life().After(since) && gate.standDown() {
 				// The path is back on the connection the session has: keep it, drop the other.
 				stood = true
 				a.pong.Store(s.cfg.Now().UnixNano())
@@ -253,9 +284,8 @@ func (s *Session) standby(a *attachment) (*attachment, bool) {
 			}
 			if ticks%uint64(tick/standbyTick) == 0 {
 				s.sendAcks(a)
-				a.setDemand(s.demand())
 			}
-			if ticks%uint64(pingTicks*tick/standbyTick) == 0 {
+			if pings.due(s.cfg.Now(), a.life()) {
 				pingID++
 				a.post(rome.AppendPing(nil, rome.CapsulePing, 1<<32|pingID, randomPadding(16)))
 			}
@@ -374,6 +404,13 @@ func dialTCP(ctx context.Context, cfg *Config, d *net.Dialer, addr string) (net.
 // alone again in the background: the first try ms (1000) after T was installed, then at doubling intervals, at most
 // returnTries times. A Q connection that attaches resumes the session on itself (the server then ends T's with
 // GOAWAY 3); a failed try leaves T in place. A path change forgets that Q worked. Cost: one QUIC handshake per try.
+// cold-return-q (built in, R21): a session that carrier T won at its start goes back to Q as well, once QUIC is
+// shown to work on the network (the race's losing Q completed its handshake within the grace, or a 0-RTT flight on
+// Q merely went unheard), and the race's head start is never shorter than one lost Initial takes to repair
+// (race.go, headStart). On a lossy path a QUIC handshake that lost a datagram or two used to hand the whole session
+// to TCP. It needs recover-return-q. Cost: recover-return-q's, one QUIC handshake per try.
+const expColdReturnQ = "cold-return-q"
+
 const (
 	expReturnQ     = "recover-return-q"
 	returnFirstDef = time.Second
@@ -392,19 +429,195 @@ func (s *Session) noteCarrier(a *attachment) {
 	}
 }
 
+// proveQUIC is Config.quicProven: a carrier Q connection completed its handshake on this network although carrier
+// T won the race (a cold start whose QUIC handshake lost a datagram or two).
+func (s *Session) proveQUIC() { s.proveQUICOn(s.quicGen()) }
+
+// quicGen is the path's generation: forgetQUIC starts a new one at every path change. A race carries the
+// generation it started in (attachWith), and what it reports later about an earlier path's QUIC is ignored.
+func (s *Session) quicGen() uint64 {
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	return s.qGen
+}
+
+// proveQUICOn is proveQUIC from a race that started in generation gen.
+func (s *Session) proveQUICOn(gen uint64) {
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	if gen != s.qGen {
+		return // the path changed since: that network's QUIC proves nothing about this one's
+	}
+	select {
+	case <-s.qProof:
+	default:
+		close(s.qProof)
+	}
+}
+
+// quicProof closes once QUIC is shown to work on the current network.
+func (s *Session) quicProof() <-chan struct{} {
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	return s.qProof
+}
+
+// forgetQUIC forgets, at a path change, everything the last network showed about QUIC.
+func (s *Session) forgetQUIC() {
+	s.qSeen.Store(false)
+	s.qTried.Store(false)
+	s.qTriedLeft.Store(0)
+	s.qProofMu.Lock()
+	s.qGen++
+	s.qProof = make(chan struct{})
+	s.qProofMu.Unlock()
+	s.dropSpare()
+}
+
+// cold-keep-q (built in, R21; needs cold-return-q): the carrier Q connection that lost a cold start's race to T
+// but completed its handshake within the grace is kept instead of closed, and returnToQ moves the session onto it
+// at once: no second QUIC handshake and no wait for the first try. A kept connection that nothing adopts within
+// spareHold is closed, as it used to be at once; so is one left when the path changes or the session ends.
+const (
+	expColdKeepQ = "cold-keep-q"
+	spareHold    = 3 * time.Second
+)
+
+// spareQ is a kept carrier Q connection and the way to give its receive-window limit to the attachment that
+// adopts it (race.go, windowRef).
+type spareQ struct {
+	c      Carrier
+	rebind func(limit func() (uint64, bool))
+	timer  *time.Timer
+}
+
+// spareKey is the context key under which attachWith finds the connection to adopt.
+type spareKey struct{}
+
+// keepQUIC is Config.keepQUIC: the session takes c unless the switches are off, it already holds one, or it ended.
+func (s *Session) keepQUIC(c Carrier, rebind func(limit func() (uint64, bool))) bool {
+	return s.keepQUICOn(s.quicGen(), c, rebind)
+}
+
+// keepQUICOn is keepQUIC from a race that started in generation gen: a connection made on an earlier path is not
+// kept (the race closes it).
+func (s *Session) keepQUICOn(gen uint64, c Carrier, rebind func(limit func() (uint64, bool))) bool {
+	if !exp.On(expColdKeepQ) || !exp.On(expColdReturnQ) || s.ctx.Err() != nil {
+		return false
+	}
+	if _, on := expMillis(expReturnQ, returnFirstDef, 100*time.Millisecond, time.Minute); !on {
+		return false // nothing would adopt it
+	}
+	s.qProofMu.Lock()
+	defer s.qProofMu.Unlock()
+	if s.qSpare != nil || gen != s.qGen {
+		return false
+	}
+	sp := &spareQ{c: c, rebind: rebind}
+	sp.timer = time.AfterFunc(spareHold, func() {
+		s.qProofMu.Lock()
+		mine := s.qSpare == sp
+		if mine {
+			s.qSpare = nil
+		}
+		s.qProofMu.Unlock()
+		if mine {
+			_ = c.Close() // nothing adopted it: an idle connection is not held
+		}
+	})
+	s.qSpare = sp
+	return true
+}
+
+// takeSpare hands the kept connection to its adopter, if one is held and alive.
+func (s *Session) takeSpare() *spareQ {
+	s.qProofMu.Lock()
+	sp := s.qSpare
+	s.qSpare = nil
+	s.qProofMu.Unlock()
+	if sp == nil {
+		return nil
+	}
+	sp.timer.Stop()
+	select {
+	case <-sp.c.Done():
+		return nil
+	default:
+		return sp
+	}
+}
+
+// dropSpare closes the kept connection, if any.
+func (s *Session) dropSpare() {
+	s.qProofMu.Lock()
+	sp := s.qSpare
+	s.qSpare = nil
+	s.qProofMu.Unlock()
+	if sp != nil {
+		sp.timer.Stop()
+		_ = sp.c.Close()
+	}
+}
+
 // returnToQ starts recover-return-q's tries for a, an attachment on carrier T: ready closes when a Q attachment is
 // waiting in s.returned. stop ends the tries and waits for them, so run sees every attachment they made.
+//
+// The tries need a reason to think QUIC works here: carrier Q carried the session on this network (qSeen), or,
+// for a session that T won at its start, the losing Q connection completed its handshake within the race's grace
+// (quicProof), or a 0-RTT flight on Q merely went unheard before T took over (qTried). The last is the weakest:
+// the same silence marks the network as blocking QUIC, so it buys returnTries tries in all for the network (until
+// the path changes), not for every T attachment. A network remembered as blocking QUIC, or whose Q dial failed or
+// stayed silent through the grace, gives none of them: T stays, no tries.
 func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) {
 	first, ok := expMillis(expReturnQ, returnFirstDef, 100*time.Millisecond, time.Minute)
 	order := carrierOrder(&s.cfg)
-	if !ok || a.c.Kind() != CarrierT || !s.qSeen.Load() || len(order) == 0 || order[0] != CarrierQ {
+	if !ok || a.c.Kind() != CarrierT || len(order) == 0 || order[0] != CarrierQ {
 		return nil, func() {}
 	}
+	if !s.qSeen.Load() && !exp.On(expColdReturnQ) {
+		return nil, func() {} // cold-return-q=off: only a session that Q carried goes back, as before R21
+	}
+	proof := s.quicProof()
 	ctx, cancel := context.WithCancel(s.ctx)
 	ch, exited := make(chan struct{}), make(chan struct{})
 	var trying atomic.Bool
 	crash.Go("romeclient.returnToQ", func() {
 		defer close(exited)
+		if !s.qSeen.Load() && !s.qTried.Load() {
+			// T won this session's race: wait for the losing Q's verdict (race.go, settleQUIC), which comes within
+			// quicGrace when QUIC works and never when it does not.
+			select {
+			case <-proof:
+			case <-ctx.Done():
+				return
+			}
+		}
+		s.awaitTicket(ctx, a) // the ticket that names this session, so that the return resumes it
+		if ctx.Err() != nil {
+			return
+		}
+		if sp := s.takeSpare(); sp != nil && !s.canResume() {
+			_ = sp.c.Close() // nothing to resume the session's flows with: the timed tries look again later
+		} else if sp != nil {
+			// The race's own Q connection (cold-keep-q): the session moves onto it now.
+			trying.Store(true)
+			next, err := s.attachSpare(ctx, sp)
+			trying.Store(false)
+			if err == nil && !s.movable(next) {
+				next.kill()
+			} else if err == nil {
+				if ctx.Err() != nil {
+					next.kill()
+					return
+				}
+				s.mu.Lock()
+				s.returned = next
+				s.mu.Unlock()
+				close(ch)
+				return
+			}
+			// It died, or was refused: the timed tries dial as before.
+		}
 		wait := first
 		for range returnTries {
 			t := time.NewTimer(wait)
@@ -415,10 +628,23 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 			case <-t.C:
 			}
 			wait *= 2
+			if !s.canResume() {
+				continue // the session has flows and no ticket to resume them with: T keeps them
+			}
+			if !s.qSeen.Load() && !proven(proof) && s.qTriedLeft.Add(-1) < 0 {
+				// The only reason to try is an unheard 0-RTT flight (qTried), and that mark's tries are spent. An
+				// unheard flight also marks the network as blocking QUIC, and on one that does block it every T
+				// attachment would otherwise start returnTries more dials into the void.
+				return
+			}
 			trying.Store(true)
 			next, err := s.attachOnly(ctx, CarrierQ)
 			trying.Store(false)
 			if err != nil {
+				continue
+			}
+			if !s.movable(next) {
+				next.kill() // a new session on Q would reset the flows T carries
 				continue
 			}
 			if ctx.Err() != nil { // supervise returned meanwhile: run attaches as usual
@@ -452,6 +678,81 @@ func (s *Session) returnToQ(a *attachment) (ready <-chan struct{}, stop func()) 
 	}
 }
 
+// The return to Q moves a session whose carrier T works: it must not cost the session its flows. A Q attachment
+// takes the session over only when the server resumed the session on it (its flows then resume, spec §8.2) or the
+// session has nothing a new session would reset. Without a ticket nothing can be resumed (高安全模式 keeps none):
+// a session with flows is then not even tried.
+
+// awaitTicket waits, for a bounded time, until a ticket issued on a (the attachment the session is on) is in the
+// store. The relay writes its ROME_TICKET in a flush of its own after the session's 200, so right after a is
+// installed the store can still be empty, or hold only an older ticket: on a lossy path the capsule can be a
+// retransmission late. A return that left before it would log in with the key (a new session: refused over
+// flows, wasted without) or spend an old ticket. The wait is one remembered round trip and 200 ms, at most
+// ticketWaitMax; a session that keeps no tickets does not wait.
+func (s *Session) awaitTicket(ctx context.Context, a *attachment) {
+	if _, none := s.tickets.(noTickets); none || a.ticketAt.Load() != 0 {
+		return
+	}
+	rtt := carrierMemory.RTT(s.cfg.Network)
+	if rtt <= 0 {
+		rtt = ticketWaitRTT
+	}
+	deadline := time.NewTimer(min(rtt+200*time.Millisecond, ticketWaitMax))
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for a.ticketAt.Load() == 0 {
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			return
+		case <-ctx.Done():
+			return
+		case <-a.c.Done():
+			return
+		}
+	}
+}
+
+const (
+	ticketWaitRTT = 300 * time.Millisecond // the round trip assumed when the network's is not remembered
+	ticketWaitMax = time.Second
+)
+
+// hasFlows reports whether the session carries flows (TCP, or UDP sent lately).
+func (s *Session) hasFlows() bool {
+	s.mu.Lock()
+	n := len(s.flows)
+	s.mu.Unlock()
+	return n > 0 || s.active()
+}
+
+// canResume reports whether a return try is worth making: the session has no flows to lose, or a ticket to resume
+// them with (taken and put back: the try takes it again).
+func (s *Session) canResume() bool {
+	if !s.hasFlows() {
+		return true
+	}
+	t, _, ok := s.tickets.Take()
+	if ok && t != nil {
+		s.tickets.Put(*t)
+	}
+	return ok && t != nil
+}
+
+// movable reports whether next may take the session over from T.
+func (s *Session) movable(next *attachment) bool { return next.resumed || !s.hasFlows() }
+
+// proven reports whether proof is closed.
+func proven(proof <-chan struct{}) bool {
+	select {
+	case <-proof:
+		return true
+	default:
+		return false
+	}
+}
+
 // takeReturned is the Q attachment returnToQ left for run, if any.
 func (s *Session) takeReturned() *attachment {
 	s.mu.Lock()
@@ -459,6 +760,13 @@ func (s *Session) takeReturned() *attachment {
 	a := s.returned
 	s.returned = nil
 	return a
+}
+
+// attachSpare attaches the session on the kept connection sp, as attachOnly does on one it dials. A failed attach
+// closes the connection (attachWith does).
+func (s *Session) attachSpare(ctx context.Context, sp *spareQ) (*attachment, error) {
+	ticket, _, _ := s.tickets.Take()
+	return s.attachWith(context.WithValue(ctx, spareKey{}, sp), ticket, nil, false, CarrierQ, nil)
 }
 
 // attachOnly attaches the session on carrier kind alone, never in 0-RTT, with a ticket when one is kept (a spent

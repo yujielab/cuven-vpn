@@ -133,7 +133,26 @@ type tcpTermSession struct {
 	closed  bool
 	// udp is set when the session was granted utm (UDP-TERM, udp_term.go).
 	udp atomic.Pointer[udpTermGrant]
+	// repeat is set when the session was granted dup (LOSSY-E): each CONNECT stream's first TCPTermRepeat bytes are sent
+	// once more, FlowDupSpacing after they left (quic-go patch 38), as the flow-start WireGuard messages are.
+	repeat atomic.Bool
 }
+
+// TCPTermRepeat is how much of a TCP-TERM stream's start is sent twice under dup, each way: the CONNECT request
+// with the first bytes of the app's data, and the 200 with the first bytes of the destination's answer. Its 1200 B
+// are one packet's worth: the flight a warm connect waits on, whose loss would otherwise cost a loss-detection
+// round trip or a PTO. 0 turns the copy off (the in-process A/B, wg TestWarmLossLab).
+var TCPTermRepeat = func() *atomic.Int64 { var n atomic.Int64; n.Store(1200); return &n }()
+
+// TCPTermRepeatCopies is how many copies each of those bytes gets, each 8–15 ms after the one before: 2 (in process,
+// 80 ms, 10 % loss, n=400 paired: 92 → 88 ms, tails over 1.5 RTT 16 → 3; 3 % loss unchanged).
+var TCPTermRepeatCopies = func() *atomic.Int64 { var n atomic.Int64; n.Store(2); return &n }()
+
+// TCPTermRepeatBusy skips a copy when the connection sent more than this many bytes between the first copy and the
+// copy's time (8–15 ms): about 6 full packets, far more than a lone flight's, and less than a link-bound page load
+// sends in that window at a few Mbit/s, which pays for every repeated byte and detects its losses from the packets
+// that follow anyway.
+const TCPTermRepeatBusy = 8 << 10
 
 type termStream struct {
 	last   atomic.Int64 // Unix nanoseconds of the last byte either way
@@ -245,6 +264,7 @@ func (s *tcpTermSession) admit(st *termStream) bool {
 	s.streams[st] = struct{}{}
 	t.holders[s] = struct{}{}
 	t.active.Add(1)
+	t.counters.raise(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPSessionPeak }, uint64(len(s.streams)))
 	return true
 }
 
@@ -347,6 +367,12 @@ func (s *tcpTermSession) serveConnectTCP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	t.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPStreams })
+	if n := TCPTermRepeat.Load(); n > 0 && s.repeat.Load() {
+		if q := stream.QUICStream(); q != nil {
+			q.SetRepeat(int(n), FlowDupSpacing, TCPTermRepeatBusy)
+			q.SetRepeatCopies(int(TCPTermRepeatCopies.Load()))
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 	if http.NewResponseController(w).Flush() != nil {
 		return

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/yujielab/cuven-vpn/core/chrometls"
+	"github.com/yujielab/cuven-vpn/core/internal/idletick"
 	"github.com/yujielab/cuven-vpn/core/rome"
 )
 
@@ -99,7 +100,7 @@ func dialT(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 			_ = uc.Close()
 			return nil, errors.New("romeclient: the server did not negotiate X25519MLKEM768")
 		}
-		if cc, err = chrometls.NewHTTP2ClientConnWindow(uc, maxReceiveWindow); err != nil {
+		if cc, err = chrometls.NewHTTP2ClientConnWindow(uc, int(receiveWindowCap())); err != nil {
 			_ = uc.Close()
 			return nil, err
 		}
@@ -159,8 +160,8 @@ func (p prefixedCache) Put(key string, cs *tls.ClientSessionState) {
 func newH2ClientConn(c net.Conn) (*http2.ClientConn, error) {
 	// x/net/http2 takes receive windows only from a net/http Transport's HTTP2Config; this one never dials.
 	carrier := &http.Transport{HTTP2: &http.HTTP2Config{
-		MaxReceiveBufferPerConnection: maxReceiveWindow,
-		MaxReceiveBufferPerStream:     maxReceiveWindow,
+		MaxReceiveBufferPerConnection: int(receiveWindowCap()),
+		MaxReceiveBufferPerStream:     int(receiveWindowCap()),
 	}}
 	transport, err := http2.ConfigureTransports(carrier)
 	if err != nil {
@@ -175,20 +176,27 @@ func newH2ClientConn(c net.Conn) (*http2.ClientConn, error) {
 
 // watch closes done once the HTTP/2 connection can take no more requests (closed, GOAWAY, or a broken transport).
 func (t *tCarrier) watch() {
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for range tick.C {
-		if st := t.cc.State(); st.Closed || st.Closing {
+	stop := make(chan struct{})
+	// Quiet timers (quiet.go): with only the session stream open the period doubles, up to quietWatchMax.
+	idletick.Run(stop, tWatchEvery, quietBackoff(quietWatchMax, &watchFires), func(time.Time) bool {
+		st := t.cc.State()
+		if st.Closed || st.Closing {
 			_ = t.Close()
-			return
+			close(stop)
+			return false
 		}
 		select {
 		case <-t.done:
-			return
+			close(stop)
+			return false
 		default:
 		}
-	}
+		return st.StreamsActive > 1 || st.StreamsPending > 0 || st.StreamsReserved > 0
+	})
 }
+
+// tWatchEvery is watch's period while flows are open.
+const tWatchEvery = 250 * time.Millisecond
 
 func (t *tCarrier) Kind() CarrierKind                  { return CarrierT }
 func (t *tCarrier) Exporter() rome.Exporter            { return t.exporter }

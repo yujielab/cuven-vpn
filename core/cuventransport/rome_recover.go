@@ -10,18 +10,24 @@ import (
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
 )
 
-// recover-probe-relay[=ms] (R18 research prototype, off unless -rome-exp names it; the client's side is
-// romeclient's recover-probe): the relay's QUIC connections that carry a Rome session keep probing a silent client
-// every ms (200) for at most romeProbeWindow after the first unanswered probe, instead of quic-go's doubling
-// interval, and answer the first packet heard from the client with a probe at once (quic-go patch 37). A download
-// then goes on within a probe interval of the path's return, not at the next doubled probe. Every other connection
-// of the listener (Cuven Solomon, visitors) keeps quic-go's backoff: the ceiling is configured for the listener and
-// armed per connection, when the session request is authorized.
-const (
-	romeProbeExp     = "recover-probe-relay"
-	romeProbeDefault = 200 * time.Millisecond
-	romeProbeWindow  = 10 * time.Second
-)
+// probe-heard (built in, R21; the client's side has the same name): the QUIC connection of an admitted Rome session
+// answers the first 1-RTT packet heard from the client while this side's probe timeouts run with one probe at once
+// (quic-go patch 58), as Cuven Solomon's sessions do (solomonProbeOnHeard, outage_recover.go, where the residual
+// tell is described: an observer who drops only relay to client sees one probe per packet heard instead of the
+// timer's). The timer is quic-go's: a silent client is probed at quic-go's times and in its number. Every other
+// connection of the listener (visitors, the decoy, probers) stays as upstream. It replaces recover-probe-relay, a
+// probe every 200 ms into an outage, which was held for that fixed series and is removed.
+const romeProbeHeardExp = "probe-heard"
+
+// romeArmProbe is how romeProbeOnHeard arms a connection; tests replace it to see which connections are armed.
+var romeArmProbe = func(conn *quic.Conn) { conn.SetProbeOnHeard(true) }
+
+// romeProbeOnHeard arms the reactive probe on the connection of an admitted Rome session.
+func romeProbeOnHeard(conn *quic.Conn) {
+	if conn != nil && exp.On(romeProbeHeardExp) {
+		romeArmProbe(conn)
+	}
+}
 
 // recover-swift-relay (R18 research prototype, off unless -rome-exp names it): when a session moves to a new
 // connection while the old one is still open, the old one is closed romeSwiftWait after its ROME_GOAWAY was handed
@@ -80,23 +86,4 @@ func romeReplacedWait() time.Duration {
 		return romeSwiftWait
 	}
 	return romeGoAwayWait
-}
-
-// romeProbeCeiling is the experiment's interval and whether it is on.
-func romeProbeCeiling() (time.Duration, bool) {
-	v, ok := exp.Value(romeProbeExp)
-	if !ok {
-		return 0, false
-	}
-	if n, err := strconv.Atoi(v); err == nil && n >= 50 && n <= 5000 {
-		return time.Duration(n) * time.Millisecond, true
-	}
-	return romeProbeDefault, true
-}
-
-// romeProbeDemand arms or disarms the ceiling on one connection; nothing without the experiment.
-func romeProbeDemand(conn *quic.Conn, on bool) {
-	if conn != nil && exp.On(romeProbeExp) {
-		conn.SetProbeDemand(on)
-	}
 }

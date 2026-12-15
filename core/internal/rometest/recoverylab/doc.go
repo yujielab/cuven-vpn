@@ -16,7 +16,7 @@
 //
 // It needs Linux, root, iproute2 and /dev/net/tun, and runs only with its build tag:
 //
-//	cd core && CUVEN_RECOVERY_EXP=recover-probe go test -tags recoverylab -count=1 -v -run 'Reconnect|Blackout' ./internal/rometest/recoverylab
+//	cd core && CUVEN_RECOVERY_EXP=probe-heard=off go test -tags recoverylab -count=1 -v -run 'Reconnect|Blackout' ./internal/rometest/recoverylab
 //
 // CUVEN_RECOVERY_EXP is the experiment set (core/rome/exp; client and relay share the process), CUVEN_RECOVERY_CARRIER
 // q, t or empty (the link's order), CUVEN_RECOVERY_RUNS the runs per cell (default 3), CUVEN_RECOVERY_OUTAGE the

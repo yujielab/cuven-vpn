@@ -10,6 +10,7 @@ import (
 // The goodput switches change carrier Q's QUIC configuration only when named.
 func TestGoodputSwitches(t *testing.T) {
 	t.Cleanup(func() { exp.Set(""); quic.SetMaxReceivePacketSize(0) })
+	exp.Set("builtin=off")
 	var off quic.Config
 	applyGoodputSwitches(&off)
 	if off.MaxPacketSize != 0 || off.FastPMTUD || off.AckDecimation {

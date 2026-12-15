@@ -91,6 +91,16 @@ enum ModeChoice: String, CaseIterable, Identifiable, Sendable {
 
     func line(solomon: Bool) -> String { solomon ? line : romeLine }
 
+    /// The 模式 row's help (APP.md: one line, about 20 characters). The full `line(solomon:)` stays on each
+    /// choice in the menu, where the mode is chosen, so what the server can see is never dropped.
+    func shortLine(solomon: Bool) -> String {
+        switch self {
+        case .standard: solomon ? "最快，服务器替你连接网站" : "最快，服务器能看到你访问的网站"
+        case .smart: solomon ? "只转发加密数据，自动调节" : romeLine
+        case .high: solomon ? "最严格，连接稍慢" : "最严格，服务器仍能看到访问的网站"
+        }
+    }
+
     /// One plain line: what the mode protects and what it costs.
     var line: String {
         switch self {

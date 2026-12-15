@@ -57,6 +57,11 @@ type Config struct {
 	// trailed BBRv1 by 25–40 % for reasons the simulation does not reproduce, so the default keeps BBRv1's model.
 	OwnCore bool
 
+	// NoLossBook turns the loss book off (lossbook.go, R21): spurious losses are not refunded, an outage's rounds
+	// are learned like any other, and BBR1's loss probe is judged at once. Read when the controller is built. The
+	// book is on by default on unit-test evidence only; this is the way back to the learning before it.
+	NoLossBook bool
+
 	// The fields below tune BBR1 only, and are zero for every sender that existed before Cuven Rome's (NewQUIC with
 	// the Default configuration): Rome's loss-tolerant flavours set them (core/internal/cc/romecc).
 
@@ -229,12 +234,20 @@ type Controller struct {
 
 	inflight    int
 	initialCwnd int
+
+	// book refunds spurious losses and keeps outages out of the floor (lossbook.go).
+	book lossBook
+	// pub is the raw floor for readers off the run loop (floorsource.go).
+	pub floorPub
 }
 
 var _ congestion.AppLimitedAware = (*Controller)(nil)
 
 // New returns a controller with cfg, started by the connection (Start).
-func New(cfg Config) *Controller { return &Controller{cfg: cfg.withDefaults()} }
+func New(cfg Config) *Controller {
+	cfg = cfg.withDefaults()
+	return &Controller{cfg: cfg, book: lossBook{off: cfg.NoLossBook}}
+}
 
 // Default is the configuration NewQUIC uses (the zero value: every default). A lab knob: set it before connections
 // install the controller (QueueBackoff, NoAckHeight, NoCompensation are the A/B arms).
@@ -244,10 +257,27 @@ var Default Config
 // BBR1 (BBRv1 with the loss compensation), or the own-core Controller with Default.OwnCore. Both are
 // AmbientLossSetters.
 func NewQUIC() congestion.Controller {
-	if Default.OwnCore {
-		return New(Default)
+	cfg := DefaultConfig()
+	if cfg.OwnCore {
+		return New(cfg)
 	}
-	return NewBBR1(Default)
+	return NewBBR1(cfg)
+}
+
+// lossBookOff is SetLossBook's switch.
+var lossBookOff atomic.Bool
+
+// SetLossBook turns the loss book on (the default) or off for the senders built from the Default configuration
+// from now on: Cuven Solomon's (NewQUIC, and solcc's, which starts from DefaultConfig). A sender that is already
+// built keeps what it was built with. Safe from any goroutine. Cuven Rome's senders have their own configuration
+// and switch (romecc, "cc-lossbook").
+func SetLossBook(on bool) { lossBookOff.Store(!on) }
+
+// DefaultConfig is Default with SetLossBook's switch applied.
+func DefaultConfig() Config {
+	cfg := Default
+	cfg.NoLossBook = cfg.NoLossBook || lossBookOff.Load()
+	return cfg
 }
 
 // SetAmbientLoss gives the controller an outside measure of the path's random loss (a fraction, 0 to 1), such as
@@ -273,9 +303,11 @@ func (c *Controller) floorEff() float64 {
 // Start (re)starts the controller on installation and after a path migration.
 func (c *Controller) Start(s congestion.State) {
 	hint := c.hint.Load()
+	notify := c.pub.notify.Load() // a reader's subscription outlives a restart (a path migration)
 	cfg := c.cfg
-	*c = Controller{cfg: cfg, rtt: s.RTT, mss: max(s.MaxDatagramSize, 1200)}
+	*c = Controller{cfg: cfg, rtt: s.RTT, mss: max(s.MaxDatagramSize, 1200), book: lossBook{off: cfg.NoLossBook}}
 	c.hint.Store(hint)
+	c.pub.notify.Store(notify)
 	c.ring = make([]pkt, initialRing)
 	for i := range c.ring {
 		c.ring[i].pn = -1
@@ -378,9 +410,28 @@ func (c *Controller) OnCongestionEvent(_ int64, ecn bool) {
 
 func (c *Controller) OnPacketAcked(int64, int) {}
 
-func (c *Controller) OnSpuriousLoss(int64) {}
+// OnSpuriousLoss takes a loss that was only a late packet back out of the loss model (lossbook.go).
+func (c *Controller) OnSpuriousLoss(pn int64) {
+	e, ok := c.book.refund(pn)
+	if !ok {
+		return
+	}
+	switch int64(e.round) {
+	case c.round:
+		c.roundLost -= int(e.bytes)
+		c.roundAcked += int(e.bytes)
+	case c.round - 1:
+		if f, ok := c.book.refundPrev(int(e.bytes), c.cfg.MaxLoss); ok {
+			c.floor = f
+		}
+	}
+	if e.probe && c.probeLost > 0 {
+		c.probeLost--
+		c.probeAcked++
+	}
+}
 
-func (c *Controller) OnPTO(time.Time) {}
+func (c *Controller) OnPTO(time.Time) { c.book.pto() }
 
 func (c *Controller) SetMaxDatagramSize(size int) {
 	if size > 0 {
@@ -404,6 +455,9 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 		resolved    int
 	)
 	ackedBytes := 0
+	if len(e.Acked) > 0 {
+		c.book.acked()
+	}
 	for _, a := range e.Acked {
 		p, ok := c.take(a.PacketNumber)
 		if !ok {
@@ -457,6 +511,7 @@ func (c *Controller) OnAckEvent(e congestion.AckEvent) {
 		if probe {
 			c.probeLost++
 		}
+		c.book.lost(l.PacketNumber, l.Bytes, int(c.round), probe)
 	}
 	c.inflight = max(e.PriorInFlight-resolved, 0)
 	c.updateAckHeight(e.Time, ackedBytes)
@@ -536,7 +591,6 @@ func (c *Controller) endRound() {
 		c.roundAcked, c.roundLost, c.roundPkts, c.roundRTTSum, c.roundRTTN, c.roundCE = 0, 0, 0, 0, 0, false
 		c.roundRTTMin = 0
 	}()
-	c.floor *= floorDecay
 	queued, clear := false, false
 	if c.roundRTTN > 0 && c.minRTT > 0 {
 		// The round's smallest RTT sample is its standing queue: receivers delay ACKs (QUIC's max_ack_delay, up to
@@ -545,6 +599,20 @@ func (c *Controller) endRound() {
 		queued = standing > c.minRTT/4+2*time.Millisecond
 		clear = standing <= c.minRTT/8+2*time.Millisecond
 	}
+	// A queue-free round's loss is the path's, not the bottleneck's. Startup and probe-up rounds are left out: their
+	// overshoot is ours. An outage's rounds are not learned, and the round before one is unlearned (lossbook.go).
+	eligible := c.roundPkts >= minRoundPackets && clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1
+	pathLoss, learn, undo := c.book.judge(c.roundAcked, c.roundLost, eligible, c.cfg.MaxLoss)
+	if undo {
+		c.floor = c.book.prev.before
+	}
+	c.floor *= floorDecay
+	before := c.floor
+	if learn {
+		c.floor += floorAlpha * (math.Min(pathLoss, c.cfg.MaxLoss) - c.floor)
+	}
+	c.book.close(c.roundAcked, c.roundLost, learn, before, c.floor, floorAlpha, false)
+	c.pub.publish(c.floor, learn, time.Time{}, time.Time{})
 	if queued {
 		c.queueRounds++
 	} else {
@@ -555,11 +623,6 @@ func (c *Controller) endRound() {
 		loss := float64(c.roundLost) / float64(c.roundAcked+c.roundLost)
 		f := c.floorEff()
 		excess := loss > 1.5*f+c.cfg.Margin
-		// A queue-free round's loss is the path's, not the bottleneck's. Startup and probe-up rounds are left
-		// out: their overshoot is ours.
-		if clear && c.mode == modeCruise && cycleGains[c.cycle] <= 1 {
-			c.floor += floorAlpha * (math.Min(loss, c.cfg.MaxLoss) - c.floor)
-		}
 		if excess && clear {
 			c.excessRounds++
 		} else {

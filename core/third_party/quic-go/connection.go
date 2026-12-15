@@ -142,6 +142,9 @@ const (
 //   - [StatelessResetError]: when we receive a stateless reset
 //   - [VersionNegotiationError]: returned by the client, when there's no version overlap between the peers
 type Conn struct {
+	dueDataHooks []*ReceiveStream // Cuven: patch 51 (cuven_datahook.go)
+
+	cuvenTailRate, cuvenTailBurst atomic.Int64 // Cuven: patch 40 (rate as float64 bits)
 	// Cuven: patch 32. cuvenNoDatagrams: the server's ClientHello tap chose ServerChoice.NoDatagrams, so this
 	// connection offered no DATAGRAM (max_datagram_frame_size omitted) whatever Config.EnableDatagrams says.
 	cuvenNoDatagrams atomic.Bool
@@ -177,6 +180,10 @@ type Conn struct {
 	// Cuven: patch 37. probeDemand is what the sent packet handler reads; probeNoDemand keeps a SetProbeDemand(false)
 	// made before the handler was armed.
 	probeDemand, probeNoDemand atomic.Bool
+	// Cuven: patch 58. probeNow carries Conn.ProbeNow to the run loop.
+	probeNow atomic.Bool
+	// probeHeard is the reactive probe's switch (Config.ProbeOnHeard, SetProbeOnHeard), read by the handler.
+	probeHeard atomic.Bool
 	// Cuven: patch 19. ccRequests carries SetCongestionControl to the run
 	// loop; ccSetAt is when it last installed a controller that spends the
 	// interval, ccInstalled whether any was installed (run loop only).
@@ -618,6 +625,7 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	c.largestRcvdAppData = protocol.InvalidPacketNumber
 	c.cryptoStreamManager = newCryptoStreamManager(c.perspective)
 	c.sendQueue = newSendQueue(c.conn)
+	setInlineSend(c.sendQueue, c.config.InlineSend) // Cuven: patch 51
 	c.retransmissionQueue = newRetransmissionQueue()
 	c.frameParser = *wire.NewFrameParser(
 		c.config.EnableDatagrams,
@@ -669,6 +677,9 @@ func (c *Conn) preSetup(r *pathReceiver) {
 	// Cuven: patch 28.
 	if c.config.AckDecimation {
 		c.receivedPacketHandler.Decimate(func() time.Duration { return c.rttStats.MinRTT() })
+	}
+	if c.config.AckDecimationLossPause { // Cuven: patch 52
+		c.receivedPacketHandler.PauseDecimationOnLoss()
 	}
 
 	c.datagramQueue = newDatagramQueue(c.scheduleSending, c.logger, c.qlogger)
@@ -738,6 +749,7 @@ runLoop:
 					processedUndecryptablePacket = true
 				}
 			}
+			c.runDataHooks() // Cuven: patch 51
 			if processedUndecryptablePacket {
 				// if we processed any undecryptable packets, jump to the resetting of the timers directly
 				continue
@@ -784,6 +796,9 @@ runLoop:
 		// Check for loss detection timeout.
 		// This could cause packets to be declared lost, and retransmissions to be enqueued.
 		now := monotime.Now()
+		if c.probeNow.Swap(false) { // Cuven: patch 58
+			c.sentPacketHandler.ProbeNow()
+		}
 		if timeout := c.sentPacketHandler.GetLossDetectionTimeout(); !timeout.IsZero() && !timeout.After(now) {
 			if err := c.sentPacketHandler.OnLossDetectionTimeout(now); err != nil {
 				c.setCloseError(&closeError{err: err})
@@ -1060,8 +1075,17 @@ func (c *Conn) maybeResetTimer() {
 		return
 	}
 
-	if t := c.receivedPacketHandler.GetAlarmTimeout(); !t.IsZero() && t.Before(deadline) {
-		deadline = t
+	if t := c.receivedPacketHandler.GetAlarmTimeout(); !t.IsZero() {
+		// Cuven: patch 55. While the flight is held nothing is sent, so an ACK alarm that falls due in the hold
+		// cannot be served before the hold ends: waking for it made the run loop spin (the timer fired at once,
+		// the hold skipped the send, the alarm was still due) until the hold's end, and for ever where time only
+		// advances when every goroutine is blocked (testing/synctest: internal/sim's TestLossRC hung).
+		if !c.flightHoldUntil.IsZero() && t.Before(c.flightHoldUntil) {
+			t = c.flightHoldUntil
+		}
+		if t.Before(deadline) {
+			deadline = t
+		}
 	}
 	if t := c.sentPacketHandler.GetLossDetectionTimeout(); !t.IsZero() && t.Before(deadline) {
 		deadline = t
@@ -1122,6 +1146,7 @@ func (c *Conn) switchToNewPath(tr *Transport, now monotime.Time) {
 	}
 	c.sendQueue.Close()
 	c.sendQueue = newSendQueue(c.conn)
+	setInlineSend(c.sendQueue, c.config.InlineSend) // Cuven: patch 51
 	go func() {
 		if err := c.sendQueue.Run(); err != nil {
 			c.destroyImpl(err)
@@ -1206,6 +1231,7 @@ func (c *Conn) handleHandshakeConfirmed(now monotime.Time) error {
 const maxPacketsToProcess = 32
 
 func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
+	defer c.runDataHooks() // Cuven: patch 51
 	// Process packets from the receivedPackets queue.
 	// Limit the number of packets to process to maxPacketsToProcess,
 	// so we eventually get a chance to send out an ACK when receiving a lot of packets.
@@ -2909,7 +2935,14 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		if c.sentFirstPacket && !c.initialGapDone && c.perspective == protocol.PerspectiveClient && c.config.InitialGap != nil {
 			c.initialGapDone = true
 			due := c.firstSentAt.Add(c.config.InitialGap()) // in the past by the next flight: no wait
-			for time.Now().Before(due) {
+			// A yielding wait for precision (the gap is about 126 µs, under the timers' granularity), bounded: a clock
+			// that does not advance while the run loop spins (testing/synctest's) would spin forever, so after
+			// initialGapSpins rounds the rest is slept. In real time the spin ends long before the bound.
+			for spins := 0; time.Now().Before(due); spins++ {
+				if spins >= initialGapSpins {
+					time.Sleep(time.Until(due))
+					break
+				}
 				runtime.Gosched()
 			}
 			now = monotime.Now()
@@ -2952,6 +2985,7 @@ func (c *Conn) sendPacketsWithoutGSO(now monotime.Time) error {
 			if err == errNothingToPack {
 				buf.Release()
 				c.sentPacketHandler.OnAppLimited() // Cuven: patch 19, the send mode was SendAny
+				c.cuvenDuplicateTail(now)          // Cuven: patch 40
 				return nil
 			}
 			return err
@@ -2993,6 +3027,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 				return err
 			}
 			c.sentPacketHandler.OnAppLimited() // Cuven: patch 19, the send mode was SendAny
+			c.cuvenDuplicateTail(now)          // Cuven: patch 40
 			if buf.Len() == 0 {
 				buf.Release()
 				return nil
@@ -3412,6 +3447,9 @@ type flightPacker interface {
 	flightSizesLeft() int
 }
 
+// Cuven: initialGapSpins bounds Config.InitialGap's yielding wait (patch 55) before it sleeps the rest.
+const initialGapSpins = 10000
+
 // Cuven: releaseFlight ends the hold in the run loop (patch 55).
 func (c *Conn) releaseFlight(sizes []int) {
 	c.flightHoldUntil = 0
@@ -3488,6 +3526,9 @@ func (c *Conn) onHasStreamData(id protocol.StreamID, str *SendStream) {
 	c.framer.AddActiveStream(id, str)
 	c.scheduleSending()
 }
+
+// bytesSentSoFar is the connection's bytes sent, for patch 38's busy rule (Cuven).
+func (c *Conn) bytesSentSoFar() uint64 { return c.connStats.BytesSent.Load() }
 
 func (c *Conn) onHasStreamRetransmission(id protocol.StreamID, str *SendStream) {
 	c.framer.AddStreamWithRetransmission(id, str)
@@ -3793,9 +3834,27 @@ type ccRequest struct {
 // from any goroutine. Without a ceiling it does nothing.
 func (c *Conn) SetProbeDemand(on bool) { c.probeNoDemand.Store(!on); c.probeDemand.Store(on) }
 
+// SetProbeOnHeard (Cuven: patch 58) arms or disarms the reactive probe on this connection, whatever
+// Config.ProbeOnHeard said (a server arms it once it knows whose connection this is). It may be called from any
+// goroutine.
+func (c *Conn) SetProbeOnHeard(on bool) { c.probeHeard.Store(on) }
+
+// ProbeNow (Cuven: patch 58, Config.ProbeOnHeard) asks for one application-data probe now: the application's word
+// that the local network changed and the path may be back. It does nothing unless the reactive probe is armed and
+// PTOs are running with data outstanding, and sends at most one probe per PTO. It may be called from any goroutine.
+func (c *Conn) ProbeNow() {
+	c.probeNow.Store(true)
+	c.scheduleSending()
+}
+
 // armProbeCeiling gives the sent packet handler Config.ProbeCeiling (Cuven: patch 37).
 func (c *Conn) armProbeCeiling() {
+	if c.config.ProbeOnHeard { // Cuven: patch 58
+		c.probeHeard.Store(true)
+	}
+	c.sentPacketHandler.SetProbeOnHeard(&c.probeHeard)
 	if c.config.ProbeCeiling <= 0 {
+		c.sentPacketHandler.SetProbeSplit(c.config.ProbeSplit) // Cuven: patch 46
 		return
 	}
 	window := c.config.ProbeCeilingWindow

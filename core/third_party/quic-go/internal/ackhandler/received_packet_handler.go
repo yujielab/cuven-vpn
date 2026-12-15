@@ -35,6 +35,13 @@ func (h *ReceivedPacketHandler) Decimate(minRTT func() time.Duration) {
 	h.appDataPackets.decimateRTT = minRTT
 }
 
+// PauseDecimationOnLoss makes a decimating handler acknowledge every 2
+// ack-eliciting packets again while at least 1 % of the peer's 1-RTT packets
+// were missing over the last 256 received (judged every 256). Cuven: patch 52.
+func (h *ReceivedPacketHandler) PauseDecimationOnLoss() {
+	h.appDataPackets.lossPause = true
+}
+
 // Decimating reports whether Decimate was called. Cuven: patch 28.
 func (h *ReceivedPacketHandler) Decimating() bool { return h.appDataPackets.decimateRTT != nil }
 

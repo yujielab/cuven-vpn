@@ -399,7 +399,12 @@ PRIV-2 scope:
 
 - `-peer-scrub`, off by default, as a new periodic job in the root helper, driven by the relay's "no live carrier session" signal.
 - Proven never to race a rotation, a revert or an enrollment sync, and that code reading `LatestHandshakes` behaves with zeroed values.
-- conntrack entries are flushed or shortened at teardown under the same flag.
+- an idle established connection's conntrack entry expires sooner under a **separate** installer opt-in
+  `--conntrack-timeout` (R21), off by default: it sets `net.netfilter.nf_conntrack_tcp_timeout_established = 7440`
+  in `99-cuven.conf`, so an established TCP connection with no traffic stops being tracked after ~2 h instead of the
+  ~5-day default (432000 s). It is its own flag, not peer-scrub's, because the sysctl is **host-wide** — it changes
+  every program's TCP conntrack on the server, not only the relay — so it is the operator's call. The install summary
+  names the host-wide sysctl when the flag is used; `--no-conntrack-timeout` is the default.
 - `cuvenctl status` hides per-peer times and counters unless asked.
 - `TestRelayResidue` covers disk, the whole journal, kernel WireGuard state, conntrack and the resolver cache/log. Process memory is reported as measured, with no pass line.
 - Claim wording: "a test you can rerun on your own relay", never "audited" or "no logs" for the host.
@@ -532,7 +537,7 @@ REL-1b conditions and repairs:
 
 | # | Conflict | Resolution under the owner's rule |
 |---|---|---|
-| 1 | **Loss tolerance vs detectability.** LOSSY-2 and LOSSY-1 raise lossy goodput; a loss-tolerant or loss-compensating sender moves away from the browser loss response (FOCI). | Download first, where real servers run BBR; no loss-tolerant upload sender. Repair bytes are charged to the outer window, and a FOCI cell must show offered bytes do not rise under injected loss. 高安全 and 智能 stay on NewReno. We publish the 30 s FOCI row beside the goodput row, and Brutal's beside its win. |
+| 1 | **Loss tolerance vs detectability.** LOSSY-2 and LOSSY-1 raise lossy goodput; a loss-tolerant or loss-compensating sender moves away from the browser loss response (FOCI). | Download first, where real servers run BBR; no loss-tolerant upload sender. Repair bytes are charged to the outer window, and a FOCI cell must show offered bytes do not rise under injected loss. 高安全 and 智能 stay on NewReno for the upload. **Exception (lead, SGT 12/9, docs/research/solomon-loss2.md §1):** 高安全's download rides reliable carriage (rc) with plain BBRv1 at the relay, without loss compensation. Its FOCI response (ratio 1.00) is a BBR server's, inside the baseline population of nginx, Caddy and quiche servers, so the download looks like any BBR-served download; the upload keeps NewReno, as Chrome's CUBIC answers loss. We publish the 30 s FOCI row beside the goodput row, and Brutal's beside its win. |
 | 2 | **Loss repair vs data, battery and cover budget.** FEC costs 10–33 % extra bytes while active. | Off below a measured loss threshold, so zero bytes on clean lines. It has its own data-ledger row. Repair yields before cover does not; the order is real data > repair > cover. |
 | 3 | **FEC vs breaker.** Under patch 15 bypass the inner TCP is the only congestion responder, and FEC would hide congestive loss. | FEC is disabled, or its bytes counted by the breaker, whenever bypass is active. |
 | 4 | **Rotation: passive lifetime and byte-budget survival vs goodput and handshake exposure.** Each rotation is a new handshake showing the no-SNI or parrot hello. | Rotation stays off until `TestPerfRotate` ≥ 97 % with zero inner RTOs **and** FP-3 (or FP-1/2) is in place on that relay. Claim only the single-flow-lifetime feature; publish that the per-destination aggregate is unchanged. |

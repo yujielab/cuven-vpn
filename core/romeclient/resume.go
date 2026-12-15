@@ -166,17 +166,20 @@ func (k *keepBuffer) dropLocked() {
 func streamWindowLimit(set rome.Settings) uint64 {
 	rb := set[rome.SettingResumeBuffer]
 	if rb == 0 {
-		return maxReceiveWindow
+		return receiveWindowCap()
 	}
-	return min(rb/4*3, maxReceiveWindow)
+	return min(rb/4*3, receiveWindowCap())
 }
 
-// streamWindow is Config.streamWindow: the session's limit, and whether the server's SETTINGS gave it yet.
-func (s *Session) streamWindow() (uint64, bool) {
-	return s.windowLimit.Load(), s.settingsSeen.Load()
+// streamWindow reports the limit announced on this connection only.
+func (a *attachment) streamWindow() (uint64, bool) {
+	if !a.settingsSeen.Load() {
+		return 0, false
+	}
+	return a.windowLimit.Load(), true
 }
 
-// windowAllowed is the carriers' check before a stream's receive window grows to size: within the session's
+// windowAllowed is the carriers' check before a stream's receive window grows to size: within the connection's
 // limit, and not at all before the server's SETTINGS (the initial window stays). A carrier dialled outside a session
 // (no limit function) keeps the transport's own bound.
 //

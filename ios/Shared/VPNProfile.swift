@@ -692,7 +692,7 @@ enum ProfileError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .endpoint: "服务器地址或端口无效。"
-        case .serverName: "TLS 服务器名称无效。"
+        case .serverName: "服务器名称无效。请重新扫描二维码。"
         case .dns: "DNS 设置无效。"
         case .hysteriaRemoved: Self.hysteriaRemovedText
         case .credential: "连接凭据无效。"

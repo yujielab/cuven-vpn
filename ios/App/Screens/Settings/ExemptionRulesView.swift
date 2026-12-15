@@ -198,9 +198,9 @@ struct ExemptionRulesView: View {
         case .live:
             return limit + "删除或修改后，已有的直接连接会立即断开，之后改走 VPN。"
         case .restartOnNarrowing:
-            return limit + "现在不能即时送达隧道扩展：删除规则或缩小范围后，VPN 会重新连接一次使其生效；其他修改下次连接时生效。"
+            return limit + "删除规则或缩小范围时，VPN 会重新连接一次；其他改动下次连接时生效。"
         case .nextConnection:
-            return limit + "现在不能即时送达隧道扩展：删除或修改的规则在断开 VPN 之前仍直接连接，下次连接时生效。"
+            return limit + "改动下次连接时生效，在那之前仍按原来的规则。"
         }
     }
 }

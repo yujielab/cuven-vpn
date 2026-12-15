@@ -310,7 +310,7 @@ struct ConnectionCard: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             if strips.paused {
                 PageStrip(
-                    text: "始终开启已暂停，可能是在 iOS 设置里断开了 VPN。点「恢复」重新保护。",
+                    text: vpn.canResume ? "始终开启已暂停。点「恢复」重新保护。" : "始终开启已暂停。",
                     tone: .warning, systemImage: "pause.fill",
                     actionTitle: vpn.canResume ? "恢复" : nil,
                     action: vpn.canResume ? { Task { await vpn.resumeOnDemand() } } : nil

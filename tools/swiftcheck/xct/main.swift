@@ -1,6 +1,13 @@
 import XCTest
 XCTMain([
     testCase([
+        ("testStoredSettingsMapOntoStops", ScreenControlsTests.testStoredSettingsMapOntoStops),
+        ("testEveryStopRoundTrips", ScreenControlsTests.testEveryStopRoundTrips),
+        ("testStopsWriteOnlyExistingValues", ScreenControlsTests.testStopsWriteOnlyExistingValues),
+        ("testAutomaticSwitch", ScreenControlsTests.testAutomaticSwitch),
+        ("testLimitsAndLines", ScreenControlsTests.testLimitsAndLines),
+    ]),
+    testCase([
         ("testThinSignatureWithTeamAndEntitlements", CodeSignatureTests.testThinSignatureWithTeamAndEntitlements),
         ("testCodeDirectoryBeforeTeamVersionHasNoTeam", CodeSignatureTests.testCodeDirectoryBeforeTeamVersionHasNoTeam),
         ("testFatFilePicksTheArm64Slice", CodeSignatureTests.testFatFilePicksTheArm64Slice),
@@ -217,6 +224,7 @@ XCTMain([
         ("testCuvenRomeNeverGetsSmartOrATransportChoice", SettingsChangesTests.testCuvenRomeNeverGetsSmartOrATransportChoice),
         ("testOnlyTheCuvenSolomonPageNeedsAnIPHost", SettingsChangesTests.testOnlyTheCuvenSolomonPageNeedsAnIPHost),
         ("testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem", SettingsChangesTests.testAnOldProfileLoadsWithoutTheRetiredFieldsAndSavesWithoutThem),
+        ("testModeRowLineIsShortAndTheMenuKeepsTheFullLine", SettingsChangesTests.testModeRowLineIsShortAndTheMenuKeepsTheFullLine),
     ]),
     testCase([
         ("testModeOfAProfile", SecurityMatrixTests.testModeOfAProfile),
@@ -427,6 +435,10 @@ XCTMain([
     testCase([
         ("testNothingKeptChangesNothing", ServerHintsTests.testNothingKeptChangesNothing),
         ("testAGrantRoundTrips", ServerHintsTests.testAGrantRoundTrips),
+        ("testAGrantBelongsToItsServer", ServerHintsTests.testAGrantBelongsToItsServer),
+        ("testOnlyANewGrantIsRecorded", ServerHintsTests.testOnlyANewGrantIsRecorded),
+        ("testAGrantIsClearedWhenTheServerNoLongerGivesIt", ServerHintsTests.testAGrantIsClearedWhenTheServerNoLongerGivesIt),
+        ("testTheExtensionArmsAndRecordsPerServer", ServerHintsTests.testTheExtensionArmsAndRecordsPerServer),
     ]),
     testCase([
         ("testObfuscationLevelDefaultsToBalancedAndRoundTrips", VPNProfileTransportTests.testObfuscationLevelDefaultsToBalancedAndRoundTrips),

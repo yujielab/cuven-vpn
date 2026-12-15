@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go/congestion"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 )
 
 // Config tunes the cap; the zero value takes every default.
@@ -333,4 +335,21 @@ func (c *Controller) AmbientLoss() float64 {
 		return a.AmbientLoss()
 	}
 	return 0
+}
+
+// NotifyFloor is the inner sender's (losstol.FloorNotifier); ok is false when it has none.
+func (c *Controller) NotifyFloor(fn func(losstol.FloorSample)) (ok bool) {
+	if f, is := c.inner.(losstol.FloorNotifier); is {
+		f.NotifyFloor(fn)
+		return true
+	}
+	return false
+}
+
+// RawFloor is the inner sender's (losstol.FloorSource), if it has one; ok is false otherwise.
+func (c *Controller) RawFloor() (s losstol.FloorSample, ok bool) {
+	if f, is := c.inner.(losstol.FloorSource); is {
+		return f.RawFloor(), true
+	}
+	return s, false
 }

@@ -101,7 +101,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ExemptionBoard.shared.end(session: session.id)
             finished.enter()
             self.worker.async {
-                if let engine { keepTickets?(engine) }
+                if let engine { keepTickets?(engine, false) }
                 engine?.setShield(nil)
                 bypass?.setShield(nil)
                 engine?.stop()
@@ -123,7 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             _ = self.session?.engine?.sleep()
             self.mailbox.setAsleep(true)
             completionHandler()
-            self.keepTickets(self.session)
+            self.keepTickets(self.session, carrierUp: false)
         }
     }
 
@@ -597,9 +597,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // ignored in 高安全模式.
                 engine.setSessionTickets(tickets?.read())
                 engine.setRomeTickets(romeTickets?.read())
-                // The server's grant of the speculative first flight, kept from the last connect: without it the
-                // core never speculates.
-                MobileSetRelayGrantedSpeculative(ServerHints.decode(hints?.read()).speculativeGranted)
+                // The speculative first flight (cold connect): the app turns the core's switch on; the core still
+                // speculates only in 标准 with TCP 加速 over HTTP/3, with a certificate pin, and only to a server that
+                // granted it at the last connect (never 高安全 or 智能: wg.earlyReady). The grant is kept per server.
+                MobileSetSpeculativeFirstFlight(true)
+                MobileSetRelayGrantedSpeculative(
+                    ServerHints.decode(hints?.read()).granted(by: connection.solomon?.peerPublicKey))
                 // The shield outlives engines: attach it to each one before it starts.
                 engine.setShield(shield)
                 // The relay's alternate addresses, as the server sent them inside the tunnel at the last connect
@@ -818,9 +821,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// Keeps the running Cuven Solomon engine's TLS session tickets for the next process (DECISIONS.md
     /// #7), off the state queue. In 高安全模式 the core exports nothing and the item is removed.
-    private func keepTickets(_ session: Session?) {
+    /// `carrierUp`: the session is connected (the keeper also checks the engine has a carrier at the read).
+    private func keepTickets(_ session: Session?, carrierUp: Bool) {
         guard let session, let keep = session.ticketKeeper, let engine = session.engine else { return }
-        worker.async { keep(engine) }
+        worker.async { keep(engine, carrierUp) }
     }
 
     private func activate(_ session: Session, engine: MobileEngine) {
@@ -837,7 +841,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // The relay's tickets follow the handshake: kept a few seconds after it, then at sleep and stop.
         state.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
             guard let self, self.session === session, session.engine === engine else { return }
-            self.keepTickets(session)
+            self.keepTickets(session, carrierUp: session.ready)
         }
     }
 
@@ -1466,32 +1470,41 @@ private final class Session {
 
     /// Saves an engine's session tickets (Cuven Solomon) and resumption state (Cuven Rome), each for
     /// the protocols this server has; the core exports nothing in 高安全模式 and the item goes.
-    var ticketKeeper: ((MobileEngine) -> Void)? {
+    var ticketKeeper: ((MobileEngine, _ carrierUp: Bool) -> Void)? {
         let solomon = current.solomon != nil ? tickets : nil
         let rome = current.romeLink != nil ? romeTickets : nil
         guard solomon != nil || rome != nil else { return nil }
         // The grant is Cuven Solomon's: read it only while a Solomon session is the live one.
         let solomonLive = current.solomon != nil && current.profile.transport != .rome
         let hints = solomonLive ? hints : nil
+        let server = current.solomon?.peerPublicKey
         let alternates = solomonLive ? alternates : nil
-        return { engine in
+        return { engine, carrierUp in
             solomon?.save(engine.sessionTickets())
             rome?.save(engine.romeTickets())
             if let alternates {
                 // "" means the server has none: clear what was kept. An error (no carrier yet, or the feature
                 // off) keeps it.
-                if let learned = try? engine.learnedAlternateEndpoints(), learned.utf8.count <= 512 {
+                // A gomobile method returning a non-optional string: Swift does not import it as throwing, so its
+                // error comes back through the pointer.
+                var learnedError: NSError?
+                let learned = engine.learnedAlternateEndpoints(&learnedError)
+                if learnedError == nil, learned.utf8.count <= 512 {
                     alternates.save(learned.isEmpty ? nil : Data(learned.utf8))
                 }
             }
             if let hints {
-                // Only a grant is written: the engine also answers false while no carrier is up (as at a stop),
-                // which says nothing about the server. A server that stops granting simply refuses the first
-                // flight, and the core falls back.
-                var kept = ServerHints.decode(hints.read())
-                if !kept.speculativeGranted, engine.relayGrantedSpeculative() {
-                    kept.speculativeGranted = true
-                    hints.save(kept.encoded)
+                // Read 5 s after a connect (a speculative start returns before the server's answer), and at sleep
+                // and stop. Only the read after a connect, with the carrier up, may clear a grant the server no
+                // longer gives.
+                let kept = ServerHints.decode(hints.read())
+                // No carrier while the core redials: its "false" then says nothing about the server. The carrier is
+                // checked on both sides of the read, so a redial between them clears nothing.
+                let carrierBefore = carrierUp && !(engine.stats()?.carrier ?? "").isEmpty
+                let granted = engine.relayGrantedSpeculative()
+                let up = carrierBefore && !granted && !(engine.stats()?.carrier ?? "").isEmpty
+                if let next = kept.recording(grantedNow: granted, carrierUp: up, by: server) {
+                    hints.save(next.encoded)
                 }
             }
         }
@@ -1740,7 +1753,7 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
 
     static let errorDomain = TunnelConfiguration.tunnelErrorDomain
     var errorCode: Int { rawValue }
-    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? "隧道错误。"] }
+    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: errorDescription ?? LastStopRecord.plainFailureText(0)] }
 
     /// A network or server problem, which a later attempt can get past. Configuration, credential
     /// and routing errors stay until the configuration changes.
@@ -1753,20 +1766,8 @@ private enum TunnelFailure: Int, LocalizedError, CustomNSError {
         }
     }
 
-    var errorDescription: String? {
-        switch self {
-        case .configuration: "VPN 配置无效，请在 Cuven Solomon 中重新保存。"
-        case .resolution: "无法解析 VPN 服务器地址。"
-        case .connection: "无法连接 VPN 服务器，请检查地址、凭据和服务端配置。"
-        case .settings: "无法应用系统 VPN 路由或 DNS 设置。"
-        case .disconnected: "VPN 连接已断开，且无法恢复。"
-        case .packetFormat: "隧道核心返回了无效的数据包。"
-        case .cancelled: "VPN 连接已取消。"
-        case .strictRouting: "系统 VPN 路由配置与所选的安全设置不一致，请在 Cuven Solomon 中重新保存。"
-        case .keychainAccess:
-            "隧道扩展读不到钥匙串中的连接密钥。主应用和隧道扩展的 keychain-access-groups 可能不一致，请用同一个组重新签名两者。"
-        }
-    }
+    /// The reason 主屏幕 shows (VPNController.showLastDisconnectError); the same words as the 「上次结束」 card.
+    var errorDescription: String? { LastStopRecord.plainFailureText(rawValue) }
 }
 
 /// What a start failure means for the status notice (DESIGN5-notify §1.3); nil when there is

@@ -170,10 +170,10 @@ struct RuleEditorSheet: View {
               let rule = check?.rule else { return nil }
         if case .edit(let original) = mode, !rule.includes(original) {
             return vpn.savedAlwaysOn
-                ? "现在不能即时送达隧道扩展：保存后 VPN 会重新连接一次使修改生效。"
-                : "现在不能即时送达隧道扩展：保存后，原来的规则在断开 VPN 之前仍直接连接，下次连接时生效。"
+                ? "保存后 VPN 会重新连接一次，让改动生效。"
+                : "改动下次连接时生效。在那之前，原来的规则仍然有效。"
         }
-        return "现在不能即时送达隧道扩展：保存后下次连接时生效。"
+        return "改动下次连接时生效。"
     }
 
     private func save() {

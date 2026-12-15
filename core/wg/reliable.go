@@ -39,6 +39,14 @@ var labLossTolerantUplink atomic.Bool
 // LabLossTolerantUplink is the lab switch (labLossTolerantUplink). Never set by the app.
 func LabLossTolerantUplink(on bool) { labLossTolerantUplink.Store(on) }
 
+// labReliableNewReno is a lab arm (solomon-loss2): reliable carriage under the connection's own controller (NewReno
+// in 高安全, DESIGN17 E4) instead of the loss-tolerant one. Never set by the app.
+var labReliableNewReno atomic.Bool
+
+// LabReliableNewReno is the lab switch (labReliableNewReno); the relay's half is
+// cuventransport.SetReliableKeepController.
+func LabReliableNewReno(on bool) { labReliableNewReno.Store(on) }
+
 // LabForceReliableCarriage is the lab switch (reliableForce). Never set by the app.
 func LabForceReliableCarriage() { reliableCarriage.Store(reliableForce) }
 
@@ -72,6 +80,12 @@ type reliableWriter interface {
 	// writeReliable queues envelope for the stream and reports true, or reports false when the carrier is not in
 	// reliable carriage (the caller then writes it as usual).
 	writeReliable(envelope []byte, tag sendq.Tag) bool
+}
+
+// streamBacklogged reports whether a Data envelope sealed now rides a backlogged reliable stream: the carrier is in
+// reliable carriage and its request stream has a packet or more unsent.
+func (s *https3Carrier) streamBacklogged() bool {
+	return s.reliable && s.stream != nil && s.ctx.Err() == nil && cuventransport.StreamBacklogged(s.stream, s.maxEnvelope())
 }
 
 func (s *https3Carrier) writeReliable(envelope []byte, tag sendq.Tag) bool {

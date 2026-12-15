@@ -9,6 +9,8 @@
 # scrub window plus one scrub period, and then requires the peer's latest handshake and transfer counters to be
 # zero. It restores the server's previous setting on exit. It judges the kernel's WireGuard state only; it measures
 # (and prints) the journal lines about the helper's instances; conntrack and the resolver are not judged here (on the runner the client is 127.0.0.1, which they hold anyway).
+# The host-wide conntrack timeout is a separate operator opt-in (cuven-install.sh --conntrack-timeout,
+# net.netfilter.nf_conntrack_tcp_timeout_established = 7440); it is off here and not exercised by this check.
 set -euo pipefail
 
 WG_TEST=${1:?usage: residue.sh WG_TEST}
@@ -73,5 +75,9 @@ log "at T+5 min: handshake $handshake, transfer $transfer"
 log "no WireGuard residue for the peer"
 # Measured, not judged: what the journal holds about the helper (systemd's lines about each socket-activated
 # instance and the helper's own) since --peer-scrub was turned on, with LogLevelMax=notice on the helper.
-helper_lines=$(sudo journalctl --no-pager -q --since "@$start" -u 'cuven-enroll@*' -o cat 2>/dev/null | wc -l)
-log "measured: $helper_lines journal lines about the helper's instances since --peer-scrub was turned on ($(systemctl --version | head -n 1))"
+# A failing journalctl (no entries is a non-zero exit in newer systemd) must not fail the check: record its status.
+journal_status=0
+journal=$(sudo journalctl --no-pager -q --since "@$start" -u 'cuven-enroll@*' -o cat 2>/dev/null) || journal_status=$?
+helper_lines=$(printf '%s' "$journal" | grep -c '' || true)
+systemd_version=$(systemctl --version 2>/dev/null | sed -n 1p || true)
+log "measured: $helper_lines journal lines about the helper's instances since --peer-scrub was turned on ($systemd_version; journalctl status ${journal_status})"

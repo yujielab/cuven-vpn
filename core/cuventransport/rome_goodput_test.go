@@ -16,7 +16,7 @@ func TestRomeGoodputSwitches(t *testing.T) {
 	if c := https3QUICConfig(RelayConfig{}, HTTPS3Options{}); c.MaxPacketSize != 0 || c.FastPMTUD || c.AckDecimation {
 		t.Fatal("switches applied to a relay without Rome")
 	}
-	exp.Set("")
+	exp.Set("builtin=off")
 	var off quic.Config
 	romeGoodputQUIC(&off)
 	if off.MaxPacketSize != 0 || off.FastPMTUD || off.AckDecimation {
@@ -38,8 +38,8 @@ func TestRomeGoodputNoFullPad(t *testing.T) {
 		t.Fatal("no FullPad by default")
 	}
 	// Every switch of the final row at once: nofullpad still holds where the policy is built.
-	exp.Set("nofullpad,pmtu1500,ackdec,cc-resume,udpfec,pipeline,early-flows,recover-keep,recover-probe," +
-		"recover-probe-relay,cc-rttconfirm,cc-lt-probe=64,cc-lt-police,losstol,low-queue")
+	exp.Set("nofullpad,pmtu1500,ackdec,cc-resume,udpfec,pipeline,early-flows,recover-keep," +
+		"cc-rttconfirm,cc-lt-probe=64,cc-lt-police,losstol,low-queue")
 	keep, ok := https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy.(romeBulkKeep)
 	if !ok {
 		t.Fatalf("policy %T with nofullpad", https3QUICConfig(RelayConfig{}, rome).PacketSizePolicy)

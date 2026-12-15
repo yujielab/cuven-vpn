@@ -228,6 +228,21 @@ type Config struct {
 	// acknowledgements cost the peer less to receive and this side less to
 	// send; the advertised max_ack_delay does not change.
 	AckDecimation bool
+	// Cuven: patch 51. InlineSend writes a batch of at most 2 packets on the
+	// connection's goroutine when no earlier packet is queued or being
+	// written, instead of handing it to the send queue's goroutine: one
+	// goroutine wakeup fewer per small batch (acknowledgements, a paced
+	// flow's packets). Larger (GSO) batches, sent at high rates where the
+	// socket's buffer may fill, still go through the queue. Packets leave in
+	// the same order.
+	InlineSend bool
+	// Cuven: patch 52. AckDecimationLossPause pauses patch 28's (and patch
+	// 36's) decimation while the peer's packets arrive with gaps: judged over
+	// every 256 packets received, at least 1 % missing acknowledges every 2
+	// ack-eliciting packets again until a window with fewer. On a lossy path
+	// decimated ACKs cost a BBR sender about 2 % of the line (Cuven Rome's
+	// in-process loss runs, 10 % loss); on a clean one nothing changes.
+	AckDecimationLossPause bool
 	// Cuven: patch 37. ProbeCeiling, if positive, stops the growth of the
 	// interval between application-data PTO probes at this value (never
 	// below the path's own unscaled PTO) for ProbeCeilingWindow (zero: 15 s)
@@ -246,6 +261,22 @@ type Config struct {
 	// ceiling), drawn again after every PTO, so a silent path does not see
 	// a fixed probe period. Zero is patch 37's fixed ceiling.
 	ProbeCeilingJitter time.Duration
+	// Cuven: patch 46. ProbeSplit sends one application-data probe packet
+	// per PTO instead of two and doubles the interval at every second PTO
+	// (b, b, b, 2b, 2b, 4b, ... from the path's unscaled PTO b), so its
+	// packets never run ahead of upstream's two per doubling PTO while it
+	// probes the gaps between them; the first packet heard from the peer
+	// while PTOs run sends one probe at once (as with ProbeCeiling).
+	// ProbeCeiling, if set, wins. False is upstream.
+	ProbeSplit bool
+	// Cuven: patch 58. ProbeOnHeard sends one application-data probe at
+	// once when a 1-RTT packet is heard from the peer while PTOs run, and
+	// lets Conn.ProbeNow queue one on the application's word; at most
+	// one per PTO interval. The PTO timer is not restarted by it, so its
+	// expiries and their probes stay upstream's; without either event
+	// nothing differs. Conn.SetProbeOnHeard changes it per connection.
+	// False is upstream.
+	ProbeOnHeard bool
 	// Cuven: patch 41. MaxPacketSize is the largest UDP payload this side
 	// announces (max_udp_payload_size) and lets DPLPMTUD reach: 0 is
 	// upstream's 1452 (a 1500-byte IPv6 path), at most 1472 (a 1500-byte

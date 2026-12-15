@@ -38,11 +38,11 @@ struct NotificationSettingsView: View {
         var kinds = [
             KindItem(kind: .reconnecting, title: "正在重新连接", detail: "断线超过 8 秒时", glyph: .progress(nil)),
             KindItem(kind: .blocking, title: "流量已暂停", detail: "断线超过 40 秒时", glyph: .blocked),
-            KindItem(kind: .restored, title: "已恢复连接", detail: "断线后恢复时，静默更新", glyph: .done),
+            KindItem(kind: .restored, title: "连接已恢复", detail: "断线后恢复时，静默更新", glyph: .done),
             KindItem(kind: .unexpectedStop, title: "意外断开", detail: "被 iOS 或其他 VPN 断开时", glyph: .failed),
             KindItem(kind: .alwaysOnPaused, title: "始终开启已暂停", detail: "在本应用之外断开 VPN 时", glyph: .paused),
             KindItem(kind: .startFailed, title: "连接失败", detail: "自动连接没有成功时", glyph: .failed),
-            KindItem(kind: .localNetwork, title: "部分流量可能不走 VPN", detail: "所在 Wi-Fi 设置异常时", glyph: .blocked),
+            KindItem(kind: .localNetwork, title: "局域网流量可能未受保护", detail: "所在 Wi-Fi 设置异常时", glyph: .blocked),
         ]
         if CoreFeatures.tcpFallback {
             kinds.append(KindItem(kind: .tcpFallback, title: "已换用备用通道", detail: "网络受限、自动换用时，静默提醒", glyph: .done))
@@ -120,11 +120,11 @@ struct NotificationSettingsView: View {
         if denied {
             PanelStrip("通知已在 iOS 设置里关闭。",
                        tone: .warning, systemImage: "bell.slash",
-                       actionTitle: "打开系统设置", action: openNotificationSettings)
+                       actionTitle: "打开 iOS 设置", action: openNotificationSettings)
         } else if enabled && system.canPost && system.allLocationsOff {
             PanelStrip("iOS 设置里关闭了本应用通知的所有显示位置。",
                        tone: .warning, systemImage: "bell.slash",
-                       actionTitle: "打开系统设置", action: openNotificationSettings)
+                       actionTitle: "打开 iOS 设置", action: openNotificationSettings)
         }
     }
 
@@ -144,7 +144,7 @@ struct NotificationSettingsView: View {
             }
             .opacity(active ? 1 : 0.45)
             if denied {
-                Text("已在系统设置中关闭")
+                Text("已在 iOS 设置中关闭")
                     .font(.footnote)
                     .foregroundStyle(CuvenColor.panelTextTertiary)
                     .multilineTextAlignment(.trailing)

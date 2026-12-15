@@ -81,6 +81,9 @@ type sentPacketHandler struct {
 	pns  *packetNumberGenerator
 	hist sentPacketHistory
 
+	tailDup     tailDupState            // Cuven: patch 40
+	tailRefunds []protocol.PacketNumber // Cuven: patch 40, losses a copy repaired, reported with this ACK's spurious ones
+
 	handshakePNs *handshakePacketNumbers
 
 	initialPackets   *packetNumberSpace
@@ -375,7 +378,11 @@ func (h *sentPacketHandler) SentPacket(
 		return
 	}
 	if isAckEliciting {
-		pnSpace.lastAckElicitingPacketTime = t
+		// Cuven: patch 58. The reactive probe does not restart the PTO alarm: the next PTO stays where the last
+		// timer-driven send put it (cuven_probe_heard.go).
+		if !h.cuvenReactiveSent(encLevel) {
+			pnSpace.lastAckElicitingPacketTime = t
+		}
 		h.bytesInFlight += size
 		p.includedInBytesInFlight = true
 		for _, f := range frames { // Cuven: patch 15
@@ -571,6 +578,10 @@ func (h *sentPacketHandler) receivedAck(ack *wire.AckFrame, encLevel protocol.En
 		}
 	}
 	// report spurious losses after any new congestion events from this ACK
+	for _, pn := range h.tailRefunds { // Cuven: patch 40
+		h.congestion.OnSpuriousLoss(pn)
+	}
+	h.tailRefunds = h.tailRefunds[:0]
 	for _, pn := range spuriousLosses {
 		h.congestion.OnSpuriousLoss(pn)
 	}
@@ -773,6 +784,9 @@ func (h *sentPacketHandler) detectAndRemoveAckedPackets(
 		}
 		for _, f := range p.StreamFrames {
 			if f.Handler != nil {
+				if len(h.tailDup.ranges) > 0 && encLevel == protocol.Encryption1RTT { // Cuven: patch 40
+					h.tailRefunds = h.tailAcked(p.PacketNumber, f.Frame, h.tailRefunds)
+				}
 				f.Handler.OnAcked(f.Frame)
 			}
 		}
@@ -1059,8 +1073,24 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				wasInFlight := p.includedInBytesInFlight // Cuven: patch 19
 				// the bytes in flight need to be reduced no matter if the frames in this packet will be retransmitted
 				h.removeFromBytesInFlight(p)
-				h.queueFramesForRetransmission(p)
-				if !p.IsPathMTUProbePacket {
+				// Cuven: patch 40. A copied packet whose bytes the other copy delivered: no repair, and an
+				// installed controller hears of a NoCongestion loss (quic-go's own senders hear a loss as before).
+				tailRepaired := false
+				if encLevel == protocol.Encryption1RTT && !p.IsPathMTUProbePacket && len(h.tailDup.ranges) > 0 {
+					if _, ok := h.congestion.(*controllerSender); ok {
+						tailRepaired = h.tailLost(p, pn)
+					}
+				}
+				if len(p.Frames) > 0 || len(p.StreamFrames) > 0 {
+					h.queueFramesForRetransmission(p)
+				}
+				if tailRepaired {
+					h.connStats.PacketsLost.Add(1)
+					h.connStats.BytesLost.Add(int64(p.Length))
+					if wasInFlight {
+						h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length, NoCongestion: true})
+					}
+				} else if !p.IsPathMTUProbePacket {
 					h.connStats.PacketsLost.Add(1)
 					h.connStats.BytesLost.Add(int64(p.Length))
 					h.congestion.OnCongestionEvent(pn)
@@ -1163,6 +1193,10 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
 	}
 	h.numProbesToSend += 2
+	if encLevel == protocol.Encryption1RTT && h.cuvenProbe.queued { // Cuven: patch 58: never beyond upstream's two
+		h.cuvenProbe.queued = false
+		h.numProbesToSend = 2
+	}
 	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 37: one probe at the ceiling
 		h.numProbesToSend--
 	}
@@ -1335,6 +1369,11 @@ func (h *sentPacketHandler) queueFramesForRetransmission(p *packet) {
 	}
 	for _, f := range p.StreamFrames {
 		if f.Handler != nil {
+			// Cuven: patch 40. The other packet of a copied pair delivered these bytes: nothing to send again.
+			if len(h.tailDup.ranges) > 0 && p.EncryptionLevel == protocol.Encryption1RTT && h.tailRepaired(f.Frame) {
+				f.Handler.OnAcked(f.Frame)
+				continue
+			}
 			f.Handler.OnLost(f.Frame)
 		}
 	}
