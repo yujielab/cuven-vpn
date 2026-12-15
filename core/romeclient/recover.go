@@ -74,17 +74,27 @@ func pingGap() time.Duration {
 
 // pinger says when the next ROME_PING is due. Gaps are counted from the last due time, not from the tick that
 // noticed it, so the coarse ticks that poll it do not stretch the average.
-type pinger struct{ next time.Time }
+type pinger struct {
+	next time.Time
+	gap  func() time.Duration // a test's draws; nil: pingGap
+}
+
+func (p *pinger) draw() time.Duration {
+	if p.gap != nil {
+		return p.gap()
+	}
+	return pingGap()
+}
 
 func (p *pinger) due(now time.Time) bool {
 	if p.next.IsZero() || now.Sub(p.next) > 2*time.Second { // the first, or after a pause: count from now
-		p.next = now.Add(pingGap())
+		p.next = now.Add(p.draw())
 		return false
 	}
 	if now.Before(p.next) {
 		return false
 	}
-	p.next = p.next.Add(pingGap())
+	p.next = p.next.Add(p.draw())
 	return true
 }
 
