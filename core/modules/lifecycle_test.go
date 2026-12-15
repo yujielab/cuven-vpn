@@ -40,7 +40,7 @@ func fourModules(t *testing.T, publish bool) (*publisher, *Registry) {
 	if _, err := r.CheckIndex(index, sig); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range moduleOrder {
+	for _, id := range legacyFour {
 		if err := r.Stage(id, 2, pub.packages[packageName(id, 2)]); err != nil {
 			t.Fatalf("stage %s: %v", id, err)
 		}
@@ -50,6 +50,9 @@ func fourModules(t *testing.T, publish bool) (*publisher, *Registry) {
 	}
 	return pub, r
 }
+
+// legacyFour are the four modules before Cuven Sulfur, which fourModules activates.
+var legacyFour = []string{Shaper, DomainRisk, ExemptionGuard, Throttle}
 
 func trackerFlagged() bool {
 	out := clean.Run(clean.Input{Observations: []capture.Observation{
@@ -122,7 +125,7 @@ func TestExportImport(t *testing.T) {
 		t.Fatalf("import: %v", err)
 	}
 	want := map[string]string{Shaper: StatusActive, DomainRisk: StatusBuiltin, ExemptionGuard: StatusActive, Throttle: StatusActive}
-	for _, entry := range extension.List()[:4] {
+	for _, entry := range listLegacy(extension)[:4] {
 		if entry.Status != want[entry.ID] || (entry.Status == StatusActive) != (entry.ActiveVersion == 2) {
 			t.Fatalf("imported %+v", entry)
 		}
@@ -154,7 +157,7 @@ func TestExportImport(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "限速检测参数") {
 		t.Fatalf("import of a changed package: %v", err)
 	}
-	list := extension.List()
+	list := listLegacy(extension)
 	if list[3].Status != StatusFallback || list[3].ActiveVersion != builtinOf(Throttle) || list[3].Notice == "" || list[0].Status != StatusActive {
 		t.Fatalf("after a changed package: %+v / %+v", list[3], list[0])
 	}
@@ -170,7 +173,7 @@ func TestExportImport(t *testing.T) {
 	if err := stranger.Import(blob); err == nil {
 		t.Fatal("an untrusted blob was imported")
 	}
-	for _, entry := range stranger.List()[:4] {
+	for _, entry := range listLegacy(stranger)[:4] {
 		if entry.Status == StatusActive {
 			t.Fatalf("untrusted import: %+v", entry)
 		}
@@ -184,7 +187,7 @@ func TestExportImport(t *testing.T) {
 		if err := extension.Import(data); err == nil {
 			t.Errorf("%s blob: no error", name)
 		}
-		for _, entry := range extension.List()[:4] {
+		for _, entry := range listLegacy(extension)[:4] {
 			if entry.Status == StatusActive {
 				t.Fatalf("%s blob left %+v active", name, entry)
 			}
@@ -221,7 +224,7 @@ func TestFallbackOnCorruptedActiveModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := reopen(t, r, true)
-	list := reopened.List()
+	list := listLegacy(reopened)
 	if list[2].Status != StatusFallback || list[2].ActiveVersion != builtinOf(ExemptionGuard) || !strings.Contains(list[2].Notice, "v2") {
 		t.Fatalf("corrupted guard: %+v", list[2])
 	}
@@ -240,7 +243,7 @@ func TestFallbackOnCorruptedActiveModule(t *testing.T) {
 	// The next start reports built-in without repeating the event.
 	events := len(reopened.History())
 	third := reopen(t, reopened, false)
-	if entry := third.List()[2]; entry.Status != StatusBuiltin || entry.Notice != "" || len(third.History()) != events {
+	if entry := listLegacy(third)[2]; entry.Status != StatusBuiltin || entry.Notice != "" || len(third.History()) != events {
 		t.Fatalf("after another restart: %+v, %d events", entry, len(third.History()))
 	}
 
@@ -249,7 +252,7 @@ func TestFallbackOnCorruptedActiveModule(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.dir, sigFileName(r.st.Seq)), []byte(`{"v":1,"key":"0000000000000000","sig":"`+strings.Repeat("A", 86)+`=="}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range reopen(t, r, false).List()[:4] {
+	for _, entry := range listLegacy(reopen(t, r, false))[:4] {
 		if entry.Status != StatusFallback {
 			t.Fatalf("with a changed signature: %+v", entry)
 		}
@@ -263,7 +266,7 @@ func TestFallbackOnCorruptedActiveModule(t *testing.T) {
 	if !errors.Is(err, ErrStorage) || broken == nil {
 		t.Fatalf("corrupt state: %v", err)
 	}
-	for _, entry := range broken.List()[:4] {
+	for _, entry := range listLegacy(broken)[:4] {
 		if entry.Status != StatusBuiltin {
 			t.Fatalf("with a corrupt state: %+v", entry)
 		}
@@ -307,13 +310,16 @@ func TestListJSON(t *testing.T) {
 		}
 	}
 	kinds := map[string]string{}
+	var params []Param
 	for _, e := range list {
 		kinds[e.ID] = e.Kind
+		if e.ID == Throttle {
+			params = e.Params
+		}
 	}
 	if kinds[Shaper] != KindModel || kinds[DomainRisk] != KindModel || kinds[ExemptionGuard] != KindRuleset || kinds[Throttle] != KindParams {
 		t.Fatalf("kinds %v", kinds)
 	}
-	params := list[3].Params
 	if len(params) != 9 {
 		t.Fatalf("throttle params %+v", params)
 	}

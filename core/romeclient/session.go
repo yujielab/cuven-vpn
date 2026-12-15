@@ -37,14 +37,13 @@ type Session struct {
 	done   chan struct{}
 	once   sync.Once
 
-	mu       sync.Mutex
-	cond     *sync.Cond
-	att      *attachment // nil while reconnecting
-	gen      uint64
-	flows    map[uint64]flowHandle
-	settings rome.Settings
-	stats    Stats
-	err      error
+	mu    sync.Mutex
+	cond  *sync.Cond
+	att   *attachment // nil while reconnecting
+	gen   uint64
+	flows map[uint64]flowHandle
+	stats Stats
+	err   error
 
 	nextFlow    atomic.Uint64
 	reconnect   chan ReconnectReason
@@ -61,11 +60,11 @@ type Session struct {
 	// resumeBytes are the uplink bytes the session's flows keep for resumption (S1, resume.go), within
 	// maxSendBufferTotal.
 	resumeBytes atomic.Int64
-	// windowLimit is the largest receive window a stream may grow to (S1, resume.go): 0 until the server's
-	// SETTINGS give RESUME_BUFFER.
-	windowLimit atomic.Uint64
-	// settingsSeen is set once the server's SETTINGS arrived: until then no stream window grows.
-	settingsSeen atomic.Bool
+
+	// Capsule readers can overlap. Only the latest accepted login may
+	// update the ticket store, even before install publishes it to flows.
+	ticketMu    sync.Mutex
+	ticketEpoch uint64
 
 	// R18 experiments (pipeline.go), read once in New; all off without their switches.
 	pipeline   bool        // flows follow a session request that is sent, not yet answered (1-RTT keys)
@@ -94,8 +93,7 @@ func New(cfg Config) *Session {
 		flows: map[uint64]flowHandle{}, reconnect: make(chan ReconnectReason, 1), check: make(chan struct{}, 1),
 		pathChanged: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
-	s.cfg.streamWindow = s.streamWindow // S1: resume.go
-	s.cfg.demand = s.demand             // recover.go
+	s.cfg.demand = s.demand // recover.go
 	s.tickets = cfg.Tickets
 	if s.tickets == nil || cfg.HighSecurity {
 		s.tickets = noTickets{} // 高安全模式: nothing kept beyond this connection, no 0-RTT
@@ -188,13 +186,15 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 			s.withdraw(offer) // flows that followed the request restart on the next attachment, or fail (pipeline.go)
 		}
 	}()
-	cfg := &s.cfg
+	// QUIC retains this callback for the life of the connection. A new
+	// dial must wait for its own RESUME_BUFFER, even during a handover.
+	a := &attachment{s: s}
+	cfg := s.cfg
+	cfg.streamWindow = a.streamWindow
 	if only != 0 { // this carrier alone
-		t := s.cfg
-		t.Order = []CarrierKind{only}
-		cfg = &t
+		cfg.Order = []CarrierKind{only}
 	}
-	c, err := dialRace(dctx, cfg, s.tickets.TLSCache(), early)
+	c, err := dialRace(dctx, &cfg, s.tickets.TLSCache(), early)
 	if err != nil {
 		if ticket != nil {
 			s.tickets.Put(*ticket) // never seen by the server: usable again (spec §5.2)
@@ -246,7 +246,8 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 		}
 		return nil, errStoodDown
 	}
-	a := &attachment{s: s, c: c, auth: auth.String(), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
+	a.c, a.auth = c, auth.String()
+	a.dead, a.ctrlq = make(chan struct{}), make(chan []byte, ctrlQueue)
 	// The session request goes out only now, after dialRace returned the connection: never on a connection that
 	// is still being chosen (R1 NIT). In 0-RTT it is the early flight; otherwise the handshake is already verified.
 	ctrl, err := c.Open(dctx, s.sessionRequest(c, a.auth, wantNew))
@@ -307,6 +308,10 @@ func (s *Session) attachWith(ctx context.Context, ticket *rome.TicketCapsule, ea
 			return nil, err
 		}
 	}
+	s.ticketMu.Lock()
+	s.ticketEpoch++
+	a.ticketEpoch = s.ticketEpoch
+	s.ticketMu.Unlock()
 	a.resumed = rsp.Header.Get(rome.HeaderResumed) == "?1"
 	a.early = sentEarly && c.Early()
 	a.pong.Store(s.cfg.Now().UnixNano())
@@ -387,7 +392,7 @@ func (s *Session) install(a *attachment) bool {
 	case <-s.reconnect:
 	default:
 	}
-	if a.goaway.Load() {
+	if a.goaway {
 		// ...but one this attachment's own GOAWAY queued before install stands (fix-check I).
 		s.requestReconnect(ReconnectGoAway)
 	}
@@ -409,6 +414,11 @@ func (s *Session) install(a *attachment) bool {
 		f.reattach(a, a.resumed)
 	}
 	s.udp.attach(a)
+	// readCapsules starts before install. An early offer belongs to this
+	// attachment even when other connections are still being read.
+	if a.fecOffered.Load() {
+		s.udp.offerFEC(a)
+	}
 	if a.ready != nil {
 		// The session's 200 and the verified handshake: flows requested on a while it was offered (pipeline.go) may
 		// be read and send anything, and UDP waiting for it goes.
@@ -671,19 +681,27 @@ func (s *Session) readCapsules(a *attachment) {
 			if err != nil {
 				return // malformed known capsule: the session ends (spec §5.5)
 			}
-			s.mu.Lock()
-			s.settings = set
-			s.mu.Unlock()
-			s.windowLimit.Store(streamWindowLimit(set))
-			s.settingsSeen.Store(true)
-			s.tickets.Remember(set, a.c.ServerH3Settings())
-			s.udp.settings(a, set)
+			a.windowLimit.Store(streamWindowLimit(set))
+			a.settingsSeen.Store(true)
+			s.ticketMu.Lock()
+			if s.ticketEpoch == a.ticketEpoch {
+				s.tickets.Remember(set, a.c.ServerH3Settings())
+			}
+			s.ticketMu.Unlock()
+			if set.Get(rome.SettingUDPFEC, 0) == 1 {
+				a.fecOffered.Store(true)
+				s.udp.offerFEC(a)
+			}
 		case rome.CapsuleTicket:
 			t, err := rome.ParseTicket(value)
 			if err != nil {
 				return
 			}
-			s.tickets.Put(t)
+			s.ticketMu.Lock()
+			if s.ticketEpoch == a.ticketEpoch {
+				s.tickets.Put(t)
+			}
+			s.ticketMu.Unlock()
 		case rome.CapsulePong:
 			a.pong.Store(s.cfg.Now().UnixNano())
 		case rome.CapsuleFlowAck:
@@ -726,10 +744,10 @@ func (s *Session) readCapsules(a *attachment) {
 				a.requestReconnect(ReconnectGoAway)
 			}
 		case rome.CapsuleUDPStatus, rome.CapsuleUDPClose:
-			s.udp.capsule(typ, value)
+			s.udp.capsule(a, typ, value)
 		case rome.CapsuleDatagram:
 			if id, payload, err := rome.ParseDatagramPayload(value); err == nil {
-				s.udp.datagram(id, payload)
+				s.udp.datagram(a, id, payload)
 			}
 		}
 	}
@@ -752,7 +770,7 @@ func (s *Session) readDatagrams(a *attachment) {
 			return
 		}
 		if id, payload, err := rome.ParseDatagramPayload(b); err == nil {
-			s.udp.datagram(id, payload)
+			s.udp.datagram(a, id, payload)
 		}
 	}
 }
@@ -868,11 +886,16 @@ func randomPadding(max int) []byte {
 	return b
 }
 
-// requestReconnect is s.requestReconnect for the server's GOAWAY on a, remembered on a: install's drain of stale
-// requests keeps it.
+// Remember a GOAWAY that precedes install, but only wake the supervisor
+// for this connection. Serialize with install's drain of queued requests.
 func (a *attachment) requestReconnect(r ReconnectReason) {
-	a.goaway.Store(true)
-	a.s.requestReconnect(r)
+	s := a.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a.goaway = true
+	if s.att == a {
+		s.requestReconnect(r)
+	}
 }
 
 // requestReconnect asks run to move to a new connection.
@@ -1006,12 +1029,18 @@ type attachment struct {
 	resumed    bool
 	early      bool
 	gen        uint64
-	goaway     atomic.Bool  // the server sent GOAWAY on this attachment (a reconnect it asked for)
+	fecOffered atomic.Bool
+	goaway     bool         // s.mu: this attachment received a GOAWAY asking for reconnect
 	retryAfter atomic.Int64 // GOAWAY 4's retry_after (ns): written by readCapsules, read by run
 	wmu        sync.Mutex   // session stream writes
 	ctrlq      chan []byte  // control capsules for writeControl (post)
 	dead       chan struct{}
 	once       sync.Once
+
+	ticketEpoch  uint64        // immutable once the capsule reader starts
+	windowLimit  atomic.Uint64 // stream window limit under this connection's RESUME_BUFFER
+	settingsSeen atomic.Bool
+
 	// ready, of an attachment offered before its session request was answered (pipeline.go; nil otherwise), closes
 	// when it is installed: the request was answered 200 and the handshake is verified. Flow requests go on it
 	// meanwhile; with hold (its request went in 0-RTT) only with what is safe to send twice. refused: it was given

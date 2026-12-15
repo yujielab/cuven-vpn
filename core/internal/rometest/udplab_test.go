@@ -32,6 +32,7 @@ type linkSpec struct {
 	queue time.Duration // drop-tail queue, as time at the line rate
 	loss  float64       // random loss per datagram, each direction
 	mtu   int           // largest datagram carried; 0 is any
+	seed  uint64        // the loss draws' seed (up = seed, down = seed+1); 0 is 1
 }
 
 func (l linkSpec) String() string {
@@ -172,8 +173,9 @@ func startLink(t testing.TB, relay string, spec linkSpec) *emuLink {
 	t.Cleanup(func() { front.Close(); back.Close() })
 	var client atomic.Pointer[net.UDPAddr]
 	l := &emuLink{addr: front.LocalAddr().(*net.UDPAddr)}
-	l.up = newShaper(spec, 1, func(b []byte) { _, _ = back.Write(b) })
-	l.down = newShaper(spec, 2, func(b []byte) {
+	seed := max(spec.seed, 1)
+	l.up = newShaper(spec, seed, func(b []byte) { _, _ = back.Write(b) })
+	l.down = newShaper(spec, seed+1, func(b []byte) {
 		if c := client.Load(); c != nil {
 			_, _ = front.WriteToUDP(b, c)
 		}
@@ -356,8 +358,8 @@ func originQUIC(t testing.TB, maxPacket int) string {
 	_ = c.SetWriteBuffer(4 << 20)
 	conf := &quic.Config{InitialPacketSize: 1200, MaxIdleTimeout: 10 * time.Second}
 	if maxPacket > 0 {
-		conf.InitialPacketSize = uint16(min(maxPacket, 1200))
-		conf.DisablePathMTUDiscovery = maxPacket <= 1200
+		conf.InitialPacketSize = uint16(maxPacket)
+		conf.DisablePathMTUDiscovery = true
 	}
 	tr := &quic.Transport{Conn: c}
 	ln, err := tr.Listen(&tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{innerALPN}}, conf)

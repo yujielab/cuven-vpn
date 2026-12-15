@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/yujielab/cuven-vpn/core/internal/advlab/emulate"
 	"github.com/yujielab/cuven-vpn/core/internal/fieldlab"
 )
 
@@ -68,8 +70,9 @@ func serveOriginUDP() error {
 	}
 	srv := &http3.Server{
 		TLSConfig:  http3.ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{cert}}),
-		QUICConfig: labQUIC(),
+		QUICConfig: originQUIC(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(h3PeerHeader, r.RemoteAddr) // the in-run proof that a proxy row crossed its proxy
 			w.WriteHeader(http.StatusOK)
 			for {
 				if _, err := w.Write(filler); err != nil {
@@ -298,7 +301,54 @@ func realtime(ctx context.Context, job Job) (Result, error) {
 
 // labQUIC starts both inner-QUIC ends at 1200-byte packets, as browsers do, so the first flight fits every
 // tunnel's inner MTU (quic-go's 1280 default does not fit a 1280-byte L3 tunnel once IP+UDP headers are added).
-func labQUIC() *quic.Config { return &quic.Config{InitialPacketSize: 1200} }
+func labQUIC() *quic.Config {
+	c := &quic.Config{InitialPacketSize: 1200}
+	if os.Getenv(h3Cap1200) == "1" {
+		// Workload arm: the inner flow never sends more than 1200-byte packets (no path MTU discovery), so a proxy
+		// that carries at most 1200-byte datagrams does not split each inner packet in two.
+		c.DisablePathMTUDiscovery = true
+	}
+	return c
+}
+
+// The h3-down workload arms, set in the harness's environment and passed to the origin and the driver (h3Env).
+const (
+	h3Cap1200   = "CUVEN_H3_CAP1200"    // 1: inner QUIC packets stay at 1200 bytes, both ends
+	h3OriginBBR = "CUVEN_H3_ORIGIN_BBR" // 1: the origin sends with BBRv1 instead of NewReno
+)
+
+// h3Env is the workload arms' variables for a role's environment.
+func h3Env() (out []string) {
+	for _, k := range []string{h3Cap1200, h3OriginBBR} {
+		if v := os.Getenv(k); v != "" {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+// H3Workload describes the arms in force, for a cell's name and a scorecard's diagnostics.
+func H3Workload() string {
+	cc, size := "NewReno", "path MTU discovery on (packets grow past 1200 bytes)"
+	if os.Getenv(h3OriginBBR) == "1" {
+		cc = "BBRv1"
+	}
+	if os.Getenv(h3Cap1200) == "1" {
+		size = "packets capped at 1200 bytes"
+	}
+	return "origin " + cc + ", " + size
+}
+
+// directLocal is the address this namespace would use to reach target without any proxy: what the origin sees when
+// a download bypasses the row.
+func directLocal(target net.Addr) net.IP {
+	c, err := net.Dial("udp", target.String())
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP
+}
 
 // h3Download fetches the origin's HTTP/3 bulk stream for job.Warm + job.Measure and reports the measure window's
 // goodput.
@@ -331,6 +381,13 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 		return Result{}, fmt.Errorf("h3 request: %w", err)
 	}
 	defer rsp.Body.Close()
+	if job.Proxy != "" {
+		// In-run proof: through a proxy the origin must see the proxy's far end, never this namespace's own address.
+		peer, _, _ := net.SplitHostPort(rsp.Header.Get(h3PeerHeader))
+		if direct := directLocal(target); peer == "" || direct == nil || net.ParseIP(peer).Equal(direct) {
+			return Result{}, fmt.Errorf("h3 download did not cross the proxy: the origin saw %q, this namespace is %v", peer, direct)
+		}
+	}
 	var count int64
 	done := make(chan error, 1)
 	go func() {
@@ -359,6 +416,16 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 	end, to := time.Now(), countLoad(&count)
 	window := end.Sub(begin).Seconds()
 	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6}, nil
+}
+
+// h3PeerHeader carries the QUIC peer address the origin saw.
+const h3PeerHeader = "X-Lab-Peer"
+
+// originQUIC is labQUIC with the origin's sender arm.
+func originQUIC() *quic.Config {
+	c := labQUIC()
+	c.CongestionControlBBR = os.Getenv(h3OriginBBR) == "1"
+	return c
 }
 
 // packetOnly hides everything but net.PacketConn, so quic-go uses ReadFrom and WriteTo.
@@ -429,11 +496,18 @@ func RealtimeCells(path Path, protocols []Protocol, set Settings) []fieldlab.Cel
 // H3DownCell is the inner-QUIC download: an HTTP/3 bulk transfer from the origin through the row.
 func H3DownCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 	c := newCell("inner QUIC (HTTP/3) download, "+path.Name, "goodput of an HTTP/3 bulk download through the row", "Mbit/s", true, path, protocols, set)
+	for i := range c.Rows {
+		// What crosses the path here is the origin's QUIC flow as UDP datagrams, not an inner TCP (the rows' usual
+		// Crossing text describes the TCP cells).
+		c.Rows[i].Mode = "inner QUIC (" + H3Workload() + ") carried as UDP datagrams through the row"
+	}
 	prepare(&c, udpNotRun(protocols, preflight(path, protocols, set)))
 	runCell(&c, set.N, set.MaxRuns, seeds, func(k, i int, seed uint64) fieldlab.Run {
 		var v float64
 		var relayCPU, clientCPU time.Duration
+		var up, down emulate.Stats
 		err := withSession(path, protocols[k], set, seed, func(b *Bridge, s Session) error {
+			defer func() { up, down = b.Up.Stats(), b.Down.Stats() }() // the links' counters over the whole session
 			job := Job{Kind: "h3-down", Warm: warmFor(path), Measure: set.Measure, Deadline: warmFor(path) + set.Measure + time.Minute}
 			cpu := windowCPU(job.Warm, job.Measure) // the relay's and the client's CPU over the measured window
 			r, err := measure(b, s, job)
@@ -443,7 +517,7 @@ func H3DownCell(path Path, protocols []Protocol, set Settings) fieldlab.Cell {
 		})
 		run := result(v, err, 0)
 		if err == nil {
-			run.Stats = &fieldlab.RunStats{ServerCPU: relayCPU, ClientCPU: clientCPU}
+			run.Stats = &fieldlab.RunStats{Up: up, Down: down, ServerCPU: relayCPU, ClientCPU: clientCPU}
 		}
 		return run
 	})
@@ -479,6 +553,13 @@ func UDPCleanPaths() []Path {
 // UDPPaths are the UDP cells' paths: 20 Mbit/s, random loss of 1, 3 and 10 % both ways, at 80 and 200 ms RTT.
 func UDPPaths() []Path {
 	var out []Path
+	if os.Getenv("CUVEN_FIELDLAB_UDP_GE") == "1" {
+		// Bursty loss (Gilbert-Elliott): the page cells' ≈1.9 % and a 10 %-mean one (bad state 20 % of the time,
+		// losing half its packets).
+		ge10 := &emulate.GilbertElliott{PGoodToBad: 0.0625, PBadToGood: 0.25, LossBad: 0.5}
+		out = append(out, symmetric("bursty (GE ≈ 1.9 %), 80ms", 80*time.Millisecond, 20*mbit, 0, bursty),
+			symmetric("bursty (GE ≈ 10 %), 80ms", 80*time.Millisecond, 20*mbit, 0, ge10))
+	}
 	for _, rtt := range []time.Duration{80 * time.Millisecond, 200 * time.Millisecond} {
 		for _, loss := range []float64{0.01, 0.03, 0.10} {
 			out = append(out, symmetric(fmt.Sprintf("%g %% loss, %v", 100*loss, rtt), rtt, 20*mbit, loss, nil))

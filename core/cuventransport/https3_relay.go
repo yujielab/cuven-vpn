@@ -161,6 +161,10 @@ type HTTPS3Options struct {
 	// one probe per PTO, never ahead of upstream's two per doubling PTO, the gaps between them probed. ProbeCeiling,
 	// if set, wins for the connections it arms.
 	ProbeSplit bool
+	// ProbeOnHeard (quic-go patch 58, outage_recover.go) arms the reactive probe on the connections that carry an
+	// authorized Cuven Solomon session: the first 1-RTT packet heard from the client while PTOs run is answered
+	// with one probe at once. The PTO timer is quic-go's, so a silent client is probed exactly as before.
+	ProbeOnHeard bool
 	// BBRCongestionControl sends with BBR (the local quic-go's port of
 	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
 	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
@@ -304,7 +308,7 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
 	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0,
-		coverPauseSilent: opts.CoverPauseSilent}
+		coverPauseSilent: opts.CoverPauseSilent, probeOnHeard: opts.ProbeOnHeard}
 	if opts.BrowserAnswer || BrowserAnswerAll.Load() {
 		relay.answer = newBrowserAnswer(decoy, opts.DecoyURL == "")
 	}
@@ -1178,6 +1182,8 @@ type https3Relay struct {
 	answer *browserAnswer
 	// coverPauseSilent is HTTPS3Options.CoverPauseSilent.
 	coverPauseSilent bool
+	// probeOnHeard is HTTPS3Options.ProbeOnHeard.
+	probeOnHeard bool
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
 	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
 	allow0RTT bool
@@ -1387,6 +1393,7 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
 	raiseCarrierWindow(w)
 	solomonProbeDemand(conn, h.probeCeiling, true) // 断网快速恢复 (outage_recover.go); nothing without it
+	solomonProbeOnHeard(conn, h.probeOnHeard)      // the reactive probe (quic-go patch 58), this session's connection only
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.

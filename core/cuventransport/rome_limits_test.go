@@ -39,7 +39,7 @@ func TestRomeResumeBudgets(t *testing.T) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for i := range n {
-			f.chunks.space()[i] = byte(f.read) + byte(i)
+			f.chunks.space(false)[i] = byte(f.read) + byte(i)
 		}
 		f.read += uint64(n)
 		f.keepLocked(n)
@@ -82,14 +82,15 @@ func TestRomeResumeBudgets(t *testing.T) {
 	}
 }
 
-// romeChunks keeps bytes across its pooled buffers in order, trims from the front, and never returns the buffer the
-// pump may be reading into.
+// romeChunks keeps bytes across its pooled buffers in order, small and bulk ones mixed (bulkread-relay), trims from
+// the front, and never returns the buffer the pump may be reading into.
 func TestRomeChunks(t *testing.T) {
 	var c romeChunks
 	var want []byte
 	next := byte(0)
+	bulk := false
 	add := func(n int) {
-		room := c.space()
+		room := c.space(bulk)
 		if len(room) < n {
 			n = len(room)
 		}
@@ -100,7 +101,8 @@ func TestRomeChunks(t *testing.T) {
 		}
 		c.grow(n)
 	}
-	for _, n := range []int{1000, 30000, 5000, 40000, 100, 32768, 7} {
+	for i, n := range []int{1000, 30000, 5000, 40000, 100, 32768, 7, 200000, 90000, 3} {
+		bulk = i >= 7 && i != 8
 		for n > 0 {
 			before := len(want)
 			add(n)
@@ -110,7 +112,14 @@ func TestRomeChunks(t *testing.T) {
 	if c.n != len(want) || string(c.bytes()) != string(want) {
 		t.Fatalf("kept %d bytes, want %d", c.n, len(want))
 	}
-	for _, n := range []int{10, 1000, 31000, 70000} {
+	sizes := map[int]int{}
+	for _, bp := range c.list {
+		sizes[cap(*bp)]++
+	}
+	if len(sizes) != 2 || sizes[romeCopyBuffer] == 0 || sizes[romeBulkBuffer] == 0 {
+		t.Fatalf("buffer sizes %v, want both %d and %d", sizes, romeCopyBuffer, romeBulkBuffer)
+	}
+	for _, n := range []int{10, 1000, 31000, 70000, 150000} {
 		c.trim(n)
 		want = want[n:]
 		if c.n != len(want) || string(c.bytes()) != string(want) {

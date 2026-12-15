@@ -183,7 +183,7 @@ struct QRScannerView: View {
                     .cuvenFont(.rowDetail)
             }
             if camera.status == .denied, let settings = URL(string: UIApplication.openSettingsURLString) {
-                Link("打开“设置”", destination: settings)
+                Link("打开 iOS 设置", destination: settings)
                     .font(.subheadline.weight(.semibold))
                     .frame(minHeight: Layout.minTapTarget)
             } else if camera.status == .failed {
@@ -191,7 +191,7 @@ struct QRScannerView: View {
                     .font(.subheadline.weight(.semibold))
                     .frame(minHeight: Layout.minTapTarget)
             }
-            Text("二维码含有连接密钥，请像密码一样保管。")
+            Text("二维码就是密钥，别给别人看。")
                 .font(.footnote)
                 .foregroundStyle(CuvenColor.textSecondary)
         }
@@ -218,13 +218,13 @@ struct QRScannerView: View {
         case .idle, .running:
             return nil
         case .denied:
-            return "Cuven Solomon 没有相机权限。可以在“设置”中允许，或从照片识别二维码。"
+            return "没有相机权限。可在 iOS 设置里允许，或从照片识别。"
         case .unavailable:
-            return "没有可用的相机。可以从照片识别二维码。"
+            return "没有可用的相机。可以从照片识别。"
         case .interrupted:
-            return "相机已暂停。分屏或多个应用同时显示时，iOS 可能暂停相机，可以从照片识别二维码。"
+            return "相机已暂停。退出分屏后再试，或从照片识别。"
         case .failed:
-            return "相机出错。可以重试，或从照片识别二维码。"
+            return "相机出错。请重试，或从照片识别。"
         }
     }
 

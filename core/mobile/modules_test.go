@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -105,7 +106,7 @@ func TestModulesSourceDefault(t *testing.T) {
 func TestModulesBeforeInit(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
 	list := decode[[]map[string]any](t, ModulesList())
-	if len(list) != 12 || list[0]["id"] != "shaper" || list[4]["kind"] != "fixed" {
+	if len(list) != 13 || list[0]["id"] != "shaper" || list[1]["id"] != "sulfur" || list[5]["kind"] != "fixed" {
 		t.Fatalf("list before init %v", list)
 	}
 	if err := ModulesStage("throttle", 2, []byte("{}")); !errors.Is(err, modules.ErrNotInitialized) {
@@ -214,8 +215,8 @@ func TestModulesFlow(t *testing.T) {
 		t.Fatal("the shaper module is not the model in use")
 	}
 	list := decode[[]map[string]any](t, ModulesList())
-	if list[0]["status"] != "active" || list[0]["activeVersion"] != 2.0 || list[3]["status"] != "active" {
-		t.Fatalf("list after activation %v / %v", list[0], list[3])
+	if list[0]["status"] != "active" || list[0]["activeVersion"] != 2.0 || list[4]["id"] != "throttle" || list[4]["status"] != "active" {
+		t.Fatalf("list after activation %v / %v", list[0], list[4])
 	}
 	history := decode[[]map[string]any](t, ModulesHistory())
 	var kinds []string
@@ -279,8 +280,8 @@ func TestModulesFlow(t *testing.T) {
 	if floor, err := ModulesImportCommit(2); err == nil || floor != 2 || wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
 		t.Fatalf("a chunked container below the floor: %d, %v", floor, err)
 	}
-	if list := decode[[]map[string]any](t, ModulesList()); list[3]["status"] != "fallback" || list[3]["reason"] != "rollback" {
-		t.Fatalf("after a refused container %v", list[3])
+	if list := decode[[]map[string]any](t, ModulesList()); list[4]["status"] != "fallback" || list[4]["reason"] != "rollback" {
+		t.Fatalf("after a refused container %v", list[4])
 	}
 	ModulesImportUnavailable("locked")
 	if wg.CurrentThrottleParams() != wg.DefaultThrottleParams() || !strings.Contains(ModulesList(), `"reason":"locked"`) {
@@ -302,8 +303,8 @@ func TestModulesFlow(t *testing.T) {
 	if floor, err := ModulesImportWithFloor(blob, 2); err == nil || floor != 2 || wg.CurrentThrottleParams() != wg.DefaultThrottleParams() {
 		t.Fatalf("an older blob than the floor: %d, %v", floor, err)
 	}
-	if list := decode[[]map[string]any](t, ModulesList()); list[3]["status"] != "fallback" || list[3]["reason"] != "rollback" {
-		t.Fatalf("after a refused blob %v", list[3])
+	if list := decode[[]map[string]any](t, ModulesList()); list[4]["status"] != "fallback" || list[4]["reason"] != "rollback" {
+		t.Fatalf("after a refused blob %v", list[4])
 	}
 	if err := ModulesImport(blob); err != nil {
 		t.Fatal(err)
@@ -396,13 +397,31 @@ func must(t *testing.T) func(string, error) string {
 // TestModulesListUnchanged compares ModulesList of the built-in registry with its output at 9827cba (stage 11), byte
 // for byte: per-definition built-in versions, self-registration and the reason field change nothing a client reads
 // while every module is on its built-in version. The shaper's title and notes changed on purpose when mode 1 moved to the provable channel.
+// Cuven Sulfur adds one row of its own (an old app ignores it); every other row stays byte for byte.
 func TestModulesListUnchanged(t *testing.T) {
 	useTestModules(t, nil, modulesTestNow)
 	want, err := os.ReadFile(filepath.Join("testdata", "moduleslist-builtin.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ModulesList(); got != string(want) {
+	var rows []json.RawMessage
+	if err := json.Unmarshal([]byte(ModulesList()), &rows); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	sulfur := ""
+	for _, row := range rows {
+		if bytes.HasPrefix(row, []byte(`{"id":"sulfur",`)) {
+			sulfur = string(row)
+			continue
+		}
+		kept = append(kept, string(row))
+	}
+	if got := "[" + strings.Join(kept, ",") + "]"; got != string(want) {
 		t.Fatalf("ModulesList changed:\n got %s\nwant %s", got, want)
+	}
+	const wantSulfur = `{"id":"sulfur","title":"Cuven Sulfur","kind":"model","group":"智能模块","notes":"识别可疑域名、发现限速。都在本机运行。","builtinVersion":1,"activeVersion":1,"stagedVersions":[],"status":"builtin","notice":"","heads":[{"id":"names","job":"识别可疑域名","site":"app","module":"domain-risk","version":1},{"id":"throttle","job":"发现限速","site":"ext","module":"throttle","version":1}],"supersedes":["domain-risk","throttle"]}`
+	if sulfur != wantSulfur {
+		t.Fatalf("the Sulfur row:\n got %s\nwant %s", sulfur, wantSulfur)
 	}
 }

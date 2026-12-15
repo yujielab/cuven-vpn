@@ -145,13 +145,19 @@ func (in *romeInline) run() {
 			in.mu.Unlock()
 			return
 		}
+		// Whether anything is left in the read-ahead is decided here, under the lock the hook's reads take: the
+		// hook writes that state from the connection's goroutine, so it must not be read after the unlock
+		// (http3.Stream.WaitReadable does).
+		wait := n == 0 && err == nil && !in.str.Buffered()
 		in.mu.Unlock()
 		if err != nil {
 			f.upFinish(st, err)
 			return
 		}
-		if n == 0 {
-			in.str.WaitReadable()
+		if wait {
+			// The read-ahead was empty. If the hook fills it after the unlock and leaves something for this
+			// goroutine, it returns false, which signals the stream's reader: the wait ends and the loop reads.
+			in.str.WaitReadableQUIC()
 		}
 	}
 }

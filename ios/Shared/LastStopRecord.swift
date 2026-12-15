@@ -57,14 +57,29 @@ struct LastStopRecord: Codable, Equatable, Sendable {
     func cardText(now: Date) -> String? {
         guard now.timeIntervalSince(date) < 6 * 60 else { return nil }
         switch event {
-        case .starting: return "启动时被 iOS 结束，隧道扩展未能报告原因（超时、崩溃或内存不足）。"
-        case .startFailed: return Self.failureText(code)
-        case .stopped: return "iOS 停止了隧道（\(Self.stopReason(code))）。"
+        case .starting: return "iOS 在连接时结束了 VPN。请重试。"
+        case .startFailed: return Self.plainFailureText(code)
+        case .stopped: return "iOS 停止了 VPN（\(Self.stopReason(code))）。"
         case .connected: return nil
         }
     }
 
-    /// The extension's TunnelFailure by code (its own texts live in the extension).
+    /// What 主屏幕 and the extension's error say for a TunnelFailure code (APP.md's copy rules): plain words and
+    /// what to do. 诊断 keeps `failureText`.
+    static func plainFailureText(_ code: Int) -> String {
+        switch code {
+        case 1, 8: "这台服务器的设置没有生效。请重新扫描二维码。"
+        case 2: "找不到服务器。请检查网络后重试。"
+        case 3: "连不上服务器。请检查网络，或联系服务器管理员。"
+        case 4: "iOS 没有接受 VPN 设置。请重试。"
+        case 5: "连接已断开。请重新连接。"
+        case 7: "连接已取消。"
+        case 9: "读不到连接密钥。请在「设置 › 诊断」查看原因。"
+        default: "连接出错。请重新连接。"
+        }
+    }
+
+    /// The extension's TunnelFailure by code, for 诊断.
     static func failureText(_ code: Int) -> String {
         switch code {
         case 1: "VPN 配置无效，请在 Cuven Solomon 中重新保存。"
