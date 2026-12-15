@@ -203,7 +203,10 @@ Each landed patch has its row in CUVEN.md under the same number and is marked `/
 | 52 | ACK decimation paused on loss (`Config.AckDecimationLossPause`: every 2 packets again while ≥ 1 % of a 256-packet window is missing; Cuven Rome's ackdec-loss), and patch 19's pacing guard taking a zero deadline as now | rome (goodput) | landed |
 | 53–54 | — | — | free |
 | 55 | a held first flight (`Config.FlightHold`, `Conn.ReleaseFlight(sizes)`: what a side sends once its handshake completes waits, bounded, for the application's answer, then leaves as one flight padded to given sizes, PING packets filling sizes no packet used; `Conn.PadPing(size)`, a padded PING at a chosen time; `Config.InitialGap`, the gap between a client's two Initial datagrams; Cuven Solomon's browser flight and -browser-answer) | solomon (stealth) | landed |
-| 56–99 | — | — | free |
+| 56 | kept writes (`SendStream.WriteKept`, `http3.Stream.WriteKept`: STREAM frames hold slices of the written buffer, which the caller never changes again, instead of copies; Cuven Rome's keptwrite-relay) | rome (cpu2) | landed |
+| 57 | a request stream's send priority (`http3.RequestStream.SetPriority`: the client side of what `http3.Stream` already exposes; local scheduling, nothing on the wire; Cuven Rome's sched, `core/rome/sched`; and `http3.Stream.WaitReadableQUIC`, a wait that reads no read-ahead state, for the relay's inline uplink) | rome (r20 sched) | landed |
+| 58 | the reactive probe (`Config.ProbeOnHeard`, `Conn.SetProbeOnHeard`, `Conn.ProbeNow`: one application-data probe at once when a 1-RTT packet is heard while PTOs run, or on the application's path event; one extra packet per event, at most one per PTO interval; the PTO timer's expiries and their probes are upstream's); built in: client carriers, and the relay's authorized Solomon sessions (`-quic-probe-heard`) | Solomon R20 outage recovery | landed |
+| 59–99 | — | — | free |
 
 ## 6. Labels: HKDF, HMAC, signature contexts, cache keys and TLS exporters
 
@@ -281,10 +284,16 @@ of inflated payload in the extension, enforced from W2 at `ModulesActivate` and 
 ≤ 2 MiB compressed and ≤ 4 MiB inflated (KTX). New payload formats need `minCore` 2; BoundsVersion becomes per module
 in the manifest (W2).
 
+`sulfur` (Cuven Sulfur, `modules/kind_sulfur.go`) is one package with two heads, each with its own files, site and
+cap: names (app, 512 KiB: the domain-risk model and lists) and throttle (ext, 32 KiB). Its cap here covers only the
+extension heads; the extension hashes the whole package (transfer limit: every head's cap) but decodes only those.
+While active its heads supersede `domain-risk` and `throttle`; at its built-in v1 those two run as before.
+
 <!-- table:modules -->
 | Order | ID | Kind | Site | Cap KiB | Owner | Status |
 |---|---|---|---|---|---|---|
 | 10 | `shaper` | model | ext | 56 | N5, N8 | landed |
+| 15 | `sulfur` | model | both | 32 | SULFUR | landed |
 | 20 | `domain-risk` | model | app | 0 | N6, N8 | landed |
 | 30 | `exemption-guard` | ruleset | both | 64 | N8 | landed |
 | 40 | `throttle` | params | ext | 32 | N7, N8 | landed |

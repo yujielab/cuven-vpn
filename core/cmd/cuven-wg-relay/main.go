@@ -564,6 +564,7 @@ func run(ctx context.Context, opts relayOptions) error {
 		ProbeCeiling:       relayProbeCeiling,     // -quic-probe-ceiling (flags_probeceiling.go)
 		CoverPauseSilent:   relayCoverPauseSilent, // -cover-pause-silent (flags_probeceiling.go)
 		ProbeSplit:         relayProbeSplit,       // -quic-probe-split (flags_probeceiling.go)
+		ProbeOnHeard:       relayProbeHeard,       // -quic-probe-heard (flags_probeceiling.go)
 		NoServerPersona:    opts.persona.off,
 		Mirage:             opts.mirage.mode,
 		DatagramMark:       opts.mirage.datagramMark,

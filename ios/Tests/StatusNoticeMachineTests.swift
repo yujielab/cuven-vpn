@@ -64,7 +64,7 @@ final class StatusNoticeMachineTests: XCTestCase {
         XCTAssertEqual(notifier.nextDeadline, 140)
         let blocking = posts(notifier.handle(.tick, at: 140))
         XCTAssertEqual(blocking.map(\.kind), [.blocking])
-        XCTAssertEqual(blocking.first?.title, "断网保护正在拦截流量")
+        XCTAssertEqual(blocking.first?.title, "流量已暂停")
         XCTAssertEqual(blocking.first?.sound, true)
     }
 

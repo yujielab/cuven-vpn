@@ -26,6 +26,14 @@ func TestUDPCells(t *testing.T) {
 		t.Fatal(err)
 	}
 	protocols := []speed.Protocol{speed.Solomon{Carrier: "https3", Relay: relay}}
+	if os.Getenv("CUVEN_FIELDLAB_UDP_SHIPPED") == "1" {
+		// Solomon as the app ships it, as the matrix's 标准 row: 平衡, 自动 carrier, mobile.ExperimentalSet, against a
+		// relay with the installer's default flags.
+		protocols = append(protocols, speed.Solomon{Carrier: "https3", Relay: relay, Mode: &speed.SolomonMode{
+			Label: "标准 (as shipped)", Obfuscation: 1, Transport: 0, AppExperiments: true,
+			RelayArgs: []string{"-tcp-decoy=true", "-tcp-termination", "-early-data", "-flow-duplication"},
+			Note:      "the app's defaults with mobile.ExperimentalSet; relay with the installer's default flags"}})
+	}
 	// CUVEN_FIELDLAB_UDP_ROWS adds 自动 Solomon rows, one per comma-separated entry: its fields are KEY=VALUE
 	// variables for the client engine and relay, or (starting with "-") cuven-wg-relay flags.
 	for _, v := range strings.Split(os.Getenv("CUVEN_FIELDLAB_UDP_ROWS"), ",") {

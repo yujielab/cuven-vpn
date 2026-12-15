@@ -2888,8 +2888,44 @@ test_extra_address() {
     expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
 }
 
+# test_extra_address_auto: IP-block by default — with no --extra-address, the installer auto-detects a usable
+# second address of this host (IPv6 preferred), advertises it as a relay alternate (-alternate-endpoint, never in a
+# code), degrades cleanly to none, and respects --no-extra-address. Auto-detect runs only when --host is itself a
+# local global address.
+test_extra_address_auto() {
+    new_env extra_auto
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 45.76.10.20 --single-device
+    expect_grep '^extra_address=2001:db8::50$' "$root/etc/cuven/cuven.conf"
+    expect_grep '\-alternate-endpoint \[2001:db8::50\]:443' "$root/etc/systemd/system/cuven-relay.service"
+    expect_status 0 ctl add-client phone --payload-only
+    [[ $(decode "$(cat "$env/out")") != *'"ha"'* ]] || fail "a code carries alternates after auto-detect (M6)"
+
+    # Opt-out suppresses auto-detect even when a second address exists.
+    new_env extra_auto_optout
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 45.76.10.20 --no-extra-address --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+
+    # Only the primary address on the host: degrade cleanly to none.
+    new_env extra_auto_none
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=
+    expect_status 0 install_cuven --host 45.76.10.20 --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+
+    # --host not a local address (NAT or resolved name): no auto-detect, no guesswork.
+    new_env extra_auto_remote
+    export STUB_ADDRESS4=45.76.10.20 STUB_IPV6_GLOBAL=2001:db8::50
+    expect_status 0 install_cuven --host 203.0.113.10 --single-device
+    expect_grep '^extra_address=$' "$root/etc/cuven/cuven.conf"
+    expect_no_grep '\-alternate-endpoint' "$root/etc/systemd/system/cuven-relay.service"
+    unset STUB_ADDRESS4 STUB_IPV6_GLOBAL
+}
+
 tests=(
-    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address
+    test_syntax test_shared_helpers_identical test_installer_arguments test_ip_validation test_extra_address test_extra_address_auto
     test_domain_choice_required test_unsubstituted_placeholders test_release_download test_install_self_signed test_clients test_key_limit
     test_last_client_stops_relay test_rollback test_reinstall test_ipv6 test_domain test_wildcard test_tcp_term_early_data test_udp_term test_tcp_term_default test_address_detection
     test_packages test_port_in_use test_other_tunnels test_exit_address test_firewall test_ufw test_firewalld test_uninstall

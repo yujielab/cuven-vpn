@@ -33,7 +33,7 @@ type supervisor struct {
 	upgradedOn   string
 
 	throttle throttleState
-	// fast is the policer-signature path to the TCP A/B (throttle_fast.go; off by default).
+	// fast is the policer-signature path to the TCP A/B (throttle_fast.go; built in, on by default).
 	fast fastState
 	// arbiter decides and budgets every carrier change (carriers_throttle.go).
 	arbiter arbiter

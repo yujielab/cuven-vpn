@@ -163,6 +163,10 @@ func outageReconnect(t *testing.T, rtt, outage time.Duration) (float64, string) 
 	}
 }
 
+// outageOnOpen and outageOnBack, when set, run with outageBlackout's client once its tunnel is proven and right
+// after the path returns.
+var outageOnOpen, outageOnBack func(client *Tunnel)
+
 // outageBlackout runs one blackout run in a download and returns the stall beyond the blackout.
 func outageBlackout(t *testing.T, rtt, blackout time.Duration) (float64, string) {
 	env := newTestEnv(t, true, 0)
@@ -180,6 +184,9 @@ func outageBlackout(t *testing.T, rtt, blackout time.Duration) (float64, string)
 	}
 	defer client.Close()
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
+	if outageOnOpen != nil {
+		outageOnOpen(client)
+	}
 	go func() {
 		tick := time.NewTicker(2 * time.Millisecond)
 		defer tick.Stop()
@@ -217,6 +224,9 @@ func outageBlackout(t *testing.T, rtt, blackout time.Duration) (float64, string)
 	time.Sleep(blackout)
 	wire := path.outageWire()
 	path.black(false)
+	if outageOnBack != nil {
+		outageOnBack(client) // R20: what the device does when the OS reports the network back
+	}
 	time.Sleep(5 * time.Second)
 	cancel()
 	<-done

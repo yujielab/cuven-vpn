@@ -9,7 +9,9 @@ import (
 // TestProbeCeilingFlag: -quic-probe-ceiling is off by default, takes 50-5000 ms and refuses other values;
 // -cover-pause-silent is off by default.
 func TestProbeCeilingFlag(t *testing.T) {
-	t.Cleanup(func() { relayProbeCeiling, relayCoverPauseSilent, relayProbeSplit = 0, false, false })
+	t.Cleanup(func() {
+		relayProbeCeiling, relayCoverPauseSilent, relayProbeSplit, relayProbeHeard = 0, false, false, false
+	})
 	apply := func(args ...string) error {
 		t.Helper()
 		opts, err := parseFlags(args, io.Discard)
@@ -30,6 +32,12 @@ func TestProbeCeilingFlag(t *testing.T) {
 	}
 	if relayProbeSplit {
 		t.Fatal("-quic-probe-split on by default")
+	}
+	if !relayProbeHeard { // R20: the reactive probe is built in
+		t.Fatal("-quic-probe-heard off by default (it is built in)")
+	}
+	if err := apply("-https3", "-quic-probe-heard=false"); err != nil || relayProbeHeard {
+		t.Fatalf("-quic-probe-heard=false: %v, %v", relayProbeHeard, err)
 	}
 	if err := apply("-https3", "-quic-probe-split"); err != nil || !relayProbeSplit {
 		t.Fatalf("-quic-probe-split: %v, %v", relayProbeSplit, err)

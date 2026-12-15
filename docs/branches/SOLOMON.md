@@ -28,16 +28,28 @@ emulation, few runs). The single final run decides every cell.
 | CPU vs HY2 | lead (0.64–0.81×) | unchanged | cost cell in the final run |
 | Cold connect | behind (278 vs 231 ms) | 177 vs 225 ms (archive n=10), speculative first flight; the 5 s tails at 3 % loss fixed by -handshake-replay (5.26 s → 0.26 s) | connect, final row |
 | Warm connect (capped) | tie (82 vs 82 ms) | 81.7 vs 81.3 ms at the 1 RTT limit | secondary: reconnect |
-| Reconnect after an outage | behind (1052 vs 93 ms) | 82 ms (in-process n=3; same method gave 1040 before), probe ceiling 200 ms | reconnect, final row |
+| Reconnect after an outage | behind (1052 vs 93 ms) | 82 ms (in-process n=3; same method gave 1040 before), probe ceiling 200 ms; R20: the reactive probe is built in (patch 58: one extra probe on a packet heard or on the client's OS path event, at most one per PTO interval, the probe timer not restarted), the ceiling stays off. Tell, not measured: an observer who drops one direction only sees the blocked end probe at once, and a path event on a path that is still dead sends one packet quic-go would not | reconnect, final row; a running-transfer outage cell is still missing |
 | Idle wake-ups | behind (486 vs 354/h) | keepers 216/h; hibernation ported (resume 3 ms) | final-idle.sh in the final run |
-| Relay IP blocked | behind (single endpoint) | 2.42 s (all) / 3.08 s (alt alone) vs urltest ≈97 s (in-process n=10, two loopback addresses; rival reused); 备用服务器地址 off by default, solomon-multiendpoint | final-ipblock.sh; owner: second addresses and the iOS "ha" path |
-| Working latency, bloated upload | tie (517 vs 535 RPM) | 674 RPM (sim, limit 750), solcc drain+confirm | cc, final row |
+| Relay IP blocked | behind (single endpoint) | 2.42 s (all) / 3.08 s (alt alone) vs urltest ≈97 s (in-process n=10, two loopback addresses; rival reused); **on by default (r20-stealth)**: installer auto-detects a 2nd host address → relay `-alternate-endpoint`, client experiment `alt-relay` `DefaultOn`; reconnect re-resolve now merges (never drops a working endpoint on a poisoned/empty/hanging lookup). Alternates stay out of codes (M6) | final-ipblock.sh; operator has a 2nd address, else degrades to single-endpoint |
+| Working latency, bloated upload | tie (517 vs 535 RPM) | 674 RPM (sim, limit 750), solcc drain+confirm; R20: the drain is bounded (drainmax=2), same queue alone, 0.67–0.80 of the link beside CUBIC on 1 BDP vs 0.37–0.41 (sim) | cc, final row |
 | Survives a QUIC or TCP block | tie (both survive) | time to recover ≈0.4 s vs ≈97 s (earlier measurement) | final-block.sh or the udpblock path |
 | Clean in-tunnel h3 | behind (−14 to −18 %) | 17.51–17.62 vs lab HY2 16.90 (+3.6 %; emulation n=3–5); both ceilings ≈17.8 on a 1500 path; TUN 1376 adds +0.9 % | a lead of 5 % or more needs UDP termination in 标准: owner's decision |
 | 高安全/优先TCP under loss | behind (0.7 vs 18.5) | 8.3–9.7 (rc, in-process n=3) | larger inner MTU (goodput's plumbing) and proactive repair; uncertain |
 | Clean bulk TCP (capped) | tie (link-bound) | 19.24 = ceiling 19.23 | secondary: queue 8.7–9.0 vs 50.7 ms |
 | 3 % loss upload (capped) | tie | at the limit in sim, queue 7 vs 79 ms | secondary: queue and wasted bytes |
 | Passive/active stealth | tie (AUC at ceiling) | every arm, rivals included, at the whole-trace ceiling (1.000) | browser-template opening and a Reality arm in final-tell.sh; if not ahead of Reality, disclosed as capped (secondary: active-probe resistance) |
+
+R20 (SGT 12/15, r18 latency's branch, unit tests only):
+
+- TCP 加速's early stream window is built in (wg builtin "early-window", `mobile.SetTCPTermEarlyWindow`): a response
+  over 64 KiB waits one round trip less. No lab figure of its own. An ordinary open is on an authorized carrier; a
+  speculative open raises the window on a connection whose carrier request is still unanswered (pin-authenticated
+  server, relay key not yet shown).
+- solcc takes `qcap` / `qcap=N` (the queue cap). Not built in: over drain+confirm the simulator shows no gain and a
+  slightly longer queue with ACK bursts (docs/research/SOLOMON-CC.md). The final run can compare the two rows.
+- The speculative first flight is built in at both ends. The app keeps the relay's grant per server (ServerHints,
+  445bc03) and app-next 51e7020 adds the `SetSpeculativeFirstFlight(true)` call that was missing (lead, 12/15;
+  neither commit is on 79cf13a6, whose ios/ tree has no such call).
 
 The usage rules and the single final lab run apply as for Rome.
 
@@ -107,8 +119,12 @@ The plan is RESUME-PLAN.md, in the same folder.
      the watchdog as `term-watch`, and R1's windows as `throttle-arm` (r20-robustness; `CUVEN_LAB_OFF` names turn
      them off in the lab). Unit-tested only: the lab cell that showed the bug (UDP policed to 1 Mbit/s mid-download,
      no move to TCP in 120 s, n=10) has not been re-run with the fix.
-   - A faster path to the TCP A/B on a policer signature exists behind `wg.EnableFastThrottle`, off by default.
-     Its guard against random loss is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run.
+   - A faster path to the TCP A/B on a policer signature (`wg.EnableFastThrottle`) is built in and on by default
+     since the R20 integration (owner SGT 12/15; lab kill-switch name `throttle-fast`). Its guard against random loss
+     is unit-tested (3, 5 and 10 % never make a signature); it has not been lab-run. A signature only starts the fast
+     path's 6 s TCP A/B, which returns to HTTP/3 unless TCP is clearly faster; the move to TCP resets TCP 加速's
+     connections, so both rules need loss across the whole 3 s horizon (one 1.5 s burst is not a signature), and a
+     move whose TCP dial fails holds the fast path off on that network (from switchDwell, doubling to 10 min).
    - The client's bb1 request overrides the relay's losstol downlink.
 4. **Lab runs.** Finish the matrix (r17) and DNS-B (r16) runs.
 

@@ -293,6 +293,109 @@ final class ModuleUpdaterTests: XCTestCase {
         XCTAssertNil(world.updater.applied)
     }
 
+    // MARK: Cuven Sulfur: one tap 「更新」
+
+    @MainActor
+    func testUpdateEnablesOnlyWhenEverythingPasses() async throws {
+        let world = try await World.withUpdate()
+        let url = try XCTUnwrap(world.source.packageURL(file: "packages/shaper-2.json"))
+        world.transport.answer(url, .success(Data(repeating: 2, count: 5)))
+        world.core.evaluateResult = .success(Self.comparisonJSON(blocking: []))
+        let core = world.core
+        core.onStage = { core.listJSON = Self.listJSON(shaperActive: 1, staged: [2]) }
+        core.onActivate = { core.listJSON = Self.listJSON(shaperActive: 2, staged: []) }
+        try await Self.within(30, "update") { await world.updater.update("shaper") }
+        XCTAssertEqual(world.core.orderedCalls.filter { ["stage", "evaluate", "activate"].contains($0) }.first, "stage")
+        XCTAssertEqual(world.core.activated, ["shaper#2"])
+        XCTAssertNil(world.updater.failures["shaper"])
+        XCTAssertNil(world.updater.comparison(for: "shaper"))
+        XCTAssertEqual(world.updater.applied?.kind, .activated)
+        XCTAssertEqual(world.delivery.blobs.count, 1)
+    }
+
+    @MainActor
+    func testAnUpdateThatFailsItsChecksKeepsTheCurrentVersion() async throws {
+        let world = try await World.withUpdate()
+        let url = try XCTUnwrap(world.source.packageURL(file: "packages/shaper-2.json"))
+        world.transport.answer(url, .success(Data(repeating: 2, count: 5)))
+        world.core.evaluateResult = .success(Self.comparisonJSON(blocking: ["必需用例「regressed」未通过"]))
+        let core = world.core
+        core.onStage = { core.listJSON = Self.listJSON(shaperActive: 1, staged: [2]) }
+        try await Self.within(30, "update") { await world.updater.update("shaper") }
+        XCTAssertTrue(world.core.activated.isEmpty)
+        XCTAssertTrue(world.delivery.blobs.isEmpty)
+        XCTAssertEqual(world.updater.failures["shaper"], "新版本未通过检测，继续使用当前版本")
+        XCTAssertNil(world.updater.comparison(for: "shaper"))
+        XCTAssertNil(world.updater.applied)
+    }
+
+    @MainActor
+    func testARefusedPackageIsANotPassedUpdateButAnUnreachableSourceIsNot() async throws {
+        let world = try await World.withUpdate()
+        let url = try XCTUnwrap(world.source.packageURL(file: "packages/shaper-2.json"))
+        world.transport.answer(url, .success(Data(repeating: 1, count: 5)))
+        world.core.stageError = ModuleCoreError("签名无效")
+        try await Self.within(30, "update") { await world.updater.update("shaper") }
+        XCTAssertEqual(world.updater.failures["shaper"], ModuleUpdater.updateNotPassed)
+        XCTAssertEqual(world.core.calls(named: "evaluate"), 0)
+        XCTAssertTrue(world.core.activated.isEmpty)
+
+        world.transport.answer(url, .failure(ModuleFetchError.tooLarge))
+        try await Self.within(30, "update") { await world.updater.update("shaper") }
+        XCTAssertEqual(world.updater.failures["shaper"], "模块源返回的文件过大")
+    }
+
+    func testTheSulfurRowDecodesAndHidesTheModulesItReplaces() throws {
+        let json = """
+        [{"id":"shaper","title":"报文大小整形表","kind":"model","builtinVersion":1,"activeVersion":1,"stagedVersions":[],"status":"builtin","notice":""},
+         {"id":"sulfur","title":"Cuven Sulfur","kind":"model","notes":"识别可疑域名、发现限速。都在本机运行。","builtinVersion":1,"activeVersion":2,        "stagedVersions":[],"status":"active","notice":"","heads":[{"id":"names","job":"识别可疑域名","site":"app","module":"sulfur","version":2},        {"id":"throttle","job":"发现限速","site":"ext","module":"sulfur","version":2}],"supersedes":["domain-risk","throttle"]},
+         {"id":"domain-risk","title":"域名风险模型","kind":"model","builtinVersion":1,"activeVersion":2,"stagedVersions":[],"status":"active","notice":"","supersededBy":"sulfur"},
+         {"id":"exemption-guard","title":"例外网络防护名单","kind":"ruleset","builtinVersion":1,"activeVersion":2,"stagedVersions":[],"status":"active","notice":""},
+         {"id":"throttle","title":"限速检测参数","kind":"params","builtinVersion":1,"activeVersion":1,"stagedVersions":[],"status":"builtin","notice":"","supersededBy":"sulfur"}]
+        """
+        let modules = try XCTUnwrap(ModuleJSON.decode([ModuleEntry].self, from: json))
+        let sulfur = try XCTUnwrap(modules.first { $0.id == ModuleEntry.sulfurID })
+        XCTAssertEqual(sulfur.heads.map(\.job), ["识别可疑域名", "发现限速"])
+        XCTAssertEqual(sulfur.supersedes, ["domain-risk", "throttle"])
+        XCTAssertEqual(sulfur.versionChip, "已启用 v2")
+        XCTAssertEqual(modules[2].supersededBy, "sulfur")
+        XCTAssertEqual(SulfurText.jobs(sulfur.heads), "识别可疑域名 · 发现限速")
+        // An older core's rows have none of the new fields.
+        XCTAssertTrue(modules[0].heads.isEmpty && modules[0].supersedes.isEmpty && modules[0].supersededBy.isEmpty)
+    }
+
+    @MainActor
+    func testModelsShowsOtherModulesOnlyWhenSomethingNeedsDoing() async throws {
+        let world = World()
+        world.core.listJSON = """
+        [{"id":"shaper","title":"报文大小整形表","kind":"model","builtinVersion":1,"activeVersion":1,"stagedVersions":[],"status":"builtin","notice":""},
+         {"id":"sulfur","title":"Cuven Sulfur","kind":"model","builtinVersion":1,"activeVersion":1,"stagedVersions":[],"status":"builtin","notice":"",        "heads":[{"id":"names","job":"识别可疑域名"},{"id":"throttle","job":"发现限速"}],"supersedes":["domain-risk","throttle"]},
+         {"id":"domain-risk","title":"域名风险模型","kind":"model","builtinVersion":1,"activeVersion":2,"stagedVersions":[],"status":"active","notice":""},
+         {"id":"exemption-guard","title":"例外网络防护名单","kind":"ruleset","builtinVersion":1,"activeVersion":2,"stagedVersions":[],"status":"active","notice":""},
+         {"id":"throttle","title":"限速检测参数","kind":"params","builtinVersion":1,"activeVersion":1,"stagedVersions":[],"status":"builtin","notice":""}]
+        """
+        try await Self.within(30, "load") { await world.updater.load() }
+        XCTAssertEqual(world.updater.sulfur?.id, "sulfur")
+        // The guard is on a downloaded version (撤销 applies); domain-risk is one Sulfur replaces.
+        XCTAssertEqual(world.updater.modulesNeedingAttention.map(\.id), ["exemption-guard"])
+        XCTAssertNil(world.updater.sulfurOffered)
+    }
+
+    func testSulfurWordsArePlainAndHonest() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(SulfurText.action(hasUpdate: false), "检查更新")
+        XCTAssertEqual(SulfurText.action(hasUpdate: true), "更新")
+        XCTAssertEqual(SulfurText.result(.never, offered: nil, lastChecked: nil), "轻点「检查更新」时才会联网")
+        XCTAssertEqual(SulfurText.result(.updates(2), offered: 3, lastChecked: now, now: now), "有新版本 v3")
+        XCTAssertTrue(SulfurText.result(.updates(1), offered: nil, lastChecked: now, now: now).hasPrefix("已是最新 · 今天"))
+        XCTAssertEqual(SulfurText.result(.rejected("signature"), offered: nil, lastChecked: now), "更新来源未通过校验，继续使用当前版本")
+        for text in [SulfurText.title, SulfurText.line, SulfurText.contentsTitle, SulfurText.historyTitle, SulfurText.privacy,
+                     ModuleUpdater.updateNotPassed] {
+            XCTAssertFalse(text.contains("神经网络"), text)
+            XCTAssertFalse(text.contains("!") || text.contains("！"), text)
+        }
+    }
+
     @MainActor
     func testRollbackDeliversAndSaysSo() async throws {
         let world = World()

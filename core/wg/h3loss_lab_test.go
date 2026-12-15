@@ -344,10 +344,10 @@ func TestRTLossLab(t *testing.T) {
 		})
 	}
 	t.Logf("SUMMARY loss %.0f %%, n=%d: loss %.2f %%  jitter %.1f ms  up p50/p99 %.1f/%.1f  down p50/p99 %.1f/%.1f (means)",
-		loss*100, n, meanOf(all[0]), meanOf(all[1]), meanOf(all[2]), meanOf(all[3]), meanOf(all[4]), meanOf(all[5]))
+		loss*100, n, h3MeanOf(all[0]), h3MeanOf(all[1]), h3MeanOf(all[2]), h3MeanOf(all[3]), h3MeanOf(all[4]), h3MeanOf(all[5]))
 }
 
-func meanOf(v []float64) float64 {
+func h3MeanOf(v []float64) float64 {
 	s := 0.0
 	for _, x := range v {
 		s += x
