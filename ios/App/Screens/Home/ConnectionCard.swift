@@ -40,8 +40,8 @@ struct ConnectionAppearance: Equatable {
         case .applying:
             return ConnectionAppearance(tone: .neutral, symbol: .progress, title: hero.title, subtitle: hero.subtitle)
         case .noServer:
-            return ConnectionAppearance(tone: .neutral, symbol: .system("qrcode"), title: "尚未添加服务器",
-                                        subtitle: "扫描服务器二维码即可开始")
+            return ConnectionAppearance(tone: .neutral, symbol: .system("qrcode"), title: "还没有服务器",
+                                        subtitle: "扫描二维码开始使用")
         case .connected:
             // The subtitle is the uptime, drawn by the card.
             return ConnectionAppearance(tone: .success, symbol: .system("checkmark.shield.fill"), title: hero.title,
@@ -135,10 +135,12 @@ struct ConnectionCard: View {
         .onChange(of: look.title) { _, title in
             announce(title)
         }
-        .task(id: scenePhase == .active && vpn.status == .connected) {
-            await watchServerIP(active: scenePhase == .active && vpn.status == .connected)
+        .task(id: serverIPActive) {
+            await watchServerIP(active: serverIPActive)
         }
     }
+
+    private var serverIPActive: Bool { scenePhase == .active && vpn.status == .connected }
 
     /// Reads the mark now and every minute while `active`; clears it otherwise.
     private func watchServerIP(active: Bool) async {
@@ -308,7 +310,7 @@ struct ConnectionCard: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             if strips.paused {
                 PageStrip(
-                    text: "始终开启已暂停：iOS 关闭了按需连接，例如在“设置”中断开了 VPN。恢复前 Cuven Solomon 不会自动连接，断开时流量不经 VPN 直接发出。",
+                    text: vpn.canResume ? "始终开启已暂停。点「恢复」重新保护。" : "始终开启已暂停。",
                     tone: .warning, systemImage: "pause.fill",
                     actionTitle: vpn.canResume ? "恢复" : nil,
                     action: vpn.canResume ? { Task { await vpn.resumeOnDemand() } } : nil
@@ -373,7 +375,7 @@ struct ConnectionCard: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("断开连接会关闭「始终开启」。之后流量不经 VPN 直接发出，网站和所在网络会看到你的真实 IP 地址。需要时可重新开启。")
+                Text("断开后，网站和你所在的网络能看到你的真实 IP。需要时可再开启。")
             }
             if let footnote = model.footnote {
                 Text(footnote)

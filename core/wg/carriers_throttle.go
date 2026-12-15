@@ -257,6 +257,7 @@ func (m *carrierManager) publishView(t *throttleState) {
 // armWindow starts a window on the first send after the previous window
 // ended, on QUIC only.
 func (m *carrierManager) armWindow(s *supervisor) {
+	m.fastArm(s)
 	t := &s.throttle
 	ac := m.current.Load()
 	if ac == nil || ac.conn.kind() != CarrierHTTPS3 || t.windowTimer != nil {
@@ -274,6 +275,7 @@ func (m *carrierManager) armWindow(s *supervisor) {
 // resetWindows forgets the windows: what follows is new evidence.
 func (m *carrierManager) resetWindows(s *supervisor) {
 	stopTimer(&s.throttle.windowTimer)
+	s.fastReset()
 	s.throttle.carrier, s.throttle.count = nil, 0
 	m.publishView(&s.throttle)
 	m.shadow.forget()
@@ -678,14 +680,17 @@ func (m *carrierManager) applyRemedy(ctx context.Context, s *supervisor, ac *act
 		if !memory.startTrial(network, now, m.health.verdictBase) {
 			return false
 		}
-		baseline := t.suspectRate()
+		baseline, window := t.suspectRate(), m.health.trialWindow
+		if s.fast.pending { // a policer signature's A/B (throttle_fast.go)
+			baseline, window = s.fast.baseline, m.fast.trial
+		}
 		m.shadow.hold()
 		tcpCarrier := m.switchToTCP(ctx, s, hint, k)
 		if tcpCarrier == nil {
 			return false
 		}
 		t.trial = &tcpTrial{carrier: tcpCarrier, network: network, base: tcpCarrier.conn.stats(), start: time.Now(), baseline: baseline}
-		t.trialTimer = time.NewTimer(m.health.trialWindow)
+		t.trialTimer = time.NewTimer(window)
 		m.publishView(t)
 		return true
 	case remedyHopPort, remedyHopAddress:

@@ -72,7 +72,7 @@ func TestParseRome(t *testing.T) {
 	}
 }
 
-// scripts/lab/final.sh's rows parse: Rome-all with every switch on its list, today's Rome, the socks step's lab-client
+// scripts/lab/final.sh's rows parse: Rome-held with its held switches, today's Rome, the socks step's lab-client
 // row, and "Solomon all" and "Solomon 标准" (a switch list given in the environment, as the lead fills it).
 func TestRomeFinalRows(t *testing.T) {
 	script := filepath.Join("..", "..", "..", "..", "scripts", "lab", "final.sh")
@@ -107,16 +107,18 @@ func TestRomeFinalRows(t *testing.T) {
 		t.Error("check did not list the restricted row")
 	}
 	srows, err := ParseSolomon(solomon, "")
-	if err != nil || len(srows) != 3 || srows[0].Name() != "Solomon all" || srows[1].Name() != "Solomon 标准" ||
-		srows[2].Name() != "Solomon 智能 all" || !srows[2].(speed.Solomon).Mode.Smart {
+	// "Solomon 标准" is dropped by default (every switch is built in, so "Solomon all" is 标准 as shipped).
+	if err != nil || len(srows) != 2 || srows[0].Name() != "Solomon all" ||
+		srows[1].Name() != "Solomon 智能 all" || !srows[1].(speed.Solomon).Mode.Smart {
 		t.Fatalf("solomon rows %q: %v", solomon, err)
 	}
 	if m := srows[0].(speed.Solomon).Mode; m.ExperimentsSaved != "fast-resume" || !slices.Contains(m.RelayArgs, "-trm-cc=bbr1") ||
 		m.LossTolerantCC == nil || !*m.LossTolerantCC || !slices.Equal(m.Env, []string{"CUVEN_X=1"}) || m.Obfuscation != 1 || m.Reference {
 		t.Errorf("Solomon all: %+v", m)
 	}
-	if m := srows[1].(speed.Solomon).Mode; m.ExperimentsSaved != "" || m.LossTolerantCC != nil || m.Obfuscation != 1 {
-		t.Errorf("Solomon: %+v", m)
+	// 智能 now takes fast-resume (SetSolomonMode: 智能 is no longer run as 高安全).
+	if m := srows[1].(speed.Solomon).Mode; m.HighSecurity || m.ExperimentsSaved != "fast-resume" || m.Obfuscation != 1 {
+		t.Errorf("Solomon 智能 all: %+v", m)
 	}
 	bin := t.TempDir()
 	for _, n := range []string{"cuven-rome-relay", "cuven-romecore-labclient", "cuven-rome-labclient"} {
@@ -128,11 +130,14 @@ func TestRomeFinalRows(t *testing.T) {
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("rows %q: %d, %v", spec, len(rows), err)
 	}
-	all, today := rows[0].(romelab.Rome), rows[1].(romelab.Rome)
-	if all.Name() != "Rome-all" || !all.Reference() || all.RomeCC != "losstol" || !slices.Contains(all.ClientExp, "up-cc=losstol") ||
-		slices.Contains(all.RelayExp, "up-cc=losstol") || !slices.Contains(all.RelayExp, "nofullpad") || slices.Contains(all.ClientExp, "nofullpad") ||
-		!slices.Contains(all.ClientExp, "pipeline") || !slices.Contains(all.RelayExp, "pipeline") {
-		t.Errorf("Rome-all: %+v", all)
+	held, today := rows[0].(romelab.Rome), rows[1].(romelab.Rome)
+	// Rome-held prices only the HELD switches (R21: nofullpad on the relay, procs=1 on the client). losstol, up-cc
+	// and pipeline are built-in protocol defaults now, so they are not on the held list; gc-relay and recover-probe
+	// left it too (G3-5, G3-9).
+	if held.Name() != "Rome-held" || !held.Reference() ||
+		!slices.Contains(held.RelayExp, "nofullpad") || slices.Contains(held.ClientExp, "nofullpad") ||
+		!slices.Contains(held.ClientExp, "procs=1") || slices.Contains(held.RelayExp, "procs=1") {
+		t.Errorf("Rome-held: %+v", held)
 	}
 	if today.Name() != "Rome" || today.Reference() || len(today.ClientExp)+len(today.RelayExp) != 0 {
 		t.Errorf("Rome: %+v", today)

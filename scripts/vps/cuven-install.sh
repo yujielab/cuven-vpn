@@ -287,7 +287,7 @@ valid_port_range() {
 load_settings() {
     S_HOST='' S_PORT='' S_DOMAIN='' S_IPV6=0 S_VERSION='' S_FIREWALL=none S_MASQUERADE=0 S_QUIC_BBR=0
     S_DECOY_DIR=0 S_DECOY_URL='' S_HOP_PREFIX='' S_HOP_PORTS='' S_R2_HOST='' S_PQ_PSK=0 S_NO_PERSONA=0
-    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_UDP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
+    S_QUIC_CC='' S_TUNNEL_CC_ALLOW='' S_RELEASE_SEQ=0 S_PEER_SCRUB=0 S_CONNTRACK_TIMEOUT=0 S_FLOW_DUP=0 S_EXIT_ADDRESS='' S_TCP_TERM=0 S_UDP_TERM=0 S_EARLY_DATA=0 S_ROME=0 S_ROME_OFFERED=0 S_ROME_0RTT=1 S_ROME_TURBO=0 S_MIRAGE=0 S_MIRAGE_STRICT=0 S_EXTRA_ADDRESS=''
     # A new install (no settings yet) gets the generated default site; an existing one keeps what it had.
     S_DEFAULT_SITE=1
     S_WILDCARD_DOMAIN='' S_WILDCARD_LABEL='' S_WILDCARD_MODE=''
@@ -302,7 +302,7 @@ load_settings() {
         host) valid_ip "$value" || die "$SETTINGS: invalid host" ;;
         port) valid_port "$value" || die "$SETTINGS: invalid port" ;;
         domain) [[ -z $value ]] || valid_domain "$value" || die "$SETTINGS: invalid domain" ;;
-        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | flow_duplication | tcp_termination | udp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
+        ipv6 | firewalld_masquerade | quic_bbr | decoy_dir | pq_psk | no_server_persona | peer_scrub | conntrack_timeout | flow_duplication | tcp_termination | udp_termination | early_data | default_site | rome | rome_offered | rome_0rtt | mirage | mirage_strict) [[ $value =~ ^[01]$ ]] || die "$SETTINGS: invalid $key" ;;
         rome_turbo_mbps) valid_turbo_mbps "$value" || die "$SETTINGS: invalid rome_turbo_mbps" ;;
         decoy_url) [[ -z $value ]] || valid_decoy_url "$value" || die "$SETTINGS: invalid decoy_url" ;;
         hop_prefix) [[ -z $value ]] || valid_hop_prefix "$value" || die "$SETTINGS: invalid hop_prefix" ;;
@@ -340,6 +340,7 @@ load_settings() {
         tunnel_cc_allow) S_TUNNEL_CC_ALLOW=$value ;;
         release_seq) S_RELEASE_SEQ=$value ;;
         peer_scrub) S_PEER_SCRUB=$value ;;
+        conntrack_timeout) S_CONNTRACK_TIMEOUT=$value ;;
         flow_duplication) S_FLOW_DUP=$value ;;
         tcp_termination) S_TCP_TERM=$value ;;
         udp_termination) S_UDP_TERM=$value ;;
@@ -521,6 +522,33 @@ verify_release() {
 
 # END SHARED HELPERS
 
+# auto_extra_address prints one usable global address of this host to advertise as a relay alternate (备用服务器地址,
+# IP-block by default): a global IPv6 distinct from the primary if there is one, else a second global IPv4. It
+# prints nothing (returns 1) when the host has no usable second address, so the caller degrades to none. $1 is the
+# primary --host, which is never chosen. Loopback, link-local, ULA and other non-global scopes are excluded by
+# `scope global`; dialable_ip drops anything a client cannot reach.
+auto_extra_address() {
+    local primary=${1,,} family line fields addr
+    # Only auto-provision when the primary is itself a global address of this host, so the address we pick is
+    # genuinely a SECOND address and not the host's only one behind a NAT or a resolved name. Operators whose
+    # --host is not a local address use --extra-address by hand.
+    host_has_address "$primary" || return 1
+    for family in -6 -4; do
+        while IFS= read -r line; do
+            read -r -a fields <<<"$line"
+            [[ ${#fields[@]} -ge 4 ]] || continue
+            addr=${fields[3]%/*}
+            [[ ${addr,,} != "$primary" ]] || continue
+            if ! valid_ip "$addr" || ! dialable_ip "$addr"; then
+                continue
+            fi
+            printf '%s\n' "$addr"
+            return 0
+        done < <(ip -o "$family" addr show scope global 2>/dev/null || true)
+    done
+    return 1
+}
+
 # hop_prefix_routable succeeds for a four-group /64 (valid_hop_prefix) that the
 # relay's -hop-prefix accepts. It mirrors flags_hop.go's parseHopPrefix, a little
 # stricter: global unicast in 2000::/3 (which leaves out ULA, link-local, NAT64,
@@ -654,12 +682,18 @@ Options:
                     connect, never written into codes. Unlike --exit-address
                     these may be on other hosts (a second relay sharing the
                     keys and certificate), so they are not checked against
-                    this server
-  --no-extra-address  drop the stored extra addresses
-  --pq-psk          experimental: let clients with 后量子前向安全 rotate
-                    their WireGuard pre-shared key with ML-KEM-768 (off by
-                    default; it passed its formal model and fault-injection
-                    gates in CI, not yet in the field). The rotation rides the
+                    this server. With neither this nor --no-extra-address, and
+                    when --host is a global address of this host, the installer
+                    auto-detects one usable second address (a global IPv6, else
+                    a second global IPv4) and advertises it — IP-block failover
+                    by default; it degrades to none when the host has only one
+  --no-extra-address  advertise no alternates (opt out of auto-detection) and
+                    drop any stored list
+  --pq-psk          let clients rotate their WireGuard pre-shared key with
+                    ML-KEM-768 (后量子前向安全; on by default for a new
+                    installation, an existing one keeps its setting; it
+                    passed its formal model and fault-injection gates in CI,
+                    not yet in the field). The rotation rides the
                     client's own connection when the relay was built with
                     Go 1.24 or later (release builds are), which negotiates
                     the hybrid X25519MLKEM768 key exchange
@@ -667,6 +701,15 @@ Options:
                     transfer counters about five minutes after its session
                     ends (otherwise the kernel keeps them until a reboot)
   --no-peer-scrub   keep them (the default)
+  --conntrack-timeout  privacy, HOST-WIDE: expire an idle established TCP
+                    connection's tracking entry sooner (after no traffic for
+                    ~2 h instead of the ~5-day default), for every program on
+                    the server, not only the relay (sets
+                    net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in
+                    /etc/sysctl.d/99-cuven.conf; the kernel default is 432000).
+                    Off by default: it is the operator's call because it changes
+                    the whole host
+  --no-conntrack-timeout  leave the kernel's conntrack timeout alone (the default)
   --flow-duplication  experimental: send one spaced copy of the messages
                     that start flows to clients that ask for it (their own
                     switch), within 3 % of the bytes sent; helps page loads
@@ -681,13 +724,14 @@ Options:
                     the server's TCP. On by default for new installations;
                     an existing installation keeps its setting
   --no-tcp-termination  turn it off
-  --udp-termination experimental, needs --tcp-termination: the relay also sends
-                    the UDP datagrams (DNS excepted) of 标准模式 clients that
-                    ask for it from its own sockets, under an egress policy
-                    and per-client caps. The relay then sees each UDP flow's
-                    destination address, port and datagrams (in its memory).
-                    Off by default; a rerun keeps the setting
-  --no-udp-termination  turn it off (the default)
+  --udp-termination needs --tcp-termination: the relay also sends the UDP
+                    datagrams (DNS excepted) of 标准模式 clients that ask for
+                    it from its own sockets, with loss repair, under an egress
+                    policy and per-client caps. The relay then sees each UDP
+                    flow's destination address, port and datagrams (in its
+                    memory). On by default with TCP termination for a new
+                    installation; a rerun keeps the setting
+  --no-udp-termination  turn it off
   --early-data      accept 0-RTT for 快速恢复连接 (one round trip less on
                     reconnects within 10 minutes); the connect request sent in
                     0-RTT has no forward secrecy. On by default for a new
@@ -752,7 +796,7 @@ OPT_DOMAIN='' OPT_NO_DOMAIN=0 OPT_AUTO_DOMAIN=0 OPT_HOST='' OPT_PORT='' OPT_NAME
 OPT_BINARY='' OPT_CUVENCTL='' OPT_DEVICES='' OPT_EXPIRES='' OPT_SINGLE=0 ASSUME_YES=0
 OPT_QUIC_BBR=0 OPT_NO_QUIC_BBR=0 OPT_QUIC_CC='' OPT_TUNNEL_CC_ALLOW=''
 OPT_WILDCARD_DOMAIN='' OPT_DNS_PROVIDER='' OPT_DNS_TOKEN_FILE='' OPT_WILDCARD_CERT='' OPT_WILDCARD_KEY='' OPT_NO_WILDCARD=0
-OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_UDP_TERM=0 OPT_NO_UDP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
+OPT_PQ_PSK=0 OPT_NO_PQ_PSK=0 OPT_PEER_SCRUB=0 OPT_NO_PEER_SCRUB=0 OPT_CONNTRACK_TIMEOUT=0 OPT_NO_CONNTRACK_TIMEOUT=0 OPT_FLOW_DUP=0 OPT_NO_FLOW_DUP=0 OPT_TCP_TERM=0 OPT_NO_TCP_TERM=0 OPT_UDP_TERM=0 OPT_NO_UDP_TERM=0 OPT_EARLY_DATA=0 OPT_NO_EARLY_DATA=0 OPT_PERSONA=0 OPT_NO_PERSONA=0 OPT_DEFAULT_SITE=0 OPT_NO_DEFAULT_SITE=0
 OPT_ROME=0 OPT_NO_ROME=0 OPT_ROME_TURBO='' OPT_ROME_0RTT=0 OPT_NO_ROME_0RTT=0 OPT_MIRAGE=0 OPT_NO_MIRAGE=0 OPT_MIRAGE_STRICT=0 OPT_NO_MIRAGE_STRICT=0
 # PQ_PSK_GATE is 1 once D-25's gates pass in CI (the formal model and
 # scripts/vps/test/pq-chaos.sh); at 0, --pq-psk is refused. Both passed on
@@ -832,7 +876,7 @@ parse_args() {
         --dns-token-file) OPT_DNS_TOKEN_FILE=$value ;;
         --wildcard-cert) OPT_WILDCARD_CERT=$value ;;
         --wildcard-key) OPT_WILDCARD_KEY=$value ;;
-        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --udp-termination | --no-udp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
+        --no-domain | --auto-domain | --single-device | --quic-bbr | --no-quic-bbr | --no-decoy | --no-hop | --no-r2 | --no-exit-address | --no-extra-address | --pq-psk | --no-pq-psk | --peer-scrub | --no-peer-scrub | --conntrack-timeout | --no-conntrack-timeout | --flow-duplication | --no-flow-duplication | --tcp-termination | --no-tcp-termination | --udp-termination | --no-udp-termination | --early-data | --no-early-data | --server-persona | --no-server-persona | --default-site | --no-default-site | --no-wildcard | --rome | --no-rome | --rome-0rtt | --no-rome-0rtt | --mirage | --no-mirage | --mirage-strict | --no-mirage-strict | --yes | -h | --help)
             [[ $1 != *=* ]] || usage_error "$option takes no value"
             case $option in
             --no-domain) OPT_NO_DOMAIN=1 ;;
@@ -849,6 +893,8 @@ parse_args() {
             --no-pq-psk) OPT_NO_PQ_PSK=1 ;;
             --peer-scrub) OPT_PEER_SCRUB=1 ;;
             --no-peer-scrub) OPT_NO_PEER_SCRUB=1 ;;
+            --conntrack-timeout) OPT_CONNTRACK_TIMEOUT=1 ;;
+            --no-conntrack-timeout) OPT_NO_CONNTRACK_TIMEOUT=1 ;;
             --flow-duplication) OPT_FLOW_DUP=1 ;;
             --no-flow-duplication) OPT_NO_FLOW_DUP=1 ;;
             --tcp-termination) OPT_TCP_TERM=1 ;;
@@ -943,6 +989,7 @@ parse_args() {
     ((OPT_NO_R2 == 0)) || [[ -z $OPT_R2_HOST ]] || usage_error "--r2-host and --no-r2 cannot be combined"
     ((OPT_PQ_PSK == 0 || OPT_NO_PQ_PSK == 0)) || usage_error "--pq-psk and --no-pq-psk cannot be combined"
     ((OPT_PEER_SCRUB == 0 || OPT_NO_PEER_SCRUB == 0)) || usage_error "--peer-scrub and --no-peer-scrub cannot be combined"
+    ((OPT_CONNTRACK_TIMEOUT == 0 || OPT_NO_CONNTRACK_TIMEOUT == 0)) || usage_error "--conntrack-timeout and --no-conntrack-timeout cannot be combined"
     ((OPT_FLOW_DUP == 0 || OPT_NO_FLOW_DUP == 0)) || usage_error "--flow-duplication and --no-flow-duplication cannot be combined"
     ((OPT_TCP_TERM == 0 || OPT_NO_TCP_TERM == 0)) || usage_error "--tcp-termination and --no-tcp-termination cannot be combined"
     ((OPT_UDP_TERM == 0 || OPT_NO_UDP_TERM == 0)) || usage_error "--udp-termination and --no-udp-termination cannot be combined"
@@ -1159,7 +1206,7 @@ resolve_options() {
     RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 CONNTRACK_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1232,6 +1279,16 @@ resolve_options() {
             [[ ${extra,,} != "${OPT_HOST:-$S_HOST}" ]] ||
                 die "--extra-address $extra is the primary address (--host); an alternate must be a different relay address"
         done
+    elif [[ -z $EXTRA_ADDRESS ]] && ((OPT_NO_EXTRA_ADDRESS == 0)); then
+        # IP-block by default: with no stored or given alternate, advertise a usable second address of this host
+        # (a global IPv6, else a second global IPv4). The relay sends it inside the tunnel; it never enters a code.
+        # Degrades cleanly to none when the host has only one global address. --no-extra-address opts out.
+        EXTRA_ADDRESS=$(auto_extra_address "${OPT_HOST:-$S_HOST}" || true)
+        if [[ -n $EXTRA_ADDRESS ]] && ! valid_extra_addresses "$EXTRA_ADDRESS"; then
+            EXTRA_ADDRESS=''
+        fi
+        [[ -z $EXTRA_ADDRESS ]] ||
+            log "备用服务器地址: advertising this host's second address $EXTRA_ADDRESS as a relay alternate (--no-extra-address to disable)"
     fi
     DEFAULT_SITE=$S_DEFAULT_SITE
     ((OPT_NO_DECOY == 0)) || DEFAULT_SITE=0
@@ -1279,6 +1336,9 @@ resolve_options() {
     ((OPT_ROME_0RTT == 0)) || ROME_0RTT=1
     ((OPT_NO_ROME_0RTT == 0)) || ROME_0RTT=0
     PQ_PSK=$S_PQ_PSK
+    # 后量子前向安全 is built into the clients (they rotate when the relay grants pqr): a new install offers it;
+    # an existing install keeps its saved choice. --no-pq-psk turns it off.
+    ((HAVE_PREVIOUS || OPT_NO_PQ_PSK || !PQ_PSK_GATE)) || PQ_PSK=1
     if ((OPT_PQ_PSK)); then
         ((PQ_PSK_GATE)) || die "后量子密钥轮换（实验性）尚未通过形式化验证与故障注入测试，暂不可启用 (post-quantum key rotation has not passed its formal model and fault-injection gates yet; --pq-psk is refused)"
         PQ_PSK=1
@@ -1291,13 +1351,17 @@ resolve_options() {
     PEER_SCRUB=$S_PEER_SCRUB
     ((OPT_PEER_SCRUB == 0)) || PEER_SCRUB=1
     ((OPT_NO_PEER_SCRUB == 0)) || PEER_SCRUB=0
+    # Off by default (host-wide, the operator's call); an existing install keeps its saved choice, a flag overrides.
+    CONNTRACK_TIMEOUT=$S_CONNTRACK_TIMEOUT
+    ((OPT_CONNTRACK_TIMEOUT == 0)) || CONNTRACK_TIMEOUT=1
+    ((OPT_NO_CONNTRACK_TIMEOUT == 0)) || CONNTRACK_TIMEOUT=0
     FLOW_DUP=$S_FLOW_DUP
     # LOSSY-E: a new install duplicates by default (only for clients that ask,
     # NEG dup); an existing install keeps its saved choice.
     ((HAVE_PREVIOUS || OPT_NO_FLOW_DUP)) || FLOW_DUP=1
     ((OPT_FLOW_DUP == 0)) || FLOW_DUP=1
     ((OPT_NO_FLOW_DUP == 0)) || FLOW_DUP=0
-    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0
+    TCP_TERM=$S_TCP_TERM UDP_TERM=$S_UDP_TERM EARLY_DATA=$S_EARLY_DATA EARLY_DATA_DEFAULTED=0 UDP_TERM_DEFAULTED=0
     TCP_TERM_DEFAULTED=0
     if ((!HAVE_PREVIOUS && TCP_TERM_NEW_DEFAULT && !OPT_TCP_TERM && !OPT_NO_TCP_TERM)); then
         TCP_TERM=1 TCP_TERM_DEFAULTED=1
@@ -1309,9 +1373,16 @@ resolve_options() {
     fi
     ((OPT_TCP_TERM == 0)) || TCP_TERM=1
     ((OPT_NO_TCP_TERM == 0)) || TCP_TERM=0
-    # UDP-TERM (实验性, docs/design/UDP-TERM.md): opt-in, kept on rerun.
+    # UDP-TERM (docs/design/UDP-TERM.md): built into 标准 with TCP-TERM (lead, SGT 12/9). A new install turns it
+    # on with TCP-TERM, with its loss repair; an existing install keeps its saved choice. --no-udp-termination
+    # turns it off.
+    if ((!HAVE_PREVIOUS && TCP_TERM && !OPT_NO_UDP_TERM && !OPT_UDP_TERM)); then
+        UDP_TERM=1 UDP_TERM_DEFAULTED=1
+    fi
     ((OPT_UDP_TERM == 0)) || UDP_TERM=1
     ((OPT_NO_UDP_TERM == 0)) || UDP_TERM=0
+    # UDP-TERM follows TCP-TERM unless asked for by name: turning TCP-TERM off turns it off too.
+    ((TCP_TERM || OPT_UDP_TERM)) || UDP_TERM=0
     ((UDP_TERM == 0 || TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
     ((OPT_EARLY_DATA == 0)) || EARLY_DATA=1
     ((OPT_NO_EARLY_DATA == 0)) || EARLY_DATA=0
@@ -1660,7 +1731,7 @@ write_settings() {
             "$HOST" "$PORT" "$DOMAIN" "$IPV6" "$version" "$FIREWALL" "$MASQUERADE" "$QUIC_BBR"
         printf 'decoy_dir=%s\ndecoy_url=%s\nhop_prefix=%s\nhop_ports=%s\nr2_host=%s\npq_psk=%s\nno_server_persona=%s\n' \
             "$DECOY_DIR" "$DECOY_URL" "$HOP_PREFIX" "$HOP_PORTS" "$R2_HOST" "$PQ_PSK" "$NO_PERSONA"
-        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$FLOW_DUP"
+        printf 'quic_cc=%s\ntunnel_cc_allow=%s\nrelease_seq=%s\npeer_scrub=%s\nconntrack_timeout=%s\nflow_duplication=%s\n' "$QUIC_CC" "$TUNNEL_CC_ALLOW" "$RELEASE_SEQ" "$PEER_SCRUB" "$CONNTRACK_TIMEOUT" "$FLOW_DUP"
         printf 'wildcard_domain=%s\nwildcard_label=%s\nwildcard_mode=%s\n' "$WILDCARD_DOMAIN" "$WILDCARD_LABEL" "$WILDCARD_MODE"
         printf 'exit_address=%s\ntcp_termination=%s\nudp_termination=%s\nearly_data=%s\n' "$EXIT_ADDRESS" "$TCP_TERM" "$UDP_TERM" "$EARLY_DATA"
         printf 'extra_address=%s\n' "$EXTRA_ADDRESS"
@@ -1710,6 +1781,24 @@ raise_setting() {
     fi
 }
 
+# lower_setting is raise_setting's counterpart for a single-value key: it prints "$key = $target" when the kernel's
+# current value is at or above target (or unset, i.e. the module is not loaded and the kernel default applies), so it
+# only ever shortens a timeout and never overrides a lower value an operator chose — while staying idempotent, so a
+# re-run keeps writing our own target (the kernel already holds it from the last run) and the file persists it across
+# reboots. It prints nothing only when the current value is strictly below target.
+lower_setting() {
+    local key=$1 target=$2 value
+    value=$(sysctl_value "$key") || value=''
+    if [[ -z $value ]]; then
+        printf '%s = %s\n' "$key" "$target"
+        return 0
+    fi
+    [[ $value =~ ^[0-9]+$ ]] || return 0
+    if ((value >= target)); then
+        printf '%s = %s\n' "$key" "$target"
+    fi
+}
+
 # has_word succeeds when the space-separated list $1 contains the word $2.
 has_word() { [[ " $1 " == *" $2 "* ]]; }
 
@@ -1743,6 +1832,7 @@ congestion_modules() {
 # this lowers a value or replaces a setting someone chose.
 setup_sysctl() {
     local accept_ra='' buffers='' allowed='' modules='' qdisc default_cc bbr=0 fq=0 applied=1
+    local conntrack=${CONNTRACK_TIMEOUT:-0} conntrack_line=''
     if ((IPV6)) && [[ -n $EGRESS6 ]]; then
         # A path, not a dotted name: interface names can contain dots.
         accept_ra=$(cat "$PROC_SYS/net/ipv6/conf/$EGRESS6/accept_ra" 2>/dev/null || true)
@@ -1773,6 +1863,16 @@ setup_sysctl() {
         pfifo_fast | fq_codel | fq) fq=1 ;;
         esac
     fi
+    if ((conntrack)); then
+        # Load nf_conntrack now and at boot, so its timeout sysctl exists before systemd-sysctl applies the file;
+        # otherwise the kernel keeps its default until the firewall first loads the module.
+        modprobe nf_conntrack 2>/dev/null || true
+        modules=${modules:+$modules$'\n'}nf_conntrack
+        # Lower-only (G1-5): shorten the timeout to 7440 only when the kernel's current value is higher, so an
+        # operator who already chose a shorter timeout keeps it. CONNTRACK_IN_EFFECT drives the summary.
+        conntrack_line=$(lower_setting net.netfilter.nf_conntrack_tcp_timeout_established 7440)
+        [[ -z $conntrack_line ]] || CONNTRACK_IN_EFFECT=1
+    fi
     {
         printf '# Written by cuven-install.sh: forwarding for the Cuven WireGuard tunnel (wg-cuven)\n'
         printf '# and tuning for its relay. cuvenctl uninstall removes this file.\n'
@@ -1791,6 +1891,13 @@ setup_sysctl() {
         fi
         printf '# A TCP carrier that pauses keeps its sending rate.\n'
         printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
+        if [[ -n $conntrack_line ]]; then
+            printf '# HOST-WIDE (operator opt-in, --conntrack-timeout): an idle established TCP connection (no traffic)\n'
+            printf '# stops being tracked after ~2 h instead of the ~5-day default, for every program on this host, not\n'
+            printf '# only the relay (the kernel default is 432000 s). Written only when the current value is higher,\n'
+            printf '# so an operator who chose a shorter timeout keeps it.\n'
+            printf '%s\n' "$conntrack_line"
+        fi
         if [[ -n $allowed ]]; then
             printf '# The relay chooses BBR for its own TCP sockets; other programs keep the default.\n'
             printf 'net.ipv4.tcp_allowed_congestion_control = %s\n' "$allowed"
@@ -1803,9 +1910,10 @@ setup_sysctl() {
     if [[ -n $modules ]]; then
         mkdir -p "${MODULES_FILE%/*}"
         {
-            printf '# Written by cuven-install.sh: the congestion controls that %s allows (tcp_bbr for\n' \
+            printf '# Written by cuven-install.sh: kernel modules loaded before systemd-sysctl applies %s (the\n' \
                 "${SYSCTL_FILE##*/}"
-            printf '# the Cuven relay), loaded before it applies. cuvenctl uninstall removes this file.\n'
+            printf '# congestion controls it allows, tcp_bbr for the relay; nf_conntrack with --conntrack-timeout).\n'
+            printf '# cuvenctl uninstall removes this file.\n'
             printf '%s\n' "$modules"
         } | write_file "$MODULES_FILE" 0644 root:root || die "could not write $MODULES_FILE"
     else
@@ -1815,6 +1923,15 @@ setup_sysctl() {
         applied=0
         warn "could not apply all of $SYSCTL_FILE (kernel settings are read-only in containers);" \
             "what it could not set keeps the system's value"
+    fi
+    # G1-4: --no-conntrack-timeout after an opt-in. The file above no longer sets the key, so the next reboot uses
+    # the kernel default, but sysctl -p never touches a removed key, so the running kernel keeps 7440. Reset it to
+    # the default now, only when it still holds our value (an operator who changed it since keeps their choice).
+    if ((!conntrack)) && ((${S_CONNTRACK_TIMEOUT:-0})); then
+        if [[ $(sysctl_value net.netfilter.nf_conntrack_tcp_timeout_established 2>/dev/null || true) == 7440 ]]; then
+            sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=432000 >/dev/null 2>&1 ||
+                warn "could not reset the conntrack timeout; the running kernel keeps 7440 until the next reboot"
+        fi
     fi
     default_cc=$(sysctl_value net.ipv4.tcp_congestion_control || printf 'the default')
     TUNING="socket buffer limits of at least 16 MiB, no TCP slow start after idle"
@@ -1992,6 +2109,11 @@ check_relay_features() {
     if ((TCP_TERM && TCP_TERM_DEFAULTED)) && ! relay_has_flag tcp-termination "$1"; then
         warn "this relay build has no -tcp-termination; TCP termination stays off (update the relay to turn it on)"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
+    fi
+    if ((UDP_TERM && UDP_TERM_DEFAULTED)) && ! relay_has_flag udp-termination "$1"; then
+        warn "this relay build has no -udp-termination; UDP termination stays off (update the relay to turn it on)"
+        UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)) && ! relay_has_flag tcp-termination "$1"; then
         log "error: this relay build has no -tcp-termination; update it or pass --no-tcp-termination"
@@ -2262,7 +2384,11 @@ write_unit() {
         # own 404 page, instead of an empty site. The seed is made once and kept.
         if relay_has_flag decoy-site-seed; then
             if [[ ! -s $SITE_SEED ]]; then
-                od -An -tx1 -N32 /dev/urandom | tr -d ' \n' | write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
+                # A 33-byte generator-v2 seed: the version byte 02 then 32 random bytes (66 hex). The relay reads
+                # exactly this form as v2; a pre-existing 32-byte seed stays as it is (read as legacy v1), so a
+                # deployed site is unchanged.
+                { printf '02'; od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; } |
+                    write_file "$SITE_SEED" 0640 "root:$RELAY_USER" ||
                     die "could not create $SITE_SEED"
             fi
             arguments+=" -decoy-site-seed /etc/cuven/site-seed"
@@ -2307,6 +2433,7 @@ write_unit() {
         ! [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]]; then
         warn "TCP termination needs -https3 and a loopback upstream; it stays off"
         TCP_TERM=0 TCP_TERM_DEFAULTED=0
+        ((UDP_TERM_DEFAULTED == 0)) || UDP_TERM=0 UDP_TERM_DEFAULTED=0
     fi
     if ((TCP_TERM)); then
         [[ " $arguments " == *" -https3 "* && " $arguments " == *" -upstream 127.0.0.1:"* ]] ||
@@ -2317,6 +2444,17 @@ write_unit() {
     if ((UDP_TERM)); then
         ((TCP_TERM)) || die "--udp-termination needs --tcp-termination (or pass --no-udp-termination)"
         arguments+=" -udp-termination"
+        # Its loss repair (NEG ufec) goes with it, on builds that have it.
+        if relay_has_flag udp-termination-fec; then
+            arguments+=" -udp-termination-fec"
+        fi
+    fi
+    # Lost stream data is resent lowest offset first (built in since R21: a
+    # download resumes with its first missing bytes after the client changes
+    # network). The relay's default is on; the unit says so on builds that
+    # have the flag, beside the TCP termination whose downloads it serves.
+    if ((TCP_TERM)) && relay_has_flag ordered-retransmit; then
+        arguments+=" -ordered-retransmit"
     fi
     # The relay's -early-data defaults on in newer builds, so "off" is passed
     # explicitly to any build that has the flag.
@@ -2796,6 +2934,11 @@ main() {
     fi
     if ((PEER_SCRUB_IN_EFFECT)); then
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
+    fi
+    if ((CONNTRACK_IN_EFFECT)); then
+        log "Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in $SYSCTL_FILE — every program on this server drops an idle established TCP connection's tracking entry after ~2 h of no traffic, not the ~5-day default, and not only the relay; --no-conntrack-timeout removes it."
+    elif ((CONNTRACK_TIMEOUT)); then
+        log "Conntrack timeout: left your shorter nf_conntrack_tcp_timeout_established in place (it is already at or below 7440); --conntrack-timeout only lowers it."
     fi
     if ((TCP_TERM)); then
         log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."

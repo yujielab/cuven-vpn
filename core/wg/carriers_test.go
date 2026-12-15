@@ -25,8 +25,10 @@ type failoverCarrier struct {
 	closed      chan struct{}
 	closeOnce   sync.Once
 	// silent drops every envelope, like a black hole.
-	silent   atomic.Bool
-	received atomic.Uint64
+	silent atomic.Bool
+	// pathProbes counts probeNow calls (outage_probe_test.go).
+	pathProbes atomic.Int64
+	received   atomic.Uint64
 	// sent, lost, missing, the bytes and the RTTs feed the throttle
 	// controller; zero RTTs read as 10 ms.
 	sent, lost, missing      atomic.Uint64

@@ -44,26 +44,6 @@ final class StartPipelineTests: XCTestCase {
         XCTAssertEqual(StartPipeline.failClosed(early: .off, settingsCurrent: false), .install, "as today")
     }
 
-    /// The 实验性功能 row is locked (and the core refuses it) with a second profile configured, where
-    /// the extension would do nothing.
-    func testRowIsLockedWithFallback() throws {
-        let row = ExperimentalCatalog.decode("""
-        [{"id":"early-settings","title":"提前安装隧道设置","detail":"一行","info":"说明。","memory":"内存。",\
-        "section":"连接","requires":[],"relayBit":-1,"failsClosed":false,"comparable":true,"profile":false,\
-        "excludes":["fallback","smart"],"locked":"开启自动切换或智能模式时不可用：备用服务器可能使用不同的路由和 DNS。"}]
-        """)[0]
-        typealias C = ExperimentalCatalog.Configuration
-        XCTAssertNil(ExperimentalCatalog.unavailableReason(row, in: C(transport: .hy2, smartMode: false)))
-        XCTAssertEqual(ExperimentalCatalog.unavailableReason(row, in: C(transport: .hy2, smartMode: false, fallback: true)),
-                       "开启自动切换或智能模式时不可用：备用服务器可能使用不同的路由和 DNS。")
-        XCTAssertEqual(ExperimentalCatalog.unavailableReason(row, in: C(transport: .cuvenWG, smartMode: true)),
-                       "开启自动切换或智能模式时不可用：备用服务器可能使用不同的路由和 DNS。", "a smart pair has a second profile too")
-        let profile = try VPNProfile(host: "203.0.113.1", transport: .hy2, experiments: ["early-settings"])
-        XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil, fallback: true).conditions, "fallback")
-        XCTAssertEqual(ExperimentalStart.coreArguments(profile: profile, option: nil).conditions, "",
-                       "no new condition without fallback")
-    }
-
     /// REL-B: the app's wake rule is today's with the switch on or off (the core owns the redial).
     func testWakeSwitchOffKeepsTodaysRule() {
         XCTAssertTrue(WakeCheck.redials(idle: -1, verifies: true))

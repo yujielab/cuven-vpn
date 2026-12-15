@@ -35,16 +35,10 @@ final class VPNController: ObservableObject {
     @Published var requirePostQuantum = false
     @Published var blockLAN = false
     @Published var preventBypass = true
-    @Published var highSecurity = false
-    @Published var smartMode = false
-    @Published var experimentalShaping = false
-    /// 实验性功能 without a field of their own (VPNProfile.experiments).
-    @Published var experiments: Set<String> = []
-    /// 流量混淆 in the draft. Saving follows the other switches: edited while disconnected, or
-    /// saved and applied by restarting an always-on tunnel.
-    @Published var obfuscationLevel = ObfuscationLevel.balanced
-    /// 传输方式 in the draft; saved and applied like 流量混淆. Only Cuven Solomon over HTTPS/3 uses it.
-    @Published var transportPreference = TransportPreference.auto
+    /// Cuven Solomon's and Cuven Rome's own settings in the draft (模式, 混淆强度, 传输方式): one page each in
+    /// 设置, so neither touches the other.
+    @Published var solomonSettings = ProtocolSettings()
+    @Published var romeSettings = ProtocolSettings()
     /// The saved profile connects on demand, but on-demand is off: a manual disconnect paused it,
     /// or iOS turned it off, for example when the VPN was disconnected in Settings.
     @Published private(set) var autoConnectPaused = false
@@ -133,14 +127,7 @@ final class VPNController: ObservableObject {
         let reference: Data
     }
 
-    private var savedProfile: VPNProfile? {
-        // 对比测试 belongs to one saved configuration.
-        didSet {
-            ComparisonRecorder.shared.configurationSaved(savedProfile)
-            // The app process dials too (enrollment, the relay speed test).
-            ExperimentalCore.apply(savedProfile)
-        }
-    }
+    private var savedProfile: VPNProfile?
     private var enrollments: [VPNTransport: Enrollment] = [:]
     private var connectionRequested = false
     /// DNS settings of a saved profile that match no preset.
@@ -239,8 +226,19 @@ final class VPNController: ObservableObject {
         canEdit && server != nil && (hasCredential || hasNewCredential)
     }
 
-    /// High-security or smart mode is selected in the draft.
-    var strict: Bool { highSecurity || smartMode }
+    /// The draft's settings of the protocol in use.
+    var activeSettings: ProtocolSettings { transport == .rome ? romeSettings : solomonSettings }
+    var smartMode: Bool { activeSettings.smartMode }
+    var highSecurity: Bool { activeSettings.highSecurity }
+    var obfuscationLevel: ObfuscationLevel { activeSettings.obfuscationLevel }
+    var transportPreference: TransportPreference { activeSettings.transportPreference }
+
+    /// A strict mode (智能 or 高安全) is selected on the page of a protocol the code carries. LAN blocking,
+    /// 防止应用绕过 VPN and DNS over HTTPS follow the stricter of the two pages.
+    var strict: Bool {
+        guard let server else { return activeSettings.strict }
+        return (server.carriesSolomon && solomonSettings.strict) || (server.rome != nil && romeSettings.strict)
+    }
 
     var hasSavedConfiguration: Bool { savedProfile != nil || !enrollments.isEmpty }
 
@@ -286,7 +284,7 @@ final class VPNController: ObservableObject {
     /// 追踪器拦截 in the draft: the user's choice, or D-11's default (on where 防止应用绕过 VPN is
     /// in force, as `VPNProfile` decides it).
     var trackerBlocking: Bool {
-        get { trackerBlockingChoice ?? (preventBypass || highSecurity || smartMode || alwaysOn) }
+        get { trackerBlockingChoice ?? (preventBypass || strict || alwaysOn) }
         set { trackerBlockingChoice = newValue }
     }
 
@@ -403,10 +401,8 @@ final class VPNController: ObservableObject {
                 }
                 if VPNProfile.containsRemovedSettings(data),
                    !UserDefaults.standard.bool(forKey: Self.removedSettingsNoticeKey) {
-                    notice = "早期版本的「阻止应用 UDP」设置已移除。应用 UDP（包括 WebRTC）现在经 VPN 隧道传输，目标站点看到的是 VPN 出口地址。"
+                    notice = "旧版的「阻止应用 UDP」已移除。现在所有应用流量都走 VPN。"
                 }
-                // A restored 对比测试 run may adopt only the configuration read here.
-                ComparisonRecorder.shared.adoptLoaded(profile)
                 savedProfile = profile
                 apply(profile)
                 refreshCredential()
@@ -439,9 +435,6 @@ final class VPNController: ObservableObject {
                     await removeHysteriaConfiguration(existing)
                 }
             }
-            // No configuration of this app was read (none exists, or it is unreadable): a restored
-            // 对比测试 run belongs to none and ends.
-            if savedProfile == nil { ComparisonRecorder.shared.adoptLoaded(nil) }
             loaded = true
             refreshStatus()
             // Runs once load has returned and `busy` is false again.
@@ -508,7 +501,6 @@ final class VPNController: ObservableObject {
         }
         switch next {
         case .connected:
-            ComparisonRecorder.shared.connected(since: connectedDate)
             connectionRequested = true
             error = nil
             queryActiveTransport()
@@ -522,9 +514,6 @@ final class VPNController: ObservableObject {
             }
         case .disconnected, .invalid:
             if previous != next {
-                ExperimentalCore.apply(savedProfile)
-                let appStopped = appStopRequestedAt.map { Date().timeIntervalSince($0) <= Self.appStopWindow } ?? false
-                ComparisonRecorder.shared.ended(requestedByApp: appStopped || applyingSettings)
                 // This connection's 放行 and control revisions end with its shield.
                 PrivacyShieldModel.shared.reset()
             }
@@ -797,26 +786,6 @@ final class VPNController: ObservableObject {
             excludesDeviceCommunication: DeviceCommunication.included(in: configuration).map { !$0 })
     }
 
-    /// The relay segment of 测速 (SPEC11 §5) for the tunnel running now, or nil when there is none:
-    /// only a connected Cuven Solomon tunnel on its HTTPS relay has one. The relay key stays in the keychain until the
-    /// segment starts; it is read then, passed to the core once and never logged.
-    func relaySpeedRequest() -> RelaySegmentRequest? {
-        // A running protocol the controller does not know is never assumed to be the primary.
-        guard !activeTransportUnknown, (activeTransport ?? savedProfile?.transport) == .cuvenWG,
-              let enrollment = enrollments[.cuvenWG],
-              let target = RelaySpeedTarget.make(profile: enrollment.profile, connected: status == .connected,
-                                                 activeTransport: activeTransport,
-                                                 transportUnknown: activeTransportUnknown),
-              let client = LiveRelaySpeedClient() else { return nil }
-        let reference = enrollment.reference
-        return RelaySegmentRequest(client: client) { limited in
-            guard let credential = try? WireGuardCredential.decode(KeychainCredential.load(reference: reference)) else {
-                return nil
-            }
-            return target.params(relayKey: credential.relayKey, limited: limited).json()
-        }
-    }
-
     /// 「立即重新连接」 after a module change (SPEC11 §3.5) can run: the tunnel is up and only a
     /// restart that keeps traffic blocked is offered, the same one a save while connected runs (始终开启
     /// saved and not paused, on-demand on, so iOS blocks traffic until the tunnel is back).
@@ -865,19 +834,10 @@ final class VPNController: ObservableObject {
     /// Starts the tunnel and shows it as connecting until iOS reports its status.
     private func startTunnel(_ manager: NETunnelProviderManager) throws {
         // Starts the app makes itself report their failures in the app, not as notifications.
-        var options: [String: NSObject] = [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
-        // 对比测试: arm B turns its feature on for this connection only.
-        if let experiments = ComparisonRecorder.shared.experimentsForAppStart(saved: savedProfile) {
-            options[TunnelConfiguration.experimentsKey] = experiments as NSString
-            // The relay speed test of this connection runs with the arm's switches too.
-            ExperimentalCore.apply(savedProfile, arm: experiments)
-        }
+        let options: [String: NSObject] = [TunnelConfiguration.startOriginKey: Self.appStartOrigin as NSString]
         do {
             try manager.connection.startVPNTunnel(options: options)
         } catch {
-            ComparisonRecorder.shared.cancelAppStart()
-            // The arm's switches of the app process go back to the saved ones.
-            ExperimentalCore.apply(savedProfile)
             throw error
         }
         connectionRequested = true
@@ -1036,8 +996,6 @@ final class VPNController: ObservableObject {
         // The extension's copy of the active modules (signed public data only; SPEC11 §3.5). The app
         // writes it again when a server is saved.
         ModuleKeychainItem.removeAll()
-        // 对比测试's record (counts only), with the configuration it belonged to.
-        ComparisonRecorder.shared.clear()
         let ownTag = KeychainCredential.ownerTag
         do {
             try KeychainCredential.removeItems { CredentialCleanup.removesOnDelete(itemTag: $0, ownTag: ownTag) }
@@ -1311,12 +1269,12 @@ final class VPNController: ObservableObject {
             port: server.port,
             serverName: server.serverName, customDNSServers: dns.servers, useCustomDNS: dns.useCustom,
             autoConnect: autoConnect, requirePostQuantum: requirePostQuantum,
-            blockLAN: blockLAN, preventBypass: preventBypass, highSecurity: highSecurity,
+            blockLAN: blockLAN, preventBypass: preventBypass,
             https3Camouflage: server.https3, encryptedDNS: dns.encrypted,
-            smartMode: smartMode, certificatePin: server.certificatePin,
-            experimentalShaping: experimentalShaping, name: server.name, alwaysOn: alwaysOn,
-            obfuscationLevel: obfuscationLevel, transportPreference: transportPreference,
-            experiments: Array(experiments), trackerBlocking: trackerBlockingChoice
+            certificatePin: server.certificatePin,
+            name: server.name, alwaysOn: alwaysOn,
+            trackerBlocking: trackerBlockingChoice,
+            solomonSettings: solomonSettings, romeSettings: romeSettings
         )
     }
 
@@ -1336,15 +1294,11 @@ final class VPNController: ObservableObject {
         requirePostQuantum = false
         blockLAN = true
         preventBypass = true
-        highSecurity = false
-        // A 2-in-1 server starts in 标准: 智能模式 has no Rome pairing, and switching is the point.
-        smartMode = server?.transport == .cuvenWG && server?.https3 == true && server?.hasBothProtocols != true
-        experimentalShaping = false
-        experiments = []
+        // Each protocol's page starts in the recommended mode where the code allows it.
+        solomonSettings = ModeChoice.defaultSettings(allowing: server?.allowedModes(solomon: true) ?? [.standard])
+        romeSettings = ModeChoice.defaultSettings(allowing: server?.allowedModes(solomon: false) ?? [.standard])
         // D-11: follows the draft's 防止应用绕过 VPN until the user sets the row.
         trackerBlockingChoice = nil
-        obfuscationLevel = .balanced
-        transportPreference = .auto
         dnsPreset = .cloudflare
         savedCustomDNS = nil
     }
@@ -1360,13 +1314,9 @@ final class VPNController: ObservableObject {
         requirePostQuantum = profile.requirePostQuantum
         blockLAN = profile.blockLAN
         preventBypass = profile.preventBypass
-        highSecurity = profile.highSecurity
-        smartMode = profile.smartMode
-        experimentalShaping = profile.experimentalShaping
-        experiments = Set(profile.experiments)
+        solomonSettings = profile.solomonSettings
+        romeSettings = profile.romeSettings
         trackerBlockingChoice = profile.trackerBlocking
-        obfuscationLevel = profile.obfuscationLevel
-        transportPreference = profile.transportPreference
         let preset = DNSPreset(profile: profile)
         dnsPreset = preset
         savedCustomDNS = preset == nil ? DNSValues(profile: profile) : nil
@@ -1434,7 +1384,7 @@ final class VPNController: ObservableObject {
     /// The 通知 row's value: 开 / 关 / 已在系统设置中关闭.
     var notificationSummary: String {
         guard notificationPreferences.enabled else { return "关" }
-        return notificationSystemStatus.authorization == .denied ? "已在系统设置中关闭" : "开"
+        return notificationSystemStatus.authorization == .denied ? "已在 iOS 设置中关闭" : "开"
     }
 
     /// Reads what iOS currently allows. Call it when 通知 appears and when the scene becomes
@@ -1890,7 +1840,7 @@ extension VPNController {
 
     /// A live rule change did not reach the extension, for example because the signature does
     /// not allow messages (诊断), and the tunnel was not restarted with it.
-    static let exemptionsDeferredNotice = "规则已保存，但没能即时送达隧道扩展：断开 VPN 之前，隧道仍按原来的规则直接连接；下次连接时生效。"
+    static let exemptionsDeferredNotice = "规则已保存，下次连接时生效。在那之前仍按原来的规则。"
 
     /// Sends the settings again while the tunnel is connected and the extension has not stored the
     /// current revision. Called when the status becomes connected and when the scene becomes active.
@@ -2160,7 +2110,7 @@ extension VPNController {
         if running { await restartTunnel(manager) }
     }
 
-    static let localNetworkDefaultNotice = "为防止在不可信的 Wi-Fi 上有流量绕过 VPN，现已默认阻止局域网访问。需要使用打印机、AirPlay 等设备时，可在设置中关闭「阻止局域网访问」。"
+    static let localNetworkDefaultNotice = "现在默认不能访问局域网设备，更安全。要用打印机或隔空播放，在「其它 › 高级」打开「允许访问局域网设备」。"
 }
 
 // MARK: - Re-signed installs (ConfigurationMirror)
@@ -2210,7 +2160,7 @@ extension VPNController {
         )
     }
 
-    static let mirroredChangesNotice = "重签名模式下，改动在重新连接后生效"
+    static let mirroredChangesNotice = "改动在重新连接后生效"
 
     /// The settings revisions the running session reported through the mailbox, taken as its
     /// acknowledgements (they only ever grow within a session). Revisions only.

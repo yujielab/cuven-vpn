@@ -88,6 +88,7 @@ func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error)
 	s.mu.Lock()
 	s.flows[f.id] = f
 	s.mu.Unlock()
+	s.kickSupervise()
 	h := f.header()
 	if a.wantNew && !a.isReady() {
 		// The server authorizes the connection on whichever request it handles first, and streams are handled side
@@ -95,7 +96,8 @@ func (s *Session) OpenTCP(ctx context.Context, address string) (net.Conn, error)
 		// the server could resume the ticket's session where a new one was asked for.
 		h.Set(rome.HeaderResume, "?0")
 	}
-	str, err := a.c.Open(ctx, request(address, a.auth, h))
+	// A new flow's first request: the only one whose start carrier Q may send twice (core/rome/flowcopy).
+	str, err := a.c.Open(context.WithValue(ctx, newFlowKey{}, true), request(address, a.auth, h))
 	if err != nil {
 		s.removeFlow(f.id)
 		return nil, err
@@ -329,7 +331,8 @@ func (f *flow) unanswered() bool {
 // the uplink was not kept whole.
 func (f *flow) reopenFresh(ctx context.Context, a *attachment, gen uint64) {
 	h := f.header()
-	str, err := a.c.Open(ctx, request(f.target, a.auth, h))
+	// A fresh request, to the relay a new flow: armed like a first one (core/rome/flowcopy).
+	str, err := a.c.Open(context.WithValue(ctx, newFlowKey{}, true), request(f.target, a.auth, h))
 	if err != nil {
 		if !f.staleResume(a, gen) {
 			f.lose(err)

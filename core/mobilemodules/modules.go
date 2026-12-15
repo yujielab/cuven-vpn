@@ -1,5 +1,5 @@
 // Package mobilemodules is the app's gomobile binding of the module registry (SPEC11 §3.3), bound into
-// CuvenEnroll.xcframework next to mobileenroll, mobileexempt and mobilespeed.
+// CuvenEnroll.xcframework next to mobileenroll and mobileexempt.
 //
 // It holds no logic: every function calls the matching Modules… function of package mobile, which documents the JSON
 // contracts. The tunnel extension calls those through CuvenCore. The app binds this package instead of ./mobile so

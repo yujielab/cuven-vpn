@@ -2,23 +2,20 @@ import Observation
 import SwiftUI
 
 extension Destination {
-    /// ⌘1–⌘3 on the floating rail and, with the tab bar, from the hardware keyboard.
+    /// ⌘1–⌘2 on the floating rail and, with the tab bar, from the hardware keyboard.
     var keyEquivalent: KeyEquivalent { KeyEquivalent(shortcutDigit) }
 }
 
-/// Pushes inside 设置. SettingsView registers `.navigationDestination(for: SettingsRoute.self)`.
-/// The pages 设置 pushes. 自动连接, DNS, 混淆强度, 传输方式 and 外观 are edited in place on 设置
-/// (SPEC11 §2.2), and 诊断 moved to 诊断与安全 (`AppRouter.showSecurity(.diagnostics)`).
+/// Pages opened from 「其它」 on the one screen. HomeView registers `.navigationDestination(for: SettingsRoute.self)`.
+/// DNS, 混淆强度, 传输方式 and 外观 are edited in place on 设置.
 enum SettingsRoute: Hashable {
-    case protocolPicker
+    /// 关于 › 诊断: 诊断, 安全组件 and 模型 (`AppRouter.showSecurity`).
+    case diagnostics
     case exemptions
     case exemptionRules
     case privacy
     case licenses
     case license(String)
-    /// 通用 › 实验性功能, and its 对比测试.
-    case experimental
-    case comparison
 }
 
 /// Navigation state shared by both shells (tab bar and floating rail), so folding, unfolding,
@@ -38,12 +35,10 @@ final class AppRouter: ObservableObject {
 
     var selection: Destination = .launch
 
-    // Each destination's NavigationStack path. RootView owns the stacks.
+    // The one screen's NavigationStack path (APP.md: one screen). RootView owns the stack.
     var homePath = NavigationPath()
-    var securityPath = NavigationPath()
-    var settingsPath = NavigationPath()
 
-    /// A section of 诊断与安全 to show, set by a link from elsewhere (for example 「查看诊断」 on
+    /// A section of 设置 › 诊断 to show, set by a link from elsewhere (for example 「查看诊断」 on
     /// 监控's stale callout). The page takes it into its own stored selection and clears it.
     var requestedSecuritySection: SecuritySection?
 
@@ -60,43 +55,41 @@ final class AppRouter: ObservableObject {
         selection = destination
     }
 
-    /// Selects 诊断与安全 on one of its sections.
+    /// Shows 设置 › 诊断 on one of its sections.
     func showSecurity(_ section: SecuritySection) {
         requestedSecuritySection = section
-        securityPath = NavigationPath()
-        selection = .security
+        open(.diagnostics)
     }
 
-    /// Selects 设置 and shows one of its pages.
+    /// Pushes a page of the 诊断 page (a component, the details of a check).
+    func pushSecurity(_ route: SecurityRoute) {
+        homePath.append(route)
+    }
+
+    /// Shows one of 「其它」's pages over the one screen.
     func show(_ route: SettingsRoute) {
-        selection = .settings
+        selection = .home
         var path = NavigationPath()
         path.append(route)
-        settingsPath = path
+        homePath = path
     }
 
-    /// Pushes a 设置 page on top of the current one while 设置 is selected, so back returns there;
-    /// from another destination it is `show`.
+    /// Pushes a page on top of the current one, so back returns there.
     func open(_ route: SettingsRoute) {
-        guard selection == .settings else {
-            show(route)
-            return
-        }
-        settingsPath.append(route)
+        selection = .home
+        homePath.append(route)
+    }
+
+    /// Shows a notifications page (the system's 「通知设置」 link) over the one screen.
+    func showNotificationSettings() {
+        selection = .home
+        var path = NavigationPath()
+        path.append(NotificationSettingsRoute.notifications)
+        homePath = path
     }
 
     func popToRoot(_ destination: Destination) {
-        switch destination {
-        case .home: homePath = NavigationPath()
-        case .security: securityPath = NavigationPath()
-        case .settings: settingsPath = NavigationPath()
-        }
-    }
-
-    /// Opens 主屏幕's server sheet (the current-server card).
-    func showServerList() {
-        selection = .home
-        showsServers = true
+        homePath = NavigationPath()
     }
 
     /// Opens the scanner for a primary or an alternate code. The controller re-checks

@@ -55,6 +55,10 @@ type Impairment struct {
 	QueueBytes int
 	// Loss is the probability of dropping a packet at random, before the queue.
 	Loss float64
+	// GE, when GEGoodToBad > 0, adds Gilbert-Elliott bursts before the queue (the lab's emulate.GilbertElliott):
+	// per packet, a good state turns bad with GEGoodToBad and a bad one good with GEBadToGood; a packet sent in the
+	// bad state is lost with GELossBad.
+	GEGoodToBad, GEBadToGood, GELossBad float64
 	// PolicerBps and PolicerBurst, when PolicerBps > 0, drop every packet that a token bucket of that rate and burst
 	// (bytes) cannot pay for, before the queue: a per-flow policer.
 	PolicerBps   int64
@@ -95,6 +99,7 @@ type link struct {
 	// lastArrive keeps jittered packets in order.
 	lastArrive time.Time
 	stats      Stats
+	geBad      bool
 }
 
 func newLink(imp Impairment, seed uint64, deliver func(Packet)) *link {
@@ -129,6 +134,18 @@ func (l *link) send(p Packet) {
 		l.stats.DroppedLoss++
 		l.mu.Unlock()
 		return
+	}
+	if l.imp.GEGoodToBad > 0 {
+		if l.geBad {
+			l.geBad = l.rng.Float64() >= l.imp.GEBadToGood
+		} else {
+			l.geBad = l.rng.Float64() < l.imp.GEGoodToBad
+		}
+		if l.geBad && l.rng.Float64() < l.imp.GELossBad {
+			l.stats.DroppedLoss++
+			l.mu.Unlock()
+			return
+		}
 	}
 	if l.imp.MaxPayload > 0 && len(p.Data) > l.imp.MaxPayload {
 		l.stats.DroppedMTU++
@@ -198,6 +215,10 @@ func (l *link) snapshot() Stats {
 type Path struct {
 	up, down *link
 	ends     [2]*Endpoint
+	// Tap, when set before the path carries anything, sees every packet an endpoint sends (arrived false, before
+	// the link's loss and delay) and every packet delivered to an endpoint (arrived true), on the sender's or the
+	// link's goroutine. from is the sending endpoint.
+	Tap func(from, size int, arrived bool)
 }
 
 // NewPath returns a path with the given impairments upstream (0 → 1) and downstream (1 → 0) and its two endpoints.
@@ -206,8 +227,14 @@ func NewPath(up, down Impairment, seed uint64) *Path {
 	p := &Path{}
 	p.ends[0] = newEndpoint(0, p)
 	p.ends[1] = newEndpoint(1, p)
-	p.up = newLink(up, seed, func(pk Packet) { p.ends[1].arrive(pk) })
-	p.down = newLink(down, seed+1, func(pk Packet) { p.ends[0].arrive(pk) })
+	deliver := func(pk Packet) {
+		if p.Tap != nil {
+			p.Tap(pk.From, len(pk.Data), true)
+		}
+		p.ends[pk.To].arrive(pk)
+	}
+	p.up = newLink(up, seed, deliver)
+	p.down = newLink(down, seed+1, deliver)
 	return p
 }
 
@@ -225,6 +252,9 @@ func (p *Path) Stats() (up, down Stats) { return p.up.snapshot(), p.down.snapsho
 
 func (p *Path) send(from int, data []byte) {
 	pk := Packet{Data: data, From: from, To: 1 - from}
+	if p.Tap != nil {
+		p.Tap(from, len(data), false)
+	}
 	if from == 0 {
 		p.up.send(pk)
 	} else {

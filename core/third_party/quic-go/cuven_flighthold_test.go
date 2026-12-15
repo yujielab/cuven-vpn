@@ -131,7 +131,11 @@ func TestCuvenFlightHold(t *testing.T) {
 func TestCuvenFlightHoldNeedsRequest(t *testing.T) {
 	serverTLS, clientTLS := cuvenTestTLS(t)
 	// sentAfter dials a server with hold, completes the handshake without a request, and returns how many datagrams
-	// the server sent by 300 ms after it accepted the connection.
+	// that carry more than acknowledgements the server sent by 300 ms after it accepted the connection: its
+	// handshake datagrams and the post-handshake flight (HANDSHAKE_DONE, the session ticket, NEW_CONNECTION_IDs:
+	// about 300 B). Bare ACK datagrams (25 B here, one per packet the client happens to send in the window, such
+	// as its path MTU probes) and an ACK-only Initial are not counted: their number varies from run to run by
+	// more than the one datagram a hold would keep back, which made the plain count fail about one run in three.
 	sentAfter := func(hold time.Duration) int {
 		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
@@ -154,11 +158,20 @@ func TestCuvenFlightHoldNeedsRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(300 * time.Millisecond)
-		return len(rec.sent())
+		n := 0
+		for _, size := range rec.sent() {
+			if size >= 100 {
+				n++
+			}
+		}
+		return n
 	}
 	plain, held := sentAfter(0), sentAfter(2*time.Second)
-	if held < plain {
-		t.Fatalf("with FlightHold the server sent %d datagrams after a request-less handshake, %d without: it held them", held, plain)
+	if plain < 3 {
+		t.Fatalf("without FlightHold the server sent %d datagrams larger than an ACK: the count does not see the flight", plain)
+	}
+	if held != plain {
+		t.Fatalf("with FlightHold the server sent %d datagrams larger than an ACK after a request-less handshake, %d without: it held them", held, plain)
 	}
 }
 

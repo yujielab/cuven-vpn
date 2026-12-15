@@ -38,22 +38,22 @@ func TestVerdicts(t *testing.T) {
 		want  string
 		rival string
 	}{
-		// Throughput: Brutal is the better rival (22 > 20); Rome-all 25 is 13.6 % better.
-		{cell("down", true, row("Rome-all", 10, 25), row("Rome", 10, 22), row("hysteria2-bbr", 10, 20), row("hysteria2-brutal", 10, 22)), "lead", "hysteria2-brutal"},
+		// Throughput: Brutal is the better rival (22 > 20); the shipped Rome 25 is 13.6 % better; Rome-held is the base.
+		{cell("down", true, row("Rome", 10, 25), row("Rome-held", 10, 22), row("hysteria2-bbr", 10, 20), row("hysteria2-brutal", 10, 22)), "lead", "hysteria2-brutal"},
 		// 7 % better: not a clear lead.
-		{cell("up", true, row("Rome-all", 10, 21.4), row("hysteria2-bbr", 10, 20), row("hysteria2-brutal", 10, 19)), "lead <10 %", "hysteria2-bbr"},
+		{cell("up", true, row("Rome", 10, 21.4), row("hysteria2-bbr", 10, 20), row("hysteria2-brutal", 10, 19)), "lead <10 %", "hysteria2-bbr"},
 		// 2 % better: a tie.
-		{cell("rpm", true, row("Rome-all", 10, 20.4), row("hysteria2-bbr", 10, 20), row("hysteria2-brutal", 10, 19)), "tie", "hysteria2-bbr"},
+		{cell("rpm", true, row("Rome", 10, 20.4), row("hysteria2-bbr", 10, 20), row("hysteria2-brutal", 10, 19)), "tie", "hysteria2-bbr"},
 		// Lower is better: 1.08 against the better rival's 1.00 is 8 % behind.
-		{cell("page", false, row("Rome-all", 10, 1.08), row("hysteria2-bbr", 10, 1.00), row("hysteria2-brutal", 10, 1.2)), "behind", "hysteria2-bbr"},
+		{cell("page", false, row("Rome", 10, 1.08), row("hysteria2-bbr", 10, 1.00), row("hysteria2-brutal", 10, 1.2)), "behind", "hysteria2-bbr"},
 		// Lower is better, 1.0 against 1.28: a lead.
-		{cell("page2", false, row("Rome-all", 10, 1.0), row("hysteria2-bbr", 10, 1.28), row("hysteria2-brutal", 10, 1.3)), "lead", "hysteria2-bbr"},
+		{cell("page2", false, row("Rome", 10, 1.0), row("hysteria2-bbr", 10, 1.28), row("hysteria2-brutal", 10, 1.3)), "lead", "hysteria2-bbr"},
 		// A rival that fails on the path is not the reference; the other one is.
-		{cell("loss10", true, row("Rome-all", 10, 25), failing, row("hysteria2-brutal", 10, 24)), "tie", "hysteria2-brutal"},
+		{cell("loss10", true, row("Rome", 10, 25), failing, row("hysteria2-brutal", 10, 24)), "tie", "hysteria2-brutal"},
 		// Too few pairs.
-		{cell("short", true, row("Rome-all", 3, 25), row("hysteria2-bbr", 3, 20)), "n/a", "hysteria2-bbr"},
+		{cell("short", true, row("Rome", 3, 25), row("hysteria2-bbr", 3, 20)), "n/a", "hysteria2-bbr"},
 		// No rival at all.
-		{cell("none", true, row("Rome-all", 10, 25)), "n/a", ""},
+		{cell("none", true, row("Rome", 10, 25)), "n/a", ""},
 	}
 	var cards []*fieldlab.Scorecard
 	for _, tc := range cases {
@@ -69,8 +69,8 @@ func TestVerdicts(t *testing.T) {
 				l.VsRival.Rel, l.VsRival.RelLo, l.VsRival.RelHi, cases[i].want, cases[i].rival)
 		}
 	}
-	if v := lines[0].VsBase; v.Kind() != "lead" || v.Other != "Rome" {
-		t.Errorf("against Rome: %+v", v)
+	if v := lines[0].VsBase; v.Kind() != "lead" || v.Other != "Rome-held" {
+		t.Errorf("against Rome-held: %+v", v)
 	}
 	tally := Count(lines)
 	if tally != (Tally{Lead: 2, SmallLead: 1, Tie: 2, Behind: 1, NA: 2}) || tally.Met() {
@@ -98,10 +98,10 @@ func TestFailures(t *testing.T) {
 		r.Finish()
 		return r
 	}
-	if v := Compare(cell("c", true), dead(row("Rome-all", 10, 5)), row("hysteria2-bbr", 10, 20), o); v.Kind() != "behind" {
+	if v := Compare(cell("c", true), dead(row("Rome", 10, 5)), row("hysteria2-bbr", 10, 20), o); v.Kind() != "behind" {
 		t.Errorf("failing Rome: %q", v.Verdict)
 	}
-	lines := Judge([]*fieldlab.Scorecard{{Cells: []fieldlab.Cell{cell("c", true, row("Rome-all", 10, 20), dead(row("hysteria2-bbr", 10, 1)))}}}, o)
+	lines := Judge([]*fieldlab.Scorecard{{Cells: []fieldlab.Cell{cell("c", true, row("Rome", 10, 20), dead(row("hysteria2-bbr", 10, 1)))}}}, o)
 	if lines[0].VsRival.Kind() != "lead" {
 		t.Errorf("failing rival: %q", lines[0].VsRival.Verdict)
 	}
@@ -117,7 +117,7 @@ func TestLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(a, row("Rome-all", 10, 25), row("hysteria2-bbr", 10, 20))
+	write(a, row("Rome", 10, 25), row("hysteria2-bbr", 10, 20))
 	write(b, row("hysteria2-brutal", 10, 24))
 	cards, err := Load(a, b)
 	if err != nil {

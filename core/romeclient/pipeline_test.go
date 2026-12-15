@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yujielab/cuven-vpn/core/rome"
@@ -533,4 +534,36 @@ func TestPipelineUDPWaitsForInstall(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the UDP flow never opened")
 	}
+}
+
+// install publishes s.att before it moves the flows and attaches UDP. A DNS
+// query in that interval must still wait for ready, just like one before 200.
+func TestPipelineUDPDuringInstall(t *testing.T) {
+	withExp(t, "pipeline")
+	link, _ := testLink(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := New(Config{Link: link})
+		defer s.Close()
+		a := &attachment{s: s, c: newFakeCarrier(), ctrl: newFakeStream(nil),
+			ready: make(chan struct{}), dead: make(chan struct{}), ctrlq: make(chan []byte, ctrlQueue)}
+		defer a.kill()
+		s.att = a // install cleared pre, but has not called udp.attach yet
+		u, err := s.OpenUDP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent := make(chan error, 1)
+		go func() { sent <- u.Send([]byte("query"), "192.0.2.53:53") }()
+		synctest.Wait()
+		select {
+		case <-sent:
+			t.Fatal("first query dropped while UDP was still being installed")
+		default:
+		}
+		s.udp.attach(a)
+		close(a.ready)
+		if err := <-sent; err != nil || len(a.ctrlq) != 2 {
+			t.Fatalf("want OPEN and DATAGRAM after install, got %d capsules, err %v", len(a.ctrlq), err)
+		}
+	})
 }

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/wg"
 )
 
 // Experimental features: the catalogue behind 设置 › 通用 › 实验性功能 (ROADMAP16 decision 30, owner decision D-05)
@@ -125,21 +127,7 @@ const experimentShaping = "shaping"
 
 // experiments is the catalogue. Features register themselves (registerExperiment) from their own files; the page
 // lists them by order.
-var experiments = []experiment{
-	{
-		ID:          experimentShaping,
-		Title:       "报文大小整形",
-		Detail:      "在默认填充之上由神经网络加大；模型无法加载时连接失败",
-		Info:        "先按默认桶填充选出每个报文的大小，再由小型神经网络决定是否加大，报文不会小于默认填充。不改变时序和包数，效果未经验证。模型无法加载时连接失败。",
-		Memory:      "不保留任何数据：只读取内置或已启用的整形模型。",
-		Section:     experimentSectionConnection,
-		Requires:    []string{experimentNeedsCuven, experimentNeedsSmart},
-		RelayBit:    experimentNoRelayBit,
-		FailsClosed: true,
-		Profile:     true,
-		order:       10,
-	},
-}
+var experiments = []experiment{}
 
 // registerExperiment adds a feature to the catalogue, from an init function.
 func registerExperiment(e experiment) {
@@ -256,8 +244,9 @@ func ExperimentalSet(saved, arm, conditions string) string {
 			}
 			continue
 		}
+		// A default row is off with its "no-<id>" or the lab's kill-switch (wg.LabOffEnv), which the app cannot set.
 		wanted := fromSaved[e.ID] || (fromArm[e.ID] && armable) ||
-			(e.DefaultOn && experimentDefaults.Load() && !fromSaved["no-"+e.ID])
+			(e.DefaultOn && experimentDefaults.Load() && !fromSaved["no-"+e.ID] && !wg.BuiltinOff(e.ID))
 		enabled := wanted && experimentMeets(e, met)
 		if e.apply != nil {
 			(*e.apply)(enabled)

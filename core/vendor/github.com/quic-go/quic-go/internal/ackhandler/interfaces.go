@@ -58,10 +58,19 @@ type SentPacketHandler interface {
 	// Cuven: patch 19. OnAppLimited is called when the 1-RTT send loop had nothing to send while the send mode
 	// allowed it (congestion.AppLimitedAware).
 	OnAppLimited()
+	// Cuven: patch 40. DuplicateTail sends the stream data of the outstanding 1-RTT packets once more (newest first), within a token budget that refills at rate times the bytes sent, up to burst. It
+	// returns the stream bytes queued again (cuven_taildup.go).
+	DuplicateTail(now monotime.Time, rate float64, burst protocol.ByteCount) protocol.ByteCount
 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
 	FeedbackStopped(now monotime.Time) bool
 	// Cuven: patch 37. SetProbeCeiling arms the probe ceiling (Config.ProbeCeiling): demand is read on every PTO.
 	SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool)
 	// Cuven: patch 45. SetProbeJitter spreads each capped interval over ceiling ± jitter (Config.ProbeCeilingJitter).
 	SetProbeJitter(jitter time.Duration)
+	// Cuven: patch 46. SetProbeSplit sends one probe per PTO and doubles every second one (Config.ProbeSplit).
+	SetProbeSplit(on bool)
+	// Cuven: patch 58. SetProbeOnHeard answers the first packet heard while PTOs run with one probe, the timer
+	// untouched (Config.ProbeOnHeard); ProbeNow queues one such probe on the application's word (Conn.ProbeNow).
+	SetProbeOnHeard(on *atomic.Bool)
+	ProbeNow() bool
 }

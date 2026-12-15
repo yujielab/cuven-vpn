@@ -15,6 +15,10 @@ open class MobileEngine {
     open func checkConnection() -> Bool { false }
     open func pathAtRisk() -> Bool { false }
     open func setObfuscationLevel(_ level: Int64) throws {}
+    open func relayGrantedSpeculative() -> Bool { false }
+    // Non-optional NSString* plus NSError**: Swift imports it as non-throwing, the error through the pointer.
+    open func learnedAlternateEndpoints(_ error: UnsafeMutablePointer<NSError?>?) -> String { "" }
+    open func setAlternateEndpoints(_ endpoints: String?) throws {}
     open func setTransportPreference(_ preference: Int64) throws {}
     open func setTunnelCC(_ mode: Int64) throws {}
     open func setDialFirst(_ on: Bool) {}
@@ -99,6 +103,9 @@ public func MobileModulesInit(_ dir: String?, _ error: UnsafeMutablePointer<NSEr
 public func MobileModulesList() -> String { "[]" }
 public func MobileModulesImport(_ blob: Data?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobileModulesImportWithFloor(_ blob: Data?, _ floor: Int64, _ ret0_: UnsafeMutablePointer<Int64>?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
+public func MobileSetRelayGrantedSpeculative(_ granted: Bool) {}
+public func MobileSetSpeculativeFirstFlight(_ on: Bool) {}
+public func MobileSetSolomonMode(_ mode: String?, _ error: UnsafeMutablePointer<NSError?>?) -> Bool { true }
 public func MobileExperimentalSet(_ saved: String?, _ arm: String?, _ conditions: String?) -> String { "" }
 public func MobileModulesExportForExtension(_ error: UnsafeMutablePointer<NSError?>?) -> Data? { nil }
 public func MobileModulesSourceDefault() -> String { "" }

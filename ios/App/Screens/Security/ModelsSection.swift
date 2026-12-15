@@ -1,20 +1,23 @@
 import SwiftUI
 
-// 诊断与安全 › 模型 (SPEC11 §3.5, VISUAL11 §3.2, refs R1–R3, R7, ST6, M8–M10, SD5): neural networks
-// and module updates.
+// 设置 › 诊断 › 模型 (SPEC11 §3.5, VISUAL11 §3.2, refs R1–R3, R7, ST6, M8–M10, SD5): the on-device
+// models and their updates.
 //
-// - The update card (InspectorCard, R7): the source host and the last check as grey inner rows, then
-//   the full-width grey 「检查更新」 pill, the only thing here that fetches anything, then, once a
-//   check ran, a result line that is never blank (已是最新 / 有 N 个更新 / 模块源暂不可用 · HTTP 404).
-// - Until the registry opens, one 88 pt card 「正在读取模块…」 stands in for the modules and history.
-// - One card per module: title, version chip (内置 v1 / 已启用 v2), when a downloaded version was
-//   switched to, notes clamped to two lines; 「下载并评测」 in the action slot, which turns into
-//   正在下载 / 正在评测 in place; ↻ 恢复内置版本 when a downloaded version is in use. A fallback, or a
-//   change the keychain refused to hand to the extension (with 「重试」), is a warning strip. While a
-//   candidate waits for a decision the card becomes its CompareCard (R1, R2) with 「暂不」 and
-//   「启用 vN」; a blocking reason is never hidden.
-// - 更新记录 (R3): single-select pills 待处理 / 已处理 / 全部, one event card per entry, ↶ 撤销
-//   only on the activation in use (SD5).
+// With Cuven Sulfur in the core (the app's case), the section is one card (SulfurCard):
+// - 「Cuven Sulfur」 with its version chip and one plain line; a folded 「包含什么」 lists its jobs in
+//   plain words (识别可疑域名 · 发现限速). Nothing here calls it a neural network: none of its parts
+//   is one.
+// - 「检查更新」 first, the only thing that fetches anything. When a newer version is offered the
+//   same pill reads 「更新」: one tap downloads it, has the core check its signature and hash and
+//   re-run its proofs, evaluates it on the device and enables it only if all of that passes;
+//   otherwise the card says 「新版本未通过检测，继续使用当前版本」 (ModuleUpdater.update).
+// - 撤销 sits in the folded 「版本记录」 (SD5: only on the activation in use).
+// - Other modules show a card of their own only when something needs doing (an update, a
+//   decision, a problem, a downloaded version to restore). The modules Sulfur replaces never do.
+// Without Sulfur (an older core), the section keeps the per-module layout below:
+// - The update card (InspectorCard, R7) with 「检查更新」 and a result line that is never blank.
+// - One card per module: 「下载并评测」, the CompareCard with 「暂不」 and 「启用 vN」, ↻ 恢复内置版本.
+// - 更新记录 (R3): single-select pills 待处理 / 已处理 / 全部, ↶ 撤销 only on the activation in use.
 // - After 启用 or 撤销, SecurityView floats a toast (M10): 「… · 下次连接生效」 with 「立即重新连接」
 //   when the controller can restart the tunnel with traffic blocked, or a warning toast that stays,
 //   with 「重试」, when the extension could not be handed the change.
@@ -31,27 +34,44 @@ struct ModelsSection: View {
             if let problem = updater.setupProblem {
                 PanelStrip(problem, tone: .warning)
             }
-            updateCard
             if !updater.loaded {
                 // Until the registry opens, neither the modules nor the history are known: no
-                // empty history flashes before the real one.
+                // empty card flashes before the real one.
                 PanelStatusCard("正在读取模块…")
-            } else {
-                if !updater.replaceable.isEmpty {
-                    VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
-                        PanelSectionLabel("模块")
-                        VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
-                            ForEach(updater.replaceable) { module in
-                                ModuleCard(module: module)
-                            }
-                        }
-                    }
+            } else if let sulfur = updater.sulfur {
+                SulfurCard(module: sulfur, history: historyEvents(updater.history, modules: updater.modules))
+                ForEach(updater.modulesNeedingAttention) { module in
+                    ModuleCard(module: module)
                 }
-                historyList
+                PanelFootnote("只在你轻点「检查更新」或「更新」时联网，只下载签名的数据。")
+            } else {
+                legacyContent
             }
-            PanelFootnote("只下载经过签名的数据（模型权重、名单和参数），从不下载代码。只在你轻点「检查更新」或「下载并评测」时联网；已连接 VPN 时经隧道。启用的版本保存在本机，可随时恢复内置版本。")
         }
         .task { await loadAndPickFilter() }
+    }
+
+    /// The per-module layout, for a core without Cuven Sulfur.
+    @ViewBuilder
+    private var legacyContent: some View {
+        updateCard
+        if !updater.replaceable.isEmpty {
+            VStack(alignment: .leading, spacing: PanelMetrics.labelToCard) {
+                PanelSectionLabel("模块")
+                VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
+                    ForEach(updater.replaceable) { module in
+                        ModuleCard(module: module)
+                    }
+                }
+            }
+        }
+        historyList
+        PanelFootnote("只下载经过签名的数据（模型权重、名单和参数），从不下载代码。只在你轻点「检查更新」或「下载并评测」时联网；已连接 VPN 时经隧道。启用的版本保存在本机，可随时恢复内置版本。")
+    }
+
+    /// 版本记录 inside Sulfur's card: every event, newest first, ↶ 撤销 only on the activation in use.
+    private func historyEvents(_ history: [ModuleEvent], modules: [ModuleEntry]) -> [PanelEvent] {
+        history.map { panelEvent($0, history: history, modules: modules) }
     }
 
     /// Loads the registry; the history opens on 待处理 when something waits for a decision.
@@ -221,6 +241,175 @@ private struct InspectorValueRow: View {
         .frame(maxWidth: .infinity, minHeight: PanelMetrics.fillRowHeight, alignment: .leading)
         .background(CuvenColor.panelInner, in: PanelRadius.nestedRowShape)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Cuven Sulfur's card (owner's brief): one plain line, 「检查更新」 or 「更新」, and two folded
+/// sections, 「包含什么」 and 「版本记录」.
+private struct SulfurCard: View {
+    let module: ModuleEntry
+    let history: [PanelEvent]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var contents = PanelDisclosureState()
+    @State private var versions = PanelDisclosureState()
+
+    private var updater: ModuleUpdater { ModuleUpdater.shared }
+
+    var body: some View {
+        let activity = updater.activities[module.id]
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                Text(SulfurText.title)
+                    .font(.headline)
+                    .foregroundStyle(CuvenColor.panelText)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: Space.xs)
+                PanelTag(module.versionChip, style: chipStyle)
+            }
+            Text(SulfurText.line)
+                .font(.subheadline)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if module.status == .fallback {
+                PanelStrip("启用的版本未通过检测，正在使用内置版本", tone: .warning)
+            }
+            if let failure = updater.failures[module.id] {
+                PanelStrip(failure, tone: failure == ModuleUpdater.updateNotPassed ? .neutral : .warning)
+            }
+            if updater.undelivered.contains(module.id) {
+                PanelStrip("还没有交给隧道扩展，下次连接仍用之前的版本", tone: .warning, actionTitle: "重试") {
+                    Task { await updater.syncExtension() }
+                }
+            }
+            action(activity)
+            if let result {
+                Text(result)
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
+            }
+            PanelDivider()
+            disclosureRow(SulfurText.contentsTitle, state: $contents)
+            if contents.expanded {
+                contentsRows
+                    .panelDisclosureContent(contents, reduceMotion: reduceMotion)
+            }
+            disclosureRow(SulfurText.historyTitle, state: $versions)
+            if versions.expanded {
+                historyRows
+                    .panelDisclosureContent(versions, reduceMotion: reduceMotion)
+            }
+        }
+        .padding(PanelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panelSurface(PanelRadius.cardShape)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: activity)
+        .animation(PanelMotion.adaptive(PanelMotion.grow, reduceMotion), value: updater.check)
+    }
+
+    /// 「检查更新」 first; 「更新」 once a newer version is offered; progress in its place while
+    /// something runs.
+    @ViewBuilder
+    private func action(_ activity: ModuleUpdater.Activity?) -> some View {
+        if activity != nil || updater.check.isChecking {
+            HStack(spacing: Space.xs) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(activity.map(Self.activityText) ?? "正在检查")
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelTextSecondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: PanelMetrics.pillHeight)
+            .accessibilityElement(children: .combine)
+        } else {
+            let offered = updater.sulfurOffered
+            Button {
+                Task {
+                    if offered != nil {
+                        await updater.update(module.id)
+                    } else {
+                        await updater.checkForUpdates()
+                    }
+                }
+            } label: {
+                Text(SulfurText.action(hasUpdate: offered != nil))
+            }
+            .buttonStyle(PanelButtonStyle(kind: offered != nil ? .primary : .grey, fullWidth: true))
+            .accessibilityHint(offered != nil ? "下载新版本，在本机检测，通过后启用" : "只在这时联网")
+        }
+    }
+
+    /// What the last check found, never blank once a check ran.
+    private var result: String? {
+        let offered = updater.sulfurOffered
+        guard updater.check != .never || offered != nil else { return nil }
+        return SulfurText.result(updater.check, offered: offered, lastChecked: updater.lastChecked)
+    }
+
+    private func disclosureRow(_ title: String, state: Binding<PanelDisclosureState>) -> some View {
+        Button {
+            PanelDisclosure.toggle(state, reduceMotion: reduceMotion)
+        } label: {
+            HStack(spacing: Space.s) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(CuvenColor.panelText)
+                Spacer(minLength: Space.xs)
+                PanelDisclosureChevron(expanded: state.wrappedValue.expanded)
+            }
+            .frame(maxWidth: .infinity, minHeight: PanelMetrics.minTapTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(state.wrappedValue.expanded ? "已展开" : "已收起")
+    }
+
+    /// 包含什么: the jobs in plain words, then what stays on the device.
+    private var contentsRows: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            ForEach(module.heads) { head in
+                Label(head.job, systemImage: "checkmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(CuvenColor.panelText)
+            }
+            Text(SulfurText.privacy)
+                .font(.footnote)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 版本记录: every event, ↶ 撤销 only on the activation in use.
+    @ViewBuilder
+    private var historyRows: some View {
+        if history.isEmpty {
+            Text("还没有更新记录")
+                .font(.subheadline)
+                .foregroundStyle(CuvenColor.panelTextSecondary)
+        } else {
+            VStack(alignment: .leading, spacing: PanelMetrics.cardGap) {
+                ForEach(history) { event in
+                    EventCard(event: event)
+                }
+            }
+        }
+    }
+
+    /// 已启用 v2 in success only once the extension has it; the built-in chip stays neutral.
+    private var chipStyle: PanelTag.Style {
+        guard module.isOnDownloadedVersion else { return .neutral }
+        return updater.undelivered.contains(module.id) ? .warning : .success
+    }
+
+    static func activityText(_ activity: ModuleUpdater.Activity) -> String {
+        switch activity {
+        case .downloading: "正在下载"
+        case .evaluating: "正在检测"
+        case .activating: "正在启用"
+        case .rollingBack: "正在恢复"
+        }
     }
 }
 

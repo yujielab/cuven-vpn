@@ -275,7 +275,7 @@ const (
 // certificate for relay.test, until the process is stopped: the destination VLESS-Reality borrows, and what
 // Chromium loads directly in the browser-over-TCP arm.
 func serveTellSite(listen string) error {
-	site, err := cuventransport.GenerateDecoySite([]byte(tellSiteSeed), time.Unix(1_700_000_000, 0))
+	site, err := cuventransport.GenerateDecoySite(cuventransport.V2Seed(tellSiteSeed), time.Unix(1_700_000_000, 0))
 	if err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/fec"
 	"github.com/yujielab/cuven-vpn/core/rome"
 	"github.com/yujielab/cuven-vpn/core/rome/exp"
@@ -19,6 +20,9 @@ import (
 // Solomon's (fec_session.go), unchanged; a relay bounds the sessions holding codec memory with romeFECSlots.
 
 const romeExpUDPFEC = "udpfec"
+
+// romeExpFECSparse is udpfec's sparse real-time repair (fec_sparse.go), both ends.
+const romeExpFECSparse = "udpfec-sparse"
 
 // romeFECSlots bounds the Rome sessions holding FEC codec memory at once (about 180 KB each while in use).
 var romeFECSlots = NewFECSlots(1024)
@@ -43,6 +47,9 @@ func NewRomeFECSession(port FECPort, limiter FECLimiter, counters *FECCounters) 
 	if romeFECOwnLevels() {
 		s.SetLevelTable(RomeFECLevels)
 	}
+	// Sparse real-time repair (fec_sparse.go; built-in switch udpfec-sparse, R21): a slow flow's every source is
+	// followed by a repair, so a lost real-time packet is rebuilt one packet behind, not 10 to 20 ms late.
+	s.SetSparseRepair(exp.On(romeExpFECSparse))
 	return s
 }
 
@@ -115,6 +122,9 @@ func (c *romeControl) startFEC(conn *quic.Conn, room func() int) {
 			return st.PacketsSent, st.PacketsLost
 		})
 		c.fecGate.Total = &RomeFECGateOns
+		if RomeFECFloorRule() {
+			c.fecGate.Floor = func() (losstol.FloorSample, bool) { return RomeSenderFloor(conn) }
+		}
 		c.fecGate.OnLoss = c.fec.SeedLoss
 	}
 	c.fecTx.Total = &RomeFECSplit
@@ -309,6 +319,108 @@ type RomeFECGate struct {
 	sampleInterval time.Duration
 	quiet          time.Duration
 	Total          *atomic.Uint64 // also counts Ons when set (a side's sum across its gates)
+
+	// Floor, when set and ok, is the connection's loss-tolerant sender's view of the path (R21 loss-2a) and decides
+	// the gate instead of the packet counts: see sampleFloor. Not ok (another sender, such as turbo or BBRv1), or a
+	// sender that is not learning its floor: the packet rule above.
+	Floor func() (losstol.FloorSample, bool)
+	// The floor rule's state: the sender's round count last seen, the consecutive rounds at or over
+	// romeFECFloorOn, and since when the floor has been under romeFECFloorOff.
+	floorRounds uint64
+	floorAbove  int
+	floorBelow  time.Time
+	floorRule   bool // the last sample was decided by the floor rule
+	// The sender's learned-round count last seen and its round count then: a sender that has not learned for
+	// romeFECFloorStale rounds says nothing about the path (learning).
+	floorLearned, floorLearnedAt uint64
+}
+
+// The floor rule (R21 loss-2a). The packet rule turns FEC on at any 3 losses that are 0.1 % of the window, which a
+// queue overflow or a policer's drops meet as easily as random loss, and repairs sent into congestion are more
+// load. A loss-tolerant sender already tells the two apart: its floor is learned only from queue-free rounds, and a
+// policer hold marks loss that went away when the sender stopped paying it back.
+//
+//   - On: the raw floor at or over romeFECFloorOn (0.3 %) for romeFECFloorRounds (2) rounds of the sender in a
+//     row, and no policer hold in force or ended within romeFECHoldClear (80 s, the longest hold). The raw floor,
+//     not AmbientLoss: that is 0 under the sender's own 0.5 % threshold, and a path at 0.3 % still wants repair.
+//   - Off: the raw floor under romeFECFloorOff (0.1 %) for romeFECFloorQuiet (10 s). Under a hold the floor is
+//     held at the probe's loss, so a gate that was on turns off by this rule if that loss is low.
+const (
+	romeFECFloorOn     = 0.003
+	romeFECFloorOff    = 0.001
+	romeFECFloorRounds = 2
+	romeFECFloorQuiet  = 10 * time.Second
+	romeFECHoldClear   = 80 * time.Second
+	// romeFECFloorStale: after this many rounds of the sender without one it could learn from, its floor is not
+	// read and the packet rule decides. A low-rate real-time flow keeps a loss-tolerant sender app-limited in
+	// STARTUP, where it never learns: its floor is 0 at any loss (rometest's udpfec emulation at 10 % loss had the
+	// relay send no repair at all under the floor rule alone).
+	romeFECFloorStale = 8
+	// romeFECFloorStaleAge bounds the same in time: a sample older than this is not read. A sender with traffic
+	// ends a round every round trip, so ten seconds without one is a sender that is gone or idle.
+	romeFECFloorStaleAge = 10 * time.Second
+)
+
+// RomeFECFloorSwitch is the built-in switch of the gate's floor rule in core/rome/exp ("udpfec-floor=off" keeps the
+// packet rule on both ends).
+const RomeFECFloorSwitch = "udpfec-floor"
+
+// RomeFECFloorRule reports whether a new gate reads its connection's loss-tolerant sender (the switch, read when
+// the gate is made).
+func RomeFECFloorRule() bool { return exp.On(RomeFECFloorSwitch) }
+
+// learning reports whether the sender is learning its floor (g.mu held): it has learned at least once, within
+// its last romeFECFloorStale rounds, and its latest sample is no older than romeFECFloorStaleAge. The rounds are
+// the noted sender's own, so a sender that stopped having rounds would look as fresh as at its last one for ever:
+// one that quic-go replaced by NewReno after a fault (RomeSenderFloor also sees that by the connection's
+// fallback count), or one on an idle connection. Its floor is then not read and the packet rule decides.
+func (g *RomeFECGate) learning(s losstol.FloorSample, now time.Time) bool {
+	if s.Learned != g.floorLearned {
+		g.floorLearned, g.floorLearnedAt = s.Learned, s.Rounds
+	}
+	if !s.At.IsZero() && now.Sub(s.At) > romeFECFloorStaleAge {
+		return false
+	}
+	return s.Learned > 0 && s.Rounds-g.floorLearnedAt <= romeFECFloorStale
+}
+
+// sampleFloor is sample's work when the loss-tolerant sender's floor decides (g.mu held).
+func (g *RomeFECGate) sampleFloor(s losstol.FloorSample, now time.Time) (on bool, seed float64) {
+	if s.Rounds != g.floorRounds { // one observation per round of the sender, however often On is asked
+		g.floorRounds = s.Rounds
+		if s.Floor >= romeFECFloorOn {
+			g.floorAbove++
+		} else {
+			g.floorAbove = 0
+		}
+	}
+	held := s.HeldWithin(romeFECHoldClear, now)
+	if !g.on && g.floorAbove >= romeFECFloorRounds && !held {
+		g.on, g.floorBelow = true, time.Time{}
+		seed = s.Floor
+		g.Ons.Add(1)
+		if g.Total != nil {
+			g.Total.Add(1)
+		}
+	}
+	if s.Floor < romeFECFloorOff {
+		if g.floorBelow.IsZero() {
+			g.floorBelow = now
+		} else if g.on && now.Sub(g.floorBelow) >= g.floorQuiet() {
+			g.on = false
+		}
+	} else {
+		g.floorBelow = time.Time{}
+	}
+	return g.on, seed
+}
+
+// floorQuiet is romeFECFloorQuiet scaled as a test scales quiet.
+func (g *RomeFECGate) floorQuiet() time.Duration {
+	if g.quiet != romeFECGateQuiet {
+		return g.quiet
+	}
+	return romeFECFloorQuiet
 }
 
 // RomeFECGateOns counts the relay's gates turning on, across its Rome sessions.
@@ -349,6 +461,16 @@ func (g *RomeFECGate) sample() (on bool, seed float64) {
 	now := time.Now()
 	if g.have && now.Sub(g.at) < g.sampleInterval {
 		return g.on, 0
+	}
+	if g.Floor != nil {
+		if s, ok := g.Floor(); ok && g.learning(s, now) {
+			g.at, g.have, g.floorRule = now, true, true
+			return g.sampleFloor(s, now)
+		}
+		if g.floorRule { // the sender changed (turbo, a new connection's BBRv1): the packet rule starts afresh
+			g.floorRule, g.have, g.floorAbove, g.floorBelow = false, false, 0, time.Time{}
+			g.lastLoss = now
+		}
 	}
 	sent, lost := g.stats()
 	g.at = now

@@ -89,7 +89,7 @@ func TestSpeculativeOpeningTell(t *testing.T) {
 	chromium := fingerprint.ChromiumBinary()
 	saved := tcpTermSpeculative.Load()
 	t.Cleanup(func() { SetSpeculativeFirstFlight(saved) })
-	site, err := cuventransport.GenerateDecoySite([]byte("cuven final tell check, fixed seed"), time.Unix(1_700_000_000, 0))
+	site, err := cuventransport.GenerateDecoySite(cuventransport.V2Seed("cuven final tell check, fixed seed"), time.Unix(1_700_000_000, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
