@@ -1075,8 +1075,17 @@ func (c *Conn) maybeResetTimer() {
 		return
 	}
 
-	if t := c.receivedPacketHandler.GetAlarmTimeout(); !t.IsZero() && t.Before(deadline) {
-		deadline = t
+	if t := c.receivedPacketHandler.GetAlarmTimeout(); !t.IsZero() {
+		// Cuven: patch 55. While the flight is held nothing is sent, so an ACK alarm that falls due in the hold
+		// cannot be served before the hold ends: waking for it made the run loop spin (the timer fired at once,
+		// the hold skipped the send, the alarm was still due) until the hold's end, and for ever where time only
+		// advances when every goroutine is blocked (testing/synctest: internal/sim's TestLossRC hung).
+		if !c.flightHoldUntil.IsZero() && t.Before(c.flightHoldUntil) {
+			t = c.flightHoldUntil
+		}
+		if t.Before(deadline) {
+			deadline = t
+		}
 	}
 	if t := c.sentPacketHandler.GetLossDetectionTimeout(); !t.IsZero() && t.Before(deadline) {
 		deadline = t
