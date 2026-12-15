@@ -36,10 +36,14 @@ func hasName(names []string, want string) bool {
 // discardRig is a session that an outage moved from Q to T (so the return tries run), with a ticket store that
 // hands out what was put in, and the T attachment's session stream.
 func newDiscardRig(t *testing.T, q2 *fakeCarrier) (r *returnRig, store *memTickets, tc *fakeCarrier, tctrl *fakeStream) {
+	return newDiscardRigWith(t, "recover-return-q=300", q2)
+}
+
+func newDiscardRigWith(t *testing.T, switches string, q2 *fakeCarrier) (r *returnRig, store *memTickets, tc *fakeCarrier, tctrl *fakeStream) {
 	t.Helper()
 	q1 := newFakeCarrier()
 	tc = newFakeCarrier()
-	r = newReturnRig(t, "recover-return-q=300", fakeQ{q1}, tc, fakeQ{q2})
+	r = newReturnRig(t, switches, fakeQ{q1}, tc, fakeQ{q2})
 	store = &memTickets{}
 	r.s.tickets = store
 	started := make(chan error, 1)
@@ -157,4 +161,53 @@ func TestInstalledReturnTakesTheTickets(t *testing.T) {
 	if names := store.names(); hasName(names, "T-after-the-move") {
 		t.Fatalf("a ticket from the attachment the session left was stored: %v", names)
 	}
+}
+
+// A session that cannot resume its flows (no ticket) is not given up on after returnTries waits: a wait with
+// nothing to try is not a try. Long after the tries' waits would have run out, the flow ends and the session
+// returns to Q at the next look.
+func TestReturnWaitsOutFlowsWithoutTickets(t *testing.T) {
+	q2 := newFakeCarrier()
+	r, _, tc, tctrl := newDiscardRigWith(t, "recover-return-q=100", q2) // an empty ticket store: no ticket, ever
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // the server answers on T's session stream, so the path is not taken for dead
+		for id := uint64(1); ; id++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(300 * time.Millisecond):
+				_, _ = tctrl.downW.Write(rome.AppendPing(nil, rome.CapsulePong, id, nil))
+			}
+		}
+	}()
+	opened := make(chan io.Closer, 1)
+	go func() {
+		c, err := r.s.OpenTCP(context.Background(), "198.51.100.9:443")
+		if err == nil {
+			opened <- c
+		}
+	}()
+	select {
+	case fl := <-tc.opened:
+		answer(fl, http.StatusOK)
+		go func() { _, _ = io.Copy(io.Discard, fl.upR) }()
+	case <-time.After(5 * time.Second):
+		t.Fatal("no flow request on T")
+	}
+	flow := <-opened
+	// The six waits (100 ms doubling to 3.2 s) add up to 6.3 s: stay well past them with the flow open.
+	time.Sleep(7500 * time.Millisecond)
+	if d := r.dials(); len(d) != 2 || r.s.Stats().Carrier != CarrierT {
+		t.Fatalf("dials %v, carrier %v with a flow open and no ticket: want no return try and T", d, r.s.Stats().Carrier)
+	}
+	_ = flow.Close()
+	// The next look is at most the last wait (3.2 s) away.
+	select {
+	case ctrl := <-q2.opened:
+		answer(ctrl, http.StatusOK)
+	case <-time.After(6 * time.Second):
+		t.Fatal("the session was given up on: no return try after its flow ended")
+	}
+	waitFor(t, 5*time.Second, func() bool { return r.s.Stats().Carrier == CarrierQ })
 }
