@@ -130,21 +130,29 @@ func TestGatedFECBulk(t *testing.T) {
 	}
 }
 
-// TestGatedFECRealTimeAlone: a 2 Mbit/s application-limited flow at 10 % loss. Its session starts on the stream
-// (the gate's start), the meter takes it off (TestGatedMeterAppLimitedStaysOnDatagrams), and from then on it has
+// TestGatedFECRealTimeAlone: a 2 Mbit/s application-limited flow at 10 % loss. When the gate opens
+// under it (a transfer before it had the session on the stream; the meter never puts this flow there: internal/gatemeter,
+// and romecc's TestGateSimAppLimitedAndBulk with the real senders), it has
 // its loss repair, at once (the level is seeded from the gate's loss, before the peer's reports could raise it)
 // and for as long as it runs.
 func TestGatedFECRealTimeAlone(t *testing.T) {
 	p := newGatedFECPair(t)
 	c := p.a.counters
-	meter, now := NewGatedMeter(), time.Unix(1_700_000_000, 0)
 	p.lane(true, 0)
-	p.send(t, 0, 50, 1, 4*time.Millisecond) // the start, on the stream
+	p.send(t, 0, 50, 1, 4*time.Millisecond) // a moment on the stream (the gate had been on for a transfer before)
 	if c.RepairsSent.Load() != 0 {
 		t.Fatal("repairs on the stream")
 	}
-	if reliable, _ := gatedPath(meter, &now, 2_000_000/8, 0.10, 0, 10*time.Second); reliable {
-		t.Fatal("the meter kept an application-limited flow on the stream")
+	// The gate's meter on this flow: 250 packets a second, 10 % lost, the writer never busy.
+	meter, now, stats := NewGatedMeter(), time.Unix(1_700_000_000, 0), GatedStats{}
+	for range 400 {
+		now = now.Add(25 * time.Millisecond)
+		stats.Sent += 6
+		stats.Lost = stats.Sent / 10
+		meter.Busy(now, false)
+		if meter.Reliable(now, func() GatedStats { return stats }) {
+			t.Fatal("the meter put an application-limited flow on the stream")
+		}
 	}
 	p.lane(false, 0.10)
 	p.state.Set(false, meter.Loss())
