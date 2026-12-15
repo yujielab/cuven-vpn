@@ -984,6 +984,9 @@ func (e *Engine) writeFrom(live *session, packets [][]byte, origin packetOrigin)
 		sentBytes += int64(len(packet))
 	}
 	e.payload.addSent(sent, sentBytes)
+	if sent > 0 {
+		procsNote() // Rome's procs=auto governor samples only while packets flow (rome_procs_auto.go)
+	}
 	return nil
 }
 
