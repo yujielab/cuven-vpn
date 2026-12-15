@@ -2,6 +2,7 @@ package ackhandler
 
 import (
 	qcc "github.com/quic-go/quic-go/congestion"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go/internal/monotime"
@@ -59,4 +60,10 @@ type SentPacketHandler interface {
 	OnAppLimited()
 	// Cuven: FeedbackStopped is the feedback part of CanSendBypass.
 	FeedbackStopped(now monotime.Time) bool
+	// Cuven: patch 37. SetProbeCeiling arms the probe ceiling (Config.ProbeCeiling): demand is read on every PTO.
+	SetProbeCeiling(ceiling, window time.Duration, demand *atomic.Bool)
+	// Cuven: patch 45. SetProbeJitter spreads each capped interval over ceiling ± jitter (Config.ProbeCeilingJitter).
+	SetProbeJitter(jitter time.Duration)
+	// Cuven: patch 46. SetProbeSplit sends one probe per PTO and doubles every second one (Config.ProbeSplit).
+	SetProbeSplit(on bool)
 }

@@ -148,3 +148,26 @@ func TestEncoderDrop(t *testing.T) {
 		t.Fatalf("mask %b, %v", h.mask, err)
 	}
 }
+
+// SetTable (Cuven Rome's udpfec): a controller with its own table uses it and keeps the index within it; invalid
+// tables are refused; other controllers keep the package's tables.
+func TestControllerSetTable(t *testing.T) {
+	c := NewController(false, 0)
+	table := []Level{{MaxLoss: 0.001}, {MaxLoss: 0.04, Step: 16, Repairs: 2}, {MaxLoss: 1, Step: 8, Repairs: 2}}
+	for _, bad := range [][]Level{nil, {{MaxLoss: 1, Step: 8, Repairs: 2}}, {{MaxLoss: 0.001}, {MaxLoss: 0.5, Step: 8, Repairs: 2}},
+		{{MaxLoss: 0.001}, {MaxLoss: 0.001, Step: 8, Repairs: 2}, {MaxLoss: 1, Step: 8, Repairs: 2}}} {
+		if c.SetTable(bad) {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	c.level = 4
+	if !c.SetTable(table) || c.level != 2 || len(c.Levels()) != 3 {
+		t.Fatalf("level %d, table %v", c.level, c.Levels())
+	}
+	if _, l := c.Level(); l != table[2] {
+		t.Fatalf("level %v", l)
+	}
+	if other := NewController(false, 0); len(other.Levels()) != len(DefaultLevels) {
+		t.Fatal("another controller lost the default table")
+	}
+}

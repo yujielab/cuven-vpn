@@ -155,8 +155,9 @@ type sentPacketHandler struct {
 	// The number of PTO probe packets that should be sent.
 	// Only applies to the application-data packet number space.
 	numProbesToSend int
-	// Cuven: R18 outage exit (cuven_outage_exit.go): the ptoCount the last kick answered.
-	outageKickedAt uint32
+
+	// Cuven: patch 37 (cuven_probe_ceiling.go).
+	cuvenProbe cuvenProbeCeiling
 
 	// The alarm timeout
 	alarm alarmTimer
@@ -321,11 +322,11 @@ func (h *sentPacketHandler) ReceivedBytes(n protocol.ByteCount, t monotime.Time)
 
 func (h *sentPacketHandler) ReceivedPacket(l protocol.EncryptionLevel, t monotime.Time) {
 	h.connStats.PacketsReceived.Add(1)
-	h.outageExitOnReceive(l)
 	if h.perspective == protocol.PerspectiveServer && l == protocol.EncryptionHandshake && !h.peerAddressValidated {
 		h.peerAddressValidated = true
 		h.setLossDetectionTimer(t)
 	}
+	h.cuvenHeardPacket(l) // Cuven: patch 37
 }
 
 func (h *sentPacketHandler) SentPacket(
@@ -804,9 +805,6 @@ func (h *sentPacketHandler) getLossTimeAndSpace() (monotime.Time, protocol.Encry
 
 func (h *sentPacketHandler) getScaledPTO(includeMaxAckDelay bool) time.Duration {
 	pto := h.rttStats.PTO(includeMaxAckDelay) << h.ptoCount
-	if outagePTOCap > 0 && includeMaxAckDelay && h.handshakeConfirmed && pto > outagePTOCap { // Cuven: R18 outage exit
-		return max(outagePTOCap, h.rttStats.PTO(true))
-	}
 	if pto > maxPTODuration || pto <= 0 {
 		return maxPTODuration
 	}
@@ -845,7 +843,7 @@ func (h *sentPacketHandler) getPTOTimeAndSpace(now monotime.Time) (pto monotime.
 	}
 	if h.handshakeConfirmed && h.appDataPackets.numOutstanding > 0 &&
 		!h.appDataPackets.lastAckElicitingPacketTime.IsZero() {
-		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.getScaledPTO(true))
+		t := h.appDataPackets.lastAckElicitingPacketTime.Add(h.cuvenScaledPTO(now)) // Cuven: patch 37
 		if pto.IsZero() || (!t.IsZero() && t.Before(pto)) {
 			pto = t
 			encLevel = protocol.Encryption1RTT
@@ -1165,6 +1163,9 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
 	}
 	h.numProbesToSend += 2
+	if encLevel == protocol.Encryption1RTT && h.cuvenOnPTO(now) { // Cuven: patch 37: one probe at the ceiling
+		h.numProbesToSend--
+	}
 	//nolint:exhaustive // We never arm a PTO timer for 0-RTT packets.
 	switch encLevel {
 	case protocol.EncryptionInitial:

@@ -1,0 +1,88 @@
+=== RUN   TestCCLab
+    lab_test.go:394: bloat-down     std-bbr1     run 1: RPM   429  goodput 18.64 Mbit/s  queue   58.8 ms  lost 0
+    lab_test.go:394: bloat-down     std-losstol  run 1: RPM   422  goodput 18.64 Mbit/s  queue   62.4 ms  lost 0
+    lab_test.go:394: bloat-down     dc-losstol   run 1: RPM   678  goodput 19.14 Mbit/s  queue    5.9 ms  lost 0
+    lab_test.go:394: bloat-down     std-bbr1     run 2: RPM   428  goodput 18.59 Mbit/s  queue   59.5 ms  lost 0
+    lab_test.go:394: bloat-down     std-losstol  run 2: RPM   430  goodput 18.64 Mbit/s  queue   61.6 ms  lost 0
+    lab_test.go:394: bloat-down     dc-losstol   run 2: RPM   681  goodput 19.18 Mbit/s  queue    5.5 ms  lost 0
+    lab_test.go:394: bloat-down     std-bbr1     run 3: RPM   440  goodput 18.64 Mbit/s  queue   57.2 ms  lost 0
+    lab_test.go:394: bloat-down     std-losstol  run 3: RPM   427  goodput 18.58 Mbit/s  queue   58.6 ms  lost 0
+    lab_test.go:394: bloat-down     dc-losstol   run 3: RPM   681  goodput 19.16 Mbit/s  queue    6.1 ms  lost 0
+    lab_test.go:402: SUMMARY bloat-down     std-bbr1     n=3  RPM  432.1 [ 428.1– 439.5]  Mbit/s   18.6 [  18.6–  18.6]  queue ms   58.5 [  57.2–  59.5]
+    lab_test.go:402: SUMMARY bloat-down     std-losstol  n=3  RPM  426.3 [ 421.6– 430.1]  Mbit/s   18.6 [  18.6–  18.6]  queue ms   60.9 [  58.6–  62.4]
+    lab_test.go:402: SUMMARY bloat-down     dc-losstol   n=3  RPM  679.8 [ 678.0– 680.8]  Mbit/s   19.2 [  19.1–  19.2]  queue ms    5.9 [   5.5–   6.1]
+    lab_test.go:394: clean-up       std-bbr1     run 1: RPM   438  goodput 18.58 Mbit/s  queue   54.6 ms  lost 0
+    lab_test.go:394: clean-up       std-losstol  run 1: RPM   423  goodput 18.64 Mbit/s  queue   59.5 ms  lost 0
+    lab_test.go:394: clean-up       dc-losstol   run 1: RPM   689  goodput 19.18 Mbit/s  queue    5.2 ms  lost 0
+    lab_test.go:394: clean-up       std-bbr1     run 2: RPM   446  goodput 18.58 Mbit/s  queue   53.2 ms  lost 0
+    lab_test.go:394: clean-up       std-losstol  run 2: RPM   423  goodput 18.58 Mbit/s  queue   59.5 ms  lost 0
+    lab_test.go:394: clean-up       dc-losstol   run 2: RPM   687  goodput 19.18 Mbit/s  queue    5.8 ms  lost 0
+    lab_test.go:394: clean-up       std-bbr1     run 3: RPM   429  goodput 18.64 Mbit/s  queue   59.1 ms  lost 0
+    lab_test.go:394: clean-up       std-losstol  run 3: RPM   418  goodput 18.52 Mbit/s  queue   60.6 ms  lost 0
+    lab_test.go:394: clean-up       dc-losstol   run 3: RPM   688  goodput 19.17 Mbit/s  queue    5.0 ms  lost 0
+    lab_test.go:402: SUMMARY clean-up       std-bbr1     n=3  RPM  437.8 [ 428.9– 446.1]  Mbit/s   18.6 [  18.6–  18.6]  queue ms   55.6 [  53.2–  59.1]
+    lab_test.go:402: SUMMARY clean-up       std-losstol  n=3  RPM  421.6 [ 418.4– 423.5]  Mbit/s   18.6 [  18.5–  18.6]  queue ms   59.9 [  59.5–  60.6]
+    lab_test.go:402: SUMMARY clean-up       dc-losstol   n=3  RPM  687.8 [ 686.6– 688.7]  Mbit/s   19.2 [  19.2–  19.2]  queue ms    5.3 [   5.0–   5.8]
+    lab_test.go:394: clean-down     std-bbr1     run 1: RPM   445  goodput 18.59 Mbit/s  queue   55.1 ms  lost 0
+    lab_test.go:394: clean-down     std-losstol  run 1: RPM   430  goodput 18.60 Mbit/s  queue   58.3 ms  lost 0
+    lab_test.go:394: clean-down     dc-losstol   run 1: RPM   684  goodput 19.19 Mbit/s  queue    5.7 ms  lost 0
+    lab_test.go:394: clean-down     std-bbr1     run 2: RPM   436  goodput 18.64 Mbit/s  queue   58.7 ms  lost 0
+    lab_test.go:394: clean-down     std-losstol  run 2: RPM   434  goodput 18.58 Mbit/s  queue   57.3 ms  lost 0
+    lab_test.go:394: clean-down     dc-losstol   run 2: RPM   675  goodput 19.18 Mbit/s  queue    6.0 ms  lost 0
+    lab_test.go:394: clean-down     std-bbr1     run 3: RPM   430  goodput 18.51 Mbit/s  queue   58.2 ms  lost 0
+    lab_test.go:394: clean-down     std-losstol  run 3: RPM   435  goodput 18.64 Mbit/s  queue   56.3 ms  lost 0
+    lab_test.go:394: clean-down     dc-losstol   run 3: RPM   681  goodput 19.19 Mbit/s  queue    5.7 ms  lost 0
+    lab_test.go:402: SUMMARY clean-down     std-bbr1     n=3  RPM  437.1 [ 430.0– 445.2]  Mbit/s   18.6 [  18.5–  18.6]  queue ms   57.3 [  55.1–  58.7]
+    lab_test.go:402: SUMMARY clean-down     std-losstol  n=3  RPM  433.0 [ 430.0– 435.0]  Mbit/s   18.6 [  18.6–  18.6]  queue ms   57.3 [  56.3–  58.3]
+    lab_test.go:402: SUMMARY clean-down     dc-losstol   n=3  RPM  679.9 [ 674.6– 683.8]  Mbit/s   19.2 [  19.2–  19.2]  queue ms    5.8 [   5.7–   6.0]
+    lab_test.go:394: loss10-down    std-bbr1     run 1: RPM   713  goodput 17.04 Mbit/s  queue    1.1 ms  lost 2577
+    lab_test.go:394: loss10-down    std-losstol  run 1: RPM   637  goodput 19.28 Mbit/s  queue   13.2 ms  lost 2852
+    lab_test.go:394: loss10-down    dc-losstol   run 1: RPM   667  goodput 19.14 Mbit/s  queue    6.6 ms  lost 2814
+    lab_test.go:394: loss10-down    std-bbr1     run 2: RPM   713  goodput 17.56 Mbit/s  queue    1.1 ms  lost 2618
+    lab_test.go:394: loss10-down    std-losstol  run 2: RPM   624  goodput 18.40 Mbit/s  queue   11.5 ms  lost 2761
+    lab_test.go:394: loss10-down    dc-losstol   run 2: RPM   664  goodput 19.22 Mbit/s  queue    6.0 ms  lost 2819
+    lab_test.go:394: loss10-down    std-bbr1     run 3: RPM   715  goodput 17.41 Mbit/s  queue    1.1 ms  lost 2618
+    lab_test.go:394: loss10-down    std-losstol  run 3: RPM   648  goodput 18.46 Mbit/s  queue    8.7 ms  lost 2764
+    lab_test.go:394: loss10-down    dc-losstol   run 3: RPM   669  goodput 19.21 Mbit/s  queue    6.6 ms  lost 2835
+    lab_test.go:402: SUMMARY loss10-down    std-bbr1     n=3  RPM  713.5 [ 712.7– 714.7]  Mbit/s   17.3 [  17.0–  17.6]  queue ms    1.1 [   1.1–   1.1]
+    lab_test.go:402: SUMMARY loss10-down    std-losstol  n=3  RPM  636.3 [ 624.3– 647.9]  Mbit/s   18.7 [  18.4–  19.3]  queue ms   11.1 [   8.7–  13.2]
+    lab_test.go:402: SUMMARY loss10-down    dc-losstol   n=3  RPM  666.7 [ 664.4– 668.9]  Mbit/s   19.2 [  19.1–  19.2]  queue ms    6.4 [   6.0–   6.6]
+    lab_test.go:394: loss20-down    std-bbr1     run 1: RPM   712  goodput 14.14 Mbit/s  queue    0.6 ms  lost 5006
+    lab_test.go:394: loss20-down    std-losstol  run 1: RPM   667  goodput 18.91 Mbit/s  queue    4.6 ms  lost 6350
+    lab_test.go:394: loss20-down    dc-losstol   run 1: RPM   637  goodput 18.70 Mbit/s  queue    6.5 ms  lost 6435
+    lab_test.go:394: loss20-down    std-bbr1     run 2: RPM   714  goodput 13.38 Mbit/s  queue    0.6 ms  lost 4973
+    lab_test.go:394: loss20-down    std-losstol  run 2: RPM   668  goodput 18.97 Mbit/s  queue    6.3 ms  lost 6428
+    lab_test.go:394: loss20-down    dc-losstol   run 2: RPM   673  goodput 18.70 Mbit/s  queue    6.0 ms  lost 6513
+    lab_test.go:394: loss20-down    std-bbr1     run 3: RPM   713  goodput 14.32 Mbit/s  queue    0.6 ms  lost 4871
+    lab_test.go:394: loss20-down    std-losstol  run 3: RPM   671  goodput 17.81 Mbit/s  queue    4.2 ms  lost 6202
+    lab_test.go:394: loss20-down    dc-losstol   run 3: RPM   661  goodput 18.38 Mbit/s  queue    6.4 ms  lost 6417
+    lab_test.go:402: SUMMARY loss20-down    std-bbr1     n=3  RPM  712.8 [ 711.8– 713.9]  Mbit/s   13.9 [  13.4–  14.3]  queue ms    0.6 [   0.6–   0.6]
+    lab_test.go:402: SUMMARY loss20-down    std-losstol  n=3  RPM  668.9 [ 667.5– 670.8]  Mbit/s   18.6 [  17.8–  19.0]  queue ms    5.1 [   4.2–   6.3]
+    lab_test.go:402: SUMMARY loss20-down    dc-losstol   n=3  RPM  656.8 [ 637.1– 672.7]  Mbit/s   18.6 [  18.4–  18.7]  queue ms    6.3 [   6.0–   6.5]
+    lab_test.go:394: loss30-down    std-bbr1     run 1: RPM   640  goodput  1.89 Mbit/s  queue    0.0 ms  lost 1624
+    lab_test.go:394: loss30-down    std-losstol  run 1: RPM   696  goodput 16.27 Mbit/s  queue    1.5 ms  lost 9626
+    lab_test.go:394: loss30-down    dc-losstol   run 1: RPM   652  goodput 18.61 Mbit/s  queue    6.1 ms  lost 10753
+    lab_test.go:394: loss30-down    std-bbr1     run 2: RPM   657  goodput  2.17 Mbit/s  queue    0.0 ms  lost 1990
+    lab_test.go:394: loss30-down    std-losstol  run 2: RPM   703  goodput 16.79 Mbit/s  queue    1.5 ms  lost 9704
+    lab_test.go:394: loss30-down    dc-losstol   run 2: RPM   640  goodput 18.56 Mbit/s  queue    6.1 ms  lost 10913
+    lab_test.go:394: loss30-down    std-bbr1     run 3: RPM   628  goodput  2.21 Mbit/s  queue    0.0 ms  lost 1856
+    lab_test.go:394: loss30-down    std-losstol  run 3: RPM   703  goodput 16.52 Mbit/s  queue    1.4 ms  lost 9195
+    lab_test.go:394: loss30-down    dc-losstol   run 3: RPM   554  goodput 18.91 Mbit/s  queue    6.9 ms  lost 10791
+    lab_test.go:402: SUMMARY loss30-down    std-bbr1     n=3  RPM  641.5 [ 628.0– 656.7]  Mbit/s    2.1 [   1.9–   2.2]  queue ms    0.0 [   0.0–   0.0]
+    lab_test.go:402: SUMMARY loss30-down    std-losstol  n=3  RPM  700.8 [ 696.0– 703.3]  Mbit/s   16.5 [  16.3–  16.8]  queue ms    1.5 [   1.4–   1.5]
+    lab_test.go:402: SUMMARY loss30-down    dc-losstol   n=3  RPM  615.5 [ 553.9– 652.3]  Mbit/s   18.7 [  18.6–  18.9]  queue ms    6.4 [   6.1–   6.9]
+    lab_test.go:394: loss3-up       std-bbr1     run 1: RPM   715  goodput 18.72 Mbit/s  queue    1.5 ms  lost 824
+    lab_test.go:394: loss3-up       std-losstol  run 1: RPM   552  goodput 18.67 Mbit/s  queue   24.3 ms  lost 819
+    lab_test.go:394: loss3-up       dc-losstol   run 1: RPM   682  goodput 19.30 Mbit/s  queue    6.0 ms  lost 827
+    lab_test.go:394: loss3-up       std-bbr1     run 2: RPM   716  goodput 18.83 Mbit/s  queue    1.5 ms  lost 818
+    lab_test.go:394: loss3-up       std-losstol  run 2: RPM   573  goodput 18.54 Mbit/s  queue   21.3 ms  lost 822
+    lab_test.go:394: loss3-up       dc-losstol   run 2: RPM   676  goodput 19.04 Mbit/s  queue    5.8 ms  lost 833
+    lab_test.go:394: loss3-up       std-bbr1     run 3: RPM   714  goodput 18.84 Mbit/s  queue    1.6 ms  lost 821
+    lab_test.go:394: loss3-up       std-losstol  run 3: RPM   547  goodput 18.85 Mbit/s  queue   26.0 ms  lost 819
+    lab_test.go:394: loss3-up       dc-losstol   run 3: RPM   688  goodput 19.16 Mbit/s  queue    5.3 ms  lost 831
+    lab_test.go:402: SUMMARY loss3-up       std-bbr1     n=3  RPM  715.4 [ 714.5– 716.5]  Mbit/s   18.8 [  18.7–  18.8]  queue ms    1.5 [   1.5–   1.6]
+    lab_test.go:402: SUMMARY loss3-up       std-losstol  n=3  RPM  557.3 [ 546.9– 573.4]  Mbit/s   18.7 [  18.5–  18.8]  queue ms   23.8 [  21.3–  26.0]
+    lab_test.go:402: SUMMARY loss3-up       dc-losstol   n=3  RPM  682.3 [ 676.4– 688.1]  Mbit/s   19.2 [  19.0–  19.3]  queue ms    5.7 [   5.3–   6.0]
+--- PASS: TestCCLab (956.00s)
+PASS
+ok  	github.com/yujielab/cuven-vpn/core/internal/soltest/cclab	956.048s

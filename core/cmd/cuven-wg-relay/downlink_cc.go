@@ -3,15 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/congestion"
 
 	"github.com/yujielab/cuven-vpn/core/cuventransport"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
-	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 )
 
 // errBBR3NotInstallable: BBRv3 is not allowed on this relay (bbr3Allowed), so a bb3 grant is withdrawn.
@@ -47,13 +46,7 @@ func installDownlink(conn *quic.Conn, controller cuventransport.NegBit, breaker,
 		return conn.SetCongestionControl(police.Wrap(congestion.NewReno()))
 	case cuventransport.NegBB1:
 		// BBRv1 (the fork's internal/congestion/bbr), as for TCP-TERM sessions: always installable.
-		if os.Getenv("CUVEN_R18_DOWN_BBRQ") == "1" { // R18 research prototype (lab only): patch 29's gentle PROBE_RTT
-			return conn.SetCongestionControl(congestion.BBRv1BDPProbe())
-		}
-		if os.Getenv("CUVEN_R18_DOWN_LOSSTOL") == "1" { // R18 research prototype (lab only): losstol for a bb1 grant
-			return conn.SetCongestionControl(police.Wrap(losstol.NewQUIC()))
-		}
-		return conn.SetCongestionControl(congestion.BBRv1())
+		return conn.SetCongestionControl(solcc.BBRv1()) // congestion.BBRv1 unless a solcc switch is on
 	case cuventransport.NegBB3:
 		if !bbr3 {
 			return errBBR3NotInstallable

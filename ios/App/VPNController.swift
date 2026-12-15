@@ -1306,7 +1306,8 @@ final class VPNController: ObservableObject {
         guard let server else { throw ProfileError.endpoint }
         let dns = dnsPreset?.values ?? savedCustomDNS ?? DNSPreset.cloudflare.values
         return try VPNProfile(
-            host: server.host, transport: transport, wireGuard: server.wireGuard, rome: server.rome,
+            host: server.host, altHosts: server.altHosts, transport: transport, wireGuard: server.wireGuard,
+            rome: server.rome,
             port: server.port,
             serverName: server.serverName, customDNSServers: dns.servers, useCustomDNS: dns.useCustom,
             autoConnect: autoConnect, requirePostQuantum: requirePostQuantum,

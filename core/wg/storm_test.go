@@ -108,6 +108,25 @@ func TestReconnectStormNeverSpendsBudget(t *testing.T) {
 	}
 }
 
+// waitLiveCarrier waits for a current carrier that is still open: right after a storm the current one may be a
+// carrier killYoung closed whose death the supervisor has not handled yet.
+func waitLiveCarrier(t *testing.T, ctx context.Context, m *carrierManager) *activeCarrier {
+	t.Helper()
+	for {
+		if cur := m.current.Load(); cur != nil {
+			select {
+			case <-cur.conn.done():
+			default:
+				return cur
+			}
+		}
+		if ctx.Err() != nil {
+			t.Fatal("no live carrier")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func waitCarrier(t *testing.T, ctx context.Context, m *carrierManager) {
 	t.Helper()
 	for m.current.Load() == nil {
@@ -163,17 +182,30 @@ func TestReconnectStormIgnoresInjectedInner(t *testing.T) {
 	client := itestOpen(t, ctx, env.cfg, itestHealth())
 	assertPacketRoundTrip(t, ctx, client, env.server.tun, itestClient, itestServer, 1280)
 	m := client.mgr
+	// The storm starts after the round trip's inner packets, which really crossed: the carrier's backdated life
+	// below must not reach back to them (CI run 48235179428: a carrier installed 1.9998 s after the round trip,
+	// backdated by a fixed 2 s, counted the round trip's reply as traffic it carried, and the storm ended).
+	stormStart := time.Now()
 	stop := make(chan struct{})
-	go killYoung(m, stop)
+	killed := make(chan struct{})
+	go func() { defer close(killed); killYoung(m, stop) }()
 	time.Sleep(2 * time.Second)
 	close(stop)
-	waitCarrier(t, ctx, m)
-	// The carrier lived past the young threshold, and the receive path saw an "inner" packet the relay made up.
-	m.installedAt.Add(-int64(2 * time.Second))
+	<-killed
+	cur := waitLiveCarrier(t, ctx, m)
+	// The carrier lived past the young threshold (it dates from the storm's start, 2 s ago, against max(1 s, 4 ×
+	// SRTT)), carried nothing since, and the receive path saw an "inner" packet the relay made up.
+	m.installedAt.Store(stormStart.UnixNano() + 1)
+	if lived := time.Since(stormStart); lived < max(time.Second, 4*time.Duration(m.lastSRTT.Load())) {
+		t.Fatalf("the carrier lived %v: not past the young threshold", lived)
+	}
+	if m.carriedInnerSince(m.installedAt.Load()) {
+		t.Fatal("inner data crossed during the storm: the test's premise does not hold")
+	}
 	m.idle.noteInner(time.Now())
 	before := m.reconnects.Load()
 	start := time.Now()
-	_ = m.current.Load().conn.Close()
+	_ = cur.conn.Close()
 	for m.reconnects.Load() == before {
 		if time.Since(start) > 10*time.Second {
 			t.Fatal("no reconnect")

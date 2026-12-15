@@ -163,7 +163,8 @@ func TestCloseDuringStart(t *testing.T) {
 	ctrl := <-c.opened
 	_ = s.Close()
 	answer(ctrl, http.StatusOK)
-	if err := <-started; err == nil {
+	// With pipelining (built in) Start may already have returned at the offer; without it, it fails after Close.
+	if err := <-started; err == nil && !s.pipeline {
 		t.Fatal("Start returned nil after Close")
 	}
 	select {
@@ -713,6 +714,7 @@ func TestEarlyBlackHoleFallsBackToT(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatal(err)
 	}
+	waitInstalled(t, s)
 	if st := s.Stats(); st.Carrier != CarrierT {
 		t.Fatalf("carrier %v, want t", st.Carrier)
 	}
@@ -731,5 +733,51 @@ func TestEarlyBlackHoleFallsBackToT(t *testing.T) {
 	defer mu.Unlock()
 	if len(orders) != 2 || len(orders[1]) != 1 || orders[1][0] != CarrierT {
 		t.Fatalf("dial orders %v, want the fallback on T alone", orders)
+	}
+}
+
+// Fix-check D with a Q-only order (R18 recovery bug): a silent early Q is followed by Q again, without 0-RTT, and
+// never by carrier T, which the order leaves out.
+func TestEarlyBlackHoleQOnlyStaysOnQ(t *testing.T) {
+	link, _ := testLink(t)
+	q := heardQ{earlyQ{&earlyCarrier{fakeCarrier: newFakeCarrier(), verified: make(chan struct{})}}, make(chan struct{})}
+	q2 := newFakeCarrier()
+	type dial struct {
+		order []CarrierKind
+		early bool
+	}
+	var mu sync.Mutex
+	var dials []dial
+	saved := dialRace
+	dialRace = func(_ context.Context, cfg *Config, _ tls.ClientSessionCache, early *EarlyState) (Carrier, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dials = append(dials, dial{carrierOrder(cfg), early != nil})
+		if len(dials) == 1 {
+			return q, nil
+		}
+		return q2, nil
+	}
+	t.Cleanup(func() { dialRace = saved })
+	store := &earlyTickets{recordingTickets{pending: &rome.TicketCapsule{Ticket: []byte("t")}}}
+	s := New(Config{Link: link, Tickets: store, AllowEarly: true, Order: []CarrierKind{CarrierQ}})
+	defer s.Close()
+	started := make(chan error, 1)
+	go func() { started <- s.Start(context.Background()) }()
+	<-q.opened // the 0-RTT login, never answered
+	var ctrl *fakeStream
+	select {
+	case ctrl = <-q2.opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no second attach after the silent early Q")
+	}
+	answer(ctrl, http.StatusOK)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dials) != 2 || len(dials[1].order) != 1 || dials[1].order[0] != CarrierQ || dials[1].early {
+		t.Fatalf("dials %+v, want the second on Q alone without 0-RTT", dials)
 	}
 }

@@ -234,3 +234,35 @@ func TestPopMarked(t *testing.T) {
 		}
 	}
 }
+
+// SetTargetShare moves the target with the RTT: a standing queue of 20 ms is cut at sendq's 5 % of a 100 ms RTT
+// (5 ms) and kept at a quarter of it (25 ms); 0 restores 5 %.
+func TestCoDelTargetShare(t *testing.T) {
+	run := func(share float64) uint64 {
+		q, clock := newTestQueue(4096, 4)
+		q.SetTargetShare(share)
+		q.SetRTT(100 * time.Millisecond)
+		done := make(chan struct{})
+		for range 20 { // 20 items, one popped and one pushed per millisecond: each waits 20 ms
+			q.PushData([]byte{0})
+		}
+		for range 2000 {
+			clock.t = clock.t.Add(time.Millisecond)
+			q.PushData([]byte{0})
+			if _, _, ok := q.Pop(done); !ok {
+				t.Fatal("pop failed")
+			}
+		}
+		_, codel := q.Drops()
+		return codel
+	}
+	if d := run(0); d == 0 {
+		t.Fatal("a 20 ms standing queue was not cut at 5 % of 100 ms")
+	}
+	if d := run(0.25); d != 0 {
+		t.Fatalf("a 20 ms standing queue was cut %d times at a 25 ms target", d)
+	}
+	if d := run(0.1); d == 0 {
+		t.Fatal("a 20 ms standing queue was not cut at a 10 ms target")
+	}
+}

@@ -58,6 +58,8 @@ func installerArgs(dir, listen string, wgPort uint16, rome bool) []string {
 		"-tcp-termination", "-early-data", "-flow-duplication"}
 	if rome {
 		args = append(args, "-rome-users", filepath.Join(dir, "rome-users"), "-rome-0rtt", "-rome-lab-allow-private")
+		// The page emulation's extra relay flags (rome_pageload_lab_test.go), e.g. another session's -rome-* switch.
+		args = append(args, strings.Fields(os.Getenv("CUVEN_ROME_RELAY_ARGS"))...)
 	}
 	return args
 }

@@ -1,0 +1,74 @@
+package wg
+
+import (
+	"os"
+	"strings"
+	"sync/atomic"
+
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
+)
+
+// Solomon's built-in defaults (owner, SGT 12/9: no experimental switches in the app; what helps is built into the
+// protocol). Each switch below was experimental and off; it is now on unless the lab turns it off. Each stays
+// within its mode's limits where the switch is read (speculation needs TCP 加速, so 标准 only; the others act in
+// every mode). Evidence and the review's verdicts: docs/research/solomon-builtin.md.
+//
+// The lab's kill-switch is CUVEN_LAB_OFF, '+'-separated names from builtinSwitches (no commas: final.sh's rows are
+// comma-separated), read once at start. The app has no way to set it.
+
+// Not in builtinSwitches because each is read where it acts: "udp-fec", UDP-TERM's loss repair (tcpterm.go asks NEG
+// ufec with utm); "solcc", the carrier controllers' setting (SolccBuiltin). CUVEN_LAB_OFF also names mobile's built-in 实验性 rows by id (mobile.ExperimentalSet).
+
+// LabOffEnv is the lab's kill-switch for the built-in defaults.
+const LabOffEnv = "CUVEN_LAB_OFF"
+
+// builtinSwitches are the built-in defaults by their lab name.
+var builtinSwitches = map[string]*atomic.Bool{
+	"browser-opening": &browserOpening, // the browser-template opening (browser_opening.go)
+	"browser-flight":  &browserFlight,  // the browser flight; the relay's half is -browser-answer
+	"speculative":     &tcpTermSpeculative,
+	"stall-tcp-leg":   &stallTCPLeg, // 封锁快速切换 (outage_recover.go)
+	"fast-stall":      &fastStall,
+	"term-watch":      &termWatch,
+	"gap-hold":        &gapHoldOn, // the first data packet after a new carrier (gap_hold.go)
+	"idle-keepers":    &idleKeepers,
+}
+
+// SolccBuiltin is the carrier controllers' built-in setting (docs/research/SOLOMON-CC.md, cclab n=3: bloated RPM
+// 433→678, 30 % loss download 2.1→18.7 Mbit/s): the upload sender's drain-to-target and min-RTT confirmation, and
+// losstol's 40 % pay-back, policer guard and fast floor. The relay's half is cuven-wg-relay -solomon-cc. It acts
+// where the client's controller is BBRv1 or losstol, so never in 高安全 (NewReno, fixed).
+const SolccBuiltin = "drain+confirm+ltmax=40+ltpolice+ltfast"
+
+func init() {
+	off := os.Getenv(LabOffEnv)
+	applyBuiltins(off)
+	// CUVEN_R18_SOLCC, when set, still decides (the lab's arms); "solcc" in CUVEN_LAB_OFF leaves shipped BBRv1.
+	if os.Getenv("CUVEN_R18_SOLCC") == "" && !BuiltinOff("solcc") {
+		o := solcc.Parse(SolccBuiltin, "")
+		solcc.Set(&o)
+	}
+}
+
+// applyBuiltins turns every built-in on, then off the ones off names.
+func applyBuiltins(off string) {
+	for _, s := range builtinSwitches {
+		s.Store(true)
+	}
+	for _, name := range strings.Split(off, "+") {
+		if s := builtinSwitches[strings.TrimSpace(name)]; s != nil {
+			s.Store(false)
+		}
+	}
+}
+
+// BuiltinOff reports whether the lab's kill-switch names a built-in (for callers that re-apply switches, such as
+// mobile.ExperimentalSet's rows).
+func BuiltinOff(name string) bool {
+	for _, n := range strings.Split(os.Getenv(LabOffEnv), "+") {
+		if strings.TrimSpace(n) == name {
+			return true
+		}
+	}
+	return false
+}

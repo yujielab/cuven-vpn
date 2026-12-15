@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,6 +151,16 @@ type HTTPS3Options struct {
 	DisableTCPCarrier bool
 	// MaxCoverLevel is the highest cover level granted, 0..2. Zero grants none.
 	MaxCoverLevel int
+	// ProbeCeiling (断网快速恢复, quic-go patch 37; outage_recover.go) is the probe ceiling of the connections that
+	// carry an authorized Cuven Solomon session; zero (the default) keeps quic-go's backoff.
+	ProbeCeiling time.Duration
+	// CoverPauseSilent (outage_recover.go) skips a Solomon session's downstream cover while nothing has arrived from
+	// the client for max(3·SRTT, 500 ms), so an outage does not fill the congestion window with cover.
+	CoverPauseSilent bool
+	// ProbeSplit (quic-go patch 46, outage_recover.go) gives every connection of the listener split probe pairs:
+	// one probe per PTO, never ahead of upstream's two per doubling PTO, the gaps between them probed. ProbeCeiling,
+	// if set, wins for the connections it arms.
+	ProbeSplit bool
 	// BBRCongestionControl sends with BBR (the local quic-go's port of
 	// Hysteria 2's BBRv1) instead of NewReno. Experimental: in the BENCH7
 	// harness it cut the queueing delay under random loss (200 ms, 1 %: p99
@@ -232,6 +243,9 @@ type HTTPS3Options struct {
 	H2liteRelay bool
 	// FirstFlightPadding adds a random-length Cuven-Relay-P header to carrier responses (D14-P5c, 实验性).
 	FirstFlightPadding bool
+	// BrowserAnswer shapes the relay's answer to a CONNECT-UDP request like the decoy's answer to a browser's GET
+	// (browser_answer.go, 实验性, off by default): one flight of 2 datagrams. It needs quic-go patch 55.
+	BrowserAnswer bool
 	// MirageReport, when set, receives Mirage's coverage each time another relay key is first seen with a token.
 	MirageReport func(MirageCoverage)
 	// Rome serves Cuven Rome (ROME-v1) on both ports, between the Solomon carrier and the website; nil: none. With
@@ -289,7 +303,11 @@ func ServeHTTPS3Relay(ctx context.Context, conn *net.UDPConn, tlsConfig *tls.Con
 // budget, and they never displace another connection.
 func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config, cfg RelayConfig, opts HTTPS3Options,
 	hub *relayHub, decoy http.Handler, admission *https3Admission) error {
-	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome}
+	relay := &https3Relay{hub: hub, routes: opts.Routes, decoy: decoy, rome: opts.Rome, probeCeiling: opts.ProbeCeiling > 0,
+		coverPauseSilent: opts.CoverPauseSilent}
+	if opts.BrowserAnswer || BrowserAnswerAll.Load() {
+		relay.answer = newBrowserAnswer(decoy, opts.DecoyURL == "")
+	}
 	transport := &quic.Transport{
 		Conn:                conn,
 		VerifySourceAddress: admission.requireRetry,
@@ -342,12 +360,18 @@ func serveHTTP3(ctx context.Context, conn net.PacketConn, tlsConfig *tls.Config,
 		IdleTimeout:       opts.IdleTimeout,
 		ConnContext: func(ctx context.Context, conn *quic.Conn) context.Context {
 			admission.serve(conn, maxAge)
+			romeProbeDemand(conn, false)                        // recover-probe-relay: only a Rome session's connection probes at the ceiling
+			solomonProbeDemand(conn, relay.probeCeiling, false) // and only a Solomon session's with -quic-probe-ceiling
 			// The slot learns its connection only once the handshake completes; Rome's 0-RTT requests need it
 			// before (rome_server.go).
 			return context.WithValue(ctx, quicConnKey{}, conn)
 		},
 	}
-	stop := context.AfterFunc(ctx, func() { server.Close() })
+	// ServeListener borrows the QUIC listener. Stop it first so a client
+	// reconnecting while HTTP/3 drains cannot finish a new handshake here
+	// and wait for SETTINGS that will never arrive. Closing the listener
+	// unblocks ServeListener, then Close below ends the active connections.
+	stop := context.AfterFunc(ctx, func() { quicListener.Close() })
 	defer stop()
 	err = server.ServeListener(quicListener)
 	server.Close()
@@ -360,9 +384,8 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// The smallest QUIC allows (RFC 9000 §14.1): the handshake fits a 1280-byte path MTU, IPv6's minimum and
 		// what a cellular 464XLAT path to an IPv4 server leaves (the owner's 5G); PMTUD grows it afterwards. At
 		// quic-go's default 1280 the server's first flight is 1308-1328 B on the wire and such a path drops it.
-		InitialPacketSize:              1200,
+		InitialPacketSize:              max(1200, SimInitialPacketSize()),
 		EnableDatagrams:                true,
-		DatagramCCBypass:               r18RelayBypass, // R18 research prototype (r18_bypass.go); false is upstream
 		CongestionControlBBR:           opts.BBRCongestionControl,
 		AckDecimation:                  opts.AckDecimation, // quic-go patch 28
 		HandshakeIdleTimeout:           https3HandshakeIdleTimeout,
@@ -380,6 +403,15 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// LOSSY-5: a client's migration within its address prefix keeps the downlink window (careful_resume_relay.go).
 		ResumeOnMigration: relayResumeOnMigration,
 	}
+	if d, ok := romeProbeCeiling(); ok && opts.Rome != nil { // a relay that serves Rome
+		config.ProbeCeiling, config.ProbeCeilingWindow = d, romeProbeWindow // quic-go patch 37
+	}
+	config.ProbeSplit = opts.ProbeSplit // quic-go patch 46 (outage_recover.go)
+
+	if opts.ProbeCeiling > 0 { // 断网快速恢复 (outage_recover.go): Solomon's ceiling, armed per connection
+		config.ProbeCeiling, config.ProbeCeilingWindow = opts.ProbeCeiling, solomonProbeWindow
+		config.ProbeCeilingJitter = opts.ProbeCeiling / 4 // quic-go patch 45: 150–250 ms at 200
+	}
 	// One chain, so neither setter overwrites the other: DESIGN19 R17's full-size padding (fullpad.go) for packets
 	// within FullPadReach of the path's maximum, then the flow profile's sizes (2026-12 Solomon push) for the rest.
 	var inner interface {
@@ -389,6 +421,14 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		inner = profile.NewWirePolicy(profile.Active(), false, 0)
 	}
 	switch {
+	case opts.Rome != nil && romeNoFullPad(): // rome_goodput.go: experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = romeBulkKeep{inner}
+		}
+	case LeanWire(): // leanwire.go: Solomon's lean wire, experiment switch, off by default
+		if inner != nil {
+			config.PacketSizePolicy = NewLeanBulkPolicy(inner)
+		}
 	case !opts.NoFullPad:
 		config.PacketSizePolicy = NewFullPadPolicy(inner, nil)
 	case inner != nil:
@@ -397,6 +437,9 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 	if !opts.NoServerPersona {
 		config.MaxIdleTimeout = personaQUICIdleTimeout
 	}
+	if opts.BrowserAnswer || BrowserAnswerAll.Load() {
+		config.FlightHold = browserAnswerHold // quic-go patch 55 (browser_answer.go)
+	}
 	if router := opts.datagramMark; router != nil {
 		config.ServerHelloTap = datagramMarkTap(router.check, opts.datagramTickets)
 	}
@@ -404,6 +447,7 @@ func https3QUICConfig(cfg RelayConfig, opts HTTPS3Options) *quic.Config {
 		// Rome carries one stream per TCP flow; the persona reference allows 100 of each kind.
 		config.MaxIncomingStreams, config.MaxIncomingUniStreams = 100, 100
 		config.Allow0RTT = opts.Rome.opts.EarlyData
+		romeGoodputQUIC(config) // rome_goodput.go: Rome's goodput switches (built-in and experimental)
 	}
 	if opts.SpeedTest || opts.Rome != nil {
 		// Windows may grow up to speedReceiveWindow, but only on a
@@ -505,6 +549,9 @@ type https3Slot struct {
 	claimed   atomic.Bool
 	// trm is the connection's carrier session's TCP-TERM streams while a session granted trm runs (tcp_term.go).
 	trm atomic.Pointer[tcpTermSession]
+	// trmGate is closed once the connection's CONNECT-UDP request has decided trm (stored above, or not granted):
+	// a speculative CONNECT stream waits on it (tcp_term_speculative.go).
+	trmGate trmGate
 	// active counts the requests HTTP/3 is handling on the connection.
 	active atomic.Int32
 	// Guarded by admission.mu.
@@ -1125,6 +1172,12 @@ type https3Relay struct {
 	decoy  http.Handler
 	early  *earlyData  // REL-1b (early_relay.go); nil: CONNECT-UDP takes no 0-RTT.
 	rome   *RomeServer // May be nil.
+	// probeCeiling is HTTPS3Options.ProbeCeiling > 0: an authorized Solomon session's connection probes at it.
+	probeCeiling bool
+	// answer is HTTPS3Options.BrowserAnswer's state (browser_answer.go); nil when off.
+	answer *browserAnswer
+	// coverPauseSilent is HTTPS3Options.CoverPauseSilent.
+	coverPauseSilent bool
 	// allow0RTT is set when the listener accepts 0-RTT (EarlyData or Rome's -rome-0rtt): every request but
 	// CONNECT-UDP and Rome's then waits for the handshake (awaitHandshake).
 	allow0RTT bool
@@ -1144,7 +1197,12 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		slot.active.Add(1)
 		defer slot.active.Add(-1)
 	}
-	if h.serveConnectUDP(w, r) || h.rome.serveH3(w, r, slot) {
+	r, answer := h.answer.hold(r) // -browser-answer (browser_answer.go); nil when off
+	served := h.serveConnectUDP(w, r)
+	if answer != nil && !answer.armed {
+		answer.release() // not an authorized session: the decoy's own shape
+	}
+	if served || h.rome.serveH3(w, r, slot) {
 		return
 	}
 	// REL-1b: with 0-RTT accepted, any other request (TCP-TERM, the speed test, the routes, enrollment, the decoy)
@@ -1153,7 +1211,7 @@ func (h *https3Relay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if !h.awaitHandshake(r) {
 		return
 	}
-	if h.serveConnectTCP(w, r) {
+	if h.serveConnectTCP(w, r) || h.serveConnectUDPTerm(w, r) {
 		return
 	}
 	if h.hub.speed.serve(w, r) {
@@ -1182,7 +1240,29 @@ func (h *https3Relay) serveConnectTCP(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 	trm := slot.trm.Load()
-	if trm == nil || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(trm.authorization)) {
+	if trm == nil {
+		// r18 cold connect: a stream sent in the same flight as the CONNECT-UDP request, before that request's
+		// handler stored the session (tcp_term_speculative.go). Anything else stays the decoy's.
+		var refused bool
+		if trm, refused = h.awaitSpeculative(w, r, slot); refused {
+			return true
+		}
+		if trm == nil {
+			return false
+		}
+	}
+	authorization, ok := trm.awaitAuthorization(r.Context())
+	if !ok || authorization == "" {
+		// An early session with no bearer to compare: still unknown after tcpTermAuthorizationWait (the stream is
+		// 1-RTT data, so the handshake is complete and only the bearer's computation can still be pending), not
+		// computable (""), or the session or this request ended. This connection's carrier session was authorized,
+		// so the answer is 503 (the device sends the flow through WireGuard), never the decoy's: a client without
+		// the trmRefused defence resets the app's connection on a decoy answer.
+		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierTCPRefused })
+		refuseConnect(w, http.StatusServiceUnavailable)
+		return true
+	}
+	if !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(authorization)) {
 		return false
 	}
 	trm.serveConnectTCP(w, r, w.(http3.HTTPStreamer).HTTPStream())
@@ -1306,12 +1386,13 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 	}
 	slot.carrier.Store(true) // its windows may now grow to the carrier bounds
 	raiseCarrierWindow(w)
+	solomonProbeDemand(conn, h.probeCeiling, true) // 断网快速恢复 (outage_recover.go); nothing without it
 	// From here the connection is exempt from the pre-auth maximum age and
 	// from eviction, so it must not outlive this stream: every way out
 	// closes it.
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	carrier := &h3EnvelopeConn{
-		conn: conn, stream: stream, slot: slot, queue: sendq.New(h3DataQueue, h3CoverQueue),
+		conn: conn, stream: stream, slot: slot, queue: newH3SessionQueue(), silence: h.coverSilence(),
 		writer: &limitedDatagramWriter{stream: stream, prefix: 1 + quicvarint.Len(uint64(stream.StreamID()/4)),
 			payload: conn.MaxDatagramPayload, counters: h.hub.counters,
 			backlog: func() int {
@@ -1357,20 +1438,73 @@ func (h *https3Relay) serveConnectUDP(w http.ResponseWriter, r *http.Request) bo
 		carrier.reject(http3.ErrCodeRequestRejected)
 		return true
 	}
+	if granted.bits.Has(NegRC) || granted.bits.Has(NegOrd) {
+		// R18 reliable carriage: the downlink goes as capsules (rc), or as LOSSY-1 SeqData released in order (ord),
+		// under the loss-tolerant controller (an early session's once its handshake is confirmed: patch 19 refuses
+		// a change before).
+		carrier.reliable.Store(granted.bits.Has(NegRC))
+		carrier.ordered.Store(granted.bits.Has(NegOrd))
+		h.hub.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierReliable })
+		if !early {
+			h.hub.applyReliableDownlink(conn, granted)
+		} else {
+			go func() {
+				select {
+				case <-conn.HandshakeComplete():
+					h.hub.applyReliableDownlink(conn, granted)
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
 	if granted.bits.Has(NegTrm) && h.hub.tcpTerm != nil {
 		// TCP-TERM: this session's CONNECT streams, on this connection only, while it runs. Stored before the 200
 		// goes out: a client may send its first CONNECT right after reading it, and must not find no session (404).
-		trm := h.hub.tcpTerm.newSession(ctx, bearer)
+		// The session's CONNECT streams carry the exporter-bound bearer (wg's sideAuthorization). An early session
+		// was admitted by the early form, which no CONNECT stream carries: its bearer is computed from the
+		// connection's TLS state once the handshake is confirmed, and its streams wait for that (a stream compared
+		// with the early form was the decoy's, and the device reset the app's connection).
+		var trm *tcpTermSession
+		if early {
+			trm = h.hub.tcpTerm.newPendingSession(ctx)
+			exporterKey := slices.Clone(key)
+			go func() {
+				defer clear(exporterKey)
+				trm.authorizeWhenConfirmed(ctx, conn.HandshakeComplete(), func() (string, error) {
+					return HTTPS3Authorization(exporterKey, conn.ConnectionState().TLS)
+				})
+			}()
+		} else {
+			trm = h.hub.tcpTerm.newSession(ctx, bearer)
+		}
+		trm.repeat.Store(granted.bits.Has(NegDup)) // LOSSY-E's flow-start copy, on its CONNECT streams too
+		if granted.bits.Has(NegUtm) && h.hub.udpTerm != nil {
+			trm.grantUDP(h.hub.udpTerm) // UDP-TERM (udp_term.go): before the session is visible to its requests
+		}
 		slot.trm.Store(trm)
+		if n := TCPTermRaiseStreams.Load(); n > 0 {
+			// quic-go patch 27 (TCP-TERM.md): the listener's 16 concurrent streams (kept for every unauthenticated
+			// connection) hold a 50-connection page to 15 flows at a time; an authorized trm session gets the
+			// session's own bound. The MAX_STREAMS frame is sent after authorization (an early session's, once
+			// 1-RTT keys exist: quic-go queues it).
+			conn.RaiseMaxIncomingStreams(min(n, tcpTermSessionStreams))
+		}
+		slot.trmGate.decide()
 		defer func() { slot.trm.CompareAndSwap(trm, nil); trm.close() }()
 		if !early {
 			// The loss-tolerant downlink controller, also before the 200, so the session's first downlink bytes use it.
 			h.hub.applyTrmDownlink(conn, granted)
 		}
 	}
+	slot.trmGate.decide() // without trm: a waiting speculative stream gets its 503 now
 	w.Header().Set(http3.CapsuleProtocolHeader, ConnectUDPCapsuleValue)
 	relayHeader.set(w.Header())
 	setRelayPadding(w.Header(), h.hub.firstFlightPadding)
+	if answer := flightAnswerOf(r); answer != nil && !early {
+		// -browser-answer: the 200 waits for the first envelope back, then both leave as the decoy's answer.
+		answer.armed = true
+		carrier.answer = answer
+	}
 	w.WriteHeader(http.StatusOK)
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		carrier.reject(http3.ErrCodeRequestCanceled)
@@ -1439,6 +1573,29 @@ type h3EnvelopeConn struct {
 	// Unix nanoseconds.
 	migrationChecked atomic.Int64
 	closed           sync.Once
+	// reliable: this session's downlink goes as capsules on the request stream (R18 reliable carriage, granted
+	// NegRC; reliable_carriage.go).
+	reliable atomic.Bool
+	// ordered: the session runs LOSSY-1 with ordered release (granted NegOrd; fec_order.go).
+	ordered atomic.Bool
+	// silence is cover-pause-silent's state (outage_recover.go); nil without the switch.
+	silence *coverSilence
+	// answer is -browser-answer's hold (browser_answer.go), released once the first envelope back is written;
+	// answered is set by the session as it sends a Data envelope; nil when off. The writer goroutine owns answer.
+	answer   *flightAnswer
+	answered atomic.Bool
+}
+
+// answerReady implements the session's -browser-answer hook: a Data envelope is on its way.
+func (c *h3EnvelopeConn) answerReady() { c.answered.Store(true) }
+
+// reliableBacklog is the unsent stream data a reliable downlink leaves in quic-go (ReliableBacklog).
+func (c *h3EnvelopeConn) reliableBacklog() int {
+	if c.conn == nil {
+		return reliableMinBacklog
+	}
+	stats := c.conn.ConnectionStats()
+	return ReliableBacklog(stats.CongestionWindow, stats.SmoothedRTT)
 }
 
 func (c *h3EnvelopeConn) serve(ctx context.Context, incoming chan<- inbound) {
@@ -1511,39 +1668,86 @@ func (c *h3EnvelopeConn) send(envelope []byte) error {
 	return nil
 }
 
+// sendStream is send for an envelope that rides the reliable request stream (R18 reliable carriage); it reports
+// false when the session was not granted rc (the caller then sends it as usual).
+func (c *h3EnvelopeConn) sendStream(envelope []byte) bool {
+	if !c.reliable.Load() || len(envelope) == 0 || len(envelope) > MaxDatagramSize {
+		return false
+	}
+	c.queue.PushDataTag(envelope, tagStream) // Dropped when full.
+	return true
+}
+
 // full reports whether a data envelope would be dropped now (relayHub seals only when it would not: CPU per GB
 // under overload, Solomon push). A drop it reports is counted as a queue overflow.
 func (c *h3EnvelopeConn) full() bool { return c.queue.DataFull() }
 
 // sendCover queues envelope behind any data; it reports false when the cover
 // queue is full. The connection keeps envelope.
-func (c *h3EnvelopeConn) sendCover(envelope []byte) bool {
+func (c *h3EnvelopeConn) sendCover(envelope []byte) bool { return c.sendCoverAs(envelope, 0) }
+
+// sendCoverAs is sendCover for an envelope sized as a Data message of asData bytes: the writer sends it the way it
+// sends such a data envelope (P6, reliable_carriage.go).
+func (c *h3EnvelopeConn) sendCoverAs(envelope []byte, asData int) bool {
 	if len(envelope) == 0 || len(envelope) > MaxDatagramSize {
 		return false
 	}
-	return c.queue.PushCover(envelope)
+	return c.queue.PushCoverTag(envelope, CoverTag(asData))
 }
 
 // writeLoop hands the queued envelopes to quic-go, data first, until done.
 func (c *h3EnvelopeConn) writeLoop(done <-chan struct{}) {
 	var datagram [1 + MaxDatagramSize]byte
 	var rttUpdated time.Time
+	var capsule []byte
+	lossy := NewLossyMeter()
+	var lossStats func() (uint64, uint64)
+	if lossy != nil {
+		lossStats = ConnLossStats(c.conn)
+	}
 	for {
-		envelope, cover, ok := c.queue.Pop(done)
+		envelope, cover, tag, ok := c.queue.PopTag(done)
 		if !ok {
 			return
 		}
 		if now := time.Now(); now.Sub(rttUpdated) >= sendq.RTTUpdate {
 			rttUpdated = now
-			c.queue.SetRTT(c.conn.ConnectionStats().SmoothedRTT)
+			rtt := c.conn.ConnectionStats().SmoothedRTT
+			if c.reliable.Load() || c.ordered.Load() || reliableAll.Load() {
+				rtt *= time.Duration(ReliableAQMScale()) // the inner round trip behind loss recovery (reliable_carriage.go)
+			}
+			c.queue.SetRTT(rtt)
 		}
-		if cover {
+		data := false
+		if c.answer != nil && !cover {
+			data = c.answered.Load()
+			c.answer.beforeEnvelope() // -browser-answer: the second datagram waits for its gap
+		}
+		switch {
+		case cover && CoverFollowsData() && (reliableAll.Load() || tag&tagStream != 0 && c.reliable.Load() || lossy.ReliableFor(len(envelope), time.Now(), lossStats)):
+			// P6 (reliable_carriage.go): cover a data envelope of its size would ride the stream as rides it too;
+			// without room it is dropped, never sent another way.
+			if rs, ok := any(c.stream).(ReliableStream); ok {
+				SendCoverCapsule(rs, envelope, c.reliableBacklog(), &capsule)
+			}
+		case cover:
 			// Context ID 0, then the envelope; never a capsule.
 			_ = c.writer.SendDatagram(datagram[:1+copy(datagram[1:], envelope)])
-		} else if r18RelayBypass {
-			_ = SendConnectUDP(r18BypassWriter{c.writer}, envelope)
-		} else {
+		case tag&tagStream != 0 || reliableAll.Load():
+			// R18 reliable carriage (reliable_carriage.go): the envelope goes as a capsule on the request stream.
+			if rs, ok := any(c.stream).(ReliableStream); ok {
+				SendReliable(rs, envelope, c.reliableBacklog, done, &capsule)
+				c.writer.counters.add(func(c *RelayCounters) *atomic.Uint64 { return &c.CarrierCapsulesSent })
+			} else {
+				_ = SendConnectUDP(c.writer, envelope)
+			}
+		case lossy.ReliableFor(len(envelope), time.Now(), lossStats): // CUVEN_R18_LOSSY_CAPSULE (lossy_capsule.go); nil: off
+			_, _ = SendConnectUDPCapsule(c.writer, envelope)
+		default:
 			_ = SendConnectUDP(c.writer, envelope)
+		}
+		if c.answer != nil && !cover && c.answer.afterEnvelope(data) {
+			c.answer = nil // -browser-answer (browser_answer.go): the answer's 2 datagrams are decided
 		}
 		c.queue.Written()
 	}
@@ -1569,7 +1773,7 @@ func (c *h3EnvelopeConn) busy() bool {
 		return true
 	}
 	stats := c.conn.ConnectionStats()
-	return cover.Congested(stats.SmoothedRTT, stats.MinRTT)
+	return cover.Congested(stats.SmoothedRTT, stats.MinRTT) || c.silence.silent(stats, time.Now())
 }
 
 func (c *h3EnvelopeConn) close() { c.reject(http3.ErrCodeNoError) }

@@ -308,16 +308,17 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 		return Result{}, err
 	}
 	defer pc.Close()
-	tr := &quic.Transport{Conn: pc}
+	// R18 efficiency: quic-go sends with WriteMsgUDP straight on the socket when its Conn is an
+	// OOBCapablePacketConn, and socksUDP embeds *net.UDPConn, so a proxy row's download left the namespace
+	// without the SOCKS5 header and never crossed the proxy (it measured the bare path: 19.20 Mbit/s on the
+	// clean 20 Mbit/s line, with the proxy's processes idle). Hand quic-go only the PacketConn methods.
+	tr := &quic.Transport{Conn: quicConn(pc)}
 	defer tr.Close()
-	var inner *quic.Conn
 	h3 := &http3.Transport{
 		QUICConfig:      labQUIC(),
 		TLSClientConfig: &tls.Config{ServerName: "origin.lab", InsecureSkipVerify: true, NextProtos: []string{http3.NextProtoH3}}, //nolint:gosec // lab origin
 		Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
-			c, err := tr.DialEarly(ctx, target, tlsCfg, cfg)
-			inner = c
-			return c, err
+			return tr.DialEarly(ctx, target, tlsCfg, cfg)
 		},
 	}
 	defer h3.Close()
@@ -350,10 +351,6 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 		return Result{}, fmt.Errorf("h3 download ended in warm-up: %w", err)
 	}
 	begin, from := time.Now(), countLoad(&count)
-	var st0 quic.ConnectionStats
-	if inner != nil {
-		st0 = inner.ConnectionStats()
-	}
 	select {
 	case <-time.After(job.Measure):
 	case err := <-done:
@@ -361,15 +358,35 @@ func h3Download(ctx context.Context, job Job) (Result, error) {
 	}
 	end, to := time.Now(), countLoad(&count)
 	window := end.Sub(begin).Seconds()
-	r := Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6}
-	if inner != nil {
-		// R18 diagnostic: the loss the inner QUIC receiver saw over the window (quic-go patch 5's PacketsMissing).
-		st := inner.ConnectionStats()
-		if p := st.PacketsReceived - st0.PacketsReceived; p > 0 {
-			r.Loss = float64(st.PacketsMissing-st0.PacketsMissing) / float64(p)
-		}
+	return Result{End: end.UnixNano(), Seconds: window, Bytes: to - from, Mbit: float64(to-from) * 8 / window / 1e6}, nil
+}
+
+// packetOnly hides everything but net.PacketConn, so quic-go uses ReadFrom and WriteTo.
+type packetOnly struct{ net.PacketConn }
+
+// SetReadBuffer and SetWriteBuffer pass to the socket (quic-go asks for larger buffers); they do not make the
+// connection OOB-capable.
+func (p packetOnly) SetReadBuffer(n int) error {
+	if s, ok := p.PacketConn.(*socksUDP); ok {
+		return s.UDPConn.SetReadBuffer(n)
 	}
-	return r, nil
+	return nil
+}
+
+func (p packetOnly) SetWriteBuffer(n int) error {
+	if s, ok := p.PacketConn.(*socksUDP); ok {
+		return s.UDPConn.SetWriteBuffer(n)
+	}
+	return nil
+}
+
+// quicConn is the connection a quic.Transport may be given for pc: a SOCKS5 association only as packetOnly
+// (TestH3DownloadCrossesProxy).
+func quicConn(pc net.PacketConn) net.PacketConn {
+	if s, ok := pc.(*socksUDP); ok {
+		return packetOnly{s}
+	}
+	return pc
 }
 
 var countMu sync.Mutex

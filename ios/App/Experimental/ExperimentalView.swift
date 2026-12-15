@@ -15,7 +15,7 @@ struct ExperimentalView: View {
 
     var body: some View {
         PanelPage("实验性功能",
-                  description: "尚在验证的功能，默认全部关闭，效果尚未在实际网络中验证。每项的 ⓘ 说明它在内存里保留什么。") {
+                  description: "尚在验证的功能，多数默认关闭、少数默认开启，效果尚未在实际网络中验证。每项的 ⓘ 说明它在内存里保留什么。") {
             if vpn.loaded && vpn.server == nil {
                 PanelBanner("扫描二维码后可开启实验性功能。", title: "尚未添加服务器", glyph: .symbol("qrcode"))
             } else if let reason = vpn.editBlockReason, vpn.settingsRowLock != .none {

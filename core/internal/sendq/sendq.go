@@ -9,8 +9,6 @@ package sendq
 
 import (
 	"math"
-	"os"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,6 +58,7 @@ type Queue struct {
 	mu          sync.Mutex
 	data        []item
 	cover       [][]byte
+	coverTags   []uint8 // each cover item's tag (PushCoverTag), parallel to cover
 	dataBytes   int
 	dataLimit   int
 	coverLimit  int
@@ -72,6 +71,7 @@ type Queue struct {
 
 	// CoDel parameters and state, written by the writer under mu.
 	target   time.Duration
+	share    float64 // SetTargetShare's share of the interval; 0: 1/20
 	interval time.Duration
 	cs       codelState
 
@@ -115,9 +115,18 @@ func (q *Queue) SetRTT(rtt time.Duration) {
 	q.mu.Lock()
 	q.interval = interval
 	q.target = max(interval/20, Target)
-	if r18TargetPct > 0 { // R18 research prototype (lab only): the target as a share of the interval
-		q.target = max(interval*time.Duration(r18TargetPct)/100, Target)
+	if q.share > 0 {
+		q.target = max(time.Duration(float64(interval)*q.share), Target)
 	}
+	q.mu.Unlock()
+}
+
+// SetTargetShare sets the target to share of the interval (at least Target) from the next SetRTT on, in place of
+// 5 %; 0 restores 5 %. solomon-goodput's clean-path switch (cuventransport/leanwire.go) raises it for the HTTPS/3
+// session queue. Call it before the queue is used.
+func (q *Queue) SetTargetShare(share float64) {
+	q.mu.Lock()
+	q.share = share
 	q.mu.Unlock()
 }
 
@@ -224,13 +233,18 @@ func (q *Queue) DataFull() bool {
 }
 
 // PushCover queues a cover item. It reports false when the cover queue is full.
-func (q *Queue) PushCover(cover []byte) bool {
+func (q *Queue) PushCover(cover []byte) bool { return q.PushCoverTag(cover, 0) }
+
+// PushCoverTag is PushCover with a tag that PopTag returns with the item (the writer decides from it which path the
+// cover takes, as it does for data).
+func (q *Queue) PushCoverTag(cover []byte, tag uint8) bool {
 	q.mu.Lock()
 	if len(q.cover) >= q.coverLimit {
 		q.mu.Unlock()
 		return false
 	}
 	q.cover = append(q.cover, cover)
+	q.coverTags = append(q.coverTags, tag)
 	q.mu.Unlock()
 	if q.holds.Load() == 0 {
 		q.signal()
@@ -272,7 +286,7 @@ func (q *Queue) Next(buf []byte, limit int, done <-chan struct{}) ([]byte, bool)
 		q.writingData = len(buf) > start
 		if q.dataLenLocked() == 0 {
 			for len(q.cover) > 0 && (len(buf) == start || len(buf)+len(q.cover[0]) <= limit) {
-				buf = append(buf, popFront(&q.cover)...)
+				buf = append(buf, q.popCoverLocked()...)
 			}
 		}
 		q.mu.Unlock()
@@ -301,7 +315,7 @@ func (q *Queue) PopMarked(done <-chan struct{}) (data []byte, cover, mark, ok bo
 	return data, cover, tag&1 != 0, ok
 }
 
-// PopTag is Pop that also returns a data item's tag (PushDataTag).
+// PopTag is Pop that also returns the item's tag (PushDataTag, PushCoverTag).
 func (q *Queue) PopTag(done <-chan struct{}) (data []byte, cover bool, tag uint8, ok bool) {
 	for {
 		select {
@@ -316,9 +330,10 @@ func (q *Queue) PopTag(done <-chan struct{}) (data []byte, cover bool, tag uint8
 			return d.data, false, d.tag, true
 		}
 		if len(q.cover) > 0 {
-			c := popFront(&q.cover)
+			tag := q.coverTags[0]
+			c := q.popCoverLocked()
 			q.mu.Unlock()
-			return c, true, 0, true
+			return c, true, tag, true
 		}
 		q.mu.Unlock()
 		select {
@@ -423,6 +438,12 @@ func (q *Queue) controlLaw(t time.Time, count int) time.Time {
 	return t.Add(time.Duration(float64(q.interval) / math.Sqrt(float64(count))))
 }
 
+// popCoverLocked removes the oldest cover item and its tag.
+func (q *Queue) popCoverLocked() []byte {
+	q.coverTags = q.coverTags[:copy(q.coverTags, q.coverTags[1:])]
+	return popFront(&q.cover)
+}
+
 func popFront(queue *[][]byte) []byte {
 	head := (*queue)[0]
 	rest := copy(*queue, (*queue)[1:])
@@ -479,10 +500,3 @@ func (q *Queue) Dequeued() <-chan struct{} { return q.dequeued }
 func (q *Queue) Drops() (overflow, codel uint64) {
 	return q.overflow.Load(), q.codel.Load()
 }
-
-// r18TargetPct is CUVEN_R18_CODEL_TARGET_PCT (lab only, R18 throughput research): CoDel's target as a percentage of
-// its interval (the carrier's smoothed round trip) instead of 5 %. Unset or 0 is the default.
-var r18TargetPct = func() int {
-	n, _ := strconv.Atoi(os.Getenv("CUVEN_R18_CODEL_TARGET_PCT"))
-	return max(n, 0)
-}()

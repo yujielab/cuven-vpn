@@ -646,7 +646,7 @@ func TestEnrollGoldenVector(t *testing.T) {
 		}
 	}
 	if fields := objectFields(t, compact); len(fields) != value.NumField()-1 {
-		t.Fatal("enroll-golden.json does not hold every key")
+		t.Fatal("enroll-golden.json does not hold every key but r")
 	}
 }
 

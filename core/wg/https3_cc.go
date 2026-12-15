@@ -5,6 +5,7 @@ import (
 	"github.com/yujielab/cuven-vpn/core/internal/cc/bbr3"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/losstol"
 	"github.com/yujielab/cuven-vpn/core/internal/cc/police"
+	"github.com/yujielab/cuven-vpn/core/internal/cc/solcc"
 	"github.com/yujielab/cuven-vpn/core/internal/crash"
 	"sync"
 	"sync/atomic"
@@ -25,8 +26,8 @@ var newBBR3 func() congestion.Controller
 // newUplinkBBR1 and newUplinkLossTol make 自动's loss-tolerant upload controllers (TunnelCCBBR1, TunnelCCLossTol);
 // tests replace them.
 var (
-	newUplinkBBR1    = congestion.BBRv1
-	newUplinkLossTol = losstol.NewQUIC
+	newUplinkBBR1    = solcc.BBRv1   // congestion.BBRv1 unless a solcc switch is on
+	newUplinkLossTol = solcc.LossTol // losstol.NewQUIC unless a solcc switch is on
 )
 
 // setCongestionControl is quic-go patch 19's Conn.SetCongestionControl; tests refuse it as a client that has not
@@ -138,9 +139,9 @@ func lossTolerant() (congestion.Controller, TunnelCC) {
 		return bbr3.NewQUIC(), TunnelCCBBR3
 	}
 	if lossTolerantCC.Load() {
-		return losstol.NewQUIC(), TunnelCCLossTol
+		return solcc.LossTol(), TunnelCCLossTol // losstol.NewQUIC unless a solcc switch is on
 	}
-	return congestion.BBRv1(), TunnelCCBBR1
+	return solcc.BBRv1(), TunnelCCBBR1
 }
 
 // applyTCPTermCC installs TCP-TERM's loss-tolerant controller (once; patch 19's 10 s rule applies) while the carrier

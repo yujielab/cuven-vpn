@@ -147,7 +147,17 @@ func (t *Tunnel) forwardUDP(request *udp.ForwarderRequest) bool {
 	if flow == nil {
 		return false
 	}
-	session, err := t.relay.openUDP()
+	var (
+		session udpSession
+		err     error
+	)
+	if t.relay.openUDPFlow != nil {
+		id := request.ID()
+		sourceAddr, _ := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+		session, err = t.relay.openUDPFlow(flow.ctx, netip.AddrPortFrom(sourceAddr.Unmap(), id.RemotePort), address)
+	} else {
+		session, err = t.relay.openUDP()
+	}
 	if err != nil {
 		t.endFlow(flow)
 		return false
