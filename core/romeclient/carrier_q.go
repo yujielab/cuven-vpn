@@ -93,6 +93,9 @@ type qCarrier struct {
 	verified chan struct{}
 	// budget is the connection's credit for flow bytes sent ahead of bulk (core/rome/sched); nil with sched off.
 	budget *sched.Budget
+	// windowCfg is the dial's settings, whose streamWindow the connection's receive windows are checked against
+	// for its whole life (windowAllowed; a kept connection's is re-pointed, race.go windowRef).
+	windowCfg *Config
 }
 
 // dialQ dials carrier Q to addr. early sends 0-RTT with the remembered SETTINGS (spec §8.3).
@@ -167,7 +170,7 @@ func dialQ(ctx context.Context, cfg *Config, addr netip.AddrPort, cache tls.Clie
 		h3.RememberedSettings = early.Settings
 	}
 	q := &qCarrier{conn: conn, cc: h3.NewClientConn(conn), sni: strings.ToLower(l.SNI), sock: sock, early: early != nil,
-		verified: verified}
+		verified: verified, windowCfg: cfg}
 	if exp.On(sched.Switch) {
 		q.budget = sched.NewBudget()
 	}

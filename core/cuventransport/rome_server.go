@@ -104,6 +104,9 @@ const (
 // RomeServer is the Rome server. It is safe for concurrent use.
 type RomeServer struct {
 	opts RomeOptions
+	// replaced counts the ROME_GOAWAYs with reason 3 handed to a connection whose session moved to another
+	// (Replaced; an operator's and the tests' counter).
+	replaced atomic.Uint64
 	// keyMu guards keyEpoch, the last keySince a reload gave (ApplyUsers): each later one is at least a second on.
 	keyMu    sync.Mutex
 	keyEpoch time.Time
@@ -305,6 +308,9 @@ func (s *RomeServer) UsersDigest() string { return s.users.Load().digest }
 func (s *RomeServer) Users() int { return len(s.users.Load().byID) }
 
 // Sessions returns the number of live sessions.
+// Replaced returns how many connections were told, with ROME_GOAWAY 3, that their session moved to another one.
+func (s *RomeServer) Replaced() uint64 { return s.replaced.Load() }
+
 func (s *RomeServer) Sessions() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
