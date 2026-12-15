@@ -152,3 +152,8 @@ func (m *carrierManager) noteTermSend() {
 		m.watchdog.NoteSend()
 	}
 }
+
+// EnableOrderedRetransmit makes this process's QUIC connections retransmit a stream's lost data lowest offset first
+// (quic-go patch 48, cuven_retransmit.go; default off): the client's side of the relay's -ordered-retransmit, for a
+// TCP-TERM upload across a path migration.
+func EnableOrderedRetransmit(on bool) { quic.SetOrderedStreamRetransmission(on) }
