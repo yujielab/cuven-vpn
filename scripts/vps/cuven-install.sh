@@ -1206,7 +1206,7 @@ resolve_options() {
     RELEASE_SEQ=$S_RELEASE_SEQ
     [[ $TUNNEL_CC_ALLOW != default ]] || TUNNEL_CC_ALLOW=''
     # What the relay unit actually runs with, for the summary (set where the unit is written).
-    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
+    CC_IN_EFFECT=newreno ALLOW_IN_EFFECT='' PEER_SCRUB_IN_EFFECT=0 CONNTRACK_IN_EFFECT=0 DEFAULT_SITE_IN_EFFECT=0
     DECOY_DIR=$S_DECOY_DIR DECOY_URL=$S_DECOY_URL
     if [[ -n $OPT_DECOY_DIR ]]; then
         DECOY_DIR=1 DECOY_URL=''
@@ -1781,6 +1781,24 @@ raise_setting() {
     fi
 }
 
+# lower_setting is raise_setting's counterpart for a single-value key: it prints "$key = $target" when the kernel's
+# current value is at or above target (or unset, i.e. the module is not loaded and the kernel default applies), so it
+# only ever shortens a timeout and never overrides a lower value an operator chose — while staying idempotent, so a
+# re-run keeps writing our own target (the kernel already holds it from the last run) and the file persists it across
+# reboots. It prints nothing only when the current value is strictly below target.
+lower_setting() {
+    local key=$1 target=$2 value
+    value=$(sysctl_value "$key") || value=''
+    if [[ -z $value ]]; then
+        printf '%s = %s\n' "$key" "$target"
+        return 0
+    fi
+    [[ $value =~ ^[0-9]+$ ]] || return 0
+    if ((value >= target)); then
+        printf '%s = %s\n' "$key" "$target"
+    fi
+}
+
 # has_word succeeds when the space-separated list $1 contains the word $2.
 has_word() { [[ " $1 " == *" $2 "* ]]; }
 
@@ -1814,7 +1832,7 @@ congestion_modules() {
 # this lowers a value or replaces a setting someone chose.
 setup_sysctl() {
     local accept_ra='' buffers='' allowed='' modules='' qdisc default_cc bbr=0 fq=0 applied=1
-    local conntrack=${CONNTRACK_TIMEOUT:-0}
+    local conntrack=${CONNTRACK_TIMEOUT:-0} conntrack_line=''
     if ((IPV6)) && [[ -n $EGRESS6 ]]; then
         # A path, not a dotted name: interface names can contain dots.
         accept_ra=$(cat "$PROC_SYS/net/ipv6/conf/$EGRESS6/accept_ra" 2>/dev/null || true)
@@ -1850,6 +1868,10 @@ setup_sysctl() {
         # otherwise the kernel keeps its default until the firewall first loads the module.
         modprobe nf_conntrack 2>/dev/null || true
         modules=${modules:+$modules$'\n'}nf_conntrack
+        # Lower-only (G1-5): shorten the timeout to 7440 only when the kernel's current value is higher, so an
+        # operator who already chose a shorter timeout keeps it. CONNTRACK_IN_EFFECT drives the summary.
+        conntrack_line=$(lower_setting net.netfilter.nf_conntrack_tcp_timeout_established 7440)
+        [[ -z $conntrack_line ]] || CONNTRACK_IN_EFFECT=1
     fi
     {
         printf '# Written by cuven-install.sh: forwarding for the Cuven WireGuard tunnel (wg-cuven)\n'
@@ -1869,11 +1891,12 @@ setup_sysctl() {
         fi
         printf '# A TCP carrier that pauses keeps its sending rate.\n'
         printf 'net.ipv4.tcp_slow_start_after_idle = 0\n'
-        if ((conntrack)); then
+        if [[ -n $conntrack_line ]]; then
             printf '# HOST-WIDE (operator opt-in, --conntrack-timeout): an idle established TCP connection (no traffic)\n'
             printf '# stops being tracked after ~2 h instead of the ~5-day default, for every program on this host, not\n'
-            printf '# only the relay (the kernel default is 432000 s).\n'
-            printf 'net.netfilter.nf_conntrack_tcp_timeout_established = 7440\n'
+            printf '# only the relay (the kernel default is 432000 s). Written only when the current value is higher,\n'
+            printf '# so an operator who chose a shorter timeout keeps it.\n'
+            printf '%s\n' "$conntrack_line"
         fi
         if [[ -n $allowed ]]; then
             printf '# The relay chooses BBR for its own TCP sockets; other programs keep the default.\n'
@@ -1900,6 +1923,15 @@ setup_sysctl() {
         applied=0
         warn "could not apply all of $SYSCTL_FILE (kernel settings are read-only in containers);" \
             "what it could not set keeps the system's value"
+    fi
+    # G1-4: --no-conntrack-timeout after an opt-in. The file above no longer sets the key, so the next reboot uses
+    # the kernel default, but sysctl -p never touches a removed key, so the running kernel keeps 7440. Reset it to
+    # the default now, only when it still holds our value (an operator who changed it since keeps their choice).
+    if ((!conntrack)) && ((${S_CONNTRACK_TIMEOUT:-0})); then
+        if [[ $(sysctl_value net.netfilter.nf_conntrack_tcp_timeout_established 2>/dev/null || true) == 7440 ]]; then
+            sysctl -w net.netfilter.nf_conntrack_tcp_timeout_established=432000 >/dev/null 2>&1 ||
+                warn "could not reset the conntrack timeout; the running kernel keeps 7440 until the next reboot"
+        fi
     fi
     default_cc=$(sysctl_value net.ipv4.tcp_congestion_control || printf 'the default')
     TUNING="socket buffer limits of at least 16 MiB, no TCP slow start after idle"
@@ -2903,8 +2935,10 @@ main() {
     if ((PEER_SCRUB_IN_EFFECT)); then
         log "Peer scrub: idle peers' handshake times and transfer counters are cleared, and the helper's journal is kept to notice and above; --no-peer-scrub keeps them."
     fi
-    if ((CONNTRACK_TIMEOUT)); then
+    if ((CONNTRACK_IN_EFFECT)); then
         log "Conntrack timeout: HOST-WIDE net.netfilter.nf_conntrack_tcp_timeout_established = 7440 in $SYSCTL_FILE — every program on this server drops an idle established TCP connection's tracking entry after ~2 h of no traffic, not the ~5-day default, and not only the relay; --no-conntrack-timeout removes it."
+    elif ((CONNTRACK_TIMEOUT)); then
+        log "Conntrack timeout: left your shorter nf_conntrack_tcp_timeout_established in place (it is already at or below 7440); --conntrack-timeout only lowers it."
     fi
     if ((TCP_TERM)); then
         log "TCP termination: on for clients that ask for it (标准模式 only); --no-tcp-termination turns it off."
