@@ -38,7 +38,7 @@ Evidence is in-process or from earlier lab runs. The single final lab run decide
 | 封锁快速切换 (stall TCP leg, fast stall, term watch) | BUILT IN | UDP block recovery 2.8 → 1.2 s; TCP-TERM saw no stall for 19 s without term watch | review L5 | all |
 | Gap-hold (`CUVEN_R18_GAPHOLD`) | BUILT IN | first packet after a redial: 27/30 lost → 0/30 | review L4 | all |
 | 闲置时减少心跳 (`idle-keepers`) | BUILT IN | tlab n=3: 534 → 180 wakes/h | review L4; the idle-rhythm tell is not measurable in process, so final-idle.sh decides | 标准, 智能 (高安全 keeps today's rhythm) |
-| solcc `drain+confirm+ltmax=40+ltpolice+ltfast` (client, `-solomon-cc`) | BUILT IN | cclab n=3: bloated RPM 433 → 678; loss30 down 2.1 → 18.7 | CC only; yields share to CUBIC (no cell) | where the controller is BBRv1/losstol, including 高安全's rc download |
+| solcc `drain+drainmax=2+confirm+ltmax=40+ltpolice+ltfast` (client, `-solomon-cc`) | BUILT IN | drainmax=2 (R20, simulated: beside CUBIC on 1 BDP 0.67–0.80 of the link vs 0.37–0.41 unbounded, alone the same queue); cclab n=3: bloated RPM 433 → 678; loss30 down 2.1 → 18.7 | CC only; yields share to CUBIC (no cell) | where the controller is BBRv1/losstol, including 高安全's rc download |
 | `-down-losstol` (`CUVEN_R18_DOWN_LOSSTOL`) | BUILT IN | the fix to shipped 标准: loss30 2.1 → 16.5 alone | CC only | 标准 (trm sessions) |
 | 快速恢复连接 (`fast-resume`) | BUILT IN | 298 → 216 ms to first byte | 0-RTT carries the connect request only | 标准, 智能 |
 | 确认包整形 (`ack-shape`) | BUILT IN | uplink ACK rate at a browser's | client-only | 标准, 智能 |

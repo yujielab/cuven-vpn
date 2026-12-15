@@ -41,7 +41,13 @@ var builtinSwitches = map[string]*atomic.Bool{
 // 433→678, 30 % loss download 2.1→18.7 Mbit/s): the upload sender's drain-to-target and min-RTT confirmation, and
 // losstol's 40 % pay-back, policer guard and fast floor. The relay's half is cuven-wg-relay -solomon-cc. It acts
 // where the client's controller is BBRv1 or losstol, so never in 高安全 (NewReno, fixed).
-const SolccBuiltin = "drain+confirm+ltmax=40+ltpolice+ltfast"
+//
+// drainmax=2 (R20) bounds the drain to two gain-cycle phases past the drain phase, so the sender yields only while
+// the queue can be drained: beside a queue-filling flow an unbounded drain gave up most of a shallow buffer.
+// Simulated (romecc TestSolSimFairness and TestSolSimExplore, 3 seeds): beside one CUBIC flow on a 1 BDP buffer it
+// takes 0.67–0.80 of the link (unbounded 0.37–0.41, shipped BBRv1 0.90–0.95), and alone its queue and RPM equal the
+// unbounded drain's (635–743 RPM). Not measured in the lab.
+const SolccBuiltin = "drain+drainmax=2+confirm+ltmax=40+ltpolice+ltfast"
 
 func init() {
 	off := os.Getenv(LabOffEnv)
